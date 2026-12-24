@@ -253,3 +253,45 @@ fn filesystem_flags_are_checked_per_verb() {
     assert_eq!(run(&["filesystem", "/mnt/t", "--auto-select"]).0, 2);
     assert_eq!(run(&["filesystem", "/mnt/t", "--cleanup"]).0, 2);
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_signed_download_is_checked_with_the_tool_the_environment_names() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (tool, manifest, file) = (path("tool"), path("m.json"), path("setup.exe"));
+    let row = r#"{"artifacts":{"webview2":{"integrity":{"kind":"authenticode","signer":"Microsoft Corporation","size":3}}}}"#;
+    fs::write(&manifest, row).unwrap_or_else(|e| panic!("{e}"));
+    fs::write(&file, "abc").unwrap_or_else(|e| panic!("{e}"));
+    // A child writes the tool: a fork in another test must not hold it open for writing while it runs.
+    let script = r#"printf '#!/bin/sh\necho "Subject: /O=$SIGNER"; echo "Signature verification: ok"\n' >"$1" && chmod 755 "$1""#;
+    let made = Command::new("sh")
+        .args(["-c", script, "sh", &tool])
+        .status();
+    assert!(made.is_ok_and(|made| made.success()));
+    let args = [
+        "run",
+        "resolve_latest.py",
+        "verify",
+        "--artifact",
+        "webview2",
+    ];
+    for (signer, code, says) in [
+        (
+            "Microsoft Corporation",
+            0,
+            "OK webview2 setup.exe (authenticode)",
+        ),
+        ("Evil Corp", 2, "signed, but not by"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_mios-install"))
+            .args(args)
+            .args(["--manifest", &manifest, "--file", &file])
+            .envs([("OSSLSIGNCODE", &*tool), ("SIGNER", signer)])
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{text}");
+        assert!(text.contains(says), "{text}");
+    }
+}

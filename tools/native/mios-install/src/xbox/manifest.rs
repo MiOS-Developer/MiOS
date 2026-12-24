@@ -384,7 +384,15 @@ fn parse<'a>(command: &str, args: &'a [String]) -> Result<Options<'a>, String> {
     Ok(given)
 }
 
-fn act(command: &str, given: &Options) -> Outcome<()> {
+/// Resolves the merged settings and writes `out`, which appears only when every artefact is resolved.
+fn build(data: &Value, profile: &str, out: &Path, http: &dyn Http) -> Outcome<Value> {
+    let manifest = resolve_all(&load_config(data, profile)?, http)?;
+    write_manifest(out, &manifest).map_err(at(out))?;
+    Ok(manifest)
+}
+
+/// Runs one command against `http`; a manifest is never written below one of `reserved`.
+fn act(command: &str, given: &Options, http: &dyn Http, reserved: &[&str]) -> Outcome<()> {
     let one = |name: &str| given.get(name)?.first().map(String::as_str);
     let need = |name: &str| one(name).unwrap_or_default();
     if command == "verify" {
@@ -396,7 +404,7 @@ fn act(command: &str, given: &Options) -> Outcome<()> {
         println!("[resolve_latest] OK {artifact} {} ({kind})", name(file));
         return Ok(());
     }
-    let out = check_out(need("--out"), SSOT_OUTPUT_ROOTS)?;
+    let out = check_out(need("--out"), reserved)?;
     if out.exists() {
         if !given.contains_key("--replace") {
             return refuse(format!(
@@ -410,9 +418,7 @@ fn act(command: &str, given: &Options) -> Outcome<()> {
     let layers = given.get("--layers");
     let layers: Option<Vec<PathBuf>> = layers.map(|rows| rows.iter().map(PathBuf::from).collect());
     let data = load_merged(layers.as_deref())?;
-    let cfg = load_config(&data, one("--profile").unwrap_or("mios-xbox"))?;
-    let manifest = resolve_all(&cfg, &Curl)?;
-    write_manifest(&out, &manifest).map_err(at(&out))?;
+    let manifest = build(&data, one("--profile").unwrap_or("mios-xbox"), &out, http)?;
     for (name, artifact) in manifest["artifacts"]
         .as_dict()
         .into_iter()
@@ -442,7 +448,7 @@ fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    match act(command, &given) {
+    match act(command, &given, &Curl, SSOT_OUTPUT_ROOTS) {
         Ok(()) => 0,
         Err(e) if e.is::<ResolveError>() => {
             eprintln!("[resolve_latest] ABORT: {e}");
@@ -458,11 +464,22 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{super::resolve::*, *};
-    use std::os::unix::fs::symlink;
+    use crate::xbox::testing::{merged, put, repo, rpm_header, set, LAYERS};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::{cell::RefCell, os::unix::fs::symlink};
 
     fn why<T>(got: Outcome<T>) -> String {
         let error = got.err().unwrap();
         error.downcast_ref::<ResolveError>().unwrap().0.clone()
+    }
+    fn ask(http: &dyn Http, reserved: &[&str], args: &[&str]) -> Outcome<()> {
+        let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+        act(
+            &args[0],
+            &parse(&args[0], &args[1..]).unwrap(),
+            http,
+            reserved,
+        )
     }
     fn run(args: &[&str]) -> i32 {
         main(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
@@ -499,19 +516,44 @@ mod tests {
             let out = path(&format!("{out}/{MANIFEST_NAME}"));
             assert_eq!(check_out(&out, &[&ssot]).unwrap(), Path::new(&out));
         }
+        assert_eq!(
+            SSOT_OUTPUT_ROOTS,
+            ["/usr/share/mios", "/usr/lib/mios", "/etc/mios"]
+        );
+        // Another name or case is another directory.
+        for dir in [
+            "/usr/share/mios-build",
+            "/usr/lib/mios2",
+            "/USR/share/mios",
+            "/etc/mios-backup",
+        ] {
+            let out = format!("{dir}/{MANIFEST_NAME}");
+            assert_eq!(check_out(&out, SSOT_OUTPUT_ROOTS).unwrap(), Path::new(&out));
+        }
+        // Refused before anything is asked, removed or written.
+        let kept = put(&root, &format!("ssot/deep/{MANIFEST_NAME}"), "kept");
+        let (http, alias) = (
+            Upstream::default(),
+            path(&format!("linked/deep/{MANIFEST_NAME}")),
+        );
+        for args in [
+            &["resolve", "--replace", "--out", &alias][..],
+            &["resolve", "--out", &alias],
+        ] {
+            assert!(why(ask(&http, &[&ssot], args)).contains("inside the SSOT tree"));
+        }
+        assert_eq!(
+            (fs::read_to_string(kept).unwrap(), http.calls.take()),
+            ("kept".into(), vec![])
+        );
         for out in ["", "/", "/etc/mios/mios.toml"] {
             assert!(why(check_out(out, SSOT_OUTPUT_ROOTS)).starts_with("--out "));
         }
         for tree in SSOT_OUTPUT_ROOTS {
-            assert_eq!(
-                run(&[
-                    "resolve",
-                    "--replace",
-                    "--out",
-                    &format!("{tree}/x/{MANIFEST_NAME}")
-                ]),
-                2
-            );
+            for dir in ["", "/x"] {
+                let out = format!("{tree}{dir}/{MANIFEST_NAME}");
+                assert_eq!(run(&["resolve", "--replace", "--out", &out]), 2);
+            }
         }
     }
 
@@ -646,6 +688,566 @@ mod tests {
         );
         let none = verify_tree(&Value::dict(), "c", root);
         assert_eq!(why(none), "artifact 'c' is not git-tree anchored");
+    }
+
+    const UUID: &str = "2fab9ee5-66d1-4532-8592-f48a223edf69";
+    const SCAN: &str = "GET https://api.uupdump.net/fetchupd.php?arch=amd64&ring=Dev";
+    const VIRTIO: &str = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads";
+    const LG: &str = "https://looking-glass.io";
+    const WEBVIEW: &str = "https://go.microsoft.com/fwlink/?linkid=2124701";
+    const WINFSP: &str = "GET https://api.github.com/repos/winfsp/winfsp/releases/latest";
+    const CONVERTER: &str = "https://api.github.com/repos/abbodi1406/BatUtil";
+    const COMMIT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    const AGENT: &str = "usr/share/virtio-win/guest-agent/qemu-ga-x86_64.msi";
+
+    fn hash<D: Digest>(text: &str) -> String {
+        let bytes = D::digest(text);
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+    fn answer(status: u16, body: impl Into<Vec<u8>>) -> Option<Response> {
+        Some(Response::new(status, &[], body))
+    }
+    fn json(body: Value) -> Option<Response> {
+        answer(200, body.json().compact(false, true))
+    }
+    fn moved(to: &str) -> Option<Response> {
+        Some(Response::new(302, &[("Location", to)], ""))
+    }
+
+    /// The answers of each call in turn, the last one repeated; None is no answer at all. Any other call panics.
+    #[derive(Default)]
+    struct Upstream {
+        answers: BTreeMap<String, Vec<Option<Response>>>,
+        calls: RefCell<Vec<String>>,
+    }
+    impl Upstream {
+        fn seen(&self, call: &str) -> usize {
+            self.calls.borrow().iter().filter(|c| *c == call).count()
+        }
+    }
+    impl Http for Upstream {
+        fn request(&self, url: &str, call: &Call) -> Result<Response, Failure> {
+            let call = format!("{} {url}", if call.head { "HEAD" } else { "GET" });
+            let answers = self.answers.get(&call);
+            let answers = answers.unwrap_or_else(|| panic!("no answer for {call}"));
+            let answer = &answers[self.seen(&call).min(answers.len() - 1)];
+            self.calls.borrow_mut().push(call);
+            answer
+                .clone()
+                .ok_or(Failure::Transport("unreachable".into()))
+        }
+        fn sleep(&self, _: f64) {}
+    }
+
+    /// One file of the update, whose content is `text`; Microsoft's digest is that of `published`.
+    fn update_file(text: &str, published: &str) -> Value {
+        let theirs = STANDARD.encode(Sha1::digest(published));
+        dict! {
+            "sha1" => hash::<Sha1>(text), "sha256" => hash::<Sha256>(text), "size" => text.len().to_string(),
+            "url" => "http://cdn.test/x?P1=1&P4=SIGNED", "debug" => format!("<FileDigest>{theirs}</FileDigest>"),
+        }
+    }
+    fn edition(published: &str) -> Option<Response> {
+        let cab = format!("{UUID}.AggregatedMetadata.cab");
+        let files = dict! {"MetadataESD_professional_en-us.esd" => update_file("esd", published), cab => update_file("cab", "cab")};
+        json(dict! {"response" => dict! {"files" => files}})
+    }
+    /// A newest release; each asset's content is its name.
+    fn release(repo: &str, tag: &str, names: &[&str], digests: bool) -> Option<Response> {
+        let asset = |name: &&str| {
+            dict! {
+                "name" => *name, "size" => 1, "digest" => digests.then(|| format!("sha256:{}", hash::<Sha256>(name))),
+                "browser_download_url" => format!("https://github.com/{repo}/releases/download/{tag}/{name}"),
+            }
+        };
+        json(dict! {"tag_name" => tag, "assets" => names.iter().map(asset).collect::<Vec<_>>()})
+    }
+    fn blob(path: &str, sha1: String) -> Value {
+        dict! {"path" => path, "type" => "blob", "sha" => sha1, "size" => 1}
+    }
+    fn git_sha1(text: &str) -> String {
+        hash::<Sha1>(&format!("blob {}\0{text}", text.len()))
+    }
+
+    /// Every upstream of the checkout's settings `data`, consistent, at versions no setting or source file names.
+    fn upstream(data: &Value) -> Upstream {
+        let update = |id: &str, title: &str| dict! {"updateId" => id, "updateTitle" => title, "foundBuild" => "29683.1000", "arch" => "amd64"};
+        let updates = vec![
+            update(UUID, "Windows 11 Insider Preview"),
+            update(&"0".repeat(36), "Windows Server Insider"),
+        ];
+        let apps = data["windows"]["xbox"]["source"]["apps"].rows();
+        let names = apps.iter().map(|app| {
+            let group = app.text().split('_').next().unwrap();
+            format!("IPA_{group}_{app}.msixbundle")
+        });
+        let more = [
+            "cabs_OpenSSH-Client-Package-amd64.cab",
+            "cabs_OpenSSH-Server-Package-amd64.cab",
+            "FoDMetadata_Client.cab",
+            "IPA_frameworks_Microsoft.VCLibs.x64.14.00.appx",
+        ];
+        let names = names.chain(more.map(String::from));
+        let full: Value = names
+            .map(|name| (name.clone(), update_file(&name, &name)))
+            .collect();
+        let listed = |rows: Value| json(dict! {"response" => rows});
+
+        let root = "usr/share/virtio-win";
+        let members = [
+            format!("{root}/virtio-win-0.1.302.iso"),
+            format!("{root}/installer/virtio-win-guest-tools.exe"),
+            format!("{root}/installer/virtio-win-gt-x64.msi"),
+            AGENT.into(),
+            format!("{root}/drivers/by-driver/viostor/w11/amd64/viostor.inf"),
+        ];
+        let digests = members.each_ref().map(|path| hash::<Sha256>(path));
+        let members: Vec<_> = members
+            .iter()
+            .zip(&digests)
+            .map(|(path, sha)| (&**path, &**sha, 7))
+            .collect();
+        let virtio = format!("{VIRTIO}/archive-virtio/virtio-win-0.1.302-1");
+        let agent =
+            format!("{VIRTIO}/archive-qemu-ga/qemu-ga-win-110.2.3-2.el10/qemu-ga-x86_64.msi");
+        let runtime = "https://msedge.sf.dl.delivery.mp.microsoft.com/MicrosoftEdgeWebView2RuntimeInstallerX64.exe";
+        let sized = |size: &str| Some(Response::new(200, &[("Content-Length", size)], ""));
+        let build = |platform: &str, version: &str| dict! {"Platform" => platform, "Architecture" => "x64", "ProductVersion" => version};
+        let products = vec![
+            dict! {"Product" => "Beta", "Releases" => vec![build("Windows", "156.0.1.1")]},
+            dict! {"Product" => "Stable", "Releases" => vec![build("Windows", "154.0.4200.10"), build("Windows", "155.0.4283.62"), build("MacOS", "155.0.4283.99")]},
+        ];
+        let tree = vec![
+            blob(
+                "uup-converter-wimlib/convert-UUP.cmd",
+                git_sha1("@echo off"),
+            ),
+            blob("uup-converter-wimlib/bin/cdimage.exe", git_sha1("MZ")),
+            blob("other-tool/readme.md", git_sha1("x")),
+        ];
+        let page = [
+            "B7/host",
+            "B7-826-236efcb1/host",
+            "B7-829-cdba29f2/host",
+            "B7-829-cdba29f2/idd",
+        ];
+        let page = page
+            .map(|build| format!("<a href=\"/artifact/{build}\">"))
+            .concat();
+        let file = |kind: &str| {
+            moved(&format!(
+                "/artifact/file/{kind}/{}/1/x.bin",
+                hash::<Sha256>(kind)
+            ))
+        };
+        let answers = [
+            (SCAN.into(), listed(dict! {"updateArray" => updates})),
+            (
+                format!("GET https://api.uupdump.net/listlangs.php?id={UUID}"),
+                listed(dict! {"langList" => vec!["de-de", "en-us"]}),
+            ),
+            (
+                format!("GET https://api.uupdump.net/listeditions.php?id={UUID}&lang=en-us"),
+                listed(dict! {"editionList" => vec!["CORE", "PROFESSIONAL"]}),
+            ),
+            (edition_call(), edition("esd")),
+            (
+                format!("GET https://api.uupdump.net/get.php?id={UUID}&noLinks=1"),
+                listed(dict! {"files" => full}),
+            ),
+            (
+                format!("HEAD {VIRTIO}/latest-virtio/virtio-win.iso"),
+                moved(&format!(
+                    "{}/virtio-win.iso",
+                    virtio.replace("https:", "http:")
+                )),
+            ),
+            (
+                format!("GET {virtio}/CHECKSUM"),
+                answer(
+                    200,
+                    "66f65c16ab3e8dfe12c2855a0d1ac303  virtio-win-0.1.302-1.noarch.rpm\n",
+                ),
+            ),
+            (
+                format!("GET {virtio}/virtio-win-0.1.302-1.noarch.rpm"),
+                answer(206, rpm_header("virtio-win", "0.1.302", "1", &members)),
+            ),
+            (
+                format!("HEAD {VIRTIO}/latest-qemu-ga/qemu-ga-x86_64.msi"),
+                moved(&agent.replace("https:", "http:")),
+            ),
+            (format!("HEAD {agent}"), sized("7")),
+            (format!("GET {LG}/downloads"), answer(200, page)),
+            (
+                format!("HEAD {LG}/artifact/B7-829-cdba29f2/host"),
+                file("host"),
+            ),
+            (
+                format!("HEAD {LG}/artifact/B7-829-cdba29f2/idd"),
+                file("idd"),
+            ),
+            (
+                format!("GET {CONVERTER}"),
+                json(dict! {"default_branch" => "master"}),
+            ),
+            (
+                format!("GET {CONVERTER}/commits/master"),
+                json(dict! {"sha" => COMMIT}),
+            ),
+            (tree_call(), json(dict! {"tree" => tree})),
+            (format!("HEAD {WEBVIEW}"), moved(runtime)),
+            (format!("HEAD {runtime}"), sized("214156024")),
+            (
+                "GET https://edgeupdates.microsoft.com/api/products?view=enterprise".into(),
+                json(products.into()),
+            ),
+            (
+                WINFSP.into(),
+                release(
+                    "winfsp/winfsp",
+                    "v2.1",
+                    &["winfsp-2.1.25156.msi", "winfsp-tests-2.1.25156.zip"],
+                    true,
+                ),
+            ),
+        ];
+        let releases = [
+            (
+                "PowerShell/PowerShell",
+                "v7.99.0",
+                &[
+                    "PowerShell-7.99.0-win-x64.msi",
+                    "PowerShell-7.99.0-win-arm64.msi",
+                ][..],
+            ),
+            (
+                "JanDeDobbeleer/oh-my-posh",
+                "v99.0.0",
+                &[
+                    "posh-windows-amd64.exe",
+                    "posh-windows-arm64.exe",
+                    "checksums.txt",
+                ],
+            ),
+            (
+                "fastfetch-cli/fastfetch",
+                "2.99.0",
+                &["fastfetch-windows-amd64.zip", "fastfetch-windows-amd64.7z"],
+            ),
+            (
+                "ful1e5/Bibata_Cursor",
+                "v9.9.9",
+                &[
+                    "Bibata-Modern-Classic-Windows.zip",
+                    "Bibata-Modern-Ice-Windows.zip",
+                    "Bibata-Modern-Classic.tar.xz",
+                ],
+            ),
+        ];
+        let releases = releases.map(|(repo, tag, names)| {
+            let call = format!("GET https://api.github.com/repos/{repo}/releases/latest");
+            (call, release(repo, tag, names, true))
+        });
+        let answers = answers.into_iter().chain(releases);
+        Upstream {
+            answers: answers.map(|(call, reply)| (call, vec![reply])).collect(),
+            ..Default::default()
+        }
+    }
+    fn edition_call() -> String {
+        format!("GET https://api.uupdump.net/get.php?id={UUID}&lang=en-us&edition=professional")
+    }
+    fn tree_call() -> String {
+        format!("GET {CONVERTER}/git/trees/{COMMIT}?recursive=1")
+    }
+    /// A settings layer that names a record of the display client at `commit`.
+    fn client(dir: &Path, commit: &str) -> String {
+        let record = put(
+            dir,
+            "client.json",
+            format!(r#"{{"commit": "{commit}", "version": "B7-829-g{commit}"}}"#),
+        );
+        format!(
+            "[windows.xbox.resolve]\nlg_client_build_record = '{}'\n",
+            record.display()
+        )
+    }
+
+    #[test]
+    fn the_checkouts_settings_resolve_to_one_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = client(dir.path(), "cdba29f2f6bcae3ded26369fc231a067cbca3752");
+        let data = merged(&top);
+        let cfg = load_config(&data, "mios-xbox").unwrap();
+        let inputs = ["uup_ring", "uup_arch", "uup_edition", "uup_lang"].map(|key| cfg[key].text());
+        assert_eq!(inputs, ["Dev", "amd64", "professional", "en-us"]);
+        let record = dir.path().join("client.json");
+        assert_eq!(
+            cfg["lg_client_build_record"].text(),
+            record.to_str().unwrap()
+        );
+
+        let mut layers = LAYERS.map(|layer| repo().join(layer)).to_vec();
+        layers.push(put(dir.path(), "user.toml", &top));
+        let before: Vec<_> = layers
+            .iter()
+            .map(|layer| fs::read(layer).unwrap())
+            .collect();
+        let out = dir.path().join("build").join(MANIFEST_NAME);
+        let mut args = vec!["resolve", "--out", out.to_str().unwrap(), "--layers"];
+        args.extend(layers.iter().map(|layer| layer.to_str().unwrap()));
+        let http = upstream(&data);
+        ask(&http, SSOT_OUTPUT_ROOTS, &args).unwrap();
+        assert!(why(ask(&http, SSOT_OUTPUT_ROOTS, &args)).contains("exists"));
+
+        // Nothing else is written, and no signed URL is recorded.
+        let after: Vec<_> = layers
+            .iter()
+            .map(|layer| fs::read(layer).unwrap())
+            .collect();
+        assert!(before == after);
+        assert_eq!(fs::read_dir(out.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(!text.contains("P4="));
+        let manifest = Value::parse_json(&text).unwrap();
+        assert_eq!(manifest["schema"].text(), SCHEMA);
+        let got = &manifest["artifacts"];
+        let mut names: Vec<_> = got.as_dict().unwrap().keys().collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "cursor_windows",
+                "fastfetch",
+                "looking_glass_host",
+                "looking_glass_idd",
+                "oh_my_posh",
+                "pwsh",
+                "qemu_ga",
+                "uup_converter",
+                "virtio_win",
+                "webview2",
+                "windows_uup",
+                "winfsp",
+            ]
+        );
+        let sha256 = hash::<Sha256>;
+        for (path, want) in [
+            ("windows_uup.version", "29683.1000"),
+            ("windows_uup.uuid", UUID),
+            ("virtio_win.version", "0.1.302-1"),
+            (
+                "virtio_win.integrity.value",
+                "66f65c16ab3e8dfe12c2855a0d1ac303",
+            ),
+            ("qemu_ga.version", "110.2.3-2.el10"),
+            // The unsigned agent is anchored by the driver package's header.
+            ("qemu_ga.integrity.kind", "sha256"),
+            ("qemu_ga.integrity.value", &sha256(AGENT)),
+            ("qemu_ga.integrity.size", "7"),
+            ("looking_glass_host.version", "B7-829-cdba29f2"),
+            ("looking_glass_host.integrity.value", &sha256("host")),
+            ("looking_glass_idd.version", "B7-829-cdba29f2"),
+            ("looking_glass_idd.integrity.value", &sha256("idd")),
+            ("winfsp.version", "2.1.25156"),
+            ("winfsp.integrity.value", &sha256("winfsp-2.1.25156.msi")),
+            ("webview2.version", "155.0.4283.62"),
+            ("webview2.integrity.signer", "Microsoft Corporation"),
+            ("webview2.integrity.size", "214156024"),
+            ("uup_converter.commit", COMMIT),
+            ("uup_converter.integrity.kind", "git-tree"),
+            ("pwsh.asset", "PowerShell-7.99.0-win-x64.msi"),
+            ("oh_my_posh.asset", "posh-windows-amd64.exe"),
+            ("fastfetch.asset", "fastfetch-windows-amd64.zip"),
+            ("cursor_windows.asset", "Bibata-Modern-Classic-Windows.zip"),
+            ("cursor_windows.tag", "v9.9.9"),
+        ] {
+            assert_eq!(got.at(path).unwrap().to_string(), want, "{path}");
+            if let Some(tool) = path.strip_suffix(".asset") {
+                assert_eq!(
+                    got[tool]["integrity"]["value"].text(),
+                    sha256(want),
+                    "{tool}"
+                );
+            }
+        }
+        let agent = got["qemu_ga"].repr().to_lowercase();
+        assert!(
+            !agent.contains("authenticode") && got["qemu_ga"]["integrity"].get("signer").is_none()
+        );
+        let files = got["uup_converter"]["files"].rows().iter();
+        let files: Vec<_> = files
+            .map(|file| (file["path"].text(), file["git_sha1"].text()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("convert-UUP.cmd", &*git_sha1("@echo off")),
+                ("bin/cdimage.exe", &git_sha1("MZ"))
+            ]
+        );
+        // Only the package members the build uses are pinned.
+        let (members, pins) = (
+            &got["virtio_win"]["members"],
+            &got["virtio_win"]["member_digests"],
+        );
+        let roles: Vec<_> = members.as_dict().unwrap().keys().collect();
+        assert_eq!(roles, ["gt_msi", "guest_tools", "iso", "qemu_ga"]);
+        assert_eq!(pins.as_dict().unwrap().keys().count(), 4);
+        for role in roles {
+            let member = members[role].text();
+            assert_eq!(
+                (pins[member]["sha256"].text(), &pins[member]["size"]),
+                (&*sha256(member), &Value::Int(7))
+            );
+        }
+
+        for (artifact, name, good, bad) in [
+            (
+                "winfsp",
+                "winfsp-2.1.25156.msi",
+                "winfsp-2.1.25156.msi",
+                "winfsp-2.1.25156.msix",
+            ),
+            (
+                "windows_uup",
+                "MetadataESD_professional_en-us.esd",
+                "esd",
+                "YYY",
+            ),
+        ] {
+            let verify = |text: &str| {
+                let file = put(dir.path(), name, text);
+                let (manifest, file) = (out.to_str().unwrap(), file.to_str().unwrap());
+                ask(
+                    &http,
+                    &[],
+                    &[
+                        "verify",
+                        "--manifest",
+                        manifest,
+                        "--artifact",
+                        artifact,
+                        "--file",
+                        file,
+                    ],
+                )
+            };
+            verify(good).unwrap();
+            assert!(why(verify(bad)).contains("sha256"), "{artifact}");
+        }
+    }
+
+    #[test]
+    fn one_bad_answer_leaves_no_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = merged(&client(
+            dir.path(),
+            "cdba29f2f6bcae3ded26369fc231a067cbca3752",
+        ));
+        let out = dir.path().join(MANIFEST_NAME);
+        let resolve = |data: &Value, call: &str, mut replies: Vec<Option<Response>>| {
+            let mut http = upstream(data);
+            if let Some(good) = http.answers.get_mut(call) {
+                // Passing faults end in the good answer.
+                if replies.len() > 1 {
+                    *replies.last_mut().unwrap() = good[0].clone();
+                }
+                *good = replies;
+            }
+            (build(data, "mios-xbox", &out, &http), http)
+        };
+        let tree = |rows: Vec<Value>, cut: bool| json(dict! {"tree" => rows, "truncated" => cut});
+        let entry = "uup-converter-wimlib/convert-UUP.cmd";
+        let page = "/artifact/B7-829-cdba29f2/host /artifact/B7-826-236efcb1/idd";
+        let installer = &["winfsp-2.1.25156.msi"][..];
+        let mut stale = release("winfsp/winfsp", "v2.1", installer, true);
+        stale.as_mut().unwrap().status = 404;
+        for (call, reply, want) in [
+            (
+                SCAN,
+                answer(503, ""),
+                "[windows_uup] GET https://api.uupdump.net/fetchupd.php",
+            ),
+            (WINFSP, None, "[winfsp] "),
+            (
+                WINFSP,
+                release("winfsp/winfsp", "v2.1", installer, false),
+                "published no sha256",
+            ),
+            (WINFSP, stale, "HTTP 404"),
+            (&edition_call(), edition("other"), "(tampered)"),
+            (
+                &format!("HEAD {LG}/artifact/B7-829-cdba29f2/host"),
+                moved("/artifact/file/host/zz12/x/download.bin"),
+                "[looking_glass_host] ",
+            ),
+            (
+                &format!("GET {LG}/downloads"),
+                answer(200, page),
+                "no Looking Glass idd build for client commit",
+            ),
+            (
+                &format!("GET {VIRTIO}/archive-virtio/virtio-win-0.1.302-1/CHECKSUM"),
+                answer(200, "xyz  virtio-win-0.1.302-1.noarch.rpm\n"),
+                "[virtio_win] ",
+            ),
+            (
+                &tree_call(),
+                tree(vec![blob(entry, git_sha1("x"))], true),
+                "[uup_converter] ",
+            ),
+            (
+                &tree_call(),
+                tree(
+                    vec![blob(
+                        "uup-converter-wimlib/ConvertConfig.ini",
+                        git_sha1("x"),
+                    )],
+                    false,
+                ),
+                "[uup_converter] ",
+            ),
+            (
+                &tree_call(),
+                tree(vec![blob(entry, "zz".into())], false),
+                "[uup_converter] ",
+            ),
+            (
+                &format!("HEAD {WEBVIEW}"),
+                moved("https://evil.example.com/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"),
+                "off Microsoft",
+            ),
+        ] {
+            let (got, http) = resolve(&data, call, vec![reply]);
+            let got = why(got);
+            assert!(got.contains(want), "{got}");
+            assert!(http.seen(call) > 0 && !out.exists(), "{call}");
+        }
+        let failed = || answer(400, r#"{"response":{"error":"WU_REQUEST_FAILED"}}"#);
+        for passing in [vec![answer(429, ""), None], vec![failed(), failed(), None]] {
+            let count = passing.len();
+            let (got, http) = resolve(&data, SCAN, passing);
+            got.unwrap();
+            assert_eq!(http.seen(SCAN), count);
+            fs::remove_file(&out).unwrap();
+        }
+        client(dir.path(), "0123456789abcdef0123456789abcdef01234567");
+        let got = why(resolve(&data, "", vec![]).0);
+        assert!(
+            got.contains("no Looking Glass host build for client commit"),
+            "{got}"
+        );
+        // Settings that pin a version are refused before the first call.
+        set(&mut data, "windows.xbox.source.build", "29683.1000");
+        let (got, http) = resolve(&data, "", vec![]);
+        assert!(why(got).contains("windows.xbox.source.build='29683.1000'"));
+        assert!(http.calls.take().is_empty() && !out.exists());
     }
 
     struct Down;

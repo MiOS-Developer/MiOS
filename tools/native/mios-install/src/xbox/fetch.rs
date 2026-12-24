@@ -626,6 +626,7 @@ mod tests {
         resolve::{Call, Failure, Response},
     };
     use super::*;
+    use std::cell::RefCell;
     use tar::EntryType;
 
     fn why<T>(got: Result<T>) -> String {
@@ -881,5 +882,179 @@ mod tests {
         }
         let args = ["--manifest", "/nonexistent", "--spec", "s", "--dir", "d"];
         assert_eq!(main(&args.map(String::from)), 2);
+    }
+
+    /// Serves these bytes for every URL and notes each download.
+    struct Noted<'a>(&'a [u8], RefCell<Vec<(String, PathBuf)>>);
+    impl Download for Noted<'_> {
+        fn tries(&self) -> u32 {
+            1
+        }
+        fn get(&self, url: &str, dest: &Path, _: Option<u64>) -> Result<()> {
+            self.1.borrow_mut().push((url.into(), dest.into()));
+            fs::write(dest, self.0).map_err(at(dest))
+        }
+    }
+
+    const PINNED: &str = "https://example.invalid/releases/download/v1/C.zip";
+
+    #[test]
+    fn a_pinned_file_is_reused_replaced_or_refused() {
+        let new = sha256_bytes(b"new");
+        // The cached file before, and the bytes the upstream serves.
+        let get = |url: &str, pin: &str, cached: Option<&str>, served: &[u8]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("C.zip");
+            if let Some(text) = cached {
+                fs::write(&path, text).unwrap();
+            }
+            let dl = Noted(served, RefCell::default());
+            let got = fetch_pinned(url, pin, dir.path(), &dl, "identity.cursor");
+            let calls = dl.1.into_inner();
+            assert!(calls.iter().all(|call| *call == (url.into(), path.clone())));
+            if let Ok(got) = &got {
+                assert_eq!((got, fs::read(got).unwrap()), (&path, b"new".to_vec()));
+                assert_eq!(files(dir.path()), ["C.zip"]);
+            } else {
+                assert!(files(dir.path()).is_empty(), "a refused fetch left a file");
+            }
+            (got.map(drop).map_err(|e| e.0), calls.len())
+        };
+        for (cached, served, downloads) in [
+            (None, &b"new"[..], 1),
+            (Some("new"), b"never written", 0),
+            (Some("older"), b"new", 1),
+        ] {
+            assert_eq!(get(PINNED, &new, cached, served), (Ok(()), downloads));
+        }
+        let refused =
+            |url: &str, pin: &str, cached: Option<&str>, served: &[u8], why: &str, downloads| {
+                let (got, calls) = get(url, pin, cached, served);
+                let got = got.unwrap_err();
+                assert!(got.contains(why), "{got}");
+                assert_eq!(calls, downloads, "{url} {pin}");
+            };
+        refused(
+            "http://example.invalid/C.zip",
+            &new,
+            None,
+            b"new",
+            "not an https URL",
+            0,
+        );
+        for pin in [
+            &new.to_uppercase(),
+            &new[1..],
+            "",
+            &"g".repeat(64),
+            &format!("{new}0"),
+        ] {
+            refused(PINNED, pin, None, b"new", "not a lower-case sha256", 0);
+        }
+        // A percent escape is not decoded.
+        for name in [
+            "",
+            "releases/",
+            "a%2F..%2Fx.zip",
+            "a%20b.zip",
+            "..",
+            "x/.",
+            ".hidden.zip",
+        ] {
+            let url = format!("https://example.invalid/{name}");
+            refused(&url, &new, None, b"new", "unsafe file name", 0);
+        }
+        for cached in [None, Some("older")] {
+            refused(
+                PINNED,
+                &new,
+                cached,
+                b"tampered",
+                "differs from the expected digest",
+                1,
+            );
+        }
+    }
+
+    #[test]
+    fn an_unsafe_file_name_downloads_nothing() {
+        const CANON: &str = "Microsoft-OpenSSH-Server-Package~31bf3856ad364e35~amd64~~.cab";
+        let new = sha256_bytes(b"new");
+        /// What to fetch, and the name asked for or staged.
+        type Row<'a> = (&'a str, &'a str, Option<&'a str>);
+        let run = |(kind, from, name): Row| {
+            let dir = tempfile::tempdir().unwrap();
+            let dl = Noted(b"new", RefCell::default());
+            let url = format!("https://example.invalid/d/{from}");
+            let art = |integrity: &str| dict! {"fetch" => &url, "integrity" => dict! {"kind" => integrity, "value" => &new}};
+            let got = match kind {
+                "fod" => {
+                    let file =
+                        dict! {"name" => from, "canonical" => name, "sha256" => &new, "size" => 3};
+                    let live = dict! {from => dict! {"sha256" => &new, "url" => "https://example.invalid/fod.cab"}};
+                    let art = dict! {"uuid" => "u", "integrity" => dict! {"kind" => "sha256-per-file"}, "fod_files" => vec![file]};
+                    let manifest = dict! {"artifacts" => dict! {"windows_uup" => art}};
+                    let spec = dict! {"spec" => dict! {
+                        "features" => dict! {"capabilities_add" => vec!["OpenSSH.Server"]},
+                        "resolve" => dict! {"uupdump_api" => "https://api.test"},
+                    }};
+                    fetch_fod(&manifest, &spec, dir.path(), &dl, &Upstream(b"", live))
+                }
+                "virtio" => {
+                    let manifest = dict! {"artifacts" => dict! {"virtio_win" => art("sha256")}};
+                    fetch_virtio(&manifest, &Value::dict(), dir.path(), &dl).map(drop)
+                }
+                _ => {
+                    let manifest = dict! {"artifacts" => dict! {"tool" => art("sha256")}};
+                    fetch_file(&manifest, "tool", dir.path(), &dl, name).map(|path| {
+                        assert_eq!(Some(&*path), dl.1.borrow().first().map(|call| &*call.1));
+                    })
+                }
+            };
+            (
+                got.map_err(|e| e.0),
+                dl.1.into_inner().len(),
+                files(dir.path()),
+            )
+        };
+        for (row, stays) in [
+            (("file", "Tool-1.zip", None), "Tool-1.zip"),
+            (("file", "x", Some("tool.msi")), "tool.msi"),
+            (
+                ("fod", "cabs_OpenSSH-Server-Package-amd64.cab", Some(CANON)),
+                CANON,
+            ),
+        ] {
+            assert_eq!(run(row), (Ok(()), 1, vec![stays.to_owned()]));
+        }
+        // Past the name check: these bytes are no package.
+        let (got, downloads, _) = run(("virtio", "virtio-win-0.1.302-1.noarch.rpm", None));
+        assert!(!got.unwrap_err().contains("unsafe") && downloads == 1);
+        for row in [
+            ("file", "..", None),
+            ("file", "", None),
+            ("file", ".hidden", None),
+            ("file", "x.zip", Some(".")),
+            ("file", "x.zip", Some("..")),
+            ("file", "x.zip", Some("")),
+            ("virtio", "..", None),
+            ("virtio", ".", None),
+            ("virtio", "", None),
+            ("fod", "cabs_x.cab", Some("..")),
+            ("fod", "cabs_x.cab", Some(".")),
+            ("fod", "cabs_x.cab", Some("~x.cab")),
+            ("fod", ".", Some(CANON)),
+            ("fod", "..", Some(CANON)),
+        ] {
+            let (got, downloads, left) = run(row);
+            let got = got.unwrap_err();
+            let label = if row.0 == "fod" {
+                "unsafe FOD file name"
+            } else {
+                "unsafe"
+            };
+            assert!(got.contains(label), "{row:?}: {got}");
+            assert_eq!((downloads, left), (0, vec![]), "{row:?}");
+        }
     }
 }
