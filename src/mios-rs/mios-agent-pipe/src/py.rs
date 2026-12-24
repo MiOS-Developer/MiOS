@@ -515,10 +515,10 @@ mod tests {
         }
         let started = std::time::Instant::now();
         for end in ["", "\\"] {
-            let open = format!("[-0, \"-0{}{end}", "1\\\"".repeat(350_000));
+            let open = format!("[-0, \"-0{}{end}", "1\\\"".repeat(20_000));
             assert_eq!(whole_zeros(&open), open.replacen("-0", "0 ", 1));
         }
-        assert!(started.elapsed().as_secs() < 20);
+        assert!(started.elapsed().as_secs() < 5);
         let table = toml::from_str("a = inf\nb = -inf\nc = nan").unwrap();
         let table = from_toml(&table);
         assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));

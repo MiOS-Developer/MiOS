@@ -453,6 +453,7 @@ fn is_handshake<B>(request: &hyper::Request<B>) -> bool {
     };
     request.method() == Method::GET
         && request.version() == Version::HTTP_11
+        && only("upgrade").is_some()
         && only("sec-websocket-version").is_some_and(|version| version == "13")
         && only("sec-websocket-key")
             .and_then(|key| STANDARD.decode(key).ok())
@@ -810,7 +811,14 @@ async fn answer(
     }
     let websocket = is_websocket(request.headers());
     if websocket && !is_handshake(&request) {
-        return refused("Failed to open a WebSocket connection.");
+        let mut response = refused("Failed to open a WebSocket connection.");
+        let headers = request.headers();
+        if headers.get_all(header::UPGRADE).iter().nth(1).is_some() {
+            *response.status_mut() = StatusCode::UPGRADE_REQUIRED;
+            let websocket = HeaderValue::from_static("websocket");
+            response.headers_mut().insert(header::UPGRADE, websocket);
+        }
+        return response;
     }
     let mut request = request.map(Body::new);
     if let Some(uri) = plain_path(request.uri()) {
@@ -819,9 +827,8 @@ async fn answer(
     if websocket {
         scope.scheme = "ws".into();
         // axum reads the first of several headers.
-        let headers = request.headers_mut();
-        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        let upgrade = HeaderValue::from_static("Upgrade");
+        request.headers_mut().insert(header::CONNECTION, upgrade);
     }
     request.extensions_mut().insert(scope);
     let abandon = ctx::Abandon::new();
@@ -1637,6 +1644,7 @@ mod tests {
                 ],
                 401,
             ),
+            ("GET", ["Upgrade: h2c\r\n", UPGRADE, KEY], 426),
             // The last of two headers counts.
             (
                 "GET",
@@ -1660,7 +1668,7 @@ mod tests {
         // axum, which reads the first, opens it all the same.
         let mut stream = TcpStream::connect(running.address).await.unwrap();
         let text = format!(
-            "GET /v1/events/ws HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\nUpgrade: h2c\r\n{UPGRADE}{KEY}{VERSION}\r\n"
+            "GET /v1/events/ws HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n{UPGRADE}{KEY}{VERSION}\r\n"
         );
         stream.write_all(text.as_bytes()).await.unwrap();
         let mut answer = [0; 12];

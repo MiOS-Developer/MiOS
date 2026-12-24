@@ -1102,8 +1102,34 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         let guarded = guarded.clone();
         async move { parts(guarded.oneshot(request).await.unwrap()).await }
     };
-    // The unix socket opens a websocket only when a person's own Portal vouches for it, whatever the settings say.
-    let websocket = |is_unix_socket, tailnet| {
+    let (status, headers, body) = ask(None).await;
+    if mios_callers::may_use_tools((me, 0)).is_none() {
+        assert_eq!((status, body.as_str()), (503, mios_callers::refusal(503)));
+        // No settings on this machine say who may, so once more with those of this source tree.
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        assert_ne!(std::env::var("MIOS_TOML_ROOT").ok().as_deref(), Some(root));
+        let name = "auth::tests::an_admitted_account_keeps_its_own_mcp_sessions";
+        let again = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("MIOS_TOML_ROOT", root)
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&again.stdout);
+        assert!(told.contains(" 1 passed"), "{told}");
+        return;
+    }
+    assert_eq!((status, body), (200, format!("Some({me})")));
+    assert_eq!(headers["seen-without"], "desktop");
+    let sealed = latin1(&headers["mcp-session-id"]);
+    assert!(sealed.starts_with("s1.") && sealed.len() == 3 + 64);
+    let again = ask(Some(sealed.clone())).await;
+    assert_eq!((again.0, latin1(&again.1["mcp-session-id"])), (200, sealed));
+    assert_eq!(again.1["seen-without"], "nothing");
+    assert_eq!(ask(Some("s1".into())).await.0, 404);
+    // A websocket is let in from the network but not from the unix socket, unless a person's own Portal vouches for it.
+    for (is_unix_socket, tailnet, status) in
+        [(false, false, 200), (true, false, 403), (true, true, 200)]
+    {
         let request = axum::http::Request::get("/mcp")
             .header("connection", "Upgrade")
             .header("upgrade", "websocket")
@@ -1114,25 +1140,9 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
             })
             .body(Body::empty())
             .unwrap();
-        let guarded = guarded.clone();
-        async move { guarded.oneshot(request).await.unwrap().status() }
-    };
-    assert_eq!(websocket(true, false).await, 403);
-    assert_eq!(websocket(true, true).await, 200);
-    let (status, headers, body) = ask(None).await;
-    if mios_callers::may_use_tools((me, 0)).is_none() {
-        assert_eq!((status, body.as_str()), (503, mios_callers::refusal(503)));
-        return; // no settings on this machine say who may
+        let answer = guarded.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), status, "{is_unix_socket} {tailnet}");
     }
-    assert_eq!((status, body), (200, format!("Some({me})")));
-    assert_eq!(headers["seen-without"], "desktop");
-    let sealed = latin1(&headers["mcp-session-id"]);
-    assert!(sealed.starts_with("s1.") && sealed.len() == 3 + 64);
-    let again = ask(Some(sealed.clone())).await;
-    assert_eq!((again.0, latin1(&again.1["mcp-session-id"])), (200, sealed));
-    assert_eq!(again.1["seen-without"], "nothing");
-    assert_eq!(ask(Some("s1".into())).await.0, 404);
-    assert_eq!(websocket(false, false).await, 200);
 }
 
 /// `_url(text)` as (scheme, netloc, path, query, fragment) and its hostname, from the Python.
