@@ -935,7 +935,10 @@ mod tests {
         fs::create_dir(home.join("code-server")).unwrap();
         for (exists, want) in [
             (false, sorted(user.to_vec())),
-            (true, sorted([&user[..], &[global.clone()]].concat())),
+            (
+                true,
+                sorted([&user[..], std::slice::from_ref(&global)].concat()),
+            ),
         ] {
             if exists {
                 fs::create_dir(&global).unwrap();
