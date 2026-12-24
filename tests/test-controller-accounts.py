@@ -164,7 +164,9 @@ class UsbGuardAccounts(unittest.TestCase):
         self.assertIn("Devices=list,listen", wheel)
         self.assertNotIn("modify", wheel)
         self.assertFalse((ipc / "gaboo").exists())
-        self.assertEqual(stat.S_IMODE((ipc / "owneracct").stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((ipc / "owneracct").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((ipc / "root").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((ipc / ":wheel").stat().st_mode), 0o600)
         dropin = _read(USBGUARD_DROPIN)
         self.assertIn("ExecStartPre=/usr/libexec/mios/mios-usbguard --install-owner-ipc", dropin)
 

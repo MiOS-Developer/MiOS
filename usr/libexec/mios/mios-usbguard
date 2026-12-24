@@ -388,9 +388,10 @@ def install_owner_ipc() -> int:
     sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
     import mios_toml
 
-    mios_toml.write_atomic(os.path.join(ipc_dir, "root"), _OWNER_ACL, mode=0o640)
-    mios_toml.write_atomic(os.path.join(ipc_dir, owner), _OWNER_ACL, mode=0o640)
-    mios_toml.write_atomic(os.path.join(ipc_dir, ":wheel"), _WHEEL_ACL, mode=0o640)
+    # USBGuard refuses to start unless IPC ACL files are 0600.
+    mios_toml.write_atomic(os.path.join(ipc_dir, "root"), _OWNER_ACL, mode=0o600)
+    mios_toml.write_atomic(os.path.join(ipc_dir, owner), _OWNER_ACL, mode=0o600)
+    mios_toml.write_atomic(os.path.join(ipc_dir, ":wheel"), _WHEEL_ACL, mode=0o600)
     return 0
 
 
