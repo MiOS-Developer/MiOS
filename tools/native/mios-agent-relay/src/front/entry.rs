@@ -2,7 +2,7 @@
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
     agents, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, ledger, names,
-    proto, server, trust,
+    proto, release, server, trust,
 };
 use crate::obj;
 use mios_runtime::support::Json;
@@ -282,6 +282,7 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
     for (key, value) in row.get("env").map_or(&[][..], JsonExt::rows) {
         set_default(key, value.as_str().unwrap_or_default());
     }
+    release::stage_runtime(&cfg, row)?;
     let options = user_args
         .split(|arg| arg == "--")
         .next()
@@ -574,7 +575,8 @@ fn serve(words: &[&str]) -> Res<i32> {
     let asked = std::env::var("MIOS_MCP_HTTP").unwrap_or_default();
     let http = words.contains(&"--http")
         || matches!(asked.trim().to_lowercase().as_str(), "1" | "true" | "yes");
-    server::bind_workspace_stdio(http);
+    // Only the plain local command may find its head by process ancestry.
+    server::bind_workspace_stdio(http, !http && words.is_empty());
     let verified = verified_workspace();
     // Declared before the application, so the delivery child is stopped last.
     let _delivery = match verified.as_deref() {

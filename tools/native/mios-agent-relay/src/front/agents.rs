@@ -1,6 +1,8 @@
 // AI-hint: The `mios agents` command: installed clients, observation streams and snapshots, agent cards, and the monitor launch.
 // AI-related: usr/libexec/mios/mios-mcp-server
-use super::{boot, catalog, clients, common::*, federation, install, names, observe, relay};
+use super::{
+    boot, catalog, clients, common::*, federation, install, names, observe, relay, release,
+};
 use crate::{arr, obj};
 use mios_resolver::layers;
 use mios_runtime::support::{self, Json};
@@ -592,6 +594,7 @@ pub fn agent_cli_main(args: &[String]) -> Res<i32> {
             call(updater.args(fixed).args(flags), None)
         }
         ["--install"] => install::install_agent_clis().map(|()| 0),
+        ["--ensure-native-releases"] => release::ensure_releases(&cfg).map(|()| 0),
         ["--project-wrappers"] => clients::project_agent_wrappers(Some(&cfg)).map(|()| 0),
         ["--card", agent] => say(&agent_card(agent)?.pretty(2, false, true)).map(|()| 0),
         _ => fail(

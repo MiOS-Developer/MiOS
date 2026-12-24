@@ -1,7 +1,7 @@
 // AI-hint: Who is calling: the witnessed workspace head or worker behind this process, and native pane evidence.
 // AI-related: usr/lib/mios/mios_worker_launch.py
 use super::{
-    argv,
+    ancestry, argv,
     common::*,
     desk,
     ledger::{self, Ledger},
@@ -58,14 +58,19 @@ fn show(ui: &Json, pane: &str, format: &str) -> Res<String> {
 /// The caller's own pane binding (keys socket, pane, window, session, tmux).
 pub fn ambient() -> Res<Json> {
     let (pane, tmux) = (raw_env("TMUX_PANE"), raw_env("TMUX"));
-    let parts: Vec<&str> = tmux.rsplitn(3, ',').collect();
-    if parts.len() != 3 || !is_pane(&pane) {
-        return blocked("visible_workspace_required");
-    }
-    let ui = match desk::human_tmux_context(Some(parts[2]), Some(&pane))? {
-        Some(ui) if ui.s("pane") == pane => ui,
-        _ => return blocked("visible_workspace_required"),
+    let ui = if tmux.is_empty() && pane.is_empty() {
+        ancestry::head_context()
+    } else {
+        let parts: Vec<&str> = tmux.rsplitn(3, ',').collect();
+        if parts.len() != 3 || !is_pane(&pane) {
+            return blocked("visible_workspace_required");
+        }
+        desk::human_tmux_context(Some(parts[2]), Some(&pane))?.filter(|ui| ui.s("pane") == pane)
     };
+    let Some(ui) = ui else {
+        return blocked("visible_workspace_required");
+    };
+    let pane = ui.s("pane").to_owned();
     let own = i64::from(std::process::id());
     match show(&ui, &pane, "#{pane_pid}")?.parse() {
         Ok(pid) if ledger::descendant(own, pid) => Ok(ui),

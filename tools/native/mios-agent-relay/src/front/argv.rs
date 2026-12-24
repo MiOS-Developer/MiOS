@@ -292,6 +292,27 @@ fn spec(name: &str) -> Option<Spec> {
             headless_flags: "-p --prompt --target",
             ..NO_SPEC
         },
+        "grok" => Spec {
+            subcommands: "about agent agent-host ah automations bedrock clone cloud completions \
+                dashboard doctor du disk-usage env export generate-rule rule help inspect leader \
+                login logout mcp memory models persist plugin sessions setup team trace update \
+                usage version v whoami worker worktree wrap",
+            value_opts: "--add-dir --agent --agents --allow --allowedTools --allowed-tools --cwd \
+                --debug-file --deny --disallowedTools --disallowed-tools --fork --model -p --print \
+                --output-format --resume --worktree --worktree-ref --ref",
+            optional_value_opts: "--fork",
+            headless_flags: "-p --print",
+            ..NO_SPEC
+        },
+        "cursor-agent" => Spec {
+            subcommands: "login logout mcp status models help update",
+            value_opts: "--api-key --api-key-file -H --header -e --endpoint -p --print \
+                --output-format --mode --resume --model",
+            variadic_opts: "-H --header",
+            optional_value_opts: "--resume",
+            headless_flags: "-p --print",
+            ..NO_SPEC
+        },
         _ => return None,
     })
 }

@@ -121,7 +121,7 @@ pub fn human_tmux_context(socket: Option<&str>, pane: Option<&str>) -> Res<Optio
     let socket = given(socket, "MIOS_TMUX_UI_SOCKET");
     let pane = given(pane, "MIOS_TMUX_UI_PANE");
     if socket.is_empty() && pane.is_empty() {
-        return Ok(None);
+        return Ok(super::ancestry::head_context());
     }
     let data = policy()?;
     let keys = need(&data, "keybindings")?;

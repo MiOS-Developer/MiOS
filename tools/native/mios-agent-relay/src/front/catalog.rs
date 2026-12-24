@@ -958,7 +958,7 @@ mod tests {
                 .to_vec()
                 .to_json(),
                 "bind-http" => {
-                    crate::front::server::bind_workspace_stdio(true);
+                    crate::front::server::bind_workspace_stdio(true, false);
                     Json::Null
                 }
                 "confirm" => elicit_confirm_tools().to_json(),

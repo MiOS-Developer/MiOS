@@ -1,6 +1,7 @@
 // AI-hint: The MiOS MCP application: which tools each session sees and where every call goes.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
+    ancestry,
     bridge::for_request,
     catalog,
     common::*,
@@ -45,7 +46,7 @@ const TERMINAL_ROWS: &str = r#"[
      "description": "Target git branch; cloud agents must match branch_rule (e.g. cloud/<purpose>)."
     },
     "env_id": {"type": "string", "description": "Cloud environment ID (e.g. codex-cloud)."},
-    "repo": {"type": "string", "description": "owner/repo for cloud agents (jules, gh-agent-task)."},
+    "repo": {"type": "string", "description": "owner/repo for cloud agents with repository-scoped launches (gh-agent-task)."},
     "base": {"type": "string", "description": "Base branch for cloud execution (default: main)."},
     "agent_session": {"type": "string", "description": "Target subagent session identifier."},
     "task_id": {"type": "string", "description": "Target subagent task identifier."},
@@ -476,8 +477,10 @@ pub fn workspace_witness() -> Option<String> {
     bound.then(|| "workspace_head".into())
 }
 
-pub fn bind_workspace_stdio(http: bool) {
+/// PLAIN: the ordinary local command without arguments, whose head may be found by process ancestry.
+pub fn bind_workspace_stdio(http: bool, plain: bool) {
     set_verified_workspace(None);
+    ancestry::allow(plain && !http);
     if http {
         return;
     }
@@ -496,7 +499,7 @@ pub fn bind_workspace_stdio(http: bool) {
     let scoped = scopes
         .iter()
         .any(|scope| scope == "workspace_head" || scope == "workspace_worker");
-    if !scoped && env("TMUX_PANE").is_none() {
+    if !scoped && env("TMUX_PANE").is_none() && ancestry::head_context().is_none() {
         return;
     }
     let witness = workspace_witness();

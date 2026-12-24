@@ -28,27 +28,27 @@ pub fn is_opencode_v2_banner(version: &str) -> bool {
     )
 }
 
-fn near<T>(path: &Path, result: io::Result<T>) -> Res<T> {
+pub(super) fn near<T>(path: &Path, result: io::Result<T>) -> Res<T> {
     result.map_err(|error| Fail::Other(format!("{}: {error}", path.display())))
 }
-fn word<'a>(table: &'a Json, dotted: &str) -> Res<&'a str> {
+pub(super) fn word<'a>(table: &'a Json, dotted: &str) -> Res<&'a str> {
     need(table, dotted)?
         .as_str()
         .ok_or_else(|| Fail::Other(format!("[{dotted}] is not a string")))
 }
-fn lexists(path: &Path) -> bool {
+pub(super) fn lexists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
-fn set_mode(path: &Path, mode: u32) -> Res<()> {
+pub(super) fn set_mode(path: &Path, mode: u32) -> Res<()> {
     near(
         path,
         fs::set_permissions(path, Permissions::from_mode(mode)),
     )
 }
-fn json_file(path: &Path) -> Res<Json> {
+pub(super) fn json_file(path: &Path) -> Res<Json> {
     Ok(strict_json(&near(path, fs::read_to_string(path))?)?)
 }
-fn sha256(path: &Path) -> Res<String> {
+pub(super) fn sha256(path: &Path) -> Res<String> {
     let mut hash = Sha256::new();
     near(
         path,
@@ -57,7 +57,7 @@ fn sha256(path: &Path) -> Res<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 /// `subprocess.run(…, check=True)`: what it wrote to a piped stdout.
-fn run(cmd: &mut Command) -> Res<String> {
+pub(super) fn run(cmd: &mut Command) -> Res<String> {
     let words: Vec<String> = std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
         .map(|word| format!("'{}'", word.to_string_lossy()))
@@ -79,10 +79,13 @@ fn run(cmd: &mut Command) -> Res<String> {
 }
 /// A private directory, whatever the umask.
 fn scratch(prefix: &str) -> Res<tempfile::TempDir> {
+    scratch_in(&std::env::temp_dir(), prefix)
+}
+pub(super) fn scratch_in(parent: &Path, prefix: &str) -> Res<tempfile::TempDir> {
     Ok(tempfile::Builder::new()
         .prefix(prefix)
         .permissions(Permissions::from_mode(0o700))
-        .tempdir()?)
+        .tempdir_in(parent)?)
 }
 /// Save URL to DESTINATION; STALL seconds without data end it.
 fn fetch(url: &str, destination: &Path, stall: &str) -> Res<()> {
@@ -107,7 +110,7 @@ fn fetch(url: &str, destination: &Path, stall: &str) -> Res<()> {
     Ok(())
 }
 /// Verify a complete upstream payload before anything in it is used.
-fn download_agent_asset(url: &str, digest: &str, destination: &Path) -> Res<()> {
+pub(super) fn download_agent_asset(url: &str, digest: &str, destination: &Path) -> Res<()> {
     if !matches("[a-fA-F0-9]{64}", digest) {
         return fail("SSOT agent asset SHA-256 is missing or invalid");
     }
@@ -139,7 +142,7 @@ fn normpath(path: &str) -> String {
     }
 }
 /// Every link followed, missing parts kept, as `Path.resolve()` does.
-fn realpath(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn realpath(path: &Path) -> io::Result<PathBuf> {
     fn push(rest: &mut Vec<OsString>, path: &Path) {
         rest.extend(path.components().rev().map(|part| part.as_os_str().into()));
     }
@@ -445,7 +448,7 @@ fn open_tar(path: &Path) -> Res<File> {
         .stdout(plain.try_clone()?))?;
     Ok(plain)
 }
-fn extract_all(archive: &Path, root: &Path) -> Res<()> {
+pub(super) fn extract_all(archive: &Path, root: &Path) -> Res<()> {
     near(root, fs::create_dir(root))?;
     let (file, root) = (open_tar(archive)?, realpath(root)?);
     for member in tar_members(&file)? {
@@ -788,7 +791,7 @@ fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
     let mut cloud: Vec<(&str, &str)> = Vec::new();
     for row in tools
         .iter()
-        .filter(|row| row.s("kind") == "cloud" && row.has("package"))
+        .filter(|row| row.s("kind") == "cloud" && row.get("package").is_some_and(Json::truthy))
     {
         let package = word(row, "package")?;
         if !packages.contains(&package) {
@@ -814,6 +817,7 @@ fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
             .arg(package);
         attempt(package, run(&mut npm).map(drop));
     }
+    super::release::normalize_npm_owner(prefix)?;
     for (command, _) in cloud {
         let (real, link) = (prefix.join("npm/bin").join(command), links.join(command));
         if real.is_file() {
@@ -862,6 +866,11 @@ fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
     }
     if tools.iter().any(|row| row.s("name") == "zcode") {
         attempt("zcode", install_zcode(cfg));
+    }
+    for name in tools.iter().map(|row| row.s("name")) {
+        if cfg.get("native_assets").is_some_and(|rows| rows.has(name)) {
+            attempt(name, super::release::install_release(cfg, name));
+        }
     }
     let mut required: Vec<&str> = tools
         .iter()
@@ -1027,6 +1036,27 @@ fn copy2(from: &Path, to: &Path) -> Res<()> {
     near(to, File::open(to).and_then(|file| file.set_times(times)))
 }
 
+/// The packaged font once its digest holds; a refusal names the file and both digests.
+fn verified_font(source: &Path, font: &Json) -> Res<PathBuf> {
+    let archive = realpath(&source.join(word(font, "native_archive")?))?;
+    let refused = |why: String| {
+        fail(format!(
+            "MiOS terminal font asset checksum mismatch: path='{}'; {why}",
+            archive.display()
+        ))
+    };
+    if !archive.starts_with(source) {
+        return refused("outside source root".into());
+    }
+    let (expected, observed) = (word(font, "native_sha256")?, sha256(&archive)?);
+    if observed != expected {
+        return refused(format!(
+            "expected_sha256='{expected}'; observed_sha256={observed}"
+        ));
+    }
+    Ok(archive)
+}
+
 /// One offline payload installer for bootc, dev, service and agent images.
 ///
 /// Only the named binary member is taken, never archive paths, and the SSOT digest is verified before
@@ -1051,11 +1081,7 @@ pub fn install_native(source_root: &Path, target_root: &Path) -> Res<()> {
     if sha256(&archive)? != word(asset, "sha256")? {
         return fail("tmux-mcp asset checksum mismatch");
     }
-    let font_archive = realpath(&source.join(word(&font, "native_archive")?))?;
-    if !font_archive.starts_with(&source) || sha256(&font_archive)? != word(&font, "native_sha256")?
-    {
-        return fail("MiOS terminal font asset checksum mismatch");
-    }
+    let font_archive = verified_font(&source, &font)?;
     let wheels = realpath(&source.join(word(&config, "wheelhouse")?))?;
     if !wheels.starts_with(&source) || !wheels.is_dir() {
         return fail("MCP wheelhouse is missing or outside source root");
@@ -1324,6 +1350,8 @@ echo "py3 $*" >> "$LOG"; mkdir -p "$3/bin"
 for name in python uv; do printf '#!/bin/sh\necho "%s $* $UV_TOOL_BIN_DIR" >> "$LOG"\n' $name > "$3/bin/$name"; chmod 755 "$3/bin/$name"; done
 echo 'mkdir -p "$UV_TOOL_BIN_DIR"; cd "$UV_TOOL_BIN_DIR"; echo > aider; chmod 755 aider' >> "$3/bin/uv"
 X
+printf '#!/bin/sh\necho "chown $*" >> "$LOG"\n' > stub/chown
+printf '#!/bin/sh\necho rel 1.0\n' > www/rel
 chmod 755 stub/*
 sha() { sha256sum < "www/$1" | cut -d' ' -f1; }
 cat > cfg.json <<X
@@ -1333,7 +1361,11 @@ cat > cfg.json <<X
   {"name": "one-cloud", "kind": "cloud", "package": "@a/one"},
   {"name": "jules", "kind": "cloud", "package": "@g/jules", "launch_template": "jules new"},
   {"name": "gh", "kind": "cloud", "launch_template": "gh x"},
-  {"name": "aider", "kind": "python"}, {"name": "agy", "kind": "native"}, {"name": "zcode", "kind": "native"}],
+  {"name": "aider", "kind": "python"}, {"name": "agy", "kind": "native"}, {"name": "zcode", "kind": "native"},
+  {"name": "rel", "kind": "native"}, {"name": "gone", "kind": "native"}],
+ "native_assets": {"rel": {"version": "1.0", "format": "binary",
+   "x86_64": {"url": "$2/rel", "sha256": "$(sha rel)"}, "aarch64": {"url": "$2/rel", "sha256": "$(sha rel)"}},
+  "gone": {"version": "1.0", "format": "binary"}},
  "zcode": {"version": "3", "source_revision": "0123456789abcdef", "source_url": "$2/src", "source_sha256": "$(sha src)",
   "node_version": "9.1.0", "pnpm_version": "10.0.0",
   "node_assets": {"linux-x64": {"url": "$2/node", "sha256": "$(sha node)"}, "linux-arm64": {"url": "$2/node", "sha256": "$(sha node)"}}}}
@@ -1382,10 +1414,13 @@ X
         let cfg = json_file(&base.join("cfg.json")).unwrap();
         let links = base.join("links");
         let failed = install_into(&cfg, &links, &base.join("local")).unwrap();
-        assert_eq!(failed, ["bad"]);
+        assert_eq!(failed, ["bad", "gone"]);
         // A first install already gives its CLI an entry; one that brought none gets none.
         let entry = |name: &str| links.join(name).is_file();
-        assert_eq!(["zcode", "one", "aider"].map(entry), [true, false, true]);
+        assert_eq!(
+            ["zcode", "one", "aider", "rel"].map(entry),
+            [true, false, true, true]
+        );
         let zcode = base.join("pre fix/zcode");
         assert_eq!(fs::read_dir(zcode.join("versions")).unwrap().count(), 1);
         // Provenance that matches is reused without a build; any other refuses.
@@ -1434,6 +1469,24 @@ X
             (0o755, 1_000_000)
         );
         assert!(source.join("usr/share/mios/vendored/bundled").is_file());
+        // A changed font is refused with its path and both digests, one outside the tree before it is read.
+        let font = source.join("font.zip");
+        let (held, good) = (fs::read(&font).unwrap(), sha256(&font).unwrap());
+        fs::write(&font, "changed asset").unwrap();
+        let bad = sha256(&font).unwrap();
+        let head = format!("MiOS terminal font asset checksum mismatch: path='{at}/");
+        assert_eq!(
+            install_native(&source, &target).unwrap_err().to_string(),
+            format!("{head}src/font.zip'; expected_sha256='{good}'; observed_sha256={bad}")
+        );
+        fs::remove_file(&font).unwrap();
+        symlink("../gone.zip", &font).unwrap();
+        assert_eq!(
+            install_native(&source, &target).unwrap_err().to_string(),
+            format!("{head}gone.zip'; outside source root")
+        );
+        fs::remove_file(&font).unwrap();
+        fs::write(&font, held).unwrap();
         // Without a package list nothing is installed.
         let ssot = source.join("usr/share/mios/mios.toml");
         let whole = fs::read_to_string(&ssot).unwrap();
@@ -1511,6 +1564,7 @@ X
             "npm install --global --prefix B/pre fix/npm @a/one\n\
              npm install --global --prefix B/pre fix/npm bad\n\
              npm install --global --prefix B/pre fix/npm @g/jules\n\
+             chown -hR -P -- 0:0 B/pre fix/npm\n\
              py3 -m venv B/pre fix/uv\n\
              python -m pip install --no-cache-dir uv \n\
              uv tool install --python B/stub/py3 aider-chat B/pre fix/bin\n\
