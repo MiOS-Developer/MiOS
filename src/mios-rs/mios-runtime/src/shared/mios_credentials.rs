@@ -4164,7 +4164,7 @@ service.svc_user = "svc"
                     == 0
             )
         };
-        let dangling = |path: &Path| std::os::unix::fs::symlink("/nonexistent", path).unwrap();
+        let dangling = |path: &Path| std::os::unix::fs::symlink("missing", path).unwrap();
         let written = |bytes: &'static [u8]| move |path: &Path| fs::write(path, bytes).unwrap();
         type Case<'a> = (&'a dyn Fn(&Path), &'a str);
         let cases: [Case; 6] = [
