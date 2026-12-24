@@ -666,7 +666,13 @@ mod tests {
     use super::{fake::Does, *};
     use std::{fs, os::fd::AsFd, os::unix::process::CommandExt, path::PathBuf, process::Command};
 
-    const CHANGE: &str = "DELETE FROM portal_code WHERE code_hash = 'x' RETURNING login";
+    const QUESTION: &str = "SELECT 1";
+    const USE_A_CODE: &str = "DELETE FROM portal_code WHERE code_hash = 'x' RETURNING login";
+    const CHANGES: [&str; 3] = [
+        USE_A_CODE,
+        "INSERT INTO portal_session VALUES ('x')",
+        "DELETE FROM portal_session WHERE id = 'x'",
+    ];
 
     /// Servers a, b, ... that behave like this and answer with their name.
     async fn servers(all: &[&[Does]]) -> (Arc<App>, Vec<fake::Server>) {
@@ -677,95 +683,95 @@ mod tests {
         (fake::app(&made.iter().collect::<Vec<_>>()), made)
     }
 
-    async fn asked(app: &Arc<App>, sql: &str) -> Option<String> {
-        let rows = ask(app, sql, None).await?;
-        Some(rows[0]["from"].as_str().unwrap().into())
+    /// Who answers, or "-".
+    async fn asked(app: &Arc<App>, sql: &str) -> String {
+        let rows = ask(app, sql, None).await;
+        rows.map_or("-".into(), |rows| rows[0]["from"].as_str().unwrap().into())
     }
 
-    #[tokio::test]
-    async fn an_answer_is_read_first_and_saved_after() {
-        let (app, made) = servers(&[&[Does::SayYes]]).await;
-        for _ in 0..2 {
-            assert_eq!(asked(&app, "SELECT 1").await.as_deref(), Some("a"));
-            let said = std::mem::take(&mut *held(&made[0].asked));
-            assert_eq!(said, ["BEGIN READ ONLY", "SELECT 1", SAVE, "COMMIT"]);
+    /// Who answers this change, who saved it (named once for each time) and who was asked anything.
+    async fn changed(all: &[&[Does]], sql: &str, free: bool) -> String {
+        let (app, made) = servers(all).await;
+        if free {
+            let link = connect(&app, &made[0].url).await.ok().unwrap();
+            held(&app.part::<Links>().free).insert(made[0].url.clone(), vec![link]);
         }
-        assert_eq!(asked(&app, CHANGE).await.as_deref(), Some("a"));
-        assert_eq!(held(&made[0].asked)[0], "BEGIN");
-        // The free connection was used each time.
-        assert_eq!(held(&app.part::<Links>().free)[&made[0].url].len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_server_that_cannot_save_is_never_a_yes_and_the_other_one_is_asked() {
-        for does in [
-            Does::CannotSave,
-            Does::WarnAboutTheSave,
-            Does::NeverAnswerTheSave,
-            Does::HaveEnded,
-            Does::NotGreet,
-        ] {
-            let (alone, _made) = servers(&[&[does]]).await;
-            assert_eq!(asked(&alone, "SELECT 1").await, None, "{does:?}");
-            let (app, _made) = servers(&[&[does], &[Does::SayYes]]).await;
-            if asked(&app, "SELECT 1").await.is_none() {
-                assert_eq!(
-                    asked(&app, "SELECT 1").await.as_deref(),
-                    Some("b"),
-                    "{does:?}"
-                );
-            }
+        let answer = asked(&app, sql).await;
+        for one in &made {
+            assert!(held(&one.saved).iter().all(|saved| saved == sql), "{sql}");
         }
+        let who = |times: fn(&fake::Server) -> usize| {
+            let names = ["a", "b"].iter().zip(&made);
+            let names: String = names.map(|(name, one)| name.repeat(times(one))).collect();
+            Some(names)
+                .filter(|names| !names.is_empty())
+                .unwrap_or("-".into())
+        };
+        let saved = who(|one| held(&one.saved).len());
+        let told = who(|one| usize::from(!held(&one.asked).is_empty()));
+        format!("{answer} {saved} {told}")
     }
 
     #[tokio::test]
-    async fn one_time_limit_covers_all_servers() {
-        for does in [Does::NeverAnswerTheSave, Does::NotGreet] {
+    async fn only_a_saved_answer_counts_and_a_change_is_never_repeated() {
+        use Does::*;
+        // Server a does this. A question to it alone; to it and b, twice; a change to both; a change over a's free
+        // connection when a new one to it works.
+        let table = [
+            (SayYes, "a", "a a", "a a a", "a a a"),
+            (CannotSave, "-", "b b", "b b ab", "a a a"),
+            (HaveEnded, "-", "b b", "b b ab", "a a a"),
+            (WarnAboutTheSave, "-", "b b", "- a a", "- a a"),
+            (LoseTheAnswer, "-", "b b", "- a a", "- a a"),
+            (NeverAnswerTheSave, "-", "- b", "- - a", "- - a"),
+            (NotGreet, "-", "- b", "- - -", ""),
+        ];
+        let rows = table.map(|(does, alone, both, change, free)| async move {
+            let (app, _made) = servers(&[&[does]]).await;
+            assert_eq!(asked(&app, QUESTION).await, alone, "{does:?}");
+            let (app, _made) = servers(&[&[does], &[SayYes]]).await;
+            let twice = [asked(&app, QUESTION).await, asked(&app, QUESTION).await];
+            assert_eq!(twice.join(" "), both, "{does:?}, then b");
+            let changes = CHANGES.map(|sql| async move {
+                let got = changed(&[&[does, SayYes], &[SayYes]], sql, false).await;
+                assert_eq!(got, change, "{does:?}: {sql}");
+                if !free.is_empty() {
+                    let got = changed(&[&[does, SayYes]], sql, true).await;
+                    assert_eq!(got, free, "{does:?} on a free connection: {sql}");
+                }
+            });
+            futures_util::future::join_all(changes).await;
+        });
+        futures_util::future::join_all(rows).await;
+
+        for does in [NeverAnswerTheSave, NotGreet] {
             let (app, _made) = servers(&[&[does], &[does], &[does]]).await;
             let began = Instant::now();
-            assert_eq!(asked(&app, "SELECT 1").await, None);
-            assert!(began.elapsed() < TIMEOUT + Duration::from_millis(500));
+            assert_eq!(asked(&app, QUESTION).await, "-");
+            let took = began.elapsed();
+            let limit = TIMEOUT + Duration::from_millis(500);
+            assert!(took < limit, "one for all servers: {does:?}, {took:?}");
         }
-    }
 
-    #[tokio::test]
-    async fn a_change_whose_answer_is_lost_is_not_repeated() {
-        for does in [Does::LoseTheAnswer, Does::WarnAboutTheSave] {
-            let (app, made) = servers(&[&[does, Does::SayYes], &[Does::SayYes]]).await;
-            assert_eq!(asked(&app, CHANGE).await, None);
-            assert_eq!(*held(&made[0].saved), [CHANGE]);
-            assert!(held(&made[1].asked).is_empty());
-            // A question changes nothing, so it is asked again.
-            let (app, _made) = servers(&[&[does], &[Does::SayYes]]).await;
-            assert_eq!(asked(&app, "SELECT 1").await.as_deref(), Some("b"));
+        // Read first, saved after, and always over the one free connection.
+        let (app, made) = servers(&[&[SayYes]]).await;
+        let read = (QUESTION, "BEGIN READ ONLY");
+        for (sql, begin) in [read, read, (USE_A_CODE, "BEGIN")] {
+            assert_eq!(asked(&app, sql).await, "a");
+            let said = std::mem::take(&mut *held(&made[0].asked));
+            assert_eq!(said, [begin, sql, SAVE, "COMMIT"]);
         }
-        // A server that saved nothing does not stop the next one.
-        let (app, made) = servers(&[&[Does::CannotSave], &[Does::SayYes]]).await;
-        assert_eq!(asked(&app, CHANGE).await.as_deref(), Some("b"));
-        assert!(held(&made[0].saved).is_empty());
-    }
+        assert_eq!(held(&app.part::<Links>().free)[&made[0].url].len(), 1);
 
-    #[tokio::test]
-    async fn a_free_connection_that_ended_is_replaced() {
-        let (app, made) = servers(&[&[Does::HaveEnded, Does::SayYes]]).await;
-        let url = &made[0].url;
-        let link = connect(&app, url).await.ok().unwrap();
-        held(&app.part::<Links>().free).insert(url.clone(), vec![link]);
-        assert_eq!(asked(&app, CHANGE).await.as_deref(), Some("a"));
-        assert_eq!(*held(&made[0].saved), [CHANGE]);
-    }
-
-    #[tokio::test]
-    async fn a_caller_that_stops_waiting_does_not_interrupt_the_save() {
-        let (app, made) = servers(&[&[Does::SayYes]]).await;
-        assert!(futures_util::FutureExt::now_or_never(ask(&app, CHANGE, None)).is_none());
-        tokio::time::timeout(TIMEOUT, async {
+        // A caller that stops waiting does not interrupt the save.
+        let (app, made) = servers(&[&[SayYes]]).await;
+        assert!(futures_util::FutureExt::now_or_never(ask(&app, USE_A_CODE, None)).is_none());
+        let saved = async {
             while held(&made[0].saved).is_empty() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        })
-        .await
-        .unwrap();
+        };
+        tokio::time::timeout(TIMEOUT, saved).await.unwrap();
     }
 
     fn run(command: &mut Command) -> String {
@@ -814,86 +820,6 @@ mod tests {
 
     fn hand_over(app: &Arc<App>, key: &Path) {
         take_key(app, fs::File::open(key).unwrap().as_fd()).unwrap();
-    }
-
-    #[test]
-    fn only_the_machines_own_certificates_are_accepted() {
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path();
-        for name in ["one", "two", "three"] {
-            certificate(folder, name);
-        }
-        bad_certificates(folder);
-        let read = |name: &str| CertificateDer::from_pem_file(folder.join(name)).unwrap();
-        let known = ["one.crt", "two.crt", "expired.crt"].map(read).to_vec();
-        let machines = Machines::new(known, cryptography()).unwrap();
-        let check = |file: &str, name: &'static str, now: UnixTime| {
-            let name = ServerName::try_from(name).unwrap();
-            let done = machines.verify_server_cert(&read(file), &[], &name, &[], now);
-            done.map(drop).map_err(|why| match why {
-                rustls::Error::InvalidCertificate(why) => why,
-                other => panic!("{other}"),
-            })
-        };
-        let now = UnixTime::now();
-        check("two.crt", "two", now).unwrap();
-        for file in ["three.crt", "forged.crt"] {
-            let name = if file == "forged.crt" { "two" } else { "three" };
-            assert_eq!(
-                check(file, name, now),
-                Err(CertificateError::UnknownIssuer),
-                "{file}"
-            );
-        }
-        let wrong = check("one.crt", "two", now).unwrap_err();
-        assert!(matches!(
-            wrong,
-            CertificateError::NotValidForNameContext { .. }
-        ));
-        check("expired.crt", "two", now).unwrap_err();
-        let later = UnixTime::since_unix_epoch(Duration::from_secs(now.as_secs() + 3651 * 86400));
-        let old = check("two.crt", "two", later).unwrap_err();
-        assert!(matches!(old, CertificateError::ExpiredContext { .. }));
-        assert!(Machines::new(Vec::new(), cryptography()).is_err());
-    }
-
-    #[tokio::test]
-    async fn no_login_travels_without_tls() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path();
-        certificate(folder, "one");
-        certificate(folder, "two");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut wish = [0; 8];
-            socket.read_exact(&mut wish).await.unwrap();
-            socket.write_all(b"N").await.unwrap();
-            let mut more = Vec::new();
-            let _ = socket.read_to_end(&mut more).await;
-            more
-        });
-        let text = format!(
-            "host=one hostaddr=127.0.0.1 port={port} dbname=login user=one sslmode=verify-full sslcert={0}/one.crt sslrootcert={0}/one.crt",
-            folder.display()
-        );
-        let app = App::for_test("", &[]);
-        let refused = |text: String| {
-            let app = app.clone();
-            async move { connect(&app, &text).await.err().unwrap() }
-        };
-        assert!(refused(text.clone()).await.contains("not handed over"));
-        hand_over(&app, &folder.join("two.key"));
-        assert!(refused(text.clone()).await.contains("does not fit"));
-        hand_over(&app, &folder.join("one.key"));
-        for less in ["require", "prefer", "disable", "verify-ca"] {
-            let why = refused(text.replace("verify-full", less)).await;
-            assert!(why.contains("never travels"), "{less}");
-        }
-        assert!(refused(text).await.contains("both sides"));
-        assert!(server.await.unwrap().is_empty());
     }
 
     /// A PostgreSQL server of the machine `name`, with the settings a machine's login database has.
@@ -1044,11 +970,9 @@ mod tests {
                            client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
         let who = || async { ask(&app, WHO, None).await.map(|rows| rows[0].clone()) };
         let first = who().await.unwrap();
-        assert_eq!(first["server"], "127.0.0.1");
-        assert_eq!(
-            (&first["version"], &first["client_dn"]),
-            (&json!("TLSv1.3"), &json!("/CN=one"))
-        );
+        let link = &first["link"];
+        let want = json!({ "server": "127.0.0.1", "link": link, "version": "TLSv1.3", "client_dn": "/CN=one" });
+        assert_eq!(first, want);
         assert_eq!(
             who().await.unwrap(),
             first,
@@ -1078,19 +1002,20 @@ mod tests {
         join(folder, &all, "machines");
         assert_eq!(who().await.unwrap()["server"], "127.0.0.2");
 
-        let good = || async { connect(&app, &to_two).await.is_ok() };
-        assert!(good().await);
+        // A wrong authority, a wrong name, and a machine that the server does not know.
         join(folder, &["one.crt", "three.crt"], "others");
-        let wrong_ca = to_two.replace("/machines", "/others");
-        assert!(connect(&app, &wrong_ca).await.is_err());
-        let wrong_name = to_two.replace("host=two", "host=three");
-        assert!(connect(&app, &wrong_name).await.is_err());
-
-        // The server refuses a machine it does not know.
-        hand_over(&app, &folder.join("stranger.key"));
-        let stranger = to_two.replace("/crt", "/stranger.crt");
-        assert!(connect(&app, &stranger).await.is_err());
-        hand_over(&app, &folder.join("one.key"));
+        let good = || async { connect(&app, &to_two).await.is_ok() };
+        for (key, right, wrong) in [
+            ("one.key", "/machines", "/others"),
+            ("one.key", "host=two", "host=three"),
+            ("stranger.key", "/crt", "/stranger.crt"),
+        ] {
+            assert!(good().await, "before {wrong}");
+            hand_over(&app, &folder.join(key));
+            let text = to_two.replace(right, wrong);
+            assert!(connect(&app, &text).await.is_err(), "{wrong}");
+            hand_over(&app, &folder.join("one.key"));
+        }
         assert!(good().await);
 
         bad_certificates(folder);
@@ -1099,8 +1024,7 @@ mod tests {
             two.start(crt);
             assert!(!good().await, "{crt:?}");
         }
-        let plain = "host=127.0.0.2 dbname=login user=one";
-        let plain = format!("{plain} port={port}");
+        let plain = format!("host=127.0.0.2 dbname=login user=one port={port}");
         assert!(
             connect(&app, &plain).await.is_ok(),
             "it answers without TLS"
@@ -1109,11 +1033,28 @@ mod tests {
         assert!(good().await);
     }
 
-    #[test]
-    fn only_the_files_root_writes_name_the_servers() {
+    /// The connection texts of machine `one` for "name address port, ...".
+    fn texts(machines: &str) -> Vec<String> {
+        let text = |machine: &str| {
+            match machine.split(' ').collect::<Vec<_>>()[..] {
+            [name, address, port] => format!(
+                "host={name} hostaddr={address} port={port} dbname=login user=one sslmode=verify-full \
+                 sslcert={0}/crt sslrootcert={0}/machines",
+                mios_db_login::SHARED
+            ),
+            _ => machine.into(),
+        }
+        };
+        let machines = machines.split(", ").filter(|machine| !machine.is_empty());
+        machines.map(text).collect()
+    }
+
+    #[tokio::test]
+    async fn only_roots_files_and_the_machines_own_certificates_are_trusted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let folder = tempfile::tempdir().unwrap();
-        let path = |name: &str| folder.path().join(name);
-        let write = |name: &str, text: &str| std::fs::write(path(name), text).unwrap();
+        let folder = folder.path();
+        let path = |name: &str| folder.join(name);
         let tiers = TierDirs {
             vendor: path("vendor"),
             vendor_d: path("vendor.d"),
@@ -1123,49 +1064,120 @@ mod tests {
             user_d: path("user.d"),
         };
         let used = path("used");
-        write(
-            "vendor",
-            "[ports.categories.data]\nbase = 8600\nstride = 5\nmembers = ['other', 'login_db']\n\
-             [shared_login]\nmachine = ''\nmachines = {}\n",
-        );
-        for (tier, name) in [("host", "two"), ("user", "evil")] {
-            write(
-                tier,
-                &format!("[shared_login]\nmachine = 'one'\nmachines = {{ one = '192.0.2.1', {name} = '192.0.2.2' }}\n"),
+        let categories =
+            "ports.categories.data = { base = 8600, stride = 5, members = ['other', 'login_db'] }";
+        let shipped =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+        let shipped = fs::read_to_string(shipped).unwrap();
+        let of_one = |machines: &str| {
+            format!("[shared_login]\nmachine = 'one'\nmachines = {{ {machines} }}\n")
+        };
+        let both = of_one("one = '192.0.2.1', two = '192.0.2.2'");
+        let turned = of_one("two = '192.0.2.2', one = '192.0.2.1'");
+        fs::write(
+            path("user"),
+            of_one("one = '192.0.2.1', evil = '192.0.2.2'"),
+        )
+        .unwrap();
+        let (port, broken) = ("ports.login_db = 5", "broken = [");
+        let none = "[shared_login]\nmachines = {}\n";
+        let shared = "one 127.0.0.1 8605, two 192.0.2.2 8605";
+        let in_order = "two 192.0.2.2 5, one 127.0.0.1 5";
+        let by_default = "one 127.0.0.1 8610, two 192.0.2.2 8610";
+        // One after the other: the machine remembers whether it shared its logins.
+        for (case, vendor, host, want) in [
+            ("a category", categories, &*both, shared),
+            ("its own logins stay out", categories, broken, UNKNOWN),
+            ("a plain port", port, &turned, in_order),
+            ("as shipped", &shipped, &both, by_default),
+            ("nothing", port, "", ""),
+            ("nobody is locked out", port, broken, ""),
+            ("no machines", &shipped, none, ""),
+        ] {
+            fs::write(path("vendor"), vendor).unwrap();
+            fs::write(path("host"), host).unwrap();
+            let want = texts(want);
+            let servers = configured(&tiers, &used);
+            assert_eq!(
+                (&servers, used.exists()),
+                (&want, !want.is_empty()),
+                "{case}"
             );
+            let app = App::for_test("", &[]);
+            let servers = servers.into();
+            app.preset(SharedLogin { servers });
+            assert_eq!(enabled(&app), !want.is_empty(), "{case}");
+            if want == [UNKNOWN] {
+                assert_eq!(ask(&app, QUESTION, None).await, None, "{case}");
+            }
         }
-        let shared = configured(&tiers, &used);
-        let start: Vec<_> = shared
-            .iter()
-            .map(|s| s.split(" dbname").next().unwrap())
-            .collect();
-        assert_eq!(
-            start,
-            [
-                "host=one hostaddr=127.0.0.1 port=8605",
-                "host=two hostaddr=192.0.2.2 port=8605"
-            ]
-        );
-        assert!(shared
-            .iter()
-            .all(|s| s.contains("user=one sslmode=verify-full")));
-        assert!(used.exists());
-        // A broken file does not bring the machine's own logins back.
-        write("host", "broken = [");
-        assert_eq!(configured(&tiers, &used), [UNKNOWN]);
-        // Without categories the plain port counts, and the machines keep the order of the file.
-        write("vendor", "ports = { login_db = 5 }");
-        write(
-            "host",
-            "[shared_login]\nmachine = 'one'\nmachines = { two = '192.0.2.2', one = '192.0.2.1' }\n",
-        );
-        let shared = configured(&tiers, &used);
-        assert!(shared[0].starts_with("host=two hostaddr=192.0.2.2 port=5 "));
-        assert!(shared[1].starts_with("host=one hostaddr=127.0.0.1 port=5 "));
-        write("host", "");
-        assert!(configured(&tiers, &used).is_empty() && !used.exists());
-        // Nor does it lock anyone out of a machine that does not share its logins.
-        write("host", "broken = [");
-        assert!(configured(&tiers, &used).is_empty());
+
+        for name in ["one", "two", "three"] {
+            certificate(folder, name);
+        }
+        bad_certificates(folder);
+        let read = |name: &str| CertificateDer::from_pem_file(path(name)).unwrap();
+        let known = ["one.crt", "two.crt", "expired.crt"].map(read).to_vec();
+        let machines = Machines::new(known, cryptography()).unwrap();
+        for (file, name, days, want) in [
+            ("two.crt", "two", 0, "accepted"),
+            ("three.crt", "three", 0, "UnknownIssuer"),
+            ("forged.crt", "two", 0, "UnknownIssuer"),
+            ("one.crt", "two", 0, "NotValidForNameContext"),
+            ("expired.crt", "two", 0, "Expired"),
+            ("two.crt", "two", 3651, "ExpiredContext"),
+        ] {
+            let name = ServerName::try_from(name).unwrap();
+            let now = UnixTime::now().as_secs() + days * 86400;
+            let now = UnixTime::since_unix_epoch(Duration::from_secs(now));
+            let got = match machines.verify_server_cert(&read(file), &[], &name, &[], now) {
+                Ok(_) => "accepted".into(),
+                Err(rustls::Error::InvalidCertificate(why)) => format!("{why:?}"),
+                Err(other) => panic!("{file}: {other}"),
+            };
+            let got = got.split(' ').next();
+            assert_eq!(got, Some(want), "{file}, in {days} days");
+        }
+        let nobody = Machines::new(Vec::new(), cryptography()).err();
+        assert_eq!(nobody, Some("no machine's certificate is known"));
+
+        // No login travels without TLS: to a server that has none, nothing more is sent.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut wish = [0; 8];
+            socket.read_exact(&mut wish).await.unwrap();
+            socket.write_all(b"N").await.unwrap();
+            let mut more = Vec::new();
+            let _ = socket.read_to_end(&mut more).await;
+            more
+        });
+        let app = App::for_test("", &[]);
+        let checked = "verify-full";
+        let missing = "this machine's key was not handed over";
+        let other = "this machine's key does not fit its certificate";
+        let unchecked = "a login never travels without TLS that checks the server";
+        let refused = "no connection that both sides accept";
+        for (key, mode, want) in [
+            ("", checked, missing),
+            ("two.key", checked, other),
+            ("one.key", "require", unchecked),
+            ("one.key", "prefer", unchecked),
+            ("one.key", "disable", unchecked),
+            ("one.key", "verify-ca", unchecked),
+            ("one.key", checked, refused),
+        ] {
+            if !key.is_empty() {
+                hand_over(&app, &path(key));
+            }
+            let text = format!(
+                "host=one hostaddr=127.0.0.1 port={port} dbname=login user=one sslmode={mode} \
+                 sslcert={0}/one.crt sslrootcert={0}/one.crt",
+                folder.display()
+            );
+            assert_eq!(connect(&app, &text).await.err(), Some(want), "{key} {mode}");
+        }
+        assert!(server.await.unwrap().is_empty());
     }
 }
