@@ -487,19 +487,25 @@ pub fn loads_unchanged(bytes: &[u8]) -> Option<Value> {
     (!words.any(|word| rounded(word.as_str()))).then_some(value)
 }
 
-/// `loads` for a document whose numbers may be ids: a whole number beyond i64 becomes the text of its digits, where
-/// `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
+/// `loads` for a document whose numbers may be ids: a whole number that a `Value` cannot hold becomes the text of its
+/// digits, where `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
 pub fn loads_ids(text: &str) -> Result<Value, String> {
     static TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#""(?:[^"\\]|\\.)*"|[-+.0-9eE]+"#).expect("a fixed pattern")
     });
     // First as written: a number in a place where only text may stand has to stay an error.
     let plain = loads(text)?;
+    // Only serde_json reads up to u64::MAX; what it refuses goes to a reader that rounds there.
+    let mut wide = None;
+    let mut wide = || *wide.get_or_insert_with(|| serde_json::from_str::<Value>(text).is_ok());
     let (mut quoted, mut done) = (String::new(), 0);
     for token in TOKEN.find_iter(text) {
         let digits = token.as_str().strip_prefix('-').unwrap_or(token.as_str());
         let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-        if !whole || token.as_str().parse::<i64>().is_ok() {
+        if !whole
+            || token.as_str().parse::<i64>().is_ok()
+            || (token.as_str().parse::<u64>().is_ok() && wide())
+        {
             continue;
         }
         if digits.len() > 4300 {
@@ -676,6 +682,10 @@ mod tests {
             (
                 "[-9223372036854775809,-9223372036854775808, 9223372036854775807]",
                 json!(["-9223372036854775809", i64::MIN, i64::MAX]),
+            ),
+            (
+                "[18446744073709551615, 18446744073709551616]",
+                json!([u64::MAX, "18446744073709551616"]),
             ),
             // `loads` rounds this one because of its neighbour.
             (
