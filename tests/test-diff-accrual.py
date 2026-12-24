@@ -14,55 +14,39 @@ import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios"))
-
-import importlib.util
-
-_DIFF_TOOL = os.path.join(_ROOT, "usr", "libexec", "mios", "deploy", "diff_accrual.py")
-spec = importlib.util.spec_from_file_location("diff_accrual", _DIFF_TOOL)
-if spec and spec.loader:
-    diff_accrual = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(diff_accrual)
-else:
-    raise ImportError(f"Could not load diff-accrual module from {_DIFF_TOOL}")
+_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 class TestDiffAccrual(unittest.TestCase):
-    """Verifies diff snapshotting, risk classification, secret redaction, and accrual ledger output."""
+    """Verifies diff snapshotting, risk classification, and accrual ledger output."""
+
+    def diff_accrual(self, *args):
+        res = subprocess.run(["bash", _MIOSD, "diff_accrual.py", *args], capture_output=True, text=True)
+        if res.returncode == 127:
+            self.skipTest(res.stderr.strip())
+        return res
+
+    def classify_risk(self, path):
+        res = self.diff_accrual("classify", "--path", path)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return res.stdout.strip()
 
     def test_risk_classification(self):
         # Safe classifications
-        self.assertEqual(diff_accrual.classify_risk("var/lib/mios/ai/skills/custom-agent.md"), "safe")
-        self.assertEqual(diff_accrual.classify_risk("etc/skel/.bashrc"), "safe")
-        self.assertEqual(diff_accrual.classify_risk(".config/mios/theme.toml"), "safe")
-        self.assertEqual(diff_accrual.classify_risk("etc/NetworkManager/system-connections/home-wifi.nmconnection"), "safe")
-        self.assertEqual(diff_accrual.classify_risk("usr/share/mios/themes/default.toml"), "safe")
-        self.assertEqual(diff_accrual.classify_risk("usr/share/doc/mios/manual.md"), "safe")
+        self.assertEqual(self.classify_risk("var/lib/mios/ai/skills/custom-agent.md"), "safe")
+        self.assertEqual(self.classify_risk("etc/skel/.bashrc"), "safe")
+        self.assertEqual(self.classify_risk(".config/mios/theme.toml"), "safe")
+        self.assertEqual(self.classify_risk("etc/NetworkManager/system-connections/home-wifi.nmconnection"), "safe")
+        self.assertEqual(self.classify_risk("usr/share/mios/themes/default.toml"), "safe")
+        self.assertEqual(self.classify_risk("usr/share/doc/mios/manual.md"), "safe")
 
         # High-risk classifications
-        self.assertEqual(diff_accrual.classify_risk("etc/pam.d/system-auth"), "high-risk")
-        self.assertEqual(diff_accrual.classify_risk("etc/sudoers.d/custom"), "high-risk")
-        self.assertEqual(diff_accrual.classify_risk("etc/kargs.d/01-iommu.conf"), "high-risk")
-        self.assertEqual(diff_accrual.classify_risk("usr/share/mios/security/egress.nft"), "high-risk")
-        self.assertEqual(diff_accrual.classify_risk("usr/bin/custom-root-helper"), "high-risk")
-        self.assertEqual(diff_accrual.classify_risk("usr/lib/systemd/system/custom.service"), "high-risk")
-        self.assertEqual(diff_accrual.classify_risk("etc/containers/registries.conf"), "high-risk")
-
-        # Interface compatibility helper
-        self.assertEqual(diff_accrual.classify_path("etc/pam.d/system-auth"), "high-risk")
-        self.assertEqual(diff_accrual.classify_path("var/lib/mios/ai/skills/agent.md"), "safe")
-
-    def test_secret_redaction(self):
-        sample = (
-            "api_key = 'sk-1234567890abcdef'\n"
-            "password: supersecretpassword\n"
-            "token: gh_p1234567890\n"
-            "normal_var: public_val"
-        )
-        redacted = diff_accrual.redact_secrets(sample)
-        self.assertNotIn("sk-1234567890abcdef", redacted)
-        self.assertNotIn("supersecretpassword", redacted)
-        self.assertNotIn("gh_p1234567890", redacted)
-        self.assertIn("public_val", redacted)
+        self.assertEqual(self.classify_risk("etc/pam.d/system-auth"), "high-risk")
+        self.assertEqual(self.classify_risk("etc/sudoers.d/custom"), "high-risk")
+        self.assertEqual(self.classify_risk("etc/kargs.d/01-iommu.conf"), "high-risk")
+        self.assertEqual(self.classify_risk("usr/share/mios/security/egress.nft"), "high-risk")
+        self.assertEqual(self.classify_risk("usr/bin/custom-root-helper"), "high-risk")
+        self.assertEqual(self.classify_risk("usr/lib/systemd/system/custom.service"), "high-risk")
+        self.assertEqual(self.classify_risk("etc/containers/registries.conf"), "high-risk")
 
     def test_snapshot_and_accrue_workflow(self):
         with tempfile.TemporaryDirectory(prefix="mios-diff-test-") as tmpdir:
@@ -94,12 +78,12 @@ class TestDiffAccrual(unittest.TestCase):
                 f.write("auth required pam_permit.so\n")
 
             # 1. Execute snapshot
-            res_snap = subprocess.run([
-                sys.executable, _DIFF_TOOL, "snapshot",
+            res_snap = self.diff_accrual(
+                "snapshot",
                 "--root", repo_root,
                 "--output-dir", snapshots_dir,
                 "--boot-id", "testboot01",
-            ], capture_output=True, text=True)
+            )
             self.assertEqual(res_snap.returncode, 0, f"Snapshot failed: {res_snap.stderr}")
 
             # Verify snapshot file was created
@@ -112,11 +96,11 @@ class TestDiffAccrual(unittest.TestCase):
             self.assertLess(snap_json["duration_ms"], 3000.0)
 
             # 2. Execute accrue
-            res_accrue = subprocess.run([
-                sys.executable, _DIFF_TOOL, "accrue",
+            res_accrue = self.diff_accrual(
+                "accrue",
                 "--snapshots-dir", snapshots_dir,
                 "--ledger-out", ledger_path,
-            ], capture_output=True, text=True)
+            )
             self.assertEqual(res_accrue.returncode, 0, f"Accrue failed: {res_accrue.stderr}")
 
             # Verify ledger

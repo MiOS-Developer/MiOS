@@ -628,7 +628,7 @@ class tpb_TestRustLookups(unittest.TestCase):
         self.assertEqual(found, {"consumer"})
 
 class tpb_TestPythonLookups(unittest.TestCase):
-    # The shape mios-tailscale-sync reads [ports].agent_share with.
+    # A [ports] lookup chained in one expression, as a Python program reads a port.
     CHAIN = '    "port": (base.get("ports") or {}).get("agent_share"),\n'
 
     def test_a_chained_lookup_in_a_program_counts(self):

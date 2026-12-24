@@ -56,7 +56,7 @@ fn shell_plan(config: &toml::Value) -> Result<ShellPlan, String> {
     Ok((argv, environment))
 }
 
-fn main() {
+pub fn main() {
     let (argv, environment) = mios_resolver::resolve_merged(None, false)
         .map_err(|_| "native configuration resolution failed".to_owned())
         .and_then(|config| shell_plan(&config))

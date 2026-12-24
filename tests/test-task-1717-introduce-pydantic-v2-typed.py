@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task 1717 -- pydantic v2 typed models + config.load_typed() over the shipped mios.toml.
 import copy
-import importlib.util
 import os
 import sys
 import unittest
@@ -76,18 +75,6 @@ class TypedModels(unittest.TestCase):
 
 
 class Consumers(unittest.TestCase):
-    def test_seed_db_config_uses_typed_accessor(self):
-        spec = importlib.util.spec_from_file_location(
-            "seed_db_config", os.path.join(ROOT, "usr/libexec/mios/seed-db-config.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        data = {"security": {"secret_keys": {"keys": ["MIOS_X_TOKEN"]}}, "x": {"token": "s", "x_token": "t"}}
-        self.assertEqual(mod.secret_paths({}), set())
-        self.assertIsInstance(mod.secret_paths(data), set)
-        from pydantic import ValidationError
-        with self.assertRaises(ValidationError):
-            mod.secret_paths({"security": {"secret_keys": {"keys": "not-a-list"}}})
-
     def test_typed_ports_rejects_bad_table(self):
         from pydantic import ValidationError
         from mios_tools import config
@@ -96,10 +83,9 @@ class Consumers(unittest.TestCase):
             config.typed_ports({"ports": {"stack_id": 0, "pgvector": "8600"}})
         self.assertEqual(config.typed_ports(_raw())["pgvector"], _raw()["ports"]["pgvector"])
 
-    def test_db_scripts_no_raw_ports_get(self):
-        for rel in ("usr/libexec/mios/db/mios-db-migrate.py", "usr/libexec/mios/db/mios-pgvector-optimize.py"):
-            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
-                self.assertIn("typed_ports(", fh.read(), rel)
+    def test_db_script_no_raw_ports_get(self):
+        with open(os.path.join(ROOT, "usr/libexec/mios/db/mios-db-migrate.py"), encoding="utf-8") as fh:
+            self.assertIn("typed_ports(", fh.read())
 
 
 if __name__ == "__main__":

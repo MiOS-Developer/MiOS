@@ -134,10 +134,13 @@ impl Wire {
         }
     }
 
-    pub(super) async fn close(&self, code: u16) {
-        let [high, low] = code.to_be_bytes();
+    /// `reason` is at most 123 bytes long.
+    pub(super) async fn close(&self, code: u16, reason: &str) {
+        let mut frame = vec![0x88, 2 + reason.len() as u8];
+        frame.extend(code.to_be_bytes());
+        frame.extend(reason.as_bytes());
         // A browser that takes nothing more cannot be told why.
-        let _ = timeout(Duration::from_secs(1), self.control(&[0x88, 2, high, low])).await;
+        let _ = timeout(Duration::from_secs(1), self.control(&frame)).await;
         self.shut(Shutdown::Both);
     }
 

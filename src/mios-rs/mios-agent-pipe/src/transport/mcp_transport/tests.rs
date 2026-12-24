@@ -286,6 +286,16 @@ fn runs(pid: i32) -> bool {
     })
 }
 
+/// A killed grandchild is gone a moment after the signal, not with it.
+async fn ended(pid: i32) {
+    let gone = async {
+        while runs(pid) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(2), gone).await.unwrap();
+}
+
 #[tokio::test]
 async fn ending_a_session_ends_the_whole_process_group() {
     let dir = tempfile::tempdir().unwrap();
@@ -299,7 +309,7 @@ async fn ending_a_session_ends_the_whole_process_group() {
     let pid = wait_for_pid(&file).await;
     assert!(runs(pid));
     session.end().await;
-    assert!(!runs(pid));
+    ended(pid).await;
 
     std::fs::remove_file(&file).unwrap();
     let session = Session::stdio(shell(&stubborn), None).unwrap();

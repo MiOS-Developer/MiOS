@@ -315,14 +315,14 @@ pub(super) fn latin1(value: &HeaderValue) -> String {
     value.as_bytes().iter().copied().map(char::from).collect()
 }
 
-/// The request's headers without those of its connection, the Portal's login (cookie and bearer: the service never
-/// sees the token) and any X-Forwarded-* the browser sent.
 /// The address as the browser sent it: the service decodes it itself.
 fn sent_uri(parts: &axum::http::request::Parts) -> &Uri {
     let sent = auth::scope(parts).sent_uri.as_ref();
     sent.unwrap_or(&parts.uri)
 }
 
+/// The request's headers without those of its connection, the Portal's login (cookie and bearer: the service never
+/// sees the token) and any X-Forwarded-* the browser sent.
 fn forward_headers(asked: &HeaderMap, scheme: &str) -> HeaderMap {
     let host_cookie = format!("__Host-{}", portal::PORTAL_COOKIE);
     let mut headers = HeaderMap::new();
@@ -913,7 +913,16 @@ mod tests {
             path,
             what: "the IDE".into(),
         };
-        let front = Router::new().fallback(move |request: Request| forward.call(request));
+        let front = Router::new().fallback(move |mut request: Request| {
+            if request.uri().path() == "/decoded" {
+                let scope = auth::Scope {
+                    sent_uri: Some(Uri::from_static("/echo?a%2Fb")),
+                    ..Default::default()
+                };
+                request.extensions_mut().insert(scope);
+            }
+            forward.call(request)
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
         tokio::spawn(async move { axum::serve(listener, front).await });
@@ -934,6 +943,9 @@ mod tests {
         assert!(seen.starts_with("PUT /echo?a=%20b&c 3145728 "), "{seen}");
         assert!(seen.contains(r#""host": "person-portal""#), "{seen}");
         assert!(!seen.contains("SECRET"), "{seen}");
+        let decoded = crate::http::get(format!("http://{at}/decoded"));
+        let seen = decoded.send().await.unwrap().text().await.unwrap();
+        assert!(seen.starts_with("GET /echo?a%2Fb 0 "), "{seen}");
 
         serving.abort();
         std::fs::remove_file(dir.path().join("s.sock")).unwrap();

@@ -577,76 +577,38 @@ accent = "#00bbee"
     }
 
     #[test]
-    fn export_matches_python_in_any_row_order() {
-        let mut rows = base(&[]).unwrap();
-        assert_eq!(export(&rows, None).unwrap(), EXPORTED);
-        rows.reverse();
-        assert_eq!(export(&rows, None).unwrap(), EXPORTED);
-        let vendor = export(&rows, Some(0)).unwrap();
+    fn rows_export_to_one_text_and_drift_from_it_is_classified() {
+        let mut stored = base(&[]).unwrap();
+        assert_eq!(export(&stored, None).unwrap(), EXPORTED);
+        stored.reverse();
+        assert_eq!(export(&stored, None).unwrap(), EXPORTED, "reversed rows");
+        let vendor = export(&stored, Some(0)).unwrap();
         assert!(vendor.contains("accent = \"#ff00aa\""));
-    }
 
-    #[test]
-    fn drift_is_classified_by_path() {
-        let rows = base(&[]).unwrap();
-        let status = |text: &str| check_export(&rows, text, None).unwrap().status;
-        assert!(check_export(&rows, EXPORTED, None).unwrap().ok());
-        assert_eq!(status(&EXPORTED.replace("light", "heavy")), "divergent");
-        assert_eq!(status(&format!("{EXPORTED}\n")), "divergent");
-        assert_eq!(status("[theme]\naccent = 1\n"), "unmanaged");
-        assert_eq!(status("{{{"), "invalid");
-        assert_eq!(status(&EXPORTED.replace("schema=1", "schema=x")), "invalid");
-        assert_eq!(status(&EXPORTED.replace("schema=1", "schema=2")), "invalid");
-        assert_eq!(status(&format!("{EXPORTED}{STAMP_PREFIX} x\n")), "invalid");
-
-        let moved = base(&[("theme", "accent", "7", 3), ("new", "key", "1", 0)]).unwrap();
-        let expected = DriftReport {
-            status: "stale",
-            detail: "export predates the current database rows".into(),
-            added: vec![],
-            removed: vec!["new.key".into()],
-            changed: vec!["theme.accent".into()],
-        };
-        assert_eq!(check_export(&moved, EXPORTED, None).unwrap(), expected);
-
-        // `a.b` and `a` = {b} are two leaves with one dotted path; neither has changed.
-        let shared = base(&[("s", "a.b", "1", 1), ("s", "a", r#"{"b": 2}"#, 0)]).unwrap();
-        let text = export(&shared, None).unwrap() + "\n";
-        let report = check_export(&shared, &text, None).unwrap();
-        assert_eq!((report.status, report.changed), ("divergent", vec![]));
-    }
-
-    #[test]
-    fn credentials_are_never_exported() {
         let token = format!(r#"[{{"k": "ghp_{}"}}]"#, "a".repeat(36));
+        let address = |password: &str| format!(r#""{}admin:{password}@db/mios""#, "postgres://");
         for (scope, key, text) in [
             ("identity", "owner_password", r#""hunter2""#),
             ("forge", "leak", token.as_str()),
             ("forge", "leak", r#""-----BEGIN OPENSSH PRIVATE KEY-----""#),
-            ("forge", "leak", r#""postgres://admin:hunter2@db/mios""#),
-            ("forge", "leak", r#""postgres://admin:$x@db/mios""#),
+            ("forge", "leak", &address("hunter2")),
+            ("forge", "leak", &address("$x")),
         ] {
+            let got = export(&base(&[(scope, key, text, 0)]).unwrap(), None);
             let why = format!(
                 "config_kv holds credential leaves that must not be exported: {scope}.{key}"
             );
-            assert_eq!(
-                export(&base(&[(scope, key, text, 0)]).unwrap(), None),
-                Err(ExportError::SecretLeak(why))
-            );
+            assert_eq!(got, Err(ExportError::SecretLeak(why)), "{text}");
         }
-        let reference = r#""postgres://admin:${PGPASSWORD}@db/mios""#;
-        assert!(export(&base(&[("forge", "url", reference, 0)]).unwrap(), None).is_ok());
+        let reference = address("${PGPASSWORD}");
+        assert!(export(&base(&[("forge", "url", &reference, 0)]).unwrap(), None).is_ok());
         for policy in ["{}", r#"{"keys": ["A"], "min_keys": 2}"#] {
-            let rows = rows(&[("security", "secret_keys", policy, 0)]).unwrap();
-            assert!(matches!(
-                export(&rows, None),
-                Err(ExportError::SecretLeak(_))
-            ));
+            let only = rows(&[("security", "secret_keys", policy, 0)]).unwrap();
+            let got = export(&only, None);
+            assert!(matches!(got, Err(ExportError::SecretLeak(_))), "{policy}");
         }
-    }
 
-    #[test]
-    fn values_without_an_exact_toml_form_are_refused() {
+        // Values without an exact TOML form are refused; the others keep every digit.
         for text in [
             "nope",
             "NaN",
@@ -672,13 +634,39 @@ accent = "#00bbee"
         );
         let null = export(&base(&[("s", "k", r#"{"a": [null]}"#, 0)]).unwrap(), None);
         assert_eq!(null, refuse("s.k.a[0]: JSON null has no TOML form"));
+        let twice = export(&base(&[("theme", "accent", "1", 0)]).unwrap(), None);
+        let why = "duplicate config_kv row for 'theme'.'accent' at layer 0";
+        assert_eq!(twice, refuse(why));
         let odd = decode_rows([("s'".into(), "k\n\u{1b}".into(), Some("x".into()), None)]);
         let why = r#"config_kv value for "s'".'k\n\x1b' is not valid JSON"#;
         assert_eq!(odd, refuse(why));
-        let twice = export(&base(&[("theme", "accent", "1", 0)]).unwrap(), None);
-        assert_eq!(
-            twice,
-            refuse("duplicate config_kv row for 'theme'.'accent' at layer 0")
-        );
+
+        assert!(check_export(&stored, EXPORTED, None).unwrap().ok());
+        for (text, status) in [
+            (EXPORTED.replace("light", "heavy"), "divergent"),
+            (format!("{EXPORTED}\n"), "divergent"),
+            ("[theme]\naccent = 1\n".into(), "unmanaged"),
+            ("{{{".into(), "invalid"),
+            (EXPORTED.replace("schema=1", "schema=x"), "invalid"),
+            (EXPORTED.replace("schema=1", "schema=2"), "invalid"),
+            (format!("{EXPORTED}{STAMP_PREFIX} x\n"), "invalid"),
+        ] {
+            let report = check_export(&stored, &text, None).unwrap();
+            assert_eq!(report.status, status, "{text}");
+        }
+        let moved = base(&[("theme", "accent", "7", 3), ("new", "key", "1", 0)]).unwrap();
+        let expected = DriftReport {
+            status: "stale",
+            detail: "export predates the current database rows".into(),
+            added: vec![],
+            removed: vec!["new.key".into()],
+            changed: vec!["theme.accent".into()],
+        };
+        assert_eq!(check_export(&moved, EXPORTED, None).unwrap(), expected);
+        // `a.b` and `a` = {b} are two leaves with one dotted path; neither has changed.
+        let shared = base(&[("s", "a.b", "1", 1), ("s", "a", r#"{"b": 2}"#, 0)]).unwrap();
+        let text = export(&shared, None).unwrap() + "\n";
+        let report = check_export(&shared, &text, None).unwrap();
+        assert_eq!((report.status, report.changed), ("divergent", vec![]));
     }
 }

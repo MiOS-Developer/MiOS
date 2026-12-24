@@ -1,6 +1,6 @@
 // AI-hint: Copies the canonical-owned mios.toml sections into the root and bootstrap copies, and answers the journal, process and container inspection verbs.
 // AI-related: usr/libexec/mios/mios-sync-toml, usr/libexec/mios/mios-sysview, usr/share/mios/mios.toml
-use crate::support::{run, standard_flags, Json, Outcome};
+use crate::support::{run, standard_flags, Finished, Json, Outcome};
 use std::{
     ffi::OsString,
     fs, io,
@@ -24,7 +24,8 @@ fn say(text: &str) {
     let _ = io::stdout().write_all(text.as_bytes());
 }
 
-/// The checkout this program is installed in, else the one in the current directory.
+/// The checkout this program is installed in, else the one in the current directory. Started through
+/// miosd, which belongs to the machine and not to the checkout, the current directory comes first.
 fn repo_root() -> Outcome<PathBuf> {
     let mut program = PathBuf::from(std::env::args_os().next().unwrap_or_default());
     if program.components().count() == 1 {
@@ -38,7 +39,11 @@ fn repo_root() -> Outcome<PathBuf> {
     let program = std::path::absolute(program)?;
     let folder = program.parent().unwrap_or(&program).canonicalize()?;
     let root = folder.ancestors().nth(3).unwrap_or(Path::new("/"));
-    [root.to_owned(), std::env::current_dir()?]
+    let mut found = [root.to_owned(), std::env::current_dir()?];
+    if program.ends_with("miosd") {
+        found.reverse();
+    }
+    found
         .into_iter()
         .find(|dir| dir.join(CANONICAL).is_file())
         .ok_or_else(|| format!("cannot locate the mios.git checkout root ({CANONICAL})").into())
@@ -248,6 +253,17 @@ fn logs(unit: &str, since: &str, lines: usize, level: &str) -> Outcome<i32> {
     shell(&script, Stdio::inherit(), Stdio::inherit(), COMMAND_TIMEOUT)
 }
 
+/// Run `argv` in the time left before `deadline`; with none left it is not started.
+fn step(argv: &[&str], input: Option<&[u8]>, deadline: Instant) -> Outcome<Finished> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let done = (!left.is_zero()).then(|| run(argv, input, Some(left)));
+    match done {
+        Some(Ok(done)) if !done.timed_out => Ok(done),
+        Some(Err(error)) => Err(format!("process snapshot failed ({}: {error})", argv[0]).into()),
+        _ => Err("process snapshot failed (TimeoutExpired)".into()),
+    }
+}
+
 /// No shell here: start-up files must not delay a process snapshot.
 fn processes(filter: &str, sort: &str, limit: usize) -> Outcome<i32> {
     let sort = match sort.to_lowercase().as_str() {
@@ -256,16 +272,6 @@ fn processes(filter: &str, sort: &str, limit: usize) -> Outcome<i32> {
         _ => "--sort=-rss",
     };
     let deadline = Instant::now() + COMMAND_TIMEOUT;
-    let step = |argv: &[&str], input: Option<&[u8]>| {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match run(argv, input, Some(left)) {
-            Ok(done) if done.timed_out => {
-                Err("process snapshot failed (TimeoutExpired)".to_owned())
-            }
-            Ok(done) => Ok(done),
-            Err(error) => Err(format!("process snapshot failed ({}: {error})", argv[0])),
-        }
-    };
     let failed = |code: i32, stderr: &[u8], what: &str| {
         if stderr.is_empty() {
             eprintln!("mios-sysview: {what} failed");
@@ -274,12 +280,20 @@ fn processes(filter: &str, sort: &str, limit: usize) -> Outcome<i32> {
         Ok(code)
     };
     let columns = "pid,user,rss,pcpu,comm,args";
-    let mut done = step(&["ps", "-eo", columns, sort, "--no-headers"], None)?;
+    let mut done = step(
+        &["ps", "-eo", columns, sort, "--no-headers"],
+        None,
+        deadline,
+    )?;
     if done.code != 0 {
         return failed(done.code, &done.stderr, "ps");
     }
     if !filter.trim().is_empty() {
-        done = step(&["grep", "-i", "--", filter.trim()], Some(&done.stdout))?;
+        done = step(
+            &["grep", "-i", "--", filter.trim()],
+            Some(&done.stdout),
+            deadline,
+        )?;
         if !matches!(done.code, 0 | 1) {
             return failed(done.code, &done.stderr, "process filter");
         }
@@ -480,50 +494,47 @@ mod tests {
 
     const CANON: &str = "[urls]\nbootstrap_repo = \"https://example.invalid/x.git\"\n\n# Ports.\n[ports]\nhermes = 8720 # gateway\nllm = 8500\n\n# Firewall.\n[ports.lan_firewall]\nopen = [1]\n\n[colors]\nbg = \"#000\"\n\n[bootstrap]\nbootstrap_repo = \"\"\n";
 
-    fn checkout(target: &str) -> tempfile::TempDir {
-        let held = tempfile::tempdir().unwrap();
-        fs::create_dir_all(held.path().join("mios/usr/share/mios")).unwrap();
-        fs::create_dir(held.path().join("mios-bootstrap")).unwrap();
-        fs::write(held.path().join("mios").join(CANONICAL), CANON).unwrap();
-        fs::write(held.path().join("mios/mios.toml"), target).unwrap();
-        fs::write(held.path().join("mios-bootstrap/mios.toml"), CANON).unwrap();
-        held
-    }
-
     #[test]
-    fn projection_keeps_the_copys_other_text_and_line_endings() {
+    fn sync_projects_sections_and_needs_bootstrap_only_when_strict() {
+        // The copy's other text and its line endings stay.
         let copy = "[ports]\r\nhermes = 1\r\n\r\n# Own note.\r\n[ports.lan_firewall]\r\nopen = [2]\r\n[colors]\r\nbg = \"#000\"";
         let expected = "[ports]\r\nhermes = 8720 # gateway\r\nllm = 8500\r\n\r\n# Own note.\r\n[ports.lan_firewall]\r\nopen = [2]\r\n[colors]\r\nbg = \"#000\"";
-        let held = checkout(copy);
-        let root = held.path().join("mios");
-        assert_eq!(sync(&root, "", true, false).unwrap(), 1);
-        assert_eq!(fs::read_to_string(root.join("mios.toml")).unwrap(), copy);
-        assert_eq!(sync(&root, "", false, false).unwrap(), 0);
-        assert_eq!(
-            fs::read_to_string(root.join("mios.toml")).unwrap(),
-            expected
-        );
-        assert!(!root.join("mios.toml.tmp").exists());
-        assert_eq!(sync(&root, "", true, false).unwrap(), 0);
+        let held = tempfile::tempdir().unwrap();
+        let [root, bootstrap, moved] =
+            ["mios", "mios-bootstrap", "elsewhere"].map(|name| held.path().join(name));
+        let target = root.join("mios.toml");
+        fs::create_dir_all(root.join("usr/share/mios")).unwrap();
+        fs::create_dir(&bootstrap).unwrap();
+        fs::write(root.join(CANONICAL), CANON).unwrap();
+        fs::write(&target, copy).unwrap();
+        fs::write(bootstrap.join("mios.toml"), CANON).unwrap();
+        for (step, check, code, left) in [
+            ("drift", true, 1, copy),
+            ("write", false, 0, expected),
+            ("clean", true, 0, expected),
+        ] {
+            assert_eq!(sync(&root, "", check, false).unwrap(), code, "{step}");
+            assert_eq!(fs::read_to_string(&target).unwrap(), left, "{step}");
+            assert!(!root.join("mios.toml.tmp").exists(), "{step}");
+        }
+
+        fs::rename(&bootstrap, &moved).unwrap();
+        for (named, check, required, code) in [
+            ("", true, false, 1),
+            ("", false, true, 1),
+            ("", false, false, 0),
+            (&*moved.to_string_lossy(), true, true, 0),
+        ] {
+            assert_eq!(
+                sync(&root, named, check, required).unwrap(),
+                code,
+                "named {named:?}, check {check}, required {required}"
+            );
+        }
     }
 
     #[test]
-    fn a_missing_bootstrap_repo_fails_only_a_check_or_a_strict_run() {
-        let held = checkout(CANON);
-        let root = held.path().join("mios");
-        let moved = held.path().join("elsewhere");
-        fs::rename(held.path().join("mios-bootstrap"), &moved).unwrap();
-        assert_eq!(sync(&root, "", true, false).unwrap(), 1);
-        assert_eq!(sync(&root, "", false, true).unwrap(), 1);
-        assert_eq!(sync(&root, "", false, false).unwrap(), 0);
-        assert_eq!(
-            sync(&root, &moved.display().to_string(), true, true).unwrap(),
-            0
-        );
-    }
-
-    #[test]
-    fn journal_spans_and_quoting_match_python() {
+    fn sysview_reads_its_arguments_and_ends_commands_on_time() {
         for (given, expected) in [
             (" 10m ", "10 min ago"),
             ("2 d", "2 day ago"),
@@ -532,43 +543,41 @@ mod tests {
             ("yesterday", "yesterday"),
             ("5 min ago", "5 min ago"),
         ] {
-            assert_eq!(journal_since(given), expected);
+            assert_eq!(journal_since(given), expected, "{given}");
         }
-        assert_eq!(quote("a b'c"), r#"'a b'"'"'c'"#);
-        assert_eq!(
-            (quote(""), quote("x.service")),
-            ("''".into(), "x.service".into())
-        );
-    }
+        for (given, expected) in [
+            ("a b'c", r#"'a b'"'"'c'"#),
+            ("", "''"),
+            ("x.service", "x.service"),
+        ] {
+            assert_eq!(quote(given), expected, "{given}");
+        }
 
-    #[test]
-    fn option_errors_are_reported_before_anything_runs() {
-        let parse = |line: &[&str]| {
-            let args: Vec<String> = line.iter().map(|arg| arg.to_string()).collect();
+        let parse = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
             options([("lines", "50"), ("level", "")], &args)
         };
-        assert_eq!(
-            parse(&["--lin", "-5", "--level=-x"]).unwrap(),
-            ["-5".to_owned(), "-x".to_owned()]
-        );
-        for bad in [
-            &["--l", "1"][..],
-            &["--lines"],
-            &["--lines", "-n"],
-            &["--lines", "-1e5"],
-            &["x"],
-        ] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+        assert_eq!(parse("--lin -5 --level=-x").unwrap(), ["-5", "-x"]);
+        for bad in ["--l 1", "--lines", "--lines -n", "--lines -1e5", "x"] {
+            assert!(parse(bad).is_err(), "{bad}");
         }
         assert_eq!(count("lines", "-5"), Ok(1));
         assert!(count("lines", "ten").is_err());
-    }
 
-    #[test]
-    fn a_command_past_its_limit_is_ended() {
         let started = Instant::now();
         let limit = Duration::from_millis(300);
         assert!(shell("sleep 9", Stdio::null(), Stdio::null(), limit).is_err());
+        let now = Instant::now();
+        let rows: [(&[&str], Instant, bool); 3] = [
+            (&["sleep", "9"], now + Duration::from_millis(30), true),
+            // A program that does not exist can only be reported as missing when it was started.
+            (&["/nonexistent/ps"], now, true),
+            (&["/nonexistent/ps"], now + Duration::from_secs(9), false),
+        ];
+        for (argv, deadline, late) in rows {
+            let error = step(argv, None, deadline).err().unwrap().to_string();
+            assert_eq!(error.contains("TimeoutExpired"), late, "{argv:?}: {error}");
+        }
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 }

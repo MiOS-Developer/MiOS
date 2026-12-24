@@ -24,14 +24,13 @@ NEEDED = [
     "usr/lib/mios/mios_toml.py",
     "usr/lib/mios/mios_theme_bridge.py",
     "usr/libexec/mios/mios_cli.py",
-    "usr/libexec/mios/mios-dotfiles-render",
-    "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
     "usr/share/mios/reference/alias-derivation.tsv",
     "usr/lib/mios/portal/mios-autoconfig.cfg",
     "usr/lib/mios/portal/distribution/policies.json",
     "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js",
     "tools/drift-checks.py",
+    "tools/mios_tracked.py",
     "automation/67-bake-portal.sh",
     "usr/bin/mios-portal",
 ]
@@ -166,7 +165,12 @@ class Root:
         for rel in NEEDED:
             dst = os.path.join(self.path, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(os.path.join(REPO, rel), dst)
+            if os.path.islink(os.path.join(REPO, rel)):   # a tool compiled into miosd
+                with open(dst, "w", encoding="utf-8") as fh:
+                    fh.write(f'#!/bin/sh\nexec "{REPO}/tools/lib/miosd.sh" "${{0##*/}}" "$@"\n')
+                os.chmod(dst, 0o755)
+            else:
+                shutil.copy2(os.path.join(REPO, rel), dst)
         tdir = "usr/share/mios/theme/templates"
         os.makedirs(os.path.join(self.path, tdir))
         for fn in os.listdir(os.path.join(REPO, tdir)):
@@ -201,14 +205,29 @@ class Root:
         return env
 
     def run(self, *argv):
-        return subprocess.run([sys.executable, "-I", *argv], capture_output=True, text=True, env=self.env(),
+        python = [sys.executable, "-I"] if argv[0].endswith(".py") else []
+        proc = subprocess.run([*python, *argv], capture_output=True, text=True, env=self.env(),
                               cwd=self.path, timeout=120)
+        if proc.returncode == 127:
+            raise unittest.SkipTest(proc.stderr.strip())
+        return proc
+
+    def tool(self, name, *argv):
+        """A tool compiled into miosd."""
+        proc = subprocess.run([os.path.join(REPO, "tools/lib/miosd.sh"), name, *argv],
+                              capture_output=True, text=True, env=self.env(), cwd=self.path, timeout=120)
+        if proc.returncode == 127:
+            raise unittest.SkipTest(name + " needs miosd: cd src/mios-rs && cargo build -p miosd")
+        return proc
+
+    def stager(self, *argv):
+        return self.tool("mios-portal-tree", *argv)
 
     def render(self, *names):
-        return self.run(self.p("usr/libexec/mios/mios-dotfiles-render"), "render", *(names or SURFACES))
+        return self.tool("mios-dotfiles-render", "render", *(names or SURFACES))
 
     def check(self):
-        return self.run(self.p("usr/libexec/mios/mios-dotfiles-render"), "check", *SURFACES)
+        return self.tool("mios-dotfiles-render", "check", *SURFACES)
 
     def gate(self):
         return self.run(self.p("tools/drift-checks.py"), "portal-product")
@@ -1239,20 +1258,15 @@ class TestMozconfigLanes(Case):
         self.assertFails(self.root.gate(), "portal-mozconfig-windows.tmpl: --enable-linker")
 
     def test_stage_full_lane_ships_both_os_mozconfigs_and_verifies(self):
-        try:
-            import PIL  # noqa: F401
-        except ImportError:
-            self.skipTest("python3-pillow is not installed")
         versions = self.root.p("versions.txt")
         with open(versions, "w") as fh:
             fh.write("firefox_version=158.0\nfirefox_revision=" + "a" * 40 + "\nsurfer_version=1.14.9\n")
         out = self.root.p("stage")
-        tool = self.root.p("usr/libexec/mios/mios-portal-tree")
-        self.assertOk(self.root.run(tool, "stage", "--out", out, "--versions", versions, "--lane", "full"))
+        self.assertOk(self.root.stager("stage", "--out", out, "--versions", versions, "--lane", "full"))
         for os_name in ("linux", "windows"):
             self.assertEqual(open(os.path.join(out, "configs", os_name, "mozconfig")).read(),
                              self.root.read(f"{TREE}/configs/{os_name}/mozconfig"))
-        self.assertOk(self.root.run(tool, "verify-stage", "--stage", os.path.join(out, "mios-portal-stage.json")))
+        self.assertOk(self.root.stager("verify-stage", "--stage", os.path.join(out, "mios-portal-stage.json")))
         # the staged project, as Surfer merges it on each OS
         merged = {}
         for os_name in ("linux", "windows"):
@@ -2403,18 +2417,13 @@ class TestGate(Case):
 class TestStage(Case):
     def setUp(self):
         super().setUp()
-        try:
-            import PIL  # noqa: F401
-        except ImportError:
-            self.skipTest("python3-pillow is not installed")
         self.versions = self.root.p("versions.txt")
         with open(self.versions, "w") as fh:
             fh.write("firefox_version=158.0\nfirefox_revision=" + "a" * 40 + "\nsurfer_version=1.14.9\n")
 
     def test_positive_stage_fills_versions_only_in_the_build_copy(self):
         out = self.root.p("stage")
-        self.assertOk(self.root.run(self.root.p("usr/libexec/mios/mios-portal-tree"), "stage", "--out", out,
-                                    "--versions", self.versions))
+        self.assertOk(self.root.stager("stage", "--out", out, "--versions", self.versions))
         surfer = json.load(open(os.path.join(out, "surfer.json")))
         self.assertEqual(surfer["version"]["version"], "158.0")
         self.assertIn("@BUILD:firefox_version@", self.root.read(f"{TREE}/surfer.json"))
@@ -2431,28 +2440,27 @@ class TestStage(Case):
     def test_negative_a_missing_resolved_version_fails(self):
         with open(self.versions, "w") as fh:
             fh.write("surfer_version=1.14.9\n")
-        self.assertFails(self.root.run(self.root.p("usr/libexec/mios/mios-portal-tree"), "stage", "--out",
-                                       self.root.p("stage"), "--versions", self.versions), "@BUILD:firefox_version@")
+        self.assertFails(self.root.stager("stage", "--out", self.root.p("stage"),
+                                          "--versions", self.versions), "@BUILD:firefox_version@")
 
     def test_negative_a_stale_committed_tree_fails(self):
         self.root.edit("usr/share/mios/mios.toml", 'short_name   = "Portal"', 'short_name   = "Portal X"')
-        self.assertFails(self.root.run(self.root.p("usr/libexec/mios/mios-portal-tree"), "stage", "--out",
-                                       self.root.p("stage"), "--versions", self.versions), "drifted")
+        self.assertFails(self.root.stager("stage", "--out", self.root.p("stage"),
+                                          "--versions", self.versions), "drifted")
 
     def test_check_import_needs_every_copy_patch_in_engine(self):
         proj = self.root.p("proj")
         shutil.copytree(self.root.p(TREE), proj)
         engine = os.path.join(proj, "engine")
-        tool = self.root.p("usr/libexec/mios/mios-portal-tree")
         os.makedirs(engine)
-        self.assertFails(self.root.run(tool, "check-import", "--project", proj), "did not place")
+        self.assertFails(self.root.stager("check-import", "--project", proj), "did not place")
         for d, _ds, fs in os.walk(os.path.join(proj, "src")):
             for f in fs:
                 if not f.endswith(".patch"):
                     rel = os.path.relpath(os.path.join(d, f), os.path.join(proj, "src"))
                     os.makedirs(os.path.dirname(os.path.join(engine, rel)), exist_ok=True)
                     os.symlink(os.path.join(d, f), os.path.join(engine, rel))
-        self.assertOk(self.root.run(tool, "check-import", "--project", proj))
+        self.assertOk(self.root.stager("check-import", "--project", proj))
 
 
 SHEET_NODE = r"""

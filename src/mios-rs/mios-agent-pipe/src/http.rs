@@ -133,12 +133,16 @@ impl Request {
         if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
             return Err(Error::Other(format!("Illegal value for header {name}")));
         }
-        // The URL parser below would drop these and go on; httpx refuses them.
-        if self.url.starts_with(char::is_whitespace) || self.url.contains(char::is_control) {
-            return Err(Error::Other("Illegal character in the URL".into()));
+        if !requestable(&self.url) {
+            return Err(Error::Other("Invalid URL".into()));
+        }
+        // Say that there is no body: some servers refuse a POST without a length.
+        if self.body.is_empty() && matches!(self.method.as_str(), "POST" | "PUT" | "PATCH") {
+            self.headers.push(("Content-Length".into(), "0".into()));
         }
         for _ in 0..=20 {
-            let response = if self.url.starts_with("https://") {
+            let scheme = self.url.get(..8).unwrap_or_default();
+            let response = if scheme.eq_ignore_ascii_case("https://") {
                 by_curl(&self).await?
             } else {
                 plain(&self).await?
@@ -232,12 +236,16 @@ impl Response {
             (self.body, Vec::<u8>::new(), false),
             |(mut body, mut held, mut done)| async move {
                 loop {
-                    if let Some(at) = held.iter().position(|b| *b == b'\n') {
-                        let rest = held.split_off(at + 1);
-                        held.pop();
-                        if held.last() == Some(&b'\r') {
-                            held.pop();
-                        }
+                    // A line ends with \n, \r\n or \r. After a \r at the very end, the \n may still be on its way.
+                    let end = held.iter().position(|b| matches!(b, b'\n' | b'\r'));
+                    if let Some(at) = end.filter(|at| done || held[*at..] != *b"\r") {
+                        let ending = if held[at..].starts_with(b"\r\n") {
+                            2
+                        } else {
+                            1
+                        };
+                        let rest = held.split_off(at + ending);
+                        held.truncate(at);
                         let line = String::from_utf8_lossy(&held).into_owned();
                         return Some((Ok(line), (body, rest, done)));
                     }
@@ -347,6 +355,22 @@ fn head_limit(limits: Timeout) -> Option<f64> {
 /// variable is unset ("Bearer ") must fail here instead of going out empty.
 fn sendable(value: &str) -> bool {
     value.is_ascii() && value.trim_matches([' ', '\t', '\x0b', '\x0c']) == value
+}
+
+/// Whether httpx would send to this URL. The URL parser here is a browser's: it repairs `http:/host` and
+/// `http:host`, ends the host at a backslash, decodes `%` in it and drops line breaks, so it would reach a host
+/// that the Python refuses to name.
+fn requestable(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    !url.starts_with(char::is_whitespace)
+        && !url.contains(|c: char| c.is_ascii_control())
+        && !host.is_empty()
+        && !host.contains('%')
+        && !authority.contains('\\')
 }
 
 async fn plain(request: &Request) -> Result<Response, Error> {
@@ -623,17 +647,64 @@ mod tests {
             };
             assert_eq!(why, "Illegal value for header Authorization");
         }
-        for url in [format!(" {at}/echo"), format!("{at}/ec\nho")] {
-            assert!(matches!(get(&url).send().await, Err(Error::Other(_))));
+        let host = at.strip_prefix("http://").unwrap();
+        for url in [
+            format!(" {at}/echo"),
+            format!("{at}/ec\nho"),
+            format!("http:{host}/echo"),
+            format!("http:/{host}/echo"),
+            format!("http:///{host}/echo"),
+            format!("{at}\\echo"),
+            format!("{at}\\@{host}/echo"),
+            format!("http://%31{}/echo", &host[1..]),
+        ] {
+            let Error::Other(why) = get(&url).send().await.err().unwrap() else {
+                panic!("{url:?} was sent");
+            };
+            assert_eq!(why, "Invalid URL", "{url:?}");
         }
+        let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
+        assert!(get(spelled).send().await.is_ok());
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
     }
 
     #[tokio::test]
+    async fn a_line_ends_with_either_break_or_both() {
+        let lines = |pieces: &[&str]| {
+            let pieces: Vec<_> = pieces.iter().map(|p| Ok(p.as_bytes().to_vec())).collect();
+            let mut reply = Response::from_parts(200, Vec::new(), Vec::new());
+            reply.body = Box::pin(futures_util::stream::iter(pieces));
+            reply.lines().map(Result::unwrap).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines(&["a\r\rb\r", "\nc\r", "d\n\r\ne"]).await,
+            ["a", "", "b", "c", "d", "", "e"]
+        );
+        assert_eq!(lines(&["a\r"]).await, ["a"]);
+    }
+
+    #[tokio::test]
+    async fn a_post_without_a_body_says_so() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let sent = tokio::spawn(Request::new("POST", url).timeout(0.5).send());
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut head = vec![0; 1024];
+        let n = peer.read(&mut head).await.unwrap();
+        let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+        assert_eq!(head.matches("content-length: 0\r\n").count(), 1, "{head}");
+        let _ = sent.await;
+    }
+
+    #[tokio::test]
     async fn https_failures_are_reported_and_header_breaks_refused() {
-        let refused = get("https://127.0.0.1:1/").send().await.err().unwrap();
-        assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
+        for url in ["https://127.0.0.1:1/", "HTTPS://127.0.0.1:1/"] {
+            let Error::Connect(why) = get(url).send().await.err().unwrap() else {
+                panic!("{url} did not fail to connect");
+            };
+            assert!(why.contains("curl"), "{url} went out without curl: {why}");
+        }
         assert!(get("https://127.0.0.1:1/")
             .header("A", "b\nurl = file:///etc/passwd")
             .send()

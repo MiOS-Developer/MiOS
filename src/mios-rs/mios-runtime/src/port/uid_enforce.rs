@@ -219,78 +219,37 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn machine(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
-        for directory in ["etc", "home/fedora", "var/lib/systemd/linger"] {
-            fs::create_dir_all(root.path().join(directory)).unwrap();
-        }
-        for (name, text) in files {
-            fs::write(root.path().join(name), text).unwrap();
-        }
-        root
-    }
-
-    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\nfedora:x:1000:1000:F é:/home/fedora:/bin/bash\nfedora2:x:1001:1001::/home/fedora2:/bin/bash";
-
     #[test]
-    fn the_login_is_renamed_everywhere_and_a_second_run_changes_nothing() {
-        let root = machine(&[
-            ("etc/passwd", PASSWD),
-            ("etc/shadow", "fedora:$6$x:19000:0:99999:7:::\n"),
+    fn uid_1000_gets_the_login_name_or_nothing_changes() {
+        const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\nfedora:x:1000:1000:F é:/home/fedora:/bin/bash\nfedora2:x:1001:1001::/home/fedora2:/bin/bash";
+        // File, content before, content after the login fedora became alice.
+        let tables = [
+            ("etc/passwd", PASSWD, "root:x:0:0:root:/root:/bin/bash\n\nalice:x:1000:1000:F é:/home/fedora:/bin/bash\nfedora2:x:1001:1001::/home/fedora2:/bin/bash\n"),
+            ("etc/shadow", "fedora:$6$x:19000:0:99999:7:::\n", "alice:$6$x:19000:0:99999:7:::\n"),
             (
                 "etc/group",
                 "wheel:x:10:fedora,fedora2\nfedora:x:1000:\nshort:x\n",
+                "wheel:x:10:alice,fedora2\nalice:x:1000:\nshort:x\n",
             ),
-            ("etc/gshadow", "wheel:::a,fedora\nfedora:!:fedora:\n"),
-            ("etc/subuid", "fedora:524288:65536\n"),
-            ("var/lib/systemd/linger/fedora", ""),
-        ]);
+            (
+                "etc/gshadow",
+                "wheel:::a,fedora\nfedora:!:fedora:\n",
+                "wheel:::a,alice\nalice:!:alice:\n",
+            ),
+            ("etc/subuid", "fedora:524288:65536\n", "alice:524288:65536\n"),
+        ];
+        let root = tempfile::tempdir().unwrap();
         let at = |name: &str| root.path().join(name);
         let read = |name: &str| fs::read_to_string(at(name)).unwrap();
+        for directory in ["etc", "home/fedora", "var/lib/systemd/linger"] {
+            fs::create_dir_all(at(directory)).unwrap();
+        }
+        for (name, before, _) in tables {
+            fs::write(at(name), before).unwrap();
+        }
+        fs::write(at("var/lib/systemd/linger/fedora"), "").unwrap();
         fs::set_permissions(at("etc/shadow"), fs::Permissions::from_mode(0o600)).unwrap();
-        let args = ["alice", "--root", root.path().to_str().unwrap()].map(String::from);
-        assert_eq!(main(&args), 0);
-        assert_eq!(read("etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n\nalice:x:1000:1000:F é:/home/fedora:/bin/bash\nfedora2:x:1001:1001::/home/fedora2:/bin/bash\n");
-        assert_eq!(read("etc/shadow"), "alice:$6$x:19000:0:99999:7:::\n");
-        assert_eq!(
-            fs::metadata(at("etc/shadow")).unwrap().mode() & 0o7777,
-            0o600,
-            "the mode stays"
-        );
-        assert_eq!(
-            read("etc/group"),
-            "wheel:x:10:alice,fedora2\nalice:x:1000:\nshort:x\n"
-        );
-        assert_eq!(read("etc/gshadow"), "wheel:::a,alice\nalice:!:alice:\n");
-        assert_eq!(read("etc/subuid"), "alice:524288:65536\n");
-        assert!(at("var/lib/systemd/linger/alice").exists());
-        assert_eq!(
-            fs::read_link(at("home/alice")).unwrap(),
-            Path::new("/home/fedora")
-        );
-        let inode = fs::metadata(at("etc/passwd")).unwrap().ino();
-        assert_eq!(
-            claim_login("alice", root.path()).unwrap().as_deref(),
-            Some("alice")
-        );
-        assert_eq!(fs::metadata(at("etc/passwd")).unwrap().ino(), inode);
-    }
 
-    #[test]
-    fn a_group_that_has_the_name_keeps_it() {
-        let group = "fedora:x:1000:\nalice:x:1002:fedora\n";
-        let root = machine(&[("etc/passwd", PASSWD), ("etc/group", group)]);
-        claim_login("alice", root.path()).unwrap();
-        let text = fs::read_to_string(root.path().join("etc/group")).unwrap();
-        assert_eq!(text, "fedora:x:1000:\nalice:x:1002:alice\n");
-    }
-
-    #[test]
-    fn refusals_change_nothing() {
-        let root = machine(&[
-            ("etc/passwd", PASSWD),
-            ("etc/group", "fedora:x:1000:fedora\n"),
-        ]);
         let long = "a".repeat(33);
         for name in [
             "", "root", "mios", "core", "Alice", "1a", "-a", "a b", "a\n", "a:b", &long,
@@ -301,10 +260,35 @@ mod tests {
             claim_login("fedora2", root.path()).unwrap_err().to_string(),
             "uid 1000 is 'fedora' and 'fedora2' already exists with uid 1001: remove or rename one of them"
         );
-        assert_eq!(
-            fs::read_to_string(root.path().join("etc/passwd")).unwrap(),
-            PASSWD
-        );
         assert_eq!(main(&["a".into(), "--rot".into(), "/x".into()]), 2);
+        for (name, before, _) in tables {
+            assert_eq!(read(name), before, "{name} after the refusals");
+        }
+
+        let args = ["alice", "--root", root.path().to_str().unwrap()].map(String::from);
+        assert_eq!(main(&args), 0);
+        for (name, _, after) in tables {
+            assert_eq!(read(name), after, "{name} after the rename");
+        }
+        let mode = fs::metadata(at("etc/shadow")).unwrap().mode() & 0o7777;
+        assert_eq!(mode, 0o600, "the mode stays");
+        assert!(at("var/lib/systemd/linger/alice").exists());
+        assert_eq!(
+            fs::read_link(at("home/alice")).unwrap(),
+            Path::new("/home/fedora")
+        );
+
+        let inode = || fs::metadata(at("etc/passwd")).unwrap().ino();
+        let before = inode();
+        let again = claim_login("alice", root.path()).unwrap();
+        assert_eq!(again.as_deref(), Some("alice"));
+        assert_eq!(inode(), before, "a second run writes nothing");
+
+        // A group that has the name already keeps it.
+        fs::write(at("etc/passwd"), PASSWD).unwrap();
+        let group = "fedora:x:1000:\nalice:x:1002:fedora\n";
+        fs::write(at("etc/group"), group).unwrap();
+        claim_login("alice", root.path()).unwrap();
+        assert_eq!(read("etc/group"), "fedora:x:1000:\nalice:x:1002:alice\n");
     }
 }

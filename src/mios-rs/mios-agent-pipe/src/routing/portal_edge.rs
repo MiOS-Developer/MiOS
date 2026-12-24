@@ -202,9 +202,10 @@ fn ttyd_page(html_h: &[u8], data: &Value) -> Result<String, String> {
     if raw.is_empty() || size != Some(raw.len()) {
         return Err("ttyd html.h: index_html[] missing or not index_html_len bytes long".into());
     }
-    let page = portal_settings::gzip(&["-d"], &raw)
+    let page = portal_settings::gunzip(&raw)
+        .ok()
         .and_then(|page| String::from_utf8(page).ok())
-        .ok_or("ttyd html.h: index_html[] is not a gzipped UTF-8 page, or gzip cannot run")?;
+        .ok_or("ttyd html.h: index_html[] is not a gzipped UTF-8 page")?;
     let hits = page.matches(TTYD_ANCHOR).count();
     if hits != 1 {
         let anchor = py::repr_str(TTYD_ANCHOR);
@@ -612,7 +613,7 @@ mod tests {
     const PAGE: &str = "<head><style>#terminal-container .terminal{height:calc(100% - 10px);padding:5px}</style></head>";
 
     fn html_h(page: &str, longer: usize) -> Vec<u8> {
-        let raw = super::super::portal_settings::gzip(&["-9"], page.as_bytes()).unwrap();
+        let raw = super::super::portal_settings::gzip(page.as_bytes(), 9).unwrap();
         let hex: Vec<String> = raw.iter().map(|b| format!("0x{b:02x}")).collect();
         format!(
             "unsigned char index_html[] = {{{}}};\nunsigned int index_html_len = {};\n",

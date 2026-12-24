@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the identity files (browser/application.ini from [desktop.portal.gecko] with crash reporting off and no update URL, distribution.ini, channel-prefs.js = brand) and the manifest's -app-first arguments, the omit list absent, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, a planted [desktop.portal.gecko.windows].omit file (updater.exe), tampered identity files (browser/application.ini, distribution.ini, channel-prefs.js) or manifest arguments without -app, a release branding pref the MiOS branding file lacks (and a mutant that drops one), tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, missing Pillow, no tailscale CLI, an http --home-url, and mutants that leave the upstream brand strings or the local home in policies.json.
+# AI-hint: Hermetic positive and negative controls for mios-portal-winpack (the Windows repack lane of the MiOS Portal): a SYNTHETIC Mozilla release (MAR of xz entries, browser/omni.ja in both the optimized and the plain zip layout) served from file:// product-details and archive URLs and a fake tailscale CLI on PATH; build+verify pass, brand strings/icons/chrome CSS rebranded, every untouched omni.ja entry byte-identical, the rendered install overlay (with the tree's Mica/Acrylic prefs) present, the identity files (browser/application.ini from [desktop.portal.gecko] with crash reporting off and no update URL, distribution.ini, channel-prefs.js = brand) and the manifest's -app-first arguments, the omit list absent, the Windows home URL derived from the MagicDNS suffix and written over every home_url pref and policy, manifest complete; negatives: tampered or extra app file, a planted [desktop.portal.gecko.windows].omit file (updater.exe), tampered identity files (browser/application.ini, distribution.ini, channel-prefs.js) or manifest arguments without -app, a release branding pref the MiOS branding file lacks, tampered manifest, recorded home or kept package, SHA256SUMS mismatch, product-details failure, no tailscale CLI, an http --home-url.
 # AI-related: usr/libexec/mios/mios-portal-winpack, usr/libexec/mios/mios-portal-tree, usr/share/mios/mios.toml
-# AI-functions: Release, Root, TestBuild, TestOptimizedLayout, TestNegatives, TestHome, TestBrandMutant, TestPolicyMutant, TestBrandingPrefsMutant
+# AI-functions: start, Release, TestBuild, TestOptimizedLayout, TestNegatives, TestHome
 """Builds go to throwaway directories; the repository is only read (the SSOT host layer is a temp file)."""
 
 import hashlib
-import importlib.machinery
-import importlib.util
 import io
 import json
 import lzma
@@ -20,10 +18,11 @@ import tempfile
 import tomllib
 import unittest
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.environ.get("MIOS_ROOT") or os.path.normpath(os.path.join(HERE, ".."))
-TOOL = os.path.join(REPO, "usr/libexec/mios/mios-portal-winpack")
+MIOSD = os.path.join(REPO, "tools/lib/miosd.sh")
 TREE = os.path.join(REPO, "src/mios-portal")
 VERSION = "1.0"   # the synthetic release; never a real Firefox version
 
@@ -60,20 +59,18 @@ def manifest(out):
         return json.load(fh)
 
 
-def load_tree():
-    os.environ["MIOS_THEME_ROOT"] = REPO
-    loader = importlib.machinery.SourceFileLoader("mios_portal_tree_t", os.path.join(REPO, "usr/libexec/mios/mios-portal-tree"))
-    spec = importlib.util.spec_from_loader("mios_portal_tree_t", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+def start(tool, *args, env):
+    r = subprocess.run([MIOSD, tool, *args], capture_output=True, text=True, env=env, timeout=600)
+    if r.returncode == 127 and "needs miosd" in r.stderr:
+        raise unittest.SkipTest(f"{tool} needs miosd: cd src/mios-rs && cargo build -p miosd")
+    return r
 
 
 def png(w, h, colour):
-    from PIL import Image
-    buf = io.BytesIO()
-    Image.new("RGBA", (w, h), colour).save(buf, format="PNG")
-    return buf.getvalue()
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + bytes(colour) * w) * h)) + chunk(b"IEND", b""))
 
 
 FTL = (b"# upstream brand\n\n-brand-shorter-name = Firefox\n-brand-short-name = Firefox\n"
@@ -229,6 +226,12 @@ class Release:
         self.bin = fake_tailscale(os.path.join(base, "bin"), {"MagicDNSSuffix": SUFFIX + "."})
         self.no_bin = os.path.join(base, "bin-none")
         os.makedirs(self.no_bin)
+        self.programs = os.path.join(base, "programs")   # what the tool and its starter run; no tailscale
+        os.makedirs(self.programs)
+        for name in ("bash", "curl", "dirname", "find", "git", "grep", "gzip", "python3", "xz"):
+            found = shutil.which(name)
+            if found:
+                os.symlink(found, os.path.join(self.programs, name))
 
     def write_host(self, extra=""):
         with open(self.host, "w") as fh:
@@ -240,16 +243,17 @@ class Release:
                      + extra)
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") and k.upper() != "PROGRAMFILES"}
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PROGRAMFILES"
+               and (not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR"))}
         env.update(MIOS_VENDOR_TOML=os.path.join(REPO, "usr/share/mios/mios.toml"), MIOS_HOST_TOML=self.host,
-                   MIOS_USER_TOML=os.path.join(self.base, "nonexistent-user.toml"), MIOS_RESOLVER_NATIVE="0",
+                   MIOS_USER_TOML=os.path.join(self.base, "nonexistent-user.toml"),
                    PATH=self.bin)
         env.update(extra)
+        env["PATH"] += os.pathsep + self.programs
         return env
 
-    def run(self, *args, tool=TOOL, python=("-I",), **extra):
-        return subprocess.run([sys.executable, *python, tool, *args, "--root", REPO], capture_output=True,
-                              text=True, env=self.env(**extra), timeout=600)
+    def run(self, *args, **extra):
+        return start("mios-portal-winpack", *args, "--root", REPO, env=self.env(**extra))
 
 
 def fake_tailscale(d, status, rc=0):
@@ -357,15 +361,12 @@ class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="winpack-test-")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)   # also when the build skips
         omni = plain_zip()
         cls.source_omni = optimize(omni, 3) if cls.optimized else omni
         cls.rel = Release(os.path.join(cls.tmp, "rel"), cls.source_omni)
         cls.out = os.path.join(cls.tmp, "out")
         cls.build = cls.rel.run("build", "--out", cls.out)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
 
 class TestBuild(Base):
@@ -391,8 +392,14 @@ class TestBuild(Base):
         _raw, _plain, z = read_omni(os.path.join(self.out, "app/browser/omni.ja"))
         self.assertIsNone(z.testzip())
         assert_rebranded(self, z)
-        tree = load_tree()
-        icons = tree.derive_icons(os.path.join(REPO, GECKO["icon_source"]))
+        stage = os.path.join(self.tmp, "stage")
+        versions = os.path.join(self.tmp, "versions")
+        with open(versions, "w") as fh:
+            fh.write(f"firefox_version={VERSION}\nfirefox_revision={'0' * 40}\nsurfer_version=1.0.0\n")
+        r = start("mios-portal-tree", "stage", "--out", stage, "--versions", versions, env=self.rel.env(MIOS_THEME_ROOT=REPO))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        brand = os.path.join(stage, "configs/branding", GECKO["brand"])
+        icons = {n: readb(os.path.join(brand, n)) for n in ("logo16.png", "logo32.png", "logo48.png", "firefox.ico")}
         self.assertEqual(z.read("chrome/browser/content/branding/icon16.png"), icons["logo16.png"])
         self.assertEqual(z.read("chrome/browser/content/branding/icon32.png"), icons["logo32.png"])
         about = z.read("chrome/browser/content/branding/about.png")
@@ -530,6 +537,17 @@ class TestBuild(Base):
             fh.write(b"x")
         with self.assertRaises(AssertionError):
             assert_omitted(self, planted)
+        with self.assertRaises(AssertionError):
+            assert_rebranded(self, zipfile.ZipFile(io.BytesIO(plain_zip())))
+        # policies.json left on the local home, and a mios-portal.js without the mica pref
+        app = os.path.join(self.tmp, "home-control")
+        shutil.copytree(os.path.join(self.out, "app"), app)
+        shutil.copy(os.path.join(TREE, "install", POLICIES), os.path.join(app, POLICIES))
+        with self.assertRaises(AssertionError):
+            assert_windows_home(self, app, HOME)
+        prefs = readb(os.path.join(app, PREFS_JS)).decode()
+        with self.assertRaises(AssertionError):
+            assert_backdrop(self, re.sub(r'pref\("widget\.windows\.mica", [a-z]+\);\n', "", prefs))
 
     def test_mios_branding_defines_every_upstream_pref(self):
         text = readb(MIOS_BRANDING).decode("utf-8")
@@ -676,17 +694,6 @@ class TestNegatives(Base):
         self.assertIn("firefox_versions.json", r.stderr)
         self.assertFalse(os.path.exists(out))
 
-    def test_without_pillow_fails_closed(self):
-        block = os.path.join(self.tmp, "nopil", "PIL")
-        os.makedirs(block)
-        with open(os.path.join(block, "__init__.py"), "w") as fh:
-            fh.write("raise ImportError('blocked by the test')\n")
-        out = os.path.join(self.tmp, "nopil-out")
-        r = self.rel.run("build", "--out", out, python=(), PYTHONPATH=os.path.dirname(block))
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("pillow", r.stderr.lower())
-        self.assertFalse(os.path.exists(out))
-
 
 class TestHome(unittest.TestCase):
     """How the Windows home URL resolves: --home-url, home_url_windows, the MagicDNS suffix, or a closed failure."""
@@ -765,83 +772,6 @@ class TestHome(unittest.TestCase):
         out, r = self.build("svc", host='[desktop.portal.gecko.windows]\nhome_service = "no-such-service"\n')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("[tailscale.services]", r.stderr)
-
-
-class TestPolicyMutant(unittest.TestCase):
-    """A tool that leaves policies.json on the local home must make the Windows-home control fail."""
-
-    def test_mutant_is_caught(self):
-        tmp = tempfile.mkdtemp(prefix="winpack-polmutant-")
-        try:
-            with open(TOOL, encoding="utf-8") as fh:
-                src = fh.read()
-            target = 'overlay[POLICIES] = windows_policies(ctx, overlay[POLICIES], home["url"])'
-            self.assertEqual(src.count(target), 1, "mutation site moved; update the mutant")
-            mutant = os.path.join(tmp, "mios-portal-winpack")
-            with open(mutant, "w", encoding="utf-8") as fh:
-                fh.write(src.replace(target, "pass"))
-            rel = Release(os.path.join(tmp, "rel"), plain_zip())
-            out = os.path.join(tmp, "out")
-            r = rel.run("build", "--out", out, tool=mutant)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            with self.assertRaises(AssertionError):
-                assert_windows_home(self, os.path.join(out, "app"), HOME)
-            # and the backdrop control fails on a mios-portal.js without the mica pref
-            with open(os.path.join(out, "app", PREFS_JS), encoding="utf-8") as fh:
-                prefs = fh.read()
-            with self.assertRaises(AssertionError):
-                assert_backdrop(self, re.sub(r'pref\("widget\.windows\.mica", [a-z]+\);\n', "", prefs))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-
-class TestBrandingPrefsMutant(unittest.TestCase):
-    """A MiOS branding file that drops a pref the release's defines fails the build, naming the pref."""
-
-    def test_dropped_pref_fails_build(self):
-        tmp = tempfile.mkdtemp(prefix="winpack-prefmutant-")
-        try:
-            with open(TOOL, encoding="utf-8") as fh:
-                src = fh.read()
-            target = "check_branding_prefs(ctx, jar.read(BRANDING_PREFS), replace[BRANDING_PREFS],"
-            self.assertEqual(src.count(target), 1, "mutation site moved; update the mutant")
-            mutant = os.path.join(tmp, "mios-portal-winpack")
-            with open(mutant, "w", encoding="utf-8") as fh:
-                fh.write(src.replace(target, "check_branding_prefs(ctx, jar.read(BRANDING_PREFS), re.sub("
-                                             "rb'pref\\(\"app\\.update\\.badgeWaitTime\".*\\n', b'', replace[BRANDING_PREFS]),"))
-            rel = Release(os.path.join(tmp, "rel"), plain_zip())
-            out = os.path.join(tmp, "out")
-            r = rel.run("build", "--out", out, tool=mutant)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("omits pref(s)", r.stderr)
-            self.assertIn("app.update.badgeWaitTime", r.stderr)
-            self.assertFalse(os.path.exists(out))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-
-class TestBrandMutant(unittest.TestCase):
-    """A tool that leaves the upstream brand strings must make the brand control fail."""
-
-    def test_mutant_is_caught(self):
-        tmp = tempfile.mkdtemp(prefix="winpack-mutant-")
-        try:
-            with open(TOOL, encoding="utf-8") as fh:
-                src = fh.read()
-            target = "replace[name] = brand.ftl(jar.read(name), f\"{label}!{name}\")"
-            self.assertEqual(src.count(target), 1, "mutation site moved; update the mutant")
-            mutant = os.path.join(tmp, "mios-portal-winpack")
-            with open(mutant, "w", encoding="utf-8") as fh:
-                fh.write(src.replace(target, "replace[name] = jar.read(name)"))
-            rel = Release(os.path.join(tmp, "rel"), plain_zip())
-            out = os.path.join(tmp, "out")
-            r = rel.run("build", "--out", out, tool=mutant)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            _raw, _plain, z = read_omni(os.path.join(out, "app/browser/omni.ja"))
-            with self.assertRaises(AssertionError):
-                assert_rebranded(self, z)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

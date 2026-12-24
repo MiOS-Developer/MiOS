@@ -483,7 +483,7 @@ pub fn loads_ids(text: &str) -> Result<Value, String> {
 /// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
 pub fn whole_zeros(json: &str) -> Cow<'_, str> {
     static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
+        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-*[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
     });
     if !json.contains("-0") {
         return json.into();
@@ -667,6 +667,7 @@ mod tests {
         for (sent, read) in [
             ("[-0,-0]", "[0 ,0 ]"),
             ("-0", "0 "),
+            ("[--0]", "[--0]"),
             (
                 r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", -0]}"#,
                 r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", 0 ]}"#,

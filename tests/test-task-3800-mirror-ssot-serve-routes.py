@@ -9,11 +9,11 @@ Run: python3 tests/test-task-3800-mirror-ssot-serve-routes.py
 The script runs under pwsh against a scratch mios.toml, a scratch ledger and a logging
 `tailscale.exe` stub first on PATH; no real tailscaled is contacted.
 """
-import importlib.machinery, importlib.util, json, os, re, shutil, stat, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, tempfile, unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 PS1 = os.path.join(ROOT, "usr/share/mios/windows/mios-tailscale-serve.ps1")
-SYNC = os.path.join(ROOT, "usr/libexec/mios/mios-tailscale-sync")
+MIOSD = os.path.join(ROOT, "tools/lib/miosd.sh")
 PWSH = shutil.which("pwsh")
 
 TOML = """
@@ -62,11 +62,18 @@ proto = "https"
 upstream = "code_server"
 """
 
+# (proto, port, path, target) of every enabled route above
+PLAN = {("https", 443, "/", "http://127.0.0.1:8730"),
+        ("https", 443, "/share/", "http://127.0.0.1:8790"),
+        ("https", 8710, "/mcp/", "http://127.0.0.1:8710/mcp"),
+        ("tcp", 8422, "", "tcp://127.0.0.1:8422"),
+        ("https", 8110, "/", "https+insecure://127.0.0.1:8110")}
+
 STUB = """#!/bin/sh
 echo "$*" >> "$STUB_LOG"
 case " $* " in
  *" serve status --json "*) cat "$STUB_LIVE" 2>/dev/null || echo '{}';;
- *" status "*) echo 'Tailscale is up';;
+ *" status "*) echo "${STUB_STATUS:-Tailscale is up}";;
 esac
 exit 0
 """
@@ -82,8 +89,11 @@ def reset_calls(text):
     return re.findall(r"serve['\",\s]+reset\b", code_only(text))
 
 
-def plan_lines(log):
-    return [l.split("serve ", 1)[1] for l in log.splitlines() if " serve --bg" in " " + l or l.startswith("serve --bg")]
+def served(log):
+    """The (proto, port, path, target) set of the `serve --bg` lines; an https line without a path is a node port."""
+    return {(proto, int(port), path, target) for proto, port, path, target in
+            re.findall(r"\bserve --bg --(https|tcp)=(\d+)(?: --set-path=(\S+))? (\S+)$", log, re.M)
+            if path or proto == "tcp"}
 
 
 class Env:
@@ -125,12 +135,7 @@ class ServeRoutes(unittest.TestCase):
     def test_routes_are_applied_as_proxies(self):
         r, log = self.e.run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for want in ("serve --bg --https=443 --set-path=/ http://127.0.0.1:8730",
-                     "serve --bg --https=443 --set-path=/share/ http://127.0.0.1:8790",
-                     "serve --bg --https=8710 --set-path=/mcp/ http://127.0.0.1:8710/mcp",
-                     "serve --bg --tcp=8422 tcp://127.0.0.1:8422",
-                     "serve --bg --https=8110 --set-path=/ https+insecure://127.0.0.1:8110"):
-            self.assertIn(want, log)
+        self.assertEqual(served(log), PLAN)
         self.assertNotIn("8900", log, "a disabled route is not served")
         self.assertNotIn("reset", log)
 
@@ -170,25 +175,20 @@ class ServeRoutes(unittest.TestCase):
         self.assertEqual(self.e.owned(), {})
         self.assertIn("WOULD", r.stdout)
 
-    def test_plan_matches_mios_tailscale_sync(self):
-        """Both sides render the same (proto, port, path, target) set from one toml."""
-        import tomllib
-        sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios"))
-        loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync_t3800", SYNC)
-        spec = importlib.util.spec_from_loader(loader.name, loader); mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        data = tomllib.loads(TOML)
-        routes, errors = mod.render_routes(data)
-        self.assertEqual(errors, [])
-        py = {(r["proto"], r["port"], r["path"], r["target"]) for r in routes}
-        _, log = self.e.run()
-        ps = set()
-        for l in log.splitlines():
-            m = re.match(r"serve --bg --https=(\d+) --set-path=(\S+) (\S+)$", l)
-            if m: ps.add(("https", int(m[1]), m[2], m[3]))
-            m = re.match(r"serve --bg --tcp=(\d+) (\S+)$", l)
-            if m: ps.add(("tcp", int(m[1]), "", m[2]))
-        self.assertEqual(ps, py)
+
+class SyncPlan(unittest.TestCase):
+    def test_mios_tailscale_sync_plans_the_same_routes(self):
+        e = Env(TOML + '[security.operator_tier]\nvalues = []\ntoggles = []\n'); self.addCleanup(e.cleanup)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
+        env.update(PATH=e.bin + os.pathsep + env["PATH"], STUB_LOG=e.log, STUB_LIVE=e.live, HOME=e.d,
+                   STUB_STATUS='{"BackendState": "Running", "Self": {"DNSName": "node.ts.net."}}',
+                   MIOS_VENDOR_TOML=e.toml, MIOS_VENDOR_TOML_D=e.d + "/v.d", MIOS_HOST_TOML=e.d + "/h.toml",
+                   MIOS_HOST_TOML_D=e.d + "/h.d", MIOS_USER_TOML=e.d + "/u.toml", MIOS_USER_TOML_D=e.d + "/u.d")
+        r = subprocess.run([MIOSD, "mios-tailscale-sync", "--dry-run"], env=env, capture_output=True, text=True, timeout=60)
+        if r.returncode == 127: self.skipTest(r.stderr.strip())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(served(r.stdout), PLAN)
+        self.assertNotIn("serve --bg", open(e.log).read())
 
 
 class NeverReset(unittest.TestCase):

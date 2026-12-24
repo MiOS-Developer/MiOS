@@ -20,6 +20,8 @@ pub enum Outcome {
     DriverClears,
     /// Too little free memory above the reserve to take any.
     NothingFree,
+    /// A virtual GPU: the machine that hosts this system owns the memory.
+    HostOwns,
     /// No method for this GPU.
     NotCovered,
     /// Leftover data, a switched-off driver protection, or an error.
@@ -236,6 +238,11 @@ pub fn driver_note(driver: &str) -> (Outcome, String) {
                 format!("the NVIDIA driver's settings could not be read: {e}"),
             ),
         },
+        // WSL's virtual GPU hangs off the kernel's bus for devices with no hardware behind them.
+        "faux_driver" => (
+            Outcome::HostOwns,
+            "a virtual GPU: its memory belongs to the machine that hosts this system".into(),
+        ),
         other => (
             Outcome::NotCovered,
             format!("no wipe method for the {other} driver"),
@@ -247,7 +254,7 @@ fn exit_code(gpus: &[Gpu]) -> i32 {
     let any = |o| gpus.iter().any(|g| g.outcome == o);
     if any(Outcome::Failed) {
         1
-    } else if gpus.is_empty() || any(Outcome::NotCovered) {
+    } else if gpus.is_empty() || any(Outcome::NotCovered) || any(Outcome::HostOwns) {
         3
     } else {
         0
@@ -343,6 +350,8 @@ mod tests {
             0
         );
         assert_eq!(driver_note("i915").0, Outcome::NotCovered);
+        assert_eq!(driver_note("faux_driver").0, Outcome::HostOwns);
+        assert_eq!(exit_code(&[gpu(Outcome::HostOwns)]), 3);
     }
 
     #[test]

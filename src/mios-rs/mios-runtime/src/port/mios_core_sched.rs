@@ -913,96 +913,99 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn parse_words(name: &str, words: &str) -> Result<Args, String> {
-        let help = SUBCOMMANDS.iter().find(|row| row.0 == name).unwrap().1;
-        let words: Vec<String> = words.split_whitespace().map(str::to_owned).collect();
-        parse(help, &words).map_err(|stop| match stop {
-            Stop::Help => "help".into(),
-            Stop::Usage(why) => why,
-        })
-    }
-
     #[test]
     fn arguments_are_read_as_argparse_reads_them() {
-        let args = parse_words("exec", "--cookie-name x --strict echo --strict a").unwrap();
-        assert!(args.has("--strict"));
-        assert_eq!(args.command, ["echo", "--strict", "a"]);
-        // A label with a space must not end the options and drop --strict.
-        let help = SUBCOMMANDS[0].1;
-        let words = ["--cookie-name=my label", "--strict", "echo", "a b"].map(str::to_owned);
-        let args = parse(help, &words).unwrap();
-        assert_eq!(args.get("--cookie-name"), Some("my label"));
-        assert!(args.has("--strict"));
-        assert_eq!(args.command, ["echo", "a b"]);
-        let args = parse_words("tag-pid", "--pidtype=pgid -5").unwrap();
-        assert_eq!((args.int("pid"), args.pidtype()), (Some(-5), 2));
-        for (name, words, why) in [
-            ("tag-pid", "", "the following arguments are required: pid"),
-            ("tag-pid", "x", "argument pid: invalid int value: 'x'"),
+        let read = |line: &str| {
+            let mut words = line.split('|');
+            let name = words.next().unwrap();
+            let help = SUBCOMMANDS.iter().find(|row| row.0 == name).unwrap().1;
+            let argv: Vec<String> = words.map(str::to_owned).collect();
+            let args = match parse(help, &argv) {
+                Ok(args) => args,
+                Err(Stop::Help) => return "help".to_owned(),
+                Err(Stop::Usage(why)) => return why,
+            };
+            let (label, strict) = (args.get("--cookie-name"), args.has("--strict"));
+            let (pid, pidtype) = (args.int("pid"), args.pidtype());
+            let (command, unknown) = (&args.command, &args.unknown);
+            format!("{label:?} {strict} {command:?} {unknown:?} {pid:?} {pidtype}")
+        };
+        for (line, expected) in [
             (
-                "exec",
-                "--cookie-name",
+                "exec|--cookie-name|x|--strict|echo|--strict|a",
+                r#"Some("x") true ["echo", "--strict", "a"] [] None 1"#,
+            ),
+            // A label with a space must not end the options and drop --strict.
+            (
+                "exec|--cookie-name=my label|--strict|echo|a b",
+                r#"Some("my label") true ["echo", "a b"] [] None 1"#,
+            ),
+            ("tag-pid|--pidtype=pgid|-5", "None false [] [] Some(-5) 2"),
+            (
+                "status|extra|--bogus",
+                r#"None false [] ["extra", "--bogus"] None 1"#,
+            ),
+            ("tag-pid", "the following arguments are required: pid"),
+            ("tag-pid|x", "argument pid: invalid int value: 'x'"),
+            (
+                "exec|--cookie-name",
                 "argument --cookie-name: expected one argument",
             ),
             (
-                "exec",
-                "--pidtype=bad",
+                "exec|--pidtype=bad",
                 "argument --pidtype: invalid choice: 'bad' (choose from 'pid', 'tgid', 'pgid')",
             ),
             (
-                "share",
-                "--src 1",
+                "share|--src|1",
                 "the following arguments are required: --dst",
             ),
-            ("status", "--pid 1 -h", "help"),
+            ("status|--pid|1|-h", "help"),
         ] {
-            assert_eq!(parse_words(name, words).unwrap_err(), why);
+            assert_eq!(read(line), expected, "{line}");
         }
-        assert_eq!(
-            parse_words("status", "extra --bogus").unwrap().unknown,
-            ["extra", "--bogus"]
-        );
     }
 
     #[test]
-    fn a_cgroup_shares_one_cookie_and_strict_counts_the_untagged() {
+    fn cgroups_share_a_cookie_and_smt_is_read_from_files() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("made/registry.json");
-        fs::write(dir.path().join("cgroup.procs"), "41\n42\n x\n\n43\n").unwrap();
+        let write = |name: &str, text: &[u8]| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+
         let cgroup = dir.path().to_str().unwrap();
-        let mock = Backend::Mock(path.clone());
-        assert_eq!(tag_cgroup(&mock, cgroup, true), (3, 0));
-        for pid in [41, 42, 43] {
-            assert_eq!(mock.get(pid, 1), Ok(1001));
+        let mock = Backend::Mock(dir.path().join("made/registry.json"));
+        let off = Backend::Unsupported;
+        write("cgroup.procs", b"41\n42\n x\n\n43\n");
+        for (case, backend, cgroup, strict, done) in [
+            ("tagged", &mock, cgroup, true, (3, 0)),
+            ("unsupported, strict", &off, cgroup, true, (0, 3)),
+            ("unsupported", &off, cgroup, false, (0, 0)),
+            ("no cgroup", &mock, "/no/such/cgroup", true, (0, 1)),
+        ] {
+            assert_eq!(tag_cgroup(backend, cgroup, strict), done, "{case}");
         }
+        assert_eq!([41, 42, 43].map(|pid| mock.get(pid, 1)), [Ok(1001); 3]);
         assert_eq!(mock.change(SHARE_FROM, 99, 41, 1), Err(libc::ESRCH));
         assert_eq!(mock.change(SHARE_TO, 0, 44, 1), Ok(()));
         assert_eq!(mock.get(44, 1), Ok(1002));
         // The form the Python writes still loads.
-        fs::write(&path, r#"{"cookies": {"41": 1018}, "next_id": 1019}"#).unwrap();
+        write(
+            "made/registry.json",
+            br#"{"cookies": {"41": 1018}, "next_id": 1019}"#,
+        );
         assert_eq!(mock.get(41, 1), Ok(1018));
-
-        assert_eq!(tag_cgroup(&Backend::Unsupported, cgroup, true), (0, 3));
-        assert_eq!(tag_cgroup(&Backend::Unsupported, cgroup, false), (0, 0));
-        assert_eq!(tag_cgroup(&mock, "/no/such/cgroup", true), (0, 1));
-        fs::write(dir.path().join("cgroup.procs"), b"\xff\n").unwrap();
+        write("cgroup.procs", b"\xff\n");
         assert_eq!(tag_cgroup(&mock, cgroup, false), (0, 1));
-    }
 
-    #[test]
-    fn status_reads_the_sibling_groups() {
-        let dir = tempfile::tempdir().unwrap();
-        for (cpu, group) in [("cpu0", "0,2\n"), ("cpu1", "1,3\n"), ("cpu2", "0,2\n")] {
-            let topology = dir.path().join(cpu).join("topology");
-            fs::create_dir_all(&topology).unwrap();
-            fs::write(topology.join("thread_siblings_list"), group).unwrap();
-        }
-        fs::write(dir.path().join("online"), "0-2,8\n").unwrap();
-        assert_eq!(cpu_count("0"), Some(1));
-        assert_eq!(cpu_count("3-1"), None);
-        let found = status(&Backend::Unsupported, 7, dir.path());
+        write("cpu0/topology/thread_siblings_list", b"0,2\n");
+        write("cpu1/topology/thread_siblings_list", b"1,3\n");
+        write("cpu2/topology/thread_siblings_list", b"0,2\n");
+        write("online", b"0-2,8\n");
+        assert_eq!((cpu_count("0"), cpu_count("3-1")), (Some(1), None));
         assert_eq!(
-            serde_json::to_string_pretty(&found).unwrap(),
+            serde_json::to_string_pretty(&status(&off, 7, dir.path())).unwrap(),
             r#"{
   "supported": false,
   "support_reason": "Forced unsupported via MIOS_CORE_SCHED_FORCE_UNSUPPORTED=1",
@@ -1019,17 +1022,13 @@ mod tests {
   "raw_cookie": 0
 }"#
         );
-    }
 
-    #[test]
-    fn nosmt_is_found_in_a_drop_in_and_an_unreadable_one_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "nosmt").unwrap();
+        write("a.txt", b"nosmt");
         assert!(!nosmt(&[dir.path()]).unwrap());
-        fs::write(dir.path().join("b.toml"), "kargs = [\"nosmt=force\"]").unwrap();
+        write("b.toml", b"kargs = [\"nosmt=force\"]");
         assert!(nosmt(&[dir.path()]).unwrap());
         fs::remove_file(dir.path().join("b.toml")).unwrap();
         fs::create_dir(dir.path().join("c.conf")).unwrap();
-        assert!(nosmt(&[dir.path()]).is_err());
+        assert!(nosmt(&[dir.path()]).is_err(), "an unreadable source");
     }
 }

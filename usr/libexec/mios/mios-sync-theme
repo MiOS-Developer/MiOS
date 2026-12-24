@@ -17,16 +17,11 @@ for _arg in "$@"; do
     esac
 done
 
-command -v python3 >/dev/null 2>&1 || {
-    echo "[mios-sync-theme] python3 not found" >&2
-    exit 1
-}
-
 # The bridge is two registry surfaces (theme-bridge-json, theme-bridge-css); the engine owns every token.
-_engine="$(dirname "$0")/mios-dotfiles-render"
+_engine="${MIOS_DOTFILES_RENDER:-$(dirname "$0")/mios-dotfiles-render}"
 _bridge_dir="$OUT_DIR"
 [[ "$CHECK_ONLY" == 0 ]] || _bridge_dir="$(mktemp -d)"
-MIOS_THEME_OUT_DIR="$_bridge_dir" python3 "$_engine" render theme-bridge-json theme-bridge-css >/dev/null
+MIOS_THEME_OUT_DIR="$_bridge_dir" "$_engine" render theme-bridge-json theme-bridge-css >/dev/null
 if [[ "$CHECK_ONLY" == 1 ]]; then
     for _f in theme.json mios-theme.css; do
         echo "-- would write ${OUT_DIR}/${_f} --"
@@ -42,37 +37,37 @@ fi
 [[ "$BRIDGE_ONLY" == 0 ]] || exit 0
 
 _render="$(dirname "$0")/mios-theme-render"
-if [[ -f "$_render" ]] && command -v python3 >/dev/null 2>&1; then
+if [[ -x "$_render" ]]; then
     if [[ "$CHECK_ONLY" == "1" ]]; then
-        python3 "$_render" check || true
+        "$_render" check || true
     else
-        python3 "$_render" render || echo "[mios-sync-theme] WARNING: surface projection reported errors" >&2
+        "$_render" render || echo "[mios-sync-theme] WARNING: surface projection reported errors" >&2
     fi
 else
-    echo "[mios-sync-theme] note: mios-theme-render/python3 unavailable" >&2
+    echo "[mios-sync-theme] note: mios-theme-render unavailable" >&2
 fi
 
 if [[ "$APPLY_HOME" == "1" ]]; then
     _dotfiles="$(dirname "$0")/mios-dotfiles"
-    if [[ -f "$_dotfiles" ]] && command -v python3 >/dev/null 2>&1; then
+    if [[ -x "$_dotfiles" ]]; then
         if [[ "$CHECK_ONLY" == "1" ]]; then
-            python3 "$_dotfiles" diff || true
+            "$_dotfiles" diff || true
         else
-            python3 "$_dotfiles" sync || echo "[mios-sync-theme] WARNING:" >&2
+            "$_dotfiles" sync || echo "[mios-sync-theme] WARNING:" >&2
         fi
     else
-        echo "[mios-sync-theme] note: mios-dotfiles/python3 unavailable" >&2
+        echo "[mios-sync-theme] note: mios-dotfiles unavailable" >&2
     fi
 fi
 
 if [[ "$CHECK_ONLY" != "1" ]]; then
     _icons="$(dirname "$0")/mios-generate-icons"
-    if [[ -f "$_icons" ]] && command -v python3 >/dev/null 2>&1; then
-        MIOS_THEME_JSON="${OUT_DIR}/theme.json" python3 "$_icons" || echo "[mios-sync-theme] WARNING: mios-generate-icons reported errors" >&2
+    if [[ -x "$_icons" ]]; then
+        MIOS_THEME_JSON="${OUT_DIR}/theme.json" "$_icons" || echo "[mios-sync-theme] WARNING: mios-generate-icons reported errors" >&2
         if command -v gtk-update-icon-cache >/dev/null 2>&1; then
             gtk-update-icon-cache -f -t /usr/share/icons/MiOS 2>/dev/null || true
         fi
     else
-        echo "[mios-sync-theme] note: mios-generate-icons/python3 unavailable" >&2
+        echo "[mios-sync-theme] note: mios-generate-icons unavailable" >&2
     fi
 fi

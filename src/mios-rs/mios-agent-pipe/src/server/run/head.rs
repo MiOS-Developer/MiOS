@@ -215,7 +215,8 @@ pub(super) fn respelled(uri: &Uri) -> Option<Uri> {
         Some(query) => format!("{path}?{query}"),
         None => path,
     };
-    PathAndQuery::try_from(whole).ok().map(Uri::from)
+    let plain = PathAndQuery::try_from(whole).ok().map(Uri::from);
+    plain.filter(|plain| plain != uri)
 }
 
 /// Whether the body is framed in a way the Python knows: by its length, or in chunks and nothing else.

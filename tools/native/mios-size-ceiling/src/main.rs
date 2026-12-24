@@ -126,7 +126,7 @@ fn int_field(v: &toml::Value, section: &str, key: &str) -> Option<i64> {
     v.get(section)?.get(key)?.as_integer()
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let mut root = PathBuf::from(std::env::var("MIOS_ROOT").unwrap_or_else(|_| ".".into()));
     let mut check = false;
     let mut args = std::env::args().skip(1);

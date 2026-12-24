@@ -229,7 +229,13 @@ impl Lane {
 
     /// `/v1/models` of the same server; without a server in the URL the path alone, which cannot be asked.
     fn probe(&self) -> String {
-        let server = self.url.trim_start().split_once("://");
+        let url = self.url.trim_start_matches(|c| c <= ' ');
+        let server = url.split_once("://").filter(|(scheme, _)| {
+            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        });
         let server = server.map(|(scheme, rest)| {
             let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             format!("{}://{}", scheme.to_lowercase(), &rest[..end])
@@ -267,11 +273,17 @@ impl Lane {
     }
 
     async fn ask(&self, body: &Value) -> Result<Vec<f64>, String> {
-        let (status, body) = whole(http::post(&self.url, body).timeout(10.0))
+        // The client below would trim these and ask an address the Python never did.
+        if self.url.starts_with(' ') || self.url.contains(|c: char| c.is_ascii_control()) {
+            return Err("raised exception: the URL has white space around it".into());
+        }
+        let path = self.url.trim_end_matches(' ');
+        let url = path.to_owned() + &"%20".repeat(self.url.len() - path.len());
+        let (status, body) = whole(http::post(&url, body).timeout(10.0))
             .await
             .map_err(|why| format!("raised exception: {why}"))?;
         if status == 200 {
-            let body = String::from_utf8(body).map_err(|why| format!("raised exception: {why}"))?;
+            let body = py::json_text(&body).map_err(|why| format!("raised exception: {why}"))?;
             // Not serde: it refuses the whole answer for one NaN, and asking again would not change it.
             let data = Json::parse(&body).map_err(|why| format!("raised exception: {why}"))?;
             let item = match data.get("data") {
@@ -340,7 +352,10 @@ pub(super) async fn run_backfill(app: &Arc<App>) -> Result<Map<String, Value>, S
             }
             let id = match key {
                 [one] => py::str(&row[*one]),
-                _ => py::repr(&key.iter().map(|k| row[*k].clone()).collect()),
+                _ => {
+                    let values: Vec<_> = key.iter().map(|k| py::repr(&row[*k])).collect();
+                    format!("({})", values.join(", "))
+                }
             };
             let vector = lane.embed(&text).await;
             if vector.is_none() {
@@ -620,6 +635,7 @@ mod tests {
             (" HTTPS://u:p@[::1]:1", "https://u:p@[::1]:1/v1/models"),
             ("http://h:word?x", "http://h:word/v1/models"),
             ("h:1/v1/embeddings", "/v1/models"),
+            ("\u{a0}http://h:1/v1/embeddings", "/v1/models"),
         ] {
             let (url, model) = (url.into(), String::new());
             assert_eq!(Lane { url, model }.probe(), probe);
@@ -640,6 +656,35 @@ mod tests {
         let vector = lane.ask(&json!({})).await.unwrap();
         assert!(vector[0].is_nan() && vector[1..] == [f64::INFINITY, 1.5]);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_answer_may_carry_a_byte_order_mark_but_the_url_no_space() {
+        let text = r#"{"embedding": [0.5]}"#;
+        let utf16 = "\u{feff}".encode_utf16().chain(text.encode_utf16());
+        for body in [
+            format!("\u{feff}{text}").into_bytes(),
+            utf16.flat_map(u16::to_le_bytes).collect(),
+        ] {
+            let router = Router::new().route(
+                "/",
+                axum::routing::post(move || async move { body.clone() }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut lane = Lane {
+                url: format!("http://{}/", listener.local_addr().unwrap()),
+                model: "m".into(),
+            };
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            assert_eq!(lane.ask(&json!({})).await, Ok(vec![0.5]));
+            // A space behind it is part of the path, which this server does not have.
+            lane.url.push(' ');
+            let refused = lane.ask(&json!({})).await;
+            assert_eq!(refused, Err("failed with status 404".into()));
+            lane.url.insert(0, ' ');
+            assert!(lane.ask(&json!({})).await.is_err());
+            server.abort();
+        }
     }
 
     #[tokio::test]

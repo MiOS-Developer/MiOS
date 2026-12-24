@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the shipped XDG default and Portal's URL dispatch without a live desktop."""
 import fcntl
-import os
-import runpy
 import pathlib
 import shutil
 import subprocess
@@ -10,7 +8,6 @@ import tempfile
 import time
 import tomllib
 import unittest
-from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PORTAL = ROOT / "usr/bin/mios-portal"
@@ -176,85 +173,6 @@ exec sh "$MIOS_TEST_PORTAL" "$@"
                     self.assertEqual(out.rsplit(": ", 1)[-1], expected, (tool, kind))
             if local.exists():
                 self.assertEqual(local.read_text(), preference)
-
-
-class TestLegacyRepair(unittest.TestCase):
-    alias = "userapp-MiOS Portal-H23XZ3.desktop"
-    binary = "/usr/lib/mios/portal/firefox-bin"
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.path = pathlib.Path(tmp.name)
-        self.config = self.path / "config"
-        self.data = self.path / "data"
-        self.config.mkdir()
-        (self.data / "applications").mkdir(parents=True)
-        self.mime = self.config / "mimeapps.list"
-        self.generated = self.data / "applications" / self.alias
-        self.generated.write_text("[Desktop Entry]\nType=Application\nNoDisplay=true\n"
-                                  f"Exec={self.binary} %u\nName=MiOS Portal\n")
-        self.shipped = self.path / "mios-portal.desktop"
-        self.shipped.write_text("[Desktop Entry]\nType=Application\nExec=/usr/bin/mios-portal %u\n")
-        methods = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-portal-repair-xdg"))
-        self.repair = methods["repair"]
-        self.globals = self.repair.__globals__
-        desktop = self.globals["desktop"]
-        # The disposable copy can be owned by a nonroot test runner; the
-        # installed helper still requires a root-owned packaged entry.
-        def fixture_desktop(path, owner=None):
-            return desktop(path, os.getuid() if path == self.shipped else owner)
-        patcher = mock.patch.dict(self.globals, {"desktop": fixture_desktop})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def run_repair(self, effective):
-        with mock.patch.dict(self.globals, {"browser_for": lambda kind: effective.get(kind, "")}):
-            return self.repair(self.config, self.data, self.shipped, self.binary, "MiOS Portal")
-
-    def test_replaces_only_an_active_exact_generated_default(self):
-        before = ("# keep comments\n[Default Applications]\n"
-                  f"x-scheme-handler/https={self.alias};other.desktop;\n"
-                  f"x-scheme-handler/http=other.desktop;{self.alias};\n"
-                  f"text/html={self.alias};\n"
-                  f"x-scheme-handler/chrome={self.alias};\n"
-                  f"[Added Associations]\nx-scheme-handler/https={self.alias};\n")
-        self.mime.write_text(before)
-        self.mime.chmod(0o640)
-        effective = {"x-scheme-handler/https": self.alias,
-                     "x-scheme-handler/http": "other.desktop", "text/html": "other.desktop"}
-        self.assertTrue(self.run_repair(effective))
-        self.assertEqual(self.mime.read_text(), before.replace(
-            f"x-scheme-handler/https={self.alias};other.desktop;",
-            "x-scheme-handler/https=mios-portal.desktop;other.desktop;",
-        ))
-        self.assertEqual(self.mime.stat().st_mode & 0o777, 0o640)
-        self.assertFalse(self.run_repair(effective))
-
-    def test_never_migrates_a_custom_lookalike(self):
-        self.generated.write_text(self.generated.read_text().replace(
-            self.binary, "/usr/bin/custom-browser"
-        ))
-        before = f"[Default Applications]\nx-scheme-handler/https={self.alias};\n"
-        self.mime.write_text(before)
-        self.assertFalse(self.run_repair({"x-scheme-handler/https": self.alias}))
-        self.assertEqual(self.mime.read_text(), before)
-
-    def test_respects_explicit_removed_portal_association(self):
-        before = (f"[Default Applications]\nx-scheme-handler/https={self.alias};\n"
-                  "[Removed Associations]\nx-scheme-handler/https=mios-portal.desktop;\n")
-        self.mime.write_text(before)
-        self.assertFalse(self.run_repair({"x-scheme-handler/https": self.alias}))
-        self.assertEqual(self.mime.read_text(), before)
-
-    def test_never_follows_a_preferences_symlink(self):
-        other = self.path / "other-config"
-        other.write_text("[Default Applications]\n")
-        self.mime.symlink_to(other)
-        with self.assertRaises(OSError):
-            self.run_repair({})
-        self.assertTrue(self.mime.is_symlink())
-        self.assertEqual(other.read_text(), "[Default Applications]\n")
 
 
 if __name__ == "__main__":

@@ -355,7 +355,7 @@ fn parse_cli(args: &[String], default_root: String) -> Result<Cli, String> {
     Ok(cli)
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");

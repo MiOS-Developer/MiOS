@@ -7,13 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import decimal
 import importlib.util
 import json
 import os
 import shutil
+import socket
 import sqlite3
+import struct
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -28,35 +33,45 @@ os.environ["MIOS_VENDOR_TOML_D"] = os.path.join(_ROOT, "usr", "lib", "mios", "mi
 with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as _fh:
     _VENDOR_TABLES = len(__import__("tomllib").load(_fh))
 
+_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
+
+
+def _run_tool(tool, *args, env=None):
+    """Run a tool that is compiled into miosd, with this checkout's SSOT and no host or user layer."""
+    with tempfile.TemporaryDirectory(prefix="mios-db-home-") as home:
+        clean = {name: os.environ[name] for name in ("PATH", "MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR",
+                                                     "MIOS_VENDOR_TOML", "MIOS_VENDOR_TOML_D") if name in os.environ}
+        clean.update(HOME=home, MIOS_HOST_TOML=os.path.join(home, "no-host.toml"), **(env or {}))
+        done = subprocess.run([_MIOSD, tool, *args], env=clean, capture_output=True, text=True, timeout=60)
+    if done.returncode == 127:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
+
 
 # ======================================================================
 # from tests/test-backup-pgvector.py
 # ======================================================================
-_BACKUP_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "db", "mios-backup-pgvector.py")
-spec_backup = importlib.util.spec_from_file_location("backup_pgvector", _BACKUP_PATH)
-if spec_backup and spec_backup.loader:
-    backup_pgvector = importlib.util.module_from_spec(spec_backup)
-    sys.modules[spec_backup.name] = backup_pgvector
-    spec_backup.loader.exec_module(backup_pgvector)
-else:
-    raise ImportError(f"Could not load backup_pgvector module from {_BACKUP_PATH}")
-
-
 class TestBackupPgVector(unittest.TestCase):
     """Validates backup filename format, mock snapshot generation, and 7-day retention rotation."""
 
+    def _backup(self, folder, db_name, *args):
+        done = _run_tool("mios-backup-pgvector.py", "--mock", "--db", db_name, "--output-dir", folder, *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first, *rest = done.stdout.splitlines()
+        prefix = "[mios-backup-pgvector] Snapshot written: "
+        self.assertTrue(first.startswith(prefix), done.stdout)
+        return first[len(prefix):], rest
+
     def test_backup_filename_format(self):
-        filename = backup_pgvector.generate_backup_filename("mios_test")
+        with tempfile.TemporaryDirectory(prefix="mios-backup-test-") as tmpdir:
+            filename = os.path.basename(self._backup(tmpdir, "mios_test")[0])
         self.assertTrue(filename.startswith("mios_test_backup_"))
         self.assertTrue(filename.endswith(".sql.zst"))
 
     def test_mock_snapshot_generation_and_storage(self):
         with tempfile.TemporaryDirectory(prefix="mios-backup-test-") as tmpdir:
-            out_path = backup_pgvector.execute_backup(
-                db_name="test_agent_db",
-                output_dir=tmpdir,
-                mock=True,
-            )
+            out_path, _ = self._backup(tmpdir, "test_agent_db")
+            self.assertEqual(os.path.dirname(out_path), tmpdir)
             self.assertTrue(os.path.isfile(out_path))
             self.assertGreater(os.path.getsize(out_path), 10)
 
@@ -75,39 +90,34 @@ class TestBackupPgVector(unittest.TestCase):
             os.utime(old_file, (old_time, old_time))
 
             # Enforce 7-day retention
-            deleted = backup_pgvector.enforce_retention(output_dir=tmpdir, retention_days=7)
-            self.assertEqual(len(deleted), 1)
-            self.assertEqual(deleted[0], old_file)
+            new_file, said = self._backup(tmpdir, "mios", "--retention-days", "7")
+            self.assertEqual(said, ["[mios-backup-pgvector] Purged 1 expired snapshots"])
             self.assertFalse(os.path.exists(old_file))
             self.assertTrue(os.path.exists(recent_file))
+            self.assertTrue(os.path.exists(new_file))
 
 
 # ======================================================================
 # from tests/test-db-doctor.py
 # ======================================================================
-_DOCTOR_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "db", "mios-db-doctor.py")
-spec_doctor = importlib.util.spec_from_file_location("db_doctor", _DOCTOR_PATH)
-if spec_doctor and spec_doctor.loader:
-    db_doctor = importlib.util.module_from_spec(spec_doctor)
-    sys.modules[spec_doctor.name] = db_doctor
-    spec_doctor.loader.exec_module(db_doctor)
-else:
-    raise ImportError(f"Could not load db_doctor module from {_DOCTOR_PATH}")
-
-
 class TestDbDoctor(unittest.TestCase):
     """Validates SQLite and PostgreSQL integrity checking and non-destructive repair logic."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="mios-db-doctor-test-")
-        self.doctor = db_doctor.DbDoctor(
-            sqlite_paths=[self.tmpdir],
-            pg_data_dir=os.path.join(self.tmpdir, "pgdata"),
-            mock=False,
-        )
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _doctor(self, *args, expect=0):
+        done = _run_tool("mios-db-doctor.py", "--json", "--sqlite-path", self.tmpdir,
+                         "--pg-data-dir", os.path.join(self.tmpdir, "pgdata"), *args)
+        self.assertEqual(done.returncode, expect, done.stderr)
+        return json.loads(done.stdout)
+
+    def _sqlite(self, *args, expect=0):
+        """The report of every SQLite file in the test's folder."""
+        return self._doctor("--db-type", "sqlite", *args, expect=expect)["sqlite_databases"]
 
     def _create_healthy_sqlite(self, filename: str = "healthy.sqlite") -> str:
         path = os.path.join(self.tmpdir, filename)
@@ -126,14 +136,15 @@ class TestDbDoctor(unittest.TestCase):
         with open(os.path.join(self.tmpdir, "notes.txt"), "w") as f:
             f.write("just text")
 
-        found = self.doctor.find_sqlite_databases()
+        found = [row["path"] for row in self._sqlite()]
         self.assertEqual(len(found), 2)
         self.assertIn(os.path.abspath(db1), found)
         self.assertIn(os.path.abspath(db2), found)
 
     def test_sqlite_healthy_check(self):
         db = self._create_healthy_sqlite("valid.sqlite3")
-        res = self.doctor.check_sqlite_db(db)
+        (res,) = self._sqlite()
+        self.assertEqual(res["path"], db)
         self.assertEqual(res["status"], "healthy")
         self.assertEqual(res["quick_check"], "ok")
         self.assertEqual(res["integrity_check"], "ok")
@@ -143,10 +154,12 @@ class TestDbDoctor(unittest.TestCase):
         """Invariant check: Do NOT run destructive recovery over healthy databases."""
         db = self._create_healthy_sqlite("valid_untouched.db")
         before_mtime = os.path.getmtime(db)
-        repair_res = self.doctor.repair_sqlite_db(db, force_dump=False)
+        (repair_res,) = self._sqlite("--repair")
         self.assertEqual(repair_res["status"], "healthy")
         self.assertEqual(repair_res["action"], "none_needed")
         self.assertIn("skipping repair", repair_res["message"])
+        self.assertEqual(os.path.getmtime(db), before_mtime)
+        self.assertEqual(os.listdir(self.tmpdir), ["valid_untouched.db"])
 
     def test_sqlite_corrupt_detection_and_repair(self):
         db = self._create_healthy_sqlite("corrupt_test.db")
@@ -155,36 +168,28 @@ class TestDbDoctor(unittest.TestCase):
             f.seek(4096)
             f.write(b"\xFF\xFE\xFD\xFC" * 64)
 
-        check_res = self.doctor.check_sqlite_db(db)
+        (check_res,) = self._sqlite(expect=1)
         self.assertEqual(check_res["status"], "corrupt")
         self.assertGreater(len(check_res["errors"]), 0)
 
-        repair_res = self.doctor.repair_sqlite_db(db)
+        done = _run_tool("mios-db-doctor.py", "--json", "--db-type", "sqlite", "--repair", "--sqlite-path", db)
+        (repair_res,) = json.loads(done.stdout)["sqlite_databases"]
         self.assertIn(repair_res["status"], ("repaired", "unrecoverable"))
+        self.assertEqual(done.returncode, int(repair_res["status"] != "repaired"), done.stderr)
         self.assertTrue(os.path.exists(repair_res["backup_path"]))
 
     def test_postgres_diagnostics_mock(self):
-        mock_doctor = db_doctor.DbDoctor(
-            sqlite_paths=[self.tmpdir],
-            pg_data_dir=os.path.join(self.tmpdir, "pgdata"),
-            mock=True,
-        )
-        pg_check = mock_doctor.check_postgres()
+        pg_check = self._doctor("--mock", "--db-type", "postgres")["postgres"]
         self.assertEqual(pg_check["status"], "healthy")
         self.assertEqual(pg_check["corrupted_blocks"], 0)
 
-        pg_repair = mock_doctor.repair_postgres()
+        pg_repair = self._doctor("--mock", "--db-type", "postgres", "--repair")["postgres"]
         self.assertEqual(pg_repair["status"], "repaired")
         self.assertEqual(pg_repair["action"], "reindex_database")
 
     def test_overall_diagnostics_report(self):
         self._create_healthy_sqlite("sys.sqlite")
-        mock_doctor = db_doctor.DbDoctor(
-            sqlite_paths=[self.tmpdir],
-            pg_data_dir=os.path.join(self.tmpdir, "pgdata"),
-            mock=True,
-        )
-        report = mock_doctor.run_diagnostics(repair=False, db_type="all")
+        report = self._doctor("--mock", "--check", "--db-type", "all")
         self.assertEqual(report["overall_status"], "healthy")
         self.assertEqual(report["mode"], "check")
         self.assertIn("sqlite_databases", report)
@@ -322,16 +327,6 @@ class TestDbMigrate(unittest.TestCase):
 # ======================================================================
 # from tests/test-db-ssot-materialize.py
 # ======================================================================
-_MAT_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "materialize-config-toml.py")
-spec_mat = importlib.util.spec_from_file_location("materialize_config_toml", _MAT_PATH)
-if spec_mat and spec_mat.loader:
-    mat = importlib.util.module_from_spec(spec_mat)
-    sys.modules[spec_mat.name] = mat
-    spec_mat.loader.exec_module(mat)
-else:
-    raise ImportError(f"Could not load materialize-config-toml module from {_MAT_PATH}")
-
-
 try:
     import tomllib
 except ImportError:
@@ -344,86 +339,194 @@ import mios_toml
 import mios_db_config
 
 
-class _MockCursor:
-    def __init__(self, query_results):
-        self.query_results = query_results
-        self._current_result = []
-        self._iter = iter(self._current_result)
+def _jsonb(value):
+    """`value` as PostgreSQL prints a jsonb: a number is never in exponent form."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{json.dumps(k)}: {_jsonb(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_jsonb, value)) + "]"
+    if isinstance(value, float):
+        return format(decimal.Decimal(repr(value)), "f")
+    return json.dumps(value)
 
-    def execute(self, query, params=None):
-        q_lower = query.lower()
-        if "from config_kv" in q_lower:
-            if "key = '_defaults'" in q_lower:
-                res = self.query_results.get("verbs_defaults", [])
-            else:
-                if params and params[0] == 0:
-                    res = [r for r in self.query_results.get("config_kv", []) if r[3] == 0]
-                elif params and params[0] == 1:
-                    res = [r for r in self.query_results.get("config_kv", []) if r[3] == 1]
-                else:
-                    res = self.query_results.get("config_kv", [])
-        elif "from package_set" in q_lower:
-            if params and params[0] == 0:
-                res = [r for r in self.query_results.get("package_set", []) if r[4] == 0]
-            elif params and params[0] == 1:
-                res = [r for r in self.query_results.get("package_set", []) if r[4] == 1]
-            else:
-                res = self.query_results.get("package_set", [])
-        elif "from domain_verb" in q_lower:
-            res = self.query_results.get("domain_verb", [])
-        elif "from verb" in q_lower:
-            res = self.query_results.get("verb", [])
-        else:
-            res = []
-        self._current_result = res
-        self._iter = iter(self._current_result)
 
-    def fetchall(self):
-        return list(self._current_result)
+class _Database:
+    """A PostgreSQL server on a loopback port that answers the materializer's four queries from `data`.
 
-    def fetchone(self):
+    It speaks the v3 wire protocol, refuses every statement of an aborted transaction, and keeps the text
+    of each statement in `queries`. A table in `unreadable` is refused."""
+
+    _TEXT, _BOOL, _JSONB = 25, 16, 3802
+    _COLUMNS = {"config_kv": (_TEXT,) * 3, "package_set": (_TEXT, _JSONB, _BOOL, _TEXT),
+                "domain_verb": (_TEXT,) * 3, "verb": (_TEXT,) * 2}
+
+    def __init__(self, data, unreadable=()):
+        self.data, self.unreadable, self.queries, self.fault = data, unreadable, [], None
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._listener.shutdown(socket.SHUT_RDWR)  # ends a wait for a tool that never connected
+        self._thread.join(10)
+        self._listener.close()
+
+    def env(self):
+        return {"MIOS_PGVECTOR_HOST": "127.0.0.1", "MIOS_PORTS_PGVECTOR": str(self._listener.getsockname()[1]),
+                "MIOS_PGVECTOR_USER": "fixture", "MIOS_PGVECTOR_DB": "fixture"}
+
+    def _serve(self):
         try:
-            return next(self._iter)
-        except StopIteration:
-            return None
+            connection, _ = self._listener.accept()
+            with connection, connection.makefile("rwb") as stream:
+                connection.settimeout(30)
+                self._session(stream)
+        except Exception as error:  # the test reads it: a thread cannot fail one
+            self.fault = error
 
-    def __enter__(self):
-        return self
+    @staticmethod
+    def _send(stream, kind, body=b""):
+        stream.write(kind + struct.pack("!I", len(body) + 4) + body)
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        pass
+    def _refuse(self, stream, code, message):
+        self._failed = self._skip = True
+        self._send(stream, b"E", f"SERROR\0VERROR\0C{code}\0M{message}\0\0".encode())
+
+    def _ready(self, stream):
+        self._send(stream, b"Z", b"E" if self._failed else b"T")
+        stream.flush()
+
+    def _session(self, stream):
+        self._failed = self._skip = False
+        size, _version = struct.unpack("!II", stream.read(8))
+        stream.read(size - 8)
+        self._send(stream, b"R", struct.pack("!I", 0))
+        self._ready(stream)
+        statements, bound = {}, (None, None)
+        while kind := stream.read(1):
+            body = stream.read(struct.unpack("!I", stream.read(4))[0] - 4)
+            if kind == b"X":
+                return
+            if kind == b"S":
+                self._skip = False
+                self._ready(stream)
+            elif kind == b"Q":
+                sql = body[:-1].decode()
+                self.queries.append(sql)
+                if sql.startswith("ROLLBACK"):
+                    self._failed = False
+                if self._failed:
+                    self._refuse(stream, "25P02", "current transaction is aborted")
+                    self._skip = False
+                else:
+                    self._send(stream, b"C", b"OK\0")
+                self._ready(stream)
+            elif self._skip:
+                continue
+            elif kind == b"P":
+                name, sql = body.split(b"\0")[:2]
+                sql = sql.decode()
+                self.queries.append(sql)
+                table = sql.split("FROM ")[1].split()[0]
+                if self._failed:
+                    self._refuse(stream, "25P02", "current transaction is aborted")
+                elif table in self.unreadable:
+                    self._refuse(stream, "42501", f"permission denied for table {table}")
+                else:
+                    statements[name] = (table, "$1" in sql)
+                    self._send(stream, b"1")
+            elif kind == b"D":
+                table, layered = statements[body[1:-1]]
+                self._send(stream, b"t", struct.pack("!HI", 1, 20) if layered else struct.pack("!H", 0))
+                columns = self._COLUMNS[table]
+                self._send(stream, b"T", struct.pack("!H", len(columns)) + b"".join(
+                    b"c\0" + struct.pack("!IHIhih", 0, 0, oid, -1, -1, 1) for oid in columns))
+            elif kind == b"B":
+                _portal, name = body.split(b"\0")[:2]
+                table, layered = statements[name]
+                # The one parameter is a layer number: a bigint in binary, or NULL.
+                at = len(_portal) + len(name) + 2
+                formats = struct.unpack_from("!H", body, at)[0]
+                at += 2 + 2 * formats + 2
+                layer = None
+                if layered and struct.unpack_from("!i", body, at)[0] == 8:
+                    layer = struct.unpack_from("!q", body, at + 4)[0]
+                bound = (table, layer)
+                self._send(stream, b"2")
+            elif kind == b"E":
+                rows = self._rows(*bound)
+                for row in rows:
+                    self._send(stream, b"D", struct.pack("!H", len(row)) + b"".join(
+                        struct.pack("!i", -1) if cell is None else struct.pack("!i", len(cell)) + cell for cell in row))
+                self._send(stream, b"C", f"SELECT {len(rows)}\0".encode())
+            elif kind == b"C":
+                self._send(stream, b"3")
+
+    def _rows(self, table, layer):
+        """The rows of `table` in the order the queries ask for, each cell in PostgreSQL's binary form."""
+        text = lambda value: None if value is None else value.encode()
+        rows = self.data.get(table, [])
+        if table == "config_kv":
+            rows = sorted((row for row in rows if layer in (None, row[3])), key=lambda row: (row[3], row[0], row[1]))
+            return [(text(scope), text(key), text(_jsonb(value))) for scope, key, value, _layer in rows]
+        if table == "package_set":
+            rows = sorted((row for row in rows if layer in (None, row[4])), key=lambda row: (row[4], row[0]))
+            return [(text(name), b"\x01" + text(_jsonb(pkgs)), bytes([enable]), text(image))
+                    for name, _desc, pkgs, enable, _layer, image in rows]
+        if table == "domain_verb":
+            return sorted((text(domain), text(desc), text(verb)) for domain, desc, verbs in rows for verb in verbs)
+        keys = ("sig", "desc", "tier", "permission", "cmd", "params", "section", "examples", "model_name", "hidden",
+                "aliases", "conflict_group", "parallel_limit", "max_result_chars")
+        return [(text(row[0]), text(_jsonb(dict(zip(keys, row[1:]))))) for row in sorted(rows, key=lambda row: row[0])]
 
 
-class _MockConnection:
-    def __init__(self, query_results):
-        self.query_results = query_results
-
-    def cursor(self):
-        return _MockCursor(self.query_results)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        pass
+def _nothing_listens():
+    """The settings of a database that is down: a loopback port with no server."""
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    return {"MIOS_PGVECTOR_HOST": "127.0.0.1", "MIOS_PORTS_PGVECTOR": str(port)}
 
 
-class TestDBSSOTMaterialize(unittest.TestCase):
+class _Materializer(unittest.TestCase):
+    def _run(self, database, *args, expect=0):
+        with database:
+            done = _run_tool("materialize-config-toml.py", *args, env=database.env())
+        self.assertIsNone(database.fault)
+        self.assertEqual(done.returncode, expect, done.stderr)
+        return done
+
+    def _text(self, data, *args):
+        """What the tool prints for a reader: the database, completed with the vendor file."""
+        done = self._run(_Database(data), *args)
+        self.assertNotIn("falling back", done.stderr)
+        return done.stdout
+
+    def _config(self, data, *args):
+        return tomllib.loads(self._text(data, *args))
+
+
+class TestDBSSOTMaterialize(_Materializer):
     """Validates TOML key escaping, value formatting, list/dict serialization, and integrity."""
 
+    def _lines(self, table):
+        """The lines of `table`, written to the database as [fixture], in the tool's TOML."""
+        text = self._text({"config_kv": [("fixture", key, value, 0) for key, value in table.items()]})
+        return text.split("[fixture]\n")[1].split("\n\n")[0].splitlines()
+
     def test_key_escaping(self):
-        self.assertEqual(mat.escape_toml_key("simple_key"), "simple_key")
-        self.assertEqual(mat.escape_toml_key("hyphen-key-123"), "hyphen-key-123")
-        self.assertEqual(mat.escape_toml_key("dotted.key"), '"dotted.key"')
-        self.assertEqual(mat.escape_toml_key("space key"), '"space key"')
+        self.assertEqual(self._lines({"simple_key": 1}), ["simple_key = 1"])
+        self.assertEqual(self._lines({"hyphen-key-123": 1}), ["hyphen-key-123 = 1"])
+        self.assertEqual(self._lines({"dotted.key": 1}), ['"dotted.key" = 1'])
+        self.assertEqual(self._lines({"space key": 1}), ['"space key" = 1'])
 
     def test_value_formatting(self):
-        self.assertEqual(mat.format_toml_value(True), "true")
-        self.assertEqual(mat.format_toml_value(False), "false")
-        self.assertEqual(mat.format_toml_value(8600), "8600")
-        self.assertEqual(mat.format_toml_value("test_val"), '"test_val"')
-        self.assertEqual(mat.format_toml_value(["a", "b", 123]), '["a", "b", 123]')
-        self.assertEqual(mat.format_toml_value({"port": 8640, "host": "127.0.0.1"}), '{host = "127.0.0.1", port = 8640}')
+        self.assertEqual(self._lines({"a": True, "b": False, "c": 8600, "d": "test_val", "e": ["a", "b", 123],
+                                      "f": [{"port": 8640, "host": "127.0.0.1"}]}),
+                         ["a = true", "b = false", "c = 8600", 'd = "test_val"', 'e = ["a", "b", 123]',
+                          'f = [{host = "127.0.0.1", port = 8640}]'])
 
     def _sample_db_data(self):
         return {
@@ -432,12 +535,12 @@ class TestDBSSOTMaterialize(unittest.TestCase):
                 ("ports", "forge_http", 9090, 1),
                 ("identity", "username", "mios", 0),
                 ("identity", "username", "", 1),
-                ("packages", "sections", json.dumps(["base", "security", "dev_overlay"]), 0),
-                ("verbs", "_defaults", '{"tier": "common", "permission": "read"}', 0),
+                ("packages", "sections", ["base", "security", "dev_overlay"], 0),
+                ("verbs", "_defaults", {"tier": "common", "permission": "read"}, 0),
             ],
             "package_set": [
-                ("base", "System", json.dumps(["audit", "firewalld"]), True, 0, ""),
-                ("security", "Sec", json.dumps(["fapolicyd", "usbguard"]), True, 0, ""),
+                ("base", "System", ["audit", "firewalld"], True, 0, ""),
+                ("security", "Sec", ["fapolicyd", "usbguard"], True, 0, ""),
                 ("dev_overlay", "Dev", json.dumps(["base", "security", "utils"]), True, 0, ""),
             ],
             "domain_verb": [
@@ -453,10 +556,7 @@ class TestDBSSOTMaterialize(unittest.TestCase):
 
     def test_materialize_roundtrip_complete(self):
         """Asserts that every vendor section is retained and packages contains all package sub-tables."""
-        conn = _MockConnection(self._sample_db_data())
-        cfg = mat.materialize_from_db(conn, merged=True)
-        toml_out = mat.emit_toml(cfg)
-        parsed = tomllib.loads(toml_out)
+        parsed = self._config(self._sample_db_data(), "--merged")
 
         self.assertEqual(len(parsed), _VENDOR_TABLES, f"Expected {_VENDOR_TABLES} top-level tables, got {len(parsed)}")
         self.assertIn("packages", parsed)
@@ -469,26 +569,15 @@ class TestDBSSOTMaterialize(unittest.TestCase):
 
     def test_materialize_layering_override(self):
         """Seed Layer 0 with forge_http = 8080 and Layer 1 with forge_http = 9090; assert 9090."""
-        conn = _MockConnection(self._sample_db_data())
-        cfg = mat.materialize_from_db(conn, merged=True)
+        cfg = self._config(self._sample_db_data())
         self.assertEqual(cfg["ports"]["forge_http"], 9090)
 
     def test_json_string_scalars_preserve_type_and_content(self):
         values = ["1.0", "42", "true", "null", '{"nested":true}', "[1,2]", "", 'quoted "text"']
-        fixture = {"config_kv": [("a2a", f"value_{index}", json.dumps(value), 0)
-                                  for index, value in enumerate(values)]}
-        cursor = _MockCursor(fixture)
-        original_execute = cursor.execute
-        queries = []
-        def capture(query, params=None):
-            queries.append(query)
-            original_execute(query, params)
-        cursor.execute = capture
-        connection = _MockConnection(fixture)
-        connection.cursor = lambda: cursor
-        cfg = mat.materialize_from_db(connection, merged=True)
-        self.assertIn("value::text", queries[0])
-        parsed = tomllib.loads(mat.emit_toml(cfg))
+        database = _Database({"config_kv": [("a2a", f"value_{index}", value, 0)
+                                            for index, value in enumerate(values)]})
+        parsed = tomllib.loads(self._run(database).stdout)
+        self.assertIn("value::text", next(sql for sql in database.queries if "FROM config_kv" in sql))
         for index, value in enumerate(values):
             actual = parsed["a2a"][f"value_{index}"]
             self.assertIsInstance(actual, str)
@@ -496,38 +585,34 @@ class TestDBSSOTMaterialize(unittest.TestCase):
 
     def test_materialize_layer_specific(self):
         """Asserts layer-specific materialization with --layer 0 vs --layer 1."""
-        conn = _MockConnection(self._sample_db_data())
-        cfg_0 = mat.materialize_from_db(conn, layer=0, merged=False)
+        cfg_0 = self._config(self._sample_db_data(), "--layer", "0")
         self.assertEqual(cfg_0["ports"]["forge_http"], 8080)
-        cfg_1 = mat.materialize_from_db(conn, layer=1, merged=False)
+        cfg_1 = self._config(self._sample_db_data(), "--layer", "1")
         self.assertEqual(cfg_1["ports"]["forge_http"], 9090)
 
     def test_materialize_empty_string_no_clobber(self):
         """Seed Layer 0 with username = 'mios' and Layer 1 with username = ''; assert 'mios' retained."""
-        conn = _MockConnection(self._sample_db_data())
-        cfg = mat.materialize_from_db(conn, merged=True)
+        cfg = self._config(self._sample_db_data())
         self.assertEqual(cfg["identity"]["username"], "mios")
 
     def test_verbs_no_crash_on_empty_or_string_defaults(self):
         """Verify verbs serialize cleanly without AttributeError when _defaults is string-valued."""
         bad_defaults_data = {
             "config_kv": [
-                ("verbs", "_defaults", '"{}"', 0),
+                ("verbs", "_defaults", "{}", 0),
             ],
             "verb": [
                 ("simple_verb", "simple()", "Simple test verb", "common", "read", "echo 1",
                  None, None, None, None, False, None, None, 0, 0),
             ]
         }
-        conn = _MockConnection(bad_defaults_data)
-        cfg = mat.materialize_from_db(conn, merged=True)
+        cfg = self._config(bad_defaults_data)
         self.assertIn("verbs", cfg)
         self.assertIn("simple_verb", cfg["verbs"])
 
     def test_verb_fields_retention(self):
         """Verify all verb metadata fields are retained upon materialization."""
-        conn = _MockConnection(self._sample_db_data())
-        cfg = mat.materialize_from_db(conn, merged=True)
+        cfg = self._config(self._sample_db_data())
         self.assertIn("verbs", cfg)
         self.assertIn("find_file", cfg["verbs"])
         v = cfg["verbs"]["find_file"]
@@ -545,8 +630,11 @@ class TestDBSSOTMaterialize(unittest.TestCase):
         self.assertIn("query", v["params"])
 
     def test_materialize_offline_fallback(self):
-        """Verify graceful fallback to mios_toml.load_merged() produces TOML with every vendor table."""
-        fallback_toml = mat.materialize_fallback(merged=True)
+        """Verify graceful fallback to the mios.toml files produces TOML with every vendor table."""
+        done = _run_tool("materialize-config-toml.py", "--merged", env=_nothing_listens())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("falling back to the mios.toml files", done.stderr)
+        fallback_toml = done.stdout
         self.assertGreater(len(fallback_toml), 1000)
         parsed = tomllib.loads(fallback_toml)
         self.assertEqual(len(parsed), _VENDOR_TABLES)
@@ -577,26 +665,12 @@ class TestDBSSOTMaterialize(unittest.TestCase):
             mios_toml.clear_cache()
 
 
-class _FailingCursor(_MockCursor):
-    """A database whose verb table cannot be read."""
-
-    def execute(self, query, params=None):
-        if "from verb" in query.lower():
-            raise RuntimeError("relation verb is unreadable")
-        super().execute(query, params)
-
-
-class _FailingConnection(_MockConnection):
-    def cursor(self):
-        return _FailingCursor(self.query_results)
-
-
-class TestAuthorityInversion(unittest.TestCase):
+class TestAuthorityInversion(_Materializer):
     """task_3236: the database is the authority and mios.toml is its atomically replaced,
     drift-gated artifact (materialize-config-toml.py --output / --check)."""
 
     _VERB = ("find_file", "find_file <query>", "Find files", "common", "read", "mios-find",
-             json.dumps({}), None, json.dumps(None), None, False, json.dumps(None), None, 0, 0)
+             {}, None, None, None, False, None, None, 0, 0)
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="mios-authority-test-")
@@ -607,27 +681,43 @@ class TestAuthorityInversion(unittest.TestCase):
         data = {
             "config_kv": [
                 ("ports", "forge_http", 8080, 0),
-                ("security", "secret_keys", json.dumps({"keys": ["MIOS_IDENTITY_DEFAULT_PASSWORD"]}), 0),
+                ("security", "secret_keys", {"keys": ["MIOS_IDENTITY_DEFAULT_PASSWORD"]}, 0),
                 ("identity", "username", "mios", 0),
-                ("routing", "domains", json.dumps({
+                ("routing", "domains", {
                     "files": {"desc": "Files", "verbs": ["text_view", "find_file", "retired"]},
                     "ghost": {"desc": "No rows", "verbs": ["find_file"]},
-                }), 0),
-                ("verbs", "_defaults", json.dumps({"tier": "common", "permission": "read"}), 0),
-                ("verbs", "find_file", json.dumps({
+                }, 0),
+                ("verbs", "_defaults", {"tier": "common", "permission": "read"}, 0),
+                ("verbs", "find_file", {
                     "sig": "find_file <query>", "desc": "Find files", "cmd": "mios-find",
                     "tier": "common", "sandbox_profile": "ro", "surface": ["cli"],
-                }), 0),
-                ("packages", "sections", json.dumps(["base"]), 0),
-                ("packages", "base", json.dumps({
-                    "enable": True, "pkgs": ["audit"], "requires_sections": ["security"]}), 0),
+                }, 0),
+                ("packages", "sections", ["base"], 0),
+                ("packages", "base", {
+                    "enable": True, "pkgs": ["audit"], "requires_sections": ["security"]}, 0),
             ],
-            "package_set": [("base", "System", json.dumps(["audit", "firewalld"]), True, 0, "")],
+            "package_set": [("base", "System", ["audit", "firewalld"], True, 0, "")],
             "domain_verb": [("files", "Files", ["find_file", "list_dir", "text_view"])],
             "verb": [self._VERB],
         }
         data.update(extra)
         return data
+
+    def _artifact(self, option, data=None, unreadable=(), expect=0):
+        """Run --output or --check on the artifact; returns what the tool logged."""
+        return self._run(_Database(self._db() if data is None else data, unreadable), option, self.artifact,
+                         expect=expect).stderr
+
+    def _strict(self, data=None):
+        """The document --output writes to a new file: only what the database holds."""
+        if os.path.exists(self.artifact):
+            os.unlink(self.artifact)
+        self._artifact("--output", data)
+        return self._load()
+
+    def _read(self):
+        with open(self.artifact, "rb") as fh:
+            return fh.read()
 
     def _write(self, text, mode=0o640):
         with open(self.artifact, "w", encoding="utf-8") as fh:
@@ -642,142 +732,124 @@ class TestAuthorityInversion(unittest.TestCase):
         doc = {"t": {"dotted.key": "tab\there", "ctl": "bell\x07 del\x7f nul\x00", "q": 'a "b" \\ c',
                      "nl": "one\ntwo\r\n", "uni": "caf\u00e9 \u2713", "f": 1e-07, "big": 1e+20,
                      "list": [{"a": 1, "b": [True, 2.5, "x"]}], "empty": {}}}
-        self.assertEqual(tomllib.loads(mat.emit_toml(doc, canonical_sections=[])), doc)
+        self.assertEqual(self._strict({"config_kv": [("t", key, value, 0) for key, value in doc["t"].items()]}), doc)
 
     def test_null_is_omitted_and_unrepresentable_values_raise(self):
-        self.assertEqual(tomllib.loads(mat.emit_toml({"t": {"a": None, "b": 1}}, [])), {"t": {"b": 1}})
-        with self.assertRaises(TypeError):
-            mat.format_toml_value([1, None])
-        with self.assertRaises(TypeError):
-            mat.format_toml_value(object())
+        self.assertEqual(self._strict({"config_kv": [("t", "a", None, 0), ("t", "b", 1, 0)]}), {"t": {"b": 1}})
+        before = self._read()
+        self.assertIn("ERROR", self._artifact("--output", {"config_kv": [("t", "a", [1, None], 0)]}, expect=1))
+        self.assertEqual(self._read(), before)
 
     def test_strict_reads_the_database_only(self):
-        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        cfg = self._strict()
         self.assertEqual(sorted(cfg), ["identity", "packages", "ports", "routing", "security", "verbs"])
         # Best-effort mode still restores every vendor table for a sparse database.
-        loose = mat.materialize_from_db(_MockConnection(self._db()))
+        loose = self._config(self._db())
         self.assertEqual(len(loose), _VENDOR_TABLES)
 
     def test_verb_fields_without_a_column_survive_and_the_table_wins_its_columns(self):
-        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        cfg = self._strict()
         self.assertEqual(cfg["verbs"]["find_file"], {
             "sig": "find_file <query>", "desc": "Find files", "cmd": "mios-find",
             "tier": "common", "sandbox_profile": "ro", "surface": ["cli"]})
         edited = list(self._VERB)
         edited[3], edited[5] = "advanced", None
-        cfg = mat.materialize_from_db(_MockConnection(self._db(verb=[tuple(edited)])), strict=True)
+        cfg = self._strict(self._db(verb=[tuple(edited)]))
         self.assertEqual(cfg["verbs"]["find_file"], {
             "sig": "find_file <query>", "desc": "Find files",
             "tier": "advanced", "sandbox_profile": "ro", "surface": ["cli"]})
         # A verb deleted from the table is gone, whatever config_kv still says about it.
-        cfg = mat.materialize_from_db(_MockConnection(self._db(verb=[])), strict=True)
+        cfg = self._strict(self._db(verb=[]))
         self.assertNotIn("find_file", cfg["verbs"])
 
     def test_domain_verb_decides_membership_and_keeps_written_order(self):
-        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        cfg = self._strict()
         self.assertEqual(cfg["routing"]["domains"],
                          {"files": {"desc": "Files", "verbs": ["text_view", "find_file", "list_dir"]}})
 
     def test_package_set_overlays_the_written_table(self):
-        cfg = mat.materialize_from_db(_MockConnection(self._db()), strict=True)
+        cfg = self._strict()
         self.assertEqual(cfg["packages"]["base"], {
             "enable": True, "pkgs": ["audit", "firewalld"], "requires_sections": ["security"]})
         self.assertEqual(cfg["packages"]["sections"], ["base"])
 
     def test_output_replaces_atomically_and_keeps_mode_and_credentials(self):
         self._write('[identity]\ndefault_password = "s3cret"\nusername = "stale"\n')
-        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        self._artifact("--output")
         doc = self._load()
         self.assertEqual(doc["identity"], {"default_password": "s3cret", "username": "mios"})
         self.assertEqual(doc["ports"]["forge_http"], 8080)
         self.assertEqual(os.stat(self.artifact).st_mode & 0o777, 0o640)
         self.assertEqual(os.listdir(self.tmp), ["mios.toml"])
         inode = os.stat(self.artifact).st_ino
-        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        self._artifact("--output")
         self.assertEqual(os.stat(self.artifact).st_ino, inode, "an unchanged database must not rewrite the file")
 
     def test_output_creates_a_missing_artifact(self):
-        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
+        self._artifact("--output")
         self.assertEqual(self._load()["ports"]["forge_http"], 8080)
         self.assertEqual(os.stat(self.artifact).st_mode & 0o777, 0o644)
 
     def test_check_gates_drift_and_names_keys_not_values(self):
-        self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection(self._db())), 0)
-        self.assertEqual(mat.main(["--check", self.artifact], conn=_MockConnection(self._db())), 0)
-        before = open(self.artifact, "rb").read()
+        self._artifact("--output")
+        self._artifact("--check")
+        before = self._read()
         db = self._db()
         db["config_kv"][0] = ("ports", "forge_http", 9191, 0)
-        with self.assertLogs("materialize-config-toml", level="ERROR") as logs:
-            self.assertEqual(mat.main(["--check", self.artifact], conn=_MockConnection(db)), 1)
-        report = "\n".join(logs.output)
+        report = self._artifact("--check", db, expect=1)
         self.assertIn("drift: ports.forge_http (file integer -> database integer)", report)
         self.assertNotIn("9191", report)
         self.assertNotIn("8080", report)
-        self.assertEqual(open(self.artifact, "rb").read(), before, "--check must never write")
+        self.assertEqual(self._read(), before, "--check must never write")
         os.unlink(self.artifact)
-        with self.assertLogs("materialize-config-toml", level="ERROR"):
-            self.assertEqual(mat.main(["--check", self.artifact], conn=_MockConnection(self._db())), 1)
+        self.assertIn("ERROR", self._artifact("--check", expect=1))
 
     def test_diff_is_type_strict(self):
-        self.assertEqual(mat.diff_paths({"a": {"b": 1, "c": True}}, {"a": {"b": 1.0, "c": 1}}),
-                         [("a.b", "integer", "float"), ("a.c", "boolean", "integer")])
-        self.assertEqual(mat.diff_paths({"a": [1, 2]}, {"a": [1, 2]}), [])
+        self._write("[a]\nb = 1\nc = true\nd = [1, 2]\n")
+        data = {"config_kv": [("a", "b", 1.0, 0), ("a", "c", 1, 0), ("a", "d", [1, 2], 0)]}
+        drift = [line.split("drift: ")[1] for line in self._artifact("--check", data, expect=1).splitlines()
+                 if "drift: " in line]
+        self.assertEqual(drift, ["a.b (file integer -> database float)", "a.c (file boolean -> database integer)"])
+        self._write("[a]\nd = [1, 2]\n")
+        self.assertNotIn("drift", self._artifact("--check", {"config_kv": [("a", "d", [1, 2], 0)]}))
 
     def test_unreadable_table_never_reaches_the_artifact(self):
         self._write('[ports]\nforge_http = 1\n')
-        before = open(self.artifact, "rb").read()
-        with self.assertLogs("materialize-config-toml", level="ERROR"):
-            self.assertEqual(mat.main(["--output", self.artifact], conn=_FailingConnection(self._db())), 1)
-        self.assertEqual(open(self.artifact, "rb").read(), before)
+        before = self._read()
+        self.assertIn("ERROR", self._artifact("--output", unreadable=("verb",), expect=1))
+        self.assertEqual(self._read(), before)
         self.assertEqual(os.listdir(self.tmp), ["mios.toml"])
         # Without --output the same failure is tolerated: stdout is for reading, not for the artifact.
-        self.assertIn("ports", mat.materialize_from_db(_FailingConnection(self._db())))
+        done = self._run(_Database(self._db(), unreadable=("verb",)))
+        self.assertNotIn("falling back", done.stderr)
+        self.assertEqual(tomllib.loads(done.stdout)["ports"]["forge_http"], 8080)
 
     def test_best_effort_queries_are_isolated_in_savepoints(self):
         """One unreadable table must not abort the transaction for the tables read after it
         (PostgreSQL refuses every later statement of an aborted transaction)."""
-        import contextlib
-        entered = []
-
-        class _Tx:
-            @contextlib.contextmanager
-            def transaction(self):
-                entered.append(1)
-                yield
-
-        class _Cursor(_MockCursor):
-            connection = _Tx()
-
-        class _Conn(_MockConnection):
-            def cursor(self):
-                return _Cursor(self.query_results)
-
-        mat.materialize_from_db(_Conn(self._db()))
-        self.assertEqual(len(entered), 3, "package_set, domain_verb and verb each get a savepoint")
-        del entered[:]
-        mat.materialize_from_db(_Conn(self._db()), strict=True)
-        self.assertEqual(entered, [], "strict mode fails as a whole; it needs no savepoint")
+        savepoints = lambda database: sum(sql.startswith("SAVEPOINT") for sql in database.queries)
+        database = _Database(self._db(), unreadable=("package_set",))
+        cfg = tomllib.loads(self._run(database).stdout)
+        self.assertEqual(savepoints(database), 3, "package_set, domain_verb and verb each get a savepoint")
+        self.assertEqual(cfg["routing"]["domains"]["files"]["verbs"], ["text_view", "find_file", "list_dir"])
+        self.assertEqual(list(cfg["verbs"]), ["_defaults", "find_file"])
+        database = _Database(self._db())
+        self._run(database, "--output", self.artifact)
+        self.assertEqual(savepoints(database), 0, "strict mode fails as a whole; it needs no savepoint")
 
     def test_unreachable_database_is_degraded_not_a_file_fallback(self):
         self._write('[ports]\nforge_http = 1\n')
-        before = open(self.artifact, "rb").read()
+        before = self._read()
 
-        class _Down:
-            @staticmethod
-            def connect(*_a, **_k):
-                raise OSError("connection refused")
-
-        with patch.dict(sys.modules, {"psycopg": _Down}):
-            for flag in ("--output", "--check"):
-                with self.assertLogs("materialize-config-toml", level="ERROR") as logs:
-                    self.assertEqual(mat.main([flag, self.artifact]), 2)
-                self.assertIn("DEGRADED", "\n".join(logs.output))
-        self.assertEqual(open(self.artifact, "rb").read(), before)
+        for flag in ("--output", "--check"):
+            done = _run_tool("materialize-config-toml.py", flag, self.artifact, env=_nothing_listens())
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("ERROR: DEGRADED", done.stderr)
+        self.assertEqual(self._read(), before)
 
     def test_empty_database_never_empties_the_artifact(self):
         self._write('[ports]\nforge_http = 1\n')
-        with self.assertLogs("materialize-config-toml", level="ERROR"):
-            self.assertEqual(mat.main(["--output", self.artifact], conn=_MockConnection({})), 1)
+        self.assertIn("ERROR", self._artifact("--output", {}, expect=1))
         self.assertEqual(self._load(), {"ports": {"forge_http": 1}})
 
     def test_write_atomic_replaces_a_symlink_target_not_the_link(self):
@@ -785,9 +857,10 @@ class TestAuthorityInversion(unittest.TestCase):
         with open(real, "w", encoding="utf-8") as fh:
             fh.write("old = 1\n")
         os.symlink(real, self.artifact)
-        self.assertTrue(mat.write_atomic(self.artifact, "new = 2\n"))
+        self._artifact("--output", {"config_kv": [("t", "new", 2, 0)]})
         self.assertTrue(os.path.islink(self.artifact))
-        self.assertEqual(open(real, encoding="utf-8").read(), "new = 2\n")
+        with open(real, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "[t]\nnew = 2\n")
 
 
 
@@ -969,32 +1042,21 @@ class TestPgVectorHNSW(unittest.TestCase):
 # ======================================================================
 # from tests/test-pgvector-optimize.py
 # ======================================================================
-_OPTIMIZE_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "db", "mios-pgvector-optimize.py")
-spec_optimize = importlib.util.spec_from_file_location("pgvector_optimize", _OPTIMIZE_PATH)
-if spec_optimize and spec_optimize.loader:
-    pgvector_optimize = importlib.util.module_from_spec(spec_optimize)
-    sys.modules[spec_optimize.name] = pgvector_optimize
-    spec_optimize.loader.exec_module(pgvector_optimize)
-else:
-    raise ImportError(f"Could not load pgvector_optimize module from {_OPTIMIZE_PATH}")
-
-
 class TestPgVectorOptimize(unittest.TestCase):
-    """Validates dead tuple statistics retrieval, concurrent index reindexing, and full optimization cycle."""
+    """Validates dead tuple statistics retrieval, concurrent index reindexing, and full optimization cycle.
 
-    def setUp(self):
-        self.optimizer = pgvector_optimize.PgVectorOptimizer(
-            db="mios",
-            host="127.0.0.1",
-            port=5432,
-            user="postgres",
-            parallel=4,
-            dry_run=False,
-            mock=True,
-        )
+    Which client the program starts is tested here; the statements, the settings and the failures of that
+    client are tested in the Rust module, port::mios_pgvector_optimize."""
+
+    _LOGIN = ("--db", "mios", "--host", "127.0.0.1", "--port", "5432", "--user", "postgres")
+
+    def _run(self, *args, env=None):
+        done = _run_tool("mios-pgvector-optimize.py", "--mock", "--json", *args, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
     def test_dead_tuple_discovery(self):
-        stats = self.optimizer.get_dead_tuples()
+        stats = self._run(*self._LOGIN)["dead_tuple_stats"]
         self.assertIsInstance(stats, list)
         self.assertGreater(len(stats), 0)
         table_names = [s["table_name"] for s in stats]
@@ -1006,7 +1068,7 @@ class TestPgVectorOptimize(unittest.TestCase):
             self.assertIn("dead_tuple_pct", entry)
 
     def test_vector_index_discovery(self):
-        indexes = self.optimizer.get_vector_indexes()
+        indexes = self._run(*self._LOGIN)["reindex_details"]
         self.assertIsInstance(indexes, list)
         self.assertGreater(len(indexes), 0)
         index_names = [i["index_name"] for i in indexes]
@@ -1014,10 +1076,9 @@ class TestPgVectorOptimize(unittest.TestCase):
         self.assertIn("agent_memory_emb_hnsw", index_names)
         for idx in indexes:
             self.assertEqual(idx["index_type"], "hnsw")
-            self.assertGreater(idx["index_bytes"], 0)
 
     def test_vacuum_analyze_tables(self):
-        results = self.optimizer.vacuum_analyze_tables(["knowledge", "agent_memory"])
+        results = self._run(*self._LOGIN, "--parallel", "4", "--tables", "knowledge", "agent_memory")["vacuum_details"]
         self.assertEqual(len(results), 2)
         for res in results:
             self.assertEqual(res["status"], "success")
@@ -1026,7 +1087,7 @@ class TestPgVectorOptimize(unittest.TestCase):
 
     def test_concurrent_reindex_invariant(self):
         """Invariant check: Reindex operations MUST be CONCURRENT to avoid blocking read queries."""
-        results = self.optimizer.reindex_vector_indexes_concurrently()
+        results = self._run(*self._LOGIN)["reindex_details"]
         self.assertGreater(len(results), 0)
         for res in results:
             self.assertEqual(res["status"], "success")
@@ -1036,7 +1097,7 @@ class TestPgVectorOptimize(unittest.TestCase):
             )
 
     def test_full_optimization_report(self):
-        report = self.optimizer.optimize()
+        report = self._run(*self._LOGIN)
         self.assertEqual(report["status"], "completed")
         self.assertEqual(report["database"], "mios")
         self.assertGreater(report["tables_vacuumed"], 0)
@@ -1045,16 +1106,7 @@ class TestPgVectorOptimize(unittest.TestCase):
         self.assertIn("total_elapsed_ms", report)
 
     def test_dry_run_mode(self):
-        dry_optimizer = pgvector_optimize.PgVectorOptimizer(
-            db="mios",
-            host="127.0.0.1",
-            port=5432,
-            user="postgres",
-            parallel=2,
-            dry_run=True,
-            mock=True,
-        )
-        report = dry_optimizer.optimize()
+        report = self._run(*self._LOGIN, "--parallel", "2", "--dry-run")
         self.assertEqual(report["status"], "completed")
         self.assertTrue(report["dry_run"])
         for v in report["vacuum_details"]:
@@ -1062,78 +1114,86 @@ class TestPgVectorOptimize(unittest.TestCase):
         for r in report["reindex_details"]:
             self.assertEqual(r["status"], "dry_run")
 
-    def test_defaults_match_pgvector_quadlet(self):
-        """The Quadlet creates role/db [pgvector].user/.db and listens on [ports].pgvector: no postgres default."""
-        with patch.dict(os.environ, {}, clear=True):
-            opt = pgvector_optimize.PgVectorOptimizer(mock=True)
-        cfg = pgvector_optimize._SSOT.get("pgvector") or {}
-        self.assertEqual((opt.user, opt.db), (cfg.get("user"), cfg.get("db")))
-        self.assertNotEqual(opt.user, "postgres")
-        self.assertEqual(opt.port, int(pgvector_optimize._PORTS["pgvector"]))
+    def _live_root(self, *, client):
+        """A system root whose every executable logs its own path and input, and the settings that select it."""
+        root = tempfile.mkdtemp(prefix="mios-optimize-root-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        log = os.path.join(root, "log")
+        decoys = [os.path.join(root, "usr", "bin", name) for name in ("psql", "podman", "docker", "vacuumdb",
+                                                                      "reindexdb", "mios-pg-query")]
+        shared = os.path.join(root, "usr", "libexec", "mios", "mios-pg-query")
+        for path in decoys + ([shared] if client else []):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f"#!/bin/sh\nsql=$(cat)\nprintf '%s\\t%s\\n' \"$0 $*\" \"$(echo $sql)\" >> '{log}'\n"
+                         "case \"$sql\" in *pg_index*) printf 'i1\\tknowledge\\thnsw\\n';; esac\n")
+            os.chmod(path, 0o755)
+        env = {"MIOS_ROOT": root, "PATH": os.path.join(root, "usr", "bin") + os.pathsep + os.environ["PATH"]}
+        return shared, log, env
 
     def test_no_host_psql_client_is_needed(self):
-        """MiOS ships no host psql: every query and statement goes through the shared mios-pg-query transport."""
-        from types import SimpleNamespace
-        opt = pgvector_optimize.PgVectorOptimizer(db="d", host="127.0.0.1", port=1234, user="u")
-        done = SimpleNamespace(returncode=0, stdout="", stderr="")
-        with patch.object(pgvector_optimize.subprocess, "run", return_value=done) as run:
-            opt._run_psql_query("SELECT 1")
-            opt._execute_sql("SELECT 1")
-        self.assertEqual(run.call_count, 2)
-        for call in run.call_args_list:
-            argv = call.args[0]
-            self.assertEqual(argv[0], sys.executable)
-            self.assertTrue(argv[-1].endswith("/mios-pg-query"))
-            self.assertFalse(any(os.path.basename(a) in ("psql", "podman") for a in argv))
+        """MiOS ships no psql: a live run starts the shared client, and nothing else, for every statement."""
+        shared, log, env = self._live_root(client=True)
+        done = _run_tool("mios-pgvector-optimize.py", "--json", *self._LOGIN, "--parallel", "4",
+                         "--tables", "knowledge", env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["status"], "completed")
+        with open(log, encoding="utf-8") as fh:
+            started, sent = zip(*(line.rstrip("\n").split("\t") for line in fh))
+        self.assertEqual(started, (shared + " ",) * 4)
+        self.assertIn("pg_stat_user_tables", sent[0])
+        self.assertEqual(sent[1], "VACUUM (ANALYZE, PARALLEL 4) knowledge;")
+        self.assertIn("pg_index", sent[2])
+        self.assertEqual(sent[3], "REINDEX INDEX CONCURRENTLY i1;")
 
+    def test_a_missing_shared_client_is_fatal_and_never_replaced(self):
+        shared, log, env = self._live_root(client=False)
+        done = _run_tool("mios-pgvector-optimize.py", *self._LOGIN, env=env)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn(f"canonical mios-pg-query transport is missing: {shared}\n", done.stderr)
+        self.assertFalse(os.path.exists(log), "another client was started instead")
 
+    def test_the_shared_client_is_the_installed_one_by_default(self):
+        installed = "/usr/libexec/mios/mios-pg-query"
+        if os.path.exists(installed):
+            self.skipTest(f"{installed} is installed here, and a live run would start it")
+        done = _run_tool("mios-pgvector-optimize.py", *self._LOGIN)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn(f"canonical mios-pg-query transport is missing: {installed}\n", done.stderr)
 
-class TestPgVectorOptimizerTransport(unittest.TestCase):
-    def test_ssot_host_listener_and_identity_reach_shared_transport_as_data(self):
-        from types import SimpleNamespace
-        with patch.dict(os.environ, {}, clear=True), \
-             patch.object(pgvector_optimize,"_SSOT",{"pgvector":{"host":"127.0.0.7","db":"fixture-db","user":"fixture-role","pass":"fixture-secret"}}), \
-             patch.object(pgvector_optimize,"_PORTS",{"pgvector":32109,"pgvector_internal":5432}), \
-             patch.object(pgvector_optimize.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="row\t1\n",stderr="")) as run:
-            opt=pgvector_optimize.PgVectorOptimizer()
-            self.assertEqual(opt._run_psql_query("SELECT 1"),"row\t1")
-            argv=run.call_args.args[0];kw=run.call_args.kwargs
-            self.assertTrue(argv[-1].endswith("/mios-pg-query"))
-            self.assertNotIn("fixture-secret"," ".join(argv));self.assertNotIn("SELECT 1",argv)
-            self.assertEqual(kw["input"],"SELECT 1")
-            self.assertEqual(kw["env"]["MIOS_PG_PORT"],"32109")
-            self.assertEqual(kw["env"]["MIOS_PGVECTOR_USER"],"fixture-role")
-            self.assertEqual(kw["env"]["MIOS_PGVECTOR_DB"],"fixture-db")
-            self.assertEqual(kw["env"]["PGPASSWORD"],"fixture-secret")
-            self.assertEqual(kw["timeout"],60)
-            opt._execute_sql("VACUUM fixture")
-            self.assertEqual(run.call_args.kwargs["env"]["MIOS_PG_QUERY_TIMEOUT_S"],"600")
+    def test_defaults_match_pgvector_quadlet(self):
+        """The Quadlet creates role/db [pgvector].user/.db and listens on [ports].pgvector: no postgres default."""
+        report = self._run()
+        with tempfile.TemporaryDirectory(prefix="mios-db-home-") as home, \
+             patch.dict(os.environ, {"HOME": home, "MIOS_HOST_TOML": os.path.join(home, "no-host.toml")}):
+            mios_toml.clear_cache()
+            self.addCleanup(mios_toml.clear_cache)
+            ssot = mios_toml.load_merged()
+        self.assertEqual(report["database"], ssot["pgvector"]["db"])
+        self.assertEqual(report["port"], int(ssot["ports"]["pgvector"]))
+        # The report does not name the role; the Rust tests show that it is [pgvector].user.
+        self.assertTrue(ssot["pgvector"]["user"])
+        self.assertNotEqual(ssot["pgvector"]["user"], "postgres")
 
     def test_invalid_layered_ssot_never_falls_back_to_vendor_identity(self):
-        with patch("mios_toml.load_merged",side_effect=ValueError("fixture-secret")):
-            with self.assertRaisesRegex(RuntimeError,"layered SSOT") as caught:
-                pgvector_optimize._ssot_root()
-            self.assertNotIn("fixture-secret",str(caught.exception))
+        with tempfile.TemporaryDirectory(prefix="mios-broken-ssot-") as tmpdir:
+            broken = os.path.join(tmpdir, "mios.toml")
+            with open(broken, "w", encoding="utf-8") as fh:
+                fh.write('[pgvector]\nuser = "fixture-secret\n')
+            done = _run_tool("mios-pgvector-optimize.py", "--mock", env={"MIOS_VENDOR_TOML": broken})
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("layered SSOT", done.stderr)
+        self.assertNotIn("fixture-secret", done.stderr)
 
     def test_explicit_arguments_then_canonical_environment_override_ssot(self):
-        with patch.dict(os.environ,{"MIOS_PGVECTOR_DB":"env-db","MIOS_PGVECTOR_HOST":"127.0.0.8","MIOS_PGVECTOR_USER":"env-user","MIOS_PORTS_PGVECTOR":"32110","MIOS_PG_PORT":"5432"},clear=True):
-            opt=pgvector_optimize.PgVectorOptimizer()
-            self.assertEqual((opt.db,opt.host,opt.user,opt.port),("env-db","127.0.0.8","env-user",32110))
-            opt=pgvector_optimize.PgVectorOptimizer(db="explicit-db",host="127.0.0.9",user="explicit-user",port=32111)
-            self.assertEqual((opt.db,opt.host,opt.user,opt.port),("explicit-db","127.0.0.9","explicit-user",32111))
+        env = {"MIOS_PGVECTOR_DB": "env-db", "MIOS_PGVECTOR_HOST": "127.0.0.8", "MIOS_PGVECTOR_USER": "env-user",
+               "MIOS_PORTS_PGVECTOR": "32110", "MIOS_PG_PORT": "5432"}
+        found = lambda report: (report["database"], report["host"], report["port"])
+        self.assertEqual(found(self._run(env=env)), ("env-db", "127.0.0.8", 32110))
+        explicit = self._run("--db", "explicit-db", "--host", "127.0.0.9", "--user", "explicit-user",
+                             "--port", "32111", env=env)
+        self.assertEqual(found(explicit), ("explicit-db", "127.0.0.9", 32111))
 
-    def test_transport_auth_failure_or_timeout_never_becomes_empty_success(self):
-        from types import SimpleNamespace
-        import subprocess
-        opt=pgvector_optimize.PgVectorOptimizer(db="fixture",host="127.0.0.1",port=32109,user="fixture")
-        with patch.object(pgvector_optimize.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout="",stderr="unsupported authentication fixture-secret")) as run:
-            with self.assertRaisesRegex(RuntimeError,"transport failed") as caught:opt._run_psql_query("SELECT 1")
-            self.assertNotIn("fixture-secret",str(caught.exception));self.assertEqual(run.call_count,1)
-        with patch.object(pgvector_optimize.subprocess,"run",side_effect=subprocess.TimeoutExpired("fixture",60)):
-            with self.assertRaisesRegex(RuntimeError,"timed out"):opt._run_psql_query("SELECT 1")
-        with patch.dict(os.environ,{},clear=True),patch.object(pgvector_optimize,"_PORTS",{}):
-            with self.assertRaisesRegex(RuntimeError,"host listener"):
-                pgvector_optimize.PgVectorOptimizer(db="fixture",host="127.0.0.1",user="fixture")
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

@@ -39,7 +39,8 @@ fn interpreter(doc: &Value) -> Result<String, String> {
 fn required(ctx: &DriftCtx, rel: &str, what: &str) -> Result<PathBuf, String> {
     let path = ctx.root.join(rel);
     if path.is_file() {
-        Ok(path)
+        // The scripts run in a scratch directory, where a relative root means nothing.
+        path.canonicalize().map_err(|e| format!("{rel}: {e}"))
     } else {
         Err(format!(
             "{rel}: {what} is missing; it is a tracked deliverable, so this check cannot run"
@@ -63,10 +64,9 @@ fn locate(text: &str, dotted: &str) -> String {
     .map_or_else(|| SSOT.to_owned(), |index| format!("{SSOT}:{}", index + 1))
 }
 
-// Syntax facts about seed-db-config.py. The script is parsed, never imported:
-// importing it would run its module body, and the facts needed here (the
-// allowlist literal, who consults it, which sections it reads by name) are
-// all syntactic. Rust applies the coverage policy to them.
+// Syntax facts about seed-db-config.py: the allowlist literal and its lines, who
+// consults it, which sections are read by name. What get_seeded_sections()
+// returns is behaviour, so SELECT_SECTIONS runs it. Rust applies the policy.
 const SEED_AST: &str = r#"import ast, json, sys
 tree = ast.parse(open(sys.argv[1], 'rb').read(), sys.argv[1])
 def literal(node):
@@ -166,6 +166,80 @@ fn seed_syntax(ctx: &DriftCtx, python: &str, path: &Path) -> Result<SeedSyntax, 
         .map_err(|e| format!("{SEED}: invalid Python AST receipt: {e}"))
 }
 
+const SELECT_SECTIONS: &str = r#"import json, os, runpy, sys, tomllib
+try:
+    module = runpy.run_path(sys.argv[1], run_name="seed_db_config")
+    with open(os.environ["MIOS_TOML"], "rb") as f:
+        found = {"selected": list(module["get_seeded_sections"](tomllib.load(f)))}
+    found["allowlist"] = list(module["_CANONICAL_SECTIONS"])
+except BaseException as e:
+    found = {"error": type(e).__name__}
+sys.__stdout__.write(json.dumps(found))
+"#;
+
+#[derive(serde::Deserialize)]
+struct Selection {
+    #[serde(default)]
+    selected: BTreeSet<String>,
+    /// `_CANONICAL_SECTIONS` as it stands once the module has run.
+    #[serde(default)]
+    allowlist: BTreeSet<String>,
+    error: Option<String>,
+}
+
+/// What the seeder's own get_seeded_sections() returns for this SSOT.
+fn selected_sections(ctx: &DriftCtx, python: &str, seed: &Path) -> Result<Selection, String> {
+    let scratch = Scratch::new()?;
+    let output = sandboxed(ctx, python, SELECT_SECTIONS, &scratch)?
+        .arg(seed)
+        .output()
+        .map_err(|e| {
+            format!("Required Python interpreter {python} (SSOT drift.lint.python): {e}")
+        })?;
+    let failed = |why: &str| format!("{SEED}: get_seeded_sections() could not be run: {why}");
+    let found: Selection =
+        serde_json::from_slice(&output.stdout).map_err(|_| failed("invalid receipt"))?;
+    match found.error {
+        Some(kind) => Err(failed(&kind)),
+        None => Ok(found),
+    }
+}
+
+/// `script` under the SSOT's interpreter, isolated from the caller's environment
+/// and writing only to `scratch`.
+fn sandboxed(
+    ctx: &DriftCtx,
+    python: &str,
+    script: &str,
+    scratch: &Scratch,
+) -> Result<Command, String> {
+    let ssot = required(ctx, SSOT, "the SSOT")?;
+    let mut command = Command::new(python);
+    command
+        .args(["-I", "-B", "-c", script])
+        .current_dir(&scratch.0)
+        .env_clear();
+    for key in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    for key in ["HOME", "TMPDIR", "TMP", "TEMP"] {
+        command.env(key, &scratch.0);
+    }
+    // Nothing is dialled: a set port keeps the login helper from reading one out
+    // of the SSOT that is withheld from the materializer.
+    command
+        .env("MIOS_PORTS_PGVECTOR", "1")
+        .env("MIOS_TOML", &ssot)
+        .env("MIOS_VENDOR_TOML", &ssot);
+    Ok(command)
+}
+
+/// Sections with a table of their own (verb, package_set). Any other section read
+/// by name still has to be in config_kv.
+const OWN_TABLE: [&str; 2] = ["verbs", "packages"];
+
 /// The seeder's `_CANONICAL_SECTIONS` literal (name, line): the sections
 /// get_seeded_sections mirrors into config_kv. Absent, computed or empty is a
 /// failure, because then nothing says which sections must reach the database.
@@ -183,19 +257,17 @@ fn allowlist(syntax: &SeedSyntax) -> Result<&[(String, usize)], String> {
     Ok(listed)
 }
 
-/// Every top-level SSOT section must reach the database: either listed in the
-/// seeder's `_CANONICAL_SECTIONS` allowlist (what `get_seeded_sections` mirrors
-/// into config_kv) or read by name from the parsed SSOT by a dedicated seeding
-/// path (verbs -> verb, packages -> package_set). The allowlist is checked both
-/// ways: an entry the SSOT no longer has is a rotted name from a dropped table.
-/// The legacy gate hard-coded {verbs, packages} as "handled separately"; here
-/// that set is derived from the seeder's own named reads, so deleting the verb
-/// seeding path un-covers [verbs] instead of leaving it exempt.
+/// Every top-level SSOT section must reach the database: returned by the seeder's
+/// get_seeded_sections() (mirrored into config_kv), or one of `OWN_TABLE` and read
+/// by name from the parsed SSOT, so deleting the verb seeding path un-covers
+/// [verbs]. The `_CANONICAL_SECTIONS` allowlist is checked the other way too: an
+/// entry the SSOT no longer has is a rotted name from a dropped table.
 fn seed_coverage(ctx: &DriftCtx) -> audit::Audit {
     let doc = audit::ssot(ctx)?;
     let text = audit::read(&ctx.root, SSOT)?;
     let seed = required(ctx, SEED, "the db seeder script")?;
-    let syntax = seed_syntax(ctx, &interpreter(&doc)?, &seed)?;
+    let python = interpreter(&doc)?;
+    let syntax = seed_syntax(ctx, &python, &seed)?;
     let allowlist = allowlist(&syntax)?;
     let selector = "get_seeded_sections";
     let names = syntax.functions.get(selector).ok_or_else(|| format!("{SEED}: {selector}() is absent, so nothing selects which SSOT sections reach config_kv"))?;
@@ -215,30 +287,52 @@ fn seed_coverage(ctx: &DriftCtx) -> audit::Audit {
         .parsed
         .iter()
         .filter(|p| {
-            matches!(p.module.as_str(), "tomllib" | "tomli")
-                && matches!(p.attr.as_str(), "load" | "loads")
+            matches!(
+                (p.module.as_str(), p.attr.as_str()),
+                ("tomllib" | "tomli", "load" | "loads") | ("mios_toml", "load_strict")
+            )
         })
         .map(|p| p.var.as_str())
         .collect();
     if parsed.is_empty() {
-        return Err(format!("{SEED}: the SSOT is never parsed with tomllib.load, so the sections it seeds by name cannot be derived"));
+        return Err(format!("{SEED}: the SSOT is never parsed with tomllib.load or mios_toml.load_strict, so the sections it seeds by name cannot be derived"));
     }
     let named: BTreeSet<&str> = syntax
         .reads
         .iter()
-        .filter(|r| parsed.contains(r.var.as_str()))
+        .filter(|r| parsed.contains(r.var.as_str()) && OWN_TABLE.contains(&r.key.as_str()))
         .map(|r| r.key.as_str())
         .collect();
+    let Selection {
+        selected,
+        allowlist: live,
+        ..
+    } = selected_sections(ctx, &python, &seed)?;
     let listed: BTreeSet<&str> = allowlist.iter().map(|(name, _)| name.as_str()).collect();
     let sections = doc
         .as_table()
         .ok_or("mios.toml: the document root is not a table")?;
     let mut errors = Vec::new();
+    // Code that adds to or removes from the literal would hide a rotted entry.
+    let changed: Vec<&str> = live
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>()
+        .symmetric_difference(&listed)
+        .copied()
+        .collect();
+    if !changed.is_empty() {
+        errors.push(format!("{SEED}: _CANONICAL_SECTIONS is changed at run time and no longer equals its literal: {changed:?}"));
+    }
     for name in sections
         .keys()
-        .filter(|n| !listed.contains(n.as_str()) && !named.contains(n.as_str()))
+        .filter(|n| !selected.contains(n.as_str()) && !named.contains(n.as_str()))
     {
-        errors.push(format!("{}: section [{name}] is not handled by {SEED}: add it to _CANONICAL_SECTIONS (seeded into config_kv) or seed it by name, or delete the dead section", locate(&text, name)));
+        if listed.contains(name.as_str()) {
+            errors.push(format!("{}: section [{name}] is in _CANONICAL_SECTIONS but {SEED} {selector}() does not return it, so it never reaches config_kv", locate(&text, name)));
+            continue;
+        }
+        errors.push(format!("{}: section [{name}] is not handled by {SEED}: add it to _CANONICAL_SECTIONS (seeded into config_kv) or delete the dead section", locate(&text, name)));
     }
     for (name, line) in allowlist
         .iter()
@@ -276,6 +370,12 @@ impl Check for RBACTiersCheck {
 /// to a hard-coded read/write/interactive list).
 fn rbac(ctx: &DriftCtx) -> super::audit::Audit {
     let doc = super::audit::ssot(ctx)?;
+    // The Rust parser skips a byte-order mark; every tomllib reader refuses the file.
+    if audit::read(&ctx.root, SSOT)?.starts_with('\u{feff}') {
+        return Err(format!(
+            "{SSOT}:1: starts with a byte-order mark, which the Python TOML readers refuse"
+        ));
+    }
     let tiers: std::collections::BTreeSet<_> = super::audit::strings(&doc, "ai.permission_tiers")?
         .into_iter()
         .map(|v| v.trim().to_lowercase())
@@ -389,22 +489,25 @@ impl Check for DriftProjectionCheck {
 }
 
 // In-memory stand-in for the PostgreSQL tables the seeder writes and the
-// materializer reads (config_kv, verb, domain_verb). The subject under test IS
-// the behaviour of the two Python scripts, so they run for real against this
-// double. INSERT rows are mapped by the statement's own column list, and the
-// verb SELECT answers in the statement's own column order, so a reordered
-// column cannot silently shift values.
+// materializer reads (config_kv, verb, domain_verb, package_set). The subject
+// under test IS the behaviour of the two scripts, so they run for real against
+// this double. INSERT rows are mapped by the statement's own column list, and
+// SELECTs answer in the statement's own column order, so a reordered column
+// cannot silently shift values.
 //
-// mios_toml is withheld: every attribute raises. The materializer backfills
-// any table missing from the DB out of the vendor mios.toml, which is the very
-// file the result is compared against -- with that path open (as the legacy
-// gate left it) a scope the seeder dropped was restored from the file and the
-// round trip could not fail for the defect it exists to catch. With it shut,
-// whatever the materializer prints came out of the database.
-const HARNESS: &str = r#"import contextlib, io, json, os, re, runpy, sys, traceback, types
+// The materializer backfills what the database lacks out of the vendor
+// mios.toml, the very file the result is compared against. So mios_toml is
+// withheld from it (every attribute raises): what it prints then came out of the
+// database. One more plain run has the file open, for the backfill code itself.
+//
+// Then --output and --check run against a copy of the SSOT, with a table that
+// cannot be read, with no database, and after one database edit. The harness
+// only observes; Rust judges.
+const HARNESS: &str = r#"import contextlib, importlib.util, io, json, logging, os, re, runpy, shutil, sys, traceback, types
 seed, materialize = sys.argv[1], sys.argv[2]
-store = {"config_kv": {}, "verb": {}, "domain_verb": []}
-JSONB = {"value", "params", "examples", "aliases"}
+store = {"config_kv": {}, "verb": {}, "domain_verb": [], "package_set": {}}
+fault = {}
+JSONB = {"value", "params", "examples", "aliases", "pkgs"}
 def literal(item, params):
     item = item.strip()
     if item == "%s":
@@ -430,12 +533,17 @@ class Cursor:
     def execute(self, query, params=None):
         q = " ".join(query.upper().split())
         self.rows = []
+        if "table" in fault and fault["table"] in q:
+            raise RuntimeError("injected database failure")
         if "INSERT INTO CONFIG_KV" in q:
             row = insert(query, params)
             store["config_kv"][(row["scope"], row["key"], row.get("layer", 0))] = row["value"]
         elif "INSERT INTO VERB " in q or "INSERT INTO VERB(" in q:
             row = insert(query, params)
             store["verb"][row["name"]] = row
+        elif "INSERT INTO PACKAGE_SET" in q:
+            row = insert(query, params)
+            store["package_set"][row["name"]] = row
         elif "TRUNCATE TABLE DOMAIN_VERB" in q:
             store["domain_verb"] = []
         elif "INSERT INTO DOMAIN_VERB" in q:
@@ -452,22 +560,25 @@ class Cursor:
             for row in store["domain_verb"]:
                 groups.setdefault((row["domain"], row["description"]), []).append(row["verb_name"])
             self.rows = [(d, desc, sorted(v)) for (d, desc), v in sorted(groups.items())]
-        elif re.match(r"SELECT .* FROM VERB ", q + " "):
-            cols = [c.strip().lower() for c in re.match(r"SELECT (.*?) FROM VERB", q).group(1).split(",")]
-            self.rows = [tuple(store["verb"][n].get(c) for c in cols) for n in sorted(store["verb"])]
+        elif m := re.match(r"SELECT (.*?) FROM (VERB|PACKAGE_SET) ", q + " "):
+            cols, table = [c.strip().lower() for c in m.group(1).split(",")], store[m.group(2).lower()]
+            self.rows = [tuple(table[n].get(c) for c in cols) for n in sorted(table)]
 class Connection:
     def __enter__(self): return self
     def __exit__(self, *exc): return False
     def cursor(self): return Cursor()
     def commit(self): pass
 psycopg = types.ModuleType("psycopg")
-psycopg.connect = lambda *a, **k: Connection()
+def connect(*a, **k):
+    if "unreachable" in fault:
+        raise RuntimeError("injected connection failure")
+    return Connection()
+psycopg.connect = connect
 sys.modules["psycopg"] = psycopg
 def withheld(name):
     raise RuntimeError("the file SSOT is withheld from the DB round trip (mios_toml.%s)" % name)
-mios_toml = types.ModuleType("mios_toml")
-mios_toml.__getattr__ = withheld
-sys.modules["mios_toml"] = mios_toml
+shut = types.ModuleType("mios_toml")
+shut.__getattr__ = withheld
 def run(path):
     out = io.StringIO()
     sys.argv = [path]
@@ -475,15 +586,69 @@ def run(path):
         with contextlib.redirect_stdout(out):
             runpy.run_path(path, run_name="__main__")
     except SystemExit as e:
-        if e.code not in (None, 0):
+        if e.code != 0:
             return "exit status %r" % (e.code,), out.getvalue()
     except BaseException:
         return traceback.format_exc(), out.getvalue()
     return None, out.getvalue()
-receipt = {"seed": run(seed)[0], "materialize": None, "toml": ""}
-os.environ.pop("MIOS_TOML", None)
+def replace(path):
+    spec = importlib.util.spec_from_file_location("mios_materialize_config_toml", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    os.mkdir("artifact")
+    artifact = os.path.abspath("artifact/mios.toml")
+    shutil.copyfile(os.environ["MIOS_TOML"], artifact)
+    os.chmod(artifact, 0o640)
+    def call(flag):
+        logging.disable(logging.CRITICAL)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                status = module.main([flag, artifact])
+            return int(status) if isinstance(status, int) else None
+        except BaseException:
+            return None
+        finally:
+            logging.disable(logging.NOTSET)
+    def held():
+        with open(artifact, "rb") as f:
+            return f.read()
+    seen = {"output": call("--output"), "mode": os.stat(artifact).st_mode & 0o777, "left": sorted(os.listdir("artifact"))}
+    pristine, inode = held(), os.stat(artifact).st_ino
+    seen["text"] = pristine.decode("utf-8", "replace")
+    seen["again"] = call("--output")
+    seen["rewritten"] = os.stat(artifact).st_ino != inode
+    seen["check"] = call("--check")
+    seen["faults"] = []
+    for name, key, value in (("an unreadable table", "table", "FROM VERB"), ("no reachable database", "unreachable", True)):
+        fault[key] = value
+        output, check = call("--output"), call("--check")
+        fault.clear()
+        seen["faults"].append({"name": name, "output": output, "check": check, "intact": held() == pristine and os.listdir("artifact") == ["mios.toml"]})
+    row = next((r for r, v in sorted(store["config_kv"].items()) if r[2] == 0 and r[0] != "verbs" and type(v) is int), None)
+    if row is not None:
+        store["config_kv"][row] += 1
+        edit = {"scope": row[0], "key": row[1], "value": store["config_kv"][row], "check": call("--check"), "intact": held() == pristine, "output": call("--output")}
+        edit["text"] = held().decode("utf-8", "replace")
+        seen["edit"] = dict(edit, settled=call("--check"))
+    return seen
+receipt = {"seed": run(seed)[0], "materialize": None, "toml": []}
 if receipt["seed"] is None:
-    receipt["materialize"], receipt["toml"] = run(materialize)
+    # The seeder legitimately reads the file SSOT; the materializer must not need it.
+    opened = sys.modules.get("mios_toml")
+    sys.modules["mios_toml"] = shut
+    receipt["materialize"], text = run(materialize)
+    receipt["toml"].append(text)
+    if receipt["materialize"] is None:
+        del sys.modules["mios_toml"]
+        if opened is not None:
+            sys.modules["mios_toml"] = opened
+        receipt["materialize"], text = run(materialize)
+        receipt["toml"].append(text)
+        sys.modules["mios_toml"] = shut
+        try:
+            receipt["artifact"] = replace(materialize)
+        except BaseException:
+            traceback.print_exc()
 receipt["config_kv_scopes"] = sorted({s for s, _k, _l in store["config_kv"]})
 sys.__stdout__.write(json.dumps(receipt))
 "#;
@@ -492,8 +657,201 @@ sys.__stdout__.write(json.dumps(receipt))
 struct Receipt {
     seed: Option<String>,
     materialize: Option<String>,
-    toml: String,
+    /// Printed with the vendor file withheld, then with it open.
+    toml: Vec<String>,
     config_kv_scopes: Vec<String>,
+    artifact: Option<Artifact>,
+}
+
+/// What --output and --check did to a copy of the SSOT. An exit status is None
+/// when the call raised.
+#[derive(serde::Deserialize)]
+struct Artifact {
+    output: Option<i64>,
+    mode: u32,
+    left: Vec<String>,
+    text: String,
+    again: Option<i64>,
+    rewritten: bool,
+    check: Option<i64>,
+    faults: Vec<Fault>,
+    edit: Option<Edit>,
+}
+
+#[derive(serde::Deserialize)]
+struct Fault {
+    name: String,
+    output: Option<i64>,
+    check: Option<i64>,
+    intact: bool,
+}
+
+/// One integer config_kv row raised by one.
+#[derive(serde::Deserialize)]
+struct Edit {
+    scope: String,
+    key: String,
+    value: i64,
+    check: Option<i64>,
+    intact: bool,
+    output: Option<i64>,
+    text: String,
+    settled: Option<i64>,
+}
+
+/// (path, kind of `want`, kind of `got`) for every place two documents differ,
+/// type-strictly and with list order; values are never returned.
+fn differences(
+    want: &Value,
+    got: &Value,
+    path: &str,
+    out: &mut Vec<(String, &'static str, &'static str)>,
+) {
+    let (Value::Table(w), Value::Table(g)) = (want, got) else {
+        if want != got {
+            out.push((path.to_owned(), want.type_str(), got.type_str()));
+        }
+        return;
+    };
+    for key in w.keys().chain(g.keys()).collect::<BTreeSet<_>>() {
+        let at = if path.is_empty() {
+            key.clone()
+        } else {
+            format!("{path}.{key}")
+        };
+        match (w.get(key), g.get(key)) {
+            (Some(w), Some(g)) => differences(w, g, &at, out),
+            (w, g) => out.push((
+                at,
+                w.map_or("absent", Value::type_str),
+                g.map_or("absent", Value::type_str),
+            )),
+        }
+    }
+}
+
+/// The database alone must reproduce mios.toml: --output replaces the artifact
+/// with exactly the SSOT, atomically and only when something changed, a database
+/// that cannot be read never reaches it, and --check is red for exactly the
+/// row that was edited.
+fn artifact_errors(doc: &Value, text: &str, seen: &Artifact) -> Vec<String> {
+    let mut errors = Vec::new();
+    let status = |rc: Option<i64>| rc.map_or("an exception".to_owned(), |n| n.to_string());
+    if seen.output != Some(0) {
+        return vec![format!(
+            "{MATERIALIZE}: --output ended with {} against a seeded database",
+            status(seen.output)
+        )];
+    }
+    let parsed: Value = match seen.text.parse() {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return vec![format!(
+                "{MATERIALIZE}: the materialized artifact is not valid TOML (values withheld)"
+            )]
+        }
+    };
+    let mut lost = Vec::new();
+    differences(doc, &parsed, "", &mut lost);
+    for (path, want, got) in lost.iter().take(40) {
+        errors.push(format!(
+            "{}: drift in materialized artifact at {path}: SSOT {want} -> artifact {got}",
+            std::iter::successors(Some(path.as_str()), |p| Some(p.rsplit_once('.')?.0))
+                .map(|table| locate(text, table))
+                .find(|at| at != SSOT)
+                .unwrap_or_else(|| SSOT.to_owned())
+        ));
+    }
+    if lost.len() > 40 {
+        errors.push(format!(
+            "{SSOT}: the database does not reproduce it: {} path(s) differ",
+            lost.len()
+        ));
+    }
+    let mut say = |bad: bool, what: String| {
+        if bad {
+            errors.push(format!("{MATERIALIZE}: {what}"));
+        }
+    };
+    say(
+        seen.mode != 0o640,
+        "atomic replace changed the artifact's mode".into(),
+    );
+    say(
+        seen.left != ["mios.toml"],
+        format!(
+            "atomic replace left a temporary file beside the artifact: {:?}",
+            seen.left
+        ),
+    );
+    say(
+        seen.again != Some(0) || seen.rewritten,
+        "--output rewrote an artifact that already matched the database".into(),
+    );
+    say(
+        seen.check != Some(0),
+        "--check is red on an artifact just materialized from the same database".into(),
+    );
+    for fault in &seen.faults {
+        for (flag, rc) in [("--output", fault.output), ("--check", fault.check)] {
+            say(
+                matches!(rc, None | Some(0)),
+                format!(
+                    "{flag} must report a failure with {}, ended with {}",
+                    fault.name,
+                    status(rc)
+                ),
+            );
+        }
+        say(
+            !fault.intact,
+            format!(
+                "a failed materialization ({}) modified the artifact or left a temporary file",
+                fault.name
+            ),
+        );
+    }
+    let Some(edit) = &seen.edit else {
+        say(
+            true,
+            "no integer config_kv row to edit, so drift detection could not be exercised".into(),
+        );
+        return errors;
+    };
+    let row = format!("{}.{}", edit.scope, edit.key);
+    say(
+        matches!(edit.check, None | Some(0)),
+        format!(
+            "--check must be red for an artifact that differs from the database at {row}, ended with {}",
+            status(edit.check)
+        ),
+    );
+    say(!edit.intact, "--check modified the artifact".into());
+    say(
+        edit.output != Some(0),
+        format!(
+            "--output after a database edit ended with {}",
+            status(edit.output)
+        ),
+    );
+    let mut changed = Vec::new();
+    let after = edit.text.parse::<Value>().ok();
+    if let Some(after) = &after {
+        differences(&parsed, after, "", &mut changed);
+    }
+    let changed: Vec<_> = changed.into_iter().map(|(path, ..)| path).collect();
+    let value = after
+        .as_ref()
+        .and_then(|doc| doc.get(&edit.scope)?.get(&edit.key)?.as_integer());
+    say(
+        changed != [row.clone()] || value != Some(edit.value),
+        format!("a database edit of {row} materialized as a change at {changed:?}"),
+    );
+    say(
+        edit.settled != Some(0),
+        "--check is red after re-materializing the edited database".into(),
+    );
+    errors
 }
 
 /// A private scratch directory (cwd/HOME/TMPDIR of the harness), removed on drop.
@@ -519,8 +877,9 @@ impl Drop for Scratch {
     }
 }
 
-// The verb-table columns the seeder writes and the materializer reads back.
-const VERB_FIELDS: [&str; 14] = [
+// The verb-table columns the seeder writes and the materializer reads back. One
+// column holds aliases under either spelling, so both spellings are compared.
+const VERB_FIELDS: [&str; 15] = [
     "sig",
     "desc",
     "tier",
@@ -532,6 +891,7 @@ const VERB_FIELDS: [&str; 14] = [
     "model_name",
     "hidden",
     "aliases",
+    "hidden_aliases",
     "conflict_group",
     "parallel_limit",
     "max_result_chars",
@@ -582,22 +942,6 @@ fn py_int(value: Option<&Value>) -> Result<i64, String> {
     }
 }
 
-/// The seeder stores `hidden_aliases or aliases` in the aliases column and the
-/// materializer writes it back as hidden_aliases. The legacy gate compared the
-/// key `aliases` on both sides, which the materializer never emits, so the
-/// column was compared as None == None; here it goes through the same mapping.
-fn field<'a>(merged: &BTreeMap<&str, &'a Value>, name: &str) -> Option<&'a Value> {
-    if name == "aliases" {
-        let hidden = merged.get("hidden_aliases").copied();
-        return if truthy(hidden) {
-            hidden
-        } else {
-            merged.get("aliases").copied()
-        };
-    }
-    merged.get(name).copied()
-}
-
 /// The legacy equivalences: an empty string, list or table is an absent value,
 /// `hidden` compares by truthiness and the limits by integer value.
 fn normalize(name: &str, value: Option<&Value>) -> Result<Option<Value>, String> {
@@ -605,7 +949,7 @@ fn normalize(name: &str, value: Option<&Value>) -> Result<Option<Value>, String>
         "sig" | "desc" | "cmd" | "section" | "model_name" | "conflict_group" => {
             value.filter(|v| v.as_str() != Some("")).cloned()
         }
-        "examples" | "aliases" => value
+        "examples" | "aliases" | "hidden_aliases" => value
             .filter(|v| !v.as_array().is_some_and(|a| a.is_empty()))
             .cloned(),
         "params" => value
@@ -695,11 +1039,10 @@ fn domains(root: &Value, side: &str) -> Result<Domains, String> {
 /// Seed the SSOT into an in-memory database with seed-db-config.py, materialize
 /// it back with materialize-config-toml.py, and require the result to equal the
 /// SSOT for every config_kv scope, for routing.domains (via domain_verb) and for
-/// [verbs] (via the verb table, field by field). The legacy gate compared a
-/// hand-copied list of eleven scopes. Here the scopes that must round-trip are
-/// every SSOT table the seeder's `_CANONICAL_SECTIONS` allowlists (so a seeder
-/// that silently skips one at runtime is caught) plus any scope it actually
-/// wrote (so nothing seeded goes uncompared).
+/// [verbs] (via the verb table, field by field). The scopes that must round-trip
+/// are every SSOT table the seeder's `_CANONICAL_SECTIONS` allowlists (so a seeder
+/// that silently skips one at runtime is caught) plus any scope it actually wrote
+/// (so nothing seeded goes uncompared). `artifact_errors` judges --output/--check.
 fn projection(ctx: &DriftCtx) -> audit::Audit {
     let text = audit::read(&ctx.root, SSOT)?;
     let doc: Value = text.parse().map_err(|e: toml::de::Error| {
@@ -717,21 +1060,8 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
         .map(|(name, _)| name.as_str())
         .collect();
     let scratch = Scratch::new()?;
-    let mut command = Command::new(&python);
-    command
-        .args(["-I", "-B", "-c", HARNESS])
-        .arg(&seed)
-        .arg(&materialize)
-        .current_dir(&scratch.0)
-        .env_clear();
-    for key in ["PATH", "SYSTEMROOT"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    for key in ["HOME", "TMPDIR", "TMP", "TEMP"] {
-        command.env(key, &scratch.0);
-    }
+    let mut command = sandboxed(ctx, &python, HARNESS, &scratch)?;
+    command.arg(&seed).arg(&materialize);
     // The seeder's build-phase catalog needs a native miosd, and env_clear()
     // drops any MIOS_MIOSD_BIN. An explicit one is kept; otherwise the running
     // miosd serves, so a fresh checkout with no target/ build and no installed
@@ -742,12 +1072,9 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     {
         command.env("MIOS_MIOSD_BIN", bin);
     }
-    let output = command
-        .env("MIOS_TOML", ctx.root.join(SSOT))
-        .output()
-        .map_err(|e| {
-            format!("Required Python interpreter {python} (SSOT drift.lint.python): {e}")
-        })?;
+    let output = command.output().map_err(|e| {
+        format!("Required Python interpreter {python} (SSOT drift.lint.python): {e}")
+    })?;
     // Seeder/materializer exceptions, stderr and TOML parse snippets can echo
     // arbitrary SSOT values. Keep the failing component and exit status only.
     let log = format!("{} stderr byte(s) withheld", output.stderr.len());
@@ -771,10 +1098,12 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
             "{MATERIALIZE}: materializing from the seeded database failed (diagnostic values withheld)\n{log}"
         ));
     }
-    let mat: Value = receipt
+    let printed = receipt
         .toml
-        .parse()
-        .map_err(|e: toml::de::Error| format!("{MATERIALIZE}: the materialized TOML does not parse at byte range {:?} (values withheld)", e.span()))?;
+        .iter()
+        .map(|toml| toml.parse())
+        .collect::<Result<Vec<Value>, toml::de::Error>>()
+        .map_err(|e| format!("{MATERIALIZE}: the materialized TOML does not parse at byte range {:?} (values withheld)", e.span()))?;
     let mut scopes: BTreeSet<&str> = entries(Some(&doc))
         .into_iter()
         .filter(|(name, value)| value.is_table() && listed.contains(name))
@@ -791,14 +1120,48 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     // second copy); every other lost or gained key still fails. Whether the seeder
     // withholds them is test_mios_firstboot_seeders' TestSeedNoSecret, not this gate.
     let secret = mios_resolver::names::secret_projection(&doc).0;
+    let mut errors = Vec::new();
+    for mat in &printed {
+        for error in round_trip_errors(&doc, mat, &text, &scopes, &secret)? {
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+    }
+    match &receipt.artifact {
+        Some(seen) => errors.extend(artifact_errors(&doc, &text, seen)),
+        None => errors.push(format!(
+            "{MATERIALIZE}: running --output and --check failed (diagnostic values withheld)\n{log}"
+        )),
+    }
+    let domains = domains(&doc, SSOT)?.len();
+    let verbs = entries(doc.get("verbs"))
+        .keys()
+        .filter(|name| **name != "_defaults")
+        .count();
+    let label = format!(
+        "DB->TOML round trip lossless ({} config_kv scopes, {domains} routing domains, {verbs} verbs)",
+        scopes.len()
+    );
+    audit::finish(scopes.len() + domains + verbs, errors, &label)
+}
+
+/// Every place the printed document `mat` lost or changed something of `doc`.
+fn round_trip_errors(
+    doc: &Value,
+    mat: &Value,
+    text: &str,
+    scopes: &BTreeSet<&str>,
+    secret: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
     let (mut want_doc, mut got_doc) = (doc.clone(), mat.clone());
     for tree in [&mut want_doc, &mut got_doc] {
         if let Value::Table(table) = tree {
-            withhold(table, "", &secret);
+            withhold(table, "", secret);
         }
     }
     let mut errors = Vec::new();
-    for scope in &scopes {
+    for scope in scopes {
         let (mut want, mut got) = (entries(want_doc.get(scope)), entries(got_doc.get(scope)));
         if *scope == "routing" {
             want.remove("domains");
@@ -808,14 +1171,14 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
         for key in keys.into_iter().filter(|key| want.get(key) != got.get(key)) {
             errors.push(format!(
                 "{}: [{scope}].{key} is not lossless through config_kv: SSOT {} -> materialized {}",
-                locate(&text, scope),
+                locate(text, scope),
                 show(want.get(key).copied()),
                 show(got.get(key).copied())
             ));
         }
     }
-    let (want_domains, got_domains) = (domains(&doc, SSOT)?, domains(&mat, MATERIALIZE)?);
-    let at = locate(&text, "routing.domains");
+    let (want_domains, got_domains) = (domains(doc, SSOT)?, domains(mat, MATERIALIZE)?);
+    let at = locate(text, "routing.domains");
     for name in want_domains
         .keys()
         .chain(got_domains.keys())
@@ -838,7 +1201,7 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     if want_verbs.get("_defaults") != got_verbs.get("_defaults") {
         errors.push(format!(
             "{}: [verbs._defaults] is not lossless through config_kv: SSOT {} -> materialized {}",
-            locate(&text, "verbs._defaults"),
+            locate(text, "verbs._defaults"),
             show(want_verbs.get("_defaults").copied()),
             show(got_verbs.get("_defaults").copied())
         ));
@@ -847,10 +1210,8 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
         entries(want_verbs.get("_defaults").copied()),
         entries(got_verbs.get("_defaults").copied()),
     );
-    let mut verbs = 0;
     for (name, value) in want_verbs.iter().filter(|(name, _)| **name != "_defaults") {
-        verbs += 1;
-        let at = locate(&text, &format!("verbs.{name}"));
+        let at = locate(text, &format!("verbs.{name}"));
         let Some(want) = value.as_table() else {
             errors.push(format!(
                 "{at}: verbs.{name} is not a table, so the seeder skips it"
@@ -863,7 +1224,7 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
         };
         let (want, got) = (merged(&want_defaults, want), merged(&got_defaults, got));
         for column in VERB_FIELDS {
-            match (normalize(column, field(&want, column)), normalize(column, field(&got, column))) {
+            match (normalize(column, want.get(column).copied()), normalize(column, got.get(column).copied())) {
                 (Ok(w), Ok(g)) if w == g => {}
                 (Ok(w), Ok(g)) => errors.push(format!("{at}: verbs.{name}.{column} is not lossless through the verb table: SSOT {} -> materialized {}", show(w.as_ref()), show(g.as_ref()))),
                 (Err(e), _) | (_, Err(e)) => errors.push(format!("{at}: verbs.{name}.{column}: {e}")),
@@ -876,15 +1237,10 @@ fn projection(ctx: &DriftCtx) -> audit::Audit {
     {
         errors.push(format!(
             "{}: verbs.{name} appears after the round trip but is not in the SSOT",
-            locate(&text, "verbs")
+            locate(text, "verbs")
         ));
     }
-    let label = format!(
-        "DB->TOML round trip lossless ({} config_kv scopes, {} routing domains, {verbs} verbs)",
-        scopes.len(),
-        want_domains.len()
-    );
-    audit::finish(scopes.len() + want_domains.len() + verbs, errors, &label)
+    Ok(errors)
 }
 
 #[cfg(test)]
@@ -915,6 +1271,8 @@ mod tests {
         assert!(rbac(&ctx).is_err());
         std::fs::write(&path, "[agents]\n[users]\n")?;
         assert!(rbac(&ctx).is_err());
+        std::fs::write(&path, "\u{feff}[ai]\npermission_tiers=['observe']\n[agents.example]\nmax_permission='observe'\n")?;
+        assert!(rbac(&ctx).is_err_and(|e| e.contains("byte-order mark")));
         Ok(())
     }
 
@@ -927,10 +1285,24 @@ mod tests {
         Ok((temp, ctx))
     }
 
+    /// The same tree through a relative root, as `--root .` and the default give.
+    #[cfg(unix)]
+    fn relative(temp: &tempfile::TempDir) -> Result<DriftCtx, Box<dyn std::error::Error>> {
+        let up = std::env::current_dir()?
+            .components()
+            .skip(1)
+            .map(|_| "..")
+            .collect::<PathBuf>();
+        Ok(DriftCtx::new(
+            up.join(temp.path().strip_prefix("/")?),
+            false,
+        ))
+    }
+
     #[cfg(unix)]
     const COVERAGE_SSOT: &str = "[drift.lint]\npython='python3'\n[ports]\nweb=1\n[verbs.fetch]\nsig='fetch(url)'\n[packages.base]\npkgs=['bash']\n";
     #[cfg(unix)]
-    const COVERAGE_SEED: &str = "import tomllib\n_CANONICAL_SECTIONS = {\n    'drift', 'ports',\n}\ndef get_seeded_sections(data):\n    return [k for k in data if k in _CANONICAL_SECTIONS]\ndef main():\n    data = tomllib.load(open('x', 'rb'))\n    for sec in get_seeded_sections(data):\n        pass\n    verbs = data.get('verbs') or {}\n    packages = data['packages']\nopen('SHOULD-NOT-EXECUTE', 'w')\n";
+    const COVERAGE_SEED: &str = "import tomllib\n_CANONICAL_SECTIONS = {\n    'drift', 'ports',\n}\ndef get_seeded_sections(data):\n    return [k for k in data if k in _CANONICAL_SECTIONS]\ndef main():\n    data = tomllib.load(open('x', 'rb'))\n    drift = data['drift']\n    for sec in get_seeded_sections(data):\n        pass\n    verbs = data.get('verbs') or {}\n    packages = data['packages']\nopen('MODULE-BODY-RAN', 'w')\n";
 
     #[cfg(unix)]
     #[test]
@@ -940,12 +1312,13 @@ mod tests {
         assert!(seed_coverage(&ctx).is_err_and(|e| e.contains(SEED) && e.contains("missing")));
         let seed = temp.path().join(SEED);
         std::fs::write(&seed, COVERAGE_SEED)?;
+        seed_coverage(&relative(&temp)?)?;
         let passed = seed_coverage(&ctx)?;
         assert!(
             passed.contains("4 subject") && passed.contains("packages, verbs"),
             "{passed}"
         );
-        assert!(!temp.path().join("SHOULD-NOT-EXECUTE").exists());
+        assert!(!temp.path().join("MODULE-BODY-RAN").exists());
         std::fs::write(
             temp.path().join(SSOT),
             format!("{COVERAGE_SSOT}[orphan]\nx=1\n"),
@@ -960,6 +1333,45 @@ mod tests {
         assert!(
             seed_coverage(&ctx).is_err_and(|e| e.contains(&format!("{SEED}:4: 'gone' is listed")))
         );
+        // Reading [drift] by name does not put it in config_kv.
+        std::fs::write(
+            &seed,
+            COVERAGE_SEED.replace("'drift', 'ports',", "'ports',"),
+        )?;
+        assert!(seed_coverage(&ctx).is_err_and(|e| e.contains("section [drift] is not handled")));
+        // The allowlist still names [ports]; the selector drops it.
+        std::fs::write(
+            &seed,
+            COVERAGE_SEED.replace(
+                "if k in _CANONICAL_SECTIONS]",
+                "if k in _CANONICAL_SECTIONS and k != 'ports']",
+            ),
+        )?;
+        assert!(seed_coverage(&ctx).is_err_and(|e| e.contains(
+            "section [ports] is in _CANONICAL_SECTIONS but usr/libexec/mios/seed-db-config.py get_seeded_sections() does not return it"
+        )));
+        std::fs::write(&seed, format!("{COVERAGE_SEED}raise RuntimeError('x')\n"))?;
+        assert!(seed_coverage(&ctx)
+            .is_err_and(|e| e.contains("get_seeded_sections() could not be run: RuntimeError")));
+        // An entry added outside the literal is still an allowlist entry.
+        for grow in [
+            "_CANONICAL_SECTIONS.add('gone')\n",
+            "if True:\n    _CANONICAL_SECTIONS = _CANONICAL_SECTIONS | {'gone'}\n",
+        ] {
+            std::fs::write(&seed, format!("{COVERAGE_SEED}{grow}"))?;
+            assert!(seed_coverage(&ctx)
+                .is_err_and(|e| e
+                    .contains("changed at run time and no longer equals its literal: [\"gone\"]")));
+        }
+        // The strict loader is a parse of the SSOT too.
+        std::fs::write(
+            &seed,
+            COVERAGE_SEED.replace(
+                "tomllib.load(open('x', 'rb'))",
+                "mios_toml.load_strict(['x'])",
+            ),
+        )?;
+        assert!(seed_coverage(&ctx).is_ok());
         std::fs::write(
             &seed,
             COVERAGE_SEED.replace("    verbs = data.get('verbs') or {}\n", ""),
@@ -1035,11 +1447,11 @@ mod tests {
     // domain_verb rows guarded by the verb lookup.
     #[cfg(unix)]
     const PROJECTION_SEED: &str = r#"import json, os, sys, tomllib, psycopg
-_CANONICAL_SECTIONS = {"ports", "routing"}
+_CANONICAL_SECTIONS = {"drift", "ports", "routing"}
 data = tomllib.load(open(os.environ["MIOS_TOML"], "rb"))
 with psycopg.connect("") as conn, conn.cursor() as cur:
-    for sec in ("ports", "routing"):
-        for k, v in data[sec].items():
+    for sec in ("drift", "ports", "routing", "security"):
+        for k, v in data.get(sec, {}).items():
             if k != "domains":
                 cur.execute("INSERT INTO config_kv (scope, key, value, layer, description) VALUES (%s, %s, %s, 0, %s)", (sec, k, json.dumps(v), "d"))
     verbs = data["verbs"]
@@ -1056,28 +1468,58 @@ with psycopg.connect("") as conn, conn.cursor() as cur:
                 cur.execute("INSERT INTO domain_verb (domain, verb_name, description) VALUES (%s, %s, %s)", (dom, verb, d.get("desc", "")))
 "#;
     #[cfg(unix)]
-    const PROJECTION_MATERIALIZE: &str = r#"import json, psycopg
-out = {}
-with psycopg.connect("") as conn, conn.cursor() as cur:
-    cur.execute("SELECT scope, key, value::text, layer FROM config_kv ORDER BY layer, scope, key")
-    for s, k, v, _ in cur.fetchall():
-        out.setdefault(s, {})[k] = json.loads(v)
-    cur.execute("SELECT domain, description, array_agg(verb_name ORDER BY verb_name) FROM domain_verb GROUP BY domain, description")
-    for dom, desc, verbs in cur.fetchall():
-        out.setdefault("routing", {}).setdefault("domains", {})[dom] = {"desc": desc, "verbs": verbs}
-    cur.execute("SELECT name, desc_default, sig, aliases FROM verb ORDER BY name")
-    for name, desc, sig, aliases in cur.fetchall():
-        out["verbs"][name] = {k: v for k, v in (("sig", sig), ("desc", desc), ("hidden_aliases", aliases)) if v}
+    const PROJECTION_MATERIALIZE: &str = r#"import json, os, sys, tempfile, tomllib, psycopg
+def document(out):
+    with psycopg.connect("") as conn, conn.cursor() as cur:
+        cur.execute("SELECT scope, key, value::text, layer FROM config_kv ORDER BY layer, scope, key")
+        for s, k, v, _ in cur.fetchall():
+            out.setdefault(s, {})[k] = json.loads(v)
+        cur.execute("SELECT domain, description, array_agg(verb_name ORDER BY verb_name) FROM domain_verb GROUP BY domain, description")
+        for dom, desc, verbs in cur.fetchall():
+            out.setdefault("routing", {}).setdefault("domains", {})[dom] = {"desc": desc, "verbs": verbs}
+        cur.execute("SELECT name, desc_default, sig, aliases FROM verb ORDER BY name")
+        for name, desc, sig, aliases in cur.fetchall():
+            out["verbs"][name] = {k: v for k, v in (("sig", sig), ("desc", desc), ("hidden_aliases", aliases)) if v}
+    return out
 def emit(prefix, table):
-    print("[" + prefix + "]")
+    text = "[" + prefix + "]\n"
     for k, v in table.items():
         if not isinstance(v, dict):
-            print(k, "=", json.dumps(v))
+            text += k + " = " + json.dumps(v) + "\n"
     for k, v in table.items():
         if isinstance(v, dict):
-            emit(prefix + "." + k, v)
-for s, t in out.items():
-    emit(s, t)
+            text += emit(prefix + "." + k, v)
+    return text
+def load(path):
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+def main(argv):
+    if not argv:
+        print("".join(emit(s, t) for s, t in document({}).items()))
+        return 0
+    flag, path = argv
+    try:
+        out = document({})
+    except RuntimeError:
+        return 2
+    held = load(path)
+    keys = out.get("security", {}).get("secret_keys", {}).get("keys", [])
+    for s, t in held.items():
+        for k, v in t.items():
+            if "MIOS_%s_%s" % (s.upper(), k.upper()) in keys:
+                out[s][k] = v
+    if flag == "--check":
+        return 0 if held == out else 1
+    text = "".join(emit(s, t) for s, t in out.items())
+    if open(path).read() != text:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+        os.write(fd, text.encode())
+        os.close(fd)
+        os.chmod(tmp, os.stat(path).st_mode)
+        os.replace(tmp, path)
+    return 0
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
 "#;
 
     #[cfg(unix)]
@@ -1092,8 +1534,8 @@ for s, t in out.items():
         let seed = temp.path().join(SEED);
         let materialize = temp.path().join(MATERIALIZE);
         let seeder = PROJECTION_SEED.replace(
-            "{\"ports\", \"routing\"}",
-            "{\"ports\", \"routing\", \"auth\"}",
+            "{\"drift\", \"ports\", \"routing\"}",
+            "{\"drift\", \"ports\", \"routing\", \"auth\"}",
         );
         std::fs::write(&seed, &seeder)?;
         std::fs::write(&materialize, PROJECTION_MATERIALIZE)?;
@@ -1133,9 +1575,10 @@ for s, t in out.items():
         let (seed, materialize) = (temp.path().join(SEED), temp.path().join(MATERIALIZE));
         std::fs::write(&seed, PROJECTION_SEED)?;
         std::fs::write(&materialize, PROJECTION_MATERIALIZE)?;
+        projection(&relative(&temp)?)?;
         let passed = projection(&ctx)?;
         assert!(
-            passed.contains("2 config_kv scopes, 1 routing domains, 1 verbs"),
+            passed.contains("3 config_kv scopes, 1 routing domains, 1 verbs"),
             "{passed}"
         );
         // A seeder that drops a key loses it; the file SSOT cannot paper over it.
@@ -1160,8 +1603,8 @@ for s, t in out.items():
         std::fs::write(
             &seed,
             PROJECTION_SEED.replace(
-                "for sec in (\"ports\", \"routing\"):",
-                "for sec in (\"routing\",):",
+                "for sec in (\"drift\", \"ports\",",
+                "for sec in (\"drift\",",
             ),
         )?;
         assert!(projection(&ctx).is_err_and(|e| e.contains(
@@ -1174,18 +1617,21 @@ for s, t in out.items():
             "import mios_toml\nprint(mios_toml.load_vendor())\n",
         )?;
         assert!(projection(&ctx).is_err_and(|e| e.contains("withheld")));
-        // The aliases column round-trips through hidden_aliases, field by field.
-        std::fs::write(
-            &materialize,
-            PROJECTION_MATERIALIZE.replace(
-                "(\"hidden_aliases\", aliases)",
-                "(\"hidden_aliases\", None)",
+        // Aliases are compared as spelled: one lost, and one invented beside it.
+        for (put, lost) in [
+            ("(\"hidden_aliases\", None)", "hidden_aliases"),
+            (
+                "(\"hidden_aliases\", aliases), (\"aliases\", [\"x\"])",
+                "aliases",
             ),
-        )?;
-        assert!(
-            projection(&ctx).is_err_and(|e| e.contains("verbs.fetch.aliases is not lossless")
-                && e.contains("SSOT array (value withheld) -> materialized absent"))
-        );
+        ] {
+            std::fs::write(
+                &materialize,
+                PROJECTION_MATERIALIZE.replace("(\"hidden_aliases\", aliases)", put),
+            )?;
+            assert!(projection(&ctx)
+                .is_err_and(|e| e.contains(&format!("verbs.fetch.{lost} is not lossless"))));
+        }
         // A domain verb that is not a seeded verb is dropped by domain_verb.
         std::fs::write(&materialize, PROJECTION_MATERIALIZE)?;
         std::fs::write(
@@ -1209,6 +1655,53 @@ for s, t in out.items():
         assert!(projection(&ctx).is_err_and(
             |e| e.contains("no config_kv scope is allowlisted for or written by the seeder")
         ));
+        Ok(())
+    }
+
+    /// One broken materializer or seeder per finding only --output and --check show.
+    #[cfg(unix)]
+    #[test]
+    fn projection_judges_the_replaced_artifact_and_the_drift_gate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (temp, ctx) = fixture(PROJECTION_SSOT)?;
+        let (seed, materialize) = (temp.path().join(SEED), temp.path().join(MATERIALIZE));
+        std::fs::write(&seed, PROJECTION_SEED)?;
+        std::fs::write(&materialize, PROJECTION_MATERIALIZE)?;
+        projection(&ctx)?;
+        for (from, to, finding) in [
+            ("        return 2\n", "        return 0\n", "--output must report a failure with an unreadable table, ended with 0"),
+            ("        return 2\n", "        raise\n", "--check must report a failure with no reachable database, ended with an exception"),
+            ("        return 2\n", "        open(path, 'w').close(); return 2\n", "a failed materialization (no reachable database) modified the artifact"),
+            ("        os.replace(tmp, path)\n", "        open(path, 'w').write(text)\n", "atomic replace left a temporary file beside the artifact"),
+            ("        os.chmod(tmp, os.stat(path).st_mode)\n", "", "atomic replace changed the artifact's mode"),
+            ("    if open(path).read() != text:\n", "    if True:\n", "--output rewrote an artifact that already matched"),
+            ("0 if held == out else 1", "0", "--check must be red for an artifact that differs from the database at ports.web, ended with 0"),
+            ("0 if held == out else 1", "1", "--check is red on an artifact just materialized"),
+            ("    text = \"\".join(", "    out['ports'] = held['ports']\n    text = \"\".join(", "a database edit of ports.web materialized as a change at []"),
+            ("    held = load(path)\n", "    held = load(path); out['ports']['ratio'] = 1\n", "drift in materialized artifact at ports.ratio: SSOT float -> artifact integer"),
+            ("    held = load(path)\n", "    return 3\n", "--output ended with 3 against a seeded database"),
+        ] {
+            assert!(PROJECTION_MATERIALIZE.contains(from), "{from}");
+            std::fs::write(&materialize, PROJECTION_MATERIALIZE.replace(from, to))?;
+            let found = projection(&ctx).err().ok_or(finding)?;
+            assert!(found.contains(finding), "{finding}: {found}");
+        }
+        std::fs::write(&materialize, PROJECTION_MATERIALIZE)?;
+        // A section the seeder does not know, a verb field the table has no column
+        // for, and the written order of a domain's verbs are all lost.
+        let more = PROJECTION_SSOT
+            .replace("verbs=['fetch']", "verbs=['fetch','echo']")
+            .replace("hidden_aliases=['get']", "hidden_aliases=['get']\nhint='x'")
+            + "[verbs.echo]\nsig='echo(text)'\n[orphan]\nx=1\n";
+        std::fs::write(temp.path().join(SSOT), more)?;
+        let found = projection(&ctx).err().ok_or("lost keys must fail")?;
+        for finding in [
+            "at orphan: SSOT table -> artifact absent",
+            "at verbs.fetch.hint: SSOT string -> artifact absent",
+            "at routing.domains.web.verbs: SSOT array -> artifact array",
+        ] {
+            assert!(found.contains(finding), "{finding}: {found}");
+        }
         Ok(())
     }
 
