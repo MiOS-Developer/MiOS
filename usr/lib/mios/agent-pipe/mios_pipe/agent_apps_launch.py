@@ -21,17 +21,53 @@ PATH = "/portal/agent-apps"
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}", re.ASCII)
 
 
-def catalog(merged):
-    """Project optional desktop apps from SSOT. Absent table -> empty optional catalog."""
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
+_ADMITTED = {"vendor-signed-repository-pinned", "vendor-checksum-pinned"}
+
+
+def _verified_members(projected, specs):
+    """Validate an already authenticated local-image receipt (never request JSON).
+
+    The API currently supplies no such receipt. The caller must first attest the
+    per-user image via the native broker; syntactic validation is not attestation.
+    """
+    if projected is None:
+        return {}, None, None
+    if (not isinstance(projected, dict) or projected.get("schema_version") != 1
+            or not _DIGEST.fullmatch(str(projected.get("image_id", "")))
+            or not _DIGEST.fullmatch(str(projected.get("image_digest", "")))
+            or not isinstance(projected.get("apps"), list)):
+        raise ValueError("invalid private image receipt")
+    members = {}
+    for row in projected["apps"]:
+        name = row.get("id") if isinstance(row, dict) else None
+        if (not isinstance(name, str) or name in members or name not in specs
+                or specs[name].get("status") not in _ADMITTED
+                or row.get("desktop_id") != f"mios-agent-apps.{name}.desktop"
+                or row.get("payload_present") is not True
+                or row.get("launch_admitted") is not False):
+            raise ValueError("invalid or unadmitted private image member")
+        members[name] = row
+    if not members:
+        raise ValueError("empty private image receipt")
+    return members, projected["image_id"], projected["image_digest"]
+
+
+def catalog(merged, *, verified_projection=None):
+    """Project policy and separately attest installed payload (no process launch)."""
     table = ((merged.get("agent_cli") or {}).get("desktop_apps")
              if isinstance(merged, dict) else None)
     if not isinstance(table, dict):
-        return {"schema_version": 1, "optional": True, "present": False, "apps": []}
+        if verified_projection is not None:
+            raise ValueError("private image receipt without policy")
+        return {"schema_version": 1, "optional": True, "declared": False,
+                "present": False, "installation_verified": False, "apps": []}
     apps = table.get("apps")
     if not isinstance(apps, dict):
         raise ValueError("agent_cli.desktop_apps.apps must be a table")
-    default = table.get("default_apps")
-    order = default if isinstance(default, list) else sorted(apps)
+    order = table.get("default_apps")
+    order = order if isinstance(order, list) else sorted(apps)
+    members, image_id, image_digest = _verified_members(verified_projection, apps)
     rows = []
     seen = set()
     for name in order:
@@ -42,36 +78,50 @@ def catalog(merged):
             raise ValueError("optional GUI app is not declared")
         label = spec.get("label")
         entry = spec.get("entrypoint")
-        if not isinstance(label, str) or not label or not isinstance(entry, str) or not entry.startswith("/"):
-            raise ValueError("optional GUI app needs a label and absolute entrypoint")
+        status = spec.get("status", "")
+        quarantined = isinstance(status, str) and status.startswith("quarantined-")
+        if (not isinstance(label, str) or not label or
+                (not quarantined and (not isinstance(entry, str) or not entry.startswith("/")))):
+            raise ValueError("optional GUI app needs a label and admitted entrypoint")
+        if quarantined and name in members:
+            raise ValueError("quarantined app cannot be installed")
         seen.add(name)
+        reason = ("publisher/package admission pending" if quarantined else
+                  "graphical broker admission pending" if name in members else
+                  "no verified local image membership")
         rows.append({
-            "id": "mios-agent-apps." + name,
+            "id": name,
+            "desktop_id": f"mios-agent-apps.{name}.desktop",
             "app": name,
             "name": label,
             "icon": str(spec.get("dock_icon") or "application-x-executable-symbolic"),
-            "entrypoint": entry,
+            "payload_present": name in members,
             "launch_admitted": False,
-            "reason": "optional GUI sidecar; graphical broker admission pending",
+            "quarantined": quarantined,
+            "reason": reason,
         })
-    extra = sorted(set(apps) - seen)
-    if extra:
+    if set(apps) - seen:
         raise ValueError("optional GUI catalog order omitted declared apps")
-    return {"schema_version": 1, "optional": True, "present": True,
-            "auto_start": table.get("auto_start") is True, "apps": rows}
+    result = {"schema_version": 1, "optional": True, "declared": True,
+              "present": bool(members), "installation_verified": bool(members),
+              "auto_start": table.get("auto_start") is True, "apps": rows}
+    if members:
+        result.update(image_id=image_id, image_digest=image_digest)
+    return result
 
 
 def plan_launch(merged, app_id):
-    """Return a fail-closed launch plan. Never starts a process."""
-    wanted = app_id[16:] if isinstance(app_id, str) and app_id.startswith("mios-agent-apps.") else app_id
+    """Return a fail-closed plan without exposing host/container executable paths."""
+    prefix = "mios-agent-apps."
+    wanted = app_id.removeprefix(prefix).removesuffix(".desktop") if isinstance(app_id, str) else None
     projected = catalog(merged)
-    row = next((item for item in projected["apps"] if item["app"] == wanted or item["id"] == app_id), None)
+    row = next((item for item in projected["apps"] if item["id"] == wanted), None)
     if row is None:
         return {"ok": False, "launch_admitted": False, "reason": "unknown optional GUI app"}
     if projected.get("auto_start"):
         return {"ok": False, "launch_admitted": False, "reason": "optional GUI sidecar must not autostart"}
-    return {"ok": False, "launch_admitted": False, "app": row["app"], "entrypoint": row["entrypoint"],
-            "reason": row["reason"]}
+    return {"ok": False, "launch_admitted": False, "app": row["app"],
+            "reason": "graphical broker admission pending; " + row["reason"]}
 
 
 async def get(ask, uid, name, *, merged=None):
