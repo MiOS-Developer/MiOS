@@ -5,7 +5,7 @@ use mios_resolver::atomic_write::{lock_tier, write_tier, History};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    ffi::CStr,
+    ffi::{CStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     os::{
@@ -33,8 +33,20 @@ fn main(args: &[String]) -> i32 {
         return code;
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let models = Path::new(MODELS_DIR);
-    let done = match args[..] {
+    let user = user_toml(|key| std::env::var_os(key));
+    command(&args, &user, Path::new(MODELS_DIR), declared).unwrap_or_else(|error| {
+        eprintln!("mios-models: {error}");
+        1
+    })
+}
+
+fn command(
+    args: &[&str],
+    user: &Path,
+    models: &Path,
+    declared: impl Fn() -> Vec<(String, toml::Value)>,
+) -> Outcome<i32> {
+    match args[..] {
         [] => {
             println!("Usage: mios models {{list|sync|add <name> <url> [sha256] [lane]|rm <name>|cache <dir>}}");
             Ok(1)
@@ -44,18 +56,14 @@ fn main(args: &[String]) -> i32 {
             0
         }),
         ["sync", ..] => sync(Path::new(FIRSTBOOT), Path::new(SENTINEL)),
-        ["add", name, ref rest @ ..] => add(&user_toml(), &declared(), name, rest),
-        ["rm", name, ..] => remove(&user_toml(), models, name),
+        ["add", name, ref rest @ ..] => add(user, &declared(), name, rest),
+        ["rm", name, ..] => remove(user, models, name),
         ["cache", from, ..] => cache(Path::new(from), models, &declared()),
         [command, ..] => {
             println!("Unknown or incomplete command: {command}");
             Ok(1)
         }
-    };
-    done.unwrap_or_else(|error| {
-        eprintln!("mios-models: {error}");
-        1
-    })
+    }
 }
 
 fn at(path: &Path, error: io::Error) -> io::Error {
@@ -79,8 +87,8 @@ fn refuse_name(name: &str) -> Outcome<i32> {
 }
 
 /// The user overlay `add` and `rm` write: the highest tier, so the vendor file is never edited.
-fn user_toml() -> PathBuf {
-    let set = |key| std::env::var_os(key).filter(|value| !value.is_empty());
+fn user_toml(var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let set = |key| var(key).filter(|value| !value.is_empty());
     set("MIOS_USER_TOML").map_or_else(
         || {
             set("XDG_CONFIG_HOME")
@@ -234,12 +242,19 @@ fn add(path: &Path, declared: &[(String, toml::Value)], name: &str, rest: &[&str
         text += &format!("lane   = \"{lane}\"\n");
     }
     write_overlay(path, &text)?;
-    println!("Added {name} to {}", path.display());
-    if given(1).is_none() {
-        println!("WARNING: no sha256 given -- this model will be provisioned unverified.");
-    }
-    println!("Run `mios models sync` to fetch it.");
+    print!("{}", added(name, path, given(1)));
     Ok(0)
+}
+
+fn added(name: &str, path: &Path, sha256: Option<&str>) -> String {
+    let warning = match sha256 {
+        None => "WARNING: no sha256 given -- this model will be provisioned unverified.\n",
+        Some(_) => "",
+    };
+    format!(
+        "Added {name} to {}\n{warning}Run `mios models sync` to fetch it.\n",
+        path.display()
+    )
 }
 
 /// `text` without the blocks that declare `name`, or None when there are none.
@@ -305,7 +320,11 @@ fn remove(path: &Path, models: &Path, name: &str) -> Outcome<i32> {
 
 /// Copy each declared GGUF found in `from` into `models`, checked against the declared sha256, else the
 /// mirror's ledger, else recorded as the operator's own word, so first boot needs no network.
-fn cache(from: &Path, models: &Path, declared: &[(String, toml::Value)]) -> Outcome<i32> {
+pub(super) fn cache(
+    from: &Path,
+    models: &Path,
+    declared: &[(String, toml::Value)],
+) -> Outcome<i32> {
     let shown = from.display();
     if !from.is_dir() {
         println!("Error: {shown} is not a valid directory.");
@@ -683,5 +702,121 @@ On disk but not declared ({}):
         fs::write(&weight, "w").unwrap();
         assert_eq!(rm("x.gguf"), 0);
         assert!(!weight.exists() && !lock.exists());
+    }
+
+    #[test]
+    fn sync_clears_the_sentinel_and_returns_the_provisioners_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, sentinel) = (dir.path().join("fb"), dir.path().join("done"));
+        fs::write(&sentinel, "").unwrap();
+        assert!(sync(&tool, &sentinel).is_err());
+        assert!(!sentinel.exists());
+        assert_eq!(sync(Path::new("/bin/false"), &sentinel).unwrap(), 1);
+
+        // A shell would split this path and make the marker.
+        let tool = dir.path().join("fb; touch PWNED $(touch PWNED)");
+        std::os::unix::fs::symlink("/bin/true", &tool).unwrap();
+        assert_eq!(sync(&tool, &sentinel).unwrap(), 0);
+        assert!(!Path::new("PWNED").exists());
+    }
+
+    #[test]
+    fn from_test_mios_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let [vendor, user, models, mirror] =
+            ["vendor.toml", "new/mios.toml", "models", "no-such-mirror"]
+                .map(|name| dir.path().join(name));
+        let shipped = "[ai]\nfirstboot_models = []\n";
+        fs::write(&vendor, shipped).unwrap();
+        let declared = || entries(Some(&readable(&[vendor.clone(), user.clone()])));
+        assert_eq!(
+            list(&declared(), &models).unwrap(),
+            "Declared in [ai].firstboot_models: 0\n  \
+             (none -- the provisioner resolves an empty list and no-ops)\n"
+        );
+
+        let (a, b) = ("https://example.invalid/a", "https://example.invalid/b");
+        let mirror = mirror.to_str().unwrap();
+        // Arguments, exit code, then the (name, source, sha256, lane) entries the layers resolve to.
+        type Entry<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>);
+        let first: Entry = ("a.gguf", a, None, None);
+        let second: Entry = ("b.gguf", b, Some("deadbeef"), Some("llm_light"));
+        let rows: &[(&[&str], i32, &[Entry])] = &[
+            (&["list"], 0, &[]),
+            (&["add", "a.gguf", a], 0, &[first]),
+            (
+                &["add", "b.gguf", b, "deadbeef", "llm_light"],
+                0,
+                &[first, second],
+            ),
+            (&["list"], 0, &[first, second]),
+            (&["add", "a.gguf", b], 1, &[first, second]),
+            (&["rm", "a.gguf"], 0, &[second]),
+            (&["rm", "nope.gguf"], 1, &[second]),
+            (&["cache", mirror], 1, &[second]),
+        ];
+        for (args, code, left) in rows {
+            assert_eq!(
+                command(args, &user, &models, declared).unwrap(),
+                *code,
+                "{args:?}"
+            );
+            let held = declared();
+            let text = |model: &toml::Value, key: &str| field(model, &[key]);
+            let held: Vec<_> = held
+                .iter()
+                .map(|(name, model)| {
+                    let source = text(model, "source").unwrap();
+                    let (sha256, lane) = (text(model, "sha256"), text(model, "lane"));
+                    (name.clone(), source, sha256, lane)
+                })
+                .collect();
+            let owned = |text: Option<&str>| text.map(str::to_owned);
+            let left: Vec<_> = left
+                .iter()
+                .map(|m| (m.0.to_owned(), m.1.to_owned(), owned(m.2), owned(m.3)))
+                .collect();
+            assert_eq!(held, left, "{args:?}");
+            assert_eq!(fs::read_to_string(&vendor).unwrap(), shipped, "{args:?}");
+            assert!(!models.exists(), "{args:?}");
+        }
+
+        for (sha256, warns) in [(None, true), (Some("deadbeef"), false)] {
+            let said = added("a.gguf", &user, sha256);
+            assert_eq!(said.contains("provisioned unverified"), warns, "{said}");
+        }
+        for (set, path) in [
+            (&[("MIOS_USER_TOML", "/u.toml")][..], "/u.toml"),
+            (
+                &[("MIOS_USER_TOML", ""), ("XDG_CONFIG_HOME", "/xdg")],
+                "/xdg/mios/mios.toml",
+            ),
+        ] {
+            let var = |key: &str| Some(set.iter().find(|row| row.0 == key)?.1.into());
+            assert_eq!(user_toml(var), Path::new(path));
+        }
+    }
+
+    #[test]
+    fn from_test_task_1709_no_shell_injection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (user, marker) = (dir.path().join("mios.toml"), dir.path().join("PWNED"));
+        let declared = || entries(Some(&readable(std::slice::from_ref(&user))));
+        let run = |args: &[&str]| command(args, &user, dir.path(), declared).unwrap();
+        let shell = format!("$(touch {})", marker.display());
+        let after = format!("x; touch {}", marker.display());
+        for evil in [&shell, &after, "../etc/passwd", "a/b", "-x", ".."] {
+            assert!(!valid_name(evil), "{evil}");
+            assert_eq!(run(&["add", evil, "http://h/x"]), 2, "{evil}");
+            assert_eq!(run(&["rm", evil]), 2, "{evil}");
+        }
+        assert_eq!(run(&["add", "ok.gguf", "http://h/\"\nname=\"evil"]), 2);
+        assert!(!user.exists());
+
+        let source = format!("http://h/{shell}");
+        assert_eq!(run(&["add", "ok.gguf", &source]), 0);
+        let expected = toml::from_str(&format!("name = 'ok.gguf'\nsource = '{source}'")).unwrap();
+        assert_eq!(declared(), [("ok.gguf".to_owned(), expected)]);
+        assert!(!marker.exists());
     }
 }

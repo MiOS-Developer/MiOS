@@ -17,7 +17,7 @@ const AGENT: &str = "mios-gamemode-helper/1";
 const COMMAND_LIMIT: Duration = Duration::from_secs(15);
 
 /// Units that must keep running whatever the configuration asks.
-const PROTECTED: &str = "mios-gamemode-start mios-gamemode-end systemd-journald systemd-logind dbus dbus-broker polkit firewalld";
+const PROTECTED: &str = "mios-k3s mios-k3s-cluster-config mios-system-pod mios-gamemode-start mios-gamemode-end systemd-journald systemd-logind dbus dbus-broker polkit firewalld";
 /// As above, together with their `-suffix` and `@instance` units.
 const PROTECTED_STEMS: &str = "k3s tailscaled sshd NetworkManager mios-login-db mios-pgvector mios-agent-pipe greetd mios-inputd pipewire wireplumber mios-shell mios-framerate";
 
@@ -1019,6 +1019,10 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
             ("sshd@1.service", true),
             ("mios-pgvector-x.service", true),
             ("dbus.service", true),
+            ("k3s-agent.service", true),
+            ("mios-k3s.service", true),
+            ("mios-k3s-cluster-config.service", true),
+            ("mios-system-pod.service", true),
             ("k3sx.service", false),
             ("dbus-x.service", false),
             ("mios-gamemode-watch.service", false),

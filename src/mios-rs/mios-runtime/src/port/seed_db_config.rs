@@ -25,8 +25,8 @@ const SECTIONS: &str = "\
     cli_contract cockpit code_mode colors compliance computer_use consensus containers converge \
     cost council daemon dashboard database dci debt deploy deployment desktop determinism \
     devcontainer dispatch docs dotfiles drift drift_monitor edge editions enhanced_session env \
-    env_alias_guard eval field finetune firewall flatpak frontier fs_watcher gateway generation \
-    generator git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware \
+    env_alias_guard eval field finetune firewall flatpak frontier fs_watcher gaming gateway \
+    generation generator git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware \
     headscale hermes hitl host hostshim hwcaps ide identity image images install install_phases \
     k3s kargs keybindings keymap knowledge lanes langx laws layers legibility llamacpp locale \
     logging lsfs management_mesh materialize mcp memory messages meta metal migration mios \
@@ -65,7 +65,13 @@ fn log(level: &str, text: impl std::fmt::Display) {
     let _ = writeln!(std::io::stderr(), "[seed-db-config] {level}: {text}");
 }
 
-fn main(_: &[String]) -> i32 {
+/// `seed-db-config.py [--sections]`: fill the tables, or only name the sections that get rows.
+fn main(args: &[String]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "--sections") {
+        let names = SECTIONS.split(' ').chain(["packages", "verbs"]);
+        let text = names.fold(String::new(), |text, name| text + name + "\n");
+        return i32::from(std::io::stdout().write_all(text.as_bytes()).is_err());
+    }
     match seed() {
         Ok(()) => 0,
         Err(error) => {
