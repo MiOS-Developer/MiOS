@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5880,
-  "total_metadata_entries": 4451,
-  "total_hints": 4445,
+  "total_files_scanned": 5877,
+  "total_metadata_entries": 4448,
+  "total_hints": 4442,
   "total_functions_indexed": 3627,
-  "total_related_links": 9920,
+  "total_related_links": 9907,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -24401,21 +24401,6 @@
       "has_shebang": true
     },
     {
-      "path": "tools/test_dedup_helpers.py",
-      "hint": "Guards task_3479 (WS-DEDUP): each helper the dead-code audit found copied between libexec/tool scripts is defined once and every former copy-holder imports or sources it.",
-      "related": [
-        "usr/lib/mios/mios_kb_common.py",
-        "usr/lib/mios/mios-envelope.sh",
-        "automation/lib/packages.sh",
-        "usr/lib/mios/mios_toml.py",
-        "usr/lib/mios/mios_db_login.py"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "tools/test_drift-checks.py",
       "hint": "Sibling test for tools/drift-checks.py; asserts each extracted check is importable, dispatchable and agrees with the shell gate.",
       "related": [
@@ -31498,18 +31483,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/lib/mios/mios-envelope.sh",
-      "hint": "The ONE JSON envelope emitter for the agent-facing package CLIs (mios-flatpak, mios-winget): mios_emit_envelope VERB ID RC STDOUT STDERR (WS-DEDUP task_3479).",
-      "related": [
-        "usr/libexec/mios/mios-flatpak",
-        "usr/libexec/mios/mios-winget"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/lib/mios/mios_access.py",
       "hint": "The people in PostgreSQL and what each of them may reach. mios-account-sync reads them and keeps a signed copy for the Tailscale rules, image builds and while PostgreSQL is down.",
       "related": [
@@ -31729,22 +31702,6 @@
         "eligible_peer",
         "load_policy"
       ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
-      "path": "usr/lib/mios/mios_kb_common.py",
-      "hint": "The ONE implementation of helpers the knowledge/skills/A2A/finetune libexec tools each used to copy: embed call, PG row fetch, OWUI admin user id, A2A artifact text, finetune config (WS-DEDUP task_3479).",
-      "related": [
-        "usr/libexec/mios/mios-knowledge-search",
-        "mios-skills",
-        "mios-knowledge-add",
-        "mios-a2a-delegate",
-        "mios-finetune",
-        "tools/test_dedup_helpers.py"
-      ],
-      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
