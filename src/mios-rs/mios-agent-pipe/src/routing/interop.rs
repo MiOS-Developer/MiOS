@@ -47,23 +47,25 @@ mod tests {
 
     #[test]
     fn capabilities_become_skill_entries() {
-        let verb = json!({"section": "Window / app launch", "desc": " launch ", "permission": "write",
+        let verb = json!({"section": "Window / app launch", "desc": " launch an app ", "permission": "write",
             "tier": "core", "model_name": "launch_windows_app"});
-        assert_eq!(
-            to_a2a_skill("open_app", &verb, "verb"),
-            json!({"id": "open_app", "name": "launch_windows_app", "description": "launch",
-                "tags": ["verb", "window___app_launch", "perm:write", "tier:core"]})
-        );
-        let recipe = json!({"description": "df", "section": "recipe"});
-        assert_eq!(
-            to_a2a_skill("disk", &recipe, "recipe"),
-            json!({"id": "mios_recipe__disk", "name": "disk", "description": "df", "tags": ["recipe"]})
-        );
-        assert_eq!(
-            to_a2a_skill("s", &Value::Null, "skill")["id"],
-            "mios_skill__s"
-        );
-        let long = to_a2a_skill("x", &json!({"desc": "é".repeat(999)}), "mcp");
-        assert_eq!(py::len(long["description"].as_str().unwrap()), 500);
+        let rows = json!([
+            ["verb", "open_app", verb, {"id": "open_app", "name": "launch_windows_app", "description": "launch an app",
+                "tags": ["verb", "window___app_launch", "perm:write", "tier:core"]}],
+            ["recipe", "disk_usage", {"description": "df", "section": "recipe"},
+                {"id": "mios_recipe__disk_usage", "name": "disk_usage", "description": "df", "tags": ["recipe"]}],
+            ["skill", "summarize", {"description": "x"},
+                {"id": "mios_skill__summarize", "name": "summarize", "description": "x", "tags": ["skill"]}],
+            ["verb", "v", {"permission": "read"},
+                {"id": "v", "name": "v", "description": "", "tags": ["verb", "perm:read"]}],
+            ["verb", "bare", {}, {"id": "bare", "name": "bare", "description": "", "tags": ["verb"]}],
+            ["skill", "s", null, {"id": "mios_skill__s", "name": "s", "description": "", "tags": ["skill"]}],
+            ["mcp", "x", {"desc": "é".repeat(999)},
+                {"id": "x", "name": "x", "description": "é".repeat(500), "tags": ["mcp"]}],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (kind, name) = (row[0].as_str().unwrap(), row[1].as_str().unwrap());
+            assert_eq!(to_a2a_skill(name, &row[2], kind), row[3], "{kind} {name}");
+        }
     }
 }

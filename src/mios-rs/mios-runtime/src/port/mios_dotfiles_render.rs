@@ -2134,7 +2134,7 @@ chrome = { scope = 'term', props = 'left' }"#;
                     "MIOS_BOOTSTRAP_ROOT",
                     "MIOS_GEN",
                 ]
-                .map(|name| (name, "/nonexistent")),
+                .map(|name| (name, root.join("missing"))),
             )
             .envs(more.iter().copied())
             .env("MIOS_TEST_ARGS", args.join("\n"))

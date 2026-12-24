@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Drive installed mios-mons in owned PTYs per the [mons.verify] SSOT matrix; check glyphs and terminal restore.
+# AI-hint: Drive installed mios-mons in owned PTYs per the [mons_verify] SSOT matrix; check glyphs and terminal restore.
 # AI-related: usr/share/mios/mios.toml, tests/test-mios-mons-runtime.py, tools/native/mios-mons/src/capabilities.rs
 """Run as `python3 tests/test-task-3705-verify-mios-mons-terminal.py`.
 
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def ssot():
     with (ROOT / "usr/share/mios/mios.toml").open("rb") as f:
-        return tomllib.load(f)["mons"]["verify"]
+        return tomllib.load(f)["mons_verify"]
 
 
 def binary():

@@ -121,59 +121,67 @@ pub fn embed_slot<'a>(
 mod tests {
     use super::*;
     use futures_util::future::join_all;
-    use tokio::time::{sleep, timeout};
-
-    async fn peak(slots: &str) -> usize {
-        let app = App::for_test(&format!("[agent_pipe]\nembed_concurrency = {slots}"), &[]);
-        let (live, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        join_all((0..6).map(|_| async {
-            let _slot = embed_slot(&app, "t", false, 1).await;
-            peak.fetch_max(live.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            sleep(Duration::from_millis(20)).await;
-            live.fetch_sub(1, Ordering::SeqCst);
-        }))
-        .await;
-        peak.into_inner()
-    }
+    use tokio::time::sleep;
 
     #[tokio::test]
     async fn no_more_requests_run_at_once_than_configured() {
-        assert_eq!(peak("1").await, 1);
-        assert_eq!(peak("2").await, 2);
-        assert_eq!(peak("\"2\"").await, 2);
-        // An unusable value leaves the default of one.
-        assert_eq!(peak("-3").await, 1);
+        for (config, most) in [
+            ("embed_concurrency = 1", 1),
+            ("embed_concurrency = 2", 2),
+            ("embed_concurrency = \"2\"", 2),
+            // An unusable value leaves the default of one.
+            ("embed_concurrency = -3", 1),
+            ("", 1),
+        ] {
+            let app = App::for_test(&format!("[agent_pipe]\n{config}"), &[]);
+            let (live, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            join_all((0..6).map(|_| async {
+                let _slot = embed_slot(&app, "t", false, 1).await;
+                peak.fetch_max(live.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                sleep(Duration::from_millis(20)).await;
+                live.fetch_sub(1, Ordering::SeqCst);
+            }))
+            .await;
+            assert_eq!(peak.into_inner(), most, "{config:?}");
+        }
     }
 
     #[tokio::test]
     async fn only_background_work_yields_to_chat_and_never_for_ever() {
-        let app = App::for_test("[agent_pipe]\nembed_yield_max_s = 0.6", &[]);
-        let turn = chat_turn(&app);
-        let quick = Duration::from_millis(200);
-        assert!(timeout(quick, embed_slot(&app, "fg", false, 1))
-            .await
-            .is_ok());
-        assert!(timeout(quick, embed_slot(&app, "bg", true, 1))
-            .await
-            .is_err());
-        let slot = timeout(Duration::from_secs(5), embed_slot(&app, "bg", true, 1)).await;
-        assert!(slot.is_ok());
-        drop((slot, turn));
-        assert!(timeout(quick, embed_slot(&app, "bg", true, 1))
-            .await
-            .is_ok());
-    }
-
-    #[tokio::test]
-    async fn background_work_starts_when_the_turn_ends() {
-        let app = App::for_test("", &[]);
-        let turn = chat_turn(&app);
-        let ended = async {
-            sleep(Duration::from_millis(400)).await;
-            drop(turn);
-            Instant::now()
-        };
-        let (ended, slot) = tokio::join!(ended, embed_slot(&app, "bg", true, 1));
-        assert!(slot.ran >= ended && slot.ran - ended < Duration::from_secs(2));
+        // (case, configuration, background, length of the chat turn, when the slot is given), times in ms
+        let rows = [
+            ("foreground does not wait", "", false, 600, 0..300),
+            ("background waits for the turn", "", true, 600, 600..2600),
+            (
+                "background never starves",
+                "embed_yield_max_s = 0.6",
+                true,
+                3000,
+                600..2900,
+            ),
+            ("no turn, no wait", "", true, 0, 0..200),
+        ];
+        join_all(
+            rows.map(|(case, config, background, turn_ms, given)| async move {
+                let app = App::for_test(&format!("[agent_pipe]\n{config}"), &[]);
+                let started = Instant::now();
+                let turn = (turn_ms > 0).then(|| chat_turn(&app));
+                let chat = async {
+                    sleep(Duration::from_millis(turn_ms)).await;
+                    drop(turn);
+                };
+                let ((), slot) = tokio::join!(chat, embed_slot(&app, "t", background, 1));
+                let waited = (slot.ran - started).as_millis();
+                assert!(given.contains(&waited), "{case}: {waited} ms");
+                let failed = async {
+                    let _turn = chat_turn(&app);
+                    Err::<(), _>("boom")
+                };
+                assert!(failed.await.is_err());
+                let active = &app.part::<EmbedGate>().chat_active;
+                assert_eq!(active.load(Ordering::SeqCst), 0, "{case}");
+            }),
+        )
+        .await;
     }
 }

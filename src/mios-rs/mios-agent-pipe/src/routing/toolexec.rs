@@ -876,6 +876,7 @@ pub fn exec_tool_calls<'a>(
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     fn tools(names: &[&str]) -> Vec<Value> {
         names
@@ -892,146 +893,278 @@ mod tests {
     async fn exec(app: &Arc<App>, call: Value, allow_write: bool) -> (String, bool, String) {
         let pushed = Mutex::new(String::new());
         let push = |line: &str| pushed.lock().unwrap().push_str(line);
-        let (messages, attempted) = exec_tool_calls(app, &[call], &push, allow_write).await;
-        let content = messages[0]["content"].as_str().unwrap().to_owned();
+        let calls = std::slice::from_ref(&call);
+        let (mut messages, attempted) = exec_tool_calls(app, calls, &push, allow_write).await;
+        let content = messages[0]["content"].take();
+        let mut linked = json!({"role": "tool", "tool_call_id": "c1", "content": null});
+        if call["function"]["name"] != "" {
+            linked["name"] = call["function"]["name"].clone();
+        }
+        assert_eq!(messages, [linked]);
+        let content = content.as_str().unwrap().to_owned();
         (content, attempted, pushed.into_inner().unwrap())
     }
 
-    fn orch() -> OrchCtx {
-        OrchCtx {
-            refined: None,
-            chat_id: "chat".into(),
-            model: "m".into(),
-            session_id: Some("s1".into()),
-            last_user_text: "hi".into(),
-            persona_system: String::new(),
-        }
-    }
+    const XML: &str = "<tool_call>\n<function=read_it>\n<parameter=query>\nfacts\n</parameter>\n</function>\n</tool_call>";
+    const BLOB: &str = r#"<tool_call>{"name": "read_it", "arguments": {"query": "x"}}</tool_call>"#;
 
     #[test]
-    fn written_calls_are_recovered_only_for_offered_tools() {
-        let app = App::for_test("", &[]);
+    fn calls_written_as_text_are_told_from_examples_and_data() {
+        let app = App::for_test(
+            "[verbs]\n_defaults.section = \"T\"\ndelete_file = {}\n",
+            &[],
+        );
         let offered = tools(&["web_search", "web_extract"]);
-        for (text, name, args) in [
+        let search = |args| vec![("web_search", args)];
+        for (text, tools, calls) in [
             (
                 "Sure.\n<function=web_search>\n<parameter=query>mios refactor</parameter>\n</function>",
-                "web_search",
-                r#"{"query": "mios refactor"}"#,
+                &offered[..],
+                search(r#"{"query": "mios refactor"}"#),
+            ),
+            (
+                "<function=web_search></function><function=no></function><function=web_extract></function>",
+                &offered,
+                vec![("web_search", "{}"), ("web_extract", "{}")],
             ),
             (
                 "Here:\n```json\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"é\"}}\n```",
-                "web_search",
-                r#"{"query": "é"}"#,
+                &offered,
+                search(r#"{"query": "é"}"#),
             ),
             (
                 r#"so <tool_call>{"name": "web_extract", "arguments": {"url": "http://e"}}</tool_call>"#,
-                "web_extract",
-                r#"{"url": "http://e"}"#,
+                &offered,
+                vec![("web_extract", r#"{"url": "http://e"}"#)],
             ),
             (
                 r#"{"function": {"name": "web_search", "arguments": "{\"query\": \"blob\"}"}}"#,
-                "web_search",
-                r#"{"query": "blob"}"#,
+                &offered,
+                search(r#"{"query": "blob"}"#),
+            ),
+            (
+                r#"{"name": "web_search", "arguments": "not json at all"}"#,
+                &offered,
+                search("{}"),
+            ),
+            (
+                "I'll call it.\n\n```json\n{\"tool\": \"web_search\", \"args\": {\"query\": \"q\"}}\n```",
+                &offered,
+                search(r#"{"query": "q"}"#),
             ),
             (
                 "I'll call it.\n```json\n{\"tool\": \"mcp.x\", \"args\": {\"n\": 1}}\n```",
-                "mcp.x",
-                r#"{"n": 1}"#,
+                &offered,
+                vec![("mcp.x", r#"{"n": 1}"#)],
+            ),
+            // Only the offered tools count, and every verb when none were offered.
+            (r#"{"name": "delete_file", "arguments": {}}"#, &offered, vec![]),
+            (
+                r#"{"name": "delete_file", "arguments": {}}"#,
+                &[],
+                vec![("delete_file", "{}")],
+            ),
+            (
+                "```json\n{\"name\": \"delete_file\", \"arguments\": {}}\n```",
+                &offered,
+                vec![],
+            ),
+            (
+                "```json\n{\"name\": \"rm_rf_everything\", \"arguments\": {}}\n```",
+                &offered,
+                vec![],
+            ),
+            ("just a normal answer, nothing to call here.", &offered, vec![]),
+            ("<function=web_search>unexpected text</function>", &offered, vec![]),
+            (
+                "<function=web_search><parameter=q>x</function>",
+                &offered,
+                vec![],
             ),
         ] {
-            assert_eq!(
-                rescue_tool_calls(&app, text, &offered),
-                [json!({"id": "rescue0", "type": "function",
-                    "function": {"name": name, "arguments": args}})],
-                "{text}"
+            let calls: Vec<Value> = calls
+                .iter()
+                .enumerate()
+                .map(|(index, (name, args))| {
+                    json!({"id": format!("rescue{index}"), "type": "function",
+                        "function": {"name": name, "arguments": args}})
+                })
+                .collect();
+            assert_eq!(rescue_tool_calls(&app, text, tools), calls, "{text}");
+        }
+        let start = std::time::Instant::now();
+        for (open, repeated) in [
+            ("<function=web_search>", "<parameter=query>x</parameter>"),
+            ("", "<function=-><parameter=->"),
+        ] {
+            let bad = open.to_owned() + &repeated.repeat(10_000);
+            assert!(
+                rescue_tool_calls(&app, &bad, &offered).is_empty(),
+                "{repeated}"
             );
         }
-        for text in [
-            "```json\n{\"name\": \"delete_file\", \"arguments\": {}}\n```",
-            "just a normal answer, nothing to call here.",
-            "<function=web_search>unexpected text</function>",
-            "<function=web_search><parameter=q>x</function>",
-        ] {
-            assert!(rescue_tool_calls(&app, text, &offered).is_empty(), "{text}");
-        }
-    }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "malformed markup"
+        );
 
-    #[test]
-    fn long_malformed_markup_is_read_quickly() {
-        let app = App::for_test("", &[]);
-        let start = std::time::Instant::now();
-        for bad in [
-            format!(
-                "<function=web_search>{}",
-                "<parameter=query>x</parameter>".repeat(10_000)
-            ),
-            "<function=-><parameter=->".repeat(10_000),
-        ] {
-            assert!(rescue_tool_calls(&app, &bad, &tools(&["web_search"])).is_empty());
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn unfinished_requests_are_told_from_examples_and_data() {
-        let app = App::for_test("", &[]);
         let offered = tools(&["read_it"]);
-        let raw = r#"<tool_call>{"name": "read_it", "arguments": {"query": "x"}}</tool_call>"#;
         for text in [
-            raw,
+            BLOB,
             "<function=read_it><parameter=query>x</parameter></function>",
-            &format!("The source was fetched.\n{raw}"),
-            r#"{"name": "read_it", "arguments": {}}"#,
-            r#"{"type": "function", "function": {"name": "unknown", "arguments": {}}}"#,
-            r#"{"type": "function_call", "name": "unknown", "arguments": "{}"}"#,
-            r#"{"function": {"name": "unknown", "arguments": {}}}"#,
-            r#"<tool_call>{"name":"unknown","input":"data"}</tool_call>"#,
+            &format!("The source was fetched.\n{BLOB}"),
         ] {
             assert!(unfinished_tool_text(&app, text, &offered), "{text}");
         }
-        for text in [
-            "",
-            "The measured result is 42.",
-            &format!("```xml\n{raw}\n```"),
-            &format!("> {raw}"),
-            &format!("\"{raw}\""),
-            &format!("This syntax `{raw}` is an example."),
-            r#"{"name": "sensor", "value": 42}"#,
-            r#"{"name": "ordinary", "input": {"value": 42}}"#,
-            r#"{"type": "object", "name": "ordinary", "input": "data"}"#,
-            r#"{"name": "ordinary", "type": [], "input": "data"}"#,
+        for args in ["{}", r#"{"query": "facts"}"#] {
+            let bare = format!(r#"{{"name": "read_it", "arguments": {args}}}"#);
+            assert!(unfinished_tool_text(&app, &bare, &offered), "{bare}");
+            assert!(!unfinished_tool_text(&app, &bare, &[]), "{bare}");
+        }
+        for (text, unfinished) in [
+            (
+                r#"{"type": "function", "function": {"name": "unknown", "arguments": {}}}"#,
+                true,
+            ),
+            (
+                r#"{"type": "tool_call", "name": "unknown", "arguments": {}}"#,
+                true,
+            ),
+            (
+                r#"{"type": "function_call", "name": "unknown", "arguments": "{}"}"#,
+                true,
+            ),
+            (
+                r#"{"function": {"name": "unknown", "arguments": {}}}"#,
+                true,
+            ),
+            (
+                r#"<tool_call>{"name":"unknown","input":"data"}</tool_call>"#,
+                true,
+            ),
+            ("", false),
+            ("The measured result is 42.", false),
+            ("La réponse est vérifiée.", false),
+            (&format!("```xml\n{BLOB}\n```"), false),
+            (&format!("> {BLOB}"), false),
+            (&format!("\"{BLOB}\""), false),
+            (&format!("This syntax `{BLOB}` is an example."), false),
+            (r#"{"name": "sensor", "value": 42}"#, false),
+            (r#"{"name": "ordinary", "input": {"value": 42}}"#, false),
+            (
+                r#"{"name": "ordinary", "parameters": {"value": 42}}"#,
+                false,
+            ),
+            (r#"{"name": "ordinary", "arguments": {"value": 42}}"#, false),
+            (r#"{"name": "ordinary", "args": {"value": 42}}"#, false),
+            (
+                r#"{"type": "object", "name": "ordinary", "input": "data"}"#,
+                false,
+            ),
+            (
+                r#"{"name": "ordinary", "type": [], "input": "data"}"#,
+                false,
+            ),
         ] {
-            assert!(!unfinished_tool_text(&app, text, &offered), "{text}");
+            for tools in [&offered[..], &[]] {
+                assert_eq!(
+                    unfinished_tool_text(&app, text, tools),
+                    unfinished,
+                    "{text}"
+                );
+            }
+        }
+        for (reasoning, request) in [
+            (
+                &*format!("We need live data. Let me search: \"current facts\".\n{XML}"),
+                XML,
+            ),
+            (&format!("first\n{XML}\nthen\n{BLOB}"), BLOB),
+            (&format!("first\n{BLOB}\nthen\n{XML}"), XML),
+            ("", ""),
+            ("Jupiter has the most moons.", ""),
+            ("The tag <function> is only named here.", ""),
+        ] {
+            let found = tool_text_in_reasoning(&app, reasoning, &offered);
+            assert_eq!(found, request, "{reasoning}");
+            assert_eq!(
+                unfinished_tool_text(&app, &found, &offered),
+                !found.is_empty(),
+                "{reasoning}"
+            );
         }
     }
 
-    #[test]
-    fn the_last_request_in_the_reasoning_is_found() {
-        let app = App::for_test("", &[]);
-        let offered = tools(&["read_it"]);
-        let xml = "<tool_call>\n<function=read_it>\n<parameter=query>\nfacts\n</parameter>\n</function>\n</tool_call>";
-        let blob = r#"<tool_call>{"name": "read_it", "arguments": {"query": "x"}}</tool_call>"#;
-        let find = |text: &str| tool_text_in_reasoning(&app, text, &offered);
-        assert_eq!(find(&format!("Let me search.\n{xml}")), xml);
-        assert_eq!(find(&format!("first\n{xml}\nthen\n{blob}")), blob);
-        assert_eq!(find("The tag <function> is only named here."), "");
-    }
-
-    #[test]
-    fn a_result_is_cut_to_the_limit_of_its_verb() {
-        let app = App::for_test(
-            "[verbs.web_extract]\nsection = \"Web\"\npermission = \"read\"\nmax_result_chars = 4000\n",
-            &[],
-        );
-        let text = "x".repeat(3000);
-        assert_eq!(cap_verb_result(&app, "web_extract", &text), text);
-        let cut = cap_verb_result(&app, "web_search", &text);
-        assert!(cut.contains("web_search: 1500 characters OMITTED"), "{cut}");
-    }
-
     #[tokio::test]
-    async fn calls_that_may_write_are_refused_when_writes_are_off() {
-        let app = App::for_test("[code_mode]\nenable = true\n", &[]);
+    async fn calls_run_or_are_refused_as_their_permission_says() {
+        const TOML: &str = r#"
+            [ai]
+            hitl_arbiter_fail = "open"
+            hitl_arbiter_url = "http://127.0.0.1:1"
+            [code_mode]
+            enable = true
+            [verbs]
+            _defaults.section = "Test"
+            web_search = {cmd = "search {query!}", permission = "read"}
+            web_extract = {cmd = "extract {url!}", permission = "read", max_result_chars = 4000}
+            fetch_page = {cmd = "fetch {url!}", permission = "read"}
+            view = {cmd = "cat {path}", permission = "read"}
+            delete_file = {cmd = "delete", permission = "write"}
+            os_recipe.permission = "read"
+            [recipes]
+            disk-space.permission = "read"
+            shut-down.permission = "write"
+        "#;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("launcher.sock");
+        let broker = tokio::net::UnixListener::bind(&socket).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = broker.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let cmd = line.strip_prefix("CAPTURE_JSON: ").unwrap().trim_end();
+                log.lock().unwrap().push(cmd.to_owned());
+                // Long enough that a page is not fetched again in another format.
+                let reply = json!({"stdout": "found ".repeat(60), "exit_code": 0});
+                let _ = stream.write_all(reply.to_string().as_bytes()).await;
+            }
+        });
+        let env = [
+            ("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap()),
+            ("PATH", dir.path().to_str().unwrap()),
+        ];
+        let app = App::for_test(TOML, &env);
+
+        for (name, args, command) in [
+            (
+                "web_search",
+                json!(r#"{"query": "unique_query"}"#),
+                "search unique_query",
+            ),
+            (
+                "mios_recipe__disk_space",
+                json!("{}"),
+                "mios-os-recipe --json disk-space",
+            ),
+            (
+                "mios_recipe__disk_space",
+                json!(r#"{"os":"windows","path":"C:\\MiOS"}"#),
+                r"mios-os-recipe --json --os windows disk-space path='C:\MiOS'",
+            ),
+            (
+                "fetch_page",
+                json!({"url": "https://weather.gc.ca/city/pages/on-143_metric_e.html"}),
+                "fetch https://weather.gc.ca/city/pages/on-143_metric_e.html",
+            ),
+        ] {
+            let (content, attempted, _) = exec(&app, call(name, args), false).await;
+            assert!(attempted && content.contains("found found"), "{content}");
+            let commands = std::mem::take(&mut *asked.lock().unwrap());
+            assert_eq!(commands, [command], "{name}");
+        }
         for (name, want) in [
             (
                 "mios_skill__tidy",
@@ -1049,137 +1182,151 @@ mod tests {
                 "dispatch_to_nodes",
                 "(skipped dispatch_to_nodes: writes disabled)",
             ),
+            ("delete_file", "(skipped delete_file: not a read-only tool)"),
+            (
+                "no_such_verb",
+                "(skipped no_such_verb: not a read-only tool)",
+            ),
+            ("", "(skipped ?: not a read-only tool)"),
+            (
+                "mios_recipe__shut_down",
+                "(skipped recipe shut_down: not a read-only tool)",
+            ),
         ] {
             let got = exec(&app, call(name, json!({})), false).await;
-            assert_eq!(got, (want.to_owned(), false, String::new()));
+            assert_eq!(got, (want.to_owned(), false, String::new()), "{name}");
         }
         let got = exec(&app, call("dispatch_to_nodes", json!({})), true).await;
         assert_eq!(got.0, "(dispatch_to_nodes unavailable here)");
-    }
-
-    #[tokio::test]
-    async fn verbs_and_recipes_that_write_are_refused_when_writes_are_off() {
-        let app = App::for_test(
-            "[verbs.delete_file]\nsection = \"Files\"\npermission = \"write\"\n[recipes.shut-down]\npermission = \"write\"\n",
-            &[],
-        );
-        for (name, shown) in [
-            ("delete_file", "delete_file"),
-            ("no_such_verb", "no_such_verb"),
-            ("", "?"),
-            ("mios_recipe__shut_down", "recipe shut_down"),
+        for url in [
+            "https://search.brave.com/search?q=weather+Toronto",
+            "https://html.duckduckgo.com/html/?q=weather+Toronto",
+            "https://lite.duckduckgo.com/lite/?q=weather+Toronto",
+            "https://www.google.com/search?q=weather+Toronto",
         ] {
-            let got = exec(&app, call(name, json!({})), false).await;
-            let want = format!("(skipped {shown}: not a read-only tool)");
-            assert_eq!(got, (want, false, String::new()));
+            let page = call("fetch_page", json!({ "url": url }));
+            let (content, attempted, pushed) = exec(&app, page, false).await;
+            let error = &serde_json::from_str::<Value>(&content).unwrap()["error"];
+            assert_eq!(error["code"], "tool_execution_failed", "{url}");
+            let why = error["message"].as_str().unwrap();
+            assert!(why.starts_with("Refused search-engine SERP URL"), "{why}");
+            assert!(attempted, "{url}");
+            let shown = format!(
+                " 🔧 fetch_page {{\"url\": \"{url}\"}}\n\n🤝 fetch_page output:\n{content}\n"
+            );
+            assert_eq!(pushed, shown);
         }
-    }
-
-    #[tokio::test]
-    async fn a_search_engine_page_is_refused_without_running_the_verb() {
-        let app = App::for_test(
-            "[verbs.fetch_page]\nsection = \"Web\"\npermission = \"read\"\n",
-            &[],
-        );
-        let args = json!({"url": "https://www.google.com/search?q=x"});
-        let (content, attempted, pushed) = exec(&app, call("fetch_page", args), false).await;
-        let error = &serde_json::from_str::<Value>(&content).unwrap()["error"];
-        assert_eq!(error["code"], "tool_execution_failed");
-        assert!(error["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("Refused search-engine SERP URL"));
-        assert!(attempted);
-        assert_eq!(
-            pushed,
-            format!(
-                " 🔧 fetch_page {{\"url\": \"https://www.google.com/search?q=x\"}}\
-                 \n\n🤝 fetch_page output:\n{content}\n"
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn half_a_character_in_the_arguments_stops_the_call() {
-        let app = App::for_test(
-            "[verbs.view]\nsection = \"Files\"\npermission = \"read\"\ncmd = \"cat {path}\"\n",
-            &[],
-        );
+        // Half a character in the arguments stops a call; a whole one written in halves does not.
+        let halves = [
+            (r#"{"path": "/a\ud83d"}"#, true),
+            (r#"{"path": "/a\ud83d\ude00 \\ud83d"}"#, false),
+        ];
         for name in ["view", "mios_recipe__x", "mios_skill__x", "mcp.a.b"] {
-            let cut = exec(&app, call(name, json!(r#"{"path": "/a\ud83d"}"#)), true).await;
-            assert!(cut.0.contains("surrogates not allowed"), "{cut:?}");
-            let whole = json!(r#"{"path": "/a\ud83d\ude00 \\ud83d"}"#);
-            let whole = exec(&app, call(name, whole), true).await;
-            assert!(!whole.0.contains("surrogates not allowed"), "{whole:?}");
+            for (args, stopped) in halves {
+                asked.lock().unwrap().clear();
+                let got = exec(&app, call(name, json!(args)), true).await;
+                let refused = got.0.contains("surrogates not allowed");
+                assert_eq!(refused, stopped, "{name} {got:?}");
+                let ran = name.starts_with("view") || name.starts_with("mios_recipe");
+                assert_eq!(
+                    asked.lock().unwrap().len(),
+                    usize::from(ran && !stopped),
+                    "{name} {args}"
+                );
+            }
         }
-    }
+        asked.lock().unwrap().clear();
 
-    #[tokio::test]
-    async fn code_runs_only_when_enabled_in_the_main_loop_and_sandboxed() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = [("PATH", dir.path().to_str().unwrap())];
-        let run = |toml: &str| {
-            let app = App::for_test(toml, &env);
-            async move { exec(&app, call("code_mode", json!({})), true).await }
+        let orch = OrchCtx {
+            refined: None,
+            chat_id: "chat".into(),
+            model: "m".into(),
+            session_id: Some("s1".into()),
+            last_user_text: "hi".into(),
+            persona_system: String::new(),
         };
-        assert!(run("").await.0.contains("disabled -- set"));
-        let on = "[code_mode]\nenable = true\n";
-        assert!(run(on).await.0.contains("heavy-lane-only"));
-        let refused = (
-            "{\"ok\": false, \"error\": \"podman not on PATH -- sandbox unavailable; refusing to \
-             run model code\", \"sandboxed\": true}"
-                .to_owned(),
-            false,
-            String::new(),
-        );
-        let main = ctx::scope(async {
-            ctx::set(orch());
-            run(on).await
-        });
-        assert_eq!(main.await, refused);
-        let any_lane = "[code_mode]\nenable = true\nheavy_lane_only = false\n";
-        assert_eq!(run(any_lane).await, refused);
-    }
+        let unsandboxed =
+            "{\"ok\": false, \"error\": \"podman not on PATH -- sandbox unavailable; \
+                           refusing to run model code\", \"sandboxed\": true}";
+        for (config, main_loop, want) in [
+            (
+                "",
+                true,
+                "(skipped code_mode: disabled -- set [code_mode].enable)",
+            ),
+            (
+                "enable = true",
+                false,
+                "(skipped code_mode: heavy-lane-only -- a light worker may not author code; the \
+                 heavy orchestrator handles code_mode)",
+            ),
+            ("enable = true", true, unsandboxed),
+            ("enable = true\nheavy_lane_only = false", false, unsandboxed),
+        ] {
+            let app = App::for_test(&format!("[code_mode]\n{config}"), &env);
+            let got = ctx::scope(async {
+                if main_loop {
+                    ctx::set(orch.clone());
+                }
+                exec(&app, call("code_mode", json!({})), true).await
+            });
+            let want = (want.to_owned(), false, String::new());
+            assert_eq!(got.await, want, "{config:?} {main_loop}");
+        }
 
-    #[tokio::test]
-    async fn a_replayed_turn_answers_from_the_recording_and_runs_nothing() {
-        let app = App::for_test("", &[]);
         ctx::scope(async {
             ctx::set(chat::ReplayActive(true));
             ctx::set(chat::ReplayToolQueue(chat::ReplayQueue::new(vec![
                 json!({"kind": "tool_io", "meta": {"output": "first"}}),
             ])));
-            let calls = [call(" a ", json!({})), json!({"function": {"name": "b"}})];
+            let calls = [
+                call(" view ", json!({"path": "x"})),
+                json!({"function": {"name": "b"}}),
+            ];
             let (messages, attempted) = exec_tool_calls(&app, &calls, &|_| {}, true).await;
             assert!(attempted);
             assert_eq!(
                 messages,
                 [
-                    json!({"role": "tool", "tool_call_id": "c1", "name": "a", "content": "first"}),
+                    json!({"role": "tool", "tool_call_id": "c1", "name": "view", "content": "first"}),
                     json!({"role": "tool", "name": "b",
                         "content": "(error: no recorded tool call found in replay log for b)"}),
                 ]
             );
         })
         .await;
-    }
+        assert_eq!(asked.lock().unwrap().len(), 0, "refused or replayed");
 
-    #[test]
-    fn a_node_task_becomes_one_brief() {
-        let task = json!({"objective": " Find it ", "output_format": "a list", "boundaries": "guess",
-            "node": "n1", "web": 1});
-        assert_eq!(
-            node_task(&task),
-            Some(json!({"target_agent": "n1",
-                "refined_text": "Find it\n\nReturn: a list\nDo NOT: guess",
-                "title": "Find it", "local_state": false, "web": true}))
-        );
-        assert_eq!(node_task(&json!({"title": "no objective"})), None);
-        assert_eq!(node_task(&json!("text")), None);
-    }
-
-    #[tokio::test]
-    async fn work_past_its_limit_is_cancelled() {
+        for (verb, chars, cut) in [
+            ("web_search", 1500, None),
+            ("web_search", 3000, Some("1500 characters OMITTED")),
+            ("web_search", 5000, Some("3500 characters OMITTED")),
+            ("web_extract", 4000, None),
+            ("web_extract", 5000, Some("1000 characters OMITTED")),
+        ] {
+            let text = "x".repeat(chars);
+            let shown = cap_verb_result(&app, verb, &text);
+            match cut {
+                None => assert_eq!(shown, text, "{verb}"),
+                Some(cut) => {
+                    assert!(shown.contains(&format!("{verb}: {cut}")), "{shown}");
+                    assert!(shown.len() < text.len(), "{verb} {chars}");
+                }
+            }
+        }
+        for (task, brief) in [
+            (
+                json!({"objective": " Find it ", "output_format": "a list", "boundaries": "guess",
+                    "node": "n1", "web": 1}),
+                Some(json!({"target_agent": "n1",
+                    "refined_text": "Find it\n\nReturn: a list\nDo NOT: guess",
+                    "title": "Find it", "local_state": false, "web": true})),
+            ),
+            (json!({"title": "no objective"}), None),
+            (json!("text"), None),
+        ] {
+            assert_eq!(node_task(&task), brief, "{task}");
+        }
         assert_eq!(within(5.0, async { 1 }).await, Some(1));
         assert_eq!(within(0.01, std::future::pending::<()>()).await, None);
     }

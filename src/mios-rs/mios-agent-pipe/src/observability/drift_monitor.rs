@@ -113,38 +113,42 @@ mod tests {
 
     #[test]
     fn labels_become_shares() {
-        let labels = ["yes", "no", "yes"].map(String::from);
-        assert_eq!(
-            histogram(&labels).to_string(),
-            r#"{"yes":0.6666666666666666,"no":0.3333333333333333}"#
-        );
-        assert_eq!(histogram(&[]), json!({}));
+        let shares = r#"{"yes":0.6666666666666666,"no":0.3333333333333333}"#;
+        for (labels, shares) in [(&["yes", "no", "yes"][..], shares), (&[], "{}")] {
+            let owned: Vec<String> = labels.iter().map(|label| (*label).into()).collect();
+            assert_eq!(histogram(&owned).to_string(), shares, "{labels:?}");
+        }
     }
 
     #[test]
     fn only_axes_with_enough_on_both_sides_are_compared() {
-        let mut report = compare(
-            &json!({"a": {"x": 3, "y": 1}, "b": {"x": 1}, "c": {"x": 1}, "d": {"x": 1}, "e": {"x": "1", "y": -3}}),
-            &json!({"a": {"x": 1, "y": 3}, "b": {"y": 1}, "c": {"y": 1}, "e": {"x": 2, "z": "nan"}}),
-            0.18,
-            5,
-            &json!({"a": 9, "b": 5, "c": 4}),
-        );
-        let a = report["axes"]["a"]["divergence"].take().as_f64().unwrap();
-        assert!((a - 0.18872187554086717).abs() < 1e-12);
-        let skipped = json!({"divergence": 0.0, "alerting": false, "compared": false});
-        assert_eq!(
-            report,
-            json!({
-                "axes": {
-                    "a": {"divergence": null, "alerting": true, "compared": true},
-                    "b": {"divergence": 1.0, "alerting": true, "compared": true},
-                    "c": skipped, "d": skipped,
-                    "e": {"divergence": 0.0, "alerting": false, "compared": true},
-                },
-                "max_divergence": 1.0, "max_axis": "b", "alerting": true, "threshold": 0.18,
-            })
-        );
-        assert!(is_alerting(&report) && !is_alerting(&Value::Null));
+        let before = json!({"a": {"x": 3, "y": 1}, "b": {"x": 1}, "c": {"x": 1}, "d": {"x": 1},
+                            "e": {"x": "1", "y": -3}, "f": {"x": 3, "y": -1}});
+        let live = json!({"a": {"x": 1, "y": 3}, "b": {"y": 1}, "c": {"y": 1},
+                          "e": {"x": 2, "z": "nan"}, "f": {"x": 2}});
+        let counts = json!({"a": 9, "b": 5, "c": 4});
+        // Reaching the threshold is enough: "b" does at 1.
+        for (threshold, a_alerts) in [(0.18, true), (1.0, false)] {
+            let mut report = compare(&before, &live, threshold, 5, &counts);
+            let a = report["axes"]["a"]["divergence"].take().as_f64().unwrap();
+            assert!((a - 0.18872187554086717).abs() < 1e-12, "{threshold}: {a}");
+            let skipped = json!({"divergence": 0.0, "alerting": false, "compared": false});
+            let same = json!({"divergence": 0.0, "alerting": false, "compared": true});
+            assert_eq!(
+                report,
+                json!({
+                    "axes": {
+                        "a": {"divergence": null, "alerting": a_alerts, "compared": true},
+                        "b": {"divergence": 1.0, "alerting": true, "compared": true},
+                        "c": skipped, "d": skipped, "e": same, "f": same,
+                    },
+                    "max_divergence": 1.0, "max_axis": "b", "alerting": true, "threshold": threshold,
+                })
+            );
+            assert!(is_alerting(&report));
+        }
+        for quiet in [Value::Null, json!({}), json!({"alerting": false})] {
+            assert!(!is_alerting(&quiet), "{quiet}");
+        }
     }
 }
