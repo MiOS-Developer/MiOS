@@ -1316,6 +1316,36 @@ impl Program<'_> {
     }
 }
 
+/// As Python's `json.load` of a text file: NaN is a value, and a byte order mark or other encoding is damage.
+#[tokio::test]
+async fn a_damaged_settings_file_signs_no_program_in() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("settings.json");
+    let app = App::for_test(&format!("[mcp.gateway]\nsettings = {file:?}"), &[]);
+    let router = router().with_state(app);
+    let good = json!({"host": AI, "sign_in": ORIGIN, "backends": {"/mcp": ""}}).to_string();
+    let wide: Vec<u8> = good.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (text, status) in [
+        (good.clone().into_bytes(), 200),
+        (good.replacen('{', "{\"x\": NaN, ", 1).into_bytes(), 200),
+        (format!("\u{feff}{good}").into_bytes(), 503),
+        (wide, 503),
+        (good.replace(ORIGIN, "").into_bytes(), 503),
+        (b"{".to_vec(), 503),
+    ] {
+        std::fs::write(&file, &text).unwrap();
+        let asked = Request::get("/.well-known/oauth-authorization-server");
+        let asked = asked.body(Body::empty()).unwrap();
+        let answer = router.clone().oneshot(asked).await.unwrap();
+        assert_eq!(
+            answer.status(),
+            status,
+            "{}",
+            String::from_utf8_lossy(&text)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_program_gets_a_token_for_one_service() {
     let pipe = Pipe::new("");
