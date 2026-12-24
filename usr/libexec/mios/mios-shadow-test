@@ -992,11 +992,12 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def create_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    # Without defaults, a subcommand keeps the options given before it; main() holds the defaults.
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument("-v", "--verbose", action="store_true", help="Enable verbose diagnostic logging.")
     common.add_argument("--dry-run", action="store_true", help="Simulate query execution without network dispatch.")
     common.add_argument("--mock", action="store_true", help="Execute with mock daemons and synthetic fixtures.")
-    common.add_argument("--state-file", type=str, default=None, help="Path to shadow metrics state journal.")
+    common.add_argument("--state-file", type=str, help="Path to shadow metrics state journal.")
 
     parser = argparse.ArgumentParser(
         prog="mios-shadow-test",
@@ -1044,18 +1045,10 @@ def create_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    parser = create_parser()
-    args = parser.parse_args()
-
-    if args.subcommand == "mirror":
-        return cmd_mirror(args)
-    elif args.subcommand == "validate":
-        return cmd_validate(args)
-    elif args.subcommand == "status":
-        return cmd_status(args)
-    else:
-        parser.print_help()
-        return EXIT_ERROR
+    unset = argparse.Namespace(verbose=False, dry_run=False, mock=False, state_file=None)
+    args = create_parser().parse_args(namespace=unset)
+    commands = {"mirror": cmd_mirror, "validate": cmd_validate, "status": cmd_status}
+    return commands[args.subcommand](args)
 
 
 if __name__ == "__main__":
