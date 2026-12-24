@@ -830,8 +830,8 @@ enabled = false
             done = subprocess.run([str(RELAY), "--workspace"], input=json.dumps(request), env=h.env, capture_output=True, text=True, timeout=15)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             answer = json.loads(done.stdout)
-            self.assertTrue(answer.get("ok", True), answer)
-            return answer.get("result", answer)
+            self.assertTrue(answer.get("ok"), answer)
+            return answer["result"]
 
         session = f"ws-{secrets.token_hex(3)}"
         head = relay("open", latch=f"mios-latch-{secrets.token_hex(4)}", command="sleep 3600")["head"]
