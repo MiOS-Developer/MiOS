@@ -408,6 +408,16 @@ async fn next_result(members: &mut [Member]) {
     .await;
 }
 
+/// Cancel these calls, the last one first: one that still waits for its lane must not get it from one that is stopped.
+async fn stop(members: &mut [Member], which: impl Fn(&Member) -> bool) {
+    for member in members.iter_mut().rev() {
+        if member.result.is_none() && which(member) {
+            member.call.cancel();
+            member.result = Some((&mut member.call).await);
+        }
+    }
+}
+
 fn all_ended(members: &[Member]) -> bool {
     members.iter().all(|m| m.result.is_some())
 }
@@ -493,28 +503,30 @@ async fn council(app: &Arc<App>, messages: &Value, mut turn: CouncilTurn, window
         Vec::new()
     };
     let limits = app.part::<CouncilLimits>();
-    let mut members: Vec<Member> = Vec::with_capacity(lanes.len());
-    for ((name, cfg), (who, label)) in lanes.into_iter().zip(people) {
-        let payload = council_payload(&cfg, &prompt, &read_tools, &limits, &turn);
-        let (app, sink, lane) = (app.clone(), sink.clone(), name.clone());
-        let call = ctx::spawn_owned(async move {
-            let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
-            call_agent_stream(&app, &lane, &cfg, &payload, &headers, sink, false, None).await
-        });
-        members.push(Member {
-            name,
-            who,
-            label,
-            started: false,
-            headed: false,
-            closed: false,
-            heard: None,
-            call,
-            result: None,
-        });
-        // The lanes queue for their hardware in this order. Without a pause the newest task would run first.
-        tokio::task::yield_now().await;
-    }
+    let members = lanes
+        .into_iter()
+        .zip(people)
+        .map(|((name, cfg), (who, label))| {
+            let payload = council_payload(&cfg, &prompt, &read_tools, &limits, &turn);
+            let (app, sink, lane) = (app.clone(), sink.clone(), name.clone());
+            let call = ctx::spawn_in_order(async move {
+                let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+                call_agent_stream(&app, &lane, &cfg, &payload, &headers, sink, false, None).await
+            });
+            Member {
+                name,
+                who,
+                label,
+                started: false,
+                headed: false,
+                closed: false,
+                heard: None,
+                call,
+                result: None,
+            }
+        })
+        .collect();
+    let mut members = ctx::LastFirst(members);
 
     let mut window = window.unwrap_or_else(|| Window::new(&limits));
     let emit = &turn.emit;
@@ -538,9 +550,7 @@ async fn council(app: &Arc<App>, messages: &Value, mut turn: CouncilTurn, window
             if now >= window.talk_end {
                 break;
             }
-            for silent in members.iter().filter(|m| quiet_at(m).is_none()) {
-                silent.call.cancel();
-            }
+            stop(&mut members, |m| quiet_at(m).is_none()).await;
             wake = next.min(window.talk_end);
         }
         let event = tokio::select! {
@@ -554,16 +564,11 @@ async fn council(app: &Arc<App>, messages: &Value, mut turn: CouncilTurn, window
             consume(app, emit, &mut members, event).await;
         }
     }
-    for member in &members {
-        member.call.cancel();
-    }
-    while !all_ended(&members) {
-        next_result(&mut members).await;
-    }
+    stop(&mut members, |_| true).await;
     while let Ok(event) = fragments.try_recv() {
         consume(app, emit, &mut members, event).await;
     }
-    for member in &mut members {
+    for member in members.iter_mut() {
         let (kind, error) = match &member.result {
             Some(Ok((_, text))) if !text.trim().is_empty() => ("done", None),
             Some(Err(why)) if why.is_cancelled() => ("error", Some("council_timeout")),
@@ -1102,12 +1107,15 @@ async fn whole_answer(
     let mut message = match guarded_complete(app, &advised, &names, chat_id).await {
         Ok(message) => message,
         Err(why) => {
-            drop(others);
             crate::warning!("tools-council (json) failed ({why}) -> stock client-tools");
-            if tc_failed_records(&body["messages"]).is_empty() {
-                return client_tools_complete(app, &advised, false, chat_id, model).await;
-            }
-            return Json(client_tools_wrap(&guard_notice(), chat_id, model, None)).into_response();
+            let answer = if tc_failed_records(&body["messages"]).is_empty() {
+                client_tools_complete(app, &advised, false, chat_id, model).await
+            } else {
+                Json(client_tools_wrap(&guard_notice(), chat_id, model, None)).into_response()
+            };
+            // The lanes think on until the answer is there.
+            drop(others);
+            return answer;
         }
     };
     let _ = answered.send(true);

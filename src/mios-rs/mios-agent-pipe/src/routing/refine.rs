@@ -1116,13 +1116,14 @@ fn drop_vendor_identity(plan: &mut Value, user_text: &str) {
 
 /// The finished web-search plan for a short weather question that names its place, else None.
 pub fn deterministic_located_weather_route(user_text: &str) -> Option<Value> {
+    // The Turkish i and its capital are letters of a place too.
     static LOCATED: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
         fancy_regex::Regex::new(concat!(
             r"(?i)(?:",
             r"\b(?:weather|forecast)(?:\s+(?:like|right\s+now|today|tonight|tomorrow|this\s+week|for\s+today|for\s+tomorrow))*",
             r"\s+(?:in|for|at|around)\s+",
-            r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-z][A-Za-z .'-]{1,40})",
-            r"|^\s*([A-Za-z][A-Za-z.'-]{2,30})(?:'s)?\s+(?:weather|forecast)(?:\s+(?:today|tonight|tomorrow|now))?\s*\??\s*$",
+            r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-zİı][A-Za-zİı .'-]{1,40})",
+            r"|^\s*([A-Za-zİı][A-Za-zİı.'-]{2,30})(?:'s)?\s+(?:weather|forecast)(?:\s+(?:today|tonight|tomorrow|now))?\s*\??\s*$",
             r")"
         ))
         .unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
@@ -1640,6 +1641,9 @@ hermes = 8720
             "Berlin's forecast",
             "forecast like today for St. John's.",
             "weather for tomorrow in Oslo",
+            "İzmir weather",
+            "weather in Aydın",
+            "Balıkesir's weather",
         ] {
             let plan = deterministic_located_weather_route(text).unwrap();
             assert_eq!(plan["refined_text"], text);

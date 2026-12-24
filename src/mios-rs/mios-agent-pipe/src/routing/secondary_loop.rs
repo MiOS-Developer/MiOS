@@ -81,7 +81,8 @@ pub struct ToolLoop<'a> {
     pub tool_choice: Option<Value>,
     /// Each round of this session is saved as a checkpoint row.
     pub session_id: Option<&'a str>,
-    pub max_tokens: Option<i64>,
+    /// As the caller wrote it: a lane judges odd values itself.
+    pub max_tokens: Option<Value>,
     /// How many action categories the request has; 0 is a lookup, which a processor lane ends after two rounds.
     pub action_steps: usize,
     /// Some streams the model's reply as `{"kind", "text", "model", "round", ...}` events; None waits for it whole.
@@ -345,13 +346,18 @@ fn round_body(
         }
         body["chat_template_kwargs"]["enable_thinking"] = false.into();
     }
-    let max_tokens = turn.max_tokens.or(limits.cpu.then_some(240));
+    let max_tokens = turn.max_tokens.clone();
+    let max_tokens = max_tokens.or(limits.cpu.then(|| 240.into()));
     let thinks = body["chat_template_kwargs"]["enable_thinking"] == true;
     if !offered && limits.cpu && ran_tools && !thinks {
-        let asked = max_tokens.filter(|n| *n != 0).unwrap_or(150);
+        let asked = max_tokens
+            .as_ref()
+            .and_then(py::int)
+            .filter(|n| *n != 0)
+            .unwrap_or(150);
         body["max_tokens"] = asked.min(150).into();
     } else if let Some(max_tokens) = max_tokens {
-        body["max_tokens"] = max_tokens.into();
+        body["max_tokens"] = max_tokens;
     }
     (body, offered)
 }
@@ -1084,9 +1090,11 @@ mod tests {
         );
         assert!(round_body(&app, &turn, &limits, &messages, 1, true, true).1);
         turn.tools = &[];
-        turn.max_tokens = Some(300);
-        let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
-        assert_eq!(body["max_tokens"], 300);
+        for asked in [json!(300), json!(1.5), json!("12"), json!([])] {
+            turn.max_tokens = Some(asked.clone());
+            let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
+            assert_eq!(body["max_tokens"], asked);
+        }
     }
 
     #[derive(Clone, Copy)]

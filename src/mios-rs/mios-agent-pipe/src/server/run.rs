@@ -611,8 +611,6 @@ struct Options {
     grace: Duration,
     /// Who may connect at all; None lets the gates decide.
     guard: Option<PeerGuard>,
-    /// A turn of these paths ends when its client leaves; every other handler finishes what it began.
-    ends_with_client: &'static [&'static str],
 }
 
 impl Options {
@@ -631,11 +629,6 @@ impl Options {
             ping: (seconds("ws_ping_interval_s"), seconds("ws_ping_timeout_s")),
             grace: grace.unwrap_or(Duration::from_secs(20)),
             guard: None,
-            ends_with_client: if app.part::<Settings>().request_cancel_enable {
-                &["/v1/chat/completions", "/v1/responses"]
-            } else {
-                &[]
-            },
         }
     }
 }
@@ -826,21 +819,28 @@ async fn answer(
         scope.scheme = "ws".into();
     }
     request.extensions_mut().insert(scope);
-    let ends_with_client = websocket
-        || serving
-            .options
-            .ends_with_client
-            .contains(&request.uri().path());
-    let work = AssertUnwindSafe(ctx::scope(serving.router.clone().oneshot(request))).catch_unwind();
-    let answered = if ends_with_client {
+    let abandon = ctx::Abandon::new();
+    let router = serving.router.clone();
+    let work = ctx::scope({
+        let abandon = abandon.clone();
+        async move {
+            ctx::set(abandon);
+            router.oneshot(request).await
+        }
+    });
+    let work = AssertUnwindSafe(work).catch_unwind();
+    let answered = if websocket {
         work.await.ok()
     } else {
-        serving
-            .spawn(work)
-            .await
-            .ok()
-            .flatten()
-            .and_then(Result::ok)
+        // The handler finishes what it began, also for a client that left, unless it is in work that ends with it.
+        let (_client, left) = oneshot::channel::<Infallible>();
+        let run = serving.spawn(async move {
+            tokio::select! {
+                done = work => done.ok(),
+                () = async { let _ = left.await; abandon.wanted().await } => None,
+            }
+        });
+        run.await.ok().flatten().flatten()
     };
     let Some(Ok(mut response)) = answered else {
         crate::error!("a request handler failed");
@@ -1397,7 +1397,6 @@ mod tests {
                 ping: (Duration::from_secs(20), Duration::from_secs(20)),
                 grace: Duration::from_secs(20),
                 guard: None,
-                ends_with_client: &["/turn"],
             };
             change(&mut options);
             let dir = tempfile::tempdir().unwrap();
@@ -1697,18 +1696,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_handler_outlives_its_client_unless_it_is_a_turn() {
+    async fn a_handler_outlives_its_client_unless_its_work_ends_with_it() {
         let done: [Arc<AtomicBool>; 2] = Default::default();
-        let slow = |flag: &Arc<AtomicBool>| {
+        let slow = |flag: &Arc<AtomicBool>, ends: bool| {
             let flag = flag.clone();
             get(move || async move {
+                let _ends = ends.then(ctx::ends_with_client);
                 sleep(Duration::from_millis(300)).await;
                 flag.store(true, Ordering::SeqCst);
             })
         };
         let router = Router::new()
-            .route("/work", slow(&done[0]))
-            .route("/turn", slow(&done[1]));
+            .route("/work", slow(&done[0], false))
+            .route("/turn", slow(&done[1], true));
         let running = Running::new(router, |_| {}).await;
         for path in ["/work", "/turn"] {
             let mut stream = TcpStream::connect(running.address).await.unwrap();
