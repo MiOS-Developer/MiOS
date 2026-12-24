@@ -893,7 +893,10 @@ mod tests {
                 .unwrap()
                 .0
         };
-        let reply = json!({"choices": [{"message": {"content": stage.said[who]}}]});
+        let said = json!(stage.said[who]);
+        // Python reads the NaN that an engine writes for a missing number.
+        let reply =
+            format!(r#"{{"choices": [{{"message": {{"content": {said}}}, "logprobs": NaN}}]}}"#);
         format!("\u{feff}{reply}")
     }
 
