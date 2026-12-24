@@ -2102,6 +2102,7 @@ fields = [
 { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
 { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
 { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+{ key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
 { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
 { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
 { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -7682,6 +7683,7 @@ stateless_apps = []
 waypipe_hosts = []
 mesh = true
 mesh_timeout_ms = 10000
+mesh_probe_s = 60
 [desktop.nested]
 resize_poll_ms = 100
 width = 1280

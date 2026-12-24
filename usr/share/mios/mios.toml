@@ -3953,6 +3953,7 @@ fields = [
   { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
   { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
   { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+  { key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
   { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
   { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
   { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -32608,8 +32609,9 @@ close_timeout_ms = 5000           # migrate: wait this long for the source app t
 relaunch_timeout_ms = 15000       # migrate: the app must map in the target session within this long, else the move is reported failed
 stateless_apps = []               # window classes that migrate by relaunch even though they are not containerized (Flatpak / podman apps always do)
 waypipe_hosts = []                # remote hosts offered as waypipe targets (only when waypipe is installed)
-mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH; false also refuses apps other machines send
+mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH (a Windows machine opens it on the desktop of the MiOS guest it hosts, over [ports].ssh_wsl with the mesh SSH identity); false also refuses apps other machines send
 mesh_timeout_ms = 10000           # how long the other machine may take to answer, beyond relaunch_timeout_ms for the app's window
+mesh_probe_s = 60                 # while the dock is open, ask the other machines this often whether a desktop is running there; one without a desktop keeps its button for the Portal but is offered no apps
 
 # AI-hint: Nested MiOS desktop sessions (mios-gen nested-session): own compositor, runtime, HUD, Tmux-OS namespace and input
 # namespace, launched as a parent PiP/window, a whole attached output (second local user), the parent's remote display
