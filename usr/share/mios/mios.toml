@@ -16623,6 +16623,13 @@ config = "hypr/xdph.conf"
 allow_token_by_default = true
 custom_picker_binary = "/usr/libexec/mios/mios-share-picker"
 stock_picker = "hyprland-share-picker"
+# Stock xdph 1.5.0 connects PipeWire once. After a stale Hyprland portal backend,
+# SelectSources still succeeds and Start fails. The image rebuilds this pin with
+# the reconnect patch so a later screen/window share can recover.
+source_repository = "https://github.com/hyprwm/xdg-desktop-portal-hyprland.git"
+version = "1.5.0"
+patch = "usr/share/mios/xdph/patches/pipewire-reconnect.patch"
+binary = "/usr/libexec/xdg-desktop-portal-hyprland"
 
 # Hypr3DGlass shares the compositor ABI and Hyprglass material with the flat desktop.
 # The MiOS patch supplies the glass pass and compositor graphics/Lua build integration.
@@ -17039,6 +17046,31 @@ pkgs = [
     "python3-evdev",
     "python3-gobject",
     "playerctl",     # the previous and next track keys ([keybindings.global.action_argv])
+    "alsa-ucm",                   # DualSense USB internal-mic UCM; PipeWire ACP needs the maps for capture
+    "pipewire-alsa",
+    "pipewire-pulseaudio",
+    "wireplumber",
+]
+
+[packages.xdph-build]
+enable = true
+pkgs = [
+    "cmake",
+    "ninja-build",
+    "gcc",
+    "gcc-c++",
+    "git",
+    "pkgconf-pkg-config",
+    "wayland-devel",
+    "wayland-protocols-devel",
+    "pipewire-devel",
+    "libdrm-devel",
+    "mesa-libgbm-devel",
+    "libuuid-devel",
+    "sdbus-cpp-devel",
+    "hyprlang-devel",
+    "hyprutils-devel",
+    "hyprwayland-scanner-devel",
 ]
 
 [packages.quickshell-build]
@@ -29593,6 +29625,7 @@ unit = [
     "tests/test-controller-accounts.py",
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
+    "tests/test-audio-sharing.py",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
@@ -37627,7 +37660,9 @@ StartLimitIntervalSec = '0'
 [user_units."xdg-desktop-portal-hyprland.service.d/10-mios.conf".Service]
 comment = "# xdph reads $XDG_CONFIG_HOME/hypr/xdph.conf ([desktop.hyprland.xdph]) only when it starts. Without it the stock picker\n# answered every ShaderGlass capture (live b550 2026-12-12). \"-\": a missing or failing miosd never keeps the portal down."
 ExecStartPre = '-/usr/bin/miosd shaderglass portal-config --write'
-Restart = 'on-failure'
+# xdph main() returns 0 after terminate(); Restart=on-failure left a stale backend down.
+# always restarts it so SelectSources then Start can recover a PipeWire stream.
+Restart = 'always'
 RestartSec = '2s'
 
 [user_units."xdg-desktop-portal.service.d/10-mios.conf".Unit]
