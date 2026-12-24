@@ -48,6 +48,20 @@ class Inventory(unittest.TestCase):
             self.assertIn("mios-term.desktop", development)
             self.assertIn("vendor.desktop", network)
 
+    def test_retroarch_is_a_full_gaming_system_app_not_core(self):
+        self.assertIn("retroarch", MERGED["packages"]["gaming"]["pkgs"])
+        self.assertTrue(MERGED["packages"]["gaming"]["enable"])
+        self.assertTrue(MERGED["profiles"]["full"]["all"])
+        self.assertNotIn("gaming", MERGED["profiles"]["core"]["package_sections"])
+        self.assertNotIn("gaming", MERGED["profiles"]["dev"]["package_sections"])
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = Path(tmp) / "org.libretro.RetroArch.desktop"
+            desktop(entry, "RetroArch", "Game;Emulator;")
+            result = inv.inventory([(entry.name, entry)], MERGED,
+                                   origins={entry.name: "rpm"})
+            self.assertEqual([row["id"] for row in result["folders"]["games"]], [entry.name])
+            self.assertFalse(result["loose"])
+
     def test_negative_hardcoded_ids_are_rejected(self):
         broken = {"desktop": {"dock": {"app_inventory": {"groups": [
             {"id": "system", "name": "System", "ids": ["mios-terminal"], "categories": ["System"]}
