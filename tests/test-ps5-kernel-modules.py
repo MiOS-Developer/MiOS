@@ -37,9 +37,13 @@ class KernelHasModule(unittest.TestCase):
 
 
 class WifiFirmwareAdmission(unittest.TestCase):
-    def check(self, phase, *, mounted=True, source=None, staged=None, param=True,
-              fw="nxp/pcieuartiw620_combo_v1.bin"):
-        fn = re.search(r"^wifi_firmware_check\(\) \{.*?^\}\n", SRC, re.S | re.M).group(0)
+    FUNCTIONS = SRC.split("wifi_iw620_present() {", 1)[1].split("wifi_firmware_admission() {", 1)[0]
+    FUNCTIONS = "wifi_iw620_present() {" + FUNCTIONS
+
+    def check(self, phase, *, mounted=True, fstype="vfat", device="expected",
+              source=None, staged=None, param=True, label_ok=True, concurrent=False,
+              source_link=False, staged_link=False,
+              fw="nxp/pcieuartiw620_combo_v1.bin", expected_stage=None):
         with tempfile.TemporaryDirectory() as tmp:
             loader, dst = os.path.join(tmp, "efi"), os.path.join(tmp, "firmware")
             src = os.path.join(loader, "lib", "nxp", "pcieuartiw620_combo_v1.bin")
@@ -47,44 +51,71 @@ class WifiFirmwareAdmission(unittest.TestCase):
             for path, data in ((src, source), (target, staged)):
                 if data is not None:
                     os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, "wb") as out:
+                    is_link = source_link if path == src else staged_link
+                    real = path + ".fixture" if is_link else path
+                    with open(real, "wb") as out:
                         out.write(data)
+                    if is_link:
+                        os.symlink(real, path)
             path_param = os.path.join(tmp, "firmware_class_path")
             with open(path_param, "w", encoding="utf-8") as out:
                 out.write(dst if param else "/wrong")
             cmd = (
                 'die() { echo "$*" >&2; exit 1; }; log() { :; }; '
                 'mountpoint() { [ "$MOCK_MOUNTED" = yes ]; }; '
-                'modprobe() { exit 98; }; ' + fn +
-                'wifi_firmware_check "$@"'
+                'findmnt() { printf "%s %s\\n" "$MOCK_FSTYPE" "$MOCK_DEVICE"; }; '
+                'readlink() { printf "%s\\n" "$3"; }; '
+                'restorecon() { [ "$MOCK_LABEL" = yes ]; }; '
+                'modprobe() { exit 98; }; '
+                'ln() { if [ "$MOCK_CONCURRENT" = yes ]; then printf race > "$4"; return 1; fi; command ln "$@"; }; '
+                + self.FUNCTIONS + 'wifi_firmware_check "$@"'
             )
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", cmd, "_",
-                 phase, loader, dst, fw, path_param],
-                env={**os.environ, "MOCK_MOUNTED": "yes" if mounted else "no"},
+                 phase, loader, dst, fw, path_param, "expected"],
+                env={**os.environ, "MOCK_MOUNTED": "yes" if mounted else "no",
+                     "MOCK_FSTYPE": fstype, "MOCK_DEVICE": device,
+                     "MOCK_LABEL": "yes" if label_ok else "no",
+                     "MOCK_CONCURRENT": "yes" if concurrent else "no"},
                 capture_output=True, text=True, timeout=5)
-            # No staging, overwrite or module operation occurs in admission.
-            for path, data in ((src, source), (target, staged)):
+            # Source and existing staged bytes are never overwritten; only a
+            # previously missing target may be created with verified mode.
+            actual_stage = expected_stage if expected_stage is not None else staged
+            for path, data in ((src, source), (target, actual_stage)):
                 if data is None:
-                    self.assertFalse(os.path.exists(path))
+                    self.assertFalse(os.path.exists(path), path)
                 else:
                     with open(path, "rb") as observed:
                         self.assertEqual(observed.read(), data)
+            if staged is None and actual_stage is not None and not concurrent:
+                self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
+            if os.path.isdir(os.path.dirname(target)):
+                self.assertFalse(any(name.startswith(".mios-wifi.") for name in os.listdir(os.path.dirname(target))))
             self.assertNotEqual(result.returncode, 98)
             return result
 
-    def test_missing_mount_fails_even_with_prior_firmware(self):
-        r = self.check("pre", mounted=False, staged=b"fixture")
+    def test_missing_mount_no_prior_fails_but_valid_prior_is_retained(self):
+        r = self.check("pre", mounted=False)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("not mounted", r.stderr)
+        self.assertIn("missing Wi-Fi firmware", r.stderr)
+        for phase in ("pre", "post"):
+            # Uncovered fake loader content is ignored and prior is retained.
+            self.assertEqual(self.check(phase, mounted=False, source=b"uncovered", staged=b"fixture").returncode, 0)
+        self.assertNotEqual(self.check("pre", mounted=False, source=b"uncovered").returncode, 0)
+
+    def test_wrong_mounted_device_or_filesystem_fails_even_with_prior(self):
+        for kwargs in ({"fstype": "ext4"}, {"device": "intruder"}):
+            r = self.check("pre", staged=b"fixture", **kwargs)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("unexpected device or filesystem", r.stderr)
 
     def test_missing_and_empty_source_fail_before_module_load(self):
         for payload in (None, b""):
             with self.subTest(payload=payload):
                 self.assertNotEqual(self.check("pre", source=payload).returncode, 0)
 
-    def test_loader_present_pre_valid_post_requires_staging(self):
-        self.assertEqual(self.check("pre", source=b"fixture").returncode, 0)
+    def test_loader_present_pre_atomically_stages_post_requires_stage(self):
+        self.assertEqual(self.check("pre", source=b"fixture", expected_stage=b"fixture").returncode, 0)
         self.assertNotEqual(self.check("post", source=b"fixture").returncode, 0)
 
     def test_valid_existing_staged_firmware_is_not_overwritten(self):
@@ -100,13 +131,50 @@ class WifiFirmwareAdmission(unittest.TestCase):
         self.assertNotEqual(self.check("post", source=b"x", staged=b"x", param=False).returncode, 0)
         self.assertNotEqual(self.check("pre", source=b"x", fw="../other.bin").returncode, 0)
 
-    def test_generated_unit_requires_mount_and_preserves_upstream_exec(self):
+    def test_symlink_payload_or_stage_is_rejected(self):
+        self.assertNotEqual(self.check("pre", source=b"x", source_link=True).returncode, 0)
+        self.assertNotEqual(self.check("pre", source=b"x", staged=b"x", staged_link=True).returncode, 0)
+
+    def test_failed_label_cleans_only_own_stage_and_temp(self):
+        r = self.check("pre", source=b"fixture", label_ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cannot label", r.stderr)
+
+    def test_concurrent_stage_is_preserved_not_overwritten(self):
+        r = self.check("pre", source=b"fixture", concurrent=True, expected_stage=b"race")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("changed concurrently", r.stderr)
+
+    def hardware(self, devices):
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, (vendor, device) in enumerate(devices):
+                d = os.path.join(tmp, str(i))
+                os.makedirs(d)
+                for key, content in (("vendor", vendor), ("device", device)):
+                    if content is not None:
+                        with open(os.path.join(d, key), "w", encoding="utf-8") as out:
+                            out.write(content)
+            return subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                   "log() { :; }; " + self.FUNCTIONS + 'wifi_iw620_present "$1"',
+                                   "_", tmp], capture_output=True, timeout=5).returncode
+
+    def test_hardware_exact_match_known_other_and_unknown(self):
+        self.assertEqual(self.hardware([("0x1b4b", "0x2b56")]), 0)
+        self.assertEqual(self.hardware([("0x14c3", "0x7925")]), 1)
+        self.assertEqual(self.hardware([("0x1b4b", "0x9999")]), 1)
+        self.assertEqual(self.hardware([("bad", "0x7925")]), 255)
+        self.assertEqual(self.hardware([("0x14c3", None)]), 255)
+        self.assertEqual(self.hardware([]), 255)
+
+    def test_generated_unit_requests_optional_mount_and_preserves_upstream_exec(self):
         drop = re.search(r'put "\$s/ps5-stage-firmware\.service\.d/10-mios-ps5-admission\.conf".*?^EOF',
                          SRC, re.S | re.M).group(0)
-        self.assertIn("RequiresMountsFor=/boot/efi", drop)
+        self.assertIn("Wants=boot-efi.mount", drop)
         self.assertIn("After=boot-efi.mount", drop)
+        self.assertIn("ExecCondition=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-hardware", drop)
         self.assertIn("wifi-firmware-check pre", drop)
         self.assertIn("wifi-firmware-check post", drop)
+        self.assertNotIn("RequiresMountsFor", drop)
         self.assertNotIn("ExecStart=", drop)
         self.assertNotIn("modprobe", drop)
 

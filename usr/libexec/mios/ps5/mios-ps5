@@ -47,7 +47,7 @@ On the PS5, booted from the stick:
 
 Internal (image build and units):
   image-build <rpm-dir>  stage-1-init  stage1-build <out>  warm-reboot-load
-  clock-sync  gaming-session [--nested]  wifi-firmware-check pre|post
+  clock-sync  gaming-session [--nested]  wifi-firmware-check pre|post  wifi-firmware-hardware
   tailnet-cleanup
 
 Options: -y/--yes skips the ERASE confirmation.
@@ -540,29 +540,98 @@ kernel_has_module() {
         grep -qE "/(${m}|${m//_/-})\.ko\$" "$dir/modules.builtin" 2>/dev/null
 }
 
-# Read-only admission around the upstream ps5-platform staging service.
-# Its ExecStart may recover an unbound early-loaded driver; never reproduce
-# that behavior in these checks or report a functioning radio from file presence.
+# IW620 PCI identity from the PS5 loader's WLAN documentation and driver.
+# Do not run NXP-specific staging/recovery on a different PS5 WLAN device.
+wifi_iw620_present() {
+    local sys="$1" d vendor device seen=0 bad=0
+    [ -d "$sys" ] || { log "PCI inventory unavailable"; return 255; }
+    for d in "$sys"/*; do
+        [ -d "$d" ] || continue
+        seen=1
+        if ! vendor="$(cat "$d/vendor" 2>/dev/null)" ||
+           ! device="$(cat "$d/device" 2>/dev/null)" ||
+           [[ ! "$vendor" =~ ^0x[[:xdigit:]]{4}$ || ! "$device" =~ ^0x[[:xdigit:]]{4}$ ]]; then
+            bad=1
+            continue
+        fi
+        if [ "$vendor" = 0x1b4b ] && [ "$device" = 0x2b56 ]; then return 0; fi
+    done
+    if [ "$seen" -eq 0 ] || [ "$bad" -eq 1 ]; then
+        log "PCI inventory incomplete; cannot determine IW620 applicability"
+        return 255
+    fi
+    log "IW620 PCI device absent; skip NXP-specific boot stage"
+    return 1
+}
+
+# Return 1 only for an absent mount; a mounted but unexpected filesystem or
+# device is a failure. Never read the directory uncovered beneath the mount.
+wifi_loader_mount() {
+    local loader="$1" expected="$2" fstype source extra actual wanted
+    mountpoint -q -- "$loader" || return 1
+    read -r fstype source extra < <(findmnt -rn -M "$loader" -o FSTYPE,SOURCE) || return 2
+    [ "$fstype" = vfat ] && [ -z "$extra" ] || return 2
+    actual="$(readlink -e -- "$source")" && wanted="$(readlink -e -- "$expected")" || return 2
+    [ "$actual" = "$wanted" ] || return 2
+}
+
+# Stage only the console-owned mounted FAT payload. Install a new file with
+# the package's 0644 mode and normal system label, but never replace a stage.
+# A same-directory hard link is atomic and fails if another writer won.
+wifi_stage_missing() (
+    local source="$1" staged="$2" temp created=0
+    install -d -- "$(dirname "$staged")" || die "cannot create Wi-Fi firmware directory"
+    temp="$(mktemp "$(dirname "$staged")/.mios-wifi.XXXXXXXX")" || die "cannot create Wi-Fi firmware temporary file"
+    cleanup() {
+        if [ "$created" -eq 1 ] && [ "$temp" -ef "$staged" ]; then rm -f -- "$staged"; fi
+        rm -f -- "$temp"
+    }
+    trap cleanup EXIT
+    install -m 0644 -- "$source" "$temp" || die "cannot stage loader Wi-Fi firmware"
+    cmp -s -- "$source" "$temp" || die "loader Wi-Fi firmware copy verification failed"
+    if ln -T -- "$temp" "$staged"; then
+        created=1
+        if command -v restorecon >/dev/null; then
+            restorecon -- "$staged" || die "cannot label staged Wi-Fi firmware"
+        fi
+    fi
+    [ -f "$staged" ] && [ ! -L "$staged" ] && cmp -s -- "$source" "$staged" ||
+        die "Wi-Fi stage changed concurrently; preserve existing bytes"
+    created=0
+)
+
+# Firmware admission, not radio readiness. The original package's ExecStart
+# checks whether DST exists before searching /efi, /boot/efi and /boot; after
+# pre-admission DST is present so it cannot consume an uncovered directory.
+# Preserve its original boot-only module recovery; do not trigger it on a late
+# hotplug or perform any module operation in the MiOS helper.
 wifi_firmware_check() {
-    local phase="$1" loader="$2" dst="$3" fw="$4" path_param="$5" source staged
+    local phase="$1" loader="$2" dst="$3" fw="$4" path_param="$5" expected="$6" source= staged rc
     case "$phase" in pre|post) ;; *) die "invalid firmware check phase: $phase" ;; esac
     [[ "$fw" =~ ^nxp/[A-Za-z0-9._-]+\.bin$ ]] || die "unsafe PS5 firmware path"
-    mountpoint -q -- "$loader" || die "PS5 loader partition is not mounted at $loader"
-    source="$loader/lib/$fw"
-    staged="$dst/$fw"
-    if [ -e "$source" ] || [ -L "$source" ]; then
-        [ -f "$source" ] && [ -s "$source" ] && [ ! -L "$source" ] ||
-            die "invalid loader-owned Wi-Fi firmware at $source"
+    if wifi_loader_mount "$loader" "$expected"; then
+        source="$loader/lib/$fw"
+        if [ -e "$source" ] || [ -L "$source" ]; then
+            [ -f "$source" ] && [ -s "$source" ] && [ ! -L "$source" ] ||
+                die "invalid loader-owned Wi-Fi firmware at $source"
+        fi
+    else
+        rc=$?
+        [ "$rc" -eq 1 ] || die "unexpected device or filesystem mounted at $loader"
+        log "PS5 loader partition unavailable; use only a valid previous stage"
     fi
+    staged="$dst/$fw"
     if [ -e "$staged" ] || [ -L "$staged" ]; then
         [ -f "$staged" ] && [ -s "$staged" ] && [ ! -L "$staged" ] ||
             die "invalid previously staged Wi-Fi firmware at $staged"
-        if [ -f "$source" ]; then
+        if [ -n "$source" ] && [ -f "$source" ]; then
             cmp -s -- "$source" "$staged" ||
                 die "loader and staged Wi-Fi firmware differ; preserve both for operator review"
         fi
-    elif [ "$phase" = post ] || [ ! -f "$source" ]; then
-        die "missing Wi-Fi firmware: expected console loader payload at $source and stage at $staged"
+    elif [ "$phase" = pre ] && [ -n "$source" ] && [ -f "$source" ]; then
+        wifi_stage_missing "$source" "$staged"
+    else
+        die "missing Wi-Fi firmware: expected console loader payload on $loader or valid previous stage at $staged"
     fi
     if [ "$phase" = post ] && [ -n "$path_param" ]; then
         [ -r "$path_param" ] && [ "$(cat "$path_param")" = "$dst" ] ||
@@ -573,11 +642,12 @@ wifi_firmware_check() {
 
 wifi_firmware_admission() {
     local dst=/lib/firmware path_param=
+    wifi_iw620_present /sys/bus/pci/devices || die "IW620 hardware admission did not pass"
     if [ -f /run/ostree-booted ]; then
         dst=/etc/firmware
         path_param=/sys/module/firmware_class/parameters/path
     fi
-    wifi_firmware_check "$1" /boot/efi "$dst" "$WIFI_FW" "$path_param"
+    wifi_firmware_check "$1" /boot/efi "$dst" "$WIFI_FW" "$path_param" "/dev/disk/by-partlabel/$FAT_PARTLABEL"
 }
 
 # Units of the stock-loader boot. Adapted from psboot-dev/images PR #18
@@ -605,15 +675,16 @@ Options=umask=0077,shortname=winnt,nofail
 [Install]
 WantedBy=local-fs.target
 EOF
-    # After= alone cannot request a disabled or delayed mount. Require the
-    # loader partition in the same transaction and fail visibly if the payload
-    # is missing; keep the upstream module recovery behavior at boot unchanged.
+    # Request the optional mount in the same boot transaction, with the
+    # existing device wait timeout. Keep valid previous stages without a stick.
+    # Never auto-trigger the upstream stage on a later mount event.
     put "$s/ps5-stage-firmware.service.d/10-mios-ps5-admission.conf" 0644 <<'EOF'
 [Unit]
-RequiresMountsFor=/boot/efi
+Wants=boot-efi.mount
 After=boot-efi.mount
 
 [Service]
+ExecCondition=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-hardware
 ExecStartPre=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-check pre
 ExecStartPost=/usr/libexec/mios/ps5/mios-ps5 wifi-firmware-check post
 EOF
@@ -1386,6 +1457,7 @@ case "$cmd" in
     warm-reboot-load) warm_reboot_load ;;
     clock-sync) clock_sync ;;
     wifi-firmware-check) [ "${#args[@]}" -eq 1 ] || usage; wifi_firmware_admission "${args[0]}" ;;
+    wifi-firmware-hardware) [ "${#args[@]}" -eq 0 ] || usage; wifi_iw620_present /sys/bus/pci/devices ;;
     gaming-session) gaming_session "${args[@]}" ;;
     *) usage ;;
 esac

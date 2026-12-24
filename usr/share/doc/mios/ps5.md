@@ -19,14 +19,21 @@ The stock loader reads a FAT32 partition on a USB stick and starts
 dumps the Wi-Fi firmware to `<FAT>/lib/nxp/pcieuartiw620_combo_v1.bin`, which
 `ps5-stage-firmware.service` copies to `/etc/firmware`.
 
-MiOS requires the loader partition to mount before the upstream firmware stage.
-Read-only pre/post admission checks reject an absent or empty payload, a failed
-copy, a wrong firmware search path, or conflicting loader/staged bytes without
-overwriting either. A previously staged nonempty firmware file is retained when
-the loader payload is absent. These checks do not unload or reload modules and
-do not prove WLAN or access-point readiness. The upstream boot service retains
-its own recovery behavior; do not restart it casually on a live desktop.
+On IW620 hardware (PCI 1b4b:2b56), MiOS requests the optional loader partition
+in the same boot transaction and waits for the existing bounded device timeout.
+A valid previously staged file permits boot without the stick; an uncovered
+mount directory is never a firmware source. If no prior stage exists, the
+admission helper stages the console-owned payload only from the expected
+mounted FAT device, using an atomic no-overwrite copy and normal file labeling.
+Missing, empty or conflicting bytes and an incorrect firmware search path fail
+visibly. Other WLAN hardware skips NXP-specific staging.
 
+Admission does not unload or reload modules and does not prove WLAN or
+access-point readiness. The upstream boot service retains its own recovery
+behavior. A stick inserted after the bounded boot attempt is mounted normally
+but never auto-triggers module recovery. If admission failed, plan a controlled
+maintenance boot with the loader present; do not restart the upstream service
+casually on a live desktop.
 
 - `bzImage` is the image's own PS5 kernel (NVMe built in).
 - `initrd.img` is **stage-1** (`/usr/lib/ps5-boot/stage1.img`, busybox + kexec).
