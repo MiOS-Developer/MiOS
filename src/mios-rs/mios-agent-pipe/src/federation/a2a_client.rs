@@ -282,10 +282,10 @@ async fn tailnet_candidates(app: &App, own_port: u16) -> Vec<String> {
 async fn load_peers(app: &App, own_port: u16) -> Vec<Value> {
     let mut by_id = Map::new();
     for path in &app.part::<Settings>().a2a_peer_registry_paths {
-        let Ok(text) = tokio::fs::read(path).await else {
+        let Ok(text) = tokio::fs::read_to_string(path).await else {
             continue;
         };
-        let Ok(file) = serde_json::from_slice::<Value>(&text) else {
+        let Ok(file) = py::loads(&text) else {
             continue;
         };
         for peer in file["peers"].as_array().into_iter().flatten() {
@@ -318,8 +318,11 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     if id.is_empty() {
         return;
     }
-    let url = py::str_or_empty(either(&cfg["url"], &cfg["base_url"]));
-    let url = url.trim_end_matches('/');
+    let url = either(&cfg["url"], &cfg["base_url"]);
+    if py::truthy(url) && !url.is_string() {
+        return warning!("a2a client: the url of {id} is not text, peer left out");
+    }
+    let url = url.as_str().unwrap_or_default().trim_end_matches('/');
     let headers = Some(cfg["headers"].clone())
         .filter(py::truthy)
         .unwrap_or_else(|| json!({}));
@@ -818,10 +821,14 @@ mod tests {
                 {"id": "nokey", "url": format!("{at}/one"), "headers": {"X-Key": "k ${UNSET}"}},
                 {"id": "nohead", "url": format!("{at}/one"), "headers": ["X-Key"]},
                 {"id": "nourl"},
+                {"id": "notext", "url": 5, "base_url": at},
                 {"url": "x"},
                 3,
+                "NaN",
             ]})
-            .to_string(),
+            .to_string()
+            // Python reads this too, and so must not lose the file here.
+            .replace("\"NaN\"", "NaN"),
         ]
     }
 
