@@ -372,10 +372,11 @@ fn run_attached(command: &mut Command, limit: Duration) -> Outcome<i32> {
         .unwrap_or_else(|| -status.signal().unwrap_or(0)))
 }
 
-fn enforce_signature_policy() -> Outcome<()> {
-    let state = std::env::var_os("MIOS_SIGPOLICY_STATE_DIR");
-    let state = state.map_or_else(|| PathBuf::from("/var/lib/mios"), PathBuf::from);
-    let bootc = std::env::var("MIOS_SIGPOLICY_BOOTC").unwrap_or_else(|_| "bootc".into());
+fn enforce_signature_policy(
+    settings: impl FnOnce() -> Settings,
+    bootc: &str,
+    state: &Path,
+) -> Outcome<()> {
     let sentinel = state.join(".sigpolicy-enforce-firstboot-done");
     if sentinel.try_exists()? {
         say(&format!(
@@ -384,11 +385,11 @@ fn enforce_signature_policy() -> Outcome<()> {
         ));
         return Ok(());
     }
-    if !enforcement_requested(&Settings::load())? {
+    if !enforcement_requested(&settings())? {
         say("[security.sigstore] does not request on-disk enforcement: nothing to do");
         return Ok(());
     }
-    let (transport, reference) = booted_image(&bootc)?;
+    let (transport, reference) = booted_image(bootc)?;
     say(&format!(
         "Bootstrapping signature-policy enforcement on {transport}:{reference}"
     ));
@@ -402,19 +403,31 @@ fn enforce_signature_policy() -> Outcome<()> {
         ));
         return Ok(());
     }
-    std::fs::create_dir_all(&state)?;
+    std::fs::create_dir_all(state)?;
     std::fs::File::create(&sentinel)?;
     say("Signature-policy enforcement bootstrapped (sentinel written).");
     Ok(())
 }
 
-fn sigpolicy_firstboot(_: &[String]) -> i32 {
-    if let Err(error) = enforce_signature_policy() {
+/// Always 0: a host that cannot switch still boots.
+fn bootstrap_signature_policy(
+    settings: impl FnOnce() -> Settings,
+    bootc: &str,
+    state: &Path,
+) -> i32 {
+    if let Err(error) = enforce_signature_policy(settings, bootc, state) {
         say(&format!(
             "WARN: signature-policy bootstrap incomplete: {error}; sentinel NOT written."
         ));
     }
     0
+}
+
+fn sigpolicy_firstboot(_: &[String]) -> i32 {
+    let state = std::env::var_os("MIOS_SIGPOLICY_STATE_DIR");
+    let state = state.map_or_else(|| PathBuf::from("/var/lib/mios"), PathBuf::from);
+    let bootc = std::env::var("MIOS_SIGPOLICY_BOOTC").unwrap_or_else(|_| "bootc".into());
+    bootstrap_signature_policy(Settings::load, &bootc, &state)
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -963,5 +976,64 @@ mod tests {
             assert_eq!(got, want, "{size:?} to width {width}");
         }
         assert!(grid((400, 300), 0, 100, 3200).is_err());
+    }
+
+    #[test]
+    fn from_test_task_2140_bootstrap_disk_signature_policy_py() {
+        const BOOTED: &str = r#"{"status":{"booted":{"image":{"image":{"image":"registry.test/mios:latest","transport":"registry"}}}}}"#;
+        const SWITCH: &str =
+            "switch --enforce-container-sigpolicy --transport registry registry.test/mios:latest\n";
+        let run_once = |folder: &Path, policy: &str, status: &str, code: i32| {
+            let bootc = folder.join("bootc").display().to_string();
+            let calls = folder.join("calls");
+            let stub = format!(
+                "#!/bin/sh\necho \"$@\" >>'{}'\n[ \"$1\" = status ] && {{ echo '{status}'; exit 0; }}\nexit {code}\n",
+                calls.display()
+            );
+            // Another process writes it: a descriptor open here could leak into a parallel test's child and make it busy.
+            let write = ["sh", "-c", "cat >\"$0\" && chmod 755 \"$0\"", &bootc];
+            let written = run(&write, Some(stub.as_bytes()), None).unwrap();
+            assert_eq!(written.code, 0);
+            let state = folder.join("state");
+            let policy = format!("[security.sigstore]\n{policy}");
+            let done = bootstrap_signature_policy(|| settings("", &policy), &bootc, &state);
+            (
+                done,
+                std::fs::read_to_string(calls).unwrap_or_default(),
+                state.join(".sigpolicy-enforce-firstboot-done").exists(),
+            )
+        };
+        let switched = format!("status --json\n{SWITCH}");
+        for (policy, status, code, calls, sentinel) in [
+            (
+                "policy_mode = 'insecureAcceptAnything'",
+                BOOTED,
+                0,
+                "",
+                false,
+            ),
+            ("policy_mode = 'sigstoreSigned'", BOOTED, 0, &switched, true),
+            ("enforce_on_disk = true", BOOTED, 0, &switched, true),
+            ("enforce_on_disk = true", BOOTED, 1, &switched, false),
+            ("enforce_on_disk = true", "{}", 0, "status --json\n", false),
+            ("enforce_on_disk = 'yes'", BOOTED, 0, "", false),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let expected = (0, calls.to_owned(), sentinel);
+            let found = run_once(folder.path(), policy, status, code);
+            assert_eq!(found, expected, "{policy} {status} {code}");
+            if sentinel {
+                let again = run_once(folder.path(), policy, status, code);
+                assert_eq!(again, expected, "a second boot switches nothing");
+            }
+        }
+    }
+
+    fn settings(trusted: &str, merged: &str) -> Settings {
+        let table = |text: &str| toml::Value::Table(text.parse().unwrap());
+        Settings {
+            merged: table(merged),
+            trusted: table(trusted),
+        }
     }
 }

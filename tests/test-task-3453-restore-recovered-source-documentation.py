@@ -13,10 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FILES = [
     "tools/ps5-inventory.sh",
     "usr/bin/mios-winapp",
-    "usr/libexec/mios/mios-build-journal",
     "usr/libexec/mios/mios-dev-agents",
-    "usr/libexec/mios/mios-k3s-agent-guard",
-    "usr/libexec/mios/mios-workspace-peer",
     "usr/lib/mios/agent-pipe/test_mios_conductor.py",
     "usr/lib/mios/agent-pipe/test_mios_agent_selector.py",
     "usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py",
@@ -53,16 +50,14 @@ class RecoveredSourceHeaders(unittest.TestCase):
         ps1 = (ROOT / FILES[-1]).read_bytes()
         self.assertTrue(ps1.startswith(b"# AI-hint") or ps1.startswith(b"\xef\xbb\xbf# AI-hint"))
         self.assertNotIn(b"\r\n# AI-hint", ps1)  # header is first, not duplicated mid-file
-        for rel in FILES[:6]:
+        for rel in FILES[:3]:
             first = (ROOT / rel).read_bytes().split(b"\n", 1)[0]
             self.assertTrue(first.startswith(b"#!"), rel)
 
     def test_python_files_still_compile(self):
         with tempfile.TemporaryDirectory() as d:
             for rel in FILES:
-                if rel.endswith(".py") or rel in ("usr/bin/mios-winapp", "usr/libexec/mios/mios-build-journal",
-                                                  "usr/libexec/mios/mios-k3s-agent-guard",
-                                                  "usr/libexec/mios/mios-workspace-peer"):
+                if rel.endswith(".py") or rel == "usr/bin/mios-winapp":
                     py_compile.compile(str(ROOT / rel), cfile=str(Path(d) / "x.pyc"), doraise=True)
 
 

@@ -1177,4 +1177,52 @@ mod tests {
         call("delete tenant-a", 0);
         call("delete tenant-a", 1);
     }
+
+    #[test]
+    fn from_test_user_cephfs_sh() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = state.path();
+        for (line, code) in [
+            ("--help", 0),
+            ("status", 0),
+            ("provision alice --uid 1001 --quota 50GiB", 0),
+            ("provision root", 1),
+            ("provision daemon_user --uid 999", 1),
+            ("verify-key alice", 0),
+            ("verify-key daemon_user", 1),
+            ("snapshot alice --name snap-alice-test-1", 0),
+            ("replicate alice", 0),
+            ("list --json", 0),
+            ("status --json", 0),
+        ] {
+            assert_eq!(call(dir, line), code, "{line}");
+        }
+        for (user, uid) in [("root", None), ("daemon_user", Some(999))] {
+            let error = identity(user, uid, None).unwrap_err().to_string();
+            assert!(error.contains("Tenant isolation violation"), "{error}");
+        }
+        let options = Options::from([
+            ("--mock", String::new()),
+            ("--state-dir", dir.display().to_string()),
+        ]);
+        let manager = Manager::new(&options).unwrap();
+        let [alice] = &manager.list(None)[..] else {
+            panic!("only alice is provisioned")
+        };
+        assert_eq!(alice.get("user"), Some(&text("alice")));
+        assert_eq!(rows(alice, "snapshots"), [text("snap-alice-test-1")]);
+        let sent = rows(alice, "replications");
+        let targets: Vec<_> = sent.iter().map(|rep| field(rep, "target")).collect();
+        assert_eq!(targets, manager.peers());
+        assert!(!sent.is_empty());
+        assert!(sent
+            .iter()
+            .all(|rep| field(rep, "snapshot") == "snap-alice-test-1"));
+    }
+
+    fn call(state: &Path, line: &str) -> i32 {
+        let mut args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        args.extend(["--mock".into(), format!("--state-dir={}", state.display())]);
+        main(&args)
+    }
 }

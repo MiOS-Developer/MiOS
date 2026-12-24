@@ -39,6 +39,9 @@ public class PortalLayoutInvariantsTest {
         assertTrue(cold.contains("if (resumed && !isDestroyed()) activateLauncher();"));
         assertFalse(cold.contains("reloadCatalogAndViews();"));
         assertFalse(cold.contains("scheduleBackdropCapture("));
+        assertFalse(cold.contains("rebuildDockPinnedApps();"));
+        assertFalse(cold.contains("new LauncherPortalPanel"));
+        assertTrue(src.contains("attachPortalPanel();"));
         int load = src.indexOf("private void reloadCatalogAndViews()");
         String scan = src.substring(load, src.indexOf("private void applyLauncherCatalog", load));
         assertTrue(scan.contains("!firstFrameDrawn"));
@@ -95,7 +98,7 @@ public class PortalLayoutInvariantsTest {
         int pause = src.indexOf("protected void onPause()");
         int next = src.indexOf("protected void onNewIntent", pause);
         assertTrue(src.substring(pause, next).contains("captureScheduled = false;"));
-        assertTrue(src.contains("if (!resumed || tokens == null || tokens.reducedTransparency || captureScheduled)"));
+        assertTrue(src.contains("if (!firstFrameDrawn || !resumed || tokens == null || tokens.reducedTransparency || captureScheduled)"));
         assertTrue(src.contains("Math.max(delayMs, spacing)"));
         assertTrue(src.contains("} finally {") && src.contains("backCanvas.restoreToCount(checkpoint);"));
     }

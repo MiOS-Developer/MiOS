@@ -3229,4 +3229,104 @@ mod tests {
             hold(&daemon.pressure).reason.clear();
         }
     }
+
+    /// A daemon on temporary paths, whose datastore command appends each envelope to `sent`.
+    fn daemon(dir: &Path) -> Daemon {
+        let mut set = Settings::load().unwrap();
+        let command = dir.join("mios-db");
+        let sent = dir.join("sent").display().to_string();
+        fs::write(
+            &command,
+            format!("#!/bin/sh\ncat >> '{sent}'\necho >> '{sent}'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        set.mios_db = command.display().to_string();
+        set.state_dir = dir.join("state");
+        set.nudge_dir = dir.join("scratch");
+        set.launcher = dir.join("broker.sock");
+        set.endpoint = "http://127.0.0.1:9/v1".into();
+        (set.owui_db, set.kanban_db) = (dir.join("none"), dir.join("none"));
+        (set.sessions_dir, set.scratch_dirs) = (dir.join("none"), vec![]);
+        (set.load_ceil, set.gpu_ceil) = (0.0, 0.0);
+        (set.settle_s, set.attempts, set.dedup_s) = (0.0, 1, 600.0);
+        (set.datastore, set.refusal_model) = (true, true);
+        Daemon::new(set, UnixStream::pair().unwrap().1)
+    }
+
+    /// Goes through TASKS, so a task added without the gate fails here. Two are not autonomous work:
+    /// the journal reader only feeds the others, and the endpoint answers a person.
+    #[test]
+    fn every_autonomous_task_is_put_off_under_host_pressure() {
+        let names = [
+            "refusal",
+            "",
+            "",
+            "cron",
+            "classify",
+            "fs_watcher",
+            "suggestions",
+            "satisfaction",
+            "task_collector",
+            "launch_verifier",
+            "index",
+        ];
+        for (task, name) in names.into_iter().enumerate() {
+            if name.is_empty() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let mut daemon = daemon(dir.path());
+            let watched = dir.path().join("watched");
+            daemon.set.watch_dirs = vec![watched.display().to_string()];
+            (daemon.set.load_ceil, daemon.set.pressure_skip) = (0.5, true);
+            *hold(&daemon.pressure) = Pressure {
+                checked: Some(Instant::now() + Duration::from_secs(60)),
+                load: 9.0,
+                gpu: -1.0,
+                reason: "load/core 9.00>0.50".into(),
+            };
+            let reply =
+                obj! {"_SYSTEMD_UNIT": "hermes-agent.service", "MESSAGE": "I cannot do that"};
+            daemon.journal_event(&reply);
+            let daemon = Arc::new(daemon);
+            let before = hold(&daemon.state).clone();
+            let worker = daemon.clone();
+            std::thread::spawn(move || TASKS[task].0(&worker));
+            let end = Instant::now() + Duration::from_secs(10);
+            let deferred = loop {
+                if watched.is_dir() {
+                    let _ = fs::write(watched.join("x"), "x");
+                }
+                let state = hold(&daemon.state).clone();
+                if state.get("pressure").is_some() || Instant::now() > end {
+                    break state;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let marker = deferred
+                .get("pressure")
+                .unwrap_or_else(|| panic!("{name} never asked"));
+            assert_eq!(marker.get("loop"), Some(&name.json()));
+            assert_eq!(marker.get("deferred"), Some(&true.json()));
+            std::thread::sleep(Duration::from_millis(50));
+            let after = hold(&daemon.state).clone();
+            for section in [
+                "classify",
+                "refusal",
+                "cron",
+                "satisfaction",
+                "tasks",
+                "index",
+            ] {
+                assert_eq!(after.get(section), before.get(section), "{name} worked on");
+            }
+            assert_eq!(
+                sent(dir.path()),
+                Vec::<String>::new(),
+                "{name} stored a row"
+            );
+        }
+        assert_eq!(names.len(), TASKS.len());
+    }
 }

@@ -33,6 +33,9 @@ fn sanitize_runtime(cmd: &mut Command) {
         "WINEARCH",
         "STEAM_COMPAT_DATA_PATH",
         "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        // Never inherit a game's unrestricted or unrelated DXVK env override.
+        "DXVK_CONFIG",
+        "DXVK_FRAME_RATE",
     ] {
         cmd.env_remove(key);
     }
@@ -69,6 +72,17 @@ fn env(cfg: &Config, token_file: Option<&Path>) -> (Vec<(String, String)>, Vec<&
         // Keep the Win32 client/swapchain aligned with the compositor-owned pane.
         ("MIOS_WINECAP_FIT_WINDOW".to_owned(), "1".to_owned()),
     ];
+    if cfg.wine.d3d == D3d::Dxvk {
+        // DXVK 2.7.1 (Fedora wine-dxvk) supports both the config and legacy env
+        // limiter. They agree even when an inherited Steam env asks for no cap.
+        // The per-child config override follows dxvk.conf, preserving unrelated
+        // file settings. This limits Present, not the upstream capture stream.
+        set.push((
+            "DXVK_CONFIG".to_owned(),
+            format!("dxgi.maxFrameRate = {}", cfg.wine.max_fps),
+        ));
+        set.push(("DXVK_FRAME_RATE".to_owned(), cfg.wine.max_fps.to_string()));
+    }
     let mut overrides = cfg.wine.dll_overrides.clone();
     if cfg.wine.d3d == D3d::Wined3d {
         // wine-dxvk installs DXVK through alternatives; builtin (wined3d) wins only by override.

@@ -95,6 +95,7 @@ pub mod mios_backup_remote;
 pub mod mios_bench;
 pub mod mios_bench_storage;
 pub mod mios_blade_enroll;
+pub mod mios_bluetooth;
 pub mod mios_boot_chain_verify;
 pub mod mios_cdi_gen;
 pub mod mios_cdp_fetch;
@@ -136,6 +137,7 @@ pub mod mios_handoff;
 pub mod mios_hardware_fallback;
 pub mod mios_hardware_profile;
 pub mod mios_hermes_discord_reactions_patch;
+pub mod mios_ide_native_preflight;
 pub mod mios_ide_ssh;
 pub mod mios_ingest;
 pub mod mios_install_provenance;
@@ -170,6 +172,7 @@ pub mod mios_node_wire;
 pub mod mios_numa_alloc;
 pub mod mios_os_control;
 pub mod mios_os_recipe;
+pub mod mios_osk_focus;
 pub mod mios_owui_accounts;
 pub mod mios_owui_apply_knowledge;
 pub mod mios_owui_apply_system_prompt;
@@ -400,6 +403,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_bench::TOOLS,
     mios_bench_storage::TOOLS,
     mios_blade_enroll::TOOLS,
+    mios_bluetooth::TOOLS,
     mios_boot_chain_verify::TOOLS,
     mios_cdi_gen::TOOLS,
     mios_cdp_fetch::TOOLS,
@@ -441,6 +445,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_hardware_fallback::TOOLS,
     mios_hardware_profile::TOOLS,
     mios_hermes_discord_reactions_patch::TOOLS,
+    mios_ide_native_preflight::TOOLS,
     mios_ide_ssh::TOOLS,
     mios_ingest::TOOLS,
     mios_install_provenance::TOOLS,
@@ -475,6 +480,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_numa_alloc::TOOLS,
     mios_os_control::TOOLS,
     mios_os_recipe::TOOLS,
+    mios_osk_focus::TOOLS,
     mios_owui_accounts::TOOLS,
     mios_owui_apply_knowledge::TOOLS,
     mios_owui_apply_system_prompt::TOOLS,

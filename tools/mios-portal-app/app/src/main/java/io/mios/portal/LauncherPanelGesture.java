@@ -1,6 +1,6 @@
 package io.mios.portal;
 
-/** Portal is left of Home: drag right to reveal, or left from inside Portal’s right edge to return.
+/** Portal is left of Home: drag right to reveal, or left from inside Portal's right edge to return.
  * Android system-edge gutters and the central document are left to their normal gestures. */
 final class LauncherPanelGesture {
     private LauncherPanelGesture() {}

@@ -125,7 +125,10 @@ QS.PanelWindow {
     }
     onRowLeftChanged: updateRowPosition()
     onMenuHoveredChanged: updateRowPosition()
-    Component.onCompleted: updateRowPosition()
+    Component.onCompleted: {
+        updateRowPosition()
+        if (visible) { keysBackLooks = 0; giveKeysBack.restart() }
+    }
     Behavior on shownLeft { NumberAnimation { duration: menus.tab.reveal_ms !== undefined ? menus.tab.reveal_ms : 450; easing.type: Easing.OutCubic } }
     Connections {
         target: Hyprland
@@ -148,25 +151,41 @@ QS.PanelWindow {
     }
     onVisibleChanged: {
         if (!visible && reveal && reveal.menuHovered) Qt.callLater(() => { if (!menus.visible && menus.reveal) menus.reveal.menuHovered = false })
-        if (visible) giveKeysBack.restart()
+        if (visible) { keysBackLooks = 0; giveKeysBack.restart() }
     }
     // Hyprland focuses a layer surface with any keyboard interactivity when it maps, so each time the bar came back (a new
     // app, leaving fullscreen) it took the keyboard from the app, and controller keys reached nothing until a click (PS5,
     // 2026-12-21). With no dropdown open, the keyboard goes straight back to the active window once the bar has mapped --
     // only when that window is on the focused monitor's active workspace: on an empty workspace the bar can still name
     // the last app, and focusing it switched back to its workspace (PS5 retest, 3 of 3).
+    // The window is the one the bar names (the foreign-toplevel active window), not Hyprland.activeToplevel: Quickshell
+    // sets that only on Hyprland's next activewindowv2 event, so after a shell (re)start over a focused window it stays
+    // null, the hand-back gave up, and the app kept no keyboard: the on-screen keyboard did not come back over its text
+    // field until the window was focused again (PS5, Dec 22: Alacritty and a GTK field). It vetoes only when known. The
+    // startup refresh fills the monitor and workspaces a moment later, so the hand-back looks again until they arrive.
+    property int keysBackLooks: 0
     Timer {
         id: giveKeysBack
         interval: 150
         onTriggered: {
             const a = DockLamp.normAddress(menus.appAddress)
-            if (!menus.visible || menus.openMenu >= 0 || !a) return
-            const t = Hyprland.activeToplevel
+            if (!menus.visible || menus.openMenu >= 0) return
+            const list = Hyprland.toplevels ? Hyprland.toplevels.values : []
+            const t = list.find(x => x && x.wayland === menus.top) || null
             const mon = Hyprland.focusedMonitor
-            const ws = mon && mon.activeWorkspace ? mon.activeWorkspace.id : null
+            // By name: a workspace Quickshell creates from a client or monitor reply has its name at once, its id only
+            // after the workspace refresh, and two such workspaces must not compare equal meanwhile.
+            const ws = mon && mon.activeWorkspace && mon.activeWorkspace.name ? String(mon.activeWorkspace.name) : null
             const o = t && t.lastIpcObject ? t.lastIpcObject : null
-            const tws = t && t.workspace ? t.workspace.id : (o && o.workspace ? o.workspace.id : undefined)
-            if (!t || DockLamp.normAddress(DockLamp.addressOf(t)) !== a || ws === null || tws !== ws) return
+            const tws = t && t.workspace && t.workspace.name ? String(t.workspace.name)
+                      : (o && o.workspace && o.workspace.name ? String(o.workspace.name) : undefined)
+            if (!a || !t || ws === null || tws === undefined) {
+                if (++menus.keysBackLooks < 20) restart()   // Hyprland's state has not arrived yet (3 s at most)
+                return
+            }
+            const h = Hyprland.activeToplevel
+            if (h && DockLamp.normAddress(DockLamp.addressOf(h)) !== a) return
+            if (DockLamp.normAddress(DockLamp.addressOf(t)) !== a || tws !== ws) return
             Hyprland.dispatch("hl.dsp.focus({window = \"address:" + a + "\"})")
         }
     }
