@@ -943,8 +943,8 @@ nav = [
 { id = "logs", label = "Logs", group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
 { id = "accounts", label = "Accounts", group = "System", cockpit = "/users" },
 { id = "updates", label = "Updates", group = "System", cockpit = "/updates" },
-{ id = "terminals", label = "Terminal", group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
-{ id = "files", label = "Files & Forge", group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+{ id = "terminals", label = "Terminal", group = "Tools", icon = "utilities-terminal", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+{ id = "files", label = "Files & Forge", group = "Tools", icon = "folder-remote-symbolic", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
 { id = "desktops", label = "Remote desktops", group = "Tools", services = ["guacamole_web"] },
 { id = "apps", label = "Apps", group = "Tools" },
 { id = "models", label = "AI models", group = "Tools", services = ["hermes_dashboard"] },
@@ -1070,7 +1070,7 @@ endpoints = [
 { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
 { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
 { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
-{ name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
+{ name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 [mcp.tmux]
 helper_prompt = "MiOS> "
@@ -5329,10 +5329,10 @@ tool_backend = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
 tool_backend_model = "granite4.1:8b"
 ingress_key = ""
 [agent_pipe.planes]
-routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_grammar", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
+routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
 dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "council", "mios_council_diversity", "mios_dag_exec", "mios_batch", "mios_sched", "mios_priority_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_drain_handler", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "reactive_loop", "mios_worker_tools", "mios_subagent_sandbox"]
 memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "context_compactor", "mios_ctxpack", "mios_kv_compact", "mios_kvfork", "mios_kvgc", "mios_shm_kv", "mios_cold_evict", "mios_evict", "mios_temporal_decay", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
-tools = ["mios_mcp", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
+tools = ["mios_mcp", "mios_mcp_manifest", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
 transport = ["server", "sse_streamer", "mios_sse", "mios_httpx", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_delegation", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "multimodal_ws", "mios_surface", "mios_pipe"]
 runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "overlay_workspace", "pss_regulator", "run_tests"]
 [agent_pipe.quality]
@@ -6205,6 +6205,7 @@ screenshot_quality = 60
 enabled = true
 palette = ["cursor", "ansi_12_bright_blue", "accent"]
 bloom_px = 0
+shadow_alpha_pct = 28
 paused_alpha_pct = 45
 [nanokvm.ai_mode.terminal]
 enabled = true
@@ -6860,7 +6861,7 @@ edge_pass = 1.0
 edge_pass_width = 8
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
-exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection"
+exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"
 live_resample = true
 [desktop.hyprland.hyprglass.config.layers.popups]
 enabled = true
@@ -8333,7 +8334,7 @@ pkgs = ["fedora-workstation-repositories", "dnf-plugins-core", "dnf5-plugins"]
 [packages.base]
 enable = true
 requires_sections = ["mcp"]
-pkgs = ["policycoreutils-python-utils", "selinux-policy-targeted", "firewalld", "audit", "fapolicyd", "usbguard", "python3.13", "python3-rich", "python3-textual", "python3-psutil", "man-db"]
+pkgs = ["policycoreutils-python-utils", "selinux-policy-targeted", "firewalld", "audit", "fapolicyd", "usbguard", "python3.13", "python3-rich", "python3-textual", "python3-psutil", "python3-rpm", "python3-pillow", "man-db"]
 [packages.mcp]
 enable = true
 requires_sections = ["agent_cli"]
@@ -13358,6 +13359,11 @@ function frameHref(portal        , page        , here                           
   return portal + routeHref("", page);
 }
 
+function peerDesktopHref(link        , here                                        , suffix        )         {
+  const m = /^(https:\/\/[A-Za-z0-9.-]+\/)#\/@[A-Za-z0-9-]+\/desktops$/.exec(link);
+  return m && frameHref(m[1], "desktops", here, suffix) ? m[1] + "portal/desktop?own=1" : "";
+}
+
 function portalJoinHref(ssot      , suffix        , here                                    , live                        )         {
   const tail = bareDns(suffix).toLowerCase();
   const svc = ssot.services;
@@ -13764,6 +13770,14 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-toast{position:fixed;left:50%;bottom:calc(var(--mh-sp-9) + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;opacity:0;pointer-events:none;
 background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:var(--mh-sp-5) var(--mh-sp-9);font-size:var(--mh-fs-md);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-toast.open{opacity:1}
+/* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
+   padding is the safe area, which app.ts also tells the frame. */
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
+.mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
+.mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
+.mh-over-bar p{flex:1;min-width:0;margin:0}
+.mh-over[data-ready] .mh-over-bar{display:none}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:var(--mh-fs-sm);margin-top:var(--mh-sp-10)}
 .mh-file{flex:1;padding-left:var(--mh-sp-5)}
@@ -14397,28 +14411,26 @@ function renderTerminals(view      )         {
     renderSection("Sessions on all machines", nodes, "tmux-os sessions the global selector lists on each machine; attach from that machine's web terminal or SSH.");
 }
 
-function desktopHost(h         , open         )         {
-  return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
-    '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
-    '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
+function desktopHost(h         )         {
+  return '<div class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '">' +
+    "<h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    (h.online ? '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">Loading desktop...</p></div>' :
+      '<p class="mh-empty" data-state="off">Offline</p>') + "</div>";
 }
 
-function renderDesktops(view      )         {
+function renderDesktops(view      , selected = "")         {
   if (!view.ready) return renderState("loading", "Loading desktops...");
   const d = view.desktops;
+  const hosts = selected ? d.hosts.filter((h) => h.name === findHost(view, selected)?.name) : d.hosts;
   const sys = d.systems.length || d.nested.length
     ? '<div class="mh-grid">' + d.systems.map((s) => '<div class="mh-card' + (s.ready ? "" : " off") + '"><h3>' + dot(s.ready ? "ok" : "muted") + '<span class="mh-t">' + esc(s.label) + "</span></h3>" +
         '<div class="mh-meta">' + (s.remote ? badge("remote") : badge("local")) + (s.operator ? badge("operator") : "") + "</div>" + (s.error ? '<div class="mh-warning">' + esc(s.error) + "</div>" : "") + "</div>").join("") +
       d.nested.map((n) => '<div class="mh-card"><h3>' + dot("ok") + '<span class="mh-t">' + esc(n.seat) + "</span>" + badge(n.user) + "</h3>" + kv("Target", n.target) + kv("Sessions", n.sessions.map((s) => s.name).join(", ")) + "</div>").join("") + "</div>"
     : renderState("empty", "No desktop session is listed on this machine.");
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
-  return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
-    "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) +
-    (view.join ? renderSection("Join from another device", renderJoin(view.join),
-      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
-    placed(view, "desktops", "Desktop gateway");
+  return note + renderSection("Open a desktop", '<div class="mh-grid wide">' + hosts.map(desktopHost).join("") + "</div>",
+    "Open your desktop in the browser. Other machines may ask you to sign in on their own Portal.") +
+    '<details><summary>Session details</summary>' + renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway") + "</details>";
 }
 
 function renderJoin(join        )         {
@@ -14444,6 +14456,32 @@ function renderDesktopOptions(options                 , state        , detail   
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+function renderDesktopLaunch(options                 , state        , detail        , ide           )         {
+  if (state !== "ok") return '<p class="mh-empty">' + esc(detail || state) + "</p>";
+  if (options.length && options.every((o) => o.id.startsWith("nanokvm:"))) return renderDesktopOptions(options, state, detail);
+  const primary = options.filter((o) => !o.warning && (o.id === "mios:guacamole-browser" || o.id === "windows:guacamole-browser"))
+    .flatMap((o) => o.actions.filter((a) => a.kind === "browser" &&
+      (/^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/.test(a.href) ||
+       (a.label === "Open on host Portal" && /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(a.href)))));
+  const chosen = primary.length === 1 ? primary[0] : null;
+  const candidates = new Set(primary);
+  const seen = new Set        ();
+  const other = options.map((o) => ({ ...o, isDefault: false, addresses: [],
+    actions: o.actions.filter((a) => {
+      if (candidates.has(a)) return false;
+      const key = JSON.stringify([o.id, a.kind, a.href, a.file, a.filename]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }) })).filter((o) => o.actions.length > 0);
+  const local = !!chosen && chosen.href.startsWith("/");
+  const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="desktop-over">Open desktop') + "</a></div>" :
+      '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
+  const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
+  return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");
 }
 
 function renderAddresses(addresses                  , codes = true)         {
@@ -14482,12 +14520,13 @@ function renderPeer(view      , place       , frame        )         {
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
   if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
-    return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
+    return place.page === "desktops" ? desktopHost(h)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
         : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);
+  if (place.page === "desktops") return desktopHost(h);
   if (frame) return "";
   return renderState("empty", h.label + " opens in its own tab.", "Its pages can be shown here when both Portals are opened by their tailnet name over https.",
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);
