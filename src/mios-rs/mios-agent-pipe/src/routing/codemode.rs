@@ -54,6 +54,7 @@ mod tests {
         for off in [
             json!({}),
             json!(null),
+            json!({"enable": false}),
             json!({"enable": "false"}),
             json!({"enable": 0}),
         ] {
