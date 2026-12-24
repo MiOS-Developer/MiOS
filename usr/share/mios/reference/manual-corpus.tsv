@@ -23124,9 +23124,11 @@ tools/check-registrations.py			4	42	423fe169446d	STAY	ai-header		0				0
 tools/check-registrations.py			14	98	8cdee261c683	MIGRATE	narrative-rationale		0				0
 tools/check-registrations.py			1	11	db58017abf2d	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	02334118ba5d	STAY	local-scoped		0				0
+tools/check-release-readiness.py			2	21	11ac6d434d58	STAY	local-scoped		0				0
 tools/check-release-readiness.py			3	21	9ad83fe6e186	STAY	ai-header		0				0
 tools/check-release-readiness.py			2	17	9c4f09865b29	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	aaf1e691e95c	STAY	local-scoped		0				0
+tools/check-release-readiness.py			1	13	b37622c9bd33	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	cf858a628b2a	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	10	faae3aa6a046	STAY	local-scoped		0				0
 tools/check-rollout-preflight.py			3	36	0096cb4682a0	STAY	ai-header		0				0
@@ -27431,6 +27433,7 @@ tools/native/mios-inputd/src/config.rs			2	35	de80f72dba06	STAY	midsize-why		0		
 tools/native/mios-inputd/src/config.rs			1	19	dffd68f4e7c1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	16	e017d3c7bd1c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			2	18	e02d4e850890	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/config.rs			1	16	e056da941960	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	16	e10bcf4c3e0e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	12	e27958ab03c0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	2	e36a198d4fd8	STAY	local-scoped		0				0
@@ -27937,9 +27940,11 @@ tools/native/mios-inputd/src/osk.rs			1	10	fe92330a3368	STAY	local-scoped		0				
 tools/native/mios-inputd/src/router.rs			1	9	04a3180984e1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	17	066c1cc1698a	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	18	0671c4ae1daa	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			3	45	069aa1daa1c7	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			2	27	079225c28138	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	11	095a78ab841f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	17	0abcdd2509ea	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			2	33	0b2aae16a745	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	15	0ba1b78654ec	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	20	0ffe50f58916	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	31	10f6e43cec4a	STAY	midsize-why		0				0
@@ -27961,6 +27966,7 @@ tools/native/mios-inputd/src/router.rs			1	11	22fa043c1031	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	15	25c4760f72d9	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	35	26d529dc25bf	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	17	2713696a6d12	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	13	2723f8a87184	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	55	2757eb6173bd	MIGRATE	midsize-narrative		0				0
 tools/native/mios-inputd/src/router.rs			1	16	27d3a09ffed9	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	12	28450174d62b	STAY	local-scoped		0				0
@@ -27998,8 +28004,10 @@ tools/native/mios-inputd/src/router.rs			1	14	3b0d9cf733b5	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	10	3d5e2e2c28ec	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	11	3dae766ab4d4	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	11	3de5785e075a	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	13	3dfb3cf8b1e3	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	17	3ff35798f5ef	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	4015491afce2	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	7	407e4ea01eeb	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	16	41930567c3c0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	4	41a8578816d1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	53	426887ec6c8f	STAY	midsize-why		0				0
@@ -28031,6 +28039,8 @@ tools/native/mios-inputd/src/router.rs			1	13	5a43cdd7df92	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	25	5ab8e14b7b2e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	5cdd57a3bf7d	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	14	5cf91afed2fb	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	22	5e1053ef9868	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	19	5fec74a34f88	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			5	45	604713afecbb	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	10	61cc769a9a2c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	12	65e109550264	STAY	local-scoped		0				0
@@ -28049,7 +28059,6 @@ tools/native/mios-inputd/src/router.rs			1	13	6df6e4681d87	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	33	6edade5d3500	MIGRATE	fat-inline-narrative	note	0				0
 tools/native/mios-inputd/src/router.rs			2	20	6f865c0ab907	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	19	6f8ac90d18d0	STAY	local-scoped		0				0
-tools/native/mios-inputd/src/router.rs			1	8	704ba0352067	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	19	70efe8590fd9	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	18	721ddb4bab50	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	10	7296e50fa17c	STAY	local-scoped		0				0
@@ -28064,6 +28073,7 @@ tools/native/mios-inputd/src/router.rs			1	12	7bc069ad1403	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	34	7cb7a374eea6	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	17	807b71b8e998	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	28	841683fc4ad6	STAY	midsize-why		0				0
+tools/native/mios-inputd/src/router.rs			1	14	8659d94c4c0d	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	29	869231e27bda	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	10	86979fb39838	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	32	8702ef0a10ce	STAY	midsize-why		0				0
@@ -28082,6 +28092,7 @@ tools/native/mios-inputd/src/router.rs			1	16	8fe15fb1fdf9	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	17	920609861a39	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	22	9224ed6f7a40	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	31	92caea60d8e4	STAY	midsize-why		0				0
+tools/native/mios-inputd/src/router.rs			4	66	92d4780762bb	MIGRATE	narrative-history		0				0
 tools/native/mios-inputd/src/router.rs			1	14	92ec6a963ff7	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	19	93b713b484f0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	32	94c43c4c3ef4	STAY	midsize-why		0				0
@@ -28090,6 +28101,7 @@ tools/native/mios-inputd/src/router.rs			1	15	99368207a7f3	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	13	9e9ab4f69ada	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	a09eed912203	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	a0c05cc05073	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	19	a19ad9af22d0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	a32a4d1cbfeb	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	17	a3723c6b63c1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	a3ba7785d3a0	STAY	local-scoped		0				0
@@ -28122,6 +28134,7 @@ tools/native/mios-inputd/src/router.rs			1	21	be6b895da64b	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	15	bebe3382cc16	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	19	bf8ac9c7686c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	c0b3e65c0fef	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	9	c1ef8b30554e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	c385422bf90f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	22	c5601f2ddd32	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	19	c697be2c6365	STAY	local-scoped		0				0
@@ -28130,7 +28143,9 @@ tools/native/mios-inputd/src/router.rs			1	8	c7e2481f54e3	STAY	local-scoped		0		
 tools/native/mios-inputd/src/router.rs			1	14	c92c8d9bb6db	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	c9d04d4e82f0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	31	ca2eb767d3f0	STAY	ai-header		0				0
+tools/native/mios-inputd/src/router.rs			1	10	cb60e9d8065f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	cde8e2ccbb14	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	7	ce434a230395	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	7	d073b8cc361e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	10	d08e0863f65f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	d11998b91771	STAY	local-scoped		0				0
@@ -28166,6 +28181,7 @@ tools/native/mios-inputd/src/router.rs			1	13	e419f9e86ebf	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	28	e5b4c21198b4	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			2	30	e791e68cc8e0	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	12	e83cf0fa92c1	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	19	e96ebd542cf1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	ea3b335a1fdc	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	16	ea55d8f5b734	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	10	ebb9524ae9bf	STAY	local-scoped		0				0
@@ -51495,6 +51511,7 @@ usr/share/mios/mios.toml			1	10	4cdef0c0e04c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	54	4ce088f67e79	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	7	4ce17ada6d51	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	4ceb38e97254	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			4	70	4cee164c4068	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	37	4cf5dd4694d9	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	58	4d0e6fbf35a5	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	36	4d1229fddb83	STAY	inline-scoped		0				0
