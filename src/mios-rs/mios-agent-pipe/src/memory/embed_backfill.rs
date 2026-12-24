@@ -3,7 +3,7 @@
 use crate::{
     app::App,
     argval, http,
-    kernel::config::env_set,
+    kernel::config::{env_set, merged},
     memory::pg,
     py,
     routing::{toolsearch, verbcatalog},
@@ -219,6 +219,10 @@ impl Lane {
     fn of(app: &App) -> Lane {
         let url = env_set(app, "MIOS_VERB_EMBED_URL").unwrap_or_else(|| {
             let port = env_set(app, "MIOS_PORTS_LLM_LIGHT").unwrap_or_else(|| "8500".into());
+            // `int()` takes spaces around the number; the client below does not.
+            let port = Some(port.trim())
+                .filter(|port| !port.is_empty())
+                .unwrap_or(&port);
             format!("http://localhost:{port}/v1/embeddings")
         });
         Lane {
@@ -315,6 +319,10 @@ pub(super) async fn run_backfill(app: &Arc<App>) -> Result<Map<String, Value>, S
         Some(text) => py::float(&Value::from(text))
             .ok_or("MIOS_EMBED_BACKFILL_BUDGET_S is not a number of seconds")?,
     };
+    // The first setting and the first login read all the files; as in the Python that is not part of the budget.
+    let settings = app.clone();
+    let read = move || (merged(&settings), pg::dsn(&settings).is_ok());
+    let _ = tokio::task::spawn_blocking(read).await;
     let started = Instant::now();
     let mut failures = 0;
 
@@ -639,6 +647,17 @@ mod tests {
         ] {
             let (url, model) = (url.into(), String::new());
             assert_eq!(Lane { url, model }.probe(), probe);
+        }
+    }
+
+    #[test]
+    fn a_port_may_have_spaces_around_it() {
+        for (port, url) in [
+            (" 8501 ", "http://localhost:8501/v1/embeddings"),
+            (" ", "http://localhost: /v1/embeddings"),
+        ] {
+            let app = App::for_test("", &[("MIOS_PORTS_LLM_LIGHT", port)]);
+            assert_eq!(Lane::of(&app).url, url);
         }
     }
 
