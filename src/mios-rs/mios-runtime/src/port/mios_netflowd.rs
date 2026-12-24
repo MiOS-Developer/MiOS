@@ -1,4 +1,4 @@
-// AI-hint: Rebuilds an OCI layout from a block-level delta bundle, and gives the owner's locked login its password at runtime from the login database or from its own console.
+// AI-hint: Rebuilds an OCI layout from a block-level delta bundle whose manifest carries a valid Ed25519 signature, and gives the owner's locked login its password at runtime from the login database or from its own console.
 // AI-related: usr/libexec/mios/mios-oci-delta-service.sh, usr/libexec/mios/build/mios-rechunk, usr/lib/systemd/system/mios-owner-password.service, usr/lib/systemd/system/mios-owner-password-console.service, src/mios-rs/mios-runtime/src/shared/mios_access.rs, usr/share/mios/mios.toml [accounts]
 use crate::{
     shared::{
@@ -10,12 +10,11 @@ use crate::{
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::{ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write},
     os::fd::{AsFd, AsRawFd},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -32,7 +31,7 @@ fn say(text: &str) {
 const BLOCK_SIZE: u64 = 1024 * 1024;
 const DELTA_USAGE: &str = "usage: mios-oci-delta-apply [-h] --key KEY old_dir new_dir in_tar";
 const DELTA_HELP: &str = "
-Apply a block-level delta to an OCI directory
+Apply a signed block-level delta to an OCI directory
 
 positional arguments:
   old_dir     Previous OCI directory
@@ -41,7 +40,7 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-  --key KEY   PEM file with the Ed25519 public key the bundle must be signed with";
+  --key KEY   Ed25519 public key file (PEM) the bundle must be signed with";
 
 #[derive(serde::Deserialize)]
 struct Manifest {
@@ -63,7 +62,7 @@ enum Block {
         sha256: String,
     },
     Data {
-        file: PathBuf,
+        file: String,
         sha256: String,
     },
 }
@@ -91,35 +90,85 @@ fn open(path: &Path) -> Outcome<File> {
     File::open(path).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
-/// The bundle holds files and directories only: a link in it would make this program read a file of the host.
-fn only_files(folder: &Path) -> Outcome<()> {
-    for entry in fs::read_dir(folder)? {
-        let (entry, path) = entry.map(|e| (e.file_type(), e.path()))?;
-        match entry? {
-            kind if kind.is_dir() => only_files(&path)?,
-            kind if kind.is_file() => {}
-            _ => return Err("the delta bundle holds a link or a special file".into()),
-        }
-    }
-    Ok(())
+/// The plain tar mios-rechunk writes. Members are read in place: until the signature is checked nothing is unpacked,
+/// and a link or any other special member counts as missing.
+struct Bundle {
+    tar: File,
+    members: HashMap<Vec<u8>, (u64, u64)>,
 }
 
-/// A block as mios-rechunk packed it: raw where the build had no zstd, and this machine then has none either.
-fn unpacked(path: &Path) -> Outcome<Vec<u8>> {
-    let done = Command::new("zstd")
-        .args(["-d", "-c", "--quiet"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output();
-    match done {
-        Ok(done) if done.status.success() => Ok(done.stdout),
-        Ok(done) => Err(format!("zstd: {}", String::from_utf8_lossy(&done.stderr).trim()).into()),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            let mut bytes = Vec::new();
-            open(path)?.read_to_end(&mut bytes)?;
-            Ok(bytes)
+impl Bundle {
+    fn open(path: &str) -> Outcome<Self> {
+        let mut tar = open(Path::new(path))?;
+        let end = tar.metadata()?.len();
+        let (mut members, mut at, mut header) = (HashMap::new(), 0, [0; 512]);
+        while tar.seek(SeekFrom::Start(at))? < end {
+            tar.read_exact(&mut header)
+                .map_err(|e| format!("{path}: {e}"))?;
+            if header == [0; 512] {
+                break;
+            }
+            let field = |from: usize, to: usize| header[from..to].split(|b| *b == 0).next();
+            let octal = |from, to| {
+                let text = std::str::from_utf8(field(from, to)?).ok()?;
+                u64::from_str_radix(text.trim(), 8).ok()
+            };
+            // The checksum counts its own eight bytes as spaces.
+            let bytes = header[..148].iter().chain(&[b' '; 8]).chain(&header[156..]);
+            let (Some(name), Some(prefix), Some(size), true) = (
+                field(0, 100),
+                field(345, 500),
+                octal(124, 136),
+                octal(148, 156) == Some(bytes.map(|b| u64::from(*b)).sum()),
+            ) else {
+                return Err(format!("{path} is not a plain tar file").into());
+            };
+            let mut name = name.to_vec();
+            if !prefix.is_empty() {
+                name = [prefix, b"/", &name].concat();
+            }
+            // The last member of a name counts, whatever its kind.
+            if matches!(header[156], 0 | b'0') && !name.ends_with(b"/") {
+                members.insert(name, (at + 512, size));
+            } else {
+                members.remove(name.strip_suffix(b"/").unwrap_or(&name));
+            }
+            // Links, devices and directories have no data, whatever size they claim.
+            at += match header[156] {
+                b'1'..=b'6' => 512,
+                _ => 512 + size.next_multiple_of(512),
+            };
         }
-        Err(e) => Err(format!("zstd: {e}").into()),
+        if at > end {
+            return Err(format!("{path} ends inside a member").into());
+        }
+        Ok(Self { tar, members })
+    }
+
+    fn member(&self, name: &str) -> Outcome<Vec<u8>> {
+        let Some((at, size)) = self.members.get(name.as_bytes()) else {
+            return Err(format!("the bundle has no {name}").into());
+        };
+        let (mut tar, mut bytes) = (&self.tar, Vec::new());
+        tar.seek(SeekFrom::Start(*at))?;
+        if tar.take(*size).read_to_end(&mut bytes)? as u64 != *size {
+            return Err(format!("the bundle ends inside {name}").into());
+        }
+        Ok(bytes)
+    }
+
+    /// A block as mios-rechunk packed it: a zstd frame, or plain where the build had no zstd.
+    fn block(&self, name: &str) -> Outcome<Vec<u8>> {
+        let bytes = self.member(&format!("data/{name}"))?;
+        if !bytes.starts_with(b"\x28\xb5\x2f\xfd") {
+            return Ok(bytes);
+        }
+        let done = run(&["zstd", "-d", "-c", "--quiet"], Some(&bytes), None)
+            .map_err(|e| format!("zstd: {e}"))?;
+        if done.code != 0 {
+            return Err(format!("zstd: {}", String::from_utf8_lossy(&done.stderr).trim()).into());
+        }
+        Ok(done.stdout)
     }
 }
 
@@ -144,53 +193,33 @@ fn public_key(path: &str) -> Outcome<ed25519_dalek::VerifyingKey> {
         .ok_or_else(|| format!("{path} is not a PEM Ed25519 public key").into())
 }
 
-fn check_signature(manifest: &[u8], signature: &Path, key: &str) -> Outcome<()> {
+fn check_signature(manifest: &[u8], signature: &[u8], key: &str) -> Outcome<()> {
     let key = public_key(key)?;
-    let signature = match fs::read(signature) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err("the delta bundle is not signed: it holds no signature.ed25519".into())
-        }
-        read => read.map_err(|e| format!("signature.ed25519: {e}"))?,
-    };
-    let signature = ed25519_dalek::Signature::from_slice(&signature)
+    let signature = ed25519_dalek::Signature::from_slice(signature)
         .map_err(|_| "signature.ed25519 is not a raw 64-byte signature")?;
     key.verify_strict(manifest, &signature)
         .map_err(|_| "the signature does not match manifest.json and this public key".into())
 }
 
 fn apply_delta(old: &Path, new: &Path, bundle: &str, key: &str) -> Outcome<()> {
-    say(&format!("Extracting delta bundle {bundle}..."));
-    let work = tempfile::tempdir()?;
-    let status = Command::new("tar")
-        .args(["-x", "--force-local", "--no-same-owner", "-C"])
-        .arg(work.path())
-        .arg(format!("--file={bundle}"))
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !status.success() {
-        return Err(format!("cannot extract {bundle}").into());
-    }
-    only_files(work.path())?;
-
-    let mut text = Vec::new();
-    open(&work.path().join("manifest.json"))?.read_to_end(&mut text)?;
-    check_signature(&text, &work.path().join("signature.ed25519"), key)?;
-    say("The signature matches the public key.");
+    let bundle = Bundle::open(bundle)?;
+    let text = bundle.member("manifest.json")?;
+    check_signature(&text, &bundle.member("signature.ed25519")?, key)?;
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|e| format!("manifest.json: {e}"))?;
+    if new.as_os_str().is_empty() {
+        return Err("no output directory is named".into());
+    }
 
     // Every path is checked before the first byte is written.
     for (name, file) in &manifest.files {
         inside(new, name)?;
         for block in &file.blocks {
-            match block {
-                Block::Copy { source, .. } => inside(old, source)?,
-                Block::Data { file, .. } => inside(work.path(), file)?,
-            };
+            if let Block::Copy { source, .. } = block {
+                inside(old, source)?;
+            }
         }
     }
-    say("Reconstructing new OCI layout...");
-    fs::create_dir_all(new)?;
     for (name, file) in &manifest.files {
         let path = inside(new, name)?;
         fs::create_dir_all(path.parent().unwrap_or(new))?;
@@ -209,11 +238,7 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: &str) -> Outcome<()> {
                     from.take(BLOCK_SIZE).read_to_end(&mut bytes)?;
                     (bytes, sha256, "copy")
                 }
-                Block::Data { file, sha256 } => (
-                    unpacked(&inside(&work.path().join("data"), file)?)?,
-                    sha256,
-                    "data",
-                ),
+                Block::Data { file, sha256 } => (bundle.block(file)?, sha256, "data"),
             };
             if *sha256 != hex(Sha256::new().chain_update(&bytes)) {
                 return Err(format!(
@@ -234,10 +259,7 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: &str) -> Outcome<()> {
             .into());
         }
     }
-    say(&format!(
-        "Successfully reconstructed OCI layout at {}",
-        new.display()
-    ));
+    say(&format!("Rebuilt the OCI layout at {}", new.display()));
     Ok(())
 }
 
@@ -293,7 +315,7 @@ fn delta_main(args: &[String]) -> i32 {
     match apply_delta(Path::new(paths[0]), Path::new(paths[1]), paths[2], key) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("ERROR: {e}");
+            eprintln!("mios-oci-delta-apply: refused: {e}");
             1
         }
     }
@@ -886,9 +908,9 @@ echo "$name:$hash:20000:0:99999:7:::" > shadow
             fs::read(&signature_file).unwrap()
         };
         let pack = || {
-            let mut pack = Command::new("tar");
-            pack.args(["-cf", &tar, "-C"]).arg(&bundle).arg(".");
-            assert!(pack.status().unwrap().success());
+            let (from, script) = (path(folder, "bundle"), r#"cd "$0" && tar -cf "$1" *"#);
+            let done = run(&["sh", "-c", script, &from, &tar], None, None);
+            assert_eq!(done.unwrap().code, 0);
         };
         // Packs `text` as the manifest, one raw data block "hi\n" and, unless None, a signature.
         let store = |text: &str, signature: Option<&[u8]>| {
@@ -936,12 +958,12 @@ echo "$name:$hash:20000:0:99999:7:::" > shadow
             "no bundle",
             "/nonexistent.tar",
             &key,
-            "cannot extract /nonexistent.tar",
+            "/nonexistent.tar: No such file",
         );
 
         let signature = sign(&good);
         for (case, text, signature, why) in [
-            ("no signature", good.as_str(), None, "not signed"),
+            ("no signature", good.as_str(), None, "no signature.ed25519"),
             (
                 "a short signature",
                 &good,
@@ -984,34 +1006,93 @@ echo "$name:$hash:20000:0:99999:7:::" > shadow
             refused(&text, &tar, &key, why);
         }
 
-        // A data block, packed as on this machine, then swapped for other bytes after signing.
+        // The block is plain, then a zstd frame of the same bytes, then either with other bytes put in after signing.
         signed(&format!(
             r#"{{"files":{{"d":{{"size":3,"blocks":[{{"type":"data","file":"d0","sha256":"{}"}}]}}}}}}"#,
             sum("hi\n")
         ));
-        let block = bundle.join("data/d0");
-        let swap = |bytes: &str| {
-            fs::write(&block, bytes).unwrap();
-            let packed = Command::new("zstd").args(["-c", "-q"]).arg(&block).output();
-            if let Ok(packed) = packed {
-                fs::write(&block, packed.stdout).unwrap();
-            }
+        let frame = |text: &[u8]| [b"\x28\xb5\x2f\xfd\x20\x03\x19\0\0", text].concat();
+        let zstd = run(&["zstd", "--version"], None, None).is_ok();
+        let changed = "Block hash mismatch for data operation in d";
+        let link = bundle.join("host");
+        fs::write(&link, "hi\n").unwrap();
+        for (case, bytes, why) in [
+            ("plain", b"hi\n".to_vec(), None),
+            ("packed", frame(b"hi\n"), (!zstd).then_some("zstd: ")),
+            ("other bytes", b"ho\n".to_vec(), Some(changed)),
+            (
+                "other bytes, packed",
+                frame(b"ho\n"),
+                Some(if zstd { changed } else { "zstd: " }),
+            ),
+            ("a frame cut short", frame(b"hi"), Some("zstd: ")),
+        ] {
+            fs::write(bundle.join("data/d0"), bytes).unwrap();
             pack();
-        };
-        swap("hi\n");
-        apply(&tar, &key).unwrap();
-        assert_eq!(fs::read(new.join("d")).unwrap(), b"hi\n");
-        swap("ho\n");
-        refused(
-            "other bytes",
-            &tar,
-            &key,
-            "Block hash mismatch for data operation in d",
-        );
-
-        signed(&good);
-        std::os::unix::fs::symlink("d0", bundle.join("data/link")).unwrap();
+            let Some(why) = why else {
+                apply(&tar, &key).unwrap();
+                assert_eq!(fs::read(new.join("d")).unwrap(), b"hi\n", "{case}");
+                continue;
+            };
+            let said = apply(&tar, &key).expect_err(case);
+            assert!(said.contains(why), "{case}: {said}");
+        }
+        // A link never stands for the block, though the file it names holds the right bytes.
+        fs::remove_file(bundle.join("data/d0")).unwrap();
+        std::os::unix::fs::symlink(&link, bundle.join("data/d0")).unwrap();
         pack();
-        refused("a link in the bundle", &tar, &key, "link");
+        let said = apply(&tar, &key).unwrap_err();
+        assert!(said.contains("no data/d0"), "{said}");
+
+        // Only a whole, uncompressed tar is read.
+        signed(&good);
+        let whole = fs::read(&tar).unwrap();
+        let mut damaged = whole.clone();
+        damaged[5] ^= 1;
+        let gz = run(&["gzip", "-c", &tar], None, None).unwrap().stdout;
+        // The members are data/, data/d0, manifest.json (its header is at 1536) and signature.ed25519.
+        let members = 2048 + good.len().next_multiple_of(512) + 1024;
+        let header = |field: usize, text: &[u8]| {
+            let mut bytes = whole[1536..2048].to_vec();
+            bytes[field..field + text.len()].copy_from_slice(text);
+            bytes[148..156].fill(b' ');
+            let sum: u32 = bytes.iter().map(|b| u32::from(*b)).sum();
+            bytes[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            bytes
+        };
+        let renamed = [&whole[..1536], &header(345, b"sub"), &whole[2048..]].concat();
+        let hidden = [&whole[..members], &header(156, b"5")].concat();
+        let again = [&whole[..members], &header(156, b"0"), &whole[2048..members]].concat();
+        for (case, bytes, why) in [
+            ("compressed", &gz[..], "d.tar"),
+            ("a damaged header", &damaged, "not a plain tar"),
+            ("cut inside a header", &whole[..100], "d.tar"),
+            (
+                "cut in the manifest",
+                &whole[..2052],
+                "ends inside a member",
+            ),
+            (
+                "cut in the last padding",
+                &whole[..members - 1],
+                "ends inside a member",
+            ),
+            ("a name with a prefix", &renamed, "no manifest.json"),
+            (
+                "a directory of that name after it",
+                &hidden,
+                "no manifest.json",
+            ),
+            ("empty", b"", "no manifest.json"),
+        ] {
+            fs::write(&tar, bytes).unwrap();
+            refused(case, &tar, &key, why);
+        }
+        for bytes in [&whole[..members], &again] {
+            fs::write(&tar, bytes).unwrap();
+            apply(&tar, &key).unwrap();
+        }
+        let said = apply_delta(&old, Path::new(""), &tar, &key).unwrap_err();
+        assert!(said.to_string().contains("no output directory"), "{said}");
     }
 }
