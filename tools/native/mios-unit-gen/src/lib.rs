@@ -2744,7 +2744,7 @@ mod tests {
             .take(actions)
             .all(|row| row["when"] == "!terminalFocus"));
         for (row, binding) in editor.as_array().unwrap().iter().skip(actions).zip(workspace) {
-            assert_eq!(row["command"], binding["command"]);
+            assert_eq!(row["command"].as_str(), binding["command"].as_str());
             assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
             assert!(row.get("when").is_none());
         }

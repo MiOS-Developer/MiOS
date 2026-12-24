@@ -1,8 +1,12 @@
 // AI-hint: Installs the MiOS verbs tool in the web UI with specs derived from mios.toml, then sets the web UI's agent-pipe provider type and native MCP connection.
 // AI-related: usr/share/mios/owui/tools/mios_verbs.py, usr/libexec/mios/mios-hermes-firstboot, usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py, src/mios-rs/mios-runtime/src/shared/mios_owui_accounts.rs
 use crate::{
-    shared::{mios_agent_helpers::admin_user_id, mios_credentials, mios_owui_accounts},
-    support::{at, config, http, run, standard_flags, Json, Outcome, Reply},
+    shared::{
+        mios_agent_helpers::admin_user_id,
+        mios_credentials, mios_owui_accounts,
+        sqlite::{first, Sqlite},
+    },
+    support::{at, config, http, standard_flags, Json, Outcome, Reply},
 };
 use mios_resolver::runtime;
 use regex::Regex;
@@ -22,13 +26,6 @@ const ID: &str = "mios_verbs";
 const NAME: &str = "MiOS Verbs";
 const META: &str = r#"{"description": "MiOS shell verbs exposed as native tool_calls.", "manifest": {"title": "MiOS Verbs", "author": "MiOS", "version": "1.0.0"}}"#;
 const NOW: &str = "CAST(strftime('%s','now') AS INTEGER)";
-
-/// Runs one statement per input line, as the sqlite3 shell does, where the host has no such shell.
-const PYTHON_SHELL: &str = r#"import sqlite3, sys
-c = sqlite3.connect(sys.argv[1], isolation_level=None)
-for line in sys.stdin:
-    for row in c.execute(line):
-        print("" if row[0] is None else row[0])"#;
 
 fn main(args: &[String]) -> i32 {
     let doc = format!(
@@ -79,9 +76,15 @@ fn install_local_tools() -> i32 {
             return 0;
         }
     }
+    // Queries go through `write` too: `read` cannot undo what a web UI that died in a write left behind.
+    let db = Sqlite {
+        path: Path::new(DB),
+        wait: Duration::from_secs(5),
+        limit: None,
+    };
     let install = || {
         install(
-            &through_any_client,
+            &db,
             &fs::read_to_string(SOURCE)?
                 .replace("\r\n", "\n")
                 .replace('\r', "\n"),
@@ -115,42 +118,8 @@ fn unique<T: PartialEq>(rows: Vec<T>) -> Vec<T> {
     kept
 }
 
-/// Runs a script of one statement per line and returns the first column of each row.
-type Sql<'a> = &'a dyn Fn(&str) -> Outcome<Vec<String>>;
-
-fn through_any_client(script: &str) -> Outcome<Vec<String>> {
-    let shell = "sqlite3 -batch -bail -init /dev/null -cmd";
-    let shell: Vec<_> = shell.split(' ').chain([".timeout 5000", DB]).collect();
-    let python = ["python3", "-I", "-c", PYTHON_SHELL, DB];
-    let container = "podman exec -i mios-open-webui python3 -I -c";
-    let inside = [PYTHON_SHELL, "/app/backend/data/webui.db"];
-    let container: Vec<_> = container.split(' ').chain(inside).collect();
-    query(&shell, script)
-        .or_else(|| query(&python, script))
-        .or_else(|| query(&container, script))
-        .unwrap_or_else(|| Err("none of sqlite3, python3 and podman is installed".into()))
-}
-
-/// None when the program is not installed.
-fn query(argv: &[&str], script: &str) -> Option<Outcome<Vec<String>>> {
-    let done = match run(argv, Some(script.as_bytes()), None) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(Err(error.into())),
-        Ok(done) => done,
-    };
-    Some(if done.code == 0 {
-        String::from_utf8(done.stdout)
-            .map(|out| out.lines().map(String::from).collect())
-            .map_err(Into::into)
-    } else {
-        let error = String::from_utf8_lossy(&done.stderr);
-        let last = error.trim().lines().last().unwrap_or("no message");
-        Err(format!("database: {last}").into())
-    })
-}
-
-/// A text value for SQL. Hex keeps any content inside its one line and its own literal.
-fn sql_text(value: &str) -> String {
+/// A text value for SQL. Hex carries a NUL too, which would end a quoted literal.
+pub(super) fn sql_text(value: &str) -> String {
     let mut out = String::from("CAST(X'");
     for byte in value.bytes() {
         let _ = write!(out, "{byte:02x}");
@@ -158,13 +127,41 @@ fn sql_text(value: &str) -> String {
     out + "' AS TEXT)"
 }
 
-fn install(sql: Sql, source: &str, targets: &[String], config: &Value) -> Outcome<i32> {
-    let columns = sql("SELECT name FROM pragma_table_info('tool');\n")?;
+/// `values`, the row's id first, of each row of `from`. `Sqlite` turns bytes that are no UTF-8 into U+FFFD, so a
+/// real one comes escaped and a bare one is refused: writing it back would lose the bytes.
+pub(super) fn json_rows<T: serde::de::DeserializeOwned>(
+    db: &Sqlite,
+    values: &str,
+    from: &str,
+) -> Outcome<Vec<T>> {
+    let row = |row: &String| {
+        if row.contains('\u{fffd}') {
+            let cells: Vec<serde_json::Value> = serde_json::from_str(row)?;
+            return Err(format!("row {} is not UTF-8", cells[0]).into());
+        }
+        Ok(serde_json::from_str(row)?)
+    };
+    let script =
+        format!(r"SELECT replace(json_array({values}), char(65533), '\ufffd') FROM {from}");
+    first(&db.write(&script)?).iter().map(row).collect()
+}
+
+/// The oldest admin, whose id may be of any type.
+pub(super) fn admin(db: &Sqlite) -> Outcome<Option<String>> {
+    let found = admin_user_id(|query| {
+        let rows: Vec<[String; 1]> = json_rows(db, "coalesce(id||'','')", &format!("({query})"))?;
+        Ok(rows.into_iter().next().map(|[id]| id))
+    })?;
+    Ok(found.filter(|user| !user.is_empty()))
+}
+
+fn install(db: &Sqlite, source: &str, targets: &[String], config: &Value) -> Outcome<i32> {
+    let columns = first(&db.write("SELECT name FROM pragma_table_info('tool')")?);
     let has = |need: &str| columns.iter().any(|column| column == need);
     if !has("content") || !has("specs") {
         return Err(format!("tool table schema unexpected ({columns:?})").into());
     }
-    attach(sql, targets)?;
+    attach(db, targets)?;
     let (specs, dispatch) = derive_specs(config, source);
     if specs.is_empty() {
         // Installing nothing would silently strip every MiOS tool.
@@ -182,26 +179,26 @@ fn install(sql: Sql, source: &str, targets: &[String], config: &Value) -> Outcom
         sql_text(&specs),
         sql_text(META),
     );
-    let installed = sql(&format!(
-        "SELECT json_array(coalesce(content,''), coalesce(specs,'')) FROM tool WHERE id={id};\n"
-    ))?;
-    if let Some(row) = installed.first() {
-        let old: (String, String) = serde_json::from_str(row)?;
-        if old == (content, specs) {
+    let installed: Vec<(String, String, String)> = json_rows(
+        db,
+        "id, coalesce(content,''), coalesce(specs,'')",
+        &format!("tool WHERE id={id}"),
+    )?;
+    if let Some((_, old_content, old_specs)) = installed.first() {
+        if *old_content == content && *old_specs == specs {
             log(&format!("{ID} already current ({size} chars) -- no change"));
             return Ok(0);
         }
-        sql(&format!("UPDATE tool SET content={new_content}, specs={new_specs}, meta={meta}, updated_at={NOW} WHERE id={id};\n"))?;
+        db.write(&format!("UPDATE tool SET content={new_content}, specs={new_specs}, meta={meta}, updated_at={NOW} WHERE id={id}"))?;
         log(&format!("updated {ID} ({size} chars)"));
         return Ok(0);
     }
-    let admin = admin_user_id(|query| Ok(sql(&format!("{query};\n"))?.into_iter().next()))?;
-    let Some(user) = admin.filter(|user| !user.is_empty()) else {
+    let Some(user) = admin(db)? else {
         log("no admin user found yet -- run mios-owui-bootstrap-admin first");
         return Ok(0);
     };
     let (owner, name) = (sql_text(&user), sql_text(NAME));
-    sql(&format!("INSERT INTO tool (id, user_id, name, content, specs, meta, created_at, updated_at) VALUES ({id}, {owner}, {name}, {new_content}, {new_specs}, {meta}, {NOW}, {NOW});\n"))?;
+    db.write(&format!("INSERT INTO tool (id, user_id, name, content, specs, meta, created_at, updated_at) VALUES ({id}, {owner}, {name}, {new_content}, {new_specs}, {meta}, {NOW}, {NOW})"))?;
     let short: String = user.chars().take(8).collect();
     log(&format!(
         "created {ID} ({size} chars, attributed to admin {short}...)"
@@ -210,14 +207,14 @@ fn install(sql: Sql, source: &str, targets: &[String], config: &Value) -> Outcom
 }
 
 /// Adds the tool to every model row of `targets` that lacks it, all or none.
-fn attach(sql: Sql, targets: &[String]) -> Outcome<()> {
-    let select = |id: &String| {
-        let id = sql_text(id);
-        format!("SELECT json_array(id, coalesce(meta,'')) FROM model WHERE id={id};\n")
-    };
+fn attach(db: &Sqlite, targets: &[String]) -> Outcome<()> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for id in targets {
+        let from = format!("model WHERE id={}", sql_text(id));
+        rows.extend(json_rows(db, "id, coalesce(meta,'')", &from)?);
+    }
     let (mut changes, mut attached) = (String::new(), Vec::new());
-    for row in sql(&targets.iter().map(select).collect::<String>())? {
-        let (id, text): (String, String) = serde_json::from_str(&row)?;
+    for (id, text) in rows {
         // Text that is not JSON starts over; JSON that would not survive the way back is refused.
         let mut meta = match Json::parse(&text) {
             Ok(_) => Json::parse_exact(&text).map_err(|e| format!("model row '{id}': {e}"))?,
@@ -239,7 +236,7 @@ fn attach(sql: Sql, targets: &[String]) -> Outcome<()> {
         attached.push(id);
     }
     if !attached.is_empty() {
-        sql(&format!("BEGIN IMMEDIATE;\n{changes}COMMIT;\n"))?;
+        db.write(&format!("BEGIN IMMEDIATE;\n{changes}COMMIT;"))?;
     }
     for id in attached {
         log(&format!("attached {ID} to model row '{id}'"));
@@ -1122,6 +1119,19 @@ fn configure_native_mcp(apply: bool) -> i32 {
 mod tests {
     use super::*;
 
+    fn on(path: &Path) -> Sqlite<'_> {
+        Sqlite {
+            path,
+            wait: Duration::from_millis(100),
+            limit: None,
+        }
+    }
+
+    /// The first column of every row, making the database when there is none.
+    fn ran(path: &Path, script: &str) -> Outcome<Vec<String>> {
+        Ok(first(&on(path).create(script)?))
+    }
+
     const PYTHON: &str = r##"# ' an open quote
 X = '''class Tools:
     def no(self): pass'''
@@ -1218,10 +1228,9 @@ desc = "It's"
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webui.db");
-        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
-        let sql = |script: &str| query(&argv, script).unwrap();
+        let sql = |script: &str| ran(&path, script);
         let ids = ["mios-ai", "it's", "absent"].map(String::from);
-        let run = |source: &str| install(&sql, source, &ids, &config);
+        let run = |source: &str| install(&on(&path), source, &ids, &config);
         sql("CREATE TABLE tool (id TEXT);\n").unwrap();
         let odd = run("").unwrap_err().to_string();
         assert_eq!(odd, r#"tool table schema unexpected (["id"])"#);
@@ -1235,9 +1244,13 @@ INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('
         let before = metas();
         assert!(run(PYTHON).is_err(), "half an emoji would be lost");
         assert_eq!(metas(), before);
+        sql("UPDATE model SET meta=CAST(X'7b2261223a22ff227d' AS TEXT) WHERE id='it''s';").unwrap();
+        let error = run(PYTHON).unwrap_err().to_string();
+        assert_eq!(error, r#"row "it's" is not UTF-8"#);
+        assert_eq!(metas()[0], before[0]);
         sql("UPDATE model SET meta='not json' WHERE id='it''s';\n").unwrap();
         let empty = Value::Table(toml::Table::new());
-        assert_eq!(install(&sql, PYTHON, &ids, &empty).unwrap(), 1);
+        assert_eq!(install(&on(&path), PYTHON, &ids, &empty).unwrap(), 1);
         assert_eq!(
             metas(),
             [
@@ -1261,10 +1274,134 @@ INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('
         assert_eq!(old(), ["kept"], "a current install is left alone");
         run(&PYTHON.replace("return 1", "return 2")).unwrap();
         assert!(old().is_empty());
+
+        sql("PRAGMA journal_mode=WAL; UPDATE model SET meta='{}' WHERE id='mios-ai';").unwrap();
+        let web_ui = rusqlite::Connection::open(&path).unwrap();
+        web_ui
+            .execute_batch("BEGIN IMMEDIATE; UPDATE model SET updated_at=7 WHERE id='mios-ai';")
+            .unwrap();
+        let error = run(PYTHON).unwrap_err().to_string();
+        assert_eq!(error, "database is locked");
+        web_ui.execute_batch("COMMIT;").unwrap();
+        run(PYTHON).unwrap();
+        assert_eq!(metas()[0], r#"{"toolIds": ["mios_verbs"]}"#);
+        drop(web_ui);
+        fs::write(&path, "no database at all, only text").unwrap();
+        let error = run(PYTHON).unwrap_err().to_string();
+        assert_eq!(error, "file is not a database");
         assert_eq!(json(META).dumps(false, true), META);
     }
 
     const MODEL: &str = r#"{"id": "mios-ai", "name": "M", "meta": {"tool_ids": ["a", "a"]}, "params": {}, "updated_at": 3}"#;
+
+    /// What the repository's own mios.toml and tool source give, and that the install stores exactly that.
+    #[test]
+    fn the_vendor_catalogue_is_offered_and_installed() {
+        let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios");
+        let vendor: Value = fs::read_to_string(share.join("mios.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let source = fs::read_to_string(share.join("owui/tools/mios_verbs.py")).unwrap();
+        let (specs, dispatch) = derive_specs(&vendor, &source);
+        let names: Vec<&str> = specs.iter().map(|spec| text_in(spec, "name")).collect();
+        assert_eq!(unique(names.clone()), names, "a spec name must appear once");
+        let verbs = &vendor["verbs"];
+        let owned: Vec<_> = texts(&vendor, "owui.verbs_tool.owned_elsewhere").collect();
+        let categories = texts(&vendor, "ai.tool_catalogue.categories");
+        let lists = categories.map(|name| format!("ai.tool_catalogue.{name}.verbs"));
+        let lists: Vec<_> = lists
+            .chain(["owui.verbs_tool.extra_verbs".into()])
+            .collect();
+        let keys: Vec<&str> = lists.iter().flat_map(|list| texts(&vendor, list)).collect();
+        assert!(!keys.is_empty());
+        for key in keys {
+            let facing = match text(&verbs[key], "model_name") {
+                "" => key,
+                name => name,
+            };
+            if owned.contains(&key) || owned.contains(&facing) {
+                assert!(!names.contains(&facing), "{key} is served by another tool");
+            } else {
+                assert!(
+                    names.contains(&key) || names.contains(&facing),
+                    "{key} ({facing})"
+                );
+            }
+        }
+        for need in [
+            "windows_desktop_type_text",
+            "windows_desktop_press_key",
+            "windows_desktop_click",
+            "windows_desktop_screenshot",
+            "open_app",
+            "list_windows",
+            "create_file",
+            "file_edit",
+            "web_search",
+            "open_url",
+            "run_in_shell",
+        ] {
+            assert!(names.contains(&need), "{need}");
+        }
+
+        let methods = methods(&source).unwrap();
+        for spec in &specs {
+            let name = text_in(spec, "name");
+            let parameters = field(spec, "parameters");
+            let Json::Dict(props) = field(parameters, "properties") else {
+                panic!("{name}: no properties")
+            };
+            let Json::List(required) = field(parameters, "required") else {
+                panic!("{name}: no required list")
+            };
+            let has = |key: &Json| {
+                props
+                    .iter()
+                    .any(|(name, _)| Some(name.as_str()) == key.as_str())
+            };
+            assert!(required.iter().all(has), "{name}");
+            let sent = dispatch.get(name);
+            if let Some(takes) = methods.get(name) {
+                assert!(sent.is_none(), "{name} has a method and a dispatch verb");
+                let taken = |(prop, _): &(String, Json)| takes.iter().any(|(name, _)| name == prop);
+                assert!(
+                    props.iter().all(taken),
+                    "{name}: parameters the method does not take"
+                );
+            } else {
+                let sent = sent.unwrap_or_else(|| panic!("{name}: no method and no dispatch verb"));
+                assert!(verbs.get(text_in(sent, "verb")).is_some(), "{name}");
+                assert!(
+                    !text_in(sent, "doc").is_empty(),
+                    "{name}: an empty doc becomes the name"
+                );
+            }
+        }
+        let typed = field(&dispatch, "windows_desktop_type_text");
+        assert_eq!(text_in(typed, "verb"), "pc_type");
+        assert_eq!(text_in(typed, "doc"), text(&verbs["pc_type"], "desc"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webui.db");
+        let sql = |script: &str| ran(&path, script);
+        sql("CREATE TABLE tool (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, content TEXT, specs TEXT, meta TEXT, created_at INTEGER, updated_at INTEGER);
+CREATE TABLE model (id TEXT PRIMARY KEY, meta TEXT, updated_at INTEGER);
+CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
+INSERT INTO user VALUES ('admin-fixture', 'admin', 1);
+INSERT INTO model VALUES ('mios-ai', '{}', 1);
+").unwrap();
+        assert_eq!(
+            install(&on(&path), &source, &["mios-ai".into()], &vendor).unwrap(),
+            0
+        );
+        let stored =
+            sql("SELECT json_array(content, specs) FROM tool WHERE id='mios_verbs';\n").unwrap();
+        let (content, stored): (String, String) = serde_json::from_str(&stored[0]).unwrap();
+        assert_eq!(json(&stored), Json::List(specs));
+        assert!(content.starts_with(source.trim_end_matches('\n')));
+        assert!(content.contains(&format!("_CATALOGUE_DISPATCH = {}", literal(&dispatch))));
+    }
 
     #[test]
     fn sets_only_the_agent_pipe_provider_and_the_native_connection() {
@@ -2114,28 +2251,25 @@ url = "set"
         }
         assert!(described("session").contains("operator's own desktop"));
         // Exactly that list and map are installed.
-        let scripts = std::cell::RefCell::new(String::new());
-        let sql = |script: &str| {
-            scripts.borrow_mut().push_str(script);
-            let rows: &[&str] = match script {
-                _ if script.contains("pragma_table_info") => &["content", "specs"],
-                _ if script.contains("FROM user") => &["admin-fixture"],
-                _ => &[],
-            };
-            Ok(rows.iter().map(|row| row.to_string()).collect())
-        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webui.db");
+        ran(
+            &path,
+            "CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER); INSERT INTO user VALUES ('a','admin',1);
+             CREATE TABLE model (id TEXT, meta JSON, updated_at INTEGER);
+             CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, meta JSON, created_at INTEGER, updated_at INTEGER);",
+        )
+        .unwrap();
         assert_eq!(
-            install(&sql, &source, &["mios-ai".into()], &config).unwrap(),
+            install(&on(&path), &source, &["mios-ai".into()], &config).unwrap(),
             0
         );
         let content = with_dispatch_map(&source, &dispatch);
         assert!(content.starts_with(source.trim_end_matches('\n')));
         assert!(content.contains(&format!("_CATALOGUE_DISPATCH = {}", literal(&dispatch))));
-        let row = [&content, &Json::List(specs).dumps(false, true)]
-            .map(|text| sql_text(text))
-            .join(", ");
-        assert!(
-            scripts.borrow().contains(&row),
+        assert_eq!(
+            ran(&path, "SELECT content FROM tool; SELECT specs FROM tool;").unwrap(),
+            [content, Json::List(specs).dumps(false, true)],
             "the installed row drifted from mios.toml"
         );
     }
@@ -2144,8 +2278,7 @@ url = "set"
     fn from_test_mios_owui_websearch() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webui.db");
-        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
-        let sql = |script: &str| query(&argv, script).unwrap();
+        let sql = |script: &str| ran(&path, script);
         let meta = |tools: &str| {
             format!(
                 r#"{{"custom": 42, "toolIds": [{tools}], "knowledge": [{{"id": "private-collection"}}]}}"#
@@ -2169,7 +2302,7 @@ INSERT INTO model VALUES ('mine','{old}','p',1), ('Legacy Name','{old}','p',1), 
         let ids = ids.unwrap();
         for _ in 0..2 {
             assert_eq!(
-                install(&sql, PYTHON, &ids, &CONFIG.parse().unwrap()).unwrap(),
+                install(&on(&path), PYTHON, &ids, &CONFIG.parse().unwrap()).unwrap(),
                 0
             );
         }

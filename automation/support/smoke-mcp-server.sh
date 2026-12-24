@@ -25,7 +25,6 @@ PY
 echo
 echo "== MCP SDK stdio: discovery, list, call =="
 MCP_PYTHON="${MIOS_MCP_PYTHON:-/usr/lib/mios/agents/.venv/bin/python3}"
-export MCP_PYTHON
 "$MCP_PYTHON" - <<'PY'
 import asyncio
 import os
@@ -33,8 +32,7 @@ from mcp import Client, StdioServerParameters
 
 async def main():
     server = StdioServerParameters(
-        command=os.environ["MCP_PYTHON"],
-        args=["/usr/libexec/mios/mios-mcp-server"],
+        command="/usr/libexec/mios/mios-mcp-server",
     )
     async with Client(server) as client:
         listed = await client.list_tools()

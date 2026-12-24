@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
-import json
 import os
 import pathlib
 import re
@@ -19,7 +18,6 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 QS = ROOT / "usr/share/mios/quickshell"
 USBGUARD = ROOT / "usr/libexec/mios/mios-usbguard"
-BLUETOOTH = ROOT / "usr/libexec/mios/mios-bluetooth"
 RULES = ROOT / "etc/usbguard/rules.conf"
 GIP_RULE = ROOT / "usr/lib/udev/rules.d/71-mios-xbox-gip.rules"
 HIDRAW_RULE = ROOT / "usr/lib/udev/rules.d/72-mios-input-hidraw.rules"
@@ -154,6 +152,14 @@ class UsbGuardAccounts(unittest.TestCase):
             "MIOS_HOST_TOML": str(base / "missing-host.toml"),
             "MIOS_USER_TOML": str(base / "missing-user.toml"),
         }
+        ipc.mkdir()
+        shipped = ipc / ":mios-keys"
+        shipped.write_text("Devices=list,listen\n", encoding="utf-8")
+        shipped.chmod(0o644)   # as git and the image deliver it: the daemon refuses to start on it
+        with mock.patch.dict(os.environ, {**env, "MIOS_VENDOR_TOML": str(base / "missing.toml")}, clear=False):
+            with self.assertRaises(Exception):   # no owner to name
+                self.guard.install_owner_ipc()
+        self.assertEqual(stat.S_IMODE(shipped.stat().st_mode), 0o600)
         with mock.patch.dict(os.environ, env, clear=False):
             self.assertEqual(self.guard.install_owner_ipc(), 0)
         owner = (ipc / "owneracct").read_text(encoding="utf-8")
@@ -169,12 +175,22 @@ class UsbGuardAccounts(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((ipc / "root").stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((ipc / ":wheel").stat().st_mode), 0o600)
         dropin = _read(USBGUARD_DROPIN)
-        self.assertIn("ExecStartPre=/usr/libexec/mios/mios-usbguard --install-owner-ipc", dropin)
+        self.assertIn("ExecStartPre=-/usr/libexec/mios/mios-usbguard --install-owner-ipc", dropin)
 
-    def test_approvals_file_is_not_world_readable(self):
-        source = _read(USBGUARD)
-        self.assertIn("mode=0o640", source)
-        self.assertNotIn('write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o644)', source)
+    def test_approvals_are_for_root_and_the_login_the_other_machines_read_them_with(self):
+        sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+        import mios_fleet_peers
+        import mios_toml
+        answers = {"usbguard": "", "tailscale": '{"Self": {"DNSName": "a.b."}, "Peer": {}}', "ssh-keygen": "signature"}
+        account = mock.Mock(pw_gid=4321)
+        with mock.patch.object(self.guard, "APPROVALS", "/nonexistent/list.json"), \
+                mock.patch.object(self.guard, "_run", lambda *command, text="": answers[command[0]]), \
+                mock.patch.object(self.guard.pwd, "getpwnam", return_value=account) as named, \
+                mock.patch.object(mios_fleet_peers, "load_policy", return_value={}), \
+                mock.patch.object(mios_toml, "write_atomic") as written:
+            self.assertEqual(self.guard.sync_peers(), 0)
+        named.assert_called_once_with(mios_toml.base_view()["identity"]["username"])
+        self.assertEqual(written.call_args.kwargs, {"mode": 0o640, "gid": 4321})
 
     def test_people_are_not_granted_usbguard_ipc(self):
         conf = _read(DAEMON_CONF)
@@ -382,11 +398,7 @@ class XboxDriverFallback(unittest.TestCase):
 
 
 class BluetoothRadio(unittest.TestCase):
-    """Bluetooth toggle is present when a radio exists and stays off without one."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.bt = _load(BLUETOOTH, "mios_bluetooth_accounts")
+    """The Bluetooth toggle is present; its radio cases are in src/mios-rs/mios-runtime/src/port/mios_bluetooth.rs."""
 
     def test_rfkill_unit_skips_hosts_without_a_radio_device(self):
         unit = _read(RFKILL_UNIT)
@@ -395,58 +407,10 @@ class BluetoothRadio(unittest.TestCase):
         self.assertIn("ExecStart=/usr/libexec/gsd-rfkill", unit)
         self.assertIn("ExecCondition=/usr/bin/test -c /dev/rfkill", unit)
 
-    def test_status_does_not_invent_a_radio(self):
-        missing = pathlib.Path(tempfile.mkdtemp()) / "no-rfkill"
-        self.addCleanup(lambda: missing.parent.rmdir() if missing.parent.exists() else None)
-        status = self.bt.radio_status(str(missing), "/usr/bin/rfkill")
-        self.assertFalse(status["supported"])
-        self.assertEqual(status["reason"], "no rfkill device")
-        self.assertEqual(self.bt.set_blocked(True, str(missing), "/usr/bin/rfkill"), 2)
-
-    def test_enable_disable_call_rfkill_when_a_radio_exists(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        base = pathlib.Path(tmp.name)
-        rfkill_dev = base / "rfkill"
-        rfkill_dev.write_text("", encoding="utf-8")
-        log = base / "rfkill.log"
-        stub = base / "rfkill.py"
-        stub.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            f"log = {str(log)!r}\n"
-            "open(log, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-            "blocked = os.path.exists(log + '.blocked')\n"
-            "if sys.argv[1:] == ['--json']:\n"
-            "    print(json.dumps({'rfkilldevices': [{'type': 'bluetooth', 'soft': 'blocked' if blocked else 'unblocked', 'hard': 'unblocked'}]}))\n"
-            "    raise SystemExit(0)\n"
-            "if sys.argv[1:] == ['block', 'bluetooth']:\n"
-            "    open(log + '.blocked', 'w').write('1')\n"
-            "    raise SystemExit(0)\n"
-            "if sys.argv[1:] == ['unblock', 'bluetooth']:\n"
-            "    try:\n"
-            "        os.remove(log + '.blocked')\n"
-            "    except FileNotFoundError:\n"
-            "        pass\n"
-            "    raise SystemExit(0)\n"
-            "raise SystemExit(1)\n",
-            encoding="utf-8",
-        )
-        stub.chmod(0o755)
-        self.assertEqual(self.bt.set_blocked(True, str(rfkill_dev), str(stub)), 0)
-        self.assertTrue((base / "rfkill.log.blocked").exists())
-        self.assertEqual(self.bt.set_blocked(False, str(rfkill_dev), str(stub)), 0)
-        self.assertFalse((base / "rfkill.log.blocked").exists())
-        text = log.read_text(encoding="utf-8")
-        self.assertIn("block bluetooth", text)
-        self.assertIn("unblock bluetooth", text)
-
     def test_hyprland_launcher_and_dualsense_hidraw_claim_stay_intact(self):
         desktop = _read(ROOT / "usr/share/applications/mios-bluetooth.desktop")
         self.assertIn("OnlyShowIn=Hyprland;GNOME;Phosh;Unity;", desktop)
         self.assertIn("Exec=/usr/libexec/mios/mios-bluetooth settings", desktop)
-        helper = _read(BLUETOOTH)
-        self.assertIn('env["XDG_CURRENT_DESKTOP"] = "GNOME"', helper)
         hidraw = _read(HIDRAW_RULE)
         self.assertIn("hidraw-claim", hidraw)
         self.assertIn('TAG-="uaccess"', hidraw)

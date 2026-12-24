@@ -346,3 +346,16 @@ fn date_tokens_and_tool_choice_are_read_as_python_reads_them() {
     assert!(vision_backend_failed(503, "") && !vision_backend_failed(200, "a cat on a mat"));
     assert_eq!(splitlines("a\r\nb\n\nc\u{2028}"), ["a", "b", "", "c"]);
 }
+
+#[tokio::test]
+async fn an_unavailable_vision_model_answers_like_any_completion() {
+    let reply = message_response(UNAVAILABLE, false, "c1", "m");
+    let body = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+    let body = String::from_utf8(body.to_vec()).unwrap();
+    let start = r#"{"id":"c1","object":"chat.completion","created":"#;
+    assert!(body.starts_with(start), "{body}");
+    let end = format!(
+        r#","model":"m","choices":[{{"index":0,"message":{{"role":"assistant","content":"{UNAVAILABLE}"}},"finish_reason":"stop"}}]}}"#
+    );
+    assert!(body.ends_with(&end), "{body}");
+}

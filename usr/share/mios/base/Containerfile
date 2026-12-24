@@ -28,14 +28,15 @@ ENV LANG=C.UTF-8 \
 # base, independent of which optional model, desktop or GPU layers are enabled.
 # The named mios context is the installed root, supplied by the native builder.
 COPY --from=mios /usr/lib/mios/mcp/ /usr/lib/mios/mcp/
-COPY --from=mios /usr/lib/mios/mios_callers.py /usr/lib/mios/mios_worker_launch.py /usr/lib/mios/mios_mcp_federation.py /usr/lib/mios/mios_agent_tui.py /usr/lib/mios/mios_translate.py /usr/lib/mios/
+COPY --from=mios /usr/lib/mios/mios_mcp_federation.py /usr/lib/mios/mios_agent_tui.py /usr/lib/mios/
 COPY --from=mios /usr/lib/mios/mios_toml.py /usr/lib/mios/mios_toml.py
-COPY --from=mios /usr/libexec/mios/mios-mcp-server /usr/libexec/mios/mios-mcp-server
 COPY --from=mios /usr/libexec/mios/tmux-mcp /usr/libexec/mios/tmux-mcp
 COPY --from=mios /usr/share/mios/mios.toml /usr/share/mios/mios.toml
 COPY --from=mios /usr/share/licenses/tmux-mcp/ /usr/share/licenses/tmux-mcp/
 COPY --from=mios /usr/libexec/mios/mios-unit-gen /usr/libexec/mios/mios-unit-gen
 COPY --from=mios /usr/libexec/mios/mios-agent-relay /usr/libexec/mios/mios-agent-relay
+# A COPY of a link would copy the whole program again.
+RUN ln -s mios-agent-relay /usr/libexec/mios/mios-mcp-server && ln -s ../libexec/mios/mios-agent-relay /usr/bin/mios
 COPY --from=mios /usr/libexec/mios/mios-gen /usr/libexec/mios/mios-gen
 COPY --from=mios /usr/libexec/mios/ux/theme_sync.py /usr/libexec/mios/ux/theme_sync.py
 COPY --from=mios /usr/libexec/mios/mios-dotfiles-render /usr/libexec/mios/mios-dotfiles-render
@@ -44,7 +45,6 @@ COPY --from=mios /usr/libexec/mios/mios-terminal /usr/libexec/mios/mios-terminal
 COPY --from=mios /usr/libexec/mios/mios-ai-terminal /usr/libexec/mios/mios-ai-terminal
 COPY --from=mios /usr/libexec/mios/mios-dashboard /usr/libexec/mios/mios-dashboard
 COPY --from=mios /usr/libexec/mios/mios-mon.py /usr/libexec/mios/mios-mon.py
-COPY --from=mios /usr/bin/mios /usr/bin/mios
 COPY --from=mios /etc/profile.d/50-mios.sh /etc/profile.d/50-mios.sh
 COPY --from=mios /etc/tmux.conf /etc/tmux.conf
 COPY --from=mios /usr/share/mios/tmux/ /usr/share/mios/tmux/

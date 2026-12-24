@@ -658,19 +658,18 @@ pub fn cors_headers(origin: &str) -> [(&'static str, String); 3] {
     ]
 }
 
-fn header_text<'a>(request: &'a Parts, name: &str) -> &'a str {
-    let value = request.headers.get(name);
-    value.and_then(|v| v.to_str().ok()).unwrap_or("")
+fn header_text(request: &Parts, name: &str) -> String {
+    auth::header_text(&request.headers, name).unwrap_or_default()
 }
 
 /// The CORS headers this request's page gets; None for a page that is not admitted.
 fn mesh_cors(app: &Arc<App>, request: &Parts) -> Option<HeaderMap> {
     let origin = header_text(request, "origin");
-    if !origin_allowed(app, origin, header_text(request, "host")) {
+    if !origin_allowed(app, &origin, &header_text(request, "host")) {
         return None;
     }
     let mut headers = HeaderMap::new();
-    for (name, value) in cors_headers(origin) {
+    for (name, value) in cors_headers(&origin) {
         headers.insert(name, HeaderValue::from_str(&value).ok()?);
     }
     Some(headers)
@@ -682,9 +681,9 @@ fn request_origin(request: &Parts) -> (String, String) {
     let host = if forwarded.is_empty() {
         header_text(request, "host")
     } else {
-        forwarded
+        forwarded.to_owned()
     };
-    let host = portal_proxy::strip_host_port(host);
+    let host = portal_proxy::strip_host_port(&host);
     let host = host.trim_matches(['[', ']']).to_owned();
     (host, portal_proxy::request_scheme(request))
 }

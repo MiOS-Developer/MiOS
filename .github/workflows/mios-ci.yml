@@ -224,7 +224,7 @@ jobs:
 
       - name: Behavioural suite tier
         run: |
-          python3.13 ./usr/libexec/mios/mios-mcp-server --install-native --source-root .
+          mios-agent-relay run mios-mcp-server --install-native --source-root .
           bash ./tests/run-suites.sh unit
 
       - name: Rust format, lint and tests

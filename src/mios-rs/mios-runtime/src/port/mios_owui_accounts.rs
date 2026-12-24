@@ -5,8 +5,9 @@ use crate::{
         mios_credentials,
         mios_owui_accounts::{self as accounts, OpenWebUi, Refused},
         mios_people as people,
+        sqlite::{first, Sqlite},
     },
-    support::{at, config, http, quiet_pipe, run, standard_flags, Json, Outcome},
+    support::{at, config, http, quiet_pipe, standard_flags, Json, Outcome},
 };
 use mios_resolver::{emit, layers, names, stack_offset_of};
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
@@ -456,11 +457,6 @@ fn apply_websearch(
 
 // ---------------------------------------------------------------- mios-owui-apply-suggestions
 
-/// Stands in for the sqlite3 command where that is not installed: DATABASE STATEMENT.
-const SQLITE_MODULE: &str = "import sqlite3, sys
-for row in sqlite3.connect(sys.argv[1], isolation_level=None).execute(sys.argv[2]):
-    print(row[0])";
-
 fn suggestions_main(_: &[String]) -> i32 {
     quiet_pipe();
     let database = std::env::var("MIOS_OWUI_DB");
@@ -476,8 +472,14 @@ fn clear_suggestions(database: &str) -> Outcome<(String, i32)> {
         let line = format!("{database} not present yet -- skipping (OWUI hasn't bootstrapped)");
         return Ok((line, 0));
     }
-    let stored = sqlite(
-        database,
+    let db = Sqlite {
+        path: Path::new(database),
+        wait: Duration::from_secs(5),
+        limit: None,
+    };
+    // The first statement may write as well: it rolls back what a crash of Open WebUI cut short.
+    let sql = |statement: &str| (db.write(statement)).map_err(|why| format!("{database}: {why}"));
+    let stored = sql(
         "SELECT CASE WHEN json_valid(data) THEN coalesce(json_array_length(data, '$.ui.prompt_suggestions'), 0) \
          ELSE 'corrupt' END FROM config WHERE id = 1",
     );
@@ -485,15 +487,15 @@ fn clear_suggestions(database: &str) -> Outcome<(String, i32)> {
         Err(why)
             if ["id", "data"]
                 .iter()
-                .any(|c| why.to_string().contains(&format!("no such column: {c}"))) =>
+                .any(|c| why.contains(&format!("no such column: {c}"))) =>
         {
             (
                 "config schema likely changed -- no hardcoded suggestions to clear",
                 0,
             )
         }
-        Err(why) => return Err(why),
-        Ok(stored) => match stored.trim() {
+        Err(why) => return Err(why.into()),
+        Ok(rows) => match first(&rows).join("\n").as_str() {
             "" => ("no config row yet -- nothing to clear", 0),
             "corrupt" => ("existing config JSON is corrupt -- aborting", 1),
             "0" => (
@@ -502,8 +504,7 @@ fn clear_suggestions(database: &str) -> Outcome<(String, i32)> {
             ),
             count => {
                 // Only this key changes, so a setting that Open WebUI saves meanwhile is kept.
-                sqlite(
-                    database,
+                sql(
                     "UPDATE config SET data = json_set(data, '$.ui.prompt_suggestions', json('[]')), \
                      updated_at = strftime('%Y-%m-%dT%H:%M:%f000', 'now') WHERE id = 1",
                 )?;
@@ -516,32 +517,6 @@ fn clear_suggestions(database: &str) -> Outcome<(String, i32)> {
         },
     };
     Ok((line.into(), status))
-}
-
-fn sqlite(database: &str, statement: &str) -> Outcome<String> {
-    let mut shell = vec!["sqlite3", "-batch", "-bail", "-init", "/dev/null"];
-    shell.extend(["-cmd", ".timeout 5000", database, statement]);
-    let module = ["python3", "-I", "-c", SQLITE_MODULE, database, statement];
-    let done = run(&shell, Some(b""), None)
-        .or_else(|_| run(&module, Some(b""), None))
-        .map_err(|why| format!("neither sqlite3 nor python3 can be run: {why}"))?;
-    if done.code != 0 {
-        let said = String::from_utf8_lossy(&done.stderr);
-        return Err(format!("{database}: {}", sqlite_reason(&said)).into());
-    }
-    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
-}
-
-/// The line that says why: the command shows the statement and a pointer after it, Python's traceback ends with it.
-fn sqlite_reason(said: &str) -> &str {
-    let named = |line: &&str| {
-        ["Error: ", "Parse error", "Runtime error"]
-            .iter()
-            .any(|start| line.starts_with(start))
-    };
-    let mut lines = said.trim().lines();
-    let last = lines.clone().last().unwrap_or("no message");
-    lines.find(named).unwrap_or(last)
 }
 
 #[cfg(test)]
@@ -606,12 +581,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path().to_str().unwrap();
         let database = format!("{dir}/webui.db");
-        for statement in [
-            "CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT)",
-            "INSERT INTO user VALUES ('u1', 'mios@localhost', 'admin')",
-        ] {
-            sqlite(&database, statement).unwrap();
-        }
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT);
+                 INSERT INTO user VALUES ('u1', 'mios@localhost', 'admin');",
+            )
+            .unwrap();
         let (url, log) = serve(|asked, _| {
             match asked {
                 "GET /api/config" => r#"{"features": {"auth_trusted_header": true}}"#,
@@ -728,59 +704,6 @@ mod tests {
         let (url, _) = serve(|_, _| "null".into());
         let refused = request(&url, "/x", "t", None).unwrap_err();
         assert_eq!(refused.to_string(), "HTTP 403");
-
-        let database = &format!("{dir}/suggestions.db");
-        let sql = |statement: &str| sqlite(database, statement).unwrap();
-        let clear = || clear_suggestions(database).unwrap();
-        assert!(clear().0.contains("not present yet"));
-        sql("CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME)");
-        assert_eq!(clear(), ("no config row yet -- nothing to clear".into(), 0));
-        let stored =
-            r#"{"version":0,"ui":{"é":"ü","prompt_suggestions":[{"a":1},{"b":2}],"z":1.50}}"#;
-        sql(&format!(
-            "INSERT INTO config VALUES (1, '{stored}', 'before')"
-        ));
-        let (line, status) = clear();
-        assert!(status == 0 && line.starts_with("cleared 2 hardcoded prompt_suggestion(s); "));
-        assert_eq!(
-            sql("SELECT data FROM config").trim(),
-            stored.replace(r#"{"a":1},{"b":2}"#, "")
-        );
-        let stamp = sql("SELECT updated_at FROM config");
-        assert!(
-            chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%Y-%m-%dT%H:%M:%S%.6f").is_ok()
-        );
-        for (statement, code, said) in [
-            ("SELECT 1", 0, "no stale prompt_suggestions present"),
-            (
-                "UPDATE config SET data = '{nope'",
-                1,
-                "existing config JSON",
-            ),
-            (
-                "ALTER TABLE config RENAME COLUMN data TO value",
-                0,
-                "config schema likely changed",
-            ),
-        ] {
-            sql(statement);
-            let (line, status) = clear();
-            assert_eq!(status, code, "{statement}");
-            assert!(line.starts_with(said), "{statement}: {line}");
-        }
-        sql("DROP TABLE config");
-        assert!(clear_suggestions(database).is_err());
-
-        let shell = "Error: in prepare, no such column: data\n  SELECT CASE WHEN json_valid(data) THEN\n                         error here ---^\n";
-        let module = "Traceback (most recent call last):\n  File \"<string>\", line 2\nsqlite3.OperationalError: no such column: id\n";
-        assert_eq!(
-            [shell, module, ""].map(sqlite_reason),
-            [
-                "Error: in prepare, no such column: data",
-                "sqlite3.OperationalError: no such column: id",
-                "no message"
-            ]
-        );
     }
 
     #[test]
@@ -1081,12 +1004,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         let database = file("webui.db");
-        for statement in [
-            "CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT)",
-            "INSERT INTO user VALUES ('u1', 'user@localhost', 'admin')",
-        ] {
-            sqlite(&database, statement).unwrap();
-        }
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT);
+                 INSERT INTO user VALUES ('u1', 'user@localhost', 'admin');",
+            )
+            .unwrap();
         fs::write(
             file("signin.env"),
             "WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Signin\n",
@@ -1190,5 +1114,71 @@ mod tests {
         assert!(login(&url, mios_credentials::RANDOM_OPT_IN).is_err());
         let sent = r#"POST /api/v1/auths/signin {"email": "me@x", "password": "own"}"#;
         assert_eq!(*log.lock().unwrap(), [sent]);
+    }
+
+    #[test]
+    fn only_the_stored_suggestions_are_cleared() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("webui.db");
+        let database = path.to_str().unwrap();
+        let clear = || clear_suggestions(database).unwrap();
+        assert!(clear().0.contains("not present yet") && !path.exists());
+        let owui = rusqlite::Connection::open(&path).unwrap();
+        let sql = |script: &str| owui.execute_batch(script).unwrap();
+        let get = |column: &str| -> String {
+            let query = format!("SELECT {column} FROM config");
+            owui.query_row(&query, [], |row| row.get(0)).unwrap()
+        };
+        // Open WebUI keeps its connection, with a log or without.
+        sql("PRAGMA journal_mode = WAL;
+             CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME)");
+        assert_eq!(clear(), ("no config row yet -- nothing to clear".into(), 0));
+        let data =
+            r#"{"version":0,"ui":{"é":"ü","prompt_suggestions":[{"a":1},{"b":2}],"z":1.50}}"#;
+        sql(&format!(
+            "INSERT INTO config VALUES (1, '{data}', 'before')"
+        ));
+        let (line, status) = clear();
+        assert!(status == 0 && line.starts_with("cleared 2 hardcoded prompt_suggestion(s); "));
+        assert_eq!(get("data"), data.replace(r#"{"a":1},{"b":2}"#, ""));
+        let stamp = get("updated_at");
+        assert!(chrono::NaiveDateTime::parse_from_str(&stamp, "%Y-%m-%dT%H:%M:%S%.6f").is_ok());
+        assert!(clear().0.starts_with("no stale prompt_suggestions present"));
+
+        sql("PRAGMA journal_mode = DELETE; UPDATE config SET data = '{nope'");
+        assert_eq!(clear().1, 1);
+        sql("ALTER TABLE config RENAME COLUMN data TO value");
+        assert!(clear().0.starts_with("config schema likely changed"));
+        sql("DROP TABLE config");
+        let why = || clear_suggestions(database).unwrap_err().to_string();
+        assert_eq!(why(), format!("{database}: no such table: config"));
+        drop(owui);
+        fs::write(
+            &path,
+            "no database at all, but long enough to be read as one",
+        )
+        .unwrap();
+        assert_eq!(why(), format!("{database}: file is not a database"));
+    }
+
+    #[test]
+    fn a_locked_database_is_waited_for_and_then_named() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("webui.db");
+        let database = path.to_str().unwrap();
+        let owui = rusqlite::Connection::open(&path).unwrap();
+        owui.execute_batch(
+            r#"CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME);
+               INSERT INTO config VALUES (1, '{"ui":{"prompt_suggestions":[1]}}', '');
+               BEGIN IMMEDIATE"#,
+        )
+        .unwrap();
+        let why = clear_suggestions(database).unwrap_err().to_string();
+        assert_eq!(why, format!("{database}: database is locked"));
+        owui.execute_batch("COMMIT").unwrap();
+        assert!(clear_suggestions(database)
+            .unwrap()
+            .0
+            .starts_with("cleared 1 "));
     }
 }

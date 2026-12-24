@@ -118,7 +118,7 @@ fn regex(pattern: &str) -> Regex {
 }
 
 /// `text.splitlines()`
-pub(super) fn splitlines(mut text: &str) -> Vec<&str> {
+pub(crate) fn splitlines(mut text: &str) -> Vec<&str> {
     let breaks =
         |c| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
     let mut lines = Vec::new();
@@ -246,8 +246,7 @@ fn message_response(text: &str, streaming: bool, chat_id: &str, model: &str) -> 
         let frames = message_frames(text, chat_id, model);
         return sse_response(futures_util::stream::iter([Ok(frames)]).boxed());
     }
-    let message = json!({"role": "assistant", "content": text});
-    json_response(200, &client_tools_wrap(&message, chat_id, model, None))
+    super::chat::completion(chat_id, model, text)
 }
 
 /// The text of the bytes so far; an unfinished character stays in `held`.

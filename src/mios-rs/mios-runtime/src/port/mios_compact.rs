@@ -1,6 +1,9 @@
 // AI-hint: Collects recent chats, launch failures, daemon state and commits into one markdown digest under /var/lib/mios/compacted, summarised by the local model.
 // AI-related: usr/libexec/mios/mios-compact, usr/libexec/mios/mios-knowledge-add
-use crate::support::{http, quiet_pipe, run, Json, Outcome};
+use crate::{
+    shared::sqlite::{first, Sqlite},
+    support::{http, quiet_pipe, run, Json, Outcome},
+};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -86,84 +89,36 @@ fn since_to_epoch(since: &str) -> i64 {
     .unwrap_or_else(|| chrono::Utc::now().timestamp() - 86400)
 }
 
-/// What the sqlite3 command does in `select`, for a host that has only Python's module.
-const SQLITE_MODULE: &str = "import pathlib, sqlite3, sys
-try:
-    db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
-    db.text_factory = bytes
-    for (row,) in db.execute(sys.argv[2]):
-        sys.stdout.buffer.write(row + b'\\n')
-except sqlite3.Error as error:
-    sys.exit(str(error))
-";
-
-/// Read-only rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
-pub fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
-    let sql = format!("SELECT json_array({columns}) {tail}");
-    let limit = Some(Duration::from_secs(30));
-    let done = match run(
-        &[
-            "sqlite3",
-            "-batch",
-            "-bail",
-            "-init",
-            "/dev/null",
-            "-readonly",
-            "-list",
-            "-noheader",
-            "-cmd",
-            ".timeout 5000",
-            db,
-            &sql,
-        ],
-        None,
-        limit,
-    ) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
-            &["python3", "-I", "-c", SQLITE_MODULE, db, &sql],
-            None,
-            limit,
-        ),
-        done => done,
+fn select(db: &Path, sql: &str) -> Outcome<Vec<Json>> {
+    Sqlite {
+        path: db,
+        wait: Duration::from_secs(5),
+        limit: Some(Duration::from_secs(30)),
     }
-    .map_err(|e| format!("neither sqlite3 nor python3 ran: {e}"))?;
-    if done.timed_out {
-        return Err("sqlite3 timed out".into());
-    }
-    if done.code != 0 {
-        return Err(String::from_utf8_lossy(&done.stderr).trim().into());
-    }
-    String::from_utf8_lossy(&done.stdout)
-        .lines()
-        .map(|line| match Json::parse(line)? {
-            Json::List(row) => Ok(row),
-            _ => Err("sqlite3 gave an unexpected row".into()),
-        })
-        .collect()
+    .read(sql)
 }
 
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+fn cell<'a>(row: &'a Json, name: &str) -> Option<&'a str> {
+    row.get(name).and_then(Json::as_str)
 }
 
-/// The newest three user and three assistant rows of the active branch, oldest first, from
-/// [id, parent_id, role] rows. A stale pointer, broken link or cycle anywhere in the ancestry gives
-/// nothing: messages of another branch must not stand in.
-fn active_branch(chat_id: &str, rows: &[Vec<Json>], leaf: Option<&str>) -> Vec<(String, String)> {
+/// (role, content) of the newest three user and three assistant rows of the active branch, oldest first.
+/// A stale pointer, broken link or cycle anywhere in the ancestry gives nothing: messages of another
+/// branch must not stand in.
+fn active_branch(chat_id: &str, rows: &[Json], leaf: Option<&str>) -> Vec<(String, String)> {
     let prefix = format!("{chat_id}-");
     let mut by_id = HashMap::new();
     for row in rows {
-        if let [Json::Str(id), parent, role] = &row[..] {
-            let short = id.strip_prefix(&prefix).unwrap_or(id);
-            by_id.insert(
-                short,
-                (id, parent.as_str(), role.as_str().unwrap_or_default()),
-            );
+        if let Some(id) = cell(row, "id") {
+            by_id.insert(id.strip_prefix(&prefix).unwrap_or(id), row);
         }
     }
     let mut current = leaf;
     if current.is_none() {
-        let parents: HashSet<_> = by_id.values().filter_map(|row| row.1).collect();
+        let parents: HashSet<_> = by_id
+            .values()
+            .filter_map(|row| cell(row, "parent_id"))
+            .collect();
         let mut leaves = by_id.keys().filter(|id| !parents.contains(*id));
         current = leaves.next().copied();
         if current.is_none() || leaves.next().is_some() {
@@ -173,58 +128,33 @@ fn active_branch(chat_id: &str, rows: &[Vec<Json>], leaf: Option<&str>) -> Vec<(
     let mut picked: Vec<(String, String)> = Vec::new();
     while let Some(id) = current {
         // Removing each visited row makes a cycle look like a broken link.
-        let Some((row_id, parent, role)) = by_id.remove(id) else {
+        let Some(row) = by_id.remove(id) else {
             return Vec::new();
         };
-        if matches!(role, "user" | "assistant") && picked.iter().filter(|p| p.1 == role).count() < 3
+        let role = cell(row, "role").unwrap_or_default();
+        if matches!(role, "user" | "assistant") && picked.iter().filter(|p| p.0 == role).count() < 3
         {
-            picked.push((row_id.clone(), role.into()));
+            // Of rows that share an id, the first has the text.
+            let first = rows
+                .iter()
+                .find(|other| cell(other, "id") == cell(row, "id"));
+            let raw = first
+                .and_then(|row| cell(row, "content"))
+                .unwrap_or_default();
+            let content = Json::parse(raw).map_or_else(|_| raw.into(), |v| text(Some(&v)));
+            picked.push((role.into(), content));
         }
-        current = parent;
+        current = cell(row, "parent_id");
     }
     picked.reverse();
     picked
 }
 
-/// (role, content) of the active branch; None when the chat has no normalized rows.
-fn normalized_messages(
-    db: &str,
-    chat_id: &str,
-    leaf: Option<&str>,
-) -> Outcome<Option<Vec<(String, String)>>> {
-    let of_chat = format!("FROM chat_message WHERE chat_id = {}", literal(chat_id));
-    let rows = select(db, "id, parent_id, role", &of_chat)?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let picked = active_branch(chat_id, &rows, leaf);
-    if picked.is_empty() {
-        return Ok(Some(picked));
-    }
-    let ids: Vec<_> = picked.iter().map(|row| literal(&row.0)).collect();
-    let tail = format!("{of_chat} AND id IN ({})", ids.join(", "));
-    let contents = select(db, "id, CAST(content AS TEXT)", &tail)?;
-    Ok(Some(
-        picked
-            .into_iter()
-            .map(|(id, role)| {
-                let raw = contents
-                    .iter()
-                    .find(|row| row[0].as_str() == Some(&id))
-                    .and_then(|row| row[1].as_str())
-                    .unwrap_or_default();
-                let content = Json::parse(raw).map_or_else(|_| raw.into(), |v| text(Some(&v)));
-                (role, content)
-            })
-            .collect(),
-    ))
-}
-
-fn render_chat(row: &[Json], messages: Option<Vec<(String, String)>>) -> String {
-    let chat = Json::parse(&text(row.get(1))).unwrap_or(Json::Null);
+fn render_chat(row: &Json, messages: Option<Vec<(String, String)>>) -> String {
+    let chat = Json::parse(&text(row.get("chat"))).unwrap_or(Json::Null);
     let title = [
         text(chat.get("title")),
-        text(row.get(3)),
+        text(row.get("title")),
         "(untitled)".into(),
     ]
     .into_iter()
@@ -237,7 +167,7 @@ fn render_chat(row: &[Json], messages: Option<Vec<(String, String)>>) -> String 
             .collect(),
         _ => Vec::new(),
     });
-    let updated = match row.get(2) {
+    let updated = match row.get("updated_at") {
         Some(Json::Int(seconds)) => iso(seconds.saturating_mul(1_000_000)),
         Some(Json::Float(seconds)) => iso((seconds * 1e6).round() as i64),
         other => text(other),
@@ -245,7 +175,7 @@ fn render_chat(row: &[Json], messages: Option<Vec<(String, String)>>) -> String 
     let mut out = format!(
         "### {}\n_chat_id: {}, updated: {updated}Z_\n",
         cut(&title, 80),
-        cut(&text(row.first()), 12)
+        cut(&text(row.get("id")), 12)
     );
     for (role, label, limit) in [("user", "user", 300), ("assistant", "agent", 400)] {
         let said: Vec<_> = messages.iter().filter(|m| m.0 == role).collect();
@@ -267,11 +197,10 @@ fn recent_chats(db: &Path, since: i64, max_chats: i64) -> String {
         return format!("_OWUI db not present at {}_", db.display());
     }
     let scan = || -> Outcome<Vec<String>> {
-        let path = db.canonicalize()?;
-        let path = path.to_str().ok_or("the database path is not UTF-8")?;
+        // Rows are looked up by column name, so every query names its columns: SQLite would give the name as declared.
         let columns = |table: &str| -> Outcome<HashSet<String>> {
-            let rows = select(path, "name", &format!("FROM pragma_table_info('{table}')"))?;
-            Ok(rows.iter().map(|row| text(row.first())).collect())
+            let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+            Ok(first(&select(db, &sql)?).into_iter().collect())
         };
         let chat = columns("chat")?;
         let message = columns("chat_message")?;
@@ -289,23 +218,26 @@ fn recent_chats(db: &Path, since: i64, max_chats: i64) -> String {
         } else {
             "NULL"
         };
-        select(
-            path,
-            &format!("id, CAST(chat AS TEXT), updated_at, {title}, {leaf}"),
-            &format!(
-                "FROM chat WHERE updated_at > {since} ORDER BY updated_at DESC LIMIT {max_chats}"
-            ),
-        )?
-        .iter()
-        .map(|row| {
-            let messages = if normalized {
-                normalized_messages(path, &text(row.first()), row[4].as_str())?
+        let sql = format!(
+            "SELECT id AS id, CAST(chat AS TEXT) AS chat, updated_at AS updated_at, {title} AS title, {leaf} AS leaf \
+             FROM chat WHERE updated_at > {since} ORDER BY updated_at DESC LIMIT {max_chats}"
+        );
+        let render = |row: &Json| {
+            let id = text(row.get("id"));
+            let rows = if normalized {
+                let sql = format!(
+                    "SELECT id AS id, parent_id AS parent_id, role AS role, CAST(content AS TEXT) AS content \
+                     FROM chat_message WHERE chat_id = '{}'",
+                    id.replace('\'', "''")
+                );
+                select(db, &sql)?
             } else {
-                None
+                Vec::new()
             };
-            Ok(render_chat(row, messages))
-        })
-        .collect()
+            let branch = || active_branch(&id, &rows, cell(row, "leaf"));
+            Ok(render_chat(row, (!rows.is_empty()).then(branch)))
+        };
+        select(db, &sql)?.iter().map(render).collect()
     };
     match scan() {
         Err(e) => format!("_chat scan failed: {e}_"),
@@ -681,21 +613,26 @@ mod tests {
             let rows: Vec<_> = rows
                 .iter()
                 .map(|(id, parent, role)| {
-                    vec![text(id), parent.map_or(Json::Null, text), text(role)]
+                    Json::Dict(vec![
+                        ("id".into(), text(id)),
+                        ("parent_id".into(), parent.map_or(Json::Null, text)),
+                        ("role".into(), text(role)),
+                        ("content".into(), text(id)),
+                    ])
                 })
                 .collect();
             let picked = active_branch("c", &rows, leaf);
-            let ids: Vec<_> = picked.into_iter().map(|row| row.0).collect();
+            let ids: Vec<_> = picked.into_iter().map(|row| row.1).collect();
             assert_eq!(ids.join(" "), expected, "{label}");
         }
 
         let chat = r#"{"title":"Legacy","messages":[{"role":"user","content":"q0"},{"role":"user","content":"q1"},{"role":"user","content":" q2 "},{"role":"user","content":"q3"},7,{"role":"assistant","content":"<details>think</details>\nanswer"},{"role":"assistant","content":null}]}"#;
-        let row = [
-            Json::Str("0123456789abcdef".into()),
-            Json::Str(chat.into()),
-            Json::Float(300000.5),
-            Json::Str("column title".into()),
-        ];
+        let row = Json::Dict(vec![
+            ("id".into(), Json::Str("0123456789abcdef".into())),
+            ("chat".into(), Json::Str(chat.into())),
+            ("updated_at".into(), Json::Float(300000.5)),
+            ("title".into(), Json::Str("column title".into())),
+        ]);
         assert_eq!(
             render_chat(&row, None),
             "### Legacy\n_chat_id: 0123456789ab, updated: 1970-01-04T11:20:00.500000Z_\n- **user**: q1\n- **user**: q2\n- **user**: q3\n- **agent**: answer\n- **agent**: \n"
@@ -755,6 +692,55 @@ mod tests {
             assert_eq!(summarize(&base, "m", "raw"), expected, "{code} {body}");
         }
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn chats_are_read_while_open_webui_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("webui.db");
+        let owner = rusqlite::Connection::open(&file).unwrap();
+        owner
+            .execute_batch(
+                r#"PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                CREATE TABLE chat (ID TEXT, title TEXT, chat JSON, Updated_At INTEGER, current_message_id TEXT);
+                CREATE TABLE chat_message (id TEXT, chat_id TEXT, role TEXT, parent_id TEXT, content JSON);
+                INSERT INTO chat VALUES ('it''s', 'Two' || char(10) || 'lines', '{}', 200, 'a'),
+                  ('old', 'Old', '{}', 5, NULL),
+                  ('plain', NULL, '{"messages":[{"role":"user","content":"kept"}]}', 100, NULL);
+                INSERT INTO chat_message VALUES ('it''s-u', 'it''s', 'user', NULL, '"one\ntwo"'),
+                  ('it''s-a', 'it''s', 'assistant', 'u', 'not' || char(10) || 'json'),
+                  ('it''s-a', 'it''s', 'assistant', 'u', 'same id'),
+                  ('it''s-n', 'it''s', 'assistant', 'a', NULL);
+                BEGIN IMMEDIATE; DELETE FROM chat;"#,
+            )
+            .unwrap();
+        let expected = "### Two\nlines\n_chat_id: it's, updated: 1970-01-01T00:03:20Z_\n\
+            - **user**: one\ntwo\n- **agent**: not\njson\n\n\
+            ### (untitled)\n_chat_id: plain, updated: 1970-01-01T00:01:40Z_\n- **user**: kept\n";
+        assert_eq!(recent_chats(&file, 10, 9), expected);
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(recent_chats(&link, 10, 9), expected);
+        assert_eq!(recent_chats(&file, 200, 9), "_no chats in window_");
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_read_is_named_in_the_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("webui.db");
+        let scan = || recent_chats(&file, 0, 9);
+        assert_eq!(
+            scan(),
+            format!("_OWUI db not present at {}_", file.display())
+        );
+        fs::write(&file, "").unwrap();
+        assert_eq!(scan(), "_chat scan failed: no such table: chat_");
+        fs::write(
+            &file,
+            "not a database, but long enough to look at".repeat(9),
+        )
+        .unwrap();
+        assert_eq!(scan(), "_chat scan failed: file is not a database_");
     }
 
     #[test]
@@ -826,11 +812,8 @@ mod tests {
             ),
         ] {
             let db = root.path().join(name);
-            let load =
-                "import sqlite3, sys\nsqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())";
-            let argv = ["python3", "-I", "-c", load, db.to_str().unwrap()];
-            let made = run(&argv, Some(format!("{schema}{rows}").as_bytes()), None).unwrap();
-            assert_eq!(made.code, 0, "{}", String::from_utf8_lossy(&made.stderr));
+            let owner = rusqlite::Connection::open(&db).unwrap();
+            owner.execute_batch(&format!("{schema}{rows}")).unwrap();
             let digest = recent_chats(&db, since, 2);
             for part in has {
                 assert!(digest.contains(part), "{name} lacks {part}: {digest}");

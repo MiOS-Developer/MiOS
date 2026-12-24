@@ -497,7 +497,7 @@ pub fn render_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::{base::resolve_ref, value::Trace};
+    use crate::xbox::{base::resolve_ref, resolve::load_config, testing, value::Trace};
     use std::sync::Arc;
 
     const CONFIG: &str = r#"{
@@ -637,6 +637,8 @@ exe = 'fast.exe'
     fn the_record_matches_the_python_one() {
         let dir = tree();
         let (mut record, registry) = render(dir.path(), "", "").unwrap();
+        let (bare, _) = render(dir.path(), "'/usr/share", "'usr/share").unwrap();
+        assert_eq!(record, bare);
         let files = record.as_dict_mut().unwrap().remove("files").unwrap();
         let columns = ["name", "path", "size", "sha256"];
         let rows = files.rows().iter();
@@ -662,6 +664,19 @@ exe = 'fast.exe'
         assert_eq!(registry.len(), 1);
         assert_eq!(registry[0]["data"].text(), "RemoteSigned");
     }
+
+    /// More of the same: old text, new text, the setting below [windows.xbox.shell] or in full.
+    const REFUSED: &str = r"
+a/posh/'\nchannel = 'latest' ~ a/posh/'\nchannel = 'v32' ~ .oh_my_posh
+'Some Signer' ~ ' ' ~ .pwsh
+'RemoteSigned' ~ 'Unrestricted' ~ .execution_policy
+ProgramData\Microsoft\Windows Terminal\Fragments\MiOS ~ ProgramData\MiOS ~ .wt_fragment
+MiOS\mios.json ~ MiOS\mios.txt ~ .wt_fragment
+, 'Program Files\PowerShell\7\profile.ps1'] ~ ] ~ .all_users_profiles
+/usr/share/mios/omp.json ~ C:\outside.json ~ .prompt_config_ref
+/usr/share/mios/omp.json ~ \\host\share\outside.json ~ .prompt_config_ref
+fastfetch/config.jsonc ~ ../../outside.jsonc ~ .fastfetch_config_ref
+'bar' ~ 'block' ~ theme.cursor_shape";
 
     #[test]
     fn unsafe_or_drifted_settings_are_refused() {
@@ -700,6 +715,16 @@ exe = 'fast.exe'
             let expected = format!("windows.xbox.shell.{setting}: ");
             assert!(error.starts_with(&expected), "{setting}: {error}");
         }
+        for row in REFUSED.trim_start().lines() {
+            let row = row.replace("\\n", "\n");
+            let row: Vec<_> = row.split(" ~ ").collect();
+            let error = render(dir.path(), row[0], row[1]).unwrap_err().to_string();
+            let setting = match row[2].strip_prefix('.') {
+                Some(below) => format!("windows.xbox.shell.{below}: "),
+                None => format!("{}: ", row[2]),
+            };
+            assert!(error.starts_with(&setting), "{setting}{error}");
+        }
         for (old, new, setting) in [
             ("opacity = 85", "opacity = 150", "theme.opacity"),
             ("'red'", "'#123456'", "theme.fastfetch.logo_color"),
@@ -715,8 +740,238 @@ exe = 'fast.exe'
     fn an_ambiguous_fastfetch_config_is_refused() {
         let dir = tree();
         let config = dir.path().join("usr/share/mios/fastfetch/config.jsonc");
-        fs::write(config, format!("{CONFIG}{CONFIG}")).unwrap();
+        fs::write(&config, format!("{CONFIG}{CONFIG}")).unwrap();
         let error = render(dir.path(), "", "").unwrap_err().to_string();
         assert!(error.contains("has 2 matches for"), "{error}");
+        // The logo may not lead out of the tree either.
+        fs::write(config, CONFIG).unwrap();
+        let logo = dir.path().join("usr/share/mios/branding/m.txt");
+        fs::remove_file(&logo).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", &logo).unwrap();
+        let error = render(dir.path(), "", "").unwrap_err().to_string();
+        let expected = "windows.xbox.shell.fastfetch_config_ref: path resolves outside";
+        assert!(error.starts_with(expected), "{error}");
+    }
+
+    #[test]
+    fn the_shipped_shell_follows_the_settings() {
+        let (merged, doc) = testing::live();
+        let set = |key: &str| merged.at(key).unwrap();
+        let shell = &doc["shell"];
+        let file = |name: &str| {
+            let found = shell["files"].rows().iter();
+            let mut found = found.filter(|file| file["name"].text() == name);
+            found.next().unwrap_or_else(|| panic!("no {name}"))
+        };
+        for file in shell["files"].rows() {
+            let data = shell_file_bytes(file, &testing::repo()).unwrap();
+            assert_eq!(
+                file["sha256"].text(),
+                sha256_bytes(&data),
+                "{}",
+                file["name"]
+            );
+        }
+
+        let fragment = file("wt_fragment");
+        let folder = "programdata/microsoft/windows terminal/fragments/";
+        assert!(fragment["path"].text().to_lowercase().starts_with(folder));
+        let fragment = Value::parse_json(fragment["text"].text()).unwrap();
+        let profile = &fragment["profiles"].rows()[0];
+        for (key, setting) in [
+            ("name", "theme.terminal.profile_name"),
+            ("colorScheme", "theme.terminal.scheme_name"),
+            ("opacity", "theme.opacity"),
+            ("useAcrylic", "theme.acrylic"),
+            ("cursorShape", "theme.cursor_shape"),
+        ] {
+            assert_eq!(profile[key], *set(setting), "{key}");
+        }
+        let font = &profile["font"];
+        assert_eq!(font["face"], *set("theme.font.family"));
+        assert_eq!(font["size"], *set("theme.font.size"));
+        let pwsh = &shell["tools"]["pwsh"];
+        let exe = pwsh["exe"].text().replace('/', "\\");
+        assert!(profile["commandline"].text().contains(&exe));
+        assert_eq!(
+            fragment["schemes"].rows(),
+            [wt::color_scheme(&merged).unwrap()]
+        );
+        assert!(is(r"\{[0-9a-f-]{36}\}", profile["guid"].text()));
+
+        let profile = file("profile");
+        let text = profile["text"].text();
+        let data = shell_file_bytes(profile, Path::new("/")).unwrap();
+        assert!(data.starts_with(b"\xef\xbb\xbf"));
+        assert!(!text.replace("\r\n", "").contains('\n'));
+        let verbs = shell["verbs"].rows();
+        assert!(!verbs.is_empty());
+        for verb in verbs {
+            assert!(text.contains(&format!("    '{verb}' = '")), "{verb}");
+        }
+        assert_eq!(shell["local_verbs"], vec!["dash", "help"].into());
+        let core = format!("{}/profile.ps1", pwsh["install_dir"]).to_lowercase();
+        for (name, path) in [
+            (
+                "powershell",
+                "windows/system32/windowspowershell/v1.0/profile.ps1",
+            ),
+            ("pwsh", &core),
+        ] {
+            let hook = file(&format!("profile_hook:{name}"));
+            assert_eq!(hook["path"].text().to_lowercase(), path);
+            let target = profile["path"].text().replace('/', "\\");
+            assert!(hook["text"].text().contains(&format!("C:\\{target}")));
+        }
+        let hooks = shell["files"].rows().iter();
+        let hooks = hooks.filter(|file| file["name"].text().starts_with("profile_hook:"));
+        assert_eq!(hooks.count(), 2);
+
+        let config = file("fastfetch_config")["text"].text();
+        let logo = file("fastfetch_logo")["path"]
+            .text()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        let theme = set("theme.fastfetch");
+        let sides = ["top", "right", "left"];
+        let sides =
+            sides.map(|side| format!("\"{side}\": {}", theme[&*format!("logo_padding_{side}")]));
+        for line in [
+            format!("\"source\": \"C:/{}/{logo}\"", shell["shell_dir"]),
+            format!("\"1\": \"{}\"", theme["logo_color"]),
+            format!("\"padding\": {{ {} }}", sides.join(", ")),
+        ] {
+            assert!(config.contains(&line), "{line}");
+        }
+        let block = config.split_once("\"logo\"").unwrap().1;
+        assert!(!block.split('}').next().unwrap().contains("/usr/share/mios"));
+        let rows = doc["registry"].rows().iter();
+        let mut rows = rows.filter(|row| row["owner"].text() == "shell.execution_policy");
+        let policy = rows.next().unwrap();
+        let policy = ["hive", "name", "data"].map(|key| policy[key].text());
+        assert_eq!(policy, ["SOFTWARE", "ExecutionPolicy", "RemoteSigned"]);
+        assert!(rows.next().is_none());
+
+        // The resolver asks the same upstreams for the same assets.
+        let config = load_config(&merged, "mios-xbox").unwrap();
+        for tool in SHELL_TOOLS {
+            let of = &shell["tools"][tool];
+            let repo = config[&*format!("{tool}_repo")].text();
+            assert_eq!(of["upstream"].text(), format!("https://github.com/{repo}"));
+            assert_eq!(of["asset"], config[&*format!("{tool}_asset")]);
+        }
+    }
+
+    #[test]
+    fn a_planted_drift_is_named_by_the_gate_and_the_probe() {
+        const PART: &[&str] = &["shell."];
+        const REG: &str = "ProgramData/MiOS/xbox-registry.reg";
+        let case = testing::Case::live_payload();
+        let shell = &case.doc["shell"];
+        let path = |name: &str| {
+            let mut files = shell["files"].rows().iter();
+            files.find(|file| file["name"].text() == name).unwrap()["path"].text()
+        };
+        let msi = case.inputs["installers"]["pwsh"]["path"].text();
+        let msi = msi.rsplit('/').next().unwrap();
+        let bin = |tool: &str| shell["tools"][tool]["path"].text();
+        let dest = case.doc["spec"]["components"]["dest_dir"].text();
+        let installer = format!("{}/installers/{msi}", &dest[3..]).replace('\\', "/");
+        assert_eq!(case.found(&case.good, PART), [""; 0]);
+
+        let bad = case.copy();
+        let fragment = bad.join(path("wt_fragment"));
+        fs::write(
+            &fragment,
+            [fs::read(&fragment).unwrap(), vec![b' ']].concat(),
+        )
+        .unwrap();
+        for file in [
+            path("profile"),
+            path("profile_hook:pwsh"),
+            bin("oh_my_posh"),
+            bin("fastfetch"),
+            &installer,
+        ] {
+            fs::remove_file(bad.join(file)).unwrap();
+        }
+        let policy = |name: &str| format!("\"ExecutionPolicy\"=\"{name}\"");
+        testing::edit(&bad, REG, &[(&policy("RemoteSigned"), &policy("Bypass"))]);
+        let want = [
+            "missing:shell.fastfetch",
+            "missing:shell.oh_my_posh",
+            "missing:shell.profile",
+            "missing:shell.profile_hook:pwsh",
+            "missing:shell.pwsh",
+            "off-spec:reg.shell.execution_policy",
+            "off-spec:shell.wt_fragment",
+        ];
+        assert_eq!(case.found(&bad, PART), want);
+        // The installer is there and the stage never runs it.
+        let idle = case.copy();
+        let stage = "Windows/Setup/Scripts/mios-xbox-setup.ps1";
+        testing::edit(&idle, stage, &[(msi, "nothing.msi")]);
+        assert_eq!(case.found(&idle, PART), ["missing:shell.pwsh"]);
+
+        let (rows, found) = case.guest(PART, &[]);
+        assert_eq!(found, []);
+        let pwsh = rows.iter().find(|row| row["id"].text() == "shell.pwsh");
+        assert_eq!(pwsh.unwrap()["status"].text(), "pass");
+        let absent = || dict! {"present" => false};
+        let (_, found) = case.guest(
+            PART,
+            &[
+                ("shell.pwsh", absent()),
+                ("shell.oh_my_posh", absent()),
+                (
+                    "shell.profile",
+                    dict! {"present" => true, "sha256" => "0".repeat(64)},
+                ),
+                (
+                    "reg.shell.execution_policy",
+                    dict! {"present" => true, "type" => "sz", "value" => "Restricted"},
+                ),
+            ],
+        );
+        let mut found = testing::ids(&found);
+        found.sort();
+        let want = [
+            "missing:shell.oh_my_posh",
+            "missing:shell.pwsh",
+            "off-spec:reg.shell.execution_policy",
+            "off-spec:shell.profile",
+        ];
+        assert_eq!(found, want);
+    }
+
+    #[test]
+    fn the_profile_runs_in_powershell() {
+        if !testing::have(&["pwsh"]) {
+            return;
+        }
+        let (_, doc) = testing::live();
+        let files = doc["shell"]["files"].rows();
+        let profile = files.iter().find(|file| file["name"].text() == "profile");
+        let dir = tempfile::tempdir().unwrap();
+        let data = shell_file_bytes(profile.unwrap(), Path::new("/")).unwrap();
+        let path = testing::put(dir.path(), "profile.ps1", data);
+        // Write-Host inside the verbs goes to the same output.
+        let said = testing::pwsh(
+            dir.path(),
+            &format!(
+                ". '{}'; 'PARSED'; mios help; mios build\n\
+                 try {{ mios no-such-verb -ErrorAction Stop }} catch {{ 'REFUSED: ' + $_.Exception.Message }}",
+                path.display()
+            ),
+        );
+        let line = |start: &str| said.lines().any(|line| line.starts_with(start));
+        assert!(line("PARSED"), "{said}");
+        for verb in doc["shell"]["verbs"].rows() {
+            let listed = Regex::new(&format!(r"(?m)^{}\s+\S", regex::escape(verb.text())));
+            assert!(listed.unwrap().is_match(&said), "{verb}: {said}");
+        }
+        assert!(line("mios build: needs the MiOS host layer"), "{said}");
+        assert!(line("REFUSED: mios: unknown verb 'no-such-verb'"), "{said}");
     }
 }

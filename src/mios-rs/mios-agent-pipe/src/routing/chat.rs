@@ -117,7 +117,7 @@ pub struct ReplayLlmQueue(pub ReplayQueue);
 pub struct ReplayToolQueue(pub ReplayQueue);
 
 /// What the kernel handlers read of the `**ctx` that `chat_completions_logic` passes through the dispatcher.
-/// Python's `request` is not here: when the client leaves, the handler is dropped.
+/// Python's `request` is not here: `dag_exec` watches the client itself.
 #[derive(Clone, Debug)]
 struct Turn {
     /// The refined plan; an empty object when there is none.
@@ -163,7 +163,7 @@ fn input_error(message: &str) -> Response {
 }
 
 /// The whole answer as a chat completion.
-fn completion(chat_id: &str, model: &str, text: &str) -> Response {
+pub(super) fn completion(chat_id: &str, model: &str, text: &str) -> Response {
     let body = json!({
         "id": chat_id, "object": "chat.completion", "created": py::now() as i64, "model": model,
         "choices": [{"index": 0, "message": {"role": "assistant", "content": text},

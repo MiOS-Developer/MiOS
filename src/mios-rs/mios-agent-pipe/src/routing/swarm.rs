@@ -97,8 +97,8 @@ const FACET_INTRO: &str = "\
 /// The plan's list of the read-only verbs the pipeline ran for it.
 const READ_STEPS: &str = "_readtool_steps";
 
-/// The keyword arguments of `respond_agent_dag`. Python's `request` is not here: when the client leaves, `server::run`
-/// drops the response future, which stops the running nodes, or lets it finish when `request_cancel_enable` is off.
+/// The keyword arguments of `respond_agent_dag`. Python's `request` is not here: `execute_dag_bounded`
+/// watches the client itself.
 pub struct SwarmTurn {
     pub streaming: bool,
     pub chat_id: String,

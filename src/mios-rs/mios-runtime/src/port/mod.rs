@@ -123,6 +123,8 @@ pub mod mios_db_ssot_export;
 pub mod mios_discord_send;
 pub mod mios_disk_encrypt;
 pub mod mios_docgen;
+pub mod mios_dock_app_inventory;
+pub mod mios_dock_icon_assets;
 pub mod mios_dotfiles;
 pub mod mios_dotfiles_render;
 pub mod mios_finetune_dataset;
@@ -431,6 +433,8 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_discord_send::TOOLS,
     mios_disk_encrypt::TOOLS,
     mios_docgen::TOOLS,
+    mios_dock_app_inventory::TOOLS,
+    mios_dock_icon_assets::TOOLS,
     mios_dotfiles::TOOLS,
     mios_dotfiles_render::TOOLS,
     mios_finetune_dataset::TOOLS,

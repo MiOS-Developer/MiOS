@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Private synthetic bus + compositor socket protocol canary; never a real desktop."""
-import json,os,pathlib,socket,subprocess,sys,tempfile,threading,time
+import json,os,pathlib,socket,subprocess,sys,tempfile,threading
 from gi.repository import Gio,GLib
 
-helper=pathlib.Path(sys.argv[1]).resolve()
+helper=["bash",str(pathlib.Path(sys.argv[1]).resolve()),"mios-osk-focus.py"]  # tools/lib/miosd.sh
 mode=sys.argv[2] if len(sys.argv)>2 else 'event'
 assert mode in ('event','bootstrap')
 with tempfile.TemporaryDirectory() as d:
@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as d:
             inv.return_value(GLib.Variant("()",()))
             if mode=="event":GLib.timeout_add(80,lambda:signal(True))
             GLib.timeout_add(850,lambda:signal(False))
+            GLib.timeout_add(1250,lambda:(loop.quit(),False)[1])
         elif method=="GetChildren":
             inv.return_value(GLib.Variant("(a(so))",([(sender,"/app")] if mode=="bootstrap" else [],)))
         elif method=="GetMatches":
@@ -70,13 +71,13 @@ with tempfile.TemporaryDirectory() as d:
     conn.register_object("/frame",interfaces[2],call,prop,None)
     conn.register_object("/org/a11y/atspi/accessible/root",interfaces[2],call,prop,None)
     conn.register_object("/app",interfaces[3],call,None,None)
-    child=subprocess.Popen([sys.executable,str(helper)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    child=subprocess.Popen(helper,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     rows=[]
     def read():
         for line in child.stdout:rows.append(json.loads(line))
     threading.Thread(target=read,daemon=True).start()
     loop=GLib.MainLoop()
-    GLib.timeout_add(1300,lambda:(loop.quit(),False)[1])
+    GLib.timeout_add(10000,lambda:(loop.quit(),False)[1])
     loop.run()
     child.terminate();child.wait(timeout=2);sock.close()
     assert any(r["address"]=="0x123" and r["sensitive"] for r in rows), "focus was not admitted"

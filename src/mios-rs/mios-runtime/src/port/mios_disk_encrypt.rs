@@ -1092,7 +1092,7 @@ esac
         type Setup = fn(&Machine);
         let (nothing, fresh): (Setup, Setup) = (|_| {}, |m| m.backed_up("sdb1", 1.0));
         let apply = "apply --disk /dev/sdb1";
-        let rows: [(&str, &str, Setup, &str); 38] = [
+        let rows: [(&str, &str, Setup, &str); 45] = [
             ("", "", nothing, "required: command"),
             ("apply", "", nothing, "required: --disk"),
             ("apply --disk", "", nothing, "--disk: expected one argument"),
@@ -1123,6 +1123,18 @@ esac
                 "plan",
                 "",
                 |m| m.put("host.toml", "[security.luks]\nbackup_max_age_h = 0\n"),
+                "whole number of hours",
+            ),
+            (
+                "plan",
+                "",
+                |m| m.put("host.toml", "[security.luks]\nin_place_apply = \"yes\"\n"),
+                "must be true or false",
+            ),
+            (
+                "plan",
+                "",
+                |m| m.put("host.toml", "[security.luks]\nbackup_max_age_h = \"24\"\n"),
                 "whole number of hours",
             ),
             (
@@ -1180,6 +1192,34 @@ esac
                 },
                 "needs a verified backup",
             ),
+            (
+                apply,
+                "sdb1\n",
+                |m| {
+                    m.receipt(
+                        "sdb1",
+                        json!({"uuid": "U-sdb1", "verified": false, "checked_wall": now()}),
+                    )
+                },
+                "needs a verified backup",
+            ),
+            // Another disk's backup.
+            (
+                apply,
+                "sdb1\n",
+                |m| m.backed_up("sdb2", 1.0),
+                "needs a verified backup",
+            ),
+            // The host's own limit counts.
+            (
+                apply,
+                "sdb1\n",
+                |m| {
+                    m.backed_up("sdb1", 7.0);
+                    m.put("host.toml", "[security.luks]\nbackup_max_age_h = 6\n");
+                },
+                "needs a verified backup younger than 6 h",
+            ),
             (apply, "\n", fresh, "not approved"),
             (apply, "yes\n", fresh, "not approved"),
             (apply, "sdb2\n", fresh, "not approved"),
@@ -1223,6 +1263,18 @@ esac
                 "sda2\n",
                 |m| m.backed_up("sda2", 1.0),
                 "already encrypted",
+            ),
+            (
+                "apply --disk /dev/sdb3",
+                "sdb3\n",
+                |m| m.backed_up("sdb3", 1.0),
+                "XFS cannot shrink",
+            ),
+            (
+                apply,
+                "sdb1\n",
+                |m| m.only(json!({"fstype": "ntfs"})),
+                "BitLocker is the Windows way",
             ),
             (
                 "apply --disk /dev/sdb4",
@@ -1337,6 +1389,17 @@ esac
                 1,
                 "mounting /dev/mapper/luks-sdb1",
             ),
+            (
+                "sdb2",
+                "",
+                format!(
+                    "{ext4}resize2fs /dev/sdb2 10452992K\n{}{}",
+                    INIT.replace("sdb1", "sdb2"),
+                    resume.replace("sdb1", "sdb2")
+                ),
+                0,
+                "mapper/luks-1111 where",
+            ),
             ("sdb2", "e2fsck", ext4.into(), 1, "32 MiB smaller"),
             (
                 "sdb2",
@@ -1348,6 +1411,11 @@ esac
         ] {
             let mut machine = Machine::new();
             machine.backed_up(disk, 1.0);
+            // With nofail the line does not stop anything.
+            let table = format!(
+                "# x\nUUID=R / xfs defaults 0 0\nUUID=U-{disk} /data btrfs defaults,nofail 0 0\n"
+            );
+            machine.put("etc/fstab", &table);
             if !fail.is_empty() {
                 machine.put("fail", fail);
             }
@@ -1357,7 +1425,81 @@ esac
             let size = machine.owner.read(&mut screen).unwrap();
             let screen = String::from_utf8_lossy(&screen[..size]).into_owned();
             assert!(screen.contains(last), "{disk} {fail}: {screen}");
+            if code == 0 {
+                // What is left to do is shown, not done, and the crypttab line before the long part too.
+                let [plan, enroll, tpm, table, long] = [
+                    "plan only",
+                    "mios-luks-enroll --interactive",
+                    "tpm2-device=auto",
+                    "/etc/crypttab",
+                    "[4/6]",
+                ]
+                .map(|part| screen.find(part));
+                assert!(
+                    plan.is_some() && enroll.is_some() && tpm.is_some(),
+                    "{screen}"
+                );
+                assert!(table.is_some() && table < long, "{screen}");
+            }
         }
+
+        // Windows' partition, and an XFS one with less than 1 GiB behind it.
+        let mut machine = Machine::new();
+        let mib = 1i64 << 20;
+        machine.put(
+            "lsblk",
+            &json!({"blockdevices": [{"path": "/dev/sdb", "type": "disk", "size": 4096 * mib, "children": [
+                {"path": "/dev/sdb1", "type": "part", "fstype": "xfs", "size": 512 * mib, "start": 2048, "uuid": "U-sdb1"},
+                {"path": "/dev/sdb2", "type": "part", "fstype": "ntfs", "size": 512 * mib,
+                    "start": 2048 + 612 * mib / 512, "uuid": "U-sdb2"}]}]})
+            .to_string(),
+        );
+        machine.backed_up("sdb2", -5.0); // from the future: counts as none
+        let (code, shown, _) = machine.run("plan --json", "");
+        let rows: Value = serde_json::from_str(shown.split_once('\n').map_or("", |_| {
+            &shown[shown.find("[\n").unwrap()..=shown.rfind("\n]").unwrap() + 1]
+        }))
+        .unwrap();
+        assert_eq!(code, 0);
+        for (row, method, note) in [
+            (&rows[0], "xfs", "100 MiB are free right after"),
+            (&rows[1], "windows", "BitLocker"),
+        ] {
+            assert_eq!(
+                (&row["method"], &row["can_apply"]),
+                (&json!(method), &json!(false))
+            );
+            assert!(row["notes"].to_string().contains(note), "{row}");
+            assert_eq!(row["backup"], "no verified backup");
+        }
+
+        // Off as shipped, and nothing on the system starts it by itself.
+        let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let shipped = fs::read_to_string(repo.join("usr/share/mios/mios.toml")).unwrap();
+        let shipped: toml::Table = shipped.parse().unwrap();
+        let luks = &shipped["security"]["luks"];
+        assert_eq!(luks["in_place_apply"].as_bool(), Some(false));
+        assert!(luks["backup_max_age_h"].is_integer());
+        let units = [
+            "usr/lib/systemd/system",
+            "usr/lib/systemd/user",
+            "usr/share/containers/systemd",
+            "etc/systemd",
+        ];
+        let mut found = 0;
+        for unit in units.iter().filter(|folder| repo.join(folder).is_dir()) {
+            for name in tree(&repo.join(unit)).unwrap().keys() {
+                let text = fs::read(repo.join(unit).join(name)).unwrap();
+                let text = String::from_utf8_lossy(&text);
+                assert!(
+                    !text.contains("mios-disk-encrypt"),
+                    "{unit}/{}",
+                    name.display()
+                );
+                found += 1;
+            }
+        }
+        assert!(found > 0);
     }
 
     #[test]

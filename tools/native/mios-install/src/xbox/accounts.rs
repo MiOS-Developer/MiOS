@@ -661,6 +661,11 @@ mod tests {
             ask().unwrap_err().to_string(),
             "windows.xbox.ssh.authorized_keys_key: no operator SSH public key (auth.existing_ssh_key is empty and windows.xbox.ssh.authorized_keys_files matches nothing): sshd would accept nobody"
         );
+        let mut private = merged.clone();
+        let begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
+        set(&mut private, &["auth", "existing_ssh_key"], begin);
+        let refused = ssh_inputs(&private, &x, &resolved, home.path()).unwrap_err();
+        assert!(refused.to_string().ends_with("not an SSH public key"));
         let write = |name: &str, bytes: &[u8]| std::fs::write(ssh.join(name), bytes).unwrap();
         write(
             "b.pub",
@@ -738,6 +743,11 @@ mod tests {
             refusal(&["tasks", "T", "component"], "relay"),
             "windows.xbox.tasks.T.component: relay is a per-request CLI (components.ship invocation): it has no daemon mode to run as a service or task"
         );
+        let mut odd = x.clone();
+        let ship = vec![dict! {"name" => "miosd", "invocation" => "daemon"}];
+        set(&mut odd, &["components", "ship"], ship);
+        let why = check_provision(&odd).unwrap_err().to_string();
+        assert!(why.starts_with("windows.xbox.components.ship[0].invocation: "));
         assert_eq!(
             refusal(&["services", "MiOS", "host"], "nssm"),
             "windows.xbox.services.MiOS.host: must be one of ('self', 'MiosServiceTool')"

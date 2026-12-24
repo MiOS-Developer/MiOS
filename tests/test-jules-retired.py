@@ -16,7 +16,7 @@ SURFACES = [
     "usr/share/mios/names.generated.txt",
     "automation/lib/globals.sh",
     "automation/lib/globals.ps1",
-    "usr/libexec/mios/mios-mcp-server",
+    "tools/native/mios-agent-relay/src/front/argv.rs",
     "usr/libexec/mios/mios-dev-agents",
     "usr/libexec/mios/mios-workspace-guard",
     "usr/share/mios/configurator/mios.html",

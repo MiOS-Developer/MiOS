@@ -841,8 +841,124 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }"#
             let key = got.strip_prefix("[security.sign_in].").unwrap_or(&got);
             assert!(key.starts_with(want), "{changes}: {got}");
         }
+        for never in ["sudo", "sshd", "system-auth"] {
+            let got = refusal(settings(&data(&format!("services = ['{never}']"))));
+            assert!(got.contains("never get a second factor"), "{never}: {got}");
+        }
         let none = Value::Table(Default::default());
         assert_eq!(refusal(settings(&none)), "[security.sign_in] is missing");
+    }
+
+    /// The image's own files are what the shipped settings give, and those ask for the password alone.
+    #[test]
+    fn the_shipped_stacks_are_off_and_every_mode_keeps_the_password_first() {
+        let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let read = |path: &str| fs::read_to_string(repo.join(path)).unwrap();
+        let shipped: Value = read("usr/share/mios/mios.toml").parse().unwrap();
+        let with = |changes: &str| {
+            let mut all = shipped.clone();
+            let changes = format!("[security.sign_in]\n{changes}").parse().unwrap();
+            mios_resolver::merge::deep_merge(&mut all, changes);
+            settings(&all).unwrap()
+        };
+        let vendor = with("");
+        assert_eq!(vendor.mode, "off");
+        assert_eq!(
+            read(&format!("usr/lib/pam.d/{SUBSTACK}")),
+            substack(&vendor)
+        );
+        // Listed as shipped, hyprlock and wayvnc too: the root helper answers there.
+        let on = with("mode = 'on'");
+        assert!(on.pam_services().any(|service| service.as_person));
+        for name in ["greetd", "mios-rdp", "wayvnc", "mios-remote-login"] {
+            let file = PAM_SERVICES
+                .iter()
+                .find(|known| known.name == name)
+                .unwrap()
+                .file;
+            let text = read(file);
+            assert_eq!(
+                switch_service(name, &text, &vendor).unwrap(),
+                text,
+                "{file}"
+            );
+            assert!(!text.contains(SUBSTACK) && !text.contains(MODULE), "{file}");
+            let on = with(&format!("mode = 'on'\nservices = ['{name}']"));
+            let switched = switch_service(name, &text, &on).unwrap();
+            assert!(switched.contains(SUBSTACK), "{file}");
+            assert_eq!(
+                switch_service(name, &switched, &vendor).unwrap(),
+                text,
+                "{file}"
+            );
+        }
+        let mut never = vec![
+            "usr/lib/pam.d/system-auth".into(),
+            "usr/lib/pam.d/password-auth".into(),
+        ];
+        let mut folders = vec![PathBuf::from("usr/lib/ssh"), "etc/ssh".into()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(repo.join(&folder)).into_iter().flatten() {
+                let entry = entry.unwrap();
+                let path = folder.join(entry.file_name());
+                match entry.path().is_dir() {
+                    true => folders.push(path),
+                    false => never.push(path),
+                }
+            }
+        }
+        assert!(never.len() > 2, "no sshd settings");
+        for path in never {
+            let text = String::from_utf8_lossy(&fs::read(repo.join(&path)).unwrap()).into_owned();
+            assert!(
+                !text.contains(SUBSTACK) && !text.contains(MODULE),
+                "{}",
+                path.display()
+            );
+        }
+
+        for mode in MODES {
+            let text = substack(&with(&format!(
+                "mode = '{mode}'\nservices = ['login', 'mios-rdp']"
+            )));
+            for open in ["nouserok", "alwaysok"] {
+                assert!(!text.contains(open), "{mode}: {open}");
+            }
+            assert_eq!(text.contains("dry_run"), mode == "dry-run", "{mode}");
+            if mode == "off" {
+                continue;
+            }
+            for part in [
+                "origin=pam://mios",
+                "appid=pam://mios",
+                "authfile=/etc/mios/sign-in/u2f_keys",
+                "userpresence=1",
+                "pinverification=0",
+                " cue",
+                "secret=/etc/mios/sign-in/totp/${USER} user=root",
+            ] {
+                assert!(text.contains(part), "{mode}: {part}");
+            }
+            let rows: Vec<&str> = text.lines().filter(|row| !row.starts_with('#')).collect();
+            let factor = |row: &&str| METHODS.iter().any(|method| row.contains(method.1));
+            let first = rows.iter().position(factor).unwrap();
+            let passwords = rows[..first]
+                .iter()
+                .filter(|row| row.contains("pam_unix"))
+                .count();
+            assert!(
+                passwords == 2 && rows[3].contains("requisite"),
+                "{mode}: {text}"
+            );
+        }
+
+        // What the tailnet reaches with a login of its own takes the password alone.
+        let own = own_logins(&shipped);
+        assert!(!own.contains(&"portal".to_owned()));
+        let routes = &shipped["tailscale"]["serve"]["routes"];
+        assert!(own
+            .iter()
+            .all(|name| routes[name]["require_auth"].as_bool() == Some(true)));
     }
 
     #[test]
@@ -905,6 +1021,12 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }"#
             !root.join("etc/pam.d/mios-second-factor").exists() && read("etc/pam.d/login") == login
         );
         fs::set_permissions(&anna, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(&anna, from.join("user.json")).unwrap();
+        assert!(
+            refusal(go(on, false)).contains("no code app"),
+            "a code app of another name than the owner's"
+        );
+        fs::rename(from.join("user.json"), &anna).unwrap();
         std::os::unix::fs::symlink(&anna, from.join("bob.json")).unwrap();
         put(&from.join("carl.json"), "not json", 0o600);
 
@@ -940,6 +1062,9 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }"#
             read("etc/pam.d/login").contains(SUBSTACK) && read("usr/lib/pam.d/mios-rdp") == vendor
         );
 
+        let stack = read("etc/pam.d/mios-second-factor");
+        assert!(stack.contains("pam_deny.so") && stack.contains("person=wayvnc person_socket="));
+
         // What PAM's module noted in the file is kept; anything else is drift.
         let used = text
             .replace("REUSE\n", "REUSE 590 591\n")
@@ -954,6 +1079,19 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }"#
         }
         assert!(!go(on, false).unwrap() && read(code).contains("590"));
         assert!(go("", false).unwrap() && read("etc/pam.d/login") == login);
+        // Off asks the password alone of everybody, and nothing under /usr was written. The machine's own copy of an
+        // image stack is switched where it is.
+        assert!(!read("etc/pam.d/mios-second-factor").contains("pam_succeed_if"));
+        assert!(!root.join("usr/lib/pam.d/mios-second-factor").exists());
+        put(&root.join("etc/pam.d/mios-rdp"), vendor, 0o644);
+        assert!(go("mode = 'dry-run'", false).unwrap());
+        assert!(read("etc/pam.d/mios-rdp").contains(SUBSTACK));
+        assert!(
+            read("etc/pam.d/mios-second-factor").contains("person=hyprlock:wayvnc person_socket=")
+        );
+        assert!(go("", false).unwrap() && read("etc/pam.d/mios-rdp") == vendor);
+        assert_eq!(read("usr/lib/pam.d/mios-rdp"), vendor);
+        assert_eq!(fs::read_dir(root.join("usr/lib/pam.d")).unwrap().count(), 1);
 
         // A code file that cannot be written stops the run before any stack asks for it.
         fs::remove_dir_all(root.join("etc/mios")).unwrap();

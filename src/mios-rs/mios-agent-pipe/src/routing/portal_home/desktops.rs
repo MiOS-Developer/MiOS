@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     app::App,
-    py,
+    portal_status, py,
     routing::portal_guacamole::{
         guacamole_bindings, guacamole_target_available, guacamole_target_roles,
         portal_desktop_href, private_browser_host_portal,
@@ -249,7 +249,7 @@ fn nanokvm_desktops(facts: &Value, host: &Value) -> Value {
 fn answer((code, said): (i32, Vec<u8>)) -> Option<Value> {
     (code == 0)
         .then_some(said)
-        .and_then(|said| serde_json::from_slice(&said).ok())
+        .and_then(|said| portal_status::parse(&said))
         .filter(Value::is_object)
 }
 

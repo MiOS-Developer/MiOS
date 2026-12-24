@@ -1,34 +1,22 @@
 // AI-hint: Registers markdown files in the web UI's database, links them into a named Knowledge collection and binds that to a model.
 // AI-related: usr/libexec/mios/mios-knowledge-add, usr/libexec/mios/mios-compact, usr/share/mios/owui/tool-hints.yaml
 use crate::{
-    shared::mios_agent_helpers::admin_user_id,
-    support::{quiet_pipe, run, Json, Outcome},
+    shared::{
+        mios_agent_helpers::admin_user_id,
+        sqlite::{first, Sqlite},
+    },
+    support::{quiet_pipe, Json, Outcome},
 };
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const TOOLS: &[crate::Tool] = &[("mios-knowledge-add", |args| {
     quiet_pipe();
-    main(args, "sqlite3")
+    main(args)
 })];
-
-/// Answers as the sqlite3 command does where that is not installed: SQL on stdin, a line per row, stop at an error.
-const PYTHON_SHELL: &str = r#"import sqlite3, sys
-statement = ""
-try:
-    db = sqlite3.connect(sys.argv[1], timeout=60, isolation_level=None)
-    for line in sys.stdin:
-        statement += line
-        if sqlite3.complete_statement(statement):
-            for row in db.execute(statement):
-                print("|".join("" if value is None else str(value) for value in row))
-            statement = ""
-except sqlite3.Error as why:
-    sys.exit(f"Error: {why}")
-"#;
 
 const NAME: &str = "mios-knowledge-add";
 const USAGE: &str = "\
@@ -187,10 +175,10 @@ fn plain(path: &Path) -> PathBuf {
     path
 }
 
-/// A text value inside a statement. The sqlite3 command drops a carriage return that ends a line.
+/// A text value inside a statement, which itself cannot hold a NUL.
 fn quoted(text: &str) -> String {
     let text = text.replace('\'', "''");
-    format!("'{}'", text.replace('\r', "'||char(13)||'"))
+    format!("'{}'", text.replace('\0', "'||char(0)||'"))
 }
 
 /// Python's repr of a list of texts.
@@ -220,40 +208,17 @@ fn listed(texts: &[&str]) -> String {
     format!("[{}]", texts.join(", "))
 }
 
-/// Run a script on one connection and return what it selects, a line per row. The first error ends
-/// it and undoes the open transaction.
-fn sql(sqlite: &str, db: &str, script: &str) -> Outcome<Vec<String>> {
-    // A bare name such as `file:x` or `-x` would mean something else to the shell.
-    let path = if db.starts_with('/') {
-        db.to_owned()
-    } else {
-        format!("./{db}")
+/// The first column of each row a script selects.
+fn sql(db: &str, script: &str) -> Outcome<Vec<String>> {
+    // A file named `:memory:` is a file here.
+    let path = Path::new(".").join(db);
+    let web = Sqlite {
+        path: &path,
+        wait: Duration::from_secs(60),
+        limit: None,
     };
-    let argv = [
-        sqlite,
-        "-batch",
-        "-bail",
-        "-init",
-        "/dev/null",
-        "-list",
-        "-noheader",
-        "-cmd",
-        ".timeout 60000",
-        &path,
-    ];
-    let python = ["python3", "-I", "-X", "utf8", "-c", PYTHON_SHELL, &path];
-    // A shell that stops at an error leaves the rest of the script unread; that must not end this program.
-    let before = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    let done = run(&argv, Some(script.as_bytes()), None)
-        .or_else(|_| run(&python, Some(script.as_bytes()), None));
-    unsafe { libc::signal(libc::SIGPIPE, before) };
-    let done = done.map_err(|why| format!("neither {sqlite} nor python3 can be run: {why}"))?;
-    if done.code != 0 {
-        let why = String::from_utf8_lossy(&done.stderr);
-        return Err(format!("{db}: {}", why.trim()).into());
-    }
-    let text = String::from_utf8(done.stdout)?;
-    Ok(text.lines().map(String::from).collect())
+    let rows = web.write(script).map_err(|why| format!("{db}: {why}"))?;
+    Ok(first(&rows))
 }
 
 fn uuid() -> io::Result<String> {
@@ -291,26 +256,11 @@ fn object(column: &str) -> String {
     format!("coalesce(nullif(nullif({column}, ''), 'null'), '{{}}')")
 }
 
-/// The transaction that registers and links `files`. It selects the collection's id, then 1 or 0
-/// for each file newly linked or not.
+/// The transaction that registers and links `files`. It selects the collection's id, then how many
+/// files are newly linked. All files go in as one statement: SQLite copies the rest of a script for
+/// each statement in it.
 fn registration(files: &[PathBuf], options: &Options, user: &str, now: u64) -> Outcome<String> {
-    let user = quoted(user);
-    let name = quoted(&options.collection);
-    let marker = dict(vec![("managed_by", text(NAME))]).dumps(false, true);
-    let mut script = format!(
-        "PRAGMA temp_store=MEMORY;\nPRAGMA synchronous=NORMAL;\n\
-         CREATE TEMP TABLE picked(kid, fid);\nBEGIN IMMEDIATE;\n\
-         INSERT INTO knowledge (id, user_id, name, description, meta, created_at, updated_at, data) \
-         SELECT '{}', {user}, {name}, {}, {}, {now}, {now}, '{{\"file_ids\": []}}' \
-         WHERE NOT EXISTS (SELECT 1 FROM knowledge WHERE name={name});\n\
-         INSERT INTO picked SELECT id, NULL FROM knowledge WHERE name={name} LIMIT 1;\n\
-         SELECT kid FROM picked;\n",
-        uuid()?,
-        quoted(&options.description),
-        quoted(&marker),
-    );
-    let add_id = appended("data", "file_ids", "(SELECT fid FROM picked)");
-    let data = object("data");
+    let mut given = Vec::new();
     for file in files {
         let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
         let content = fs::read(file).map_err(|e| failed(&e))?;
@@ -329,49 +279,60 @@ fn registration(files: &[PathBuf], options: &Options, user: &str, now: u64) -> O
             ("content_type", text("text/markdown")),
         ]);
         let hash = <sha2::Sha256 as sha2::Digest>::digest(&content);
-        let hash = quoted(&hash.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let hash: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         let held = dict(vec![("content", Json::Str(content))]).dumps(false, true);
-        let (filename, full) = (quoted(filename), quoted(full));
-        let (meta, held) = (quoted(&meta.dumps(false, true)), quoted(&held));
-        let known = if options.replace {
-            format!("(SELECT id FROM file WHERE filename={filename} AND coalesce(meta, '') LIKE '%{NAME}%' LIMIT 1)")
-        } else {
-            "NULL".into()
-        };
-        script += &format!("UPDATE picked SET fid={known};\n");
-        if options.replace {
-            script += &format!(
-                "UPDATE file SET hash={hash}, data={held}, meta={meta}, updated_at={now}, path={full} \
-                 WHERE id=(SELECT fid FROM picked) AND hash IS NOT {hash};\n"
-            );
-        }
-        let id = uuid()?;
-        script += &format!(
-            "INSERT INTO file (id, user_id, filename, meta, created_at, hash, data, updated_at, path) \
-             SELECT '{id}', {user}, {filename}, {meta}, {now}, {hash}, {held}, {now}, {full} \
-             FROM picked WHERE fid IS NULL;\n\
-             UPDATE picked SET fid=coalesce(fid, '{id}');\n\
-             INSERT INTO knowledge_file (id, user_id, knowledge_id, file_id, created_at, updated_at) \
-             SELECT '{}', {user}, kid, fid, {now}, {now} FROM picked WHERE NOT EXISTS \
-             (SELECT 1 FROM knowledge_file WHERE knowledge_id=kid AND file_id=fid);\n\
-             SELECT changes();\n\
-             UPDATE knowledge SET data={add_id}, updated_at={now} \
-             WHERE changes()>0 AND id=(SELECT kid FROM picked) AND NOT EXISTS \
-             (SELECT 1 FROM json_each({data}, '$.file_ids') WHERE value=(SELECT fid FROM picked));\n",
-            uuid()?
-        );
+        let meta = meta.dumps(false, true);
+        let (id, link) = (uuid()?, uuid()?);
+        let row = [&id, &link, filename, &hash, &held, &meta, full].map(quoted);
+        given.push(format!("({})", row.join(", ")));
     }
-    Ok(script + "COMMIT;\n")
+    let known = if options.replace {
+        format!("(SELECT id FROM file WHERE filename=NEW.filename AND coalesce(meta, '') LIKE '%{NAME}%' LIMIT 1)")
+    } else {
+        "NULL".into()
+    };
+    let marker = dict(vec![("managed_by", text(NAME))]).dumps(false, true);
+    let add_id = appended("data", "file_ids", "(SELECT fid FROM picked)");
+    let (user, name, data) = (quoted(user), quoted(&options.collection), object("data"));
+    Ok(format!(
+        "PRAGMA temp_store=MEMORY;
+         PRAGMA synchronous=NORMAL;
+         CREATE TEMP TABLE picked(kid, fid, linked, total);
+         CREATE TEMP TABLE given(id, link, filename, hash, data, meta, path);
+         CREATE TEMP TRIGGER register AFTER INSERT ON given BEGIN
+           UPDATE picked SET fid={known};
+           UPDATE file SET hash=NEW.hash, data=NEW.data, meta=NEW.meta, updated_at={now}, path=NEW.path
+             WHERE id=(SELECT fid FROM picked) AND hash IS NOT NEW.hash;
+           INSERT INTO file (id, user_id, filename, meta, created_at, hash, data, updated_at, path)
+             SELECT NEW.id, {user}, NEW.filename, NEW.meta, {now}, NEW.hash, NEW.data, {now}, NEW.path
+             FROM picked WHERE fid IS NULL;
+           UPDATE picked SET fid=coalesce(fid, NEW.id);
+           INSERT INTO knowledge_file (id, user_id, knowledge_id, file_id, created_at, updated_at)
+             SELECT NEW.link, {user}, kid, fid, {now}, {now} FROM picked WHERE NOT EXISTS
+             (SELECT 1 FROM knowledge_file WHERE knowledge_id=kid AND file_id=fid);
+           UPDATE picked SET linked=changes(), total=total+changes();
+           UPDATE knowledge SET data={add_id}, updated_at={now}
+             WHERE id=(SELECT kid FROM picked WHERE linked>0) AND NOT EXISTS
+             (SELECT 1 FROM json_each({data}, '$.file_ids') WHERE value=(SELECT fid FROM picked));
+         END;
+         BEGIN IMMEDIATE;
+         INSERT INTO knowledge (id, user_id, name, description, meta, created_at, updated_at, data)
+           SELECT '{}', {user}, {name}, {}, {}, {now}, {now}, '{{\"file_ids\": []}}'
+           WHERE NOT EXISTS (SELECT 1 FROM knowledge WHERE name={name});
+         INSERT INTO picked SELECT id, NULL, 0, 0 FROM knowledge WHERE name={name} LIMIT 1;
+         INSERT INTO given VALUES {};
+         SELECT kid FROM picked;
+         SELECT total FROM picked;
+         COMMIT;",
+        uuid()?,
+        quoted(&options.description),
+        quoted(&marker),
+        given.join(",\n"),
+    ))
 }
 
 /// Bind the collection to each model that exists and lacks it; returns the models changed.
-fn attach(
-    sqlite: &str,
-    options: &Options,
-    collection: &str,
-    models: &[&str],
-    now: u64,
-) -> Outcome<Vec<String>> {
+fn attach(options: &Options, collection: &str, models: &[&str], now: u64) -> Outcome<Vec<String>> {
     let entry = dict(vec![
         ("id", text(collection)),
         ("name", text(&options.collection)),
@@ -395,12 +356,12 @@ fn attach(
             quoted(model)
         );
     }
-    let changed = sql(sqlite, &options.db, &(script + "COMMIT;\n"))?;
+    let changed = sql(&options.db, &(script + "COMMIT;\n"))?;
     let changed = models.iter().zip(changed).filter(|(_, count)| count != "0");
     Ok(changed.map(|(model, _)| model.to_string()).collect())
 }
 
-fn add(options: &Options, sqlite: &str) -> Outcome<i32> {
+fn add(options: &Options) -> Outcome<i32> {
     let source = plain(Path::new(&options.source));
     let mut files = Vec::new();
     if source.is_file() {
@@ -437,20 +398,18 @@ fn add(options: &Options, sqlite: &str) -> Outcome<i32> {
     // The first line is the journal mode.
     let user = admin_user_id(|query| {
         let script = format!("PRAGMA journal_mode=WAL;\n{query};\n");
-        Ok(sql(sqlite, &options.db, &script)?.into_iter().nth(1))
+        Ok(sql(&options.db, &script)?.into_iter().nth(1))
     })?;
     let Some(user) = user.filter(|user| !user.is_empty()) else {
         eprintln!("{NAME}: no admin user found (run mios-owui-bootstrap-admin first)");
         return Ok(1);
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let rows = sql(
-        sqlite,
-        &options.db,
-        &registration(&files, options, &user, now)?,
-    )?;
-    let (id, linked) = rows.split_first().ok_or("the database did not answer")?;
-    let added = linked.iter().filter(|count| *count != "0").count();
+    let rows = sql(&options.db, &registration(&files, options, &user, now)?)?;
+    let [id, added] = &rows[..] else {
+        return Err("the database did not answer".into());
+    };
+    let added: usize = added.parse()?;
     println!(
         "[{NAME}] collection='{collection}' id={}...",
         id.chars().take(8).collect::<String>()
@@ -469,7 +428,7 @@ fn add(options: &Options, sqlite: &str) -> Outcome<i32> {
     if options.attach_to == "mios-agent" {
         models.push("mios_agent.mios-agent");
     }
-    let attached = attach(sqlite, options, id, &models, now)?;
+    let attached = attach(options, id, &models, now)?;
     if attached.is_empty() {
         println!(
             "  attach skipped (model(s) {} either absent or already linked)",
@@ -481,7 +440,7 @@ fn add(options: &Options, sqlite: &str) -> Outcome<i32> {
     Ok(0)
 }
 
-fn main(args: &[String], sqlite: &str) -> i32 {
+fn main(args: &[String]) -> i32 {
     match options(args) {
         Ok(None) => {
             println!("{USAGE}\n{HELP}");
@@ -491,7 +450,7 @@ fn main(args: &[String], sqlite: &str) -> i32 {
             eprintln!("{USAGE}\n{NAME}: error: {why}");
             2
         }
-        Ok(Some(options)) => add(&options, sqlite).unwrap_or_else(|why| {
+        Ok(Some(options)) => add(&options).unwrap_or_else(|why| {
             eprintln!("{NAME}: {why}");
             1
         }),
@@ -502,8 +461,6 @@ fn main(args: &[String], sqlite: &str) -> i32 {
 mod tests {
     use super::*;
 
-    /// Not installed anywhere, so this test uses the python3 stand-in.
-    const ENGINE: &str = "/nonexistent/sqlite3";
     const TABLES: &str = "CREATE TABLE user(id, role, created_at);
         CREATE TABLE knowledge(id, user_id, name, description, meta, created_at, updated_at, data);
         CREATE TABLE file(id, user_id, filename, meta, created_at, hash, data, updated_at, path);
@@ -517,19 +474,22 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         let db = path("web.db");
-        sql(ENGINE, &db, TABLES).unwrap();
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(TABLES)
+            .unwrap();
         fs::create_dir_all(path("in/sub")).unwrap();
         fs::write(path("in/it's.md"), b"a\r\nb\rc '\xff\0 \xc3\xa9").unwrap();
         fs::write(path("in/sub/b.md"), "B\n").unwrap();
         fs::write(path("in/.hidden.md"), "no").unwrap();
         // One statement a line.
-        let ask = |script: &str| sql(ENGINE, &db, &format!("{script};\n")).unwrap();
+        let ask = |script: &str| sql(&db, &format!("{script};\n")).unwrap();
         // Runs the program on `args`, a source and options, then compares its exit status and what `query` selects.
         let step = |args: &[&str], exit: i32, query: &str, rows: &[&str]| {
             let source = path(args[0]);
             let line = [&[source.as_str(), "--db", &db], &args[1..]].concat();
             let line: Vec<_> = line.into_iter().map(String::from).collect();
-            assert_eq!(main(&line, ENGINE), exit, "{args:?}");
+            assert_eq!(main(&line), exit, "{args:?}");
             assert_eq!(ask(query), rows, "{args:?}");
         };
         let clear = "DELETE FROM file;\nDELETE FROM knowledge;\nDELETE FROM knowledge_file";
@@ -540,7 +500,7 @@ mod tests {
         step(
             &["in", "--tag", "x", "--tag=y"],
             0,
-            "SELECT user_id, filename, hash, data, meta->>'$.tags' FROM file ORDER BY rowid",
+            "SELECT concat_ws('|', user_id, filename, hash, data, meta->>'$.tags') FROM file ORDER BY rowid",
             &[
                 r#"adm|it's.md|d67838b7dc41f3ba846612a5aa331a7e955bf224935b4344ee7715e4991dfb32|{"content": "a\nb\nc '\ufffd\u0000 \u00e9"}|["x","y"]"#,
                 r#"adm|b.md|c0cde77fa8fef97d476c10aad3d2d54fcc2f336140d073651c2dcccf1e379fd6|{"content": "B\n"}|["x","y"]"#,
@@ -551,8 +511,8 @@ mod tests {
             0,
             "SELECT count(*) FROM file;\n\
              SELECT json_array_length(data, '$.file_ids') FROM knowledge;\n\
-             SELECT meta->>'$.t', json_array_length(meta, '$.knowledge'), \
-             meta->>'$.knowledge[1].id'=(SELECT id FROM knowledge) FROM model WHERE id='mios-agent'",
+             SELECT concat_ws('|', meta->>'$.t', json_array_length(meta, '$.knowledge'), \
+             meta->>'$.knowledge[1].id'=(SELECT id FROM knowledge)) FROM model WHERE id='mios-agent'",
             &["2", "2", "1.5e+30|2|1"],
         );
         // Changed content keeps the file's id.
@@ -604,5 +564,34 @@ mod tests {
         );
         ask("DELETE FROM user");
         step(&["in"], 1, count, &["2"]);
+    }
+
+    #[test]
+    fn a_database_in_use_is_waited_for_and_a_damaged_one_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        let (db, source) = (path("web.db"), path("a.md"));
+        fs::write(&source, "a").unwrap();
+        let add = || main(&[source.clone(), "--db".into(), db.clone()]);
+        let writer = rusqlite::Connection::open(&db).unwrap();
+        writer.execute_batch(TABLES).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; UPDATE user SET id='a'||char(0)||'m' WHERE id='adm'; BEGIN IMMEDIATE;
+                 INSERT INTO knowledge(id, name) VALUES ('theirs', 'MiOS Session Memory');",
+            )
+            .unwrap();
+        std::thread::scope(|scope| {
+            let adding = scope.spawn(add);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!adding.is_finished());
+            writer.execute_batch("COMMIT").unwrap();
+            assert_eq!(adding.join().unwrap(), 0);
+        });
+        let kept = "SELECT id || json_array_length(data, '$.file_ids') FROM knowledge; SELECT hex(user_id) FROM file";
+        assert_eq!(sql(&db, kept).unwrap(), ["theirs1", "61006D"]);
+        drop(writer);
+        fs::write(&db, "no database at all, only text").unwrap();
+        assert_eq!(add(), 1);
     }
 }

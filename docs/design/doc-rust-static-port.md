@@ -362,9 +362,8 @@ DoD: extensionless-python census in `[rust.categories]` reaches zero unowned ent
 ### Phase 7 — Installer core + C# retirement (L)
 
 `mios-install` absorbs `deploy/baremetal_install.py` (already partly done per ADR-0014), then
-the `Get-MiOS.ps1` core (6,027 ln) and `field/autounattend/` generators (29 files — the
-extensionless `unattend_gen.py`/`driver_slipstream.py` convert; the 26 Pester-era `.ps1`
-retire behind them). Fold `MiOS-Launcher.cs` + `MiosServiceTool.cs` into `mios-install`/
+the `Get-MiOS.ps1` core (6,027 ln) and `field/autounattend/` generators (the 26 Pester-era
+`.ps1` retire behind them; `unattend_gen.py`/`driver_slipstream.py` had no caller and were deleted). Fold `MiOS-Launcher.cs` + `MiosServiceTool.cs` into `mios-install`/
 `mios-launch` and drop `[laws.target_languages].grandfathered_cs` — the Law 14 grandfather
 clause reaches zero. Decompose `build-mios.ps1` (8,867 ln) into `mios-build` verbs; the
 PowerShell wrapper reduces to a shim that execs the binary and exits.

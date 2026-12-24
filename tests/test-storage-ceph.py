@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap and provisioning, shared service data, active-active MDS, and RADOS Gateway).
-# AI-related: usr/libexec/mios/storage/, usr/libexec/mios/mios-cephfs-provision, usr/share/mios/mios.toml
+# AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap, shared service data, active-active MDS, and RADOS Gateway).
+# AI-related: usr/libexec/mios/storage/, usr/libexec/mios/ceph-bootstrap.sh, usr/share/mios/mios.toml
 """Consolidated Storage & Ceph Domain Test Suite."""
 
 from __future__ import annotations
 
 import fcntl
 import functools
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
@@ -29,17 +27,6 @@ sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios", "storage"))
 
 from bcachefs_tier import BcachefsTierManager
 from ceph_mds import CephMDSOperator
-
-# Dynamic loader for mios-cephfs-provision (extensionless executable script)
-_PROV_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-cephfs-provision")
-loader = importlib.machinery.SourceFileLoader("cephfs_provision", _PROV_PATH)
-spec = importlib.util.spec_from_loader("cephfs_provision", loader)
-if spec and spec.loader:
-    cephfs_provision = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = cephfs_provision
-    spec.loader.exec_module(cephfs_provision)
-else:
-    raise ImportError(f"Could not load mios-cephfs-provision module from {_PROV_PATH}")
 
 
 # ============================================================================
@@ -155,47 +142,6 @@ class TestCephMDSActiveActive(unittest.TestCase):
         self.assertLess(duration, 2.0, f"Failover duration {duration:.3f}s >= 2.0s SLA")
         active_count = sum(1 for r in op.ranks.values() if r.state == "active")
         self.assertEqual(active_count, 2, "Active ranks must recover to 2")
-
-
-# ============================================================================
-# Domain 1.4: CephFS Multi-Tenant User & Keyring Provisioning
-# (Migrated from tests/test-cephfs-provision.py)
-# ============================================================================
-
-class TestCephFSProvision(unittest.TestCase):
-    """Validates CephFS configuration defaults, user info parsing, and keyring paths."""
-
-    def test_cephfs_config_defaults(self):
-        cfg = cephfs_provision.load_cephfs_config()
-        self.assertIn("cluster_name", cfg)
-        self.assertIn("fs_name", cfg)
-        self.assertIn("tenant_id", cfg)
-        self.assertEqual(cfg["subvolume_mode"], "0700")
-
-    def test_user_info_lookup(self):
-        username, gid = cephfs_provision.get_user_info("1000")
-        self.assertTrue(len(username) > 0)
-        self.assertIsInstance(gid, int)
-
-    def test_user_info_lookup_string_username(self):
-        username, gid = cephfs_provision.get_user_info("mios")
-        self.assertTrue(len(username) > 0)
-        self.assertIsInstance(gid, int)
-
-    def test_resolve_uid_number(self):
-        uid_num = cephfs_provision.resolve_uid_number("1000")
-        self.assertEqual(uid_num, 1000)
-        uid_str = cephfs_provision.resolve_uid_number("mios")
-        self.assertIsInstance(uid_str, int)
-
-    def test_pam_auth_file_exists(self):
-        pam_path = os.path.join(_ROOT, "usr", "lib", "pam.d", "mios-cephfs-auth")
-        self.assertTrue(os.path.exists(pam_path), f"PAM file missing at {pam_path}")
-        with open(pam_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assertIn("pam_exec.so", content)
-        self.assertIn("mios-cephfs-provision", content)
-        self.assertIn("validate %u %g", content)
 
 
 # ============================================================================

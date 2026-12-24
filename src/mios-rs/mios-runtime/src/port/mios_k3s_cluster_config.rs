@@ -189,12 +189,10 @@ fn quorum(eligible: usize, servers: usize) -> usize {
 /// Whether this host already holds embedded-etcd member data: a sitting voter keeps its server role
 /// when the roster shrinks the server count, because turning one of two live voters into an agent
 /// loses quorum instead of avoiding it.
-fn etcd_member(section: &Table) -> bool {
-    let path = section.get("etcd_member_dir").and_then(Value::as_str);
-    path.map(str::trim)
-        .filter(|path| !path.is_empty())
-        .and_then(|path| fs::read_dir(path).ok())
-        .is_some_and(|mut entries| entries.next().is_some())
+fn etcd_member(section: &Table) -> Result<bool, String> {
+    // Unset reads as "", which no directory answers to.
+    let path = string(section, "etcd_member_dir")?;
+    Ok(fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some()))
 }
 
 /// The section as this host must run it: its place in the roster and its disk class decide
@@ -300,7 +298,7 @@ fn cluster_section(k3s: &Table) -> Result<Table, String> {
     if !voters.contains(&local) {
         if !role.is_empty() && role != "agent" {
             refuse_class()?;
-            if role == "server" && !agents.contains(&local) && etcd_member(&section) {
+            if role == "server" && !agents.contains(&local) && etcd_member(&section)? {
                 return Ok(section);
             }
             return Err(format!(
@@ -622,6 +620,10 @@ mod tests {
                 "this fleet of 2 machines runs 1 server(s): a",
             ),
             (
+                "machines = ['a', 'b'], machine_name = 'b', cluster = {role = 'server', etcd_member_dir = 5}",
+                "etcd_member_dir must be a string",
+            ),
+            (
                 "cluster = {role = 'server-init', token_file = 'x'}",
                 "absolute path",
             ),
@@ -786,6 +788,13 @@ mod tests {
         let slow: Vec<&str> = known.into_iter().filter(|c| !grade.contains(c)).collect();
         let full = cluster["servers"].as_integer().unwrap() as usize;
         assert!(!slow.is_empty() && full >= 3);
+        assert_eq!(
+            full % 2,
+            1,
+            "an even etcd membership adds no fault tolerance"
+        );
+        let storage = cluster["storage"].as_table().unwrap();
+        assert!(storage.is_empty(), "the vendor tier names no machine");
         assert_ne!(
             string(cluster.as_table().unwrap(), "etcd_member_dir"),
             Ok("")
@@ -833,10 +842,32 @@ mod tests {
         }
 
         let trio = &names[..full];
+        // The full fleet is one etcd cluster: the first machine starts it, the others join.
+        for (at, local) in trio.iter().enumerate() {
+            let role = SERVER_ROLES[usize::from(at > 0)];
+            assert_eq!(
+                settled(&fleet(trio, &[], local, role, "")).as_deref(),
+                Ok(role)
+            );
+        }
+        // One machine that may not be a server leaves one server, never two, whatever its disk is.
+        for class in &slow {
+            for (at, local) in trio.iter().enumerate() {
+                let got = settled(&fleet(
+                    trio,
+                    &[],
+                    local,
+                    "server-init",
+                    &format!("m0 = {class:?}"),
+                ));
+                assert_eq!(got.is_ok(), at == 1, "{local} {class}: {got:?}");
+            }
+        }
         let with_agent = [trio, &["wsl"]].concat();
         let first_slow = format!("m0 = {:?}", slow[0]);
         let b_slow = format!("b = {:?}", slow[0]);
         let both_slow = format!("a = {0:?}\n{b_slow}", slow[0]);
+        let a_fast = format!("a = {:?}", grade[0]);
         let b_fast = format!("b = {:?}", grade[0]);
         let stranger = format!("stranger = {:?}", grade[0]);
         let one_server = format!("fleet of {full} machines runs 1 server");
@@ -850,6 +881,32 @@ mod tests {
             Result<&'a str, &'a str>,
         );
         let cases: &[Case] = &[
+            (&trio[..2], &[], "m1", "", "", Ok("agent")),
+            (
+                &trio[..2],
+                &[],
+                "m1",
+                "server",
+                "",
+                Err("fleet of 2 machines runs 1 server"),
+            ),
+            (&["a", "b"], &[], "b", "", &b_slow, Ok("agent")),
+            (
+                &["a", "b"],
+                &[],
+                "a",
+                "server-init",
+                &a_fast,
+                Ok("server-init"),
+            ),
+            (
+                &[],
+                &[],
+                "",
+                "server",
+                &b_slow,
+                Err("machine_name is not set"),
+            ),
             (trio, &[], "m2", "", &first_slow, Ok("agent")),
             (trio, &[], "m2", "server", &first_slow, Err(&one_server)),
             (
@@ -908,8 +965,12 @@ mod tests {
             }
         }
         for class in &slow {
-            for machines in [&[][..], &["a", "b"]] {
-                let doc = fleet(machines, &[], "b", "server", &format!("b = {class:?}"));
+            for (machines, role) in [
+                (&[][..], "server"),
+                (&[], "server-init"),
+                (&["a", "b"], "server"),
+            ] {
+                let doc = fleet(machines, &[], "b", role, &format!("b = {class:?}"));
                 let why = settled(&doc).unwrap_err();
                 assert!(
                     why.starts_with(&format!("b ({class}) refused as a server")),

@@ -834,16 +834,44 @@ fn glob(form: &str) -> Result<Regex> {
 mod tests {
     use super::super::resolve::Failure;
     use super::*;
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use crate::xbox::testing::rpm_header;
 
-    /// Headers of a small driver package: the ISO, bundle, MSI and agent, 840 bytes.
-    const RPM: &str = "7avu2wMAAAAAAXZpcnRpby13aW4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAUAAAAAAAAAAAAAAAAAAAAAjq3oAQAAAAAAAAABAAAAQQAAAREAAAAGAAAAAAAAAAE3MTBjYjAyMDk4YWYyMzY5MjE1YzUyZTMwZGRkMDY5N2I2MGYyNjIwNTI5MjZhZWMwYTVlYmNjNTViNzA5Njg1AAAAAAAAAACOregBAAAAAAAAAAoAAAHQAAAD6AAAAAYAAAAAAAAAAQAAA+kAAAAGAAAACwAAAAEAAAPqAAAABgAAABMAAAABAAAEBAAAAAQAAAAYAAAABAAABAYAAAADAAAAKAAAAAQAAAQLAAAACAAAADAAAAAEAAAEXAAAAAQAAAE0AAAABAAABF0AAAAIAAABRAAAAAQAAAReAAAACAAAAXAAAAADAAATkwAAAAQAAAHMAAAAAXZpcnRpby13aW4AMC4xLjMwMgAxAAAAAAAAAAUAAAAGAAAABgAAAAOBpIGkgaSBpGQ0ZjBiYzVhMjlkZTA2YjUxMGY5YWE0MjhmMWVlZGJhOTI2MDEyYjU5MWZlZjdhNTE4ZTc3NmE3YzliZDE4MjQAMWU2ZWQ2NWQ3N2Q2MzY0ZWVhZWQ1YTc0NWJhNWM0OTg1YWUyYjcwMGRkODVkN2NmN2YwMjdiZGYyOTRhMzNmYwA5MGE2NDAxYzBiMDQ3NTRmNTJmMzc0YzNhOTg3MTBiYTg4ZTkyMTVkMTMyYmRiYzk4ZTAxZGQyNDVhOTBlNjk1AGUwZTQ1NDhkZjg4YTM1ZDU4NTRkMDUyMjgxYzVkZWVkYWQxNmYyODZmODJjYjJjMjNmMmY5ZGVhNDk0ODM0YWMAAAAAAAAAAAEAAAABAAAAAmdhLm1zaQBndC5leGUAZ3QubXNpAHZpcnRpby13aW4tMC4xLjMwMi5pc28AL3Vzci9zaGFyZS92aXJ0aW8td2luL2d1ZXN0LWFnZW50LwAvdXNyL3NoYXJlL3ZpcnRpby13aW4vaW5zdGFsbGVyLwAvdXNyL3NoYXJlL3ZpcnRpby13aW4vAAAAAAAI";
     const DIR: &str = "https://v.test/d/archive-virtio/virtio-win-0.1.302-1/";
     const COMMIT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     const API: &str = "GET https://api.test/repos/o/r";
 
+    const ROOT: &str = "usr/share/virtio-win";
+    /// The driver package's ISO, bundle, MSI and agent: path, sha256, size.
+    const FILES: [(&str, &str, u32); 4] = [
+        (
+            "guest-agent/ga.msi",
+            "d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824",
+            5,
+        ),
+        (
+            "installer/gt.exe",
+            "1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+            6,
+        ),
+        (
+            "installer/gt.msi",
+            "90a6401c0b04754f52f374c3a98710ba88e9215d132bdbc98e01dd245a90e695",
+            6,
+        ),
+        (
+            "virtio-win-0.1.302.iso",
+            "e0e4548df88a35d5854d052281c5deedad16f286f82cb2c23f2f9dea494834ac",
+            3,
+        ),
+    ];
+
+    /// The headers of that package, 840 bytes.
     fn rpm() -> Vec<u8> {
-        STANDARD.decode(RPM).unwrap()
+        let files = FILES.map(|(rel, sha, size)| (format!("{ROOT}/{rel}"), sha, size));
+        let files = files
+            .each_ref()
+            .map(|file| (file.0.as_str(), file.1, file.2));
+        rpm_header("virtio-win", "0.1.302", "1", &files)
     }
     /// Makes the signature header vouch for the changed main header.
     fn sign(mut data: Vec<u8>) -> Vec<u8> {
@@ -931,7 +959,21 @@ mod tests {
             "710cb02098af2369215c52e30ddd0697b60f262052926aec0a5ebcc55b709685"
         );
         assert_eq!(virtio["members"].repr(), "{'iso': 'usr/share/virtio-win/virtio-win-0.1.302.iso', 'guest_tools': 'usr/share/virtio-win/installer/gt.exe', 'gt_msi': 'usr/share/virtio-win/installer/gt.msi', 'qemu_ga': 'usr/share/virtio-win/guest-agent/ga.msi'}");
+        assert!(at("integrity.chain").contains("NOT Authenticode-signed"));
+        let digests = virtio["member_digests"].as_dict().unwrap();
+        assert_eq!(digests.items().count(), 4);
+        for (file, sha, size) in FILES {
+            let pin = &virtio["member_digests"][&*format!("{ROOT}/{file}")];
+            assert_eq!(
+                (pin["sha256"].text(), pin["size"].as_int()),
+                (sha, Some(size as i64))
+            );
+        }
         let agent = resolve_qemu_ga(&cfg, &http, &virtio).unwrap();
+        // Unsigned upstream: the header's sha256 is the anchor, and no signature is claimed.
+        assert_eq!(agent["integrity"]["kind"].text(), "sha256");
+        assert_eq!(agent["integrity"]["signed"], false.into());
+        assert!(!agent.repr().to_lowercase().contains("authenticode"));
         assert_eq!(agent["version"].text(), "110.2.3-2.el10");
         assert_eq!(
             agent["integrity"]["value"].text(),
@@ -940,6 +982,7 @@ mod tests {
         let (_, other) = drivers(rpm(), "6");
         let refused = why(resolve_qemu_ga(&cfg, &other, &virtio));
         assert!(refused.starts_with("latest-qemu-ga 110.2.3-2.el10 (6 bytes) is not the ga.msi of virtio-win 0.1.302-1 (5 bytes)"));
+        assert!(refused.contains("cannot be anchored"));
     }
 
     #[test]
@@ -950,9 +993,25 @@ mod tests {
             data
         };
         let short = rpm()[..831].to_vec();
+        let sha = "0".repeat(64);
+        let two = [
+            "usr/share/virtio-win/installer/gt.exe",
+            "usr/share/virtio-win/installer/gt.msi",
+            "usr/share/virtio-win/virtio-win-0.1.302.iso",
+            "usr/share/virtio-win/guest-agent/ga.msi",
+            "usr/share/virtio-win/guest-agent/old/ga.msi",
+        ]
+        .map(|path| (path, &*sha, 1));
         // In the main header's index: the digest algorithm, a directory index, and where the base names start.
         for (data, expect) in [
-            (change(600, 0), "tampered or truncated"),
+            (
+                change(600, 0),
+                "does not match the sha256 in its signature header (tampered or truncated)",
+            ),
+            (
+                rpm_header("virtio-win", "0.1.302", "1", &two),
+                "2 regular files named 'ga.msi'",
+            ),
             (short, "RPM main header is larger than the 831 bytes read"),
             (b"<html>".repeat(30), "not an RPM"),
             (
@@ -1076,7 +1135,11 @@ mod tests {
         let good = release(Some(&digest), "o/r", "P-7.9-arm64.msi");
         let got = resolve_github_asset(&cfg, &good, "x", false).unwrap();
         assert_eq!((got["version"].text(), got["tag"].text()), ("7.9", "v7.9"));
-        assert_eq!(got["integrity"]["value"].text(), &digest[7..]);
+        assert_eq!(got["asset"].text(), "P-7.9-x64.msi");
+        assert_eq!(
+            got["integrity"],
+            dict! {"kind" => "sha256", "value" => &digest[7..], "source" => "GitHub release asset digest"}
+        );
         assert_eq!(
             why(resolve_winfsp(&cfg, &good)),
             "WinFsp latest release 'v7.9': expected exactly one P-[0-9]* asset, got 2"
@@ -1084,19 +1147,70 @@ mod tests {
         let bare = release(None, "o/r", "");
         let seen = resolve_github_asset(&cfg, &bare, "x", true).unwrap();
         assert_eq!(seen["integrity"]["kind"].text(), "sha256-observed");
+        assert_eq!(seen["integrity"]["size"], Value::Int(5));
+        let source = seen["integrity"]["source"].text();
+        assert!(source.contains("not publisher authentication"));
         assert_eq!(
             why(resolve_github_asset(&cfg, &bare, "x", false)),
             "o/r P-7.9-x64.msi: GitHub published no sha256 digest"
         );
+        // Only the cursor may go without a digest.
+        for (row, tool) in [
+            ("pwsh", "pwsh"),
+            ("oh_my_posh", "oh_my_posh"),
+            ("fastfetch", "fastfetch"),
+            ("cursor_windows", "cursor"),
+        ] {
+            let cfg = [
+                ("api", "https://api.test"),
+                ("repo", "o/r"),
+                ("asset", "P-*-x64.msi"),
+            ];
+            let cfg = cfg.map(|(key, value)| match key {
+                "api" => ("github_api".to_owned(), value),
+                key => (format!("{tool}_{key}"), value),
+            });
+            let resolver = RESOLVERS.iter().find(|known| known.0 == row).unwrap().1;
+            let got = resolver(&cfg.into_iter().collect(), &bare, &Value::dict());
+            assert_eq!(got.is_ok(), tool == "cursor", "{row}");
+        }
         let elsewhere = release(Some(&digest), "evil/r", "");
         assert!(why(resolve_github_asset(&cfg, &elsewhere, "x", true))
             .contains("is not this repository's release asset"));
-        let draft = dict! {"tag_name" => "v8", "prerelease" => true};
-        let draft = Fake::default().json(&format!("{API}/releases/latest"), draft);
-        assert_eq!(
-            why(resolve_github_asset(&cfg, &draft, "x", true)),
-            "o/r releases/latest returned a draft/prerelease"
-        );
+        let one = |digest: &str, size: i64| {
+            let url = "https://github.com/o/r/releases/download/v8/P";
+            vec![
+                dict! {"name" => "P-8-x64.msi", "size" => size, "digest" => digest, "browser_download_url" => url},
+            ]
+        };
+        let none = "o/r latest release 'v8': expected exactly one P-*-x64.msi asset, got 0";
+        for (flag, assets, want) in [
+            (
+                "draft",
+                vec![],
+                "o/r releases/latest returned a draft/prerelease",
+            ),
+            (
+                "prerelease",
+                vec![],
+                "o/r releases/latest returned a draft/prerelease",
+            ),
+            ("-", vec![dict! {"name" => "P-8-arm64.msi"}], none),
+            (
+                "-",
+                one("md5:0", 5),
+                "o/r P-8-x64.msi: GitHub published no sha256 digest",
+            ),
+            (
+                "-",
+                one("", 0),
+                "o/r P-8-x64.msi: no digest and no size: nothing to check the download against",
+            ),
+        ] {
+            let release = dict! {"tag_name" => "v8", flag => true, "assets" => assets};
+            let release = Fake::default().json(&format!("{API}/releases/latest"), release);
+            assert_eq!(why(resolve_github_asset(&cfg, &release, "x", true)), want);
+        }
     }
 
     #[test]

@@ -2145,4 +2145,91 @@ pinned = { ssh = "22" }"#;
             assert_eq!(landing.proves(&row), proved, "{sha12} {words}");
         }
     }
+
+    #[test]
+    fn from_test_mios_manual() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let get = |rel: &str| fs::read_to_string(dir.path().join(rel)).unwrap();
+        let git = |words: &str| git(root, &words.split(' ').collect::<Vec<_>>()).unwrap();
+        let empty = Value::Table(toml::Table::new());
+        let index = |pattern: &str| index(root, &empty, pattern, false).map_err(|e| e.to_string());
+
+        // Without a repository the index is refused, not reported as empty.
+        let refused = "index: cannot enumerate tracked source modes";
+        assert_eq!(index("tools/*").unwrap_err(), refused);
+
+        // A tracked link's target belongs to the host, so only the source file gives a hint, as it is on disk.
+        git("init -q");
+        put("tools/source", "# AI-hint: canonical source.\n");
+        put("tools/target", "/usr/bin/host-runtime-alias\n");
+        let target = git("hash-object -w tools/target");
+        fs::remove_file(dir.path().join("tools/target")).unwrap();
+        put("tools/alias", "# AI-hint: installed runtime wrapper.\n");
+        git("add tools/source");
+        git(&format!(
+            "update-index --add --cacheinfo 120000,{},tools/alias",
+            target.trim()
+        ));
+        for (source, alias) in [("canonical", "installed"), ("updated", "changed")] {
+            put("tools/source", &format!("# AI-hint: {source} source.\n"));
+            put("tools/alias", &format!("# AI-hint: {alias} wrapper.\n"));
+            let listed = index("tools/*").unwrap();
+            assert!(
+                listed.contains(&format!("| `tools/source` | {source} source. |")),
+                "{listed}"
+            );
+            assert!(!listed.contains("tools/alias"), "{listed}");
+        }
+
+        // A comment whose ids were rewritten keeps its landing; one whose words changed does not.
+        put("usr/share/mios/mios.toml", "[docs]\n");
+        let comments = |first: &str, second: &str| {
+            put(
+                "tool.sh",
+                &format!("# {first}\necho a\n\n# {second}\necho b\n"),
+            );
+            let blocks = lex(&full(root, "tool.sh"), None).0;
+            [0, 1].map(|n: usize| blocks[n].sha12.clone())
+        };
+        let first = "Closes K-001 by folding the parser into the gate.";
+        let old = comments(first, "The second note explains the retry budget.");
+        let [a, b] = &old;
+        put(
+            "doc.md",
+            &format!("<!-- mios-src:{a} -->\nCloses K-001.\n<!-- mios-src:{b} -->\nRetry.\n"),
+        );
+        let landed = |sha12: &String| {
+            let mut row = Row::default();
+            (row[PATH], row[SHA], row[LANDED_DOC]) =
+                ("tool.sh".into(), sha12.clone(), "doc.md".into());
+            row
+        };
+        put(LEDGER, &table(old.iter().map(landed).collect()));
+        git("add -A");
+        git("-c user.name=t -c user.email=t@t commit -qm before");
+        let new = comments(
+            "Closes task_1 by folding the parser into the gate.",
+            "The second note explains the timeout budget instead.",
+        );
+        assert_ne!(new[0], old[0]);
+        let words = ["--root", root, "rehash", "--from", "HEAD"].map(String::from);
+        assert_eq!(main(&words), 0);
+        for rel in [LEDGER, "doc.md"] {
+            let text = get(rel);
+            assert!(
+                text.contains(&new[0]) && text.contains(&old[1]),
+                "{rel}: {text}"
+            );
+            assert!(
+                !text.contains(&old[0]) && !text.contains(&new[1]),
+                "{rel}: {text}"
+            );
+        }
+    }
 }

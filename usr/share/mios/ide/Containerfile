@@ -1,5 +1,5 @@
 # AI-hint: The IDE layer of the ONE IDE ([ide]): the MiOS CORE devcontainer image (.devcontainer/Containerfile FROM the core profile's image, [ide].base_local_key else [ide].base_ref_key, tagged [ide].devcontainer_tag) plus code-server at the [image.sidecars].code_server pin with both [theme.edge] workbench bake patches. A base that already bakes that release (automation/59-tools.sh) keeps it when it is the pinned version and verifies, else the pinned upstream release is laid in and patched. Built by `miosd build-if-missing ide`; run rootless as the operator by the mios-ide user Quadlet.
-# AI-related: /usr/share/mios/mios.toml, /.devcontainer/Containerfile, /usr/libexec/mios/mios-vscode-custom-css, /usr/share/mios/themes/code-server-terminal.css, /usr/share/containers/systemd/users/mios-ide.container, /src/mios-rs/miosd/src/main.rs, /src/mios-rs/miosd/src/ide.rs
+# AI-related: /usr/share/mios/mios.toml, /.devcontainer/Containerfile, /usr/bin/miosd, /usr/share/mios/themes/code-server-terminal.css, /usr/share/containers/systemd/users/mios-ide.container, /src/mios-rs/miosd/src/main.rs, /src/mios-rs/miosd/src/ide.rs
 
 # miosd build-if-missing ide resolves every argument through mios-toml-get: the
 # [image.sidecars].code_server tag, the devcontainer image ([build.images.devcontainer]
@@ -16,10 +16,15 @@ ARG MIOS_IDENTITY_USERNAME
 
 USER 0
 # Reject a stale Core that has the catalog but not its installed native payloads.
-COPY --from=mios /usr/libexec/mios/mios-ide-native-preflight /usr/libexec/mios/mios-ide-native-preflight
+# Both tools are links to miosd: the program itself is copied, and the links are made here.
+COPY --from=mios /usr/bin/miosd /usr/bin/miosd
 COPY --from=mios /usr/share/mios/mios.toml /tmp/mios-ide-native-ssot.toml
-RUN python3 /usr/libexec/mios/mios-ide-native-preflight /tmp/mios-ide-native-ssot.toml && rm -f /tmp/mios-ide-native-ssot.toml
-COPY --from=mios /usr/libexec/mios/mios-vscode-custom-css /usr/libexec/mios/mios-vscode-custom-css
+RUN set -eu; \
+    install -d -m 0755 /usr/libexec/mios; \
+    ln -sfn ../../bin/miosd /usr/libexec/mios/mios-ide-native-preflight; \
+    ln -sfn ../../bin/miosd /usr/libexec/mios/mios-vscode-custom-css; \
+    /usr/libexec/mios/mios-ide-native-preflight /tmp/mios-ide-native-ssot.toml; \
+    rm -f /tmp/mios-ide-native-ssot.toml
 COPY --from=mios /usr/share/mios/themes/code-server-terminal.css /usr/share/mios/themes/code-server-terminal.css
 # The editor stage is bind-mounted, never copied: a base that already carries the
 # pinned, verified release adds no second copy of it to the image.

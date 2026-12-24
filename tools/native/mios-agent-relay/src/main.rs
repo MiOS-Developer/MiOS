@@ -1,15 +1,15 @@
 // AI-hint: Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.agents]
 // AI-functions: main, dispatch
+mod agent_control;
 #[cfg(target_os = "linux")]
 mod hold;
 mod status_segment;
 mod supervision;
 mod wake_subscriber;
 mod workspace_hook;
-mod agent_control;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -1491,27 +1491,56 @@ fn dispatch(state: &mut Value, request: &Value, now: u64) -> Result<Value, Strin
 // stdio MCP process. Never accept a PID from the request as proof of origin.
 #[cfg(target_os = "linux")]
 fn same_head_runtime(prior: &Value, request: &Value) -> bool {
-    let Some(pid) = prior["runtime_pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else { return false };
-    let Some(start) = prior["runtime_start"].as_u64() else { return false };
-    let Some(id) = request["agent_id"].as_str() else { return false };
-    let Some(generation) = request["workspace_id"].as_str() else { return false };
-    if prior["closed"] == true || request["role"] != "head" || prior["kind"] != request["kind"]
-        || !id.starts_with("head-") || generation.len() < 8 || !generation.is_ascii()
+    let Some(pid) = prior["runtime_pid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok())
+    else {
+        return false;
+    };
+    let Some(start) = prior["runtime_start"].as_u64() else {
+        return false;
+    };
+    let Some(id) = request["agent_id"].as_str() else {
+        return false;
+    };
+    let Some(generation) = request["workspace_id"].as_str() else {
+        return false;
+    };
+    if prior["closed"] == true
+        || request["role"] != "head"
+        || prior["kind"] != request["kind"]
+        || !id.starts_with("head-")
+        || generation.len() < 8
+        || !generation.is_ascii()
         || !id.ends_with(&format!("-{}", &generation[..8]))
         || request["runtime_pid"].as_str() != Some(pid.to_string().as_str())
         || request["runtime_start"].as_str() != Some(start.to_string().as_str())
-        || prior.get("parent_agent_id").is_some() || request.get("parent_agent_id").is_some()
-        || workspace_process_start(pid).ok() != Some(start) {
+        || prior.get("parent_agent_id").is_some()
+        || request.get("parent_agent_id").is_some()
+        || workspace_process_start(pid).ok() != Some(start)
+    {
         return false;
     }
-    let Ok(record) = fs::read_to_string("/proc/self/stat") else { return false };
-    let parent = record.rsplit_once(") ").and_then(|(_, fields)| fields.split_whitespace().nth(1))
+    let Ok(record) = fs::read_to_string("/proc/self/stat") else {
+        return false;
+    };
+    let parent = record
+        .rsplit_once(") ")
+        .and_then(|(_, fields)| fields.split_whitespace().nth(1))
         .and_then(|v| v.parse::<u32>().ok());
-    if parent != Some(pid) { return false; }
-    let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else { return false };
-    let Ok(env) = fs::read(format!("/proc/{pid}/environ")) else { return false };
+    if parent != Some(pid) {
+        return false;
+    }
+    let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let Ok(env) = fs::read(format!("/proc/{pid}/environ")) else {
+        return false;
+    };
     // The server's file is the first word when it runs as a program, the second under an interpreter.
-    cmd.split(|b| *b == 0).take(2).any(|word| word == b"/usr/libexec/mios/mios-mcp-server")
+    cmd.split(|b| *b == 0)
+        .take(2)
+        .any(|word| word == b"/usr/libexec/mios/mios-mcp-server")
         && env.split(|b| *b == 0).any(|v| v == b"MIOS_AGENT_ROLE=head")
         && workspace_process_start(pid).ok() == Some(start)
 }
@@ -1523,7 +1552,10 @@ fn same_head_runtime(prior: &Value, request: &Value) -> bool {
 /// reused or forged pid) keeps the lease.
 #[cfg(target_os = "linux")]
 fn prior_runtime_exited(prior: &Value) -> bool {
-    let Some(pid) = prior["runtime_pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+    let Some(pid) = prior["runtime_pid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok())
+    else {
         return false;
     };
     if prior["runtime_start"].as_u64().is_none() || pid == 0 {
@@ -1531,18 +1563,24 @@ fn prior_runtime_exited(prior: &Value) -> bool {
     }
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Err(_) => true,
-        Ok(record) => record
-            .rsplit_once(") ")
-            .and_then(|(_, f)| f.split_whitespace().next())
-            == Some("Z"),
+        Ok(record) => {
+            record
+                .rsplit_once(") ")
+                .and_then(|(_, f)| f.split_whitespace().next())
+                == Some("Z")
+        }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn prior_runtime_exited(_: &Value) -> bool { false }
+fn prior_runtime_exited(_: &Value) -> bool {
+    false
+}
 
 #[cfg(not(target_os = "linux"))]
-fn same_head_runtime(_: &Value, _: &Value) -> bool { false }
+fn same_head_runtime(_: &Value, _: &Value) -> bool {
+    false
+}
 
 /// The relay's mailbox actions. `held` names identities a persisted
 /// coordinator lease references; registration cleanup never retires them.
@@ -1823,7 +1861,10 @@ fn run(directory: &Path, request: &Value) -> Result<Value, Box<dyn std::error::E
         _ => dispatch(&mut state, request, now),
     }
     .map_err(std::io::Error::other)?;
-    if !matches!(action, "list" | "lease" | "status" | "probe" | "control_catalog") {
+    if !matches!(
+        action,
+        "list" | "lease" | "status" | "probe" | "control_catalog"
+    ) {
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
         // Avoid a syscall per JSON fragment under the exclusive mailbox lock.
         // Preserve lease renewal, fsync and atomic publication for every receive.
@@ -2014,7 +2055,11 @@ fn workspace_borders(config: &Value, compact: bool) -> Result<Vec<(&'static str,
 fn workspace_status_rows(status: &str) -> usize {
     match status.trim() {
         "on" => 1,
-        n => n.parse::<usize>().ok().filter(|n| (2..=5).contains(n)).unwrap_or(0),
+        n => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (2..=5).contains(n))
+            .unwrap_or(0),
     }
 }
 
@@ -2022,8 +2067,10 @@ fn workspace_status_rows(status: &str) -> usize {
 fn workspace_compact(config: &Value, w: usize, h: usize) -> Result<bool, String> {
     // Cell capacity is independent of the client transport and aspect ratio.
     // Use the portrait ratio only to classify a viewport that is already compact.
-    Ok(w < workspace_number(config, "desktop_min_columns", 20, 1000)?
-        || h < workspace_number(config, "desktop_min_rows", 12, 200)?)
+    Ok(
+        w < workspace_number(config, "desktop_min_columns", 20, 1000)?
+            || h < workspace_number(config, "desktop_min_rows", 12, 200)?,
+    )
 }
 
 fn workspace_golden(config: &Value, available: usize, longer: bool) -> Result<usize, String> {
@@ -2278,29 +2325,55 @@ fn workspace_worker_grid(
                 score = score.max(width.abs_diff(ideal) * 100 / width.max(ideal));
                 cells.push(rect.leaf(&panes[offset + col])?);
             }
-            row_cells.push(if cols == 1 { cells.remove(0) } else { r.branch(true, &cells) });
+            row_cells.push(if cols == 1 {
+                cells.remove(0)
+            } else {
+                r.branch(true, &cells)
+            });
             offset += cols;
         }
         if offset == n && best.as_ref().is_none_or(|(old, _)| score < *old) {
-            best = Some((score, if rows == 1 {
-                row_cells.remove(0)
-            } else {
-                area.branch(false, &row_cells)
-            }));
+            best = Some((
+                score,
+                if rows == 1 {
+                    row_cells.remove(0)
+                } else {
+                    area.branch(false, &row_cells)
+                },
+            ));
         }
     }
-    best.map(|(_, layout)| layout).ok_or_else(|| "worker tiles do not fit at readable size".into())
+    best.map(|(_, layout)| layout)
+        .ok_or_else(|| "worker tiles do not fit at readable size".into())
 }
 
 #[cfg(test)]
 #[test]
 fn balanced_worker_grid_refuses_cramped_tiles() {
-    let area = WorkspaceRect { w: 118, h: 37, x: 74, y: 13 };
+    let area = WorkspaceRect {
+        w: 118,
+        h: 37,
+        x: 74,
+        y: 13,
+    };
     let panes = ["%1", "%2", "%3", "%4"].map(str::to_string);
     let grid = workspace_worker_grid(area, &panes, 36, 12).unwrap();
     assert_eq!(workspace_layout_order(&grid).len(), 4);
-    assert!(grid.contains("58x18,74,13,1") && grid.contains("59x18,133,32,4"), "{grid}");
-    assert!(workspace_worker_grid(WorkspaceRect { w: 64, h: 25, ..area }, &panes, 36, 12).is_err());
+    assert!(
+        grid.contains("58x18,74,13,1") && grid.contains("59x18,133,32,4"),
+        "{grid}"
+    );
+    assert!(workspace_worker_grid(
+        WorkspaceRect {
+            w: 64,
+            h: 25,
+            ..area
+        },
+        &panes,
+        36,
+        12
+    )
+    .is_err());
 }
 
 // Carve the spiral cell while the remainder rotates (clockwise by default:
@@ -2417,10 +2490,18 @@ fn workspace_grid(
             next += 1;
         }
         let row = WorkspaceRect { y, h, ..rect };
-        row_layouts.push(if n == 1 { cells.remove(0) } else { row.branch(true, &cells) });
+        row_layouts.push(if n == 1 {
+            cells.remove(0)
+        } else {
+            row.branch(true, &cells)
+        });
         y += h + 1;
     }
-    Ok(if rows == 1 { row_layouts.remove(0) } else { rect.branch(false, &row_layouts) })
+    Ok(if rows == 1 {
+        row_layouts.remove(0)
+    } else {
+        rect.branch(false, &row_layouts)
+    })
 }
 
 fn workspace_worker_region(
@@ -2430,7 +2511,11 @@ fn workspace_worker_region(
     policy: &WorkspacePolicy,
 ) -> Result<String, String> {
     if policy.grid {
-        let fixed = workspace_grid(rect, panes, workspace_number(config, "worker_min_columns", 3, 100)?);
+        let fixed = workspace_grid(
+            rect,
+            panes,
+            workspace_number(config, "worker_min_columns", 3, 100)?,
+        );
         if fixed.is_err() && config["worker_layout"] == "balanced" {
             return workspace_nested(rect, panes, policy.turn(policy.start), config);
         }
@@ -2699,7 +2784,9 @@ fn workspace_worker_capacity(
         policy.depth.unwrap_or(workers.len()).min(workers.len())
     };
     // [mcp.tmux.workspace].visible_workers: one Agents page never shows more workers than this; the rest page.
-    let limit = config["visible_workers"].as_u64().map_or(limit, |cap| limit.min(cap as usize));
+    let limit = config["visible_workers"]
+        .as_u64()
+        .map_or(limit, |cap| limit.min(cap as usize));
     for count in (1..=limit).rev() {
         if workspace_worker_region(rect, &workers[..count], config, &policy).is_ok() {
             return Ok(count);
@@ -2710,7 +2797,11 @@ fn workspace_worker_capacity(
 
 // Keep a focused overflow worker inside the same viewport used to calculate
 // the tiled layout. Shift the last page back to avoid leaving empty cells.
-fn workspace_visible_workers<'a>(workers: &'a [String], capacity: usize, active: &str) -> &'a [String] {
+fn workspace_visible_workers<'a>(
+    workers: &'a [String],
+    capacity: usize,
+    active: &str,
+) -> &'a [String] {
     let count = capacity.min(workers.len());
     if count == 0 {
         return &workers[..0];
@@ -3902,14 +3993,21 @@ fn workspace(request: &Value) -> Result<Value, String> {
         let meta = tmux(&["display-message", "-p", "-t", &head,
             "#{pid}|#{window_id}|#{pane_id}|#{pane_pid}|#{@mios-workspace-head}|#{@mios-agent-role}|#{pane_dead}"])?;
         let witness: Vec<_> = meta.split('|').collect();
-        if witness.len() != 7 || witness[2] != head || witness[4] != head
-            || witness[5] != "head" || witness[6] != "0" {
+        if witness.len() != 7
+            || witness[2] != head
+            || witness[4] != head
+            || witness[5] != "head"
+            || witness[6] != "0"
+        {
             return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
         }
         let server_pid: u32 = witness[0].parse().map_err(|_| "invalid server PID")?;
         let head_pid: u32 = witness[3].parse().map_err(|_| "invalid head PID")?;
-        let generation = digest(&format!("{socket}|{window}|{head}|{server_pid}|{}|{head_pid}|{}",
-            workspace_process_start(server_pid)?, workspace_process_start(head_pid)?));
+        let generation = digest(&format!(
+            "{socket}|{window}|{head}|{server_pid}|{}|{head_pid}|{}",
+            workspace_process_start(server_pid)?,
+            workspace_process_start(head_pid)?
+        ));
         let visible = witness[1] == window && fields[6] != "1";
         if action == "launch-context" {
             return Ok(json!({"managed":true,"head":head,"window":window,
@@ -3921,25 +4019,46 @@ fn workspace(request: &Value) -> Result<Value, String> {
         if !visible {
             return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
         }
-        let max_slots = request["max_slots"].as_u64().filter(|n| (1..=64).contains(n))
+        let max_slots = request["max_slots"]
+            .as_u64()
+            .filter(|n| (1..=64).contains(n))
             .ok_or("invalid launch slot budget")?;
-        let occupied: std::collections::BTreeSet<u64> = rows.lines()
+        let occupied: std::collections::BTreeSet<u64> = rows
+            .lines()
             .filter_map(|line| {
                 let row: Vec<_> = line.split(['\t', '|']).collect();
-                if row.len() == 7 && row[1] == head { row[2].parse().ok() } else { None }
-            }).collect();
+                if row.len() == 7 && row[1] == head {
+                    row[2].parse().ok()
+                } else {
+                    None
+                }
+            })
+            .collect();
         let Some(slot) = (1..=max_slots).find(|n| !occupied.contains(n)) else {
             return Ok(json!({"managed":false,"blocker":"workspace_capacity"}));
         };
         let observer = fields[5];
-        if !observer.starts_with('%') || !observer[1..].chars().all(|c| c.is_ascii_digit())
-            || tmux(&["display-message", "-p", "-t", observer,
-                "#{window_id}|#{pane_id}|#{@mios-workspace-observer-for}"]).ok().as_deref()
-                != Some(format!("{window}|{observer}|{head}").as_str()) {
+        if !observer.starts_with('%')
+            || !observer[1..].chars().all(|c| c.is_ascii_digit())
+            || tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                observer,
+                "#{window_id}|#{pane_id}|#{@mios-workspace-observer-for}",
+            ])
+            .ok()
+            .as_deref()
+                != Some(format!("{window}|{observer}|{head}").as_str())
+        {
             return Ok(json!({"managed":false,"blocker":"workspace_not_visible"}));
         }
         let launch_id = string(request, "launch_id")?;
-        if launch_id.len() != 64 || !launch_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        if launch_id.len() != 64
+            || !launch_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
             return Err("invalid launch identity".into());
         }
         let ledger = string(request, "ledger")?;
@@ -3952,15 +4071,23 @@ fn workspace(request: &Value) -> Result<Value, String> {
             }
         }
         let ledger_path = Path::new(ledger);
-        if !owned_path(ledger_path) || !ledger_path.is_dir()
+        if !owned_path(ledger_path)
+            || !ledger_path.is_dir()
             || ledger_path.canonicalize().ok().as_deref() != Some(ledger_path)
-            || !Path::new(directory).is_dir() {
+            || !Path::new(directory).is_dir()
+        {
             return Err("unverified worker launch directory".into());
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if fs::symlink_metadata(ledger_path).map_err(|e| e.to_string())?.permissions().mode() & 0o077 != 0 {
+            if fs::symlink_metadata(ledger_path)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode()
+                & 0o077
+                != 0
+            {
                 return Err("worker ledger is not private".into());
             }
         }
@@ -3968,8 +4095,23 @@ fn workspace(request: &Value) -> Result<Value, String> {
         // sh -c. Only the fixed bootstrap executable and opaque receipt ID
         // enter argv; task text and credentials are not tmux command strings.
         let cwd = workspace_escape_format(directory);
-        let pane = tmux(&["split-window", "-d", "-v", "-P", "-F", "#{pane_id}",
-            "-t", observer, "-c", &cwd, python, adapter, "--worker-bootstrap", launch_id, ledger])?;
+        let pane = tmux(&[
+            "split-window",
+            "-d",
+            "-v",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            observer,
+            "-c",
+            &cwd,
+            python,
+            adapter,
+            "--worker-bootstrap",
+            launch_id,
+            ledger,
+        ])?;
         if !pane.starts_with('%') || !pane[1..].chars().all(|c| c.is_ascii_digit()) {
             return Err("worker pane receipt is unverified".into());
         }
@@ -4505,25 +4647,43 @@ fn workspace(request: &Value) -> Result<Value, String> {
     // reservation is an idle process, not an online agent or completed task.
     if config["empty_spawn_cell"] == true && !ordered_slot_exists(&rows, &head, 1) {
         let mut spawn_cmd = vec![
-            "new-window", "-d", "-P", "-F", "#{pane_id}",
-            "-t", &storage_target, "-n", "MiOS Agent Slot",
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            &storage_target,
+            "-n",
+            "MiOS Agent Slot",
         ];
         if let Some(dir) = escaped_head_directory.as_deref() {
             spawn_cmd.extend(["-c", dir]);
         }
         spawn_cmd.push("exec /usr/bin/sleep infinity");
         let pane = tmux(&spawn_cmd)?;
-        let witness = tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}|#{pane_tty}"])?;
-        let (pid, _) = witness.split_once('|').ok_or("invalid worker reservation witness")?;
+        let witness = tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &pane,
+            "#{pane_pid}|#{pane_tty}",
+        ])?;
+        let (pid, _) = witness
+            .split_once('|')
+            .ok_or("invalid worker reservation witness")?;
         if pid.parse::<u32>().is_err() {
             return Err("invalid worker reservation process".into());
         }
-        for (key, value) in [("@mios-workspace-worker", head.as_str()),
+        for (key, value) in [
+            ("@mios-workspace-worker", head.as_str()),
             ("@mios-workspace-slot", "1"),
-            ("@mios-workspace-reserved", pid)] {
+            ("@mios-workspace-reserved", pid),
+        ] {
             tmux(&["set-option", "-p", "-t", &pane, key, value])?;
         }
-        let label = config["empty_spawn_cell_label"].as_str()
+        let label = config["empty_spawn_cell_label"]
+            .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control))
             .unwrap_or("Agents");
         tmux(&["select-pane", "-t", &pane, "-T", label])?;
@@ -4534,24 +4694,31 @@ fn workspace(request: &Value) -> Result<Value, String> {
     // Do not allocate visible cells to idle reservations beside actual
     // workers. Keep their original identity in storage for the next claim.
     let real_worker_exists = workers.iter().any(|pane| !idle_reservations.contains(pane));
-    let display_workers: Vec<String> = workers.iter()
+    let display_workers: Vec<String> = workers
+        .iter()
         .filter(|pane| !real_worker_exists || !idle_reservations.contains(*pane))
-        .cloned().collect();
+        .cloned()
+        .collect();
     if real_worker_exists && idle_reservations.contains(&active) {
         active = head.clone();
     }
     let forced_compact = view == "compact"
-        || (view != "workers" && config["remote_compact"] == true
+        || (view != "workers"
+            && config["remote_compact"] == true
             && workspace_remote_viewer(socket, fields[0], w)?);
     let tight = workspace_compact(config, w, terminal_h)?
-        || workspace_left_width(config, w)? < workspace_number(config, "resource_min_columns", 20, 200)?
+        || workspace_left_width(config, w)?
+            < workspace_number(config, "resource_min_columns", 20, 200)?
         || h < workspace_number(config, "minimum_head_rows", 3, 40)?
-            + workspace_number(config, "resource_min_rows", 3, 40)? + 1;
+            + workspace_number(config, "resource_min_rows", 3, 40)?
+            + 1;
     // A client can fit the head and the full worker grid even when there
     // isn't room for metrics and the monitor. Keep the requested view auto
     // so the next larger client restores all four regions automatically.
     let auto_grid = matches!(view.as_str(), "" | "auto")
-        && tight && !forced_compact && real_worker_exists
+        && tight
+        && !forced_compact
+        && real_worker_exists
         && workspace_auto_grid_fits(config, w, h, display_workers.len())?;
     let expanded_workers = auto_grid || (view == "workers" && !display_workers.is_empty());
     let compact = !expanded_workers && (forced_compact || tight);
@@ -4562,12 +4729,21 @@ fn workspace(request: &Value) -> Result<Value, String> {
         if expanded_workers {
             workspace_expanded_plan(config, w, h, display_workers.len())?
         } else {
-            (0, 0, workspace_worker_capacity(config, w, h, &display_workers, compact)?, true, 0)
+            (
+                0,
+                0,
+                workspace_worker_capacity(config, w, h, &display_workers, compact)?,
+                true,
+                0,
+            )
         };
     let shown_workers = workspace_visible_workers(&display_workers, capacity, &active);
     let visible_workers = shown_workers.len();
     if expanded_workers && !expanded_include_head && !shown_workers.contains(&active) {
-        active = shown_workers.first().ok_or("expanded workspace has no worker")?.clone();
+        active = shown_workers
+            .first()
+            .ok_or("expanded workspace has no worker")?
+            .clone();
     } else if !compact && active != head && !shown_workers.contains(&active) {
         active = head.clone();
     }
@@ -4585,7 +4761,10 @@ fn workspace(request: &Value) -> Result<Value, String> {
         // canonical layout. Repeatedly splitting the head can exhaust that
         // pane while other panes still have ample room.
         let panes = tmux(&[
-            "list-panes", "-t", window, "-F",
+            "list-panes",
+            "-t",
+            window,
+            "-F",
             "#{pane_id}|#{pane_floating_flag}|#{pane_width}|#{pane_height}",
         ])?;
         let (target, split_axis, _) = panes
@@ -4665,7 +4844,13 @@ fn workspace(request: &Value) -> Result<Value, String> {
         let current_session = tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
         if current_session != storage {
             tmux(&[
-                "break-pane", "-d", "-s", pane, "-t", &format!("={storage}:"), "-n",
+                "break-pane",
+                "-d",
+                "-s",
+                pane,
+                "-t",
+                &format!("={storage}:"),
+                "-n",
                 "MiOS Workspace Pane",
             ])?;
         }
@@ -4845,8 +5030,14 @@ fn workspace(request: &Value) -> Result<Value, String> {
         tmux(&["select-window", "-t", window])?;
         tmux(&["select-pane", "-t", &active])?;
     }
-    let reported_total = workers.iter().filter(|pane| !idle_reservations.contains(*pane)).count();
-    let reported_visible = shown_workers.iter().filter(|pane| !idle_reservations.contains(*pane)).count();
+    let reported_total = workers
+        .iter()
+        .filter(|pane| !idle_reservations.contains(*pane))
+        .count();
+    let reported_visible = shown_workers
+        .iter()
+        .filter(|pane| !idle_reservations.contains(*pane))
+        .count();
     let parked_workers = reported_total.saturating_sub(reported_visible);
     let effective_view = if view.is_empty() {
         "auto"
@@ -5165,7 +5356,12 @@ fn main() {
     if args.len() >= 3 && args[1] == "--workspace-hook" {
         workspace_hook::main(&args);
     }
-    if args.len() >= 2 && matches!(args[1].as_str(), "--workspace-focus" | "--workspace-view" | "--workspace-scroll" | "--workspace-monitor") {
+    if args.len() >= 2
+        && matches!(
+            args[1].as_str(),
+            "--workspace-focus" | "--workspace-view" | "--workspace-scroll" | "--workspace-monitor"
+        )
+    {
         workspace_hook::key_main(&args);
     }
     let result = (|| -> Result<Value, Box<dyn std::error::Error>> {
@@ -5320,17 +5516,13 @@ mod tests {
                 "from":"head","to":"worker","message":"q".repeat(200),"created":3,"status":"queued"}));
         }
         send["message_id"] = json!("new-2");
-        assert!(
-            dispatch(&mut state, &send, 4)
-                .unwrap_err()
-                .contains("full of queued mail")
-        );
+        assert!(dispatch(&mut state, &send, 4)
+            .unwrap_err()
+            .contains("full of queued mail"));
         let messages = state["messages"].as_array().unwrap();
-        assert!(
-            messages
-                .iter()
-                .all(|m| m["message_id"] != "new-2" && m["status"] == "queued")
-        );
+        assert!(messages
+            .iter()
+            .all(|m| m["message_id"] != "new-2" && m["status"] == "queued"));
         assert_eq!(
             messages
                 .iter()
@@ -5508,11 +5700,9 @@ mod tests {
         );
         let mut bad = observer_request();
         bad["observation"]["max_rows"] = json!(0);
-        assert!(
-            observation(&state, &bad, 100)
-                .unwrap_err()
-                .contains("max_rows")
-        );
+        assert!(observation(&state, &bad, 100)
+            .unwrap_err()
+            .contains("max_rows"));
     }
     #[test]
     fn pending_counts_counts_queued_only_with_exact_parity() {
@@ -5553,7 +5743,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn observation_rejects_symlinks_and_private_state_is_not_public() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("registry");
         run(&path, &request("register", "head")).unwrap();
@@ -5571,12 +5761,10 @@ mod tests {
         );
         let alias = temp.path().join("DEVLOOP-PLANTED-SYMLINK");
         symlink(&path, &alias).unwrap();
-        assert!(
-            observe(&alias, &observer_request())
-                .unwrap_err()
-                .to_string()
-                .contains("unsafe")
-        );
+        assert!(observe(&alias, &observer_request())
+            .unwrap_err()
+            .to_string()
+            .contains("unsafe"));
         assert!(socket_candidates(&alias, "mios-human", 0).is_empty());
     }
     #[cfg(unix)]
@@ -5627,16 +5815,12 @@ mod tests {
             "received"
         );
         send["message_id"] = json!("DEVLOOP-PLANTED-OFFLINE");
-        assert!(
-            dispatch(&mut state, &send, 7)
-                .unwrap_err()
-                .contains("offline")
-        );
-        assert!(
-            dispatch(&mut state, &request("receive", "worker"), 100)
-                .unwrap_err()
-                .contains("closed")
-        );
+        assert!(dispatch(&mut state, &send, 7)
+            .unwrap_err()
+            .contains("offline"));
+        assert!(dispatch(&mut state, &request("receive", "worker"), 100)
+            .unwrap_err()
+            .contains("closed"));
     }
     #[test]
     fn cached_schema_clients_can_resume_and_reply() {
@@ -5671,11 +5855,9 @@ mod tests {
             "queued"
         );
         legacy["message_id"] = json!("DEVLOOP-PLANTED-LEGACY-OFFLINE");
-        assert!(
-            dispatch(&mut state, &legacy, 200)
-                .unwrap_err()
-                .contains("offline")
-        );
+        assert!(dispatch(&mut state, &legacy, 200)
+            .unwrap_err()
+            .contains("offline"));
     }
     #[test]
     fn dormant_mailboxes_resume_without_identity_takeover() {
@@ -5688,37 +5870,29 @@ mod tests {
         send["message_id"] = json!("offline-task");
         let mut deny_offline = send.clone();
         deny_offline["config"]["queue_offline"] = json!(false);
-        assert!(
-            dispatch(&mut state, &deny_offline, 100)
-                .unwrap_err()
-                .contains("offline")
-        );
+        assert!(dispatch(&mut state, &deny_offline, 100)
+            .unwrap_err()
+            .contains("offline"));
         assert!(state["messages"].as_array().unwrap().is_empty());
         let queued = dispatch(&mut state, &send, 100).unwrap();
         assert_eq!(queued["status"], "queued");
         assert_eq!(queued["recipient_online"], false);
         let mut third = request("register", "third");
-        assert!(
-            dispatch(&mut state, &third, 200)
-                .unwrap_err()
-                .contains("full")
-        );
+        assert!(dispatch(&mut state, &third, 200)
+            .unwrap_err()
+            .contains("full"));
         third["config"]["max_agents"] = json!(3);
         dispatch(&mut state, &third, 200).unwrap();
         assert!(state["agents"]["worker"].is_object());
         let mut imposter = request("register", "worker");
         imposter["token"] = json!("DEVLOOP-PLANTED-IMPERSONATION-00000");
-        assert!(
-            dispatch(&mut state, &imposter, 201)
-                .unwrap_err()
-                .contains("another lease")
-        );
+        assert!(dispatch(&mut state, &imposter, 201)
+            .unwrap_err()
+            .contains("another lease"));
         imposter["action"] = json!("receive");
-        assert!(
-            dispatch(&mut state, &imposter, 201)
-                .unwrap_err()
-                .contains("invalid lease")
-        );
+        assert!(dispatch(&mut state, &imposter, 201)
+            .unwrap_err()
+            .contains("invalid lease"));
         let inbox = dispatch(&mut state, &request("receive", "worker"), 202).unwrap();
         assert_eq!(inbox["messages"][0]["message_id"], "offline-task");
         assert_eq!(inbox["messages"][0]["status"], "queued");
@@ -5745,7 +5919,9 @@ mod tests {
         send["message_id"] = json!("retention-check");
         dispatch(&mut state, &send, 2).unwrap();
         let newcomer = request("register", "newcomer");
-        assert!(dispatch(&mut state, &newcomer, 100).unwrap_err().contains("full"));
+        assert!(dispatch(&mut state, &newcomer, 100)
+            .unwrap_err()
+            .contains("full"));
         assert!(state["agents"]["worker"].is_object());
         assert_eq!(state["messages"].as_array().unwrap().len(), 1);
 
@@ -5753,7 +5929,10 @@ mod tests {
         state["agents"]["head"]["expires"] = json!(1);
         let mut newcomer = newcomer;
         newcomer["config"]["max_state_bytes"] = json!(2048);
-        assert_eq!(dispatch(&mut state, &newcomer, 300).unwrap()["agent_id"], "newcomer");
+        assert_eq!(
+            dispatch(&mut state, &newcomer, 300).unwrap()["agent_id"],
+            "newcomer"
+        );
         assert!(!state["agents"]["worker"].is_object());
         assert!(state["messages"].as_array().unwrap().is_empty());
         assert!(saved_size(&state) <= state_budget(&newcomer["config"]));
@@ -5777,27 +5956,21 @@ mod tests {
         dispatch(&mut state, &request("register", "head"), 1).unwrap();
         let mut stolen = request("register", "head");
         stolen["token"] = json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        assert!(
-            dispatch(&mut state, &stolen, 2)
-                .unwrap_err()
-                .contains("another lease")
-        );
+        assert!(dispatch(&mut state, &stolen, 2)
+            .unwrap_err()
+            .contains("another lease"));
         let mut send = request("send", "head");
         send["to"] = json!("DEVLOOP-PLANTED-ABSENT");
         send["message"] = json!("negative");
         send["message_id"] = json!("task-1");
-        assert!(
-            dispatch(&mut state, &send, 2)
-                .unwrap_err()
-                .contains("offline")
-        );
+        assert!(dispatch(&mut state, &send, 2)
+            .unwrap_err()
+            .contains("offline"));
         assert!(state["messages"].as_array().unwrap().is_empty());
         stolen["action"] = json!("receive");
-        assert!(
-            dispatch(&mut state, &stolen, 2)
-                .unwrap_err()
-                .contains("invalid lease")
-        );
+        assert!(dispatch(&mut state, &stolen, 2)
+            .unwrap_err()
+            .contains("invalid lease"));
     }
     #[test]
     fn simultaneous_sends_preserve_every_message() {
@@ -6517,9 +6690,12 @@ mod responsive_workspace {
         cfg["worker_min_rows"] = json!(8);
         cfg["layout"]["monitor_share"] = json!(0.2360679774997897);
         cfg["layout"]["spiral_depth"] = json!(4);
-        for (w, h, count) in [(252,45,16), (480,120,64), (640,180,128)] {
+        for (w, h, count) in [(252, 45, 16), (480, 120, 64), (640, 180, 128)] {
             let panes: Vec<_> = (1..=count).map(|n| format!("%{n}")).collect();
-            assert_eq!(workspace_worker_capacity(&cfg, w, h, &panes, false).unwrap(), count);
+            assert_eq!(
+                workspace_worker_capacity(&cfg, w, h, &panes, false).unwrap(),
+                count
+            );
         }
     }
     fn config() -> Value {
@@ -6538,7 +6714,10 @@ mod responsive_workspace {
         assert_eq!(workspace_status_rows("2"), 2);
         assert_eq!(workspace_status_rows(""), 0);
         assert_eq!(workspace_status_rows("9"), 0);
-        assert!(workspace_compact(&cfg, 160, 39).unwrap(), "window rows alone stay compact");
+        assert!(
+            workspace_compact(&cfg, 160, 39).unwrap(),
+            "window rows alone stay compact"
+        );
         assert!(!workspace_compact(&cfg, 160, 39 + workspace_status_rows("on")).unwrap());
         // The other side: one row short of the terminal threshold stays compact.
         assert!(workspace_compact(&cfg, 160, 38 + workspace_status_rows("on")).unwrap());
@@ -6552,7 +6731,10 @@ mod responsive_workspace {
         assert!(layout.contains(&format!("{left}x39,0,0[")), "{layout}");
         let column = &layout[layout.find(&format!("{left}x39,0,0[")).unwrap()..];
         let column = &column[..column.find(']').unwrap()];
-        assert!(column.contains(",0,0,0,") && column.ends_with(",2"), "{layout}");
+        assert!(
+            column.contains(",0,0,0,") && column.ends_with(",2"),
+            "{layout}"
+        );
     }
 
     #[test]
@@ -6617,20 +6799,18 @@ mod responsive_workspace {
         let cfg = config();
         assert!(workspace_layout(&cfg, 11, 8, "%0", &[], Some("%1"), None).is_err());
         assert!(workspace_layout(&cfg, 89, 44, "operator-pane", &[], Some("%1"), None).is_err());
-        assert!(
-            workspace_nested(
-                WorkspaceRect {
-                    w: 3,
-                    h: 3,
-                    x: 0,
-                    y: 0
-                },
-                &["%1".into(), "%2".into()],
-                0,
-                &cfg
-            )
-            .is_err()
-        );
+        assert!(workspace_nested(
+            WorkspaceRect {
+                w: 3,
+                h: 3,
+                x: 0,
+                y: 0
+            },
+            &["%1".into(), "%2".into()],
+            0,
+            &cfg
+        )
+        .is_err());
     }
 }
 
@@ -6651,21 +6831,40 @@ mod tmuxos_layout_tests {
 
     #[test]
     fn workspace_grid_keeps_equal_cells_in_slot_order() {
-        let rect = WorkspaceRect { x: 74, y: 13, w: 118, h: 37 };
+        let rect = WorkspaceRect {
+            x: 74,
+            y: 13,
+            w: 118,
+            h: 37,
+        };
         for count in [4, 12] {
             let panes: Vec<String> = (1..=count).map(|i| format!("%{i}")).collect();
             let layout = workspace_grid(rect, &panes, 12).unwrap();
             let cells = leaves(&format!("0000,{layout}"));
-            assert_eq!(cells.iter().map(|p| &p.0).collect::<Vec<_>>(), panes.iter().collect::<Vec<_>>());
+            assert_eq!(
+                cells.iter().map(|p| &p.0).collect::<Vec<_>>(),
+                panes.iter().collect::<Vec<_>>()
+            );
             let widths = cells.iter().map(|p| p.3);
             let heights = cells.iter().map(|p| p.4);
             assert!(widths.clone().max().unwrap() - widths.min().unwrap() <= 1);
             assert!(heights.clone().max().unwrap() - heights.min().unwrap() <= 1);
-            assert!(cells.iter().all(|p| p.1 >= rect.x && p.2 >= rect.y
-                && p.1 + p.3 <= rect.x + rect.w && p.2 + p.4 <= rect.y + rect.h));
+            assert!(cells.iter().all(|p| p.1 >= rect.x
+                && p.2 >= rect.y
+                && p.1 + p.3 <= rect.x + rect.w
+                && p.2 + p.4 <= rect.y + rect.h));
         }
-        assert!(workspace_grid(WorkspaceRect { x: 0, y: 0, w: 11, h: 7 },
-            &["%1".into()], 12).is_err());
+        assert!(workspace_grid(
+            WorkspaceRect {
+                x: 0,
+                y: 0,
+                w: 11,
+                h: 7
+            },
+            &["%1".into()],
+            12
+        )
+        .is_err());
     }
 
     #[test]
@@ -6686,8 +6885,8 @@ mod tmuxos_layout_tests {
                 workspace_worker_capacity(&cfg, w, h, &workers, false).unwrap(),
                 workers.len()
             );
-            let layout = workspace_layout(&cfg, w, h, "%0", &workers, Some("%1"), Some("%2"))
-                .unwrap();
+            let layout =
+                workspace_layout(&cfg, w, h, "%0", &workers, Some("%1"), Some("%2")).unwrap();
             let cells = leaves(&layout);
             let pane = |id: &str| cells.iter().find(|p| p.0 == id).unwrap();
             assert!(pane("%0").4 >= cfg["minimum_head_rows"].as_u64().unwrap() as usize);
@@ -6799,15 +6998,22 @@ mod tmuxos_layout_tests {
     #[test]
     fn automatic_depth_admits_more_than_four_when_the_viewport_fits() {
         let mut cfg = config();
-        cfg["layout"].as_object_mut().unwrap().remove("spiral_depth");
+        cfg["layout"]
+            .as_object_mut()
+            .unwrap()
+            .remove("spiral_depth");
         let ws = workers(12);
         let wide = workspace_worker_capacity(&cfg, 360, 96, &ws, false).unwrap();
         let small = workspace_worker_capacity(&cfg, 160, 40, &ws, false).unwrap();
         assert!(wide > 4 && wide <= ws.len(), "wide capacity {wide}");
         assert!(small < wide, "small capacity {small}; wide capacity {wide}");
-        assert!(workspace_visible_workers(&ws, wide, ws.last().unwrap())
-            .contains(ws.last().unwrap()));
-        assert_eq!(workspace_worker_capacity(&cfg, 80, 24, &ws, true).unwrap(), 0);
+        assert!(
+            workspace_visible_workers(&ws, wide, ws.last().unwrap()).contains(ws.last().unwrap())
+        );
+        assert_eq!(
+            workspace_worker_capacity(&cfg, 80, 24, &ws, true).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -7071,11 +7277,9 @@ mod desktop_worker_placement_tests {
         ])
         .unwrap();
         // The shipped config really defines the composite this witness used to read.
-        assert!(
-            !tmux(&["show-options", "-gqv", "@mios-managed-pane"])
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!tmux(&["show-options", "-gqv", "@mios-managed-pane"])
+            .unwrap()
+            .is_empty());
         let split = |flag: &str| {
             tmux(&[
                 "split-window",
@@ -7442,17 +7646,15 @@ mod desktop_worker_placement_tests {
             tmux(&["display-message", "-p", "-t", &pane, geometry]).unwrap(),
             before
         );
-        assert!(
-            tmux(&[
-                "show-options",
-                "-pqv",
-                "-t",
-                &pane,
-                "@mios-mcp-placement-receipt"
-            ])
-            .unwrap()
-            .is_empty()
-        );
+        assert!(tmux(&[
+            "show-options",
+            "-pqv",
+            "-t",
+            &pane,
+            "@mios-mcp-placement-receipt"
+        ])
+        .unwrap()
+        .is_empty());
     }
 }
 
@@ -7768,9 +7970,13 @@ mod border_policy_tests {
         let workers: Vec<String> = (1..=36).map(|i| format!("%{i}")).collect();
         let (cols, rows, visible, head, head_width) =
             workspace_expanded_plan(&cfg, 220, 96, workers.len()).unwrap();
-        assert_eq!((cols, rows, visible, head, head_width), (6, 6, 36, true, 34));
+        assert_eq!(
+            (cols, rows, visible, head, head_width),
+            (6, 6, 36, true, 34)
+        );
         let layout =
-            workspace_expanded_layout(220, 96, "%0", &workers, cols, rows, head, head_width).unwrap();
+            workspace_expanded_layout(220, 96, "%0", &workers, cols, rows, head, head_width)
+                .unwrap();
         let order = workspace_layout_order(&layout);
         assert_eq!(order.len(), 37, "{layout}");
         assert!(order.contains(&"%0".to_string()));
@@ -7780,10 +7986,21 @@ mod border_policy_tests {
 
         let (cols, rows, visible, head, head_width) =
             workspace_expanded_plan(&cfg, 100, 30, workers.len()).unwrap();
-        assert!(visible < workers.len(), "constrained viewport must keep readable overflow");
-        let layout =
-            workspace_expanded_layout(100, 30, "%0", &workers[..visible], cols, rows, head, head_width)
-                .unwrap();
+        assert!(
+            visible < workers.len(),
+            "constrained viewport must keep readable overflow"
+        );
+        let layout = workspace_expanded_layout(
+            100,
+            30,
+            "%0",
+            &workers[..visible],
+            cols,
+            rows,
+            head,
+            head_width,
+        )
+        .unwrap();
         let order = workspace_layout_order(&layout);
         assert!(!head);
         assert_eq!(order.len(), visible);

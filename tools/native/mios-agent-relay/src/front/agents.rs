@@ -1,6 +1,8 @@
 // AI-hint: The `mios agents` command: installed clients, observation streams and snapshots, agent cards, and the monitor launch.
 // AI-related: usr/libexec/mios/mios-mcp-server
-use super::{boot, catalog, clients, common::*, federation, install, names, observe, relay};
+use super::{
+    boot, catalog, clients, common::*, federation, install, names, observe, relay, release,
+};
 use crate::{arr, obj};
 use mios_resolver::layers;
 use mios_runtime::support::{self, Json};
@@ -588,10 +590,11 @@ pub fn agent_cli_main(args: &[String]) -> Res<i32> {
                 return fail("Usage: mios agents --update [--yes] [--dry-run]");
             }
             let fixed = ["ide-agents", "update", "--root", "/", "--runtime"];
-            let mut updater = Command::new("/usr/libexec/mios/mios-gen");
+            let mut updater = Command::new(native_helper("/usr/libexec/mios/mios-gen"));
             call(updater.args(fixed).args(flags), None)
         }
         ["--install"] => install::install_agent_clis().map(|()| 0),
+        ["--ensure-native-releases"] => release::ensure_releases(&cfg).map(|()| 0),
         ["--project-wrappers"] => clients::project_agent_wrappers(Some(&cfg)).map(|()| 0),
         ["--card", agent] => say(&agent_card(agent)?.pretty(2, false, true)).map(|()| 0),
         _ => fail(
@@ -642,10 +645,21 @@ mod tests {
     }
 
     #[test]
-    fn a_card_and_its_signature_are_the_ones_python_made() {
+    fn cards_signatures_and_frames_are_the_ones_python_made() {
+        let rows: [(&[u8], &str); 5] = [
+            (b"", ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff], "-_8"),
+        ];
+        for (raw, text) in rows {
+            assert_eq!(b64url(raw), text, "{raw:?}");
+        }
+
         let root = tempfile::tempdir().unwrap();
         let key = provision(root.path(), "proof-head", 0);
-        let mut passport = obj! { "enable" => true, "key_dir" => root.path().to_str() };
+        let passport = obj! { "enable" => true, "key_dir" => root.path().to_str() };
         let row = obj! { "agent_id" => "proof-head", "kind" => "generic", "label" => "Pröof" };
         let mut card = card_body(
             &row,
@@ -653,11 +667,6 @@ mod tests {
             "v1".to_json(),
             "1.0".to_json(),
         );
-        let refused = |card: &Json, agent: &str, passport: &Json| {
-            card_signature(card, agent, passport)
-                .unwrap_err()
-                .to_string()
-        };
         let signature = card_signature(&card, "proof-head", &passport).unwrap();
         card.put("signatures", arr![signature]);
         assert_eq!(
@@ -665,51 +674,44 @@ mod tests {
             r#"{"name": "Pr\u00f6of", "description": "MiOS relay participant proof-head", "version": "v1", "supportedInterfaces": [{"url": "http://localhost:32123/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}], "capabilities": {"streaming": true, "pushNotifications": false}, "defaultInputModes": ["text/plain", "application/json"], "defaultOutputModes": ["text/plain"], "skills": [{"id": "proof-head", "name": "Pr\u00f6of", "description": "Registered generic participant", "tags": ["generic"], "inputModes": ["text/plain", "application/json"], "outputModes": ["text/plain"]}], "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "bearer"}}}, "securityRequirements": [{"schemes": {"bearer": {"list": []}}}], "signatures": [{"protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImtpZC0xIn0", "signature": "lqTNtfO75ugAcs6ecLbCD0xHTfOzmCAWcZxn0jnaGLfW6OZwYw7hxx1tWmNry04XgyW5AoZ_rkqCAqlytfugCg"}]}"#
         );
 
+        let refused = |agent: &str, passport: &Json, expected: &str| {
+            let refusal = card_signature(&card, agent, passport).unwrap_err();
+            assert_eq!(refusal.to_string(), expected, "{agent:?}");
+        };
         for agent in ["../proof-head", "a..b", ""] {
-            assert_eq!(
-                refused(&card, agent, &passport),
-                "Invalid relay agent identifier"
-            );
+            refused(agent, &passport, "Invalid relay agent identifier");
         }
         let private = key.join("private.key");
         let provisioned = "AgentCard signing requires a provisioned 0600 passport key";
         fs::set_permissions(&private, fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(refused(&card, "proof-head", &passport), provisioned);
+        refused("proof-head", &passport, provisioned);
         fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
         let linked = root.path().join("linked");
         fs::create_dir(&linked).unwrap();
         symlink(&private, linked.join("private.key")).unwrap();
-        assert_eq!(refused(&card, "linked", &passport), provisioned);
-        let other = provision(root.path(), "other", 1).join("public.key");
-        fs::copy(other, key.join("public.key")).unwrap();
-        assert_eq!(
-            refused(&card, "proof-head", &passport),
-            "AgentCard passport key does not match its provisioned public key"
-        );
+        refused("linked", &passport, provisioned);
         // The file must start with the public key: not junk, nor a key pair that openssl would read past.
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        let other = provision(root.path(), "other", 1).join("public.key");
         let pair = provision(root.path(), "pair", 0);
-        let read = |name| fs::read_to_string(pair.join(name)).unwrap();
-        for held in ["junk".into(), read("private.key") + &read("public.key")] {
+        let pair = read(pair.join("private.key")) + &read(pair.join("public.key"));
+        let mismatch = "AgentCard passport key does not match its provisioned public key";
+        let not_public = "AgentCard provisioned passport public key must be Ed25519";
+        for (held, expected) in [
+            (read(other), mismatch),
+            ("junk".into(), not_public),
+            (pair, not_public),
+        ] {
             fs::write(key.join("public.key"), held).unwrap();
-            assert_eq!(
-                refused(&card, "proof-head", &passport),
-                "AgentCard provisioned passport public key must be Ed25519"
-            );
+            refused("proof-head", &passport, expected);
         }
         fs::write(key.join("kid"), " \n").unwrap();
-        assert_eq!(
-            refused(&card, "proof-head", &passport),
-            "AgentCard passport key identifier is missing"
-        );
-        passport.put("enable", false);
-        assert_eq!(
-            refused(&card, "proof-head", &passport),
-            "AgentCard signing requires an enabled passport"
-        );
-    }
+        let no_kid = "AgentCard passport key identifier is missing";
+        refused("proof-head", &passport, no_kid);
+        let disabled = passport.with(&obj! { "enable" => false });
+        let not_enabled = "AgentCard signing requires an enabled passport";
+        refused("proof-head", &disabled, not_enabled);
 
-    #[test]
-    fn a_published_frame_is_reduced_and_replaces_the_last_one() {
         let frame = strict_json(
             r#"{"schema":"s","ts":1.5,"agents":[{"agent_id":"a","runtime_pid":3,"source":"/state/x","online":true},{"source":"blade/2/x","kind":null},"junk",{"source":null},{"source":""}],"subagents":null,"panes":[1],"sources":[{"state":"ready","kind":"relay","source":"peer"}]}"#,
         )
@@ -740,6 +742,23 @@ mod tests {
         left.sort();
         assert_eq!(names(directory), left);
 
+        // What a killed publisher left under this pid would stop a file named by the pid, not ours.
+        let stale = format!(".agents-{}.{}.tmp", uid(), std::process::id());
+        fs::write(directory.join(&stale), "partial").unwrap();
+        let taken = fs::File::create_new(directory.join(&stale)).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(
+            publish_frame(&frame, directory).unwrap(),
+            directory.join(&left[0])
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join(&left[0])).unwrap(),
+            expected
+        );
+        left.push(stale);
+        left.sort();
+        assert_eq!(names(directory), left);
+
         let missing = publish_frame(&frame, &directory.join("absent")).unwrap_err();
         assert_eq!(reason(&missing), "No such file or directory");
         assert_eq!(
@@ -749,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_wait_goes_on_until_its_time_or_a_byte() {
+    fn waits_survive_a_signal_and_children_report_their_code() {
         let _quiet = signal_hook::flag::register(libc::SIGUSR2, Arc::default()).unwrap();
         let (mut stop, mut wake) = UnixStream::pair().unwrap();
         stop.set_read_timeout(Some(Duration::from_millis(400)))
@@ -766,27 +785,16 @@ mod tests {
         });
         wake.write_all(b"x").unwrap();
         assert!(stopped(&mut stop));
-    }
 
-    #[test]
-    fn a_child_reports_its_code_or_signal() {
         let long = "x".repeat(1 << 20);
-        let sh = |script: &str, input| call(Command::new("sh").args(["-c", script]), input);
-        assert_eq!(
-            sh("read x; test \"$x\" = hi && exit 7", Some("hi\n")),
-            Ok(7)
-        );
-        assert_eq!(sh("exit 3", Some(&long)), Ok(3));
-        assert_eq!(sh("kill -9 $$", None), Ok(-9));
-        assert!(call(&mut Command::new("/absent/cli"), None).is_err());
-    }
-
-    #[test]
-    fn b64url_matches_the_rfc_vectors() {
-        let rows = [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foobar", "Zm9vYmFy")];
-        for (raw, text) in rows {
-            assert_eq!(b64url(raw.as_bytes()), text);
+        for (script, input, code) in [
+            ("read x; test \"$x\" = hi && exit 7", Some("hi\n"), 7),
+            ("exit 3", Some(long.as_str()), 3),
+            ("kill -9 $$", None, -9),
+        ] {
+            let done = call(Command::new("sh").args(["-c", script]), input);
+            assert_eq!(done, Ok(code), "{script}");
         }
-        assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+        assert!(call(&mut Command::new("/absent/cli"), None).is_err());
     }
 }

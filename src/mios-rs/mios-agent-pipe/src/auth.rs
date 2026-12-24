@@ -158,11 +158,13 @@ fn mark(conn: &mut Parts, change: impl FnOnce(&mut Scope)) {
 
 // ---- the credential and usage layers -------------------------------------------------------------------
 
-/// Password attempts by address, and the passwords everybody knows.
+/// Password attempts by address, the passwords everybody knows, and the turn to check a stored hash.
 #[derive(Default)]
 pub struct SignIn {
     attempts: Mutex<HashMap<String, Vec<Instant>>>,
     published_passwords: OnceLock<HashSet<String>>,
+    /// One check at a time: a yescrypt check takes 16 MB and more, and anybody may ask for one.
+    checking: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Part for SignIn {
@@ -510,25 +512,56 @@ fn is_published(app: &App, password: &str) -> bool {
     published.contains(password)
 }
 
+/// Whether `[accounts].apply` names "portal": a list, but text that contains it and a table with that key count too.
+/// None for a value that cannot name anything.
+fn names_portal(apply: &Value) -> Option<bool> {
+    match apply {
+        Value::Array(names) => Some(names.iter().any(|name| name == "portal")),
+        Value::String(names) => Some(names.contains("portal")),
+        Value::Object(names) => Some(names.contains_key("portal")),
+        other => (!py::truthy(other)).then_some(false),
+    }
+}
+
 /// The operator's own password, or, once [accounts].apply names "portal", the one PostgreSQL has for the user. Any
 /// program on the machine can write to a database that asks for no password, so that is the owner's decision. In the
 /// shared database one machine's password would open every machine, so there it is always the person's own.
 async fn password_ok(app: &Arc<App>, user: &str, password: &str, stored: &Value) -> bool {
-    let stored = stored.as_str().unwrap_or_default().to_owned();
-    let (app, user, password) = (app.clone(), user.to_owned(), password.to_owned());
+    let (here, user, typed) = (app.clone(), user.to_owned(), password.to_owned());
+    // None when the stored hash decides.
+    let settled = move || {
+        if typed.is_empty() || is_published(&here, &typed) {
+            return Some(false);
+        }
+        if shared_login::enabled(&here) {
+            return None;
+        }
+        match names_portal(&toml_section(&here, "accounts")["apply"]) {
+            Some(true) => None,
+            Some(false) => {
+                let portal = here.part::<Portal>();
+                Some(user == portal.user && same(&typed, &portal.password))
+            }
+            None => {
+                crate::warning!(
+                    "sign-in: [accounts].apply is not a list, so no password is accepted"
+                );
+                Some(false)
+            }
+        }
+    };
+    match blocking(settled).await {
+        Some(None) => {}
+        settled => return settled.flatten().unwrap_or(false),
+    }
+    let (password, stored) = (
+        password.to_owned(),
+        stored.as_str().unwrap_or_default().to_owned(),
+    );
+    let turn = app.part::<SignIn>().checking.clone().lock_owned().await;
     let check = move || {
-        if password.is_empty() || is_published(&app, &password) {
-            return false;
-        }
-        let applied = toml_section(&app, "accounts")["apply"].clone();
-        let applied = applied.as_array();
-        if shared_login::enabled(&app)
-            || applied.is_some_and(|names| names.iter().any(|name| name == "portal"))
-        {
-            return crypt_accepts(&password, &stored);
-        }
-        let portal = app.part::<Portal>();
-        user == portal.user && same(&password, &portal.password)
+        let _turn = turn; // the check goes on when its caller is gone, and so does its turn
+        crypt_accepts(&password, &stored)
     };
     blocking(check).await.unwrap_or(false)
 }

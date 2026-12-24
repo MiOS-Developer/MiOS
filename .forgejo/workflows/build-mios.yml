@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo bash ./automation/55-native-build.sh
-          python3.13 ./usr/libexec/mios/mios-mcp-server --install-native --source-root .
+          /usr/libexec/mios/mios-agent-relay run mios-mcp-server --install-native --source-root .
 
       - name: Base images are the newest stable release
         # Every MiOS image shares [image].machine_os_repo; a newer stable tag fails here.

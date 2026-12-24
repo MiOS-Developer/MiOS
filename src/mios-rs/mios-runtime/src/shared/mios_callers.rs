@@ -823,6 +823,7 @@ mod tests {
         assert_eq!(ask(830, None), Ok(None));
         assert_eq!(ask(830, Some(&sealed)), Ok(Some("s1".into())));
         assert_eq!(ask(830, Some("s1")), Err(Refusal::Session));
+        assert_eq!(ask(0, Some(&sealed)), Err(Refusal::Session));
         for uid in [2, 4242] {
             for session in [None, Some("s1"), Some(sealed.as_str())] {
                 assert_eq!(
