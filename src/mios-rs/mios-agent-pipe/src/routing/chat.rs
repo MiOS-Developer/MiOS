@@ -1129,8 +1129,9 @@ mod tests {
     async fn a_turn_leaves_its_session_row() {
         let database = Database::with_schema("turn_session").await;
         let app = database.app("", &[]);
+        // The table keeps neither platform nor model, so the row is its place in the audit chain.
+        crate::observability::audit::seed_session_from_db(&app).await;
         assert_eq!(open_session(&app, "m").await, "");
-        // The table keeps neither platform nor model.
         let row = "SELECT count(*) FROM session WHERE id <> '' AND chain_hash <> ''";
         database.until(row, 1).await;
     }
