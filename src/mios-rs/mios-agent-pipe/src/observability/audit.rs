@@ -484,6 +484,19 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_nul_is_chained_as_it_is_stored() {
+        // Also with redaction off for the table.
+        for toml in ["", "[security.redact]\ntables = ['verb']"] {
+            let app = seeded(toml);
+            let sent = json!({"kind": "k", "payload": {"a\0": "\0", "b": ["x\0"]}});
+            let row = stamp(&app, pg::redacted(&app, "event", &sent));
+            let stored = json!({"a\u{fffd}": "\u{fffd}", "b": ["x\u{fffd}"]});
+            assert_eq!(row["payload"], stored);
+            assert_eq!(verify_chain(&[row])["ok"], true);
+        }
+    }
+
+    #[test]
     fn edits_and_deletions_are_found() {
         let app = seeded("");
         let rows: Vec<Value> = events().into_iter().map(|e| stamp(&app, e)).collect();
