@@ -12,6 +12,7 @@ import android.util.SparseArray;
 import android.view.HapticFeedbackConstants;
 import android.view.accessibility.AccessibilityManager;
 import android.view.MotionEvent;
+import android.view.KeyEvent;
 import android.view.View;
 
 import java.util.ArrayList;
@@ -53,12 +54,11 @@ public final class MiOSKeyboardView extends View {
     private static final String[] LETTERS_1 = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
     private static final String[] LETTERS_2 = {"a", "s", "d", "f", "g", "h", "j", "k", "l"};
     private static final String[] LETTERS_3 = {"z", "x", "c", "v", "b", "n", "m"};
-    private static final String[] SYMBOLS_1 = {"~", "`", "@", "$", "_", "&", "-", "+", "(", ")"};
-    private static final String[] SYMBOLS_2 = {"*", "/", "=", "%", "\"", "'", ":", ";", "!", "?"};
-    private static final String[] SYMBOLS_3 = {"\\", "|", "[", "]", "{", "}", "<", ">", ",", "."};
-    private static final String[][] SYMBOL_NUMBER_ROW = {
-            {"[", "{"}, {"]", "}"}, {"{", "["}, {"}", "]"}, {"#", "#"}, {"%", "%"},
-            {"^", "^"}, {"*", "*"}, {"+", "+"}, {"=", "="}, {"\\", "|"}};
+    // Symbol layer: every printable character the letter layer lacks, each once. The digits stay on their row and
+    // / | - , . on the bottom row, as on the desktop keyboard's compact layout (Kabu, Dec 22: no repeated keys).
+    private static final String[] SYMBOLS_1 = {"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"};
+    private static final String[] SYMBOLS_2 = {"`", "~", "_", "=", "+", "[", "]", "{", "}"};
+    private static final String[] SYMBOLS_3 = {"\\", ";", ":", "'", "\"", "<", ">", "?"};
     private static final String[][] NUMBER_ROW = {
             {"1", "!"}, {"2", "@"}, {"3", "#"}, {"4", "$"}, {"5", "%"},
             {"6", "^"}, {"7", "&"}, {"8", "*"}, {"9", "("}, {"0", ")"}};
@@ -94,6 +94,7 @@ public final class MiOSKeyboardView extends View {
     boolean shift, caps, ctrl, alt, superKey, symbols;
     private long lastShiftTapMs;
     private Key repeating;
+    private int remoteRow = 2, remoteColumn = 0;
 
     private final Runnable repeatRunnable = new Runnable() {
         @Override
@@ -171,10 +172,10 @@ public final class MiOSKeyboardView extends View {
         r0.add(new Key("\u2193", "Down", 0.9f, true));
         r0.add(new Key("\u2192", "Right", 0.9f, true));
         rows.add(r0);
-        // Row 1: digits (symbols layer: brackets and operators)
+        // Row 1: digits; Shift shows their symbols, except on the symbol layer (which already shows them below)
         List<Key> r1 = new ArrayList<>();
-        for (String[] k : symbols ? SYMBOL_NUMBER_ROW : NUMBER_ROW) {
-            String t = shift ? k[1] : k[0];
+        for (String[] k : NUMBER_ROW) {
+            String t = shift && !symbols ? k[1] : k[0];
             r1.add(new Key(t, t, 1f, false));
         }
         rows.add(r1);
@@ -197,6 +198,8 @@ public final class MiOSKeyboardView extends View {
         r5.add(new Key(".", ".", 1f, false));
         r5.add(new Key("\u23CE", "Return", 1.6f, true));
         rows.add(r5);
+        remoteRow = MiOSKeyboardNavigation.step(remoteRow, 0, rows.size());
+        remoteColumn = MiOSKeyboardNavigation.step(remoteColumn, 0, rows.get(remoteRow).size());
         layoutKeys(getWidth(), getHeight());
         invalidate();
     }
@@ -277,6 +280,35 @@ public final class MiOSKeyboardView extends View {
         return false;
     }
 
+    static boolean isRemoteNavigationKey(int code) {
+        return code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_BUTTON_A;
+    }
+
+    boolean handleRemoteKeyDown(int code, int repeat) {
+        if (!BuildConfig.MIOS_TV_BROWSER || rows.isEmpty() || !isRemoteNavigationKey(code)) return false;
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_BUTTON_A) {
+            if (repeat == 0) fire(rows.get(remoteRow).get(remoteColumn));
+        } else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            remoteColumn = MiOSKeyboardNavigation.step(remoteColumn,
+                    code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, rows.get(remoteRow).size());
+        } else {
+            int next = MiOSKeyboardNavigation.step(remoteRow,
+                    code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1, rows.size());
+            if (next != remoteRow) {
+                float center = rows.get(remoteRow).get(remoteColumn).rect.centerX();
+                List<Key> keys = rows.get(next);
+                float[] centers = new float[keys.size()];
+                for (int i = 0; i < keys.size(); i++) centers[i] = keys.get(i).rect.centerX();
+                remoteColumn = MiOSKeyboardNavigation.closest(center, centers);
+                remoteRow = next;
+            }
+        }
+        invalidate();
+        return true;
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         if (tokens == null) return;
@@ -302,6 +334,13 @@ public final class MiOSKeyboardView extends View {
                     linePaint.setColor(active ? accent
                             : MiOSGlassGeometry.withAlpha(tokens.subtle, tokens.outlinePct / 100f));
                     canvas.drawPath(k.contour, linePaint);
+                }
+
+                if (BuildConfig.MIOS_TV_BROWSER && k == rows.get(remoteRow).get(remoteColumn)) {
+                    linePaint.setColor(tokens.accent);
+                    linePaint.setStrokeWidth(Math.max(tokens.dp(2f), tokens.focusWidthPx));
+                    canvas.drawPath(k.contour, linePaint);
+                    linePaint.setStrokeWidth(Math.max(1f, tokens.hairlinePx));
                 }
 
                 String label = k.label;

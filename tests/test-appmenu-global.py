@@ -83,6 +83,13 @@ def static_tier():
     check('the exporter carries the apps\' own toggles and shortcuts (dbusmenu, GTK, AT-SPI)',
           all(k in rs for k in ('"toggle-type"', '"toggle-state"', '"shortcut"', 'fn gtk_toggle', 'fn a11y_shortcut')))
     qml = (TREE / 'usr/share/mios/quickshell/AppMenu.qml').read_text()
+    # QML rejects multiple handlers for the same property on a single object. The root's row-position
+    # initialization and focus hand-back must share one completion handler (real B550 startup failure).
+    completions = re.findall(r'^    Component\.onCompleted\s*:', qml, re.M)
+    startup = re.search(r'^    Component\.onCompleted\s*:\s*\{\n(.*?)^    \}', qml, re.M | re.S)
+    check('AppMenu has one root completion handler for row position and keyboard hand-back',
+          len(completions) == 1 and startup is not None and
+          all(k in startup.group(1) for k in ('updateRowPosition()', 'giveKeysBack.restart()')))
     check('AppMenu.qml renders toggle state and shortcuts and is keyboard-navigable (controller nav drives the same keys)',
           all(k in qml for k in ('it.toggle', 'it.shortcut', 'Keys.onPressed', 'function navigate(')))
 

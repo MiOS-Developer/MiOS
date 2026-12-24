@@ -1,5 +1,5 @@
 // AI-hint: Checks every `[ports].<key>` (value) citation in the documents named by [docs].port_citation_docs against the [ports] SSOT table; names file, key and both values.
-// AI-related: usr/share/mios/mios.toml [docs].port_citation_docs, docs/design/mios-field-hypervisor.md, src/mios-rs/mios-gate/src/doc_refs.rs
+// AI-related: usr/share/mios/mios.toml, docs/design/mios-field-hypervisor.md, src/mios-rs/mios-gate/src/doc_refs.rs
 
 use crate::Report;
 use regex::Regex;

@@ -1,5 +1,5 @@
 <!-- AI-hint: Dynamic GPU Arbiter manual: state machine, vLLM sleep mode coordination, sysfs driver binding, and QMP device hotplug between AI workloads and gaming guest. -->
-<!-- AI-related: usr/libexec/mios/gpu_arbiter.py, usr/share/containers/systemd/mios-llm-heavy.container, usr/share/mios/mios.toml, /run/mios/gpu-state -->
+<!-- AI-related: usr/libexec/mios/gpu_arbiter.py, usr/share/mios/mios.toml, /run/mios/gpu-state -->
 
 # Dynamic GPU Arbiter (`gpu_arbiter.py`)
 

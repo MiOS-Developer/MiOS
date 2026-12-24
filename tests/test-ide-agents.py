@@ -126,7 +126,24 @@ class Contract(Harness):
                  if c.get("tool") == "mios-gen" and c.get("args", [None])[0] == "ide-agents"]
         self.assertEqual(calls, [["ide-agents", "check", "--root", "{root}"]])
 
-    def test_the_hook_and_the_update_verb_route_to_it(self):
+    def test_devcontainer_bootstrap_uses_canonical_package_plan(self):
+        script = os.path.join(ROOT, "usr", "libexec", "mios", "mios-dev-agents")
+        with open(script, encoding="utf-8") as f:
+            text = f.read()
+        # Execute only the pure plan reader, never the host package installers.
+        plan_reader = text.split("python3 - \"$vendor\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        plan = subprocess.check_output(["python3", "-c", plan_reader, SSOT], text=True).splitlines()
+        data = self.data
+        self.assertEqual(plan[:3], [data["agent_cli"]["linux_prefix"],
+                                   data["ai"]["hermes_agent_repo"], data["ai"]["hermes_agent_ref"]])
+        expected = list(dict.fromkeys(p for key in ("agent_cli", "agent_cli_build")
+                                      for p in data["packages"][key]["pkgs"]))
+        self.assertEqual(plan[3:], expected)
+        self.assertIn('packages=(gh "${plan[@]:3}")', text)
+        self.assertIn('"${plan[1]}" "${plan[2]}"', text)
+        self.assertNotIn("npm install --global --prefix /usr/local", text)
+
+
         self.assertEqual(subprocess.run(["bash", "-n", HOOK]).returncode, 0)
         self.assertTrue(os.access(HOOK, os.X_OK))
         with open(HOOK, encoding="utf-8") as f:
@@ -361,6 +378,32 @@ print(json.dumps(config))
             ide = json.load(f)
         self.assertTrue(ide["PATH"].startswith(os.path.join(self.tmp.name, "absent-prefix", "npm", "bin") + ":"))
         self.assertEqual(ide["MIOS_AI_ENDPOINT"], base["MIOS_AI_ENDPOINT"])
+
+
+class NativeHeads(unittest.TestCase):
+    def test_selectors_and_launchers_follow_the_ssot_catalog(self):
+        data = ssot()
+        catalog = [row["name"] for row in data["agent_cli"]["tools"]]
+        self.assertGreaterEqual(len(catalog), 2)
+        self.assertEqual(len(catalog), len(set(catalog)))
+        self.assertIn("grok", catalog)
+        self.assertIn("cursor-agent", catalog)
+        with open(MCP, encoding="utf-8") as fh:
+            mcp = fh.read()
+        self.assertIn('for row in data["agent_cli"]["tools"]', mcp)
+        self.assertIn("_stage_writable_grok_runtime", mcp)
+        self.assertIn('if name == "grok":', mcp)
+        self.assertIn('"cursor-agent": {', mcp)
+        self.assertIn('"grok": {', mcp)
+        self.assertNotIn("for name in (\"hermes\", \"vibe\"", mcp)
+        heads = data["mcp"]["tmux"]["workspace"]["head"]["prompt_args"]
+        self.assertEqual(heads["grok"], ["{prompt}"])
+        self.assertEqual(heads["cursor-agent"], ["{prompt}"])
+        grok = next(row for row in data["agent_cli"]["tools"] if row["name"] == "grok")
+        baked = (data["agent_cli"]["linux_prefix"] + "/native/grok-"
+                 + data["agent_cli"]["native_assets"]["grok"]["version"] + "/runtime")
+        self.assertEqual(grok["env"]["GROK_AGENT_HOST_RUNTIME_DIR"], baked)
+        self.assertTrue(baked.startswith(data["agent_cli"]["linux_prefix"]))
 
 
 if __name__ == "__main__":

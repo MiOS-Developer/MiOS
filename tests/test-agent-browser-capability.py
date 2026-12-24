@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts the agent browser stays off a Blade unless it has the agent-browser capability: [blade].type and the desktop archetype grant it, and [blade].type grants every capability there is, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/dropins/blade-agent-browser.conf, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-cdp-fetch
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-cdp-fetch
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import importlib.machinery
 import importlib.util

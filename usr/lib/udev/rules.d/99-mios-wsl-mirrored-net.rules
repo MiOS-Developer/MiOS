@@ -1,0 +1,5 @@
+# AI-hint: WSL2 mirrored networking only: gives a network interface that appears after boot (a phone's USB network) the two reply rules WSL adds only for interfaces present at start. Without them TCP and UDP replies go back to Windows and the guest loses its internet.
+# AI-doc: usr/share/doc/mios/manual/system.md
+# AI-related: usr/lib/systemd/system/mios-wsl-firewall-loopback.service, build-mios.ps1 (Update-MiosTetherMetric), tests/test_wsl_mirrored_net.py
+# loopback0 exists only under WSL mirrored mode, so Blades and NAT guests match nothing. A rule WSL added itself makes ip answer EEXIST, which udev only logs.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth*", TEST=="/sys/class/net/loopback0", RUN+="/usr/sbin/ip rule add pref 0 iif $name ipproto tcp lookup local", RUN+="/usr/sbin/ip rule add pref 0 iif $name ipproto udp lookup local"

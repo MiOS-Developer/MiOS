@@ -815,7 +815,7 @@ class TestPortalSmokeBackend(unittest.TestCase):
         ast_path = directory / "runtime.py"
         ast_path.write_text(script)
         config = directory / "mios.toml"
-        config.write_text("[portal]\nrequire_login=true\n[ci]\nsuite_timeout_s=5\n")
+        config.write_text("[portal]\nrequire_login=true\n[ports]\nagent_pipe=8700\n[ci]\nsuite_timeout_s=5\n")
         child = directory / "child.py"
         child.write_text("""import pathlib,sys,urllib.request,urllib.error
 url, marker, status = sys.argv[1:]
@@ -1337,6 +1337,94 @@ class TestJobTimeouts(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             MOD.cmd_check(_ROOT, ci)
         self.assertIn("[ci.job_timeout_minutes] is missing", out.getvalue())
+
+
+def _drift_gate_negative_step_violations(workflow_text, job_name, rel_path):
+    """Return violations if `job_name` lacks the dedicated drift-gate negative self-test step."""
+    import yaml
+
+    data = yaml.safe_load(workflow_text)
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), dict):
+        return [f"{rel_path}: invalid workflow YAML structure"]
+    job = data["jobs"].get(job_name)
+    if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
+        return [f"{rel_path}: job '{job_name}' has no steps list"]
+    steps = job["steps"]
+    neg_idx = None
+    gate_idx = None
+    for idx, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        name = step.get("name")
+        if name == "Drift-gate tier":
+            gate_idx = idx
+        if name == "Drift-gate negative self-tests":
+            neg_idx = idx
+    if neg_idx is None:
+        return [f"{rel_path}: missing dedicated step 'Drift-gate negative self-tests' in job '{job_name}'"]
+    run_cmd = str(steps[neg_idx].get("run") or "")
+    active_lines = [ln.strip() for ln in run_cmd.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not any("tests/drift-gate-negatives.sh" in ln for ln in active_lines):
+        return [
+            f"{rel_path}: step 'Drift-gate negative self-tests' must invoke tests/drift-gate-negatives.sh"
+        ]
+    if gate_idx is not None and neg_idx <= gate_idx:
+        return [
+            f"{rel_path}: step 'Drift-gate negative self-tests' must run after 'Drift-gate tier'"
+        ]
+    return []
+
+
+class TestDriftGateNegativeSelfTestStep(unittest.TestCase):
+    """Task 3190: CI workflows wire a dedicated step running tests/drift-gate-negatives.sh."""
+
+    def test_shipped_workflows_wire_dedicated_drift_gate_negative_step(self):
+        self.assertTrue(
+            Path(_ROOT, "tests/drift-gate-negatives.sh").is_file(),
+            "tests/drift-gate-negatives.sh must exist",
+        )
+        for rel, job_name in (
+            (".github/workflows/mios-ci.yml", "drift-gate"),
+            (".forgejo/workflows/build-mios.yml", "build"),
+        ):
+            text = Path(_ROOT, rel).read_text(encoding="utf-8")
+            self.assertEqual([], _drift_gate_negative_step_violations(text, job_name, rel))
+        parity = subprocess.run(
+            [sys.executable, os.path.join(_ROOT, "tools/check-ci-workflow-parity.py"), _ROOT],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(parity.returncode, 0, parity.stdout + parity.stderr)
+
+    def test_negative_removing_step_fails(self):
+        rel = ".github/workflows/mios-ci.yml"
+        text = Path(_ROOT, rel).read_text(encoding="utf-8")
+        needle = (
+            "      - name: Drift-gate negative self-tests\n"
+            "        run: bash ./tests/drift-gate-negatives.sh\n"
+        )
+        self.assertIn(needle, text)
+        removed = text.replace(needle, "", 1)
+        viol = _drift_gate_negative_step_violations(removed, "drift-gate", rel)
+        self.assertTrue(
+            any("Drift-gate negative self-tests" in v for v in viol),
+            f"expected missing-step violation, got {viol}",
+        )
+
+    def test_negative_hollowing_step_fails(self):
+        rel = ".github/workflows/mios-ci.yml"
+        text = Path(_ROOT, rel).read_text(encoding="utf-8")
+        hollowed = text.replace(
+            "run: bash ./tests/drift-gate-negatives.sh",
+            "run: true",
+            1,
+        )
+        self.assertNotEqual(hollowed, text)
+        viol = _drift_gate_negative_step_violations(hollowed, "drift-gate", rel)
+        self.assertTrue(
+            any("tests/drift-gate-negatives.sh" in v for v in viol),
+            f"expected hollowed-step violation, got {viol}",
+        )
 
 
 if __name__ == "__main__":

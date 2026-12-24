@@ -5,13 +5,18 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestModelBakeReady(unittest.TestCase):
-    def run_bake(self, spec, present=()):
+    LICENCE = "LICENCE-FIXTURE\n"
+
+    def run_bake(self, spec, present=(), licence="", served=False, live=False):
+        """Run the real stage. `served` makes the fake host serve a LICENSE and nothing else;
+        self.shipped is the licence text the image would carry for head.gguf."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = root / "automation/73-model-prep.sh"
@@ -22,7 +27,7 @@ class TestModelBakeReady(unittest.TestCase):
                               "mios_skip(){ echo \"$*\"; }; mios_warn(){ echo \"$*\"; }; mios_err(){ echo \"$*\"; };\n")
             # Relocate every fixed FHS path in the fixture; execute the actual gate.
             source = (ROOT / "automation/73-model-prep.sh").read_text()
-            for prefix in ("/usr/share/mios", "/var/lib/mios", "/usr/lib/mios"):
+            for prefix in ("/usr/share/mios", "/usr/share/licenses", "/var/lib/mios", "/usr/lib/mios"):
                 source = source.replace(prefix, str(root / prefix.lstrip("/")))
             script.write_text(source)
             models = root / "models"
@@ -34,12 +39,19 @@ class TestModelBakeReady(unittest.TestCase):
             binary = root / "bin"
             binary.mkdir()
             curl = binary / "curl"
-            curl.write_text("#!/bin/bash\nprintf 'DEVLOOP-PLANTED-DOWNLOAD-FAILURE\\n' >&2\nexit 22\n")
+            serve = (f"[[ \"${{@: -1}}\" != */org/repo/resolve/main/LICENSE ]] || "
+                     f"{{ while (($#)); do [[ $1 != -o ]] || out=$2; shift; done; "
+                     f"printf {self.LICENCE!r} > \"$out\"; exit 0; }}\n") if served else ""
+            curl.write_text("#!/bin/bash\n" + serve + "printf 'DEVLOOP-PLANTED-DOWNLOAD-FAILURE\\n' >&2\nexit 22\n")
             curl.chmod(0o755)
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
                                     env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"],
                                          "MIOS_LLAMACPP_MODELS_DIR": str(models),
-                                         "MIOS_LLAMACPP_BAKE_MODELS": spec, "MIOS_SGLANG_BAKE_MODEL": ""})
+                                         "MIOS_LLAMACPP_BAKE_MODELS": spec, "MIOS_SGLANG_BAKE_MODEL": "",
+                                         "MIOS_LIVE_APPLY": str(int(live)),
+                                         "MIOS_LLAMACPP_GGUF_HEAD_GGUF_LICENCE": licence})
+            text = root / "usr/share/licenses/head/LICENSE"
+            self.shipped = text.read_text() if text.is_file() else None
             return result, (models / ".ready").exists()
 
     def test_complete_required_set_is_ready(self):
@@ -60,6 +72,34 @@ class TestModelBakeReady(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Malformed entry", result.stdout)
         self.assertFalse(ready)
+
+    def test_a_baked_licenseref_model_ships_its_licence(self):
+        result, ready = self.run_bake("head.gguf=org/repo:head", ("head.gguf",), "LicenseRef-Test", served=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.shipped, ready), (self.LICENCE, True))
+
+    def test_a_licenseref_model_without_its_licence_is_not_baked(self):
+        result, ready = self.run_bake("head.gguf=org/repo:head", ("head.gguf",), "LicenseRef-Test")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LicenseRef-Test", result.stdout)
+        self.assertEqual((self.shipped, ready), (None, False))
+
+    def test_an_spdx_model_needs_no_licence_text(self):
+        result, ready = self.run_bake("head.gguf=org/repo:head", ("head.gguf",), "Apache-2.0")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.shipped, ready), (None, True))
+
+    def test_a_live_host_keeps_its_lane_without_the_licence(self):
+        result, ready = self.run_bake("head.gguf=org/repo:head", ("head.gguf",), "LicenseRef-Test", live=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No LICENSE for head.gguf", result.stdout)
+        self.assertTrue(ready)
+
+    def test_every_served_gguf_names_its_licence(self):
+        rows = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["llamacpp"]["gguf"]
+        self.assertEqual([name for name, row in rows.items() if not row.get("licence")], [])
+        # The LFM weights are baked, so their licence must take the LicenseRef path above.
+        self.assertTrue(rows["lfm2-700m.gguf"]["licence"].startswith("LicenseRef-"))
 
 
 

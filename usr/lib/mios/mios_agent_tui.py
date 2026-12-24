@@ -1,10 +1,13 @@
 # AI-hint: Shared fixed-table widgets for the unified MiOS Monitor; presentation never consumes or acknowledges relay messages.
-# AI-related: /usr/libexec/mios/mios-mon.py, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/agent-pipe/test_mios_agent_tui.py
-# AI-functions: clean, peer_name, sync_rows, set_table_header, ClientTable, ClientView, AgentView, SystemSummary
+# AI-related: /usr/libexec/mios/mios-mon.py, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/mios_tui_design.py, /usr/lib/mios/agent-pipe/test_mios_agent_tui.py
+# AI-functions: clean, peer_name, sync_rows, set_table_header, monitor_palette, glyph_set, host_sample, turn_tally, monitor_line, ClientTable, ClientView, AgentView, SystemSummary
 
 import asyncio
 import hashlib
 import json
+import locale
+import math
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -12,6 +15,7 @@ import re
 import unicodedata
 
 from mios_toml import colors, load_merged
+import mios_tui_design as _design
 from rich.text import Text
 from textual import on
 from textual.binding import Binding
@@ -150,6 +154,21 @@ class ClientTable(DataTable):
         await super()._on_click(event)
 
 
+_SHARED_TABLE_CSS = """
+    ScrollBar { width: 1; min-width: 1; max-width: 1; background: transparent; }
+    ScrollBar.-horizontal { height: 0; min-height: 0; display: none; }
+    ScrollBar.-vertical { width: 1; min-width: 1; max-width: 1; background: transparent; }
+    ScrollBarCorner { display: none; background: transparent; }
+    ScrollBarThumb { background: @MIOS:accent@; color: @MIOS:accent@; }
+    ScrollBarThumb:hover { background: @MIOS:warning@; }
+    DataTable { height: auto; scrollbar-size: 0 0; scrollbar-size-vertical: 0; scrollbar-size-horizontal: 0;
+        overflow-x: hidden; overflow-y: hidden; background: transparent; }
+    DataTable > .datatable--header { background: @MIOS:accent@; color: @MIOS:fg@; text-style: bold; }
+    DataTable > .datatable--odd-row, DataTable > .datatable--even-row { background: transparent; }
+    DataTable > .datatable--cursor { background: @MIOS:accent@; color: @MIOS:fg@; }
+"""
+
+
 class ClientView(Vertical):
     """The same chooser is embedded in a head pane and in MiOS Monitor."""
     class Selected(Message):
@@ -158,64 +177,14 @@ class ClientView(Vertical):
             self.name = name
 
     DEFAULT_CSS = _theme_css("""
-    ClientView {
-        height: 1fr;
-        padding: 0 1;
-        overflow-y: hidden;
-        overflow-x: hidden;
-        scrollbar-size-vertical: 1;
-        scrollbar-size-horizontal: 0;
-        scrollbar-background: transparent;
-        scrollbar-color: @MIOS:accent@;
-        background: transparent;
-    }
-    ScrollBar {
-        width: 1;
-        min-width: 1;
-        max-width: 1;
-        background: transparent;
-    }
-    ScrollBar.-horizontal {
-        height: 0;
-        min-height: 0;
-        display: none;
-    }
-    ScrollBar.-vertical {
-        width: 1;
-        min-width: 1;
-        max-width: 1;
-        background: transparent;
-    }
-    ScrollBarCorner {
-        display: none;
-        background: transparent;
-    }
-    ScrollBarThumb {
-        background: @MIOS:accent@;
-        color: @MIOS:accent@;
-    }
-    ScrollBarThumb:hover {
-        background: @MIOS:warning@;
-    }
-    DataTable {
-        height: auto;
-        scrollbar-size: 0 0;
-        scrollbar-size-vertical: 0;
-        scrollbar-size-horizontal: 0;
-        overflow-x: hidden;
-        overflow-y: hidden;
-        background: transparent;
-    }
-    DataTable > .datatable--header { background: @MIOS:accent@; color: @MIOS:fg@; text-style: bold; }
-    DataTable > .datatable--odd-row { background: transparent; }
-    DataTable > .datatable--even-row { background: transparent; }
-    DataTable > .datatable--cursor { background: @MIOS:accent@; color: @MIOS:fg@; }
+    ClientView { height: 1fr; padding: 0 1; overflow-y: hidden; overflow-x: hidden; scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0; scrollbar-background: transparent; scrollbar-color: @MIOS:accent@; background: transparent; }
     #client-intro { height: 2; }
     #client-table { height: 1fr; min-height: 0; overflow-y: auto; }
     #client-input, #client-status { height: 1; }
     #client-input { border: none; padding: 0; background: transparent; }
     #client-status { color: @MIOS:warning@; }
-    """)
+    """ + _SHARED_TABLE_CSS)
 
     def __init__(self, agents, **kwargs):
         super().__init__(**kwargs)
@@ -328,6 +297,15 @@ class InventoryDetails(ModalScreen):
         self.dismiss()
 
 
+# Only broker-owned receipt enums are displayable. Keep this out of task
+# title/state and never label disappearance from the queue as acknowledgment.
+PEER_MAIL_DETAIL = {
+    "submitted": "Peer mail: turn submitted",
+    "terminal_unacked": "Peer mail: still unacked",
+    "terminal_not_in_queue": "Peer mail: no longer queued",
+}
+
+
 def workspace_labels(directory):
     """Join visible worker panes to their own current launch receipts only."""
     if not directory:
@@ -363,6 +341,10 @@ def workspace_labels(directory):
                                       checkpoint=clean(receipt.get("checkpoint_revision") or "", 16),
                                       worktree=clean(receipt.get("worktree") or "", 180),
                                       blocker=clean(receipt.get("blocker") or "", 160))
+                peer_status = receipt.get("peer_wake_status")
+                if (receipt.get("state") == "cli_started" and isinstance(peer_status, str)
+                        and peer_status in PEER_MAIL_DETAIL):
+                    labels[worker]["peer_mail"] = PEER_MAIL_DETAIL[peer_status]
         except (OSError, ValueError):
             continue
     return labels
@@ -406,114 +388,162 @@ def service_strip(states, budget, palette):
 
 STALE_AFTER_S = 10.0
 _GLYPHS = {
-    "uni": dict(sep=" │ ", head="╭ ", tail=" ╮", ok="●", off="○", bad="×", warn="◐", unk="?",
-                run="▶", wait="Ⅱ", block="!", stale="◌", review="●", net="⇅", dash="—"),
-    "asc": dict(sep=" | ", head="( ", tail=" )", ok="*", off="o", bad="x", warn="~", unk="?",
-                run=">", wait="=", block="!", stale=".", review="*", net="net", dash="-"),
+    "uni": dict(sep=" │ ", sep_tight="│", head="╭ ", tail=" ╮", ok="●", off="○", bad="×", warn="◐", unk="?",
+                run="▶", wait="Ⅱ", block="!", stale="◌", review="●", net="⇅", dash="—", ell="…"),
+    "asc": dict(sep=" | ", sep_tight="|", head="( ", tail=" )", ok="*", off="o", bad="x", warn="~", unk="?",
+                run=">", wait="=", block="!", stale=".", review="*", net="net", dash="-", ell="~"),
+}
+_DAEMON_STATES = {
+    "active": ("ok", "success", "active"), "failed": ("bad", "error", "failed"),
+    "activating": ("warn", "warning", "starting"), "deactivating": ("warn", "warning", "stopping"),
+    "reloading": ("warn", "warning", "reloading"), "inactive": ("off", "muted", "off"),
+    "disabled": ("off", "muted", "disabled"), "disabled by preset": ("off", "muted", "preset"),
 }
 
 
-def glyph_set(ascii_only=None):
-    """Unicode unless the locale/terminal cannot draw it (narrow SSH, TERM=linux/dumb, MIOS_ASCII=1)."""
-    import locale
-    import os
+def monitor_palette(scheme=None, palette=None, data=None):
+    """Shared light/dark monitor tokens sourced from mios_tui_design and mios.toml."""
+    return _design.tokens(palette=palette, scheme=scheme, data=data)
+
+
+def glyph_set(ascii_only=None, env=None):
+    """Unicode unless the locale/terminal cannot draw it (narrow SSH, TERM=linux/dumb, MIOS_ASCII=1, NO_UNICODE)."""
     if ascii_only is None:
-        enc = (locale.getpreferredencoding(False) or "").lower()
-        ascii_only = (os.environ.get("MIOS_ASCII") == "1" or os.environ.get("TERM") in ("linux", "dumb")
-                      or "utf" not in enc)
+        m = _design.mode(env=env)
+        ascii_only = m == "ascii" or (env is None and not (os.environ.get("MIOS_TUI_GLYPHS") or "").strip()
+                                      and "utf" not in (locale.getpreferredencoding(False) or "").lower())
     return _GLYPHS["asc" if ascii_only else "uni"]
 
 
 def host_sample(root="/"):
     """Cheap, unprivileged host read; a missing source stays None and is shown as unknown, never as healthy."""
     def read(path):
-        try:
-            return Path(root, path.lstrip("/")).read_text()
-        except OSError:
-            return None
+        try: return Path(root, path.lstrip("/")).read_text()
+        except OSError: return None
     out = dict(at=time.time(), psi=None, mem=None, net=None)
-    psi = read("/proc/pressure/cpu")
-    match = re.search(r"some avg10=([0-9.]+)", psi or "")
-    if match:
+    match = re.search(r"some avg10=([0-9.]+)", read("/proc/pressure/cpu") or "")
+    if match and math.isfinite(float(match[1])) and float(match[1]) >= 0.0:
         out["psi"] = float(match[1])
     mem = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", read("/proc/meminfo") or "", re.M))
-    if mem.get("MemTotal") and mem.get("MemAvailable"):
-        out["mem"] = round(100 * (1 - int(mem["MemAvailable"]) / int(mem["MemTotal"])))
+    if mem.get("MemTotal") and mem.get("MemAvailable") and int(mem["MemTotal"]) > 0:
+        out["mem"] = max(0, min(100, round(100 * (1 - int(mem["MemAvailable"]) / int(mem["MemTotal"])))))
     try:
         ifaces = [d for d in Path(root, "sys/class/net").iterdir() if d.name != "lo"]
-        out["net"] = any((d / "operstate").read_text().strip() == "up" for d in ifaces) if ifaces else False
+        if not ifaces:
+            out["net"] = False
+        else:
+            states = []
+            for d in ifaces:
+                try: states.append((d / "operstate").read_text().strip().lower() == "up")
+                except OSError: continue
+            if states:
+                out["net"] = any(states)
     except OSError:
         pass
     return out
 
 
 def turn_tally(snapshot, labels=None):
-    """Count turns by what is verified: running counts only for live, fresh, non-stale registrations."""
+    """Count turns by what is verified: running counts only for live, fresh, non-stale, verified registrations."""
     tally = dict(running=0, waiting=0, blocked=0, stale=0, review=0)
-    labels = labels or {}
-    for row in snapshot.get("agents", []):
-        turn = str(row.get("turn") or labels.get(row.get("agent_id"), {}).get("state") or "")
-        if not turn:
+    if not isinstance(snapshot, dict):
+        return tally
+    labels, snap_stale = labels or {}, bool(snapshot.get("stale"))
+    for row in snapshot.get("agents") or []:
+        if not isinstance(row, dict):
             continue
-        if snapshot.get("stale") or row.get("stale") or row.get("online") is not True:
-            tally["stale"] += 1
-        elif turn in tally:
-            tally[turn] += 1
-        elif turn == "completed":
+        turn = clean(row.get("turn") or labels.get(row.get("agent_id"), {}).get("state") or "", 24).strip().lower()
+        if snap_stale or row.get("stale") or row.get("online") is not True:
+            if turn or row.get("stale") or snap_stale:
+                tally["stale"] += 1
+            continue
+        if turn == "running":
+            tally["stale" if row.get("verified") is False or row.get("turn_verified") is False else "running"] += 1
+        elif turn in ("waiting", "paused"): tally["waiting"] += 1
+        elif turn in ("blocked", "failed"): tally["blocked"] += 1
+        elif turn in ("stale", "unknown"): tally["stale"] += 1
+        elif turn in ("completed", "review", "ready_for_review"): tally["review"] += 1
+        if row.get("review") is True and turn not in ("completed", "review", "ready_for_review"):
             tally["review"] += 1
     return tally
 
 
-def monitor_line(sample, states, snapshot, labels, width, palette, now=None, ascii_only=None):
-    """One adaptive row: segments are added in priority order and only whole segments are kept, so it never clips."""
-    g = glyph_set(ascii_only)
-    now = time.time() if now is None else now
-    age = None if not sample else max(0.0, now - sample.get("at", now))
-    fresh = age is not None and age <= STALE_AFTER_S and not snapshot.get("stale")
-    sample = sample or {}
-    agents = snapshot.get("agents", [])
-    online = sum(row.get("online") is True and not row.get("stale") for row in agents)
-    tally = turn_tally(snapshot, labels)
-    segs = []
-    if snapshot.get("stale") or not snapshot:
-        segs.append((f"relay unknown / {len(agents)}", "warning"))
+def _num(v, lo=0.0, hi=None):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= lo and (hi is None or v <= hi) else None
+
+
+def monitor_line(sample, states, snapshot, labels, width, palette=None, now=None, ascii_only=None, scheme=None):
+    """One adaptive row: reflows across narrow SSH, portrait, desktop and 4K without false health, clipping or private logs."""
+    width = int(width or 0)
+    if width <= 0:
+        return Text()
+    pal, g, now = monitor_palette(scheme=scheme, palette=palette), glyph_set(ascii_only), time.time() if now is None else now
+    raw_at = _num(sample.get("at"), -1e18) if isinstance(sample, dict) else None
+    age = max(0.0, now - raw_at) if raw_at is not None and (now - raw_at) >= -2.0 else None
+    host_fresh = age is not None and age <= STALE_AFTER_S
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    snap_at = _num(snap.get("at", snap.get("sampled_at")), -1e18)
+    snap_expired = snap_at is not None and ((now - snap_at) < -2.0 or (now - snap_at) > STALE_AFTER_S)
+    relay_stale = not snap or bool(snap.get("stale")) or snap_expired
+    fresh = host_fresh and not relay_stale
+    sample = sample if isinstance(sample, dict) else {}
+    agents = snap.get("agents") if isinstance(snap.get("agents"), list) else []
+    online = sum(isinstance(r, dict) and r.get("online") is True and not r.get("stale") for r in agents)
+    tally = turn_tally({**snap, "stale": True} if relay_stale and snap else snap, labels)
+    tier = "4k" if width >= 160 else "desktop" if width >= 96 else "portrait" if width >= 56 else "narrow"
+    use_sep = g["sep"] if tier in ("4k", "desktop") or width >= 48 else g["sep_tight"]
+
+    relay_txt = ((f"relay ?/{len(agents)}" if tier == "portrait" else f"relay unknown / {len(agents)}" if width >= 40 else f"R ?/{len(agents)}")
+                 if relay_stale else (f"relay {online}/{len(agents)}" if tier == "portrait" else f"relay {online} online / {len(agents)}" if width >= 40 else f"R {online}/{len(agents)}"))
+    segs = [[(relay_txt, "warning" if relay_stale else "fg")]]
+    active_turns = [(k, n, t, lbl) for k, n, t, lbl in (("run", "running", "success", "run"), ("wait", "waiting", "warning", "wait"),
+                                                        ("block", "blocked", "error", "block"), ("stale", "stale", "muted", "stale")) if tally[n]]
+    if not active_turns:
+        segs.append([(f"{g['off']}0", "muted")])
+    elif tier == "portrait":
+        segs.append([span for i, (k, n, t, _) in enumerate(active_turns) for span in (((" ", "muted"), (f"{g[k]}{tally[n]}", t)) if i else ((f"{g[k]}{tally[n]}", t),))])
     else:
-        segs.append((f"relay {online} online / {len(agents)}", "fg" if "fg" in palette else "success"))
-    turns = [(f"{g[k]}{tally[n]}", t) for k, n, t in (("run", "running", "success"), ("wait", "waiting", "warning"),
-                                                      ("block", "blocked", "error"), ("stale", "stale", "muted")) if tally[n]]
-    segs += turns or [(f"{g['off']}0", "muted")]
-    # Daemon health is only asserted from a fresh sample; otherwise it reads unknown.
-    for name in ("miosd", "AI"):
-        state = states.get(name) if fresh else None
-        sym, tone = ({"active": (g["ok"], "success"), "failed": (g["bad"], "error"), "activating": (g["warn"], "warning")}
-                     .get(state, (g["off"], "muted")) if state else (g["unk"], "warning"))
-        segs.append((f"{sym}{name}", tone))
-    segs.append((f"age {int(age)}s" if age is not None and age < 100 else f"age {g['dash']}" if age is None else "age 99s+",
-                 "success" if fresh else "warning"))
-    if tally["review"]:
-        segs.append((g["review"] * min(tally["review"], 4) + ("+" if tally["review"] > 4 else ""), "accent"))
-    # A stale host sample shows unknown values rather than a last-known healthy number.
-    psi, mem, net = (sample.get(k) if age is not None and age <= STALE_AFTER_S else None for k in ("psi", "mem", "net"))
-    segs.append((f"cpu {g['dash'] if psi is None else f'{psi:.0f}%'}", "warning" if psi is not None and psi >= 25 else "muted"))
-    segs.append((f"mem {g['dash'] if mem is None else f'{mem}%'}", "warning" if mem is not None and mem >= 90 else "muted"))
-    segs.append((f"{g['net']} {g['dash'] if net is None else 'up' if net else 'down'}", "muted" if net else "warning"))
-    cap = len(g["head"]) + len(g["tail"]) if width >= 48 else 0
-    line, used = Text(), cap
-    kept = []
-    for text, tone in segs:
-        need = len(text) + (len(g["sep"]) if kept else 0)
-        if used + need > width:
-            continue
-        kept.append((text, tone))
-        used += need
-    if cap:
-        line.append(g["head"], style=palette["muted"])
-    for i, (text, tone) in enumerate(kept):
-        if i:
-            line.append(g["sep"], style=palette["muted"])
-        line.append(text, style=palette.get(tone, palette["muted"]))
-    if cap:
-        line.append(g["tail"], style=palette["muted"])
+        segs.extend([[(f"{g[k]}{tally[n]} {lbl}" if tier == "4k" else f"{g[k]}{tally[n]}", t)] for k, n, t, lbl in active_turns])
+
+    states_ok = fresh and isinstance(states, dict) and not states.get("stale")
+    d_spans = [(f"{g[k]}{n} {d}" if tier == "4k" else f"{g[k]}{n}", t) for n in ("miosd", "AI")
+               for raw in (states.get(n) if states_ok else None,)
+               for k, t, d in (_DAEMON_STATES.get(raw, ("unk", "warning", "unknown")) if isinstance(raw, str) else ("unk", "warning", "unknown"),)]
+    segs.append([d_spans[0], (" ", "muted"), d_spans[1]]) if tier == "portrait" else segs.extend([[s] for s in d_spans])
+    segs.append([(f"age {int(age)}s" if age is not None and age < 100 else f"age {g['dash']}" if age is None else "age 99s+", "success" if fresh else "warning")])
+    if tally["review"] and not relay_stale:
+        dots = g["review"] * min(tally["review"], 4) + ("+" if tally["review"] > 4 else "")
+        segs.append([(f"{dots} review {tally['review']}" if tier == "4k" else dots, "accent")])
+
+    psi, mem = (_num(sample.get("psi"), 0.0) if host_fresh else None), (_num(sample.get("mem"), 0.0, 100.0) if host_fresh else None)
+    net = sample.get("net") if host_fresh and isinstance(sample.get("net"), bool) else None
+    segs.append([(f"cpu {g['dash'] if psi is None else f'{psi:.0f}%'}", "warning" if psi is None or psi >= 25 else "muted")])
+    segs.append([(f"mem {g['dash'] if mem is None else f'{round(mem)}%'}", "warning" if mem is None or mem >= 90 else "muted")])
+    nv = g["dash"] if net is None else ("up" if net else ("dn" if tier == "portrait" else "down"))
+    net_txt = (f"{g['net']}{nv}" if g["net"] != "net" else f"net {nv}") if tier == "portrait" else (f"{g['net']} net {nv}" if tier == "4k" and g["net"] != "net" else f"{g['net']} {nv}")
+    segs.append([(net_txt, "muted" if net is True else "warning")])
+
+    def _fit(cap_b):
+        kept, used, sw = [], cap_b, _design.width(use_sep)
+        for seg in segs:
+            need = sum(_design.width(t) for t, _ in seg) + (sw if kept else 0)
+            if used + need <= width:
+                kept.append(seg); used += need
+        return kept
+
+    cap_w = (_design.width(g["head"]) + _design.width(g["tail"])) if width >= 48 else 0
+    kept = _fit(cap_w)
+    if not kept and cap_w:
+        cap_w, kept = 0, _fit(0)
+    line = Text()
+    if not kept:
+        line.append(_design._clip("".join(t for t, _ in segs[0]), width, g["ell"]), style=pal.get(segs[0][0][1], pal["muted"]))
+        return line
+    if cap_w: line.append(g["head"], style=pal["muted"])
+    for i, seg in enumerate(kept):
+        if i: line.append(use_sep, style=pal["muted"])
+        for t, tone in seg: line.append(t, style=pal.get(tone, pal["muted"]))
+    if cap_w: line.append(g["tail"], style=pal["muted"])
     return line
 
 
@@ -590,7 +620,15 @@ class AgentView(Vertical):
         self.service_states = {}
         self.service_check = 0.0
         self.host = None
-        self.palette = colors(data=load_merged())
+        self.palette = monitor_palette(scheme="dark")
+
+    def set_theme_mode(self, dark=True):
+        """Switch top-bar and inventory tones between shared SSOT dark and light palettes."""
+        self.palette = monitor_palette(scheme="dark" if dark else "light")
+        if self.is_mounted:
+            self.render_counts(self.size.width)
+            if self.snapshot:
+                self.render_rows()
 
     def action_refresh_inventory(self):
         if not self.refreshing and not self.refresh_paused:
@@ -666,28 +704,19 @@ class AgentView(Vertical):
         self.adapt_columns(self.size.width)
         self.render_rows()
 
-    def render_counts(self, width):
+    def render_counts(self, width=None):
         snapshot = self.snapshot
-        agents = snapshot.get("agents", [])
-        online = sum(row.get("online") is True and not row.get("stale") for row in agents)
-        presence = "unknown" if snapshot.get("stale") else f"{online} online"
-        if width >= 28:
-            self.query_one("#relay-count", Static).update(
-                monitor_line(self.host, self.service_states, snapshot, self.worker_labels, width - 1, self.palette))
-            title = None
-        else:
-            title = Text(f"Relay: {presence} / {len(agents)}", style="bold")
-        if title is not None:
-            self.query_one("#relay-count", Static).update(title)
+        relay = self.query_one("#relay-count", Static)
+        target = int(width) if width is not None else self.size.width
+        budget = max(1, min(target - self.styles.padding.width, relay.content_size.width or target))
+        relay.update(monitor_line(self.host, self.service_states, snapshot, self.worker_labels, budget, self.palette))
         sessions, children, panes = (len(snapshot.get(k, [])) for k in ("sessions", "subagents", "panes"))
         counts = f"Sessions: {sessions} · Subagents: {children} · Panes: {panes}"
-        if len(counts) > width - 2:
-            counts = f"S {sessions} · Sub {children} · P {panes}"
+        if _design.width(counts) > budget: counts = f"S {sessions} · Sub {children} · P {panes}"
         queued = sum(row.get("status") == "queued" for row in snapshot.get("messages", []))
         for extra in (f" · {queued} queued", " · F7 refresh"):
-            if len(counts + extra) <= width - 2:
-                counts += extra
-        self.query_one("#worker-count", Static).update(counts)
+            if _design.width(counts + extra) <= budget: counts += extra
+        self.query_one("#worker-count", Static).update(_design._clip(counts, budget, glyph_set()["ell"]) if _design.width(counts) > budget else counts)
 
     def render_rows(self):
         query = self.query_one("#agent-search", Input).value.casefold().strip()
@@ -716,6 +745,10 @@ class AgentView(Vertical):
                     meta = self.worker_labels[row["agent_id"]]
                     name, work = meta["name"], meta["state"]
                     detail += f" · turn: {work}"
+                    if meta.get("peer_mail") in PEER_MAIL_DETAIL.values():
+                        # Put the short secondary detail first so it survives
+                        # the compact Agents detail strip without resizing it.
+                        detail = meta["peer_mail"] + " · " + detail
                 rows[row_key] = {"work": work, "cells": (name, state, kind), "detail": detail, "scopes": scopes, "search": f"{name} {detail}".casefold()}
         self.inventory = rows
         wanted = [(key, row["cells"]) for key, row in rows.items()
@@ -845,59 +878,17 @@ class AgentView(Vertical):
                 self.render_rows()
             if self.snapshot:
                 self.render_counts(event.size.width)
+                self.call_after_refresh(self.render_counts)
 
 
 class SystemSummary(Vertical):
     """Fixed tables reuse MiOS Monitor's existing hardware/service collectors."""
     DEFAULT_CSS = _theme_css("""
-    SystemSummary {
-        height: 1fr;
-        padding: 0 1;
-        overflow-y: auto;
-        overflow-x: hidden;
-        scrollbar-size-vertical: 1;
-        scrollbar-size-horizontal: 0;
-        scrollbar-background: transparent;
-        scrollbar-color: @MIOS:accent@;
-        background: transparent;
-    }
-    ScrollBar {
-        width: 1;
-        min-width: 1;
-        background: transparent;
-    }
-    ScrollBar.-horizontal {
-        height: 0;
-        min-height: 0;
-        display: none;
-    }
-    ScrollBarCorner {
-        background: transparent;
-    }
-    ScrollBarThumb {
-        background: @MIOS:accent@;
-        color: @MIOS:accent@;
-    }
-    ScrollBarThumb:hover {
-        background: @MIOS:warning@;
-    }
-    DataTable {
-        height: auto;
-        scrollbar-size: 0 0;
-        scrollbar-size-vertical: 0;
-        scrollbar-size-horizontal: 0;
-        overflow-x: hidden;
-        overflow-y: hidden;
-        background: transparent;
-    }
-    DataTable > .datatable--header { background: @MIOS:accent@; color: @MIOS:fg@; text-style: bold; }
-    DataTable > .datatable--odd-row { background: transparent; }
-    DataTable > .datatable--even-row { background: transparent; }
-    DataTable > .datatable--cursor { background: @MIOS:accent@; color: @MIOS:fg@; }
-    #metric-table { height: auto; min-height: 2; }
-    #summary-services { height: auto; min-height: 2; }
+    SystemSummary { height: 1fr; padding: 0 1; overflow-y: auto; overflow-x: hidden; scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0; scrollbar-background: transparent; scrollbar-color: @MIOS:accent@; background: transparent; }
+    #metric-table, #summary-services { height: auto; min-height: 2; }
     #system-status { height: 1; color: @MIOS:warning@; }
-    """)
+    """ + _SHARED_TABLE_CSS)
 
     def __init__(self, telemetry, services, managed=False, **kwargs):
         super().__init__(**kwargs)

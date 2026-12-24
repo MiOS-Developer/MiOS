@@ -1213,7 +1213,7 @@ class TestAgentCliCatalog(unittest.TestCase):
             "claude", "claude-cloud",
             "codex", "codex-cloud",
             "gemini", "copilot", "opencode",
-            "agy", "aider", "jules", "gh-agent-task",
+            "agy", "aider", "gh-agent-task",
         }
         for expected in expected_tools:
             self.assertIn(expected, tool_names, f"Expected agent tool '{expected}' missing from SSOT catalog")
@@ -1237,9 +1237,6 @@ class TestAgentCliCatalog(unittest.TestCase):
 
         codex_cloud = tools_by_name["codex-cloud"]
         self.assertIn("--env", codex_cloud["launch_template"], "codex-cloud launch_template must include --env")
-
-        jules = tools_by_name["jules"]
-        self.assertIn("--repo", jules["launch_template"], "jules launch_template must include --repo")
 
         gh = tools_by_name["gh-agent-task"]
         self.assertIn("-b", gh["launch_template"], "gh-agent-task launch_template must include -b <base>")
@@ -1639,6 +1636,7 @@ class TestLaunchAgentReadiness(unittest.TestCase):
              mock.patch.object(server.os, "access", return_value=True), \
              mock.patch.object(server.subprocess, "run", return_value=types.SimpleNamespace(returncode=0 if ready else 2, stderr="inference unavailable")) as probe, \
              mock.patch.object(server.subprocess, "call", return_value=0) as launch, \
+             mock.patch.object(server.mios_worker_launch, "replace_process", side_effect=lambda argv: server.subprocess.call(argv)), \
              mock.patch.object(sys, "argv", ["server", "--launch-agent", "local-agent", *arguments]), \
              mock.patch.dict(os.environ, environment or {}, clear=True):
             try:
@@ -1757,6 +1755,7 @@ class TestLaunchAgentInspection(unittest.TestCase):
              mock.patch.object(server, "_resolve_native_agent_executable", return_value="/fixture/agent"), \
              mock.patch.object(server.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as tmux, \
              mock.patch.object(server.subprocess, "call", return_value=0) as launch, \
+             mock.patch.object(server.mios_worker_launch, "replace_process", side_effect=lambda argv: server.subprocess.call(argv)), \
              mock.patch.object(server.mios_worker_launch, "run_cli", return_value=17) as worker_launch, \
              mock.patch.object(sys, "argv", ["server", "--launch-agent", "local-agent", *arguments]), \
              mock.patch.dict(os.environ, {"MIOS_WORKER_LAUNCH_ID": "launch-id"}, clear=True):
@@ -1839,7 +1838,8 @@ class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
         mios_toml.clear_cache()
 
     async def _get_dispatched_command(self, agent, task, **extra_args):
-        with mock.patch("shutil.which", return_value="/usr/bin/mios"):
+        # A non-production fixture path exercises native dispatcher wrapping even in a source checkout.
+        with mock.patch("shutil.which", return_value="/fixture/bin/mios"):
             args = {"agent": agent, "task": task, **extra_args}
             await self.bridge.nested_workflow(args)
             call_args = self.bridge.arguments.call_args[0][1]
@@ -1862,20 +1862,17 @@ class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
     async def test_dynamic_command_resolution_cloud_tools(self):
         """Verify dynamic template resolution for cloud tools dispatches by catalogue ROW name."""
         cmd = await self._get_dispatched_command("claude-cloud", "analyze repo", branch="cloud/analysis")
-        self.assertIn("/usr/bin/mios agent claude-cloud --cloud 'analyze repo'", cmd)
+        self.assertIn("/fixture/bin/mios agent claude-cloud --cloud 'analyze repo'", cmd)
 
         cmd = await self._get_dispatched_command("codex-cloud", "fix bug", branch="cloud/bugfix", env_id="prod-env")
-        self.assertIn("/usr/bin/mios agent codex-cloud cloud exec --env prod-env 'fix bug'", cmd)
-
-        cmd = await self._get_dispatched_command("jules", "refactor module", branch="cloud/refactor", repo="org/repo")
-        self.assertIn("/usr/bin/mios agent jules remote new --repo org/repo --session 'refactor module'", cmd)
+        self.assertIn("/fixture/bin/mios agent codex-cloud cloud exec --env prod-env 'fix bug'", cmd)
 
         cmd = await self._get_dispatched_command("gh-agent-task", "deploy check", branch="cloud/deploy", base="main", repo="org/repo")
-        self.assertIn("/usr/bin/mios agent gh-agent-task agent-task create 'deploy check' -b main -R org/repo", cmd)
+        self.assertIn("/fixture/bin/mios agent gh-agent-task agent-task create 'deploy check' -b main -R org/repo", cmd)
 
     async def test_cloud_tool_parameter_injection_quoting(self):
         """Verify parameters with shell metacharacters are safely quoted with shlex."""
-        cmd = await self._get_dispatched_command("jules", "refactor", branch="cloud/safe", repo="evil/repo; rm -rf /")
+        cmd = await self._get_dispatched_command("gh-agent-task", "refactor", branch="cloud/safe", base="main", repo="evil/repo; rm -rf /")
         self.assertIn("'evil/repo; rm -rf /'", cmd)
 
     async def test_version_probe_preservation(self):
@@ -1896,7 +1893,7 @@ class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
         """Verify cloud tools require a branch matching branch_rule (^cloud/)."""
         # Valid branch: passes
         cmd = await self._get_dispatched_command("codex-cloud", "do task", branch="cloud/feature-1")
-        self.assertIn("/usr/bin/mios agent codex-cloud cloud exec --env", cmd)
+        self.assertIn("/fixture/bin/mios agent codex-cloud cloud exec --env", cmd)
         self.assertIn("'do task'", cmd)
 
     async def test_cloud_agent_dispatches_by_catalogue_row_not_first_word_of_template(self):
@@ -2082,6 +2079,455 @@ class TestPlantedNegativeControls(unittest.TestCase):
                 ui_req = self.server_mod._monitor_ui_request()
                 gh_installed = any(a["installed"] for a in ui_req["agents"] if a["name"] == "gh-agent-task")
                 self.assertTrue(gh_installed)
+
+
+class TestPrepareAgentLaunchArgv(unittest.TestCase):
+    """M1B: _prepare_agent_launch_argv and --launch-agent CLI/head/slash matrix."""
+
+    def setUp(self):
+        self.orig_env = os.environ.get("MIOS_TOML_ROOT")
+        os.environ["MIOS_TOML_ROOT"] = _ROOT
+        mios_toml.clear_cache()
+        self.server = _load_mios_mcp_server_module()
+        self.vendor = mios_toml.load_merged()
+        self.head_cfg = dict(
+            self.vendor["mcp"]["tmux"]["workspace"]["head"],
+            prompt_file=os.path.join(_ROOT, "usr/share/mios/ai/head-orchestrator.md"),
+            skill_file=os.path.join(_ROOT, ".agents/skills/mios-workspace-head/SKILL.md"),
+        )
+        self.brief = self.server._load_head_brief(self.head_cfg)
+        self.tools = {row["name"]: row for row in self.vendor["agent_cli"]["tools"]}
+
+    def tearDown(self):
+        if self.orig_env is not None:
+            os.environ["MIOS_TOML_ROOT"] = self.orig_env
+        else:
+            os.environ.pop("MIOS_TOML_ROOT", None)
+        mios_toml.clear_cache()
+
+    def test_bare_and_flags_only_head_launches(self):
+        # Bare head launches across all head-capable CLIs
+        for name in ("agy", "claude", "codex", "gemini", "opencode", "copilot"):
+            with self.subTest(bare_head=name):
+                argv, env = self.server._prepare_agent_launch_argv(
+                    name, self.tools[name], [], self.head_cfg, is_head=True
+                )
+                self.assertEqual(env["MIOS_AGENT_ROLE"], "head")
+                self.assertEqual(env["MIOS_HEAD_BRIEF_FILE"], self.head_cfg["prompt_file"])
+                self.assertIn(self.brief, argv)
+                if name == "claude":
+                    self.assertIn("--remote-control", argv)
+                    self.assertIn("--append-system-prompt", argv)
+
+        # Flags-only head launches preserve user flags, deduplicate launch_args, and inject brief
+        for name, user_args in (
+            ("agy", ["--remote-control"]),
+            ("claude", ["--remote-control"]),
+            ("codex", ["--model", "o3"]),
+            ("gemini", ["--model", "pro"]),
+            ("opencode", ["--model", "local/x"]),
+            ("copilot", ["--allow-all"]),
+        ):
+            with self.subTest(flags_only_head=name):
+                argv, env = self.server._prepare_agent_launch_argv(
+                    name, self.tools[name], user_args, self.head_cfg, is_head=True
+                )
+                self.assertEqual(env["MIOS_AGENT_ROLE"], "head")
+                self.assertIn(self.brief, argv)
+                for flag in user_args:
+                    self.assertEqual(argv.count(flag), 1)
+                if name == "agy":
+                    self.assertEqual(argv[:2], ["--remote-control", "-i"])
+                elif name == "claude":
+                    self.assertIn("--append-system-prompt", argv)
+                    self.assertEqual(argv.count("--remote-control"), 1)
+
+    def test_head_slash_commands_and_prose_across_clis(self):
+        slash = "/teamwork Fix launcher"
+        for name, expected_flag in (
+            ("agy", "-i"),
+            ("gemini", "-i"),
+            ("copilot", "-i"),
+            ("opencode", "--prompt"),
+            ("codex", None),
+        ):
+            variants = [[slash]]
+            if expected_flag:
+                variants.append([expected_flag, slash])
+            for user_args in variants:
+                with self.subTest(name=name, user_args=user_args):
+                    argv, _ = self.server._prepare_agent_launch_argv(
+                        name, self.tools[name], user_args, self.head_cfg, is_head=True
+                    )
+                    if expected_flag:
+                        idx = argv.index(expected_flag)
+                        prompt = argv[idx + 1]
+                    else:
+                        prompt = argv[-1]
+                    self.assertTrue(prompt.startswith(f"{slash}\n\n{self.brief}"), prompt[:120])
+
+        # Plain prose gets Operator instruction wrapper
+        argv_prose, _ = self.server._prepare_agent_launch_argv(
+            "agy", self.tools["agy"], ["Fix plain bug"], self.head_cfg, is_head=True
+        )
+        self.assertEqual(argv_prose[0], "-i")
+        self.assertEqual(argv_prose[1], f"{self.brief}\n\nOperator instruction:\nFix plain bug")
+
+        # Claude keeps /teamwork verbatim and injects --append-system-prompt unless already given
+        argv_claude, _ = self.server._prepare_agent_launch_argv(
+            "claude", self.tools["claude"], [slash], self.head_cfg, is_head=True
+        )
+        self.assertEqual(argv_claude[-1], slash)
+        self.assertEqual(argv_claude[argv_claude.index("--append-system-prompt") + 1], self.brief)
+
+        argv_claude_custom, _ = self.server._prepare_agent_launch_argv(
+            "claude", self.tools["claude"], ["--append-system-prompt", "custom", slash], self.head_cfg, is_head=True
+        )
+        self.assertEqual(argv_claude_custom.count("--append-system-prompt"), 1)
+        self.assertEqual(argv_claude_custom[argv_claude_custom.index("--append-system-prompt") + 1], "custom")
+        self.assertEqual(argv_claude_custom[-1], slash)
+
+    def test_claude_variadic_and_optional_remote_control_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d1, d2 = os.path.join(tmp, "d1"), os.path.join(tmp, "d2")
+            os.makedirs(d1)
+            os.makedirs(d2)
+            # Variadic --add-dir / --tools + bare --remote-control followed by /teamwork ...
+            argv, _ = self.server._prepare_agent_launch_argv(
+                "claude", self.tools["claude"],
+                ["--add-dir", d1, d2, "--tools", "Read", "Edit", "--remote-control", "/teamwork Run"],
+                self.head_cfg, is_head=True,
+            )
+            self.assertEqual(argv[-1], "/teamwork Run")
+            self.assertEqual(argv.count("--remote-control"), 1)
+            self.assertIn("--append-system-prompt", argv)
+            self.assertLess(argv.index("--append-system-prompt"), argv.index("/teamwork Run"))
+
+            # Optional-value --remote-control with session name before /teamwork ...
+            argv2, _ = self.server._prepare_agent_launch_argv(
+                "claude", self.tools["claude"],
+                ["--remote-control", "my-session", "/teamwork Run"],
+                self.head_cfg, is_head=True,
+            )
+            self.assertEqual(argv2[:2], ["--remote-control", "my-session"])
+            self.assertEqual(argv2[-1], "/teamwork Run")
+            self.assertEqual(argv2.count("--remote-control"), 1)
+            self.assertIn("--append-system-prompt", argv2)
+
+    def test_non_head_wrapping_and_opencode_dir_vs_prompt(self):
+        for name, flag in (("agy", "-i"), ("gemini", "-i"), ("copilot", "-i"), ("opencode", "--prompt")):
+            with self.subTest(non_head=name):
+                argv, env = self.server._prepare_agent_launch_argv(
+                    name, self.tools[name], ["--model", "x", "/teamwork Fix it"], self.head_cfg, is_head=False
+                )
+                self.assertEqual(env, {})
+                self.assertEqual(argv, ["--model", "x", flag, "/teamwork Fix it"])
+
+        # opencode <existing_dir> stays directory positional, whereas non-dir string wraps with --prompt
+        with tempfile.TemporaryDirectory() as tmp:
+            argv_dir, _ = self.server._prepare_agent_launch_argv(
+                "opencode", self.tools["opencode"], [tmp], self.head_cfg, is_head=False
+            )
+            self.assertEqual(argv_dir, [tmp])
+            argv_dir_head, _ = self.server._prepare_agent_launch_argv(
+                "opencode", self.tools["opencode"], [tmp], self.head_cfg, is_head=True
+            )
+            self.assertEqual(argv_dir_head, [tmp, "--prompt", self.brief])
+            argv_prompt, _ = self.server._prepare_agent_launch_argv(
+                "opencode", self.tools["opencode"], ["/teamwork Fix"], self.head_cfg, is_head=False
+            )
+            self.assertEqual(argv_prompt, ["--prompt", "/teamwork Fix"])
+
+    def test_variadic_path_termination_and_codex_prompt_prefix_dedup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = os.path.join(tmp, "policy.toml")
+            with open(policy, "w", encoding="utf-8") as fh:
+                fh.write("# policy\n")
+            # gemini --include-directories /tmp "/teamwork Fix it" (head & non-head)
+            for is_head in (True, False):
+                with self.subTest(gemini_include=is_head):
+                    argv, _ = self.server._prepare_agent_launch_argv(
+                        "gemini", self.tools["gemini"],
+                        ["--include-directories", "/tmp", "/teamwork Fix it"],
+                        self.head_cfg, is_head=is_head,
+                    )
+                    self.assertEqual(argv[:3], ["--include-directories", "/tmp", "-i"])
+                    if is_head:
+                        self.assertEqual(argv[3], f"/teamwork Fix it\n\n{self.brief}")
+                    else:
+                        self.assertEqual(argv[3], "/teamwork Fix it")
+
+            # gemini --policy <existing_file> "/teamwork Fix it" (head & non-head)
+            for is_head in (True, False):
+                with self.subTest(gemini_policy=is_head):
+                    argv, _ = self.server._prepare_agent_launch_argv(
+                        "gemini", self.tools["gemini"],
+                        ["--policy", policy, "/teamwork Fix it"],
+                        self.head_cfg, is_head=is_head,
+                    )
+                    self.assertEqual(argv[:3], ["--policy", policy, "-i"])
+                    if is_head:
+                        self.assertEqual(argv[3], f"/teamwork Fix it\n\n{self.brief}")
+                    else:
+                        self.assertEqual(argv[3], "/teamwork Fix it")
+
+            # claude --add-dir /tmp "Fix it" (is_head=True): plain prompt is not swallowed into --add-dir
+            argv_cl, _ = self.server._prepare_agent_launch_argv(
+                "claude", self.tools["claude"], ["--add-dir", "/tmp", "Fix it"],
+                self.head_cfg, is_head=True,
+            )
+            self.assertEqual(argv_cl[:2], ["--add-dir", "/tmp"])
+            self.assertEqual(argv_cl[-1], "Fix it")
+            self.assertIn("--append-system-prompt", argv_cl)
+            self.assertLess(argv_cl.index("--append-system-prompt"), argv_cl.index("Fix it"))
+
+            # codex "/teamwork Fix it" (is_head=True) injects --disable daemon_auto_start and deduplicates
+            argv_cx, _ = self.server._prepare_agent_launch_argv(
+                "codex", self.tools["codex"], ["/teamwork Fix it"], self.head_cfg, is_head=True,
+            )
+            self.assertEqual(argv_cx[:2], ["--disable", "daemon_auto_start"])
+            self.assertEqual(argv_cx[2], f"/teamwork Fix it\n\n{self.brief}")
+
+            argv_cx_dup, _ = self.server._prepare_agent_launch_argv(
+                "codex", self.tools["codex"], ["--disable", "daemon_auto_start", "/teamwork Fix it"],
+                self.head_cfg, is_head=True,
+            )
+            self.assertEqual(argv_cx_dup.count("--disable"), 1)
+            self.assertEqual(argv_cx_dup.count("daemon_auto_start"), 1)
+            self.assertEqual(argv_cx_dup[:2], ["--disable", "daemon_auto_start"])
+            self.assertEqual(argv_cx_dup[2], f"/teamwork Fix it\n\n{self.brief}")
+
+    def test_passthrough_for_inspection_subcommands_headless_and_double_dash(self):
+        passthrough_cases = (
+            ("agy", ["--prompt", "headless"]),
+            ("agy", ["-p", "headless"]),
+            ("agy", ["-v"]),
+            ("agy", ["remote-control"]),
+            ("gemini", ["--prompt", "headless"]),
+            ("copilot", ["--prompt", "headless"]),
+            ("claude", ["-p", "headless"]),
+            ("claude", ["--help"]),
+            ("opencode", ["run", "task"]),
+            ("codex", ["exec", "task"]),
+            ("agy", ["--", "--help"]),
+            ("agy", ["--", "/teamwork"]),
+            ("codex", ["-m", "x", "--", "--help"]),
+        )
+        for is_head in (False, True):
+            for name, user_args in passthrough_cases:
+                with self.subTest(is_head=is_head, name=name, user_args=user_args):
+                    argv, _ = self.server._prepare_agent_launch_argv(
+                        name, self.tools[name], user_args, self.head_cfg, is_head=is_head
+                    )
+                    self.assertEqual(argv, user_args)
+
+    def test_launch_agent_codex_workspace_auto_tools_before_double_dash(self):
+        import subprocess as sp
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            base.chmod(0o755)
+            root = base / "repo"
+            root.mkdir(mode=0o755)
+            root.chmod(0o755)
+            sp.run(["git", "init", "-q", str(root)], check=True)
+            sp.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+            (root / ".git").chmod(0o755)
+            home = base / "home"
+            home.mkdir(mode=0o700)
+            home.chmod(0o700)
+            codex_cfg = home / ".codex" / "config.toml"
+            codex_cfg.parent.mkdir(mode=0o700)
+            codex_cfg.parent.chmod(0o700)
+            codex_cfg.write_text(f'[projects.{json.dumps(str(root))}]\ntrust_level = "trusted"\n', encoding="utf-8")
+            codex_cfg.chmod(0o600)
+
+            orig_cwd = os.getcwd()
+            self.addCleanup(os.chdir, orig_cwd)
+            os.chdir(root)
+            cfg = {"tools": [self.tools["codex"]], "linux_prefix": "/fixture"}
+            exports = {"MIOS_AI_ENDPOINT": "http://127.0.0.1:8700/v1", "MIOS_AI_AGENT_MODEL": "brain"}
+            for role in ("head", "worker"):
+                with self.subTest(role=role), \
+                     mock.patch.object(self.server, "_agent_cli_config", return_value=cfg), \
+                     mock.patch.object(self.server.mios_toml, "emit_exports", return_value=exports), \
+                     mock.patch.object(self.server.mios_toml, "load_merged", return_value=self.vendor), \
+                     mock.patch.object(self.server, "_agent_tmux_context", return_value=None), \
+                     mock.patch.object(self.server, "_project_agent_clients"), \
+                     mock.patch.object(self.server.mios_worker_launch, "ensure_head_worktree", return_value=(str(root), "a" * 40, False)), \
+                     mock.patch.object(self.server.os, "access", return_value=True), \
+                     mock.patch.object(self.server.subprocess, "call", return_value=0) as launch, \
+                     mock.patch.object(self.server.mios_worker_launch, "replace_process", side_effect=lambda argv: self.server.subprocess.call(argv)), \
+                     mock.patch.object(sys, "argv", ["server", "--launch-agent", "codex", "--", "--help"]), \
+                     mock.patch.dict(os.environ, {"HOME": str(home), "MIOS_AGENT_ROLE": role}, clear=True):
+                    rc = self.server.main()
+                    self.assertEqual(rc, 0)
+                    called = launch.call_args.args[0]
+                    dd = called.index("--")
+                    self.assertEqual(called[dd:], ["--", "--help"])
+                    self.assertIn("-c", called[:dd])
+                    self.assertTrue(any("mcp_servers.mios-control.tools." in a and 'approval_mode="approve"' in a for a in called[:dd]))
+
+
+class TestDeploySpawnFolderTrust(unittest.IsolatedAsyncioTestCase):
+    """§3.4.4: Fail-closed folder-trust checks for nested_workflow and unbound --launch-agent workers."""
+
+    def setUp(self):
+        import subprocess as sp
+        self.orig_env = os.environ.get("MIOS_TOML_ROOT")
+        os.environ["MIOS_TOML_ROOT"] = _ROOT
+        mios_toml.clear_cache()
+        self.server = _load_mios_mcp_server_module()
+        self.vendor = mios_toml.load_merged()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.root.chmod(0o755)
+        self.wt = self.root / "repo"
+        self.wt.mkdir(mode=0o755)
+        self.wt.chmod(0o755)
+        sp.run(["git", "init", "-q", str(self.wt)], check=True)
+        sp.run(["git", "-C", str(self.wt), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        (self.wt / ".git").chmod(0o755)
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+        self.home.chmod(0o700)
+
+        self.bridge = self.server._TmuxBridge({
+            "enabled": True, "max_slots": 4, "timeout_s": 60, "history_limit": 1000,
+            "allowed_tools": ["execute-command", "list-slots", "pane-state"],
+        })
+        self.bridge.start = mock.AsyncMock()
+        self.bridge.env = {"PATH": os.environ.get("PATH", "")}
+        self.bridge.slot_locks = {1: asyncio.Lock()}
+        self.reserve_mock = mock.AsyncMock(return_value=1)
+
+        async def _mock_reserve(slot=None):
+            await self.bridge.slot_locks[1].acquire()
+            return await self.reserve_mock(slot)
+
+        self.bridge._reserve_nested_slot = _mock_reserve
+        self.bridge.arguments = mock.MagicMock(return_value=("execute-command", {"command": "", "slot": 1}, None))
+        self.bridge._call_locked = mock.AsyncMock(return_value=mock.MagicMock(model_dump=lambda **kw: {}, content=[]))
+        self.bridge._payload = mock.MagicMock(return_value={"exitCode": 0, "output": "ok"})
+
+    def tearDown(self):
+        if self.orig_env is not None:
+            os.environ["MIOS_TOML_ROOT"] = self.orig_env
+        else:
+            os.environ.pop("MIOS_TOML_ROOT", None)
+        mios_toml.clear_cache()
+
+    async def test_nested_workflow_worktree_passes_when_clean_owned_and_trusted(self):
+        canon_wt = str(self.wt)
+        codex_cfg = self.home / ".codex" / "config.toml"
+        codex_cfg.parent.mkdir(mode=0o700)
+        codex_cfg.parent.chmod(0o700)
+        codex_cfg.write_text(f'[projects.{json.dumps(canon_wt)}]\ntrust_level = "trusted"\n', encoding="utf-8")
+        codex_cfg.chmod(0o600)
+
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
+             mock.patch("shutil.which", return_value="/usr/bin/mios"):
+            res_codex = await self.bridge.nested_workflow({"agent": "codex", "task": "run", "worktree": canon_wt})
+            self.assertEqual(res_codex["status"], "completed")
+            self.assertIn(f"cd {canon_wt} &&", self.bridge.arguments.call_args[0][1]["command"])
+
+            res_oc = await self.bridge.nested_workflow({"agent": "opencode", "task": "run", "worktree": canon_wt})
+            self.assertEqual(res_oc["status"], "completed")
+
+    async def test_nested_workflow_worktree_fails_closed_before_slot_reservation(self):
+        canon_wt = str(self.wt)
+        # 1. Untrusted clean repo
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            with self.assertRaisesRegex(ValueError, "folder_trust_unverified"):
+                await self.bridge.nested_workflow({"agent": "agy", "task": "run", "worktree": canon_wt})
+        self.reserve_mock.assert_not_called()
+
+        # 2. Unsupported mechanism (vibe)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            with self.assertRaisesRegex(ValueError, "folder_trust_unverified"):
+                await self.bridge.nested_workflow({"agent": "vibe", "task": "run", "worktree": canon_wt})
+        self.reserve_mock.assert_not_called()
+
+        # 3. Symlinked worktree
+        link_wt = self.root / "repo-link"
+        link_wt.symlink_to(self.wt)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            with self.assertRaisesRegex(ValueError, "folder_trust_unverified"):
+                await self.bridge.nested_workflow({"agent": "opencode", "task": "run", "worktree": str(link_wt)})
+        self.reserve_mock.assert_not_called()
+
+        # 4. Dirty worktree (even when opencode or trusted)
+        (self.wt / "dirty.txt").write_text("x", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            with self.assertRaisesRegex(ValueError, "folder_trust_unverified"):
+                await self.bridge.nested_workflow({"agent": "opencode", "task": "run", "worktree": canon_wt})
+        self.reserve_mock.assert_not_called()
+        (self.wt / "dirty.txt").unlink()
+
+    def test_launch_agent_unbound_worker_enforces_trust_and_allows_headless(self):
+        canon_wt = str(self.wt)
+        orig_cwd = os.getcwd()
+        self.addCleanup(os.chdir, orig_cwd)
+        os.chdir(self.wt)
+
+        tools = {row["name"]: row for row in self.vendor["agent_cli"]["tools"]}
+        exports = {"MIOS_AI_ENDPOINT": "http://127.0.0.1:8700/v1", "MIOS_AI_AGENT_MODEL": "brain"}
+
+        def invoke(agent, args, *, home_dir=self.home):
+            cfg = {"tools": [tools[agent]], "linux_prefix": "/fixture"}
+            with mock.patch.object(self.server, "_agent_cli_config", return_value=cfg), \
+                 mock.patch.object(self.server.mios_toml, "emit_exports", return_value=exports), \
+                 mock.patch.object(self.server.mios_toml, "load_merged", return_value=self.vendor), \
+                 mock.patch.object(self.server, "_agent_tmux_context", return_value=None), \
+                 mock.patch.object(self.server, "_project_agent_clients") as project, \
+                 mock.patch.object(self.server, "_resolve_native_agent_executable", return_value=f"/fixture/{agent}"), \
+                 mock.patch.object(self.server.os, "access", return_value=True), \
+                 mock.patch.object(self.server.subprocess, "call", return_value=0) as launch, \
+                 mock.patch.object(self.server.mios_worker_launch, "replace_process", side_effect=lambda argv: self.server.subprocess.call(argv)), \
+                 mock.patch.object(sys, "argv", ["server", "--launch-agent", agent, *args]), \
+                 mock.patch.dict(os.environ, {"HOME": str(home_dir), "MIOS_AGENT_ROLE": "worker"}, clear=True):
+                rc = self.server.main()
+                return rc, project, launch
+
+        # Headless invocations pass even when folder is untrusted
+        for agent, args in (("agy", ["-p", "task"]), ("claude", ["-p", "task"]),
+                            ("codex", ["exec", "task"]), ("opencode", ["run", "task"])):
+            with self.subTest(headless=agent):
+                rc, project, launch = invoke(agent, args)
+                self.assertEqual(rc, 0)
+                project.assert_called_once()
+                launch.assert_called_once()
+
+        # Untrusted interactive fails closed before projection/launch
+        for agent, args in (("agy", ["-i", "task"]), ("claude", ["task"]), ("codex", ["task"])):
+            with self.subTest(untrusted=agent):
+                with self.assertRaisesRegex(self.server.mios_worker_launch.Blocked, "^folder_trust_unverified$"):
+                    invoke(agent, args)
+
+        # Trusted interactive codex passes
+        codex_cfg = self.home / ".codex" / "config.toml"
+        codex_cfg.parent.mkdir(mode=0o700)
+        codex_cfg.parent.chmod(0o700)
+        codex_cfg.write_text(f'[projects.{json.dumps(canon_wt)}]\ntrust_level = "trusted"\n', encoding="utf-8")
+        codex_cfg.chmod(0o600)
+        rc, project, launch = invoke("codex", ["task"])
+        self.assertEqual(rc, 0)
+        project.assert_called_once()
+        launch.assert_called_once()
+
+        # Dirty worktree blocks even trusted interactive codex and opencode
+        (self.wt / "dirty.txt").write_text("x", encoding="utf-8")
+        for agent, args in (("codex", ["task"]), ("opencode", ["--prompt", "task"])):
+            with self.subTest(dirty=agent), \
+                 self.assertRaisesRegex(self.server.mios_worker_launch.Blocked, "^folder_trust_dirty_worktree$"):
+                invoke(agent, args)
+        (self.wt / "dirty.txt").unlink()
+
+        # Unsupported interactive worker CLI (vibe) fails closed
+        with self.assertRaisesRegex(self.server.mios_worker_launch.Blocked, "^folder_trust_unsupported_mechanism$"):
+            invoke("vibe", ["task"])
 
 
 if __name__ == "__main__":

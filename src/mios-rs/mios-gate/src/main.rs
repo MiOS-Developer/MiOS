@@ -29,11 +29,13 @@ mod protected_refs;
 mod ratchet;
 mod rendercov;
 mod rust_categories;
+mod shared_address_ha;
 mod shell_lint;
 mod single_loader;
 mod sigpolicy;
 mod static_linkage;
 mod stubs;
+mod unwired_tools;
 mod version_literals;
 
 use std::process::ExitCode;
@@ -103,13 +105,14 @@ impl Report {
 const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\n\
                      \x20      mios-gate image-equivalence --root DIR --profile P [--ssot FILE] [--allow-tree-only]\n\
                      \x20      mios-gate static-linkage [--root DIR] [--format text|json] [--binary PATH] [--arch ARCH] [--census]\n\
+                     \x20      mios-gate projection-self-checks [--root DIR] [--list-tools]   (tools: MIOS_PROJECTION_TOOLS=name=path|...)\n\
                      checks: artifact, artifact-recipes, build-tool-dispatch, canonical-bools, credential-literals,\n\
                              doc-refs-headers, doc-refs-resolve, doc-ssot-citations, drift-stubs, gate-registry, generator-host-parity,\n\
                              image-equivalence, image-freshness, keybind-collisions, module-test-coverage, native-policy, negative-coverage,\n\
                              no-inert-ssot-tables, phase-ratchet, phase-registry, profile-integrity,\n\
-                             powershell-parse, powershell-analyze, projection-coverage, protected-refs,\n\
-                             ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shell-lint,\n\
-                             signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
+                             powershell-parse, powershell-analyze, projection-coverage, projection-self-checks, protected-refs,\n\
+                             ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shared-address-ha, shell-lint,\n\
+                             signature-policy, single-layered-loader, static-linkage, unwired-tools, version-literals-ssot\n";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -125,6 +128,8 @@ fn main() -> ExitCode {
     let mut binary: Option<String> = None;
     let mut arch: Option<String> = None;
     let mut census = false;
+    // projection-self-checks only: print the native tools its rows name.
+    let mut list_tools = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -181,6 +186,7 @@ fn main() -> ExitCode {
             }
             "--allow-tree-only" => allow_tree_only = true,
             "--census" => census = true,
+            "--list-tools" => list_tools = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return ExitCode::from(EXIT_CLEAN);
@@ -220,6 +226,24 @@ fn main() -> ExitCode {
         eprint!("mios-gate: --binary, --arch and --census belong to static-linkage\n{USAGE}");
         return ExitCode::from(EXIT_CANNOT_RUN);
     }
+    if list_tools {
+        if name != "projection-self-checks" {
+            eprint!("mios-gate: --list-tools belongs to projection-self-checks\n{USAGE}");
+            return ExitCode::from(EXIT_CANNOT_RUN);
+        }
+        return match projreg::self_check_tools(&root) {
+            Ok(tools) => {
+                for t in tools {
+                    println!("{t}");
+                }
+                ExitCode::from(EXIT_CLEAN)
+            }
+            Err(why) => {
+                eprintln!("    [projection-self-checks] {why}");
+                ExitCode::from(EXIT_CANNOT_RUN)
+            }
+        };
+    }
     if census {
         let (text, code) = static_linkage::census(&static_linkage::Options {
             root: root.clone(),
@@ -240,6 +264,7 @@ fn main() -> ExitCode {
         "doc-refs-resolve" => doc_refs::check(&root),
         "doc-ssot-citations" => doc_ssot_citations::check(&root),
         "drift-stubs" => stubs::check(&root),
+        "unwired-tools" => unwired_tools::check(&root),
         "gate-registry" => gate_registry::check(&root),
         "generator-host-parity" => host_parity::check(&root),
         "image-equivalence" => image_equivalence::check(&image_equivalence::Options {
@@ -260,11 +285,13 @@ fn main() -> ExitCode {
         "powershell-analyze" => powershell::check(&root, true),
         "profile-integrity" => profiles::check(&root),
         "projection-coverage" => projreg::check(&root),
+        "projection-self-checks" => projreg::self_checks(&root),
         "protected-refs" => protected_refs::check(&root),
         "ratchet-direction" => ratchet::check(&root),
         "render-coverage" => rendercov::check(&root),
         "root-fhs-overlay" | "fhs-root-overlay" => host_parity::check_fhs_overlay(&root),
         "rust-categories" => rust_categories::check(&root),
+        "shared-address-ha" => shared_address_ha::check(&root),
         "shell-lint" => shell_lint::check(&root),
         "single-layered-loader" => single_loader::check(&root),
         "signature-policy" => sigpolicy::check(&root),

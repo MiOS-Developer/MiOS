@@ -14,6 +14,7 @@ from mios_pipe.errors import MiosConfigError, locate_key
 log = logging.getLogger("mios-agent-pipe")
 
 _HEX_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
+_UNEXPANDED_ENV = re.compile(r"^\$\{[^}]+\}$")
 
 def _validate_colors(table: dict, source: str = "", path: str = "", prefix: str = "") -> None:
     """Raise a spanned MiosConfigError for the first [colors] value that is not #RRGGBB."""
@@ -126,7 +127,53 @@ def _dispatch_num(env: str, key: str, default, cast=int):
     """env override -> mios.toml [dispatch].<key> -> default; keeps a legitimate 0."""
     return _cfg_num(_DISPATCH_TOML, env, key, default, cast)
 
-PORT = int(env_str("MIOS_PORTS_AGENT_PIPE", "8700"))
+def _effective_env(key: str) -> str:
+    """Read env var, treating unset/blank/unexpanded '${...}' placeholders as absent."""
+    val = env_str(key).strip()
+    if not val or _UNEXPANDED_ENV.fullmatch(val):
+        return ""
+    return val
+
+
+def ssot_port(key: str, env_key: str, *, legacy_env: str = "", ports: dict | None = None) -> int:
+    """Resolve a [ports] TCP port: canonical env -> legacy alias env -> [ports].<key> (+ stack_id*10000).
+    Ignores unexpanded systemd '${...}' placeholders; raises MiosConfigError if unresolvable."""
+    for name in (env_key, legacy_env):
+        if not name:
+            continue
+        raw = _effective_env(name)
+        if raw:
+            try:
+                p = int(raw)
+                if 1 <= p <= 65535:
+                    return p
+            except ValueError:
+                pass
+    tbl = _toml_section("ports") if ports is None else (ports or {})
+    raw_port = tbl.get(key)
+    if isinstance(raw_port, int) and not isinstance(raw_port, bool):
+        stack = tbl.get("stack_id", 0)
+        if not isinstance(stack, int) or isinstance(stack, bool) or stack < 0:
+            stack = 0
+        resolved = raw_port + stack * 10000
+        if 1 <= resolved <= 65535:
+            return resolved
+    raise MiosConfigError(
+        f"ports.{key} is missing or not a valid TCP port",
+        section="ports", key=key,
+        help=f"set [ports].{key} in mios.toml or export {env_key}",
+    )
+
+
+def agent_pipe_port(ports: dict | None = None) -> int:
+    """Resolve agent-pipe port: MIOS_PORTS_AGENT_PIPE -> MIOS_PORT_AGENT_PIPE -> [ports].agent_pipe."""
+    return ssot_port(
+        "agent_pipe", "MIOS_PORTS_AGENT_PIPE",
+        legacy_env="MIOS_PORT_AGENT_PIPE", ports=ports,
+    )
+
+
+PORT = agent_pipe_port()
 # MIOS_PORTS_MCP to the same value) then the [ports].mcp SSOT table. NO literal
 MCP_SERVER_PORT = _cfg_num(_toml_section("ports"), "MIOS_PORTS_MCP", "mcp", None, section="ports")
 _LIGHT_BASE = "http://localhost:" + (env_str("MIOS_PORTS_LLM_LIGHT") or "8500")

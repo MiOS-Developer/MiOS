@@ -135,13 +135,15 @@ otherwise).
 
 | Slot | Default | Notes |
 |---|---|---|
-| big chat / code (`[ai].big_ram_model`) | `mistral-magistral-small-2509` | 16 GB+ dGPU class; clean JSON tool-call output; promoted by the host auto-pick when VRAM allows |
+| big chat / code (`[ai.host_thresholds].big_ram_model`) | `mios-heavy` | 16 GB+ dGPU class; the heavy lane's served name, whose model is the host's `[[llamacpp.tiers.heavy]]` row; the light lane answers it with `granite4.1:8b` |
 | base chat (`[ai].model`) | `granite4.1:8b` | ~3.4 GB resident reasoning base; the fallback on hosts without an auto-pick |
 | CPU children / swarm fan-out | `lfm2:700m` | sub-200 ms spawn; ~4 GB resident; good for grep/inspect/report subtasks |
 | coding specialist (MiOS-OpenCoder) | `mios-opencode` | first-class OpenAI `/v1` council peer (`mios-opencode-gateway.service`, port key `opencode_gateway`), dispatched by the orchestrator; served by mios-llm-light |
 | embeddings (`[ai].embed_model`) | `nomic-embed-text` | 768-dim, 8192-token context; OpenAI `/v1/embeddings` shape, served by mios-llm-light |
 
-The runtime "which model does Hermes use by default" knob is `[ai].big_ram_model`;
+Hermes uses `[ai].model` when a host overlay sets it, else the `[ai.host_thresholds]`
+tier model for the detected VRAM; `MIOS_HERMES_ROLE_MODEL` overrides both unless it is
+`none` (unset, it is a light-lane alias of `granite4.1:8b`);
 the inference backend Hermes forwards to is `[ai].hermes_backend_url`
 (`http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1` -- the mios-llm-light lane). GGUFs are an opt-in
 offline build bake; a missing-weights lane stays inert (its

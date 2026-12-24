@@ -155,6 +155,31 @@ overlap of L3 and R3 cancels both single clicks. L3 and R3 act on release, becau
 might still become the L3+R3 chord. Select and Start act on release for the same reason:
 together they are the Select+Start zoom chord.
 
+**The glass keyboard over a text field.** The MiOS glass keyboard (the layout the Portal
+Android app uses) lives in the dock: for a text field it slides out of the dock bar on the
+focused output, and the dock reserves its height so tiled windows shrink above it until it
+closes. While it is shown and a text field holds the seat's input method, the controller
+types on the keyboard instead of driving the desktop:
+
+| Control | On the keyboard |
+|---|---|
+| D-pad (or the HAT) | move the highlighted key; held, it repeats (`[desktop.dock.osk].nav_repeat_ms`) |
+| South | press the highlighted key |
+| West | Backspace (repeats while held) |
+| North | Space |
+| East | hide the keyboard (it stays hidden until the field loses focus) |
+
+`mios-inputd osk serve` (started by the shell's `OskBridge.qml`) answers mios-inputd per
+press on `$XDG_RUNTIME_DIR/mios/osk.sock`; the buttons come from
+`[keybindings.global.controller.osk.controls]`. Nothing changes while an app captures the
+pad, while Guide is held, on a VT, or when no keyboard is shown: then each button does what
+the table above says. The keyboard never sends arrow keys to the window behind it, and the
+field's text is never read. It opens on its own (`[desktop.dock.osk].auto`) only on the
+active local session with no typing keyboard attached (CEC remotes, power keys, the
+bridge's own virtual keyboard, mice that also expose keyboard interfaces, and the KVMs in
+`[desktop.dock.osk].ignore_keyboards` do not count); `quickshell ipc call osk toggle` shows or hides
+it either way, and `mios-inputd osk check` prints what it sees.
+
 ### 3.1 Desktop
 
 Every uncaptured window navigates the same way, whatever its class: a game or VM window
@@ -191,6 +216,9 @@ overlap of the two cancels both, because the overlap is the L3+R3 attach/detach 
 R3 is ignored while the right stick is deflected; L3 is not, so the sprint toggle works while
 you walk. Select fires its tap on release (the view cycles on the next room frame) and its hold
 once at 500 ms. The Guide tap fires on a release before 500 ms with no other button in between.
+Two clean Guide taps within `guide_double_press_ms` (300 ms) are a double tap: it turns 3D
+mode (the room) on or off from every graphical context, a captured app included, so a single
+Guide tap always waits that long before it acts.
 North (capture) and the toggle chord belong to the ownership contract, so the room table cannot
 claim them.
 
@@ -633,7 +661,13 @@ server socket. The daemon:
   matching quirks).
 
 Each physical controller has its own chord state, so two controllers can never form one
-chord. Force feedback and hidraw forwarding are not implemented.
+chord. A game's rumble on the clone plays on the grabbed pad (up to
+`clone_ff_effects_max` effects). The pad's raw HID node (hidraw) is not forwarded: while
+the bridge owns pads (`exclusive_grab`), udev keeps the session off a pad's hidraw node
+(`72-mios-input-hidraw.rules`, decided by `mios-inputd hidraw-claim`), so Steam Input and
+SDL read the pad only through its clone instead of twice. That holds for nodes created
+after the rule is installed: replug the pad, or run
+`udevadm trigger --action=change --subsystem-match=hidraw` once.
 
 `serve` never starts a second pad owner:
 - It exits 0 when the SSOT disables the bridge (`enabled = false` or
@@ -643,7 +677,8 @@ chord. Force feedback and hidraw forwarding are not implemented.
 - On a bridge error it exits non-zero, and systemd restarts it under the unit's start
   limit (`StartLimitIntervalSec=60`, `StartLimitBurst=5`).
 - `recovery_argv` is retired: `check` rejects it if a tier plants it. The legacy
-  `mios-gamepad-hypr3d` daemon has no `[Install]` section, and the bridge `Conflicts=` it.
+  `mios-gamepad-hypr3d` daemon has no unit; run by hand, the bridge refuses to share
+  pads with it.
 
 The kernel releases grabs when a descriptor closes, including after the process is
 killed. See the kernel's [event protocol](https://docs.kernel.org/input/event-codes.html)

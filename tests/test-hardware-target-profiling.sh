@@ -69,60 +69,50 @@ fi
 echo "=== 2. Prosumer Server Emulation Test ==="
 SERVER_JSON=$("$BIN" --emulate prosumer-server --json)
 SERVER_TIER=$(echo "$SERVER_JSON" | jq -r '.tier')
-SERVER_MODEL=$(echo "$SERVER_JSON" | jq -r '.recommended_model')
 SERVER_ROLE=$(echo "$SERVER_JSON" | jq -r '.mesh_role')
 SERVER_MEM=$(echo "$SERVER_JSON" | jq -r '.inference_memory_limit_mb')
 
 assert_eq "server.tier" "prosumer-server" "$SERVER_TIER"
-assert_eq "server.recommended_model" "70B" "$SERVER_MODEL"
 assert_eq "server.mesh_role" "wan-gateway" "$SERVER_ROLE"
 assert_ge "server.inference_memory_limit_mb" "$SERVER_MEM" 16384
 
 echo "=== 3. Consumer PC Emulation Test ==="
 PC_JSON=$("$BIN" --emulate consumer-pc --json)
 PC_TIER=$(echo "$PC_JSON" | jq -r '.tier')
-PC_MODEL=$(echo "$PC_JSON" | jq -r '.recommended_model')
 PC_SHELL=$(echo "$PC_JSON" | jq -r '.display.desktop_shell')
 PC_FRAMELESS=$(echo "$PC_JSON" | jq -r '.display.frameless')
 
 assert_eq "pc.tier" "consumer-pc" "$PC_TIER"
-assert_eq "pc.recommended_model" "8B" "$PC_MODEL"
 assert_eq "pc.desktop_shell" "quickshell-wayland" "$PC_SHELL"
 assert_eq "pc.frameless" "false" "$PC_FRAMELESS"
 
 echo "=== 4. Laptop Emulation Test ==="
 LAPTOP_JSON=$("$BIN" --emulate laptop --json)
 LAPTOP_TIER=$(echo "$LAPTOP_JSON" | jq -r '.tier')
-LAPTOP_MODEL=$(echo "$LAPTOP_JSON" | jq -r '.recommended_model')
 LAPTOP_POWER=$(echo "$LAPTOP_JSON" | jq -r '.power_profile')
 
 assert_eq "laptop.tier" "laptop" "$LAPTOP_TIER"
-assert_eq "laptop.recommended_model" "3B" "$LAPTOP_MODEL"
 assert_eq "laptop.power_profile" "battery-saver" "$LAPTOP_POWER"
 
 echo "=== 5. NAS Storage Tier Emulation Test ==="
 NAS_JSON=$("$BIN" --emulate nas --json)
 NAS_TIER=$(echo "$NAS_JSON" | jq -r '.tier')
-NAS_MODEL=$(echo "$NAS_JSON" | jq -r '.recommended_model')
 NAS_SHELL=$(echo "$NAS_JSON" | jq -r '.display.desktop_shell')
 NAS_BACKEND=$(echo "$NAS_JSON" | jq -r '.inference_backend')
 
 assert_eq "nas.tier" "nas" "$NAS_TIER"
-assert_eq "nas.recommended_model" "1.5B" "$NAS_MODEL"
 assert_eq "nas.desktop_shell" "headless" "$NAS_SHELL"
 assert_eq "nas.inference_backend" "llama-swap-cpu" "$NAS_BACKEND"
 
 echo "=== 6. Smartphone Edge Tier Emulation Test (Strict <= 3GB Invariant) ==="
 PHONE_JSON=$("$BIN" --emulate smartphone --json)
 PHONE_TIER=$(echo "$PHONE_JSON" | jq -r '.tier')
-PHONE_MODEL=$(echo "$PHONE_JSON" | jq -r '.recommended_model')
 PHONE_ROLE=$(echo "$PHONE_JSON" | jq -r '.mesh_role')
 PHONE_SHELL=$(echo "$PHONE_JSON" | jq -r '.display.desktop_shell')
 PHONE_FRAMELESS=$(echo "$PHONE_JSON" | jq -r '.display.frameless')
 PHONE_MEM=$(echo "$PHONE_JSON" | jq -r '.inference_memory_limit_mb')
 
 assert_eq "smartphone.tier" "smartphone" "$PHONE_TIER"
-assert_eq "smartphone.recommended_model" "1.5B" "$PHONE_MODEL"
 assert_eq "smartphone.mesh_role" "edge-client" "$PHONE_ROLE"
 assert_eq "smartphone.desktop_shell" "mobile-pwa" "$PHONE_SHELL"
 assert_eq "smartphone.frameless" "true" "$PHONE_FRAMELESS"
@@ -153,6 +143,9 @@ else
     echo "FAIL: Shell environment exports missing required keys"
     FAIL=$((FAIL + 1))
 fi
+
+# The model is the tier picker's choice ([[llamacpp.tiers.*]]), never this profile's.
+assert_eq "profile.names_a_model" "0" "$(printf '%s\n%s\n' "$SERVER_JSON" "$ENV_OUT" | grep -ci 'recommended_model' || true)"
 
 echo "=== 9. Negative Control: Invalid Emulation Tier ==="
 set +e

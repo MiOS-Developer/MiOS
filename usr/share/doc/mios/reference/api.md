@@ -879,9 +879,9 @@ export OPENAI_API_KEY="$MIOS_AI_API_KEY"
 ## Cross-references
 
 - Architectural Law 5 (UNIFIED-AI-REDIRECTS): [`CLAUDE.md`](CLAUDE.md), [`usr/share/mios/ai/INDEX.md`](usr/share/mios/ai/INDEX.md), [`usr/share/doc/mios/guides/engineering.md`](usr/share/doc/mios/guides/engineering.md).
-- Primary inference lane / model map: [`usr/share/mios/llamacpp/mios-llm-light.yaml`](usr/share/mios/llamacpp/mios-llm-light.yaml), [`usr/share/containers/systemd/mios-llm-light.container`](usr/share/containers/systemd/mios-llm-light.container).
-- Heavy lane (gated): [`usr/share/containers/systemd/mios-llm-heavy.container`](usr/share/containers/systemd/mios-llm-heavy.container) (vLLM).
-- Agent datastore (pgvector): [`usr/share/containers/systemd/mios-pgvector.container`](usr/share/containers/systemd/mios-pgvector.container), schema [`usr/share/mios/postgres/schema-init.sql`](usr/share/mios/postgres/schema-init.sql).
+- Primary inference lane / model map: [`usr/share/mios/llamacpp/mios-llm-light.yaml`](usr/share/mios/llamacpp/mios-llm-light.yaml), [`usr/share/mios/mios.toml`](usr/share/mios/mios.toml) (`[containers.mios-llm-light]`).
+- Heavy lane (gated): [`usr/share/mios/mios.toml`](usr/share/mios/mios.toml) (`[containers.mios-llm-heavy]`, vLLM).
+- Agent datastore (pgvector): [`usr/share/mios/mios.toml`](usr/share/mios/mios.toml) (`[containers.mios-pgvector]`), schema [`usr/share/mios/postgres/schema-init.sql`](usr/share/mios/postgres/schema-init.sql).
 - Orchestration pipeline: [`usr/lib/mios/agent-pipe/server.py`](usr/lib/mios/agent-pipe/server.py).
 - Batch input format: [`usr/share/mios/api/batch.requests.jsonl`](usr/share/mios/api/batch.requests.jsonl).
 - Embedding output / chunk format: [`var/lib/mios/embeddings/chunks.jsonl`](var/lib/mios/embeddings/chunks.jsonl).

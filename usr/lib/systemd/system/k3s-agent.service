@@ -1,5 +1,5 @@
 # AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is "agent", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.
-# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container
+# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/mios/mios.toml
 # AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
 [Unit]
 Description=Lightweight Kubernetes agent (K3s)

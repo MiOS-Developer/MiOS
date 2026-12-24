@@ -79,26 +79,44 @@ systemd directory directives, and Quadlet host volumes:
 
 | Host path | Update expectation | Tracked examples |
 | --- | --- | --- |
-| `/var/**` | Persists when the image deployment is replaced. | `50-mios.conf` provisions `/var/lib/mios/agent-pipe`, `/var/lib/mios/llamacpp`, `/var/lib/mios/pgvector`, `/var/cache/mios`, and `/var/log/mios`. The pgvector and llama.cpp Quadlets bind their data from `/var/lib/mios`. `StateDirectory=`, `CacheDirectory=` and `LogsDirectory=` map into `/var/lib`, `/var/cache` and `/var/log`. |
+| `/var/**` | Persists when the image deployment is replaced. | `50-mios.conf` provisions `/var/lib/mios/agent-pipe`, `/var/lib/mios/llamacpp`, `/var/lib/mios/pgvector`, `/var/cache/mios`, and `/var/log/mios`. The pgvector and llama.cpp Quadlets (`[containers.*]` in `mios.toml`) bind their data from `/var/lib/mios`. `StateDirectory=`, `CacheDirectory=` and `LogsDirectory=` map into `/var/lib`, `/var/cache` and `/var/log`. |
 | `/home/**`, `%h` | Maps to `/var/home` on the local fallback; may be CephFS when `var-home.mount` is active. | Operator home state. Check the mount state before attributing a marker to local disk or CephFS. |
 | `/nix/**` | Persists through the `/nix` symlink to `/var/nix`. | `50-mios.conf` links `/nix` to `/var/nix`. |
 | `/etc/**` | Host configuration follows ostree's three-way merge rules; this is not application-state storage. | Service and operator configuration such as `/etc/mios`. |
-| `/usr/**` | Image-owned content is replaced by the selected deployment. | Units, Quadlets and read-only model/config inputs shipped in `/usr/share`. |
+| `/usr/local/**` | Writable local overlay (`/usr/local` links to `/var/usrlocal` on ostree/bootc); used for CLI symlinks, not durable service databases. | `50-mios.conf` links `/usr/local/bin/mios-*` and `/usr/local/sbin/mios-*` to `/usr/libexec/mios/*`. |
+| `/usr/**` | Image-owned content is replaced by the selected deployment; immutable at runtime under composefs. | Units, Quadlets and read-only (`:ro`) model/config inputs shipped in `/usr/share`. Services must never write persistent runtime state under `/usr`. |
 | `/run/**`, `%t`, `/tmp/**`, `/dev/**`, `/sys/**` | Runtime, temporary, device and kernel state; do not expect it to survive reboot or image replacement. | `RuntimeDirectory=` maps to `/run` and is recreated for the service; `%t` resolves to the user's runtime directory below `/run`. Tracked tmpfiles also declare `/run` and `/tmp` entries. |
 | `/mnt/**` | External mount lifetime is controlled by its host or device, not the image. | Writable access in a unit does not establish that the mounted data survives an image update. |
 | `/srv/**` | Retention is unverified until the target's `/srv` backing is inspected. | Tracked tmpfiles and Quadlets create or bind `/srv/mios/forge`, `/srv/mios/forge-runner` and `/srv/mios/share`; the repository does not declare their deployment backing. |
+| `/.git` (optional `-/.git`) | Mutable git-root FHS deployment only; absent on immutable bootc hosts. | `mios-credential-apply.service` declares optional `-/.git` for git-root FHS hosts. |
 | `/` bind-mounted into a container | Each path inherits the host path's rule above. | The IDE Quadlet exposes the host tree as a workspace; a broad bind is not itself a persistence guarantee. |
 
-Do not put durable state in `/run` or `/tmp`; use `/var` paths provisioned by
-tmpfiles or systemd directory directives. A `ReadWritePaths=` allowance only
-grants access and does not prove the application writes there or that the path
-is persistent.
+Do not put durable state in `/run`, `/tmp`, or `/usr`; use `/var` paths
+provisioned by tmpfiles or systemd directory directives (`StateDirectory=`,
+`CacheDirectory=`, `LogsDirectory=`). A `ReadWritePaths=` allowance only grants
+access and does not prove the application writes there or that the path is
+persistent.
 
-The offline contract fixture checks the tracked tmpfiles, unit and Quadlet
-examples and simulates replacing `/usr` while carrying `/var` forward. That
-fixture verifies the declared path contract only. Acceptance of actual
-survival still requires a controlled bootc update cycle with markers in the
-listed target paths, followed by inspection of each marker after reboot.
+Shipped systemd units enforce the immutable-`/usr` boundary as follows:
+- No service may point `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=`,
+  or `WorkingDirectory=` under `/usr`.
+- No service may declare `ReadWritePaths=` under `/usr` except two narrow
+  `Type=oneshot` permission-repair units (`mios-additionalimagestores-perms.service`
+  and `mios-libexec-perms.service`), which run idempotent `/usr/bin/chmod -R go+rX`
+  for legacy/git-root hosts and write no runtime state.
+- No `usr/lib/tmpfiles.d/*.conf` rule may write runtime files (`f`, `F`, `w`,
+  `w+`) under `/usr` outside `/usr/local/**`.
+- Every `[containers.*]` Quadlet volume sourced from `/usr/**` (outside
+  `/usr/local/**`) must mount read-only (`:ro`).
+
+The offline contract fixture (`tests/test_var_persistence_contract.py`) audits
+tracked tmpfiles, systemd units (`StateDirectory=`, `CacheDirectory=`,
+`LogsDirectory=`, `RuntimeDirectory=`, `ReadWritePaths=`, `WorkingDirectory=`),
+and SSOT Quadlet volumes, verifies planted-negative rejection of `/usr` writes,
+and simulates replacing `/usr` while carrying `/var` forward. That fixture
+verifies the declared path contract only. Acceptance of actual survival still
+requires a controlled bootc update cycle with markers in the listed target
+paths, followed by inspection of each marker after reboot.
 
 #### System References
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Golden-master runner: executes one migration target against scratch data with logging stubs first on PATH. Usage: run.sh <oscap-gate|enroll-mok|clevis-luks-gen|cosign-policy> [args...]. Refuses to run with the real system root as its tree or scratch.
-# AI-related: tests/cli.rs, tests/cmd/*.trycmd, tests/data
+# AI-related: tests/cli.rs, tests/data
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd "$here/../../../.." && pwd -P)"

@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, the baked image tree and its GPL source vs host updates, per-app profiles across 2D/Hypr3D/PiP/nested sessions, the WineCap command channel, resume, the follower, verifying. -->
-<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml [desktop.shaderglass] [build.pins.shaderglass], automation/65-bake-hyprland.sh, tests/test-shaderglass.py, tests/test-shaderglass-state.py -->
+<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml, automation/65-bake-hyprland.sh, tests/test-shaderglass.py, tests/test-shaderglass-state.py -->
 
 # ShaderGlass overlay
 

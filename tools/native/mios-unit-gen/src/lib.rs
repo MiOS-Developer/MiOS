@@ -648,6 +648,7 @@ pub const REPART_ROOT_CONF: &str = "usr/lib/repart.d/50-root.conf";
 pub const BIB_DISK_YAML: &str = "usr/lib/image-builder/bootc/disk.yaml";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DROPINS: &str = "usr/share/mios/dropins";
+const HARDWARE_ROLE_DROPIN: &str = "50-blade-hardware-role.conf";
 
 #[derive(Clone, Copy, Debug)]
 pub enum DeploymentKind {
@@ -867,6 +868,15 @@ pub fn render_keybindings_for(
             mobile.push(
                 serde_json::json!({"name":label,"prefix":prefix,"key":key,"command":command}),
             );
+        }
+        for binding in config_value(config, "keybindings", "vscode_workspace")?
+            .as_array()
+            .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_workspace".into()))?
+        {
+            editor.push(serde_json::json!({
+                "command": string(binding, "command")?,
+                "key": string(binding, "key")?.to_lowercase(),
+            }));
         }
         desktop += &format!(
             "\n[org/gnome/settings-daemon/plugins/media-keys]\ncustom-keybindings=[{}]\n",
@@ -1230,6 +1240,25 @@ pub fn render_blade_dropins(ssot: &str) -> Result<BTreeMap<String, String>, Unit
             body.push_str(&format!("ConditionPathExists=|/etc/mios/blade.d/{cap}\n"));
         }
         out.insert(format!("{DROPINS}/blade-any-{service}.conf"), body);
+    }
+    // [blade.hardware_roles]: the drop-in sits on the unit itself, so a hardware-facing
+    // unit is gated the day it lands. Both lines are false on a hosted node.
+    let marker = doc.get("blade").and_then(|b| b.get("bare_metal_marker")).and_then(|v| v.as_str());
+    for (unit, roles) in blade_cap_table(&doc, "hardware_roles")? {
+        let marker = marker
+            .filter(|m| m.starts_with('/') && m.bytes().all(|c| c.is_ascii_graphic()))
+            .ok_or_else(|| UnitGenError::GoldenMaster(
+                "[blade].bare_metal_marker must be an absolute path: [blade.hardware_roles] units wait for it".into(),
+            ))?;
+        let [role] = roles.as_slice() else {
+            return Err(UnitGenError::GoldenMaster(format!(
+                "blade.hardware_roles.{unit}: expected exactly one role"
+            )));
+        };
+        blade_cap_check("hardware_roles", "unit", &unit)?;
+        out.insert(format!("usr/lib/systemd/system/{unit}.service.d/{HARDWARE_ROLE_DROPIN}"), format!(
+            "# AI-hint: GENERATED hardware-role drop-in for {unit} (role {role}). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n[Unit]\nConditionPathExists={marker}\nConditionVirtualization=no\n"
+        ));
     }
     // k3s/Pacemaker placement is an AND of node labels; it cannot express the
     // opt-in alternative, so an any_of unit places by its archetype-granted caps.
@@ -2696,16 +2725,23 @@ mod tests {
         let editor: serde_json::Value =
             serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-keybindings.json"])
                 .unwrap();
-        // One editor row per SSOT action: the count is the SSOT's, not a literal.
+        // One editor row per SSOT action, plus the global workspace keys.
         let doc: toml::Value = toml::from_str(ssot).unwrap();
         let actions = doc["keybindings"]["actions"].as_array().unwrap().len();
+        let workspace = doc["keybindings"]["vscode_workspace"].as_array().unwrap();
         assert!(actions > 0);
-        assert_eq!(editor.as_array().unwrap().len(), actions);
+        assert_eq!(editor.as_array().unwrap().len(), actions + workspace.len());
         assert!(editor
             .as_array()
             .unwrap()
             .iter()
+            .take(actions)
             .all(|row| row["when"] == "!terminalFocus"));
+        for (row, binding) in editor.as_array().unwrap().iter().skip(actions).zip(workspace) {
+            assert_eq!(row["command"], binding["command"]);
+            assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
+            assert!(row.get("when").is_none());
+        }
     }
 
     #[test]

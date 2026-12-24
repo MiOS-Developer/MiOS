@@ -38,6 +38,9 @@ Singleton {
     readonly property int labelLines: Math.max(1, num(table, "label_lines", 2))
     readonly property int labelMinFont: Math.max(1, num(table, "label_min_font_px", 9))
     readonly property int tooltipDelay: num(table, "tooltip_delay_ms", 450)
+    readonly property real hoverScale: Math.max(1, num(table, "hover_scale", 1.15))   // icon only, never the tile
+    readonly property int hoverMs: num(table, "hover_ms", 120)
+    readonly property int pinsSyncMs: num(table, "pins_sync_ms", 30000)
     readonly property int reorderIdleMs: num(table, "reorder_idle_ms", 8000)
 
     // ---- window previews ([desktop.dock.previews]) ------------------------------------------------------------------
@@ -47,6 +50,8 @@ Singleton {
     readonly property int previewHeight: num(previews, "height_px", 96)
     readonly property bool previewLive: bool(previews, "live", true)                // false: the last frame only
     readonly property int previewMax: num(previews, "max", 16)
+    readonly property int previewCardWidth: num(previews, "card_width_px", 300)     // hover preview card (DockPopup.qml)
+    readonly property int previewDismissMs: num(previews, "dismiss_ms", 220)
 
     // ---- nested on-screen keyboard ([desktop.dock.osk]) -------------------------------------------------------------
     readonly property var osk: sub("osk")
@@ -55,6 +60,12 @@ Singleton {
     readonly property int oskHeight: num(osk, "height_px", 220)
     readonly property bool oskOnExpand: oskEnabled && oskShow.split("+").indexOf("expanded") >= 0
     readonly property bool oskOnTouch: oskEnabled && oskShow.split("+").indexOf("touch") >= 0
+    // The dock keyboard over a focused text field (Sidebar.qml): opened automatically only with `auto` (and no typing keyboard).
+    readonly property bool oskAuto: oskEnabled && bool(osk, "auto", true)
+    readonly property var oskRepeat: {
+        const v = osk.nav_repeat_ms
+        return Array.isArray(v) && v.length === 2 && v.every(n => typeof n === "number" && n > 0) ? v : [450, 45]
+    }
 
     // ---- window portability targets ([desktop.dock.targets]) --------------------------------------------------------
     readonly property var targets: sub("targets")
@@ -63,6 +74,10 @@ Singleton {
 
     // The dock backend (tools/native/mios-gen/src/dock.rs); MIOS_DOCK_BACKEND points a test session at a candidate build.
     readonly property string backend: Quickshell.env("MIOS_DOCK_BACKEND") || "/usr/bin/mios-gen"
+
+    // The MiOS service on this machine, for the account's pins (DockLamp.qml); "" until its port is known.
+    property PortalData portal: PortalData {}
+    readonly property string serviceUrl: portal.baseUrl
 
     // ---- loading ----------------------------------------------------------------------------------------------------
     property string resolver: Quickshell.env("MIOS_TOML_GET") || "/usr/bin/mios-toml-get"

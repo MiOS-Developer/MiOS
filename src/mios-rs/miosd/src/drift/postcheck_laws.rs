@@ -1,5 +1,5 @@
 // AI-hint: Native Law 3 (BOUND-IMAGES) check shared by `miosd postcheck` and the drift gate; replaces the 99-postcheck.sh bash copy.
-// AI-related: automation/99-postcheck.sh, automation/98-drift-checks.sh, usr/share/mios/mios.toml [build.bake].firstboot_tokens
+// AI-related: automation/99-postcheck.sh, automation/98-drift-checks.sh, usr/share/mios/mios.toml
 
 use super::audit::{self, strings};
 use super::{Check, DriftCtx, Verdict};

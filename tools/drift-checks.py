@@ -63,6 +63,48 @@ def _tracked(root: str, *pathspec: str):
         sys.stderr.write("    %s\n" % exc)
         return None, 1
 
+def _walk_tree(start: str, **kw):
+    """Sanctioned filesystem-walk enumerator backed by mios_tracked.walk_tree."""
+    tools_dir = os.path.dirname(os.path.abspath(__file__))
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from mios_tracked import walk_tree
+    return walk_tree(start, **kw)
+
+def _walk_files(start: str, suffix=None, **kw):
+    """Yield `(filename, full_path)` from `_walk_tree(start, **kw)`, optionally filtered by suffix."""
+    for dp, files in _walk_tree(start, **kw):
+        for fn in files:
+            if suffix is None or fn.endswith(suffix):
+                yield fn, os.path.join(dp, fn)
+
+# Explicit enumeration contract (task_2434): check -> (mode, rationale).
+ENUMERATION_CONTRACT: dict[str, tuple[str, str]] = {
+    "check_legibility_ratchet": ("git-index", "Committed LOC ratchets must ignore untracked scratch files."),
+    "check_header_integrity": ("git-index", "Audits headers over the committed source corpus via git ls-files."),
+    "check_bound_image_store": ("git-index", "Audits tracked Quadlet/unit surface for bootc image-store scoping."),
+    "check_verb_backends": ("git-index", "Audits tracked verb scripts/backends against SSOT declarations."),
+    "check_usr_over_etc": ("git-index", "Audits tracked etc/ paths against usr/ defaults via _tracked()."),
+    "check_install_uninstall_symmetry": ("git-index", "Compares tracked installer/uninstaller surface via git ls-files."),
+    "check_hex_literal_leak": ("git-index", "Audits tracked files for hardcoded palette hex literals via _tracked()."),
+    "check_unwired_modules": ("filesystem-walk", "Walks agent-pipe/libexec/tools on disk for deployed trees and non-git fixtures."),
+    "check_structured": ("filesystem-walk", "Walks unit directories on disk so built images and non-git fixtures work."),
+    "check_no_bare_port_literals": ("filesystem-walk", "Walks execution trees on disk (pruning WALK_SKIP_DIRS) for images and fixtures."),
+    "check_container_ports": ("filesystem-walk", "Walks Quadlet directories on disk for staged Quadlets and probe fixtures."),
+    "check_cli_eval_safety": ("filesystem-walk", "Walks usr/libexec/mios on disk (pruning dotfiles and WALK_SKIP_DIRS) for deployed trees."),
+    "check_council_gate_ssot": ("filesystem-walk", "Walks usr/lib/mios/agent-pipe on disk for deployed/installed trees."),
+    "check_test_hermeticity": ("filesystem-walk", "Walks test directories on disk (pruning dotfiles and WALK_SKIP_DIRS) for staged probes."),
+    "check_containerfile_pinned_clones": ("filesystem-walk", "Walks root on disk for Containerfiles (pruning WALK_SKIP_DIRS and nested repos)."),
+    "check_secret_handling": ("filesystem-walk", "Walks root on disk for manifests (pruning WALK_SKIP_DIRS, root/, nested repos) for non-git fixtures."),
+    "check_adhoc_toml_parsers": ("filesystem-walk", "Walks root on disk for .ps1 scripts (pruning WALK_SKIP_DIRS and nested repos)."),
+    "check_no_adhoc_httpx_client": ("filesystem-walk", "Walks usr/lib/mios/agent-pipe on disk (pruning WALK_SKIP_DIRS) for deployed/fixture trees."),
+    "check_ps_port_fallback_ssot": ("filesystem-walk", "Walks root on disk for .ps1 scripts (pruning WALK_SKIP_DIRS and nested repos)."),
+    "check_ps_encoding_and_bom": ("filesystem-walk", "Walks root on disk for .ps1 scripts (pruning WALK_SKIP_DIRS and nested repos)."),
+    "check_unit_dependency_closure": ("filesystem-walk", "Walks systemd/Quadlet unit trees on disk so built/installed trees verify without .git."),
+    "check_doc_port_scheme": ("filesystem-walk", "Walks configured doc/source roots on disk (pruning WALK_SKIP_DIRS, skipping symlinks)."),
+    "check_portal_product": ("filesystem-walk", "Walks rendered portal product tree on disk (pruning WALK_SKIP_DIRS) for non-git fixtures."),
+}
+
 def _under(path: str, root: str) -> str:
     """Repo-relative when the path is inside root, else the path as given."""
     rel = os.path.relpath(path, root)
@@ -815,20 +857,12 @@ def check_unwired_modules() -> int:
         segs = path.replace("\\", "/").split("/")
         return "tests" in segs or "test" in segs
 
-    pipe_py = []
-    for dp, _dn, files in os.walk(pipe):
-        for f in files:
-            if f.endswith(".py") and not is_test(os.path.join(dp, f)):
-                pipe_py.append(os.path.join(dp, f))
+    pipe_py = [p for _f, p in _walk_files(pipe, ".py") if not is_test(p)]
     ref_py = list(pipe_py)
     for sub in ("usr/libexec/mios", "tools"):
         base = os.path.join(root, sub)
-        if not os.path.isdir(base):
-            continue
-        for dp, _dn, files in os.walk(base):
-            for f in files:
-                if f.endswith(".py") and not is_test(os.path.join(dp, f)):
-                    ref_py.append(os.path.join(dp, f))
+        if os.path.isdir(base):
+            ref_py.extend(p for _f, p in _walk_files(base, ".py") if not is_test(p))
 
     modules = sorted(f[:-3] for f in os.listdir(pipe)
                      if f.startswith("mios_") and f.endswith(".py")
@@ -1780,19 +1814,15 @@ def check_structured() -> int:
             base = os.path.join(root, ud)
             if not _scan(root, base):
                 continue
-            for dirpath, _dn, files in os.walk(base):
-                for fn in files:
-                    if not fn.endswith((".container", ".service")):
-                        continue
-                    try:
-                        txt = open(os.path.join(dirpath, fn), encoding="utf-8",
-                                   errors="ignore").read()
-                    except OSError:
-                        continue
-                    for m in re.findall(r":(\d{4,5})\b", txt):
-                        served.add(m)
-                    for m in re.findall(r"(?:--port[= ]|PublishPort[= ])(\d{4,5})", txt):
-                        served.add(m)
+            for fn, _fp in _walk_files(base, (".container", ".service")):
+                try:
+                    txt = open(_fp, encoding="utf-8", errors="ignore").read()
+                except OSError:
+                    continue
+                for m in re.findall(r":(\d{4,5})\b", txt):
+                    served.add(m)
+                for m in re.findall(r"(?:--port[= ]|PublishPort[= ])(\d{4,5})", txt):
+                    served.add(m)
         for name, cfg in nodes.items():
             if not isinstance(cfg, dict):
                 continue
@@ -2052,11 +2082,11 @@ def check_no_bare_port_literals() -> int:
                              % os.path.relpath(d, root).replace(os.sep, "/"))
         return 1
     for d in scan_dirs:
-        for r, ds, fs in os.walk(d):
+        for r, fs in _walk_tree(d):
             for f in fs:
                 if not f.endswith((".py", ".sh", ".ps1") + unit_exts) or "test_" in f:
                     continue
-                if f in ["Setup-MiOSLanPortProxy.ps1", "Heal-MiOSLocalhostForwarding.ps1", "mios-doctor", "net_segmentation.py", "selinux_policy.py", "model_matrix_alloc.py", "editor_config_gen.py", "fastfetch_gen.py", "gnome_extension.py", "status_bar.py"]:
+                if f in ["Setup-MiOSLanPortProxy.ps1", "Heal-MiOSLocalhostForwarding.ps1", "mios-doctor", "selinux_policy.py", "editor_config_gen.py", "fastfetch_gen.py", "gnome_extension.py", "status_bar.py"]:
                     continue
                 path = os.path.join(r, f)
                 try:
@@ -2768,36 +2798,32 @@ def check_container_ports() -> int:
         dir_path = os.path.join(root, qd)
         if not os.path.isdir(dir_path):
             continue
-        for dp, _dn, files in os.walk(dir_path):
-            for fn in sorted(files):
-                if not fn.endswith(".container"):
+        for fn, path in _walk_files(dir_path, ".container"):
+            try:
+                lines = open(path, encoding="utf-8", errors="ignore").read().splitlines()
+            except OSError as exc:
+                viol.append(f"{fn}: unreadable, so its ports were never compared: {exc}")
+                continue
+            subjects += 1
+            for idx, line in enumerate(lines, 1):
+                # systemd unit syntax: only a WHOLE line starting with # or ;
+                # is a comment. Stripping `#.*` also cut active values at a
+                # mid-line # (URL fragments, `$#`), hiding literals that run.
+                active = line.strip()
+                if not active or active.startswith(("#", ";")):
                     continue
-                path = os.path.join(dp, fn)
-                try:
-                    lines = open(path, encoding="utf-8", errors="ignore").read().splitlines()
-                except OSError as exc:
-                    viol.append(f"{fn}: unreadable, so its ports were never compared: {exc}")
-                    continue
-                subjects += 1
-                for idx, line in enumerate(lines, 1):
-                    # systemd unit syntax: only a WHOLE line starting with # or ;
-                    # is a comment. Stripping `#.*` also cut active values at a
-                    # mid-line # (URL fragments, `$#`), hiding literals that run.
-                    active = line.strip()
-                    if not active or active.startswith(("#", ";")):
+                for name, val, fallback, literal in patterns:
+                    cleaned = fallback.sub("", active)
+                    if not literal.search(cleaned):
                         continue
-                    for name, val, fallback, literal in patterns:
-                        cleaned = fallback.sub("", active)
-                        if not literal.search(cleaned):
-                            continue
-                        container_side = (f":{val}" in cleaned
-                                          or (f"={val}" in cleaned
-                                              and not cleaned.startswith("PublishPort=")))
-                        if val in internal and container_side:
-                            continue
-                        viol.append(f"{fn}:{idx}: manual port literal {val} for [ports].{name}; "
-                                    f"write ${{MIOS_PORTS_{name.upper()}:-{val}}} so the SSOT "
-                                    f"value reaches the unit: {active}")
+                    container_side = (f":{val}" in cleaned
+                                      or (f"={val}" in cleaned
+                                          and not cleaned.startswith("PublishPort=")))
+                    if val in internal and container_side:
+                        continue
+                    viol.append(f"{fn}:{idx}: manual port literal {val} for [ports].{name}; "
+                                f"write ${{MIOS_PORTS_{name.upper()}:-{val}}} so the SSOT "
+                                f"value reaches the unit: {active}")
 
     if subjects == 0:
         print("no Quadlet .container file was read under " + ", ".join(quadlet_dirs)
@@ -2996,35 +3022,29 @@ def check_cli_eval_safety() -> int:
     attested = re.compile(r"^#\s*TD-1:\s*eval-safe,\s*input=.+,\s*not agent-controlled")
 
     scanned = 0
-    for dirpath, dirnames, filenames in os.walk(dir_to_scan):
-        dirnames[:] = [d for d in dirnames
-                       if not d.startswith(".") and d not in ("__pycache__", "node_modules")]
-        for fn in filenames:
-            path = os.path.join(dirpath, fn)
-            if not os.path.isfile(path) or fn.endswith((".py", ".pyc", ".json", ".generated")):
-                continue
-            try:
-                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                    first_line = fh.readline()
-                    if not ("bash" in first_line or "sh" in first_line):
-                        continue
-                    fh.seek(0)
-                    lines = fh.readlines()
-            except OSError:
-                continue
-
-            scanned += 1
-            rel = os.path.relpath(path, dir_to_scan).replace(os.sep, "/")
-            for idx, line in enumerate(lines):
-                stripped = line.strip()
-                if stripped.startswith("#"):
+    for fn, path in _walk_files(dir_to_scan, skip_dotfiles=True):
+        if not os.path.isfile(path) or fn.endswith((".py", ".pyc", ".json", ".generated")):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                first_line = fh.readline()
+                if not ("bash" in first_line or "sh" in first_line):
                     continue
-
-                code_part = line.split("#")[0].strip()
-                if re.search(r'\beval\b', code_part):
-                    if idx > 0 and attested.match(lines[idx - 1].strip()):
-                        continue
-                    viol.append(f"{rel}:{idx+1} has eval: {line.strip()}")
+                fh.seek(0)
+                lines = fh.readlines()
+        except OSError:
+            continue
+        scanned += 1
+        rel = os.path.relpath(path, dir_to_scan).replace(os.sep, "/")
+        for idx, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            code_part = line.split("#")[0].strip()
+            if re.search(r'\beval\b', code_part):
+                if idx > 0 and attested.match(lines[idx - 1].strip()):
+                    continue
+                viol.append(f"{rel}:{idx+1} has eval: {line.strip()}")
 
     if scanned < 20:
         print("only %d shell verb backend(s) read under usr/libexec/mios -- the "
@@ -3042,25 +3062,21 @@ def check_cli_eval_safety() -> int:
 
     # TD-2: ban os.system() across all scripts in usr/libexec/mios
     os_sys_viol = []
-    for dirpath, dirnames, filenames in os.walk(dir_to_scan):
-        dirnames[:] = [d for d in dirnames
-                       if not d.startswith(".") and d not in ("__pycache__", "node_modules")]
-        for fn in filenames:
-            path = os.path.join(dirpath, fn)
-            if not os.path.isfile(path) or fn.startswith("test_") or fn.endswith((".pyc", ".json", ".generated", ".png", ".jpg")):
-                continue
-            try:
-                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                    for idx, line in enumerate(fh, 1):
-                        stripped = line.strip()
-                        if stripped.startswith("#"):
-                            continue
-                        code_part = line.split("#")[0].strip()
-                        if re.search(r'\bos\.system\s*\(', code_part):
-                            rel = os.path.relpath(path, dir_to_scan).replace(os.sep, "/")
-                            os_sys_viol.append(f"{rel}:{idx} has os.system: {line.strip()}")
-            except OSError:
-                continue
+    for fn, path in _walk_files(dir_to_scan, skip_dotfiles=True):
+        if not os.path.isfile(path) or fn.startswith("test_") or fn.endswith((".pyc", ".json", ".generated", ".png", ".jpg")):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                for idx, line in enumerate(fh, 1):
+                    stripped = line.strip()
+                    if stripped.startswith("#"):
+                        continue
+                    code_part = line.split("#")[0].strip()
+                    if re.search(r'\bos\.system\s*\(', code_part):
+                        rel = os.path.relpath(path, dir_to_scan).replace(os.sep, "/")
+                        os_sys_viol.append(f"{rel}:{idx} has os.system: {line.strip()}")
+        except OSError:
+            continue
 
     if os_sys_viol:
         for v in os_sys_viol:
@@ -3327,14 +3343,12 @@ def check_council_gate_ssot() -> int:
         search_dir = root
 
     code = ""
-    for r, ds, fs in os.walk(search_dir):
-        for f in fs:
-            if f.endswith(".py"):
-                try:
-                    with open(os.path.join(r, f), "r", encoding="utf-8", errors="ignore") as fh:
-                        code += fh.read() + "\n"
-                except OSError:
-                    pass
+    for _f, _p in _walk_files(search_dir, ".py"):
+        try:
+            with open(_p, "r", encoding="utf-8", errors="ignore") as fh:
+                code += fh.read() + "\n"
+        except OSError:
+            pass
 
     council_keys = ["diversity_gate", "diversity_threshold", "aggregator_bypass", "aggregator_bypass_threshold"]
     missing = []
@@ -3453,9 +3467,7 @@ def check_test_hermeticity() -> int:
     # os.listdir reached only the top level, so a suite in a tests/ subdirectory
     # was never read -- agent-pipe keeps two of its own down there.
     for d in _scan(root, *search_dirs):
-        for dirpath, dirnames, filenames in os.walk(d):
-            dirnames[:] = [x for x in dirnames
-                           if not x.startswith(".") and x not in ("__pycache__", "node_modules")]
+        for dirpath, filenames in _walk_tree(d, skip_dotfiles=True):
             for f in filenames:
                 if (f.startswith("test_") or f.startswith("test-") or f.endswith("_test.py")) and f.endswith(".py"):
                     path = os.path.join(dirpath, f)
@@ -3491,21 +3503,19 @@ def check_containerfile_pinned_clones() -> int:
     unpinned = []
     read = 0
 
-    for r, ds, fs in os.walk(root):
-        ds[:] = [d for d in ds if d not in (".git", ".worktrees", ".devloop", "target", "node_modules", ".venv")]
-        for f in fs:
-            if "Containerfile" in f:
-                path = os.path.join(r, f)
-                try:
-                    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                        for idx, line in enumerate(fh, 1):
-                            if "git clone" in line and not line.strip().startswith("#"):
-                                if "--branch" not in line and "--tag" not in line and "-b " not in line and "@" not in line:
-                                    rel = os.path.relpath(path, root).replace("\\", "/")
-                                    unpinned.append(f"{rel}:{idx} -> {line.strip()}")
-                    read += 1
-                except OSError:
-                    pass
+    for f, path in _walk_files(root):
+        if "Containerfile" not in f:
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                for idx, line in enumerate(fh, 1):
+                    if "git clone" in line and not line.strip().startswith("#"):
+                        if "--branch" not in line and "--tag" not in line and "-b " not in line and "@" not in line:
+                            rel = os.path.relpath(path, root).replace("\\", "/")
+                            unpinned.append(f"{rel}:{idx} -> {line.strip()}")
+            read += 1
+        except OSError:
+            pass
 
     if read < 5:
         sys.stderr.write("    only %d Containerfile(s) read -- the corpus is wrong, so "
@@ -4439,12 +4449,7 @@ def check_secret_handling() -> int:
                 pending.extend(node.values())
         return findings
 
-    for dirpath, dirnames, filenames in os.walk(root):
-        # `.git` below root marks a nested checkout: another repo's source.
-        if dirpath != root and (".git" in dirnames or ".git" in filenames):
-            dirnames[:] = []
-            continue
-        dirnames[:] = [d for d in dirnames if d not in (".git", ".worktrees", "__pycache__", ".cargo", ".rustup", "target", "node_modules", ".venv", ".agents", ".tmp.driveupload", "root")]
+    for dirpath, filenames in _walk_tree(root, extra_skip=("root",)):
         for f in filenames:
             if f.endswith((".png", ".jpg", ".tar", ".zip", ".exe", ".pyc", ".iso", ".qcow2", ".vhdx", ".so", ".rlib", ".rmeta", ".dylib", ".dll", ".a", ".whl")):
                 continue
@@ -4503,20 +4508,17 @@ def check_adhoc_toml_parsers() -> int:
         re.compile(r"-match\s+'\^\\\[\(\.\+\)\\\]'"),
     ]
     viol = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", ".worktrees", ".devloop", "target", "node_modules", ".venv")]
-        for fn in sorted(filenames):
-            if not fn.endswith(".ps1") or fn in EXEMPT:
-                continue
-            p = os.path.join(dirpath, fn)
-            try:
-                with open(p, encoding="utf-8", errors="replace") as fh:
-                    src = fh.read()
-            except OSError:
-                continue
-            if any(pat.search(src) for pat in PATTERNS):
-                rel = os.path.relpath(p, root).replace(os.sep, "/")
-                viol.append(rel + " regex-parses mios.toml itself; call Get-MiosSsotValue from installation/mios-common.ps1 instead")
+    for fn, p in _walk_files(root, ".ps1"):
+        if fn in EXEMPT:
+            continue
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                src = fh.read()
+        except OSError:
+            continue
+        if any(pat.search(src) for pat in PATTERNS):
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            viol.append(rel + " regex-parses mios.toml itself; call Get-MiosSsotValue from installation/mios-common.ps1 instead")
     if viol:
         print("\n".join(viol))
         return 1
@@ -4534,21 +4536,18 @@ def check_no_adhoc_httpx_client() -> int:
     pat = re.compile(r"\bhttpx\.AsyncClient\(")
     base = os.path.join(root, "usr/lib/mios/agent-pipe")
     viol = []
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-        for fn in sorted(filenames):
-            if not fn.endswith(".py") or fn.startswith("test_"):
-                continue
-            p = os.path.join(dirpath, fn)
-            rel = os.path.relpath(p, root).replace(os.sep, "/")
-            if rel in factories:
-                continue
-            with open(p, encoding="utf-8", errors="replace") as fh:
-                n = sum(1 for ln in fh if pat.search(ln) and not ln.lstrip().startswith("#"))
-            if n > int(ceilings.get(rel, 0)):
-                viol.append("%s opens %d ad-hoc httpx.AsyncClient( (ceiling %d); route it through "
-                            "mios_pipe.kernel.outbound.post_json / _get_client()"
-                            % (rel, n, int(ceilings.get(rel, 0))))
+    for fn, p in _walk_files(base, ".py"):
+        if fn.startswith("test_"):
+            continue
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        if rel in factories:
+            continue
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            n = sum(1 for ln in fh if pat.search(ln) and not ln.lstrip().startswith("#"))
+        if n > int(ceilings.get(rel, 0)):
+            viol.append("%s opens %d ad-hoc httpx.AsyncClient( (ceiling %d); route it through "
+                        "mios_pipe.kernel.outbound.post_json / _get_client()"
+                        % (rel, n, int(ceilings.get(rel, 0))))
     if viol:
         print("\n".join(viol))
         return 1
@@ -4671,25 +4670,20 @@ def check_ps_port_fallback_ssot() -> int:
     ENTRY = re.compile(r"Key\s*=\s*'([a-z0-9_]+)'\s*;\s*Default\s*=\s*(\d+)")
 
     viol = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", ".worktrees", ".devloop", "target", "node_modules", ".venv")]
-        for fn in sorted(filenames):
-            if not fn.endswith(".ps1"):
-                continue
-            p = os.path.join(dirpath, fn)
-            try:
-                with open(p, encoding="utf-8", errors="replace") as fh:
-                    src = fh.read()
-            except OSError:
-                continue
-            rel = os.path.relpath(p, root).replace(os.sep, "/")
-            for pat in (CALL, ENTRY):
-                for key, literal in pat.findall(src):
-                    want = ports.get(key)
-                    if want is None:
-                        viol.append("%s falls back on port key %r which does not exist in mios.toml [ports]" % (rel, key))
-                    elif int(literal) != int(want):
-                        viol.append("%s fallback %s=%s drifted from mios.toml [ports].%s=%s" % (rel, key, literal, key, want))
+    for fn, p in _walk_files(root, ".ps1"):
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                src = fh.read()
+        except OSError:
+            continue
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        for pat in (CALL, ENTRY):
+            for key, literal in pat.findall(src):
+                want = ports.get(key)
+                if want is None:
+                    viol.append("%s falls back on port key %r which does not exist in mios.toml [ports]" % (rel, key))
+                elif int(literal) != int(want):
+                    viol.append("%s fallback %s=%s drifted from mios.toml [ports].%s=%s" % (rel, key, literal, key, want))
     if viol:
         print("\n".join(viol))
         return 1
@@ -4700,29 +4694,24 @@ def check_ps_encoding_and_bom() -> int:
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     BOM = b"\xef\xbb\xbf"
     viol = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", ".worktrees", ".devloop", "target", "node_modules", ".venv")]
-        for fn in sorted(filenames):
-            if not fn.endswith(".ps1"):
-                continue
-            p = os.path.join(dirpath, fn)
-            try:
-                with open(p, "rb") as fh:
-                    data = fh.read()
-            except OSError:
-                continue
-            rel = os.path.relpath(p, root).replace(os.sep, "/")
-            has_bom = data.startswith(BOM)
-            body = data[len(BOM):] if has_bom else data
-            non_ascii = any(b > 0x7F for b in body)
-            # Web fetches hand Invoke-Expression a string; a preserved BOM becomes a token before param().
-            entry = any(b"| iex" in ln and ("/" + fn).encode() in ln for ln in body.splitlines()[:40])
-            if entry and (has_bom or non_ascii):
-                viol.append(rel + " is an irm|iex entry point: it must be pure ASCII with no BOM (the fetched string must begin with PowerShell source)")
-            elif non_ascii and not has_bom:
-                viol.append(rel + " holds non-ASCII but has no UTF-8 BOM; Windows PowerShell 5.1 will read it as ANSI")
-            elif has_bom and not non_ascii:
-                viol.append(rel + " is pure ASCII yet carries a UTF-8 BOM; drop it")
+    for fn, p in _walk_files(root, ".ps1"):
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        has_bom = data.startswith(BOM)
+        body = data[len(BOM):] if has_bom else data
+        non_ascii = any(b > 0x7F for b in body)
+        # Web fetches hand Invoke-Expression a string; a preserved BOM becomes a token before param().
+        entry = any(b"| iex" in ln and ("/" + fn).encode() in ln for ln in body.splitlines()[:40])
+        if entry and (has_bom or non_ascii):
+            viol.append(rel + " is an irm|iex entry point: it must be pure ASCII with no BOM (the fetched string must begin with PowerShell source)")
+        elif non_ascii and not has_bom:
+            viol.append(rel + " holds non-ASCII but has no UTF-8 BOM; Windows PowerShell 5.1 will read it as ANSI")
+        elif has_bom and not non_ascii:
+            viol.append(rel + " is pure ASCII yet carries a UTF-8 BOM; drop it")
     if viol:
         print("\n".join(viol))
         return 1
@@ -4876,6 +4865,21 @@ def check_unit_security() -> int:
         return 1
     return 0
 
+def _upstream_units(root: str) -> set:
+    """Units a package or systemd ships, not this tree: the one list both unit checkers read.
+
+    [units."<name>"].external = true marks an upstream unit whose enablement MiOS decides;
+    [drift.units_verify].external_units names the upstream units MiOS units only order against.
+    """
+    import os, tomllib
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        doc = tomllib.load(fh)
+    names = set(doc.get("drift", {}).get("units_verify", {}).get("external_units", []))
+    for name, unit in doc.get("units", {}).items():
+        if isinstance(unit, dict) and unit.get("external") is True:
+            names.add(name)
+    return names
+
 def check_preset_roster_complete() -> int:
     import os, sys
 
@@ -4915,35 +4919,7 @@ def check_preset_roster_complete() -> int:
                     violations.append(f"Undeclared Quadlet unit: {unit_name} (from {f}) has no enable/disable decision in {os.path.relpath(preset_path, root).replace(os.sep, '/')}")
 
     # Axis 1: every enable/disable target in preset must resolve to a real unit or known upstream unit
-    known_upstream = {
-        "chronyd.service", "sshd.service", "NetworkManager.service", "auditd.service",
-        # rasdaemon (packages.utils) records machine-check and EDAC events.
-        "rasdaemon.service",
-        "nftables.service", "redis.service", "usbguard.service", "crowdsec.service",
-        "crowdsec-firewall-bouncer.service", "fapolicyd.service", "firewalld.service",
-        "cockpit.socket", "libvirtd.service", "libvirtd.socket", "libvirtd-ro.socket",
-        "libvirtd-admin.socket", "virtnetworkd.service", "virtnetworkd.socket",
-        "virtnodedevd.service", "virtnodedevd.socket", "virtnwfilterd.socket",
-        "virtproxyd.socket", "virtqemud.service", "virtqemud.socket",
-        "virtsecretd.socket", "virtstoraged.service", "virtstoraged.socket",
-        "libvirt-guests.service", "gdm.service", "k3s.service", "k3s-agent.service",
-        "corosync.service", "pacemaker.service", "ceph-mon@.service", "ceph-osd@.service",
-        "tailscaled.service", "smb.service", "nmb.service", "nfs-server.service",
-        "rpcbind.service", "osbuild-composer.service", "osbuild-worker@1.service",
-        "multipathd.service", "cloud-init.service", "cloud-init-local.service",
-        "cloud-config.service", "cloud-final.service", "qemu-guest-agent.service",
-        "bootc-fetch-apply-updates.timer", "rpm-ostreed-automatic.timer",
-        "systemd-remount-fs.service", "waydroid-container.service", "podman.socket",
-        "podman-auto-update.timer", "user@1000.service", "atd.service", "crond.service",
-        "avahi-daemon.service", "bootloader-update.service", "gnome-remote-desktop.service",
-        "greenboot-grub2-set-counter.service", "greenboot-grub2-set-success.service",
-        "greenboot-healthcheck.service", "greenboot-rpm-ostree-grub2-check-fallback.service",
-        "greenboot-status.service", "nut-server.service", "nut-monitor.service",
-        "nvidia-cdi-refresh.path", "nvidia-cdi-refresh.service", "nvidia-persistenced.service",
-        "pmcd.service", "pmlogger.service", "pmproxy.service", "redboot-auto-reboot.service",
-        "systemd-confext.service", "systemd-resolved.service", "systemd-sysext.service",
-        "uupd.timer"
-    }
+    known_upstream = _upstream_units(root)
 
     for unit, action in sorted(decisions.items()):
         unit_path = os.path.join(systemd_dir, unit)
@@ -4991,35 +4967,21 @@ def check_unit_dependency_closure() -> int:
                 base = f[:-6]
                 known_units.add(f'{base}-image.service')
 
-    well_known = {
-        'multi-user.target', 'network-online.target', 'network.target', 'default.target',
-        'sockets.target', 'timers.target', 'syslog.target', 'local-fs.target', 'remote-fs.target',
-        'basic.target', 'graphical.target', 'rescue.target', 'emergency.target', 'shutdown.target',
-        'reboot.target', 'poweroff.target', 'podman.socket', 'podman.service', 'dbus.service',
-        'dbus.socket', 'docker.service', 'docker.socket', 'containerd.service', 'systemd-journald.service',
-        'systemd-resolved.service', 'systemd-networkd.service', 'time-sync.target', 'network-pre.target',
-        'tailscaled.service', 'avahi-daemon.service', 'chronyd.service', 'firewalld.service',
-        'nftables.service', 'sshd.service', 'sshd.socket', 'gdm.service', 'console-login-helper-messages.service',
-        'nvidia-cdi-refresh.service', 'podman-restart.service', 'hermes-agent.service',
-        'display-manager.service', 'akmods.service', 'pcsd.service', 'corosync.service',
-        'pacemaker.service', 'k3s-agent.service', 'cryptsetup.target', 'redis.service',
-        'sysinit.target', 'greenboot-healthcheck.service', 'ostree-remount.service',
-        'ostree-prepare-root.service', 'waydroid-container.service', 'wslg-x11.service',
-        'wslg-wayland.service', 'ceph.target', 'slices.target', 'graphical-session.target',
-        # Fedora greetd owns greetd.service; preserve greeter ordering without
-        # treating arbitrary display-manager service names as external units.
-        'greetd.service',
-        # Fedora systemd owns getty-pre.target and modprobe@.service. Only the
-        # cdc_acm instance used by ventulusd is registered, not every modprobe name.
-        'getty-pre.target', 'modprobe@cdc_acm.service',
-        # systemd's own swap.target orders after every swap device;
-        # rasdaemon.service ships with the rasdaemon package (packages.utils).
-        'swap.target', 'rasdaemon.service',
-    }
-    known_units.update(well_known)
+    known_units.update(_upstream_units(root))
+
+    def template_of(u):
+        # name@instance.suffix and name@%i.suffix are instances of the template name@.suffix.
+        name, at, rest = u.partition('@')
+        if not at or '.' not in rest: return None
+        return f"{name}@.{rest.rsplit('.', 1)[1]}"
+
+    tree_templates = {u for u in os.listdir(systemd_dir) if '@.' in u} if os.path.isdir(systemd_dir) else set()
 
     def is_valid_unit(u):
         if u in known_units: return True
+        # Only a template this tree ships resolves its instances; an upstream
+        # instance is registered by its exact name.
+        if template_of(u) in tree_templates: return True
         if u.endswith(('.mount', '.slice', '.swap')): return True
         if u.startswith(('systemd-', 'libvirtd', 'virt', 'cockpit', 'k3s-')): return True
         return False
@@ -5027,23 +4989,21 @@ def check_unit_dependency_closure() -> int:
     viol = []
     dirs_to_check = [systemd_dir, quadlet_dir]
     for d in _scan(root, *dirs_to_check):
-        for root_dir, _, files in os.walk(d):
-            for f in files:
-                fp = os.path.join(root_dir, f)
-                try:
-                    with open(fp, encoding='utf-8', errors='replace') as fh:
-                        for line in fh:
-                            line = line.strip()
-                            if line.startswith(('#', ';')): continue
-                            for key in ('After=', 'Wants=', 'Requires=', 'Before=', 'BindsTo=', 'Requisite='):
-                                if line.startswith(key):
-                                    val = line[len(key):].strip()
-                                    for token in val.split():
-                                        token = token.strip()
-                                        if token and not token.startswith('$') and not is_valid_unit(token):
-                                            rel = os.path.relpath(fp, root).replace(os.sep, '/')
-                                            viol.append(f"{rel}: dangling reference {key}{token}")
-                except Exception: pass
+        for _f, fp in _walk_files(d):
+            try:
+                with open(fp, encoding='utf-8', errors='replace') as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if line.startswith(('#', ';')): continue
+                        for key in ('After=', 'Wants=', 'Requires=', 'Before=', 'BindsTo=', 'Requisite='):
+                            if line.startswith(key):
+                                val = line[len(key):].strip()
+                                for token in val.split():
+                                    token = token.strip()
+                                    if token and not token.startswith('$') and not is_valid_unit(token):
+                                        rel = os.path.relpath(fp, root).replace(os.sep, '/')
+                                        viol.append(f"{rel}: dangling reference {key}{token}")
+            except Exception: pass
 
     if viol:
         print('\n'.join(viol))
@@ -5303,8 +5263,7 @@ def check_doc_port_scheme() -> int:
             continue
         def walk_error(exc):
             viol.append(f"check_doc_port_scheme: cannot scan {c_dir}: {exc}")
-        for dp, dirs, files in os.walk(full_c, onerror=walk_error):
-            dirs[:] = [d for d in dirs if d not in {"__pycache__", ".git"}]
+        for dp, files in _walk_tree(full_c, onerror=walk_error):
             for fname in files:
                 full_path = os.path.join(dp, fname)
                 # An alias is path metadata, not a second source file. Never
@@ -5657,7 +5616,7 @@ def check_portal_product() -> int:
         viol.append(f"{tree_rel}/ is missing -- render it (mios-dotfiles-render render portal-...)")
     else:
         seen = set()
-        for d, _ds, fs in os.walk(tree):
+        for d, fs in _walk_tree(tree):
             for f in fs:
                 rel = os.path.relpath(os.path.join(d, f), root).replace(os.sep, "/")
                 seen.add(rel)

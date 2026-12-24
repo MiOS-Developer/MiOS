@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "usr/lib/mios"))
-from mios_agent_tui import monitor_services, service_strip, AgentView, InventoryDetails, SystemSummary, clean, peer_name, sync_rows
+from mios_agent_tui import monitor_services, service_strip, AgentView, InventoryDetails, SystemSummary, clean, peer_name, sync_rows, workspace_labels
 from textual.app import App
 from textual.events import MouseScrollDown
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent
@@ -443,6 +443,47 @@ class TestAgentTui(unittest.IsolatedAsyncioTestCase):
                 await pilot.press(*(["down"] * len(CLIENTS)), "enter")
                 await pilot.pause()
             self.assertEqual(app.return_value, "aider", "last client stays reachable in the short viewport")
+
+    async def test_native_peer_mail_receipts_render_only_as_compact_secondary_detail(self):
+        data = copy.deepcopy(SNAPSHOT)
+        data["agents"] = [{"agent_id": "worker-native", "label": "Native registration",
+                           "online": True, "pending": 1}]
+        app = self.app(mode="agents", observer=lambda: copy.deepcopy(data))
+        async with app.run_test(size=(35, 19)) as pilot:
+            await pilot.pause()
+            view = app.query_one(AgentView)
+            view.set_scope("agents")
+            with tempfile.TemporaryDirectory() as root:
+                launch = "a" * 64
+                path = Path(root) / "worker-launches" / (launch + ".json")
+                path.parent.mkdir()
+                for status, expected in (
+                    (None, None),
+                    ("submitted", "Peer mail: turn submitted"),
+                    ("terminal_unacked", "Peer mail: still unacked"),
+                    ("terminal_not_in_queue", "Peer mail: no longer queued"),
+                    ("arbitrary unsafe text", None),
+                    (["terminal_unacked"], None),
+                ):
+                    with self.subTest(status=status):
+                        receipt = dict(launch_id=launch, pane="%9", worker_id="worker-native",
+                                       task_id="T-1", state="cli_started", headless_status="waiting")
+                        if status is not None:
+                            receipt["peer_wake_status"] = status
+                        path.write_text(json.dumps(receipt), encoding="utf-8")
+                        with patch("mios_agent_tui.subprocess.run", return_value=SimpleNamespace(
+                                stdout=f"%9\t{launch}\t\tExisting task title\n")):
+                            view.worker_labels = workspace_labels(root)
+                        view.render_snapshot(copy.deepcopy(data))
+                        item = next(r for r in view.inventory.values() if r["cells"][0] == "Existing task title")
+                        self.assertEqual(item["cells"], ("Existing task title", "Online", "Agent"))
+                        self.assertEqual(item["work"], "waiting")
+                        self.assertNotIn("arbitrary unsafe text", item["detail"])
+                        if expected:
+                            self.assertTrue(item["detail"].startswith(expected))
+                            self.assertIn(expected, str(app.query_one("#agent-detail", Static).render()))
+                        else:
+                            self.assertNotIn("Peer mail:", item["detail"])
 
     async def test_poll_preserves_cursor_and_failure_is_visible(self):
         app = self.app(mode="agents")

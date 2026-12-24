@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AI-hint: Regenerates the /etc/mios/theme/ bridge (theme.json + mios-theme.css)
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml, tools/native/mios-gen/src/global_bindings.rs (keymap-overlay: the Super+Escape rows)
+# AI-hint: Legacy theme refresh helper; miosd dotfiles is authoritative for system dotfiles, with [migration].use_rust_projector/[migration].rust_surfaces selecting Rust projection. This helper still refreshes the /etc/mios/theme/ bridge.
+# AI-related: /usr/libexec/mios/miosd dotfiles, usr/share/mios/mios.toml, usr/share/mios/quickshell/Theme.qml, tools/native/mios-gen/src/global_bindings.rs (keymap-overlay: the Super+Escape rows)
 set -euo pipefail
 
 # Layer overrides (MIOS_VENDOR_TOML / MIOS_HOST_TOML / MIOS_USER_TOML) pass through to the engine untouched.

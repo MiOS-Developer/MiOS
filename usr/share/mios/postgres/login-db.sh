@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Runs the login database in its container: one machine is in charge, the others hold a copy. Below three voting machines it decides at every start which one this is, and steps back when another machine took over; with three it hands the same data to Patroni, which then decides through the vote (mios-login-vote).
-# AI-related: usr/libexec/mios/db/mios-login-db.py, usr/share/mios/mios.toml [shared_login], usr/share/containers/systemd/mios-login-db.container, tests/test-login-db.py, tests/test-login-db-patroni.py
+# AI-related: usr/libexec/mios/db/mios-login-db.py, usr/share/mios/mios.toml, tests/test-login-db.py, tests/test-login-db-patroni.py
 # usage: login-db.sh [start | status | takeover | password <name>]      the last one reads the hash of a new password
 # Two machines cannot outvote each other, so a copy takes over only by command. `server/first.sql` (the first people) makes a
 # new, empty database; without it none is ever made, so a machine that lost its disk cannot start a second one.

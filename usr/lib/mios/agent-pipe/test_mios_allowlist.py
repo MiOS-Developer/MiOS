@@ -30,7 +30,7 @@ for malformed in (
 _SOURCE = _SERVER.read_text(encoding="utf-8")
 assert '(_toml_section("security") or {}).get("allowlist_hosts")' in _SOURCE, \
     "default allowlist reads the shared layered security TOML section"
-assert 'os.environ.get("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()' in _SOURCE, \
+assert 'env_str("MIOS_SECURITY_ALLOWLIST_HOSTS", "").strip()' in _SOURCE, \
     "nonempty environment override remains supported"
 assert "_ALLOWLIST_HOSTS = set(_DEFAULT_ALLOWLIST_HOSTS)" in _SOURCE, \
     "firewall receives only the validated allowlist"

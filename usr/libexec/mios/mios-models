@@ -118,9 +118,9 @@ def do_sync():
     if os.name == 'nt':
         fb = pathlib.Path("C:/MiOS/usr/libexec/mios/mios-models-firstboot")
     
-    sentinel = pathlib.Path("/var/lib/mios/.models-firstboot-done")
+    sentinel = pathlib.Path("/var/lib/mios/.models-firstboot-done-v2")
     if os.name == 'nt':
-        sentinel = pathlib.Path("C:/var/lib/mios/.models-firstboot-done")
+        sentinel = pathlib.Path("C:/var/lib/mios/.models-firstboot-done-v2")
     
     was_present = sentinel.exists()
     if was_present:

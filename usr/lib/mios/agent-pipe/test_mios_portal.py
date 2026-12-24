@@ -1468,6 +1468,117 @@ def test_a_wide_bind_refuses_every_other_machine():
                       (got, reached[-1] if got[1] else None))
 
 
+def test_the_ide_opens_only_for_a_signed_in_administrator():
+    """[ports].code_server: code-server has no login of its own, so the Portal's sign-in is the only way to it, for
+    pages and websockets, and never through a caller key, a tailnet identity or another service's page."""
+    import os
+    import socket as _socket
+    import tempfile
+    import threading
+    import time
+    from unittest import mock
+    import uvicorn
+    from mios_pipe import auth
+    from mios_pipe.routing import portal_person
+
+    seen = []
+
+    async def ide(scope, receive, send):
+        if scope["type"] == "lifespan":
+            return
+        seen.append((scope["path"], dict(scope["headers"])))
+        if scope["type"] == "websocket":
+            await receive()
+            await send({"type": "websocket.accept"})
+            got = await receive()
+            return await send({"type": "websocket.send", "text": "ide:" + (got.get("text") or "")})
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"the IDE"})
+
+    reached = []
+
+    async def portal_app(scope, _receive, send):
+        reached.append(scope["path"])
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"the Portal"})
+
+    with _LiveAgentPipe() as pipe, tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "code-server.sock")
+        listener = _socket.socket(_socket.AF_UNIX)
+        listener.bind(path)
+        listener.listen(16)
+        server = uvicorn.Server(uvicorn.Config(ide, log_level="error", lifespan="off"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        while not server.started:
+            time.sleep(0.02)
+        gate = auth.TailnetSignIn(portal_app, local_port=8700, tailnet=["100.64.0.0/10"],
+                                  doors={8900: portal_person.Forward(path, "the IDE")})
+
+        def ask(page, port=8900, ws=False, door=None, host="code-server.tail0000.ts.net", **headers):
+            """(status or websocket answer, body, Location)."""
+            sent, asked = [], []
+            headers = {"Host": host, "X_Forwarded_Proto": "https", "X_Forwarded_For": "100.64.0.9", **headers}
+            scope = {"type": "websocket" if ws else "http", "scheme": "ws" if ws else "http", "method": "GET", "path": page,
+                     "raw_path": page.encode(), "query_string": b"", "root_path": "", "http_version": "1.1",
+                     "server": ("127.0.0.1", port), "client": ("127.0.0.1", 40000),
+                     "headers": [(k.lower().replace("_", "-").encode(), v.encode()) for k, v in headers.items()]}
+
+            async def receive():
+                if ws and len(asked) == 2:
+                    await asyncio.Event().wait()
+                asked.append(1)
+                if ws:
+                    return {"type": "websocket.connect"} if len(asked) == 1 else {"type": "websocket.receive", "text": "hello"}
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                sent.append(message)
+            asyncio.run(asyncio.wait_for((door or gate)(scope, receive, send), 20))
+            first = sent[0] if sent else {}
+            body = b"".join(m.get("body") or (m.get("text") or "").encode() for m in sent[1:])
+            return (first.get("status") or first.get("code") or first.get("type"), body,
+                    dict(first.get("headers") or ()).get(b"location", b""))
+
+        page = {"Accept": "text/html"}
+        check("a browser without a sign-in is sent to the login page", ask("/", **page)[::2] == (303, b"/login"), ask("/", **page))
+        check("a program without a sign-in is refused", ask("/healthz")[0] == 401)
+        check("a websocket without a sign-in is closed", ask("/stable-x", ws=True)[0] == 1008)
+        check("the login page on the IDE's address is the Portal's", ask("/login", **page)[1] == b"the Portal")
+        check("nobody reached the IDE without a sign-in", seen == [], seen)
+        cookie = pipe.sign_in()
+        check("an administrator's page comes from the IDE", ask("/", Cookie=cookie, **page)[:2] == (200, b"the IDE"))
+        check("the IDE never sees the login token", cookie.partition("=")[2].encode() not in b"".join(seen[-1][1].values()), seen[-1])
+        got = ask("/stable-x", ws=True, Cookie=cookie, Origin="https://code-server.tail0000.ts.net")
+        check("an administrator's websocket reaches the IDE", got[:2] == ("websocket.accept", b"ide:hello"), got)
+        before = len(seen)
+        check("another page of the tailnet cannot use the session",
+              ask("/stable-x", ws=True, Cookie=cookie, Origin="https://evil.tail0000.ts.net")[0] == 1008
+              and ask("/", Cookie=cookie, Origin="https://evil.tail0000.ts.net")[0] == 401)
+        check("nothing is served to the internet", ask("/", Cookie=cookie, Tailscale_Funnel_Request="?1")[0] == 403)
+        with _FakeTailscaled() as tailscaled, _offbox_security(tailscaled), \
+                mock.patch.object(auth.TailnetSignIn, "_proof", side_effect=AssertionError("asked for a proof")):
+            check("a caller key or a tailnet identity opens no IDE", ask("/", Authorization="Bearer planted-caller-key")[0] == 401)
+
+        async def person(_conn):
+            return {"username": "guest", "uid": 2001, "is_admin": False, "meta": {"services": ["portal"]}, "id": "x"}
+        with mock.patch.object(auth, "_signed_in", person), \
+                mock.patch.object(portal_person, "forward_for", side_effect=AssertionError("their own Portal")):
+            check("a person who is not an administrator is refused", ask("/", **page)[0] == 403 and ask("/x")[0] == 403
+                  and ask("/stable-x", ws=True)[0] == 1008)
+        check("the refusals never reached the IDE", len(seen) == before, seen[before:])
+        n = len(reached)
+        check("the Portal's service worker does not take the IDE's address", ask("/sw.js")[0] == 401 and len(reached) == n)
+        check("another port still serves the Portal", ask("/", port=8730, Cookie=cookie)[1] == b"the Portal")
+        server.should_exit = True
+        thread.join(5)
+        got = ask("/", Cookie=cookie, **page)
+        check("without the IDE the page says so and tries again", got[0] == 503 and b"The IDE is starting" in got[1], got)
+        with mock.patch.dict(os.environ, {"MIOS_PORTS_CODE_SERVER": "8900"}), \
+                mock.patch("mios_pipe.kernel.config._toml_section", lambda name: {"ide": {"enabled": False, "web_dir": tmp}}.get(name)):
+            check("a machine without the IDE has no such door", portal_person.doors() == {})
+
 def main():
     test_portal_login_reads_the_applied_operator_credential()
     test_person_home_lists_only_the_persons_services()
@@ -1481,6 +1592,7 @@ def main():
     test_a_wider_listener_still_tells_the_tailnet_apart()
     test_every_route_refuses_an_anonymous_caller_from_another_machine()
     test_a_wide_bind_refuses_every_other_machine()
+    test_the_ide_opens_only_for_a_signed_in_administrator()
     test_token_roundtrip()
     test_authed_flag()
     test_manifest_shape()
@@ -2971,7 +3083,11 @@ def test_portal_proxy_and_new_routes():
             args = trace.call_args.args if trace.call_args else ()
             check("Guacamole traces desktop close and counts successful forwarded frames",
                   trace.call_count == 1 and args[1:3] == ("desktop", 1011)
-                  and args[4:6] == (0, 1) and "fake-desktop-frame" not in str(args))
+                  and args[4:6] == (0, 1)
+                  and args[8:10] == (0, len("fake-desktop-frame-must-not-appear-in-logs"))
+                  and args[10] == 0 and args[11] >= 0
+                  and args[12:14] == (0, 0)
+                  and "fake-desktop-frame" not in str(args))
 
         async def _terminal_end_without_browser_disconnect():
             waiting = asyncio.Event()

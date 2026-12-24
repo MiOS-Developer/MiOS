@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided controls for mios-k3s-cluster-config -- [k3s.cluster] role server-init/server renders a cluster-init or join drop-in with a token file path, role agent renders an agent-only join drop-in plus the marker that switches k3s-agent.service on and the server units off, standalone removes both, and bad roles, URLs, node IPs or a missing join token are refused.
-# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/share/mios/mios.toml, usr/share/containers/systemd/mios-k3s.container, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service
+# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service
 # AI-functions: load_projector, vendor_cluster, vote, section, run_cli, TestRoster, TestRender, TestCli, TestUnitsWired
 """WHEN a Blade's [k3s.cluster] names a role THE SYSTEM SHALL render the k3s
 config drop-in that inits or joins the one embedded-etcd cluster (ADR-0031), and
@@ -76,9 +76,10 @@ def vote(machines, agents=(), storage=None):
     return P.voters(machines, list(agents), storage or {}, tuple(C["server_storage"]), C["unlisted_storage"], FULL)
 
 
-def section(machines, local, role, agents=(), storage=None):
+def section(machines, local, role, agents=(), storage=None, member=False):
     cluster = dict(C, role=role, storage=storage or {})
-    return P.cluster_section({"k3s": dict(machines=machines, agents=list(agents), machine_name=local, cluster=cluster)})
+    return P.cluster_section({"k3s": dict(machines=machines, agents=list(agents), machine_name=local, cluster=cluster)},
+                             member=member)
 
 
 class TestRoster(unittest.TestCase):
@@ -114,6 +115,39 @@ class TestRoster(unittest.TestCase):
     def test_two_eligible_run_one_server(self):
         self.assertEqual(vote(["a", "b"]), ["a"])
         self.assertEqual(section(["a", "b"], "b", "")["role"], AGENT)
+
+    def test_sitting_voter_keeps_its_server_role(self):
+        """Two live etcd voters, two eligible machines: the second one restarts as a server.
+        Demoting it would cost the cluster its quorum (Dec 21: b550 refused on every restart)."""
+        self.assertEqual(section(["a", "b"], "b", SERVER, member=True)["role"], SERVER)
+        # with a WSL agent in the roster too (the live b550 + PS5 + X570 shape)
+        self.assertEqual(section(["a", "b", "wsl"], "b", SERVER, ["wsl"], member=True)["role"], SERVER)
+        # a NEW machine without member data is still refused: the rule for new clusters holds
+        with self.assertRaisesRegex(P.ConfigError, "runs 1 server"):
+            section(["a", "b"], "b", SERVER, member=False)
+        # the exception never makes a second cluster-init, an agent, or a slow disk a voter
+        with self.assertRaises(P.ConfigError):
+            section(["a", "b"], "b", INIT, member=True)
+        with self.assertRaises(P.ConfigError):
+            section(["a", "b", "wsl"], "wsl", SERVER, ["wsl"], member=True)
+        with self.assertRaisesRegex(P.ConfigError, "refused as a server"):
+            section(["a", "b"], "b", SERVER, storage={"b": BAD[0]}, member=True)
+        # no role set: still resolves to agent, member data or not
+        self.assertEqual(section(["a", "b"], "b", "", member=True)["role"], AGENT)
+
+    def test_etcd_member_reads_the_ssot_dir(self):
+        self.assertTrue(C["etcd_member_dir"], "[k3s.cluster].etcd_member_dir must be set in the vendor SSOT")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "member")
+            self.assertFalse(P.etcd_member(dict(C, etcd_member_dir=d)), "missing dir")
+            os.mkdir(d)
+            self.assertFalse(P.etcd_member(dict(C, etcd_member_dir=d)), "empty dir")
+            os.mkdir(os.path.join(d, "snap"))
+            self.assertTrue(P.etcd_member(dict(C, etcd_member_dir=d)))
+            self.assertFalse(P.etcd_member(dict(C, etcd_member_dir="")), "\"\" turns it off")
+            doc = {"k3s": dict(machines=["a", "b"], agents=[], machine_name="b",
+                               cluster=dict(C, role=SERVER, storage={}, etcd_member_dir=d))}
+            self.assertEqual(P.cluster_section(doc)["role"], SERVER, "default reads the dir")
 
     def test_the_rule_holds_for_a_larger_fleet_size(self):
         # servers = 5: the largest odd count the eligible machines allow, not "5 or 1".
@@ -437,6 +471,51 @@ class TestRender(unittest.TestCase):
         self.assertIn("tls-san+:", lines)
         self.assertNotIn("tls-san:", lines)
 
+    TIMINGS = {"etcd_heartbeat_ms": 500, "etcd_election_ms": 5000,
+               "lease_duration_s": 60, "lease_renew_s": 40, "lease_retry_s": 10}
+
+    def test_server_gets_tailnet_timings(self):
+        text = P.render({"role": "server", "server_url": "https://h:8450", "token_file": "/x", **self.TIMINGS})
+        lines = text.splitlines()
+        self.assertIn("etcd-arg+:", lines)
+        self.assertIn('  - "heartbeat-interval=500"', lines)
+        self.assertIn('  - "election-timeout=5000"', lines)
+        for component in ("kube-controller-manager-arg+:", "kube-scheduler-arg+:",
+                          "kube-cloud-controller-manager-arg+:"):
+            self.assertIn(component, lines)
+        self.assertEqual(3, lines.count('  - "leader-elect-lease-duration=60s"'))
+        self.assertEqual(3, lines.count('  - "leader-elect-renew-deadline=40s"'))
+        self.assertEqual(3, lines.count('  - "leader-elect-retry-period=10s"'))
+        self.assertNotIn("etcd-arg:", lines)
+
+    def test_agent_never_gets_server_timings(self):
+        text = P.render({"role": "agent", "server_url": "https://h:8450", "token_file": "/x", **self.TIMINGS})
+        for flag in ("etcd-arg", "leader-elect", "kube-"):
+            self.assertNotIn(flag, text)
+
+    def test_unset_timings_keep_k3s_defaults(self):
+        text = P.render({"role": "server-init", "token_file": "/x"})
+        self.assertNotIn("etcd-arg", text)
+        self.assertNotIn("leader-elect", text)
+
+    def test_bad_timings_refused(self):
+        base = {"role": "server-init", "token_file": "/x"}
+        for bad in ({"etcd_heartbeat_ms": 500},                                  # election missing
+                    {"etcd_heartbeat_ms": 500, "etcd_election_ms": 1000},        # < 5x heartbeat
+                    {"etcd_heartbeat_ms": -1, "etcd_election_ms": 5000},
+                    {"lease_duration_s": 60, "lease_renew_s": 60, "lease_retry_s": 10},
+                    {"lease_duration_s": 60, "lease_renew_s": 40}):
+            with self.assertRaises(P.ConfigError, msg=bad):
+                P.render({**base, **bad})
+
+    def test_vendor_timings_are_valid(self):
+        import tomllib
+        with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            section = tomllib.load(fh)["k3s"]["cluster"]
+        text = P.render({**section, "role": "server-init"})
+        self.assertIn("etcd-arg+:", text)
+        self.assertIn("kube-controller-manager-arg+:", text)
+
     def test_server_join(self):
         text = P.render(
             {
@@ -475,10 +554,19 @@ class TestRender(unittest.TestCase):
             with self.subTest(node_ip=bad), self.assertRaises(P.ConfigError):
                 P.render(base, node_ip=bad)
 
-    def test_servers_ignore_node_ip(self):
-        # Servers get --node-ip on the Quadlet Exec (mios-gen); the drop-in stays as before.
-        section = {"role": "server-init", "token_file": "/x"}
-        self.assertEqual(P.render(section), P.render(section, node_ip="100.64.0.5"))
+    def test_both_server_roles_project_node_ip_for_native_and_quadlet(self):
+        for role in ("server-init", "server"):
+            with self.subTest(role=role):
+                section = {
+                    "role": role,
+                    "token_file": "/x",
+                    "server_url": "https://peer.example:8450",
+                }
+                self.assertNotIn("node-ip", P.render(section))
+                text = P.render(section, node_ip="100.64.0.5, fd7a:115c:a1e0::5")
+                self.assertIn('node-ip: "100.64.0.5,fd7a:115c:a1e0::5"', text)
+                with self.assertRaises(P.ConfigError):
+                    P.render(section, node_ip="127.0.0.1")
 
     def test_refusals(self):
         bad = [
@@ -587,6 +675,26 @@ class TestCli(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(os.path.exists(self.dropin))
         self.assertFalse(os.path.exists(self.marker))
+
+    def test_native_server_writes_configured_peer_ip_without_changing_role(self):
+        with open(self.host, "w") as fh:
+            fh.write(
+                '[k3s]\nnode_ip = "100.64.0.5"\n'
+                f'[k3s.cluster]\nrole = "server"\nserver_url = "https://100.67.64.122:8450"\ntoken_file = "{self.token}"\n'
+            )
+        os.makedirs(self.dir)
+        with open(self.token, "w") as fh:
+            fh.write("shared\n")
+        r = run_cli(self.host, self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.dropin) as fh:
+            text = fh.read()
+        self.assertIn('server: "https://100.67.64.122:8450"', text)
+        self.assertIn('node-ip: "100.64.0.5"', text)
+        self.assertNotIn("cluster-init", text)
+        self.assertFalse(os.path.exists(self.marker))
+        with open(self.token) as fh:
+            self.assertEqual(fh.read(), "shared\n")
 
     def test_agent_without_token_writes_nothing(self):
         self.host_role("agent", "https://100.67.64.122:8450")

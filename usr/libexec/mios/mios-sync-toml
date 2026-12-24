@@ -1,11 +1,11 @@
+#!/usr/bin/env python3
+# AI-hint: Projects the canonical-owned, drift-prone sections of mios.toml into the two
+# AI-related: usr/share/mios/mios.toml, mios.toml, ../mios-bootstrap/mios.toml
 import os  # noqa: E402
 import sys  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # `python3 -I` leaves the tool's own directory out
 import mios_cli  # noqa: E402  -- shared --help/--version scaffold
 mios_cli.standard_flags()
-#!/usr/bin/env python3
-# AI-hint: Projects the canonical-owned, drift-prone sections of mios.toml into the two
-# AI-related: usr/share/mios/mios.toml, mios.toml, ../mios-bootstrap/mios.toml
 
 import os
 import re

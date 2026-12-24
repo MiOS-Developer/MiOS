@@ -1,5 +1,5 @@
 # AI-hint: Parse the exact fetched PowerShell bytes without executing installer, resume, elevation, or provisioning code.
-# AI-related: Get-MiOS.ps1, bootstrap.ps1, install.ps1, build-mios.ps1
+# AI-related: Get-MiOS.ps1, build-mios.ps1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$BootstrapRoot, [string]$EntryPath)
 $ErrorActionPreference = 'Stop'

@@ -1,5 +1,5 @@
 <!-- AI-hint: Dual-tier OCI AI artifact architecture: standard OCI ModelCars for resident inference lanes via Podman Quadlet image mounts and composefs; CNCF KitOps ModelKits for development, training corpora, SFT/DPO datasets, and LoRA adapters. Read before packaging or deploying any AI model or fine-tuning dataset. -->
-<!-- AI-related: usr/share/doc/mios/adr/0027-dual-tier-oci-ai-artifacts.md, ROADMAP.md (task_3224..task_3227), usr/share/mios/mios.toml [artifacts.daily], [finetune.micro], usr/share/containers/systemd/mios-llm-light.container, usr/lib/bootc/bound-images.d/ -->
+<!-- AI-related: usr/share/doc/mios/adr/0027-dual-tier-oci-ai-artifacts.md, ROADMAP.md, usr/share/mios/mios.toml, [finetune.micro], usr/lib/bootc/bound-images.d/ -->
 ---
 adr: 0027
 title: Dual-tier OCI AI artifact architecture for resident inference and daily training corpora

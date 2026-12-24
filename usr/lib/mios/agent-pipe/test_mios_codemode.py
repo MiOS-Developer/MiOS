@@ -1,4 +1,5 @@
-# AI-hint: Standalone unit test for mios_codemode logic to verify language normalization, timeout clamping, and session ID generation without requiring the ...
+# AI-hint: Stdlib unit tests for mios_codemode (language normalization and timeout clamping).
+# AI-related: usr/lib/mios/agent-pipe/mios_codemode.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Standalone unit test for mios_codemode / mios_pipe.routing.codemode (WS-2 Code Mode pure helpers).
 

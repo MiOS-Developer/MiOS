@@ -253,6 +253,31 @@ class TestDiscoveryHelpers(_A2AClientBase):
         finally:
             os.environ.pop("MIOS_PORTS_AGENT_PIPE", None)
 
+    def test_self_peer_url_follows_legacy_alias_ssot_reallocation_and_ignores_unexpanded_placeholder(self):
+        from unittest.mock import patch
+        import mios_pipe.kernel.config as cfg
+
+        f = mios_a2a_client._a2a_self_peer_url
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MIOS_PORTS_AGENT_PIPE", None)
+            os.environ.pop("MIOS_PORT_AGENT_PIPE", None)
+            # Positive: reallocated [ports].agent_pipe is followed without hardcoded 8700.
+            with patch.object(cfg, "_toml_section", return_value={"agent_pipe": 9701}):
+                self.assertTrue(f("http://127.0.0.1:9701/v1"))
+                self.assertFalse(f("http://127.0.0.1:8700/v1"))
+                # Planted negative: unexpanded systemd placeholder does not match literally or fall back to 8700.
+                os.environ["MIOS_PORTS_AGENT_PIPE"] = "${MIOS_PORTS_AGENT_PIPE}"
+                self.assertTrue(f("http://127.0.0.1:9701/v1"))
+                self.assertFalse(f("http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE}/v1"))
+                # Positive: legacy MIOS_PORT_AGENT_PIPE alias is honoured when canonical is unexpanded.
+                os.environ["MIOS_PORT_AGENT_PIPE"] = "9100"
+                self.assertTrue(f("http://127.0.0.1:9100/v1"))
+                self.assertFalse(f("http://127.0.0.1:9701/v1"))
+                # Positive: canonical MIOS_PORTS_AGENT_PIPE beats legacy alias.
+                os.environ["MIOS_PORTS_AGENT_PIPE"] = "8650"
+                self.assertTrue(f("http://127.0.0.1:8650/v1"))
+                self.assertFalse(f("http://127.0.0.1:9100/v1"))
+
     def test_fetch_card_falls_through_candidates_and_tags_origin(self):
         client = _FetchClient([
             (404, {}),

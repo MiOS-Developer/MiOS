@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap and provisioning, shared service data, active-active MDS, and RADOS Gateway).
-# AI-related: usr/libexec/mios/storage/, usr/libexec/mios/mios-cephfs-provision, usr/share/containers/systemd/mios-radosgw.container
+# AI-related: usr/libexec/mios/storage/, usr/libexec/mios/mios-cephfs-provision, usr/share/mios/mios.toml
 """Consolidated Storage & Ceph Domain Test Suite."""
 
 from __future__ import annotations

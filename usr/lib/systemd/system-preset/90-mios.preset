@@ -166,6 +166,8 @@ enable mios-login-vote.service
 
 # --- Quadlet Container Services ---
 enable mios-llm-light.service
+enable mios-llm-igpu.service
+enable mios-agent-bridge.service
 enable mios-login-db.service
 enable mios-pgvector.service
 enable mios-cpu-node.service
@@ -321,6 +323,7 @@ disable mios-attest.service
 # --- Core MiOS System Daemons & Units (task_1993 complete preset roster) ---
 enable mios-account-sync.service
 enable mios-agent-pipe.socket
+enable mios-ide-web.socket
 enable mios-agent-share.service
 enable mios-ai.target
 enable mios-boot-diag.service
@@ -334,7 +337,10 @@ enable mios-credential-apply.service
 enable miosd.service
 disable mios-daemon.service
 disable mios-finetune-serve.service
+enable mios-config-watch.service
 enable mios-firewall.service
+enable mios-security-report.timer
+disable mios-security-report.service
 enable mios-flatpak-install.service
 enable mios-gpu-amd.service
 enable mios-gpu-intel.service
@@ -360,6 +366,9 @@ enable mios-registry.service
 enable mios-edge-vm-tuning.service
 enable mios-secret-init.service
 enable mios-self-heal.service
+# ADR-0033 sign-in second factor: off until the owner switches [security.sign_in].mode on a machine.
+disable mios-sign-in.socket
+disable mios-sign-in-helper.socket
 # User SSH CA signer: exits 0 (inactive) unless [ssh.ca].enabled and this node is [ssh.ca].signer.
 enable mios-ssh-ca.service
 enable mios-ssh-host-cert.service
@@ -369,6 +378,9 @@ enable mios-sync-theme.service
 enable mios-thermald.service
 enable mios-ttyd-bash.service
 enable mios-ttyd-powershell.service
+disable mios-ttyd-person@.service
+disable mios-portal-person@.service
+disable mios-portal-person@.socket
 enable mios-verify-root.service
 enable mios-verify.service
 enable mios-vfio-setup.service
@@ -385,6 +397,10 @@ enable mios-backup-pgvector.timer
 disable mios-backup-pgvector.service
 enable mios-backup-remote.timer
 disable mios-backup-remote.service
+enable mios-stateful-backup-pgvector.timer
+disable mios-stateful-backup-pgvector.service
+enable mios-stateful-backup-forge.timer
+disable mios-stateful-backup-forge.service
 enable mios-ceph-snap.timer
 disable mios-ceph-snap.service
 enable mios-cephfs-quota.timer
@@ -396,6 +412,7 @@ enable mios-owui-accounts.timer
 enable mios-people.service
 enable mios-people.timer
 enable mios-userdb-render.timer
+disable mios-userdb-render.service
 enable mios-owner-password.service
 enable mios-owner-password.timer
 enable mios-owner-password-console.service
@@ -426,8 +443,12 @@ disable mios-ras-check.service
 disable mios-podman-gc.service
 enable mios-tailscale-sync.timer
 enable mios-mesh-lanes.timer
+disable mios-mesh-lanes.service
 enable mios-usb-approvals.timer
 disable mios-usb-approvals.service
+# mios-keys (trusted USB key watch) ships off: enable it per machine after
+# `mios-keys enrol` and setting [security.keys].mode in the host tier.
+disable mios-keys.service
 disable mios-tailscale-sync.service
 # Static oneshots their consumers Require before each start; never on their own.
 disable mios-agent-share-config.service
@@ -475,6 +496,9 @@ enable mios-fhs-sync.service
 enable llama-rpc-server.service
 enable mios-llm-distributed.service
 enable mios-primary-inference-proof.timer
+disable mios-primary-inference-proof.service
+disable mios-shared-inference-proof.timer
+disable mios-shared-inference-proof.service
 # Reconcile [remote.rdp] policy; disabled RDP closes stale openings as well.
 enable mios-rdp-firewall.service
 # GNOME remote login ([remote.gnome]): generates its RDP sign-in when unset, then serves.

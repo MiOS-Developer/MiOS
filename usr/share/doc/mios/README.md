@@ -79,12 +79,13 @@ they are correct by construction rather than by maintenance.
 | `usr/share/doc/mios/reference/sources.md` | Consolidates authoritative documentation links and technical specifications for OpenAI APIs, vector stores, and MiOS-specific knowledge base construction to ensure agent compliance with upstream... |
 | `usr/share/doc/mios/reference/tool-index.md` | Index of every shipped MiOS tool, generated from the AI-hint header each one already carries. |
 | `usr/share/doc/mios/reference/tree.md` | Annotated directory tree of the MiOS source and deployment root, providing a map of file functions, cross-references, and entry points for agents to navigate the filesystem and build pipeline. MiOS... |
+| `usr/share/doc/mios/reference/tui-design-alignment.md` | Inventory of the MiOS terminal surfaces and how each aligns with the shared TUI design tokens in mios_tui_design.py (glyph mode, title bars, selectors). |
 | `usr/share/doc/mios/reference/units.md` | Derived reference documentation for systemd unit files shipped with MiOS. |
 | `usr/share/doc/mios/reference/upstream-gaps-2026-07.md` | Prioritized upstream-vs-MiOS gap report (2026-07) across seven core subsystems. |
 | `usr/share/doc/mios/reference/upstream-gaps-2026-08.md` | Verified upstream-vs-MiOS report (2026-08) for the AI-lane container images and their CVE exposure. Continues upstream-gaps-2026-07.md. |
 | `usr/share/doc/mios/reference/upstream-registry.md` | Comprehensive Upstream Project & Technology Registry for MiOS. |
 
-<!-- derived from the AI-hint headers of 49 file(s) matching usr/share/doc/mios/reference/*.md -->
+<!-- derived from the AI-hint headers of 50 file(s) matching usr/share/doc/mios/reference/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/reference/*.md -->
 
 ## concepts
@@ -221,8 +222,8 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0007-governance-model-laws-adrs-spec.md` | The governance model — laws are enforced invariants (fitness functions), ADRs are decisions, and a generated MiOS Spec renders both; read before "converting" laws to anything. |
 | `usr/share/doc/mios/adr/0008-mios-cat-unified-entry-and-minification.md` | MiOS-Field is the ONE unified front door (stage/install/build/update/provision/manual) that deploys the whole system on every platform off a SMALL always-present MiOS-Repo shadow-config USB partition... |
 | `usr/share/doc/mios/adr/0009-unified-config-surface.md` | mios.toml (the SSOT), mios.html (the configurator), and the MiOS Portal are ONE config surface served on the `agent_pipe` port by agent-pipe — the same single front door that serves the OpenAI /v1... |
-| `usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md` | mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the generalized mios-theme-render/mios-dotfiles-render engine project EVERY declared dotfile... |
-| `usr/share/doc/mios/adr/0011-unified-languages-and-file-patterns.md` | Unify the codebase to language-per-domain (Rust/Go for resilient native tooling — build driver, drift-runner, the verb dispatcher that removes the eval surface; Bun/TS for the Portal/configurator;... |
+| `usr/share/doc/mios/adr/0010-ssot-as-system-dotfiles.md` | mios.toml IS the cross-platform system dotfiles-as-code. One SSOT + a [dotfiles.registry.<surface>] map + the miosd dotfiles dispatcher/projector project EVERY declared dotfile to its real... |
+| `usr/share/doc/mios/adr/0011-unified-languages-and-file-patterns.md` | Unify the codebase to language-per-domain: Rust miosd is the native authority for system verbs and dotfiles projection (the Python projector is a migration fallback selected by... |
 | `usr/share/doc/mios/adr/0012-float-latest-no-hand-pinned-versions.md` | Float-latest / no-hand-pinned-version principle: SSOT carries version intent (:latest/newest); build resolves and records exact provenance in SBOM. |
 | `usr/share/doc/mios/adr/0013-deploy-surface-consolidation.md` | Single front door for AGY tree deployment: installation/mios-install resolves targets to underlying entrypoints without modifying existing scripts. |
 | `usr/share/doc/mios/adr/0014-bootc-install-bare-metal-leg.md` | Architecture decision for installing MiOS onto hardware: the image's own bootc runs in podman via mios-install (to-disk, to-existing-root, to-filesystem). |
@@ -245,9 +246,10 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md` | ADR-0031 (accepted 2026-12-10) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open... |
 | `usr/share/doc/mios/adr/0032-compiled-resolver-continuation-and-rollback-contract.md` | ADR-0032 records the compiled continuation of the 6-phase lossless-gated GUP: which four pieces are load-bearing and why the [migration] toggles are the rollback contract. |
 | `usr/share/doc/mios/adr/0032-strangler-fig-native-cutover.md` | ADR-0032 declares the cutover order for porting build phases and libexec tools to native miosd, and the per-phase MIOS_NATIVE toggle that runs native and bash side by side. |
+| `usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md` | ADR-0033 (accepted; on main only the second factor of task auth, shipped off by [security.sign_in].mode = "off"): one password for every MiOS sign-in on every machine, always with a second factor... |
 | `usr/share/doc/mios/adr/README.md` | Index + process spec for MiOS Architecture Decision Records; read this first to learn the ADR format, status lifecycle, and which ADR governs the workstream you are implementing. |
 
-<!-- derived from the AI-hint headers of 34 file(s) matching usr/share/doc/mios/adr/*.md -->
+<!-- derived from the AI-hint headers of 35 file(s) matching usr/share/doc/mios/adr/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/adr/*.md -->
 
 ## manual
@@ -261,7 +263,6 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/.devcontainer.md` | Manual pages distilled from the source comments of .devcontainer, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/.devcontainer.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/agent-pipe.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
-| `usr/share/doc/mios/manual/_harvest/ai.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/audio.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/automation.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
 | `usr/share/doc/mios/manual/_harvest/db.md` | Prose harvested out of source comments by `mios-manual harvest`; each passage carries the mios-src anchor that proves which comment it came from. |
@@ -485,5 +486,5 @@ passage carries an anchor back to the comment it came from.
 | `usr/share/doc/mios/manual/xbox.md` | Manual pages distilled from the source comments of xbox, sanitized, each passage anchored to the comment it came from. |
 | `usr/share/doc/mios/manual/xdg-desktop-portal.md` | Manual pages distilled from the source comments of xdg-desktop-portal, sanitized, each passage anchored to the comment it came from. |
 
-<!-- derived from the AI-hint headers of 226 file(s) matching usr/share/doc/mios/manual/*.md -->
+<!-- derived from the AI-hint headers of 225 file(s) matching usr/share/doc/mios/manual/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/manual/*.md -->

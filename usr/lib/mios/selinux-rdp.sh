@@ -1,6 +1,6 @@
 #!/bin/bash
 # AI-hint: Register the layered SSOT GNOME RDP port with its existing SELinux type, without retagging another service or range.
-# AI-related: automation/38-selinux.sh, usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml [remote.gnome] [ports]
+# AI-related: automation/38-selinux.sh, usr/libexec/mios/mios-rdp, usr/share/mios/mios.toml
 # AI-functions: _mios_selinux_tcp_matches, mios_selinux_rdp_port
 
 _mios_selinux_tcp_matches() {

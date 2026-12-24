@@ -103,7 +103,14 @@ else
     echo "[lint-python] Undefined-name pass over ${#files[@]} Python files"
     undef=0
     for f in "${files[@]}"; do
-        hits="$("${PYFLAKES[@]}" "$f" 2>/dev/null | grep -E 'undefined name' || true)"
+        pf_rc=0
+        pf_out="$("${PYFLAKES[@]}" "$f" 2>&1)" || pf_rc=$?
+        # pyflakes exits 0 (clean) or 1 (diagnostics found); any other status is a tool failure.
+        if [ "$pf_rc" -gt 1 ]; then
+            echo "[lint-python] ERROR: pyflakes failed on $f (exit $pf_rc): $pf_out" >&2
+            exit 1
+        fi
+        hits="$(printf '%s\n' "$pf_out" | grep -E 'undefined name' || true)"
         if [ -n "$hits" ]; then
             echo "$hits" >&2
             undef=$((undef + 1))

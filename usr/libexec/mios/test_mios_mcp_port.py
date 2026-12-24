@@ -9,6 +9,8 @@ defined -- by the resolver-rendered /etc/mios/install.env, not a literal.
   MIOS_PORTS_MCP equal to [ports].mcp;
 * mcp-server-runner's preamble, run under exactly that environment (ambient
   MIOS_* scrubbed), resolves MIOS_PORTS_MCP to that value;
+* when an image has only the port projection, the runner recovers the
+  missing endpoint from the canonical local Agent Pipe projection;
 * neither the unit nor its [units."mios-mcp.service"] SSOT mirror assigns a
   MIOS_* port literal.
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -52,7 +55,12 @@ def render_exports(data: dict) -> dict[str, str]:
     return mios_toml.emit_exports(data)
 
 
-def run_preamble(env: dict[str, str]) -> subprocess.CompletedProcess:
+def run_preamble(
+    env: dict[str, str],
+    projected: dict[str, str] | None = None,
+    *,
+    resolver_fails: bool = False,
+) -> subprocess.CompletedProcess:
     """Run mcp-server-runner up to its export line, then print the port."""
     with open(_RUNNER, "r", encoding="utf-8") as f:
         lines = f.read().splitlines()
@@ -61,8 +69,21 @@ def run_preamble(env: dict[str, str]) -> subprocess.CompletedProcess:
     clean = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
     clean.update(env)
     script = preamble.replace('"$(dirname "${BASH_SOURCE[0]}")', '"' + os.path.dirname(_RUNNER))
-    return subprocess.run(["bash", "-c", script + '\necho "PORT=$MIOS_PORTS_MCP"'],
-                          env=clean, capture_output=True, text=True, timeout=30)
+    with tempfile.TemporaryDirectory() as td:
+        resolver = Path(td) / "resolver"
+        if projected is not None:
+            rows = "".join(f"{key}={val}\n" for key, val in projected.items())
+            resolver.write_text(
+                "#!/bin/sh\n"
+                'test "$#" -eq 1 && test "$1" = --emit=install-env || exit 91\n'
+                f"printf %s {shlex.quote(rows)}\n"
+                f"exit {int(resolver_fails)}\n"
+            )
+            resolver.chmod(0o700)
+        script = script.replace("/usr/libexec/mios/mios-resolver", shlex.quote(str(resolver)))
+        script += '\necho "PORT=$MIOS_PORTS_MCP"; echo "ENDPOINT=$MIOS_AI_ENDPOINT"'
+        return subprocess.run(["bash", "-c", script],
+                              env=clean, capture_output=True, text=True, timeout=30)
 
 
 def unit_port_literals(unit_text: str, unit_table: dict) -> list[str]:
@@ -105,6 +126,39 @@ class TestMcpPort(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("MIOS_PORTS_MCP is unset", r.stderr)
         self.assertNotIn("PORT=", r.stdout)
+
+    def test_ports_only_image_recovers_the_canonical_local_endpoint(self) -> None:
+        r = run_preamble({"MIOS_PORTS_MCP": self.want}, self.exports)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"PORT={self.want}", r.stdout)
+        self.assertIn(f"ENDPOINT={self.exports['MIOS_AI_ENDPOINT']}", r.stdout)
+
+    def test_missing_install_env_recovers_both_values(self) -> None:
+        r = run_preamble({}, self.exports)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"PORT={self.want}", r.stdout)
+        self.assertIn(f"ENDPOINT={self.exports['MIOS_AI_ENDPOINT']}", r.stdout)
+
+    def test_canonical_recovery_never_supplies_a_remote_or_wrong_port(self) -> None:
+        for endpoint in ("https://example.invalid/v1", "http://localhost:1/v1"):
+            with self.subTest(endpoint=endpoint):
+                bad = dict(self.exports, MIOS_AI_ENDPOINT=endpoint)
+                r = run_preamble({}, bad)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("MIOS_AI_ENDPOINT is unset", r.stderr)
+
+    def test_invalid_mcp_port_remains_unset(self) -> None:
+        for port in ("0", "65536", "not-a-port"):
+            with self.subTest(port=port):
+                bad = dict(self.exports, MIOS_PORTS_MCP=port)
+                r = run_preamble({}, bad)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("MIOS_PORTS_MCP is unset", r.stderr)
+
+    def test_failed_resolver_cannot_supply_partial_values(self) -> None:
+        r = run_preamble({}, self.exports, resolver_fails=True)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("MIOS_AI_ENDPOINT is unset", r.stderr)
 
     def test_negative_planted_literal_is_named(self) -> None:
         with open(_UNIT, "r", encoding="utf-8") as f:

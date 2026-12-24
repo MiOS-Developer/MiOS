@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1769 |
-| in_progress | 78 |
-| completed | 1937 |
+| pending | 1813 |
+| in_progress | 82 |
+| completed | 1933 |
 | incomplete | 20 |
-| cancelled | 23 |
-| total | 3827 |
+| cancelled | 25 |
+| total | 3873 |
 
 48 record(s) carry at least one override.
 
@@ -553,6 +553,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3781` Preserve authenticated physical VT ownership and classify explicit console seats -- completed · owner mios-console-login-ownership · P1 · size M
 - `task_3782` Center global console surfaces and keep MiOS-Mons scene unobstructed -- completed · owner mios-popup-surfaces · P1 · size M
 - `task_3819` MiOS Workspace retains launch task after head-approved reassignment -- pending · owner fleet-w-b3edb944ed73c10ba377e88916bcafdf · P0 · size S
+- `task_3826` A nested --launch-agent call clears the head pane's workspace tags on exit, locking the head out of every workspace call (WS-AI | P1 | S) -- pending · owner mios-launcher-pane-tags · P1 · size S
 
 ## WS-AIOS
 
@@ -600,7 +601,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2883` Automated rootless container I/O throughput (10x speedup) and UID mapping test suite -- pending · P2 · size S · depends_on task_2882
 - `task_2904` GPU-accelerated terminal configuration and Wayland zero-copy DMA-BUF presentation manager -- pending · P1 · size M · depends_on task_2903
 - `task_2905` Automated terminal glyph rendering throughput and sub-5ms keystroke latency test suite -- pending · P2 · size S · depends_on task_2904
-- `task_2918` Declarative Netavark network isolation and rootless nftables firewall manager -- pending · P1 · size M · depends_on task_2917
+- `task_2918` Declarative Netavark network isolation and rootless nftables firewall manager -- in_progress · P1 · size M · depends_on task_2917
 - `task_2919` Automated container network isolation, lateral traversal block, and port audit test suite -- pending · P2 · size S · depends_on task_2918
 - `task_2954` Hyprland + Quickshell native desktop environment and direct DRM scanout manager -- pending · P1 · size M · depends_on task_2953
 - `task_2955` Cross-platform MiOS Living Wallpaper engine and reactive state shader daemon -- pending · P1 · size M · depends_on task_2954
@@ -721,11 +722,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2276` Cover the reconcile-blade merge classes with adversarial tests -- pending · P1 · size M · depends_on task_2265
 - `task_3406` Wire the placement-failover resolver into role-apply -- completed · P1 · size M
 - `task_3559` P1-12: fleet updates -- staged rollout with a disruption budget, signatures enforced first (WS-BLADE | P1 | M) -- pending · P1 · size M · depends_on task_3536
-- `task_3810` K3S-01: mios-gen k3s projection + k3s-manifest template + drift gate; retire generate-k3s-manifests.* -- pending · P1 · size L
+- `task_3810` K3S-01: mios-gen k3s projection + k3s-manifest template + drift gate; retire generate-k3s-manifests.* -- completed · P1 · size L
 - `task_3811` K3S-02: package the host venv services (agent-pipe, prefilter, arbiter, mcp, opencode-gateway, daemon-agent) as OCI images -- pending · P1 · size L
-- `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- pending · P0 · size L
-- `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- pending · P1 · size M
-- `task_3814` K3S-05: stateful strategy (pgvector, forge) -- pin+backup, then replicate; ceph-csi after task_933 -- pending · P2 · size L
+- `task_3812` K3S-03: [k3s.cluster] membership SSOT -- three servers on three SSD Blades, agents elsewhere, one launch path, k3s_api port drift fixed -- completed · owner mios-inert-table-gate · P0 · size L
+- `task_3813` K3S-04: tailnet naming -- Tailscale operator ProxyGroup, tag/ACL policy, one-publisher-per-name gate -- completed · owner mios-inert-table-gate · P1 · size M
+- `task_3814` K3S-05: stateful strategy (pgvector, forge) -- pin+backup, then replicate; ceph-csi after task_933 -- pending · owner mios-metal-doc-dedup · P2 · size L
 - `task_3815` K3S-06: scrub and rotate token-looking values committed in usr/share/mios/k3s-manifests/*.yaml -- completed · P1 · size S
 
 ### Epic task_3596
@@ -941,7 +942,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2533` MiOS-Cat tri-launcher single-owner consolidation and partition staging -- completed · P1 · size M · depends_on task_2532
 - `task_2614` MiOS-Cat USB partition formatter supporting hybrid GPT/MBR and multi-OS boot -- completed · P1 · size M · depends_on task_2533
 - `task_2622` USB flash drive write verification with SHA-256 block hash validation -- completed · P2 · size S · depends_on task_2621
-- `task_2626` Portable drive LUKS2 FIDO2 token enrollment helper -- completed · P1 · size M · depends_on task_2625
+- `task_2626` Portable drive LUKS2 FIDO2 token enrollment helper -- pending · P1 · size M · depends_on task_2625
 
 ## WS-CATFLAT
 
@@ -994,6 +995,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3525` PR #61 lands: drift-gate and smoke-test green, bootstrap #26 first, merged only on the operator's final go (WS-CI | P0 | M) -- cancelled · owner claude-code · P0 · size M · depends_on task_3521, task_3522, task_957
 - `task_3544` Turn on the CI VHDX build and boot job ([ci.artifacts].vhdx) once the disk blockers are fixed (WS-CI | P0 | S) -- pending · P0 · size S · depends_on task_3526, task_3534, task_3542, task_3543
 - `task_3554` P1-3: CI shape -- tier matrix from [ci.tiers], natives built once, the build's own image smoke-tested, timeouts from SSOT (WS-CI | P1 | M) -- pending · P1 · size M
+- `task_3827` check_ci_suite_coverage is red on main: 464 tracked test files run in no CI tier (WS-CI | P1 | M) -- pending · owner mios-ssot-walk-constants · P1 · size M
 
 ## WS-CI-PARITY
 
@@ -1447,7 +1449,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2473` Ventoy media layout is not verified after build -- pending · P2 · size M · depends_on task_2464
 - `task_2474` Installed systems are not checked against the image they claim to be -- pending · P2 · size M · depends_on task_2467
 - `task_2475` Kickstart runs attended and blocks unattended install -- pending · P1 · size M · depends_on task_2464
-- `task_2476` The Fedora ISO source is a 404 stub with no validity gate -- pending · P1 · size S
+- `task_2476` The Fedora ISO source is a 404 stub with no validity gate -- completed · owner mios-iso-source-gate · P1 · size S
 - `task_2477` The variants registry is declared but variants are not built -- pending · P2 · size L · depends_on task_2471
 - `task_2478` Firstboot tier evicts large images and the split is undocumented -- pending · P2 · size M
 - `task_2615` Offline OCI image archive extractor streaming layers directly to storage -- completed · P1 · size M · depends_on task_2614
@@ -1791,7 +1793,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_941` GATE-02: check_schema_consumers shares the name-collision blind spot -- pending · P2 · size S · depends_on task_940
 - `task_942` GATE-03: the value-dup ledger's sanctioned remedy for coincidental duplicates is rejected by check_value_aliases -- completed · P3 · size S · depends_on task_940
 - `task_944` GATE-04: the Law 9 closure gate exempts nearly the whole tree, so it has never failed and cannot -- completed · P1 · size M · depends_on task_940
-- `task_945` GATE-05: check_no_inert_ssot_tables credits a table from prose, and cannot tell a sub-table read from a top-level one -- pending · P1 · size S · depends_on task_940
+- `task_945` GATE-05: check_no_inert_ssot_tables credits a table from prose, and cannot tell a sub-table read from a top-level one -- pending · owner mios-inert-table-gate · P1 · size S · depends_on task_940
 - `task_969` PYSHIM-01: the gate ran every check on a cached copy of a different interpreter -- completed · P0 · size S
 - `task_970` BSPATH-01: the Law 15 gate could only run in CI -- completed · P1 · size S
 - `task_974` HOLLOW-01: 55 of 76 drift checks in miosd are a constant Pass -- completed · P0 · size L · depends_on task_967
@@ -1834,7 +1836,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3521` Legibility ratchet green on PR #61 without raising a ceiling: tracked files and shell lines (WS-DRIFT | P0 | M) -- in_progress · owner claude-code · P0 · size M
 - `task_3532` Every Law 8 projection names its consumer, and the gate runs that consumer's own validator (WS-DRIFT | P1 | M) -- pending · P1 · size M
 - `task_3588` Native bootstrap-sync names the drifted table key again, not only the file (WS-DRIFT | P2 | S) -- pending · P2 · size S
-- `task_3589` Register the two unchecked projections: the k3s manifests and the wsl.conf reference copy (WS-DRIFT | P2 | S) -- pending · P2 · size S
+- `task_3589` Register the two unchecked projections: the k3s manifests and the wsl.conf reference copy (WS-DRIFT | P2 | S) -- completed · P2 · size S
 - `task_3590` `mios-gen standardize-docs --check` on an empty scope cannot run, instead of passing (WS-DRIFT | P2 | S) -- pending · P2 · size S
 - `task_3591` Running one drift check by name reports every violation, not only the first (WS-DRIFT | P2 | S) -- pending · P2 · size S
 - `task_3594` Gate hygiene: dead Python compatibility entries, and check_names_registry registered twice in main() (WS-DRIFT | P3 | S) -- pending · P3 · size S
@@ -2756,7 +2758,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_275` task_275: MiOS-Metal is the BOX, and most of what it is meant to be is unbuilt -- in_progress · P0 · size XL
-- `task_276` task_276: one architecture, two documents, two names, both shipped -- pending · P1 · size S
+- `task_276` task_276: one architecture, two documents, two names, both shipped -- completed · owner mios-metal-doc-dedup · P1 · size S
 - `task_277` task_3261: every capability a MiOS-Metal is defined by is single-node or absent -- completed · P0 · size XL
 - `task_278` task_278: the fleet had no declared size, so nothing could see a one-node-only config -- completed · P1 · size M
 - `task_279` task_279: "offload" means SHED, and the live mesh is not installed -- in_progress · P0 · size L
@@ -3226,8 +3228,8 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 ### No epic
 
-- `task_3826` Build the native Android MiOS Portal browser and qualify it on Pixel -- pending · P0 · size L
-- `task_3827` Bring the native MiOS Portal browser to iPhone after Android qualification -- pending · P1 · size L · depends_on task_3826
+- `task_3872` Build the native Android MiOS Portal browser and qualify it on Pixel -- pending · P0 · size L
+- `task_3873` Bring the native MiOS Portal browser to iPhone after Android qualification -- pending · P1 · size L · depends_on task_3872
 
 ## WS-PORTFLOAT
 
@@ -3377,7 +3379,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_1791` Register the 5 orphaned native crates as workspace members and add a fmt/clippy build-gate -- pending · P1 · size S
-- `task_1792` Promote mios-ssot-walk from a 12-line stub to the typed SSOT of the section-partition constants -- pending · P1 · size S
+- `task_1792` Promote mios-ssot-walk from a 12-line stub to the typed SSOT of the section-partition constants -- cancelled · owner mios-ssot-walk-constants · P1 · size S
 - `task_1793` Design the mios-resolver crate: typed layered model, figment providers, thiserror/miette error surface -- completed · P1 · size M
 - `task_1794` Port tier/layer discovery (layer_paths + _frags + _tier_dirs) into mios-resolver -- completed · P1 · size M
 - `task_1795` Port deep_merge overlay semantics (empty-string-never-overrides) with golden unit tests -- completed · P1 · size S
@@ -3549,7 +3551,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2156` Add a CI determinism job that bakes twice and diffs the resulting image manifests -- pending · P3 · size L
 - `task_2511` SBOM records exist but are not verified against the image -- pending · P2 · size M · depends_on task_2483
 - `task_2512` Image references carry latest intent with no staleness check -- pending · P2 · size S · depends_on task_2511
-- `task_2605` SLSA Level 3 provenance generator in GitHub Actions and Forgejo CI -- completed · P2 · size M · depends_on task_2604
+- `task_2605` SLSA Level 3 provenance generator in GitHub Actions and Forgejo CI -- pending · P2 · size M · depends_on task_2604
 - `task_3293` Supply-chain + boot hardening as compiled/gated policy (SLSA/cosign/signed-UKI/SBOM/cargo-deny) **[P1/P2]** (-> task_2118..task_2156, 39 tasks) -- pending
 
 ## WS-SCHED
@@ -3700,19 +3702,19 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2554` MCP server sandboxing using isolated bubblewrap and unshare namespaces -- completed · P1 · size M · depends_on task_2553
 - `task_2555` Interactive human-in-the-loop permission escalation prompts on destructive MCP tool calls -- completed · P1 · size S · depends_on task_2554
 - `task_2582` Encrypted volume key rotation service for LUKS2 and dm-crypt Ceph OSD drives -- pending · P1 · size M · depends_on task_2581
-- `task_2602` UKI signing key generation and TPM2 NV index enrollment script -- completed · P1 · size M · depends_on task_2530
-- `task_2603` Composefs manifest signature verification against hardware PCR measurements -- completed · P1 · size M · depends_on task_2602
-- `task_2604` Cosign container image signature verification during bootc upgrade -- completed · P1 · size M · depends_on task_2603
-- `task_2606` Automated vulnerability scanner for layered RPM packages using Grype -- completed · P2 · size M · depends_on task_2605
-- `task_2607` SELinux custom policy module for rootless Podman AI sidecar isolation -- completed · P1 · size M · depends_on task_2606
+- `task_2602` UKI signing key generation and TPM2 NV index enrollment script -- pending · P1 · size M · depends_on task_2530
+- `task_2603` Composefs manifest signature verification against hardware PCR measurements -- pending · P1 · size M · depends_on task_2602
+- `task_2604` Cosign container image signature verification during bootc upgrade -- pending · P1 · size M · depends_on task_2603
+- `task_2606` Automated vulnerability scanner for layered RPM packages using Grype -- pending · P2 · size M · depends_on task_2605
+- `task_2607` SELinux custom policy module for rootless Podman AI sidecar isolation -- pending · P1 · size M · depends_on task_2606
 - `task_2608` Auditd rule generator monitoring /etc/mios/ and /usr/share/mios/ modifications -- completed · P2 · size S · depends_on task_2607
 - `task_2609` Kernel lockdown enforcement probe in greenboot pre-flight test suite -- completed · P1 · size S · depends_on task_2608
-- `task_2610` Zero-trust network segmentation policies for inter-container communication -- completed · P1 · size M · depends_on task_2609
-- `task_2611` Cryptographic attestation generator verifying host image integrity to remote peers -- completed · P1 · size M · depends_on task_2610
-- `task_2612` Automated emergency rollback trigger on repeated kernel panics -- completed · P1 · size S · depends_on task_2611
-- `task_2613` Memory sanitization on container termination preventing VRAM residual data leaks -- completed · P2 · size S · depends_on task_2612
+- `task_2610` Zero-trust network segmentation policies for inter-container communication -- in_progress · P1 · size M · depends_on task_2609
+- `task_2611` Cryptographic attestation generator verifying host image integrity to remote peers -- pending · P1 · size M · depends_on task_2610
+- `task_2612` Automated emergency rollback trigger on repeated kernel panics -- pending · P1 · size S · depends_on task_2611
+- `task_2613` Memory sanitization on container termination preventing VRAM residual data leaks -- in_progress · P2 · size S · depends_on task_2612
 - `task_2655` POSIX ACL and user namespace validator in greenboot pre-flight checks -- pending · P2 · size S · depends_on task_2654
-- `task_2656` Declarative nftables inter-container firewall rule generator -- pending · P1 · size M · depends_on task_2655
+- `task_2656` Declarative nftables inter-container firewall rule generator -- in_progress · P1 · size M · depends_on task_2655
 - `task_2657` Container bridge lateral movement penetration test in CI test suites -- pending · P2 · size S · depends_on task_2656
 - `task_2670` TPM 2.0 PCR 7/11 systemd-creds automated secret sealing and enrollment script -- pending · P1 · size M · depends_on task_2669
 - `task_2671` Offline split-key emergency recovery and TPM unseal failure test suite -- pending · P2 · size M · depends_on task_2670
@@ -3803,7 +3805,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### Epic task_3522
 
 - `task_3535` P0-4: lock down the config server -- same-origin, Host allowlist, per-launch token, secrets redacted on GET (WS-SEC | P0 | S) -- pending · P0 · size S
-- `task_3537` Q5 (brief P1-4): keep the password `mios`, but ship it expired so the first login must change it (WS-SEC | P0 | S) -- pending · P0 · size S
+- `task_3537` Q5 (brief P1-4): keep the password `mios`, but ship it expired so the first login must change it (WS-SEC | P0 | S) -- cancelled · owner mios-expired-password · P0 · size S
 - `task_3539` Q7 (brief P0-7): mios-attest-server is disabled now; Keylime replaces it later and may only issue a short-lived headscale pre-auth key and a k3s token (WS-SEC | P0 | S) -- pending · P0 · size S
 
 ### Epic task_3523
@@ -4013,7 +4015,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2003` Make the generator emit the EnvironmentFile that backs every floated `${MIOS_PORT_*}`, and gate the contract -- pending · P2 · size M
 - `task_2004` Bind generated `User=`/`Group=` to the existing `[services.*]` uid/gid table so identity has exactly one source -- pending · P2 · size M
 - `task_2005` Retire dead unit files together with their preset lines and SSOT blocks so the generator roster equals the live set -- pending · P3 · size S
-- `task_2006` Gate that generated pods project faithfully to k3s so the cluster path cannot silently diverge -- pending · P3 · size M
+- `task_2006` Gate that generated pods project faithfully to k3s so the cluster path cannot silently diverge -- pending · owner mios-iso-source-gate · P3 · size M
 - `task_3289` Generate the 168 systemd units from SSOT + unit<->SSOT drift-check + sandboxing ratchet **[P1/P2]** (-> task_1960..task_2006, 47 tasks) -- pending
 
 ## WS-TEMPLATE
@@ -4602,6 +4604,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3583` [headscale].server_url and listen_addr derive from [metal.mesh] and [ports], with an override (WS-ZEROHC | P2 | S) -- pending · P2 · size S
 - `task_3587` Two shipped units restate SSOT values: mios-agents.service's lane-B model and mios-cockpit-link.socket's port hint (WS-ZEROHC | P2 | S) -- pending · P2 · size S
 
+## build
+
+### No epic
+
+- `task_3871` REG-MAIN-04: the image build fails at 85-bake-plan on the base image's cockpit-ws Quadlet -- pending · P0 · size S
+
 ## ci
 
 ### No epic
@@ -4612,6 +4620,29 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3700` Repair remaining source CI fitness failures without relaxing shrink-only budgets -- in_progress · owner mios-controller-repair · P0 · size L
 - `task_3701` Fail closed when image signature evidence is unavailable -- completed · owner mios-signature-fail-closed · P0 · size M
 - `task_3756` Triage the hosted main behavioral suite failures independently of the Mon release -- in_progress · owner mios-claude-continuation · P1 · size L
+- `task_3870` TESTCEIL-01: the top-level test file ceilings are read by one test that no tier runs -- pending · P2 · size S
+
+## core-image
+
+### No epic
+
+- `task_3838` REPO-01: move the Windows winget package list to the bootstrap repository -- pending · P3 · size S
+- `task_3839` HW-01: one SSOT deployment role key gates hardware services baked into core -- pending · owner mios-launcher-pane-tags · P1 · size M
+- `task_3840` SIZE-01: measure core and set a shrink-only size ceiling -- pending · P2 · size S
+- `task_3845` BOOT-01: bring mios-bootstrap and -dev-loop in step with the one-core-image change -- pending · P1 · size M
+- `task_3865` IDE-01: the IDE container's PID 1 does not reap orphans, so defunct processes fill the process limit -- pending · P0 · size S
+
+## gates
+
+### No epic
+
+- `task_3836` REG-MAIN-02: check_projection_registry and check_projection_coverage are red on main -- pending · owner mios-inert-table-gate · P1 · size M
+- `task_3841` REG-MAIN-03: standing drift gates are red on unmutated main, so their negatives prove nothing -- pending · owner mios-metal-doc-dedup · P0 · size L
+- `task_3842` NEG-01: dead and padded negatives in tests/drift-gate-negatives.sh -- pending · P1 · size M
+- `task_3866` LAW-17: law 17 names an enforcer that does not exist -- pending · P1 · size S
+- `task_3867` GEN-01: generated count rows make every open PR conflict with main -- pending · P1 · size M
+- `task_3868` DUP-01: check_no_duplicate_value_key is red on main with 714 groups against a ledger of 577 -- pending · P1 · size L
+- `task_3869` CLEAN-01: gates that read rendered, git-ignored files are red on a fresh checkout -- pending · P1 · size M
 
 ## input
 
@@ -4638,6 +4669,14 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 - `task_3765` Account-sync containment before multiplayer account enablement -- pending · owner mios-tamagotchi-live-coordinator · P0 · size M
 
+## shared-address
+
+### No epic
+
+- `task_3837` NAME-01: rename the shared name rdp-gnome to rdp-desktop -- pending · P2 · size M
+- `task_3843` BKP-01: the off-Blade backup runs as root but the mesh SSH identity belongs to the login account -- pending · P1 · size M
+- `task_3844` TPL-01: the k3s-manifest template type (Law 16) that mios-gen k3s renders from -- pending · P2 · size M
+
 ## terminal
 
 ### No epic
@@ -4649,6 +4688,30 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 ### No epic
 
 - `task_1097` Close every drift-6 / drift-11 gap across the agent-pipe module set -- completed · P2 · size M
+
+## test-defects
+
+### No epic
+
+- `task_3846` DEFECT (test 1007): agent-pipe module mios_mcp_manifest is not folded into the package -- pending · P2 · size S
+- `task_3847` DEFECT (test 1703): globals.ps1 and globals.sh are stale against the manifest -- pending · P2 · size S
+- `task_3848` DEFECT (test 1732): mios_mcp.py bypasses the shared tool route -- pending · P2 · size S
+- `task_3849` DEFECT (test 1780): os.environ.get is back in the gateway server -- pending · P2 · size S
+- `task_3850` DEFECT (test 1980): hermes-worker.service runs as root with no justification -- pending · P2 · size S
+- `task_3851` DEFECT (test 2036): hardcoded colour #363450 in mios_tui_design.py line 69 -- pending · P2 · size S
+- `task_3852` DEFECT (test 2103): check_internal_ports_distinct dies with a Python traceback -- pending · P2 · size S
+- `task_3853` DEFECT (test 2419): hermes-worker-firstboot unit values are not literals -- pending · P2 · size S
+- `task_3854` DEFECT (test 2441): tests/fixtures/mios-rdp/speaker.py line 199 never removes its temp directory -- pending · P2 · size S
+- `task_3855` DEFECT (test 2488): DiffReview.qml holds a colour literal in an unregistered theme surface -- pending · P2 · size S
+- `task_3856` DEFECT (test 3479): pg_rows is defined more than once -- pending · P2 · size S
+- `task_3857` DEFECT (test 3575): globals.ps1, globals.sh and the SSOT fail the unsigned-literal rule -- pending · P2 · size S
+- `task_3858` DEFECT (test 3654): mios-appmenu.service runs as root but is not in the privileged list -- pending · P2 · size S
+- `task_3859` DEFECT (test 3801): the old organisation name is still in URLs -- pending · P2 · size S
+- `task_3860` DEFECT (test 932): [metal.gpu].assignments has no binder -- pending · P2 · size S
+- `task_3861` DEFECT (test 3579): [devcontainer.booted].config names .devcontainer/booted/devcontainer.json, which is not in the tree -- pending · P2 · size S
+- `task_3862` DEFECT (test 3594): tools/drift-checks.py lists subcommand ratchet-ceilings-present that nothing dispatches -- pending · P2 · size S
+- `task_3863` DEFECT (test 2346): .githooks/pre-commit is missing (confirm whether the hook should exist) -- pending · P2 · size S
+- `task_3864` DEFECT (test 3549): an expected ValueError is not raised -- pending · P2 · size S
 
 ## (no workstream)
 
@@ -4965,3 +5028,11 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_3719` Independently verify final animal roster, dialogue and mobile HUD build -- completed · owner mios-tamagotchi-final-verifier
 - `task_3736` Serve responsive MiOS-Mon browser play through authenticated localhost -- completed · owner mios-tamagotchi-live-coordinator
 - `task_3817` GrapheneOS Pixel MiOS node bring-up (global; live owner Codex on the X570) -- in_progress · owner codex · P2
+- `task_3828` HA-01: a gate proves every shared svc: name stays available: k3s replicas, pinned with restore, or one instance per Blade -- pending · owner mios-iso-source-gate · P1 · size M
+- `task_3829` HA-02: declare every remaining shared svc: name for k3s or per-Blade service: agent-share and guacamole (with guacd) rendered as k3s workloads, cockpit and rdp-gnome declared per-Blade -- pending · owner mios-iso-source-gate · P1 · size M
+- `task_3830` CORE-01: [profiles.core] is the one fully featured MiOS; the devcontainer, Codespace and IDE run it and the full image adds only desktop, apps and users -- pending · owner mios-expired-password · P1 · size L
+- `task_3831` automation/21-virt.sh fetches virtio-win.iso from a 'latest' URL with no digest and only warns when it fails -- pending · P2 · size S
+- `task_3832` The workspace delivery service wakes only one harness kind: an idle interactive worker of any other kind never reads queued head mail -- pending · owner mios-launcher-pane-tags · P1 · size M
+- `task_3833` cargo test -p mios-build does not finish: verification::tests::named_public_aliases_are_mandatory_and_cannot_retarget_another_artifact runs over 10 minutes at full CPU -- completed · owner mios-metal-doc-dedup · P1 · size S
+- `task_3834` Build the full MiOS image FROM the core image: a delta run of only the phases full adds -- pending · P1 · size L
+- `task_3835` Delete the empty [profiles.dev] alias one release after core became the devcontainer image -- pending · P3 · size S

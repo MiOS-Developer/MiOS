@@ -499,8 +499,14 @@ def get_sys_info():
 
 def get_telemetry():
     if not TEXTUAL_AVAILABLE: return 0, 0, 0, 0, "0.00"
-    cpu = psutil.cpu_percent(interval=None)
-    ram = psutil.virtual_memory().percent
+    try:
+        cpu = psutil.cpu_percent(interval=None)
+    except (OSError, ValueError, AttributeError, psutil.Error):
+        cpu = 0
+    try:
+        ram = psutil.virtual_memory().percent
+    except (OSError, ValueError, AttributeError, psutil.Error):
+        ram = 0
     c_pct = m_pct = 0
     try:
         c_pct = psutil.disk_usage('C:\\' if IS_WINDOWS else '/').percent
@@ -1513,19 +1519,15 @@ if TEXTUAL_AVAILABLE:
                     self.agent_inventory.states["federation"] = "unavailable"
             self.dark = True
             self.console.push_theme(_rich_theme)
-            custom_theme = Theme(
-                name="mios-ssot",
-                primary=SSOT['subtle'],
-                secondary=SSOT['accent'],
-                warning=SSOT['warning'],
-                error=SSOT['error'],
-                success=SSOT['success'],
-                accent=SSOT['accent'],
-                background=SSOT['bg'],
-                surface=SSOT['surface'],
-                panel=SSOT['surface'],
-            )
+            lt = _ds.tokens(scheme="light")
+            custom_theme = Theme(name="mios-ssot", primary=SSOT['subtle'], secondary=SSOT['accent'], warning=SSOT['warning'],
+                                 error=SSOT['error'], success=SSOT['success'], accent=SSOT['accent'],
+                                 background=SSOT['bg'], surface=SSOT['surface'], panel=SSOT['surface'])
+            light_theme = Theme(name="mios-ssot-light", dark=False, primary=lt['subtle'], secondary=lt['accent'], warning=lt['warning'],
+                                error=lt['error'], success=lt['success'], accent=lt['accent'],
+                                background=lt['bg'], surface=lt['panel'], panel=lt['panel'])
             self.register_theme(custom_theme)
+            self.register_theme(light_theme)
             self.theme = "mios-ssot"
 
             if self.client_chooser:
@@ -2627,6 +2629,9 @@ if TEXTUAL_AVAILABLE:
 
         def action_toggle_dark(self) -> None:
             self.dark = not self.dark
+            self.theme = "mios-ssot" if self.dark else "mios-ssot-light"
+            for view in self.query(AgentView):
+                view.set_theme_mode(self.dark)
 
         async def on_unmount(self) -> None:
             self._snapshot_closing = True

@@ -53,6 +53,76 @@ in a clean `bootc container lint`. Read it before you open a PR.
   "paste this into X" instructions. Every contribution is a drop-in
   replacement.
 
+### Checked release preparation
+
+For a release (not a local preview), run the read-only gate from the **full,
+clean MiOS clone and the same Linux account** that will build. Put reviewed
+evidence outside the clone so the source remains clean:
+
+```sh
+just release-prep /path/to/reviewed-evidence.json mios-b550 mios-ps5
+```
+
+On WSL, set `MIOS_RELEASE_BACKING_STORE` to an existing directory on the
+**Windows volume that holds the build distro’s VHDX** (not a guest path).
+For example, use `/mnt/c` only after confirming the distro or Podman
+machine stores its VHDX on C:. If other thin-provisioned backing storage
+limits the build, verify that separately. Do not run cleanup or prune a shared
+store just to pass the gate.
+
+For an explicitly configured remote block-backed build filesystem, also set
+`MIOS_RELEASE_REMOTE_BUILD_MOUNT` and `MIOS_RELEASE_REMOTE_BUILD_FS_UUID`
+(or use `--remote-build-mount` and `--remote-build-fs-uuid` on
+`tools/check-release-readiness.py`). Both values are required together. The
+gate verifies the actual mounted writable ext4/XFS filesystem and UUID, not
+merely the existence of a directory; Podman graph root and any writable
+image store must resolve to that same mount. Local checkout, temporary
+compiler scratch, and the WSL Windows backing volume remain independently
+checked. Leave both settings unset for the ordinary local VHDX builder.
+
+A remote block-backed builder depends on its storage-host availability.
+For the X570/VAULT-0 configuration, do not reboot B550 while X570 has an
+active iSCSI session or a build writing to the LUN. Finish or gracefully
+stop the writers, unmount X570's private filesystem, and log out of the
+specific iSCSI target before coordinated storage-host maintenance. Verify
+the expected filesystem UUID, exclusive initiator session, mount and
+available capacity after recovery before starting another build. Never
+multi-mount an ordinary ext4/XFS LUN from different hosts; file sharing
+and block sharing are distinct.
+
+The evidence file is JSON. The reviewer supplies these fields after checking
+the real hosts. The gate does not collect or certify live health itself:
+
+| Field | Required value |
+|---|---|
+| `source_commit` | Complete hash of the current upstream main commit |
+| `required_work_committed` | JSON boolean true, after reviewing the required work |
+| `reviewed_by`, `reviewed_at`, `expires_at` | Named reviewer and timezone-qualified ISO timestamps |
+| `live` | Object keyed by the exact host names supplied to the command |
+| Each live host row | `status: "verified"`, `running_revision` matching the commit, timezone-qualified `checked_at` no later than the review, and a nonempty `evidence_ref` to actual running revision and functional health observations |
+
+The check compares HEAD with the remote's current main without fetching,
+verifies no uncommitted files or hidden index paths, and checks available space on the checkout,
+effective local Podman storage and image temporary directory against
+`[preflight.build].min_disk_free_gb`. This is the configured **working floor**,
+not proof of enough capacity for every variant or of release readiness.
+Nothing is cleaned, built, signed or rolled out. Once the gate passes, the
+normal build and release review still apply; rerun it if the revision or live
+evidence changes.
+
+### Checked rollout preflight
+
+After a signed artifact exists, emit a dry-run receipt for the existing
+provisioning workflow. The gate maps the host install type (bootc PS5, mutable
+overlay, WSL/devcontainer, optional node) to the matching build-generated
+manifest and refuses a stale digest, mixed component hashes, wrong architecture,
+missing signatures, stale health, an active game, or a two-voter quorum risk.
+It never applies an image, overlay, reboot or voter change:
+
+```sh
+just rollout-preflight --expect-revision <40-char-source-revision> --collect --manifest /path/to/build-manifest.json
+```
+
 ## Prerequisites
 
 - Podman (rootful, for bootc image builds)

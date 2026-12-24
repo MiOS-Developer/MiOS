@@ -7504,3 +7504,838 @@ lists `rpms_from` names, and the upstream commit its script resolves from [build
 A pin bump, an edited script or input, or a newer compiler or library is a miss.
 
 <!-- mios-src:22e05a42c109 from usr/share/mios/mios.toml:11898-11907 -->
+
+### Layered SSOT credential resolver. There is NO built-in...
+
+Layered SSOT credential resolver. There is NO built-in credential default:
+a missing or empty key raises CredentialError naming the key.
+
+Keys (all read from the MERGED layers, so a host /etc/mios/mios.d/*.toml or a
+user ~/.config/mios/mios.toml override wins over the vendor file):
+  [identity]                 username (required), default_password (required), fullname
+  [[autounattend.accounts]]  name (required per entry), password ("" -> default_password),
+                             display_name, group
+  [autounattend.service]     enable (default true), svc_user (required when enabled),
+                             svc_password ("" -> default_password)
+  [autounattend]             autologon_enable (default true),
+                             autologon_user ("" -> identity.username; never svc_user),
+                             autologon_persistent (default true),
+                             autologon_count (required when not persistent)
+  [auth]                     password_hash (sha512-crypt; wins for Linux /etc/shadow)
+  [field.sysrescue]          username ("" -> identity.username), password ("" -> default_password)
+
+Runtime admin surfaces (Portal, Forgejo, code-server, ttyd, Open WebUI, the Linux login)
+resolve through operator_load() and surface_password(). For root code, operator_load takes
+only the [security.operator_tier] credential values and enable toggles from the operator's
+user tier (the file mios.html writes; a Portal save reaches it through ingest_inbox, run as
+root); every username, path, unit, host and port is vendor/host. `mios-credential apply`
+reconciles each surface whenever that value changes. No surface ever invents a value, and
+an unparseable or unlocatable tier, or an operator credential it must refuse, fails closed.
+The web terminals (ttyd) take no login on any command line: mios-ttyd-launch binds them to
+a private socket ([ttyd].socket, owner + the Portal's group) and the Portal login is their
+login. The ttyd surface is only the OWN login of a ttyd somebody starts by hand ([ttyd].
+auth_pass or MIOS_TTYD_AUTH_PASS, else a secret generated once), delivered by root through
+the credstore -- never a credential another surface uses (one equal to any is refused).
+code-server (the IDE, [ide]) never serves the PUBLISHED vendor default: while the operator
+credential still equals the vendor tier's own [identity].default_password, the IDE gets a
+login generated once and kept 0600 root, which `mios-credential show code_server --reveal`
+(`sudo mios ide credentials --show`) prints on request; an operator-set login replaces it.
+
+<!-- mios-src:9c2ad4f2a285 from usr/lib/mios/mios_credentials.py:4-37 -->
+
+### sha512-crypt for the image's /etc/shadow (the Containerfile...
+
+sha512-crypt for the image's /etc/shadow (the Containerfile secret mios_user_password_hash).
+
+    D0: an image carries the operator's own credential and nothing else. It is env
+    MIOS_USER_PASSWORD_HASH (alias MIOS_PASSWORD_HASH), or [identity].default_password set
+    in the operator's own tier (the file mios.html saves), read through operator_view. A
+    credential found only in the vendor or host tiers, one equal to a vendor/host default,
+    and the retired literal all refuse, as does a supplied hash of any of them. Errors name
+    the fix, never a value.
+
+<!-- mios-src:87484719df21 from usr/lib/mios/mios_credentials.py:281-288 -->
+
+### (data, reason, taken) from mios_toml.operator_view: vendor...
+
+(data, reason, taken) from mios_toml.operator_view: vendor + host in full and, for a
+    system caller, only [security.operator_tier] from the operator's user tier. A broken
+    layer or an operator tier that cannot be located raises CredentialError, so a caller
+    writes nothing rather than falling back to the vendor default.
+
+<!-- mios-src:f1947782b1bf from usr/lib/mios/mios_credentials.py:343-346 -->
+
+### {value, tier, shadowed}: MIOS_OPERATOR_PASSWORD, then the...
+
+{value, tier, shadowed}: MIOS_OPERATOR_PASSWORD, then the surface override (_SURFACE_ENV),
+    each from env or secrets.env; then [portal].password / [ttyd].auth_pass; then
+    [identity].default_password. install.env is never a tier; nothing found raises
+    CredentialError; "__random__" is owui only. `tier` and `shadowed` never hold the secret.
+    An _OWN_LOGIN surface (ttyd) takes only its own login (MIOS_TTYD_AUTH_PASS, [ttyd].auth_pass):
+    with none, value is "" and tier OWN_GENERATED -- apply() hands it a generated secret.
+
+<!-- mios-src:eeec19ff8f4b from usr/lib/mios/mios_credentials.py:409-414 -->
+
+### Bootstrap absent accounts directly from operator SSOT...
+
+Bootstrap absent accounts directly from operator SSOT through stdin.
+
+    Existing accounts must authenticate or match a previously verified private
+    receipt before rotation. No CLI access token, unknown-password adoption,
+    direct database write, or source publication is part of reconciliation.
+
+<!-- mios-src:9af96f6b1fbe from usr/lib/mios/mios_credentials.py:1044-1049 -->
+
+### code-server's salted argon2id hashed-password (a PHC...
+
+code-server's salted argon2id hashed-password (a PHC string): argon2-cffi when it is
+    installed, else python3-cryptography's Argon2id (the image ships it). With neither the
+    surface FAILS: an unsalted SHA-256 of the one operator credential is never written.
+
+<!-- mios-src:03b1023fae0b from usr/lib/mios/mios_credentials.py:1109-1111 -->
+
+### Only the protected WSL default interactive account aliases...
+
+Only the protected WSL default interactive account aliases the operator.
+
+    A user-writable file, link, system account or non-WSL host grants nothing.
+
+<!-- mios-src:d4d1165618b2 from usr/lib/mios/mios_credentials.py:1273-1276 -->
+
+### Project an operator-set credential to the SSOT login and...
+
+Project an operator-set credential to the SSOT login and protected WSL default.
+
+    Vendor/host defaults never rotate either account. A login that already accepts
+    the operator credential is left unchanged.
+
+<!-- mios-src:d9ead147bc89 from usr/lib/mios/mios_credentials.py:1352-1356 -->
+
+### The operator tier's SSH public keys, one per line ('#' and...
+
+The operator tier's SSH public keys, one per line ('#' and blank lines dropped). Keys
+    the vendor or host tiers carry never count: no Blade authorizes a key the operator did
+    not set (the vendor tier ships in the public image). A line that is not an
+    authorized_keys entry (options allowed) refuses the whole surface, naming the line.
+
+<!-- mios-src:ffb01ec163e9 from usr/lib/mios/mios_credentials.py:1385-1388 -->
+
+### Project operator keys to the SSOT login and protected WSL...
+
+Project operator keys to the SSOT login and protected WSL default login.
+
+    Each account retains its unmanaged keys. Metadata repair never changes homes,
+    authorizes vendor keys, follows links, or writes key content with root privileges.
+
+<!-- mios-src:134dda600874 from usr/lib/mios/mios_credentials.py:1520-1524 -->
+
+### [ssh.ca].public_key while [ssh.ca].enabled, else "": the...
+
+[ssh.ca].public_key while [ssh.ca].enabled, else "": the MiOS user CA every Blade's sshd
+    trusts for the [ssh].user login only. A system-wide trust anchor, so it comes from the
+    vendor/host tiers alone (operator_view never takes it from the operator tier). One plain
+    public key; a certificate, a second line or anything ssh-keygen cannot read refuses.
+
+<!-- mios-src:bb647df0bf35 from usr/lib/mios/mios_credentials.py:1552-1555 -->
+
+### (url, state) for the deployed root's origin: state none |...
+
+(url, state) for the deployed root's origin: state none | stripped | foreign (userinfo
+    on an origin that is not this Forgejo's admin -- an operator's token: left as it is) |
+    unparsed (an '@' this cannot place: left as it is). Only the shape the old
+    forge-firstboot wrote, http://<forge admin>:<pw>@<forge host:port>/..., is stripped, and
+    it is matched first from its LAST '@<forge host:port>/': a raw password may hold '/',
+    '@' or ':', which end urlsplit's authority early.
+
+<!-- mios-src:6b916884bcd4 from usr/lib/mios/mios_credentials.py:1796-1801 -->
+
+### Queue a Portal save of [security.operator_tier] keys for...
+
+Queue a Portal save of [security.operator_tier] keys for the root reconciler: one
+    0600 file of dotted keys in <[paths].run_credential_inbox_dir> under an unguessable
+    name (its writers cannot list the inbox), renamed into place so a half-written request
+    is never read. `proof` is the credential the Portal session logged in with: it keys the
+    request's MAC and is never written; without it nothing is queued. Returns the name.
+
+<!-- mios-src:78607db4097f from usr/lib/mios/mios_credentials.py:1927-1931 -->
+
+### Merge each queued Portal save...
+
+Merge each queued Portal save (<[paths].run_credential_inbox_dir>/*.toml, oldest
+    first) into the operator's user tier, as the operator uid: a request must prove the
+    Portal's current credential, only [security.operator_tier] keys of the right type are
+    taken, and a request is removed once merged or refused -- one that could not be
+    written stays queued with every later one, so saves always land in order. Returns the
+    count merged; logs carry file names and key names only.
+
+<!-- mios-src:4f314cddbff7 from usr/lib/mios/mios_credentials.py:1994-1999 -->
+
+### <[paths].run_operator_toggles>: {dotted: bool} for every...
+
+<[paths].run_operator_toggles>: {dotted: bool} for every [security.operator_tier]
+    toggle as ROOT's view resolves it (0644, booleans only, never a credential). The Portal
+    renders and diffs a save against it, since its own uid never reads the operator tier.
+
+<!-- mios-src:633fb0211d64 from usr/lib/mios/mios_credentials.py:2162-2164 -->
+
+### Reconcile each surface to its SSOT credential. Logs carry...
+
+Reconcile each surface to its SSOT credential. Logs carry only the surface name and
+    changed / unchanged / skipped / drift / shadowed / failed -- never a value. A failed
+    value is retried only after [security.credential_apply].retry_backoff_s (doubling to
+    retry_backoff_max_s); a ledger that cannot be written is reported for its surface.
+    `base` is the vendor/host view (read on demand when the operator tier supplied
+    [identity].default_password): an _OWN_LOGIN surface may equal none of its credentials.
+    A surface whose last value was operator-set is never moved to a vendor/host default:
+    the whole run is refused (CredentialError, exit 3) and nothing is written. Returns 0
+    when every surface's files are in sync (or were brought in sync), 1 on a failure or,
+    with check=True, on drift. --no-restart preserves active sessions: pending activation
+    is retained and reported, but does not fail a unit's own ExecStartPre. An explicit
+    restart-enabled apply retries it; queue acceptance is not application acceptance.
+
+<!-- mios-src:7574bfe27a9b from usr/lib/mios/mios_credentials.py:2200-2211 -->
+
+### The lines `mios-credential show` prints (root): the login...
+
+The lines `mios-credential show` prints (root): the login name and where its secret
+    comes from. The value is printed only with reveal=True and only for a GENERATED login;
+    an operator-set one is the operator's own mios.html credential and is never echoed.
+
+<!-- mios-src:6f5ed8ee0afe from usr/lib/mios/mios_credentials.py:2344-2346 -->
+
+### (vendor, vendor_d, host, host_d, user, user_d) resolved...
+
+(vendor, vendor_d, host, host_d, user, user_d) resolved from the env at
+    CALL time. Vendor FRAGMENTS live in /usr/lib/mios/mios.d (Law 1 USR-OVER-ETC
+    + systemd's /usr/lib vendor convention), NOT beside the /usr/share monolith;
+    admin/user fragments sit in a mios.d/ beside their monolith. `environ`
+    overlays os.environ for one call (a caller retargeting MIOS_*_TOML inputs).
+
+<!-- mios-src:c0556c45cba1 from usr/lib/mios/mios_toml.py:50-54 -->
+
+### A layer the caller depends on exists but cannot be read or...
+
+A layer the caller depends on exists but cannot be read or parsed, or the
+    operator tier cannot be located: the caller fails closed and writes nothing.
+
+<!-- mios-src:da50eea8d1c2 from usr/lib/mios/mios_toml.py:81-82 -->
+
+### load_strict for ROOT reading <home>/.config/mios/mios.toml...
+
+load_strict for ROOT reading <home>/.config/mios/mios.toml and its mios.d, a tree
+    the operator uid writes: the home is opened as given (root made the path to it),
+    then each component below it with O_NOFOLLOW, and every file through _read_owned
+    (owner: the operator or root). An absent .config/mios is an empty tier.
+
+<!-- mios-src:ae7609df9d51 from usr/lib/mios/mios_toml.py:138-141 -->
+
+### (operator mios.toml, its mios.d, reason, system): the user...
+
+(operator mios.toml, its mios.d, reason, system): the user tier mios.html writes.
+    MIOS_USER_TOML names it explicitly; a human caller (non-root, >= UID_MIN) keeps its
+    own; a system caller (root or a service uid, whose "~" is not the operator's) takes
+    [identity].username from the vendor + host tiers (base) ONLY and reads that account's
+    ~/.config/mios. No operator named, or the account absent: LayerError.
+
+<!-- mios-src:0d8490036668 from usr/lib/mios/mios_toml.py:242-246 -->
+
+### An absent operator file means "nothing saved yet"; an...
+
+An absent operator file means "nothing saved yet"; an invisible HOME (a unit's
+ProtectHome=, an unmounted /var/home) would look the same, so it fails closed.
+
+<!-- mios-src:f54122625f86 from usr/lib/mios/mios_toml.py:259-260 -->
+
+### (data, reason, taken) for code that acts on the operator's...
+
+(data, reason, taken) for code that acts on the operator's mios.html values.
+
+    A system caller (root, a service uid) merges the vendor + host tiers in full and
+    takes from the operator tier -- a file a lower-privileged uid writes -- ONLY what
+    vendor/host [security.operator_tier] allow: `values` (credential strings without
+    control characters), `lines` (strings of newline-separated entries, such as SSH
+    public keys, each line without control characters) and `toggles` (booleans; '*'
+    matches a table vendor/host declare). Usernames, surface lists, paths, units, hosts, ports and public_host
+    therefore never come from the operator tier. A `values` key the operator set but
+    that is refused raises LayerError: the operator's credential is present but
+    unusable, and the vendor/host default must never replace it (a refused toggle
+    keeps the vendor/host value -- they default off). Root reads the operator's own
+    files through load_operator_strict (no link, owner, size cap). A human caller reads
+    its own tier in full (no privilege is crossed). Every existing layer must parse.
+    [ports] derive from [ports.categories] as load_merged does; no DB overlay.
+    `taken` lists the dotted keys the operator tier supplied.
+
+<!-- mios-src:9363b294e176 from usr/lib/mios/mios_toml.py:277-292 -->
+
+### Normalize one raw game-schema input layer, never a...
+
+Normalize one raw game-schema input layer, never a completed tier fold.
+
+    Canonical nonempty values win within this document. Normalizing before
+    deep_merge preserves higher-tier preferences written with the legacy key.
+    Typed catalogues/pointers are exact aliases; paths, prose, env and state
+    values are not general replacement targets. Rust peer: merge.rs.
+
+<!-- mios-src:8e502d6dc631 from usr/lib/mios/mios_toml.py:420-426 -->
+
+### One MIOS_* value exactly as the resolver renders it into...
+
+One MIOS_* value exactly as the resolver renders it into install.env.
+
+    The layered SSOT (layer_paths(): vendor < host < user, each tier with its
+    mios.d fragments, plus the DB overlay when authoritative), the
+    [ports.categories] derivation, the [ports].stack_id offset, non-empty
+    MIOS_* process inputs (overlay_inputs) and ${MIOS_*} cross-references --
+    the path `python3 mios_toml.py` prints, cached per process beside
+    load_merged() and dropped by clear_cache().
+
+    Raises KeyError when NAME is absent, empty or still names an unresolved
+    ${...}: a consumer fails on a missing setting instead of substituting a
+    literal of its own.
+
+<!-- mios-src:22cbd6ff46d3 from usr/lib/mios/mios_toml.py:539-550 -->
+
+### data with each fixed setting ([settings_page].fixed) as the...
+
+data with each fixed setting ([settings_page].fixed) as the vendor and host tiers have it, whenever one of the
+    layers above them sets it: a person's or a service's own file, or the database. These settings widen what a service
+    may run or who may reach it, so only root decides them. trusted: a configuration that already holds them so (else
+    load_host() is read, and only when needed). Changes data in place and returns it.
+
+<!-- mios-src:7e2961b46b95 from usr/lib/mios/mios_toml.py:721-724 -->
+
+### The path of vendored file rel (tree-relative, e.g....
+
+The path of vendored file rel (tree-relative, e.g. usr/share/mios/vendored/fonts/geist-nerd.zip) under root.
+
+    A loose file (an image, where 01-system-files-overlay.sh unpacked the bundles, or a checkout after
+    mios-mcp-server --install-native) is returned as is. Otherwise the member is read from the
+    usr/share/mios/vendored/*.tar bundle that holds it into a cache keyed by that bundle's sha256
+    (_vendored_cache), so a rebuilt bundle never serves a stale member; a cached copy is served only
+    when its sha256 matches the member's. Raises FileNotFoundError naming
+    the member when rel leaves the tree, is not under the vendored dir, or no bundle holds it as a file.
+
+<!-- mios-src:d5237f0fa197 from usr/lib/mios/mios_toml.py:889-896 -->
+
+### COMPAT-ALIAS
+
+COMPAT-ALIAS: the one declaration of every legacy MIOS_* spelling a dotted SSOT
+path still answers to (ADR-0015). get_aliases() below only interprets it, and
+userenv.sh carries no alias rule of its own: its Python tier prints this module's
+exports and its native tier is the names.rs twin (Law 13), which
+`tools/check-runtime.py resolver-twin` holds equal to this table.
+
+An exact path wins outright. Otherwise the FIRST rule whose prefix matches
+decides and later rules are never consulted. Within a rule the text after the
+prefix is upper-cased, each character of "fold" (default ".-") becomes "_", and
+the result is looked up as: "keys" (whole name), then "starts", then "ends",
+then "default". "{}" in a name is that folded text, after "rename" when the rule
+has one; () means no alias. "fold"
+only matters to a rule that names specific keys, and it is kept per rule
+because the spellings it distinguishes are already published names.
+
+<!-- mios-src:910e8a7599c7 from usr/lib/mios/mios_toml.py:1046-1059 -->
+
+### (dotted paths, env names) that [security.secret_keys].keys...
+
+(dotted paths, env names) that [security.secret_keys].keys of `data` covers: every
+    listed name, plus every walked leaf whose canonical name or an alias is listed, with ALL
+    of that leaf's spellings (identity.default_password -> MIOS_IDENTITY_DEFAULT_PASSWORD
+    and MIOS_DEFAULT_PASSWORD). The list is read from `data` only -- no second copy here.
+    Twin of names::secret_projection in mios-resolver (Law 13).
+
+<!-- mios-src:37b048bb5e86 from usr/lib/mios/mios_toml.py:1291-1295 -->
+
+### A list of scalars stays comma-joined and unquoted, which is...
+
+A list of scalars stays comma-joined and unquoted, which is what every
+consumer of a MIOS_*_LIST expects. A list of TABLES or of lists is
+rendered as TOML inline syntax, matching mios-resolver.
+
+str(dict) gives a PYTHON REPR -- {'ordinal': '01', 'fatal': True} --
+which only Python can parse and which disagreed with the Rust
+resolver's TOML inline tables on 12 keys. That was the whole residual
+of check_resolver_differential_parity, sitting exactly at its ceiling
+of 12 with no headroom (task_3361). TOML wins because it is a real
+format and because Rust is the destination tier.
+
+A boolean member renders as TOML spells it (`true`), never Python's
+`True`: mios-resolver joined `["ai", 7, true]` as `ai,7,true` while this
+twin printed `ai,7,True` (Law 13; tests/test-resolver-dropin-parity.py).
+
+<!-- mios-src:c1b67802f72d from usr/lib/mios/mios_toml.py:1373-1386 -->
+
+### The SSOT walk rules ([generation.walk]) of the tree being...
+
+The SSOT walk rules ([generation.walk]) of the tree being projected:
+    (excluded_sections, mostly_dead_sections, emit_keep) as frozensets.
+
+    The lists live in mios.toml and nowhere else; mios-ssot-walk reads the same
+    table for mios-resolver, so the twins share one copy (Law 13). Malformed
+    shapes read exactly as WalkRules::from_ssot reads them: a value that is not a
+    table or not an array contributes nothing, and a non-string member is skipped.
+    A tree without the table has no rules -- nothing excluded, nothing suppressed.
+
+<!-- mios-src:a0af01c10533 from usr/lib/mios/mios_toml.py:1424-1431 -->
+
+### 'MiOS' Tailscale mesh client synchronization daemon/helper....
+
+'MiOS' Tailscale mesh client synchronization daemon/helper.
+
+Derives Tailscale connection settings from layered mios.toml SSOT:
+  [tailscale]
+  enabled = true
+  mode = "kernel"                # or "userspace"
+  login_server = ""             # empty string = Tailscale SaaS; or Headscale URL
+  accept_routes = true
+  accept_dns = true
+  advertise_routes = ""
+  exit_nodes = []               # ordered peer names/IPs; [] = leave exit node alone
+  exit_node_allow_lan_access = true
+  hostname = "hardware"         # node name from the mainboard; "" = the OS hostname
+  advertise_exit_node = true    # withdrawn only while this node uses an exit node
+  shields_up = false            # asserted when true, never cleared
+  auth_key_file = ""            # pre-auth key file; else MIOS_TAILSCALE_AUTHKEY/TS_AUTHKEY
+  socks5_server = ""            # userspace-mode loopback listener (started by the caller)
+  [tailscale.exit_node_health]  # probe, count, interval_s, max_extra_loss_pct,
+                                # max_extra_rtt_ms, cooldown_s, state
+  [tailscale.auth_key_mint]     # enabled, api, tailnet, ephemeral, preauthorized,
+                                # reusable, expiry_s, tags, description, token_file, timeout_s
+
+A node that is not logged in is enrolled with `tailscale up --reset
+--auth-key=file:<path>` and the same parameters when a pre-auth key is
+available: [tailscale].auth_key_file, else the MIOS_TAILSCALE_AUTHKEY or
+TS_AUTHKEY environment, else (when [tailscale.auth_key_mint].enabled) a key
+minted for this one enrollment from the API's /tailnet/<tailnet>/keys. A key
+from the environment or the API is written to a private 0600 file for the call
+and removed after it. The key never reaches a command line or a log. Without a
+key the node is left logged out with the command to run. --socket=PATH
+addresses a tailscaled started on its own socket (the userspace devcontainer).
+
+The mint request carries no credential of its own unless token_file names a
+0600 file this uid owns: a cloud session's egress proxy adds the API token it
+holds for the API host, so that token never enters the machine. --mesh-only
+syncs the node alone (enrollment, flags, exit node) on vendor + host and leaves
+serve routes untouched: a host that runs none of the routed services.
+
+The SSOT is the operator view (mios_toml.operator_view): vendor + host in full,
+and from the operator's mios.html tier ONLY the [tailscale.serve] enable toggles
+-- every path, port, host, unit and public_host is vendor/host, so a file a
+lower-privileged uid writes never steers this root process. A vendor/host layer
+that does not parse fails closed (exit 3, nothing applied); an operator tier that
+does not parse or cannot be located leaves every serve route as it is (exit 3)
+while the mesh, which takes nothing from it, still syncs.
+
+[tailscale.serve] (enabled) maps each enabled [tailscale.serve.routes.<name>]
+onto `tailscale serve --bg` -- an https PROXY to [network].loopback or a tcp
+forward, never a directory handler (tailscaled is root and follows symlinks)
+and never funnel. The sync owns only the routes it added or adopted (a live
+route that already matches), recorded in <[paths].var_tailscale_sync_dir>/
+serve-owned.json; a disabled owned route is turned off, a different hand-made
+route or protocol on the same listener is reported and left, a handler kept
+under another node name is reported and never treated as ours, and `serve
+reset` is never run. A `serve status` that fails, times out or does not parse
+plans nothing (no add, remove or forget; the owned record is kept). require_auth
+refuses a route unless every one of its auth_probe_paths (default "/") answers
+401 or a login redirect, and a route naming a `credential` surface is refused
+while that login is the published vendor default (the vendor tier's own value)
+or, for ttyd, while no own login is set; code_server is never served on that default
+(the reconciler generates its login), so it is not refused for it. A ws: probe is a
+websocket handshake.
+The handler the retired mios-ttyd-expose.service published is adopted once and
+then follows the ttyd_bash route (kept when enabled, turned off when not); a
+host that still sets the retired [ttyd].tailnet_expose = true keeps it unowned.
+A forge_http route this sync actually serves renders the Forgejo ROOT_URL/DOMAIN
+drop-in under Quadlet's runtime dir from a validated DNS name (retired otherwise). --check prints the serve plan
+and exits 1 when anything differs.
+
+[tailscale.services] (enabled) publishes Tailscale Services: [tailscale.services.<label>]
+is svc:<label>, its own TailVIP and MagicDNS name <label>.<tailnet>, carrying the
+[tailscale.serve.routes.*] definitions its `routes` name (their proto, upstream, path and
+login rules; https endpoints on [ports].tailnet_https, tcp on the upstream's port). Any
+node its `hosts` selectors match (tag:<role> or host:<node>; default host_tags) hosts it
+with `tailscale serve --service=svc:<label>` -- so several Blades can advertise one service
+and the tailnet routes to the ones up. Tailscale requires a tagged host. Every run probes
+each endpoint: a service whose upstream stops answering is drained (`serve drain`: no new
+connections, open ones finish) and advertised again once it answers; a service this node
+no longer hosts is drained, then cleared drain_s later (`serve clear` when every handler
+in it is ours, else `off` per endpoint); a per-host service (its data does not replicate)
+is hosted by the first online machine of `order` alone; a `partial` service stays while any
+of its routes answers; a refused one (an open upstream behind
+require_auth, a vendor-default login) is withdrawn at once. Ownership is the same
+serve-owned.json record; a hand-made or foreign handler is never touched, a service
+drained by hand stays drained, and `serve reset` is never run. When this node serves the
+forge_http endpoint of a service, the Forgejo drop-in follows that service's name.
+A WSL guest whose tailnet node is its Windows host ([tailscale.status].wsl_source)
+publishes its services there, through that host's tailscale.exe, and nothing else of that
+node is read or changed. A service or route that a machine cannot offer (its upstream is
+not running, or asks for no login) is logged; only one it already offered fails the run.
+--policy prints the tagOwners, autoApprovers.services, grants and service definitions
+the SSOT needs, for the operator to review -- this sync never edits tailnet policy.
+
+--share-serve --bind ADDR --port N [--root DIR] [--prefix /share/] is the
+read-only agent share mios-agent-share.service runs as a DynamicUser: loopback
+only, never as root, O_NOFOLLOW on every component, and only world-readable,
+singly linked regular files (sandboxed by CSP, never rendered as HTML). The
+root and prefix default to [paths].srv_agent_share_dir and
+[tailscale.serve.routes.agent_share].path of the vendor + host tiers.
+
+If [tailscale].enabled is true, applies the mesh parameters with `tailscale
+set` (which only touches the flags it names, unlike `up --reset`). The exit
+node is the first exit_nodes entry that is online, offers itself as one and
+is not cooling down; when none qualifies the exit node is cleared, so egress
+falls back to the host's own default route instead of a dead peer.
+
+With [tailscale.exit_node_health] enabled, exit nodes are a standby failover.
+Every run first probes the host's own lowest-metric default route; while it
+loses at most max_extra_loss_pct and no exit node is active, the exit nodes
+stay on standby -- switching one in just to measure it would change the
+public IP and drop open connections. Otherwise the candidate is applied and
+the probe runs through it and, in parallel, directly. An exit node that loses
+clearly more, or matches the loss but adds more than max_extra_rtt_ms, is put
+on cooldown and the next preference is tried. --dry-run prints the command
+without running it or probing.
+
+<!-- mios-src:328dddb3cad8 from usr/libexec/mios/mios-tailscale-sync:5-120 -->
+
+### The operator view (Law 13 tiers with their mios.d drop-ins...
+
+The operator view (Law 13 tiers with their mios.d drop-ins; MIOS_*_TOML retarget them):
+vendor + host in full and, as root, only the [tailscale.serve] enable toggles from the
+operator's mios.html tier. A layer that does not parse raises mios_toml.LayerError.
+
+<!-- mios-src:60cbfc828514 from usr/libexec/mios/mios-tailscale-sync:180-182 -->
+
+### None on a machine with a tailscaled of its own. On a WSL...
+
+None on a machine with a tailscaled of its own. On a WSL guest whose tailnet node is its Windows
+    host ([tailscale.status].wsl_source = "windows-host"): that host's tailscale.exe, or "" when WSL
+    cannot run it. Windows forwards its own 127.0.0.1:<port> to the guest's listener on that port, so a
+    service proxy to [network].loopback reaches the guest's upstream from either side.
+
+<!-- mios-src:636021f3ad53 from usr/libexec/mios/mios-tailscale-sync:239-242 -->
+
+### The desired routes from [tailscale.serve.routes.*] as...
+
+The desired routes from [tailscale.serve.routes.*] as (routes, errors). Every
+    route PROXIES to [network].loopback:<[ports].upstream>; it listens on the tailnet at
+    that port number, or, with front_door = true, on [ports].tailnet_https
+    (MIOS_PORTS_TAILNET_HTTPS) under its path. One listener port is either one tcp route or https routes with
+    distinct paths -- never both. Nothing here may come from the operator tier except
+    the enabled toggles (operator_view enforces that).
+
+<!-- mios-src:aa3679b77777 from usr/libexec/mios/mios-tailscale-sync:758-763 -->
+
+### ({route key: target}, [foreign HostPort]) of the live...
+
+({route key: target}, [foreign HostPort]) of the live `tailscale serve status
+    --json`. Only Web handlers of THIS node's MagicDNS name count; a handler kept under
+    another name (a renamed node) is reported, never folded onto ours. A Web handler is
+    keyed by its listener's protocol from the TCP map (HTTPS -> https, HTTP -> http, else
+    'web', which no route matches), and every handler counts -- a Text or unknown one
+    included -- so a route is never written over a different hand-made listener.
+
+<!-- mios-src:6802f6bddade from usr/libexec/mios/mios-tailscale-sync:805-810 -->
+
+### An anonymous GET of url
+
+An anonymous GET of url: 'login' (401, 403, or a redirect to a login page), 'down' (no
+    answer, or a 5xx while it starts) or 'open' (anything else served without a login).
+    A ws:// url is an anonymous websocket handshake (HTTP middleware never sees one): 'open'
+    when the server switches protocols, 'login' when it refuses the upgrade. A post:// url sends
+    an empty JSON object, for an endpoint that answers a GET 405 before it asks for a login.
+    https, wss and posts are the same over TLS, whose certificate a loopback probe does not check.
+    A malformed probe URL is 'invalid', so its configured route is refused rather than kept as down.
+
+<!-- mios-src:3eee5170094e from usr/libexec/mios/mios-tailscale-sync:872-878 -->
+
+### Why the login guarding a route is not one to publish (''...
+
+Why the login guarding a route is not one to publish ('' when it is fine): it does
+    not resolve, it equals the VENDOR tier's own [identity].default_password or surface
+    key -- a value anyone can read in the image -- or (ttyd) no own login is set, so the
+    route would serve a generated login nobody was given. Resolved as the reconciler
+    applies it (root).
+
+<!-- mios-src:44daba9b2cdc from usr/libexec/mios/mios-tailscale-sync:949-953 -->
+
+### tailnet named services [tailscale.services.<label>]...
+
+------------------------------------------------------------------ tailnet named services
+[tailscale.services.<label>] publishes [tailscale.serve.routes.*] definitions as the
+Tailscale Service svc:<label>: its own TailVIP and MagicDNS name <label>.<tailnet>,
+hosted by EVERY node its `hosts` selectors match whose upstreams answer. Several hosts
+advertise one service and the tailnet routes to the ones that are up, so a service is
+never tied to one machine: a host whose upstream stops answering drains (no new
+connections, open ones finish) and advertises again once it answers.
+
+<!-- mios-src:047b09508f7a from usr/libexec/mios/mios-tailscale-sync:1105-1111 -->
+
+### (services, errors, settings) from [tailscale.services]....
+
+(services, errors, settings) from [tailscale.services]. settings is None when the
+    table itself is unusable (no service is then planned and every owned one is kept).
+    A service's endpoints are its `routes` -- [tailscale.serve.routes.*] definitions,
+    whether or not that node route is enabled. The first https one under a path listens on
+    [ports].tailnet_https (the bare name); a later one under the same path, and every tcp one,
+    listens on its upstream's port number (every service has its own address, so no port is
+    shared with another), and its `ports` lead to the first route as well, so that its sign-in covers
+    them. A route that asks for no sign-in needs a place in `open_routes`.
+    Only the enabled toggles may come from the operator tier
+    (operator_view enforces that).
+
+<!-- mios-src:541617bf7105 from usr/libexec/mios/mios-tailscale-sync:1114-1123 -->
+
+### ({svc: {endpoint key: target}}, {svc: [foreign HostPort]})...
+
+({svc: {endpoint key: target}}, {svc: [foreign HostPort]}) of the Services map of
+    `tailscale serve status --json`. Only Web handlers under the service's own name
+    (<label>.<suffix>) are keyed; one kept under any other name is foreign -- never ours,
+    and it keeps the service from being cleared wholesale. A TLS-terminated TCP forward,
+    a Tun service and an unknown listener get keys no endpoint of ours matches.
+
+<!-- mios-src:8c3e9cc4194d from usr/libexec/mios/mios-tailscale-sync:1242-1246 -->
+
+### Pure plan
+
+Pure plan: [(action, svc, endpoint or None)] for the services this node hosts or
+    once hosted. A desired service carries state 'up', 'down', 'standby' or 'refused'; one
+    absent from `desired` is not (or no longer) this node's to host.
+      up:      add | adopt | keep | replace per endpoint, remove | forget for an owned endpoint
+               the service dropped; any endpoint held by a different unowned handler makes
+               the whole service a conflict (nothing of it changes). advertise when this
+               sync drained it; hand-drained when someone else did (left drained).
+      down, standby (another machine answers for it): drain an owned, live service (its config
+               stays; it advertises again once up).
+      refused / not hosted: drain, wait drain_s, then clear (every live handler is ours) or
+               remove each owned endpoint; a refused service is withdrawn at once. A
+               service nothing of ours is live in is forgotten.
+
+<!-- mios-src:8e81d5f1bf3a from usr/libexec/mios/mios-tailscale-sync:1303-1314 -->
+
+### 'up', 'down' or 'refused: <why>' for a service this node...
+
+'up', 'down' or 'refused: <why>' for a service this node would host: all its endpoints
+    together, or, when it is `partial`, each alone. A partial service is up while any endpoint
+    answers. Only a refused one leaves it (s["refused"]); one that is down keeps its listener,
+    where tailscaled answers 502, because Tailscale routes a name only to a host with all its ports.
+
+<!-- mios-src:aadc35da7845 from usr/libexec/mios/mios-tailscale-sync:1393-1396 -->
+
+### The tailnet policy additions [tailscale.services] needs...
+
+The tailnet policy additions [tailscale.services] needs, rendered from the SSOT for
+    the operator to review and apply in the admin console (this sync never edits policy):
+    tagOwners for every host tag, autoApprovers.services so a tagged host is approved, and
+    one grant per service for its clients, its hosts and the `people` PostgreSQL gives it
+    (mios_access.people) to reach its endpoint ports. Service
+    DEFINITIONS (name + ports) are made in the admin console or API, not the policy file.
+
+<!-- mios-src:733ce06b6478 from usr/libexec/mios/mios-tailscale-sync:1593-1598 -->
+
+### Tagging a node makes it no longer a member's own device, so...
+
+Tagging a node makes it no longer a member's own device, so the access a member had to
+it (SSH, consoles, the services by node name) needs a grant of its own.
+
+<!-- mios-src:5fa50e414444 from usr/libexec/mios/mios-tailscale-sync:1620-1621 -->
+
+### The host fragment that points the Portal app's pages...
+
+The host fragment that points the Portal app's pages ([desktop.portal.gecko].home_url, newtab_url) at the
+    tailnet Portal, https://<service>.<suffix>/: the one name every device uses, which fails over between the hosts
+    and asks for the Portal login. The URL is [desktop.portal.gecko.windows].home_url_form. '' when that service is off
+    or unknown, or the suffix is no DNS name: the vendor default (this machine's own listener) then stays, so a machine
+    whose tailnet is down still has a Portal.
+
+<!-- mios-src:8d1a0b1a7816 from usr/libexec/mios/mios-tailscale-sync:1656-1660 -->
+
+### Write, keep or retire PORTAL_HOME; True when it differs...
+
+Write, keep or retire PORTAL_HOME; True when it differs (check) or changed. Every node of the tailnet writes it,
+    whichever host answers svc:<service>: the local listener (http://localhost:<agent_pipe>/) serves only the
+    administrators of this machine ([security.local_callers]), so every other person signed in to this desktop needs
+    the tailnet name and its Portal login. It is removed once the service is off. A file this sync did not generate is
+    left alone. `owned` is kept for the callers; whether this node hosts the name no longer matters.
+
+<!-- mios-src:3c61147d90c6 from usr/libexec/mios/mios-tailscale-sync:1683-1687 -->
+
+### the read-only agent share tailscaled runs as root and...
+
+------------------------------------------------------------------ the read-only agent share
+tailscaled runs as root and follows symlinks, so a directory others can write is never a
+`serve` path handler. mios-agent-share.service runs THIS as a DynamicUser on loopback:
+every path component is opened with O_NOFOLLOW from the share's own directory fd, the
+opened file must resolve inside the share, and only world-readable, singly linked
+regular files (and world-readable directories, as a plain-text listing) are served.
+
+<!-- mios-src:492b92f788ad from usr/libexec/mios/mios-tailscale-sync:1826-1831 -->
+
+### ([paths].srv_agent_share_dir...
+
+([paths].srv_agent_share_dir, [tailscale.serve.routes.agent_share].path) from the
+    vendor + host tiers -- the share server never reads an operator tier, and its unit
+    restates neither value. A layer that does not parse raises mios_toml.LayerError.
+
+<!-- mios-src:c187356ecf6f from usr/libexec/mios/mios-tailscale-sync:1983-1985 -->
+
+### The mesh takes nothing from the operator tier, so a broken...
+
+The mesh takes nothing from the operator tier, so a broken or unlocatable
+operator tier stops only the serve routes (left exactly as they are); exit-node
+failover keeps running on vendor + host. A broken vendor/host layer stops all.
+
+<!-- mios-src:cad3fb9462e8 from usr/libexec/mios/mios-tailscale-sync:2161-2163 -->
+
+### mios-credential -- fail-closed credential reads from the...
+
+mios-credential -- fail-closed credential reads from the layered mios.toml.
+
+  mios-credential username            [identity].username
+  mios-credential hash                sha512-crypt for /etc/shadow (env hash > [auth].password_hash > default_password)
+  mios-credential bake-hash           sha512-crypt an IMAGE bakes (D0): the env hash or the operator tier's
+                                      own [identity].default_password; a vendor/host default, the retired
+                                      literal, or a hash of either refuses (exit 3)
+  mios-credential sysrescue-user      [field.sysrescue].username -> [identity].username
+  mios-credential identity KEY [--operator]
+                                      a PUBLIC [identity] key (username|fullname|hostname|shell|email)
+                                      from the merged layers, WITHOUT validating the credential plane
+                                      (empty output when unset or when no layer exists; installers
+                                      prompt). --operator reads the operator view (see below).
+  mios-credential get TABLE.KEY       a NON-secret scalar from the operator view -- what root code
+                                      such as forge-firstboot.sh reads, so it agrees with apply
+                                      (secret paths are refused; empty when unset)
+  mios-credential check               validate every credential key (no output on success)
+  mios-credential win-json --out F    write the Windows projection JSON (mode 0600, atomic)
+  mios-credential apply [--check] [--verify] [--wait] [--bootstrap] [--no-restart] (--all | SURFACE...)
+                                      first merge the Portal's queued credential saves into the
+                                      operator tier, then reconcile portal|forge|code_server|ttyd|
+                                      owui|shadow to the operator credential, and ssh (the login's
+                                      authorized_keys managed block) to the operator tier's
+                                      [auth].existing_ssh_key; --all = [security.
+                                      credential_apply].surfaces; --check reports drift (exit 1)
+                                      and changes nothing;
+                                      --verify re-proves forge against its live login; --wait waits
+                                      [services.forge].ready_timeout_s; --bootstrap also creates
+                                      [services.forge].initial_repo; --no-restart preserves active
+                                      sessions and reports pending activation (also safe in ExecStartPre)
+  mios-credential show code_server [--reveal]
+                                      root only: the IDE's login name and where its secret comes
+                                      from (the operator's mios.html login, or a login generated
+                                      while that is still the published vendor default); --reveal
+                                      also prints a GENERATED login. An operator login is never echoed.
+
+Layers follow mios_toml (MIOS_TOML_ROOT, MIOS_VENDOR_TOML(_D), MIOS_HOST_TOML(_D),
+MIOS_USER_TOML(_D)). apply, get and --operator read the OPERATOR view
+(mios_toml.operator_view): a system caller (root, a service uid) resolves [identity].username
+from the vendor/host tiers, reads that account's ~/.config/mios/mios.toml (the file
+mios.html writes) and takes from it ONLY [security.operator_tier] -- the credential values
+and enable toggles; everything else stays vendor/host. A layer that does not parse, an
+operator that cannot be located, or an operator credential that must be refused (not a
+string, control characters) fails closed (exit 3, nothing written). One apply runs at a
+time (a flock in [paths].var_credential_apply_dir; a second waits). Passwords are never
+printed except as a hash, never logged and never put on a command line. The web terminals
+take none: they listen on a private socket behind the Portal login. The ttyd surface is the
+OWN login of a hand-started ttyd ([ttyd].auth_pass / MIOS_TTYD_AUTH_PASS, else a secret
+generated once and kept root-only), never a shared credential (one equal to any is refused).
+apply never moves a surface whose last credential was operator-set back to a vendor/host
+default (exit 3, nothing written).
+
+<!-- mios-src:6ff6fd2b425d from usr/libexec/mios/mios-credential:4-55 -->
+
+### Gives the owner's login its password at runtime....
+
+Gives the owner's login its password at runtime.
+
+  mios-owner-password            one pass: a locked owner login takes its password from the login database
+  mios-owner-password --check    prints what a pass would do, and changes nothing
+  mios-owner-password --console  a pass that, when no login database answers within
+                                 [accounts].owner_database_wait_s, asks for the password at this terminal
+
+An image bakes no password (Kabu, 12 December): automation/11-user.sh makes the owner's login with a locked
+password ("!*"). When the machine joins the mesh, the login database has the owner's row (UID 1000, the same name)
+and its hash, and this gives the login that hash. Only a locked or empty password is ever filled: once the login has
+a password, nothing here changes it again, whatever the database says. The hash goes to chpasswd on stdin, never in
+an argument or a log line. mios-account-sync does the same for everyone else, and never touches the owner.
+
+<!-- mios-src:891b5847fe67 from usr/libexec/mios/mios-owner-password:5-16 -->
+
+### chpasswd -e with the hash on stdin (an argument would show...
+
+chpasswd -e with the hash on stdin (an argument would show in the process list), under the lock and only if
+    the login is STILL without a password: the state read at the start can be minutes old by now (a database wait, a
+    person typing at the console), and a password set in between is the one that stays.
+
+<!-- mios-src:0eb099829877 from usr/libexec/mios/mios-owner-password:85-87 -->
+
+### WHEN mios-tailscale-sync runs THE SYSTEM SHALL apply...
+
+WHEN mios-tailscale-sync runs THE SYSTEM SHALL apply [tailscale] to the live
+node, and route through the first exit_nodes peer that is online and offers
+itself as an exit node -- clearing the exit node when none does.
+
+Every integration check pins subprocesses to its private fake executables:
+`status --json` serves a fixture tailnet, `set` records its argv. A denied fake
+is a test failure, never permission to search PATH for a real command. Run this
+suite as an unprivileged user in disposable MiOS-DEV, never on a live host.
+Ambient MIOS_* is scrubbed and the SSOT layers are scratch files.
+
+Negative control: the pre-fix script (HEAD of the file before this change
+built a `tailscale up` command and never ran it) fails the same apply check.
+
+<!-- mios-src:d36d695260c8 from usr/libexec/mios/test_mios_tailscale_sync.py:5-17 -->
+
+### Run `script` under a fake tailscale; return the argv lines...
+
+Run `script` under a fake tailscale; return the argv lines `set` recorded.
+    `host_dropin` becomes a host-tier mios.d fragment over the vendor layer;
+    `pings` maps "direct" or an exit-node IP to (loss %, avg RTT ms or None);
+    `cooling` seeds the health state file and `out["state"]` receives it;
+    `active_exit` is the exit node the fake reports as already in use;
+    `args` are the script's arguments, `extra_env` is added to its environment
+    and `out["seen_key"]` receives what an --auth-key=file: held at call time.
+    `operator` is the operator's (user) tier text; `module_patch` sets module
+    constants before main() runs and `module_code` (a PLANT) runs against it as `m`.
+    `status_patch` merges into the fake `status --json` (its "Self" into Self).
+
+<!-- mios-src:241a5aa01680 from usr/libexec/mios/test_mios_tailscale_sync.py:182-191 -->
+
+### mios-tailscale-sync.service runs the sync as root, a system...
+
+mios-tailscale-sync.service runs the sync as root, a system caller: operator_view
+takes only [security.operator_tier]'s values / lines / toggles from the operator
+tier. Pin that path so a run does not depend on the test runner's uid -- a uid at
+or above UID_MIN is a human caller, whose own tier merges in full. Revisions that
+predate the shared resolver have no mios_toml to pin.
+
+<!-- mios-src:99a0b30a2d94 from usr/libexec/mios/test_mios_tailscale_sync.py:247-251 -->
+
+### A hand-made Text handler holds 443 /, and a route the...
+
+A hand-made Text handler holds 443 /, and a route the operator just disabled is owned
+and live: a status that fails must neither overwrite the one nor forget the other.
+
+<!-- mios-src:45a2045b4cf7 from usr/libexec/mios/test_mios_tailscale_sync.py:1146-1147 -->
+
+### code_server (the IDE) is never served on the vendor default...
+
+code_server (the IDE) is never served on the vendor default -- the reconciler
+generates its login -- so the default does not refuse its route, the operator's either.
+
+<!-- mios-src:0007cdc3ac2a from usr/libexec/mios/test_mios_tailscale_sync.py:1227-1228 -->
+
+### A typo in mios.html must not stop exit-node failover: the...
+
+A typo in mios.html must not stop exit-node failover: the mesh takes nothing from
+the operator tier, so it still syncs on vendor + host while no route changes.
+
+<!-- mios-src:d4e18ac94e9a from usr/libexec/mios/test_mios_tailscale_sync.py:1276-1277 -->
+
+### WHEN [tailscale.services] is on THE SYSTEM SHALL host each...
+
+WHEN [tailscale.services] is on THE SYSTEM SHALL host each matching svc:<label> on
+    this tagged node with `tailscale serve --service`, drain it while its upstream is down
+    and advertise it again once it answers, drain then clear one this node no longer hosts,
+    and never touch a handler, service or drain it did not make.
+
+<!-- mios-src:b50d57e7c47f from usr/libexec/mios/test_mios_tailscale_sync.py:1362-1365 -->
