@@ -849,12 +849,16 @@ const CASES: &[Case] = &[
             let args: Vec<String> =
                 serde_json::from_str(&run("base64").args(["-d"]).input(data).ok()?)?;
             assert_eq!(args[..2], ["search", query]);
-            run("bash")
-                .args(["-n", "usr/libexec/mios/mios-doctor"])
-                .ok()?;
             Ok(())
         },
     ),
+    ("the scripts no case here runs whole still parse", || {
+        for script in ["mios-doctor", "mios-open-url"] {
+            let script = format!("usr/libexec/mios/{script}");
+            run("bash").args(["-n", &script]).ok()?;
+        }
+        Ok(())
+    }),
 ];
 
 #[test]

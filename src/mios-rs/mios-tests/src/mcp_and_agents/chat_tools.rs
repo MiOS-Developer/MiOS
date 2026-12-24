@@ -315,16 +315,22 @@ const CASES: &[Case] = &[
                         &["did not say who is signed in"],
                     )?;
                 }
-                // One request for the good call, one for each reply, none for nobody. The slow one may still be on its way.
-                assert!(pipe.asked().len() <= 1 + REPLIES.len());
+                let named = |r: &&Asked| r.body["args"]["name"] == "spotify";
+                assert_eq!(
+                    pipe.asked().iter().filter(named).count(),
+                    1,
+                    "nobody was sent"
+                );
                 for (row, answer) in REPLIES.iter().zip(&answers.as_array().unwrap()[4..]) {
                     fields(answer, json!({"success": false}))?;
                     has(string(answer, "stderr"), row.3)
                         .map_err(|e| format!("{}: {e}: {answer}", row.0))?;
                 }
+                // agent-pipe's own reason comes through as it is, also from an HTTP error.
+                fields(&answers[5], json!({"stderr": REPLIES[1].3[0]}))?;
                 fields(
                     &answers[6],
-                    json!({"hitl_blocked": true, "stderr": "open_app needs your OK first"}),
+                    json!({"hitl_blocked": true, "stderr": REPLIES[2].3[0]}),
                 )?;
 
                 let gone = format!("http://127.0.0.1:{}", closed_port());
@@ -587,15 +593,10 @@ const CASES: &[Case] = &[
                     }],
                 )?;
                 let asked = pipe.asked();
-                for request in asked.iter() {
-                    fields(&request.body, json!({"tool": "fetch_page"}))?;
-                    assert_eq!(request.body["args"]["url"], url);
-                }
-                let tried: Vec<&str> = asked
-                    .iter()
-                    .map(|r| string(&r.body["args"], "format"))
-                    .collect();
-                assert_eq!(tried, formats);
+                assert!(asked.iter().all(|r| r.body["tool"] == "fetch_page"));
+                let args: Vec<&Value> = asked.iter().map(|r| &r.body["args"]).collect();
+                let wanted = formats.iter().map(|f| json!({"url": url, "format": f}));
+                assert_eq!(args, wanted.collect::<Vec<_>>().iter().collect::<Vec<_>>());
             }
             let (answers, pipe) = ask(
                 VERBS,
@@ -786,7 +787,8 @@ const CASES: &[Case] = &[
         || {
             let prompt = text("usr/share/mios/open-webui/system-prompts/mios-agent.md");
             assert!(prompt.chars().count() < 3000);
-            assert!(prompt.find("{{CURRENT_DATE}}").is_some_and(|at| at < 250));
+            let start: String = prompt.chars().take(250).collect();
+            has(&start, &["{{CURRENT_DATE}}"])?;
             has(
                 prompt,
                 &[
