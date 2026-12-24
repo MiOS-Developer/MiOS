@@ -1249,7 +1249,7 @@ port_key = "open_webui"
             step.get("calls").is_some_and(|calls| {
                 rows(calls)
                     .iter()
-                    .any(|call| call.get("script").and_then(Value::as_str) == Some(tool))
+                    .any(|call| call.to_string().contains("mios-k3s-tailscale-frontdoors"))
             })
         };
         let sync: Vec<usize> = (0..steps.len())
@@ -1261,7 +1261,7 @@ port_key = "open_webui"
         match (workloads, &sync[..]) {
             (Some(before), [at]) if before < *at => {
                 let args = steps[*at]["calls"][0]["args"].to_string();
-                if args != "[\"--root\", \"{root}\"]" {
+                if args != "[\"run\", \"mios-k3s-tailscale-frontdoors\", \"--root\", \"{root}\"]" {
                     failed.push(format!(
                         "the sync step reads more than the vendor tier: {args}"
                     ));
