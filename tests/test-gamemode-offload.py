@@ -127,6 +127,20 @@ class TestGamemodeOffload(unittest.TestCase):
                 (bp / "cmdline").write_bytes(b"/usr/bin/opencode.exe\x00")
                 (bp / "oom_score_adj").write_text("0\n")
                 (bp / "stat").write_text("2222 (opencode.exe) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 67890 0 0\n")
+                dp = proc / "3333"
+                dp.mkdir()
+                (dp / "comm").write_text("discord\n")
+                (dp / "cgroup").write_text("0::/user.slice/user-1000.slice/session-2.scope\n")
+                (dp / "cmdline").write_bytes(b"/usr/bin/discord\x00")
+                (dp / "oom_score_adj").write_text("0\n")
+                (dp / "stat").write_text("3333 (discord) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 11111 0 0\n")
+                cp = proc / "4444"
+                cp.mkdir()
+                (cp / "comm").write_text("chatgpt\n")
+                (cp / "cgroup").write_text("0::/user.slice/user-1000.slice/session-2.scope\n")
+                (cp / "cmdline").write_bytes(b"/usr/bin/chatgpt\x00")
+                (cp / "oom_score_adj").write_text("0\n")
+                (cp / "stat").write_text("4444 (chatgpt) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 22222 0 0\n")
 
                 calls: list[str] = []
                 states = {
@@ -157,6 +171,11 @@ class TestGamemodeOffload(unittest.TestCase):
 
                 with mock.patch.object(self.helper, "_systemctl", side_effect=fake_systemctl):
                     self.assertEqual(self.helper.main(["start", *common]), 0)
+                    self.assertFalse((state_dir / "gamemode.active").exists())
+                    self.assertFalse((state_dir / "gamemode-paused-units.json").exists())
+                    state_dir.mkdir(parents=True, exist_ok=True)
+                    (state_dir / "gamemode.placed").write_text('{"placed": true}\n', encoding="utf-8")
+                    self.assertEqual(self.helper.main(["start", *common]), 0)
                     self.assertTrue((state_dir / "gamemode.active").is_file())
                     with overlay.open("rb") as fh:
                         ov = tomllib.load(fh)
@@ -165,12 +184,19 @@ class TestGamemodeOffload(unittest.TestCase):
                     self.assertNotIn("search", ov)
                     self.assertEqual((gp / "oom_score_adj").read_text().strip(), "-500")
                     self.assertEqual((bp / "oom_score_adj").read_text().strip(), "300")
+                    self.assertEqual((dp / "oom_score_adj").read_text().strip(), "0")
+                    self.assertEqual((cp / "oom_score_adj").read_text().strip(), "0")
                     paused_before = json.loads((state_dir / "gamemode-paused-units.json").read_text())
                     self.assertEqual([u["unit"] for u in paused_before["units"]], ["mios-whisper.service", "mios-cpu-node.service"])
 
                     self.assertEqual(self.helper.main(["start", *common]), 0)
                     self.assertEqual(json.loads((state_dir / "gamemode-paused-units.json").read_text())["units"], paused_before["units"])
 
+                    self.assertEqual(self.helper.main(["end", *common]), 0)
+                    self.assertTrue((state_dir / "gamemode.active").is_file())
+                    for child in gp.iterdir():
+                        child.unlink()
+                    gp.rmdir()
                     self.assertEqual(self.helper.main(["end", *common]), 0)
                 self.assertFalse(overlay.exists())
                 self.assertFalse((state_dir / "gamemode.active").exists())
