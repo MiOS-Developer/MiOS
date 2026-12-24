@@ -600,6 +600,9 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let sealed = header_text(&conn.headers, SESSION.as_str());
     let scope = scope.unwrap_or_default();
     let (cut, opens) = (scope.cut.clone(), seal.clone());
+    if websocket && scope.server.is_none() {
+        return refused(401); // the unix socket serves requests only
+    }
     let decide = blocking(move || {
         let caller = caller_of(&scope);
         let admitted = mios_callers::admit(&opens, caller, sealed.as_deref())?;
