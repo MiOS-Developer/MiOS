@@ -837,6 +837,8 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         let (plain, tasked) = (wrapper(None), wrapper(Some("task-1")));
         let launch = format!("ENTRY_ARGS='--launch-agent|opencode' {own}");
         let as_head = format!("MIOS_AGENT_ROLE=head {launch}");
+        // Behind `--` a word is an operand, so this launch asks for no help.
+        let operand = launch.replacen("opencode", "opencode|--|--help", 1);
         let (id, other) = ("a".repeat(64), "b".repeat(64));
         let foreign = format!("MIOS_WORKER_LAUNCH_ID={other} {launch}");
         // case, command, waiter, tags before, marked with the launch id, tags seen by the CLI, tags after
@@ -847,6 +849,8 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             nested-designated-worker launch absent codex|worker|running yes codex|worker|running codex|worker|running
             nested-foreign-launch-id foreign absent codex|worker|running yes - codex|worker|running
             own-agent launch absent || no opencode|| ||
+            own-foreign-launch-id foreign absent || no - ||
+            own-agent-operand operand absent || no opencode|| ||
             own-head head absent || no opencode|head| ||
             own-agent-state-set launch absent ||running no opencode||running ||
             own-agent-old-waiter launch old-waiter || no opencode|| ||
@@ -863,6 +867,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             let command = match command {
                 "head" => &as_head,
                 "foreign" => &foreign,
+                "operand" => &operand,
                 "plain" => &plain,
                 "tasked" => &tasked,
                 _ => &launch,
