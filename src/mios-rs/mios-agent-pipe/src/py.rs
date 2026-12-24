@@ -454,18 +454,15 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
 static TOKEN: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|[-+.\w]+"#).ok());
 
-/// `text` with the words of `words` replaced where they stand outside a string: for what Python's JSON has and serde_json
-/// has not.
-pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
+/// `text` with each token that `new` has something else for replaced by that.
+fn retokened<'a>(text: &'a str, mut new: impl FnMut(&str) -> Option<String>) -> Cow<'a, str> {
     let mut out = String::new();
     let mut done = 0;
-    if words.iter().any(|(word, _)| text.contains(word)) {
-        for token in TOKEN.iter().flat_map(|re| re.find_iter(text)) {
-            if let Some((_, new)) = words.iter().find(|(word, _)| *word == token.as_str()) {
-                out.push_str(&text[done..token.start()]);
-                out.push_str(new);
-                done = token.end();
-            }
+    for token in TOKEN.iter().flat_map(|re| re.find_iter(text)) {
+        if let Some(new) = new(token.as_str()) {
+            out.push_str(&text[done..token.start()]);
+            out.push_str(&new);
+            done = token.end();
         }
     }
     if done == 0 {
@@ -475,20 +472,58 @@ pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
     out.into()
 }
 
-/// `json.loads(bytes)` for a request that must arrive unchanged: what a `Value` cannot hold is refused.
-pub fn loads_unchanged(bytes: &[u8]) -> Option<Value> {
-    let text = json_text(bytes).ok()?;
-    let value = serde_json::from_str(&reworded(&text, &[("-0", "0")])).ok()?;
-    // serde_json would round these.
-    let rounded = |word: &str| {
-        let digits = word.strip_prefix('-').unwrap_or(word);
-        digits.len() > 18
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && word.parse::<u64>().is_err()
-            && word.parse::<i64>().is_err()
-    };
-    let mut words = TOKEN.iter().flat_map(|re| re.find_iter(&text));
-    (!words.any(|word| rounded(word.as_str()))).then_some(value)
+/// `text` with the words of `words` replaced where they stand outside a string: for what Python's JSON has and serde_json
+/// has not.
+pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
+    if !words.iter().any(|(word, _)| text.contains(word)) {
+        return text.into();
+    }
+    retokened(text, |token| {
+        let found = words.iter().find(|(word, _)| *word == token);
+        found.map(|(_, new)| (*new).to_owned())
+    })
+}
+
+/// `json.loads(text)` with a say in what a `Value` cannot hold: `number` gets `str` of such a number ("nan", "-inf", all
+/// its digits) and tells what to put there; `lone` takes the place of a lone surrogate.
+pub fn loads_with(text: &str, lone: char, number: impl Fn(&str) -> Value) -> Result<Value, String> {
+    static ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let (high, low) = (r"\\u[dD][89abAB]\w\w", r"\\u[dD][c-fC-F]\w\w");
+        Regex::new(&format!(r"(?s){high}{low}|({high}|{low})|\\.")).ok()
+    });
+    // First as written: a number in a place where only text may stand has to stay an error.
+    Json::parse(text).map_err(|e| e.to_string())?;
+    let lone = format!("\\u{:04x}", u32::from(lone));
+    let read = retokened(text, |token| {
+        if token.starts_with('"') {
+            let replace = |found: &regex::Captures| match found.get(1) {
+                Some(_) => lone.clone(),
+                None => found[0].to_owned(),
+            };
+            return (token.contains(r"\u"))
+                .then(|| Some(ESCAPE.as_ref()?.replace_all(token, replace).into_owned()))
+                .flatten();
+        }
+        let digits = token.strip_prefix('-').unwrap_or(token);
+        let known = match token {
+            "-0" => return Some("0".into()),
+            "NaN" => "nan",
+            "Infinity" => "inf",
+            "-Infinity" => "-inf",
+            _ if !digits.starts_with(|c: char| c.is_ascii_digit()) => return None,
+            _ if digits.bytes().all(|b| b.is_ascii_digit()) => {
+                let held = token.parse::<i64>().is_ok() || token.parse::<u64>().is_ok();
+                return (!held).then(|| number(token).to_string());
+            }
+            _ => match token.parse::<f64>() {
+                Ok(f64::INFINITY) => "inf",
+                Ok(f64::NEG_INFINITY) => "-inf",
+                _ => return None,
+            },
+        };
+        Some(number(known).to_string())
+    });
+    loads(&read)
 }
 
 /// `loads` for a document whose numbers may be ids: a whole number that a `Value` cannot hold becomes the text of its
@@ -945,27 +980,44 @@ mod tests {
     }
 
     #[test]
-    fn a_body_that_must_arrive_unchanged_is_refused_when_it_cannot() {
-        let read = |text: &str| loads_unchanged(text.as_bytes()).map(|value| dumps(&value));
-        let text = r#"{"a": [-0, -0.0, -01e-0], "b": "-0 \" -0", "c": 18446744073709551615}"#;
-        assert_eq!(
-            read(&text.replace("-01e-0", "-1e-0")).as_deref(),
-            Some(r#"{"a": [0, -0.0, -1.0], "b": "-0 \" -0", "c": 18446744073709551615}"#)
-        );
-        for refused in [text, "[--0]", "[1-0]", "[NaN]", "[1e999]", r#""\ud800""#] {
-            assert_eq!(read(refused), None, "{refused}");
-        }
-        for (number, held) in [
-            ("18446744073709551615", true),
-            ("18446744073709551616", false),
-            ("-9223372036854775808", true),
-            ("-9223372036854775809", false),
-            ("123456789012345678901.5", true),
-            (r#""18446744073709551616""#, true),
+    fn what_a_value_cannot_hold_is_replaced_as_told() {
+        let read = |text: &str| loads_with(text, '\0', |word| json!([word]));
+        for (text, value) in [
+            (
+                r#"{"a": [-0, -0.0, -1e-0], "b": "-0 \" NaN", "c": 18446744073709551615}"#,
+                json!({"a": [0, -0.0, -1.0], "b": "-0 \" NaN", "c": u64::MAX}),
+            ),
+            (
+                "[NaN, Infinity,-Infinity, 1e999, -1E+999, 1.5]",
+                json!([["nan"], ["inf"], ["-inf"], ["inf"], ["-inf"], 1.5]),
+            ),
+            (
+                "[18446744073709551616, -9223372036854775808, -9223372036854775809]",
+                json!([["18446744073709551616"], i64::MIN, ["-9223372036854775809"]]),
+            ),
+            ("123456789012345678901.5", json!(123456789012345678901.5)),
+            (
+                r#"{"\ud83d\ude00": "\ud800", "x\udc00\n": "\\ud800 \u00e9 \ufffd"}"#,
+                json!({"😀": "\0", "x\0\n": "\\ud800 é \u{fffd}"}),
+            ),
         ] {
-            assert_eq!(read(number).is_some(), held, "{number}");
+            assert_eq!(read(text), Ok(value), "{text}");
         }
-        assert_eq!(loads_unchanged(b"\xff\xfe5\0"), Some(json!(5)));
+        for refused in [
+            "[--0]",
+            "[1-0]",
+            "[-NaN]",
+            "{NaN: 1}",
+            "[-01e-0]",
+            "[01e999]",
+            "[1.e999]",
+            "nan",
+            "",
+            "{123456789012345678901234567890: 1}",
+            r#"["\u12"]"#,
+        ] {
+            assert!(read(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
