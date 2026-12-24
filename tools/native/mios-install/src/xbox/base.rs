@@ -65,11 +65,16 @@ impl Display for SpecError {
 
 impl std::error::Error for SpecError {}
 
-/// The tree the programs work on: MIOS_ROOT (a checkout), else the running system.
+#[cfg(not(test))]
+const SYSTEM: &str = "/";
+#[cfg(test)]
+const SYSTEM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+
+/// The tree the programs work on: MIOS_ROOT (a checkout), else the running system; the module tests' is this checkout.
 pub fn tree() -> PathBuf {
     std::env::var_os("MIOS_ROOT")
         .filter(|root| !root.is_empty())
-        .map_or_else(|| "/".into(), PathBuf::from)
+        .map_or_else(|| SYSTEM.into(), PathBuf::from)
 }
 
 pub fn full(path: &str) -> String {

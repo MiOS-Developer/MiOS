@@ -1118,13 +1118,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn fixture() -> Value {
-        Value::parse_json(include_str!(
-            "../../../../../tests/fixtures/mios-xbox/xbox-spec.fixture.json"
-        ))
-        .unwrap()
-    }
+    use crate::xbox::testing::fixture_spec as fixture;
 
     #[test]
     fn a_rendered_spec_becomes_items_without_its_passwords() {

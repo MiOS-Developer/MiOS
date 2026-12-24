@@ -469,13 +469,16 @@ fn parse_cursor_inf(text: &str) -> Outcome<CursorInf> {
     Ok(inf)
 }
 
-fn open_zip(path: &Path) -> Outcome<ZipArchive<File>> {
+pub(super) fn open_zip(path: &Path) -> Outcome<ZipArchive<File>> {
     let file = File::open(path).map_err(at(path))?;
     ZipArchive::new(file).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
 /// One member's bytes, or None when the archive has no such member.
-fn member(zip: &mut ZipArchive<impl Read + Seek>, name: &str) -> Outcome<Option<Vec<u8>>> {
+pub(super) fn member(
+    zip: &mut ZipArchive<impl Read + Seek>,
+    name: &str,
+) -> Outcome<Option<Vec<u8>>> {
     let Some(index) = zip.index_for_name(name) else {
         return Ok(None);
     };
@@ -924,25 +927,14 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::xbox::testing::{at_mut, put, put_zip, repo};
     use tempfile::{tempdir, TempDir};
-    use zip::write::SimpleFileOptions;
 
     fn save(dir: &TempDir, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
-        let path = dir.path().join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, data).unwrap();
-        path
+        put(dir.path(), rel, data)
     }
     fn zipped(dir: &TempDir, rel: &str, rows: &[(&str, &str)]) -> Value {
-        let path = save(dir, rel, "");
-        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
-        for (name, data) in rows {
-            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(data.as_bytes()).unwrap();
-        }
-        zip.finish().unwrap();
-        input(&path)
+        input(&put_zip(dir.path(), rel, rows))
     }
     fn input(path: &Path) -> Value {
         dict! {"path" => path.to_str().unwrap(), "sha256" => sha256_file(path).unwrap().to_uppercase()}
@@ -1132,20 +1124,11 @@ mod tests {
         assert!(why(stage(stale)).ends_with("(changed since the fetch)"));
     }
 
-    /// The value at a dotted path of `doc`, to be changed.
-    fn at_mut<'a>(doc: &'a mut Value, path: &str) -> &'a mut Value {
-        path.split('.').fold(doc, |node, key| match node {
-            Value::List(rows) => &mut rows[key.parse::<usize>().unwrap()],
-            node => node.as_dict_mut().unwrap().get_mut(key).unwrap(),
-        })
-    }
-
     #[test]
     fn identity_files_are_checked_against_the_spec() {
         const MARK: &str = "usr/share/mios/portal/icon-512.png";
         let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
-        let mark = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mark = fs::read(mark.join(MARK)).unwrap();
+        let mark = fs::read(repo().join(MARK)).unwrap();
         save(&dir, MARK, &mark);
         let cursor = zipped(
             &dir,

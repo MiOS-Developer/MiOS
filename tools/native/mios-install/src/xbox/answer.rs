@@ -521,7 +521,7 @@ pub fn render_registry(doc: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::base::sha256_bytes;
+    use crate::xbox::{base::sha256_bytes, testing::set};
 
     const DOC: &str = r##"{
       "spec": {"source": {"arch": "amd64"}, "provision": {"first_logon_commands": false},
@@ -550,15 +550,6 @@ mod tests {
 
     fn doc() -> Value {
         Value::parse_json(DOC).unwrap()
-    }
-
-    fn set(doc: &mut Value, dotted: &str, value: impl Into<Value>) {
-        let (path, last) = dotted.rsplit_once('.').unwrap();
-        let mut node = doc;
-        for key in path.split('.') {
-            node = node.as_dict_mut().unwrap().get_mut(key).unwrap();
-        }
-        node.as_dict_mut().unwrap().insert(last, value);
     }
 
     #[test]

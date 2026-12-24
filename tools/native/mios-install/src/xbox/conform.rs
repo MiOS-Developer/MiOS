@@ -862,7 +862,7 @@ fn denied(items: &[Value], obs: &Observations, image: bool, gpu: &Regex, found: 
 }
 
 /// One result row per item, and every finding once per source.
-fn evaluate(
+pub(super) fn evaluate(
     items: &[Value],
     obs: &Observations,
     image: bool,

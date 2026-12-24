@@ -423,80 +423,14 @@ pub fn collect_image(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dict;
-
-    fn put(root: &Path, rel: &str, bytes: &[u8]) {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-
-    /// An empty hive holds one root key and one security record; hivexregedit fills it, parents first.
-    fn put_hive(root: &Path, rel: &str, reg: &str) {
-        let mut hive = vec![0; 0x2000];
-        for (at, word) in [
-            (0x0, 0x66676572),
-            (0x4, 0x1),
-            (0x8, 0x1),
-            (0x14, 0x1),
-            (0x18, 0x5),
-            (0x20, 0x1),
-            (0x24, 0x20),
-            (0x28, 0x1000),
-            (0x2c, 0x1),
-            (0x1fc, 0x66677556),
-            (0x1000, 0x6e696268),
-            (0x1008, 0x1000),
-            (0x1020, 0xffffffa8),
-            (0x1024, 0x2c6b6e),
-            (0x1034, 0xffffffff),
-            (0x1040, 0xffffffff),
-            (0x1044, 0xffffffff),
-            (0x104c, 0xffffffff),
-            (0x1050, 0x78),
-            (0x1054, 0xffffffff),
-            (0x106c, 0x4),
-            (0x1070, 0x544f4f52),
-            (0x1078, 0xffffffd0),
-            (0x107c, 0x6b73),
-            (0x1080, 0x78),
-            (0x1084, 0x78),
-            (0x1088, 0x1),
-            (0x108c, 0x14),
-            (0x1090, 0x80040001),
-            (0x10a8, 0xf58),
-        ] {
-            hive[at..at + 4].copy_from_slice(&u32::to_le_bytes(word));
-        }
-        put(root, rel, &hive);
-        let path = root.join(rel);
-        let argv = ["hivexregedit", "--merge", path.to_str().unwrap()];
-        let mut text = String::from("Windows Registry Editor Version 5.00\n\n");
-        for line in reg.lines() {
-            if line.starts_with('[') {
-                for (at, _) in line.match_indices('\\').skip(1) {
-                    text += &format!("{}]\n\n", &line[..at]);
-                }
-            }
-            text += &format!("{line}\n");
-        }
-        let done = support::run(&argv, Some(text.as_bytes()), None).unwrap();
-        assert_eq!(done.code, 0, "{}", complaint(&done, 300));
-    }
-
-    fn have_tools() -> bool {
-        let perl = support::run(&["perl", "-MWin::Hivex", "-e", "1"], None, None);
-        let wimlib = support::run(&["wimlib-imagex", "--version"], None, None);
-        let found = perl.is_ok_and(|done| done.code == 0) && wimlib.is_ok();
-        if !found {
-            eprintln!("skipped: wimlib-imagex or Win::Hivex is not installed");
-        }
-        found
-    }
+    use crate::{
+        dict,
+        xbox::testing::{have, put, put_hive},
+    };
 
     #[test]
     fn a_real_image_yields_what_the_gate_checks() {
-        if !have_tools() {
+        if !have(&["wimlib-imagex", "hivexregedit"]) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -566,7 +500,7 @@ mod tests {
 
     #[test]
     fn a_failed_tool_is_a_tool_error() {
-        if !have_tools() {
+        if !have(&["wimlib-imagex", "hivexregedit"]) {
             return;
         }
         let dir = tempfile::tempdir().unwrap();

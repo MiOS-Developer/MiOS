@@ -834,16 +834,42 @@ fn glob(form: &str) -> Result<Regex> {
 mod tests {
     use super::super::resolve::Failure;
     use super::*;
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use crate::xbox::testing::rpm_header;
 
-    /// Headers of a small driver package: the ISO, bundle, MSI and agent, 840 bytes.
-    const RPM: &str = "7avu2wMAAAAAAXZpcnRpby13aW4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAUAAAAAAAAAAAAAAAAAAAAAjq3oAQAAAAAAAAABAAAAQQAAAREAAAAGAAAAAAAAAAE3MTBjYjAyMDk4YWYyMzY5MjE1YzUyZTMwZGRkMDY5N2I2MGYyNjIwNTI5MjZhZWMwYTVlYmNjNTViNzA5Njg1AAAAAAAAAACOregBAAAAAAAAAAoAAAHQAAAD6AAAAAYAAAAAAAAAAQAAA+kAAAAGAAAACwAAAAEAAAPqAAAABgAAABMAAAABAAAEBAAAAAQAAAAYAAAABAAABAYAAAADAAAAKAAAAAQAAAQLAAAACAAAADAAAAAEAAAEXAAAAAQAAAE0AAAABAAABF0AAAAIAAABRAAAAAQAAAReAAAACAAAAXAAAAADAAATkwAAAAQAAAHMAAAAAXZpcnRpby13aW4AMC4xLjMwMgAxAAAAAAAAAAUAAAAGAAAABgAAAAOBpIGkgaSBpGQ0ZjBiYzVhMjlkZTA2YjUxMGY5YWE0MjhmMWVlZGJhOTI2MDEyYjU5MWZlZjdhNTE4ZTc3NmE3YzliZDE4MjQAMWU2ZWQ2NWQ3N2Q2MzY0ZWVhZWQ1YTc0NWJhNWM0OTg1YWUyYjcwMGRkODVkN2NmN2YwMjdiZGYyOTRhMzNmYwA5MGE2NDAxYzBiMDQ3NTRmNTJmMzc0YzNhOTg3MTBiYTg4ZTkyMTVkMTMyYmRiYzk4ZTAxZGQyNDVhOTBlNjk1AGUwZTQ1NDhkZjg4YTM1ZDU4NTRkMDUyMjgxYzVkZWVkYWQxNmYyODZmODJjYjJjMjNmMmY5ZGVhNDk0ODM0YWMAAAAAAAAAAAEAAAABAAAAAmdhLm1zaQBndC5leGUAZ3QubXNpAHZpcnRpby13aW4tMC4xLjMwMi5pc28AL3Vzci9zaGFyZS92aXJ0aW8td2luL2d1ZXN0LWFnZW50LwAvdXNyL3NoYXJlL3ZpcnRpby13aW4vaW5zdGFsbGVyLwAvdXNyL3NoYXJlL3ZpcnRpby13aW4vAAAAAAAI";
     const DIR: &str = "https://v.test/d/archive-virtio/virtio-win-0.1.302-1/";
     const COMMIT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     const API: &str = "GET https://api.test/repos/o/r";
 
+    /// Headers of a small driver package: the ISO, bundle, MSI and agent, 840 bytes.
     fn rpm() -> Vec<u8> {
-        STANDARD.decode(RPM).unwrap()
+        let root = "usr/share/virtio-win";
+        let files = [
+            (
+                "guest-agent/ga.msi",
+                "d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824",
+                5,
+            ),
+            (
+                "installer/gt.exe",
+                "1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+                6,
+            ),
+            (
+                "installer/gt.msi",
+                "90a6401c0b04754f52f374c3a98710ba88e9215d132bdbc98e01dd245a90e695",
+                6,
+            ),
+            (
+                "virtio-win-0.1.302.iso",
+                "e0e4548df88a35d5854d052281c5deedad16f286f82cb2c23f2f9dea494834ac",
+                3,
+            ),
+        ]
+        .map(|(rel, sha, size)| (format!("{root}/{rel}"), sha, size));
+        let files = files
+            .each_ref()
+            .map(|file| (file.0.as_str(), file.1, file.2));
+        rpm_header("virtio-win", "0.1.302", "1", &files)
     }
     /// Makes the signature header vouch for the changed main header.
     fn sign(mut data: Vec<u8>) -> Vec<u8> {

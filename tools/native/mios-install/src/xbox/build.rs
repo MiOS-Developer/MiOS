@@ -1239,6 +1239,7 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::super::winrm::{self, PowerShell, Reply};
     use super::*;
+    use crate::xbox::testing::{repo, set, LAYERS};
     use std::{
         cell::RefCell,
         net::{Ipv4Addr, TcpListener},
@@ -1255,14 +1256,6 @@ mod tests {
     fn save(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
-    }
-    fn change(value: &mut Value, dotted: &str, to: impl Into<Value>) {
-        let mut keys: Vec<_> = dotted.split('.').collect();
-        let last = keys.pop().unwrap();
-        let node = keys
-            .iter()
-            .fold(value, |n, k| n.as_dict_mut().unwrap().get_mut(k).unwrap());
-        node.as_dict_mut().unwrap().insert(last, to);
     }
     /// A build in `dir` that rendered a spec with only what the stages under test read.
     fn small(dir: &Path) -> Build {
@@ -1319,12 +1312,12 @@ mod tests {
         require_storage(&build).unwrap();
         assert!(!dir.path().join("w").exists());
 
-        change(&mut build, "exchange_disk_gib", 1_i64 << 40);
+        set(&mut build, "exchange_disk_gib", 1_i64 << 40);
         let refused = why(require_storage(&build));
         assert!(refused.starts_with("[preflight] storage work_root "));
         assert!(refused.ends_with("required by windows.xbox.build.exchange_disk_gib"));
-        change(&mut build, "exchange_disk_gib", 1);
-        change(&mut build, "artifact_root", root("file"));
+        set(&mut build, "exchange_disk_gib", 1);
+        set(&mut build, "artifact_root", root("file"));
         let refused = why(require_storage(&build));
         let want = format!(
             "storage artifact_root {0}: cannot inspect {0}: not a",
@@ -1332,23 +1325,19 @@ mod tests {
         );
         assert!(refused.contains(&want), "{refused}");
         for bad in [Value::Bool(true), Value::Int(0), Value::Null] {
-            change(&mut build, "exchange_disk_gib", bad);
+            set(&mut build, "exchange_disk_gib", bad);
             assert!(why(storage_capacity(&build)).contains("must be a positive integer"));
         }
     }
 
     #[test]
     fn a_resumed_build_must_still_render_to_its_saved_spec() {
-        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let layers = [
-            "usr/share/mios/mios.toml",
-            "tests/fixtures/mios-xbox/fixture-identity.toml",
-        ];
-        let layers = layers.map(|layer| tree.join(layer)).to_vec();
+        let tree = repo();
+        let layers = LAYERS.map(|layer| tree.join(layer)).to_vec();
         let dir = tempfile::tempdir().unwrap();
         let mut merged = base::load_merged(Some(&layers)).unwrap();
         let recorded = dir.path().join("work").display().to_string();
-        change(&mut merged, "windows.xbox.build.work_root", &recorded);
+        set(&mut merged, "windows.xbox.build.work_root", &recorded);
         let artifacts = dir.path().join("art");
         let b = Build::create(&artifacts, layers.clone(), tree.clone(), merged.clone()).unwrap();
         b.step("render", || stage_render(&b)).unwrap();
@@ -1366,13 +1355,13 @@ mod tests {
         let resume = |merged: &Value| {
             Build::open(&b.root, Vec::new(), tree.clone(), merged.clone()).unwrap()
         };
-        change(&mut merged, "windows.xbox.build.work_root", "/moved/since");
+        set(&mut merged, "windows.xbox.build.work_root", "/moved/since");
         let name = b.root.file_name().unwrap();
         assert_eq!(
             resume(&merged).work().unwrap(),
             Path::new(&recorded).join(name)
         );
-        change(&mut merged, "windows.xbox.build.iso_label", "OTHER");
+        set(&mut merged, "windows.xbox.build.iso_label", "OTHER");
         assert!(why(resume(&merged).work()).contains("cannot bind saved spec"));
         assert!(Build::open(Path::new("/"), Vec::new(), tree, merged).is_err());
     }
@@ -1471,7 +1460,7 @@ mod tests {
         let mut b = small(dir.path());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        change(
+        set(
             b.doc.get_mut().unwrap(),
             "spec.probe.winrm_port",
             i64::from(port),
@@ -1606,7 +1595,7 @@ mod tests {
         );
         symlink("/etc/passwd", path("drivers/link")).unwrap();
         assert!(why(stage_job(&b, "br_a")).ends_with("drivers/link is a symlink (refused)"));
-        change(&mut inputs, "drivers_dir", "/none/such");
+        set(&mut inputs, "drivers_dir", "/none/such");
         write(&inputs);
         assert!(stage_job(&b, "br_a").is_err());
     }
@@ -1719,7 +1708,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut b = small(dir.path());
         let artifacts = dir.path().display().to_string();
-        change(
+        set(
             b.doc.get_mut().unwrap(),
             "spec.build.artifact_root",
             artifacts,

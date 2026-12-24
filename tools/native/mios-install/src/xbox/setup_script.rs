@@ -1192,7 +1192,7 @@ mod tests {
     fn fixture() -> (Value, Value, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let checkout = crate::xbox::testing::repo();
         let cert = root.join(RELEASE_CERT);
         fs::create_dir_all(cert.parent().unwrap()).unwrap();
         fs::create_dir(root.join("win")).unwrap();

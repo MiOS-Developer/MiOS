@@ -871,32 +871,16 @@ fn act(args: Args) -> Outcome<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::testing;
     use std::sync::Arc;
 
-    fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-    /// The repository's own SSOT with the fixture identity, then `extra` on top.
-    fn ssot(extra: &str) -> Value {
-        let dir = tempfile::tempdir().unwrap();
-        let top = dir.path().join("top.toml");
-        fs::write(&top, extra).unwrap();
-        let layers = [
-            root().join("usr/share/mios/mios.toml"),
-            root().join("tests/fixtures/mios-xbox/fixture-identity.toml"),
-            top,
-        ];
-        base::load_merged(Some(&layers)).unwrap()
-    }
     fn rendered(merged: &Value, trace: &Trace) -> Outcome<Value> {
-        let home = tempfile::tempdir()?;
-        let layers = ["a.toml".into()];
-        render(merged, &layers, &root(), home.path(), Some(trace))
+        testing::render(merged, Some(trace))
     }
 
     #[test]
     fn the_repository_ssot_renders() {
-        let merged = ssot(
+        let merged = testing::merged(
             r#"
             [windows.xbox.registry_map."vm.name"]
             hive = "SOFTWARE"
@@ -928,7 +912,7 @@ mod tests {
         assert!(read("preferences.taskbar_align") && read("winrm.port_ref"));
         assert!(!read("unused") && !read("unused_ref"));
         assert_eq!(spec["spec"], merged["windows"]["xbox"]);
-        assert_eq!(spec["layers"].repr(), "['a.toml']");
+        assert_eq!(spec["layers"], testing::LAYERS.to_vec().into());
         assert_eq!(
             spec["feature_overrides"].rows()[0].repr(),
             "{'name': 'a_first', 'id': 9, 'enabled': True, 'group': ''}"
@@ -989,7 +973,7 @@ mod tests {
                 "already owned by windows.xbox.vm.name",
             ),
         ] {
-            let merged = ssot(&format!("[windows.xbox]\n{extra}"));
+            let merged = testing::merged(&format!("[windows.xbox]\n{extra}"));
             let error = rendered(&merged, &Trace::default()).unwrap_err();
             let error = error.downcast::<SpecError>().unwrap();
             assert_eq!(error.key, full(named));

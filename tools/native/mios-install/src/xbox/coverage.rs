@@ -544,7 +544,7 @@ parity: colors.bg differs from colors.fg (Windows and Linux images must match)
 
     #[test]
     fn the_repository_pipeline_is_traced() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let root = crate::xbox::testing::repo();
         let vendor = [root.join("usr/share/mios/mios.toml")];
         let mut merged = base::load_merged(Some(&vendor)).unwrap();
         let reads = trace(&merged, &vendor, &root).unwrap();

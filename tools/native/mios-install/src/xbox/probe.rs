@@ -515,7 +515,11 @@ fn host_findings(host: &Value, found: &mut Findings) {
 }
 
 /// One result per item, and every finding.
-fn evaluate(items: &[Value], answer: &Value, host: &Value) -> Outcome<(Vec<Value>, Findings)> {
+pub(super) fn evaluate(
+    items: &[Value],
+    answer: &Value,
+    host: &Value,
+) -> Outcome<(Vec<Value>, Findings)> {
     if answer["schema"].text() != PROBE_SCHEMA {
         refuse(format!("not a {PROBE_SCHEMA} document"))?;
     }
@@ -804,16 +808,10 @@ fn default_spec() -> Outcome<Value> {
     Ok(doc)
 }
 
-/// The recorded test spec below `root`, with the items its stand-in tree gives.
-fn fixture(root: &Path) -> Outcome<(Value, Vec<Value>)> {
-    let path = root.join("tests/fixtures/mios-xbox/xbox-spec.fixture.json");
-    let doc = load_spec(&path.to_string_lossy())?;
-    let spec = &doc["spec"];
-    let tree = tempfile::Builder::new()
-        .prefix("mios-xbox-probe-fixture.")
-        .tempdir()?;
+/// Stand-ins below `root` for every component source and Start asset that `spec` names.
+pub(super) fn fixture_tree(root: &Path, spec: &Value) -> Outcome<()> {
     let put = |rel: &str, data: &[u8]| -> Outcome<()> {
-        let path = tree.path().join(rel);
+        let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap_or(&path))?;
         Ok(fs::write(path, data)?)
     };
@@ -829,6 +827,17 @@ fn fixture(root: &Path) -> Outcome<(Value, Vec<Value>)> {
     for (family, assets) in layouts.into_iter().flat_map(|rows| rows.items()) {
         put(assets["start2"].text(), &Sha256::digest(family).repeat(8))?;
     }
+    Ok(())
+}
+
+/// The recorded test spec below `root`, with the items its stand-in tree gives.
+fn fixture(root: &Path) -> Outcome<(Value, Vec<Value>)> {
+    let path = root.join("tests/fixtures/mios-xbox/xbox-spec.fixture.json");
+    let doc = load_spec(&path.to_string_lossy())?;
+    let tree = tempfile::Builder::new()
+        .prefix("mios-xbox-probe-fixture.")
+        .tempdir()?;
+    fixture_tree(tree.path(), &doc["spec"])?;
     let items = items_from_spec(&doc, Some(tree.path()))?;
     Ok((doc, items))
 }
@@ -1168,22 +1177,12 @@ fn run(args: &Args, doc: &Value, items: &[Value]) -> Outcome<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::winrm::{self, Kind, Reply};
+    use super::super::{
+        testing::{ids, recorded, repo},
+        winrm::{self, Kind, Reply},
+    };
     use super::*;
     use std::cell::RefCell;
-
-    fn repo() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-    fn recorded(name: &str) -> Value {
-        let path = repo().join(format!(
-            "tests/fixtures/mios-xbox/probe-{name}.recorded.json"
-        ));
-        Value::parse_json(&fs::read_to_string(path).unwrap()).unwrap()
-    }
-    fn ids(found: &Findings) -> Vec<&str> {
-        found.iter().map(|finding| finding.id.as_str()).collect()
-    }
 
     #[test]
     fn recorded_guests_are_told_apart() {
