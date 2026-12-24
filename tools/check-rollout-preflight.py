@@ -166,28 +166,30 @@ def parse_bootc_status(raw: str) -> dict:
     return status if isinstance(status, dict) else {}
 
 
-def bootc_image_digest(bootc: dict) -> str:
-    booted = bootc.get("booted")
-    if not isinstance(booted, dict):
+def slot_image_digest(slot) -> str:
+    if not isinstance(slot, dict):
         return ""
-    image = booted.get("image")
-    if isinstance(image, dict):
-        digest = str(image.get("imageDigest") or "")
-        return digest if DIGEST.fullmatch(digest) else ""
-    return ""
+    image = slot.get("image")
+    if not isinstance(image, dict):
+        return ""
+    digest = str(image.get("imageDigest") or "")
+    return digest if DIGEST.fullmatch(digest) else ""
+
+
+def bootc_image_digest(bootc: dict) -> str:
+    return slot_image_digest(bootc.get("booted"))
 
 
 def rollback_from_probe(bootc: dict, overlay_head: str, previous: str) -> dict:
-    """Bootc rollback is the deployment slot. A leftover /.git gitfile is not."""
-    booted = bootc.get("booted")
-    if booted:
+    """Record a distinct previous slot/revision, never infer rollback from HEAD."""
+    if bootc.get("booted"):
         rollback = bootc.get("rollback")
-        return {"available": bool(rollback), "bootc": rollback, "source": "bootc"}
+        return {"available": bool(slot_image_digest(rollback)), "bootc": rollback, "source": "bootc"}
     overlay = sha_or_empty(overlay_head)
     prev = sha_or_empty(previous)
-    if overlay or prev:
+    if overlay and prev and overlay != prev:
         return {"available": True, "bootc": None, "source": "overlay-git",
-                "previous_revision": prev}
+                "previous_revision": prev, "previous_revision_confirmed": True}
     return {"available": False, "bootc": bootc.get("rollback"), "source": "none"}
 
 
@@ -221,7 +223,19 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
     if source in unverified or manifest.get("image_revision") in unverified:
         refusals.append("unverified Full candidate is not a signed release")
     digest = manifest.get("image_digest") or ""
-    live_digest = facts.get("live_image_digest") or bootc_image_digest(facts.get("bootc") or {})
+    bootc = facts.get("bootc") or {}
+    probed_live = bootc_image_digest(bootc)
+    supplied_live = facts.get("live_image_digest") or ""
+    if supplied_live and (not DIGEST.fullmatch(supplied_live) or (probed_live and supplied_live != probed_live)):
+        refusals.append("inconsistent or malformed booted digest receipt")
+    live_digest = probed_live or supplied_live
+    staged_slot = bootc.get("staged")
+    staged_digest = slot_image_digest(staged_slot)
+    bootc_target = install_type == "bootc-ps5" or bool(bootc.get("booted"))
+    phase = "staged-candidate" if bootc_target and staged_slot is not None else (
+        "postboot-live" if live_digest else "unobserved")
+    # Signature metadata is a declaration, not a cryptographic verification or
+    # authority to deploy. This tool never verifies signing keys or activates.
     signed = manifest.get("signed") is True and bool(manifest.get("signature"))
     needs_image = install_type != "mutable-overlay" or bool(manifest.get("image_ref"))
     if needs_image:
@@ -229,8 +243,17 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
             refusals.append("missing signed digest")
         if not signed:
             refusals.append("missing signatures")
-    if digest and live_digest and digest != live_digest:
+    if phase == "staged-candidate":
+        if not live_digest or not DIGEST.fullmatch(live_digest):
+            refusals.append("staged candidate: missing booted digest")
+        if not staged_digest:
+            refusals.append("staged candidate: missing or malformed staged digest")
+        elif digest != staged_digest:
+            refusals.append("stale or incompatible artifact: staged digest differs")
+    elif digest and live_digest and digest != live_digest:
         refusals.append("stale or incompatible artifact: live digest differs")
+    elif bootc_target and not live_digest:
+        refusals.append("bootc image receipt: missing booted digest")
     components = manifest.get("components") or {}
     revisions = {row.get("source_revision") for row in components.values() if isinstance(row, dict)}
     revisions.discard(None)
@@ -240,7 +263,8 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
     if source and revisions and revisions != {source}:
         refusals.append("mixed source hashes")
     expected_hashes = manifest.get("component_hashes") or {}
-    observed = facts.get("component_hashes") or {}
+    # Live component hashes must not be treated as staged candidate hashes.
+    observed = facts.get("staged_component_hashes" if phase == "staged-candidate" else "component_hashes") or {}
     for name, digest_hex in expected_hashes.items():
         got = observed.get(name)
         if got and got != digest_hex:
@@ -252,8 +276,11 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
         if not rollback.get("available"):
             refusals.append("deployment rollback is unavailable")
     elif install_type == "mutable-overlay":
-        if not (rollback.get("available") or facts.get("previous_revision")):
-            refusals.append("deployment rollback is unavailable")
+        previous = sha_or_empty(rollback.get("previous_revision") or facts.get("previous_revision") or "")
+        current = sha_or_empty(running)
+        if (not rollback.get("available") or rollback.get("previous_revision_confirmed") is not True
+                or not previous or not current or previous == current):
+            refusals.append("deployment rollback is unavailable: distinct previous revision not confirmed")
     health = facts.get("health") or {}
     checked_at = health.get("checked_at")
     if not checked_at:
@@ -264,7 +291,7 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
                 refusals.append("stale health")
         except (TypeError, ValueError, Refused):
             refusals.append("stale health")
-    if health.get("ready") is False:
+    if health.get("ready") is not True:
         refusals.append("stale health: runtime probe failed")
     if facts.get("active_game") is True:
         refusals.append("active game")
@@ -291,6 +318,11 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
         "running_revision": running,
         "image_digest": digest,
         "live_image_digest": live_digest,
+        "staged_image_digest": staged_digest,
+        "image_receipt_phase": phase,
+        "signature_declared": signed,
+        "release_authority_verified": False,
+        "activation_authorized": False,
         "architecture": host_arch,
         "eligible": not refusals,
         "refusals": refusals,
@@ -421,7 +453,7 @@ def collect_local(root: Path, ssot: dict) -> dict:
         "kernel": kernel,
         "wsl": "microsoft" in kernel.lower(),
         "ps5": hostname == ssot["ps5"]["hostname"] or Path("/usr/lib/ps5-boot").exists(),
-        "bootc": {"booted": bool(booted), "rollback": bootc.get("rollback"),
+        "bootc": {"booted": booted, "rollback": bootc.get("rollback"),
                   "staged": bootc.get("staged"), "image_digest": live_digest},
         "ostree": Path("/ostree/repo").exists(),
         "overlay_git": overlay_git,
@@ -432,7 +464,7 @@ def collect_local(root: Path, ssot: dict) -> dict:
         "rollback": rollback_from_probe(bootc, overlay, previous),
         "active_game": game,
         "voters": voters,
-        "health": {"ready": readyz == "ok" or bool(voters["ready"]),
+        "health": {"ready": readyz == "ok",
                    "checked_at": now, "readyz": readyz or "unavailable",
                    "kubeconfig": kubeconfig,
                    "api_server": api_server or "unread"},

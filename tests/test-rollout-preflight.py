@@ -27,6 +27,7 @@ def facts(**overrides):
         "install_type": "bootc-ps5",
         "now": NOW,
         "running_revision": REV,
+        "live_image_digest": DIGEST,
         "rollback": {"available": True},
         "active_game": False,
         "voters": {"ready": 2, "count": 2, "names": ["mios-b550", "mios-ps5"]},
@@ -232,6 +233,51 @@ class RolloutPreflight(unittest.TestCase):
         self.assertEqual(parsed["booted"]["image"]["imageDigest"], DIGEST)
         self.assertIsNone(parsed["rollback"])
         self.assertEqual(pre.bootc_image_digest(parsed), DIGEST)
+
+    def test_staged_candidate_matches_staged_not_old_booted(self):
+        old = "sha256:" + "d" * 64
+        staged = {"booted": {"image": {"imageDigest": old}},
+                  "staged": {"image": {"imageDigest": DIGEST}}}
+        receipt = self.ok(facts(bootc=staged, live_image_digest=old,
+                                component_hashes={"cosign": "f" * 64}))
+        self.assertTrue(receipt["eligible"], receipt["refusals"])
+        self.assertEqual(receipt["image_receipt_phase"], "staged-candidate")
+        self.assertEqual(receipt["live_image_digest"], old)
+        self.assertEqual(receipt["staged_image_digest"], DIGEST)
+        self.assertTrue(receipt["signature_declared"])
+        self.assertFalse(receipt["release_authority_verified"])
+        self.assertFalse(receipt["activation_authorized"])
+        self.refuse("mixed source hashes", host=facts(bootc=staged, live_image_digest=old,
+                    staged_component_hashes={"cosign": "f" * 64}))
+        self.refuse("voter restart is not eligible", host=facts(bootc=staged,
+                    live_image_digest=old, would_restart_voter=True))
+        self.refuse("rollback is unavailable", host=facts(bootc=staged,
+                    live_image_digest=old, rollback={"available": False}))
+
+    def test_staged_wrong_or_malformed_refuses_even_if_booted_matches(self):
+        wrong = "sha256:" + "f" * 64
+        booted = {"image": {"imageDigest": DIGEST}}
+        self.refuse("staged digest differs", host=facts(bootc={"booted": booted,
+                    "staged": {"image": {"imageDigest": wrong}}}))
+        self.refuse("malformed staged digest", host=facts(bootc={"booted": booted,
+                    "staged": {"image": {"imageDigest": "latest"}}}))
+        self.refuse("inconsistent", host=facts(bootc={"booted": booted}, live_image_digest=wrong))
+
+    def test_postboot_matches_and_missing_booted_receipt_refuses(self):
+        receipt = self.ok(facts(bootc={"booted": {"image": {"imageDigest": DIGEST}}, "staged": None}))
+        self.assertEqual(receipt["image_receipt_phase"], "postboot-live")
+        self.assertEqual(receipt["staged_image_digest"], "")
+        self.refuse("missing booted digest", host=facts(live_image_digest=""))
+
+    def test_overlay_requires_distinct_confirmed_previous_revision(self):
+        self.assertFalse(pre.rollback_from_probe({}, REV, "")["available"])
+        self.assertFalse(pre.rollback_from_probe({}, REV, REV)["available"])
+        self.assertFalse(pre.rollback_from_probe({}, "", "c" * 40)["available"])
+        art = manifest(image_ref="", image_digest="", compatible_install_types=["mutable-overlay"])
+        host = facts(install_type="mutable-overlay", live_image_digest="", rollback={"available": True})
+        self.refuse("distinct previous revision not confirmed", host=host, art=art)
+        host["rollback"] = pre.rollback_from_probe({}, REV, "c" * 40)
+        self.assertTrue(self.ok(host, art)["eligible"])
 
     def test_live_digest_must_match_proposed_artifact(self):
         other = "sha256:" + ("f" * 64)
