@@ -5246,6 +5246,10 @@ nanokvm.devices  MIOS_NANOKVM_DEVICES
 nanokvm.ssh_user  MIOS_NANOKVM_SSH_USER
 nanokvm.config_path  MIOS_NANOKVM_CONFIG_PATH
 nanokvm.viewer.port  MIOS_NANOKVM_VIEWER_PORT
+nanokvm.hdmi.capture_modes  MIOS_NANOKVM_HDMI_CAPTURE_MODES
+nanokvm.hdmi.preferred  MIOS_NANOKVM_HDMI_PREFERRED
+nanokvm.hdmi.video_modes  MIOS_NANOKVM_HDMI_VIDEO_MODES
+nanokvm.hdmi.passthrough_vrr  MIOS_NANOKVM_HDMI_PASSTHROUGH_VRR
 nanokvm.ai_mode.title  MIOS_NANOKVM_AI_MODE_TITLE
 nanokvm.ai_mode.port  MIOS_NANOKVM_AI_MODE_PORT
 nanokvm.ai_mode.auth  MIOS_NANOKVM_AI_MODE_AUTH
@@ -6220,6 +6224,10 @@ desktop.hyprland.xdph.config  MIOS_DESKTOP_HYPRLAND_XDPH_CONFIG
 desktop.hyprland.xdph.allow_token_by_default  MIOS_DESKTOP_HYPRLAND_XDPH_ALLOW_TOKEN_BY_DEFAULT
 desktop.hyprland.xdph.custom_picker_binary  MIOS_DESKTOP_HYPRLAND_XDPH_CUSTOM_PICKER_BINARY
 desktop.hyprland.xdph.stock_picker  MIOS_DESKTOP_HYPRLAND_XDPH_STOCK_PICKER
+desktop.hyprland.xdph.source_repository  MIOS_DESKTOP_HYPRLAND_XDPH_SOURCE_REPOSITORY
+desktop.hyprland.xdph.version  MIOS_DESKTOP_HYPRLAND_XDPH_VERSION
+desktop.hyprland.xdph.patch  MIOS_DESKTOP_HYPRLAND_XDPH_PATCH
+desktop.hyprland.xdph.binary  MIOS_DESKTOP_HYPRLAND_XDPH_BINARY
 desktop.hyprland.hypr3d.enabled  MIOS_DESKTOP_HYPRLAND_HYPR3D_ENABLED
 desktop.hyprland.hypr3d.source_repository  MIOS_DESKTOP_HYPRLAND_HYPR3D_SOURCE_REPOSITORY
 desktop.hyprland.hypr3d.build_system  MIOS_DESKTOP_HYPRLAND_HYPR3D_BUILD_SYSTEM
@@ -6418,6 +6426,8 @@ desktop.hyprland.config.cursor.sync_gsettings_theme  MIOS_DESKTOP_HYPRLAND_CONFI
 desktop.hyprland.config.xwayland.force_zero_scaling  MIOS_DESKTOP_HYPRLAND_CONFIG_XWAYLAND_FORCE_ZERO_SCALING
 packages.hyprland.enable  MIOS_PACKAGES_HYPRLAND_ENABLE
 packages.hyprland.pkgs  MIOS_PACKAGES_HYPRLAND_PKGS
+packages.xdph-build.enable  MIOS_PACKAGES_XDPH_BUILD_ENABLE
+packages.xdph-build.pkgs  MIOS_PACKAGES_XDPH_BUILD_PKGS
 packages.quickshell-build.enable  MIOS_PACKAGES_QUICKSHELL_BUILD_ENABLE
 packages.quickshell-build.pkgs  MIOS_PACKAGES_QUICKSHELL_BUILD_PKGS
 packages.rdp-server-build.enable  MIOS_PACKAGES_RDP_SERVER_BUILD_ENABLE
@@ -18916,6 +18926,7 @@ desktop.dock.targets.stateless_apps  MIOS_DESKTOP_DOCK_TARGETS_STATELESS_APPS
 desktop.dock.targets.waypipe_hosts  MIOS_DESKTOP_DOCK_TARGETS_WAYPIPE_HOSTS
 desktop.dock.targets.mesh  MIOS_DESKTOP_DOCK_TARGETS_MESH
 desktop.dock.targets.mesh_timeout_ms  MIOS_DESKTOP_DOCK_TARGETS_MESH_TIMEOUT_MS
+desktop.dock.targets.mesh_probe_s  MIOS_DESKTOP_DOCK_TARGETS_MESH_PROBE_S
 system.memory_admission.min_available_mb  MIOS_SYSTEM_MEMORY_ADMISSION_MIN_AVAILABLE_MB
 system.memory_admission.poll_ms  MIOS_SYSTEM_MEMORY_ADMISSION_POLL_MS
 system.memory_admission.wait_timeout_s  MIOS_SYSTEM_MEMORY_ADMISSION_WAIT_TIMEOUT_S
@@ -19435,12 +19446,16 @@ user_units.mios-ibus.service.Unit.Documentation  MIOS_USER_UNITS_MIOS_IBUS_SERVI
 user_units.mios-ibus.service.Unit.PartOf  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_PARTOF
 user_units.mios-ibus.service.Unit.After  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_AFTER
 user_units.mios-ibus.service.Unit.Requisite  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_REQUISITE
+user_units.mios-ibus.service.Unit.ConditionEnvironment  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_CONDITIONENVIRONMENT
 user_units.mios-ibus.service.Unit.ConditionFileIsExecutable  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_UNIT_CONDITIONFILEISEXECUTABLE
 user_units.mios-ibus.service.Service.Type  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_TYPE
-user_units.mios-ibus.service.Service.BusName  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_BUSNAME
+user_units.mios-ibus.service.Service.Slice  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_SLICE
+user_units.mios-ibus.service.Service.ExecCondition  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_EXECCONDITION
 user_units.mios-ibus.service.Service.ExecStart  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_EXECSTART
+user_units.mios-ibus.service.Service.ExecStartPost  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_EXECSTARTPOST
 user_units.mios-ibus.service.Service.Restart  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_RESTART
-user_units.mios-ibus.service.Service.RestartSec  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_RESTARTSEC
+user_units.mios-ibus.service.Service.TimeoutStartSec  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_TIMEOUTSTARTSEC
+user_units.mios-ibus.service.Service.TimeoutStopSec  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_SERVICE_TIMEOUTSTOPSEC
 user_units.mios-ibus.service.Install.WantedBy  MIOS_USER_UNITS_MIOS_IBUS_SERVICE_INSTALL_WANTEDBY
 user_units.mios-gnome-rfkill.service.Unit.comment  MIOS_USER_UNITS_MIOS_GNOME_RFKILL_SERVICE_UNIT_COMMENT
 user_units.mios-gnome-rfkill.service.Unit.Description  MIOS_USER_UNITS_MIOS_GNOME_RFKILL_SERVICE_UNIT_DESCRIPTION

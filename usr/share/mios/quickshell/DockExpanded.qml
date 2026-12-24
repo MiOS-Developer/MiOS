@@ -104,7 +104,7 @@ FocusScope {
     function methodLabel(t) {
         const m = t && t.move ? t.move.method : "none"
         return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "mesh-relaunch" ? "opens there" : m === "waypipe-relaunch" ? "relaunches remotely"
-             : (t && t.stream) ? "streams only" : "unavailable"
+             : (t && t.kind === "mesh") ? "Portal only" : (t && t.stream) ? "streams only" : "unavailable"
     }
     Process {
         id: moveProc
