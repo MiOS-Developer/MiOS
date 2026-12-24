@@ -1,5 +1,6 @@
 // AI-hint: Outgoing HTTP for the gateway: one request type with httpx's timeout rules, streamed bodies, and https through curl.
 // AI-related: src/mios-rs/mios-runtime/src/support.rs, usr/lib/mios/agent-pipe/mios_pipe/kernel/httpclient.py
+use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::{
@@ -33,7 +34,7 @@ pub struct Request {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: Bytes,
     pub timeout: Timeout,
     pub verify_tls: bool,
     pub follow_redirects: bool,
@@ -80,7 +81,7 @@ pub fn get(url: impl Into<String>) -> Request {
 
 pub fn post(url: impl Into<String>, json: &Value) -> Request {
     let mut request = Request::new("POST", url);
-    request.body = json.to_string().into_bytes();
+    request.body = json.to_string().into();
     request.header("Content-Type", "application/json")
 }
 
@@ -90,7 +91,7 @@ impl Request {
             method: method.into(),
             url: url.into(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: Bytes::new(),
             // httpx's default
             timeout: 5.0.into(),
             verify_tls: true,
@@ -110,7 +111,7 @@ impl Request {
         more.into_iter()
             .fold(self, |request, (name, value)| request.header(&name, value))
     }
-    pub fn body(mut self, bytes: impl Into<Vec<u8>>) -> Request {
+    pub fn body(mut self, bytes: impl Into<Bytes>) -> Request {
         self.body = bytes.into();
         self
     }
@@ -129,6 +130,13 @@ impl Request {
 
     /// Send it and wait for the status and headers; the body is read from the Response.
     pub async fn send(mut self) -> Result<Response, Error> {
+        if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
+            return Err(Error::Other(format!("Illegal value for header {name}")));
+        }
+        // The URL parser below would drop these and go on; httpx refuses them.
+        if self.url.starts_with(char::is_whitespace) || self.url.contains(char::is_control) {
+            return Err(Error::Other("Illegal character in the URL".into()));
+        }
         for _ in 0..=20 {
             let response = if self.url.starts_with("https://") {
                 by_curl(&self).await?
@@ -292,7 +300,9 @@ fn client(connect: Option<f64>) -> Result<reqwest::Client, Error> {
     if let Some(client) = clients.get(&key) {
         return Ok(client.clone());
     }
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .http1_allow_obsolete_multiline_headers_in_responses(true);
     if let Some(seconds) = connect {
         builder = builder.connect_timeout(duration(seconds));
     }
@@ -315,10 +325,28 @@ fn chain(error: &dyn std::error::Error) -> String {
     text
 }
 
-/// A header's bytes as httpx reads them: UTF-8, or else one character per byte.
-fn header_text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes)
-        .map_or_else(|_| bytes.iter().map(|b| *b as char).collect(), Into::into)
+/// Header values as httpx reads them: UTF-8 when all of them are, or else one character per byte.
+fn header_texts(raw: Vec<(String, Vec<u8>)>) -> Vec<(String, String)> {
+    let utf8 = raw.iter().all(|(_, v)| std::str::from_utf8(v).is_ok());
+    let text = |bytes: Vec<u8>| match utf8 {
+        true => String::from_utf8_lossy(&bytes).into_owned(),
+        false => bytes.into_iter().map(char::from).collect(),
+    };
+    raw.into_iter().map(|(k, v)| (k, text(v))).collect()
+}
+
+/// How long the whole reply head may take. When the connect limit ended cannot be seen from here, so a peer that
+/// accepts and never answers gets the longer of the two limits, not their sum; the margin lets a connect limit of the
+/// same length report itself first.
+fn head_limit(limits: Timeout) -> Option<f64> {
+    let connect = limits.connect.unwrap_or(0.0);
+    limits.read.map(|read| read.max(connect) + 0.05)
+}
+
+/// Whether httpx would send this header value: ASCII without spaces around it. A credential whose
+/// variable is unset ("Bearer ") must fail here instead of going out empty.
+fn sendable(value: &str) -> bool {
+    value.is_ascii() && value.trim_matches([' ', '\t', '\x0b', '\x0c']) == value
 }
 
 async fn plain(request: &Request) -> Result<Response, Error> {
@@ -337,23 +365,15 @@ async fn plain(request: &Request) -> Result<Response, Error> {
     if !request.body.is_empty() {
         builder = builder.body(request.body.clone());
     }
-    // The connect limit runs inside reqwest. When it ended cannot be seen from here, so a peer that accepts
-    // and never answers gets the longer of the two limits, not their sum; the margin lets a connect limit
-    // of the same length report itself first.
-    let limit = request
-        .timeout
-        .read
-        .map(|read| read.max(request.timeout.connect.unwrap_or(0.0)) + 0.05);
+    let limit = head_limit(request.timeout);
     let response = within(limit, builder.send(), "timed out waiting for the response")
         .await?
         .map_err(classify)?;
+    let raw = response.headers().iter();
+    let raw = raw.map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()));
     Ok(Response {
         status: response.status().as_u16(),
-        headers: response
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.to_string(), header_text(v.as_bytes())))
-            .collect(),
+        headers: header_texts(raw.collect()),
         url: request.url.clone(),
         body: limited(
             Box::pin(
@@ -376,6 +396,23 @@ fn quoted(text: &str) -> Result<String, Error> {
     ))
 }
 
+/// The headers as curl's configuration has them, without those curl would add or drop by itself.
+fn curl_headers(headers: &[(String, String)]) -> Result<String, Error> {
+    let mut config = String::new();
+    let named = |(name, _): &(String, String)| name.eq_ignore_ascii_case("content-type");
+    if !headers.iter().any(named) {
+        config.push_str("header = \"Content-Type:\"\n");
+    }
+    for (name, value) in headers {
+        let header = match value.as_str() {
+            "" => format!("{name};"),
+            value => format!("{name}: {value}"),
+        };
+        config.push_str(&format!("header = {}\n", quoted(&header)?));
+    }
+    Ok(config)
+}
+
 /// The URL and headers go in on stdin, so no token reaches the process list.
 async fn by_curl(request: &Request) -> Result<Response, Error> {
     let other = |e: std::io::Error| Error::Other(e.to_string());
@@ -384,12 +421,7 @@ async fn by_curl(request: &Request) -> Result<Response, Error> {
         quoted(&request.url)?,
         quoted(&request.method)?
     );
-    for (name, value) in &request.headers {
-        config.push_str(&format!(
-            "header = {}\n",
-            quoted(&format!("{name}: {value}"))?
-        ));
-    }
+    config.push_str(&curl_headers(&request.headers)?);
     if request.method == "HEAD" {
         config.push_str("head\n");
     }
@@ -434,10 +466,7 @@ async fn by_curl(request: &Request) -> Result<Response, Error> {
         return Err(Error::Other("curl has no output".into()));
     };
     let mut reader = BufReader::new(stdout);
-    let limit = request
-        .timeout
-        .read
-        .map(|read| read + request.timeout.connect.unwrap_or(0.0));
+    let limit = head_limit(request.timeout);
     let head = within(
         limit,
         async {
@@ -448,20 +477,29 @@ async fn by_curl(request: &Request) -> Result<Response, Error> {
                     if reader.read_until(b'\n', &mut line).await.unwrap_or(0) == 0 {
                         return None;
                     }
-                    let text = String::from_utf8_lossy(&line);
-                    let text = text.trim_end();
+                    let text = line.trim_ascii_end();
                     if text.is_empty() {
                         break;
                     }
-                    if status == 0 {
+                    if let (true, Some((_, value))) = (
+                        line.starts_with(b" ") || line.starts_with(b"\t"),
+                        headers.last_mut(),
+                    ) {
+                        // The value of the line before goes on.
+                        let value: &mut Vec<u8> = value;
+                        value.push(b' ');
+                        value.extend(text.trim_ascii_start());
+                    } else if status == 0 {
+                        let text = String::from_utf8_lossy(text);
                         status = text.split(' ').nth(1)?.parse().ok()?;
-                    } else if let Some((name, value)) = text.split_once(':') {
-                        headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
+                    } else if let Some(at) = text.iter().position(|b| *b == b':') {
+                        let name = String::from_utf8_lossy(&text[..at]).to_ascii_lowercase();
+                        headers.push((name, text[at + 1..].trim_ascii().to_vec()));
                     }
                 }
                 // 1xx replies come before the real one.
                 if status >= 200 {
-                    return Some((status, headers));
+                    return Some((status, header_texts(headers)));
                 }
             }
         },
@@ -527,6 +565,7 @@ mod tests {
                     )
                 }),
             )
+            .route("/bom", any(|| async { "\u{feff}{\"a\": 1}" }))
             .route(
                 "/drip",
                 any(|| async {
@@ -542,6 +581,12 @@ mod tests {
         let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         at
+    }
+
+    #[tokio::test]
+    async fn a_byte_order_mark_before_json_is_no_error() {
+        let reply = Request::new("GET", format!("{}/bom", server().await)).send();
+        assert_eq!(reply.await.unwrap().json().await.unwrap(), json!({"a": 1}));
     }
 
     #[tokio::test]
@@ -567,6 +612,16 @@ mod tests {
         assert_eq!(lines.next().await.unwrap().unwrap(), "xli\u{e9} 1");
         assert!(lines.next().await.unwrap().unwrap_err().is_timeout());
         assert!(lines.next().await.is_none());
+        for value in ["Bearer ", " x", "caf\u{e9}"] {
+            let request = get(format!("{at}/echo")).header("Authorization", value);
+            let Error::Other(why) = request.send().await.err().unwrap() else {
+                panic!("{value:?} was sent");
+            };
+            assert_eq!(why, "Illegal value for header Authorization");
+        }
+        for url in [format!(" {at}/echo"), format!("{at}/ec\nho")] {
+            assert!(matches!(get(&url).send().await, Err(Error::Other(_))));
+        }
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
     }
@@ -580,6 +635,24 @@ mod tests {
             .send()
             .await
             .is_err());
+    }
+
+    #[test]
+    fn headers_go_and_come_as_with_the_python() {
+        let texts = |values: [&[u8]; 2]| {
+            let raw = values.map(|v| ("a".to_owned(), v.to_vec()));
+            header_texts(raw.into()).into_iter().map(|(_, v)| v)
+        };
+        assert!(texts([b"caf\xc3\xa9", b"b"]).eq(["caf\u{e9}", "b"]));
+        assert!(texts([b"caf\xc3\xa9", b"\xe9"]).eq(["caf\u{c3}\u{a9}", "\u{e9}"]));
+        let given = [("X-A", ""), ("X-B", "a \"b\"")].map(|(k, v)| (k.into(), v.into()));
+        assert_eq!(
+            curl_headers(&given).unwrap(),
+            "header = \"Content-Type:\"\nheader = \"X-A;\"\nheader = \"X-B: a \\\"b\\\"\"\n"
+        );
+        let limits = |connect, read| head_limit(Timeout { connect, read });
+        assert_eq!(limits(Some(20.0), Some(20.0)), Some(20.05));
+        assert_eq!(limits(Some(3.0), None), None);
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/vision.py, src/mios-rs/mios-agent-pipe/src/routing/vision.rs, src/mios-rs/mios-agent-pipe/src/routing/vision_context.rs
 use super::is_image;
 use crate::{
-    app::App, http, kernel::config::cfg_num, py,
+    app::App, http, kernel::config::Config, py,
     routing::vision_context::resolve_media_url_from_html,
 };
 use base64::Engine;
@@ -11,8 +11,7 @@ use std::{io::Cursor, sync::Arc};
 
 /// The picture as an inline PNG, from an image address or from the page that shows it.
 async fn fetch_image(app: &Arc<App>, url: &str) -> Result<String, String> {
-    let limit = cfg_num(app, &Value::Null, "MIOS_VISION_MAX_BYTES", "", 40i64 << 20);
-    let limit = usize::try_from(limit).unwrap_or(0);
+    let limit = usize::try_from(app.part::<Config>().vision_max_bytes).unwrap_or(0);
     let fetch = |url: &str| {
         http::get(url)
             .header("user-agent", "Mozilla/5.0 (MiOS vision fetch)")

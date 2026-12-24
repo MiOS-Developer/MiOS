@@ -128,7 +128,8 @@ fn catalog(guacamole: &Value, runtime_root: &str) -> Option<HashSet<(String, Str
     if raw.len() as u64 > MAX_CATALOG {
         return None;
     }
-    let doc: Value = serde_json::from_slice(&raw).ok()?;
+    let doc: Value =
+        serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw)).ok()?;
     if doc["data_source"] != source {
         return None;
     }
@@ -292,6 +293,8 @@ mod tests {
             assert!(guacamole_bindings(&app, &other, at).is_empty(), "{other}");
         }
         let row = r#"{"data_source": "default", "data": [{"id": "a"}]}"#;
+        write(format!("\u{feff}{row}"));
+        assert_eq!(guacamole_bindings(&app, &merged, at).len(), 1);
         write(format!("{row}{}", " ".repeat((1 << 20) - row.len())));
         assert_eq!(guacamole_bindings(&app, &merged, at).len(), 1);
         write(format!("{row}{}", " ".repeat((1 << 20) + 1 - row.len())));

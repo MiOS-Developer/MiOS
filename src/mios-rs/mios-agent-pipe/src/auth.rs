@@ -54,7 +54,7 @@ use crypt::crypt_accepts;
 pub use gate::{local_caller, local_callers, tailnet_sign_in};
 pub use oauth::router;
 use web::*;
-pub(crate) use web::{cookie, form, query, requested_host, same};
+pub(crate) use web::{cookie, form, query, quote, requested_host, same};
 pub use web::{own_page, page, url_hostname};
 
 /// The owner's login on every machine.
@@ -107,6 +107,8 @@ pub struct Scope {
     pub server: Option<SocketAddr>,
     /// `mios_peer`: the other end of the accepted socket.
     pub peer: Option<SocketAddr>,
+    /// The address as it came, where the request now has the decoded one: `raw_path`.
+    pub sent_uri: Option<axum::http::Uri>,
     /// The caller's address, which X-Forwarded-For may have named; "" when unknown.
     pub client: String,
     pub is_unix_socket: bool,

@@ -1244,7 +1244,7 @@ async fn terminal_socket_route(
                 }
                 match connect.await {
                     Ok(upstream) => {
-                        portal_proxy::bridge_ws(&app, browser, upstream, true, false).await;
+                        portal_proxy::bridge_ws(browser, upstream, true, false).await;
                     }
                     Err(why) => {
                         crate::warning!(
@@ -1289,17 +1289,20 @@ async fn proxy_root(
 /// /portal/proxy/{port}/{path}, HTTP and websocket.
 async fn proxy(app: Arc<App>, port: String, path: String, request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
+    // No part of a route is empty or has a line break.
+    let found = !port.is_empty() && !path.contains('\n');
     let port = whole_number(&port, "path", "port");
     let services = app.part::<PortalServices>();
     if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
         return match port {
-            Ok(port) if websocket_authed(&app, &parts) => {
-                portal_proxy::proxy_ws(&app, upgrade, &parts, port, &path, &services.0)
+            Ok(port) if found && websocket_authed(&app, &parts) => {
+                portal_proxy::proxy_ws(upgrade, &parts, port, &path, &services.0)
             }
             _ => StatusCode::FORBIDDEN.into_response(),
         };
     }
     match port {
+        _ if !found => answer(StatusCode::NOT_FOUND, json!({"detail": "Not Found"})),
         Err(refused) => *refused,
         Ok(_) if !portal_authed(&app, &parts) => login_needed(),
         Ok(port) => {
