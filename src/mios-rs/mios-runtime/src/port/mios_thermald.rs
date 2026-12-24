@@ -1,6 +1,6 @@
 // AI-hint: Thermal governor daemon: lowers the CPU energy preference and the GPU power limit before silicon throttles, then gives the power profile its own values back.
 // AI-related: usr/libexec/mios/mios-thermald, usr/lib/systemd/system/mios-thermald.service, usr/share/doc/mios/manual/ch88-proactive-thermal-governor.md
-use crate::support::{float_repr, quiet_pipe, run, Json};
+use crate::support::{float_repr, quiet_pipe, run, Finished, Json};
 use std::{
     fs,
     io::{self, Write},
@@ -103,13 +103,45 @@ fn nvidia_reading(stdout: &[u8]) -> Option<[f64; 3]> {
     values.ok()?.try_into().ok()
 }
 
-fn query_nvidia() -> Option<[f64; 3]> {
-    let argv = [
-        "nvidia-smi",
+/// The NVIDIA GPU of the live machine; the tests put their own in its place.
+trait Nvidia {
+    fn present(&self) -> bool;
+    fn installed(&self) -> bool;
+    fn smi(&self, args: &[&str], limit: Duration) -> io::Result<Finished>;
+    fn now(&self) -> Instant;
+}
+
+struct Driver;
+
+impl Nvidia for Driver {
+    fn present(&self) -> bool {
+        Path::new("/proc/driver/nvidia/gpus").is_dir()
+    }
+
+    fn installed(&self) -> bool {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+        std::env::split_paths(&path).any(|dir| {
+            fs::metadata(dir.join("nvidia-smi"))
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })
+    }
+
+    fn smi(&self, args: &[&str], limit: Duration) -> io::Result<Finished> {
+        run(&[&["nvidia-smi"], args].concat(), None, Some(limit))
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+fn query_nvidia(nvidia: &dyn Nvidia) -> Option<[f64; 3]> {
+    let args = [
         "--query-gpu=temperature.gpu,power.draw,power.limit",
         "--format=csv,noheader,nounits",
     ];
-    let reading = run(&argv, None, Some(Duration::from_secs(2)))
+    let reading = nvidia
+        .smi(&args, Duration::from_secs(2))
         .ok()
         .filter(|done| !done.timed_out)
         .and_then(|done| nvidia_reading(&done.stdout));
@@ -129,21 +161,21 @@ struct Gpu {
 
 struct Machine<'a> {
     options: &'a Options,
-    nvidia: Option<[f64; 3]>,
-    nvidia_due: Option<Instant>,
+    /// None on a mock machine or another root.
+    nvidia: Option<&'a dyn Nvidia>,
+    reading: Option<[f64; 3]>,
+    reading_due: Option<Instant>,
 }
 
 impl<'a> Machine<'a> {
     fn new(options: &'a Options) -> Self {
+        let live = !options.mock && options.root == Path::new("/");
         Machine {
             options,
-            nvidia: None,
-            nvidia_due: None,
+            nvidia: live.then_some(&Driver),
+            reading: None,
+            reading_due: None,
         }
-    }
-
-    fn may_use_nvidia(&self) -> bool {
-        !self.options.mock && self.options.root == Path::new("/")
     }
 
     /// The package sensor, or else the hottest one, and its path.
@@ -223,14 +255,14 @@ impl<'a> Machine<'a> {
                 }
             }
         }
-        if cap.is_none() && self.may_use_nvidia() && Path::new("/proc/driver/nvidia/gpus").is_dir()
-        {
-            if self.nvidia_due.is_none_or(|due| Instant::now() >= due) {
-                self.nvidia = query_nvidia();
-                self.nvidia_due = Some(Instant::now() + NVIDIA_POLL);
-                cap = self.nvidia.map(|reading| reading[2]);
+        let nvidia = self.nvidia.filter(|gpu| cap.is_none() && gpu.present());
+        if let Some(nvidia) = nvidia {
+            if self.reading_due.is_none_or(|due| nvidia.now() >= due) {
+                self.reading = query_nvidia(nvidia);
+                self.reading_due = Some(nvidia.now() + NVIDIA_POLL);
+                cap = self.reading.map(|reading| reading[2]);
             }
-            if let Some([temp, watts, _]) = self.nvidia {
+            if let Some([temp, watts, _]) = self.reading {
                 draw = watts;
                 if hottest.as_ref().is_none_or(|(best, _)| temp > *best) {
                     hottest = Some((temp, "nvidia-smi".into()));
@@ -347,24 +379,16 @@ impl<'a> Machine<'a> {
                 }
             };
         }
-        let installed = || {
-            let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-            std::env::split_paths(&path).any(|dir| {
-                fs::metadata(dir.join("nvidia-smi"))
-                    .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
-            })
-        };
-        if !self.may_use_nvidia() || !installed() {
+        let Some(nvidia) = self.nvidia.filter(|gpu| gpu.installed()) else {
             log("DEBUG", &format!("No GPU limit to set to {shown}W"));
             return true;
-        }
+        };
         let whole = (watts as i64).to_string();
         if self.options.dry_run {
             log("INFO", &format!("nvidia-smi simulation: -pl {whole}"));
             return true;
         }
-        let argv = ["nvidia-smi", "-pl", &whole];
-        let problem = match run(&argv, None, Some(Duration::from_secs(3))) {
+        let problem = match nvidia.smi(&["-pl", &whole], Duration::from_secs(3)) {
             Ok(done) if done.timed_out => "timed out after 3 seconds".into(),
             Ok(done) if done.code == 0 => {
                 log("INFO", &format!("nvidia-smi GPU cap applied: {shown}W"));
@@ -507,8 +531,8 @@ impl Governor {
     }
 }
 
-fn daemon(options: &Options) -> i32 {
-    let mut machine = Machine::new(options);
+fn daemon(mut machine: Machine) -> i32 {
+    let options = machine.options;
     let cached = machine.load_state();
     let cached = cached.as_ref();
     let mut governor = Governor {
@@ -863,7 +887,7 @@ fn main(args: &[String]) -> i32 {
     };
     VERBOSE.store(options.verbose, Ordering::Relaxed);
     if options.command == "daemon" {
-        return daemon(&options);
+        return daemon(Machine::new(&options));
     }
     quiet_pipe();
     if options.command == "status" {
@@ -876,6 +900,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     const EPP_FILE: &str = "sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference";
     const CPU: &str = "sys/class/hwmon/hwmon0/temp1_input";
@@ -887,68 +912,194 @@ mod tests {
         fs::write(path, format!("{value}\n")).unwrap();
     }
 
-    fn tool(root: &Path, line: &str) -> i32 {
-        let mut args: Vec<String> = line.split(' ').map(Into::into).collect();
-        args.push(format!("--sysfs-root={}", root.display()));
-        main(&args)
+    /// Make `root` a machine with a CPU, an iGPU without a limit, and a GPU with one, and no saved state.
+    fn host(root: &Path) {
+        fs::remove_dir_all(root).unwrap();
+        for (file, value) in [
+            ("sys/class/hwmon/hwmon0/temp1_label", "Tctl"),
+            (
+                "sys/class/drm/card0/device/hwmon/hwmon1/temp1_input",
+                "45000",
+            ),
+            (
+                "sys/class/drm/card1/device/hwmon/hwmon2/temp1_input",
+                "45000",
+            ),
+            (EPP_FILE, "performance"),
+            (CAP, "450000000"),
+        ] {
+            write(root, file, value);
+        }
     }
 
-    /// The CPU preference and the GPU limit after `ticks` seconds at this CPU temperature.
-    fn run_at(root: &Path, milli: &str, ticks: u32) -> (String, f64) {
-        write(root, CPU, milli);
-        assert_eq!(
-            tool(root, &format!("daemon --mock --dt 1 --ticks {ticks}")),
-            0
-        );
-        let cap = number(root.join(CAP)).unwrap() / 1e6;
-        (read(root.join(EPP_FILE)).unwrap(), cap)
+    /// A GPU without a limit in sysfs; the clock moves one second with each tick, and the CPU cools at 20.
+    struct FakeGpu {
+        cpu: PathBuf,
+        started: Instant,
+        ticks: Cell<u32>,
+        queries: Cell<u32>,
+        limit: Cell<f64>,
+        limit_when_hot: Cell<f64>,
     }
 
-    fn state(root: &Path) -> Json {
-        let text = fs::read_to_string(root.join("run/mios/thermald_state.json")).unwrap();
-        Json::parse(&text).unwrap()
+    impl Nvidia for FakeGpu {
+        fn present(&self) -> bool {
+            self.ticks.set(self.ticks.get() + 1);
+            if self.ticks.get() == 20 {
+                self.limit_when_hot.set(self.limit.get());
+                fs::write(&self.cpu, "60000").unwrap();
+            }
+            true
+        }
+
+        fn installed(&self) -> bool {
+            true
+        }
+
+        fn smi(&self, args: &[&str], _: Duration) -> io::Result<Finished> {
+            let mut stdout = String::new();
+            if let ["-pl", watts] = args {
+                self.limit.set(watts.parse().unwrap());
+            } else {
+                self.queries.set(self.queries.get() + 1);
+                stdout = format!("45, 50.00, {}\n", self.limit.get());
+            }
+            Ok(Finished {
+                code: 0,
+                stdout: stdout.into(),
+                stderr: Vec::new(),
+                timed_out: false,
+            })
+        }
+
+        fn now(&self) -> Instant {
+            self.started + Duration::from_secs(self.ticks.get().into())
+        }
     }
 
-    /// A CPU, an iGPU without a limit, and a GPU with one.
-    fn host() -> tempfile::TempDir {
+    #[test]
+    fn commands_regulate_a_scratch_machine() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, "sys/class/hwmon/hwmon0/temp1_label", "Tctl");
-        write(
-            root,
-            "sys/class/drm/card0/device/hwmon/hwmon1/temp1_input",
-            "45000",
-        );
-        write(
-            root,
-            "sys/class/drm/card1/device/hwmon/hwmon2/temp1_input",
-            "45000",
-        );
-        write(root, EPP_FILE, "performance");
-        write(root, CAP, "450000000");
-        dir
-    }
+        let tool = |line: &str| {
+            let mut args: Vec<String> = line.split(' ').map(Into::into).collect();
+            args.push(format!("--sysfs-root={}", root.display()));
+            main(&args)
+        };
+        let state = || {
+            let text = fs::read_to_string(root.join("run/mios/thermald_state.json")).unwrap();
+            Json::parse(&text).unwrap()
+        };
+        let file = |name: &str| read(root.join(name)).unwrap();
 
-    #[test]
-    fn a_profile_chosen_while_hot_is_the_one_given_back() {
-        let dir = host();
-        let root = dir.path();
-        assert_eq!(run_at(root, "45000", 3), ("performance".into(), 450.0));
-        assert_eq!(run_at(root, "82000", 3), ("balance_power".into(), 360.0));
-        write(root, EPP_FILE, "balance_performance");
-        write(root, CAP, "247000000");
-        assert_eq!(run_at(root, "82000", 3), ("balance_power".into(), 197.0));
+        // Unreadable sensors and an unreadable state fall back.
+        write(root, CPU, "CORRUPT");
+        write(root, "run/mios/thermald_state.json", "[1");
+        assert_eq!(tool("daemon --once --mock"), 0);
+        let saved = state();
         assert_eq!(
-            run_at(root, "60000", 12),
-            ("balance_performance".into(), 247.0)
+            text_at(Some(&saved), "cpu_sensor").unwrap(),
+            "fallback:no_temp_nodes"
         );
-        write(root, EPP_FILE, "power");
-        assert_eq!(run_at(root, "90000", 1), ("power".into(), 185.0));
+        assert_eq!(number_at(Some(&saved), "gpu_temp"), Some(42.0));
+
+        host(root);
+        for (line, code) in [
+            ("set-policy --gpu-cap 601 --mock", 1),
+            ("set-policy --gpu-cap nan --mock", 1),
+            ("set-policy --epp turbo", 2),
+            ("set-policy", 2),
+            ("status --once", 2),
+            ("daemon --interval --once", 2),
+        ] {
+            assert_eq!(tool(line), code, "{line}");
+            assert_eq!(file(CAP), "450000000", "{line}");
+            assert!(!root.join("run").exists(), "{line}");
+        }
+        assert_eq!(tool("set-policy --epp power --dry-run"), 0);
+        assert_eq!(file(EPP_FILE), "performance");
+
+        // The profile set last, also while hot, is the one given back, and never exceeded.
+        host(root);
+        for (label, profile, milli, ticks, epp, cap) in [
+            ("cool", None, "45000", 3, "performance", "450000000"),
+            ("hot", None, "82000", 3, "balance_power", "360000000"),
+            (
+                "new profile while hot",
+                Some(("balance_performance", "247000000")),
+                "82000",
+                3,
+                "balance_power",
+                "197000000",
+            ),
+            (
+                "cooled down",
+                None,
+                "60000",
+                12,
+                "balance_performance",
+                "247000000",
+            ),
+            (
+                "slowest profile",
+                Some(("power", "247000000")),
+                "90000",
+                1,
+                "power",
+                "185000000",
+            ),
+        ] {
+            if let Some((epp, cap)) = profile {
+                write(root, EPP_FILE, epp);
+                write(root, CAP, cap);
+            }
+            write(root, CPU, milli);
+            let line = format!("daemon --mock --dt 1 --ticks {ticks}");
+            assert_eq!(tool(&line), 0, "{label}");
+            assert_eq!(
+                (file(EPP_FILE).as_str(), file(CAP).as_str()),
+                (epp, cap),
+                "{label}"
+            );
+        }
+
+        // A manual policy keeps what the daemon saved.
+        host(root);
+        write(root, CPU, "82000");
+        assert_eq!(tool("daemon --mock --dt 1 --ticks 1"), 0);
+        assert_eq!(tool("set-policy --epp power --gpu-cap 200.5 --mock"), 0);
+        let saved = state();
+        assert_eq!(text_at(Some(&saved), "governor_state").unwrap(), MANUAL);
+        assert_eq!(number_at(Some(&saved), "gpu_cap_watts"), Some(200.5));
+        assert_eq!(number_at(saved.get("profile"), "gpu_cap"), Some(450.0));
+        assert_eq!(file(CAP), "200500000");
+
+        // An NVIDIA GPU is limited and given back with few queries.
+        fs::remove_dir_all(root).unwrap();
+        write(root, CPU, "82000");
+        let gpu = FakeGpu {
+            cpu: root.join(CPU),
+            started: Instant::now(),
+            ticks: Cell::new(0),
+            queries: Cell::new(0),
+            limit: Cell::new(450.0),
+            limit_when_hot: Cell::new(0.0),
+        };
+        let options = Options {
+            root: root.into(),
+            ticks: Some(50),
+            dt: Some(1.0),
+            ..Options::default()
+        };
+        let mut machine = Machine::new(&options);
+        machine.nvidia = Some(&gpu);
+        assert_eq!(daemon(machine), 0);
+        assert_eq!((gpu.limit_when_hot.get(), gpu.limit.get()), (360.0, 450.0));
+        assert!(gpu.queries.get() <= 10, "{} queries", gpu.queries.get());
     }
 
-    // Every row is (temperature, state, cap, rate, pid, recovery) as the Python governor returned it.
     #[test]
-    fn governor_matches_the_python_trace() {
+    fn governor_and_readings_match_the_python() {
         let mut governor = Governor {
             state: NORMAL.into(),
             epp: EPP[0].into(),
@@ -957,7 +1108,21 @@ mod tests {
             default_gpu_cap: 250.0,
             ..Governor::default()
         };
-        for row in TRACE {
+        // Every row is (temperature, state, preference, cap, rate, pid, recovery) as the Python governor returned it.
+        let (fast, medium, slow) = ("performance", "balance_performance", "balance_power");
+        for row in [
+            (60.0, NORMAL, fast, 250.0, 0.0, -23.75, 0.0),
+            (74.0, NORMAL, fast, 250.0, 5.6, 9.57, 0.0),
+            (76.125, NORMAL, fast, 250.0, 0.85, 3.4, 0.0),
+            (79.0, PROACTIVE, medium, 212.0, 1.15, 8.82, 0.0),
+            (86.5, EMERGENCY, slow, 187.0, 3.0, 24.5, 0.0),
+            (72.0, EMERGENCY, slow, 187.0, -5.8, -15.22, 0.0),
+            (69.9, RECOVERING, medium, 225.0, -0.84, -9.09, 2.5),
+            (66.0, RECOVERING, medium, 225.0, -1.56, -17.51, 5.0),
+            (64.0, RECOVERING, medium, 225.0, -0.8, -19.35, 7.5),
+            (63.0, NORMAL, fast, 250.0, -0.4, -20.05, 10.0),
+            (75.5, PROACTIVE, slow, 200.0, 5.0, 10.81, 0.0),
+        ] {
             governor.update(row.0, 2.5);
             let got = (
                 row.0,
@@ -970,104 +1135,14 @@ mod tests {
             );
             assert_eq!(got, row);
         }
-    }
 
-    #[test]
-    fn a_manual_policy_keeps_what_the_daemon_saved() {
-        let dir = host();
-        let root = dir.path();
-        run_at(root, "82000", 1);
-        assert_eq!(
-            tool(root, "set-policy --epp power --gpu-cap 200.5 --mock"),
-            0
-        );
-        let state = state(root);
-        assert_eq!(text_at(Some(&state), "governor_state").unwrap(), MANUAL);
-        assert_eq!(number_at(Some(&state), "gpu_cap_watts"), Some(200.5));
-        assert_eq!(number_at(state.get("profile"), "gpu_cap"), Some(450.0));
-        assert_eq!(read(root.join(CAP)).unwrap(), "200500000");
-    }
-
-    #[test]
-    fn bad_input_changes_nothing() {
-        let dir = host();
-        let root = dir.path();
-        assert_eq!(tool(root, "set-policy --gpu-cap 601 --mock"), 1);
-        assert_eq!(tool(root, "set-policy --gpu-cap nan --mock"), 1);
-        assert_eq!(tool(root, "set-policy --epp turbo"), 2);
-        assert_eq!(tool(root, "set-policy"), 2);
-        assert_eq!(tool(root, "status --once"), 2);
-        assert_eq!(tool(root, "daemon --interval --once"), 2);
-        assert_eq!(read(root.join(CAP)).unwrap(), "450000000");
-        assert!(!root.join("run").exists());
-        assert_eq!(tool(root, "set-policy --epp power --dry-run"), 0);
-        assert_eq!(read(root.join(EPP_FILE)).unwrap(), "performance");
-    }
-
-    #[test]
-    fn unreadable_sensors_and_state_fall_back() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), CPU, "CORRUPT");
-        write(dir.path(), "run/mios/thermald_state.json", "[1");
-        assert_eq!(tool(dir.path(), "daemon --once --mock"), 0);
-        let state = state(dir.path());
-        assert_eq!(
-            text_at(Some(&state), "cpu_sensor").unwrap(),
-            "fallback:no_temp_nodes"
-        );
-        assert_eq!(number_at(Some(&state), "gpu_temp"), Some(42.0));
-        assert_eq!(
-            nvidia_reading(b"61, 88.50, 450.00\n50, 1, 2\n"),
-            Some([61.0, 88.5, 450.0])
-        );
-        assert_eq!(nvidia_reading(b"61, [N/A], 450.00\n"), None);
-        assert_eq!(nvidia_reading(b""), None);
+        for (printed, reading) in [
+            ("61, 88.50, 450.00\n50, 1, 2\n", Some([61.0, 88.5, 450.0])),
+            ("61, [N/A], 450.00\n", None),
+            ("", None),
+        ] {
+            assert_eq!(nvidia_reading(printed.as_bytes()), reading, "{printed:?}");
+        }
         assert_eq!(absolute("/tmp/..").unwrap(), Path::new("/"));
     }
-
-    const TRACE: [(f64, &str, &str, f64, f64, f64, f64); 11] = [
-        (60.0, NORMAL, "performance", 250.0, 0.0, -23.75, 0.0),
-        (74.0, NORMAL, "performance", 250.0, 5.6, 9.57, 0.0),
-        (76.125, NORMAL, "performance", 250.0, 0.85, 3.4, 0.0),
-        (
-            79.0,
-            PROACTIVE,
-            "balance_performance",
-            212.0,
-            1.15,
-            8.82,
-            0.0,
-        ),
-        (86.5, EMERGENCY, "balance_power", 187.0, 3.0, 24.5, 0.0),
-        (72.0, EMERGENCY, "balance_power", 187.0, -5.8, -15.22, 0.0),
-        (
-            69.9,
-            RECOVERING,
-            "balance_performance",
-            225.0,
-            -0.84,
-            -9.09,
-            2.5,
-        ),
-        (
-            66.0,
-            RECOVERING,
-            "balance_performance",
-            225.0,
-            -1.56,
-            -17.51,
-            5.0,
-        ),
-        (
-            64.0,
-            RECOVERING,
-            "balance_performance",
-            225.0,
-            -0.8,
-            -19.35,
-            7.5,
-        ),
-        (63.0, NORMAL, "performance", 250.0, -0.4, -20.05, 10.0),
-        (75.5, PROACTIVE, "balance_power", 200.0, 5.0, 10.81, 0.0),
-    ];
 }

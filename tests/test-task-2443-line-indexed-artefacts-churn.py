@@ -7,12 +7,13 @@ the committed ledger is byte-identical, while `mios-manual locate` still
 reports the block's current position.  Negative cases: editing the comment text
 or adding a block must change the ledger; locate must follow the move.
 
-Override the tool under test with MIOS_MANUAL_BIN (default: the repo's own).
+Override the tool under test with MIOS_MANUAL_BIN (default: the one in miosd).
 """
-import os, shutil, subprocess, sys, tempfile, unittest
+import os, shutil, subprocess, tempfile, unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-BIN = os.environ.get("MIOS_MANUAL_BIN") or os.path.join(ROOT, "usr/libexec/mios/mios-manual")
+OVERRIDE = os.environ.get("MIOS_MANUAL_BIN")
+TOOL = [OVERRIDE] if OVERRIDE else ["bash", os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-manual"]
 LEDGER = "usr/share/mios/reference/manual-corpus.tsv"
 
 NOTE = ("# This function folds the heredoc into a single printf so the caller\n"
@@ -26,6 +27,12 @@ def run(args, cwd, check=True):
 
 
 class LedgerChurn(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ready = run([*TOOL, "--help"], ROOT, check=False)
+        if ready.returncode == 127:
+            raise unittest.SkipTest(ready.stderr.strip())
+
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="mios-corpus-")
         self.addCleanup(shutil.rmtree, self.d, True)
@@ -41,7 +48,7 @@ class LedgerChurn(unittest.TestCase):
             fh.write(text)
 
     def ledger(self):
-        run([sys.executable, BIN, "--root", self.d, "ledger", "--write"], self.d)
+        run([*TOOL, "--root", self.d, "ledger", "--write"], self.d)
         with open(os.path.join(self.d, LEDGER), encoding="utf-8") as fh:
             return fh.read()
 
@@ -67,17 +74,17 @@ class LedgerChurn(unittest.TestCase):
     def test_position_still_recoverable_on_read(self):
         text = self.ledger()
         sha = self.rows_for(text)[0].split("\t")[5]
-        p1 = run([sys.executable, BIN, "--root", self.d, "locate", sha], self.d, check=False)
+        p1 = run([*TOOL, "--root", self.d, "locate", sha], self.d, check=False)
         self.assertEqual(p1.returncode, 0, p1.stderr)
         self.assertIn("mod.py:", p1.stdout)
         self.put("mod.py", "\n\n\n" + FUNC_B + "\n\n" + FUNC_A)
-        p2 = run([sys.executable, BIN, "--root", self.d, "locate", sha], self.d, check=False)
+        p2 = run([*TOOL, "--root", self.d, "locate", sha], self.d, check=False)
         self.assertEqual(p2.returncode, 0, p2.stderr)
         self.assertNotEqual(p1.stdout, p2.stdout, "locate must follow the moved block")
 
     def test_locate_unknown_hash_fails(self):
         self.ledger()
-        p = run([sys.executable, BIN, "--root", self.d, "locate", "000000000000"],
+        p = run([*TOOL, "--root", self.d, "locate", "000000000000"],
                 self.d, check=False)
         self.assertNotEqual(p.returncode, 0)
 

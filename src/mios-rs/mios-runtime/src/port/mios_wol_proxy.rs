@@ -741,59 +741,61 @@ mod tests {
     const PACKET: &str = "ffffffffffffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeffaabbccddeeff736563726574";
 
     #[test]
-    fn packets_match_the_recorded_bytes() {
-        for mac in ["AA:BB:CC:DD:EE:FF", "aabb.ccdd.eeff"] {
-            assert_eq!(hex(&magic_packet(mac, "secret").unwrap(), ""), PACKET);
+    fn packets_targets_tokens_options_and_requests_are_checked() {
+        for (mac, secureon, password) in [
+            ("AA:BB:CC:DD:EE:FF", "secret", "736563726574"),
+            ("aabb.ccdd.eeff", "secret", "736563726574"),
+            ("aabbccddeeff", " 0X01-02-03-04-05-06 ", "010203040506"),
+            ("aabbccddeeff", "123456", "313233343536"),
+        ] {
+            let packet = magic_packet(mac, secureon).map(|packet| hex(&packet, ""));
+            let expected = format!("{}{password}", &PACKET[..204]);
+            assert_eq!(packet, Ok(expected), "{mac} {secureon}");
         }
-        let tail = |secureon| magic_packet("aabbccddeeff", secureon).map(|p| hex(&p[102..], ""));
-        assert_eq!(tail(" 0X01-02-03-04-05-06 ").unwrap(), "010203040506");
-        assert_eq!(tail("123456").unwrap(), "313233343536");
-        let (_, error) = tail(" 0102030405061 ").unwrap_err();
+        let (_, error) = magic_packet("aabbccddeeff", " 0102030405061 ").unwrap_err();
         assert!(error.contains("(got 15 bytes / hex-length 13)"), "{error}");
         assert_eq!(magic_packet("zz", "secret").unwrap_err().0, 400);
-    }
 
-    #[test]
-    fn only_private_destinations_and_interfaces_pass() {
-        let code = |address| check_destination(address).err().map(|refusal| refusal.0);
-        for address in [
-            BROADCAST,
-            "0.0.0.0",
-            "100.64.0.1",
-            "192.168.1.255",
-            "203.0.113.5",
+        for (address, code) in [
+            (BROADCAST, None),
+            ("0.0.0.0", None),
+            ("100.64.0.1", None),
+            ("192.168.1.255", None),
+            ("203.0.113.5", None),
+            ("8.8.8.8", Some(403)),
+            ("100.128.0.1", Some(403)),
+            ("172.32.0.1", Some(403)),
+            ("192.0.0.9", Some(403)),
+            ("224.0.0.1", Some(403)),
+            ("", Some(400)),
+            ("010.0.0.1", Some(400)),
+            ("1.2.3", Some(400)),
+            ("::1", Some(400)),
         ] {
-            assert_eq!(code(address), None, "{address}");
+            let refusal = check_destination(address).err();
+            assert_eq!(refusal.map(|refusal| refusal.0), code, "{address:?}");
         }
-        for address in [
-            "8.8.8.8",
-            "100.128.0.1",
-            "172.32.0.1",
-            "192.0.0.9",
-            "224.0.0.1",
+        for (name, allowed) in [
+            ("", true),
+            ("Eth9", true),
+            ("wg0", true),
+            ("wan0", false),
+            ("PUBLIC", false),
+            ("foo0", false),
         ] {
-            assert_eq!(code(address), Some(403), "{address}");
+            assert_eq!(check_interface(name).is_ok(), allowed, "{name:?}");
         }
-        for address in ["", "010.0.0.1", "1.2.3", "::1"] {
-            assert_eq!(code(address), Some(400), "{address}");
+        for (token, expected, accepted) in [
+            ("any", None, true),
+            ("tok", Some("tok"), true),
+            (" ", None, false),
+            ("", Some(""), false),
+            ("to", Some("tok"), false),
+            ("tokk", Some("tok"), false),
+        ] {
+            assert_eq!(accepts(token, expected), accepted, "{token:?} {expected:?}");
         }
-        assert!(["", "Eth9", "wg0"]
-            .iter()
-            .all(|name| check_interface(name).is_ok()));
-        assert!(["wan0", "PUBLIC", "foo0"]
-            .iter()
-            .all(|name| check_interface(name).is_err()));
-    }
 
-    #[test]
-    fn tokens_must_match_when_one_is_configured() {
-        assert!(accepts("any", None) && accepts("tok", Some("tok")));
-        assert!(!accepts(" ", None) && !accepts("", Some("")));
-        assert!(!accepts("to", Some("tok")) && !accepts("tokk", Some("tok")));
-    }
-
-    #[test]
-    fn options_follow_the_usage_text() {
         let parse = |line: &str| {
             let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
             Options::parse(WAKE_HELP, &args)
@@ -804,35 +806,33 @@ mod tests {
             (Some("s"), -1)
         );
         assert!(given.get("--json").is_some() && given.get("--dry-run").is_none());
-        let error = |line| parse(line).err().unwrap().1;
-        assert_eq!(
-            error("--target-mac x"),
-            "the following arguments are required: --secureon"
-        );
-        assert_eq!(
-            error("--port abc"),
-            "argument --port: invalid int value: 'abc'"
-        );
-        assert_eq!(
-            error("--target-mac m --secureon s extra"),
-            "unrecognized arguments: extra"
-        );
-    }
+        for (line, error) in [
+            (
+                "--target-mac x",
+                "the following arguments are required: --secureon",
+            ),
+            ("--port abc", "argument --port: invalid int value: 'abc'"),
+            (
+                "--target-mac m --secureon s extra",
+                "unrecognized arguments: extra",
+            ),
+        ] {
+            assert_eq!(parse(line).err().unwrap().1, error, "{line}");
+        }
 
-    #[test]
-    fn oversized_and_cut_requests_are_refused() {
-        let read = |text: String| read_request(&mut text.as_bytes()).map(|r| r.map(|r| r.body));
         let post =
             |length: u64| format!("POST /wake HTTP/1.1\r\ncontent-length: {length}\r\n\r\n{{}}");
-        assert_eq!(read(post(2)).unwrap().unwrap(), b"{}");
-        assert!(read(String::new()).unwrap().is_none());
-        assert!(read(post(BODY_MAX + 1)).is_err());
-        assert!(read("GET /health HTTP/1.1\r\nX: ".into()).is_err());
-        assert!(read(format!(
-            "GET /{} HTTP/1.1\r\n\r\n",
-            "a".repeat(HEAD_MAX as usize)
-        ))
-        .is_err());
+        let long = "a".repeat(HEAD_MAX as usize);
+        for (label, sent, body) in [
+            ("whole request", post(2), Some(Some(b"{}".to_vec()))),
+            ("silent peer", String::new(), Some(None)),
+            ("long body", post(BODY_MAX + 1), None),
+            ("cut head", "GET /health HTTP/1.1\r\nX: ".into(), None),
+            ("long head", format!("GET /{long} HTTP/1.1\r\n\r\n"), None),
+        ] {
+            let request = read_request(&mut sent.as_bytes()).ok();
+            assert_eq!(request.map(|r| r.map(|r| r.body)), body, "{label}");
+        }
     }
 
     #[test]
@@ -853,7 +853,16 @@ mod tests {
         };
         let machine = r#""target_mac":"AA:BB:CC:DD:EE:FF","secureon":"secret""#;
         let body = format!(r#"{{{machine},"broadcast_ip":"127.0.0.1","port":{port}}}"#);
-        assert_eq!(call("/wake", "Bearer bad", &body).0, 401);
+        let refused = format!(r#"{{{machine},"interface":"wan0"}}"#);
+        for (path, bearer, body, code) in [
+            ("/wake", "Bearer bad", &*body, 401),
+            ("/wake", "Bearer tok", &*refused, 403),
+            ("/wake", "Bearer tok", "{bad", 400),
+            ("/verify-packet", "", "{}", 400),
+            ("/other", "", "{}", 404),
+        ] {
+            assert_eq!(call(path, bearer, body).0, code, "{path} {bearer} {body}");
+        }
         assert_eq!(
             call("/wake", "Bearer tok", &body),
             (200, format!("{{\n  \"status\": \"sent\",\n  \"broadcast_ip\": \"127.0.0.1\",\n  \"port\": {port},\n  \"interface\": null,\n  \"packet_length\": 108,\n  \"sent\": true,\n  \"target_mac\": \"AA:BB:CC:DD:EE:FF\",\n  \"packet_hex\": \"{PACKET}\"\n}}"))
@@ -861,11 +870,6 @@ mod tests {
         let mut got = [0; 200];
         let size = target.recv(&mut got).unwrap();
         assert_eq!(hex(&got[..size], ""), PACKET);
-        let refused = format!(r#"{{{machine},"interface":"wan0"}}"#);
-        assert_eq!(call("/wake", "Bearer tok", &refused).0, 403);
-        assert_eq!(call("/wake", "Bearer tok", "{bad").0, 400);
-        assert_eq!(call("/verify-packet", "", "{}").0, 400);
-        assert_eq!(call("/other", "", "{}").0, 404);
         // Read to the end: without the drain in handle() this ends in a reset, not the reply.
         let mut peer = TcpStream::connect(&url["http://".len()..]).unwrap();
         let head = "POST /wake HTTP/1.1\r\nContent-Length: 300000\r\n\r\n";

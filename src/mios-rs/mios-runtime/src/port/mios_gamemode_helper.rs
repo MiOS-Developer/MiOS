@@ -17,7 +17,7 @@ const AGENT: &str = "mios-gamemode-helper/1";
 const COMMAND_LIMIT: Duration = Duration::from_secs(15);
 
 /// Units that must keep running whatever the configuration asks.
-const PROTECTED: &str = "mios-gamemode-start mios-gamemode-end systemd-journald systemd-logind dbus dbus-broker polkit firewalld";
+const PROTECTED: &str = "mios-k3s mios-k3s-cluster-config mios-system-pod mios-gamemode-start mios-gamemode-end systemd-journald systemd-logind dbus dbus-broker polkit firewalld";
 /// As above, together with their `-suffix` and `@instance` units.
 const PROTECTED_STEMS: &str = "k3s tailscaled sshd NetworkManager mios-login-db mios-pgvector mios-agent-pipe greetd mios-inputd pipewire wireplumber mios-shell mios-framerate";
 
@@ -891,81 +891,10 @@ show*cpu*) printf 'LoadState=loaded\nActiveState=activating\nSubState=auto-resta
 show*) printf 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n' ;;
 esac
 "#;
-
-    fn put(path: PathBuf, text: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    /// A host in a directory: one game, one background process, a stub systemctl.
-    fn host(dir: &Path) -> impl Fn(&str) -> i32 + '_ {
-        for (pid, comm, cgroup) in [("11", "g", "app-steam-app7.scope"), ("22", "Codex", "")] {
-            let proc = dir.join("proc").join(pid);
-            put(proc.join("comm"), &format!("{comm}\n"));
-            put(proc.join("cgroup"), cgroup);
-            put(proc.join("cmdline"), "x\0");
-            put(proc.join("oom_score_adj"), "17\n");
-            let stat = format!("{pid} (a) b) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {pid}5 0 0");
-            put(proc.join("stat"), &stat);
-        }
-        let config = r#"[gaming.offload]
+    const CONFIG: &str = r#"[gaming.offload]
 quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.service", "a b.service"]"#;
-        put(dir.join("root/etc/mios/mios.toml"), config);
-        put(dir.join("systemctl"), STUB);
-        let exec = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(dir.join("systemctl"), exec).unwrap();
-        move |action| {
-            let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
-            let options = [
-                ("--root", "root"),
-                ("--proc-root", "proc"),
-                ("--state-dir", "state"),
-                ("--overlay-path", "overlay.toml"),
-                ("--mesh-lanes-path", "mesh.toml"),
-                ("--systemctl", "systemctl"),
-            ];
-            let mut argv = vec![action.to_owned()];
-            argv.extend(options.map(|(name, file)| format!("{name}={}", at(file))));
-            main(&argv)
-        }
-    }
-
-    #[test]
-    fn a_session_is_undone_at_its_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let helper = host(dir.path());
-        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
-        let up = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let down = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let mesh = format!(
-            "[nodes.up]\nendpoint = \"http://{}/v1\"\nrole = \"r\"\n[nodes.down]\nendpoint = \"http://{}/v1\"\n",
-            up.server_addr(),
-            down.server_addr()
-        );
-        put(dir.path().join("mesh.toml"), &mesh);
-        let answer = |server: tiny_http::Server, code: u16| {
-            std::thread::spawn(move || {
-                let request = server.recv().unwrap();
-                assert_eq!(request.url(), "/health");
-                request.respond(tiny_http::Response::empty(code)).unwrap();
-            })
-        };
-        let address = up.server_addr().to_string();
-        let servers = [answer(up, 200), answer(down, 503)];
-
-        assert_eq!(helper("start"), 0);
-        for server in servers {
-            server.join().unwrap();
-        }
-        assert!(read("overlay.toml").ends_with(&format!(
-            "end.\n\n[nodes.up]\nendpoint = \"http://{address}/v1\"\nrole = \"r\"\nhealth_gate = true\n"
-        )));
-        assert_eq!(read("proc/11/oom_score_adj"), "-500\n");
-        assert_eq!(read("proc/22/oom_score_adj"), "300\n");
-        let paused = read("state/gamemode-paused-units.json");
-        // As the Python wrote it, after the start time.
-        assert!(paused.ends_with(
-            r#""units": [
+    /// As the Python wrote it, after the start time.
+    const PAUSED: &str = r#""units": [
     {
       "unit": "mios-whisper.service",
       "load_state": "loaded",
@@ -987,8 +916,72 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
     }
   ]
 }
-"#
-        ));
+"#;
+
+    /// A host in a directory: one game, one background process, two peers and a stub systemctl.
+    #[test]
+    fn a_gamemode_session_is_undone_at_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let read = |name: &str| fs::read_to_string(at(name)).unwrap();
+        let put = |name: &str, text: &str| {
+            fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+            fs::write(at(name), text).unwrap();
+        };
+        for (pid, comm, cgroup) in [("11", "g", "app-steam-app7.scope"), ("22", "Codex", "")] {
+            let stat = format!("{pid} (a) b) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {pid}5 0 0");
+            for (file, text) in [
+                ("comm", format!("{comm}\n").as_str()),
+                ("cgroup", cgroup),
+                ("cmdline", "x\0"),
+                ("oom_score_adj", "17\n"),
+                ("stat", stat.as_str()),
+            ] {
+                put(&format!("proc/{pid}/{file}"), text);
+            }
+        }
+        put("root/etc/mios/mios.toml", CONFIG);
+        put("systemctl", STUB);
+        fs::set_permissions(at("systemctl"), fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = |action: &str| {
+            let options = [
+                ("--root", "root"),
+                ("--proc-root", "proc"),
+                ("--state-dir", "state"),
+                ("--overlay-path", "overlay.toml"),
+                ("--mesh-lanes-path", "mesh.toml"),
+                ("--systemctl", "systemctl"),
+            ];
+            let mut argv = vec![action.to_owned()];
+            argv.extend(options.map(|(name, file)| format!("{name}={}", at(file).display())));
+            main(&argv)
+        };
+
+        let mut mesh = String::new();
+        let peers = [("up", 200_u16), ("down", 503)].map(|(name, code)| {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let address = server.server_addr().to_string();
+            mesh += &format!("[nodes.{name}]\nendpoint = \"http://{address}/v1\"\nrole = \"r\"\n");
+            let lane = std::thread::spawn(move || {
+                let request = server.recv().unwrap();
+                assert_eq!(request.url(), "/health");
+                request.respond(tiny_http::Response::empty(code)).unwrap();
+            });
+            (address, lane)
+        });
+        put("mesh.toml", &mesh);
+        assert_eq!(helper("start"), 0);
+        let [up, _] = peers.map(|(address, lane)| {
+            lane.join().unwrap();
+            address
+        });
+        assert!(read("overlay.toml").ends_with(&format!(
+            "end.\n\n[nodes.up]\nendpoint = \"http://{up}/v1\"\nrole = \"r\"\nhealth_gate = true\n"
+        )));
+        assert_eq!(read("proc/11/oom_score_adj"), "-500\n");
+        assert_eq!(read("proc/22/oom_score_adj"), "300\n");
+        let paused = read("state/gamemode-paused-units.json");
+        assert!(paused.ends_with(PAUSED), "{paused}");
         assert_eq!(helper("start"), 0);
         assert_eq!(read("state/gamemode-paused-units.json"), paused);
 
@@ -999,7 +992,7 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
             "state/gamemode.active",
             "state/gamemode-paused-units.json",
         ] {
-            assert!(!dir.path().join(gone).exists(), "{gone}");
+            assert!(!at(gone).exists(), "{gone}");
         }
         let calls = read("systemctl.calls");
         assert!(calls.contains("stop mios-cpu-node.service\n") && !calls.contains("k3s"));
@@ -1009,60 +1002,53 @@ quiesce_system_units = ["mios-whisper.service", "mios-cpu-node.service", "k3s.se
             status.get("skipped_unhealthy_units"),
             Some(&texts(&["mios-cpu-node.service"]))
         );
-    }
 
-    #[test]
-    fn units_to_restore_survive_a_missing_systemctl() {
-        let dir = tempfile::tempdir().unwrap();
-        let helper = host(dir.path());
+        // The units to restore stay on record when systemctl is missing at the end.
+        fs::remove_file(at("mesh.toml")).unwrap();
         assert_eq!(helper("start"), 0);
-        fs::remove_file(dir.path().join("systemctl")).unwrap();
+        fs::remove_file(at("systemctl")).unwrap();
         assert_eq!(helper("end"), 1);
-        assert!(dir
-            .path()
-            .join("state/gamemode-paused-units.json")
-            .is_file());
+        assert!(at("state/gamemode-paused-units.json").is_file());
         assert_eq!(helper("stop"), 2);
     }
 
     #[test]
-    fn protected_units_are_refused_by_stem_not_by_prefix() {
-        for unit in [
-            "k3s.service",
-            "sshd@1.service",
-            "mios-pgvector-x.service",
-            "dbus.service",
+    fn units_and_peer_endpoints_are_vetted() {
+        for (unit, protected) in [
+            ("k3s.service", true),
+            ("sshd@1.service", true),
+            ("mios-pgvector-x.service", true),
+            ("dbus.service", true),
+            ("k3s-agent.service", true),
+            ("mios-k3s.service", true),
+            ("mios-k3s-cluster-config.service", true),
+            ("mios-system-pod.service", true),
+            ("k3sx.service", false),
+            ("dbus-x.service", false),
+            ("mios-gamemode-watch.service", false),
         ] {
-            assert!(is_protected_unit(unit), "{unit}");
-        }
-        for unit in [
-            "k3sx.service",
-            "dbus-x.service",
-            "mios-gamemode-watch.service",
-        ] {
-            assert!(!is_protected_unit(unit), "{unit}");
+            assert_eq!(is_protected_unit(unit), protected, "{unit}");
         }
         assert!(!is_valid_unit("a;b.service") && !is_valid_unit("a.timer"));
-    }
 
-    #[test]
-    fn endpoints_need_scheme_host_and_port() {
-        let parts = |url| endpoint_parts(url).map(|p| (p.1, p.2));
-        assert_eq!(parts("http://u:p@Host:9/v1"), Some(("host".into(), 9)));
-        assert_eq!(parts("https://[fd00::1]:9"), Some(("fd00::1".into(), 9)));
-        assert_eq!(parts("http://h:9/v1 é"), Some(("h".into(), 9)));
+        for (url, want) in [
+            ("http://u:p@Host:9/v1", Some(("host", 9))),
+            ("https://[fd00::1]:9", Some(("fd00::1", 9))),
+            ("http://h:9/v1 é", Some(("h", 9))),
+            ("http://h/v1", None),
+            ("ftp://h:3", None),
+            ("http://h:0", None),
+            ("http://h:99999", None),
+            ("h", None),
+        ] {
+            let parts = endpoint_parts(url);
+            let got = parts.as_ref().map(|p| (p.1.as_str(), p.2));
+            assert_eq!(got, want, "{url}");
+        }
+        for host in ["fd00::1", "[fd00::1]"] {
+            assert_eq!(bracketed(host), "[fd00::1]", "{host}");
+        }
         assert!(probe("https://127.0.0.1:9/", Duration::ZERO)
             .is_err_and(|e| e.to_string() == "timed out"));
-        assert_eq!(bracketed("fd00::1"), "[fd00::1]");
-        assert_eq!(bracketed("[fd00::1]"), "[fd00::1]");
-        for url in [
-            "http://h/v1",
-            "ftp://h:3",
-            "http://h:0",
-            "http://h:99999",
-            "h",
-        ] {
-            assert_eq!(parts(url), None, "{url}");
-        }
     }
 }

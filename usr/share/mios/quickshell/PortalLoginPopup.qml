@@ -10,11 +10,19 @@ QS.PanelWindow {
     required property bool primaryOutput
     readonly property bool open: primaryOutput && PortalLogin.open
     onOpenChanged: {
-        if (open) PortalLogin.promptWindow = popup
-        else {
+        if (open) {
+            PortalLogin.promptWindow = popup
+            if (portalData.authed) Qt.callLater(() => scrim.forceActiveFocus())
+        } else {
             if (PortalLogin.promptWindow === popup) PortalLogin.promptWindow = null
             passwordInput.text = ""
         }
+    }
+    // A successful sign-in closes the prompt: the Dock and Portal show the live data,
+    // never this popup (it once printed raw JSON taller than the screen and hid Close).
+    Connections {
+        target: popup.portalData
+        function onAuthedChanged() { if (popup.open && popup.portalData.authed) PortalLogin.close() }
     }
     Connections {
         target: PortalLogin
@@ -48,7 +56,12 @@ QS.PanelWindow {
     }
 
     function loginCardHeight() {
-        return cardBody.implicitHeight + 2 * Glass.panelPad
+        return Math.min(cardBody.implicitHeight + 2 * Glass.panelPad, Math.max(1, popup.height - 2 * Glass.gap))
+    }
+
+    function countOf(v) {
+        if (Array.isArray(v)) return v.length
+        return v && typeof v === "object" ? Object.keys(v).length : 0
     }
 
     QS.Region {
@@ -66,10 +79,12 @@ QS.PanelWindow {
         anchors.fill: parent
         visible: popup.open
         color: Qt.rgba(0, 0, 0, popup.theme.scrimOpacity)
+        Keys.onEscapePressed: PortalLogin.close() // Esc always closes, with or without the password box.
 
         MouseArea {
             anchors.fill: parent
-            onClicked: {} // Outside clicks never dismiss a credential prompt accidentally.
+            // Outside clicks never dismiss a credential prompt accidentally; once signed in they close it.
+            onClicked: if (popup.portalData.authed) PortalLogin.close()
         }
 
         GlassSurface {
@@ -77,6 +92,7 @@ QS.PanelWindow {
             width: Math.max(1, Math.min(popup.width - 2 * Glass.gap, 520))
             height: popup.loginCardHeight()
             anchors.centerIn: parent
+            clip: true
             color: Glass.fill
             borderColor: popup.theme.muted
             hairline: true
@@ -151,21 +167,13 @@ QS.PanelWindow {
                 Text {
                     visible: popup.portalData.authed
                     width: parent.width
-                    text: "Portal stats: " + JSON.stringify(popup.portalData.stats)
-                    color: popup.theme.fg
+                    // A one-line summary only: the raw stats and swarm JSON belong in the Portal, not here.
+                    text: (popup.portalData.stats ? "Live status loaded" : "Loading live status…")
+                          + " · " + popup.countOf(popup.portalData.swarmNodes) + " swarm nodes"
+                    color: popup.theme.subtle
                     font.family: popup.theme.fontFamily
                     font.pixelSize: popup.theme.fontSize
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    visible: popup.portalData.authed
-                    width: parent.width
-                    text: "Swarm nodes: " + JSON.stringify(popup.portalData.swarmNodes)
-                    color: popup.theme.fg
-                    font.family: popup.theme.fontFamily
-                    font.pixelSize: popup.theme.fontSize
-                    wrapMode: Text.WordWrap
+                    elide: Text.ElideRight
                 }
 
                 Row {

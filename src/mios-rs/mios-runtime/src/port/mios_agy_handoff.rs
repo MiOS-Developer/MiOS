@@ -302,17 +302,8 @@ mod tests {
 
     const UNIT: &str = "mios-ps5-abcdef1234-1797456833.service";
 
-    /// Answers the calls of one sample in order: unit list, status, three journal reads.
-    fn sampled(answers: [(i32, &str); 5]) -> Option<Build> {
-        let next = std::cell::Cell::new(0);
-        sample(&|_| {
-            let (code, text) = answers[next.replace(next.get() + 1)];
-            Some((code, text.to_owned()))
-        })
-    }
-
     #[test]
-    fn milestones_carry_no_other_text() {
+    fn the_newest_unit_is_sampled_as_milestones_only() {
         assert_eq!(MILESTONES.len(), EVENTS.len());
         for (line, expected) in [
             ("[PASS] 12/84  9%", Some("PASS  12/84 stages")),
@@ -334,20 +325,24 @@ mod tests {
         ] {
             assert_eq!(event(line).as_deref(), expected, "{line}");
         }
-    }
 
-    #[test]
-    fn history_keeps_stage_and_attempt_and_the_newest_unit() {
         let units = format!(
             "mios-ps5-abcdef1234-999999999.service loaded\n{UNIT} loaded active\nmios-ps5-bad.service x\n"
         );
+        // One sample asks for the unit list, the status, then three journal reads.
+        let sampled = |journals: [(i32, &str); 3]| {
+            let answers = [[(0, &*units), (0, "active\n")].as_slice(), &journals].concat();
+            let next = std::cell::Cell::new(0);
+            sample(&|_| {
+                let (code, text) = answers[next.replace(next.get() + 1)];
+                Some((code, text.to_owned()))
+            })
+        };
         let noisy: String = (327..=350)
             .rev()
             .map(|i| format!("{i}.5 host bash[1]: STEP {i}/500: RUN private\n"))
             .collect();
         let build = sampled([
-            (0, &units),
-            (0, "active\n"),
             (0, "100 host bash[1]: [RUN] 44/84  52%\n"),
             (0, "200 host bash[1]: [57-mios-sys-build] Attempt 3/3: Building localhost/mios-base:latest\n"),
             (0, &noisy),
@@ -370,16 +365,12 @@ mod tests {
         };
         let tab = tab_snapshot(&ended, Some(&tab)).unwrap();
         assert_eq!(tab.lines[26], "step: unit failed");
-    }
 
-    #[test]
-    fn no_match_is_empty_but_a_broken_journal_drops_the_sample() {
-        let unit = format!("{UNIT} loaded");
-        let build = |code| sampled([(0, &unit), (0, "active"), (1, ""), (code, ""), (1, "")]);
-        assert_eq!(build(1).unwrap().events, []);
-        assert_eq!(build(2), None);
-        assert_eq!(sample(&|_| Some((0, String::new()))), None);
-        assert_eq!(sample(&|_| None), None);
+        let quiet = sampled([(1, ""), (1, ""), (1, "")]).unwrap();
+        assert_eq!(quiet.events, [], "no match is no failure");
+        assert_eq!(sampled([(1, ""), (2, ""), (1, "")]), None, "broken journal");
+        assert_eq!(sample(&|_| Some((0, String::new()))), None, "no unit");
+        assert_eq!(sample(&|_| None), None, "no systemctl");
     }
 
     #[test]
@@ -393,7 +384,6 @@ mod tests {
             std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
             peer_build(&path)
         };
-        assert_eq!(read(&good, 0o600).unwrap().events.len(), 1);
         assert_eq!(read(&good, 0o640), None);
         for (pointer, bad) in [
             ("/sampled", serde_json::json!(now() as i64 - 60)),
@@ -409,9 +399,9 @@ mod tests {
         ] {
             let mut value = good.clone();
             *value.pointer_mut(pointer).unwrap() = bad;
-            assert_eq!(read(&value, 0o600), None, "{pointer}");
+            assert_eq!(read(&value, 0o600), None, "{pointer} {value}");
         }
-        read(&good, 0o600);
+        assert_eq!(read(&good, 0o600).unwrap().events.len(), 1);
         std::fs::copy(&path, dir.path().join("peer-members.json")).unwrap();
         let listed = samples(dir.path()).filter(|build| build.node == "n1");
         assert_eq!(listed.count(), 1);

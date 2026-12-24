@@ -110,12 +110,7 @@ mios_verify_gpu_modules "$KVER" || { mios_err "Host GPU driver verification fail
 # visible in that service instead of being reported here as success.
 mios_log "NVIDIA CDI generation is deferred to the hardware-aware official refresh service"
 
-HW_PROFILE="${SCRIPT_DIR}/../usr/libexec/mios/mios-hardware-profile"
-if [[ -x "$HW_PROFILE" ]]; then
-    mios_log "Classify hardware target tier and configure initial profile"
-    "$HW_PROFILE" --apply || true
-    mios_ok "Hardware target profile applied"
-elif [[ -x "/usr/libexec/mios/mios-hardware-profile" ]]; then
+if [[ -x "/usr/libexec/mios/mios-hardware-profile" ]]; then
     mios_log "Classify hardware target tier and configure initial profile"
     /usr/libexec/mios/mios-hardware-profile --apply || true
     mios_ok "Hardware target profile applied"

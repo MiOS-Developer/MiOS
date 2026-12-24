@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_make_the_configuration_python_makes_of_them() {
+    fn rows_make_the_configuration_and_identifiers_are_checked() {
         assert_eq!(
             serde_json::to_value(database()).unwrap(),
             json!({
@@ -461,10 +461,7 @@ mod tests {
         );
         let flat = vec![("routing".into(), "domains".into(), Json::Int(1))];
         assert!(build(flat, vec![("files".into(), Json::Null)], vec![]).is_err());
-    }
 
-    #[test]
-    fn only_a_known_plain_identifier_is_safe() {
         let known = ["user", "a b"];
         assert_eq!(safe_ident("user", &known).unwrap(), "user");
         for bad in ["1a", "a b", "", "x", "a\";--", "user\n"] {
@@ -473,7 +470,80 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_server_is_given_up_and_holds_one_connection() {
+    fn the_database_or_the_files_decide() {
+        // The settings are the environment's, so each case is this test in a process of its own.
+        if let Ok(source) = std::env::var("MIOS_TEST_ANSWER") {
+            if source == "database" {
+                *lock(&DATABASE) = Some(Arc::new(database()));
+            }
+            let said = json!([
+                section("ai"),
+                section("mcp"),
+                section("guard"),
+                get("ai", "list"),
+                get("guard", "level"),
+                get("mons", "zoom"),
+                *lock(&DIVERGENT),
+            ]);
+            assert_eq!(get_divergences(), lock(&DIVERGENT).len());
+            println!("\n={said}");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            (
+                "usr/share/mios/mios.toml",
+                "[settings_page]\nfixed = ['guard.level', 'guard.extra']\n[guard]\nlevel = 1\n\
+                 [ai]\na = 'file'\nlist = [1, 2]\n[mcp]\nport = 1\ntoken = 's3cret'\n",
+            ),
+            ("etc/mios/mios.toml", "[broken\n"),
+            (
+                "home/mios/mios.toml",
+                "[guard]\nlevel = 9\nextra = 1\n[ai]\na = 'mine'\n",
+            ),
+        ] {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let files = |differ: serde_json::Value| {
+            json!([{"a": "mine", "list": [1, 2]}, {"port": 1, "token": "s3cret"}, {"level": 1},
+                [1, 2], 1, null, differ])
+        };
+        let theirs = json!([{"a": "db", "list": [2, 1], "n": {"e": "old", "k": 1, "m": [1.0]}},
+            {"port": 1}, {}, [2, 1], 1, 2, []]);
+        let differ = json!(["ai.a", "ai.n", "mcp", "mons.zoom"]);
+        for (source, authoritative, expected, logged) in [
+            ("database", Some("Yes"), theirs, ""),
+            ("database", None, files(differ), "ai.a, ai.n"),
+            ("nothing", Some("1"), files(json!([])), ""),
+        ] {
+            let label = format!("{source}, authoritative {authoritative:?}");
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("shared::mios_db_config::tests::the_database_or_the_files_decide")
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap())
+                .env("MIOS_TOML_ROOT", root.path())
+                .env("XDG_CONFIG_HOME", root.path().join("home"))
+                .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
+                .env("MIOS_PORTS_PGVECTOR", "1")
+                .env("MIOS_TEST_ANSWER", source)
+                .envs(authoritative.map(|value| ("MIOS_DB_AUTHORITATIVE", value)))
+                .output()
+                .unwrap();
+            let out = String::from_utf8(done.stdout).unwrap();
+            let line = out.lines().find_map(|line| line.strip_prefix('='));
+            let said: serde_json::Value = serde_json::from_str(line.expect(&label)).unwrap();
+            assert_eq!(said, expected, "{label}");
+            let log = String::from_utf8(done.stderr).unwrap();
+            assert!(
+                log.contains(logged) && !log.contains("s3cret"),
+                "{label}: {log}"
+            );
+        }
+
+        // A silent server is given up, and holds one connection however many ask.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         silent.set_nonblocking(true).unwrap();
         let port = silent.local_addr().unwrap().port();
@@ -493,85 +563,5 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(connect(config).is_err());
         assert!(silent.accept().is_ok());
-    }
-
-    /// Runs only in the processes the next test starts, because the settings are the environment's.
-    #[test]
-    #[ignore = "started by the_database_or_the_files_decide"]
-    fn answer() {
-        if std::env::var_os("MIOS_TEST_DATABASE").is_some() {
-            *lock(&DATABASE) = Some(Arc::new(database()));
-        }
-        let said = json!([
-            section("ai"),
-            section("mcp"),
-            section("guard"),
-            get("ai", "list"),
-            get("guard", "level"),
-            get("mons", "zoom"),
-            *lock(&DIVERGENT),
-        ]);
-        assert_eq!(get_divergences(), lock(&DIVERGENT).len());
-        println!("\n={said}");
-    }
-
-    #[test]
-    fn the_database_or_the_files_decide() {
-        let root = tempfile::tempdir().unwrap();
-        let write = |path: &str, text: &str| {
-            let path = root.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        };
-        write(
-            "usr/share/mios/mios.toml",
-            "[settings_page]\nfixed = ['guard.level', 'guard.extra']\n[guard]\nlevel = 1\n\
-             [ai]\na = 'file'\nlist = [1, 2]\n[mcp]\nport = 1\ntoken = 's3cret'\n",
-        );
-        write("etc/mios/mios.toml", "[broken\n");
-        write(
-            "home/mios/mios.toml",
-            "[guard]\nlevel = 9\nextra = 1\n[ai]\na = 'mine'\n",
-        );
-        let ask = |env: &[(&str, &str)]| {
-            let done = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "--nocapture"])
-                .arg("shared::mios_db_config::tests::answer")
-                .env_clear()
-                .env("PATH", std::env::var("PATH").unwrap())
-                .env("MIOS_TOML_ROOT", root.path())
-                .env("XDG_CONFIG_HOME", root.path().join("home"))
-                .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
-                .env("MIOS_PORTS_PGVECTOR", "1")
-                .envs(env.iter().copied())
-                .output()
-                .unwrap();
-            let out = String::from_utf8(done.stdout).unwrap();
-            let line = out.lines().find_map(|line| line.strip_prefix('=')).unwrap();
-            let said: serde_json::Value = serde_json::from_str(line).unwrap();
-            (said, String::from_utf8(done.stderr).unwrap())
-        };
-        let files = |differ: serde_json::Value| {
-            json!([{"a": "mine", "list": [1, 2]}, {"port": 1, "token": "s3cret"}, {"level": 1},
-                [1, 2], 1, null, differ])
-        };
-
-        let (said, _) = ask(&[
-            ("MIOS_TEST_DATABASE", "1"),
-            ("MIOS_DB_AUTHORITATIVE", "Yes"),
-        ]);
-        let theirs = json!([{"a": "db", "list": [2, 1], "n": {"e": "old", "k": 1, "m": [1.0]}},
-            {"port": 1}, {}, [2, 1], 1, 2, []]);
-        assert_eq!(said, theirs);
-
-        let (said, log) = ask(&[("MIOS_TEST_DATABASE", "1")]);
-        assert_eq!(said, files(json!(["ai.a", "ai.n", "mcp", "mons.zoom"])));
-        assert!(
-            log.contains("ai.a, ai.n") && !log.contains("s3cret"),
-            "{log}"
-        );
-
-        let (said, _) = ask(&[("MIOS_DB_AUTHORITATIVE", "1")]);
-        assert_eq!(said, files(json!([])));
     }
 }

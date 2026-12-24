@@ -52,8 +52,9 @@ find_bin() {
 }
 
 # Guard: a listed producer may be absent only while its parity command is green.
+# A parity test that skipped exits 0 without proving anything, so it is not green.
 guard() {
-    local path parity bin cmd fails=0
+    local path parity bin cmd out fails=0
     while IFS=$'\t' read -r path parity; do
         [ -n "$path" ] || continue
         if [ -e "$ROOT/$path" ]; then
@@ -71,7 +72,11 @@ guard() {
         fi
         cmd="${parity#* }"; cmd="${cmd//\{root\}/$ROOT}"
         # shellcheck disable=SC2086
-        if "$bin" $cmd >/dev/null 2>&1; then
+        if out="$("$bin" $cmd 2>&1 </dev/null)"; then
+            if grep -qE '(^|[^[:alnum:]_])(SKIP|skipped=[1-9]|[1-9][0-9]* skipped)' <<<"$out"; then
+                echo "[template-gate] FAIL: $path is deleted and its parity command skipped, which proves nothing: $parity" >&2
+                fails=$((fails + 1)); continue
+            fi
             echo "[template-gate]   producer retired with green parity: $path"
         else
             echo "[template-gate] FAIL: $path is deleted and its parity command is not green: $parity" >&2
@@ -95,7 +100,7 @@ stage_scaffold() {
         [ -n "$t" ] || continue
         count=$((count + 1))
         if ! MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_TEMPLATES_DIR="$ROOT/usr/share/mios/templates" MIOS_MIOSD= \
-            python3 "$ROOT/usr/libexec/mios/mios-new" "$t" "$probe" -o "$scratch/$t/$probe" >/dev/null 2>&1; then
+            "$ROOT/tools/lib/miosd.sh" mios-new "$t" "$probe" -o "$scratch/$t/$probe" >/dev/null 2>&1; then
             echo "[template-gate] FAIL: scaffold of registered type '$t' failed" >&2
             fails=$((fails + 1))
         elif [ -z "$(find "$scratch/$t" -type f -size +0 2>/dev/null | head -1)" ]; then
@@ -109,13 +114,8 @@ stage_scaffold() {
 }
 
 stage_conform() {
-    local tool="$ROOT/usr/libexec/mios/check-template-conformance" bin
-    if [ -f "$tool" ]; then
-        MIOS_STRICT="${MIOS_STRICT:-0}" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" python3 "$tool" --root "$ROOT"
-    else
-        bin="$(find_bin mios-template-conform)" || { echo "[template-gate] FAIL: no conformance checker (python producer gone, mios-template-conform not built)" >&2; return 1; }
-        "$bin" --root "$ROOT"
-    fi
+    MIOS_STRICT="${MIOS_STRICT:-0}" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" \
+        "$ROOT/tools/lib/miosd.sh" check-template-conformance --root "$ROOT"
 }
 
 # Cross-repo parity: the same compile check over the bootstrap checkout.

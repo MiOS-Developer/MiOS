@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -41,10 +40,7 @@ FIXTURE_IDENTITY = os.path.join(HERE, "fixtures", "mios-xbox", "fixture-identity
 LAYERS = [VENDOR, FIXTURE_IDENTITY]
 UNS = "{urn:schemas-microsoft-com:unattend}"
 BUILD_PS = os.path.join(ROOT, "usr", "share", "mios", "windows", "build")
-SLG_PATH = os.path.join(ROOT, "usr", "libexec", "mios", "vfio", "setup-looking-glass.py")
-_spec = importlib.util.spec_from_file_location("setup_looking_glass_m1", SLG_PATH)
-SLG = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(SLG)
+MIOSD_SH = os.path.join(ROOT, "tools", "lib", "miosd.sh")
 OLD_COM1_RE = re.compile(r"AppendAllText\(\s*'\\\\\.\\COM1'", re.I)   # the .NET Framework device-path write that always throws
 
 
@@ -499,17 +495,43 @@ class TestItem5HostLog(PayloadBase):
         self.assertIn("boom FAILED: x", log)
         self.assertEqual(json.loads(_rd(os.path.join(tmp, "state.json")))["steps"]["boom"], "failed: x")
 
+    def looking_glass(self, serial_log, *args):
+        """setup-looking-glass.py with a temporary SSOT that sets only the serial log and no VNC password file."""
+        home = tempfile.mkdtemp(dir=self.tmp)
+        toml = os.path.join(home, "mios.toml")
+        with open(toml, "w", encoding="utf-8") as fh:
+            fh.write(f'[vm.looking_glass]\nvnc_passwd_file = ""\nserial_log = "{serial_log}"\n')
+        env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home, "MIOS_VENDOR_TOML": toml, "MIOS_TOML": toml,
+               "MIOS_HOST_TOML": os.path.join(home, "none"), "MIOS_USER_TOML": os.path.join(home, "none")}
+        r = subprocess.run(["bash", MIOSD_SH, "setup-looking-glass.py", *args], capture_output=True, text=True,
+                           timeout=60, env=env)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())   # names the build command
+        return r
+
     def test_domain_profile_logs_the_serial_port_both_sides(self):
-        cfg = SLG.lg_config({"vm": {"looking_glass": dict(SLG.LG_DEFAULTS, serial_log="/var/log/libvirt/qemu/{domain}-serial0.log")}})
+        serial_log = "/var/log/libvirt/qemu/{domain}-serial0.log"
         xml = _rd(os.path.join(ROOT, "usr", "libexec", "mios", "Xbox-AutoEnroll.xml"))
-        bare = re.sub(r"\s*<log file=[^>]*/>", "", xml)
-        self.assertIn("no host serial log", " ".join(SLG.profile_problems(bare, cfg)))
-        out = SLG.apply_profile(bare, cfg)
-        self.assertIn('<log file="/var/log/libvirt/qemu/Xbox-serial0.log" append="on"', out)
-        self.assertEqual([p for p in SLG.profile_problems(out, cfg) if "serial" in p], [])
-        self.assertEqual(SLG.apply_profile(out, cfg).count("<log "), 1)   # idempotent
-        with self.assertRaises(ValueError):
-            SLG.serial_log_path(dict(cfg, serial_log="/tmp/{domain}.log"), "Xbox")
+        tmp = tempfile.mkdtemp(dir=self.tmp)
+        bare, out = os.path.join(tmp, "bare.xml"), os.path.join(tmp, "out.xml")
+        with open(bare, "w", encoding="utf-8") as fh:
+            fh.write(re.sub(r"\s*<log file=[^>]*/>", "", xml))
+        r = self.looking_glass(serial_log, "--check", bare)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no host serial log", r.stdout)
+        r = self.looking_glass(serial_log, "--render", bare, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('<log file="/var/log/libvirt/qemu/Xbox-serial0.log" append="on"', _rd(out))
+        r = self.looking_glass(serial_log, "--check", out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertEqual([p for p in r.stdout.splitlines() if "serial" in p], [])
+        r = self.looking_glass(serial_log, "--render", out, "-")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.count("<log "), 1)   # idempotent
+        r = self.looking_glass("/tmp/{domain}.log", "--render", bare, "-")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("must resolve under /var/log/libvirt/", r.stderr)
         vendor = R.mios_toml.load_merged([VENDOR])
         self.assertEqual(vendor["vm"]["looking_glass"]["serial_log"], "/var/log/libvirt/qemu/{domain}-serial0.log")
 

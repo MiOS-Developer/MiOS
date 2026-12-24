@@ -139,7 +139,6 @@ The rule that matters most in this table: completion comes only from a report th
 |---|---|---|---|
 | Codex (cloud is experimental) | `codex cloud exec --env ENV_ID "query"` | `codex cloud list --json` | `codex apply TASK_ID` |
 | Claude Code | `claude --cloud "task"` (`--remote` is a deprecated alias) | `claude -p "msg" --cloud <session> --output-format json` | `claude --teleport <id>` |
-| Jules | `jules remote new --repo <owner/repo> --session "prompt"` | `jules remote list --session` | `jules remote pull --session <id>` |
 | GitHub Copilot (preview) | `gh agent-task create "desc" -b <base> -R <repo>` | `gh agent-task view <id> --json state,pullRequestUrl` | the task's PR |
 | Antigravity (local headless) | `agy -p "…" --output-format json` | JSON `status` field | `response` |
 | Gemini CLI (local headless) | `gemini -p "…" -o json --approval-mode default` | exit code (0, 1, 42, 53) | `response` |

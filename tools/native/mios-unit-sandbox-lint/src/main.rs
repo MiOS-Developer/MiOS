@@ -140,7 +140,7 @@ fn run(root: &Path, emit: bool) -> Result<bool, String> {
     Ok(ok)
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let (mut root, mut emit) = (".".to_string(), false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {

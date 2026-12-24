@@ -7,7 +7,7 @@ use crate::{
     routing::{portal_home, portal_person::Forward},
 };
 use axum::{body::HttpBody, http::StatusCode, middleware::from_fn, response::IntoResponse};
-use mios_runtime::shared::mios_callers::Seal;
+use mios_runtime::shared::mios_callers::{Refusal, Seal};
 use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr},
@@ -581,19 +581,20 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
         return next.run(Request::from_parts(conn, body)).await;
     }
     let websocket = is_websocket(&conn.headers);
-    let refused = move |status: u16| {
+    let refused = move |why: Refusal| {
+        let status = why.status();
         let kind = (header::CONTENT_TYPE, "application/json");
         let ask = (header::WWW_AUTHENTICATE, "Bearer");
         let headers = [kind, ask];
         let headers = &headers[..1 + usize::from(status == 401)];
         match websocket {
             true => closed(),
-            false => respond(status, headers, mios_callers::refusal(status)),
+            false => respond(status, headers, why.body()),
         }
     };
     // The gates that ask what a program of this machine may do see no websocket.
     if websocket && scope.as_ref().is_some_and(|scope| scope.is_unix_socket) {
-        return refused(403);
+        return refused(Refusal::Account);
     }
     const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
     let sealed = header_text(&conn.headers, SESSION.as_str());
@@ -602,13 +603,16 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let decide = blocking(move || {
         let caller = caller_of(&scope);
         let admitted = mios_callers::admit(&opens, caller, sealed.as_deref())?;
-        caller.map(|caller| (caller, admitted)).ok_or(401)
+        caller
+            .map(|caller| (caller, admitted))
+            .ok_or(Refusal::Account)
     });
-    let decided = tokio::time::timeout(mios_callers::ANSWER * 2, decide).await;
+    let patience = blocking(mios_callers::patience).await;
+    let decided = tokio::time::timeout(patience.unwrap_or(mios_callers::ANSWER * 2), decide).await;
     let (caller, session) = match decided.ok().flatten() {
         Some(Ok(admitted)) => admitted,
-        Some(Err(status)) => return refused(status),
-        None => return refused(503),
+        Some(Err(why)) => return refused(why),
+        None => return refused(Refusal::Database),
     };
     if let Some(session) = session.and_then(|session| HeaderValue::try_from(session).ok()) {
         conn.headers.insert(SESSION, session);
@@ -630,7 +634,8 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
         }
         next.run(Request::from_parts(conn, body)).await
     });
-    let mut response = while_held(work, (still, hold), cut, || refused(401), true).await;
+    let mut response =
+        while_held(work, (still, hold), cut, || refused(Refusal::Account), true).await;
     let whose = caller.0.to_string();
     for (name, value) in response.headers_mut().iter_mut() {
         if *name == SESSION {

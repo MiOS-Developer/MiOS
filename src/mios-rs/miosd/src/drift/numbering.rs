@@ -109,6 +109,21 @@ impl Check for PipelineNumberingCheck {
     }
 }
 
+/// Whether a unit names a locally built image, in any image key (a pod's
+/// `InfraImage=` too) or embedded in another directive. Comments do not count.
+fn local_image(unit: &str) -> bool {
+    unit.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with(['#', ';']))
+        .any(|line| {
+            line.contains("Image=localhost/")
+                || line.split_once('=').is_some_and(|(key, value)| {
+                    key.trim_end().ends_with("Image")
+                        && value.trim_start().starts_with("localhost/")
+                })
+        })
+}
+
 pub struct DAGIntegrityCheck;
 impl Check for DAGIntegrityCheck {
     fn id(&self) -> &'static str {
@@ -122,11 +137,14 @@ impl Check for DAGIntegrityCheck {
             let mut errors = Vec::new();
             let mut count = 0;
             for directory in ["usr/lib/systemd/system", "usr/share/containers/systemd"] {
-                // System units only, as the legacy listdir did: a user unit
+                if !super::security::present(ctx, directory)? {
+                    continue;
+                }
+                // System units only: a user unit
                 // (containers/systemd/users/) cannot order after a system unit,
                 // and its images are baked rather than built at firstboot.
                 let prefix = format!("{directory}/");
-                for path in super::audit::files(&ctx.root, directory)?
+                for path in super::security::walk(ctx, directory, false)?
                     .iter()
                     .filter(|p| {
                         p.strip_prefix(&prefix)
@@ -139,11 +157,10 @@ impl Check for DAGIntegrityCheck {
                     })
                 {
                     count += 1;
-                    let body = super::audit::read(&ctx.root, path)?;
-                    if super::audit::ini(&body, "Container", "Image")
-                        .is_some_and(|s| s.starts_with("localhost/"))
-                        || path.ends_with("/mios-webtools.pod")
-                    {
+                    let bytes =
+                        std::fs::read(ctx.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
+                    let body = String::from_utf8_lossy(&bytes);
+                    if local_image(&body) || path.ends_with("/mios-webtools.pod") {
                         let required = "mios-webtools-firstboot.service";
                         let ordered = body
                             .lines()
@@ -173,5 +190,90 @@ impl Check for RoadmapIndexCheck {
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         super::audit::native(ctx, "mios-gen", &["roadmap-index", "--check"])
+    }
+}
+
+#[cfg(test)]
+mod dag_tests {
+    use super::*;
+    use std::path::Path;
+
+    const QUADLETS: &str = "usr/share/containers/systemd";
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn run(root: &Path) -> Verdict {
+        DAGIntegrityCheck.run(&DriftCtx::new(root.into(), false))
+    }
+
+    #[test]
+    fn every_local_image_consumer_must_be_ordered_after_its_builder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(matches!(run(root), Verdict::Fail(_)));
+        // No system unit directory at all is fine when nothing says it should be there.
+        put(root, &format!("{QUADLETS}/a.container"), "[Unit]\nAfter=x.service mios-webtools-firstboot.service\n[Container]\nImage=localhost/a:1\n");
+        put(
+            root,
+            &format!("{QUADLETS}/b.container"),
+            "[Container]\n# Image=localhost/b:1\nImage=quay.io/b:1\n",
+        );
+        put(
+            root,
+            &format!("{QUADLETS}/users/c.container"),
+            "[Container]\nImage=localhost/c:1\n",
+        );
+        assert!(matches!(run(root), Verdict::Pass(_)), "{:?}", run(root));
+        for (name, body) in [
+            ("z.container", "[Container]\nImage = localhost/z:1\n"),
+            ("z.pod", "[Pod]\nInfraImage=localhost/z:1\n"),
+            ("z.service", "[Service]\nRootImage=localhost/z\n"),
+            ("mios-webtools.pod", "[Pod]\nPodName=z\n"),
+        ] {
+            let rel = format!("{QUADLETS}/{name}");
+            put(root, &rel, body);
+            assert_eq!(
+                run(root),
+                Verdict::Fail(format!(
+                    "{rel}: local image consumer lacks mios-webtools-firstboot.service ordering"
+                ))
+            );
+            std::fs::remove_file(root.join(rel)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_tracked_unit_directory_missing_from_the_worktree_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        put(
+            root,
+            &format!("{QUADLETS}/a.container"),
+            "[Container]\nImage=quay.io/a:1\n",
+        );
+        put(
+            root,
+            "usr/lib/systemd/system/a.service",
+            "[Service]\nExecStart=/bin/true\n",
+        );
+        for args in [["init", "-q"], ["add", "."]] {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        assert!(matches!(run(root), Verdict::Pass(_)));
+        std::fs::remove_dir_all(root.join("usr/lib/systemd/system")).unwrap();
+        assert!(
+            matches!(run(root), Verdict::Fail(ref t) if t.contains("tracked directory is missing"))
+        );
+        std::fs::write(root.join(".git/index"), "garbage").unwrap();
+        assert!(matches!(run(root), Verdict::Fail(ref t) if t.contains("cannot tell whether")));
     }
 }

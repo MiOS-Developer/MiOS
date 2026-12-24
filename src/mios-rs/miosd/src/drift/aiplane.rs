@@ -390,8 +390,8 @@ const AI_V1: &str = "usr/share/mios/ai/v1";
 
 /// Shell-style expansion against the SSOT port exports (`MIOS_PORTS_<KEY>` =
 /// [ports].<key>); an unknown variable takes its `:-default`, as it would unset.
-/// Endpoints and units float their ports, so the legacy literal-port regexes
-/// matched no node at all: every lane passed without being compared.
+/// Endpoints and units float their ports, so a literal-port match alone would
+/// compare no lane at all.
 fn expand(text: &str, ports: &BTreeMap<String, String>, placeholder: &Regex) -> String {
     placeholder
         .replace_all(text, |c: &regex::Captures| {
@@ -435,6 +435,60 @@ fn tool_references(ctx: &DriftCtx, rel: &str, doc: &Json, errors: &mut Vec<Strin
     count
 }
 
+fn unit_text(sections: &toml::Table, out: &mut String) {
+    for directives in sections.values().filter_map(toml::Value::as_table) {
+        for (key, value) in directives {
+            let values = value
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+            for value in values {
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                out.push_str(&format!("{key}={value}\n"));
+            }
+        }
+    }
+}
+
+/// Units the SSOT declares, as (file name, directives). Most Quadlets are
+/// rendered from `[containers.*]` at build time and are absent from a source
+/// checkout, where the declaration is the shipped unit. Of a multi-engine
+/// container only the selected engine's directives ship.
+fn declared_units(config: &toml::Value) -> Vec<(String, String)> {
+    let table = |key: &str| config.get(key).and_then(toml::Value::as_table);
+    let mut out = Vec::new();
+    for (name, spec) in table("containers").into_iter().flatten() {
+        let Some(spec) = spec.as_table().filter(|s| s.contains_key("Container")) else {
+            continue;
+        };
+        let mut sections = spec.clone();
+        let engine = sections.remove("engine");
+        let mut text = String::new();
+        unit_text(&sections, &mut text);
+        if let Some(engine) = &engine {
+            let variant = engine
+                .get("select")
+                .and_then(toml::Value::as_str)
+                .and_then(|key| audit::at(config, key).ok()?.as_str())
+                .and_then(|selected| engine.get(selected)?.as_table());
+            if let Some(variant) = variant {
+                unit_text(variant, &mut text);
+            }
+        }
+        out.push((format!("{name}.container"), text));
+    }
+    for (name, spec) in table("units").into_iter().flatten() {
+        let spec = spec.as_table().filter(|s| s.contains_key("Service"));
+        if let Some(spec) = spec.filter(|_| name.ends_with(".service")) {
+            let mut text = String::new();
+            unit_text(spec, &mut text);
+            out.push((name.clone(), text));
+        }
+    }
+    out
+}
+
 fn structured(ctx: &DriftCtx) -> audit::Audit {
     let config = audit::ssot(ctx)?;
     let text = audit::read(&ctx.root, SSOT)?;
@@ -460,46 +514,52 @@ fn structured(ctx: &DriftCtx) -> audit::Audit {
     ];
     let local = compile(r"://(?:localhost|127\.0\.0\.1|host\.containers\.internal):(\d{4,5})")?;
     let unresolved = compile(r"://(?:localhost|127\.0\.0\.1|host\.containers\.internal):\$")?;
-    let tracked = if ctx.git_ok {
-        Some(audit::tracked(ctx)?)
-    } else {
-        None
-    };
+    let floated = compile(
+        r"://(?:localhost|127\.0\.0\.1|host\.containers\.internal):\$\{?MIOS_PORTS_([A-Z0-9_]+)",
+    )?;
     let mut errors = Vec::new();
 
-    let mut served = BTreeSet::new();
-    let mut units = 0;
+    let mut units = declared_units(&config);
     for dir in UNIT_DIRS {
-        if !ctx.root.join(dir).is_dir() {
-            let prefix = format!("{dir}/");
-            if tracked
-                .iter()
-                .flatten()
-                .any(|path| path.starts_with(&prefix))
-            {
-                errors.push(format!(
-                    "{dir}: tracked unit directory is missing from the tree; restore it"
-                ));
+        match super::security::present(ctx, dir) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                errors.push(e);
+                continue;
             }
-            continue;
         }
-        for path in audit::files(&ctx.root, dir)? {
+        for path in super::security::walk(ctx, dir, false)? {
             if !path.ends_with(".container") && !path.ends_with(".service") {
                 continue;
             }
-            units += 1;
             let bytes = std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
-            let unit = expand(&String::from_utf8_lossy(&bytes), &ports, &placeholder);
-            for listener in &listeners {
-                served.extend(
-                    listener
-                        .captures_iter(&unit)
-                        .filter_map(|c| c.get(1))
-                        .map(|m| m.as_str().to_owned()),
-                );
-            }
+            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+            units.push((name, String::from_utf8_lossy(&bytes).into_owned()));
         }
     }
+    let mut served = BTreeSet::new();
+    // Services that name no port: their program reads it from [ports] itself, so
+    // the one named for a port key (mios-<key>) is what serves that key's lane.
+    let mut portless = BTreeSet::new();
+    for (name, unit) in &units {
+        let unit = expand(unit, &ports, &placeholder);
+        let found: Vec<String> = listeners
+            .iter()
+            .flat_map(|listener| listener.captures_iter(&unit))
+            .filter_map(|c| c.get(1))
+            .map(|m| m.as_str().to_owned())
+            .collect();
+        if let Some(stem) = name.strip_suffix(".service").filter(|_| found.is_empty()) {
+            portless.insert(stem);
+        }
+        served.extend(found);
+    }
+    let units = units
+        .iter()
+        .map(|(name, _)| name)
+        .collect::<BTreeSet<_>>()
+        .len();
     if units == 0 {
         errors.push(format!(
             "{}: no .container/.service unit found, so no lane can be shown served",
@@ -562,7 +622,16 @@ fn structured(ctx: &DriftCtx) -> audit::Audit {
                     )),
                     Err(e) => errors.push(format!("{at}: [nodes.{name}] host_served {path}: {e}")),
                 }
-            } else if !served.contains(port.as_str()) {
+            } else if !served.contains(port.as_str())
+                && !floated
+                    .captures(endpoint)
+                    .and_then(|c| c.get(1))
+                    .is_some_and(|key| {
+                        let unit =
+                            format!("mios-{}", key.as_str().to_lowercase().replace('_', "-"));
+                        portless.contains(unit.as_str())
+                    })
+            {
                 errors.push(format!("{at}: [nodes.{name}] endpoint {endpoint} -> localhost:{} is served by no shipped unit (dangling lane); ship a unit that listens on it, declare the host server config that serves it (host_served), or move the lane to an operator overlay", port.as_str()));
             }
         } else if unresolved.is_match(&resolved) {
@@ -1242,10 +1311,14 @@ AI_HINT_TXT_RE = re.compile(r"AI-hint:\s*(.+?)\s*(?:-->)?\s*$", re.I)
             SSOT,
             &base
                 .replace("reflexion_enable = true\n", "")
+                .replace("plan = true\n", "")
+                .replacen("reasoning_parser = \"qwen3\"\n", "", 1)
                 .replace("[lanes.vllm]", "[lanes.other]"),
         )?;
         assert!(
             structured(&ctx).is_err_and(|e| e.contains("[agent_pipe].reflexion_enable")
+                && e.contains("[observability.channels] key 'plan' is missing")
+                && e.contains("[lanes.light].reasoning_parser is missing")
                 && e.contains("[lanes.vllm] section is missing"))
         );
         write(
@@ -1255,6 +1328,48 @@ AI_HINT_TXT_RE = re.compile(r"AI-hint:\s*(.+?)\s*(?:-->)?\s*$", re.I)
         )?;
         assert!(structured(&ctx)
             .is_err_and(|e| e.contains("no [nodes.*] endpoint resolves to a localhost lane")));
+        Ok(())
+    }
+
+    #[test]
+    fn structured_counts_ssot_declared_units_as_shipped() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        write(
+            root,
+            "usr/share/mios/ai/v1/tools.json",
+            r#"{"data":[{"name":"t","responses":"/usr/lib/t.json"}]}"#,
+        )?;
+        write(root, "usr/lib/t.json", "{}")?;
+        let base = structured_ssot()
+            .replace("[ports]\n", "[ports]\nllm_pool = 8530\n")
+            + "[ai]\nengine = \"gpu\"\n[nodes.pool]\nendpoint = \"http://127.0.0.1:${MIOS_PORTS_LLM_POOL}/v1\"\n";
+        let light = "[containers.mios-llm-light.Container]\nImage = \"x\"\n[containers.mios-llm-light.engine]\nselect = \"ai.engine\"\n[containers.mios-llm-light.engine.gpu.Container]\nExec = [\"--port ${MIOS_PORTS_LLM_LIGHT}\"]\n";
+        // This one's program reads [ports] itself, so only its name ties it to the lane.
+        let pool = "[units.\"mios-llm-pool.service\".Service]\nExecStart = \"/usr/bin/serve\"\n";
+        let check = |ssot: String| -> Result<audit::Audit, Box<dyn std::error::Error>> {
+            write(root, SSOT, &ssot)?;
+            Ok(structured(&DriftCtx::new(root.into(), false)))
+        };
+        let verdict = check(format!("{base}{light}{pool}"))?;
+        assert!(
+            verdict
+                .as_ref()
+                .is_ok_and(|m| m.contains("2 localhost lane(s) served by 2")),
+            "{verdict:?}"
+        );
+        // An engine that is declared but not selected ships nothing.
+        let other = light.replace("engine.gpu", "engine.cpu");
+        assert!(check(format!("{base}{other}{pool}"))?
+            .is_err_and(|e| e.contains("localhost:8500 is served by no shipped unit")));
+        // A unit that names some other port does not serve the lane, whatever its name.
+        let moved = pool.replace("/serve", "/serve --port 9999");
+        assert!(check(format!("{base}{light}{moved}"))?
+            .is_err_and(|e| e.contains("localhost:8530 is served by no shipped unit")));
+        // A per-unit policy table without a [Service] section declares no unit.
+        let policy = "[units.\"mios-llm-pool.service\"]\nenable = true\n";
+        assert!(check(format!("{base}{light}{policy}"))?
+            .is_err_and(|e| e.contains("localhost:8530 is served by no shipped unit")));
         Ok(())
     }
 

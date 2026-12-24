@@ -3001,7 +3001,7 @@ fn unframe_offers(mut d: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 /// Hand `offers` to a detached clipboard resident (this binary, `__clip`), which owns the selection until
 /// another client replaces it. Falls back to wl-copy (image types only).
 fn copy_to_clipboard(offers: &[(&str, &[u8])]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = mios_resolver::folded::own_path().map_err(|e| e.to_string())?;
     let data = frame_offers(offers);
     let (r, w) = rustix::pipe::pipe().map_err(|e| format!("pipe: {e}"))?;
     let mut c = Command::new(&exe);
@@ -3216,7 +3216,7 @@ fn notify(
     ) {
         Ok(id) => {
             if !keys.is_empty() {
-                let exe = std::env::current_exe()
+                let exe = mios_resolver::folded::own_path()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| "mios-shot".into());
                 let mut argv = vec![
@@ -3773,7 +3773,7 @@ fn run_action(cfg: &Settings, key: &str, file: Option<&Path>, data: &[u8], ext: 
 
 // ---- main --------------------------------------------------------------------------------------------
 
-fn main() {
+pub fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("__clip") => std::process::exit(resident_clip()),

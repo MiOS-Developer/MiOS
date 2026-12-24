@@ -1,10 +1,10 @@
 // AI-hint: Classifies the host into a hardware tier, derives its inference, mesh and desktop profile, and verifies live guest graphics.
-// AI-related: usr/libexec/mios/mios-hardware-profile, automation/20-hardware.sh, tests/test-hardware-target-profiling.sh, tests/test-gpu-display-routing.py
+// AI-related: usr/libexec/mios/mios-hardware-profile, automation/20-hardware.sh, tests/test-hardware-target-profiling.sh
 use crate::support::{quiet_pipe, run, Json};
 use std::{
     fs, io,
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, RawFd},
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
@@ -328,34 +328,46 @@ fn virtgpu_params(node: &fs::File) -> io::Result<Json> {
     if !matches!(machine().as_str(), "aarch64" | "x86_64") {
         return Err(io::Error::other("unsupported DRM ioctl ABI"));
     }
+    Ok(virtgpu_report(node.as_raw_fd(), read_ioctl))
+}
+
+/// One ioctl whose argument is two u64 fields.
+fn read_ioctl(fd: RawFd, request: u32, payload: &mut [u64; 2]) -> io::Result<()> {
+    // SAFETY: `payload` is live, and a read request writes no further than it or the live u64 it points at.
+    if unsafe { libc::ioctl(fd, request as _, payload.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Every parameter as `ioctl` answers it on `fd`, with the names of the capability sets.
+fn virtgpu_report(fd: RawFd, ioctl: impl Fn(RawFd, u32, &mut [u64; 2]) -> io::Result<()>) -> Json {
+    let getparam = |number: u64| {
+        let mut value = 0u64;
+        let result = &raw mut value;
+        // struct drm_virtgpu_getparam: the parameter number, then a pointer to its result.
+        ioctl(fd, VIRTGPU_GETPARAM, &mut [number, result as u64])?;
+        // SAFETY: `value` is live; the kernel may have changed it behind the compiler's back.
+        Ok::<u64, io::Error>(unsafe { result.read_volatile() })
+    };
     let (mut rows, mut errors, mut names) = (Vec::new(), Vec::new(), Json::Null);
     let mut first_error = 0;
     for (key, number) in VIRTGPU_PARAMS {
-        let mut value = 0u64;
-        // struct drm_virtgpu_getparam: the parameter number, then a pointer to its result.
-        let mut request = [number, &mut value as *mut u64 as u64];
-        // SAFETY: the descriptor is open, and the kernel writes one u64 at most through the live pointer.
-        let status = unsafe {
-            libc::ioctl(
-                node.as_raw_fd(),
-                VIRTGPU_GETPARAM as _,
-                request.as_mut_ptr(),
-            )
-        };
         // Older kernels may not know some parameters. Unknown must stay distinct from zero.
-        let found = if status < 0 {
-            if errors.is_empty() {
-                first_error = rows.len() + 1;
+        let found = match getparam(number) {
+            Ok(value) => {
+                if key == "capset_mask" {
+                    names = capsets(value);
+                }
+                Json::Int(value as i64)
             }
-            errors.push((key.to_owned(), text(io::Error::last_os_error().to_string())));
-            Json::Null
-        } else {
-            // SAFETY: `value` is live; the kernel may have changed it behind the compiler's back.
-            let value = unsafe { std::ptr::read_volatile(&value) };
-            if key == "capset_mask" {
-                names = capsets(value);
+            Err(error) => {
+                if errors.is_empty() {
+                    first_error = rows.len() + 1;
+                }
+                errors.push((key.to_owned(), text(error.to_string())));
+                Json::Null
             }
-            Json::Int(value as i64)
         };
         rows.push((key.to_owned(), found));
     }
@@ -363,7 +375,7 @@ fn virtgpu_params(node: &fs::File) -> io::Result<Json> {
         rows.insert(first_error, ("errors".into(), Json::Dict(errors)));
     }
     rows.push(("capsets".into(), names));
-    Ok(Json::Dict(rows))
+    Json::Dict(rows)
 }
 
 /// The name of the driver a sysfs `driver` link points at, even when the target is gone.
@@ -470,6 +482,9 @@ fn glx_renderer(output: &str) -> (Json, Json) {
     (name, accelerated)
 }
 
+/// How a report runs a program: [`probe`], or a stand-in.
+type Probe<'a> = &'a dyn Fn(&[&str], &str, &str, u64) -> io::Result<String>;
+
 /// The output of `program` run through env(1) with `settings`; every failure, a non-zero exit included, is an error.
 fn probe(settings: &[&str], program: &str, option: &str, seconds: u64) -> io::Result<String> {
     // env(1) reports a missing program only as status 127, which a broken one can return too.
@@ -497,9 +512,9 @@ fn local_display(display: &str) -> bool {
     }
 }
 
-/// Separate driver files, negotiated GPU features and the local display's GLX renderer.
-fn graphics_report() -> Json {
-    let output = if local_display(&std::env::var("DISPLAY").unwrap_or_default()) {
+/// Under `root`, separate driver files, negotiated GPU features and the local display's GLX renderer.
+fn graphics_report(root: &Path, display: &str, probe: Probe) -> Json {
+    let output = if local_display(display) {
         let program = "/usr/bin/glxinfo";
         let settings = ["LC_ALL=C", "MESA_SHADER_CACHE_DISABLE=true"];
         probe(&settings, program, "-B", 5).map_err(|error| format!("{program}: {error}"))
@@ -515,15 +530,15 @@ fn graphics_report() -> Json {
         glx.push(("error".into(), Json::Str(error)));
     }
     let manifests = |wanted: fn(&str) -> bool| {
-        let found = names(ICD_DIR).into_iter();
+        let found = names(root.join(&ICD_DIR[1..])).into_iter();
         let found = found.filter(|name| name.ends_with(".json") && wanted(name));
         Json::List(found.map(|n| text(format!("{ICD_DIR}/{n}"))).collect())
     };
-    let marked = read_file("/proc/cmdline")
+    let marked = read_file(root.join("proc/cmdline"))
         .split_whitespace()
         .any(|word| word == "gfxstream_enabled");
     dict([
-        ("render_nodes", render_nodes(Path::new("/sys/class/drm"))),
+        ("render_nodes", render_nodes(&root.join("sys/class/drm"))),
         ("gfxstream_enabled", Json::Bool(marked)),
         ("gfxstream_icd", manifests(|n| n.contains("gfxstream"))),
         ("virtio_icd", manifests(|n| n.starts_with("virtio"))),
@@ -561,8 +576,23 @@ fn vulkan_device(summary: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// The real and effective user, then the real and effective group.
+type Ids = [libc::uid_t; 4];
+
+fn process_ids() -> Ids {
+    // SAFETY: these calls only read the process credentials.
+    unsafe {
+        [
+            libc::getuid(),
+            libc::geteuid(),
+            libc::getgid(),
+            libc::getegid(),
+        ]
+    }
+}
+
 /// Verify the AVF Vulkan path independently of GLX, without changing a running session.
-fn verify_gfxstream(report: &Json, elevated: bool) -> Result<Json, &'static str> {
+fn verify_gfxstream(report: &Json, ids: Ids, probe: Probe) -> Result<Json, &'static str> {
     if report.get("gfxstream_enabled") != Some(&Json::Bool(true)) {
         return Err("guest_boot_marker_absent");
     }
@@ -579,7 +609,8 @@ fn verify_gfxstream(report: &Json, elevated: bool) -> Result<Json, &'static str>
         .find(|path| items(report.get("gfxstream_icd")).contains(&text(path)))
         .ok_or("guest_icd_missing")?;
     // The Vulkan loader ignores driver selection in elevated processes. Never let an unrelated ICD qualify.
-    if elevated {
+    let [uid, euid, gid, egid] = ids;
+    if euid == 0 || uid != euid || gid != egid {
         return Err("run_as_session_user");
     }
     let driver = format!("VK_DRIVER_FILES={icd}");
@@ -697,18 +728,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-fn graphics(o: &Options) -> i32 {
-    let mut report = graphics_report();
+fn graphics(o: &Options, root: &Path, display: &str, probe: Probe) -> i32 {
+    let mut report = graphics_report(root, display, probe);
     let accelerated = report.get("glx").and_then(|glx| glx.get("accelerated"));
     let mut passed = !o.has("--require-accelerated") || accelerated == Some(&Json::Bool(true));
     if o.has("--require-gfxstream") {
-        // SAFETY: these calls only read the process credentials.
-        let elevated = unsafe {
-            libc::geteuid() == 0
-                || libc::getuid() != libc::geteuid()
-                || libc::getgid() != libc::getegid()
-        };
-        let verdict = verify_gfxstream(&report, elevated);
+        let verdict = verify_gfxstream(&report, process_ids(), probe);
         passed &= verdict.is_ok();
         let verdict = verdict.unwrap_or_else(|reason| {
             dict([("verified", Json::Bool(false)), ("reason", text(reason))])
@@ -761,7 +786,8 @@ fn main(args: &[String]) -> i32 {
         return 0;
     }
     if o.has("--graphics") {
-        return graphics(&o);
+        let display = std::env::var("DISPLAY").unwrap_or_default();
+        return graphics(&o, Path::new("/"), &display, &probe);
     }
     let host = detect();
     let forced = std::env::var_os("MIOS_HARDWARE_TIER_OVERRIDE").unwrap_or_default();
@@ -818,10 +844,15 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::{io::Write, os::unix::fs::symlink};
 
-    fn host() -> Host {
-        Host {
+    fn no_probe(_: &[&str], program: &str, _: &str, _: u64) -> io::Result<String> {
+        panic!("{program} must not run")
+    }
+
+    #[test]
+    fn a_host_gets_the_profile_of_its_tier() {
+        let host = || Host {
             arch: "x86_64".into(),
             cores: 4,
             memory_mb: 16087,
@@ -832,11 +863,31 @@ mod tests {
             battery: false,
             disks: 1,
             mobile_os: false,
+        };
+        let phone = |memory_mb| Host {
+            arch: "aarch64".into(),
+            battery: true,
+            memory_mb,
+            ..host()
+        };
+        let (mut disks, mut rocm, mut portable, mut blade) = (host(), host(), host(), host());
+        disks.disks = 4;
+        (rocm.disks, rocm.gpu) = (4, "rocm");
+        portable.chassis = 10;
+        (blade.chassis, blade.battery) = (23, true);
+        for (label, host, tier) in [
+            ("plain", host(), "consumer-pc"),
+            ("four disks", disks, "nas"),
+            ("four disks and a GPU", rocm, "consumer-pc"),
+            ("portable chassis", portable, "laptop"),
+            ("blade chassis with a battery", blade, "prosumer-server"),
+            ("handheld with 8 GB", phone(8192), "smartphone"),
+            ("handheld with more", phone(8193), "laptop"),
+        ] {
+            assert_eq!(classify(&host), tier, "{label}");
         }
-    }
+        assert_eq!(TIERS[4].memory_limit_mb(1 << 20), 3072);
 
-    #[test]
-    fn applied_files_match_the_captured_profile() {
         let root = tempfile::tempdir().unwrap();
         let profile = tier_named("nas", "").ok().unwrap();
         let line = profile.apply(&host(), root.path()).unwrap();
@@ -875,179 +926,12 @@ mod tests {
         fs::write(&blocked, b" and\xffroid\n").unwrap();
         assert_eq!(read_file(&blocked), "android");
         assert!(profile.apply(&host(), &blocked).is_err());
-    }
 
-    #[test]
-    fn hosts_fall_into_their_tiers() {
-        assert_eq!(classify(&host()), "consumer-pc");
-        assert_eq!(classify(&Host { disks: 4, ..host() }), "nas");
-        let gpu = "rocm";
-        assert_eq!(
-            classify(&Host {
-                disks: 4,
-                gpu,
-                ..host()
-            }),
-            "consumer-pc"
-        );
-        assert_eq!(
-            classify(&Host {
-                chassis: 10,
-                ..host()
-            }),
-            "laptop"
-        );
-        assert_eq!(
-            classify(&Host {
-                chassis: 23,
-                battery: true,
-                ..host()
-            }),
-            "prosumer-server"
-        );
-        let phone = |memory_mb| Host {
-            arch: "aarch64".into(),
-            battery: true,
-            memory_mb,
-            ..host()
-        };
-        assert_eq!(classify(&phone(8192)), "smartphone");
-        assert_eq!(classify(&phone(8193)), "laptop");
-        assert_eq!(TIERS[4].memory_limit_mb(1 << 20), 3072);
-    }
-
-    #[test]
-    fn a_virtio_child_marks_the_node_and_an_unopenable_one_reports_why() {
-        let root = tempfile::tempdir().unwrap();
-        let sysfs = root.path();
-        let child = sysfs.join("renderD987654/device/virtio0");
-        fs::create_dir_all(&child).unwrap();
-        fs::create_dir_all(sysfs.join("renderD987654-connector")).unwrap();
-        fs::create_dir_all(sysfs.join("renderD987655/device")).unwrap();
-        symlink(
-            "/x/drivers/virtio-pci",
-            sysfs.join("renderD987654/device/driver"),
-        )
-        .unwrap();
-        symlink("/x/drivers/virtio_gpu", child.join("driver")).unwrap();
-        symlink(
-            "/x/drivers/amdgpu",
-            sysfs.join("renderD987655/device/driver"),
-        )
-        .unwrap();
-        let report = render_nodes(sysfs);
-        let [first, second] = items(Some(&report)) else {
-            panic!("{report:?}")
-        };
-        assert_eq!(first.get("driver"), Some(&text("virtio_gpu")));
-        assert!(first.get("error").is_some() && first.get("virtio").is_none());
-        assert_eq!(second.get("driver"), Some(&text("amdgpu")));
-        assert!(second.get("error").is_none());
-    }
-
-    #[test]
-    fn unknown_parameters_are_not_zero() {
-        let report = virtgpu_params(&fs::File::open("/dev/null").unwrap()).unwrap();
-        assert_eq!(report.get("capset_mask"), Some(&Json::Null));
-        assert_eq!(report.get("capsets"), Some(&Json::Null));
-        assert!(report.get("errors").unwrap().get("features_3d").is_some());
-        assert_eq!(capsets(0), Json::List(vec![]));
-        assert_eq!(
-            capsets(0b11000),
-            Json::List(vec![text("gfxstream-vulkan"), text("venus")])
-        );
-    }
-
-    #[test]
-    fn only_a_named_hardware_renderer_is_accelerated() {
-        let check = |flag: &str, name: &str| {
-            glx_renderer(&format!("    Accelerated: {flag}\nOpenGL renderer string: {name}\nOpenGL version string: 4.6")).1
-        };
-        assert_eq!(check("yes", "AMD Radeon"), Json::Bool(true));
-        assert_eq!(check("yes", "virgl (LLVMpipe)"), Json::Bool(false));
-        assert_eq!(check("no", "Mesa"), Json::Bool(false));
-        assert_eq!(check("yes", ""), Json::Null);
-        assert_eq!(check("unknown", "Mesa"), Json::Null);
-        assert!(local_display(":0") && local_display("unix:1.0"));
-        assert!(!local_display("other-host:0") && !local_display("") && !local_display(":0."));
-    }
-
-    #[test]
-    fn vulkan_devices_must_be_hardware() {
-        let block = |kind: &str, name: &str| {
-            format!("\nGPU0:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_{kind}\n\tdeviceName = {name}\n")
-        };
-        assert_eq!(vulkan_device(&block("CPU", "CPU")), None);
-        assert_eq!(vulkan_device(&block("VIRTUAL_GPU", "llvmpipe")), None);
-        let both = format!(
-            "Devices:\n{}{}",
-            block("CPU", "CPU"),
-            block("VIRTUAL_GPU", "Example")
-        );
-        assert_eq!(
-            vulkan_device(&both),
-            Some(("Example", "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU"))
-        );
-        let outside = block("VIRTUAL_GPU", "Example").replace("GPU0:", "Layers:");
-        assert_eq!(vulkan_device(&outside), None);
-    }
-
-    #[test]
-    fn gfxstream_is_refused_before_any_command_runs() {
-        let report = |enabled, names, icd: &str| {
-            let node = dict([("virtio", dict([("capsets", names)]))]);
-            dict([
-                ("gfxstream_enabled", Json::Bool(enabled)),
-                ("render_nodes", Json::List(vec![node])),
-                ("gfxstream_icd", Json::List(vec![text(icd)])),
-            ])
-        };
-        let icd = format!("{ICD_DIR}/gfxstream_vk_icd.json");
-        let reason = |r: Json| verify_gfxstream(&r, true).unwrap_err();
-        assert_eq!(
-            reason(report(false, capsets(8), &icd)),
-            "guest_boot_marker_absent"
-        );
-        assert_eq!(
-            reason(report(true, Json::Null, &icd)),
-            "gfxstream_capset_unconfirmed"
-        );
-        assert_eq!(
-            reason(report(true, capsets(16), &icd)),
-            "gfxstream_capset_unconfirmed"
-        );
-        assert_eq!(
-            reason(report(true, capsets(8), "/other.json")),
-            "guest_icd_missing"
-        );
-        assert_eq!(
-            reason(report(true, capsets(8), &icd)),
-            "run_as_session_user"
-        );
-    }
-
-    #[test]
-    fn probes_tell_missing_failed_and_slow_apart() {
-        let missing = probe(&[], "/nonexistent/vulkaninfo", "-B", 5).unwrap_err();
-        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
-        let failed = probe(&[], "/usr/bin/false", "-B", 5).unwrap_err();
-        assert_eq!(failed.to_string(), "exit status 1");
-        let slow = probe(&[], "/usr/bin/sleep", "9", 0).unwrap_err();
-        assert_eq!(slow.kind(), io::ErrorKind::TimedOut);
-        // `env -i` leaves only what is named.
-        let clean = probe(&["-i", "A=b"], "/usr/bin/env", "-0", 5).unwrap();
-        assert_eq!(clean, "A=b\0");
-    }
-
-    #[test]
-    fn arguments_follow_the_python_parser() {
-        let parse = |line: &str| parse(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
-        assert_eq!(
-            parse("--em nas --env").ok().unwrap().emulate.unwrap().name,
-            "nas"
-        );
-        assert_eq!(parse("--root=/x --apply").ok().unwrap().root, "/x");
-        assert!(parse("foo --help").ok().unwrap().has("--help"));
+        let read = |line: &str| parse(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        let emulated = read("--em nas --env").ok().unwrap().emulate;
+        assert_eq!(emulated.unwrap().name, "nas");
+        assert_eq!(read("--root=/x --apply").ok().unwrap().root, "/x");
+        assert!(read("foo --help").ok().unwrap().has("--help"));
         for (line, error) in [
             (
                 "--en",
@@ -1067,7 +951,265 @@ mod tests {
                 "--graphics only checks the live guest and cannot apply or emulate profiles",
             ),
         ] {
-            assert_eq!(parse(line).err().unwrap(), error);
+            assert_eq!(read(line).err().as_deref(), Some(error), "{line}");
         }
+    }
+
+    #[test]
+    fn guest_graphics_are_read_and_verified() {
+        // A virtio child marks its node, and a node that cannot be opened says why.
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let sysfs = root.join("sys/class/drm");
+        let avf = sysfs.join("renderD987654/device");
+        let amd = sysfs.join("renderD987655/device");
+        fs::create_dir_all(sysfs.join("renderD987654-connector")).unwrap();
+        for (device, driver) in [
+            (&avf, "virtio-pci"),
+            (&avf.join("virtio0"), "virtio_gpu"),
+            (&amd, "amdgpu"),
+        ] {
+            fs::create_dir_all(device).unwrap();
+            symlink(format!("/x/drivers/{driver}"), device.join("driver")).unwrap();
+        }
+        let installed = root.join(&ICD_DIR[1..]);
+        fs::create_dir_all(&installed).unwrap();
+        for name in ["gfxstream_vk_icd.aarch64.json", "radeon_icd.json"] {
+            fs::write(installed.join(name), "{}").unwrap();
+        }
+        let glx = |_: &[&str], _: &str, _: &str, _: u64| {
+            Ok(
+                "direct rendering: Yes\nAccelerated: no\nOpenGL renderer string: llvmpipe (LLVM)"
+                    .into(),
+            )
+        };
+        let report = graphics_report(root, ":0", &glx);
+        let [first, second] = items(report.get("render_nodes")) else {
+            panic!("{report:?}")
+        };
+        assert_eq!(first.get("driver"), Some(&text("virtio_gpu")));
+        let missing = fs::File::open("/dev/dri/renderD987654").unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            first.get("error"),
+            Some(&text(format!("/dev/dri/renderD987654: {missing}")))
+        );
+        assert!(first.get("virtio").is_none());
+        assert_eq!(second.get("driver"), Some(&text("amdgpu")));
+        assert!(second.get("error").is_none());
+
+        // An installed driver is not a negotiated one: only the boot marker enables it.
+        let icd = format!("{ICD_DIR}/gfxstream_vk_icd.aarch64.json");
+        assert_eq!(
+            report.get("gfxstream_icd"),
+            Some(&Json::List(vec![text(icd)]))
+        );
+        assert_eq!(report.get("gfxstream_enabled"), Some(&Json::Bool(false)));
+        let accelerated = report.get("glx").unwrap().get("accelerated");
+        assert_eq!(accelerated, Some(&Json::Bool(false)));
+        fs::create_dir_all(root.join("proc")).unwrap();
+        fs::write(root.join("proc/cmdline"), "quiet gfxstream_enabled\n").unwrap();
+        let report = graphics_report(root, "other-host:0", &no_probe);
+        assert_eq!(report.get("gfxstream_enabled"), Some(&Json::Bool(true)));
+        let accelerated = report.get("glx").unwrap().get("accelerated");
+        assert_eq!(accelerated, Some(&Json::Null));
+
+        // Only live GLX evidence passes.
+        let options = parse(&["--graphics", "--require-accelerated"].map(str::to_owned));
+        let options = options.ok().unwrap();
+        for (value, status) in [("yes", 0), ("no", 1), ("unknown", 1)] {
+            let glx = |_: &[&str], program: &str, option: &str, seconds: u64| {
+                assert_eq!((program, option, seconds), ("/usr/bin/glxinfo", "-B", 5));
+                Ok(format!(
+                    "Accelerated: {value}\nOpenGL renderer string: Example GPU"
+                ))
+            };
+            assert_eq!(graphics(&options, root, ":0", &glx), status, "{value}");
+        }
+        assert_eq!(graphics(&options, root, "", &no_probe), 1);
+
+        // An unknown parameter is not zero.
+        let report = virtgpu_params(&fs::File::open("/dev/null").unwrap()).unwrap();
+        assert_eq!(report.get("capset_mask"), Some(&Json::Null));
+        assert_eq!(report.get("capsets"), Some(&Json::Null));
+        // The null device answers ENOTTY; a wrong descriptor would answer EBADF.
+        let refused = io::Error::from_raw_os_error(libc::ENOTTY).to_string();
+        let errors = report.get("errors").unwrap();
+        assert_eq!(errors.get("features_3d"), Some(&text(refused)));
+        let every = ["virgl", "virgl2", "gfxstream-vulkan", "venus"];
+        for (mask, sets) in [
+            (Some(0), Some(vec![])),
+            (Some(0b11110), Some(every.map(text).to_vec())),
+            (Some(0b100000), Some(vec![text("cross-domain")])),
+            (None, None),
+        ] {
+            let report = virtgpu_report(42, |fd, request, &mut [number, pointer]| {
+                assert_eq!((fd, request), (42, 0xc010_6443));
+                let answer = match number {
+                    1 | 6 => 0,
+                    3 | 4 => 1,
+                    7 => mask.ok_or_else(|| io::Error::other("old kernel"))?,
+                    _ => panic!("parameter {number}"),
+                };
+                // SAFETY: the second field points at the caller's live u64, as it does for the kernel.
+                unsafe { (pointer as *mut u64).write_volatile(answer) };
+                Ok(())
+            });
+            for (key, value) in [
+                ("features_3d", Json::Int(0)),
+                ("resource_blob", Json::Int(1)),
+                ("host_visible", Json::Int(1)),
+                ("capsets", sets.map_or(Json::Null, Json::List)),
+            ] {
+                assert_eq!(report.get(key), Some(&value), "{key} of {mask:?}");
+            }
+            let error = report.get("errors").and_then(|e| e.get("capset_mask"));
+            let expected = mask.is_none().then(|| text("old kernel"));
+            assert_eq!(error, expected.as_ref(), "{mask:?}");
+        }
+        // The real ioctl reaches the kernel with its payload.
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"seven b").unwrap();
+        let mut payload = [0u64; 2];
+        read_ioctl(reader.as_raw_fd(), libc::FIONREAD as u32, &mut payload).unwrap();
+        assert_eq!(payload, [7, 0]);
+
+        for (flag, name, accelerated) in [
+            ("yes", "AMD Radeon", Json::Bool(true)),
+            ("yes", "virgl (LLVMpipe)", Json::Bool(false)),
+            ("yes", "lavapipe", Json::Bool(false)),
+            ("yes", "SwiftShader", Json::Bool(false)),
+            ("yes", "softpipe", Json::Bool(false)),
+            ("no", "Mesa", Json::Bool(false)),
+            ("yes", "", Json::Null),
+            ("unknown", "Mesa", Json::Null),
+        ] {
+            let output = format!("    Accelerated: {flag}\nOpenGL renderer string: {name}\nOpenGL version string: 4.6");
+            assert_eq!(glx_renderer(&output).1, accelerated, "{output}");
+        }
+        assert_eq!(glx_renderer("direct rendering: Yes").1, Json::Null);
+        for (display, local) in [
+            (":0", true),
+            ("unix:1.0", true),
+            ("other-host:0", false),
+            ("", false),
+            (":0.", false),
+        ] {
+            assert_eq!(local_display(display), local, "{display:?}");
+        }
+
+        let block = |kind: &str, name: &str| {
+            format!("GPU0:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_{kind}\n\tdeviceName = {name}\n")
+        };
+        let (cpu, gpu) = (block("CPU", "CPU"), block("VIRTUAL_GPU", "Example"));
+        let example = Some(("Example", "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU"));
+        for (summary, device) in [
+            (format!("Devices:\n\n{cpu}\n{gpu}"), example),
+            (format!("\n{}", gpu.replace("GPU0:", "Layers:")), None),
+        ] {
+            assert_eq!(vulkan_device(&summary), device, "{summary}");
+        }
+
+        // Each refusal comes before any command runs.
+        let session: Ids = [1000; 4];
+        let gfxstream = |enabled: bool, names: Json, icds: &[String]| {
+            let node = dict([("virtio", dict([("capsets", names)]))]);
+            dict([
+                ("gfxstream_enabled", Json::Bool(enabled)),
+                ("render_nodes", Json::List(vec![node])),
+                ("gfxstream_icd", Json::List(icds.iter().map(text).collect())),
+            ])
+        };
+        let icds = ["", &format!(".{}", machine())]
+            .map(|part| format!("{ICD_DIR}/gfxstream_vk_icd{part}.json"));
+        let other = ["/other.json".to_owned()];
+        let (own, none, other) = (&icds[1..], &icds[..0], &other[..]);
+        for (enabled, names, icds, reason) in [
+            (false, capsets(8), own, "guest_boot_marker_absent"),
+            (true, capsets(0), own, "gfxstream_capset_unconfirmed"),
+            (true, Json::Null, own, "gfxstream_capset_unconfirmed"),
+            (true, capsets(0b110000), own, "gfxstream_capset_unconfirmed"),
+            (true, capsets(8), none, "guest_icd_missing"),
+            (true, capsets(8), other, "guest_icd_missing"),
+        ] {
+            let report = gfxstream(enabled, names, icds);
+            let verdict = verify_gfxstream(&report, session, &no_probe);
+            assert_eq!(verdict, Err(reason), "{report:?}");
+        }
+        let ready = gfxstream(true, capsets(8), own);
+        for ids in [
+            [0, 0, 0, 0],
+            [0, 0, 1000, 1000],
+            [1000, 0, 1000, 1000],
+            [0, 1000, 1000, 1000],
+            [1000, 1001, 1000, 1000],
+            [1000, 1000, 1000, 0],
+            [1000, 1000, 1000, 1001],
+        ] {
+            let verdict = verify_gfxstream(&ready, ids, &no_probe);
+            assert_eq!(verdict, Err("run_as_session_user"), "{ids:?}");
+        }
+        let status = read_file("/proc/self/status");
+        let ids = |name: &str| -> Vec<u32> {
+            let line = fields(&status, ':').find(|field| field.0 == name).unwrap();
+            let ids = line.1.split_whitespace().take(2);
+            ids.map(|id| id.parse().unwrap()).collect()
+        };
+        assert_eq!(process_ids().to_vec(), [ids("Uid"), ids("Gid")].concat());
+
+        // A session user's verdict rests on a hardware device from gfxstream's own driver.
+        let verify = |icds: &[String], result: &dyn Fn() -> io::Result<String>| {
+            let icd = icds.last().unwrap();
+            let run = |settings: &[&str], program: &str, option: &str, seconds: u64| {
+                assert_eq!(
+                    (program, option, seconds),
+                    ("/usr/bin/vulkaninfo", "--summary", 10)
+                );
+                // A cleared environment: the display is not passed on.
+                assert_eq!(settings[0], "-i");
+                assert!(settings.contains(&format!("VK_DRIVER_FILES={icd}").as_str()));
+                assert!(!settings.iter().any(|setting| setting.contains("DISPLAY")));
+                result()
+            };
+            verify_gfxstream(&gfxstream(true, capsets(8), icds), session, &run)
+        };
+        for (kind, name, hardware) in [
+            ("CPU", "CPU", false),
+            ("VIRTUAL_GPU", "llvmpipe", false),
+            ("VIRTUAL_GPU", "Example accelerated device", true),
+        ] {
+            // The manifest for this machine wins over the generic one.
+            for icds in [&icds[..1], &icds[..]] {
+                let expected = if hardware {
+                    Ok(dict([
+                        ("verified", Json::Bool(true)),
+                        ("icd", text(icds.last().unwrap())),
+                        ("device", text(name)),
+                        ("device_type", text(format!("PHYSICAL_DEVICE_TYPE_{kind}"))),
+                    ]))
+                } else {
+                    Err("no_non_cpu_vulkan_device")
+                };
+                let verdict = verify(icds, &|| Ok(block(kind, name)));
+                assert_eq!(verdict, expected, "{name} with {icds:?}");
+            }
+        }
+        for (kind, reason) in [
+            (io::ErrorKind::TimedOut, "vulkan_probe_timed_out"),
+            (io::ErrorKind::NotFound, "vulkaninfo_missing"),
+            (io::ErrorKind::Other, "vulkan_enumeration_failed"),
+        ] {
+            assert_eq!(verify(&icds, &|| Err(kind.into())), Err(reason));
+        }
+
+        let missing = probe(&[], "/nonexistent/vulkaninfo", "-B", 5).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let failed = probe(&[], "/usr/bin/false", "-B", 5).unwrap_err();
+        assert_eq!(failed.to_string(), "exit status 1");
+        let slow = probe(&[], "/usr/bin/sleep", "9", 0).unwrap_err();
+        assert_eq!(slow.kind(), io::ErrorKind::TimedOut);
+        // `env -i` leaves only what is named.
+        let clean = probe(&["-i", "A=b"], "/usr/bin/env", "-0", 5).unwrap();
+        assert_eq!(clean, "A=b\0");
     }
 }

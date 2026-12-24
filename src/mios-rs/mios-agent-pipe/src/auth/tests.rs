@@ -1104,7 +1104,10 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     };
     let (status, headers, body) = ask(None).await;
     if mios_callers::may_use_tools((me, 0)).is_none() {
-        assert_eq!((status, body.as_str()), (503, mios_callers::refusal(503)));
+        assert_eq!(
+            (status, body.as_str()),
+            (503, mios_callers::Refusal::Database.body())
+        );
         return; // no settings on this machine say who may
     }
     assert_eq!((status, body), (200, format!("Some({me})")));

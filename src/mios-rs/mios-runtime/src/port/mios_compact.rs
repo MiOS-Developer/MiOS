@@ -1,5 +1,5 @@
 // AI-hint: Collects recent chats, launch failures, daemon state and commits into one markdown digest under /var/lib/mios/compacted, summarised by the local model.
-// AI-related: usr/libexec/mios/mios-compact, usr/libexec/mios/mios-knowledge-add, tests/test-mios-compact-owui.py
+// AI-related: usr/libexec/mios/mios-compact, usr/libexec/mios/mios-knowledge-add
 use crate::support::{http, quiet_pipe, run, Json, Outcome};
 use std::{
     collections::{HashMap, HashSet},
@@ -86,10 +86,22 @@ fn since_to_epoch(since: &str) -> i64 {
     .unwrap_or_else(|| chrono::Utc::now().timestamp() - 86400)
 }
 
-/// Rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
-fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
+/// What the sqlite3 command does in `select`, for a host that has only Python's module.
+const SQLITE_MODULE: &str = "import pathlib, sqlite3, sys
+try:
+    db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
+    db.text_factory = bytes
+    for (row,) in db.execute(sys.argv[2]):
+        sys.stdout.buffer.write(row + b'\\n')
+except sqlite3.Error as error:
+    sys.exit(str(error))
+";
+
+/// Read-only rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
+pub fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
     let sql = format!("SELECT json_array({columns}) {tail}");
-    let done = run(
+    let limit = Some(Duration::from_secs(30));
+    let done = match run(
         &[
             "sqlite3",
             "-batch",
@@ -105,9 +117,16 @@ fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
             &sql,
         ],
         None,
-        Some(Duration::from_secs(30)),
-    )
-    .map_err(|e| format!("sqlite3: {e}"))?;
+        limit,
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
+            &["python3", "-I", "-c", SQLITE_MODULE, db, &sql],
+            None,
+            limit,
+        ),
+        done => done,
+    }
+    .map_err(|e| format!("neither sqlite3 nor python3 ran: {e}"))?;
     if done.timed_out {
         return Err("sqlite3 timed out".into());
     }
@@ -614,41 +633,62 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn rows(text: &str) -> Vec<Vec<Json>> {
-        match Json::parse(text).unwrap() {
-            Json::List(rows) => rows
-                .into_iter()
-                .map(|row| match row {
-                    Json::List(row) => row,
-                    other => panic!("{other:?}"),
-                })
-                .collect(),
-            other => panic!("{other:?}"),
-        }
-    }
-
     #[test]
-    fn only_a_whole_unambiguous_branch_is_followed() {
-        let tree = rows(
-            r#"[["c-u",null,"user"],["c-a","u","assistant"],["c-b","u","assistant"],["c-x","gone","user"]]"#,
-        );
-        let ids = |rows: &[Vec<Json>], leaf| -> Vec<String> {
-            active_branch("c", rows, leaf)
-                .into_iter()
-                .map(|r| r.0)
-                .collect()
+    fn arguments_are_read_and_each_section_renders() {
+        let parse = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(|w| w.to_string()).collect();
+            super::parse(&words)
         };
-        assert_eq!(ids(&tree, Some("a")), ["c-u", "c-a"]);
-        assert!(ids(&tree, Some("x")).is_empty(), "broken link");
-        assert!(ids(&tree, Some("stale")).is_empty());
-        assert!(ids(&tree, None).is_empty(), "several leaves");
-        assert_eq!(ids(&tree[..2], None), ["c-u", "c-a"]);
-        let cycle = rows(r#"[["c-a","b","assistant"],["c-b","a","user"]]"#);
-        assert!(ids(&cycle, Some("a")).is_empty());
-    }
+        let window = ["--sin", "-2 hours", "--chats=-1", "--no"];
+        let got = parse(&window).unwrap().unwrap();
+        assert_eq!(
+            (got.since.as_str(), got.chats, got.no_llm),
+            ("-2 hours", -1, true)
+        );
+        for (words, why) in [
+            (&["--s", "x"][..], "ambiguous option: --s"),
+            (
+                &["--out", "--stdout"][..],
+                "argument --out: expected one argument",
+            ),
+            (
+                &["--chats", "x"][..],
+                "argument --chats: invalid int value: 'x'",
+            ),
+            (&["extra"][..], "unrecognized arguments: extra"),
+        ] {
+            assert_eq!(parse(words), Err(why.into()), "{words:?}");
+        }
+        assert_eq!(parse(&["--help"]), Ok(None));
+        assert_eq!(parse(&["extra", "--bad", "-h"]), Ok(None));
 
-    #[test]
-    fn a_legacy_chat_renders_as_the_python_did() {
+        let tree = [
+            ("c-u", None, "user"),
+            ("c-a", Some("u"), "assistant"),
+            ("c-b", Some("u"), "assistant"),
+            ("c-x", Some("gone"), "user"),
+        ];
+        let cycle = [("c-a", Some("b"), "assistant"), ("c-b", Some("a"), "user")];
+        for (label, rows, leaf, expected) in [
+            ("whole branch", &tree[..], Some("a"), "c-u c-a"),
+            ("broken link", &tree[..], Some("x"), ""),
+            ("stale pointer", &tree[..], Some("stale"), ""),
+            ("several leaves", &tree[..], None, ""),
+            ("one leaf", &tree[..2], None, "c-u c-a"),
+            ("cycle", &cycle[..], Some("a"), ""),
+        ] {
+            let text = |text: &str| Json::Str(text.into());
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(id, parent, role)| {
+                    vec![text(id), parent.map_or(Json::Null, text), text(role)]
+                })
+                .collect();
+            let picked = active_branch("c", &rows, leaf);
+            let ids: Vec<_> = picked.into_iter().map(|row| row.0).collect();
+            assert_eq!(ids.join(" "), expected, "{label}");
+        }
+
         let chat = r#"{"title":"Legacy","messages":[{"role":"user","content":"q0"},{"role":"user","content":"q1"},{"role":"user","content":" q2 "},{"role":"user","content":"q3"},7,{"role":"assistant","content":"<details>think</details>\nanswer"},{"role":"assistant","content":null}]}"#;
         let row = [
             Json::Str("0123456789abcdef".into()),
@@ -660,10 +700,8 @@ mod tests {
             render_chat(&row, None),
             "### Legacy\n_chat_id: 0123456789ab, updated: 1970-01-04T11:20:00.500000Z_\n- **user**: q1\n- **user**: q2\n- **user**: q3\n- **agent**: answer\n- **agent**: \n"
         );
-    }
 
-    #[test]
-    fn json_that_only_python_accepts_is_read() {
+        // JSON that only Python accepts.
         let value = Json::parse(
             r#"{"cut":"NaN \"x\ud83d","odd":[NaN,-Infinity],"pair":"\ud83d\ude00","plain":"\\ud83d"}"#,
         )
@@ -673,10 +711,7 @@ mod tests {
         assert_eq!(field(&value, "pair", ""), "\u{1f600}");
         assert_eq!(field(&value, "plain", ""), r"\ud83d");
         assert!(Json::parse("{bad").is_err());
-    }
 
-    #[test]
-    fn state_files_render_and_a_bad_one_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x.json");
         assert_eq!(daemon_state(&file), "_no daemon state.json_");
@@ -698,15 +733,17 @@ mod tests {
     fn the_summary_falls_back_to_the_digest() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1/", server.server_addr());
+        let cases = [
+            (
+                200,
+                r#"{"choices":[{"message":{"content":" ","reasoning":" brief "}}]}"#,
+                "brief",
+            ),
+            (200, r#"{"choices":[]}"#, "raw"),
+            (500, "no", "raw"),
+        ];
         let worker = std::thread::spawn(move || {
-            for (code, body) in [
-                (
-                    200,
-                    r#"{"choices":[{"message":{"content":" ","reasoning":" brief "}}]}"#,
-                ),
-                (200, r#"{"choices":[]}"#),
-                (500, "no"),
-            ] {
+            for (code, body, _) in cases {
                 let request = server.recv().unwrap();
                 assert_eq!(request.url(), "/v1/chat/completions");
                 request
@@ -714,30 +751,93 @@ mod tests {
                     .unwrap();
             }
         });
-        assert_eq!(summarize(&base, "m", "raw"), "brief");
-        assert_eq!(summarize(&base, "m", "raw"), "raw");
-        assert_eq!(summarize(&base, "m", "raw"), "raw");
+        for (code, body, expected) in cases {
+            assert_eq!(summarize(&base, "m", "raw"), expected, "{code} {body}");
+        }
         worker.join().unwrap();
     }
 
     #[test]
-    fn arguments_follow_argparse() {
-        let parse = |words: &[&str]| {
-            let words: Vec<_> = words.iter().map(|w| w.to_string()).collect();
-            super::parse(&words)
-        };
-        let got = parse(&["--sin", "-2 hours", "--chats=-1", "--no"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (got.since.as_str(), got.chats, got.no_llm),
-            ("-2 hours", -1, true)
-        );
-        assert!(parse(&["--s", "x"]).is_err());
-        assert!(parse(&["--out", "--stdout"]).is_err());
-        assert!(parse(&["--chats", "x"]).is_err());
-        assert!(parse(&["extra"]).is_err());
-        assert_eq!(parse(&["--help"]), Ok(None));
-        assert_eq!(parse(&["extra", "--bad", "-h"]), Ok(None));
+    fn from_test_mios_compact_owui_py() {
+        const NORMALIZED: &str = "CREATE TABLE chat (id TEXT, title TEXT, chat JSON, updated_at INTEGER, current_message_id TEXT);
+            CREATE TABLE chat_message (id TEXT PRIMARY KEY, chat_id TEXT, role TEXT, parent_id TEXT, content JSON);";
+        let root = tempfile::tempdir().unwrap();
+        let since = since_to_epoch("1970-01-02 UTC");
+        assert_eq!(since, 86400);
+        for (name, schema, rows, has, lacks) in [
+            (
+                "active branch #1.db",
+                NORMALIZED,
+                r#"INSERT INTO chat VALUES
+                    ('c-one', 'Normalized title', '{}', 300000, 'a-current'),
+                    ('c-two', 'No current candidate', '{}', 200000, 'unknown'),
+                    ('c-hidden', 'Outside count', '{}', 100000, 'a');
+                INSERT INTO chat_message VALUES
+                    ('c-one-u', 'c-one', 'user', NULL, '"active question"'),
+                    ('c-one-a-current', 'c-one', 'assistant', 'u', '"active answer"'),
+                    ('c-one-a-alternate', 'c-one', 'assistant', 'u', '"do not include sibling"'),
+                    ('c-two-unknown', 'c-other', 'user', NULL, '"do not cross into another chat"'),
+                    ('c-two-other', 'c-two', 'user', NULL, '"do not guess a branch"'),
+                    ('c-hidden-a', 'c-hidden', 'assistant', NULL, '"outside count"');"#,
+                &[
+                    "### Normalized title\n",
+                    "- **user**: active question\n",
+                    "- **agent**: active answer\n",
+                    "### No current candidate\n",
+                ][..],
+                &["do not ", "outside count", "Outside count"][..],
+            ),
+            (
+                "legacy.db",
+                "CREATE TABLE chat (id TEXT, chat JSON, updated_at INTEGER);",
+                r#"INSERT INTO chat VALUES ('legacy', '{"title": "Legacy title", "messages": [
+                    {"role": "user", "content": "legacy question"},
+                    {"role": "assistant", "content": "legacy answer"}]}', 300000);
+                INSERT INTO chat VALUES ('old', '{"title": "Before the window"}', 86400);"#,
+                &[
+                    "### Legacy title\n",
+                    "- **user**: legacy question\n",
+                    "- **agent**: legacy answer\n",
+                ],
+                &["Before the window"],
+            ),
+            (
+                "mixed.db",
+                NORMALIZED,
+                r#"INSERT INTO chat VALUES ('mixed', 'Imported title', '{"messages": [
+                    {"role": "user", "content": "turn 0"}, {"role": "user", "content": "turn 1"},
+                    {"role": "user", "content": "turn 2"}, {"role": "user", "content": "turn 3"},
+                    {"role": "user", "content": "turn 4"}]}', 300000, NULL);"#,
+                &[
+                    "### Imported title\n",
+                    "- **user**: turn 2\n- **user**: turn 3\n- **user**: turn 4\n",
+                ],
+                &["turn 0", "turn 1"],
+            ),
+            (
+                "cycle.db",
+                NORMALIZED,
+                r#"INSERT INTO chat VALUES ('c', 'Cycle', '{}', 300000, 'a');
+                INSERT INTO chat_message VALUES
+                    ('c-a', 'c', 'assistant', 'b', '"cycle answer"'),
+                    ('c-b', 'c', 'user', 'a', '"cycle question"');"#,
+                &["### Cycle\n"],
+                &["cycle answer", "cycle question"],
+            ),
+        ] {
+            let db = root.path().join(name);
+            let load =
+                "import sqlite3, sys\nsqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())";
+            let argv = ["python3", "-I", "-c", load, db.to_str().unwrap()];
+            let made = run(&argv, Some(format!("{schema}{rows}").as_bytes()), None).unwrap();
+            assert_eq!(made.code, 0, "{}", String::from_utf8_lossy(&made.stderr));
+            let digest = recent_chats(&db, since, 2);
+            for part in has {
+                assert!(digest.contains(part), "{name} lacks {part}: {digest}");
+            }
+            for part in lacks {
+                assert!(!digest.contains(part), "{name} has {part}: {digest}");
+            }
+        }
     }
 }

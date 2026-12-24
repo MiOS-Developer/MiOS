@@ -459,15 +459,15 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn source(toml: &str) -> Source {
+    fn source(registry: &str) -> Source {
+        let toml = format!("[registry]\n{registry}");
         Source::Merged(Some(toml.parse().unwrap()))
     }
 
     #[test]
-    fn mirrors_are_grouped_by_registry_and_deduplicated() {
+    fn settings_are_checked_and_mirrors_rendered() {
         let rows = mirrors(&source(
-            r#"[registry]
-            mirrors = [{location="docker.io", mirror="m.x/hub"}, {location="quay.io", mirror="q.x", insecure=true},
+            r#"mirrors = [{location="docker.io", mirror="m.x/hub"}, {location="quay.io", mirror="q.x", insecure=true},
                        {location="docker.io", mirror="m2.x"}, {location="docker.io", mirror="m.x/hub"}]"#,
         ))
         .unwrap();
@@ -480,21 +480,20 @@ mod tests {
              \n[[registry]]\nprefix = \"quay.io\"\nlocation = \"quay.io\"\n\
              \n[[registry.mirror]]\nlocation = \"q.x\"\ninsecure = true\n"
         );
-    }
+        for (value, insecure) in [("[]", false), ("0.0", false), ("1", true)] {
+            let toml = format!("mirrors = [{{location='a', mirror='b', insecure={value}}}]");
+            let rows = mirrors(&source(&toml)).unwrap();
+            assert_eq!(rows[0].insecure, insecure, "{value}");
+        }
+        let set = Settings::read(&source("retries = 2\nretry_delay = '2m'")).unwrap();
+        assert_eq!((set.retries, set.delay_seconds()), (2, 120.0));
 
-    #[test]
-    fn unsafe_settings_are_refused_without_echoing_credentials() {
-        let refused = mirrors(&source(
-            r#"registry.mirrors = [{location="docker.io", mirror="u:secret@h"}]"#,
-        ))
-        .unwrap_err()
-        .0;
-        assert!(refused.contains("credentials") && !refused.contains("secret"));
-        assert!(mirrors(&source(
-            r#"registry.mirrors = [{location="docker.io", mirror='h"x'}]"#
-        ))
-        .is_err());
+        let refusal = |toml: &str| {
+            let source = source(toml);
+            mirrors(&source).err().or(Settings::read(&source).err())
+        };
         for bad in [
+            r#"mirrors = [{location="docker.io", mirror='h"x'}]"#,
             "retries = 99",
             "retries = -1",
             "retries = [1]",
@@ -503,18 +502,10 @@ mod tests {
             "auth_file = 'auth.json'",
             "auth_file = '/etc/../root/auth.json'",
         ] {
-            assert!(
-                Settings::read(&source(&format!("[registry]\n{bad}"))).is_err(),
-                "{bad}"
-            );
+            assert!(refusal(bad).is_some(), "{bad}");
         }
-        for (value, insecure) in [("[]", false), ("0.0", false), ("1", true)] {
-            let toml =
-                format!("registry.mirrors = [{{location='a', mirror='b', insecure={value}}}]");
-            assert_eq!(mirrors(&source(&toml)).unwrap()[0].insecure, insecure);
-        }
-        let set = Settings::read(&source("[registry]\nretries = 2\nretry_delay = '2m'")).unwrap();
-        assert_eq!((set.retries, set.delay_seconds()), (2, 120.0));
+        let (why, _) = refusal("mirrors = [{location='docker.io', mirror='u:secret@h'}]").unwrap();
+        assert!(why.contains("credentials") && !why.contains("secret"));
     }
 
     #[test]
@@ -522,7 +513,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
-            for request in server.incoming_requests().take(7) {
+            for request in server.incoming_requests().take(10) {
                 let (status, header) = match request.url() {
                     "/limited" => (429, "Retry-After: 9999"),
                     "/plain" => (403, "X-A: b"),
@@ -537,9 +528,17 @@ mod tests {
         let mut waits = Vec::new();
         let urls = ["/limited", "/plain", "/ok"].map(|path| base.clone() + path);
         let found = probe_urls(&urls, 2, 1.0, |s| waits.push(s)).unwrap();
-        worker.join().unwrap();
         assert_eq!((found.ok, found.attempts), (Some(urls[2].clone()), 7));
         assert_eq!(waits, [60.0, 60.0, 1.0, 2.0]);
+
+        waits.clear();
+        let found = probe_urls(&urls[..1], 2, 1.0, |s| waits.push(s)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            (found.ok, found.rate_limited, found.attempts),
+            (None, true, 3)
+        );
+        assert_eq!(waits, [60.0, 60.0]);
 
         let refused = probe_urls(&["http://u:secret@h/".into()], 2, 1.0, |_| {}).unwrap();
         assert!(refused.ok.is_none() && !refused.error.contains("secret"));
