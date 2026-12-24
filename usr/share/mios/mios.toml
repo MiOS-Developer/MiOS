@@ -15687,7 +15687,7 @@ patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patc
            "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
            "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
            "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch"]
-release_tag = "mios7"
+release_tag = "mios8"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -16560,6 +16560,7 @@ direct_scanout = 1
 kb_layout = "us"
 follow_mouse = 1
 follow_mouse_dwell_ms = 250 # stationary pointer before focus; zero restores immediate hover
+follow_mouse_dwell_deadband_px = 2.0 # logical pixels around a fixed anchor, not accumulated motion
 sensitivity = 0
 [desktop.hyprland.config.input.touchpad]
 natural_scroll = true
