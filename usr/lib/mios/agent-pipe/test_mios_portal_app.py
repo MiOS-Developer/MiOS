@@ -445,6 +445,7 @@ class TestPageScript(unittest.TestCase):
             "ok": {**base, "drawn": True},
             "connecting": {**base},
             "sign-in": {**base, "found": False, "login": True},
+            "prompt": {**base, "found": True, "asks": True, "ms": 10**9},
             "tunnel": {**base, "state": "TUNNEL_ERROR"},
             "nopage": {**base, "loaded": False, "found": False, "ms": 25000},
             "noclient": {**base, "found": False, "ms": 25000},
@@ -459,6 +460,7 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(
             (got["connecting"]["stage"], got["connecting"]["fail"]), ("first-frame", False)
         )
+        self.assertEqual(got["prompt"], {"stage": "prompt", "fail": False, "text": ""})
         want = {
             "sign-in": "sign-in",
             "tunnel": "tunnel",
