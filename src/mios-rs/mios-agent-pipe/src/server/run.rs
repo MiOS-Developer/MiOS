@@ -1882,7 +1882,6 @@ mod tests {
             );
             let helper = json!({"endpoint": url, "model": "worker", "lane": "gpu"});
             app.part::<AgentRegistry>().insert("helper", helper);
-            let paths = Options::of(&app).ends_with_client;
             let ended = Arc::new(AtomicBool::new(false));
             let turn = {
                 let ended = ended.clone();
@@ -1903,7 +1902,7 @@ mod tests {
                 }
             };
             let router = Router::new().route("/v1/chat/completions", post(turn));
-            let running = Running::new(router, |options| options.ends_with_client = paths).await;
+            let running = Running::new(router, |_| {}).await;
             let until = |done: Box<dyn Fn() -> bool>| async move {
                 timeout(Duration::from_secs(10), async {
                     while !done() {

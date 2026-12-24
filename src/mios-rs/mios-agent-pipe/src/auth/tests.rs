@@ -1115,6 +1115,23 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     assert_eq!((again.0, latin1(&again.1["mcp-session-id"])), (200, sealed));
     assert_eq!(again.1["seen-without"], "nothing");
     assert_eq!(ask(Some("s1".into())).await.0, 404);
+    // A websocket is let in from the network but not from the unix socket, unless a person's own Portal vouches for it.
+    for (is_unix_socket, tailnet, status) in
+        [(false, false, 200), (true, false, 403), (true, true, 200)]
+    {
+        let request = axum::http::Request::get("/mcp")
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .extension(Scope {
+                is_unix_socket,
+                tailnet,
+                ..scope.clone()
+            })
+            .body(Body::empty())
+            .unwrap();
+        let answer = guarded.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), status, "{is_unix_socket} {tailnet}");
+    }
 }
 
 /// `_url(text)` as (scheme, netloc, path, query, fragment) and its hostname, from the Python.
