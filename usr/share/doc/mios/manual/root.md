@@ -6874,18 +6874,21 @@ and exits cleanly on non-WSLg substrates (bare-metal / Hyper-V
 
 <!-- mios-src:887ac5d80838 from build-mios.ps1:9515-9521 -->
 
-### WSL2 netavark private bridge egress
+### Disable netavark's firewall management. WSL2's kernel... (historical)
 
-The old WSL2 workaround selected firewall_driver=none when netfilter was
-unavailable. It disables netavark's firewall/NAT management: host HTTPS may
-remain healthy while containers on the private bridge cannot reach Fedora
-repositories. Current build-mios.ps1 selects the nftables driver when the
-kernel supports it. An existing installation may still retain the old setting.
-The Portal producer therefore checks repository metadata from its own private
-network before installing bootstrap packages. An unavailable bridge requires
-an authorized networking repair, not host networking or disabled verification.
+**Superseded historical source comment.** The current behavior is documented in the later harvested section from build-mios.ps1:84638475; the old bridge NAT assumption below is not current operator guidance.
 
-<!-- WSL bridge egress: build-mios.ps1, Configuring podman netavark for WSL2 -->
+Disable netavark's firewall management. WSL2's kernel doesn't ship
+the iptables/nf_tables netfilter modules that netavark expects, so
+even with the iptables BINARY present (whois package above) the
+build container's network setup fails with:
+  "setup network: netavark: Must provide a valid firewall backend"
+The build doesn't need iptables-managed isolation -- it just needs
+outbound network for package pulls. firewall_driver=none tells
+netavark to skip firewall rule installation; the bridge interface
+still works for outbound traffic via WSL2's normal NAT.
+
+<!-- mios-src:087e4a4b72d7 from build-mios.ps1:9539-9547 -->
 
 ### ── MiOS terminal experience seed inside dev VM...
 
@@ -7646,3 +7649,21 @@ Acceptance Criterion: WHEN smoke 2/4 checks systemd THE SYSTEM SHALL only accept
 SSOT: attempts + interval resolve through mios.toml [smoke_tests].
 
 <!-- mios-src:17dea9d9a959 from build-mios.ps1:4015-4020 -->
+
+### firewall_driver = "none" left every bridged container on...
+
+firewall_driver = "none" left every bridged container on MiOS-DEV without
+internet (podman never added its masquerade rule), so the Portal builder's
+package step hung. Current WSL2 kernels carry nf_tables (measured on
+6.18.58.1-microsoft-standard-WSL2 with netavark 2.1.0: nftables gives
+bridged containers internet; netavark 2.x no longer offers iptables), so the
+drop-in picks nftables whenever `nft list tables` works and keeps "none"
+only on a kernel without it. With firewalld active, podman0 joins the
+trusted zone, as netavark does on stock Fedora, so firewalld's forward
+chain does not reject container traffic.
+Existing WSL2 installations may retain firewall_driver = "none". The
+Portal producer validates configured repositories inside its isolated
+network; repair approved bridge egress before retrying, not by sharing
+host networking or changing repository verification.
+
+<!-- mios-src:230fd118f482 from build-mios.ps1:8463-8475 -->
