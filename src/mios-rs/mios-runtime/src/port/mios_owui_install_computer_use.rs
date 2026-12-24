@@ -1,11 +1,12 @@
 // AI-hint: Registers the computer-use tool in the web UI's database and attaches it to the MiOS model rows; a current install is left alone.
 // AI-related: usr/share/mios/openwebui/tools/mios_computer_use.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-db
+use super::mios_owui_install_tools::{admin, json_rows, sql_text as text};
 use crate::{
-    shared::mios_agent_helpers::admin_user_id,
-    support::{run, Json, Outcome},
+    shared::sqlite::{first, Sqlite},
+    support::{Json, Outcome},
 };
 use mios_resolver::runtime;
-use std::{collections::HashMap, fmt::Write as _, fs, io::Write as _, path::Path};
+use std::{collections::HashMap, fs, io::Write as _, path::Path, time::Duration};
 
 pub const TOOLS: &[crate::Tool] = &[("mios-owui-install-computer-use", main)];
 
@@ -15,13 +16,6 @@ const ID: &str = "mios_computer_use";
 const NAME: &str = "MiOS Computer Use";
 const META: &str = r#"{"description": "MiOS computer-use (desktop control + vision grounding + doc-gen) as native tool_calls.", "manifest": {"title": "MiOS Computer Use", "author": "MiOS", "version": "0.1.0"}}"#;
 const NOW: &str = "CAST(strftime('%s','now') AS INTEGER)";
-
-/// Runs one statement per input line, as the sqlite3 shell does, where the host has no such shell.
-const PYTHON_SHELL: &str = r#"import sqlite3, sys
-c = sqlite3.connect(sys.argv[1], isolation_level=None)
-for line in sys.stdin:
-    for row in c.execute(line):
-        print("" if row[0] is None else row[0])"#;
 
 /// One entry per method of the Tools class in SOURCE. The web UI fails a whole chat on an entry
 /// without `parameters`.
@@ -91,10 +85,16 @@ fn main(_: &[String]) -> i32 {
             return 0;
         }
     }
+    // Queries go through `write` too: `read` cannot undo what a web UI that died in a write left behind.
+    let db = Sqlite {
+        path: Path::new(DB),
+        wait: Duration::from_secs(5),
+        limit: None,
+    };
     let done = fs::read_to_string(SOURCE)
         .map_err(Into::into)
         .and_then(|content| {
-            install(&through_any_client, &content, || {
+            install(&db, &content, || {
                 targets(|name| Ok(runtime::require(name)?))
             })
         });
@@ -138,71 +138,13 @@ fn unique<T: PartialEq>(rows: Vec<T>) -> Vec<T> {
     kept
 }
 
-/// Runs a script of one statement per line and returns the first column of each row.
-type Sql<'a> = &'a dyn Fn(&str) -> Outcome<Vec<String>>;
-
-fn through_any_client(script: &str) -> Outcome<Vec<String>> {
-    let shell = [
-        "sqlite3",
-        "-batch",
-        "-bail",
-        "-init",
-        "/dev/null",
-        "-cmd",
-        ".timeout 5000",
-        DB,
-    ];
-    let python = ["python3", "-c", PYTHON_SHELL, DB];
-    let container = [
-        "podman",
-        "exec",
-        "-i",
-        "mios-open-webui",
-        "python3",
-        "-c",
-        PYTHON_SHELL,
-        "/app/backend/data/webui.db",
-    ];
-    query(&shell, script)
-        .or_else(|| query(&python, script))
-        .or_else(|| query(&container, script))
-        .unwrap_or_else(|| Err("none of sqlite3, python3 and podman is installed".into()))
-}
-
-/// None when the program is not installed.
-fn query(argv: &[&str], script: &str) -> Option<Outcome<Vec<String>>> {
-    let done = match run(argv, Some(script.as_bytes()), None) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(Err(error.into())),
-        Ok(done) => done,
-    };
-    Some(if done.code == 0 {
-        String::from_utf8(done.stdout)
-            .map(|out| out.lines().map(String::from).collect())
-            .map_err(Into::into)
-    } else {
-        let error = String::from_utf8_lossy(&done.stderr);
-        let last = error.trim().lines().last().unwrap_or("no message");
-        Err(format!("database: {last}").into())
-    })
-}
-
-/// A text value for SQL. Hex keeps any content inside its one line and its own literal.
-fn text(value: &str) -> String {
-    let mut out = String::from("CAST(X'");
-    for byte in value.bytes() {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out + "' AS TEXT)"
-}
-
 /// Make every change in one transaction and return what to report.
 fn install(
-    sql: Sql,
+    db: &Sqlite,
     content: &str,
     targets: impl FnOnce() -> Outcome<Vec<String>>,
 ) -> Outcome<Vec<String>> {
-    let columns = sql("SELECT name FROM pragma_table_info('tool');\n")?;
+    let columns = first(&db.write("SELECT name FROM pragma_table_info('tool')")?);
     if !["content", "specs"]
         .iter()
         .all(|need| columns.iter().any(|column| column == need))
@@ -212,14 +154,15 @@ fn install(
     let (mut changes, mut report) = (String::new(), Vec::new());
     let targets = targets()?;
     let wanted: Vec<_> = targets.iter().map(|id| text(id)).collect();
-    let mut models = HashMap::new();
-    for row in sql(&format!(
-        "SELECT json_array(id, coalesce(meta,''), coalesce(json_valid(meta),0)) FROM model WHERE id IN ({});\n",
-        wanted.join(",")
-    ))? {
-        let (id, meta, valid): (String, String, u8) = serde_json::from_str(&row)?;
-        models.insert(id, (meta, valid == 1));
-    }
+    let rows: Vec<(String, String, u8)> = json_rows(
+        db,
+        "id, coalesce(meta,''), coalesce(json_valid(meta),0)",
+        &format!("model WHERE id IN ({})", wanted.join(",")),
+    )?;
+    let models: HashMap<_, _> = rows
+        .into_iter()
+        .map(|(id, meta, valid)| (id, (meta, valid == 1)))
+        .collect();
     for id in &targets {
         let Some((meta, valid)) = models.get(id) else {
             continue;
@@ -241,21 +184,19 @@ fn install(
         content.chars().count(),
     );
     let (id, source, specs_sql, meta) = (text(ID), text(content), text(&specs), text(META));
-    let installed = sql(&format!(
-        "SELECT json_array(coalesce(content,''), coalesce(specs,'')) FROM tool WHERE id={id};\n"
-    ))?;
-    if let Some(row) = installed.first() {
-        let (old_content, old_specs): (String, String) = serde_json::from_str(row)?;
-        if old_content == content && old_specs == specs {
+    let installed: Vec<(String, String, String)> = json_rows(
+        db,
+        "id, coalesce(content,''), coalesce(specs,'')",
+        &format!("tool WHERE id={id}"),
+    )?;
+    if let Some((_, old_content, old_specs)) = installed.first() {
+        if *old_content == content && *old_specs == specs {
             report.push(format!("{ID} already current ({size} chars) -- no change"));
         } else {
             changes += &format!("UPDATE tool SET content={source}, specs={specs_sql}, meta={meta}, updated_at={NOW} WHERE id={id};\n");
             report.push(format!("updated {ID} ({size} chars)"));
         }
-    } else if let Some(user) =
-        admin_user_id(|query| Ok(sql(&format!("{query};\n"))?.into_iter().next()))?
-            .filter(|user| !user.is_empty())
-    {
+    } else if let Some(user) = admin(db)? {
         changes += &format!(
             "INSERT INTO tool (id, user_id, name, content, specs, meta, created_at, updated_at) VALUES ({id}, {}, {}, {source}, {specs_sql}, {meta}, {NOW}, {NOW});\n",
             text(&user),
@@ -269,7 +210,7 @@ fn install(
         report.push("no admin user found yet -- run mios-owui-bootstrap-admin first".into());
     }
     if !changes.is_empty() {
-        sql(&format!("BEGIN IMMEDIATE;\n{changes}COMMIT;\n"))?;
+        db.write(&format!("BEGIN IMMEDIATE;\n{changes}COMMIT;"))?;
     }
     Ok(report)
 }
@@ -317,21 +258,36 @@ fn attached(meta: &str, valid: bool) -> Outcome<Option<String>> {
 mod tests {
     use super::*;
 
+    fn at(path: &Path) -> Sqlite<'_> {
+        Sqlite {
+            path,
+            wait: Duration::from_millis(100),
+            limit: None,
+        }
+    }
+
+    /// The first column of every row, making the database when there is none.
+    fn ran(path: &Path, script: &str) -> Outcome<Vec<String>> {
+        Ok(first(&at(path).create(script)?))
+    }
+
     const TABLES: &str = "DROP TABLE tool;
 CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
 CREATE TABLE model (id TEXT, meta JSON, updated_at INTEGER);
 CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, meta JSON, created_at INTEGER, updated_at INTEGER);
 ";
 
+    /// `TABLES` for a new file.
+    const NEW: &str = TABLES.split_at("DROP TABLE tool;\n".len()).1;
+
     #[test]
     fn the_tool_installs_once_then_updates_and_a_refusal_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webui.db");
-        let argv = ["python3", "-c", PYTHON_SHELL, path.to_str().unwrap()];
-        let sql = |script: &str| query(&argv, script).unwrap();
+        let sql = |script: &str| ran(&path, script);
         let put = |content: &str| {
             let ids = ["mios-ai", "it's", "absent"].map(String::from);
-            install(&sql, content, || Ok(ids.into()))
+            install(&at(&path), content, || Ok(ids.into()))
         };
 
         sql("CREATE TABLE tool (id TEXT);\n").unwrap();
@@ -391,7 +347,6 @@ CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, m
             sql("SELECT json_array(user_id,name,content,json_array_length(specs),updated_at>1) FROM tool;\n").unwrap(),
             [r#"["0123456789","MiOS Computer Use","v2",10,1]"#]
         );
-        assert!(query(&["mios-no-such-program"], "").is_none());
     }
 
     /// The checksum of what the Python stored: another text would rewrite every current install.
@@ -407,13 +362,16 @@ CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, m
         assert_eq!(Json::parse(META).unwrap().dumps(false, true), META);
     }
 
-    fn with_database(tables: &str, check: impl FnOnce(Sql)) {
+    fn with_database(tables: &str, check: impl FnOnce(&Sqlite)) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webui.db");
-        let argv = ["python3", "-c", PYTHON_SHELL, path.to_str().unwrap()];
-        let sql = |script: &str| query(&argv, script).unwrap();
+        let sql = |script: &str| ran(&path, script);
         sql(tables).unwrap();
-        check(&sql);
+        check(&at(&path));
+    }
+
+    fn ids() -> Outcome<Vec<String>> {
+        Ok(["mios-ai", "it's", "absent"].map(String::from).into())
     }
 
     #[test]
@@ -438,7 +396,8 @@ CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, m
         assert_eq!(configured().unwrap(), known);
         assert_eq!(targets(|_| Ok("mios-agent".into())).unwrap(), known[2..]);
         assert!(targets(|name| Err(name.into())).is_err());
-        with_database(&TABLES["DROP TABLE tool;\n".len()..], |sql| {
+        with_database(NEW, |db| {
+            let sql = |script: &str| ran(db.path, script);
             let meta = |tools| {
                 format!(
                     r#"{{"custom": 42, "knowledge": [{{"id": "private-collection"}}], "toolIds": [{tools}]}}"#
@@ -447,7 +406,7 @@ CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, m
             let old = meta(r#""custom-tool""#);
             sql(&format!("ALTER TABLE model ADD COLUMN params;\nINSERT INTO model VALUES ('mios-ai','{old}',1,'p'), ('MiOS AI','{old}',1,'p'), ('unrelated','{old}',1,'p');\n")).unwrap();
             for _ in 0..2 {
-                install(sql, "v1", configured).unwrap();
+                install(db, "v1", configured).unwrap();
             }
             let new = meta(r#""custom-tool", "mios_computer_use""#);
             assert_eq!(
@@ -456,6 +415,73 @@ CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, m
             );
             let params = sql("SELECT params FROM model;\n").unwrap();
             assert_eq!(params, ["p", "p", "p"]);
+        });
+    }
+
+    #[test]
+    fn a_row_that_is_not_utf_8_is_refused() {
+        with_database(NEW, |db| {
+            db.write("INSERT INTO model VALUES ('mios-ai',CAST(X'7b2261223a22ff227d' AS TEXT),1);")
+                .unwrap();
+            let error = install(db, "v1", ids).unwrap_err().to_string();
+            assert_eq!(error, r#"row "mios-ai" is not UTF-8"#);
+            let kept = db.write("SELECT hex(meta) FROM model;").unwrap();
+            assert_eq!(first(&kept), ["7B2261223A22FF227D"]);
+            db.write("DELETE FROM model; INSERT INTO tool(id, content) VALUES ('mios_computer_use',CAST(X'41ff' AS TEXT));")
+                .unwrap();
+            let error = install(db, "v1", ids).unwrap_err().to_string();
+            assert_eq!(error, r#"row "mios_computer_use" is not UTF-8"#);
+            let kept = db.write("SELECT hex(content) FROM tool;").unwrap();
+            assert_eq!(first(&kept), ["41FF"]);
+        });
+    }
+
+    #[test]
+    fn a_real_replacement_character_a_nul_and_an_odd_admin_id_are_no_obstacle() {
+        with_database(&NEW.replace("user (id TEXT", "user (id"), |db| {
+            db.write("INSERT INTO user VALUES (5e20,'admin',1); INSERT INTO model VALUES ('mios-ai','{\"a\": \"\u{fffd}\\\\\u{fffd}\"}',1), ('it''s','{\"a\": \"\u{fffd}\", \"toolIds\": [\"mios_computer_use\"]}',1);")
+                .unwrap();
+            let source = "x = \"a\0b\u{fffd}\"";
+            assert_eq!(
+                install(db, source, ids).unwrap(),
+                [
+                    "attached mios_computer_use to model row 'mios-ai'",
+                    "created mios_computer_use (10 chars, attributed to admin 5.0e+20...)"
+                ]
+            );
+            assert_eq!(
+                first(&db.write("SELECT meta FROM model; SELECT user_id FROM tool; SELECT hex(content) FROM tool;").unwrap()),
+                [
+                    r#"{"a": "\ufffd\\\ufffd", "toolIds": ["mios_computer_use"]}"#,
+                    "{\"a\": \"\u{fffd}\", \"toolIds\": [\"mios_computer_use\"]}",
+                    "5.0e+20",
+                    "78203D2022610062EFBFBD22"
+                ]
+            );
+            assert_eq!(
+                install(db, source, ids).unwrap(),
+                ["mios_computer_use already current (10 chars) -- no change"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_busy_or_damaged_database_stops_it() {
+        with_database(NEW, |db| {
+            db.write("PRAGMA journal_mode=WAL; INSERT INTO user VALUES ('a','admin',1);")
+                .unwrap();
+            let web_ui = rusqlite::Connection::open(db.path).unwrap();
+            web_ui
+                .execute_batch("BEGIN IMMEDIATE; INSERT INTO model VALUES ('mios-ai','{}',1);")
+                .unwrap();
+            let error = install(db, "v1", ids).unwrap_err().to_string();
+            assert_eq!(error, "database is locked");
+            web_ui.execute_batch("COMMIT;").unwrap();
+            assert_eq!(install(db, "v1", ids).unwrap().len(), 2);
+            drop(web_ui);
+            fs::write(db.path, "no database at all, only text").unwrap();
+            let error = install(db, "v1", ids).unwrap_err().to_string();
+            assert_eq!(error, "file is not a database");
         });
     }
 }

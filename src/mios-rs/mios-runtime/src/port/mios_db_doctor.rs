@@ -1,13 +1,16 @@
 // AI-hint: Checks SQLite files and the PostgreSQL cluster for corruption and repairs them, reindexing before any page-level recovery.
 // AI-related: usr/lib/greenboot/check/wanted.d/55-mios-db-check.sh, src/mios-rs/mios-runtime/src/support.rs
-use crate::support::{float_repr, quiet_pipe, run, Finished, Json, Outcome};
+use crate::{
+    shared::sqlite::{first, Sqlite},
+    support::{float_repr, quiet_pipe, run, Finished, Json, Outcome},
+};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     io::{ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
-    process::{Command, Output, Stdio},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const TOOLS: &[crate::Tool] = &[("mios-db-doctor.py", main)];
@@ -15,18 +18,6 @@ pub const TOOLS: &[crate::Tool] = &[("mios-db-doctor.py", main)];
 const HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// Read in place of the user's sqliterc, whose output would make a sound database look corrupt.
 const NO_RC: &str = "/dev/null";
-/// Python's sqlite3 module stands in on an image without the sqlite3 command: PATH MODE WAIT SQL.
-const SQLITE_MODULE: &str = r#"
-import json, os, sqlite3, sys, urllib.parse
-path, mode, wait, sql = sys.argv[1:]
-try:
-    if mode == "ro":
-        path = "file:" + urllib.parse.quote(os.fsencode(path)) + "?mode=ro"
-    rows = sqlite3.connect(path, timeout=int(wait) / 1000, uri=mode == "ro").execute(sql).fetchall()
-except sqlite3.Error as why:
-    sys.exit(str(why))
-print(json.dumps([{"row": row[0]} for row in rows]))
-"#;
 const USAGE: &str = "usage: mios-db-doctor.py [-h] [--check] [--repair]
                          [--db-type {sqlite,postgres,all}]
                          [--sqlite-path [SQLITE_PATH ...]]
@@ -235,10 +226,6 @@ impl Doctor {
         let mut stores = Vec::new();
         if self.db_type != "postgres" {
             let found = self.find_sqlite();
-            // Without its tool a sound database must not be reported, or repaired, as corrupt.
-            if !found.is_empty() && !self.mock {
-                sqlite(Path::new(":memory:"), false, "SELECT 1;")?;
-            }
             for path in &found {
                 stores.push(Json::Dict(if self.repair {
                     self.repair_sqlite(path)?
@@ -476,16 +463,7 @@ impl Doctor {
 
 /// None when PATH has no such program.
 fn tool(argv: &[&str]) -> Outcome<Option<Finished>> {
-    installed(run(argv, None, None))
-}
-
-/// As `tool`, for arguments that may hold a file name that is not UTF-8.
-fn output(program: &str, args: &[&OsStr]) -> Outcome<Option<Output>> {
-    installed(Command::new(program).args(args).output())
-}
-
-fn installed<T>(done: std::io::Result<T>) -> Outcome<Option<T>> {
-    match done {
+    match run(argv, None, None) {
         Ok(done) => Ok(Some(done)),
         Err(why)
             if matches!(
@@ -499,40 +477,18 @@ fn installed<T>(done: std::io::Result<T>) -> Outcome<Option<T>> {
     }
 }
 
-/// The first column of every row `sql` returns.
+/// The text in the first column of every row `sql` returns.
 fn sqlite(path: &Path, read_only: bool, sql: &str) -> Outcome<Vec<String>> {
-    let (flag, mode, wait) = if read_only {
-        ("-readonly", "ro", "5000")
+    let db = Sqlite {
+        path,
+        wait: Duration::from_secs(if read_only { 5 } else { 10 }),
+        limit: None,
+    };
+    Ok(first(&if read_only {
+        db.read(sql)
     } else {
-        ("-batch", "rw", "10000")
-    };
-    let timeout = format!(".timeout {wait}");
-    let path = path.as_os_str();
-    let command = ["-init", NO_RC, "-batch", flag, "-json", "-cmd", &timeout].map(OsStr::new);
-    let module = ["-I", "-c", SQLITE_MODULE].map(OsStr::new);
-    let rest = [path, mode.as_ref(), wait.as_ref(), sql.as_ref()];
-    let done = match output("sqlite3", &[&command[..], &[path, sql.as_ref()]].concat())? {
-        Some(done) => done,
-        None => output("python3", &[&module[..], &rest].concat())?
-            .ok_or("neither sqlite3 nor python3 found on PATH")?,
-    };
-    if !done.status.success() {
-        return Err(text(&done.stderr).into());
-    }
-    let shown = text(&done.stdout);
-    if shown.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Json::List(rows) = Json::parse(&shown)? else {
-        return Err("sqlite3 did not print a list of rows".into());
-    };
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| match row {
-            Json::Dict(cells) => cells.into_iter().next()?.1.as_str().map(str::to_owned),
-            _ => None,
-        })
-        .collect())
+        db.write(sql)
+    }?))
 }
 
 /// Rebuild what can be read of `backup` and move it over `path`; false when nothing was recovered.
@@ -672,7 +628,7 @@ fn summary(report: &Json) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     fn doctor(line: &str) -> Result<Option<Doctor>, String> {
         let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
@@ -789,17 +745,14 @@ mod tests {
         assert_eq!(shown(&row, "quick_check"), Some("unknown"));
         assert_eq!(shown(&row, "integrity_check"), Some("error"));
 
-        // The rest needs one of the two readers, whichever is installed.
-        if sqlite(Path::new(":memory:"), false, "SELECT 1;").is_err() {
-            return;
-        }
         let sound = root.join("sound");
         fs::create_dir(&sound).unwrap();
         let mut given = asked("--db-type sqlite --repair");
         given.sqlite_paths = vec![sound.to_str().unwrap().into()];
         for name in [&b"a b%41?#.db"[..], b"\xff.db"] {
             let path = sound.join(OsStr::from_bytes(name));
-            sqlite(&path, false, "CREATE TABLE t(a);").unwrap();
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE t(a);").unwrap();
             assert!(given.find_sqlite().contains(&path), "{path:?}");
             assert!(given.diagnose().unwrap().1, "{path:?}");
             assert!(
@@ -807,5 +760,26 @@ mod tests {
                 "{path:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_index_that_lost_a_row_is_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t(a); INSERT INTO t VALUES(1),(2); CREATE INDEX i ON t(a); PRAGMA writable_schema=ON;
+             UPDATE sqlite_schema SET sql='CREATE INDEX i ON t(a) WHERE a>1' WHERE name='i';",
+        )
+        .unwrap();
+        drop(db);
+        let doctor = asked("");
+        assert!(!healthy(&Json::Dict(doctor.check_sqlite(&path))));
+        let row = Json::Dict(doctor.repair_sqlite(&path).unwrap());
+        assert_eq!(
+            row.get("action").and_then(Json::as_str),
+            Some("reindex_and_vacuum")
+        );
+        assert!(healthy(&Json::Dict(doctor.check_sqlite(&path))));
     }
 }

@@ -368,17 +368,24 @@ class TestDesignReference(unittest.TestCase):
 
     def test_a_machines_own_settings_never_reach_the_page(self):
         with tempfile.TemporaryDirectory() as t:
-            host = Path(t) / "mios.toml"
-            host.write_text('[theme.shell]\nedge_margin_px = 4321\n[theme.terminal]\nown_machine = "private-name"\n')
-            code = ("import importlib.machinery as m, importlib.util as u, sys; l = m.SourceFileLoader('r', sys.argv[1]); "
-                    "r = u.module_from_spec(u.spec_from_loader('r', l)); l.exec_module(r); "
-                    "merged = r.mios_toml.load_merged(r.mios_toml.layer_paths()); assert merged['theme']['shell']['edge_margin_px'] == 4321; "
-                    "print(r._render_text('@MIOS:json.theme.shell@ @MIOS:json.theme.terminal@', {}, merged, 'js'))")
-            out = subprocess.run([sys.executable, "-c", code, str(TREE / "usr/libexec/mios/mios-dotfiles-render")], text=True, capture_output=True,
-                                 env={**os.environ, "MIOS_THEME_ROOT": str(TREE), "MIOS_HOST_TOML": str(host)})
+            root, host = Path(t), Path(t) / "mios.toml"
+            host.write_text('[theme.shell]\nedge_margin_px = 4321\n[theme.terminal]\nown_machine = "private-name"\n'
+                            '[dotfiles.registry.probe]\ntemplate = "probe.tmpl"\ntarget = "probe.js"\nliterals = "js"\n')
+            (root / "probe.tmpl").write_text("@MIOS:theme.shell.edge_margin_px@ @MIOS:theme.terminal.own_machine@\n"
+                                             "@MIOS:json.theme.shell@\n@MIOS:json.theme.terminal@\n")
+            out = subprocess.run([str(TREE / "tools/lib/miosd.sh"), "mios-dotfiles-render", "render", "probe"], text=True, capture_output=True,
+                                 env={**os.environ, "MIOS_THEME_ROOT": t, "MIOS_TOML_ROOT": str(TREE), "MIOS_HOST_TOML": str(host)})
+            if out.returncode == 127:
+                self.skipTest(out.stderr.strip())
             self.assertEqual(out.returncode, 0, out.stderr[-400:])
-            self.assertNotIn("4321", out.stdout)
-            self.assertNotIn("private-name", out.stdout)
+            merged, shell, terminal = (root / "probe.js").read_text().splitlines()
+            self.assertIn("4321", merged, "the tool did not read this machine's settings")
+            self.assertIn("private-name", merged, "the tool did not read this machine's settings")
+            self.assertIn("edge_margin_px", json.loads(shell))
+            self.assertTrue(json.loads(terminal))
+            for shown in (shell, terminal, out.stdout):
+                self.assertNotIn("4321", shown)
+                self.assertNotIn("private-name", shown)
 
     def test_the_page_loads_nothing_from_outside(self):
         page = (TREE / "usr/share/doc/mios/reference/mios-design.html").read_text()

@@ -169,7 +169,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     MIOS_THEME_ROOT=/ctx MIOS_TOML_ROOT=/ctx MIOS_TOML=/ctx/usr/share/mios/mios.toml \
         MIOS_VENDOR_TOML=/ctx/usr/share/mios/mios.toml \
         MIOS_HOST_TOML=/nonexistent MIOS_USER_TOML=/nonexistent \
-        python3 -I /ctx/usr/libexec/mios/mios-portal-tree verify-image-context \
+        /usr/bin/miosd run mios-portal-tree verify-image-context \
             --phase-list "$_portal_plan" --run /ctx/artifacts/portal; \
     rm -f "$_portal_plan"; \
     bash /tmp/build/automation/55-native-build.sh --toolchain; \

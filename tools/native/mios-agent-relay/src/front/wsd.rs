@@ -10,7 +10,7 @@ use super::{
     panes::Desktop,
 };
 use crate::{arr, obj};
-use mios_runtime::support::Json;
+use mios_runtime::{shared::sqlite::Sqlite, support::Json};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +19,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+        unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::{Component, Path, PathBuf},
     process::Command,
@@ -28,6 +28,8 @@ use std::{
 };
 
 const NAME: &str = "mios-workspace-dispatch";
+/// How long a pass waits for a client that writes its queue.
+const QUEUE_WAIT: Duration = Duration::from_millis(100);
 const CLIENTS: &str = "/usr/lib/mios/agent-cli";
 const HEAD_TITLE: &str = "MiOS Head · Orchestrator";
 const REFILL_WAKE: &str =
@@ -2350,291 +2352,26 @@ fn queued_in(home: &Path, thread: &str, stale_before: Option<i64>) -> Res<bool> 
         if !node.is_file() || node.uid() != uid() {
             continue;
         }
-        let Ok(stamps) = Queue::open(&path).and_then(|q| q.stamps(thread, stale_before.is_some()))
-        else {
+        let sought = match stale_before {
+            None => "count(*)",
+            Some(_) => "max(updated_at_ms)",
+        };
+        let owner = thread.replace('\'', "''");
+        let sql = format!("SELECT {sought} AS n FROM queued_items WHERE thread_id = '{owner}';");
+        let queue = Sqlite {
+            path: &path,
+            wait: QUEUE_WAIT,
+            limit: None,
+        };
+        let Ok(rows) = queue.read(&sql) else {
             continue;
         };
-        return Ok(match stale_before {
-            None => !stamps.is_empty(),
-            Some(limit) => {
-                let plain = stamps
-                    .iter()
-                    .all(|s| matches!(s, Json::Int(_) | Json::Null));
-                let newest = stamps.iter().filter_map(|s| match s {
-                    Json::Int(stamp) => Some(*stamp),
-                    _ => None,
-                });
-                newest
-                    .max()
-                    .is_some_and(|at| plain && 0 < at && at <= limit * 1000)
-            }
+        return Ok(match rows.first().and_then(|row| row.get("n")) {
+            Some(Json::Int(n)) => *n > 0 && stale_before.is_none_or(|limit| *n <= limit * 1000),
+            _ => false,
         });
     }
     Ok(false)
-}
-
-/// A read-only look at the client's queue database; it takes no lock and writes nothing. A page
-/// caught mid-write reads as an unknown format.
-struct Queue {
-    file: File,
-    page: usize,
-    usable: usize,
-    /// Pages whose newest committed copy is still in the write-ahead log.
-    log: Option<(File, HashMap<u32, u64>)>,
-}
-fn be32(bytes: &[u8], at: usize) -> Res<u32> {
-    let word = bytes.get(at..at + 4).ok_or(UNKNOWN)?;
-    Ok(word.iter().fold(0, |sum, b| sum << 8 | u32::from(*b)))
-}
-fn be16(bytes: &[u8], at: usize) -> Res<usize> {
-    let word = bytes.get(at..at + 2).ok_or(UNKNOWN)?;
-    Ok(usize::from(word[0]) << 8 | usize::from(word[1]))
-}
-fn varint(bytes: &[u8], at: &mut usize) -> Res<u64> {
-    let mut value = 0;
-    for turn in 0..9 {
-        let byte = *bytes.get(*at).ok_or(UNKNOWN)?;
-        *at += 1;
-        if turn == 8 {
-            return Ok(value << 8 | u64::from(byte));
-        }
-        value = value << 7 | u64::from(byte & 127);
-        if byte < 128 {
-            break;
-        }
-    }
-    Ok(value)
-}
-const UNKNOWN: &str = "unknown queue format";
-/// Bounds for a damaged file; a real queue is far smaller.
-const QUEUE_PAGES: usize = 1 << 16;
-const QUEUE_RECORD: usize = 1 << 26;
-/// The value in column WANTED of a record; bytes read as an empty list, a column added later as null.
-fn column(record: &[u8], wanted: usize) -> Res<Json> {
-    let mut at = 0;
-    let header = varint(record, &mut at)? as usize;
-    let (mut body, mut index) = (header, 0);
-    while at < header {
-        let kind = varint(record, &mut at)?;
-        let size = match kind {
-            0 | 8 | 9 => 0,
-            1..=4 => kind as usize,
-            5 => 6,
-            6 | 7 => 8,
-            _ => usize::try_from((kind - 12.min(kind)) / 2).unwrap_or(usize::MAX),
-        };
-        let end = body.checked_add(size).ok_or(UNKNOWN)?;
-        if index == wanted {
-            let bytes = record.get(body..end).ok_or(UNKNOWN)?;
-            let whole = || {
-                let sign = if bytes[0] > 127 { -1 } else { 0 };
-                bytes.iter().fold(sign, |sum, b| sum << 8 | i64::from(*b))
-            };
-            return Ok(match kind {
-                0 => Json::Null,
-                1..=6 => Json::Int(whole()),
-                7 => Json::Float(f64::from_bits(whole() as u64)),
-                8 | 9 => Json::Int(kind as i64 - 8),
-                _ if kind % 2 == 1 => Json::Str(text(bytes)),
-                _ => arr![],
-            });
-        }
-        (body, index) = (end, index + 1);
-    }
-    Ok(Json::Null)
-}
-/// The position of NAME among the columns a CREATE TABLE statement declares.
-fn column_index(sql: &str, name: &str) -> Option<usize> {
-    let comment = Regex::new(r"(?s)--[^\n]*|/\*.*?\*/").ok()?;
-    let bare = comment.replace_all(sql, " ");
-    let (mut depth, mut quoted) = (0, false);
-    let body = bare.split_once('(')?.1;
-    let mut parts = body.split(|c| {
-        match c {
-            '\'' => quoted = !quoted,
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => depth -= 1,
-            _ => {}
-        }
-        c == ',' && !quoted && depth == 0
-    });
-    parts.position(|part| {
-        let first = part.split_whitespace().next().unwrap_or_default();
-        first
-            .trim_matches(['"', '`', '[', ']'])
-            .eq_ignore_ascii_case(name)
-    })
-}
-impl Queue {
-    fn open(path: &Path) -> Res<Queue> {
-        let file = File::open(path)?;
-        let mut head = [0; 100];
-        file.read_exact_at(&mut head, 0)?;
-        let page = match be16(&head, 16)? {
-            1 => 65536,
-            size => size,
-        };
-        if !head.starts_with(b"SQLite format 3\0")
-            || !page.is_power_of_two()
-            || page < 512
-            || be32(&head, 56)? > 1
-        {
-            return fail(UNKNOWN);
-        }
-        let beside = |end: &str| {
-            let mut name = path.as_os_str().to_owned();
-            name.push(end);
-            File::open(name).ok()
-        };
-        let mut magic = [0; 8];
-        let mut log = None;
-        if head[19] == 2 {
-            log = beside("-wal").map(|wal| {
-                let pages = committed(&wal, page as u64).unwrap_or_default();
-                (wal, pages)
-            });
-        } else if beside("-journal").is_some_and(|j| j.read_exact_at(&mut magic, 0).is_ok())
-            && magic == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
-        {
-            return fail("a queue write is in progress");
-        }
-        Ok(Queue {
-            file,
-            page,
-            usable: page - usize::from(head[20]),
-            log,
-        })
-    }
-    fn page(&self, number: u32) -> Res<Vec<u8>> {
-        let mut bytes = vec![0; self.page];
-        match self
-            .log
-            .as_ref()
-            .and_then(|(w, pages)| Some((w, pages.get(&number)?)))
-        {
-            Some((wal, at)) => wal.read_exact_at(&mut bytes, *at)?,
-            None => {
-                let before = number.checked_sub(1).ok_or(UNKNOWN)?;
-                self.file
-                    .read_exact_at(&mut bytes, u64::from(before) * self.page as u64)?;
-            }
-        }
-        Ok(bytes)
-    }
-    /// Calls `each` with every record of the table whose tree starts at ROOT.
-    fn records(&self, root: u32, mut each: impl FnMut(&[u8]) -> Res<()>) -> Res<()> {
-        let (mut open, mut read) = (vec![root], 0);
-        while let Some(number) = open.pop() {
-            read += 1;
-            if read > QUEUE_PAGES {
-                return fail(UNKNOWN);
-            }
-            let page = self.page(number)?;
-            let top = if number == 1 { 100 } else { 0 };
-            let cells = be16(&page, top + 3)?;
-            let leaf = match page[top] {
-                13 => true,
-                5 => false,
-                _ => return fail(UNKNOWN),
-            };
-            for cell in 0..cells {
-                let mut at = be16(&page, top + if leaf { 8 } else { 12 } + 2 * cell)?;
-                if leaf {
-                    let size = varint(&page, &mut at)? as usize;
-                    varint(&page, &mut at)?;
-                    each(&self.payload(&page, at, size)?)?;
-                } else {
-                    open.push(be32(&page, at)?);
-                }
-            }
-            if !leaf {
-                open.push(be32(&page, top + 8)?);
-            }
-        }
-        Ok(())
-    }
-    fn payload(&self, page: &[u8], at: usize, size: usize) -> Res<Vec<u8>> {
-        if size > QUEUE_RECORD {
-            return fail(UNKNOWN);
-        }
-        let most = self.usable - 35;
-        let mut local = size;
-        if size > most {
-            let least = (self.usable - 12) * 32 / 255 - 23;
-            local = least + (size - least) % (self.usable - 4);
-            if local > most {
-                local = least;
-            }
-        }
-        let mut bytes = page.get(at..at + local).ok_or(UNKNOWN)?.to_vec();
-        let mut next = if size > local {
-            be32(page, at + local)?
-        } else {
-            0
-        };
-        while bytes.len() < size {
-            let more = self.page(next)?;
-            let take = (size - bytes.len()).min(self.usable - 4);
-            bytes.extend_from_slice(&more[4..4 + take]);
-            next = be32(&more, 0)?;
-        }
-        Ok(bytes)
-    }
-    /// `updated_at_ms` of each item queued for THREAD; null when it is not asked for.
-    fn stamps(&self, thread: &str, stamped: bool) -> Res<Vec<Json>> {
-        let mut table = None;
-        self.records(1, |row| {
-            if column(row, 0)?.as_str() == Some("table")
-                && column(row, 1)?.as_str() == Some("queued_items")
-            {
-                table = Some((column(row, 3)?, column(row, 4)?));
-            }
-            Ok(())
-        })?;
-        let Some((Json::Int(root), Json::Str(sql))) = table else {
-            return fail(UNKNOWN);
-        };
-        let owner = column_index(&sql, "thread_id").ok_or(UNKNOWN)?;
-        let stamp = column_index(&sql, "updated_at_ms");
-        if stamped && stamp.is_none() {
-            return fail(UNKNOWN);
-        }
-        let mut found = Vec::new();
-        self.records(u32::try_from(root).map_err(|_| UNKNOWN)?, |row| {
-            if column(row, owner)?.as_str() == Some(thread) {
-                found.push(match stamp {
-                    Some(at) => column(row, at)?,
-                    None => Json::Null,
-                });
-            }
-            Ok(())
-        })?;
-        Ok(found)
-    }
-}
-/// Where the log holds each page's newest committed copy.
-fn committed(wal: &File, page: u64) -> Res<HashMap<u32, u64>> {
-    let (mut head, mut frame) = ([0; 32], [0; 24]);
-    let (mut pages, mut open) = (HashMap::new(), Vec::new());
-    wal.read_exact_at(&mut head, 0)?;
-    if be32(&head, 0)? & !1 != 0x377f_0682 || u64::from(be32(&head, 8)?) != page {
-        return fail(UNKNOWN);
-    }
-    let mut at = 32;
-    // Frames left from before the last reset carry another salt.
-    let size = wal.metadata()?.len();
-    while at + 24 + page <= size {
-        wal.read_exact_at(&mut frame, at)?;
-        if frame[8..16] != head[16..24] {
-            break;
-        }
-        open.push((be32(&frame, 0)?, at + 24));
-        if be32(&frame, 4)? != 0 {
-            pages.extend(open.drain(..));
-        }
-        at += 24 + page;
-    }
-    Ok(pages)
 }
 
 /// ARGS is argv with the program name first; the exit status.
@@ -2874,9 +2611,6 @@ mod tests {
     const LOG: &str = "377f0682002de21800000200*4 01385e34ab00dda3a580ff614bdf7d15f00000000100*4 385e34ab00dda3a59ab7af778a4e2d9c53514c69746520666f726d61742033000200020200402020000000020000000700*11 010000000400*11 0100*35 02002e9d980d00000001014a00014a00*220 813301071725250182297461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420696e7465676572207072696d617279206b65792c20626f647920746578742064656661756c742027612c2862272c202d2d206e6f74652c20780a207468726561645f696420746578742c20757064617465645f61745f6d7320696e74656765722c207072696d6172795f782074657874290000000200*4 385e34ab00dda3a5861e9af8a5eb805e050000000301f100*4 0701fb01f601f100*69 8151020700831d0f010079*200 6f02854a0107008b050f050078*188 0000000606000000050400000004020000000400*4 385e34ab00dda3a5b5981b92238637be0d00000002005700012b005700*75 8151020700831d0f010079*200 6f02854a0107008b050f050078*199 000000030000000500*4 385e34ab00dda3a5e1e984e55d00baa10d00000002005800012c005800*76 8151040700831d0f010079*200 6f048151030700831d0f010079*200 6f030000000600*4 385e34ab00dda3a554eb9f4095fb2a410d00000002005800012c005800*76 8151060700831d0f010079*200 6f068151050700831d0f010079*200 6f050000000700000007385e34ab00dda3a5be35e53aaf28ec880d00000001012c00012c00*290 8151070700831d0f010079*200 6f070000000700000007385e34ab00dda3a58bae68409e884c770d00000002011b00012c011b00*271 0f0906000f0f050f6e68018bcfe573b87a8151070700831d0f010079*200 6f07";
     #[test]
     fn the_clients_queue_is_read_through_its_log() {
-        let sql = "create table q(a text default ',(', /* b, */ [B] int, -- c,\n c int)";
-        assert_eq!(column_index(sql, "b"), Some(1));
-        assert_eq!(column_index(sql, "c"), Some(2));
         let (dir, _service) = service();
         let busy = |thread, before| queued_in(dir.path(), thread, before).unwrap();
         assert!(!busy("h", None));

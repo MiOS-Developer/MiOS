@@ -1,5 +1,5 @@
 // AI-hint: Rust json-merge kind of the dotfiles engine: string-aware JSONC strip, order-preserving parse, deep merge with merge-by-key arrays, python-compatible pretty print; refuses an unparseable base (exit 2).
-// AI-related: usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/fixtures/windows-terminal-settings.base.json, usr/share/mios/theme/fixtures/vscode-settings.base.json, tests/test-task-2015-port-json-merge-kind.py
+// AI-related: usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/fixtures/windows-terminal-settings.base.json, usr/share/mios/theme/fixtures/vscode-settings.base.json, src/mios-rs/miosd/tests/dotfiles_golden.rs
 // AI-functions: jsonc_to_json, parse, json_merge, deep_merge, array_merge_by_key, detect_indent, dump
 //! The `json-merge` kind: the MiOS-owned JSON subtree spliced onto a foreign
 //! JSONC document (VS Code `settings.json`, Windows Terminal `settings.json`).
@@ -232,10 +232,15 @@ impl<'a> Parser<'a> {
                 return self.err("invalid number");
             }
         }
-        Ok(Json::Num(String::from_utf8_lossy(&self.s[st..self.i]).into_owned()))
+        Ok(Json::Num(
+            String::from_utf8_lossy(&self.s[st..self.i]).into_owned(),
+        ))
     }
     fn hex4(&mut self) -> Result<u32, String> {
-        let h = self.s.get(self.i..self.i + 4).and_then(|b| std::str::from_utf8(b).ok());
+        let h = self
+            .s
+            .get(self.i..self.i + 4)
+            .and_then(|b| std::str::from_utf8(b).ok());
         match h.and_then(|h| u32::from_str_radix(h, 16).ok()) {
             Some(v) => {
                 self.i += 4;
@@ -270,7 +275,9 @@ impl<'a> Parser<'a> {
                         b't' => '\t',
                         b'u' => {
                             let mut cp = self.hex4()?;
-                            if (0xD800..0xDC00).contains(&cp) && self.s[self.i..].starts_with(b"\\u") {
+                            if (0xD800..0xDC00).contains(&cp)
+                                && self.s[self.i..].starts_with(b"\\u")
+                            {
                                 self.i += 2;
                                 let lo = self.hex4()?;
                                 if !(0xDC00..0xE000).contains(&lo) {
@@ -297,7 +304,10 @@ impl<'a> Parser<'a> {
 
 /// Parse strict JSON (run [`jsonc_to_json`] first for JSONC).
 pub fn parse(text: &str) -> Result<Json, String> {
-    let mut p = Parser { s: text.as_bytes(), i: 0 };
+    let mut p = Parser {
+        s: text.as_bytes(),
+        i: 0,
+    };
     let v = p.value(0)?;
     p.ws();
     if p.i != p.s.len() {
@@ -375,7 +385,18 @@ pub fn deep_merge(base: &Json, owned: &Json, pointer: &str) -> Json {
 /// Indent unit of the base document: a leading tab, else its space count; 2 by default.
 pub fn detect_indent(text: &str) -> String {
     let is_break = |c: char| {
-        matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}')
+        matches!(
+            c,
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
     };
     for raw in text.split(is_break) {
         if raw.trim().is_empty() {
@@ -385,7 +406,11 @@ pub fn detect_indent(text: &str) -> String {
         if lead.is_empty() {
             continue;
         }
-        return if lead.starts_with('\t') { "\t".to_string() } else { " ".repeat(lead.chars().count()) };
+        return if lead.starts_with('\t') {
+            "\t".to_string()
+        } else {
+            " ".repeat(lead.chars().count())
+        };
     }
     "  ".to_string()
 }
@@ -457,7 +482,9 @@ fn dump(v: &Json, indent: &str, level: usize, out: &mut String) {
 pub fn json_merge(owned_text: &str, base_text: &str) -> Result<String, MergeError> {
     let owned = parse(&jsonc_to_json(owned_text)).map_err(|e| MergeError {
         exit: EXIT_OWNED_UNPARSEABLE,
-        message: format!("FATAL: MiOS-owned json-merge subtree did not parse as JSON (template bug): {e}"),
+        message: format!(
+            "FATAL: MiOS-owned json-merge subtree did not parse as JSON (template bug): {e}"
+        ),
     })?;
     let base = parse(&jsonc_to_json(base_text)).map_err(|e| MergeError {
         exit: EXIT_BASE_UNPARSEABLE,
@@ -477,27 +504,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn url_in_string_survives_comment_strip() {
-        let t = "{\"u\": \"https://x/*y*/,}\", // c\n \"a\": [1,],}";
-        assert_eq!(parse(&jsonc_to_json(t)).unwrap(), parse("{\"u\":\"https://x/*y*/,}\",\"a\":[1]}").unwrap());
-    }
-
-    #[test]
-    fn schemes_merge_by_key_and_keep_foreign() {
-        let base = "{\"k\":1,\"schemes\":[{\"name\":\"Campbell\",\"x\":1},{\"name\":\"MiOS\",\"x\":0,\"z\":9}]}";
-        let owned = "{\"schemes\":[{\"name\":\"MiOS\",\"x\":2},{\"name\":\"New\"}]}";
-        let out = json_merge(owned, base).unwrap();
-        let got = parse(&out).unwrap();
-        let want = parse(
-            "{\"k\":1,\"schemes\":[{\"name\":\"Campbell\",\"x\":1},{\"name\":\"MiOS\",\"x\":2,\"z\":9},{\"name\":\"New\"}]}",
-        )
-        .unwrap();
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn unparseable_base_is_exit_2_and_owned_exit_3() {
-        assert_eq!(json_merge("{}", "{\"a\": ").unwrap_err().exit, 2);
-        assert_eq!(json_merge("{", "{}").unwrap_err().exit, 3);
+    fn json_merge_keeps_urls_and_foreign_schemes_and_refuses_bad_json() {
+        let jsonc = "{\"u\": \"https://x/*y*/,}\", // c\n \"a\": [1,],}";
+        assert_eq!(
+            parse(&jsonc_to_json(jsonc)).unwrap(),
+            parse("{\"u\":\"https://x/*y*/,}\",\"a\":[1]}").unwrap(),
+            "url in a string survives the comment strip"
+        );
+        for (label, owned, base, want) in [
+            (
+                "schemes merge by name",
+                r#"{"schemes":[{"name":"MiOS","x":2},{"name":"New"}]}"#,
+                r#"{"k":1,"schemes":[{"name":"Campbell","x":1},{"name":"MiOS","x":0,"z":9}]}"#,
+                Ok(
+                    r#"{"k":1,"schemes":[{"name":"Campbell","x":1},{"name":"MiOS","x":2,"z":9},{"name":"New"}]}"#,
+                ),
+            ),
+            ("unparseable base", "{}", "{\"a\": ", Err(2)),
+            ("unparseable owned", "{", "{}", Err(3)),
+        ] {
+            let got = json_merge(owned, base).map(|out| parse(&out).unwrap());
+            let want = want.map(|text| parse(text).unwrap());
+            assert_eq!(got.map_err(|e| e.exit), want, "{label}");
+        }
     }
 }

@@ -452,6 +452,12 @@ fn can_verify(target: &str, backend: &str) -> bool {
     backend == "local" || !target.contains([':', '@'])
 }
 
+/// Later backups skip every chunk a record lists, so it is written only once the snapshot is sent.
+/// A failed check of a target that cannot be read back says nothing.
+fn delivered(status: &str, verified: bool, target: &str, backend: &str) -> bool {
+    status == "success" && (verified || !can_verify(target, backend))
+}
+
 /// Every chunk the stored manifest names must decode to the bytes its digest promises.
 fn verify(target: &str, id: &str, backend: &str) -> Outcome<String> {
     if !can_verify(target, backend) {
@@ -629,10 +635,8 @@ fn publish(
     } else {
         (true, "Verification skipped".into())
     };
-    // Later backups skip every chunk a record lists, so it is written only once the snapshot is sent.
-    // A failed check of a target that cannot be read back says nothing.
     let mut pruned = 0;
-    if status == "success" && (verified || !can_verify(&args.dest, backend)) {
+    if delivered(status, verified, &args.dest, backend) {
         let mut record = snapshot.manifest.clone();
         if let Json::Dict(rows) = &mut record {
             rows.push(("synced_to".into(), Json::Str(target_id(&args.dest))));
@@ -758,6 +762,19 @@ mod tests {
             ("/srv/x", "local"),
         ] {
             assert_eq!(pick_backend(target), backend, "{target}");
+            assert_eq!(can_verify(target, backend), backend == "local", "{target}");
+        }
+        // A chosen backend does not change whether the target is a local path.
+        assert!(can_verify("/srv/x", "rsync") && can_verify("odd:name", "local"));
+        for (status, verified, target, sent) in [
+            ("success", true, "/srv/x", true),
+            ("success", false, "/srv/x", false),
+            ("success", false, "remote:store", true),
+            ("failed", true, "remote:store", false),
+            ("dry_run", true, "/srv/x", false),
+        ] {
+            let recorded = delivered(status, verified, target, pick_backend(target));
+            assert_eq!(recorded, sent, "{status} {verified} {target}");
         }
     }
 
@@ -832,6 +849,7 @@ mod tests {
         assert!(known("d").is_empty());
         record("m/manifest_a.json", 2, "d");
         assert!(known("d").contains(DIGEST) && known("other").is_empty());
+        assert!(manifests(Path::new(&at("m"))).unwrap()[0].ends_with("manifest_z.json"));
 
         // Nothing is new, so these need no encoder: only the manifest is sent.
         // Each returns the exit status and how many records are left.

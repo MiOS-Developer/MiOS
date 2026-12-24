@@ -1,6 +1,5 @@
 // AI-hint: Fixtures shared by the MiOS-Xbox module tests: the live settings rendered with the fixture identity, build inputs, a rendered bundle, an offline image and guest answers.
 // AI-related: tests/fixtures/mios-xbox/fixture-identity.toml, tools/native/mios-install/src/xbox/spec.rs, tools/native/mios-install/src/xbox/items.rs
-#![allow(dead_code)] // Until every Python test has moved; then drop this line and what is still unused.
 use super::{
     answer::{PKT, SETUP_SCRIPT},
     base::{self, sha256_bytes, sha256_file, shell_file_bytes, vendored_member},

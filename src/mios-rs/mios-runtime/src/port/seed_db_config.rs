@@ -20,7 +20,7 @@ pub const TOOLS: &[crate::Tool] = &[("seed-db-config.py", main)];
 /// section is a decision here. [verbs] has its own rows.
 const SECTIONS: &str = "\
     a2a accounts aci adguard admission agent_cli agent_passport agent_pipe agents agntcy ai \
-    ai_tag aihints aliases appearance apps artifacts atlas audit auth autounattend blade blades \
+    ai_tag aihints aliases android appearance apps artifacts atlas audit auth autounattend blade blades \
     boot boot_trust bootc_install bootstrap branding browser browser_ai btop budget build cat ci \
     cli_contract cockpit code_mode colors compliance computer_use consensus containers converge \
     cost council daemon dashboard database dci debt deploy deployment desktop determinism \

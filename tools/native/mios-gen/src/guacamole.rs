@@ -898,17 +898,20 @@ pub fn render(
     for p in planned {
         let s = &p.session;
         let mut params: BTreeMap<String, String> = s.parameters.clone();
-        // Software capture in the separate local seat uses the tested
-        // fixed framebuffer. Do not alter a peer's encoding, the shared
-        // screen, or any connection/authentication parameters here.
+        // Software capture in the separate local seat uses the tested raw
+        // encoding and a fixed framebuffer, unless the host's own session
+        // parameters say otherwise. Do not alter a peer's encoding, the
+        // shared screen, or any connection/authentication parameters here.
         if st.local_private_vnc_software
             && p.host.address == st.loopback
             && s.key == "mios"
             && s.protocol == "vnc"
             && s.port_key == "vnc"
         {
-            params.insert("encodings".into(), "raw".into());
-            params.insert("disable-display-resize".into(), "true".into());
+            params.entry("encodings".into()).or_insert("raw".into());
+            params
+                .entry("disable-display-resize".into())
+                .or_insert("true".into());
         }
         let hostname = if s.protocol == "vnc"
             && p.host.address == st.loopback
@@ -1770,6 +1773,14 @@ capture_dmabuf = false
                     );
                 }
             }
+            // The host's own parameter wins over the fallback.
+            let sized = ssot.clone()
+                + "[guacamole.sessions.mios.parameters]\ndisable-display-resize = false\n";
+            let st = settings(&toml::from_str::<Value>(&sized).unwrap()).unwrap();
+            let (xml, _, _) = rendered(&st, &peers, &secrets);
+            let own = connection(&xml, "mios@b550");
+            assert!(own.contains("<param name=\"disable-display-resize\">false</param>"));
+            assert!(own.contains("<param name=\"encodings\">raw</param>"));
             let public = cat["data"]
                 .as_array()
                 .unwrap()
