@@ -1881,4 +1881,156 @@ chrome = { scope = 'term', props = 'left' }"#;
             ]
         );
     }
+
+    #[test]
+    fn from_test_trust_refresh_scope() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let ssot = fs::read_to_string(format!("{root}/usr/share/mios/mios.toml")).unwrap();
+        let mut vendor: Value = ssot.parse().unwrap();
+        let bound = |end: usize| at(&vendor, "accounts.people.uids")?.get(end)?.as_integer();
+        let (first, last) = (bound(0).unwrap(), bound(1).unwrap());
+        let apps = at(&vendor, "security.fapolicyd_apps").unwrap().clone();
+        let mut rules = |users: String| -> Vec<String> {
+            let table = vendor.as_table_mut().unwrap();
+            table.insert("users".into(), users.parse().unwrap());
+            let rules = Render::new(root.into(), vendor.clone())
+                .unwrap()
+                .home_app_rules()
+                .unwrap();
+            rules.lines().map(Into::into).collect()
+        };
+        // Without people only the owner's rules are left, one for each folder.
+        let owner = rules(String::new());
+        assert_eq!(owner.len(), strings(&apps, "folders").count());
+        assert!(owner.iter().all(|rule| rule.contains(" uid=1000 ")));
+        for (uid, entry, runs) in [
+            (first, "os = [\"linux\"]", true),
+            (last, "os = [\"linux\"]", true),
+            (first + 1, "os = [\"linux\"]\nenabled = false", false),
+            (last, "os = []", false),
+        ] {
+            // The second person must never show up in the first one's rules.
+            let other = first + 2;
+            let all = rules(format!(
+                "[ann]\nuid = {uid}\n{entry}\n[bob]\nuid = {other}\nos = [\"linux\"]"
+            ));
+            let of = |uid: i64| -> Vec<&String> {
+                let start = format!("allow perm=execute uid={uid} : path=");
+                all.iter().filter(|rule| rule.starts_with(&start)).collect()
+            };
+            assert_eq!(of(1000), owner.iter().collect::<Vec<_>>(), "{entry}");
+            let folders = if runs { owner.len() } else { 0 };
+            assert_eq!(of(uid).len(), folders, "{entry}");
+            assert_eq!(all.len(), 2 * owner.len() + folders, "{entry}");
+            for (uid, name) in [(uid, "ann"), (other, "bob")] {
+                for rule in of(uid) {
+                    let globs = rule.split_once(" : path=").unwrap().1;
+                    assert!(
+                        globs.split(',').all(|glob| strings(&apps, "homes")
+                            .any(|home| glob.starts_with(&format!("glob:{home}/{name}/")))),
+                        "{rule}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_test_task_2017_port_live_home_apply() {
+        // HOME belongs to the whole process, so each run is this test again in a child.
+        if let Ok(verb) = env::var("MIOS_TEST_VERB") {
+            std::process::exit(main(&[verb]));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (home, outside) = (top.join("home"), top.join("outside"));
+        for made in [&home, &outside, &top.join("usr/share/mios")] {
+            fs::create_dir_all(made).unwrap();
+        }
+        fs::write(outside.join("f"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.join("f"), home.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("dir")).unwrap();
+        let run = |verb: &str, target: &str, text: &str| {
+            fs::write(top.join("t"), text).unwrap();
+            let more = format!("apply.target.linux = '{target}'");
+            let settings = format!(
+                "[theme]\nopacity = 50\nacrylic = true\npadding = \"8, 4\"\nscrollbar_state = \"hidden\"\n\
+                 edge.enforce = true\n[colors]\nbg = \"#101010\"\n{}",
+                surface(&more)
+            );
+            fs::write(top.join("usr/share/mios/mios.toml"), settings).unwrap();
+            let done = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("port::mios_dotfiles_render::tests::from_test_task_2017_port_live_home_apply")
+                .env_clear()
+                .env("HOME", &home)
+                .env("MIOS_THEME_ROOT", &top)
+                .env("MIOS_TEST_VERB", verb)
+                .output()
+                .unwrap();
+            let said = String::from_utf8([done.stdout, done.stderr].concat()).unwrap();
+            let said: Vec<&str> = said
+                .lines()
+                .filter_map(|line| Some(line.split_once("[mios-dotfiles-render] ")?.1))
+                .collect();
+            let said = said.join("\n").replace(top.to_str().unwrap(), "");
+            let stamp = Regex::new(r"\d{8}T\d{6}Z").unwrap();
+            (
+                done.status.code(),
+                stamp.replace(&said, "STAMP").into_owned(),
+            )
+        };
+        for (verb, target, text, want) in [
+            ("diff", "~/.cfg/a", "one", "diff s: WOULD-write /home/.cfg/a [create]"),
+            ("apply", "$HOME/.cfg/a", "one", "apply s: wrote /home/.cfg/a"),
+            ("apply", "${HOME}/.cfg/a", "one", "apply s: up-to-date (/home/.cfg/a)"),
+            (
+                "diff",
+                "~/.cfg/a",
+                "two",
+                "diff s: WOULD-write /home/.cfg/a [update (existing backed up first)]",
+            ),
+            (
+                "apply",
+                "~/.cfg/a",
+                "two",
+                "apply s: backed up existing -> /home/.cfg/a.mios-bak.STAMP\napply s: wrote /home/.cfg/a",
+            ),
+        ] {
+            let got = run(verb, target, text);
+            assert_eq!(got, (Some(0), want.into()), "{verb} {target} {text}");
+        }
+        for (target, why) in [
+            (
+                "~/link",
+                "/home/link: destination is a symlink -- refusing (never written through)",
+            ),
+            (
+                "~/dir/f",
+                "/home/dir/f: resolves outside HOME via a symlink (/outside/f)",
+            ),
+            ("/etc/x", "/etc/x: resolves outside HOME (/etc/x)"),
+            (
+                "~/../outside/f",
+                "/outside/f: resolves outside HOME (/outside/f)",
+            ),
+            ("$NOPE/x", "did not expand"),
+            ("~bob/x", "did not expand"),
+        ] {
+            for verb in ["diff", "apply"] {
+                let (code, said) = run(verb, target, "pwn");
+                assert_eq!(code, Some(2), "{verb} {target}");
+                let start = format!("{verb} s: REFUSED -- ");
+                assert!(
+                    said.starts_with(&start) && said.contains(why),
+                    "{verb} {target}: {said}"
+                );
+            }
+        }
+        assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(home.join(".cfg/a")).unwrap(), "two");
+        let mut kept = fs::read_dir(home.join(".cfg")).unwrap().flatten();
+        let kept = kept.find(|file| file.file_name() != "a").unwrap();
+        assert_eq!(fs::read_to_string(kept.path()).unwrap(), "one", "backup");
+    }
 }

@@ -199,17 +199,18 @@ class TestTier2BoundaryXbox(E2ETestCase):
         self.assert_false(bool(re.search(org_regex, "nvidia corporation")))
 
     def test_ivshmem_shm_size_boundary(self):
-        """Boundary: LookingGlassManager.validate_shm_allocation against SSOT shm_size_mb (128 MB)."""
-        import importlib.util
+        """Boundary: setup-looking-glass.py --verify against SSOT shm_size_mb (128 MB)."""
+        import json
         import tomllib
 
-        # Load LookingGlassManager from production script
-        spec = importlib.util.spec_from_file_location(
-            "setup_looking_glass", "/usr/libexec/mios/vfio/setup-looking-glass.py"
-        )
-        setup_looking_glass = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(setup_looking_glass)
-        LookingGlassManager = setup_looking_glass.LookingGlassManager
+        def lg(*args):
+            code, stdout, stderr = self.run_cmd([os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "setup-looking-glass.py", *args])
+            self.assert_true(code in (0, 1), stderr)  # without miosd: the build command
+            return stdout
+
+        def shm_ok(path):
+            checks = json.loads(lg("--verify", "--json", "--shm-path", path))["checks"]
+            return checks["shm_allocation"] == "pass"
 
         # Read SSOT configuration
         ssot_path = "/usr/share/mios/mios.toml"
@@ -224,19 +225,16 @@ class TestTier2BoundaryXbox(E2ETestCase):
         self.assert_equal(shm_size_mb, 128, "SSOT vm.looking_glass.shm_size_mb must equal 128")
         self.assert_equal(shm_path, "/dev/shm/looking-glass")
 
-        # Instantiate production manager
-        lg = LookingGlassManager(shm_path=shm_path, size_mb=shm_size_mb)
-
         # XML generation boundary check
-        xml = lg.generate_ivshmem_xml()
+        xml = lg("--generate")
         self.assert_in('<size unit="M">128</size>', xml)
         self.assert_in('<shmem name="looking-glass">', xml)
 
         # Positive control: validate live SHM allocation
         self.assert_true(os.path.exists(shm_path), f"Live IVSHMEM file missing at {shm_path}")
         self.assert_true(
-            lg.validate_shm_allocation(mock=False),
-            "validate_shm_allocation returned False for live /dev/shm/looking-glass"
+            shm_ok(shm_path),
+            "--verify refused the allocation for live /dev/shm/looking-glass"
         )
         actual_size = os.path.getsize(shm_path)
         self.assert_equal(
@@ -246,14 +244,12 @@ class TestTier2BoundaryXbox(E2ETestCase):
         )
 
         # Negative control 1: non-existent path
-        bad_path_lg = LookingGlassManager(shm_path="/dev/shm/nonexistent_lg_test_shm", size_mb=128)
-        self.assert_false(bad_path_lg.validate_shm_allocation(mock=False))
+        self.assert_false(shm_ok("/dev/shm/nonexistent_lg_test_shm"))
 
         # Negative control 2: invalid permissions (0644 instead of 0660)
         with IsolatedEnvironment() as env:
             bad_perm_file = env.write_file("dummy", "bad_shm", mode=0o644)
-            bad_perm_lg = LookingGlassManager(shm_path=bad_perm_file, size_mb=128)
-            self.assert_false(bad_perm_lg.validate_shm_allocation(mock=False))
+            self.assert_false(shm_ok(bad_perm_file))
 
 
 if __name__ == "__main__":

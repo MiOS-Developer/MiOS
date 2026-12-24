@@ -203,15 +203,19 @@ pub fn windows_build(root: &Path, binary: &str, output: &Path) -> Result<PathBuf
         .filter(|v| !v.is_empty())
         .ok_or("missing SSOT toolchain channel")?;
     let config = config(root)?;
-    let policy = config.windows.ok_or("missing [build.native.windows]")?;
-    let driver = windows_driver(&policy)?;
+    let policy = config
+        .windows
+        .as_ref()
+        .ok_or("missing [build.native.windows]")?;
+    let driver = windows_driver(policy)?;
     if policy.rustflags != ["-C", "target-feature=+crt-static"] {
         return Err("invalid SSOT Windows build policy".into());
     }
     let plan = super::native_target_plan(root, "windows")?;
+    let host = super::folded_host(&config, binary, "windows").unwrap_or(binary);
     let selected = plan
         .iter()
-        .find(|t| t.binary == binary)
+        .find(|t| t.binary == host)
         .ok_or_else(|| format!("{binary} is not a catalogued Windows executable"))?;
     toolchain_check(root, false)?;
     run(
@@ -258,7 +262,7 @@ pub fn windows_build(root: &Path, binary: &str, output: &Path) -> Result<PathBuf
                 "-p",
                 &selected.package,
                 "--bin",
-                binary,
+                host,
                 "--target-dir",
             ])
             .arg(output)
@@ -275,12 +279,12 @@ pub fn windows_build(root: &Path, binary: &str, output: &Path) -> Result<PathBuf
         if subcommand == "clippy" {
             cmd.args(["--", "-D", "warnings"]);
         }
-        run(&mut cmd, &format!("Windows {subcommand} for {binary}"))?;
+        run(&mut cmd, &format!("Windows {subcommand} for {host}"))?;
     }
     let artifact = output
         .join(&policy.target)
         .join("release")
-        .join(format!("{binary}.exe"));
+        .join(format!("{host}.exe"));
     artifact_check(root, &artifact, "windows", "x86_64")?;
     let staged = root
         .join("tools/native/target")
@@ -327,11 +331,38 @@ pub fn windows_build_catalog(root: &Path, output: &Path) -> Result<usize, String
     if plan.is_empty() {
         return Err("native Windows catalog selects zero artifacts".into());
     }
+    let config = config(root)?;
+    let staged = root.join("tools/native/target");
+    let staged = staged.join(&config.windows.as_ref().ok_or("missing [build.native.windows]")?.target);
     for selected in &plan {
         windows_build(root, &selected.binary, output)?;
         println!("[native-build] verified Windows {}", selected.binary);
     }
-    Ok(plan.len())
+    link_windows_names(&config, &staged.join("release"))
+}
+
+/// Gives every program folded on Windows its own file name for its host, and returns how many programs
+/// `directory` then has. The host's file is linked, or copied where the volume has no hard links.
+fn link_windows_names(config: &super::NativeConfig, directory: &Path) -> Result<usize, String> {
+    let mut count = 0;
+    for name in super::shipped_names(config, "windows") {
+        count += 1;
+        let Some(host) = super::folded_host(config, name, "windows") else {
+            continue;
+        };
+        let source = directory.join(format!("{host}.exe"));
+        let link = directory.join(format!("{name}.exe"));
+        match std::fs::remove_file(&link) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("replace {}: {e}", link.display()));
+            }
+            _ => (),
+        }
+        std::fs::hard_link(&source, &link)
+            .or_else(|_| std::fs::copy(&source, &link).map(|_| ()))
+            .map_err(|e| format!("name {} {name}: {e}", source.display()))?;
+    }
+    Ok(count)
 }
 
 /// Compatibility commands belong to one installed artifact. Inspect the image-
@@ -343,6 +374,11 @@ fn check_linux_alias(
     alias: &str,
 ) -> Result<(), String> {
     check_linux_named_alias(root, install_dir, binary, alias, binary)
+}
+
+fn check_folded_link(root: &Path, install_dir: &str, host: &str, link: &str) -> Result<(), String> {
+    let (directory, name) = link.rsplit_once('/').ok_or("folded link has no directory")?;
+    check_linux_named_alias(root, install_dir, host, directory, name)
 }
 
 fn check_linux_named_alias(
@@ -394,7 +430,7 @@ pub fn overlay_paths(
     let mut count = 0;
     for category in config.categories.values() {
         for binary in &category.binaries {
-            if !super::supports_platform(&config, binary, "linux") {
+            if !super::builds_apart(&config, binary, "linux") {
                 continue;
             }
             let directory = prefix.join(category.install_dir.trim_start_matches('/'));
@@ -454,6 +490,10 @@ pub fn overlay_paths(
                     paths.insert(format!(".{}/{name}", directory.trim_start_matches("/usr")));
                 }
             }
+            for link in super::folded_links(&config, binary, "linux") {
+                check_folded_link(&prefix, &category.install_dir, binary, &link)?;
+                paths.insert(format!(".{}", link.trim_start_matches("/usr")));
+            }
             count += 1;
         }
     }
@@ -482,7 +522,12 @@ pub fn runtime_check(
     let mut count = 0;
     for category in config.categories.values() {
         for binary in &category.binaries {
-            if !super::supports_platform(&config, binary, platform) {
+            let shipped = if platform == "windows" {
+                super::supports_platform(&config, binary, platform)
+            } else {
+                super::builds_apart(&config, binary, platform)
+            };
+            if !shipped {
                 continue;
             }
             let directory = bin_dir
@@ -519,6 +564,9 @@ pub fn runtime_check(
                         )?;
                     }
                 }
+                for link in super::folded_links(&config, binary, "linux") {
+                    check_folded_link(root, &category.install_dir, binary, &link)?;
+                }
             }
             count += 1;
         }
@@ -534,11 +582,7 @@ pub fn runtime_check(
 pub fn windows_install(root: &Path, source: &Path, destination: &Path) -> Result<usize, String> {
     let count = runtime_check(root, "windows", "x86_64", Some(source))?;
     let config = config(root)?;
-    let mut names: Vec<String> = config
-        .categories
-        .values()
-        .flat_map(|group| group.binaries.iter())
-        .filter(|binary| super::supports_platform(&config, binary, "windows"))
+    let mut names: Vec<String> = super::shipped_names(&config, "windows")
         .map(|binary| format!("{binary}.exe"))
         .collect();
     names.sort();
@@ -568,10 +612,14 @@ pub fn windows_install(root: &Path, source: &Path, destination: &Path) -> Result
     std::fs::create_dir(&staged)
         .and_then(|()| std::fs::create_dir(&previous))
         .map_err(|e| e.to_string())?;
-    for name in &names {
-        std::fs::copy(source.join(name), staged.join(name))
+    for name in super::shipped_names(&config, "windows")
+        .filter(|name| super::folded_host(&config, name, "windows").is_none())
+        .map(|name| format!("{name}.exe"))
+    {
+        std::fs::copy(source.join(&name), staged.join(&name))
             .map_err(|e| format!("Windows stage {name}: {e}"))?;
     }
+    link_windows_names(&config, &staged)?;
     runtime_check(root, "windows", "x86_64", Some(&staged))?;
     let mut replaced = Vec::new();
     let result = (|| -> Result<(), String> {
@@ -672,13 +720,46 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn link_folded(root: &Path, catalog: &super::super::NativeConfig) {
+        for host in catalog.folded.keys() {
+            let category = catalog
+                .categories
+                .values()
+                .find(|group| group.binaries.contains(host))
+                .unwrap();
+            for link in super::super::folded_links(catalog, host, "linux") {
+                let path = root.join(link.trim_start_matches('/'));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(Path::new(&category.install_dir).join(host), path)
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Every folded name must be there, and point at its own host.
+    #[cfg(unix)]
+    #[test]
+    fn folded_programs_are_links_to_their_host() {
+        let root = overlay_fixture();
+        assert!(runtime_check(root.path(), "linux", "x86_64", None).is_ok());
+        let link = root.path().join("usr/libexec/mios/mios-ssot-lint");
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/usr/bin/mios-gate"));
+        std::fs::remove_file(&link).unwrap();
+        assert!(runtime_check(root.path(), "linux", "x86_64", None).is_err());
+        assert!(overlay_paths(root.path(), root.path(), "x86_64").is_err());
+        std::os::unix::fs::symlink("/usr/bin/miosd", &link).unwrap();
+        assert!(runtime_check(root.path(), "linux", "x86_64", None).is_err());
+        assert!(overlay_paths(root.path(), root.path(), "x86_64").is_err());
+    }
+
+    #[cfg(unix)]
     fn overlay_fixture() -> tempfile::TempDir {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let root = fixture();
         let catalog = config(root.path()).unwrap();
         for category in catalog.categories.values() {
             for binary in &category.binaries {
-                if !super::super::supports_platform(&catalog, binary, "linux") {
+                if !super::super::builds_apart(&catalog, binary, "linux") {
                     continue;
                 }
                 let path = root
@@ -702,6 +783,7 @@ mod tests {
                 }
             }
         }
+        link_folded(root.path(), &catalog);
         for (name, alias) in &catalog.aliases {
             let category = catalog
                 .categories
@@ -736,7 +818,7 @@ mod tests {
         let mut expected = std::collections::BTreeSet::new();
         for category in catalog.categories.values() {
             for binary in &category.binaries {
-                if !super::super::supports_platform(&catalog, binary, "linux") {
+                if !super::super::builds_apart(&catalog, binary, "linux") {
                     continue;
                 }
                 let mut directories = category.compat_dirs.clone();
@@ -750,6 +832,11 @@ mod tests {
                         directory.trim_start_matches("/usr")
                     ));
                 }
+            }
+        }
+        for host in catalog.folded.keys() {
+            for link in super::super::folded_links(&catalog, host, "linux") {
+                expected.insert(format!(".{}", link.trim_start_matches("/usr")));
             }
         }
         for (name, alias) in &catalog.aliases {
@@ -802,7 +889,7 @@ mod tests {
             1
         );
         assert!(checked > 1, "one artifact cannot show a per-artifact cost");
-        let artifact = root.path().join("usr/bin/mios-toml-get");
+        let artifact = root.path().join("usr/bin/mios-gen");
         assert_eq!(
             resolves(|| artifact_check(root.path(), &artifact, "linux", "x86_64").unwrap()),
             1
@@ -846,7 +933,7 @@ mod tests {
     fn overlay_layout_rejects_missing_corrupt_nonexecutable_and_foreign_artifacts() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let root = overlay_fixture();
-        let path = root.path().join("usr/bin/mios-toml-get");
+        let path = root.path().join("usr/bin/mios-gen");
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(overlay_paths(root.path(), root.path(), "x86_64").is_err());
@@ -864,7 +951,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let alias = root.path().join("usr/libexec/mios/mios-toml-get");
+        let alias = root.path().join("usr/libexec/mios/mios-gen");
         std::fs::remove_file(&alias).unwrap();
         symlink("/usr/bin/foreign", &alias).unwrap();
         assert!(overlay_paths(root.path(), root.path(), "x86_64").is_err());
@@ -942,7 +1029,7 @@ compat_dirs=[]
         let mut expected_count = 0;
         for category in config.categories.values() {
             for binary in &category.binaries {
-                if !super::super::supports_platform(&config, binary, "linux") {
+                if !super::super::builds_apart(&config, binary, "linux") {
                     continue;
                 }
                 let canonical = root

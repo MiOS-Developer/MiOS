@@ -1,5 +1,6 @@
 // AI-hint: Checks an agent task graph before it runs and gives a safe order for one with repeated ids, unknown dependencies or cycles.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/dag_validate.py, src/mios-rs/mios-agent-pipe/src/routing/dag_exec.rs
+use super::planner::node_deps;
 use crate::py;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -14,13 +15,9 @@ pub struct DagVerdict {
     pub remediation_order: Vec<Value>,
 }
 
-/// The ids a node waits for. A model may write a single letter instead of a list.
+/// The ids a node waits for, as text.
 pub(super) fn dep_ids(node: &Value) -> Vec<String> {
-    match node.get("deps") {
-        Some(Value::Array(deps)) => deps.iter().map(py::str).collect(),
-        Some(Value::String(deps)) => deps.chars().map(String::from).collect(),
-        _ => Vec::new(),
-    }
+    node_deps(node).iter().map(py::str).collect()
 }
 
 /// `dag` is the graph object or its list of nodes; entries without an id are ignored.
@@ -49,6 +46,7 @@ pub fn validate_dag(dag: &Value) -> DagVerdict {
             waits_for_itself |= match node.get("deps") {
                 Some(Value::Array(deps)) => deps.iter().any(|dep| dep.as_str() == Some(id)),
                 Some(Value::String(deps)) => deps.contains(id.as_str()),
+                Some(Value::Object(deps)) => deps.contains_key(id),
                 _ => false,
             };
             let mut known = BTreeSet::new();
@@ -176,6 +174,16 @@ mod tests {
                 json!({"nodes": [{"id": "A"}, {"id": "B", "deps": "A"}]}),
                 "acyclic",
                 json!([{"id": "A"}, {"id": "B", "deps": "A"}]),
+            ),
+            (
+                json!([{"id": "A", "deps": {"B": "why"}}, {"id": "B"}]),
+                "acyclic",
+                json!([{"id": "B"}, {"id": "A", "deps": {"B": "why"}}]),
+            ),
+            (
+                json!([{"id": "A", "deps": {"A": 1}}]),
+                "cycle_nodes",
+                json!([{"id": "A", "deps": []}]),
             ),
             (json!({}), "acyclic", json!([])),
         ];

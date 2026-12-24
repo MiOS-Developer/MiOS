@@ -1152,155 +1152,37 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A loopback server answering each path once per call, and its base address.
-    fn serve(pages: Vec<(&'static str, u16, &'static str, String)>) -> String {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", server.server_addr());
-        std::thread::spawn(move || {
-            for request in server.incoming_requests() {
-                let page = pages.iter().find(|p| p.0 == request.url());
-                let (_, status, location, body) = page.unwrap();
-                let header = tiny_http::Header::from_bytes("Location", *location).unwrap();
-                let reply = tiny_http::Response::from_string(body)
-                    .with_status_code(*status)
-                    .with_header(header);
-                let _ = request.respond(reply);
-            }
-        });
-        base
-    }
+    use std::time::{Duration, Instant};
 
     #[test]
-    fn a_redirected_article_matches_python() {
-        let prose = "Measured &eacute;t&eacute &notit; &#8217;q&#x92; it. ".repeat(9);
-        let html = format!(
-            "<head><title><a href=no></title><script type=\"application/ld+json\">{}</script></head>\
-             <nav>menu</nav><article><p>{prose}</p><p>two</p></article><a href='../y?a&amp;b#'>",
-            r#"{"@graph":[{"@type":["X","Report"],"headline":"H","datePublished":"2026-11-03",
-               "about":{"@type":"Event","startDate":"2026-10-10"}}]}"#
-        );
-        let base = serve(vec![
-            ("/old", 302, "/a/b/new?x=1", String::new()),
-            ("/a/b/new?x=1", 200, "", html),
-        ]);
-        let (success, out) = document(&format!("{base}/old"), 200, 5.0).unwrap();
-        assert!(success);
-        let text = "Measured été ¬it; ’q’ it. ".repeat(9);
-        assert_eq!(
-            out.get("content"),
-            Some(&Json::Str(first(&text, 200).into()))
-        );
-        let expected = format!(
-            "\"document_type\": \"article\", \"title\": \"H\", \"published_date\": \"2026-11-03\", \
-             \"modified_date\": \"\", \"event_dates\": [\"2026-10-10\"], \"article_text\": {}, \
-             \"date_source\": \"article-metadata\", \"links\": [{{\"href\": \"{base}/a/y?a&b\"}}], ",
-            Json::Str(first(&text, 200).into()).dumps(false, false)
-        );
-        assert!(out.dumps(false, false).contains(&expected), "{out:?}");
-        let resolved = format!("{base}/a/b/new?x=1");
-        assert_eq!(out.get("resolved_url"), Some(&Json::Str(resolved)));
-    }
-
-    #[test]
-    fn failures_are_errors() {
-        let base = serve(vec![
-            ("/gone", 404, "", "<p>no</p>".into()),
-            ("/loop", 302, "/loop", String::new()),
-            ("/file", 302, "file:///etc/passwd", String::new()),
-            ("/named", 302, "file://localhost/etc/passwd", String::new()),
-        ]);
-        let error = |path: &str| {
-            fetch(&format!("{base}{path}"), 5.0)
-                .unwrap_err()
-                .to_string()
-        };
-        assert_eq!(error("/gone"), "HTTP Error 404: Not Found");
-        assert_eq!(error("/loop"), "too many redirects");
-        assert_eq!(error("/file"), "no host given");
-        assert!(error("/named").contains("\"file\" not supported"));
-        assert_eq!(main(&["-n".into(), "x".into(), "u".into()]), 2);
-        assert_eq!(main(&["http://127.0.0.1:1/".into()]), 1);
-    }
-
-    #[test]
-    fn a_list_of_story_cards_is_not_an_article() {
-        let html = r#"<script type="application/ld+json">[{"@type":"Article","url":"o",
-            "datePublished":"2026-01-01"}]</script><meta property="og:type" content="article"><p>x"#;
-        let rows = Json::Dict(
-            article_metadata(html, "http://h/", 200)
-                .into_iter()
-                .map(|(key, value)| (key.into(), value))
-                .collect(),
-        );
-        assert_eq!(
-            rows.get("document_type"),
-            Some(&Json::Str("unverified".into()))
-        );
-        assert_eq!(rows.get("published_date"), Some(&Json::Str(String::new())));
-    }
-
-    #[test]
-    fn every_kind_of_character_reference_reads_as_in_python() {
-        assert_eq!(
-            unescape(
-                "&gtrsim;&centerdot;&ltimes;&nGt;&nGtx;&langle;&div &gt5 &Bfr;&zwnj;",
-                false
-            ),
-            "\u{2273}\u{b7}\u{22c9}\u{226b}\u{20d2}&nGtx;\u{27e8}&div >5 \u{1d505}\u{200c}"
-        );
-        assert_eq!(
-            unescape("&copy=1&copy &gtrsim &div;", true),
-            "&copy=1\u{a9} &gtrsim \u{f7}"
-        );
-    }
-
-    #[test]
-    fn many_comments_take_linear_time() {
-        let html = "<!---->".repeat(200_000) + "<!--a--!><!-- - -- ---><a href=1>";
-        let start = std::time::Instant::now();
-        assert_eq!(scan(&html).links, ["1"]);
-        assert!(start.elapsed().as_secs() < 20);
-    }
-
-    #[test]
-    fn numbers_and_addresses_are_checked() {
-        let read = |text: &str| integer(text);
-        assert_eq!(read("+1_000"), Some(1000));
-        assert_eq!(read("-99999999999999999999"), Some(i64::MIN));
-        assert!(["", "1__0", "_1", "1_", "+-1", "3.5"]
-            .iter()
-            .all(|t| read(t).is_none()));
-        // curl alone would contact 127.0.0.1 here.
-        let error = get("http:///127.0.0.1:1/", 1.0).err().unwrap();
-        assert_eq!(error.to_string(), "no host given");
-    }
-
-    #[test]
-    fn a_stalled_body_times_out() {
-        use std::io::Write;
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", server.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let (mut peer, _) = server.accept().unwrap();
-            let _ = peer.read(&mut [0; 4096]);
-            let _ = peer.write_all(b"HTTP/1.1 200 OK\r\n\r\n<p>partial</p>");
-            std::thread::sleep(std::time::Duration::from_secs(30));
-        });
-        let start = std::time::Instant::now();
-        assert_eq!(get(&url, 1.0).err().unwrap().to_string(), "timed out");
-        assert!(start.elapsed().as_secs() < 5);
-    }
-
-    #[test]
-    fn broken_markup_reads_as_in_python() {
+    fn markup_addresses_and_numbers_read_as_in_python() {
         let html = "<!--><!-- <a href=no> --><?pi <a href=pi>?><a href=1><a href=3/><a foo=\"x\"href=\"5\">\
                     <style><a href=s></STYLE ><a =href=8 href=\"9><a>\"></ a href=x><a href=10";
         assert_eq!(scan(html).links, ["1", "3/", "5", "9><a>"]);
+        // Many comments take linear time.
+        let html = "<!---->".repeat(200_000) + "<!--a--!><!-- - -- ---><a href=1>";
+        let start = Instant::now();
+        assert_eq!(scan(&html).links, ["1"]);
+        assert!(start.elapsed().as_secs() < 20);
+
         assert_eq!(
             readable("\u{1c} a \u{85} b\t\t c \n\n\n d\u{a0}\n e < g <> h &nbsp; &lt;b&gt; <nav>x</nav><nav>i"),
             "a \u{85} b c\nd\ne h \u{a0} <b> i"
         );
+        for (text, attribute, expected) in [
+            (
+                "&gtrsim;&centerdot;&ltimes;&nGt;&nGtx;&langle;&div &gt5 &Bfr;&zwnj;",
+                false,
+                "\u{2273}\u{b7}\u{22c9}\u{226b}\u{20d2}&nGtx;\u{27e8}&div >5 \u{1d505}\u{200c}",
+            ),
+            (
+                "&copy=1&copy &gtrsim &div;",
+                true,
+                "&copy=1\u{a9} &gtrsim \u{f7}",
+            ),
+        ] {
+            assert_eq!(unescape(text, attribute), expected, "{text}");
+        }
         for (link, joined) in [
             ("..", "http://h/"),
             ("../../c/./", "http://h/c/"),
@@ -1313,5 +1195,100 @@ mod tests {
         ] {
             assert_eq!(join("http://h/a/b?z#f", link), joined, "{link}");
         }
+        for (text, number) in [
+            ("+1_000", Some(1000)),
+            ("-99999999999999999999", Some(i64::MIN)),
+            ("", None),
+            ("1__0", None),
+            ("_1", None),
+            ("1_", None),
+            ("+-1", None),
+            ("3.5", None),
+        ] {
+            assert_eq!(integer(text), number, "{text}");
+        }
+
+        // A list of story cards is not an article.
+        let html = r#"<script type="application/ld+json">[{"@type":"Article","url":"o",
+            "datePublished":"2026-01-01"}]</script><meta property="og:type" content="article"><p>x"#;
+        let rows = article_metadata(html, "http://h/", 200);
+        for (key, value) in [("document_type", "unverified"), ("published_date", "")] {
+            let row = (key, Json::Str(value.into()));
+            assert!(rows.contains(&row), "{key}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_fetched_through_redirects_and_failures_are_errors() {
+        let prose = "Measured &eacute;t&eacute &notit; &#8217;q&#x92; it. ".repeat(9);
+        let html = format!(
+            "<head><title><a href=no></title><script type=\"application/ld+json\">{}</script></head>\
+             <nav>menu</nav><article><p>{prose}</p><p>two</p></article><a href='../y?a&amp;b#'>",
+            r#"{"@graph":[{"@type":["X","Report"],"headline":"H","datePublished":"2026-11-03",
+               "about":{"@type":"Event","startDate":"2026-10-10"}}]}"#
+        );
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let (status, location, body) = match request.url() {
+                    "/old" => (302_u16, "/a/b/new?x=1", ""),
+                    "/a/b/new?x=1" => (200, "", html.as_str()),
+                    "/gone" => (404, "", "<p>no</p>"),
+                    "/loop" => (302, "/loop", ""),
+                    "/file" => (302, "file:///etc/passwd", ""),
+                    "/named" => (302, "file://localhost/etc/passwd", ""),
+                    other => panic!("{other}"),
+                };
+                let header = tiny_http::Header::from_bytes("Location", location).unwrap();
+                let reply = tiny_http::Response::from_string(body)
+                    .with_status_code(status)
+                    .with_header(header);
+                let _ = request.respond(reply);
+            }
+        });
+
+        let (success, out) = document(&format!("{base}/old"), 200, 5.0).unwrap();
+        assert!(success);
+        let text = "Measured été ¬it; ’q’ it. ".repeat(9);
+        let text = Json::Str(first(&text, 200).into());
+        assert_eq!(out.get("content"), Some(&text));
+        let expected = format!(
+            "\"document_type\": \"article\", \"title\": \"H\", \"published_date\": \"2026-11-03\", \
+             \"modified_date\": \"\", \"event_dates\": [\"2026-10-10\"], \"article_text\": {}, \
+             \"date_source\": \"article-metadata\", \"links\": [{{\"href\": \"{base}/a/y?a&b\"}}], ",
+            text.dumps(false, false)
+        );
+        assert!(out.dumps(false, false).contains(&expected), "{out:?}");
+        let resolved = format!("{base}/a/b/new?x=1");
+        assert_eq!(out.get("resolved_url"), Some(&Json::Str(resolved)));
+
+        let error = |url: &str| fetch(url, 5.0).unwrap_err().to_string();
+        for (path, expected) in [
+            ("/gone", "HTTP Error 404: Not Found"),
+            ("/loop", "too many redirects"),
+            ("/file", "no host given"),
+        ] {
+            assert_eq!(error(&format!("{base}{path}")), expected, "{path}");
+        }
+        assert!(error(&format!("{base}/named")).contains("\"file\" not supported"));
+        // curl alone would contact 127.0.0.1 here.
+        assert_eq!(error("http:///127.0.0.1:1/"), "no host given");
+        assert_eq!(main(&["-n".into(), "x".into(), "u".into()]), 2);
+        assert_eq!(main(&["http://127.0.0.1:1/".into()]), 1);
+
+        // A body that stalls times out.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut peer, _) = server.accept().unwrap();
+            let _ = peer.read(&mut [0; 4096]);
+            let answer = b"HTTP/1.1 200 OK\r\n\r\n<p>partial</p>";
+            let _ = std::io::Write::write_all(&mut peer, answer);
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let start = Instant::now();
+        assert_eq!(get(&url, 1.0).err().unwrap().to_string(), "timed out");
+        assert!(start.elapsed().as_secs() < 5);
     }
 }

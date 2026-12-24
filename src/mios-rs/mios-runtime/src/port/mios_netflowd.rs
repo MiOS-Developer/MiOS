@@ -3,10 +3,11 @@
 use crate::{
     shared::{
         mios_access::{from_database, is_password, OWNER_UID},
-        mios_credentials::sha512_crypt,
+        mios_credentials::{refuse_broken_layers, sha512_crypt},
     },
     support::{at, config, run, standard_flags, Json, Outcome},
 };
+use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -29,7 +30,7 @@ fn say(text: &str) {
 }
 
 const BLOCK_SIZE: u64 = 1024 * 1024;
-const DELTA_USAGE: &str = "usage: mios-oci-delta-apply [-h] [--key KEY] old_dir new_dir in_tar";
+const DELTA_USAGE: &str = "usage: mios-oci-delta-apply [-h] --key KEY old_dir new_dir in_tar";
 const DELTA_HELP: &str = "
 Apply a block-level delta to an OCI directory
 
@@ -40,7 +41,7 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-  --key KEY   Public key for SEC-03 signature verification";
+  --key KEY   PEM file with the Ed25519 public key the bundle must be signed with";
 
 #[derive(serde::Deserialize)]
 struct Manifest {
@@ -59,19 +60,12 @@ enum Block {
     Copy {
         source: PathBuf,
         index: u64,
-        #[serde(default, deserialize_with = "given")]
-        sha256: Option<String>,
+        sha256: String,
     },
     Data {
         file: PathBuf,
-        #[serde(default, deserialize_with = "given")]
-        sha256: Option<String>,
+        sha256: String,
     },
-}
-
-/// A sum that is there has to be one: a null is refused, never read as "nothing to check".
-fn given<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
-    serde::Deserialize::deserialize(from).map(Some)
 }
 
 fn hex(digest: Sha256) -> String {
@@ -129,7 +123,42 @@ fn unpacked(path: &Path) -> Outcome<Vec<u8>> {
     }
 }
 
-fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outcome<()> {
+/// What comes before the 32 key bytes in an Ed25519 SubjectPublicKeyInfo.
+const SPKI: [u8; 12] = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
+
+fn public_key(path: &str) -> Outcome<ed25519_dalek::VerifyingKey> {
+    let text = fs::read_to_string(path).map_err(|e| format!("public key {path}: {e}"))?;
+    let bytes: Option<[u8; 32]> = (|| {
+        let body = text
+            .trim()
+            .strip_prefix("-----BEGIN PUBLIC KEY-----")?
+            .strip_suffix("-----END PUBLIC KEY-----")?;
+        let body: String = body.split_whitespace().collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .ok()?;
+        der.strip_prefix(&SPKI)?.try_into().ok()
+    })();
+    bytes
+        .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())
+        .ok_or_else(|| format!("{path} is not a PEM Ed25519 public key").into())
+}
+
+fn check_signature(manifest: &[u8], signature: &Path, key: &str) -> Outcome<()> {
+    let key = public_key(key)?;
+    let signature = match fs::read(signature) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err("the delta bundle is not signed: it holds no signature.ed25519".into())
+        }
+        read => read.map_err(|e| format!("signature.ed25519: {e}"))?,
+    };
+    let signature = ed25519_dalek::Signature::from_slice(&signature)
+        .map_err(|_| "signature.ed25519 is not a raw 64-byte signature")?;
+    key.verify_strict(manifest, &signature)
+        .map_err(|_| "the signature does not match manifest.json and this public key".into())
+}
+
+fn apply_delta(old: &Path, new: &Path, bundle: &str, key: &str) -> Outcome<()> {
     say(&format!("Extracting delta bundle {bundle}..."));
     let work = tempfile::tempdir()?;
     let status = Command::new("tar")
@@ -145,27 +174,21 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
 
     let mut text = Vec::new();
     open(&work.path().join("manifest.json"))?.read_to_end(&mut text)?;
-    if let Some(key) = key {
-        let Ok(expected) = fs::read_to_string(work.path().join("signature.sha256")) else {
-            return Err(
-                "Missing signature.sha256 in delta bundle, but verification is required.".into(),
-            );
-        };
-        let (expected, actual) = (
-            expected.trim(),
-            hex(Sha256::new().chain_update(&text).chain_update(key)),
-        );
-        if actual != expected {
-            return Err(format!(
-                "Signature mismatch! Tampering detected. Expected {expected}, got {actual}"
-            )
-            .into());
-        }
-        say("Signature verified against trusted chain.");
-    }
+    check_signature(&text, &work.path().join("signature.ed25519"), key)?;
+    say("The signature matches the public key.");
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|e| format!("manifest.json: {e}"))?;
 
+    // Every path is checked before the first byte is written.
+    for (name, file) in &manifest.files {
+        inside(new, name)?;
+        for block in &file.blocks {
+            match block {
+                Block::Copy { source, .. } => inside(old, source)?,
+                Block::Data { file, .. } => inside(work.path(), file)?,
+            };
+        }
+    }
     say("Reconstructing new OCI layout...");
     fs::create_dir_all(new)?;
     for (name, file) in &manifest.files {
@@ -192,10 +215,7 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
                     "data",
                 ),
             };
-            if sha256
-                .as_ref()
-                .is_some_and(|sum| *sum != hex(Sha256::new().chain_update(&bytes)))
-            {
+            if *sha256 != hex(Sha256::new().chain_update(&bytes)) {
                 return Err(format!(
                     "Block hash mismatch for {operation} operation in {}",
                     name.display()
@@ -206,11 +226,12 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
             size += bytes.len() as u64;
         }
         if size != file.size {
-            eprintln!(
-                "WARNING: File {} size mismatch. Expected {}, got {size}",
+            return Err(format!(
+                "File {} size mismatch. Expected {}, got {size}",
                 name.display(),
                 file.size
-            );
+            )
+            .into());
         }
     }
     say(&format!(
@@ -221,7 +242,7 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
 }
 
 /// The three paths and the key. As argparse does, a word that starts with "-" and has no space is an option.
-fn delta_arguments(args: &[String]) -> Result<(Vec<&str>, Option<&str>), String> {
+fn delta_arguments(args: &[String]) -> Result<(Vec<&str>, &str), String> {
     let option = |word: &str| word.len() > 1 && word.starts_with('-') && !word.contains(' ');
     let (mut paths, mut key, mut unknown) = (Vec::new(), None, Vec::new());
     let mut words = args.iter().map(String::as_str);
@@ -238,10 +259,14 @@ fn delta_arguments(args: &[String]) -> Result<(Vec<&str>, Option<&str>), String>
         }
     }
     let wanted = ["old_dir", "new_dir", "in_tar"];
-    if paths.len() < wanted.len() {
-        let missing = wanted[paths.len()..].join(", ");
-        return Err(format!("the following arguments are required: {missing}"));
+    let mut missing = wanted[paths.len().min(wanted.len())..].to_vec();
+    if key.is_none() {
+        missing.push("--key");
     }
+    let (Some(key), true) = (key, missing.is_empty()) else {
+        let missing = missing.join(", ");
+        return Err(format!("the following arguments are required: {missing}"));
+    };
     unknown.extend(paths.drain(wanted.len()..));
     if !unknown.is_empty() {
         return Err(format!("unrecognized arguments: {}", unknown.join(" ")));
@@ -265,8 +290,6 @@ fn delta_main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    // An empty key asks for no verification.
-    let key = key.filter(|key| !key.is_empty());
     match apply_delta(Path::new(paths[0]), Path::new(paths[1]), paths[2], key) {
         Ok(()) => 0,
         Err(e) => {
@@ -284,7 +307,8 @@ const OWNER_HELP: &str = "Gives the owner's login its password at runtime.
                                  [accounts].owner_database_wait_s, asks for the password at this terminal
 
 An image bakes no password: the owner's login is made locked. Only a locked or empty password is ever filled; once
-the login has a password, nothing here changes it again, whatever the database says.";
+the login has a password, nothing here changes it again, whatever the database says. A settings file that cannot
+be read or does not parse stops it with exit status 1, and nothing changes.";
 
 /// What a login holds that no password opens: locked by useradd, sysusers or passwd, or nothing at all. A hash
 /// behind a "!" is a password its owner locked on purpose, so it is not one of these.
@@ -485,25 +509,44 @@ fn number(data: &toml::Value, key: &str, default: i64) -> Outcome<i64> {
     }
 }
 
-fn owner_pass(check: bool, console: bool) -> Outcome<i32> {
-    let Some(name) = owner_name()? else {
-        say(&format!(
-            "mios-owner-password: no login with UID {OWNER_UID} on this machine"
-        ));
-        return Ok(0);
-    };
-    let data = config()?;
-    let database = at(&data, "accounts.owner_from_database") != Some(&toml::Value::Boolean(false));
-    let wait = number(&data, "accounts.owner_database_wait_s", 90)?;
-    let min_length = match number(&data, "accounts.owner_password_min_length", 8)? {
+/// What a pass reads and writes. The tests put temporary files here.
+struct Place<'a> {
+    shadow: &'a str,
+    lock: &'a str,
+    chpasswd: &'a str,
+    retry: Duration,
+}
+
+/// The hash of a password typed at this terminal, or None when there is none.
+fn ask_here(name: &str, min_length: i64) -> Outcome<Option<String>> {
+    let (input, output) = (std::io::stdin(), std::io::stdout());
+    if !input.is_terminal() || !output.is_terminal() {
+        return Ok(None);
+    }
+    let tty = File::options().read(true).write(true).open("/dev/tty");
+    let tty = tty.or_else(|_| input.as_fd().try_clone_to_owned().map(File::from))?;
+    ask(&tty, name, min_length).map(Some)
+}
+
+/// One pass for the login `name`. `rows` asks the login database, `typed` the person at the console.
+fn owner_pass(
+    (name, data): (&str, &toml::Value),
+    (check, console): (bool, bool),
+    place: &Place,
+    mut rows: impl FnMut() -> Option<Vec<Json>>,
+    typed: impl FnOnce(&str, i64) -> Outcome<Option<String>>,
+) -> Outcome<i32> {
+    let database = at(data, "accounts.owner_from_database") != Some(&toml::Value::Boolean(false));
+    let wait = number(data, "accounts.owner_database_wait_s", 90)?;
+    let min_length = match number(data, "accounts.owner_password_min_length", 8)? {
         0 => 1,
         length => length,
     };
-    let look = || -> Outcome<_> {
-        let field = shadow_field(&name, SHADOW)?;
+    let mut look = || -> Outcome<_> {
+        let field = shadow_field(name, place.shadow)?;
         let asks = database && needs_password(field.as_deref());
-        let rows = asks.then(from_database).flatten();
-        Ok(plan(field.as_deref(), &name, rows.as_deref(), database))
+        let rows = asks.then(&mut rows).flatten();
+        Ok(plan(field.as_deref(), name, rows.as_deref(), database))
     };
     let wait = Duration::from_secs(if console && !check {
         wait.max(0) as u64
@@ -513,7 +556,7 @@ fn owner_pass(check: bool, console: bool) -> Outcome<i32> {
     let (mut verdict, mut why) = look()?;
     let start = Instant::now();
     while verdict == Plan::Wait && start.elapsed() < wait {
-        std::thread::sleep(RETRY);
+        std::thread::sleep(place.retry);
         (verdict, why) = look()?;
     }
     say(&format!("mios-owner-password: {why}"));
@@ -522,17 +565,43 @@ fn owner_pass(check: bool, console: bool) -> Outcome<i32> {
         Plan::Keep => return Ok(0),
         Plan::Take(hash) => hash,
         Plan::Wait => {
-            let (input, output) = (std::io::stdin(), std::io::stdout());
-            let typing = console && input.is_terminal() && output.is_terminal();
-            if !typing || !needs_password(shadow_field(&name, SHADOW)?.as_deref()) {
+            if !console || !needs_password(shadow_field(name, place.shadow)?.as_deref()) {
                 return Ok(EXIT_WAIT);
             }
-            let tty = File::options().read(true).write(true).open("/dev/tty");
-            let tty = tty.or_else(|_| input.as_fd().try_clone_to_owned().map(File::from))?;
-            ask(&tty, &name, min_length)?
+            match typed(name, min_length)? {
+                Some(hash) => hash,
+                None => return Ok(EXIT_WAIT),
+            }
         }
     };
-    Ok(i32::from(!give(&name, &hash, SHADOW, LOCK, "chpasswd")?))
+    let given = give(name, &hash, place.shadow, place.lock, place.chpasswd)?;
+    Ok(i32::from(!given))
+}
+
+fn owner_login(check: bool, console: bool) -> Outcome<i32> {
+    let Some(name) = owner_name()? else {
+        say(&format!(
+            "mios-owner-password: no login with UID {OWNER_UID} on this machine"
+        ));
+        return Ok(0);
+    };
+    // A skipped file could be the one that keeps the database's password away from this login.
+    refuse_broken_layers(None, false)
+        .map_err(|why| format!("{why}. Repair that file; the login of {name} was not changed"))?;
+    let data = config()?;
+    let place = Place {
+        shadow: SHADOW,
+        lock: LOCK,
+        chpasswd: "chpasswd",
+        retry: RETRY,
+    };
+    owner_pass(
+        (&name, &data),
+        (check, console),
+        &place,
+        from_database,
+        ask_here,
+    )
 }
 
 fn owner_main(args: &[String]) -> i32 {
@@ -540,7 +609,7 @@ fn owner_main(args: &[String]) -> i32 {
         return code;
     }
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    owner_pass(has("--check"), has("--console")).unwrap_or_else(|e| {
+    owner_login(has("--check"), has("--console")).unwrap_or_else(|e| {
         eprintln!("mios-owner-password: {e}");
         1
     })
@@ -552,95 +621,197 @@ mod tests {
     use std::os::fd::FromRawFd;
 
     const HASH: &str = "$6$saltsalt$aaaa";
+    const TYPED: &str = "$6$typedsal$bbbb";
 
-    fn owner(row: &str) -> Vec<Json> {
-        vec![Json::parse(row).unwrap()]
+    /// The answer of the login database to the first, second, ... time it is asked.
+    type Rows<'a> = &'a dyn Fn(u32) -> Option<Vec<Json>>;
+    /// The hash of what a person types at the console, or None without a terminal.
+    type Typing<'a> = &'a dyn Fn() -> Option<String>;
+
+    fn path(folder: &Path, name: &str) -> String {
+        folder.join(name).to_string_lossy().into_owned()
+    }
+
+    fn openssl(args: &[&str]) -> String {
+        let done = run(&[&["openssl"][..], args].concat(), None, None).unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert_eq!(done.code, 0, "{args:?}: {said}");
+        String::from_utf8_lossy(&done.stdout).trim().to_owned()
+    }
+
+    /// The files of a new private key and its public half.
+    fn key_pair(folder: &Path, name: &str) -> [String; 2] {
+        let [private, public] = ["pem", "pub"].map(|end| path(folder, &format!("{name}.{end}")));
+        openssl(&["genpkey", "-algorithm", "ed25519", "-out", &private]);
+        openssl(&["pkey", "-in", &private, "-pubout", "-out", &public]);
+        [private, public]
     }
 
     #[test]
-    fn only_a_locked_login_takes_a_whole_hash_of_the_owner() {
-        let good = owner(&format!(
-            r#"{{"name":"kim","uid":1000,"password_hash":"{HASH}"}}"#
-        ));
-        let verdict = |field, rows: Option<&[Json]>, database| plan(field, "kim", rows, database).0;
-        for field in ["!*", "!", "", "*", "!!"] {
-            assert_eq!(
-                verdict(Some(field), Some(&good), true),
-                Plan::Take(HASH.into())
-            );
-        }
-        for field in ["$6$other$x", "!$6$locked$x"] {
-            assert_eq!(verdict(Some(field), Some(&good), true), Plan::Keep);
-        }
-        assert_eq!(verdict(Some("!*"), Some(&good), false), Plan::Wait);
-        assert_eq!(verdict(Some("!*"), None, true), Plan::Wait);
-        assert_eq!(verdict(None, Some(&good), true), Plan::Wait);
-        for row in [
-            r#"{"name":"other","uid":1000,"password_hash":"$6$a$b"}"#,
-            r#"{"name":"kim","uid":1001,"password_hash":"$6$a$b"}"#,
-            r#"{"name":"kim","uid":1000,"password_hash":null}"#,
-            r#"{"name":"kim","uid":1000,"password_hash":"$6$a$b\nroot::0"}"#,
-        ] {
-            assert_eq!(
-                verdict(Some("!*"), Some(&owner(row)), true),
+    fn a_locked_owner_login_gets_its_password_once() {
+        let good = format!(r#"{{"name":"kim","uid":1000,"password_hash":"{HASH}"}}"#);
+        let take = || Plan::Take(HASH.into());
+        // The login's field, the database's row ("" when it does not answer), owner_from_database.
+        for (field, row, database, want) in [
+            (Some("!*"), good.as_str(), true, take()),
+            (Some("!"), &good, true, take()),
+            (Some(""), &good, true, take()),
+            (Some("*"), &good, true, take()),
+            (Some("!!"), &good, true, take()),
+            (Some("$6$other$x"), &good, true, Plan::Keep),
+            (Some("!$6$locked$x"), &good, true, Plan::Keep),
+            (Some("!*"), &good, false, Plan::Wait),
+            (Some("!*"), "", true, Plan::Wait),
+            (None, &good, true, Plan::Wait),
+            (
+                Some("!*"),
+                r#"{"name":"other","uid":1000,"password_hash":"$6$a$b"}"#,
+                true,
                 Plan::Wait,
-                "{row}"
-            );
+            ),
+            (
+                Some("!*"),
+                r#"{"name":"kim","uid":1001,"password_hash":"$6$a$b"}"#,
+                true,
+                Plan::Wait,
+            ),
+            (
+                Some("!*"),
+                r#"{"name":"kim","uid":1000,"password_hash":null}"#,
+                true,
+                Plan::Wait,
+            ),
+            (
+                Some("!*"),
+                r#"{"name":"kim","uid":1000,"password_hash":"$6$a$b\nroot::0"}"#,
+                true,
+                Plan::Wait,
+            ),
+        ] {
+            let rows = (!row.is_empty()).then(|| vec![Json::parse(row).unwrap()]);
+            let got = plan(field, "kim", rows.as_deref(), database).0;
+            assert_eq!(got, want, "{field:?} {row} {database}");
         }
-    }
 
-    /// A stand-in for chpasswd that keeps its input, or refuses.
-    fn stand_in(folder: &Path, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-        let path = folder.join("chpasswd");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_string_lossy().into_owned()
-    }
+        // The stand-in for chpasswd logs its arguments and input, refuses once the file `refuse` exists, and
+        // otherwise writes the shadow file.
+        let dir = tempfile::tempdir().unwrap();
+        let [shadow, lock, got, refuse, source, chpasswd] =
+            ["shadow", "lock", "got", "refuse", "source", "chpasswd"]
+                .map(|name| path(dir.path(), name));
+        let script = r#"#!/bin/sh
+cd "${0%/*}"
+echo "$@" >> got
+cat > input
+cat input >> got
+test ! -e refuse || exit 1
+IFS=: read -r name hash < input
+echo "$name:$hash:20000:0:99999:7:::" > shadow
+"#;
+        fs::write(&source, script).unwrap();
+        // Another process writes the program: one that a test forking next to this holds open cannot be executed.
+        let done = run(&["install", "-m", "755", &source, &chpasswd], None, None).unwrap();
+        assert_eq!(done.code, 0);
+        let set = |field: &str| {
+            let text = format!("root:!:1::::::\nkim:{field}:20000:0:99999:7:::\n");
+            fs::write(&shadow, text).unwrap();
+        };
 
-    #[test]
-    fn a_password_set_while_another_pass_holds_the_lock_stays() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
-        let (shadow, lock, got) = (path("shadow"), path("lock"), path("got"));
-        let chpasswd = stand_in(folder.path(), &format!("echo \"$@\" > {got}; cat >> {got}"));
-        let locked = "root:!:1::::::\nkim:!*:20000:0:99999:7:::\n";
-        fs::write(&shadow, locked).unwrap();
+        let answer = || Some(vec![Json::parse(&good).unwrap()]);
+        let always: Rows<'_> = &|_| answer();
+        let never: Rows<'_> = &|_| None;
+        let third: Rows<'_> = &|ask| match ask {
+            1 | 2 => None,
+            3 => answer(),
+            _ => panic!("asked again after an answer"),
+        };
+        let set_before_network: Rows<'_> = &|ask| {
+            if ask == 3 {
+                set(TYPED);
+            }
+            (ask > 3).then(answer).flatten()
+        };
+        let set_before_write: Rows<'_> = &|_| {
+            set(TYPED);
+            answer()
+        };
+        let nobody: Typing<'_> = &|| panic!("nobody is asked");
+        let no_terminal: Typing<'_> = &|| None;
+        let person: Typing<'_> = &|| Some(TYPED.to_owned());
+        let person_after_timer: Typing<'_> = &|| {
+            set(HASH);
+            Some(TYPED.to_owned())
+        };
+        let (once, check, console) = ((false, false), (true, false), (false, true));
+        let (locked, kept) = ("!*", "$6$set$x");
+        let data = toml::from_str("accounts.owner_database_wait_s = 1").unwrap();
+        let place = Place {
+            shadow: &shadow,
+            lock: &lock,
+            chpasswd: &chpasswd,
+            retry: Duration::from_millis(1),
+        };
+        // The field before, the flags, the database, the person; then the exit status, the field after and whether
+        // chpasswd ran.
+        #[rustfmt::skip]
+        let passes = [
+            ("a pass", locked, once, always, nobody, 0, HASH, true),
+            ("--check", locked, check, always, nobody, 0, locked, false),
+            ("has a password", kept, once, always, nobody, 0, kept, false),
+            ("no database", locked, once, never, nobody, EXIT_WAIT, locked, false),
+            ("no terminal", locked, console, never, no_terminal, EXIT_WAIT, locked, false),
+            ("the network arrives", locked, console, third, nobody, 0, HASH, true),
+            ("set during the wait", locked, console, set_before_network, nobody, 0, TYPED, false),
+            ("set before the write", locked, once, set_before_write, nobody, 0, TYPED, false),
+            ("set while typing", locked, console, never, person_after_timer, 0, HASH, false),
+            ("typed", locked, console, never, person, 0, TYPED, true),
+        ];
+        for (case, before, flags, rows, typed, code, after, ran) in passes {
+            set(before);
+            let _ = fs::remove_file(&got);
+            let mut asks = 0;
+            let rows = || {
+                asks += 1;
+                rows(asks)
+            };
+            let done = owner_pass(("kim", &data), flags, &place, rows, |_, _| Ok(typed()));
+            assert_eq!(done.unwrap(), code, "{case}");
+            let field = shadow_field("kim", &shadow).unwrap();
+            assert_eq!(field.as_deref(), Some(after), "{case}");
+            // The hash is in the input, not in the arguments.
+            let want = ran.then(|| format!("-e\nkim:{after}\n"));
+            assert_eq!(fs::read_to_string(&got).ok(), want, "{case}");
+        }
+
+        set(locked);
         assert_eq!(shadow_field("anna", &shadow).unwrap(), None);
-        assert!(give("kim", HASH, &shadow, &lock, &chpasswd).unwrap());
-        assert_eq!(
-            fs::read_to_string(&got).unwrap(),
-            format!("-e\nkim:{HASH}\n")
-        );
-        fs::remove_file(&got).unwrap();
+        assert_eq!(shadow_field("kim", &shadow).unwrap().as_deref(), Some("!*"));
+        let give_hash = || give("kim", HASH, &shadow, &lock, &chpasswd).unwrap();
+        fs::write(&refuse, "").unwrap();
+        assert!(!give_hash());
 
+        // A password set while another pass holds the lock stays.
+        fs::remove_file(&refuse).unwrap();
+        fs::remove_file(&got).unwrap();
         let first = File::open(&lock).unwrap();
         first.lock().unwrap();
         std::thread::scope(|scope| {
-            let second = scope.spawn(|| give("kim", HASH, &shadow, &lock, &chpasswd).unwrap());
+            let second = scope.spawn(give_hash);
             std::thread::sleep(Duration::from_millis(200));
             assert!(!second.is_finished());
-            fs::write(&shadow, "kim:$6$typed$b:20000::::::\n").unwrap();
+            set("$6$typed$b");
             first.unlock().unwrap();
             assert!(second.join().unwrap());
         });
         assert!(!Path::new(&got).exists());
 
-        fs::write(&shadow, locked).unwrap();
-        let refuses = stand_in(folder.path(), "cat > /dev/null; exit 1");
-        assert!(!give("kim", HASH, &shadow, &lock, &refuses).unwrap());
-    }
-
-    #[test]
-    fn a_password_is_typed_twice_without_echo() {
+        // A person types it twice, without echo.
         let (mut person, mut tty) = (0, 0);
         let null = std::ptr::null_mut();
         // SAFETY: openpty fills both descriptors, and each File then owns one.
         let (mut person, tty) = unsafe {
-            assert_eq!(
-                libc::openpty(&mut person, &mut tty, null, null.cast(), null.cast()),
-                0
-            );
+            let status = libc::openpty(&mut person, &mut tty, null, null.cast(), null.cast());
+            assert_eq!(status, 0);
             (File::from_raw_fd(person), File::from_raw_fd(tty))
         };
         let answer = std::thread::spawn(move || ask(&tty, "kim", 8).map(|hash| (hash, tty)));
@@ -661,18 +832,13 @@ mod tests {
             person.write_all(format!("{text}\n").as_bytes()).unwrap();
         }
         let (hash, tty) = answer.join().unwrap().unwrap();
-        assert!(
-            is_password(&hash) && !seen.contains("short") && !seen.contains("long"),
-            "{seen}"
-        );
+        assert!(!seen.contains("short") && !seen.contains("long"), "{seen}");
+        assert!(is_password(&hash), "{hash}");
         let salt = hash.split('$').nth(2).unwrap();
-        let again = run(
-            &["openssl", "passwd", "-6", "-salt", salt, "long enough"],
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(String::from_utf8_lossy(&again.stdout).trim(), hash);
+        assert_eq!(
+            openssl(&["passwd", "-6", "-salt", salt, "long enough"]),
+            hash
+        );
         // SAFETY: `tty` is open, and termios is plain C data that the call fills.
         let echo = unsafe {
             let mut now: libc::termios = std::mem::zeroed();
@@ -682,108 +848,170 @@ mod tests {
         assert_ne!(echo, 0);
     }
 
-    /// Packs `manifest` with one raw data block "hi\n" and, unless None, a signature file.
-    fn bundle(folder: &Path, manifest: &str, signature: Option<&str>) -> String {
-        let from = folder.join("bundle");
-        let _ = fs::remove_dir_all(&from);
-        fs::create_dir_all(from.join("data")).unwrap();
-        fs::write(from.join("manifest.json"), manifest).unwrap();
-        fs::write(from.join("data/d0"), "hi\n").unwrap();
-        if let Some(text) = signature {
-            fs::write(from.join("signature.sha256"), text).unwrap();
-        }
-        let tar = folder.join("d.tar").to_string_lossy().into_owned();
-        assert!(Command::new("tar")
-            .args(["-cf", &tar, "-C"])
-            .arg(from)
-            .arg(".")
-            .status()
-            .unwrap()
-            .success());
-        tar
-    }
-
     #[test]
-    fn a_delta_is_rebuilt_only_from_blocks_that_match() {
-        let folder = tempfile::tempdir().unwrap();
-        let (old, new) = (folder.path().join("old"), folder.path().join("new"));
+    fn a_delta_is_rebuilt_only_when_signed_and_whole() {
+        for (line, want) in [
+            ("--key=-k a b c", Ok("-k")),
+            ("a b c --key /k.pub", Ok("/k.pub")),
+            (
+                "a b",
+                Err("the following arguments are required: in_tar, --key"),
+            ),
+            ("a b c", Err("the following arguments are required: --key")),
+            ("--key=k a b c d", Err("unrecognized arguments: d")),
+            (
+                "a b c --key -k",
+                Err("argument --key: expected one argument"),
+            ),
+        ] {
+            let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            let got = delta_arguments(&args).map(|(paths, key)| (paths.join(" "), key));
+            let want = want.map(|key| ("a b c".to_owned(), key));
+            assert_eq!(got, want.map_err(str::to_owned), "{line}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let [old, new, bundle] = ["old", "new", "bundle"].map(|name| folder.join(name));
         fs::create_dir_all(old.join("a")).unwrap();
-        let mut source = vec![b'x'; BLOCK_SIZE as usize];
-        source.extend_from_slice(b"tail");
-        fs::write(old.join("a/x"), &source).unwrap();
-        let sum = hex(Sha256::new().chain_update("tail"));
+        fs::write(old.join("a/x"), "x".repeat(BLOCK_SIZE as usize) + "tail").unwrap();
+        let [private, key] = key_pair(folder, "k");
+        let [_, other] = key_pair(folder, "other");
+        let [tar, text_file, signature_file] = ["d.tar", "m", "sig"].map(|name| path(folder, name));
+
+        let sign = |text: &str| {
+            fs::write(&text_file, text).unwrap();
+            #[rustfmt::skip]
+            openssl(&["pkeyutl", "-sign", "-inkey", &private, "-rawin", "-in", &text_file, "-out", &signature_file]);
+            fs::read(&signature_file).unwrap()
+        };
+        let pack = || {
+            let mut pack = Command::new("tar");
+            pack.args(["-cf", &tar, "-C"]).arg(&bundle).arg(".");
+            assert!(pack.status().unwrap().success());
+        };
+        // Packs `text` as the manifest, one raw data block "hi\n" and, unless None, a signature.
+        let store = |text: &str, signature: Option<&[u8]>| {
+            let _ = fs::remove_dir_all(&bundle);
+            fs::create_dir_all(bundle.join("data")).unwrap();
+            fs::write(bundle.join("manifest.json"), text).unwrap();
+            fs::write(bundle.join("data/d0"), "hi\n").unwrap();
+            if let Some(bytes) = signature {
+                fs::write(bundle.join("signature.ed25519"), bytes).unwrap();
+            }
+            pack();
+        };
+        let signed = |text: &str| store(text, Some(&sign(text)));
+        let apply = |tar: &str, key: &str| {
+            let _ = fs::remove_dir_all(&new);
+            apply_delta(&old, &new, tar, key).map_err(|e| e.to_string())
+        };
+        // Only a block or a size that turns out wrong is found after writing began.
+        let refused = |case: &str, tar: &str, key: &str, why: &str| {
+            let said = apply(tar, key).expect_err(case);
+            assert!(said.contains(why), "{case}: {said}");
+            assert!(why.contains("mismatch") || !new.exists(), "{case}");
+        };
+
+        let sum = |bytes: &str| hex(Sha256::new().chain_update(bytes));
+        let tail = sum("tail");
         let manifest = |name: &str, source: &str, sum: &str| {
             format!(
                 r#"{{"files":{{"{name}":{{"size":4,"blocks":[{{"type":"copy","source":"{source}","index":1,"sha256":"{sum}"}}]}}}}}}"#
             )
         };
-        let apply = |tar: &str, key| apply_delta(&old, &new, tar, key).map_err(|e| e.to_string());
-
-        let good = manifest("b/y", "a/x", &sum);
-        let signature = hex(Sha256::new().chain_update(&good).chain_update("K"));
-        let tar = bundle(folder.path(), &good, Some(&format!("{signature}\n")));
-        apply(&tar, Some("K")).unwrap();
+        let good = manifest("b/y", "a/x", &tail);
+        signed(&good);
+        apply(&tar, &key).unwrap();
         assert_eq!(fs::read(new.join("b/y")).unwrap(), b"tail");
-        assert!(apply(&tar, Some("other"))
-            .unwrap_err()
-            .starts_with("Signature mismatch!"));
-        assert!(apply(&bundle(folder.path(), &good, None), Some("K"))
-            .unwrap_err()
-            .starts_with("Missing signature"));
-
-        let wrong = bundle(folder.path(), &manifest("b/y", "a/x", "00"), None);
-        assert_eq!(
-            apply(&wrong, None).unwrap_err(),
-            "Block hash mismatch for copy operation in b/y"
-        );
-        let null = good.replace(&format!("\"{sum}\""), "null");
-        assert!(apply(&bundle(folder.path(), &null, None), None)
-            .unwrap_err()
-            .starts_with("manifest.json: "));
-        for (name, source) in [("../out", "a/x"), ("/out", "a/x"), ("b/y", "../old/a/x")] {
-            let tar = bundle(folder.path(), &manifest(name, source, &sum), None);
-            assert!(apply(&tar, None)
-                .unwrap_err()
-                .contains("outside its directory"));
+        for (case, key, why) in [
+            ("the key of another", other.as_str(), "does not match"),
+            ("no key file", "/nonexistent.pub", "/nonexistent.pub"),
+            ("an empty key name", "", "public key"),
+            ("a private key", &private, "not a PEM Ed25519"),
+        ] {
+            refused(case, &tar, key, why);
         }
-        std::os::unix::fs::symlink("d0", folder.path().join("bundle/data/link")).unwrap();
-        let from = folder.path().join("bundle");
-        assert!(Command::new("tar")
-            .args(["-cf", &tar, "-C"])
-            .arg(from)
-            .arg(".")
-            .status()
-            .unwrap()
-            .success());
-        assert!(apply(&tar, None).unwrap_err().contains("link"));
-        assert!(apply("/nonexistent.tar", None).is_err());
-    }
-
-    #[test]
-    fn arguments_are_read_as_argparse_reads_them() {
-        let read = |line: &[&str]| {
-            let args: Vec<_> = line.iter().map(|word| word.to_string()).collect();
-            delta_arguments(&args).map(|(paths, key)| (paths.join(" "), key.map(str::to_owned)))
-        };
-        let key = |text: &str| Ok(("a b c".to_owned(), Some(text.to_owned())));
-        assert_eq!(read(&["a", "b", "c"]), Ok(("a b c".into(), None)));
-        assert_eq!(read(&["--key=-k", "a", "b", "c"]), key("-k"));
-        assert_eq!(
-            read(&["a", "b", "c", "--key", "-----BEGIN PUBLIC KEY-----\n"]),
-            key("-----BEGIN PUBLIC KEY-----\n")
+        refused(
+            "no bundle",
+            "/nonexistent.tar",
+            &key,
+            "cannot extract /nonexistent.tar",
         );
-        for (line, why) in [
+
+        let signature = sign(&good);
+        for (case, text, signature, why) in [
+            ("no signature", good.as_str(), None, "not signed"),
             (
-                &["a", "b"][..],
-                "the following arguments are required: in_tar",
+                "a short signature",
+                &good,
+                Some(&signature[..63]),
+                "64-byte",
             ),
-            (&["a", "b", "c", "d"], "unrecognized arguments: d"),
             (
-                &["a", "b", "c", "--key", "-----BEGIN", "PUBLIC"],
-                "argument --key: expected one argument",
+                "one byte more than was signed",
+                &format!("{good}\n"),
+                Some(&signature[..]),
+                "does not match",
             ),
         ] {
-            assert_eq!(read(line), Err(why.into()));
+            store(text, signature);
+            refused(case, &tar, &key, why);
         }
+
+        let outside = "outside its directory";
+        for (text, why) in [
+            (
+                manifest("b/y", "a/x", "00"),
+                "Block hash mismatch for copy operation in b/y",
+            ),
+            (
+                good.replace(&format!(",\"sha256\":\"{tail}\""), ""),
+                "missing field `sha256`",
+            ),
+            (
+                good.replace("\"size\":4", "\"size\":5"),
+                "size mismatch. Expected 5, got 4",
+            ),
+            (manifest("../out", "a/x", &tail), outside),
+            (manifest("/out", "a/x", &tail), outside),
+            (manifest("", "a/x", &tail), outside),
+            (manifest("b/y", "../old/a/x", &tail), outside),
+            (manifest("b/y", "/etc/passwd", &tail), outside),
+            (manifest("b/y", "", &tail), outside),
+        ] {
+            signed(&text);
+            refused(&text, &tar, &key, why);
+        }
+
+        // A data block, packed as on this machine, then swapped for other bytes after signing.
+        signed(&format!(
+            r#"{{"files":{{"d":{{"size":3,"blocks":[{{"type":"data","file":"d0","sha256":"{}"}}]}}}}}}"#,
+            sum("hi\n")
+        ));
+        let block = bundle.join("data/d0");
+        let swap = |bytes: &str| {
+            fs::write(&block, bytes).unwrap();
+            let packed = Command::new("zstd").args(["-c", "-q"]).arg(&block).output();
+            if let Ok(packed) = packed {
+                fs::write(&block, packed.stdout).unwrap();
+            }
+            pack();
+        };
+        swap("hi\n");
+        apply(&tar, &key).unwrap();
+        assert_eq!(fs::read(new.join("d")).unwrap(), b"hi\n");
+        swap("ho\n");
+        refused(
+            "other bytes",
+            &tar,
+            &key,
+            "Block hash mismatch for data operation in d",
+        );
+
+        signed(&good);
+        std::os::unix::fs::symlink("d0", bundle.join("data/link")).unwrap();
+        pack();
+        refused("a link in the bundle", &tar, &key, "link");
     }
 }

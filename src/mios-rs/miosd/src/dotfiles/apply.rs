@@ -307,10 +307,17 @@ mod tests {
         fs::write(outside.join("f"), "keep").unwrap();
         symlink(outside.join("f"), h.join("link")).unwrap();
         symlink(&outside, h.join("dir")).unwrap();
-        for raw in ["~/link", "~/dir/f", "/etc/x", "~/../outside/f", "$NOPE/x", "~bob/x"] {
+        for (raw, why) in [
+            ("~/link", "destination is a symlink"),
+            ("~/dir/f", "resolves outside HOME via a symlink"),
+            ("/etc/x", "resolves outside HOME ("),
+            ("~/../outside/f", "resolves outside HOME ("),
+            ("$NOPE/x", "did not expand"),
+            ("~bob/x", "did not expand"),
+        ] {
             let (rc, _, e) = run(&h, raw, "pwn", false);
             assert_eq!(rc, 2, "{raw}");
-            assert!(e.contains("REFUSED --"), "{raw}: {e}");
+            assert!(e.contains("REFUSED --") && e.contains(why), "{raw}: {e}");
         }
         assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "keep");
     }

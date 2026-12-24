@@ -69,11 +69,14 @@ class TestTier1Xbox(E2ETestCase):
         gen_script = "/usr/libexec/mios/vfio/setup-looking-glass.py"
         self.assert_true(os.path.exists(gen_script), f"Missing {gen_script}")
 
-        with open(gen_script, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assert_in("5930", content)  # SPICE port
-        self.assert_in("looking-glass", content)  # IVSHMEM shm
+        tool = [os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "setup-looking-glass.py"]
+        code, args, stderr = self.run_cmd(tool + ["--client-args"])
+        self.assert_equal(code, 0, stderr)  # without miosd: the build command
+        self.assert_in("spice:port=5930", args.split())
+        code, xml, stderr = self.run_cmd(tool + ["--generate"])
+        self.assert_equal(code, 0, stderr)
+        self.assert_in('<shmem name="looking-glass">', xml)
+        self.assert_in('<size unit="M">128</size>', xml)
 
         # Verify q35 machine type in Xbox domain templates
         xml_template = "/usr/libexec/mios/Xbox-AutoEnroll.xml"

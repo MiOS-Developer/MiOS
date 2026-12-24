@@ -634,61 +634,107 @@ mod tests {
     };
     use tiny_http::{Response, Server};
 
-    fn gpu(dir: &Path, vllm_port: u16) -> Gpu {
-        Gpu::new(
+    const ALLOWED: &str = r#"{"allow": true, "reason": "", "rule": "ok"}"#;
+    const STATE: &str = r#"{"state": "AI_EXCLUSIVE", "held_by": "ai", "vllm_sleeping": false, "container_paused": false, "pci_devices": ["absent:01:00.0", "absent:01:00.1"], "domain": "mios-xbox"}"#;
+
+    fn loopback() -> TcpListener {
+        TcpListener::bind("127.0.0.1:0").unwrap()
+    }
+
+    /// Serves until the test process ends.
+    fn start(dir: &Path, vllm_port: u16, listener: TcpListener) -> (&'static Service, SocketAddr) {
+        let address = listener.local_addr().unwrap();
+        let gpu = Gpu::new(
             ["absent:01:00.0", "absent:01:00.1"].map(String::from),
             [dir.join("run/gpu-state"), dir.join("second")],
             Some(dir.join("qmp")),
             vllm_port,
-        )
+        );
+        let service: &'static Service = Box::leak(Box::new(Service {
+            host: "127.0.0.1".into(),
+            port: 1,
+            gpu: OnceLock::from(gpu),
+        }));
+        std::thread::spawn(move || serve(service, &listener));
+        (service, address)
+    }
+
+    /// The status and body for `request`: a method, a path and, after them, any body.
+    fn ask(to: SocketAddr, request: &str) -> String {
+        let mut words = request.splitn(3, ' ');
+        let (method, path) = (words.next().unwrap(), words.next().unwrap());
+        let url = format!("http://{to}{path}");
+        let body = words.next().map(str::as_bytes);
+        let got = support::http(method, &url, &[], body, Duration::from_secs(5)).unwrap();
+        format!("{} {}", got.status, String::from_utf8(got.body).unwrap())
+    }
+
+    /// Everything the service sends back before it closes the connection.
+    fn received(stream: &mut TcpStream) -> String {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut got = String::new();
+        stream.read_to_string(&mut got).unwrap();
+        got
     }
 
     #[test]
-    fn verdicts_match_the_python_core() {
-        let said = |verb, tier, deny, allow, ceiling| {
-            decide(verb, tier, deny, allow, ceiling).dumps(false, true)
-        };
-        assert_eq!(
-            said("x", "write", "", "__none__", ""),
-            r#"{"allow": true, "reason": "", "rule": "ok"}"#
-        );
-        assert_eq!(
-            said("rm", "read", " a , rm,", "rm", ""),
-            r#"{"allow": false, "reason": "'rm' is on the arbiter deny-list", "rule": "deny_list"}"#
-        );
-        assert_eq!(
-            said("b", "read", "", "a,b", "read"),
-            r#"{"allow": true, "reason": "", "rule": "allow_list"}"#
-        );
-        // A list of nothing but commas is still an exclusive allow-list.
-        assert_eq!(
-            said("", "", "", ",", ""),
-            r#"{"allow": false, "reason": "'' is not on the arbiter allow-list", "rule": "allow_list"}"#
-        );
-        assert_eq!(
-            said("é", "Bogus", "", "", " Interactive "),
-            r#"{"allow": false, "reason": "'\u00e9' (Bogus-tier) is at/above the arbiter block tier 'interactive'", "rule": "block_tier"}"#
-        );
-        assert!(said("x", "write", "", "", "interactive").starts_with(r#"{"allow": true"#));
-        assert!(said("x", "write", "", "", "bogus").starts_with(r#"{"allow": true"#));
-    }
+    fn verdicts_and_gpu_handovers() {
+        // verb|tier|deny|allow|ceiling. The fourth: only commas is still an exclusive allow-list.
+        let verdicts = r#"
+x|write||__none__| => {"allow": true, "reason": "", "rule": "ok"}
+rm|read| a , rm,|rm| => {"allow": false, "reason": "'rm' is on the arbiter deny-list", "rule": "deny_list"}
+b|read||a,b|read => {"allow": true, "reason": "", "rule": "allow_list"}
+|||,| => {"allow": false, "reason": "'' is not on the arbiter allow-list", "rule": "allow_list"}
+é|Bogus||| Interactive  => {"allow": false, "reason": "'\u00e9' (Bogus-tier) is at/above the arbiter block tier 'interactive'", "rule": "block_tier"}
+x|write|||interactive => {"allow": true, "reason": "", "rule": "ok"}
+x|write|||bogus => {"allow": true, "reason": "", "rule": "ok"}
+"#;
+        for line in verdicts.trim().lines() {
+            let (args, expected) = line.split_once(" => ").unwrap();
+            let [verb, tier, deny, allow, ceiling] = args.split('|').collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            let said = decide(verb, tier, deny, allow, ceiling).dumps(false, true);
+            assert_eq!(said, expected, "{args}");
+        }
+        for (verb, expected) in [
+            (r#""verb": "rm""#, "rm"),
+            (r#""verb": true"#, "True"),
+            (r#""verb": false"#, "False"),
+            (r#""verb": null"#, "None"),
+            (r#""verb": 12"#, "12"),
+            ("", ""),
+        ] {
+            let asked = Json::parse(&format!("{{{verb}}}")).unwrap();
+            assert_eq!(spelled(asked.get("verb")), expected, "{verb}");
+        }
 
-    #[test]
-    fn a_verb_that_is_not_text_is_spelled_as_python_does() {
-        let of = |json| spelled(Json::parse(json).unwrap().get("verb"));
-        assert_eq!(of(r#"{"verb": "rm"}"#), "rm");
-        assert_eq!(of(r#"{"verb": true}"#), "True");
-        assert_eq!(of(r#"{"verb": false}"#), "False");
-        assert_eq!(of(r#"{"verb": null}"#), "None");
-        assert_eq!(of(r#"{"verb": 12}"#), "12");
-        assert_eq!(of("{}"), "");
-    }
-
-    #[test]
-    fn a_handover_sleeps_the_lane_plugs_the_guest_and_comes_back() {
         let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for made in ["devices/d", "drivers/old", "drivers/new"] {
+            std::fs::create_dir_all(root.join(made)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("drivers/old"), root.join("devices/d/driver"))
+            .unwrap();
+        std::fs::write(root.join("drivers/new/bind"), "").unwrap();
+        bind_driver(root, "d", "new");
+        for wrote in ["drivers/old/unbind", "drivers/new/bind"] {
+            let device = std::fs::read_to_string(root.join(wrote)).unwrap();
+            assert_eq!(device, "d", "{wrote}");
+        }
+
+        let path = root.join("full");
+        let listener = UnixListener::bind(&path).unwrap();
+        // SAFETY: a second listen() on a listening socket only changes its backlog.
+        unsafe { libc::listen(listener.as_raw_fd(), 0) };
+        let _waiting = connect(&path).unwrap();
+        let full = connect(&path).unwrap_err().kind();
+        assert_eq!(full, std::io::ErrorKind::WouldBlock, "full QMP backlog");
+
         let vllm = Server::http("127.0.0.1:0").unwrap();
-        let port = vllm.server_addr().to_ip().unwrap().port();
+        let vllm_port = vllm.server_addr().to_ip().unwrap().port();
         let lane = std::thread::spawn(move || {
             [0; 2].map(|_| {
                 let request = vllm.recv().unwrap();
@@ -697,7 +743,7 @@ mod tests {
                 url
             })
         });
-        let listener = UnixListener::bind(dir.path().join("qmp")).unwrap();
+        let listener = UnixListener::bind(root.join("qmp")).unwrap();
         let guest = std::thread::spawn(move || {
             [0; 4].map(|_| {
                 let (stream, _) = listener.accept().unwrap();
@@ -712,26 +758,34 @@ mod tests {
                 asked
             })
         });
-        let gpu = gpu(dir.path(), port);
+        let (service, to) = start(root, vllm_port, loopback());
+        let refused = |error: &str| format!(r#"{{"ok": false, "error": "{error}"}}"#);
         let published = || {
             ["run/gpu-state", "second"]
-                .map(|name| std::fs::read_to_string(dir.path().join(name)).unwrap())
+                .map(|name| std::fs::read_to_string(root.join(name)).unwrap())
         };
         assert_eq!(published(), ["AI_EXCLUSIVE\n"; 2]);
-        assert_eq!(
-            gpu.claim().unwrap().dumps(false, true),
-            r#"{"ok": true, "state": "VM_ATTACHED", "previous_state": "AI_EXCLUSIVE", "held_by": "gaming", "vllm_sleeping": true, "container_paused": false}"#
-        );
-        assert_eq!(published(), ["VM_ATTACHED\n"; 2]);
-        assert_eq!(
-            gpu.claim().unwrap().dumps(false, true),
-            r#"{"ok": true, "state": "VM_ATTACHED", "message": "Already claimed for gaming", "held_by": "gaming"}"#
-        );
-        assert_eq!(
-            gpu.release().unwrap().dumps(false, true),
-            r#"{"ok": true, "state": "AI_EXCLUSIVE", "previous_state": "VM_ATTACHED", "held_by": "ai", "vllm_sleeping": false, "container_paused": false}"#
-        );
-        assert_eq!(published(), ["AI_EXCLUSIVE\n"; 2]);
+        assert_eq!(ask(to, "GET /gpu/state"), format!("200 {STATE}"));
+        // In order, each with the GPU state it leaves.
+        let requests = r#"
+POST / {bad => AI_EXCLUSIVE 400 {"ok": false, "error": "Malformed JSON payload"}
+POST /gpu/claim [1] => AI_EXCLUSIVE 400 {"ok": false, "error": "Request body must be a JSON object"}
+PUT / {} => AI_EXCLUSIVE 501 {"ok": false, "error": "Unsupported method"}
+POST / {"verb": "x", "tier": null} => AI_EXCLUSIVE 200 {"allow": true, "reason": "", "rule": "ok"}
+GET /status => AI_EXCLUSIVE 200 {"object": "mios.policy.arbiter", "ok": true, "host": "127.0.0.1", "port": 1, "gpu_state": "AI_EXCLUSIVE"}
+POST /gpu/claim {} => VM_ATTACHED 200 {"ok": true, "state": "VM_ATTACHED", "previous_state": "AI_EXCLUSIVE", "held_by": "gaming", "vllm_sleeping": true, "container_paused": false}
+POST /gpu/claim {} => VM_ATTACHED 200 {"ok": true, "state": "VM_ATTACHED", "message": "Already claimed for gaming", "held_by": "gaming"}
+POST /gpu/release {} => AI_EXCLUSIVE 200 {"ok": true, "state": "AI_EXCLUSIVE", "previous_state": "VM_ATTACHED", "held_by": "ai", "vllm_sleeping": false, "container_paused": false}
+"#;
+        for line in requests.trim().lines() {
+            let (request, expected) = line.split_once(" => ").unwrap();
+            let (state, answer) = expected.split_once(' ').unwrap();
+            assert_eq!(ask(to, request), answer, "{request}");
+            let files = [(); 2].map(|_| format!("{state}\n"));
+            assert_eq!(published(), files, "{request}");
+        }
+        let marked = ask(to, "POST / \u{feff}{\"verb\": \"x\"}");
+        assert_eq!(marked, format!("200 {ALLOWED}"), "byte order mark");
         assert_eq!(lane.join().unwrap(), ["/sleep", "/wake_up"]);
         assert_eq!(
             guest.join().unwrap(),
@@ -742,161 +796,62 @@ mod tests {
                 r#"{"execute": "device_del", "arguments": {"id": "gpu_audio"}}"#,
             ]
         );
-    }
 
-    #[test]
-    fn a_second_handover_is_refused_while_one_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let gpu = gpu(dir.path(), 1);
-        gpu.publish(&mut gpu.held(), DRAINING_SLEEP);
-        assert_eq!(
-            gpu.claim().unwrap_err(),
-            "Cannot claim gaming from state 'DRAINING_SLEEP'. Must be in 'AI_EXCLUSIVE'."
-        );
-        assert_eq!(
-            gpu.release().unwrap_err(),
-            "Cannot release gaming from state 'DRAINING_SLEEP'. Must be in 'VM_ATTACHED'."
-        );
-        assert_eq!(gpu.held().state, DRAINING_SLEEP);
-    }
-
-    #[test]
-    fn a_full_qmp_backlog_times_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("qmp");
-        let listener = UnixListener::bind(&path).unwrap();
-        // SAFETY: a second listen() on a listening socket only changes its backlog.
-        unsafe { libc::listen(listener.as_raw_fd(), 0) };
-        let _waiting = connect(&path).unwrap();
-        assert_eq!(
-            connect(&path).unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
-
-    #[test]
-    fn a_device_moves_from_its_driver_to_the_next() {
-        let dir = tempfile::tempdir().unwrap();
-        let pci = dir.path();
-        for made in ["devices/d", "drivers/old", "drivers/new"] {
-            std::fs::create_dir_all(pci.join(made)).unwrap();
-        }
-        std::os::unix::fs::symlink(pci.join("drivers/old"), pci.join("devices/d/driver")).unwrap();
-        std::fs::write(pci.join("drivers/new/bind"), "").unwrap();
-        bind_driver(pci, "d", "new");
-        for wrote in ["old/unbind", "new/bind"] {
-            assert_eq!(
-                std::fs::read_to_string(pci.join("drivers").join(wrote)).unwrap(),
-                "d"
-            );
-        }
-    }
-
-    /// Serves until the test process ends.
-    fn start(dir: &Path, listener: TcpListener) -> SocketAddr {
-        let address = listener.local_addr().unwrap();
-        let service = Box::leak(Box::new(Service {
-            host: "127.0.0.1".into(),
-            port: 1,
-            gpu: OnceLock::from(gpu(dir, 1)),
-        }));
-        std::thread::spawn(move || serve(service, &listener));
-        address
-    }
-
-    fn loopback() -> TcpListener {
-        TcpListener::bind("127.0.0.1:0").unwrap()
-    }
-
-    fn ask(to: SocketAddr, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
-        let url = format!("http://{to}{path}");
-        let body = body.map(str::as_bytes);
-        let got = support::http(method, &url, &[], body, Duration::from_secs(5)).unwrap();
-        (got.status, String::from_utf8(got.body).unwrap())
-    }
-
-    /// Everything the service sends back for `request` before it closes the connection.
-    fn raw(to: SocketAddr, request: &str) -> String {
-        let mut stream = TcpStream::connect(to).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut got = String::new();
-        stream.read_to_string(&mut got).unwrap();
-        got
-    }
-
-    #[test]
-    fn requests_are_checked_before_they_are_decided() {
-        let dir = tempfile::tempdir().unwrap();
-        let to = start(dir.path(), loopback());
-        let ask = |method: &str, path: &str, body| ask(to, method, path, body);
-        let refused = |status, error: &str| {
-            let body = format!(r#"{{"ok": false, "error": "{error}"}}"#);
-            (status, body)
+        let reply = |status: &str, body: &str| {
+            let length = body.len();
+            format!("HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}")
         };
-        assert_eq!(
-            ask("POST", "/", Some("{bad")),
-            refused(400, "Malformed JSON payload")
-        );
-        assert_eq!(
-            ask("POST", "/gpu/claim", Some("[1]")),
-            refused(400, "Request body must be a JSON object")
-        );
-        assert_eq!(ask("PUT", "/", Some("{}")).0, 501);
-        assert_eq!(
-            ask("POST", "/", Some(r#"{"verb": "x", "tier": null}"#)),
-            (200, r#"{"allow": true, "reason": "", "rule": "ok"}"#.into())
-        );
-        assert_eq!(ask("POST", "/", Some("\u{feff}{\"verb\": \"x\"}")).0, 200);
-        assert_eq!(
-            ask("GET", "/status", None).1,
-            r#"{"object": "mios.policy.arbiter", "ok": true, "host": "127.0.0.1", "port": 1, "gpu_state": "AI_EXCLUSIVE"}"#
-        );
-        assert_eq!(
-            ask("GET", "/gpu/state", None).1,
-            r#"{"state": "AI_EXCLUSIVE", "held_by": "ai", "vllm_sleeping": false, "container_paused": false, "pci_devices": ["absent:01:00.0", "absent:01:00.1"], "domain": "mios-xbox"}"#
-        );
-    }
-
-    #[test]
-    fn a_request_head_is_read_as_the_python_server_read_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let to = start(dir.path(), loopback());
-        assert_eq!(
-            raw(
-                to,
-                "POST // HTTP/1.1\r\nCONTENT-LENGTH: 2\r\nContent-Length: 9\r\n\r\n{}"
+        for (label, request, expected) in [
+            (
+                "the first of two lengths counts",
+                "POST // HTTP/1.1\r\nCONTENT-LENGTH: 2\r\nContent-Length: 9\r\n\r\n{}",
+                reply("200 OK", ALLOWED),
             ),
-            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 43\r\n\r\n\
-             {\"allow\": true, \"reason\": \"\", \"rule\": \"ok\"}"
-        );
-        assert!(raw(to, "GET //gpu/state HTTP/1.0\n\n").contains("pci_devices"));
-        assert_eq!(raw(to, "\r\n"), "");
-        assert!(raw(to, "GET / HTTP/2.0\r\n\r\n").starts_with("HTTP/1.0 400 "));
-        let endless = "x".repeat(HEAD_LIMIT as usize);
-        assert!(raw(to, &endless).starts_with("HTTP/1.0 431 "));
-    }
+            (
+                "bare newlines and a doubled slash",
+                "GET //gpu/state HTTP/1.0\n\n",
+                reply("200 OK", STATE),
+            ),
+            ("nothing asked", "\r\n", String::new()),
+            (
+                "unknown HTTP version",
+                "GET / HTTP/2.0\r\n\r\n",
+                reply("400 Bad Request", &refused("Malformed HTTP request")),
+            ),
+            (
+                "endless head",
+                &"x".repeat(HEAD_LIMIT as usize),
+                reply(
+                    "431 Request Header Fields Too Large",
+                    &refused("Request head too large"),
+                ),
+            ),
+        ] {
+            let mut stream = TcpStream::connect(to).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            assert_eq!(received(&mut stream), expected, "{label}");
+        }
 
-    #[test]
-    fn a_burst_of_connections_that_stay_open_is_answered() {
-        let dir = tempfile::tempdir().unwrap();
-        let to = start(dir.path(), loopback());
+        let gpu = service.gpu();
+        gpu.publish(&mut gpu.held(), DRAINING_SLEEP);
+        for (verb, from) in [("claim", AI_EXCLUSIVE), ("release", VM_ATTACHED)] {
+            let error = refused(&format!(
+                "Cannot {verb} gaming from state 'DRAINING_SLEEP'. Must be in '{from}'."
+            ));
+            let got = ask(to, &format!("POST /gpu/{verb} {{}}"));
+            assert_eq!(got, format!("409 {error}"));
+        }
+        assert_eq!(gpu.held().state, DRAINING_SLEEP);
+
         let _idle: Vec<_> = (0..20).map(|_| TcpStream::connect(to).unwrap()).collect();
         let mut burst: Vec<_> = (0..40).map(|_| TcpStream::connect(to).unwrap()).collect();
         for stream in &mut burst {
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
             stream
                 .write_all(b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
                 .unwrap();
         }
         for stream in &mut burst {
-            let mut start = [0; 12];
-            stream.read_exact(&mut start).unwrap();
-            assert_eq!(&start, b"HTTP/1.0 200");
+            assert_eq!(received(stream), reply("200 OK", ALLOWED), "burst");
         }
     }
 
@@ -929,11 +884,11 @@ mod tests {
             unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) },
             0
         );
-        start(dir.path(), listener);
+        start(dir.path(), 1, listener);
         std::thread::sleep(ACCEPT_PAUSE * 4);
         assert!(std::fs::File::open("/dev/null").is_err());
         drop(idle);
         std::thread::sleep(ACCEPT_PAUSE * 4);
-        assert_eq!(ask(to, "GET", "/status", None).0, 200);
+        assert!(ask(to, "GET /status").starts_with("200 "));
     }
 }

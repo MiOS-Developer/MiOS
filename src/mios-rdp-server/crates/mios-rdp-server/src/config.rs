@@ -340,8 +340,6 @@ impl Default for Config {
             refresh_pacing: "adaptive".into(),
             keyboard_layout: "us".into(),
             display_service: vec![
-                "python3".into(),
-                "-I".into(),
                 "/usr/libexec/mios/mios-rdp-rfb-bridge".into(),
                 "--display-service".into(),
             ],

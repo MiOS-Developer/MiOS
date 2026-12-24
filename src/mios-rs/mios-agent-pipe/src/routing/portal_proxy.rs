@@ -688,6 +688,13 @@ fn fault(why: &tungstenite::Error) -> Option<u16> {
     }
 }
 
+/// `fault` of a browser's connection.
+pub(super) fn browser_fault(why: &axum::Error) -> Option<u16> {
+    std::error::Error::source(why)?
+        .downcast_ref()
+        .and_then(fault)
+}
+
 /// Which side ended a connection, the close code or the kind of failure, and what a side that broke the protocol is told.
 type Ended = (&'static str, String, u16);
 
@@ -718,8 +725,7 @@ async fn bridge<S>(
                     break ("browser", code.to_string(), 1000);
                 }
                 Some(Err(why)) => {
-                    let why = std::error::Error::source(&why);
-                    let code = why.and_then(|why| why.downcast_ref()).and_then(fault);
+                    let code = browser_fault(&why);
                     break (
                         "browser",
                         code.unwrap_or(1006).to_string(),

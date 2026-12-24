@@ -80,6 +80,8 @@ use wire::{Io, Stream, Wire};
 const HEAD_BYTES: usize = 64 * 1024;
 /// More headers than any client sends. The parser reserves room for all of them.
 const HEADERS: usize = 1024;
+/// The stack of each thread, as large as the main one's usual limit. Only what is used takes memory.
+const THREAD_STACK: usize = 8 << 20;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -112,6 +114,8 @@ fn process() -> Result<i32, String> {
     prepare(&app)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Parsers descend once per nested bracket; an overflow here would end the whole server.
+        .thread_stack_size(THREAD_STACK)
         .build()
         .map_err(|e| format!("cannot start: {e}"))?;
     let served = runtime.block_on(run(&app, inherited.listeners, person));
@@ -139,6 +143,7 @@ fn prepare(app: &Arc<App>) -> Result<(), String> {
     app.part::<AgentCatalog>();
     app.part::<AllowlistHosts>();
     app.part::<PortalServices>();
+    app.part::<portal_status::Script>();
     Ok(())
 }
 
@@ -594,7 +599,8 @@ async fn not_found(known: Router, request: Request) -> Response {
         .filter(|query| !query.is_empty())
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let location = format!("{}{other}{query}", ops::base_url(&parts));
+    let place = format!("{}{other}{query}", ops::base_url(&parts));
+    let location = quote(&place, ":/%#?=@[]!$&'()*+,;");
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -611,8 +617,6 @@ struct Options {
     grace: Duration,
     /// Who may connect at all; None lets the gates decide.
     guard: Option<PeerGuard>,
-    /// A turn of these paths ends when its client leaves; every other handler finishes what it began.
-    ends_with_client: &'static [&'static str],
 }
 
 impl Options {
@@ -631,11 +635,6 @@ impl Options {
             ping: (seconds("ws_ping_interval_s"), seconds("ws_ping_timeout_s")),
             grace: grace.unwrap_or(Duration::from_secs(20)),
             guard: None,
-            ends_with_client: if app.part::<Settings>().request_cancel_enable {
-                &["/v1/chat/completions", "/v1/responses"]
-            } else {
-                &[]
-            },
         }
     }
 }
@@ -770,13 +769,13 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     if !wire.is_websocket() {
         return;
     }
-    let code = tokio::select! {
+    let (code, reason) = tokio::select! {
         _ = &mut gone => return,
-        _ = is_cut.wait_for(|cut| *cut) => 1008u16,
-        _ = halted.wait_for(|stop| *stop) => 1012,
-        () = wire.silent(serving.options.ping) => 1011,
+        _ = is_cut.wait_for(|cut| *cut) => (1008u16, ""),
+        _ = halted.wait_for(|stop| *stop) => (1012, ""),
+        () = wire.silent(serving.options.ping) => (1011, "keepalive ping timeout"),
     };
-    wire.close(code).await;
+    wire.close(code, reason).await;
     // The handler sees its connection end and finishes.
     let _ = gone.await;
 }
@@ -826,21 +825,28 @@ async fn answer(
         scope.scheme = "ws".into();
     }
     request.extensions_mut().insert(scope);
-    let ends_with_client = websocket
-        || serving
-            .options
-            .ends_with_client
-            .contains(&request.uri().path());
-    let work = AssertUnwindSafe(ctx::scope(serving.router.clone().oneshot(request))).catch_unwind();
-    let answered = if ends_with_client {
+    let abandon = ctx::Abandon::new();
+    let router = serving.router.clone();
+    let work = ctx::scope({
+        let abandon = abandon.clone();
+        async move {
+            ctx::set(abandon);
+            router.oneshot(request).await
+        }
+    });
+    let work = AssertUnwindSafe(work).catch_unwind();
+    let answered = if websocket {
         work.await.ok()
     } else {
-        serving
-            .spawn(work)
-            .await
-            .ok()
-            .flatten()
-            .and_then(Result::ok)
+        // The handler finishes what it began, also for a client that left, unless it is in work that ends with it.
+        let (_client, left) = oneshot::channel::<Infallible>();
+        let run = serving.spawn(async move {
+            tokio::select! {
+                done = work => done.ok(),
+                () = async { let _ = left.await; abandon.wanted().await } => None,
+            }
+        });
+        run.await.ok().flatten().flatten()
     };
     let Some(Ok(mut response)) = answered else {
         crate::error!("a request handler failed");
@@ -987,6 +993,22 @@ mod tests {
                 307,
                 "location",
                 "https://localhost/portal/dock-pins?a=1",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?q=a|%20^",
+                307,
+                "location",
+                "https://localhost/health?q=a%7C%20%5E",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?",
+                307,
+                "location",
+                "https://localhost/health",
                 "",
             ),
             (
@@ -1397,7 +1419,6 @@ mod tests {
                 ping: (Duration::from_secs(20), Duration::from_secs(20)),
                 grace: Duration::from_secs(20),
                 guard: None,
-                ends_with_client: &["/turn"],
             };
             change(&mut options);
             let dir = tempfile::tempdir().unwrap();
@@ -1508,7 +1529,12 @@ mod tests {
         let router = Router::new()
             .route(
                 "/at/{*path}",
-                get(|uri: Uri| async move { uri.to_string() }),
+                get(|request: Request| async move {
+                    let sent = request.extensions().get::<Scope>();
+                    let sent = sent.and_then(|scope| scope.sent_uri.as_ref());
+                    let sent = sent.map(|uri| format!(" sent {uri}"));
+                    format!("{}{}", request.uri(), sent.unwrap_or_default())
+                }),
             )
             .route("/who", get(who))
             .route("/size", post(size))
@@ -1533,7 +1559,10 @@ mod tests {
 
         let tcp = || TcpStream::connect(running.address);
         for (path, seen) in [
-            ("/at%2Fa%20%e9/%252e?%2F", "/at/a%20%EF%BF%BD/%252e?%2F"),
+            (
+                "/at%2Fa%20%e9/%252e?%2F",
+                "/at/a%20%EF%BF%BD/%252e?%2F sent /at%2Fa%20%e9/%252e?%2F",
+            ),
             ("/at/a`b?q=\"c\"<%0a", "/at/a%60b?q=%22c%22%3C%0a"),
             ("/at/\u{e9}", "Invalid HTTP request received."),
         ] {
@@ -1643,11 +1672,11 @@ mod tests {
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
         }
-        // One that is refused is told so, and its connection ends.
+        // A refused one ends its connection: this reads to the end of it.
         let stream = TcpStream::connect(running.address).await.unwrap();
-        let text = format!("GET /v1/models HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
+        let text = format!("GET /nope HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
         let answer = exchange(stream, &text).await;
-        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
         assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
         running.stop().await;
@@ -1697,18 +1726,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_handler_outlives_its_client_unless_it_is_a_turn() {
+    async fn a_handler_outlives_its_client_unless_its_work_ends_with_it() {
         let done: [Arc<AtomicBool>; 2] = Default::default();
-        let slow = |flag: &Arc<AtomicBool>| {
+        let slow = |flag: &Arc<AtomicBool>, ends: bool| {
             let flag = flag.clone();
             get(move || async move {
+                let _ends = ends.then(ctx::ends_with_client);
                 sleep(Duration::from_millis(300)).await;
                 flag.store(true, Ordering::SeqCst);
             })
         };
         let router = Router::new()
-            .route("/work", slow(&done[0]))
-            .route("/turn", slow(&done[1]));
+            .route("/work", slow(&done[0], false))
+            .route("/turn", slow(&done[1], true));
         let running = Running::new(router, |_| {}).await;
         for path in ["/work", "/turn"] {
             let mut stream = TcpStream::connect(running.address).await.unwrap();
@@ -1829,7 +1859,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(bytes.ends_with(&[0x88, 2, 0x03, 0xf3]), "{bytes:?}");
+        let end = b"\x88\x18\x03\xf3keepalive ping timeout";
+        assert!(bytes.ends_with(end), "{bytes:?}");
         assert!(began.elapsed() >= 4 * every);
         running.stop().await;
     }
@@ -1882,7 +1913,6 @@ mod tests {
             );
             let helper = json!({"endpoint": url, "model": "worker", "lane": "gpu"});
             app.part::<AgentRegistry>().insert("helper", helper);
-            let paths = Options::of(&app).ends_with_client;
             let ended = Arc::new(AtomicBool::new(false));
             let turn = {
                 let ended = ended.clone();
@@ -1903,7 +1933,7 @@ mod tests {
                 }
             };
             let router = Router::new().route("/v1/chat/completions", post(turn));
-            let running = Running::new(router, |options| options.ends_with_client = paths).await;
+            let running = Running::new(router, |_| {}).await;
             let until = |done: Box<dyn Fn() -> bool>| async move {
                 timeout(Duration::from_secs(10), async {
                     while !done() {

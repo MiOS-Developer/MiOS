@@ -92,8 +92,8 @@ sync_one() {
 # kept on -- is projected beside its soul. A failure is logged, never fatal to the gateway's start.
 SURFACE="${MIOS_HERMES_SURFACE:-/usr/libexec/mios/mios-hermes-surface.py}"
 surface_one() {
-    [ -f "$SURFACE" ] || return 0
-    python3 "$SURFACE" --owner "$2:$3" "$1" 2>&1 | sed 's/^/[mios-hermes-soul-sync] /'         || log "surface projection failed for $1"
+    [ -x "$SURFACE" ] || return 0
+    "$SURFACE" --owner "$2:$3" "$1" 2>&1 | sed 's/^/[mios-hermes-soul-sync] /'         || log "surface projection failed for $1"
 }
 
 sync_one "${HERMES_HOME}/SOUL.md" "$SOUL_USER" "$SOUL_GROUP"

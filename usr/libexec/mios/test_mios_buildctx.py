@@ -6,17 +6,16 @@ Tests all 6 task implementations:
 1. Syntax typo fix in mios-build-driver:25 ($(date -Iseconds))
 2. Staging /etc/mios and invoking materialize-build-ctx.py when MIOS_REPO=/
 3. Variable evaluation order in 02-materialize-build-ctx.sh (export before log)
-4. materialize-build-ctx.py exit 2 on missing psycopg and dual-write of build_phases.json
+4. materialize-build-ctx.py exits non-zero and writes nothing without a database
 5. tools/mios-overlay.sh binary protection in sed normalization
 6. Justfile:preflight on-demand cargo build and bootstrap fallback
 """
 
 import os
-import sys
+import socket
 import tempfile
 import subprocess
 import unittest
-import py_compile
 import shutil
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
@@ -63,7 +62,7 @@ class TestWorkflow4BuildContext(unittest.TestCase):
         self.assertIn('if [ -d /etc/mios ]; then', content)
         self.assertIn('staging /etc/mios configuration into $BUILD_CTX', content)
         self.assertIn('materialize-build-ctx.py', content)
-        self.assertIn('MIOS_BUILD_CTX="$BUILD_CTX" python3 "$_mat_py"', content)
+        self.assertIn('MIOS_BUILD_CTX="$BUILD_CTX" "$_mat_py"', content)
 
     def test_task3_materialize_build_ctx_script_order(self):
         """Task 3: Verify MIOS_BUILD_CTX is exported before mios_log in 02-materialize-build-ctx.sh."""
@@ -91,74 +90,24 @@ class TestWorkflow4BuildContext(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"bash -u failed: {res.stderr}")
         self.assertNotIn("unbound variable", res.stderr.lower())
 
-    def test_task4_materialize_build_ctx_exit_code_and_sync(self):
-        """Task 4: materialize-build-ctx.py exits 2 when psycopg missing, writes build_phases.json to TOML dir."""
-        py_script = os.path.join(REPO_ROOT, "usr/libexec/mios/materialize-build-ctx.py")
-        self.assertTrue(os.path.isfile(py_script), f"File not found: {py_script}")
-
-        # Check py_compile
-        py_compile.compile(py_script, doraise=True)
-
-        # 4a: Check exit code 2 when psycopg is missing
-        env = os.environ.copy()
-        env["PYTHONPATH"] = ""
-        res = subprocess.run(
-            [sys.executable, py_script],
-            capture_output=True,
-            text=True,
-            env=env
-        )
-        # In an environment without psycopg, exit code must be 2
-        try:
-            import psycopg
-            # If psycopg is installed on system, test via mock script
-            mock_test = """
-import sys
-sys.modules['psycopg'] = None
-import importlib
-try:
-    import materialize_build_ctx
-except ImportError:
-    pass
-"""
-        except ImportError:
-            self.assertEqual(res.returncode, 2, f"Expected returncode 2, got {res.returncode}. Output: {res.stdout} {res.stderr}")
-            self.assertIn("psycopg not installed", res.stderr + res.stdout)
-
-        # 4b: Check code writes build_phases.json to $(dirname "$TOML_PATH") if different from /ctx
-        with open(py_script, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn('return 2', content)
-        self.assertIn('toml_path = os.environ.get("TOML_PATH")', content)
-        self.assertIn('with open(os.path.join(toml_dir, "build_phases.json")', content)
-
-        # Functional test of the dual-write logic with dummy phases
-        with tempfile.TemporaryDirectory() as tmp_ctx, tempfile.TemporaryDirectory() as tmp_toml_dir:
-            dummy_toml = os.path.join(tmp_toml_dir, "mios.toml")
-            with open(dummy_toml, "w") as f:
-                f.write("[build]\n")
-            
-            # Run helper script simulating the write block
-            test_py = f"""
-import os, json
-ctx_dir = r"{tmp_ctx}"
-phases_out = [{{"ordinal": 10, "script": "01-test.sh"}}]
-
-with open(os.path.join(ctx_dir, "build_phases.json"), "w", encoding="utf-8") as fh:
-    json.dump(phases_out, fh, indent=2)
-
-toml_path = r"{dummy_toml}"
-if toml_path:
-    toml_dir = os.path.dirname(os.path.abspath(toml_path))
-    if toml_dir and toml_dir != "/ctx" and os.path.abspath(toml_dir) != os.path.abspath(ctx_dir):
-        with open(os.path.join(toml_dir, "build_phases.json"), "w", encoding="utf-8") as fh:
-            json.dump(phases_out, fh, indent=2)
-"""
-            sub_res = subprocess.run([sys.executable, "-c", test_py], capture_output=True, text=True)
-            self.assertEqual(sub_res.returncode, 0, sub_res.stderr)
-            self.assertTrue(os.path.isfile(os.path.join(tmp_ctx, "build_phases.json")))
-            self.assertTrue(os.path.isfile(os.path.join(tmp_toml_dir, "build_phases.json")))
+    def test_task4_materialize_build_ctx_without_database(self):
+        """Task 4: without a database materialize-build-ctx.py fails and says why, so its callers fall back."""
+        # The files it writes, build_phases.json beside mios.toml included, are tested with the tool.
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as closed:
+            closed.bind(("127.0.0.2", 0))  # bound but not listening: every connection is refused
+            ctx = os.path.join(tmp, "ctx")
+            env = dict(os.environ, MIOS_BUILD_CTX=ctx, TOML_PATH=os.path.join(tmp, "mios.toml"),
+                       MIOS_PGVECTOR_HOST="127.0.0.2", MIOS_PORTS_PGVECTOR=str(closed.getsockname()[1]))
+            res = subprocess.run(
+                [os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "materialize-build-ctx.py"],
+                capture_output=True, text=True, env=env
+            )
+            if res.returncode == 127:  # no build: the message names the build command
+                self.skipTest(res.stderr.strip())
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("Database materialization failed", res.stderr)
+            self.assertEqual(os.listdir(ctx), [])
+            self.assertEqual(os.listdir(tmp), ["ctx"])
 
     def test_task5_overlay_binary_protection(self):
         """Task 5: tools/mios-overlay.sh restricts sed -i to text files."""

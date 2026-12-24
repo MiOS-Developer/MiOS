@@ -51,5 +51,17 @@
     "command": "runCommands",
     "key": "ctrl+b m",
     "when": "!terminalFocus"
+  },
+  {
+    "command": "mios.home",
+    "key": "ctrl+alt+h"
+  },
+  {
+    "command": "mios.terminal",
+    "key": "ctrl+alt+t"
+  },
+  {
+    "command": "mios.newTerminal",
+    "key": "ctrl+alt+n"
   }
 ]

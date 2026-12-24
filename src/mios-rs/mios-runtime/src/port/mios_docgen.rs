@@ -90,7 +90,11 @@ fn cfg_text(key: &str, default: &str) -> String {
 }
 
 fn cfg_int(key: &str, default: i64) -> i64 {
-    match cfg(key) {
+    integer(cfg(key), default)
+}
+
+fn integer(value: Option<Value>, default: i64) -> i64 {
+    match value {
         Some(Value::Integer(n)) => n,
         Some(Value::Float(n)) => n as i64,
         Some(Value::Boolean(on)) => on.into(),
@@ -100,7 +104,11 @@ fn cfg_int(key: &str, default: i64) -> i64 {
 }
 
 fn enabled() -> bool {
-    let text = cfg_text("enable", "false").trim().to_lowercase();
+    truthy(&cfg_text("enable", "false"))
+}
+
+fn truthy(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
     ["1", "true", "yes", "on"].contains(&text.as_str())
 }
 
@@ -222,17 +230,22 @@ fn make_parent(out: &Path) -> Result<(), String> {
     })
 }
 
-fn soffice(src: &Path, out: &Path, target: &str) -> Result<(), String> {
-    let program = which(&cfg_text("soffice", "soffice"))
-        .ok_or("LibreOffice (soffice) not installed -- add [packages.docgen]")?;
-    let filter = match target {
+/// The export filter LibreOffice needs for `target`.
+fn soffice_filter(target: &str) -> &str {
+    match target {
         "xlsx" => "xlsx:Calc MS Excel 2007 XML",
         "ods" => "ods:calc8",
         "docx" => "docx:MS Word 2007 XML",
         "pptx" => "pptx:Impress MS PowerPoint 2007 XML",
         "csv" => "csv:Text - txt - csv (StarCalc)",
         other => other,
-    };
+    }
+}
+
+fn soffice(src: &Path, out: &Path, target: &str) -> Result<(), String> {
+    let program = which(&cfg_text("soffice", "soffice"))
+        .ok_or("LibreOffice (soffice) not installed -- add [packages.docgen]")?;
+    let filter = soffice_filter(target);
     let failed = |e: std::io::Error| format!("{}: {e}", out.display());
     let work = temporary(|dir| {
         tempfile::Builder::new()
@@ -515,13 +528,12 @@ mod tests {
         words.iter().map(|word| word.to_string()).collect()
     }
 
-    fn build_args(words: &[&str]) -> Result<(Vec<String>, Options), String> {
-        let known = ["--from", "--content-file", "--content", "--stdin"];
-        parse(&args(words), &known, &["out_path"])
-    }
-
     #[test]
-    fn arguments_follow_the_python_parser() {
+    fn requests_parse_and_answers_print_as_in_python() {
+        let build_args = |words: &[&str]| {
+            let known = ["--from", "--content-file", "--content", "--stdin"];
+            parse(&args(words), &known, &["out_path"])
+        };
         let list = "- one\n- two";
         let (words, options) =
             build_args(&["--junk", "b.html", "--fr=csv", "--content", list]).unwrap();
@@ -546,14 +558,19 @@ mod tests {
             ),
         ];
         for (words, why) in refusals {
-            assert_eq!(build_args(words).unwrap_err(), why);
+            assert_eq!(build_args(words).unwrap_err(), why, "{words:?}");
         }
-    }
 
-    #[test]
-    fn formats_and_paths_match_python() {
         for (path, format) in [
+            ("/tmp/x.docx", "docx"),
             ("/tmp/x.PPTX", "pptx"),
+            ("/a/b.xlsx", "xlsx"),
+            ("/x.md", "markdown"),
+            ("/x.markdown", "markdown"),
+            ("/x.csv", "csv"),
+            ("/x.pdf", "pdf"),
+            ("/x.html", "html"),
+            ("/x.htm", "html"),
             ("/x.txt", "plain"),
             ("/x.unknown", ""),
             (".docx", ""),
@@ -561,57 +578,144 @@ mod tests {
         ] {
             assert_eq!(format_of(path), format, "{path}");
         }
-        assert_eq!(tidy(".//sub/./a.docx"), Path::new("sub/a.docx"));
+        assert_eq!(tidy(".//sub/./a.docx").as_os_str(), "sub/a.docx");
         assert_eq!(tidy("./").as_os_str(), ".");
-    }
 
-    #[test]
-    fn answers_print_as_python_prints_them() {
-        assert_eq!(
-            render(Err(("é".into(), vec![("target", text("pdf"))]))),
-            r#"{"ok": false, "prog": "mios-docgen", "error": "\u00e9", "target": "pdf"}"#
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("x");
-        assert_eq!(
-            render(produce("conversion", Path::new("a.md"), &out, "", "qq")),
-            r#"{"ok": false, "prog": "mios-docgen", "error": "unsupported conversion ? -> qq"}"#
-        );
-    }
+        for (setting, on) in [
+            ("1", true),
+            ("true", true),
+            ("TRUE", true),
+            ("yes", true),
+            ("on", true),
+            (Value::Boolean(true).to_string().as_str(), true),
+            ("0", false),
+            ("false", false),
+            ("no", false),
+            ("off", false),
+            ("", false),
+            ("None", false),
+            (Value::Boolean(false).to_string().as_str(), false),
+        ] {
+            assert_eq!(truthy(setting), on, "{setting:?}");
+        }
+        for (setting, default, number) in [(Some("42"), 0, 42), (Some("nope"), 7, 7), (None, 9, 9)]
+        {
+            let value = setting.map(Value::from);
+            assert_eq!(integer(value, default), number, "{setting:?}");
+        }
 
-    #[test]
-    fn a_failing_backend_is_reported_with_its_stderr() {
-        assert_eq!(
-            run(
-                "pandoc",
-                Command::new("sh").args(["-c", "echo ' no ' >&2; exit 3"])
+        for (target, by_pandoc, filter) in [
+            ("xlsx", false, "xlsx:Calc MS Excel 2007 XML"),
+            ("docx", true, "docx:MS Word 2007 XML"),
+            ("pptx", true, "pptx:Impress MS PowerPoint 2007 XML"),
+            ("ods", false, "ods:calc8"),
+            ("csv", false, "csv:Text - txt - csv (StarCalc)"),
+            ("html", true, "html"),
+            ("pdf", true, "pdf"),
+        ] {
+            assert_eq!(PANDOC_TARGETS.contains(&target), by_pandoc, "{target}");
+            assert!(SOFFICE_TARGETS.contains(&target), "{target}");
+            assert_eq!(soffice_filter(target), filter, "{target}");
+        }
+
+        let (src, out) = (Path::new("a.md"), Path::new("/no/such/x"));
+        for (answer, printed) in [
+            (
+                produce("conversion", src, out, "", "qq"),
+                r#"{"ok": false, "prog": "mios-docgen", "error": "unsupported conversion ? -> qq"}"#,
             ),
-            Err("pandoc exit 3: no".into())
-        );
-        assert_eq!(
-            run("soffice", Command::new("sh").args(["-c", "kill -9 $$"])),
-            Err("soffice exit -9: ".into())
-        );
+            (
+                Err(("é".to_owned(), vec![("target", text("pdf"))])),
+                r#"{"ok": false, "prog": "mios-docgen", "error": "\u00e9", "target": "pdf"}"#,
+            ),
+            (
+                Ok(vec![
+                    ("output", text("/tmp/x.docx")),
+                    ("target", text("docx")),
+                ]),
+                r#"{"ok": true, "prog": "mios-docgen", "output": "/tmp/x.docx", "target": "docx"}"#,
+            ),
+        ] {
+            assert_eq!(render(answer), printed);
+        }
+    }
+
+    #[test]
+    fn backend_failures_and_limits_are_reported() {
+        for (name, script, why) in [
+            ("pandoc", "echo ' no ' >&2; exit 3", "pandoc exit 3: no"),
+            ("soffice", "kill -9 $$", "soffice exit -9: "),
+        ] {
+            let done = run(name, Command::new("sh").args(["-c", script]));
+            assert_eq!(done, Err(why.into()), "{script}");
+        }
         let gone = run("soffice", &mut Command::new("/no/such/soffice")).unwrap_err();
         assert!(gone.starts_with("soffice exit 127: backend binary not found"));
-    }
 
-    #[test]
-    fn the_gate_and_the_size_limit_refuse() {
+        // SAFETY: no other test reads or sets these variables.
+        let set = |key: &str, value: &str| unsafe { std::env::set_var(key, value) };
+        set("MIOS_DOCGEN_MAX_BYTES", "3");
+        set("MIOS_DOCGEN_PANDOC", "/bin/sh");
+        set("MIOS_DOCGEN_SOFFICE", "/no/such/soffice");
         let ask = |content: &str| {
             let options = Options(vec![("--content", content.into())]);
-            render(build("/no/such/x.qq", &options))
+            build("/no/such/x.qq", &options)
         };
-        // SAFETY: no other test reads or sets these two variables.
-        unsafe {
-            std::env::set_var("MIOS_DOCGEN_ENABLE", "0");
-            std::env::set_var("MIOS_DOCGEN_MAX_BYTES", "3");
+        let large = || convert("/etc/passwd", "x.pdf", "");
+        let disabled = "mios-docgen disabled (set [computer_use].docgen_enable = true or MIOS_DOCGEN_ENABLE=1)";
+        type Request<'a> = &'a dyn Fn() -> Answer;
+        let refusals: [(&str, &str, Request, &str); 7] = [
+            ("build", "0", &|| ask("abc"), disabled),
+            ("convert", "0", &large, disabled),
+            (
+                "unknown format",
+                "1",
+                &|| ask("abc"),
+                "cannot determine output format from '/no/such/x.qq'",
+            ),
+            (
+                "large content",
+                "1",
+                &|| ask("ab\u{e9}"),
+                "content exceeds max_bytes (3)",
+            ),
+            ("large input", "1", &large, "input exceeds max_bytes (3)"),
+            (
+                "no input",
+                "1",
+                &|| convert("/no/such/input.md", "/tmp/o.docx", ""),
+                "input not found: /no/such/input.md",
+            ),
+            (
+                "no content",
+                "1",
+                &|| build("/tmp/o.docx", &Options::default()),
+                "build needs --content TEXT, --content-file PATH, or --stdin",
+            ),
+        ];
+        for (label, enable, request, why) in refusals {
+            set("MIOS_DOCGEN_ENABLE", enable);
+            assert_eq!(enabled(), enable == "1", "{label}");
+            let refusal: Answer = refuse(why);
+            assert_eq!(request(), refusal, "{label}");
         }
-        assert!(ask("abc").contains("mios-docgen disabled"));
-        assert!(render(convert("/etc/passwd", "x.pdf", "")).contains("mios-docgen disabled"));
-        unsafe { std::env::set_var("MIOS_DOCGEN_ENABLE", "1") };
-        assert!(ask("abc").contains("cannot determine output format"));
-        assert!(ask("ab\u{e9}").contains("content exceeds max_bytes (3)"));
-        assert!(render(convert("/etc/passwd", "x.pdf", "")).contains("input exceeds max_bytes (3)"));
+
+        let probe = render(formats());
+        assert!(probe.contains(r#""enabled": true, "pandoc": true, "soffice": false"#));
+        assert!(probe.contains(r#""pandoc_targets": ["docx", "html""#));
+
+        // A refused request still exits 0.
+        let requests: [(&str, &[&str]); 3] = [
+            ("0", &["convert", "/tmp/in.md", "/tmp/out.docx"]),
+            ("0", &["build", "/tmp/out.docx"]),
+            ("1", &["convert", "/no/such/input.md", "/tmp/o.docx"]),
+        ];
+        for (enable, words) in requests {
+            set("MIOS_DOCGEN_ENABLE", enable);
+            assert_eq!(main(&args(words)), 0, "{enable} {words:?}");
+        }
+        for key in ["ENABLE", "MAX_BYTES", "PANDOC", "SOFFICE"] {
+            unsafe { std::env::remove_var(format!("MIOS_DOCGEN_{key}")) };
+        }
     }
 }

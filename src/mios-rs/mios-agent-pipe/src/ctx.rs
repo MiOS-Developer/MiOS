@@ -8,6 +8,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::Arc,
+    task::{Context, Poll, Waker},
 };
 
 type Vars = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
@@ -79,6 +80,45 @@ where
     Owned(spawn(work))
 }
 
+/// `spawn_owned` that runs `work` up to its first wait before it returns. Tasks started one after the other then
+/// queue for a limited resource in that order, as they do on Python's one event loop.
+pub fn spawn_in_order<F>(work: F) -> Owned<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let mut work = Box::pin(scope(work));
+    // The task polls again at once and leaves its own waker, so this one is never needed.
+    let first = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    Owned(match first {
+        Poll::Ready(done) => tokio::spawn(std::future::ready(done)),
+        Poll::Pending => tokio::spawn(work),
+    })
+}
+
+/// Holders of tasks that were started in this order. Dropping it cancels the last one first, so that a task that still
+/// queues for something does not get it from one that is cancelled.
+pub struct LastFirst<T>(pub Vec<T>);
+
+impl<T> Drop for LastFirst<T> {
+    fn drop(&mut self) {
+        while self.0.pop().is_some() {}
+    }
+}
+
+impl<T> std::ops::Deref for LastFirst<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for LastFirst<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.0
+    }
+}
+
 impl<T> Owned<T> {
     pub fn is_finished(&self) -> bool {
         self.0.is_finished()
@@ -90,10 +130,7 @@ impl<T> Owned<T> {
 
 impl<T> Future for Owned<T> {
     type Output = Result<T, tokio::task::JoinError>;
-    fn poll(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.0).poll(cx)
     }
 }
@@ -101,6 +138,42 @@ impl<T> Future for Owned<T> {
 impl<T> Drop for Owned<T> {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// How much of a request's current work is given up when its client leaves; the server sets it for each request.
+#[derive(Clone)]
+pub struct Abandon(tokio::sync::watch::Sender<usize>);
+
+impl Abandon {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Abandon {
+        Abandon(tokio::sync::watch::Sender::new(0))
+    }
+
+    /// Ends once the request is in work that is given up.
+    pub async fn wanted(&self) {
+        let _ = self.0.subscribe().wait_for(|works| *works > 0).await;
+    }
+}
+
+/// While this is held, a client that leaves ends the whole request; without it the request goes on to its end.
+#[must_use = "the request is only given up while this is held"]
+pub struct EndsWithClient(Option<Abandon>);
+
+pub fn ends_with_client() -> EndsWithClient {
+    let abandon = get::<Abandon>();
+    if let Some(Abandon(works)) = &abandon {
+        works.send_modify(|works| *works += 1);
+    }
+    EndsWithClient(abandon)
+}
+
+impl Drop for EndsWithClient {
+    fn drop(&mut self) {
+        if let Some(Abandon(works)) = &self.0 {
+            works.send_modify(|works| *works -= 1);
+        }
     }
 }
 
@@ -176,6 +249,49 @@ mod tests {
         })
         .await;
         assert_eq!(get::<Hop>(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tasks_started_in_order_queue_in_order() {
+        for _ in 0..50 {
+            let gate = Arc::new(tokio::sync::Semaphore::new(1));
+            let held = gate.clone().acquire_owned().await.unwrap();
+            let served = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let tasks: Vec<_> = (0..8)
+                .map(|n| {
+                    let (gate, served) = (gate.clone(), served.clone());
+                    spawn_in_order(async move {
+                        let _turn = gate.acquire().await.unwrap();
+                        served.lock().unwrap().push(n);
+                    })
+                })
+                .collect();
+            drop(held);
+            for task in tasks {
+                task.await.unwrap();
+            }
+            assert_eq!(*served.lock().unwrap(), (0..8).collect::<Vec<_>>());
+        }
+        assert_eq!(spawn_in_order(async { 7 }).await.unwrap(), 7);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_waiting_task_gets_nothing_from_one_that_is_dropped_with_it() {
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for _ in 0..200 {
+            let gate = Arc::new(tokio::sync::Semaphore::new(1));
+            let tasks = (0..3).map(|_| {
+                let (gate, ran) = (gate.clone(), ran.clone());
+                spawn_in_order(async move {
+                    let _turn = gate.acquire().await.unwrap();
+                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                })
+            });
+            drop(LastFirst(tasks.collect()));
+            drop(gate.acquire().await.unwrap());
+        }
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 200);
     }
 
     #[tokio::test]

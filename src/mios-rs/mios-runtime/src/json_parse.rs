@@ -3,6 +3,8 @@
 // AI-functions: parse
 use crate::support::Json;
 
+/// Python refuses to read a longer whole number.
+const MAX_DIGITS: usize = 4300;
 /// Deep enough for any real document, shallow enough for a 2 MB thread stack.
 const MAX_DEPTH: usize = 300;
 
@@ -151,6 +153,12 @@ impl Reader<'_> {
         if !float {
             if let Ok(value) = text.parse() {
                 return Ok(Json::Int(value));
+            }
+            let digits = text.trim_start_matches('-').len();
+            if digits > MAX_DIGITS {
+                return Err(format!(
+                    "Exceeds the limit ({MAX_DIGITS} digits) for integer string conversion: value has {digits} digits"
+                ));
             }
             self.lossy = true;
         }
@@ -314,74 +322,55 @@ impl Reader<'_> {
 mod tests {
     use super::*;
 
+    /// Expected text: `json.dumps(json.loads())`, or the error, in CPython 3.13.
     #[test]
-    fn an_exact_reading_refuses_what_would_change() {
-        for text in [r#"["\ud800"]"#, "1e999", "9223372036854775808"] {
-            assert!(parse(text).is_ok() && parse_exact(text).is_err(), "{text}");
+    fn json_reads_like_python() {
+        #[rustfmt::skip]
+        let cases = [
+            ("[NaN, -Infinity, 1e400]", Ok("[NaN, -Infinity, Infinity]")),
+            ("[-0, -0.0, 0.1, 5e-324]", Ok("[0, -0.0, 0.1, 5e-324]")),
+            ("7.450580596923828e-09", Ok("7.450580596923828e-09")),
+            (r#"{"a":1,"b":2,"a":3}"#, Ok(r#"{"a": 3, "b": 2}"#)),
+            (r#""\ud83d\ude00\/""#, Ok(r#""\ud83d\ude00/""#)),
+            (r#""\ud83dx""#, Ok(r#""\ufffdx""#)),
+            (" \n\t[ ] ", Ok("[]")),
+            ("", Err("Expecting value: line 1 column 1 (char 0)")),
+            ("[1,]", Err("Illegal trailing comma before end of array: line 1 column 3 (char 2)")),
+            ("{\"é\":1,\n}", Err("Illegal trailing comma before end of object: line 1 column 7 (char 6)")),
+            ("{a:1}", Err("Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")),
+            (r#"{"a" 1}"#, Err("Expecting ':' delimiter: line 1 column 6 (char 5)")),
+            ("[1\n 2]", Err("Expecting ',' delimiter: line 2 column 2 (char 4)")),
+            (r#""ab"#, Err("Unterminated string starting at: line 1 column 1 (char 0)")),
+            ("\"a\nb\"", Err("Invalid control character at: line 1 column 3 (char 2)")),
+            (r#""\x""#, Err("Invalid \\escape: line 1 column 2 (char 1)")),
+            (r#""\u12g4""#, Err("Invalid \\uXXXX escape: line 1 column 3 (char 2)")),
+            ("1 2", Err("Extra data: line 1 column 3 (char 2)")),
+            ("1.", Err("Extra data: line 1 column 2 (char 1)")),
+            ("01", Err("Extra data: line 1 column 2 (char 1)")),
+        ];
+        for (text, expected) in cases {
+            let read = parse(text).map(|value| value.dumps(false, true));
+            assert_eq!(
+                read,
+                expected.map(String::from).map_err(String::from),
+                "{text}"
+            );
         }
-        assert!(parse_exact(r#"{"a": ["\ud83d\ude00", 1.5, -7]}"#).is_ok());
-    }
+        assert!(parse(&("[".repeat(300) + &"]".repeat(300))).is_ok());
 
-    #[test]
-    fn accepts_what_python_accepts() {
-        let deep = format!("{}{}", "[".repeat(300), "]".repeat(300));
-        assert!(parse(&deep).is_ok());
-        for (text, dumped) in [
-            ("[NaN, -Infinity, 1e400]", "[NaN, -Infinity, Infinity]"),
-            ("[-0, -0.0, 0.1, 5e-324]", "[0, -0.0, 0.1, 5e-324]"),
-            ("7.450580596923828e-09", "7.450580596923828e-09"),
-            (r#"{"a":1,"b":2,"a":3}"#, r#"{"a": 3, "b": 2}"#),
-            (r#""\ud83d\ude00\/""#, r#""\ud83d\ude00/""#),
-            (r#""\ud83dx""#, r#""\ufffdx""#),
-            (" \n\t[ ] ", "[]"),
-        ] {
-            assert_eq!(parse(text).unwrap().dumps(false, true), dumped, "{text}");
-        }
-    }
+        // The longest whole number Python reads has 4300 digits.
+        assert!(parse(&format!("-{}", "9".repeat(4300))).is_ok());
+        assert!(parse(&"9".repeat(4301)).is_err());
+        assert!(parse(&format!("{}.5", "9".repeat(5000))).is_ok());
 
-    /// Expected text: `json.loads()` in CPython 3.13.
-    #[test]
-    fn errors_read_like_python() {
-        for (text, error) in [
-            ("", "Expecting value: line 1 column 1 (char 0)"),
-            (
-                "[1,]",
-                "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
-            ),
-            (
-                "{\"é\":1,\n}",
-                "Illegal trailing comma before end of object: line 1 column 7 (char 6)",
-            ),
-            (
-                "{a:1}",
-                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-            ),
-            (
-                "{\"a\" 1}",
-                "Expecting ':' delimiter: line 1 column 6 (char 5)",
-            ),
-            (
-                "[1\n 2]",
-                "Expecting ',' delimiter: line 2 column 2 (char 4)",
-            ),
-            (
-                "\"ab",
-                "Unterminated string starting at: line 1 column 1 (char 0)",
-            ),
-            (
-                "\"a\nb\"",
-                "Invalid control character at: line 1 column 3 (char 2)",
-            ),
-            ("\"\\x\"", "Invalid \\escape: line 1 column 2 (char 1)"),
-            (
-                "\"\\u12g4\"",
-                "Invalid \\uXXXX escape: line 1 column 3 (char 2)",
-            ),
-            ("1 2", "Extra data: line 1 column 3 (char 2)"),
-            ("1.", "Extra data: line 1 column 2 (char 1)"),
-            ("01", "Extra data: line 1 column 2 (char 1)"),
+        for (text, exact) in [
+            (r#"["\ud800"]"#, false),
+            ("1e999", false),
+            ("9223372036854775808", false),
+            (r#"{"a": ["\ud83d\ude00", 1.5, -7]}"#, true),
         ] {
-            assert_eq!(parse(text).unwrap_err(), error, "{text}");
+            assert!(parse(text).is_ok(), "{text}");
+            assert_eq!(parse_exact(text).is_ok(), exact, "{text}");
         }
     }
 }

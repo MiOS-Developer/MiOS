@@ -3,23 +3,23 @@
 # AI-related: usr/libexec/mios/mios-lane-view
 # AI-functions: LaneViewTests
 """Run: python3 tests/test-lane-view.py"""
-import importlib.machinery
-import importlib.util
 import json
 import os
+import re
+import signal
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOL = os.path.join(ROOT, "usr", "libexec", "mios", "mios-lane-view")
+TOOL = [os.path.join(ROOT, "tools", "lib", "miosd.sh"), "mios-lane-view"]
 
-loader = importlib.machinery.SourceFileLoader("mios_lane_view", TOOL)
-spec = importlib.util.spec_from_loader("mios_lane_view", loader)
-lv = importlib.util.module_from_spec(spec)
-loader.exec_module(lv)
+
+def setUpModule():
+    r = subprocess.run([*TOOL, "--help"], capture_output=True, text=True, timeout=30)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
 
 
 def jl(*recs, tail=""):
@@ -47,12 +47,16 @@ class LaneViewTests(unittest.TestCase):
         self.root = os.path.join(self.td.name, "repo")
         self.wt = os.path.join(self.root, ".devloop", "worktrees", "claude-lane-a")
         os.makedirs(self.wt)
-        self.pdir = os.path.join(self.home, ".claude", "projects", lv.slug(os.path.realpath(self.wt)))
-        os.makedirs(self.pdir)
-        lv._cwd_cache.clear()
+        self.pdir = self.project(self.wt)
 
     def tearDown(self):
         self.td.cleanup()
+
+    def project(self, wt):
+        slug = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(wt))
+        path = os.path.join(self.home, ".claude", "projects", slug)
+        os.makedirs(path)
+        return path
 
     def write(self, name, text, mtime=None):
         p = os.path.join(self.pdir, name)
@@ -62,10 +66,10 @@ class LaneViewTests(unittest.TestCase):
             os.utime(p, (mtime, mtime))
         return p
 
-    def run_once(self, *extra):
+    def run_once(self, *extra, lane="lane-a"):
         return subprocess.run(
-            [sys.executable, TOOL, "--once", "--no-color", "--home", self.home, "--root", self.root,
-             "--width", "28", *extra, "lane-a"], capture_output=True, text=True, timeout=30)
+            [*TOOL, "--once", "--no-color", "--home", self.home, "--root", self.root,
+             "--width", "28", *extra, lane], capture_output=True, text=True, timeout=30)
 
     def snapshot(self):
         return sorted((os.path.join(d, f), os.path.getmtime(os.path.join(d, f)))
@@ -104,9 +108,8 @@ class LaneViewTests(unittest.TestCase):
         mk = lambda name, cwd, mt: self._codex(cdir, name, cwd, mt)
         mk("rollout-a.jsonl", os.path.realpath(self.wt), now)
         mk("rollout-b.jsonl", "/somewhere/else", now + 50)
-        cand = lv.newest_candidate(self.home, os.path.realpath(self.wt))
-        self.assertEqual((cand[2], os.path.basename(cand[1])), ("codex", "rollout-a.jsonl"))
         out = self.run_once("--width", "80").stdout
+        self.assertIn("── codex ollout-a\n", out)   # the banner ends with the last 8 characters of the file stem
         self.assertIn("● exec ls", out)
         self.assertIn("gpt-x", out.splitlines()[0])
 
@@ -124,61 +127,70 @@ class LaneViewTests(unittest.TestCase):
     def test_follow_switches_to_newer_session_and_survives_rotation(self):
         now = time.time()
         a = self.write("a.jsonl", jl(*claude_recs()[:2]), now - 5)
-        buf = []
+        log = os.path.join(self.td.name, "view.log")
 
-        class S(lv.Screen):
-            def __init__(s):
-                super().__init__(sys.stdout, False, 28)
-            def header(s, t): buf.append(("H", t))
-            def lines(s, ls): buf.extend(("L", l) for l in ls)
-            def close(s): pass
+        def shown(text):
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                with open(log) as f:
+                    if text in f.read():
+                        return True
+                time.sleep(0.05)
+            return False
 
-        step = {"n": 0}
-
-        def fake_sleep(_):
-            step["n"] += 1
-            if step["n"] == 1:   # partial line then completion, then a newer session
-                with open(a, "a") as f:
-                    f.write('{"type": "user", "message": {"content": "mid')
-            elif step["n"] == 2:
-                with open(a, "a") as f:
-                    f.write('dle"}}\n')
-            elif step["n"] == 3:
-                self.write("b.jsonl", jl(claude_recs()[0], {"type": "user", "message": {"content": "NEWSESSION"}}),
+        with open(log, "w") as out:
+            view = subprocess.Popen([*TOOL, "--no-color", "--home", self.home, "--root", self.root,
+                                     "--width", "28", "--tail", "0", "lane-a"], stdout=out,
+                                    # A background job inherits an ignored SIGINT, which the viewer respects.
+                                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        try:
+            self.assertTrue(shown("Bash ls"))
+            with open(a, "a") as f:
+                f.write('{"type": "user", "message": {"content": "mid')
+                f.flush()
+                time.sleep(1.2)                       # longer than one refresh: the viewer sees the partial line
+                f.write('dle"}}\n')
+            self.assertTrue(shown("middle"))          # partial line completed later
+            b = self.write("b.jsonl", jl(claude_recs()[0], {"type": "user", "message": {"content": "NEWSESSION"}}),
                            time.time() + 5)
-            elif step["n"] == 4:   # rotation in place: file shrinks
-                with open(os.path.join(self.pdir, "b.jsonl"), "w") as f:
-                    f.write(jl({"type": "user", "message": {"content": "AFTERROTATE"}}))
-
-        lv.RESCAN_EVERY = 0
-        lv.follow(os.path.realpath(self.wt), self.home, False, S(), 0, False, sleep=fake_sleep, max_loops=7)
-        text = "\n".join(l for k, l in buf if k == "L")
-        self.assertIn("middle", text)        # partial line completed later
-        self.assertIn("NEWSESSION", text)    # switched
-        self.assertIn("AFTERROTATE", text)   # re-read after truncation
+            self.assertTrue(shown("NEWSESSION"))      # switched
+            with open(b, "w") as f:                   # rotation in place: file shrinks
+                f.write(jl({"type": "user", "message": {"content": "AFTERROTATE"}}))
+            self.assertTrue(shown("AFTERROTATE"))     # re-read after truncation
+            view.send_signal(signal.SIGINT)
+            self.assertEqual(view.wait(timeout=10), 0)
+        finally:
+            view.kill()
+            view.wait()
 
     def test_header_variants_and_sanitising(self):
-        tr = lv.Tracker()
-        tr.model, tr.tools = "claude-opus-5-5", 12
-        now = time.time()
-        wide = lv.header_text("lane-a", tr, now - 40, True, 60, now)
-        self.assertIn("idle for 40s", wide)
-        self.assertIn("12 tools", wide)
-        narrow = lv.header_text("a-very-long-lane-identifier-x", tr, now, True, 27, now)
+        def recs(**last):
+            calls = [{"type": "tool_use", "name": "Bash", "input": {"command": "\x1b[31mred\x07"}}] * 12
+            return jl({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": calls, **last}})
+
+        self.write("s.jsonl", recs(), time.time() - 40)
+        wide = self.run_once("--width", "61").stdout
+        self.assertRegex(wide.splitlines()[0], r"idle for 4\ds")
+        self.assertIn("12 tools", wide.splitlines()[0])
+        self.assertIn("● Bash [31mred\n", wide)
+        self.assertNotIn("\x1b", wide)
+        self.assertNotIn("\x07", wide)
+        self.write("s.jsonl", recs(stop_reason="end_turn"), time.time() - 100)
+        self.assertIn("finished", self.run_once("--width", "61").stdout.splitlines()[0])
+        long = os.path.join(self.td.name, "a-very-long-lane-identifier-x")
+        os.mkdir(long)
+        self.pdir = self.project(long)
+        self.write("s.jsonl", recs())
+        narrow = self.run_once(lane=long).stdout.splitlines()[0]
         self.assertLessEqual(len(narrow), 27)
         self.assertIn("12t", narrow)
-        tr.final = True
-        self.assertIn("finished", lv.header_text("l", tr, now - 100, True, 60, now))
-        line = lv.render_events([("tool", "Bash \x1b[31mred\x07")], 40, False)[0]
-        self.assertNotIn("\x1b", line)
-        self.assertNotIn("\x07", line)
 
     def test_unknown_lane_waits_exit_zero(self):
-        r = subprocess.run([sys.executable, TOOL, "--once", "--no-color", "--home", self.home,
+        r = subprocess.run([*TOOL, "--once", "--no-color", "--home", self.home,
                             "--root", self.root, "no-such-lane"], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0)
         self.assertIn("waiting", r.stdout)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)
