@@ -289,7 +289,8 @@ class IdeWorkspaceHydration(unittest.TestCase):
         bake = (ROOT / "usr/libexec/mios/mios-vscode-custom-css").read_text()
         self.assertIn("GeistMonoNerdFontMono-Regular.otf", bake)
         self.assertIn("terminal webfont missing", bake)
-        self.assertIn("mios-webfonts", bake)
+        self.assertIn("{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/", bake)
+        self.assertNotIn("mios-webfonts", bake)
         loader = importlib.machinery.SourceFileLoader(
             "mios_vscode_custom_css", str(ROOT / "usr/libexec/mios/mios-vscode-custom-css"))
         spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -297,21 +298,20 @@ class IdeWorkspaceHydration(unittest.TestCase):
         loader.exec_module(mod)
         font = Path("/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf")
         if font.is_file():
-            block = mod.build_block("/* css */", 4)
+            fonts = mod.web_fonts()
+            block = mod.build_block("/* css */", 4, fonts)
             self.assertIn("@font-face", block)
             self.assertIn("GeistMono Nerd Font Mono", block)
-            self.assertIn("mios-webfonts/GeistMonoNerdFontMono-Regular.otf", block)
+            self.assertIn(mod.WEB_FONT_URL + fonts[0][0], block)
             self.assertIn("monospace", block)
             self.assertNotIn("data:font/otf;base64,", block)
-            self.assertEqual(mod.packaged_webfont_urls(), [
-                "mios-webfonts/GeistMonoNerdFontMono-Regular.otf",
-                "mios-webfonts/GeistMonoNerdFontMono-Bold.otf",
-            ])
+            self.assertNotIn("mios-webfonts/", block)
+            self.assertEqual([weight for _name, weight, _data in fonts], [400, 700])
         original = mod.os.path.isfile
         mod.os.path.isfile = lambda path: False if str(path).endswith(".otf") else original(path)
         try:
             with self.assertRaises(mod.BakeError):
-                mod.build_block("/* css */", 4)
+                mod.web_fonts()
         finally:
             mod.os.path.isfile = original
 

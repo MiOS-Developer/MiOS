@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import http.cookiejar
+from html.parser import HTMLParser
 import importlib.machinery
 import importlib.util
 import json
@@ -48,6 +49,37 @@ def load_bake():
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+class _FontPreloads(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "link" and a.get("rel") == "preload" and a.get("as") == "font":
+            self.hrefs.append(a.get("href", ""))
+
+
+def rendered_font_urls(html, document_url, fonts):
+    """Resolve actual rendered preload URLs, never a separate file server."""
+    parser = _FontPreloads()
+    parser.feed(html)
+    origin = urllib.parse.urlsplit(document_url)
+    out = []
+    for name, weight, data in fonts:
+        matches = [href for href in parser.hrefs if href.endswith("/" + name)]
+        if len(matches) != 1 or "{{" in matches[0]:
+            raise ValueError("missing or unresolved rendered font preload")
+        url = urllib.parse.urljoin(document_url, matches[0])
+        parsed = urllib.parse.urlsplit(url)
+        if ((parsed.scheme, parsed.netloc) != (origin.scheme, origin.netloc)
+                or not parsed.path.endswith("/out/vs/code/browser/workbench/" + name)
+                or parsed.query or parsed.fragment):
+            raise ValueError("font preload is not the same-origin workbench static route")
+        out.append((url, data))
+    return out
 
 
 def catalog_from_ssot(data: dict) -> list[str]:
@@ -155,6 +187,30 @@ process.stdout.write(JSON.stringify(catalogHeads()));
 
 
 class IdeLiveParityRuntime(unittest.TestCase):
+    def test_missing_font_fails_closed_before_bake(self):
+        bake = load_bake()
+        with tempfile.TemporaryDirectory(prefix="mios-font-missing-") as tmp:
+            missing = str(Path(tmp) / "missing.otf")
+            with unittest.mock.patch.object(bake, "WEB_FONT_FACES", [(missing, 400)]):
+                with self.assertRaisesRegex(bake.BakeError, "terminal webfont missing"):
+                    bake.web_fonts()
+
+    def test_rendered_font_urls_reject_wrong_origin_and_document_route(self):
+        bake = load_bake()
+        data = b"OTTOsample"
+        name = "mios-geist-mono-nerd-400-" + hashlib.sha256(data).hexdigest() + ".otf"
+        fonts = [(name, 400, data)]
+        document = "https://ide.example.test/portal/editor/?workspace=MiOS"
+        base = "/portal/editor/stable-abc/static"
+        link = '<link rel="preload" as="font" href="{}">'
+        route = base + "/out/vs/code/browser/workbench/" + name
+        self.assertEqual(rendered_font_urls(link.format(route), document, fonts),
+                         [("https://ide.example.test" + route, data)])
+        for wrong in ("mios-webfonts/" + name, "https://other.example.test" + route,
+                      bake.WEB_FONT_URL + name):
+            with self.assertRaises(ValueError):
+                rendered_font_urls(link.format(wrong), document, fonts)
+
     def test_candidate_cli_entry_points_report_versions(self):
         data = ssot()
         python = data.get("mcp", {}).get("python") or sys.executable
@@ -205,12 +261,9 @@ class IdeLiveParityRuntime(unittest.TestCase):
             css = ROOT / "usr/share/mios/themes/code-server-terminal.css"
             bake.bake_workbench(str(html), str(css), 0, 0)
             block = html.read_text(errors="replace")
-            for url in bake.packaged_webfont_urls():
-                self.assertIn(url, block)
-                packaged = target_dir / url
-                self.assertTrue(packaged.is_file(), url)
-                self.assertEqual(hashlib.sha256(packaged.read_bytes()).hexdigest(),
-                                 hashlib.sha256((Path("/usr/share/fonts/geist-nerd") / packaged.name).read_bytes()).hexdigest())
+            for name, _weight, data in bake.web_fonts():
+                self.assertIn(bake.WEB_FONT_URL + name, block)
+                self.assertEqual((target_dir / name).read_bytes(), data)
             self.assertEqual(bake.verify_workbench(str(html), str(css), 0, 0), [])
 
     def test_isolated_code_server_auth_workspace_webfonts_and_start_page(self):
@@ -242,24 +295,30 @@ class IdeLiveParityRuntime(unittest.TestCase):
             ext_dir.mkdir(parents=True)
             for item in ("package.json", "extension.js", "home.html"):
                 shutil.copy2(ROOT / "usr/share/mios/extensions/mios-workspace" / item, ext_dir / item)
-            html_dir = base / "workbench"
-            html_dir.mkdir()
-            html = html_dir / "workbench.html"
-            js = html_dir / "workbench.js"
+            # Serve a private copy so the authenticated HTTP response is the baked
+            # candidate, not the live host workbench. fapolicyd refuses newly
+            # copied interpreters under /tmp, so the executable tree stays in
+            # the trusted build prefix.
+            private_root = Path(tempfile.mkdtemp(prefix="mios-ide-font-canary-",
+                                                 dir="/var/lib/mios/build"))
+            self.addCleanup(shutil.rmtree, private_root, True)
+            subprocess.check_call(["cp", "-a", "--reflink=auto", "/usr/lib/code-server",
+                                   str(private_root / "code-server")])
+            private_root = private_root / "code-server"
+            html = private_root / "lib/vscode/out/vs/code/browser/workbench/workbench.html"
+            js = html.with_name("workbench.js")
             src_html = WORKBENCH.with_name("workbench.html.mios-orig")
             src_js = WORKBENCH.with_name("workbench.js.mios-orig")
+            html.unlink()
+            js.unlink()
             shutil.copy2(src_html if src_html.is_file() else WORKBENCH, html)
             shutil.copy2(src_js if src_js.is_file() else WORKBENCH.with_name("workbench.js"), js)
             css = ROOT / "usr/share/mios/themes/code-server-terminal.css"
             bake.bake_workbench(str(html), str(css), 0, 0)
-            font_port = free_port()
-            font_server = subprocess.Popen(
-                [sys.executable, "-m", "http.server", str(font_port), "--bind", "127.0.0.1"],
-                cwd=html_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             env = os.environ.copy()
             env["PASSWORD"] = password
             proc = subprocess.Popen(
-                [code_server, "--auth", "password", "--bind-addr", f"127.0.0.1:{port}",
+                [str(private_root / "bin/code-server"), "--auth", "password", "--bind-addr", f"127.0.0.1:{port}",
                  "--user-data-dir", str(user_data), "--extensions-dir", str(user_data / "extensions"),
                  "--disable-telemetry", "--disable-update-check", str(code_ws)],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
@@ -296,6 +355,7 @@ class IdeLiveParityRuntime(unittest.TestCase):
                     self.assertIn(resp.status, {200, 302})
                 with opener.open(f"http://127.0.0.1:{port}/", timeout=10) as resp:
                     body = resp.read().decode("utf-8", "replace")
+                    document_url = resp.geturl()
                     self.assertEqual(resp.status, 200)
                     self.assertNotIn('name="password"', body.lower())
                     self.assertTrue("workbench" in body.lower() or "code-server" in body.lower() or "vscode" in body.lower())
@@ -311,12 +371,14 @@ process.stdout.write(JSON.stringify(catalogHeads()));
 """
                 heads = json.loads(subprocess.check_output(["node", "-e", script, str(ext_dir / "extension.js")], text=True))
                 self.assertEqual(heads, catalog)
-                for url in bake.packaged_webfont_urls():
-                    with urllib.request.urlopen(f"http://127.0.0.1:{font_port}/{url}", timeout=10) as resp:
-                        payload = resp.read()
+                # This code-server instance must actually serve the installed candidate;
+                # a separate http.server would only prove local file existence.
+                for url, expected in rendered_font_urls(body, document_url, bake.web_fonts()):
+                    with opener.open(url, timeout=10) as resp:
                         self.assertEqual(resp.status, 200)
-                        self.assertGreater(len(payload), 1000)
-                        self.assertTrue(payload.startswith(b"OTTO") or payload[:4] == b"\x00\x01\x00\x00")
+                        self.assertEqual(resp.read(), expected)
+                        self.assertEqual(urllib.parse.urlsplit(resp.geturl()).netloc,
+                                         urllib.parse.urlsplit(document_url).netloc)
                 for name in names:
                     self.assertTrue((workspace / name / ".writable").is_file())
                     self.assertTrue(os.access(workspace / name, os.W_OK))
@@ -326,8 +388,6 @@ process.stdout.write(JSON.stringify(catalogHeads()));
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                font_server.terminate()
-                font_server.wait(timeout=5)
 
 
 if __name__ == "__main__":
