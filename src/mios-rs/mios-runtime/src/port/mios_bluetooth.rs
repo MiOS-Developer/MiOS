@@ -187,7 +187,17 @@ mod tests {
             assert_eq!(call("status", &device), if supported { 0 } else { 2 });
         }
         assert_eq!(call("disable", &device), 2);
-        assert_eq!(call("enable", &path("absent")), 2);
+        // No radio is invented where there is no device.
+        let (supported, status) = radio_status(&path("absent"), &rfkill);
+        assert!(!supported);
+        assert_eq!(status.get("supported"), Some(&Json::Bool(false)));
+        assert_eq!(
+            status.get("reason").and_then(Json::as_str),
+            Some("no rfkill device")
+        );
+        for words in ["enable", "disable"] {
+            assert_eq!(call(words, &path("absent")), 2);
+        }
 
         for (file, soft) in [("on", "unblocked"), ("off", "blocked")] {
             let row = format!(r#"{{"rfkilldevices":[{{"type":"bluetooth","soft":"{soft}"}}]}}"#);

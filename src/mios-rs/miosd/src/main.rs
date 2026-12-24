@@ -4092,10 +4092,9 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
 }
 
 /// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
-const CODE_SERVER_BAKE_SOURCES: [&str; 4] = [
+const CODE_SERVER_BAKE_SOURCES: [&str; 3] = [
     "/usr/share/mios/themes/code-server-terminal.css",
-    "/usr/libexec/mios/mios-vscode-custom-css",
-    "/usr/libexec/mios/mios-ide-native-preflight",
+    "/usr/bin/miosd",
     "/usr/share/mios/mios.toml",
 ];
 
@@ -4712,6 +4711,8 @@ fi
             .sources
             .iter()
             .any(|s| s.ends_with("code-server-terminal.css")));
+        // The preflight and the patcher are links to this program, so a new one rebuilds the layer.
+        assert!(layer.sources.iter().any(|s| s == "/usr/bin/miosd"));
         for b in &builds {
             assert!(b.required, "{b:?}");
             assert!(

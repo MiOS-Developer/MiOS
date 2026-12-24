@@ -644,6 +644,10 @@ mod tests {
         trailing: Vec<u8>,
         /// Applications that were asked for matches.
         asked: Vec<String>,
+        /// Every method that was called, of the bus, the registry and the applications.
+        called: Vec<String>,
+        /// Nothing answers about the field any more.
+        silent: bool,
     }
 
     type Shared = Arc<Mutex<Desktop>>;
@@ -667,6 +671,10 @@ mod tests {
         let header = call.header();
         let (to, path) = (header.destination().unwrap(), header.path().unwrap());
         let field = path.starts_with("/entry");
+        now.called.push(header.member().unwrap().to_string());
+        if field && now.silent {
+            return Message::error(&header, "org.freedesktop.DBus.Error.NoReply")?.build(&"gone");
+        }
         let reply = Message::method_return(&header)?;
         match header.member().unwrap().as_str() {
             "GetConnectionUnixUser" => reply.build(&now.uid),
@@ -749,6 +757,8 @@ mod tests {
             matches: Some(vec![(":1.2", "/entry1")]),
             trailing: vec![],
             asked: vec![],
+            called: vec![],
+            silent: false,
         }
     }
 
@@ -757,8 +767,17 @@ mod tests {
     #[test]
     fn only_a_focused_editable_field_of_the_active_window_is_reported() {
         type Change = fn(&mut Desktop);
+        const METADATA: [&str; 7] = [
+            "GetConnectionUnixUser",
+            "GetConnectionUnixProcessID",
+            "GetState",
+            "GetRole",
+            "Get", // the parent
+            "GetChildren",
+            "GetMatches",
+        ];
         let same: Change = |_| ();
-        let cases: [(&str, Change, &str, Change, &str, &str); 24] = [
+        let cases: [(&str, Change, &str, Change, &str, &str); 25] = [
             (
                 "focus",
                 same,
@@ -834,6 +853,14 @@ mod tests {
                 same,
                 "+1",
                 |d| d.field[0] |= 1 << DEFUNCT,
+                "!",
+                "0xabc false 1; false 2",
+            ),
+            (
+                "bus error",
+                same,
+                "+1",
+                |d| d.silent = true,
                 "!",
                 "0xabc false 1; false 2",
             ),
@@ -923,6 +950,10 @@ mod tests {
             assert_eq!(lines(&mut focus), expected, "{name}");
             let asked = std::mem::take(&mut shared.lock().unwrap().asked);
             assert!(asked.iter().all(|bus| bus == ":1.2"), "{name}: {asked:?}");
+            // Metadata only: never a field's text or name (GetText, GetItems, GetName).
+            for call in &shared.lock().unwrap().called {
+                assert!(METADATA.contains(&call.as_str()), "{name}: {call}");
+            }
             if name == "too many applications" {
                 assert!(asked.is_empty(), "{name}");
             }

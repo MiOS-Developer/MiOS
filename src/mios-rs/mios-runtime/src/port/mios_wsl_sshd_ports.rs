@@ -1,5 +1,5 @@
 // AI-hint: Writes the sshd port arguments of a WSL guest before sshd starts: under mirrored networking, with [remote.transports.ssh].wsl_mirrored_drop_admin on, every configured port but [ports].ssh, which the Windows host's admin sshd holds, plus [ports].ssh_wsl; otherwise none, so sshd keeps its configuration.
-// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf, automation/46-sshd-port.sh, tests/test-mios-wsl-sshd-ports.py
+// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf, automation/46-sshd-port.sh
 use crate::support;
 use std::{
     fs,
@@ -181,6 +181,37 @@ mod tests {
 
     #[test]
     fn the_file_is_replaced_whole_or_the_failure_reported() {
+        // As shipped it is off, and the drop-in goes on without it.
+        let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let read = |path: &str| fs::read_to_string(repo.join(path)).unwrap();
+        let shipped: toml::Table = read("usr/share/mios/mios.toml").parse().unwrap();
+        let ssh = &shipped["remote"]["transports"]["ssh"];
+        assert_eq!(ssh["wsl_mirrored_drop_admin"].as_bool(), Some(false));
+        assert_ne!(shipped["ports"]["ssh"], shipped["ports"]["ssh_wsl"]);
+        let service = &shipped["units"]["sshd.service.d/10-mios-wsl2.conf"]["Service"];
+        let unit = read("usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf");
+        for (key, values) in [
+            (
+                "ExecStartPre",
+                &["-/usr/libexec/mios/mios-wsl-sshd-ports"][..],
+            ),
+            ("EnvironmentFile", &["-/run/mios/sshd-wsl.env"]),
+            // Empty first: it replaces the packaged command.
+            (
+                "ExecStart",
+                &["", "/usr/sbin/sshd -D $OPTIONS $MIOS_SSHD_PORTS"],
+            ),
+        ] {
+            let set = match &service[key] {
+                toml::Value::Array(rows) => rows.iter().filter_map(|row| row.as_str()).collect(),
+                one => vec![one.as_str().unwrap()],
+            };
+            assert_eq!(set, values, "{key}");
+            for value in values {
+                let line = format!("{key}={value}");
+                assert!(unit.lines().any(|have| have == line), "{line}");
+            }
+        }
         let folder = tempfile::tempdir().unwrap();
         let out = folder.path().join("run/mios/sshd-wsl.env");
         let out = out.to_str().unwrap();

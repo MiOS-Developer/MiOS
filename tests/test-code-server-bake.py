@@ -30,6 +30,7 @@ MAIN_RS = os.path.join(ROOT, "src/mios-rs/miosd/src/main.rs")
 TOML = os.path.join(ROOT, "usr/share/mios/mios.toml")
 WB = "/usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html"
 IMG_TOOL = "/usr/libexec/mios/mios-vscode-custom-css"
+IMG_MIOSD = "/usr/bin/miosd"
 IMG_CSS = "/usr/share/mios/themes/code-server-terminal.css"
 ARGS = {"MIOS_CODE_SERVER_VERSION": ("image.sidecars", "code_server"),
         "CODE_SERVER_SCROLLBAR_PX": ("theme.edge", "code_server_scrollbar_px"),
@@ -887,7 +888,7 @@ class TestDevImageWiring(unittest.TestCase):
 
     def test_setup_verify_is_fatal_and_install_is_reported(self):
         sh = _read(os.path.join(ROOT, ".devcontainer/setup-devcontainer.sh"))
-        verify = [ln for ln in sh.splitlines() if '"$VSCODE_CSS_TOOL" verify' in ln]
+        verify = [ln for ln in sh.splitlines() if ln.startswith("vscode_css verify ")]
         self.assertEqual(len(verify), 1)
         self.assertNotIn("||", verify[0])
         self.assertNotIn("install --all || true", sh)
@@ -1109,7 +1110,7 @@ def containerfile_violations(text):
     for a in ("CODE_SERVER_SCROLLBAR_PX", "CODE_SERVER_PERIMETER_PX"):
         if f"ARG {a}" not in after:
             errs.append(f"ide/Containerfile: ARG {a} missing after FROM")
-    for src in (IMG_TOOL, IMG_CSS):
+    for src in (IMG_MIOSD, IMG_CSS):
         if not any(re.fullmatch(rf"COPY --from=mios {re.escape(src)} \S+", ln) for ln in lines):
             errs.append(f"ide/Containerfile: COPY --from=mios {src} missing")
     runs = " ".join(ln for ln in lines if ln.startswith("RUN "))
@@ -1118,6 +1119,8 @@ def containerfile_violations(text):
     for flag, arg in (("--scrollbar-px", "CODE_SERVER_SCROLLBAR_PX"), ("--perimeter-px", "CODE_SERVER_PERIMETER_PX")):
         if not re.search(rf'{flag} "\$\{{{arg}:\?\}}"', runs):
             errs.append(f"ide/Containerfile: {flag} not fed by a required ${{{arg}}}")
+    if not re.search(rf"ln -sfn (?:\.\./\.\./|/usr/)bin/miosd {re.escape(IMG_TOOL)};", runs):
+        errs.append(f"ide/Containerfile: {IMG_TOOL} is not made a link to miosd")
     for verb in ("patch", "verify"):
         if not re.search(rf';\s+{re.escape(IMG_TOOL)} {verb} "\$@"', runs):
             errs.append(f"ide/Containerfile: {IMG_TOOL} {verb} not run")
@@ -1169,6 +1172,38 @@ class TestIdeContainerfile(unittest.TestCase):
     def test_stage_alias_does_not_hide_an_unpinned_image(self):
         text = re.sub(r"(?m)^FROM ghcr\.io/coder/code-server:.*$", "FROM ghcr.io/coder/code-server:latest AS editor", _read(CF))
         self.assertIn("ide/Containerfile: FROM ghcr.io/coder/code-server:latest AS editor (unpinned)", containerfile_violations(text))
+
+    def test_the_tool_never_arrives_without_its_program(self):
+        """The tool is a link to miosd: a copied link alone names nothing in the image."""
+        text = _read(CF)
+        copied = text.replace(f"COPY --from=mios {IMG_MIOSD} {IMG_MIOSD}", f"COPY --from=mios {IMG_TOOL} {IMG_TOOL}")
+        self.assertIn(f"ide/Containerfile: COPY --from=mios {IMG_MIOSD} missing", containerfile_violations(copied))
+        unlinked = text.replace(f"ln -sfn ../../bin/miosd {IMG_TOOL}; ", "")
+        self.assertIn(f"ide/Containerfile: {IMG_TOOL} is not made a link to miosd", containerfile_violations(unlinked))
+
+    def test_setup_runs_the_css_tool_without_a_built_miosd(self):
+        """A checkout with no built miosd falls back to the image's tool; a failure of the tool itself does not."""
+        sh = _read(os.path.join(ROOT, ".devcontainer/setup-devcontainer.sh"))
+        function = re.search(r"(?ms)^vscode_css\(\) \{.*?^\}", sh).group()
+        with tempfile.TemporaryDirectory() as tmp:
+            image = os.path.join(tmp, "image-tool")
+            with open(image, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\necho "image $*"\n')
+            os.chmod(image, 0o755)
+            launcher = os.path.join(tmp, "MiOS/tools/lib/miosd.sh")
+            os.makedirs(os.path.dirname(launcher))
+            script = function.replace(IMG_TOOL, image) + "\nset -e\nvscode_css verify 'a b'\necho went on\n"
+            for body, want, code in ((None, "image verify a b\nwent on\n", 0),
+                                     ("exit 127", "image verify a b\nwent on\n", 0),
+                                     ('echo "built $*"', "built mios-vscode-custom-css verify a b\nwent on\n", 0),
+                                     ("exit 1", "", 1)):
+                with self.subTest(launcher=body):
+                    if body:
+                        with open(launcher, "w", encoding="utf-8") as fh:
+                            fh.write(body + "\n")
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                       env={**os.environ, "WORKSPACE_DIR": tmp})
+                    self.assertEqual((r.stdout, r.returncode), (want, code), r.stderr)
 
     def test_missing_verify_is_named(self):
         text = _read(CF).replace(f'{IMG_TOOL} verify "$@"', "true")
