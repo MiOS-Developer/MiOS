@@ -30189,6 +30189,7 @@ unit = [
     "tests/test-mios-portal-build.sh",
     "tests/test-android-portal-themes.py",
     "tests/test-android-tv-browser.py",
+    "tests/test-android-portal-cold-home.py",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
     "tests/test-selinux-rdp.py",
