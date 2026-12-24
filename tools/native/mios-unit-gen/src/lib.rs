@@ -875,7 +875,9 @@ pub fn render_keybindings_for(
             for direct in [&direct_modifier, &desktop_editor_modifier] {
                 let mut alias = row.clone();
                 alias["key"] = serde_json::json!(format!("{direct}+{key}"));
-                alias.as_object_mut().unwrap().remove("when");
+                if let Some(map) = alias.as_object_mut() {
+                    map.remove("when");
+                }
                 // The workspace extension owns Ctrl+Alt+T; the generic editor
                 // fallback is only active when that extension is not ready.
                 if id == "terminal" && direct == &direct_modifier {
