@@ -346,7 +346,7 @@ pub fn check(root: &Path) -> Report {
         // One generator can legitimately appear on several rows (one per
         // projected surface), so a repeat is not itself a finding.
         registered.insert(gen.to_string());
-        if !root.join(gen).exists() {
+        if !crate::port::support::tool_present(root, &root.join(gen)) {
             findings.push(format!("registered generator '{gen}' is not on disk"));
         }
         if chk.is_empty() {

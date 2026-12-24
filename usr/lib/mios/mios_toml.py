@@ -753,8 +753,8 @@ def section(data, name):
     return cur if isinstance(cur, dict) else {}
 
 def port_keys(data):
-    """Numeric [ports] keys (stack_id is an offset, not a port): the ONE derivation both
-    tools/check-ssot.py and tools/check-runtime.py gate on (WS-DEDUP task_3479)."""
+    """Numeric [ports] keys (stack_id is an offset, not a port): the ONE derivation the
+    unbound-port register and the port checks gate on (WS-DEDUP task_3479)."""
     ports = (data or {}).get("ports") or {}
     return {k for k, v in ports.items() if isinstance(v, int) and k != "stack_id"}
 

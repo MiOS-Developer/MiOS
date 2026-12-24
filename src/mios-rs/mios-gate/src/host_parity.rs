@@ -66,8 +66,13 @@ fn inspect(root: &Path) -> Result<Report, String> {
     }
     let mut findings = Vec::new();
     for source in &sources {
-        let text = std::fs::read_to_string(root.join(source))
-            .map_err(|e| format!("cannot read generator {source}: {e}"))?;
+        let path = root.join(source);
+        // A ported generator is a link to miosd: its source is the mios-runtime module.
+        let text = match crate::port::support::ported_source(root, &path) {
+            Some(ported) => ported,
+            None => std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read generator {source}: {e}"))?,
+        };
         if text.contains("fnmatch.fnmatch(") {
             findings.push(format!(
                 "{source} uses non-portable fnmatch.fnmatch instead of fnmatchcase"
@@ -281,6 +286,7 @@ mod tests {
     const SSOT: &str = "usr/share/mios/mios.toml";
     const NATIVE: &str = "tools/native/fixture/src/main.rs";
     const SCRIPT: &str = "tools/render-fixture.py";
+    const PORTED: &str = "src/mios-rs/mios-runtime/src/port/fixture.rs";
     const IDIOM: &str = "import fnmatch\nfnmatch.fnmatch('x', 'x')\n";
 
     fn write(root: &Path, rel: &str, text: impl AsRef<[u8]>) {
@@ -340,6 +346,23 @@ mod tests {
                     write(r, SSOT, surfaces("{ generator = 'tools/sync.py' }"));
                 },
                 Ok(("", &["tools/sync.py uses non-portable fnmatch.fnmatch instead of fnmatchcase"])),
+            ),
+            (
+                "a declared generator is a link to a ported tool",
+                |r| {
+                    remove(r, SCRIPT);
+                    std::os::unix::fs::symlink("../usr/bin/miosd", r.join(SCRIPT)).unwrap();
+                    write(r, PORTED, "pub const TOOLS: &[Tool] = &[(\"render-fixture.py\", main)];");
+                },
+                Ok(("2 declared/discovered", &[])),
+            ),
+            (
+                "a link to miosd that no module answers to",
+                |r| {
+                    remove(r, SCRIPT);
+                    std::os::unix::fs::symlink("../usr/bin/miosd", r.join(SCRIPT)).unwrap();
+                },
+                Err("cannot read generator tools/render-fixture.py: "),
             ),
             (
                 "a tracked generator is absent",
