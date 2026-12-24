@@ -16512,6 +16512,13 @@ source_path = "usr/share/mios/hyprland/plugins/mios-appmenu"
 build_system = "make"
 path = "/usr/lib64/mios/mios-appmenu.so"
 
+# Native shell color management. Opt-in is intentionally off until the exact
+# native Wayland receipt, alpha-bearing FP16 presentation, output reference
+# and the selected surface's whole linear-authored scene have been verified.
+# This is not the monitor HDR toggle and never overrides ordinary SDR apps.
+[desktop.hyprland.native_hdr]
+enabled = false
+
 # Catch-all monitor rule (output = "" matches every output); projected first.
 [desktop.hyprland.monitor]
 output = ""
@@ -29792,6 +29799,7 @@ lint = [
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
     "tests/test-xdg-filechooser-routing.py",
+    "tests/test-qs-hdr-alpha-probe.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-local-producer-sbom.py",

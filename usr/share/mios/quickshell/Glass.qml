@@ -34,7 +34,7 @@ Singleton {
     property var ssot: ({})
     property bool loaded: false
     readonly property var sections: ["desktop.hyprland.hyprbars", "desktop.hyprland.hyprglass",
-        "desktop.hyprland.config.decoration", "colors", "theme", "desktop.mobile", "nanokvm.ai_mode.agent_glow"]
+        "desktop.hyprland.config.decoration", "desktop.hyprland.native_hdr", "colors", "theme", "desktop.mobile", "nanokvm.ai_mode.agent_glow"]
 
     function table(name) { return glass.ssot[name] || ({}) }
     readonly property var bars: table("desktop.hyprland.hyprbars")
@@ -42,6 +42,8 @@ Singleton {
     // [desktop.hyprland.hyprbars.mobile]: the plugin's mobile tabs (touch target, menu button, which button closes)
     readonly property var barsMobile: bars.mobile || ({})
     readonly property var hyprglass: table("desktop.hyprland.hyprglass")
+    // Policy permission only, never evidence of a negotiated HDR surface.
+    readonly property bool nativeHdrOptIn: loaded && table("desktop.hyprland.native_hdr").enabled === true
     readonly property var palette: table("colors")
     // One palette for both AI input ownership and dock-selected windows, from the layered SSOT.
     readonly property var captureGlowSpec: table("nanokvm.ai_mode.agent_glow")
