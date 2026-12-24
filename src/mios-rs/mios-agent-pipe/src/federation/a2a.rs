@@ -1063,11 +1063,7 @@ mod tests {
             (json!(1.8446744073709552e19), "18446744073709551615", false),
             (json!(1.8446744073709552e19), "18446744073709551616", false),
             (json!(u64::MAX), "18446744073709551615", true),
-            (
-                json!(-9.223372036854776e18),
-                "-9223372036854775809",
-                false,
-            ),
+            (json!(-9.223372036854776e18), "-9223372036854775809", false),
             (json!(-0.0), "-0.0", true),
             (json!(-0.0), "-0", false),
             (json!("\"-0"), r#""\"-0""#, true),
@@ -1464,16 +1460,19 @@ mod tests {
     fn revocation_follows_the_key_that_signed() {
         let (app, dir) = with_key(&[]);
         let (own, peer) = (dir.path().join("agent-pipe"), dir.path().join("peer"));
-        std::fs::create_dir(&peer).unwrap();
-        for file in ["private.key", "public.key"] {
-            std::fs::copy(own.join(file), peer.join(file)).unwrap();
-        }
         let key_dir = dir.path().to_str().unwrap();
-        let env = [
-            ("MIOS_PASSPORT_KEY_DIR", key_dir),
-            ("MIOS_PASSPORT_AGENT_NAME", "peer"),
-        ];
-        let sender = App::for_test("", &env);
+        let [sender, five] = ["peer", "5"].map(|name| {
+            let theirs = dir.path().join(name);
+            std::fs::create_dir(&theirs).unwrap();
+            for file in ["private.key", "public.key"] {
+                std::fs::copy(own.join(file), theirs.join(file)).unwrap();
+            }
+            let env = [
+                ("MIOS_PASSPORT_KEY_DIR", key_dir),
+                ("MIOS_PASSPORT_AGENT_NAME", name),
+            ];
+            App::for_test("", &env)
+        });
         let check = |signed: &Value| {
             let message =
                 json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
@@ -1493,15 +1492,21 @@ mod tests {
         }
 
         // Properly signed by the peer, but naming another agent, or none.
-        let borrowed = |agent: Value| {
+        let claiming = |signer, agent: Value| {
             let mut claims = from_peer["claims"].clone();
             claims["agent"] = agent;
-            let passport = principal::passport_sign(&sender, "a2a_delegation", &claims);
+            let passport = principal::passport_sign(signer, "a2a_delegation", &claims);
             json!({"claims": claims, "passport": passport})
         };
-        let (other, nobody) = (borrowed(json!("agent-pipe")), borrowed(json!(null)));
+        let other = claiming(&sender, json!("agent-pipe"));
+        let nobody = claiming(&sender, json!(null));
         assert_eq!(check(&other), refused("agent_mismatch"));
         assert_eq!(check(&nobody), refused("agent_mismatch"));
+        assert_eq!(
+            check(&claiming(&five, json!(5))),
+            ok,
+            "names compare as text"
+        );
 
         // The key id on file decides, whatever the envelope says.
         revoke("peer-v1");
