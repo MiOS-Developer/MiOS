@@ -127,7 +127,10 @@ class CheckVerb(unittest.TestCase):
         self.assertEqual(named, self.python("demo"))
 
     def test_unmatched_glob_is_exit_2(self):
-        self.assertEqual(self.rust("nope-*")[0], 2)
+        r = self.rust("nope-*")
+        self.assertEqual(r[0], 2)
+        self.assertIn("[mios-dotfiles-render] FATAL: 'nope-*' selects no registered surface", r[2])
+        self.assertEqual(r, self.python("nope-*"))
 
 
 if __name__ == "__main__":

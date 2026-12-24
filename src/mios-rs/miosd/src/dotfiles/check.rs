@@ -213,6 +213,7 @@ fn check_vscode_client_surfaces(root: &Path, merged: &toml::Value, drift: &mut V
     }
     let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let bootstrap: PathBuf = std::env::var_os("MIOS_BOOTSTRAP_ROOT")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| canon.join("../mios-bootstrap"));
     let mut surfaces: Vec<(PathBuf, String)> = str_list(merged, "client_portable_surfaces")
@@ -305,7 +306,7 @@ fn expand_names(registry: &Registry, names: &[String]) -> Result<Vec<String>, St
         if let Some(prefix) = name.strip_suffix('*') {
             let hit: Vec<_> = registry.surfaces().iter().filter(|s| s.name.starts_with(prefix)).collect();
             if hit.is_empty() {
-                return Err(format!("{name:?} selects no registered surface"));
+                return Err(format!("{} selects no registered surface", py_repr(name)));
             }
             out.extend(hit.iter().map(|s| s.name.clone()));
         } else {
@@ -319,8 +320,11 @@ fn expand_names(registry: &Registry, names: &[String]) -> Result<Vec<String>, St
 fn engine_drift(root: &Path, name: &str) -> Result<Vec<String>, String> {
     let local = root.join("usr/libexec/mios/mios-dotfiles-render");
     let engine = if local.is_file() { local } else { super::engine_path().map_err(|e| e.to_string())? };
+    // The engine's ROOT is $MIOS_THEME_ROOT, else its own location: pin it, or an engine found
+    // outside `root` (the installed copy) would report on its own tree instead of this one.
     let output = std::process::Command::new(&engine)
         .args(["check", name])
+        .env("MIOS_THEME_ROOT", root)
         .output()
         .map_err(|e| format!("cannot exec {}: {e}", engine.display()))?;
     Ok(String::from_utf8_lossy(&output.stderr)
@@ -366,7 +370,7 @@ pub fn check(root: &Path, names: &[String], out: &mut dyn Write, err: &mut dyn W
             match registry.get(n) {
                 Some(s) => v.push(s),
                 None => {
-                    let _ = writeln!(err, "{TAG} FATAL: unknown surface {n:?}");
+                    let _ = writeln!(err, "{TAG} FATAL: unknown surface {}", py_repr(n));
                     return 1;
                 }
             }
@@ -463,6 +467,7 @@ mod tests {
     fn repr_and_splitlines_match_python() {
         assert_eq!(py_repr("a'b"), "\"a'b\"");
         assert_eq!(py_repr("it's \"x\""), "'it\\'s \"x\"'");
+        assert_eq!(py_repr("nope-*"), "'nope-*'", "a selector is quoted the way the engine's FATAL line quotes it");
         assert_eq!(splitlines("a\r\nb\rc\n"), ["a", "b", "c"]);
         assert_eq!(normpath("a/./b/../c.tmpl"), "a/c.tmpl");
     }
