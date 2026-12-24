@@ -199,6 +199,10 @@ def main():
             cage = shutil.which("cage")
             if not cage:
                 raise ValueError("host nested compositor unavailable")
+            # Only the user-requested outer launcher initializes the configured
+            # session child. The nested Cage child is always read-only admission.
+            prepare_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["prepare_storage_config"]
+            args.storage_config=prepare_storage(args.storage_config)
             env = dict(os.environ)
             env.pop("DISPLAY", None)
             env.pop("XAUTHORITY", None)
@@ -224,7 +228,7 @@ def main():
         if (parent_identity == identity or
                 args.parent_socket != f"{parent_identity[0]}:{parent_identity[1]}"):
             raise ValueError("refusing direct host display socket")
-        validate_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["prepare_storage_config"]
+        validate_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["validate_storage_config"]
         storage=validate_storage(args.storage_config)
         # Child does not inherit host cloud credentials, DBus, Pulse, SSH or
         # display environment; the only GUI socket is this nested compositor.

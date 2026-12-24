@@ -165,8 +165,10 @@ python3 tools/mios-agent-apps-storage-plan.py --initialize-runtime /srv/VAULT-0/
 miosd agent-apps init-runtime --storage-config /srv/VAULT-0/.mios-agent-apps-store-1000/storage.conf
 ```
 
-This setup is explicit; no new boot autostart is introduced for the optional
-sidecar. Dock catalog validation stays read-only, including when the child is
+This setup retains the existing graphical operator UID1000 admission boundary;
+it does not provision stores for arbitrary accounts or imply fleet-wide
+per-account sidecar deployment. No new boot autostart is introduced. Dock
+catalog validation stays read-only, including when the child is
 missing, and fails closed until setup completes. Image identity and member
 receipts must still pass their existing checks after re-entry. This does not
 admit ordinary graphical launch or prove the secondary-client transport.
