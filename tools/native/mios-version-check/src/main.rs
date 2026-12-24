@@ -96,6 +96,17 @@ fn osr_value(content: &str, key: &str) -> Option<String> {
         .find_map(|l| l.strip_prefix(prefix.as_str()).map(unquote))
 }
 
+/// The cut check_version_ssot takes from the first `KEY=` line with
+/// `sed -E 's/.*<marker>//; s/"[[:space:]]*$//'`: the text after the last marker, or the whole
+/// line when the marker is absent, so a line that lost its marker is still reported.
+fn osr_tail(content: &str, key: &str, marker: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    let line = content.lines().find(|l| l.starts_with(prefix.as_str()))?;
+    let cut = line.rfind(marker).map_or(line, |i| &line[i + marker.len()..]);
+    let cut = cut.trim_end().strip_suffix('"').unwrap_or(cut);
+    Some(cut.to_string())
+}
+
 fn containerfiles(root: &Path) -> Vec<String> {
     let git = Command::new("git")
         .arg("-C")
@@ -116,13 +127,16 @@ fn containerfiles(root: &Path) -> Vec<String> {
     while let Some(d) = stack.pop() {
         let Ok(rd) = fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
+            // The entry's own type, as `find -type f` reads it: a symlink is neither followed
+            // (a link to a parent directory would never end) nor counted as a file.
+            let Ok(kind) = e.file_type() else { continue };
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
+            if kind.is_dir() {
                 if name != ".git" && name != "target" {
                     stack.push(p);
                 }
-            } else if name.contains("Containerfile") {
+            } else if kind.is_file() && name.contains("Containerfile") {
                 if let Ok(r) = p.strip_prefix(root) {
                     out.push(r.to_string_lossy().to_string());
                 }
@@ -206,18 +220,16 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
                 bad.push(format!("    os-release {key} = [{v}], expected [{ssot}]"));
             }
         }
-        let tail = |key: &str, marker: &str| {
-            osr_value(&osr, key).and_then(|raw| {
-                raw.rfind(marker)
-                    .map(|i| raw[i + marker.len()..].to_string())
-            })
-        };
-        if let Some(v) = tail("PRETTY_NAME", "MiOS ").filter(|v| !v.is_empty() && *v != ssot) {
+        if let Some(v) =
+            osr_tail(&osr, "PRETTY_NAME", "MiOS ").filter(|v| !v.is_empty() && *v != ssot)
+        {
             bad.push(format!(
                 "    os-release PRETTY_NAME version = [{v}], expected [{ssot}]"
             ));
         }
-        if let Some(v) = tail("CPE_NAME", ":mios:").filter(|v| !v.is_empty() && *v != ssot) {
+        if let Some(v) =
+            osr_tail(&osr, "CPE_NAME", ":mios:").filter(|v| !v.is_empty() && *v != ssot)
+        {
             bad.push(format!(
                 "    os-release CPE_NAME version = [{v}], expected [{ssot}]"
             ));
@@ -240,7 +252,7 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     }
 
     for m in manifests(root) {
-        if let Some(v) = manifest_version(&m).filter(|v| *v != ssot) {
+        if let Some(v) = manifest_version(&m).filter(|v| !v.is_empty() && *v != ssot) {
             let rel = m
                 .strip_prefix(root)
                 .unwrap_or(&m)
@@ -308,6 +320,41 @@ mod tests {
             .any(|l| l.contains("Containerfile ARG")));
         let _ = fs::remove_dir_all(d);
         let _ = fs::remove_dir_all(d2);
+    }
+
+    #[test]
+    fn os_release_line_without_its_marker_is_still_raised() {
+        assert_eq!(
+            osr_tail("PRETTY_NAME=\"MiOS 1.2.3\"  \n", "PRETTY_NAME", "MiOS "),
+            Some("1.2.3".to_string())
+        );
+        assert_eq!(
+            osr_tail("PRETTY_NAME=\"Other 1.2.3\"\n", "PRETTY_NAME", "MiOS "),
+            Some("PRETTY_NAME=\"Other 1.2.3".to_string())
+        );
+        assert_eq!(osr_tail("VERSION=\"1.2.3\"\n", "PRETTY_NAME", "MiOS "), None);
+        let d = scratch("marker", "1.2.3");
+        let osr = d.join("usr/lib/os-release");
+        let text = fs::read_to_string(&osr).unwrap();
+        fs::write(&osr, text.replace("MiOS 1.2.3", "Other 1.2.3").replace(":mios:", ":other:")).unwrap();
+        let bad = check(&d).unwrap();
+        assert!(bad.iter().any(|l| l.contains("os-release PRETTY_NAME version = [")), "{bad:?}");
+        assert!(bad.iter().any(|l| l.contains("os-release CPE_NAME version = [")), "{bad:?}");
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_walk_does_not_follow_a_symlink_loop() {
+        let d = scratch("loop", "1.2.3");
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("sub/Containerfile.inner"), "ARG MIOS_VERSION=1.2.3\n").unwrap();
+        std::os::unix::fs::symlink(&d, d.join("sub/up")).unwrap();
+        std::os::unix::fs::symlink(d.join("Containerfile"), d.join("Containerfile.link")).unwrap();
+        let found = containerfiles(&d);
+        assert!(found.contains(&"sub/Containerfile.inner".to_string()), "{found:?}");
+        assert!(found.iter().all(|f| !f.contains("up/") && f != "Containerfile.link"), "{found:?}");
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

@@ -2346,7 +2346,14 @@ check_version_ssot() {
         _vc_bin="$(native_bin mios-version-check "${MIOS_VERSION_CHECK_BIN:-}")" || _vc_bin=""
         if [[ -n "$_vc_bin" ]]; then
             _vc_rust=1
-            bad+="$(MIOS_DRIFT_ROOT="$ROOT" "$_vc_bin" 2>&1 >/dev/null | grep -E '^    ' || true)"
+            local _vc_out="" _vc_rc=0
+            _vc_out="$(MIOS_DRIFT_ROOT="$ROOT" "$_vc_bin" 2>&1 >/dev/null)" || _vc_rc=$?
+            bad+="$(grep -E '^    ' <<<"$_vc_out" || true)"
+            # 0 is clean and 1 is drift with its lines. Anything else (not runnable, crashed, or 1 with
+            # no line) is a check that did not happen, which must not read as a pass.
+            if (( _vc_rc > 1 )) || { (( _vc_rc == 1 )) && [[ -z "$bad" ]]; }; then
+                bad+="    mios-version-check ($_vc_bin) exited $_vc_rc without a verdict, so the version surfaces were NOT checked"
+            fi
             [[ -n "$bad" ]] && bad+=$'\n'
         fi
     fi

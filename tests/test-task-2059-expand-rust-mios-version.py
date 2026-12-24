@@ -70,6 +70,9 @@ class VersionCheck(unittest.TestCase):
             "os-release OSTREE_VERSION": lambda: sub(r / "usr/lib/os-release", 'OSTREE_VERSION="1.2.3"', 'OSTREE_VERSION="9.9.9"'),
             "os-release PRETTY_NAME": lambda: sub(r / "usr/lib/os-release", "MiOS 1.2.3", "MiOS 9.9.9"),
             "os-release CPE_NAME": lambda: sub(r / "usr/lib/os-release", ":mios:1.2.3", ":mios:9.9.9"),
+            # The bash sed keeps the whole line when its marker is gone, so the line is still raised.
+            "os-release PRETTY_NAME version = [PRETTY_NAME=": lambda: sub(r / "usr/lib/os-release", "MiOS 1.2.3", "Other 1.2.3"),
+            "os-release CPE_NAME version = [CPE_NAME=": lambda: sub(r / "usr/lib/os-release", ":mios:1.2.3", ":other:1.2.3"),
             "os-release VERSION_ID": lambda: sub(r / "usr/lib/os-release", 'VERSION_ID="45"', 'VERSION_ID="1.2.3"'),
             "os-release PLATFORM_ID": lambda: sub(r / "usr/lib/os-release", "platform:f45", "platform:f44"),
             "tools/native/crate-a/Cargo.toml version": lambda: sub(r / "tools/native/crate-a/Cargo.toml", "1.2.3", "9.9.9"),
@@ -131,6 +134,38 @@ class BashDelegation(unittest.TestCase):
         sub(self.r / "usr/lib/os-release", "MiOS 1.2.3", "MiOS 9.9.9")
         p = self.harness(self.r, False, self.fake)
         self.assertIn("VIOLATION", p.stdout)
+
+    def test_bash_path_raises_an_os_release_line_that_lost_its_marker(self):
+        """The wording the Rust port has to reproduce (its own case is in VersionCheck)."""
+        for old, new, needle in (("MiOS 1.2.3", "Other 1.2.3", "os-release PRETTY_NAME version = [PRETTY_NAME="),
+                                 (":mios:1.2.3", ":other:1.2.3", "os-release CPE_NAME version = [CPE_NAME=")):
+            with self.subTest(needle):
+                shutil.rmtree(self.r)
+                make_root(self.r)
+                sub(self.r / "usr/lib/os-release", old, new)
+                p = self.harness(self.r, False, self.fake)
+                self.assertIn(needle, p.stdout + p.stderr)
+                self.assertIn("VIOLATION", p.stdout)
+
+    def delegated(self, body):
+        toml = self.r / "usr/share/mios/mios.toml"
+        toml.write_text(toml.read_text().replace("use_rust_version_check = false", "use_rust_version_check = true"))
+        self.fake.write_text(body)
+        return self.harness(self.r, True, self.fake)
+
+    def test_delegated_binary_that_gives_no_verdict_is_a_violation(self):
+        """A binary that cannot run, crashes, or exits 1 with no line has checked nothing."""
+        for body in ("#!/bin/sh\necho 'ERROR: cannot read' >&2\nexit 2\n", "#!/bin/sh\nexit 126\n", "#!/bin/sh\nexit 1\n"):
+            with self.subTest(body):
+                p = self.delegated(body)
+                self.assertIn("without a verdict", p.stdout + p.stderr)
+                self.assertIn("VIOLATION", p.stdout)
+                self.assertNotIn("== mios.toml [meta].mios_version", p.stdout)
+
+    def test_delegated_clean_binary_passes(self):
+        p = self.delegated("#!/bin/sh\necho '[mios-version-check] PASS: version SSOT verified'\nexit 0\n")
+        self.assertNotIn("VIOLATION", p.stdout, p.stderr)
+        self.assertIn("== mios.toml [meta].mios_version", p.stdout)
 
 
 if __name__ == "__main__":
