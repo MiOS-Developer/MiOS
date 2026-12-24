@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import json
 import os
+import shlex
 import sys
 import tomllib
 import types
@@ -137,6 +138,41 @@ class TestToolCatalogue(unittest.TestCase):
                      "create_file", "file_edit", "read_file", "web_search", "fetch_page",
                      "open_url", "run_in_shell", "linux_desktop_type_text"):
             self.assertIn(need, names)
+
+    def test_android_verbs_reach_the_phone_unconfined_and_quoted(self):
+        import mios_argval
+        from mios_pipe.routing import dispatch_cmd as dc
+        verbs = {k: v for k, v in VERBS.items() if k.startswith("android_")}
+        reads = {k for k, v in verbs.items() if v["permission"] == "read"}
+        self.assertEqual(reads, {"android_devices", "android_screenshot", "android_ui", "android_logs"})
+        # What the phone shows or logs is untrusted; what types, taps or runs there needs the operator's OK.
+        self.assertLessEqual(reads - {"android_devices"}, set(VENDOR["security"]["taint_verbs"]))
+        for verb in ("android_tap", "android_swipe", "android_type", "android_key", "android_shell"):
+            self.assertTrue(tc.approval_required(verb), verb)
+        self.assertFalse(tc.approval_required("android_ui"))
+        saved = (dc._VERB_CATALOG, dc.SANDBOX_ENFORCE)
+        mios_argval.configure(VERBS, {})
+        try:
+            dc.configure(verb_catalog=VERBS, sandbox_enforce=True)
+            nasty = "it's; $(id) --serial X"
+            for verb, args, want in (
+                    ("android_ui", {}, ["ui"]),
+                    ("android_ui", {"serial": nasty}, ["ui", "--serial", nasty]),
+                    ("android_connect", {"endpoint": None}, ["connect", "--"]),
+                    ("android_type", {"text": nasty}, ["type", "--", nasty]),
+                    ("android_tap", {"x": 5, "y": 0, "text": ""}, ["tap", "--", "5", "0"]),
+                    ("android_shell", {"command": nasty}, ["shell", "--", "sh", "-c", nasty])):
+                cmd = dc._build_dispatch_cmd(verb, dict(args))
+                run, workspace = dc._sandbox_wrap_cmd(verb, cmd, dc._dispatch_sandbox_profile(verb))
+                self.assertIsNone(workspace)
+                self.assertEqual(shlex.split(run), ["/usr/libexec/mios/miosd", "android"] + want)
+            # Negative control: an opted-in read verb is confined without a network, out of reach of the adb server.
+            dc.configure(verb_catalog={**VERBS, "android_ui": {**VERBS["android_ui"], "sandbox_profile": "strict"}})
+            run, _ = dc._sandbox_wrap_cmd("android_ui", "x", dc._dispatch_sandbox_profile("android_ui"))
+            self.assertIn("mios-sandbox-exec", run)
+            self.assertNotIn("--net", shlex.split(run))
+        finally:
+            dc.configure(verb_catalog=saved[0], sandbox_enforce=saved[1])
 
     def test_grounding_states_capabilities_and_renders_the_catalogue(self):
         g = tc.grounding_text(VERBS)

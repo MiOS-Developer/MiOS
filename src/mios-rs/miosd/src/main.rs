@@ -4,6 +4,7 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
+mod android;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
@@ -762,6 +763,8 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Drive an Android phone over ADB ([android.adb]). Exit: 3 no phone, 4 unauthorized, 5 offline, 6 several phones, 7 not one element, 124 timeout, 127 no adb
+    Android(android::AndroidArgs),
     /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
     #[cfg(target_os = "linux")]
     Tune {
@@ -2550,6 +2553,7 @@ async fn main() {
             }
         }
         Commands::Summary => std::process::exit(summary::run()),
+        Commands::Android(args) => std::process::exit(android::run(args)),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
         #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
