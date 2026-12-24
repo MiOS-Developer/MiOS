@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15133 keys.
+Registry total: 15140 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -170,7 +170,7 @@ Registry total: 15133 keys.
 | `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
-| `keybindings` | 590 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 593 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
@@ -202,7 +202,7 @@ Registry total: 15133 keys.
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
 | `orchestration` | 3 | `MIOS_ORCHESTRATION_` |
 | `virt` | 5 | `MIOS_VIRT_` |
-| `gaming` | 14 | `MIOS_GAMING_` |
+| `gaming` | 18 | `MIOS_GAMING_` |
 | `boot` | 38 | `MIOS_BOOT_` |
 | `sbom` | 8 | `MIOS_SBOM_` |
 | `ports` | 174 | `MIOS_PORTS_` |
