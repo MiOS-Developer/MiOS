@@ -152,41 +152,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dispatches_add_up_per_lane() {
-        let app = App::for_test(
-            "[cost]\ngpu_watts = 360\nusd_per_kwh = 0.3\nremote_usd_per_mtok = 5",
-            &[],
+    fn dispatches_are_priced_at_the_configured_rates_and_add_up_per_lane() {
+        type Dispatch = ((&'static str, f64, i64, i64, bool), [f64; 3], i64);
+        type Case = (
+            &'static str,
+            [f64; 3],
+            &'static [Dispatch],
+            &'static str,
+            [&'static [f64]; 2],
         );
-        let (model, ledger) = (app.part::<CostModel>(), app.part::<CostLedger>());
-        let far = model.estimate("far", 2.0005, 600_001, 400_000, true);
-        assert_eq!(
-            json!(far).to_string(),
-            r#"{"lane":"far","energy_wh":0.0,"usd":5.000005,"tokens":1000001,"elapsed_s":2.001,"remote":true}"#
-        );
-        for cost in [
-            model.estimate("dgpu", 10.0, 100, 50, false),
-            model.estimate("dgpu", 12.34567, -5, 70, false),
-            model.estimate("", -1.0, 0, 10, false),
-            far,
-        ] {
-            ledger.record(&cost);
+        // The [cost] section, the rates read from it, dispatches with their energy, price, seconds
+        // and tokens, the ledger, and budgets that are used up and that are not.
+        #[rustfmt::skip]
+        let cases: [Case; 6] = [
+            ("gpu_watts = 360\nusd_per_kwh = 0.3\nremote_usd_per_mtok = 5", [360.0, 0.3, 5.0], &[
+                (("dgpu", 10.0, 100, 50, false), [1.0, 0.0003, 10.0], 150),
+                (("dgpu", 12.34567, -5, 70, false), [1.2346, 0.00037, 12.346], 70),
+                (("", -1.0, 0, 10, false), [0.0, 0.0, 0.0], 10),
+                (("far", 2.0005, 600_001, 400_000, true), [0.0, 5.000005, 2.001], 1_000_001),
+            ], r#"{"dispatches":4,"usd":5.000675,"energy_wh":2.235,"tokens":1000231,"by_lane":{"?":{"usd":0.0,"energy_wh":0.0,"tokens":10,"n":1},"dgpu":{"usd":0.00067,"energy_wh":2.235,"tokens":220,"n":2},"far":{"usd":5.000005,"energy_wh":0.0,"tokens":1000001,"n":1}}}"#,
+                [&[5.0], &[5.1, 0.0, -1.0]]),
+            ("gpu_watts = 360\nusd_per_kwh = 1", [360.0, 1.0, 0.0], &[
+                (("dgpu", 10.0, 0, 50, false), [1.0, 0.001, 10.0], 50),
+                (("dgpu", 20.0, 0, 70, false), [2.0, 0.002, 20.0], 70),
+                (("cpu", 5.0, 0, 10, false), [0.5, 0.0005, 5.0], 10),
+            ], r#"{"dispatches":3,"usd":0.0035,"energy_wh":3.5,"tokens":130,"by_lane":{"cpu":{"usd":0.0005,"energy_wh":0.5,"tokens":10,"n":1},"dgpu":{"usd":0.003,"energy_wh":3.0,"tokens":120,"n":2}}}"#,
+                [&[0.0001, 0.0035], &[0.004, 1.0, 0.0]]),
+            ("gpu_watts = 350\nusd_per_kwh = 0.2\nremote_usd_per_mtok = 3", [350.0, 0.2, 3.0], &[
+                (("a", 12.3456, 10, 5, false), [1.2003, 0.00024, 12.346], 15),
+                (("r", 1.0, 1000, 500, true), [0.0, 0.0045, 1.0], 1_500),
+            ], r#"{"dispatches":2,"usd":0.00474,"energy_wh":1.2,"tokens":1515,"by_lane":{"a":{"usd":0.00024,"energy_wh":1.2,"tokens":15,"n":1},"r":{"usd":0.0045,"energy_wh":0.0,"tokens":1500,"n":1}}}"#,
+                [&[0.004], &[1.0]]),
+            ("gpu_watts = 360\nremote_usd_per_mtok = 5", [360.0, 0.0, 5.0], &[
+                (("local", 10.0, 0, 0, false), [1.0, 0.0, 10.0], 0),
+                (("remote-gpt", 0.0, 600_000, 400_000, true), [0.0, 5.0, 0.0], 1_000_000),
+            ], r#"{"dispatches":2,"usd":5.0,"energy_wh":1.0,"tokens":1000000,"by_lane":{"local":{"usd":0.0,"energy_wh":1.0,"tokens":0,"n":1},"remote-gpt":{"usd":5.0,"energy_wh":0.0,"tokens":1000000,"n":1}}}"#,
+                [&[5.0], &[5.1]]),
+            // A wattage of 0 is the default; a negative price is none.
+            ("gpu_watts = 0\nusd_per_kwh = -1", [350.0, 0.0, 0.0], &[
+                (("a", 10.0, 0, 0, false), [0.9722, 0.0, 10.0], 0),
+            ], r#"{"dispatches":1,"usd":0.0,"energy_wh":0.972,"tokens":0,"by_lane":{"a":{"usd":0.0,"energy_wh":0.972,"tokens":0,"n":1}}}"#,
+                [&[], &[0.0001]]),
+            ("", [350.0, 0.0, 0.0], &[], r#"{"dispatches":0,"usd":0.0,"energy_wh":0.0,"tokens":0,"by_lane":{}}"#, [&[], &[0.0]]),
+        ];
+        for (toml, rates, dispatches, total, [spent, left]) in cases {
+            let app = App::for_test(&format!("[cost]\n{toml}"), &[]);
+            let (model, ledger) = (app.part::<CostModel>(), app.part::<CostLedger>());
+            let read = [
+                model.gpu_watts,
+                model.usd_per_kwh,
+                model.remote_usd_per_mtok,
+            ];
+            assert_eq!(read, rates, "{toml}");
+            for ((lane, elapsed, prompt, completion, remote), [wh, usd, took], tokens) in dispatches
+            {
+                let cost = model.estimate(lane, *elapsed, *prompt, *completion, *remote);
+                let record = format!(
+                    r#"{{"lane":"{lane}","energy_wh":{wh:?},"usd":{usd:?},"tokens":{tokens},"elapsed_s":{took:?},"remote":{remote}}}"#
+                );
+                assert_eq!(json!(cost).to_string(), record, "{toml}");
+                ledger.record(&cost);
+            }
+            assert_eq!(ledger.snapshot().to_string(), total, "{toml}");
+            for (budgets, over) in [(spent, true), (left, false)] {
+                for budget in budgets {
+                    assert_eq!(ledger.over_budget(*budget), over, "{toml}: {budget}");
+                }
+            }
         }
-        assert_eq!(
-            ledger.snapshot().to_string(),
-            concat!(
-                r#"{"dispatches":4,"usd":5.000675,"energy_wh":2.235,"tokens":1000231,"by_lane":{"#,
-                r#""?":{"usd":0.0,"energy_wh":0.0,"tokens":10,"n":1},"#,
-                r#""dgpu":{"usd":0.00067,"energy_wh":2.235,"tokens":220,"n":2},"#,
-                r#""far":{"usd":5.000005,"energy_wh":0.0,"tokens":1000001,"n":1}}}"#
-            )
-        );
-        assert!(ledger.over_budget(5.0) && !ledger.over_budget(5.1) && !ledger.over_budget(0.0));
-    }
-
-    #[test]
-    fn a_zero_wattage_is_the_default() {
-        let app = App::for_test("[cost]\ngpu_watts = 0\nusd_per_kwh = -1", &[]);
-        let model = app.part::<CostModel>();
-        assert_eq!((model.gpu_watts, model.usd_per_kwh), (350.0, 0.0));
     }
 }
