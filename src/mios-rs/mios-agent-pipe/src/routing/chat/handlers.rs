@@ -579,6 +579,17 @@ mod tests {
         assert!(!is_tool_free(&json!({"intent": "agent"}), None, false));
     }
 
+    #[tokio::test]
+    async fn an_unknown_agent_is_refused() {
+        let app = App::for_test("", &[]);
+        let refused = named_agent(&app, &json!("nobody")).await.unwrap_err();
+        let body = axum::body::to_bytes(refused.into_body(), 1000).await;
+        assert_eq!(
+            String::from_utf8_lossy(&body.unwrap()),
+            r#"{"error":{"type":"invalid_request_error","code":"invalid_agent","message":"force_delegate names an unknown agent"}}"#
+        );
+    }
+
     #[test]
     fn a_claimed_tool_result_is_noticed_unless_the_check_is_off() {
         let app = App::for_test("", &[]);

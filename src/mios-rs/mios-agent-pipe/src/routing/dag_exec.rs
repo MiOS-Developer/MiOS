@@ -862,8 +862,7 @@ pub fn execute_dag<'a>(
 }
 
 /// `execute_dag` under the turn deadline. Dropping this future stops every node, as cancelling the caller does in Python.
-/// There is no `request`: whether a client that leaves ends its turn (`request_cancel_enable`) is decided where the
-/// connection is, in `server::run`, which drops the handler or lets it finish.
+/// A client that leaves meanwhile ends the whole request, unless `request_cancel_enable` is off.
 pub fn execute_dag_bounded<'a>(
     app: &'a Arc<App>,
     dag: &'a mut Value,
@@ -871,7 +870,9 @@ pub fn execute_dag_bounded<'a>(
     deepen_barrier: bool,
 ) -> BoxFuture<'a, Value> {
     Box::pin(async move {
-        let limit = app.part::<Settings>().turn_deadline_s;
+        let settings = app.part::<Settings>();
+        let _ends = settings.request_cancel_enable.then(ctx::ends_with_client);
+        let limit = settings.turn_deadline_s;
         let run = run_dag(app, dag, session_id, None, deepen_barrier);
         if let Ok(result) = timeout(seconds(limit), run).await {
             return result;
@@ -1342,11 +1343,17 @@ mod tests {
             // One for `held`, one for `Nodes`.
             assert_eq!(Arc::strong_count(&held), 2);
 
-            // The switch changes nothing here: a caller that goes takes its nodes with it.
+            // A caller that goes takes its nodes with it; only the switch lets a client that leaves end the request.
             for cancel in [0, 1] {
                 let app = app(&format!("request_cancel_enable = {cancel}"));
+                let abandon = ctx::Abandon::new();
+                ctx::set(abandon.clone());
                 let run = execute_dag_bounded(&app, &mut dag, None, false);
-                assert!(timeout(Duration::from_millis(50), run).await.is_err());
+                tokio::select! {
+                    _ = run => panic!("the nodes never end"),
+                    () = abandon.wanted() => assert_eq!(cancel, 1),
+                    () = tokio::time::sleep(Duration::from_millis(50)) => assert_eq!(cancel, 0),
+                }
                 assert_eq!(Arc::strong_count(&held), 2);
             }
         })

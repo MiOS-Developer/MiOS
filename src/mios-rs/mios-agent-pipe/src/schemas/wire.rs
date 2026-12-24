@@ -64,6 +64,12 @@ impl LoraLoadRequest {
             other => Err(no_object(other.clone())),
         }
     }
+
+    /// Whether `body` wrote a value with a lone surrogate, which is read as U+FFFD and names another adapter.
+    pub fn is_altered(&self, body: &[u8]) -> bool {
+        [&self.lora_name, &self.lora_path].map(|text| text.contains('\u{fffd}')) != [false; 2]
+            && serde_json::from_slice::<Value>(body).is_err()
+    }
 }
 
 /// application/json or application/*+json
@@ -117,6 +123,15 @@ mod tests {
 
     fn declared(kind: &'static str) -> HeaderMap {
         HeaderMap::from_iter([(header::CONTENT_TYPE, kind.parse().unwrap())])
+    }
+
+    #[test]
+    fn a_name_that_is_no_valid_text_is_noticed() {
+        for (name, altered) in [("\\ud800", true), ("\\ufffd", false), ("\u{fffd}", false)] {
+            let body = format!(r#"{{"lora_name": "{name}", "lora_path": "p"}}"#);
+            let read = read_json(body.as_bytes()).unwrap();
+            assert_eq!(read.is_altered(body.as_bytes()), altered, "{body}");
+        }
     }
 
     fn read_json(body: &[u8]) -> Result<LoraLoadRequest, Response> {

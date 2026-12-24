@@ -20,7 +20,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::{
-    sync::oneshot,
+    sync::watch,
     time::{sleep_until, timeout_at, Instant},
 };
 
@@ -223,7 +223,7 @@ async fn start(app: &Arc<App>, question: &Question, reviews: &mut Vec<Review>) {
         }
         seen.insert(key);
         let heard = Heard::default();
-        let task = ctx::spawn_owned(review(
+        let task = ctx::spawn_in_order(review(
             app.clone(),
             name.clone(),
             cfg.clone(),
@@ -240,12 +240,29 @@ async fn start(app: &Arc<App>, question: &Question, reviews: &mut Vec<Review>) {
     }
 }
 
-/// Read-only second opinions beside the main tool loop, as (agent, text). Once `answered` fires they have
-/// `[dispatch].council_settle_s` to finish.
+async fn failed_lane(mut main: watch::Receiver<Option<Main>>) {
+    if main
+        .wait_for(|end| *end == Some(Main::Failed))
+        .await
+        .is_err()
+    {
+        std::future::pending().await
+    }
+}
+
+/// How the main lane ended.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Main {
+    Answered,
+    Failed,
+}
+
+/// Read-only second opinions beside the main tool loop, as (agent, text). Once the main lane has answered they have
+/// `[dispatch].council_settle_s` to finish; when it failed they are stopped at once.
 pub(super) async fn reviews(
     app: Arc<App>,
     question: Question,
-    mut answered: oneshot::Receiver<()>,
+    mut main: watch::Receiver<Option<Main>>,
 ) -> Vec<(String, String)> {
     if question.names.is_empty() {
         return Vec::new();
@@ -254,16 +271,19 @@ pub(super) async fn reviews(
     let started = Instant::now();
     let review_end = started + seconds(limits.review_timeout_s);
     let talk_end = started + seconds(limits.review_timeout_s.max(limits.talk_max_s));
-    let mut reviews = Vec::new();
-    let ready = timeout_at(review_end, start(&app, &question, &mut reviews)).await;
-    let mut late = ready.is_err();
+    let mut reviews = ctx::LastFirst(Vec::new());
+    let mut late = tokio::select! {
+        biased;
+        ready = timeout_at(review_end, start(&app, &question, &mut reviews)) => ready.is_err(),
+        () = failed_lane(main.clone()) => false,
+    };
     if !late && !reviews.is_empty() {
         // A lane that is still talking is never cut off by the window alone.
         let mut until = review_end;
         while thinking(&reviews) && Instant::now() < review_end {
             tokio::select! {
                 biased;
-                _ = &mut answered => {
+                _ = main.wait_for(Option::is_some) => {
                     until = review_end.min(Instant::now() + seconds(limits.settle_s));
                     break;
                 }
@@ -271,19 +291,21 @@ pub(super) async fn reviews(
                 () = sleep_until(review_end) => {}
             }
         }
-        late = while_talking(&mut reviews, until, limits.quiet_s, talk_end).await;
+        late = *main.borrow() != Some(Main::Failed)
+            && while_talking(&mut reviews, until, limits.quiet_s, talk_end).await;
     }
     if late {
         info!("council: review deadline reached; using completed perspectives");
     }
-    for review in reviews.iter().filter(|review| review.outcome.is_none()) {
-        review.task.cancel();
-    }
-    while thinking(&reviews) {
-        next(&mut reviews).await;
+    // The last one first: a review that still waits for its lane must not get it from one that is stopped.
+    for review in reviews.iter_mut().rev() {
+        if review.outcome.is_none() {
+            review.task.cancel();
+            review.outcome = Some((&mut review.task).await.ok());
+        }
     }
     reviews
-        .into_iter()
+        .drain(..)
         .filter_map(|review| review.outcome.flatten())
         .map(|(name, text)| (name, text.trim().to_owned()))
         .filter(|(_, text)| !text.is_empty())
