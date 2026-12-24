@@ -260,9 +260,12 @@ def agent_glow(merged):
     period = int(glow.get("period_ms", dock.get("period_ms", 2400)))
     if width <= 0 or period < 100:
         raise SystemExit("[nanokvm.ai_mode.agent_glow] width_px must be > 0 and period_ms >= 100")
-    bloom = float(glow.get("bloom_px", 0)) or 3 * width
+    bloom = float(glow.get("bloom_px", 0)) or 6 * width
+    shadow_alpha = int(glow.get("shadow_alpha_pct", 28))
+    if not 0 <= shadow_alpha <= 35:
+        raise SystemExit("[nanokvm.ai_mode.agent_glow] shadow_alpha_pct must be 0..35")
     return {"enabled": bool(glow.get("enabled", True)), "colors": stops, "width_px": _num(width),
-            "period_ms": period, "bloom_px": _num(bloom),
+            "period_ms": period, "bloom_px": _num(bloom), "shadow_alpha_pct": shadow_alpha,
             "paused_alpha_pct": int(glow.get("paused_alpha_pct", 45))}
 
 

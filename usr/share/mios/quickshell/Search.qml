@@ -98,8 +98,9 @@ QS.PanelWindow {
     GlassSurface {
         id: box
         anchors.fill: parent
-        // the island's glass: GlassSurface's own Glass.corner rule and its default Glass.fill, no radius, alpha
-        // or outline of its own (hyprglass draws the rim) -- tests/test-gui-shell-unify.py search_glass_errors
+        // One-row capsule shares the glass language; results extend that body while retaining the
+        // collapsed pill's true semicircular ends, not the capped generic panel radius.
+        radius: Glass.capsule(width, Math.min(height, searchWindow.theme.searchRowHeight + 2 * Glass.panelPad))
         color: Glass.fill
         clip: true
         Column {
@@ -170,7 +171,7 @@ QS.PanelWindow {
                     required property int index
                     width: list.width
                     height: searchWindow.theme.searchRowHeight
-                    radius: Glass.inner(box.radius, Glass.panelPad)   // concentric with the box
+                    radius: Math.min(Glass.inner(box.radius, Glass.panelPad), Glass.capsule(width,height))   // concentric with the box
                     color: index === list.currentIndex ? searchWindow.theme.withAlpha(searchWindow.theme.accent, searchWindow.theme.selectionOpacity) : "transparent"
                     Image {
                         id: icon
@@ -179,7 +180,7 @@ QS.PanelWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         width: searchWindow.theme.appIcon
                         height: width
-                        source: QS.Quickshell.iconPath(modelData.icon || "system-run", true)
+                        source: modelData.entry ? DockLamp.iconSource(modelData.entry) : QS.Quickshell.iconPath(modelData.icon || "system-run", true)
                     }
                     Column {
                         anchors.left: icon.right
@@ -227,6 +228,7 @@ QS.PanelWindow {
         function snapshot(): string {
             return JSON.stringify({query: searchWindow.query, visible: searchWindow.visible,
                                    width: searchWindow.width, height: searchWindow.height, top: searchWindow.margins.top,
+                                   radius: box.r, capsule_height: searchWindow.theme.searchRowHeight + 2 * Glass.panelPad,
                                    selected: list.currentIndex, results: searchWindow.results.map(r => ({kind:r.kind,label:r.label,detail:r.detail})),
                                    fileError: searchWindow.fileError})
         }

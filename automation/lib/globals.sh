@@ -2090,7 +2090,12 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 : "${MIOS_DESKTOP_DISPLAYS_UI:=/usr/share/mios/displays/Displays.qml}"
 : "${MIOS_DESKTOP_DISPLAYS_WINDOW_HEIGHT_PX:=620}"
 : "${MIOS_DESKTOP_DISPLAYS_WINDOW_WIDTH_PX:=760}"
-[ -n "${MIOS_DESKTOP_DOCK_APP_INVENTORY_GROUPS+x}" ] || MIOS_DESKTOP_DOCK_APP_INVENTORY_GROUPS='{ categories = ["Game", "Emulator", "Simulation"], id = "games", name = "Games & Virtualization", package_roles = ["steam", "gaming", "virt", "xbox"] },{ categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], id = "development", name = "Developer Tools", package_roles = ["mcp", "agent_cli", "build-toolchain"] },{ categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], id = "graphics", name = "Capture & Graphics", package_roles = ["shaderglass"] },{ categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], id = "media", name = "Media", package_roles = [] },{ categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], id = "network", name = "Network & Web", package_roles = ["remote-desktop", "network-discovery"] },{ categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], id = "office", name = "Office & Documents", package_roles = ["docgen"] },{ categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], fallback = true, id = "system", name = "System & Administration", package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"] }'
+: "${MIOS_DESKTOP_DOCK_APP_INVENTORY_BACK_ICON:=go-previous-symbolic}"
+: "${MIOS_DESKTOP_DOCK_APP_INVENTORY_ENABLED:=true}"
+: "${MIOS_DESKTOP_DOCK_APP_INVENTORY_FOLDER_ICON:=folder-symbolic}"
+[ -n "${MIOS_DESKTOP_DOCK_APP_INVENTORY_GROUPS+x}" ] || MIOS_DESKTOP_DOCK_APP_INVENTORY_GROUPS='{ categories = ["Game", "Emulator", "Simulation"], id = "games", name = "Games & Virtualization", package_roles = ["steam", "gaming", "virt", "xbox"] },{ categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], id = "development", name = "Developer Tools", package_roles = ["mcp", "agent_cli", "build-toolchain"] },{ categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], id = "graphics", name = "Capture & Graphics", package_roles = ["shaderglass"] },{ categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], id = "media", name = "Media", package_roles = [] },{ categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], id = "network", name = "Network & Web", package_roles = ["remote-desktop", "network-discovery"] },{ categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], id = "office", name = "Office & Documents", package_roles = ["docgen"] },{ categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], fallback = true, id = "system", name = "System & Administration", package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"] },{ categories = [], id = "mesh-services", mesh_services = true, name = "Mesh Services", package_roles = [] }'
+: "${MIOS_DESKTOP_DOCK_APP_INVENTORY_INVENTORY_INTERVAL_MS:=60000}"
+: "${MIOS_DESKTOP_DOCK_APP_INVENTORY_PREVIEW_COLUMNS:=2}"
 : "${MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_COLOR:=#F35C15}"
 : "${MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_ENABLED:=true}"
 : "${MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_LEASE_MS:=1000}"
@@ -2136,6 +2141,7 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 : "${MIOS_DESKTOP_DOCK_TARGETS_ENABLED:=true}"
 : "${MIOS_DESKTOP_DOCK_TARGETS_LOCAL_LABEL:=This desktop}"
 : "${MIOS_DESKTOP_DOCK_TARGETS_MESH:=true}"
+: "${MIOS_DESKTOP_DOCK_TARGETS_MESH_PROBE_S:=60}"
 : "${MIOS_DESKTOP_DOCK_TARGETS_MESH_TIMEOUT_MS:=10000}"
 : "${MIOS_DESKTOP_DOCK_TARGETS_POLL_MS:=3000}"
 : "${MIOS_DESKTOP_DOCK_TARGETS_RELAUNCH_TIMEOUT_MS:=15000}"
@@ -2449,7 +2455,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_EDGE_PASS_WIDTH:=8}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_FADE_GAMMA:=6.0}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_ENABLED:=true}"
-: "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_EXCLUDE_NAMESPACES:=mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection}"
+: "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_EXCLUDE_NAMESPACES:=mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_LIVE_RESAMPLE:=true}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_LAYERS_POPUPS_ENABLED:=true}"
 : "${MIOS_DESKTOP_HYPRLAND_HYPRGLASS_CONFIG_SKIP_OPAQUE_WINDOWS:=false}"
@@ -6149,6 +6155,7 @@ _mios_input MIOS_ROUTING_MODEL_MODALITIES_IMAGE MIOS_MODEL_MODALITIES_IMAGE || {
 : "${MIOS_NANOKVM_AI_MODE_AGENT_GLOW_ENABLED:=true}"
 : "${MIOS_NANOKVM_AI_MODE_AGENT_GLOW_PALETTE:=cursor,ansi_12_bright_blue,accent}"
 : "${MIOS_NANOKVM_AI_MODE_AGENT_GLOW_PAUSED_ALPHA_PCT:=45}"
+: "${MIOS_NANOKVM_AI_MODE_AGENT_GLOW_SHADOW_ALPHA_PCT:=28}"
 : "${MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_HIGH:=20}"
 : "${MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_LOW:=6}"
 : "${MIOS_NANOKVM_AI_MODE_ASK_TOOL_ROUNDS_MAX:=40}"
@@ -6892,7 +6899,7 @@ _mios_input MIOS_POLISH_TIMEOUT_SECONDS MIOS_POLISH_TIMEOUT_S || { return 1 2>/d
 : "${MIOS_PORTAL_HOME_LIVE_DESKTOPS:=true}"
 : "${MIOS_PORTAL_HOME_MESH_LIMITS:=600,120}"
 : "${MIOS_PORTAL_HOME_MESH_STATS:=true}"
-[ -n "${MIOS_PORTAL_HOME_NAV+x}" ] || MIOS_PORTAL_HOME_NAV='{ id = "home", label = "Home", services = ["searxng"] },{ id = "chat", label = "AI chat", services = ["open_webui"] },{ cockpit = "/system", group = "System", id = "overview", label = "Overview", services = ["cockpit"] },{ cockpit = "/system/services", group = "System", id = "services", label = "Containers & services" },{ cockpit = "/storage", group = "System", id = "storage", label = "Storage", services = ["ceph_dashboard"] },{ cockpit = "/network", group = "System", id = "network", label = "Networking", services = ["adguard_ui"] },{ cockpit = "/system/logs", group = "System", id = "logs", label = "Logs", services = ["otelcol_ui"] },{ cockpit = "/users", group = "System", id = "accounts", label = "Accounts" },{ cockpit = "/updates", group = "System", id = "updates", label = "Updates" },{ cockpit = "/system/terminal", group = "Tools", id = "terminals", label = "Terminal", services = ["ttyd_bash", "ttyd_powershell"] },{ cockpit = "/files", group = "Tools", id = "files", label = "Files & Forge", services = ["forge_http", "code_server", "agent_share"] },{ group = "Tools", id = "desktops", label = "Remote desktops", services = ["guacamole_web"] },{ group = "Tools", id = "apps", label = "Apps" },{ group = "Tools", id = "models", label = "AI models", services = ["hermes_dashboard"] },{ group = "Tools", id = "settings", label = "Settings" }'
+[ -n "${MIOS_PORTAL_HOME_NAV+x}" ] || MIOS_PORTAL_HOME_NAV='{ id = "home", label = "Home", services = ["searxng"] },{ id = "chat", label = "AI chat", services = ["open_webui"] },{ cockpit = "/system", group = "System", id = "overview", label = "Overview", services = ["cockpit"] },{ cockpit = "/system/services", group = "System", id = "services", label = "Containers & services" },{ cockpit = "/storage", group = "System", id = "storage", label = "Storage", services = ["ceph_dashboard"] },{ cockpit = "/network", group = "System", id = "network", label = "Networking", services = ["adguard_ui"] },{ cockpit = "/system/logs", group = "System", id = "logs", label = "Logs", services = ["otelcol_ui"] },{ cockpit = "/users", group = "System", id = "accounts", label = "Accounts" },{ cockpit = "/updates", group = "System", id = "updates", label = "Updates" },{ cockpit = "/system/terminal", group = "Tools", icon = "utilities-terminal", id = "terminals", label = "Terminal", services = ["ttyd_bash", "ttyd_powershell"] },{ cockpit = "/files", group = "Tools", icon = "folder-remote-symbolic", id = "files", label = "Files & Forge", services = ["forge_http", "code_server", "agent_share"] },{ group = "Tools", id = "desktops", label = "Remote desktops", services = ["guacamole_web"] },{ group = "Tools", id = "apps", label = "Apps" },{ group = "Tools", id = "models", label = "AI models", services = ["hermes_dashboard"] },{ group = "Tools", id = "settings", label = "Settings" }'
 : "${MIOS_PORTAL_HOME_PHONE_MAX_PX:=760}"
 : "${MIOS_PORTAL_HOME_PINS:=open_webui,forge_http,code_server}"
 : "${MIOS_PORTAL_HOME_PROBE_TIMEOUT_S:=3}"

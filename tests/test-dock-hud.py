@@ -252,8 +252,9 @@ def dock_capture_feedback_and_keyboard(ref=None):
     sidebar = read(f"{QS}/Sidebar.qml", ref)
     required = ["id: captureGlow", "mask: QS.Region { width: 0; height: 0 }",
                 "WlrLayershell.keyboardFocus: WlrKeyboardFocus.None", "exclusionMode: QS.ExclusionMode.Ignore",
-                "function visibleWindowRects(monitor, viewportWidth, viewportHeight)", "ConicalGradient {",
-                "angle: captureGlow.phase", "ShapePath.OddEvenFill", "Shape.CurveRenderer",
+                "function visibleWindowRects(monitor, viewportWidth, viewportHeight)", "MiOS.CaptureGlow {",
+                "WlrLayershell.layer: WlrLayer.Top", "phase: captureGlow.phase / 360",
+                "paletteStops: captureGlow.glowPalette", "x: modelData.x - bloomWidth", "y: modelData.y - bloomWidth",
                 "running: captureGlow.visible", "border_glow", "settings.width_px", "settings.period_ms",
                 "id: outputScope", "screen: outputScope.modelData", "Hyprland.monitorFor(outputScope.modelData)",
                 "workspaceState.isRemoteOutput(outputScope.outputName)", "/^HEADLESS[-_]/i"]
@@ -283,6 +284,7 @@ const windows=[valid,
  {...valid,address:'hidden',hidden:true},{...valid,address:'unmapped',mapped:false},
  {...valid,address:'special',workspace:{name:'special:minimized'}},
  {...valid,address:'keyboard',class:'phosh-osk-stevia'},{...valid,address:'shell',class:'quickshell'},
+ {...valid,address:'native-shell',class:'org.quickshell'},
  {...valid,address:'outside',at:[10000,20000]},{...valid,address:'zero',size:[0,10]},
  {...valid,address:'bad',size:['invalid',10]}].map(lastIpcObject=>({lastIpcObject}));
 const monitor={x:100,y:200,activeWorkspace:{toplevels:{values:windows}}};
@@ -375,6 +377,7 @@ const methods=METHODS;
 let now=100, callbacks=[],commands=[],killed=0,expiryRestarts=0;
 const ctx=vm.createContext({
  feedbackSettings:{enabled:true,color:'#F35C15',width_px:4,period_ms:2400},feedbackLeaseMs:1000,
+ feedbackPalette:['#F35C15','#1A407F'],feedbackBloom:24,feedbackShadowAlpha:28,
  feedbackDesired:'',feedbackQueued:'',feedbackPending:'',feedbackBusy:false,feedbackConfirmed:false,
  feedbackRoom:false,feedbackSequence:0,feedbackAcceptedAt:0,feedbackNow:0,
  Date:{now:()=>now},Qt:{callLater(fn){callbacks.push(fn);}},feedbackExpiry:{restart(){expiryRestarts++;}},
@@ -423,6 +426,8 @@ assert.equal(ctx.feedbackReply(reply('flat')+'\n'+reply('room'),ctx.feedbackSequ
 assert.equal(ctx.feedbackReply('x'.repeat(8193),ctx.feedbackSequence),'','unbounded reply rejected');
 const valid=ctx.feedbackSpec(open('HDMI-"quoted\\output'));
 assert.equal(valid.active,true);assert.equal(valid.lease_ms,1000);
+assert.deepStrictEqual(Array.from(valid.palette),["#F35C15","#1A407F"]);
+assert.equal(valid.bloom_px,24);assert.equal(valid.shadow_alpha_pct,28);
 for(const bad of ['', 'bad\noutput', 'bad\0output'])assert.equal(ctx.feedbackSpec(open(bad)).active,false);
 for(const [key,bad] of [['width_px',0],['width_px',33],['width_px',NaN],['period_ms',99],['period_ms',20001],['period_ms',100.5],['color','red'],['color','#12345']]){
  const old=ctx.feedbackSettings[key];ctx.feedbackSettings[key]=bad;
@@ -444,7 +449,7 @@ console.log(JSON.stringify({query,off,output:valid.output}));
     if not lua:
         return ["native feedback Lua verification requires a Lua interpreter"]
     cases = [
-        ("native room", "hl={plugin={hypr3d={dock_capture_feedback=function(c) assert(c.active and c.output==OUTPUT and c.width_px==4 and c.period_ms==2400 and c.lease_ms==1000);return true end}}}", output["query"], "7:room"),
+        ("native room", "hl={plugin={hypr3d={dock_capture_feedback=function(c) assert(c.active and c.output==OUTPUT and c.width_px==4 and c.period_ms==2400 and c.lease_ms==1000 and c.palette[1]=='#F35C15' and c.bloom_px==24 and c.shadow_alpha_pct==28);return true end}}}", output["query"], "7:room"),
         ("native 2D", "hl={plugin={hypr3d={dock_capture_feedback=function(c)return false end}}}", output["query"], "7:flat"),
         ("absent plugin", "hl={plugin={}}", output["query"], "7:flat"),
         ("old plugin 2D", "hl={plugin={hypr3d={active=function()return false end}}}", output["query"], "7:flat"),

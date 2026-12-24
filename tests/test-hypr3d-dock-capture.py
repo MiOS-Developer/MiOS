@@ -45,14 +45,20 @@ class DockCapture(unittest.TestCase):
         pixels = added("tests/mios-bsp-regression.cpp")
         self.assertIn("compileShader(GL_FRAGMENT_SHADER,materialShader.c_str())", pixels)
         self.assertIn("materialText.find(marker)", pixels)
-        for case in ("rounded corner clips", "clearing frame", "HUD/background unaffected",
+        for case in ("rounded corner distance exceeds feather", "clearing frame", "HUD/background unaffected",
                      "p->dockCaptureColor", "p->dockCaptureGlow"):
             self.assertIn(case, pixels)
 
     def test_feedback_shares_native_material(self):
         renderer = added("src/Render/GLScene.cpp")
-        self.assertIn("miosDockCapture(vec4(rgb,a),edge_coord)", renderer)
-        self.assertIn("getCornerSDF(coord)", renderer)
+        self.assertIn("miosDockCaptureHalo(vUV)", renderer)
+        self.assertIn("MiosDockCapture::exteriorQuad", renderer)
+        self.assertIn("WORLD(c.x-.5f,.5f-c.y,0.f)-offset", renderer)
+        self.assertIn("polys.push_back(std::move(S.halo))", renderer)
+        self.assertIn("slab.halo.glassFace=false", renderer)
+        self.assertIn("front.dockCaptureBloom = back.dockCaptureBloom", renderer)
+        self.assertIn("front.dockCaptureOpacity = back.dockCaptureOpacity", renderer)
+        self.assertIn("getCornerSDF(edgeCoord)", renderer)
         self.assertIn("front.dockCaptureGlow = back.dockCaptureGlow = poly.dockCaptureGlow", renderer)
         self.assertIn("ordered[j].dockCaptureGlow == ordered[i].dockCaptureGlow", renderer)
         self.assertNotIn("glDisable(GL_DEPTH_TEST)", renderer)
@@ -65,17 +71,21 @@ class DockCapture(unittest.TestCase):
         shader = added("src/Render/GLScene.cpp")
         self.assertIn("atan(edge.x,-edge.y)", shader)
         self.assertIn("dot(edge,edge)>0.00000001", shader)
-        self.assertIn("orbit<0.12", shader)
-        self.assertIn("orbit<0.4", shader)
-        self.assertIn("orbit<0.9", shader)
-        self.assertIn("uDockCaptureColor.a*comet*uColor.a", shader)
+        self.assertIn("min(orbit,1.0-orbit)", shader)
+        self.assertIn("smoothstep(0.0,innerFade,sd)", shader)
+        self.assertIn("smoothstep(innerFade,bloom,sd)", shader)
+        self.assertIn("clamp(uDockCaptureOpacity,0.0,0.35)", shader)
+        self.assertIn("uDockCaptureColor.a*uColor.a", shader)
+        self.assertIn("g_dockCaptureFeedback.colorAt(now)", source)
         pixels = added("tests/mios-bsp-regression.cpp")
-        self.assertIn("circling head moves to next side", pixels)
-        self.assertIn("previous side is no longer lit", pixels)
-        self.assertIn("finite atan at centre", pixels)
+        self.assertIn("actual outward translucent alpha feather", pixels)
+        self.assertIn("zero alpha beyond padding", pixels)
+        self.assertIn("exact interior content remains untouched", pixels)
+        self.assertIn("smooth inner fade, no solid rim", pixels)
         phase = added("tests/mios-dock-capture-feedback.cpp")
         for case in ("quarter orbit", "phase wraps after full orbit", "normalized phase before wrap",
-                     "heartbeat preserves wrapped orbit phase"):
+                     "heartbeat preserves wrapped orbit phase", "interpolated cyclic palette",
+                     "expired palette transparent", "padded geometry follows surface rect"):
             self.assertIn(case, phase)
 
     def test_same_frame_layer_filter_is_wired(self):

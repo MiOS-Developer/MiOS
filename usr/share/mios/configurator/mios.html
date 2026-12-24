@@ -2086,6 +2086,9 @@ fields = [
 { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
 { key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
 { key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
+{ key = "desktop.dock.app_inventory.enabled", label = "Group bundled apps into folders in the dock" },
+{ key = "desktop.dock.app_inventory.preview_columns", label = "App glyphs per row on a folder", min = 2, max = 3 },
+{ key = "desktop.dock.app_inventory.inventory_interval_ms", label = "Read the installed apps again every (ms)", min = 10000 },
 { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
 { key = "desktop.dock.previews.height_px", min = 32 },
 { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
@@ -2102,6 +2105,7 @@ fields = [
 { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
 { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
 { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+{ key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
 { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
 { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
 { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -8005,6 +8009,11 @@ hover_ms = 120
 pins_sync_ms = 30000
 reorder_idle_ms = 8000
 [desktop.dock.app_inventory]
+enabled = true
+folder_icon = "folder-symbolic"
+back_icon = "go-previous-symbolic"
+preview_columns = 2
+inventory_interval_ms = 60000
 groups = [
 { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
 { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
@@ -8013,6 +8022,7 @@ groups = [
 { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
 { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
 { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+{ id = "mesh-services", name = "Mesh Services", categories = [], package_roles = [], mesh_services = true },
 ]
 [desktop.dock.model_provision]
 label_progress = "Models {pct}%"
@@ -8057,6 +8067,7 @@ stateless_apps = []
 waypipe_hosts = []
 mesh = true
 mesh_timeout_ms = 10000
+mesh_probe_s = 60
 [desktop.nested]
 resize_poll_ms = 100
 width = 1280

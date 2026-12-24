@@ -2983,8 +2983,8 @@ nav = [
   { id = "logs",      label = "Logs",                  group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
   { id = "accounts",  label = "Accounts",              group = "System", cockpit = "/users" },
   { id = "updates",   label = "Updates",               group = "System", cockpit = "/updates" },
-  { id = "terminals", label = "Terminal",              group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
-  { id = "files",     label = "Files & Forge",         group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+  { id = "terminals", label = "Terminal",              group = "Tools", icon = "utilities-terminal", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+  { id = "files",     label = "Files & Forge",         group = "Tools", icon = "folder-remote-symbolic", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
   { id = "desktops",  label = "Remote desktops",       group = "Tools", services = ["guacamole_web"] },
   { id = "apps",      label = "Apps",                  group = "Tools" },
   { id = "models",    label = "AI models",             group = "Tools", services = ["hermes_dashboard"] },
@@ -3941,6 +3941,9 @@ fields = [
   { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
   { key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
   { key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
+  { key = "desktop.dock.app_inventory.enabled", label = "Group bundled apps into folders in the dock" },
+  { key = "desktop.dock.app_inventory.preview_columns", label = "App glyphs per row on a folder", min = 2, max = 3 },
+  { key = "desktop.dock.app_inventory.inventory_interval_ms", label = "Read the installed apps again every (ms)", min = 10000 },
   { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
   { key = "desktop.dock.previews.height_px", min = 32 },
   { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
@@ -3957,6 +3960,7 @@ fields = [
   { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
   { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
   { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+  { key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
   { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
   { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
   { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -13994,7 +13998,8 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 enabled = true
 palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
 # width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
-bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+bloom_px = 0                             # broad soft outer shadow; 0 = 6 x width_px
+shadow_alpha_pct = 28                     # translucent maximum; no solid rim (bounded to 35)
 paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
 
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
@@ -15309,6 +15314,8 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
+    "python3-rpm", # read-only desktop package provenance for the native dock
+    "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
     "man-db",
@@ -16374,7 +16381,7 @@ edge_pass = 1.0
 edge_pass_width = 8
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
-exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
+exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # native glow is already premultiplied; do not glass its alpha mask. Screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
 live_resample = true
 # Live re-sample rate (plugin:hyprglass:{layers,windows}:live_resample_fps): a pane only re-samples and re-blurs
 # what is behind it when that content commits (a video, the wallpaper); the rate is the glass rate G of
@@ -30192,6 +30199,7 @@ unit = [
     "tests/test-hypr3d-crt.py",
     "tests/test-hypr3d-controller.py",
     "tests/test-hypr3d-dock-capture.py",
+    "tests/test-capture-glow.py",
     "tests/test-gui-shell-unify.py",
     "tests/test-hypr3d-room-input.py",
     "tests/test-hypr3d-room-input-live.py",
@@ -32761,9 +32769,15 @@ hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
-# Expanded grid inventory. Folders come from categories and package roles, never a hardcoded app list.
-# User-installed apps stay loose. Consumer: usr/lib/mios/desktop_inventory.py.
+# Expanded grid only. Folders come from categories and package roles, never a hardcoded app list; the order below is
+# category priority as well as folder order. User-installed apps and optional sidecar apps stay loose.
+# Consumers: usr/lib/mios/desktop_inventory.py, usr/libexec/mios/mios-dock-app-inventory, quickshell DockConfig.qml.
 [desktop.dock.app_inventory]
+enabled = true                    # group the bundled apps into folders; false: one flat grid
+folder_icon = "folder-symbolic"
+back_icon = "go-previous-symbolic"
+preview_columns = 2               # app glyphs per row on a folder tile (2 or 3)
+inventory_interval_ms = 60000     # how often the dock reads the installed apps again (at least 10000)
 groups = [
   { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
   { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
@@ -32772,6 +32786,7 @@ groups = [
   { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
   { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
   { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+  { id = "mesh-services", name = "Mesh Services", categories = [], package_roles = [], mesh_services = true },
 ]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
@@ -32824,8 +32839,9 @@ close_timeout_ms = 5000           # migrate: wait this long for the source app t
 relaunch_timeout_ms = 15000       # migrate: the app must map in the target session within this long, else the move is reported failed
 stateless_apps = []               # window classes that migrate by relaunch even though they are not containerized (Flatpak / podman apps always do)
 waypipe_hosts = []                # remote hosts offered as waypipe targets (only when waypipe is installed)
-mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH; false also refuses apps other machines send
+mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH (a Windows machine opens it on the desktop of the MiOS guest it hosts, over [ports].ssh_wsl with the mesh SSH identity); false also refuses apps other machines send
 mesh_timeout_ms = 10000           # how long the other machine may take to answer, beyond relaunch_timeout_ms for the app's window
+mesh_probe_s = 60                 # while the dock is open, ask the other machines this often whether a desktop is running there; one without a desktop keeps its button for the Portal but is offered no apps
 
 # AI-hint: Nested MiOS desktop sessions (mios-gen nested-session): own compositor, runtime, HUD, Tmux-OS namespace and input
 # namespace, launched as a parent PiP/window, a whole attached output (second local user), the parent's remote display
