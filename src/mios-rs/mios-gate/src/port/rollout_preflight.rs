@@ -517,10 +517,12 @@ fn evaluate(
     }))
 }
 
+/// The stdout of a command given this many seconds, whatever its exit status.
+type Run<'a> = &'a dyn Fn(&[&str], u64) -> io::Result<Vec<u8>>;
+
 /// What the probes ask of the machine they run on.
 struct Host<'a> {
-    /// The stdout of a command given this many seconds, whatever its exit status.
-    run: &'a dyn Fn(&[&str], u64) -> io::Result<Vec<u8>>,
+    run: Run<'a>,
     /// Whether the API server at a URL accepts connections.
     reach: &'a dyn Fn(&str) -> Result<bool, String>,
 }
@@ -1494,7 +1496,7 @@ mod tests {
             ("bootc: read", bootc(&[("bootc", BOOTED)]), "Some(\"1\")"),
             ("bootc: read as root", bootc(&[("bootc", "denied"), ("sudo -n bootc", BOOTED)]), "Some(\"1\")"),
             ("bootc: unread", bootc(&[("bootc", "denied")]), "None"),
-            ("voters: etcd members only", why(count_voters(nodes["items"].as_array().unwrap())), "Object {\"count\": Number(3), \"names\": Array [String(\"one\"), String(\"two\")], \"ready\": Number(2)}"),
+            ("voters: etcd members only", why(count_voters(nodes["items"].as_array().unwrap()).map(|v| ["count", "names", "ready"].map(|k| v[k].to_string()))), "[\"3\", \"[\\\"one\\\",\\\"two\\\"]\", \"2\"]"),
             ("architecture", normalize_arch(" amd64\n").to_owned(), "x86_64"),
             ("kubeconfig: shipped", rules(&ssot).unwrap().kubeconfig.to_owned(), KUBECONFIG),
             ("kubectl: a kubeconfig without a server", commands(&[]), "sudo -n kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml; sudo -n k3s kubectl ()"),
