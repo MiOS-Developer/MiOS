@@ -1357,6 +1357,27 @@ mod tests {
         assert_eq!(status, 422);
         assert!(answer.starts_with(r#"{"detail":[{"type":"json_invalid","loc":["body","#));
         assert_eq!(send(&app, "\u{feff}null", &[], None).await.1, missing);
+        let (_, answer) = send(&app, r#"{"tool": "é",}"#, &[], None).await;
+        assert!(answer.contains(r#""loc":["body",12]"#), "{answer}");
+        assert!(answer.contains("Illegal trailing comma before end of object"));
+        // What no `Value` holds is refused only where it would be read.
+        let deep = "[".repeat(200) + &"]".repeat(200);
+        for odd in ["NaN", "1e400", r#""\ud800""#, &deep] {
+            let body = format!(r#"{{"tool": "x", "conversation": "a b", "more": {odd}}}"#);
+            assert_eq!(send(&app, &body, &[], None).await.0, 400, "{body}");
+        }
+        let (status, answer) = send(&app, r#"{"tool": NaN}"#, &[], None).await;
+        assert_eq!(status, 200, "{answer}");
+        assert!(answer.contains(r#""tool":"nan""#), "{answer}");
+        for odd in [
+            r#"{"tool": "x", "args": {"a": NaN}}"#,
+            r#"{"tool": "\ud800"}"#,
+            r#"{"tool": "x", "args": {"a": ["\ud800"]}}"#,
+            r#"{"tool": "x", "conversation": "\ud800"}"#,
+            "[NaN]",
+        ] {
+            assert_eq!(send(&app, odd, &[], None).await.0, 422, "{odd}");
+        }
         let odd = r#"{"tool": "size", "args": [1], "session_id": "s; DROP"}"#;
         assert_eq!(send(&app, odd, &[], None).await.0, 400);
     }

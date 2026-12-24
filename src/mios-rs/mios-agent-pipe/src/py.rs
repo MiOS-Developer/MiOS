@@ -491,6 +491,11 @@ pub fn loads_with(text: &str, lone: char, number: impl Fn(&str) -> Value) -> Res
         let (high, low) = (r"\\u[dD][89abAB]\w\w", r"\\u[dD][c-fC-F]\w\w");
         Regex::new(&format!(r"(?s){high}{low}|({high}|{low})|\\.")).ok()
     });
+    if !text.contains("NaN") && !text.contains("Infinity") {
+        if let Ok(value) = Json::parse_exact(text) {
+            return serde_json::to_value(value).map_err(|e| e.to_string());
+        }
+    }
     // First as written: a number in a place where only text may stand has to stay an error.
     Json::parse(text).map_err(|e| e.to_string())?;
     let lone = format!("\\u{:04x}", u32::from(lone));
@@ -996,6 +1001,7 @@ mod tests {
                 json!([["18446744073709551616"], i64::MIN, ["-9223372036854775809"]]),
             ),
             ("123456789012345678901.5", json!(123456789012345678901.5)),
+            ("[-0, -0.0, 1e16]", json!([0, -0.0, 1e16])),
             (
                 r#"{"\ud83d\ude00": "\ud800", "x\udc00\n": "\\ud800 \u00e9 \ufffd"}"#,
                 json!({"😀": "\0", "x\0\n": "\\ud800 é \u{fffd}"}),

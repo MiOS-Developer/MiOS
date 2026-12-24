@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
-    http::{header::CONTENT_TYPE, request::Parts, HeaderMap, HeaderValue, StatusCode},
+    http::{request::Parts, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Json,
@@ -21,6 +21,7 @@ use crate::{
     ctx,
     dbwrite::{db_fire_post, tool_call_sql},
     py,
+    schemas::wire::{declared_json, syntax_error},
     server::registries::ConvKey,
 };
 
@@ -100,6 +101,36 @@ pub(super) fn is_session_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
 }
 
+/// The members of a request that this route reads; the rest of it may hold anything.
+const READ: [&str; 4] = ["tool", "args", "session_id", "conversation"];
+
+/// `json.loads` for a request, or why not. What a `Value` cannot hold (a number that is not finite, a lone surrogate)
+/// may stand in a member nobody reads; None when this route would read it.
+fn read_json(bytes: &[u8]) -> Result<Option<Value>, String> {
+    let text = py::json_text(bytes)?;
+    if let Ok(value) = serde_json::from_str(&py::whole_zeros(&text)) {
+        return Ok(Some(value));
+    }
+    // Read in two ways, it shows by the difference.
+    let read = |lone, odd: fn(&str) -> Value| {
+        py::loads_with(&text, lone, |number| match number.parse::<f64>() {
+            Ok(rounded) if rounded.is_finite() => rounded.into(),
+            _ => odd(number),
+        })
+    };
+    let (mut value, mut other) = (read('\0', |odd| odd.into())?, read(' ', |_| 0.into())?);
+    if value.is_object() {
+        if !value["args"].is_object() {
+            value["args"] = json!({}); // whatever else stands there counts as no arguments
+            other["args"] = json!({});
+        }
+        // A name that is such a number itself reads as its text, "nan".
+        let same = |name: &&str| value[*name] == other[*name] || other[*name] == 0;
+        return Ok(READ.iter().all(same).then_some(value));
+    }
+    Ok((value == other).then_some(value))
+}
+
 /// The JSON object of a request, or the answer that says what is wrong with it.
 async fn json_body(conn: &Parts, body: axum::body::Body) -> Result<Value, Response> {
     let unreadable = || {
@@ -113,33 +144,31 @@ async fn json_body(conn: &Parts, body: axum::body::Body) -> Result<Value, Respon
         )
             .into_response()
     };
+    let invalid = |why: &str, at: usize| {
+        refuse(json!({
+            "type": "json_invalid",
+            "loc": ["body", at],
+            "msg": "JSON decode error",
+            "input": {},
+            "ctx": {"error": why},
+        }))
+    };
     let bytes = axum::body::to_bytes(body, usize::MAX).await;
     let bytes = bytes.map_err(|_| unreadable())?;
-    let kind = header(&conn.headers, CONTENT_TYPE.as_str()).to_lowercase();
-    let kind = kind.split(';').next().unwrap_or_default().trim();
-    let is_json = kind
-        .strip_prefix("application/")
-        .is_some_and(|kind| kind == "json" || kind.ends_with("+json"));
-    let text = std::str::from_utf8(&bytes).map_err(|_| unreadable())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let value = if text.is_empty() {
+    let value = if bytes.is_empty() {
         Value::Null
-    } else if is_json {
-        serde_json::from_str(&py::whole_zeros(text)).map_err(|why| {
-            let lines = text
-                .split_inclusive('\n')
-                .take(why.line().saturating_sub(1));
-            let at = lines.map(py::len).sum::<usize>() + why.column().saturating_sub(1);
-            refuse(json!({
-                "type": "json_invalid",
-                "loc": ["body", at],
-                "msg": "JSON decode error",
-                "input": {},
-                "ctx": {"error": why.to_string()},
-            }))
-        })?
+    } else if declared_json(&conn.headers) {
+        match read_json(&bytes) {
+            Ok(Some(value)) => value,
+            Ok(None) => return Err(invalid("a value that cannot be passed on", 0)),
+            Err(why) => {
+                return Err(syntax_error(&why).map_or_else(unreadable, |(why, at)| invalid(why, at)))
+            }
+        }
     } else {
-        text.into()
+        std::str::from_utf8(&bytes)
+            .map_err(|_| unreadable())?
+            .into()
     };
     match value {
         Value::Object(_) => Ok(value),
