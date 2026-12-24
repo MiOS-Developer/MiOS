@@ -962,10 +962,15 @@ mod tests {
         }
     }
 
+    fn parsed(name: &str, line: &[&str]) -> Result<Option<Args>, String> {
+        let line: Vec<_> = line.iter().map(|arg| arg.to_string()).collect();
+        parse(&command(name).unwrap(), &line)
+    }
+
     // Expected values throughout are what the Python program produced for the same rows.
     #[test]
-    fn mining_groups_by_shape_and_orders_by_frequency_then_length() {
-        let rows = rows(
+    fn skills_are_mined_judged_and_described() {
+        let calls = rows(
             r#"[{"session":"a","tool":"open_app","args":{"name":"calc","n":1}},
                 {"session":"a","tool":"pc_type","args":"{\"text\":\"hi\",\"raw\":\"\"}"},
                 {"session":"b","tool":"open_app","args":{"n":2,"name":"edit"}},
@@ -975,9 +980,10 @@ mod tests {
                 {"session":null,"ts":"2026-01-01T00:10:00+00:00","tool":"pc_key","args":{}},
                 {"session":null,"ts":"2026-01-01T00:20:01+00:00","tool":"pc_key","args":{}}]"#,
         );
-        let sessions = sessions(&rows);
+        let sessions = sessions(&calls);
         let sizes: Vec<_> = sessions.iter().map(Vec::len).collect();
         assert_eq!(sizes, [2, 3, 2, 1]);
+        // Most frequent first, then longest first.
         let found = patterns(&sessions, 1, 8, 2);
         let summary: Vec<_> = found
             .iter()
@@ -994,20 +1000,19 @@ mod tests {
             found[1].body.dumps(false, true),
             r#"{"steps": [{"verb": "open_app", "args": {"name": "$open_app_name", "n": 1}}, {"verb": "pc_type", "args": {"text": "$pc_type_text", "raw": ""}}], "params": ["open_app_name", "pc_type_text"]}"#
         );
-    }
 
-    #[test]
-    fn the_success_rate_never_blocks_on_thin_history() {
+        // Too few runs read as a perfect rate.
         let runs = rows(
             r#"[{"success":true},{"success":false},{"success":null},{"success":false},{"success":true}]"#,
         );
-        assert_eq!(rate_of(&runs, 4), (0.5, 4));
-        assert_eq!(rate_of(&runs, 5), (1.0, 4));
-        assert_eq!(rate_of(&[], 0), (1.0, 0));
-    }
+        for (runs, least, rate) in [
+            (&runs[..], 4, (0.5, 4)),
+            (&runs[..], 5, (1.0, 4)),
+            (&runs[..0], 0, (1.0, 0)),
+        ] {
+            assert_eq!(rate_of(runs, least), rate, "at least {least}");
+        }
 
-    #[test]
-    fn a_blocked_step_fails_a_replay() {
         for (raw, passed) in [
             (r#"{"success":true,"steps":[{"ok":true},null]}"#, true),
             (r#"{"success":true}"#, true),
@@ -1021,10 +1026,36 @@ mod tests {
         ] {
             assert_eq!(replay_passed(&Json::parse(raw).unwrap()), passed, "{raw}");
         }
+
+        let skill =
+            r#"{"name":"save-doc.é","description":null,"body":{"steps":[],"params":["app"]}}"#;
+        assert_eq!(
+            tool_schema(&Json::parse(skill).unwrap()).dumps(false, true),
+            r#"{"type": "function", "function": {"name": "mios_skill__save_doc__", "description": "MiOS skill save-doc.\u00e9", "parameters": {"type": "object", "properties": {"app": {"type": "string", "description": "value for $app"}}, "required": ["app"]}}, "x-mios-skill": "save-doc.\u00e9"}"#
+        );
     }
 
     #[test]
-    fn one_failed_replay_vetoes_a_promotion() {
+    fn commands_parse_replay_and_export() {
+        let mined = parsed("mine", &["--win", "-5", "--min-s=4"]);
+        let mined = mined.unwrap().unwrap();
+        assert_eq!(mined.number("--window", 1).unwrap(), -5);
+        assert_eq!(mined.number("--min-support", 1).unwrap(), 4);
+        let from_stdin = parsed("import", &["--source", "-"]).unwrap().unwrap();
+        assert_eq!(from_stdin.value("--source"), Some("-"));
+        assert!(parsed("show", &["--help"]).unwrap().is_none());
+        for (name, line) in [
+            ("mine", &["--min", "3"][..]),
+            ("mine", &["--window"]),
+            ("mine", &["extra"]),
+            ("show", &[]),
+            ("reap", &["--apply=1"]),
+            ("run", &["a", "--session", "--param"]),
+        ] {
+            assert!(parsed(name, line).is_err(), "{name} {line:?}");
+        }
+
+        // One failed replay of two vetoes a promotion.
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let pipe = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -1043,60 +1074,181 @@ mod tests {
             replays: Some((2, 5)),
             ..Settings::load().unwrap()
         };
-        let line = ["s", "--param", "a=b=c", "--param", "bad", "--sess=t1"].map(String::from);
-        let args = parse(&command("promote").unwrap(), &line).unwrap().unwrap();
+        let line = ["s", "--param", "a=b=c", "--param", "bad", "--sess=t1"];
+        let args = parsed("promote", &line).unwrap().unwrap();
         assert_eq!(promote(&settings, &args).unwrap(), 1);
         let asked = r#"{"name": "s", "params": {"a": "b=c"}, "session_id": "t1"}"#;
         assert_eq!(worker.join().unwrap(), [asked, asked]);
-    }
 
-    #[test]
-    fn arguments_follow_argparse() {
-        let try_parse = |name: &str, line: &[&str]| {
-            let line: Vec<_> = line.iter().map(|arg| arg.to_string()).collect();
-            parse(&command(name).unwrap(), &line)
-        };
-        let mined = try_parse("mine", &["--win", "-5", "--min-s=4"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(mined.number("--window", 1).unwrap(), -5);
-        assert_eq!(mined.number("--min-support", 1).unwrap(), 4);
-        let from_stdin = try_parse("import", &["--source", "-"]).unwrap().unwrap();
-        assert_eq!(from_stdin.value("--source"), Some("-"));
-        assert!(try_parse("show", &["--help"]).unwrap().is_none());
-        for (name, line) in [
-            ("mine", &["--min", "3"][..]),
-            ("mine", &["--window"]),
-            ("mine", &["extra"]),
-            ("show", &[]),
-            ("reap", &["--apply=1"]),
-            ("run", &["a", "--session", "--param"]),
-        ] {
-            assert!(try_parse(name, line).is_err(), "{name} {line:?}");
-        }
-    }
-
-    #[test]
-    fn a_catalog_replaces_the_old_one_or_leaves_it() {
+        // A catalog replaces the old one, or leaves it when it cannot be written.
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("deep/er/catalog.json");
+        let fresh = dir.path().join("deep/er/catalog.json.new");
         write_catalog(&target, "one").unwrap();
         write_catalog(&target, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
-        assert!(!dir.path().join("deep/er/catalog.json.new").exists());
-        std::fs::create_dir(dir.path().join("deep/er/catalog.json.new")).unwrap();
+        assert!(!fresh.exists());
+        std::fs::create_dir(fresh).unwrap();
         assert!(write_catalog(&target, "three").is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
     }
 
+    /// Runs only in the process that `command_line` starts.
     #[test]
-    fn a_tool_schema_matches_the_served_one() {
-        let row = Json::parse(
-            r#"{"name":"save-doc.é","description":null,"body":{"steps":[],"params":["app"]}}"#,
+    #[ignore = "started by the from_ tests"]
+    fn become_the_command() {
+        let line = std::env::var("MIOS_TEST_COMMAND").unwrap();
+        let args: Vec<String> = line.split('\t').map(str::to_owned).collect();
+        std::process::exit(main(&args));
+    }
+
+    /// One command where mios-db finds nothing: its exit code, its stderr and what mios-db got.
+    fn command_line(args: &[&str], env: &[String], stdin: &str) -> (i32, String, Vec<Json>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db").display().to_string();
+        // A child writes it: a descriptor open here could leak into another test's fork and block the exec.
+        let write = ["sh", "-c", "cat > $0 && chmod 700 $0", &db];
+        let script = b"#!/bin/sh\n(cat; echo) >> $0.log\necho '[]'\n";
+        run(&write, Some(script), None).unwrap();
+        let program = std::env::current_exe().unwrap().display().to_string();
+        let own = [
+            format!("MIOS_DB_BIN={db}"),
+            format!("MIOS_TEST_COMMAND={}", args.join("\t")),
+        ];
+        let test = "port::mios_skills::tests::become_the_command";
+        let start = [&program, "--ignored", "--exact", "--nocapture", test];
+        let env = own.iter().chain(env).map(String::as_str);
+        let argv: Vec<&str> = ["env"].into_iter().chain(env).chain(start).collect();
+        let done = run(&argv, Some(stdin.as_bytes()), None).unwrap();
+        let log = std::fs::read_to_string(db + ".log").unwrap_or_default();
+        let sent = log.lines().map(|line| Json::parse(line).unwrap()).collect();
+        (done.code, String::from_utf8(done.stderr).unwrap(), sent)
+    }
+
+    #[test]
+    fn from_test_mios_skills_passk() {
+        let flip = r#"{"sql": "UPDATE skill SET status = $1, updated_at = now() WHERE name = $2;", "params": ["promoted", "s"]}"#;
+        let failing = |bad: usize| move |run: usize| run != bad;
+        // The gate, --dgm, which replays succeed (none answers without it), the replays and the verdict.
+        type Answers<'a> = Option<&'a dyn Fn(usize) -> bool>;
+        let cases: [(&str, bool, Answers, usize, &str); 6] = [
+            ("false", false, Some(&|_| false), 0, ""),
+            (
+                "1",
+                false,
+                Some(&|_| true),
+                3,
+                "PASS (3/3 succeeded, required 3/3)",
+            ),
+            (
+                "1",
+                true,
+                Some(&|_| true),
+                5,
+                "PASS (5/5 succeeded, required 5/5)",
+            ),
+            (
+                "1",
+                false,
+                Some(&failing(1)),
+                3,
+                "FAIL (2/3 succeeded, required 3/3)",
+            ),
+            (
+                "1",
+                false,
+                Some(&failing(2)),
+                3,
+                "FAIL (2/3 succeeded, required 3/3)",
+            ),
+            ("1", false, None, 0, "FAIL (0/3 succeeded, required 3/3)"),
+        ];
+        for (gate, dgm, answers, replays, verdict) in cases {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let env = [
+                format!(
+                    "MIOS_AGENT_PIPE_ENDPOINT=http://{}/v1",
+                    server.server_addr()
+                ),
+                format!("MIOS_RELIABILITY_GATE_ENABLED={gate}"),
+                "MIOS_RELIABILITY_PASS_AND_K_COUNT=3".into(),
+                "MIOS_RELIABILITY_PASS_AND_K_DGM_COUNT=5".into(),
+            ];
+            let args = ["promote", "s", "--dgm"];
+            let args = &args[..if dgm { 3 } else { 2 }];
+            let (asked, (code, said, sent)) = match answers {
+                None => {
+                    drop(server);
+                    (0, command_line(args, &env, ""))
+                }
+                Some(answers) => std::thread::scope(|scope| {
+                    let command = scope.spawn(|| {
+                        let done = command_line(args, &env, "");
+                        server.unblock();
+                        done
+                    });
+                    let mut asked = 0;
+                    let wait = Duration::from_secs(20);
+                    while let Ok(Some(request)) = server.recv_timeout(wait) {
+                        assert_eq!(request.url(), "/skills/run");
+                        let body = format!("{{\"success\": {}}}", answers(asked));
+                        request
+                            .respond(tiny_http::Response::from_string(body))
+                            .unwrap();
+                        asked += 1;
+                    }
+                    (asked, command.join().unwrap())
+                }),
+            };
+            let passed = !verdict.starts_with("FAIL");
+            let sent: Vec<_> = sent.iter().map(|one| one.dumps(false, true)).collect();
+            assert_eq!((code, asked), (i32::from(!passed), replays), "{said}");
+            assert_eq!(sent, if passed { vec![flip] } else { vec![] }, "{said}");
+            assert!(said.contains(verdict), "{said}");
+            assert_eq!(said.contains("pass^k gate"), gate == "1", "{said}");
+        }
+    }
+
+    #[test]
+    fn from_test_mios_cli_sqlsafety() {
+        let (evil, other) = (
+            "x'); drop table alias; --",
+            "global'; delete from person; --",
         );
-        assert_eq!(
-            tool_schema(&row.unwrap()).dumps(false, true),
-            r#"{"type": "function", "function": {"name": "mios_skill__save_doc__", "description": "MiOS skill save-doc.\u00e9", "parameters": {"type": "object", "properties": {"app": {"type": "string", "description": "value for $app"}}, "required": ["app"]}}, "x-mios-skill": "save-doc.\u00e9"}"#
-        );
+        let steps = dict([("steps", Json::List(vec![text(evil)]))]);
+        let template = dict([
+            ("name", text(evil)),
+            ("body", steps.clone()),
+            ("status", text(other)),
+            ("source", text(evil)),
+            ("description", text(other)),
+        ]);
+        let body = steps.dumps(false, true);
+        type Case<'a> = (&'a [&'a str], i32, &'a [&'a [&'a str]]);
+        let cases: [Case; 4] = [
+            (&["delete", evil], 0, &[&[evil]]),
+            (&["retire", evil], 0, &[&["retired", evil]]),
+            (&["show", evil], 1, &[&[evil]]),
+            (
+                &["import", "--source", "-"],
+                0,
+                &[&[evil], &[evil, other, &body, evil, other]],
+            ),
+        ];
+        for (args, code, bound) in cases {
+            let (ended, said, sent) = command_line(args, &[], &template.dumps(false, true));
+            assert_eq!(ended, code, "{said}");
+            let params: Vec<_> = sent.iter().map(|one| list_of(one, "params")).collect();
+            let bound: Vec<Vec<_>> = bound
+                .iter()
+                .map(|row| row.iter().map(|value| text(value)).collect())
+                .collect();
+            assert_eq!(params, bound, "{args:?}");
+            for one in &sent {
+                let sql = shown(one.get("sql"));
+                let harmless = !sql.contains("drop table") && !sql.contains("delete from person");
+                assert!(sql.contains("$1") && harmless, "{sql}");
+            }
+        }
     }
 }

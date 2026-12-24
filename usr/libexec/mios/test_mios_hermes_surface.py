@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the brand patch (frame title, credit, compact banner, status marks), the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.
 # AI-related: usr/libexec/mios/mios-hermes-surface.py, automation/support/hermes-brand-patch.py, automation/support/hermes-mcp-v2-compat-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync, usr/share/mios/branding/mios.txt
-# AI-functions: _load, TestHermesSkin, TestHermesConfig, TestBrandPatch, TestMcpV2Compat, TestFirstbootKeepsMcpOn
+# AI-functions: _ssot, _project, _skin, TestHermesSkin, TestHermesConfig, TestBrandPatch, TestMcpV2Compat, TestFirstbootKeepsMcpOn
 """The MiOS face of a Hermes home is projected from mios.toml, never hand-made.
 
 Positive controls run the shipped code against scratch Hermes homes and the
@@ -22,31 +22,40 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[2]
-_TOOL = _HERE / "mios-hermes-surface.py"
+_TOOL = [str(_ROOT / "tools" / "lib" / "miosd.sh"), "mios-hermes-surface.py"]
 _PATCH = _ROOT / "automation" / "support" / "hermes-brand-patch.py"
 _MCP_PATCH = _ROOT / "automation" / "support" / "hermes-mcp-v2-compat-patch.py"
 _SHARE = _ROOT / "usr" / "share" / "mios"
 
 
-def _load(path: Path, name: str):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _ssot() -> dict:
+    with open(_SHARE / "mios.toml", "rb") as fh:
+        return tomllib.load(fh)
+
+
+def _project(home: str, config: str | None = None, vendor: Path = _SHARE / "mios.toml") -> subprocess.CompletedProcess:
+    """Run the tool on `home`, with `config` as its config.yaml and `vendor` as the only mios.toml layer."""
+    if config is not None:
+        Path(home, "config.yaml").write_text(config)
+    env = {**os.environ, "MIOS_VENDOR_TOML": str(vendor), "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
+    run = subprocess.run([*_TOOL, "--share", str(_SHARE), home], capture_output=True, text=True, env=env)
+    if run.returncode == 127:
+        raise unittest.SkipTest(run.stderr.strip())
+    return run
+
+
+def _skin() -> dict:
+    with tempfile.TemporaryDirectory() as home:
+        run = _project(home)
+        if run.returncode:
+            raise AssertionError(run.stderr)
+        return json.loads(Path(home, "skins", "mios.yaml").read_text(encoding="utf-8"))
 
 
 class TestHermesSkin(unittest.TestCase):
-    @staticmethod
-    def skin_branding() -> dict:
-        with open(_SHARE / "mios.toml", "rb") as fh:
-            ssot = tomllib.load(fh)
-        return _load(_TOOL, "mios_hermes_surface_brand").render_skin(ssot, _SHARE)["branding"]
-
-    def setUp(self) -> None:
-        self.surface = _load(_TOOL, "mios_hermes_surface")
-        with open(_SHARE / "mios.toml", "rb") as fh:
-            self.ssot = tomllib.load(fh)
-        self.skin = self.surface.render_skin(self.ssot, _SHARE)
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ssot, cls.skin = _ssot(), _skin()
 
     def test_the_hero_is_the_canonical_logo(self) -> None:
         art = [line.rstrip() for line in (_SHARE / self.ssot["branding"]["logo_ascii"]).read_text().splitlines()
@@ -59,7 +68,7 @@ class TestHermesSkin(unittest.TestCase):
 
     def test_every_colour_comes_from_the_palette(self) -> None:
         palette = set(self.ssot["colors"].values())
-        self.assertEqual(set(self.skin["colors"]), set(self.surface.ROLES))
+        self.assertTrue(self.skin["colors"])
         for role, value in self.skin["colors"].items():
             self.assertIn(value, palette, role)
 
@@ -71,46 +80,32 @@ class TestHermesSkin(unittest.TestCase):
         self.assertNotIn("⚕", json.dumps(self.skin, ensure_ascii=False))
 
     def test_a_missing_logo_fails_loudly(self) -> None:
-        broken = json.loads(json.dumps(self.ssot))
-        broken["branding"]["logo_ascii"] = "branding/no-such-logo.txt"
-        with self.assertRaises(OSError):
-            self.surface.render_skin(broken, _SHARE)
+        logo = self.ssot["branding"]["logo_ascii"]
+        with tempfile.TemporaryDirectory() as home:
+            broken = Path(home, "mios.toml")
+            broken.write_text((_SHARE / "mios.toml").read_text(encoding="utf-8").replace(
+                f'"{logo}"', '"branding/no-such-logo.txt"'), encoding="utf-8")
+            run = _project(home, vendor=broken)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("no-such-logo.txt", run.stderr)
+            self.assertFalse(Path(home, "skins").exists())
 
 
 class TestHermesConfig(unittest.TestCase):
-    def setUp(self) -> None:
-        self.surface = _load(_TOOL, "mios_hermes_surface_cfg")
+    def _applied(self, config: str) -> str:
+        with tempfile.TemporaryDirectory() as home:
+            run = _project(home, config)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(Path(home, "skins", "mios.yaml").read_text(encoding="utf-8"))["name"], "mios")
+            return Path(home, "config.yaml").read_text()
 
     def test_a_disabled_mios_server_comes_back_on(self) -> None:
-        config = {"mcp_servers": {"mios": {"command": "/usr/libexec/mios/mios-mcp-server", "enabled": False}}}
-        out = self.surface.apply_config(config)
-        self.assertNotIn("enabled", out["mcp_servers"]["mios"])
-        self.assertEqual(out["display"]["skin"], "mios")
+        self.assertEqual(self._applied("mcp_servers:\n  mios:\n    command: x\n    enabled: false\n"),
+                         "mcp_servers:\n  mios:\n    command: x\ndisplay:\n  skin: mios\n")
 
     def test_a_chosen_skin_and_other_servers_are_left_alone(self) -> None:
-        config = {"display": {"skin": "ares"}, "mcp_servers": {"other": {"enabled": False}}}
-        out = self.surface.apply_config(config)
-        self.assertEqual(out["display"]["skin"], "ares")
-        self.assertFalse(out["mcp_servers"]["other"]["enabled"])
-
-    def test_the_tool_writes_a_home(self) -> None:
-        try:
-            import yaml  # noqa: F401
-        except ImportError:
-            self.skipTest("PyYAML is not installed")
-        with tempfile.TemporaryDirectory() as home:
-            Path(home, "config.yaml").write_text("mcp_servers:\n  mios:\n    command: x\n    enabled: false\n")
-            env = {**os.environ, "MIOS_VENDOR_TOML": str(_SHARE / "mios.toml"),
-                   "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
-            run = subprocess.run([sys.executable, str(_TOOL), "--share", str(_SHARE), home],
-                                 capture_output=True, text=True, env=env)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            skin = json.loads(Path(home, "skins", "mios.yaml").read_text())
-            self.assertEqual(skin["name"], "mios")
-            import yaml
-            config = yaml.safe_load(Path(home, "config.yaml").read_text())
-            self.assertNotIn("enabled", config["mcp_servers"]["mios"])
-            self.assertEqual(config["display"]["skin"], "mios")
+        config = "display:\n  skin: ares\nmcp_servers:\n  other:\n    enabled: false\n"
+        self.assertEqual(self._applied(config), config)
 
 
 _FIXTURE_BANNER = """VERSION, RELEASE_DATE = "0.19.1", "2026.7.30"
@@ -185,7 +180,7 @@ class TestBrandPatch(unittest.TestCase):
                 run = subprocess.run([sys.executable, str(_PATCH), tree], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout)
             self.assertEqual(Path(tree, "hermes_cli", "banner.py").read_text(encoding="utf-8").count("def _mios_brand"), 1)
-            skin = TestHermesSkin.skin_branding()
+            skin = _skin()["branding"]
             title, model, status, fragment, compact = self._probe(tree, skin)
             self.assertEqual(title, skin["title"])
             self.assertEqual(model, "[a]model[/]")

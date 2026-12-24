@@ -322,8 +322,11 @@ fn main(args: &[String]) -> i32 {
     let vendor = std::env::var_os("MIOS_TOML").unwrap_or("/usr/share/mios/mios.toml".into());
     let mut layers = vec![vendor.into(), "/etc/mios/mios.toml".into()];
     layers.extend(std::env::home_dir().map(|home| home.join(".config/mios/mios.toml")));
-    let cfg = settings(&layers);
-    if !enabled(&cfg) {
+    act(args, &settings(&layers))
+}
+
+fn act(args: &[String], cfg: &toml::Table) -> i32 {
+    if !enabled(cfg) {
         say!("CephFS storage integration is disabled in mios.toml -- exiting as no-op.");
         return 0;
     }
@@ -333,14 +336,14 @@ fn main(args: &[String]) -> i32 {
             warn!("Usage: {NAME} [validate <uid> | create <uid> <gid> | delete <uid>]");
             return 1;
         }
-        ["validate", who, ..] => Home::new(who, &cfg).and_then(|home| home.validate(&cfg)),
-        ["create", who, gid, ..] => Home::new(who, &cfg).and_then(|mut home| {
+        ["validate", who, ..] => Home::new(who, cfg).and_then(|home| home.validate(cfg)),
+        ["create", who, gid, ..] => Home::new(who, cfg).and_then(|mut home| {
             if digits(gid.trim()) {
                 home.gid = gid.trim().parse()?;
             }
-            home.create(&cfg)
+            home.create(cfg)
         }),
-        ["delete", who, ..] => Home::new(who, &cfg).and_then(|home| home.delete()),
+        ["delete", who, ..] => Home::new(who, cfg).and_then(|home| home.delete()),
         ["create", ..] => {
             warn!("Error: 'create' subcommand requires <uid> and <gid>");
             return 1;
@@ -444,5 +447,21 @@ mod tests {
             home.event("create", "provisioned"),
             r#"{"sql": "INSERT INTO event (source, kind, severity, summary, payload) VALUES ($1, $2, $3, $4, $5::jsonb)", "params": ["cephfs", "storage_provision", "info", "CephFS subvolume and keyring provisioned for user ubuntu (UID=1000)", "{\"uid\": 1000, \"gid\": 1000, \"action\": \"create\", \"tenant_id\": \"t\\u00e9n\"}"]}"#
         );
+    }
+
+    #[test]
+    fn from_test_sec() {
+        for (user, uid) in [
+            ("1000", 1000),
+            ("0", 0),
+            ("  65534  ", 65534),
+            ("root", 0),
+            ("", 1000),
+            ("!@#$%^", 1000),
+        ] {
+            assert_eq!(account(user).unwrap().1, uid, "{user:?}");
+        }
+        assert_eq!(account("root").unwrap().0, "root");
+        assert!(!account("1000").unwrap().0.is_empty());
     }
 }

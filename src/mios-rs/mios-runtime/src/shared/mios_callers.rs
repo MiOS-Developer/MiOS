@@ -31,6 +31,9 @@ pub const OWNER_UID: u32 = 1000;
 pub const RECHECK: Duration = Duration::from_secs(2);
 /// How long an answer may take.
 pub const ANSWER: Duration = Duration::from_secs(2);
+/// [security.local_callers].portal_wait_s when unset.
+const PORTAL_WAIT: Duration = Duration::from_secs(6);
+const PORTAL_PAUSE: Duration = Duration::from_millis(500);
 
 /// The account and the control group (0: unknown) that hold a socket.
 pub type Caller = (u32, u64);
@@ -222,6 +225,7 @@ struct Policy {
     group: String,
     /// The Portal to ask, once the machines share one login database.
     portal: Option<String>,
+    portal_wait: Duration,
 }
 
 /// The vendor and host files, which only root writes: every program can write to the database, and a service to its own
@@ -254,6 +258,10 @@ fn read_policy(data: &toml::Value) -> Outcome<Policy> {
         keep: names("accounts.keep")?,
         group: text("security.local_callers.group")?,
         portal: shared.then(|| format!("http://{host}:{port}")),
+        portal_wait: match at(data, "security.local_callers.portal_wait_s") {
+            Some(set) => seconds(set)?,
+            None => PORTAL_WAIT,
+        },
     })
 }
 
@@ -303,17 +311,38 @@ fn in_group(name: &str, main_group: &str, group: &str) -> bool {
     .is_some()
 }
 
+fn seconds(value: &toml::Value) -> Outcome<Duration> {
+    let number = value
+        .as_float()
+        .or_else(|| value.as_integer().map(|whole| whole as f64));
+    let wait = number.and_then(|number| Duration::try_from_secs_f64(number.max(0.0)).ok());
+    Ok(wait.ok_or("mios.toml has no valid security.local_callers.portal_wait_s")?)
+}
+
 /// Whether the login database that all machines share has this person as an administrator. Only the Portal can ask it.
-fn ask_portal(portal: &str, uid: u32) -> Option<bool> {
+/// A Portal that restarts does not listen for a few seconds, so silence is asked again until `wait` has passed. Its
+/// answer, even an error, is final.
+fn ask_portal(portal: &str, uid: u32, wait: Duration) -> Result<bool, Refusal> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(ANSWER))
         .proxy(None) // a proxy from the environment has no say in this
         .build()
         .into();
     let url = format!("{portal}/portal/administrator?uid={uid}");
-    let text = agent.get(url).call().ok()?.body_mut().read_to_string();
-    let answer: serde_json::Value = serde_json::from_str(&text.ok()?).ok()?;
-    answer.get("admin")?.as_bool()
+    let deadline = Instant::now() + wait;
+    loop {
+        let sent = agent.get(&url).call();
+        match sent.and_then(|mut answer| answer.body_mut().read_to_vec()) {
+            Ok(text) => {
+                let answer: Option<serde_json::Value> = serde_json::from_slice(&text).ok();
+                let admin = answer.and_then(|answer| answer.get("admin")?.as_bool());
+                return admin.ok_or(Refusal::Database);
+            }
+            Err(ureq::Error::StatusCode(_)) => return Err(Refusal::Database),
+            Err(_) if Instant::now() + PORTAL_PAUSE >= deadline => return Err(Refusal::Portal),
+            Err(_) => std::thread::sleep(PORTAL_PAUSE),
+        }
+    }
 }
 
 /// Whether PostgreSQL has this person as an enabled administrator; None while it does not answer.
@@ -344,44 +373,59 @@ pub fn acts_for_people(uid: u32) -> Option<bool> {
 }
 
 /// None while whoever has to be asked does not answer.
-pub fn may_use_tools((uid, group): Caller) -> Option<bool> {
+pub fn may_use_tools(caller: Caller) -> Option<bool> {
+    verdict(caller, policy, Some(ANSWER)).ok()
+}
+
+/// `wait` bounds how long a restarting Portal gets; None is the time the settings give it.
+fn verdict<'a>(
+    (uid, group): Caller,
+    policy: impl FnOnce() -> Option<&'a Policy>,
+    wait: Option<Duration>,
+) -> Result<bool, Refusal> {
     // SAFETY: geteuid has no failure mode.
     let own = unsafe { libc::geteuid() };
     if uid == own && uid != 0 {
-        return Some(true); // it can already do everything this process can
+        return Ok(true); // it can already do everything this process can
     }
-    judge(policy()?, (uid, group), own)
+    let policy = policy().ok_or(Refusal::Database)?;
+    judge(
+        policy,
+        (uid, group),
+        own,
+        wait.unwrap_or(policy.portal_wait),
+    )
 }
 
-fn judge(policy: &Policy, (uid, group): Caller, own: u32) -> Option<bool> {
+fn judge(policy: &Policy, (uid, group): Caller, own: u32, wait: Duration) -> Result<bool, Refusal> {
     let forwarded = |unit: &String| {
         let slice = ["system.slice/", ""][usize::from(unit.contains('/'))];
         fs::metadata(format!("/sys/fs/cgroup/{slice}{unit}")).is_ok_and(|unit| unit.ino() == group)
     };
     // A forwarder runs as root for anyone who connects to it.
     if uid == 0 && policy.forwarders.iter().any(forwarded) {
-        return Some(false);
+        return Ok(false);
     }
     let person = account(uid);
     let number = uid.to_string();
     let name = person.as_ref().map_or(&number, |found| &found.0);
     if uid == own || policy.accounts.contains(name) {
-        return Some(true);
+        return Ok(true);
     }
     // PostgreSQL does not decide about the logins in `keep`. Every program here can write to it, so its word alone makes
     // nobody an administrator, nor does it lock the owner out.
     if policy.keep.contains(name)
         || !person.is_some_and(|(name, main_group)| in_group(&name, &main_group, &policy.group))
     {
-        return Some(false);
+        return Ok(false);
     }
     match &policy.portal {
-        _ if uid == OWNER_UID => Some(true),
-        Some(portal) => ask_portal(portal, uid),
+        _ if uid == OWNER_UID => Ok(true),
+        Some(portal) => ask_portal(portal, uid, wait),
         None => {
             let program = std::env::var("MIOS_PG_QUERY_BIN");
             let shipped = "/usr/libexec/mios/mios-pg-query";
-            ask_database(program.as_deref().unwrap_or(shipped), uid)
+            ask_database(program.as_deref().unwrap_or(shipped), uid).ok_or(Refusal::Database)
         }
     }
 }
@@ -417,29 +461,62 @@ impl Seal {
 
 /// The gate before every tool server. `caller` is `owner()` of a TCP connection or the peer credentials of a unix one, and
 /// `session` the caller's Mcp-Session-Id, which `seal.close(id, &[uid])` gave out. The answer is the server's own session id,
-/// or the status to refuse with. A path that is open to everyone, or a request the Portal signed in, does not come here.
+/// or why it is refused. A path that is open to everyone, or a request the Portal signed in, does not come here.
 pub fn admit(
     seal: &Seal,
     caller: Option<Caller>,
     session: Option<&str>,
-) -> Result<Option<String>, u16> {
-    let caller = caller.ok_or(401u16)?;
-    if !may_use_tools(caller).ok_or(503u16)? {
-        return Err(401);
+) -> Result<Option<String>, Refusal> {
+    admit_under(policy, seal, caller, session)
+}
+
+fn admit_under<'a>(
+    policy: impl FnOnce() -> Option<&'a Policy>,
+    seal: &Seal,
+    caller: Option<Caller>,
+    session: Option<&str>,
+) -> Result<Option<String>, Refusal> {
+    let caller = caller.ok_or(Refusal::Account)?;
+    if !verdict(caller, policy, None)? {
+        return Err(Refusal::Account);
     }
     let uid = caller.0.to_string();
     session
-        .map(|sealed| seal.open(sealed, &[&uid]).ok_or(404)) // an MCP client then starts a new session
+        .map(|sealed| seal.open(sealed, &[&uid]).ok_or(Refusal::Session)) // an MCP client then starts a new session
         .transpose()
 }
 
-/// The JSON body for a status of `admit`. A 401 also needs `WWW-Authenticate: Bearer`, and a websocket closes with 1008.
-pub fn refusal(status: u16) -> &'static str {
-    match status {
-        404 => r#"{"error": "Session not found: start a new one"}"#,
-        503 => r#"{"error": "PostgreSQL does not answer, so nobody can be checked"}"#,
-        _ => {
-            r#"{"error": "this account may not use the MiOS tools here: sign in to the MiOS Portal and use its address"}"#
+/// Why `admit` turned a request away. A 401 also needs `WWW-Authenticate: Bearer`, and a websocket closes with 1008.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refusal {
+    Account,
+    Session,
+    Database,
+    /// The Portal, which asks the shared login database, is silent: usually it restarts.
+    Portal,
+}
+
+impl Refusal {
+    pub fn status(self) -> u16 {
+        match self {
+            Refusal::Account => 401,
+            Refusal::Session => 404,
+            Refusal::Database | Refusal::Portal => 503,
+        }
+    }
+
+    pub fn body(self) -> &'static str {
+        match self {
+            Refusal::Account => {
+                r#"{"error": "this account may not use the MiOS tools here: sign in to the MiOS Portal and use its address"}"#
+            }
+            Refusal::Session => r#"{"error": "Session not found: start a new one"}"#,
+            Refusal::Database => {
+                r#"{"error": "PostgreSQL does not answer, so nobody can be checked"}"#
+            }
+            Refusal::Portal => {
+                r#"{"error": "the MiOS Portal does not answer (it may be restarting), so nobody can be checked: try again shortly"}"#
+            }
         }
     }
 }
@@ -479,18 +556,20 @@ mod tests {
     use super::*;
     use std::{
         net::{TcpListener, TcpStream},
+        os::unix::fs::PermissionsExt,
         sync::mpsc,
     };
-
-    const PEER: &str = "127.0.0.1:41000";
-    const HERE: &str = "127.0.0.1:8770";
 
     fn point(text: &str) -> SocketAddr {
         text.parse().unwrap()
     }
 
     #[test]
-    fn the_kernel_names_the_account_of_a_live_socket_only() {
+    fn the_kernel_names_only_the_account_that_holds_this_very_socket() {
+        const V4: [&str; 2] = ["127.0.0.1:41000", "127.0.0.1:8770"];
+        const V6: [&str; 2] = ["[::1]:41000", "[::1]:8770"];
+        let ends = V4.map(point);
+
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
         let (accepted, peer) = server.accept().unwrap();
@@ -499,91 +578,87 @@ mod tests {
         let me = unsafe { libc::geteuid() };
         assert_eq!(owner(peer, here).unwrap().0, me);
         drop(client);
-        assert_eq!(owner(peer, here), None);
+        assert_eq!(owner(peer, here), None, "closed");
         for elsewhere in ["127.0.0.1:1", "100.101.102.103:40000", "[::1]:5"] {
-            assert_eq!(owner(point(elsewhere), point(HERE)), None);
+            assert_eq!(owner(point(elsewhere), ends[1]), None, "{elsewhere}");
         }
-        assert_eq!(
-            counted_as(Some(point("127.0.0.1:1")), here, "x"),
-            "127.0.0.1"
-        );
-        assert_eq!(counted_as(None, here, "x"), "unknown");
-    }
-
-    #[test]
-    fn only_a_complete_matching_reply_names_an_owner() {
-        let wanted = socket_id(point(PEER), point(HERE));
-        let mut reply = Vec::new();
-        reply.extend(100u32.to_ne_bytes());
-        reply.extend(20u16.to_ne_bytes());
-        reply.extend(0u16.to_ne_bytes());
-        reply.extend([1u32, 0].map(u32::to_ne_bytes).concat());
-        reply.extend([2, 1, 0, 0]);
-        reply.extend(&wanted);
-        reply.extend([0u32, 0, 0, 1007, 12345].map(u32::to_ne_bytes).concat());
-        reply.extend([12u16, 21].map(u16::to_ne_bytes).concat());
-        reply.extend(77u64.to_ne_bytes());
-        assert_eq!(read_diag(&reply, 2, &wanted), Some((1007, 77)));
-        assert_eq!(read_diag(&reply[..20], 2, &wanted), None);
-        // another length, sequence, port, no inode, an attribute without a size
-        for (at, value) in [(0, 101), (8, 2), (20, 9), (84, 0), (88, 0)] {
-            let mut wrong = reply.clone();
-            wrong[at..at + 4].copy_from_slice(&u32::to_ne_bytes(value));
-            assert_eq!(read_diag(&wrong, 2, &wanted), None, "at {at}");
+        for (peer, counted) in [("127.0.0.1:1", "127.0.0.1"), ("", "unknown")] {
+            assert_eq!(counted_as(peer.parse().ok(), here, "x"), counted);
         }
-    }
 
-    #[test]
-    fn the_table_names_one_exact_socket_and_never_root() {
-        let row = |peer: &str, here: &str, uid: &str, inode: &str| {
-            let (peer, here) = (proc_endpoint(point(peer)), proc_endpoint(point(here)));
-            format!("0: {peer} {here} 01 0:0 00:0 0 {uid} 0 {inode}\n")
+        let wanted = socket_id(ends[0], ends[1]);
+        let shorts = |words: [u16; 2]| words.map(u16::to_ne_bytes).concat();
+        let reply = [
+            100u32.to_ne_bytes().to_vec(),
+            shorts([20, 0]),
+            [1u32, 0].map(u32::to_ne_bytes).concat(),
+            vec![2, 1, 0, 0],
+            wanted.clone(),
+            [0u32, 0, 0, 1007, 12345].map(u32::to_ne_bytes).concat(),
+            shorts([12, 21]),
+            77u64.to_ne_bytes().to_vec(),
+        ]
+        .concat();
+        let with = |at: usize, value: u32| {
+            let mut reply = reply.clone();
+            reply[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+            reply
         };
-        let ask = |peer: &str, here: &str, rows: &str| {
-            let table = format!("sl local_address rem_address inode\n{rows}");
-            proc_owner(table.as_bytes(), point(peer), point(here))
-        };
+        for (case, reply, owner) in [
+            ("whole", reply.clone(), Some((1007, 77))),
+            ("cut short", reply[..20].to_vec(), None),
+            ("another length", with(0, 101), None),
+            ("another sequence", with(8, 2), None),
+            ("another port", with(20, 9), None),
+            ("no inode", with(84, 0), None),
+            ("an attribute without a size", with(88, 0), None),
+        ] {
+            assert_eq!(read_diag(&reply, 2, &wanted), owner, "{case}");
+        }
+
         #[cfg(target_endian = "little")]
         assert_eq!(proc_endpoint(point("127.0.0.1:42429")), "0100007F:A5BD");
-        let good = row(PEER, HERE, "1007", "12345");
-        assert_eq!(ask(PEER, HERE, &good), Some((1007, 0)));
-        let (peer6, here6) = ("[::1]:41000", "[::1]:8770");
-        let good6 = row(peer6, here6, "1007", "12345");
-        assert_eq!(ask(peer6, here6, &good6), Some((1007, 0)));
-        for rows in [
-            row(PEER, HERE, "0", "12345"),
-            row(PEER, HERE, "1007", "0"),
-            row(HERE, PEER, "1007", "12345"),
-            row("127.0.0.2:41000", HERE, "1007", "12345"),
-            row(PEER, "127.0.0.1:8771", "1007", "12345"),
-            good.repeat(2),
-            good.replace("0100007F", "not-hex!"),
-            format!("{good}truncated\n"),
+        let row = |ends: [&str; 2], uid: u32, inode: u32| {
+            let [peer, here] = ends.map(|end| proc_endpoint(point(end)));
+            format!("0: {peer} {here} 01 0:0 00:0 0 {uid} 0 {inode}\n")
+        };
+        let good = row(V4, 1007, 12345);
+        let [peer, here] = V4;
+        let (elsewhere, next) = (["127.0.0.2:41000", here], [peer, "127.0.0.1:8771"]);
+        for (case, asked, rows, owner) in [
+            ("IPv4", V4, good.clone(), Some((1007, 0))),
+            ("IPv6", V6, row(V6, 1007, 12345), Some((1007, 0))),
+            ("root", V4, row(V4, 0, 12345), None),
+            ("no inode", V4, row(V4, 1007, 0), None),
+            ("the other end", V4, row([here, peer], 1007, 12345), None),
+            ("another address", V4, row(elsewhere, 1007, 12345), None),
+            ("another port", V4, row(next, 1007, 12345), None),
+            ("twice", V4, good.repeat(2), None),
+            ("not hex", V4, good.replace("0100007F", "not-hex!"), None),
+            ("truncated", V4, format!("{good}truncated\n"), None),
         ] {
-            assert_eq!(ask(PEER, HERE, &rows), None, "{rows}");
+            let table = format!("sl local_address rem_address inode\n{rows}");
+            let [peer, here] = asked.map(point);
+            assert_eq!(proc_owner(table.as_bytes(), peer, here), owner, "{case}");
         }
-        assert_eq!(proc_owner(good.as_bytes(), point(PEER), point(HERE)), None);
-    }
-
-    /// Accounts 1 and 2 have a group of their own name; which is `bin` and which `daemon` differs per distribution.
-    fn rules(extra: &str) -> Policy {
-        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
-        let text = format!(
-            "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{second}\"]\n[security.local_callers]\n\
-             accounts = [\"root\", \"830\"]\ngroup = \"{first}\"\nforwarders = [\"/\"]\n\
-             front_ends = [\"root\", \"830\"]\n{extra}"
-        );
-        read_policy(&toml::from_str(&text).unwrap()).unwrap()
+        assert_eq!(proc_owner(good.as_bytes(), ends[0], ends[1]), None);
     }
 
     #[test]
-    fn a_broken_host_file_leaves_the_shipped_rules() {
+    fn the_rules_the_portal_and_the_database_decide_who_may_use_the_tools() {
         let folder = tempfile::tempdir().unwrap();
-        let [broken, own] = ["mios.toml", "own.toml"].map(|name| folder.path().join(name));
-        fs::write(&broken, "[security.local_callers]\naccounts = [\"x\"\n").unwrap();
-        let text =
-            "[security.local_callers]\ngroup = \"staff\"\n[colors]\nbg = \"\"\n[ports]\nx = 0\n";
-        fs::write(&own, text).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = folder.path().join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+
+        // A broken host file leaves the shipped rules.
+        let broken = file("mios.toml", "[security.local_callers]\naccounts = [\"x\"\n");
+        let own = file(
+            "own.toml",
+            "[security.local_callers]\ngroup = \"staff\"\n[colors]\nbg = \"\"\n[ports]\nx = 0\n",
+        );
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
         let shipped = PathBuf::from(format!("{root}/usr/share/mios/mios.toml"));
         let policy = load_policy(&[shipped, broken.clone(), own]).unwrap();
@@ -591,43 +666,52 @@ mod tests {
         assert!(policy.keep.contains(&"mios-editor".into()));
         assert_eq!(policy.group, "staff");
         assert!(load_policy(&[broken]).is_err());
-    }
 
-    #[test]
-    fn accounts_groups_and_the_portal_decide() {
+        // Accounts 1 and 2 have a group of their own name; which is `bin` and which `daemon` differs per distribution.
+        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
+        let rules = |keep: &str, group: &str, extra: &str| {
+            let text = format!(
+                "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{keep}\"]\n[security.local_callers]\n\
+                 accounts = [\"root\", \"830\"]\ngroup = \"{group}\"\nforwarders = [\"/\"]\n\
+                 front_ends = [\"root\", \"830\"]\n{extra}"
+            );
+            read_policy(&toml::from_str(&text).unwrap()).unwrap()
+        };
+        let alone = "[ports]\nagent_pipe = 1\n[shared_login.machines]\n";
+        assert_eq!(rules(&second, &first, alone).portal, None);
+        for (setting, wait) in [
+            ("", PORTAL_WAIT),
+            ("portal_wait_s = 0\n", Duration::ZERO),
+            ("portal_wait_s = 2.5\n", Duration::from_millis(2500)),
+        ] {
+            let policy = rules(&second, &first, &format!("{setting}{alone}"));
+            assert_eq!(policy.portal_wait, wait, "{setting:?}");
+        }
         let portal = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = portal.server_addr().to_ip().unwrap().port();
-        let alone = rules("[ports]\nagent_pipe = 1\n[shared_login.machines]\n");
-        assert_eq!(alone.portal, None);
         let asking = format!("[ports]\nagent_pipe = {port}\n[shared_login.machines]\na = \"b\"\n");
-        let shared = rules(&asking);
+        let shared = rules(&second, &first, &asking);
+        let kept = rules(&first, &first, &asking);
+        let outside = rules(&second, &second, &asking);
         let relay = fs::metadata("/sys/fs/cgroup").unwrap().ino();
-        let ask = |caller| judge(&shared, caller, u32::MAX);
-        assert_eq!(ask((0, relay)), Some(false));
-        assert_eq!(ask((0, relay + 99)), Some(true));
-        assert_eq!(ask((830, 0)), Some(true));
-        assert_eq!(ask((2, 0)), Some(false), "a kept login");
-        assert_eq!(ask((4242, 0)), Some(false), "no such account");
-        assert_eq!(
-            judge(&shared, (4242, 0), 4242),
-            Some(true),
-            "this program's own account"
-        );
-        // Account 1 has the group. In `keep` nobody is asked about it; without the group neither.
-        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
-        for (keep, group) in [(&first, &first), (&second, &second)] {
-            let (keep, group) = (vec![keep.clone()], group.clone());
-            let refused = Policy {
-                keep,
-                group,
-                ..rules(&asking)
-            };
-            assert_eq!(judge(&refused, (1, 0), u32::MAX), Some(false));
+        for (case, policy, caller, own, may) in [
+            ("a forwarder", &shared, (0, relay), u32::MAX, false),
+            ("root itself", &shared, (0, relay + 99), u32::MAX, true),
+            ("a listed account", &shared, (830, 0), u32::MAX, true),
+            ("a kept login", &shared, (2, 0), u32::MAX, false),
+            ("no such account", &shared, (4242, 0), u32::MAX, false),
+            ("this program's account", &shared, (4242, 0), 4242, true),
+            ("kept, in the group", &kept, (1, 0), u32::MAX, false),
+            ("not in the group", &outside, (1, 0), u32::MAX, false),
+        ] {
+            let answer = judge(policy, caller, own, Duration::ZERO);
+            assert_eq!(answer, Ok(may), "{case}");
         }
-        assert!(
-            is_front_end(&shared, 0) && is_front_end(&shared, 830) && !is_front_end(&shared, 1)
-        );
-        // So the Portal is asked: yes, no, an error, no answer.
+        for (uid, front_end) in [(0, true), (830, true), (1, false)] {
+            assert_eq!(is_front_end(&shared, uid), front_end, "{uid}");
+        }
+
+        // Account 1 has the group, so the Portal is asked: yes, no, an error, no answer.
         let worker = std::thread::spawn(move || {
             for (status, body) in [(200, "true"), (200, "false"), (503, "true")] {
                 let request = portal.recv().unwrap();
@@ -637,46 +721,62 @@ mod tests {
                 request.respond(answer).unwrap();
             }
         });
-        let answers = [(); 3].map(|()| ask((1, 0)));
+        let ask = || judge(&shared, (1, 0), u32::MAX, Duration::ZERO);
+        let answers = [(); 3].map(|()| ask());
         worker.join().unwrap();
-        assert_eq!(answers, [Some(true), Some(false), None]);
-        assert_eq!(ask((1, 0)), None);
-    }
+        assert_eq!(answers, [Ok(true), Ok(false), Err(Refusal::Database)]);
+        // The first silence is final without a wait, and it was the Portal that was silent, not PostgreSQL.
+        assert_eq!(ask(), Err(Refusal::Portal));
+        let body = Refusal::Portal.body();
+        assert!(body.contains("the MiOS Portal does not answer"), "{body}");
+        assert_eq!(Refusal::Portal.status(), 503);
 
-    #[test]
-    fn the_database_answers_by_rows_and_exit_status() {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("query");
-        let path = program.to_str().unwrap();
-        let script = "#!/bin/sh\ncase $1 in *' 7 AND '*) echo 1;; *' 8 AND '*) ;; *' 9 AND '*) echo 1; exit 1;; *) exec sleep 9;; esac\n";
-        fs::write(&program, script).unwrap();
+        // A Portal that comes back within the wait still decides; one that stays away is given up on in time.
+        let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = unused.local_addr().unwrap();
+        drop(unused);
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(900));
+            let portal = tiny_http::Server::http(port).unwrap();
+            let answer = tiny_http::Response::from_string(r#"{"admin": true}"#);
+            portal.recv().unwrap().respond(answer).unwrap();
+        });
+        let ask = |wait| ask_portal(&format!("http://{port}"), 1, Duration::from_secs(wait));
+        assert_eq!(ask(5), Ok(true), "restarted");
+        back.join().unwrap();
+        let began = Instant::now();
+        assert_eq!(ask(1), Err(Refusal::Portal), "stays away");
+        assert!((500..1500).contains(&began.elapsed().as_millis()));
+
+        let program = file("query", "#!/bin/sh\ncase $1 in *' 7 AND '*) echo 1;; *' 8 AND '*) ;; *' 9 AND '*) echo 1; exit 1;; *) exec sleep 9;; esac\n");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let says = [7, 8, 9, 10].map(|uid| ask_database(path, uid));
-        assert_eq!(says, [Some(true), Some(false), None, None]);
-        assert_eq!(ask_database("/none", 7), None);
-    }
-
-    #[test]
-    fn a_session_stays_with_its_account() {
-        let seal = Seal::new().unwrap();
-        let sealed = seal.close("s.1", &["1000"]);
-        assert_eq!(seal.open(&sealed, &["1000"]).as_deref(), Some("s.1"));
-        for (sealed, whose) in [
-            (sealed.as_str(), vec!["1001"]),
-            (&sealed, vec!["1000", ""]),
-            (&sealed[..sealed.len() - 1], vec!["1000"]),
-            ("s.1", vec!["1000"]),
-            ("s1", vec!["1000"]),
+        let program = program.to_str().unwrap();
+        for (case, program, uid, answer) in [
+            ("a row", program, 7, Some(true)),
+            ("no row", program, 8, Some(false)),
+            ("a failure", program, 9, None),
+            ("silence", program, 10, None),
+            ("no program", "/none", 7, None),
         ] {
-            assert_eq!(seal.open(sealed, &whose), None);
+            assert_eq!(ask_database(program, uid), answer, "{case}");
         }
-        assert_eq!(Seal::new().unwrap().open(&sealed, &["1000"]), None);
-        assert_eq!(admit(&seal, None, None), Err(401));
-    }
 
-    #[test]
-    fn a_busy_stream_ends_soon_after_the_permission_does() {
+        let [seal, other] = [(); 2].map(|()| Seal::new().unwrap());
+        let sealed = seal.close("s.1", &["1000"]);
+        for (case, seal, sealed, whose, session) in [
+            ("theirs", &seal, &*sealed, &["1000"][..], Some("s.1")),
+            ("another account", &seal, &sealed, &["1001"], None),
+            ("one part more", &seal, &sealed, &["1000", ""], None),
+            ("cut", &seal, &sealed[..sealed.len() - 1], &["1000"], None),
+            ("no seal", &seal, "s.1", &["1000"], None),
+            ("no dot", &seal, "s1", &["1000"], None),
+            ("another process", &other, &sealed, &["1000"], None),
+        ] {
+            assert_eq!(seal.open(sealed, whose).as_deref(), session, "{case}");
+        }
+        assert_eq!(admit(&seal, None, None), Err(Refusal::Account));
+
+        // A busy stream ends soon after the permission does.
         let (send, stream) = mpsc::channel();
         std::thread::spawn(move || {
             while send.send(()).is_ok() {
@@ -692,5 +792,50 @@ mod tests {
         assert_eq!(end, Some(RecvTimeoutError::Timeout));
         assert!((RECHECK * 2..RECHECK * 2 + ANSWER).contains(&began.elapsed()));
         assert_eq!(asked, 2);
+    }
+
+    fn rules(extra: &str) -> Policy {
+        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
+        let text = format!(
+            "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{second}\"]\n[security.local_callers]\n\
+             accounts = [\"root\", \"830\"]\ngroup = \"{first}\"\nforwarders = [\"/\"]\n\
+             front_ends = [\"root\", \"830\"]\n{extra}"
+        );
+        read_policy(&toml::from_str(&text).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn from_test_mios_callers() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let shared = rules(&format!(
+            "portal_wait_s = 3\n[ports]\nagent_pipe = {port}\n[shared_login.machines]\na = \"b\"\n"
+        ));
+        let seal = Seal::new().unwrap();
+        let sealed = seal.close("s1", &["830"]);
+        let ask = |uid, session| admit_under(|| Some(&shared), &seal, Some((uid, 0)), session);
+        assert_eq!(ask(830, None), Ok(None));
+        assert_eq!(ask(830, Some(&sealed)), Ok(Some("s1".into())));
+        assert_eq!(ask(830, Some("s1")), Err(Refusal::Session));
+        for uid in [2, 4242] {
+            for session in [None, Some("s1"), Some(sealed.as_str())] {
+                assert_eq!(
+                    ask(uid, session),
+                    Err(Refusal::Account),
+                    "{uid} {session:?}"
+                );
+            }
+        }
+        let began = Instant::now();
+        assert_eq!(ask(1, None), Err(Refusal::Portal));
+        assert!(began.elapsed() > ANSWER, "not the wait of a re-check");
+        let unread = admit_under(|| None, &seal, Some((4242, 0)), None);
+        assert_eq!(unread, Err(Refusal::Database));
+        let refusals = [Refusal::Account, Refusal::Session, Refusal::Database];
+        assert_eq!(refusals.map(Refusal::status), [401, 404, 503]);
+        assert!(Refusal::Database
+            .body()
+            .contains("PostgreSQL does not answer"));
     }
 }

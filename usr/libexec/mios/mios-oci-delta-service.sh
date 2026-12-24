@@ -1,58 +1,34 @@
 #!/bin/bash
-# AI-hint: GAP-5 (task_50) edge distribution wrapper
+# AI-hint: Applies a signed image delta bundle and stages the rebuilt image with bootc. Off unless [converge.image].rechunk_enable is true; without the public key ([converge.image].delta_public_key) it refuses before it downloads anything.
+# AI-related: usr/libexec/mios/mios-oci-delta-apply, usr/lib/systemd/system/mios-oci-delta-apply.service
 set -euo pipefail
+# shellcheck source=usr/lib/mios/log.sh
+. /usr/lib/mios/log.sh
 
-TOML_PATH="/usr/share/mios/mios.toml"
-RECHUNK_ENABLE=$(python3 -c "
-try:
-    import tomllib
-    with open('$TOML_PATH', 'rb') as f:
-        cfg = tomllib.load(f)
-    print(str(cfg.get('distribution', {}).get('rechunk_enable', False)).lower())
-except Exception:
-    print('false')
-")
-
-if [[ "$RECHUNK_ENABLE" != "true" ]]; then
-    echo "Distribution rechunk_enable=false. Skipping edge delta apply"
+read -r enable key < <(PYTHONPATH=/usr/lib/mios python3 -c '
+import mios_toml
+image = (mios_toml.load_merged().get("converge") or {}).get("image") or {}
+print("true" if image.get("rechunk_enable") is True else "false", image.get("delta_public_key") or "")
+')
+if [[ "$enable" != true ]]; then
+    mios_skip "[converge.image].rechunk_enable is false: no delta update"
     exit 0
 fi
-
-BUNDLE_URL="${MIOS_DELTA_BUNDLE_URL:-http://localhost:8700/v1/update/delta.tar}"
-PUB_KEY_PATH="/etc/mios/ai/v1/keys/mios_audit_pub.pem"
-TMP_DIR="/var/tmp/mios-delta-update"
-OLD_OCI="/var/tmp/mios-delta-old-oci"
-NEW_OCI="/var/tmp/mios-delta-new-oci"
-
-rm -rf "$TMP_DIR" "$OLD_OCI" "$NEW_OCI"
-mkdir -p "$TMP_DIR"
-
-echo "Fetching delta bundle from $BUNDLE_URL"
-curl -sL --fail "$BUNDLE_URL" -o "$TMP_DIR/delta.tar" || {
-    echo "Failed to fetch delta bundle. Exiting"
+if [[ ! -r "$key" ]]; then
+    mios_err "no public key at ${key:-[converge.image].delta_public_key}: an unsigned image is never applied"
     exit 1
-}
-
-echo "Exporting current OCI layout"
-skopeo copy "containers-storage:localhost/mios:latest" "oci:$OLD_OCI" || {
-    echo "Could not export old image. Continuing with empty old_dir for bootstrapping"
-    mkdir -p "$OLD_OCI"
-}
-
-echo "Applying delta"
-if [[ -f "$PUB_KEY_PATH" ]]; then
-    PUB_KEY_ARG="--key $(cat $PUB_KEY_PATH)"
-else
-    PUB_KEY_ARG=""
 fi
 
-/usr/libexec/mios/mios-oci-delta-apply "$OLD_OCI" "$NEW_OCI" "$TMP_DIR/delta.tar" $PUB_KEY_ARG
+work="$(mktemp -d /var/tmp/mios-delta.XXXXXX)"
+trap 'rm -rf "$work"' EXIT
+url="${MIOS_DELTA_BUNDLE_URL:?set MIOS_DELTA_BUNDLE_URL to the bundle: no MiOS service publishes one}"
+curl -sSL --fail "$url" -o "$work/delta.tar"
+mkdir "$work/old"
+skopeo copy "containers-storage:localhost/mios:latest" "oci:$work/old" \
+    || mios_warn "no current image to copy blocks from: the bundle must carry all of them"
 
-echo "Importing reconstructed OCI layout"
-skopeo copy "oci:$NEW_OCI" "containers-storage:localhost/mios:edge-update"
+/usr/libexec/mios/mios-oci-delta-apply "$work/old" "$work/new" "$work/delta.tar" --key "$key"
 
-echo "Signaling bootc to stage"
+skopeo copy "oci:$work/new" "containers-storage:localhost/mios:edge-update"
 bootc switch --transport containers-storage localhost/mios:edge-update
-
-echo "Delta apply complete"
-rm -rf "$TMP_DIR" "$OLD_OCI" "$NEW_OCI"
+mios_ok "delta applied: the new image starts at the next boot"

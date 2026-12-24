@@ -93,20 +93,20 @@ preflight:
 # Release-only admission; does not run the build or modify the checkout.
 [positional-arguments]
 release-prep evidence +hosts:
-    @python3 ./tools/check-release-readiness.py "$@"
+    @./tools/lib/native.sh mios-gate check-release-readiness.py "$@"
 
 check-build-urls:
     @./tools/check-build-urls.sh
 
 audit-provisioning:
-    @python3 ./tools/audit-image-provisioning.py
+    @./tools/lib/native.sh mios-gate audit-image-provisioning
 
 flight-status:
     @bash ./usr/libexec/mios/flight-control.sh || true   # canonical path (was ./tools/, missing -> broke build/iso); status display is non-fatal
 
 # Fresh checkout: render the per-CLI role shims (.claude/agents, .codex, .gemini, .opencode, .vibe) from the one source.
 dev-setup:
-    python3 tools/render-mios-workspace-agent.py
+    ./tools/lib/native.sh mios-gen render-mios-workspace-agent.py
 
 init:
     sudo ./tools/mios-overlay.sh
@@ -144,7 +144,7 @@ drift-parity:
 
 # Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
 verify-both-repos:
-    python3 tools/check-cross-repo-equivalence.py
+    ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
 
 ps-gate:
     @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer, Pester, and Signature gates"
@@ -547,7 +547,7 @@ usb-installer: iso
     @echo "WARNING: dd will destroy ALL data on the target device — verify the device first"
 
 verify-images:
-    @python3 ./tools/verify-images.py
+    @./tools/lib/native.sh mios-gate verify-images.py
 
 publish: all verify-images
     @echo "[publish] Pushing OCI image"

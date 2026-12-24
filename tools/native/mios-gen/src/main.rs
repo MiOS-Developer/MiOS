@@ -48,6 +48,7 @@ mod nested_devices;
 mod nested_headless;
 mod nested_session;
 mod pod_quadlets;
+mod port;
 mod pyfmt;
 mod remote_desktop;
 mod render;
@@ -1456,6 +1457,16 @@ enum DockAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Open an installed Flatpak app on this account's desktop for another machine's dock (JSON receipt).
+    Receive {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        app: String,
+        /// Only say whether it could open here; start nothing.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run the Phosh on-screen keyboard inside the expanded dock (layer surface rewritten to the dock's rect).
     Osk {
         #[arg(long)]
@@ -1824,6 +1835,10 @@ fn main() -> ExitCode {
     #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
+    }
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
+        return ExitCode::from(u8::try_from(tool.1(&args[1..])).unwrap_or(1));
     }
     let cli = Cli::parse();
     let (subcommand, target, result) = match cli.command {
@@ -2725,6 +2740,10 @@ fn main() -> ExitCode {
                     dry_run,
                 )
                 .map(|v| println!("{v}")),
+                DockAction::Receive { root, app, check } => {
+                    dock::receive(&root.unwrap_or_else(|| PathBuf::from("/")), &app, check)
+                        .map(|v| println!("{v}"))
+                }
                 DockAction::Osk {
                     root,
                     width,

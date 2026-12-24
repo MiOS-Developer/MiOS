@@ -612,101 +612,117 @@ pub const TOOLS: &[crate::Tool] = &[("mios_oscontrol_client.py", main)];
 mod tests {
     use super::*;
 
-    fn told<T: std::fmt::Debug>(result: Result<T, Failure>) -> String {
-        result.unwrap_err().message
+    fn json(text: &str) -> Json {
+        Json::parse(text).unwrap()
+    }
+
+    /// A stand-in for powershell.exe. A child writes it, so no other test's fork holds it open.
+    fn stub(folder: &tempfile::TempDir, body: &str) -> String {
+        let path = folder.path().join("pwsh").display().to_string();
+        let made = Command::new("sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$1" >"$0" && chmod 755 "$0""#,
+                &path,
+                body,
+            ])
+            .status();
+        assert!(made.unwrap().success());
+        path
     }
 
     #[test]
-    fn a_verdict_must_be_literal_and_consistent() {
-        let ask = |text: &str, required| require_verdict(Json::parse(text).unwrap(), required);
-        assert!(ask(
-            r#"{"ok":true,"error":"","verdict":{"launched":true}}"#,
-            Some("ok")
-        )
-        .is_ok());
-        for (text, required, said) in [
-            ("[]", None, "executor response must be a JSON object"),
+    fn oscontrol_accepts_only_consistent_verdicts_and_plain_endpoints() {
+        for (text, required, refusal) in [
+            (
+                r#"{"ok":true,"error":"","verdict":{"launched":true}}"#,
+                Some("ok"),
+                None,
+            ),
+            ("[]", None, Some("executor response must be a JSON object")),
             (
                 r#"{"fired":true}"#,
                 None,
-                "executor response has no success verdict",
+                Some("executor response has no success verdict"),
             ),
             (
                 r#"{"success":true}"#,
                 Some("ok"),
-                "executor did not confirm ok",
+                Some("executor did not confirm ok"),
             ),
             (
                 r#"{"ok":1}"#,
                 None,
-                "executor verdict ok is not literal true",
+                Some("executor verdict ok is not literal true"),
             ),
             (
                 r#"{"ok":true,"fired":null}"#,
                 None,
-                "executor fired verdict contradicts success",
+                Some("executor fired verdict contradicts success"),
             ),
             (
                 r#"{"ok":true,"error":"x"}"#,
                 None,
-                "executor returned an error with a success verdict",
+                Some("executor returned an error with a success verdict"),
             ),
             (
                 r#"{"ok":true,"verdict":[]}"#,
                 None,
-                "executor nested verdict must be a JSON object",
+                Some("executor nested verdict must be a JSON object"),
             ),
             (
                 r#"{"ok":true,"verdict":{"ok":false}}"#,
                 None,
-                "executor nested verdict ok contradicts success",
+                Some("executor nested verdict ok contradicts success"),
             ),
         ] {
-            assert_eq!(told(ask(text, required)), said);
+            let said = require_verdict(json(text), required)
+                .err()
+                .map(|e| e.message);
+            assert_eq!(said.as_deref(), refusal, "{text}");
         }
-    }
 
-    #[test]
-    fn a_launch_receipt_keeps_dispatch_apart_from_the_window() {
-        let read = |text: &str| launch_receipt(Json::parse(text).unwrap());
+        // None is a refused receipt.
         for (text, status) in [
-            (r#"{"fired":true,"launched":true}"#, "confirmed"),
+            (r#"{"fired":true,"launched":true}"#, Some("confirmed")),
             (
                 r#"{"fired":true,"launched":false,"ok":false,"error":"no window"}"#,
-                "dispatched_unconfirmed",
+                Some("dispatched_unconfirmed"),
             ),
-            (r#"{"fired":false,"launched":false}"#, "not_dispatched"),
+            (
+                r#"{"fired":false,"launched":false}"#,
+                Some("not_dispatched"),
+            ),
             (
                 r#"{"fired":false,"launched":false,"failure_kind":"unresolved","target":"x","resolution":"unresolved_name","native_error_code":2}"#,
-                "unresolved",
+                Some("unresolved"),
+            ),
+            ("[]", None),
+            (r#"{"fired":1,"launched":false}"#, None),
+            (r#"{"fired":false,"launched":true}"#, None),
+            (r#"{"fired":true,"launched":true,"ok":false}"#, None),
+            (
+                r#"{"fired":true,"launched":false,"verdict":{"launched":true}}"#,
+                None,
+            ),
+            (r#"{"fired":true,"launched":false,"fire_error":"x"}"#, None),
+            (
+                r#"{"fired":false,"launched":false,"failure_kind":"unresolved","target":"x","resolution":"empty"}"#,
+                None,
             ),
         ] {
-            assert_eq!(
-                read(text).unwrap().get("status"),
-                Some(&Json::Str(status.into()))
-            );
+            let told = launch_receipt(json(text))
+                .ok()
+                .map(|r| r.get("status").cloned());
+            assert_eq!(told, status.map(|s| Some(Json::Str(s.into()))), "{text}");
         }
         assert_eq!(
-            read(r#"{"status":"old","fired":true,"launched":false}"#)
+            launch_receipt(json(r#"{"status":"old","fired":true,"launched":false}"#))
                 .unwrap()
                 .dumps(false, true),
             r#"{"status": "dispatched_unconfirmed", "fired": true, "launched": false, "dispatched": true, "confirmed": false}"#
         );
-        for text in [
-            "[]",
-            r#"{"fired":1,"launched":false}"#,
-            r#"{"fired":false,"launched":true}"#,
-            r#"{"fired":true,"launched":true,"ok":false}"#,
-            r#"{"fired":true,"launched":false,"verdict":{"launched":true}}"#,
-            r#"{"fired":true,"launched":false,"fire_error":"x"}"#,
-            r#"{"fired":false,"launched":false,"failure_kind":"unresolved","target":"x","resolution":"empty"}"#,
-        ] {
-            assert!(read(text).is_err(), "{text}");
-        }
-    }
 
-    #[test]
-    fn an_endpoint_is_a_plain_http_url() {
         assert_eq!(
             checked_endpoint(" http://[::1]:8950// ").unwrap(),
             "http://[::1]:8950"
@@ -728,62 +744,45 @@ mod tests {
         ] {
             assert!(checked_endpoint(url).is_err(), "{url}");
         }
+
+        const PROXY: (&str, &str) = ("HTTP_PROXY", "http://p:1");
+        for (place, set, proxied) in [
+            ("h", &[PROXY][..], true),
+            ("h", &[("HTTPS_PROXY", "p"), ("ALL_PROXY", "p")], false),
+            ("h", &[PROXY, ("http_proxy", "")], false),
+            ("h", &[PROXY, ("no_proxy", "*")], false),
+            ("a.H", &[PROXY, ("NO_PROXY", "x, .h")], false),
+            ("ah", &[PROXY, ("no_proxy", "h,,")], true),
+            ("h:80", &[PROXY, ("no_proxy", "h")], false),
+            ("h:80", &[PROXY, ("no_proxy", "h:80")], false),
+            ("h:80", &[PROXY, ("no_proxy", "h:81")], true),
+        ] {
+            let read = |name: &str| {
+                let row = set.iter().find(|row| row.0 == name)?;
+                Some(row.1.to_owned())
+            };
+            assert_eq!(
+                http_proxy(place, read).is_some(),
+                proxied,
+                "{place} {set:?}"
+            );
+        }
     }
 
     #[test]
-    fn only_http_proxy_carries_a_plain_request() {
-        let ask = |host: &str, set: &[(&str, &str)]| {
-            http_proxy(host, |name| {
-                set.iter()
-                    .find(|row| row.0 == name)
-                    .map(|row| row.1.to_owned())
-            })
-            .is_some()
-        };
-        let proxy = ("HTTP_PROXY", "http://p:1");
-        assert!(ask("h", &[proxy]));
-        assert!(!ask("h", &[("HTTPS_PROXY", "p"), ("ALL_PROXY", "p")]));
-        assert!(!ask("h", &[proxy, ("http_proxy", "")]));
-        assert!(!ask("h", &[proxy, ("no_proxy", "*")]));
-        assert!(!ask("a.H", &[proxy, ("NO_PROXY", "x, .h")]));
-        assert!(ask("ah", &[proxy, ("no_proxy", "h,,")]));
-        assert!(!ask("h:80", &[proxy, ("no_proxy", "h")]));
-        assert!(!ask("h:80", &[proxy, ("no_proxy", "h:80")]));
-        assert!(ask("h:80", &[proxy, ("no_proxy", "h:81")]));
-    }
-
-    /// A stand-in for powershell.exe. A child writes it, so no other test's fork holds it open.
-    fn stub(folder: &tempfile::TempDir, body: &str) -> String {
-        let path = folder.path().join("pwsh").display().to_string();
-        let made = Command::new("sh")
-            .args([
-                "-c",
-                r#"printf '#!/bin/sh\n%s\n' "$1" >"$0" && chmod 755 "$0""#,
-                &path,
-                body,
-            ])
-            .status();
-        assert!(made.unwrap().success());
-        path
-    }
-
-    #[test]
-    fn interop_sends_the_payload_on_stdin_only() {
+    fn oscontrol_transports_report_failures_without_the_remote_text() {
         let folder = tempfile::tempdir().unwrap();
+        let ok = json(r#"{"ok":true}"#);
+
         let program = stub(
             &folder,
             r#"printf '%s ' "$@" >"$0.argv"; cat >"$0.stdin"; printf '{"status":200,"body":"{\\"ok\\":true}"}'"#,
         );
-        let data = Json::parse(r#"{"a":"é","n":1.5}"#).unwrap();
+        let data = json(r#"{"a":"é","n":1.5}"#);
+        let url = "http://localhost:9/a?b=1";
         let limit = Duration::from_secs(20);
-        let reply = interop_json(
-            &program,
-            "http://localhost:9/a?b=1",
-            "POST",
-            Some(&data),
-            limit,
-        );
-        assert_eq!(reply.unwrap(), Json::parse(r#"{"ok":true}"#).unwrap());
+        let reply = interop_json(&program, url, "POST", Some(&data), limit);
+        assert_eq!(reply.unwrap(), ok);
         assert_eq!(
             std::fs::read_to_string(format!("{program}.stdin")).unwrap(),
             r#"{"url": "http://localhost:9/a?b=1", "method": "POST", "timeout_ms": 20000, "body": "{\"a\": \"\\u00e9\", \"n\": 1.5}"}"#
@@ -793,78 +792,7 @@ mod tests {
             "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand CgAkAEUA"
         ));
         assert!(!argv.contains("localhost"));
-    }
 
-    #[test]
-    fn interop_failures_say_nothing_the_remote_said() {
-        let folder = tempfile::tempdir().unwrap();
-        let ask = |body: &str, url: &str, limit| {
-            interop_json(
-                &stub(&folder, body),
-                url,
-                "GET",
-                None,
-                Duration::from_millis(limit),
-            )
-        };
-        let url = "http://127.0.0.1:9/";
-        for (body, said) in [
-            (
-                "echo secret >&2; exit 3",
-                "Windows interop executor request failed",
-            ),
-            (
-                "echo secret",
-                "Windows interop executor returned an invalid response",
-            ),
-            (
-                r#"echo '{"status":500,"body":"secret"}'"#,
-                "executor HTTP status 500",
-            ),
-            (
-                r#"echo '{"status":200,"body":"secret"}'"#,
-                "Windows interop executor returned invalid JSON",
-            ),
-        ] {
-            assert_eq!(told(ask(body, url, 20_000)), said);
-        }
-        assert!(told(ask("", "http://10.0.0.1:9/", 20_000)).contains("loopback"));
-        // The stub's own child outlives it and holds the pipes.
-        let start = std::time::Instant::now();
-        assert_eq!(
-            ask("sleep 5; :", url, 200).unwrap_err().kind,
-            "TimeoutError"
-        );
-        assert!(start.elapsed() < Duration::from_secs(4));
-    }
-
-    #[test]
-    fn http_replies_need_a_2xx_and_json() {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/launch", server.server_addr());
-        let worker = std::thread::spawn(move || {
-            for (status, body) in [(200, r#"{"ok":true}"#), (404, "{}"), (200, "nope")] {
-                let mut request = server.recv().unwrap();
-                let mut sent = String::new();
-                request.as_reader().read_to_string(&mut sent).unwrap();
-                assert_eq!(sent, r#"{"app": "x"}"#);
-                let reply = tiny_http::Response::from_string(body).with_status_code(status);
-                request.respond(reply).unwrap();
-            }
-        });
-        let data = Json::parse(r#"{"app":"x"}"#).unwrap();
-        let ask = || direct_json(&url, "POST", Some(&data), Duration::from_secs(5));
-        assert_eq!(ask().unwrap(), Json::parse(r#"{"ok":true}"#).unwrap());
-        assert_eq!(told(ask()), "executor HTTP status 404");
-        assert_eq!(ask().unwrap_err().kind, "JSONDecodeError");
-        worker.join().unwrap();
-        assert_eq!(ask().unwrap_err().kind, "URLError");
-    }
-
-    #[test]
-    fn interop_never_runs_as_root_or_an_unknown_account() {
-        let folder = tempfile::tempdir().unwrap();
-        let program = stub(&folder, "");
         for (user, said) in [
             ("root", "Windows interop user must not be root"),
             (
@@ -880,7 +808,70 @@ mod tests {
                 "Windows interop user must be auto or an existing non-root account name",
             ),
         ] {
-            assert_eq!(told(sudo_prefix(&program, user)), said);
+            assert_eq!(
+                sudo_prefix(&program, user).unwrap_err().message,
+                said,
+                "{user}"
+            );
         }
+
+        let ask = |body: &str, url: &str, limit| {
+            let limit = Duration::from_millis(limit);
+            interop_json(&stub(&folder, body), url, "GET", None, limit).unwrap_err()
+        };
+        let url = "http://127.0.0.1:9/";
+        for (body, url, said) in [
+            (
+                "echo secret >&2; exit 3",
+                url,
+                "Windows interop executor request failed",
+            ),
+            (
+                "echo secret",
+                url,
+                "Windows interop executor returned an invalid response",
+            ),
+            (
+                r#"echo '{"status":500,"body":"secret"}'"#,
+                url,
+                "executor HTTP status 500",
+            ),
+            (
+                r#"echo '{"status":200,"body":"secret"}'"#,
+                url,
+                "Windows interop executor returned invalid JSON",
+            ),
+            (
+                "",
+                "http://10.0.0.1:9/",
+                "Windows interop requires a loopback HTTP URL without credentials or fragment",
+            ),
+        ] {
+            assert_eq!(ask(body, url, 20_000).message, said, "{body} {url}");
+        }
+        // The stub's own child outlives it and holds the pipes.
+        let start = std::time::Instant::now();
+        assert_eq!(ask("sleep 5; :", url, 200).kind, "TimeoutError");
+        assert!(start.elapsed() < Duration::from_secs(4));
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/launch", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            for (status, body) in [(200, r#"{"ok":true}"#), (404, "{}"), (200, "nope")] {
+                let mut request = server.recv().unwrap();
+                let mut sent = String::new();
+                request.as_reader().read_to_string(&mut sent).unwrap();
+                assert_eq!(sent, r#"{"app": "x"}"#);
+                let reply = tiny_http::Response::from_string(body).with_status_code(status);
+                request.respond(reply).unwrap();
+            }
+        });
+        let data = json(r#"{"app":"x"}"#);
+        let ask = || direct_json(&url, "POST", Some(&data), Duration::from_secs(5));
+        assert_eq!(ask().unwrap(), ok);
+        assert_eq!(ask().unwrap_err().message, "executor HTTP status 404");
+        assert_eq!(ask().unwrap_err().kind, "JSONDecodeError");
+        worker.join().unwrap();
+        assert_eq!(ask().unwrap_err().kind, "URLError");
     }
 }

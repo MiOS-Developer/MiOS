@@ -630,169 +630,135 @@ mod tests {
     use super::*;
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
-    fn doctor(args: &[&str]) -> Result<Option<Doctor>, String> {
-        parse(
-            &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(),
-            5432,
-        )
+    fn doctor(line: &str) -> Result<Option<Doctor>, String> {
+        let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+        parse(&args, 5432)
     }
 
-    fn keys(row: &Json) -> Vec<&str> {
-        match row {
-            Json::Dict(rows) => rows.iter().map(|row| row.0.as_str()).collect(),
-            _ => Vec::new(),
-        }
+    fn asked(line: &str) -> Doctor {
+        doctor(line).unwrap().unwrap()
+    }
+
+    fn shown<'a>(row: &'a Json, key: &str) -> Option<&'a str> {
+        row.get(key).and_then(Json::as_str)
     }
 
     #[test]
-    fn arguments_follow_the_original() {
-        let asked = doctor(&["--rep", "--sqlite-path", "a", "b", "--pg-port=9", "--json"])
-            .unwrap()
-            .unwrap();
-        assert!(asked.repair && asked.json && !asked.mock);
+    fn arguments_and_mock_reports_follow_the_original() {
+        let given = asked("--rep --sqlite-path a b --pg-port=9 --json");
+        assert!(given.repair && given.json && !given.mock);
         assert_eq!(
-            (asked.sqlite_paths, asked.pg_port),
+            (given.sqlite_paths, given.pg_port),
             (vec!["a".into(), "b".into()], 9)
         );
         assert_eq!(
-            doctor(&["--sqlite-path"]).unwrap().unwrap().sqlite_paths,
+            asked("--sqlite-path").sqlite_paths,
             ["/var/lib/mios", "/etc/mios"]
         );
-        assert!(doctor(&["-h"]).unwrap().is_none());
-        for (args, why) in [
+        assert!(doctor("-h").unwrap().is_none());
+        for (line, why) in [
             (
-                &["--db-type", "x"][..],
+                "--db-type x",
                 "argument --db-type: invalid choice: 'x' (choose from 'sqlite', 'postgres', 'all')",
             ),
-            (
-                &["--pg-port", "z"],
-                "argument --pg-port: invalid int value: 'z'",
-            ),
-            (&["--pg-port"], "argument --pg-port: expected one argument"),
-            (
-                &["--json=1"],
-                "argument --json: ignored explicit argument '1'",
-            ),
-            (&["foo", "--bogus"], "unrecognized arguments: foo --bogus"),
+            ("--pg-port z", "argument --pg-port: invalid int value: 'z'"),
+            ("--pg-port", "argument --pg-port: expected one argument"),
+            ("--json=1", "argument --json: ignored explicit argument '1'"),
+            ("foo --bogus", "unrecognized arguments: foo --bogus"),
         ] {
-            assert_eq!(doctor(args).err().as_deref(), Some(why));
+            assert_eq!(doctor(line).err().as_deref(), Some(why), "{line}");
         }
-    }
-
-    #[test]
-    fn ports_are_read_as_python_integers() {
         for (text, port) in [("1_0", 10), (" +5432 ", 5432), ("-1", -1), ("007", 7)] {
             assert_eq!(integer(text), Some(port), "{text}");
         }
         for text in ["", "_1", "1_", "1__0", "+_1", "+-1", "1.0"] {
             assert_eq!(integer(text), None, "{text}");
         }
-    }
-
-    #[test]
-    fn a_dash_and_negative_numbers_are_values() {
-        for arg in ["-", "-1", "-.5", "x", ""] {
-            assert!(is_value(arg), "{arg}");
+        for (arg, value) in [
+            ("-", true),
+            ("-1", true),
+            ("-.5", true),
+            ("x", true),
+            ("", true),
+            ("-h", false),
+            ("--json", false),
+            ("-1.", false),
+            ("-1.2.3", false),
+            ("--", false),
+            ("-1a", false),
+        ] {
+            assert_eq!(is_value(arg), value, "{arg}");
         }
-        for arg in ["-h", "--json", "-1.", "-1.2.3", "--", "-1a"] {
-            assert!(!is_value(arg), "{arg}");
-        }
-    }
 
-    #[test]
-    fn a_database_beyond_repair_is_backed_up_and_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.db");
-        let mut body = HEADER.to_vec();
-        body.extend([0xff; 200]);
-        fs::write(&path, &body).unwrap();
-        let row = Json::Dict(doctor(&[]).unwrap().unwrap().repair_sqlite(&path).unwrap());
-        assert_eq!(
-            row.get("status").and_then(Json::as_str),
-            Some("unrecoverable")
-        );
-        let backup = row.get("backup_path").and_then(Json::as_str).unwrap();
-        assert_eq!(fs::read(backup).unwrap(), body);
-        assert_eq!(fs::read(&path).unwrap(), body);
-    }
-
-    #[test]
-    fn mock_reports_keep_their_shape() {
-        let (report, healthy) = doctor(&["--mock", "--repair"])
-            .unwrap()
-            .unwrap()
-            .diagnose()
-            .unwrap();
+        let (report, healthy) = asked("--mock --repair").diagnose().unwrap();
         assert!(healthy);
-        assert_eq!(
-            keys(&report),
-            [
-                "timestamp",
-                "mode",
-                "db_type",
-                "overall_status",
-                "sqlite_databases",
-                "postgres",
-                "total_elapsed_ms"
-            ]
-        );
-        assert_eq!(
-            keys(report.get("postgres").unwrap()),
-            [
-                "target",
-                "type",
-                "action",
-                "status",
-                "repaired_at",
-                "elapsed_ms"
-            ]
-        );
-        let shown = summary(&report);
-        assert!(shown.starts_with(
+        for (row, keys) in [
+            (
+                &report,
+                "timestamp mode db_type overall_status sqlite_databases postgres total_elapsed_ms",
+            ),
+            (
+                report.get("postgres").unwrap(),
+                "target type action status repaired_at elapsed_ms",
+            ),
+        ] {
+            let Json::Dict(fields) = row else {
+                panic!("{row:?}")
+            };
+            let names: Vec<_> = fields.iter().map(|field| field.0.as_str()).collect();
+            assert_eq!(names.join(" "), keys);
+        }
+        assert!(summary(&report).starts_with(
             "[mios-db-doctor] Mode: REPAIR | Status: HEALTHY\n[mios-db-doctor] Checked 2 SQLite databases:\n  - /var/lib/mios/kanban.sqlite: healthy ("
         ));
     }
 
     #[test]
-    fn only_real_sqlite_files_are_found() {
+    fn databases_are_found_checked_and_never_lost() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         fs::create_dir(root.join("sub")).unwrap();
-        let mut body = HEADER.to_vec();
-        body.extend([0; 84]);
+        // Only the header is sound: found as a database, but beyond repair.
+        let body = [&HEADER[..], &[0xff; 200]].concat();
         for name in ["b.db", "sub/a.sqlite3", "plain", "notes.txt"] {
             fs::write(root.join(name), &body).unwrap();
         }
         fs::write(root.join("junk.db"), [b'x'; 99]).unwrap();
         fs::write(root.join("empty.db"), b"").unwrap();
-        let root = root.to_str().unwrap();
-        let mut asked = doctor(&[]).unwrap().unwrap();
-        asked.sqlite_paths = vec![
-            root.into(),
-            format!("{root}/sub/../b.db"),
-            format!("{root}/plain"),
-            format!("{root}/absent"),
-        ];
+        let mut given = asked("");
+        given.sqlite_paths = ["", "/sub/../b.db", "/plain", "/absent"]
+            .map(|name| format!("{}{name}", root.display()))
+            .into();
         assert_eq!(
-            asked.find_sqlite(),
-            ["b.db", "plain", "sub/a.sqlite3"].map(|name| Path::new(root).join(name))
+            given.find_sqlite(),
+            ["b.db", "plain", "sub/a.sqlite3"].map(|name| root.join(name))
         );
-    }
 
-    #[test]
-    fn a_sound_database_is_healthy() {
-        let dir = tempfile::tempdir().unwrap();
+        let path = root.join("b.db");
+        let row = Json::Dict(given.repair_sqlite(&path).unwrap());
+        assert_eq!(shown(&row, "status"), Some("unrecoverable"));
+        assert_eq!(fs::read(shown(&row, "backup_path").unwrap()).unwrap(), body);
+        assert_eq!(fs::read(&path).unwrap(), body);
+
+        let row = Json::Dict(given.check_sqlite(Path::new("/nonexistent/x.db")));
+        assert!(!healthy(&row));
+        assert_eq!(shown(&row, "quick_check"), Some("unknown"));
+        assert_eq!(shown(&row, "integrity_check"), Some("error"));
+
+        let sound = root.join("sound");
+        fs::create_dir(&sound).unwrap();
+        let mut given = asked("--db-type sqlite --repair");
+        given.sqlite_paths = vec![sound.to_str().unwrap().into()];
         for name in [&b"a b%41?#.db"[..], b"\xff.db"] {
-            let path = dir.path().join(OsStr::from_bytes(name));
+            let path = sound.join(OsStr::from_bytes(name));
             let db = rusqlite::Connection::open(&path).unwrap();
             db.execute_batch("CREATE TABLE t(a);").unwrap();
-            let mut asked = doctor(&["--db-type", "sqlite", "--repair"])
-                .unwrap()
-                .unwrap();
-            asked.sqlite_paths = vec![dir.path().to_str().unwrap().into()];
-            assert!(asked.find_sqlite().contains(&path));
-            assert!(asked.diagnose().unwrap().1);
-            assert!(sqlite(&path, true, "CREATE TABLE u(a);").is_err());
+            assert!(given.find_sqlite().contains(&path), "{path:?}");
+            assert!(given.diagnose().unwrap().1, "{path:?}");
+            assert!(
+                sqlite(&path, true, "CREATE TABLE u(a);").is_err(),
+                "{path:?}"
+            );
         }
     }
 
@@ -807,7 +773,7 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let doctor = doctor(&[]).unwrap().unwrap();
+        let doctor = asked("");
         assert!(!healthy(&Json::Dict(doctor.check_sqlite(&path))));
         let row = Json::Dict(doctor.repair_sqlite(&path).unwrap());
         assert_eq!(
@@ -815,24 +781,5 @@ mod tests {
             Some("reindex_and_vacuum")
         );
         assert!(healthy(&Json::Dict(doctor.check_sqlite(&path))));
-    }
-
-    #[test]
-    fn a_database_that_cannot_be_read_is_corrupt() {
-        let row = Json::Dict(
-            doctor(&[])
-                .unwrap()
-                .unwrap()
-                .check_sqlite(Path::new("/nonexistent/x.db")),
-        );
-        assert!(!healthy(&row));
-        assert_eq!(
-            row.get("quick_check").and_then(Json::as_str),
-            Some("unknown")
-        );
-        assert_eq!(
-            row.get("integrity_check").and_then(Json::as_str),
-            Some("error")
-        );
     }
 }

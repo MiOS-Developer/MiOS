@@ -899,115 +899,118 @@ mod tests {
             caller
         }
 
-        fn open(&self, head: &str, body: &str) -> TcpStream {
-            let size = body.len();
-            self.send(&format!("{head}\r\nContent-Length: {size}\r\n\r\n{body}"))
+        /// `headers` starts with the value of Host; "; " stands between two of them.
+        fn open(&self, request: &str, headers: &str, body: &str) -> TcpStream {
+            let (headers, size) = (headers.replace("; ", "\r\n"), body.len());
+            self.send(&format!(
+                "{request} HTTP/1.1\r\nHost: {headers}\r\nContent-Length: {size}\r\n\r\n{body}"
+            ))
         }
 
         fn ask(&self, request: &str, headers: &str) -> String {
-            let head = format!("{request} HTTP/1.1\r\nHost: ai.t{headers}");
-            let mut answer = String::new();
-            self.open(&head, r#"{"id": 7}"#)
-                .read_to_string(&mut answer)
-                .unwrap();
-            answer
+            io::read_to_string(self.open(request, headers, r#"{"id": 7}"#)).unwrap()
         }
     }
 
     #[test]
-    fn refusals_never_reach_a_server() {
+    fn the_gateway_relays_signed_in_mcp_requests_and_nothing_else() {
         let bench = bench();
-        let owner = "\r\nAuthorization: Bearer owner";
-        let anonymous = bench.ask("POST /mcp/none", "\r\nX-Forwarded-User: owner");
+        let owner = "ai.t; Authorization: Bearer owner";
+        let row = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+
+        // A server sees only what MCP needs.
+        let answer = bench.ask(
+            "POST /mcp/?token=x",
+            "ai.t:443; Authorization: Bearer owner; Cookie: a=b; X-Forwarded-User: owner; \
+             Mios-Without:; Mcp-A: 1; MCP-A: 2; Origin: https://ai.t",
+        );
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(
+            answer.ends_with("\r\n\r\n5\r\nhello\r\n0\r\n\r\n"),
+            "{answer}"
+        );
+        assert!(!answer.contains("planted"), "{answer}");
+        let (start, mut got, body) = bench.seen.recv().unwrap();
+        got.retain(|row| row.0 != "host");
+        let want = [
+            row("mcp-a", "2"),
+            row("mios-without", "desktop"),
+            row("content-length", "9"),
+        ];
+        assert_eq!(
+            (start.as_str(), &got[..], body.as_str()),
+            ("POST /mcp HTTP/1.1", &want[..], r#"{"id": 7}"#)
+        );
+
+        // A session stays with its address.
+        let mut lines = answer.lines();
+        let sealed = lines.find_map(|line| line.strip_prefix("mcp-session-id: "));
+        let with = format!("{owner}; Mcp-Session-Id: {}", sealed.unwrap());
+        let elsewhere = bench.ask("POST /mcp/own401", &with);
+        assert!(elsewhere.starts_with("HTTP/1.1 404 "), "{elsewhere}");
+        let ended = bench.ask("DELETE /mcp", &with);
+        assert!(ended.starts_with("HTTP/1.1 200 "), "{ended}");
+        let (_, got, _) = bench.seen.recv().unwrap();
+        assert!(got.contains(&row(SESSION, "s1")), "{got:?}");
+
+        let own = bench.ask("POST /mcp/own401", owner);
+        assert!(own.starts_with("HTTP/1.1 403 "), "{own}");
+        assert!(!own.contains("www-authenticate"), "{own}");
+        bench.seen.recv().unwrap();
+
+        // An open stream ends soon after the person loses access, and its call is cancelled.
+        let call = r#"{"id": 7, "method": "stream"}"#;
+        let mut caller = BufReader::new(bench.open("POST /mcp", &with, call));
+        while line(&mut caller).unwrap() != "data: first" {}
+        bench.signed_in.store(false, Relaxed);
+        let began = Instant::now();
+        let rest = io::read_to_string(caller).unwrap();
+        assert!(began.elapsed() < RECHECK + ANSWER);
+        assert!(rest.ends_with("\r\n0\r\n\r\n"), "{rest}");
+        bench.seen.recv().unwrap();
+        let (_, got, note) = bench.seen.recv_timeout(PATIENCE).unwrap();
+        assert!(got.contains(&row(SESSION, "s1")), "{got:?}");
+        let note: Value = serde_json::from_str(&note).unwrap();
+        assert_eq!(
+            (&note["method"], &note["params"]["requestId"]),
+            (&json!("notifications/cancelled"), &json!(7))
+        );
+        bench.signed_in.store(true, Relaxed);
+
+        // From here on nothing may reach a server.
+        let anonymous = bench.ask("POST /mcp/none", "ai.t; X-Forwarded-User: owner");
         assert!(anonymous.starts_with("HTTP/1.1 401 Unauthorized\r\n"));
         assert!(anonymous.contains("www-authenticate: Bearer resource_metadata=\"https://ai.t/mcp/none/.well-known/oauth-protected-resource\"\r\n"));
         assert!(anonymous.ends_with(
             r#"{"error":"sign in to the MiOS Portal first","sign_in":"https://portal.t"}"#
         ));
-        for (request, headers, status, says) in [
-            (
-                "POST /mcp",
-                "\r\nAuthorization: Basic b3duZXI6",
-                401,
-                "/mcp/.well-known",
-            ),
-            (
-                "POST /mcp",
-                "\r\nAuthorization: Bearer a\r\nAuthorization: Bearer a",
-                401,
-                "sign in",
-            ),
-            (
-                "POST /mcp",
-                "\r\nAuthorization: Bearer wrong",
-                401,
-                r#"-resource", error="invalid_token""#,
-            ),
-            (
-                "POST /mcp",
-                "\r\nAuthorization: Bearer broken",
-                503,
-                "Portal does not answer",
-            ),
-            (
-                "POST /mcp",
-                "\r\nAuthorization: Bearer friend",
-                403,
-                "only an administrator",
-            ),
-            (
-                "POST /mcp",
-                &format!("{owner}\r\nHost: ai.t"),
-                421,
-                "not the name",
-            ),
-            ("POST /mcp", &format!(".evil{owner}"), 421, "not the name"),
-            (
-                "POST /mcp",
-                &format!("{owner}\r\nOrigin: null"),
-                403,
-                "this page",
-            ),
-            (
-                "POST /mcp",
-                &format!("{owner}\r\nOrigin: http://ai.t"),
-                403,
-                "this page",
-            ),
-            (
-                "POST /mcp",
-                &format!("{owner}\r\nMcp-Session-Id: s1.0"),
-                404,
-                "start a new one",
-            ),
-            ("POST /mcp/agents", owner, 403, "remote lane control"),
-            ("POST /mcp/none", owner, 503, "not running"),
-            ("POST /other", owner, 404, "not found"),
-            (
-                "GET /mcp/.well-known/oauth-protected-resource",
-                "",
-                200,
-                r#""https://ai.t/mcp""#,
-            ),
+        // request | headers | status | a part of the answer
+        for case in [
+            "POST /mcp | ai.t; Authorization: Basic b3duZXI6 | 401 | /mcp/.well-known",
+            "POST /mcp | ai.t; Authorization: Bearer a; Authorization: Bearer a | 401 | sign in",
+            r#"POST /mcp | ai.t; Authorization: Bearer wrong | 401 | -resource", error="invalid_token""#,
+            "POST /mcp | ai.t; Authorization: Bearer broken | 503 | Portal does not answer",
+            "POST /mcp | ai.t; Authorization: Bearer friend | 403 | only an administrator",
+            "POST /mcp | ai.t; Authorization: Bearer owner; Host: ai.t | 421 | not the name",
+            "POST /mcp | ai.t.evil; Authorization: Bearer owner | 421 | not the name",
+            "POST /mcp | ai.t; Authorization: Bearer owner; Origin: null | 403 | this page",
+            "POST /mcp | ai.t; Authorization: Bearer owner; Origin: http://ai.t | 403 | this page",
+            "POST /mcp | ai.t; Authorization: Bearer owner; Mcp-Session-Id: s1.0 | 404 | start a new one",
+            "POST /mcp/agents | ai.t; Authorization: Bearer owner | 403 | remote lane control",
+            "POST /mcp/none | ai.t; Authorization: Bearer owner | 503 | not running",
+            "POST /other | ai.t; Authorization: Bearer owner | 404 | not found",
+            r#"GET /mcp/.well-known/oauth-protected-resource | ai.t | 200 | "https://ai.t/mcp""#,
         ] {
+            let [request, headers, status, says] = case.split(" | ").collect::<Vec<_>>()[..] else {
+                panic!("{case}");
+            };
             let answer = bench.ask(request, headers);
-            assert!(
-                answer.starts_with(&format!("HTTP/1.1 {status} ")),
-                "{request} {headers}: {answer}"
-            );
-            assert!(answer.contains(says), "{request} {headers}: {answer}");
+            let start = format!("HTTP/1.1 {status} ");
+            assert!(answer.starts_with(&start), "{case}: {answer}");
+            assert!(answer.contains(says), "{case}: {answer}");
         }
-        std::fs::remove_file(&bench.gateway.settings).unwrap();
-        assert!(bench.ask("POST /mcp", owner).starts_with("HTTP/1.1 421 "));
-        assert!(bench
-            .ask("POST /mcp", "")
-            .contains("www-authenticate: Bearer\r\n"));
-        assert!(bench.seen.try_recv().is_err());
-    }
 
-    #[test]
-    fn a_message_with_unclear_framing_is_refused() {
-        let bench = bench();
+        // Unclear framing.
         let head = "POST /mcp HTTP/1.1\r\nHost: ai.t\r\nAuthorization: Bearer owner\r\n";
         let chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n");
         for request in [
@@ -1019,77 +1022,16 @@ mod tests {
             head.replace("POST", "PO\rST") + "\r\n",
             head.replace("1.1", "1.1 x") + "\r\n",
         ] {
-            let mut answer = String::new();
-            let mut caller = bench.send(&request);
-            caller.read_to_string(&mut answer).unwrap();
+            let answer = io::read_to_string(bench.send(&request)).unwrap();
             assert!(answer.starts_with("HTTP/1.1 400 "), "{request}: {answer}");
         }
+
+        // Without the settings file everything is refused.
+        std::fs::remove_file(&bench.gateway.settings).unwrap();
+        let answer = bench.ask("POST /mcp", owner);
+        assert!(answer.starts_with("HTTP/1.1 421 "), "{answer}");
+        let answer = bench.ask("POST /mcp", "ai.t");
+        assert!(answer.contains("www-authenticate: Bearer\r\n"), "{answer}");
         assert!(bench.seen.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_server_sees_only_what_mcp_needs_and_a_session_stays_with_its_address() {
-        let bench = bench();
-        let headers =
-            ":443\r\nAuthorization: Bearer owner\r\nCookie: a=b\r\nX-Forwarded-User: owner\r\n\
-            Mios-Without:\r\nMcp-A: 1\r\nMCP-A: 2\r\nOrigin: https://ai.t";
-        let answer = bench.ask("POST /mcp/?token=x", headers);
-        assert!(
-            answer.starts_with("HTTP/1.1 200 OK\r\n")
-                && answer.ends_with("\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
-        );
-        assert!(!answer.contains("planted"));
-        let (start, mut got, body) = bench.seen.recv().unwrap();
-        got.retain(|row| row.0 != "host");
-        let row = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-        let want = [
-            row("mcp-a", "2"),
-            row("mios-without", "desktop"),
-            row("content-length", "9"),
-        ];
-        assert_eq!(
-            (start.as_str(), &got[..], body.as_str()),
-            ("POST /mcp HTTP/1.1", &want[..], r#"{"id": 7}"#)
-        );
-
-        let sealed = answer
-            .lines()
-            .find_map(|line| line.strip_prefix("mcp-session-id: "))
-            .unwrap();
-        let with = format!("\r\nAuthorization: Bearer owner\r\nMcp-Session-Id: {sealed}");
-        assert!(bench
-            .ask("POST /mcp/own401", &with)
-            .starts_with("HTTP/1.1 404 "));
-        assert!(bench.ask("DELETE /mcp", &with).starts_with("HTTP/1.1 200 "));
-        assert!(bench
-            .seen
-            .recv()
-            .unwrap()
-            .1
-            .contains(&row("mcp-session-id", "s1")));
-        let own = bench.ask("POST /mcp/own401", "\r\nAuthorization: Bearer owner");
-        assert!(own.starts_with("HTTP/1.1 403 ") && !own.contains("www-authenticate"));
-    }
-
-    #[test]
-    fn an_open_stream_ends_soon_after_the_person_loses_access() {
-        let bench = bench();
-        let sealed = bench.gateway.seal.close("s1", &["owner", "/mcp"]);
-        let head = format!("POST /mcp HTTP/1.1\r\nHost: ai.t\r\nAuthorization: Bearer owner\r\nMcp-Session-Id: {sealed}");
-        let mut caller = BufReader::new(bench.open(&head, r#"{"id": 7, "method": "stream"}"#));
-        while line(&mut caller).unwrap() != "data: first" {}
-        bench.signed_in.store(false, Relaxed);
-        let (began, mut rest) = (Instant::now(), String::new());
-        caller.read_to_string(&mut rest).unwrap();
-        assert!(began.elapsed() < RECHECK + ANSWER);
-        assert!(rest.ends_with("\r\n0\r\n\r\n"));
-        bench.seen.recv().unwrap();
-        let (_, headers, note) = bench.seen.recv_timeout(PATIENCE).unwrap();
-        assert!(headers.contains(&(SESSION.into(), "s1".into())));
-        let note: Value = serde_json::from_str(&note).unwrap();
-        assert_eq!(
-            (&note["method"], &note["params"]["requestId"]),
-            (&json!("notifications/cancelled"), &json!(7))
-        );
     }
 }

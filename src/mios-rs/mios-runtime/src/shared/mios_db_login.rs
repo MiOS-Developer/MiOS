@@ -231,105 +231,73 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const LOGINS: &str =
-        "mios-ai mios-daemon.service mios_daemon\nmios-ai * mios_agents\nroot * mios\n\n";
-
-    fn takes(account: &str, cgroup: &str, logins: &str, env: &[(&str, &str)]) -> Outcome<Login> {
-        resolve(
-            |name| {
-                let found = env.iter().find(|row| row.0 == name);
-                found
-                    .map(|row| row.1.to_owned())
-                    .or_else(|| (name == PORT).then(|| "8600".into()))
-            },
-            || role_in(logins, cgroup, || Ok(Some(account.into()))),
-        )
-    }
-
-    fn made(host: &str, user: &str, password: &str) -> Login {
-        Login {
+    #[test]
+    fn a_login_comes_from_the_role_list_and_the_settings() {
+        let ai = "mios-ai";
+        let list =
+            "mios-ai mios-daemon.service mios_daemon\nmios-ai * mios_agents\nroot * mios\n\n";
+        let socket = "/run/mios-pgvector/socket";
+        let daemon = "0::/system.slice/mios-daemon.service\n";
+        let person = "0::/user.slice\n";
+        let made = |host: &str, user: &str, password: &str| Login {
             host: host.into(),
             port: 8600,
             user: user.into(),
             password: password.into(),
             dbname: "mios".into(),
-        }
-    }
-
-    #[test]
-    fn a_program_takes_the_role_of_its_service_then_of_its_account() {
-        let socket = "/run/mios-pgvector/socket";
-        let daemon = "0::/system.slice/mios-daemon.service\n";
-        let secret = [("MIOS_PGVECTOR_PASS", "x")];
-        for (account, cgroup, logins, expected) in [
-            ("mios-ai", daemon, LOGINS, made(socket, "mios_daemon", "")),
-            (
-                "mios-ai",
-                "0::/user.slice\n",
-                LOGINS,
-                made(socket, "mios_agents", ""),
-            ),
-            ("editor", daemon, LOGINS, made("localhost", "mios", "x")),
-            ("mios-ai", daemon, "\n", made("localhost", "mios", "x")),
-        ] {
-            assert!(takes(account, cgroup, logins, &secret).unwrap() == expected);
-        }
-        let remote = [("MIOS_PGVECTOR_HOST", "db.example")];
-        let there = takes("mios-ai", daemon, LOGINS, &remote).unwrap();
-        assert!(there == made("db.example", "mios", ""));
-    }
-
-    #[test]
-    fn an_account_has_a_name_or_no_role() {
-        assert!(account().unwrap().is_some());
-        assert_eq!(role_in(LOGINS, "", || Ok(None)).unwrap(), None);
-    }
-
-    #[test]
-    fn a_bad_list_or_port_is_an_error() {
-        assert!(takes("editor", "0::/\n", "a b\n", &[]).is_err());
-        assert!(takes("editor", "", LOGINS, &[(PORT, "abc")]).is_err());
-        assert_eq!(
-            takes("root", "", LOGINS, &[(PORT, " 8601 ")]).unwrap().port,
-            8601
-        );
-    }
-
-    #[test]
-    fn the_address_is_the_one_python_builds_and_the_driver_reads_the_socket() {
-        let odd = Login {
-            host: "::1".into(),
-            port: 8600,
-            user: "a b@/~é".into(),
-            password: "p:%?".into(),
-            dbname: "m x".into(),
         };
+        let own = |user| Some(made(socket, user, ""));
+        let common = || Some(made("localhost", "mios", "x"));
+        let remote = Some(made("db.example", "mios", ""));
+        let moved = Some(Login {
+            port: 8601,
+            ..made(socket, "mios", "")
+        });
+        let pass = ("MIOS_PGVECTOR_PASS", "x");
+        let host = ("MIOS_PGVECTOR_HOST", "db.example");
+        for (label, account, cgroup, logins, set, expected) in [
+            ("service", ai, daemon, list, pass, own("mios_daemon")),
+            ("account", ai, person, list, pass, own("mios_agents")),
+            ("not listed", "editor", daemon, list, pass, common()),
+            ("empty list", ai, daemon, "\n", pass, common()),
+            ("other host", ai, daemon, list, host, remote),
+            ("port", "root", "", list, (PORT, " 8601 "), moved),
+            ("bad port", "editor", "", list, (PORT, "abc"), None),
+            ("bad list", "editor", "0::/\n", "a b\n", pass, None),
+        ] {
+            let env = |name: &str| {
+                let row = [set, (PORT, "8600")].into_iter().find(|row| row.0 == name);
+                row.map(|row| row.1.to_owned())
+            };
+            let role = || role_in(logins, cgroup, || Ok(Some(account.into())));
+            // Not assert_eq: a Login cannot be printed.
+            assert!(resolve(env, role).ok() == expected, "{label}");
+        }
+        assert!(account().unwrap().is_some());
+        assert_eq!(role_in(list, "", || Ok(None)).unwrap(), None);
+
+        let odd = Login {
+            dbname: "m x".into(),
+            ..made("::1", "a b@/~é", "p:%?")
+        };
+        // The address Python builds.
         assert_eq!(
             url(&odd),
             "postgresql://a%20b%40%2F~%C3%A9:p%3A%25%3F@%3A%3A1:8600/m x"
         );
-        let socket = url(&made("/run/mios-pgvector/socket", "a", ""));
+        let address = url(&made(socket, "a", ""));
         assert_eq!(
-            socket,
+            address,
             "postgresql://a:@%2Frun%2Fmios-pgvector%2Fsocket:8600/mios"
         );
-        let read: postgres::Config = socket.parse().unwrap();
+        let read: postgres::Config = address.parse().unwrap();
         assert_eq!(
             read.get_hosts(),
-            [postgres::config::Host::Unix(
-                "/run/mios-pgvector/socket".into()
-            )]
+            [postgres::config::Host::Unix(socket.into())]
         );
-    }
 
-    #[test]
-    fn shared_names_every_machine_in_order() {
-        let view: toml::Value = toml::from_str(
-            "[ports]\nlogin_db = 8610\n[shared_login]\nmachine = 'b'\n\
-             machines = { b = '100.64.0.2', a = '100.64.0.1' }",
-        )
-        .unwrap();
-        let text = |name: &str, address: &str| {
+        let machines = |text: &str| shared(&toml::from_str(text).unwrap(), "/x");
+        let row = |name: &str, address: &str| {
             let tail = "port=8610 dbname=login user=b sslmode=verify-full sslcert=/x/crt sslrootcert=/x/machines";
             (
                 name.to_owned(),
@@ -337,70 +305,74 @@ mod tests {
             )
         };
         assert_eq!(
-            shared(&view, "/x").unwrap(),
-            [text("b", "127.0.0.1"), text("a", "100.64.0.1")]
+            machines(
+                "[ports]\nlogin_db = 8610\n[shared_login]\nmachine = 'b'\n\
+                 machines = { b = '100.64.0.2', a = '100.64.0.1' }"
+            )
+            .unwrap(),
+            [row("b", "127.0.0.1"), row("a", "100.64.0.1")]
         );
-        let none: toml::Value = toml::from_str("[shared_login]\nmachines = {}").unwrap();
-        assert!(shared(&none, SHARED).unwrap().is_empty());
-        let no_port: toml::Value = toml::from_str("[shared_login.machines]\na = 'x'").unwrap();
-        assert!(shared(&no_port, SHARED).is_err());
-    }
-
-    /// Runs only in the process the next test starts, because `run` replaces the process.
-    #[test]
-    #[ignore = "started by the_command_finds_the_login_in_its_environment"]
-    fn become_the_command() {
-        let line = std::env::var("MIOS_TEST_COMMAND").unwrap();
-        let args: Vec<String> = line.split('\t').map(str::to_owned).collect();
-        std::process::exit(run(&args));
+        assert!(machines("[shared_login]\nmachines = {}")
+            .unwrap()
+            .is_empty());
+        assert!(machines("[shared_login.machines]\na = 'x'").is_err());
     }
 
     #[test]
-    fn the_command_finds_the_login_in_its_environment() {
+    fn a_command_finds_the_login_in_its_environment() {
+        // `run` replaces the process, so this test starts itself again for each case.
+        if let Ok(line) = std::env::var("MIOS_TEST_COMMAND") {
+            let args: Vec<String> = line.split('\t').map(str::to_owned).collect();
+            std::process::exit(run(&args));
+        }
         let root = tempfile::tempdir().unwrap();
-        let vendor = root.path().join("usr/share/mios");
-        std::fs::create_dir_all(&vendor).unwrap();
-        let config = "[ports]\npgvector = 1\n[ports.categories.data]\nbase = 7000\nstride = 5\n\
-                      members = ['other', 'pgvector']\n";
-        std::fs::write(vendor.join("mios.toml"), config).unwrap();
-        let start = |command: &str, root: &std::path::Path| {
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "--nocapture"])
-                .arg("shared::mios_db_login::tests::become_the_command")
+        let [vendor, host] = ["usr/share/mios", "etc/mios"].map(|folder| {
+            let folder = root.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder.join("mios.toml")
+        });
+        let ports = "[ports]\npgvector = 1\n[ports.categories.data]\nbase = 7000\nstride = 5\n\
+                     members = ['other', 'pgvector']\n";
+        let broken = "[ports.categories.data\nbase = 1";
+        let show = "sh\t-c\techo \"=$PGHOST $PGPORT $PGUSER $PGPASSWORD $PGDATABASE\"; exit 7";
+        let shown = "=db.example 7005 mios s3 mios\n";
+        for (label, layer, text, command, code, says) in [
+            ("vendor", &vendor, ports, show, 7, shown),
+            ("broken layer left out", &host, broken, show, 7, shown),
+            (
+                "no program",
+                &host,
+                broken,
+                "/no/such",
+                1,
+                "/no/such: No such file",
+            ),
+            ("no port", &vendor, "[ports]\n", show, 1, "does not resolve"),
+        ] {
+            std::fs::write(layer, text).unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("shared::mios_db_login::tests::a_command_finds_the_login_in_its_environment")
                 .env_clear()
                 .env("PATH", std::env::var("PATH").unwrap())
-                .env("HOME", root)
-                .env("MIOS_TOML_ROOT", root)
+                .env("HOME", root.path())
+                .env("MIOS_TOML_ROOT", root.path())
                 .env("MIOS_PGVECTOR_HOST", "db.example")
                 .env("MIOS_PGVECTOR_PASS", "s3")
                 .env("MIOS_TEST_COMMAND", command)
                 .output()
-                .unwrap()
-        };
-        let show = "sh\t-c\techo \"=$PGHOST $PGPORT $PGUSER $PGPASSWORD $PGDATABASE\"; exit 7";
-        let done = start(show, root.path());
-        let out = String::from_utf8_lossy(&done.stdout).into_owned();
-        assert_eq!(done.status.code(), Some(7), "{done:?}");
-        assert!(out.ends_with("=db.example 7005 mios s3 mios\n"), "{out}");
-
-        // A broken layer above the vendor's is left out.
-        let host = root.path().join("etc/mios");
-        std::fs::create_dir_all(&host).unwrap();
-        std::fs::write(host.join("mios.toml"), "[ports.categories.data\nbase = 1").unwrap();
-        let done = start(show, root.path());
-        assert!(String::from_utf8_lossy(&done.stdout).ends_with("=db.example 7005 mios s3 mios\n"));
-
-        let missing = start("/no/such", root.path());
-        assert_eq!(missing.status.code(), Some(1));
-        let said = String::from_utf8_lossy(&missing.stderr).into_owned();
-        assert!(
-            said.contains("/no/such: No such file") && !said.contains("s3"),
-            "{said}"
-        );
-
-        std::fs::write(vendor.join("mios.toml"), "[ports]\n").unwrap();
-        let unset = start(show, root.path());
-        assert_eq!(unset.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&unset.stderr).contains("does not resolve"));
+                .unwrap();
+            assert_eq!(done.status.code(), Some(code), "{label}: {done:?}");
+            if code == 7 {
+                let out = String::from_utf8_lossy(&done.stdout);
+                assert!(out.ends_with(says), "{label}: {out}");
+            } else {
+                let error = String::from_utf8_lossy(&done.stderr);
+                assert!(
+                    error.contains(says) && !error.contains("s3"),
+                    "{label}: {error}"
+                );
+            }
+        }
     }
 }

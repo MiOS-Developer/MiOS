@@ -6,30 +6,27 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
-from unittest import mock
 import tempfile
 import threading
 import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-HELPER_PATH = ROOT / "usr/libexec/mios/mios-gamemode-helper"
+MIOSD = ROOT / "tools/lib/miosd.sh"
 
 
-def _load_helper():
-    loader = importlib.machinery.SourceFileLoader("mios_gamemode_helper", str(HELPER_PATH))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+# Answers `show UNIT` from units/UNIT beside it and logs every call.
+SYSTEMCTL = """#!/bin/sh
+echo "$*" >> "$0.calls"
+[ "$1" = show ] || exit 0
+for unit; do :; done
+cat "${0%/*}/units/$unit" 2>/dev/null || printf 'LoadState=not-found\\nActiveState=inactive\\nSubState=dead\\n'
+"""
 
 
 def _free_port() -> int:
@@ -54,23 +51,48 @@ class _StatusHandler(BaseHTTPRequestHandler):
 class TestGamemodeOffload(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.helper = _load_helper()
         with (ROOT / "usr/share/mios/mios.toml").open("rb") as fh:
             cls.ssot = tomllib.load(fh)
+
+    def helper(self, args: list[str]) -> int:
+        done = subprocess.run([str(MIOSD), "mios-gamemode-helper", *args], capture_output=True, text=True)
+        if done.returncode == 127:
+            self.skipTest(done.stderr.strip())
+        self.assertEqual(done.stderr, "")
+        return done.returncode
+
+    def stub_systemctl(self, folder: Path, states: dict[str, tuple[str, str, str]]) -> Path:
+        (folder / "units").mkdir()
+        for unit, (load, active, sub) in states.items():
+            (folder / "units" / unit).write_text(f"LoadState={load}\nActiveState={active}\nSubState={sub}\n")
+        stub = folder / "systemctl"
+        stub.write_text(SYSTEMCTL)
+        stub.chmod(0o755)
+        return stub
 
     def test_ssot_table_has_no_protected_units(self):
         cfg = self.ssot["gaming"]["offload"]
         self.assertTrue(cfg["enabled"])
         self.assertEqual(cfg["overlay_path"], "/etc/mios/mios.d/98-gamemode-offload.toml")
-        for unit in cfg["quiesce_system_units"]:
-            self.assertFalse(self.helper.is_protected_unit(unit), f"protected: {unit}")
-        for must in (
+        protected = [
             "k3s.service", "tailscaled.service", "sshd.service", "NetworkManager.service",
             "mios-login-db.service", "mios-pgvector.service", "mios-agent-pipe.service",
             "greetd.service", "mios-inputd.service", "pipewire.service",
             "wireplumber.service", "mios-shell.service", "mios-framerate.service",
-        ):
-            self.assertTrue(self.helper.is_protected_unit(must), must)
+        ]
+        units = [*cfg["quiesce_system_units"], *protected]
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            systemctl = self.stub_systemctl(tdir, {unit: ("loaded", "active", "running") for unit in units})
+            (tdir / "etc/mios").mkdir(parents=True)
+            (tdir / "etc/mios/mios.toml").write_text(f"[gaming.offload]\nquiesce_system_units = {json.dumps(units)}\n")
+            self.assertEqual(self.helper([
+                "start", "--dry-run", "--root", tmp, "--proc-root", f"{tmp}/proc", "--state-dir", f"{tmp}/state",
+                "--overlay-path", f"{tmp}/overlay.toml", "--mesh-lanes-path", f"{tmp}/mesh.toml", "--systemctl", str(systemctl),
+            ]), 0)
+            status = json.loads((tdir / "state/gamemode-status.json").read_text())
+        self.assertEqual(status["skipped_protected"], protected)
+        self.assertEqual([u["unit"] for u in status["paused_units"]], cfg["quiesce_system_units"])
 
     def test_gamemode_ini_and_polkit_rules(self):
         ini = (ROOT / "etc/gamemode.ini").read_text(encoding="utf-8")
@@ -126,50 +148,40 @@ class TestGamemodeOffload(unittest.TestCase):
                 (bp / "oom_score_adj").write_text("0\n")
                 (bp / "stat").write_text("2222 (opencode.exe) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 67890 0 0\n")
 
-                calls: list[str] = []
-                states = {
+                systemctl = self.stub_systemctl(tdir, {
                     "mios-whisper.service": ("loaded", "active", "running"),
                     "mios-cpu-node.service": ("loaded", "activating", "auto-restart"),
                     "mios-guacd.service": ("loaded", "failed", "failed"),
                     "k3s.service": ("loaded", "active", "running"),
-                }
-
-                def fake_systemctl(_bin, args, timeout_s=15.0):
-                    calls.append(" ".join(args))
-                    if args[:1] == ["show"]:
-                        s = states.get(args[-1])
-                        out = f"LoadState={s[0]}\nActiveState={s[1]}\nSubState={s[2]}\n" if s else "LoadState=not-found\nActiveState=inactive\nSubState=dead\n"
-                        return subprocess.CompletedProcess([_bin, *args], 0, out, "")
-                    return subprocess.CompletedProcess([_bin, *args], 0, "", "")
-
+                })
                 fake_root = tdir / "root"
                 (fake_root / "etc/mios").mkdir(parents=True)
                 (fake_root / "etc/mios/mios.toml").write_text(
                     '[gaming.offload]\nquiesce_system_units = ["mios-whisper.service","mios-cpu-node.service","mios-guacd.service","k3s.service"]\ndrop_caches = false\ncompact_memory = false\nprobe_timeout_s = 1.0\n'
                 )
-                common = ["--root", str(fake_root), "--proc-root", str(proc), "--state-dir", str(state_dir), "--overlay-path", str(overlay), "--mesh-lanes-path", str(mesh)]
+                common = ["--root", str(fake_root), "--proc-root", str(proc), "--state-dir", str(state_dir), "--overlay-path", str(overlay), "--mesh-lanes-path", str(mesh), "--systemctl", str(systemctl)]
 
-                with mock.patch.object(self.helper, "_systemctl", side_effect=fake_systemctl):
-                    self.assertEqual(self.helper.main(["start", *common]), 0)
-                    self.assertTrue((state_dir / "gamemode.active").is_file())
-                    with overlay.open("rb") as fh:
-                        ov = tomllib.load(fh)
-                    self.assertEqual(list(ov["nodes"].keys()), ["ok-node"])
-                    self.assertNotIn("ai", ov)
-                    self.assertNotIn("search", ov)
-                    self.assertEqual((gp / "oom_score_adj").read_text().strip(), "-500")
-                    self.assertEqual((bp / "oom_score_adj").read_text().strip(), "300")
-                    paused_before = json.loads((state_dir / "gamemode-paused-units.json").read_text())
-                    self.assertEqual([u["unit"] for u in paused_before["units"]], ["mios-whisper.service", "mios-cpu-node.service"])
+                self.assertEqual(self.helper(["start", *common]), 0)
+                self.assertTrue((state_dir / "gamemode.active").is_file())
+                with overlay.open("rb") as fh:
+                    ov = tomllib.load(fh)
+                self.assertEqual(list(ov["nodes"].keys()), ["ok-node"])
+                self.assertNotIn("ai", ov)
+                self.assertNotIn("search", ov)
+                self.assertEqual((gp / "oom_score_adj").read_text().strip(), "-500")
+                self.assertEqual((bp / "oom_score_adj").read_text().strip(), "300")
+                paused_before = json.loads((state_dir / "gamemode-paused-units.json").read_text())
+                self.assertEqual([u["unit"] for u in paused_before["units"]], ["mios-whisper.service", "mios-cpu-node.service"])
 
-                    self.assertEqual(self.helper.main(["start", *common]), 0)
-                    self.assertEqual(json.loads((state_dir / "gamemode-paused-units.json").read_text())["units"], paused_before["units"])
+                self.assertEqual(self.helper(["start", *common]), 0)
+                self.assertEqual(json.loads((state_dir / "gamemode-paused-units.json").read_text())["units"], paused_before["units"])
 
-                    self.assertEqual(self.helper.main(["end", *common]), 0)
+                self.assertEqual(self.helper(["end", *common]), 0)
                 self.assertFalse(overlay.exists())
                 self.assertFalse((state_dir / "gamemode.active").exists())
                 self.assertFalse((state_dir / "gamemode-paused-units.json").exists())
                 self.assertEqual((bp / "oom_score_adj").read_text().strip(), "0")
+                calls = Path(f"{systemctl}.calls").read_text().splitlines()
                 self.assertIn("stop mios-whisper.service", calls)
                 self.assertIn("stop mios-cpu-node.service", calls)
                 self.assertNotIn("stop k3s.service", calls)

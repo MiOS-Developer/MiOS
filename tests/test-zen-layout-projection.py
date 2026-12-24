@@ -3,7 +3,7 @@
 #   sidebar RIGHT auto-hiding. Checks the SSOT [browser.zen].prefs, their projection into user.js by
 #   mios-theme-render --web, and that user CSS / user.js lines outside the MiOS blocks survive.
 # AI-related: usr/share/mios/mios.toml [browser.zen], usr/libexec/mios/mios-theme-render (apply_web),
-#   usr/share/mios/theme/gecko-userChrome.css
+#   usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/gecko-userChrome.css
 # AI-functions: zen_layout_problems, TestZenLayoutPolicy, TestZenProjection, main
 #
 # MIOS_SSOT_TOML overrides the SSOT under test (default: <root>/usr/share/mios/mios.toml).
@@ -59,6 +59,14 @@ def clean_env():
             if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
 
 
+def run_tool(*args, **kwargs):
+    """Run a tool from the built miosd; skip when there is no build."""
+    res = subprocess.run([MIOSD, *args], capture_output=True, text=True, **kwargs)
+    if res.returncode == 127:
+        raise unittest.SkipTest(res.stderr.strip())
+    return res
+
+
 def render_web_sources(root, host_toml=None):
     """Render only the two registered CSS surfaces from real templates and SSOT."""
     doc = load_ssot()
@@ -75,11 +83,8 @@ def render_web_sources(root, host_toml=None):
                MIOS_HOST_TOML=host_toml or os.path.join(root, "absent-host.toml"),
                MIOS_USER_TOML=os.path.join(root, "absent-user.toml"),
                MIOS_HOST_TOML_D=os.path.join(root, "absent-host.d"),
-               MIOS_USER_TOML_D=os.path.join(root, "absent-user.d"),
-               PYTHONPATH=os.path.join(ROOT, "usr/lib/mios"))
-    subprocess.run([sys.executable, os.path.join(ROOT, "usr/libexec/mios/mios-dotfiles-render"),
-                    "render", "web", "gecko-chrome"], env=env, check=True,
-                   capture_output=True, text=True, timeout=30)
+               MIOS_USER_TOML_D=os.path.join(root, "absent-user.d"))
+    run_tool("mios-dotfiles-render", "render", "web", "gecko-chrome", env=env, timeout=30).check_returncode()
     for path in targets.values():
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             raise AssertionError(f"CSS projection missing: {path}")
@@ -146,10 +151,7 @@ class TestZenProjection(unittest.TestCase):
                    MIOS_TOML_ROOT=self.asset_root, MIOS_VENDOR_TOML=SSOT,
                    MIOS_VENDOR_TOML_D=os.path.join(ROOT, "usr/lib/mios/mios.d"),
                    MIOS_HOST_TOML=host, **extra)
-        res = subprocess.run([MIOSD, "mios-theme-render", "--web", *args], env=env, capture_output=True, text=True)
-        if res.returncode == 127:
-            self.skipTest(res.stderr.strip())
-        return res
+        return run_tool("mios-theme-render", "--web", *args, env=env)
 
     def apply_web(self, *args, **extra):
         res = self.web(*args, **extra)

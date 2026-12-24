@@ -77,10 +77,20 @@ assert_fail() {
 TMP_DIR="$(mktemp -d /tmp/test-hw-fallback.XXXXXX)"
 trap '[[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]] && rm -rf "$TMP_DIR"' EXIT
 
-FALLBACK_TOOL="${ROOT_DIR}/usr/libexec/mios/mios-hardware-fallback"
+FALLBACK_TOOL=("${ROOT_DIR}/tools/lib/miosd.sh" mios-hardware-fallback)
 SYSTEMD_USER_UNIT="${ROOT_DIR}/usr/lib/systemd/user/mios-hardware-fallback.service"
 
 log "=== MiOS Hardware Fallback Manager & Alert Daemon Test Suite (task_476, task_2709) ==="
+
+"${FALLBACK_TOOL[@]}" --help >/dev/null || {
+    rc=$?
+    if [[ $rc -eq 127 ]]; then
+        log "SKIP: no miosd build"
+        exit 77
+    fi
+    log "FAIL: mios-hardware-fallback --help exited $rc"
+    exit 1
+}
 
 # -----------------------------------------------------------------------------
 # Dry-run early exit mode
@@ -88,19 +98,19 @@ log "=== MiOS Hardware Fallback Manager & Alert Daemon Test Suite (task_476, tas
 if [[ "$DRY_RUN" == "true" ]]; then
     log "Running in dry-run mode: verifying tool syntax and CLI dry-run flags"
 
-    if bash -n "$0" && python3 -m py_compile "$FALLBACK_TOOL"; then
-        assert_pass "Python compilation and bash test script syntax check"
+    if bash -n "$0"; then
+        assert_pass "bash test script syntax check"
     else
         assert_fail "Syntax verification failed"
     fi
 
-    if "$FALLBACK_TOOL" --help >/dev/null; then
+    if "${FALLBACK_TOOL[@]}" --help >/dev/null; then
         assert_pass "mios-hardware-fallback --help exit status 0"
     else
         assert_fail "mios-hardware-fallback --help execution"
     fi
 
-    if "$FALLBACK_TOOL" evaluate --mock --dry-run >/dev/null; then
+    if "${FALLBACK_TOOL[@]}" evaluate --mock --dry-run >/dev/null; then
         assert_pass "mios-hardware-fallback evaluate --mock --dry-run exit status 0"
     else
         assert_fail "mios-hardware-fallback evaluate --mock --dry-run execution"
@@ -115,14 +125,14 @@ fi
 # -----------------------------------------------------------------------------
 log "Test 1: Tooling and CLI verification (mios-hardware-fallback --help, status)"
 
-HELP_OUT="$("$FALLBACK_TOOL" --help)"
+HELP_OUT="$("${FALLBACK_TOOL[@]}" --help)"
 if echo "$HELP_OUT" | grep -q "Automated network and audio fallback manager"; then
     assert_pass "mios-hardware-fallback --help displays expected banner"
 else
     assert_fail "mios-hardware-fallback --help missing expected description"
 fi
 
-STATUS_OUT="$("$FALLBACK_TOOL" status --state-file "${TMP_DIR}/init_state.json")"
+STATUS_OUT="$("${FALLBACK_TOOL[@]}" status --state-file "${TMP_DIR}/init_state.json")"
 diag "Initial status: $STATUS_OUT"
 if echo "$STATUS_OUT" | grep -q "MiOS Hardware Fallback Manager Status"; then
     assert_pass "mios-hardware-fallback status executes and prints header"
@@ -130,7 +140,7 @@ else
     assert_fail "mios-hardware-fallback status output invalid"
 fi
 
-STATUS_JSON="$("$FALLBACK_TOOL" status --json --state-file "${TMP_DIR}/init_state.json")"
+STATUS_JSON="$("${FALLBACK_TOOL[@]}" status --json --state-file "${TMP_DIR}/init_state.json")"
 if python3 -c "import json, sys; d = json.loads('''$STATUS_JSON'''); assert 'overall_status' in d"; then
     assert_pass "mios-hardware-fallback status --json produces valid JSON"
 else
@@ -150,7 +160,7 @@ cat <<'EOF' > "$NET_DEG_LOG"
 [2026-09-24T00:10:00Z] [DEGRADED] Hardware state DEGRADED [subsystems: network]: test | {"timestamp": "2026-09-24T00:10:00Z", "event_type": "hardware_degraded", "overall_status": "degraded", "degraded_count": 1, "subsystems": {"network": {"status": "degraded", "details": "Primary controller down / link lost"}, "audio": {"status": "healthy", "details": "ALSA card0 present"}, "display": {"status": "healthy", "details": "DRM present"}}}
 EOF
 
-EVAL_NET_OUT="$("$FALLBACK_TOOL" evaluate --degrade-log "$NET_DEG_LOG" --state-file "$NET_STATE" --notif-log "$NET_NOTIF" --mock)"
+EVAL_NET_OUT="$("${FALLBACK_TOOL[@]}" evaluate --degrade-log "$NET_DEG_LOG" --state-file "$NET_STATE" --notif-log "$NET_NOTIF" --mock)"
 diag "Evaluate degraded network output: $EVAL_NET_OUT"
 
 if [[ -f "$NET_STATE" ]]; then
@@ -185,7 +195,7 @@ cat <<'EOF' > "$AUD_DEG_LOG"
 [2026-09-24T00:20:00Z] [DEGRADED] Hardware state DEGRADED [subsystems: audio]: test | {"timestamp": "2026-09-24T00:20:00Z", "event_type": "hardware_degraded", "overall_status": "degraded", "degraded_count": 1, "subsystems": {"network": {"status": "healthy", "details": "eth0 active (up)"}, "audio": {"status": "degraded", "details": "No ALSA or PipeWire soundcards detected"}, "display": {"status": "healthy", "details": "DRM present"}}}
 EOF
 
-EVAL_AUD_OUT="$("$FALLBACK_TOOL" evaluate --degrade-log "$AUD_DEG_LOG" --state-file "$AUD_STATE" --notif-log "$AUD_NOTIF" --mock)"
+EVAL_AUD_OUT="$("${FALLBACK_TOOL[@]}" evaluate --degrade-log "$AUD_DEG_LOG" --state-file "$AUD_STATE" --notif-log "$AUD_NOTIF" --mock)"
 diag "Evaluate degraded audio output: $EVAL_AUD_OUT"
 
 python3 -c "
@@ -250,7 +260,7 @@ cat <<'EOF' > "$NOM_LOG"
 [2026-09-24T00:30:00Z] [NOMINAL] Hardware state NOMINAL: all probed peripheral subsystems healthy (network, audio, display). | {"timestamp": "2026-09-24T00:30:00Z", "event_type": "hardware_nominal", "overall_status": "nominal", "degraded_count": 0, "subsystems": {"network": {"status": "healthy", "details": "Active network interfaces: eth0 (up)"}, "audio": {"status": "healthy", "details": "Soundcard 0: HDA-Intel"}, "display": {"status": "healthy", "details": "DRM display nodes detected: card0"}}}
 EOF
 
-NOM_OUT="$("$FALLBACK_TOOL" evaluate --degrade-log "$NOM_LOG" --state-file "$NOM_STATE" --notif-log "$NOM_NOTIF")"
+NOM_OUT="$("${FALLBACK_TOOL[@]}" evaluate --degrade-log "$NOM_LOG" --state-file "$NOM_STATE" --notif-log "$NOM_NOTIF")"
 diag "Nominal evaluation output: $NOM_OUT"
 
 python3 -c "
@@ -309,7 +319,7 @@ log "Test 7: Mock end-to-end evaluation (--mock)"
 MOCK_STATE="${TMP_DIR}/mock_e2e_state.json"
 MOCK_NOTIF="${TMP_DIR}/mock_e2e_notif.log"
 
-MOCK_EVAL_OUT="$("$FALLBACK_TOOL" evaluate --mock --state-file "$MOCK_STATE" --notif-log "$MOCK_NOTIF")"
+MOCK_EVAL_OUT="$("${FALLBACK_TOOL[@]}" evaluate --mock --state-file "$MOCK_STATE" --notif-log "$MOCK_NOTIF")"
 diag "Mock E2E output: $MOCK_EVAL_OUT"
 
 python3 -c "
@@ -325,7 +335,7 @@ assert len(data['alerts_dispatched']) == 2
 "
 assert_pass "Mock mode successfully applied both network and audio fallbacks"
 
-MOCK_STATUS_OUT="$("$FALLBACK_TOOL" status --state-file "$MOCK_STATE")"
+MOCK_STATUS_OUT="$("${FALLBACK_TOOL[@]}" status --state-file "$MOCK_STATE")"
 diag "Mock status output: $MOCK_STATUS_OUT"
 
 if echo "$MOCK_STATUS_OUT" | grep -q "Network: ACTIVE" && echo "$MOCK_STATUS_OUT" | grep -q "Audio:   ACTIVE"; then

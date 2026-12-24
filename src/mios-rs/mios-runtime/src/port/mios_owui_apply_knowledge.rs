@@ -88,16 +88,11 @@ fn main(_: &[String]) -> i32 {
             .map(|(path, id)| (path.to_string(), id.to_string()))
             .collect(),
     };
-    let targets = || {
+    let models = || {
         let settings = settings()?;
-        let mut ids = vec![
-            setting(&settings, "MIOS_OWUI_MODEL_ID")?,
-            setting(&settings, "MIOS_AI_AGENT_MODEL")?,
-        ];
-        ids.dedup();
-        Ok(ids)
+        targets(|name| setting(&settings, name))
     };
-    register(&site, targets, || {
+    register(&site, models, || {
         let base = env("MIOS_OWUI_URL")
             .or_else(|| setting(&settings().ok()?, "MIOS_URLS_OPEN_WEBUI").ok())
             .unwrap_or_else(|| "http://localhost:8200".into());
@@ -109,6 +104,16 @@ fn main(_: &[String]) -> i32 {
         log(&format!("{}: {why}", site.db));
         1
     })
+}
+
+/// The model row the web UI serves, and its backend's.
+fn targets(setting: impl Fn(&str) -> Outcome<String>) -> Outcome<Vec<String>> {
+    let mut ids = vec![
+        setting("MIOS_OWUI_MODEL_ID")?,
+        setting("MIOS_AI_AGENT_MODEL")?,
+    ];
+    ids.dedup();
+    Ok(ids)
 }
 
 /// A closed stderr does not stop the registration.
@@ -663,12 +668,13 @@ INSERT INTO api_key VALUES ('adm','old',1), ('adm','new',2);
 INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge\": [{\"id\": \"8c721cc0-3dd4-5e8d-ad9c-5913a7368dfe\"}, \"x\", {\"id\": \"p\"}]}',1);
 ";
 
-    fn site(tables: &str) -> (tempfile::TempDir, Site) {
+    fn site() -> (tempfile::TempDir, Site) {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         fs::write(path("d.md"), "a\r\nb\rc é \0😀\"'\n").unwrap();
         fs::write(path("t.json"), "{}\n").unwrap();
         fs::write(path("bad.md"), b"\xff").unwrap();
+        fs::write(path("w.db"), "").unwrap();
         let site = Site {
             db: path("w.db"),
             vectors: path("vectors"),
@@ -676,12 +682,12 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
                 .map(|name| (path(name), format!("id-{name}")))
                 .into(),
         };
-        database(&site.db).create(tables).unwrap();
+        sql(&site.db, TABLES).unwrap();
         (folder, site)
     }
 
-    fn ask(site: &Site, query: &str) -> Vec<String> {
-        first(&database(&site.db).write(query).unwrap())
+    fn sql(db: &str, script: &str) -> Outcome<Vec<String>> {
+        Ok(first(&database(db).create(script)?))
     }
 
     fn apply(site: &Site) -> Outcome<i32> {
@@ -690,93 +696,179 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
     }
 
     #[test]
-    fn rows_are_what_the_python_wrote() {
-        let (folder, site) = site(TABLES);
+    fn the_corpus_is_registered_or_nothing_changes() {
+        let (folder, mut site) = site();
+        let db = site.db.clone();
+        let ask = |query: &str| sql(&db, &format!("{query};\n")).unwrap().join("\n");
+        let set_meta = |meta: &str| ask(&format!("UPDATE model SET meta={}", quoted(meta)));
+        let (meta, files) = ("SELECT meta FROM model", "SELECT count(*) FROM file");
+        let original = ask(meta);
+
+        // A row changed since it was read is not overwritten.
+        let (found, targets) = (sources(&site.corpus), ["it's".to_owned()]);
+        let query = state_query(&found, &targets);
+        let (script, _) = changes(&site, &found, &targets, "adm", &query, &ask(&query)).unwrap();
+        set_meta("{}");
+        let why = sql(&db, &script).unwrap_err().to_string();
+        assert!(why.contains("malformed JSON"), "{why}");
+        assert_eq!(ask(meta), "{}");
+        assert_eq!(ask(files), "0");
+
+        for wrong in ["{x", "[1]", r#"{"knowledge": 5}"#, r#"{"a": "\ud83d"}"#] {
+            set_meta(wrong);
+            assert!(apply(&site).is_err(), "{wrong}");
+            assert_eq!(ask(meta), wrong);
+        }
+        assert_eq!(ask("SELECT count(*) FROM knowledge"), "0");
+
+        // The rows the Python wrote.
+        set_meta(&original);
         assert_eq!(apply(&site).unwrap(), 0);
         assert_eq!(
-            ask(
-                &site,
-                "SELECT user_id||hash||filename||data||meta FROM file ORDER BY rowid"
-            ),
+            ask("SELECT user_id||hash||filename||data||meta FROM file ORDER BY rowid"),
             [
                 r#"adm152afe68452d2ca28d5ab9c7b4b1e7d6eebe010214e4a4dda521006158585496d.md{"content": "a\nb\nc \u00e9 \u0000\ud83d\ude00\"'\n"}{"name": "d.md", "content_type": "text/markdown", "size": 17, "managed_by": "mios-owui-apply-knowledge"}"#,
                 r#"admca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356t.json{"content": "{}\n"}{"name": "t.json", "content_type": "application/json", "size": 3, "managed_by": "mios-owui-apply-knowledge"}"#
             ]
+            .join("\n")
         );
         assert_eq!(
-            ask(&site, "SELECT user_id||name||data||meta FROM knowledge"),
-            [
-                r#"admMiOS Documentation{"file_ids": ["id-d.md", "id-t.json"]}{"managed_by": "mios-owui-apply-knowledge"}"#
-            ]
+            ask("SELECT user_id||name||data||meta FROM knowledge"),
+            r#"admMiOS Documentation{"file_ids": ["id-d.md", "id-t.json"]}{"managed_by": "mios-owui-apply-knowledge"}"#
         );
-        let meta = r#"{"custom": 1.5, "n": "\u00e9", "knowledge": ["x", {"id": "p"}, {"type": "collection", "id": "8c721cc0-3dd4-5e8d-ad9c-5913a7368dfe", "name": "MiOS Documentation", "description": "MiOS canonical documentation -- system surface map, architectural laws, day-0 / day-n cookbooks, agent skills, and host system prompts. Sourced directly from the FHS (/usr/share/mios, /etc/mios, repo root)."}]}"#;
-        assert_eq!(ask(&site, "SELECT meta FROM model"), [meta]);
+        let bound = r#"{"custom": 1.5, "n": "\u00e9", "knowledge": ["x", {"id": "p"}, {"type": "collection", "id": "8c721cc0-3dd4-5e8d-ad9c-5913a7368dfe", "name": "MiOS Documentation", "description": "MiOS canonical documentation -- system surface map, architectural laws, day-0 / day-n cookbooks, agent skills, and host system prompts. Sourced directly from the FHS (/usr/share/mios, /etc/mios, repo root)."}]}"#;
+        assert_eq!(ask(meta), bound);
 
         fs::write(folder.path().join("t.json"), "changed\n").unwrap();
-        fs::create_dir_all(format!("{}/x-file-id-t.json", site.vectors)).unwrap();
-        fs::create_dir_all(format!("{}/file-id-d.md", site.vectors)).unwrap();
-        ask(&site, "UPDATE knowledge SET data='{\"k\": 1}'");
-        assert_eq!(apply(&site).unwrap(), 0);
-        assert_eq!(
-            ask(&site, "SELECT data FROM file WHERE filename='t.json'"),
-            [r#"{"content": "changed\n"}"#]
-        );
-        assert_eq!(
-            ask(&site, "SELECT data FROM knowledge"),
-            [r#"{"k": 1, "file_ids": ["id-d.md", "id-t.json"]}"#]
-        );
-        assert_eq!(ask(&site, "SELECT meta FROM model"), [meta]);
-        assert_eq!(ask(&site, "SELECT count(*) FROM knowledge_file"), ["2"]);
-        let left: Vec<_> = fs::read_dir(&site.vectors).unwrap().collect();
-        assert_eq!(left.len(), 1);
-    }
-
-    #[test]
-    fn refusals_change_nothing() {
-        let (_folder, mut site) = site(TABLES);
-        for wrong in ["{x", "[1]", r#"{"knowledge": 5}"#, r#"{"a": "\ud83d"}"#] {
-            ask(&site, &format!("UPDATE model SET meta='{wrong}'"));
-            assert!(apply(&site).is_err());
-            assert_eq!(ask(&site, "SELECT meta FROM model"), [wrong]);
+        for name in ["x-file-id-t.json", "file-id-d.md"] {
+            fs::create_dir_all(format!("{}/{name}", site.vectors)).unwrap();
         }
-        assert_eq!(ask(&site, "SELECT count(*) FROM knowledge"), ["0"]);
+        ask("UPDATE knowledge SET data='{\"k\": 1}'");
+        assert_eq!(apply(&site).unwrap(), 0);
+        for (query, expected) in [
+            (
+                "SELECT data FROM file WHERE filename='t.json'",
+                r#"{"content": "changed\n"}"#,
+            ),
+            (
+                "SELECT data FROM knowledge",
+                r#"{"k": 1, "file_ids": ["id-d.md", "id-t.json"]}"#,
+            ),
+            (meta, bound),
+            ("SELECT count(*) FROM knowledge_file", "2"),
+        ] {
+            assert_eq!(ask(query), expected, "{query}");
+        }
+        assert_eq!(fs::read_dir(&site.vectors).unwrap().count(), 1);
+
         for empty in ["\"\"", "0", "0.0", "false", "null", "{}", "[]"] {
-            ask(
-                &site,
-                &format!("UPDATE model SET meta='{{\"knowledge\": {empty}}}'"),
-            );
+            set_meta(&format!("{{\"knowledge\": {empty}}}"));
             assert_eq!(apply(&site).unwrap(), 0, "{empty}");
         }
-        ask(&site, "DELETE FROM user");
-        ask(&site, "DELETE FROM file");
-        assert_eq!(apply(&site).unwrap(), 0);
-        assert_eq!(ask(&site, "SELECT count(*) FROM file"), ["0"]);
-        ask(&site, "DROP TABLE model");
-        assert_eq!(apply(&site).unwrap(), 3);
+        ask("DELETE FROM user");
+        ask("DELETE FROM file");
+        assert_eq!(apply(&site).unwrap(), 0, "no admin");
+        assert_eq!(ask(files), "0");
+        ask("DROP TABLE model");
+        assert_eq!(apply(&site).unwrap(), 3, "no model table");
         site.corpus.clear();
-        assert_eq!(apply(&site).unwrap(), 2);
+        assert_eq!(apply(&site).unwrap(), 2, "no corpus");
         site.db += ".none";
-        assert_eq!(apply(&site).unwrap(), 0);
+        assert_eq!(apply(&site).unwrap(), 0, "no database");
         assert!(!Path::new(&site.db).exists());
     }
 
+    /// The requests are the ones the Python sent.
     #[test]
-    fn a_row_changed_since_it_was_read_is_not_overwritten() {
-        let (_folder, site) = site(TABLES);
-        let (sources, targets) = (sources(&site.corpus), ["it's".to_owned()]);
-        let query = state_query(&sources, &targets);
-        let state = ask(&site, &query).concat();
-        let (script, _) = changes(&site, &sources, &targets, "adm", &query, &state).unwrap();
-        ask(&site, "UPDATE model SET meta='{}'");
-        let why = database(&site.db).write(&script).unwrap_err().to_string();
-        assert!(why.contains("malformed JSON"), "{why}");
-        assert_eq!(ask(&site, "SELECT meta FROM model"), ["{}"]);
-        assert_eq!(ask(&site, "SELECT count(*) FROM file"), ["0"]);
+    fn a_collection_without_vectors_is_indexed() {
+        let (_folder, site) = site();
+        assert_eq!(stored_key(&site.db).as_deref(), Some("new"));
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            [200, 200, 400, 200, 500, 404].map(|status| {
+                let mut request = server.recv().unwrap();
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let seen = format!("{} {} {body}", request.method(), request.url());
+                let auth = |h: &tiny_http::Header| h.field.equiv("Authorization") && h.value == "Bearer t";
+                assert!(request.headers().iter().any(auth));
+                let config = r#"{"RAG_EMBEDDING_MODEL": "m", "RAG_EMBEDDING_BATCH_SIZE": 4, "openai_config": {"url": "u"}}"#;
+                let reply = tiny_http::Response::from_string(config).with_status_code(status);
+                request.respond(reply).unwrap();
+                seen
+            })
+        });
+        heal(&site, &sources(&site.corpus), || (base, "t".into()));
+        let one = format!("POST /api/v1/knowledge/{COLLECTION}/file");
+        assert_eq!(
+            worker.join().unwrap(),
+            [
+                "GET /api/v1/retrieval/embedding ".to_owned(),
+                r#"POST /api/v1/retrieval/embedding/update {"RAG_EMBEDDING_ENGINE": "openai", "RAG_EMBEDDING_MODEL": "m", "RAG_EMBEDDING_BATCH_SIZE": 4, "ENABLE_ASYNC_EMBEDDING": false, "RAG_EMBEDDING_CONCURRENT_REQUESTS": 1, "openai_config": {"url": "u"}, "ollama_config": null, "azure_openai_config": null}"#.into(),
+                format!(r#"{one}/add {{"file_id": "id-d.md"}}"#),
+                format!(r#"{one}/update {{"file_id": "id-d.md"}}"#),
+                format!(r#"{one}/add {{"file_id": "id-t.json"}}"#),
+                format!(r#"{one}/update {{"file_id": "id-t.json"}}"#),
+            ]
+        );
+        fs::create_dir(&site.vectors).unwrap();
+        let store = format!("{}/chroma.sqlite3", site.vectors);
+        fs::write(&store, "").unwrap();
+        let tables = format!(
+            "CREATE TABLE embeddings(segment_id);\nCREATE TABLE segments(id, collection);\n\
+             CREATE TABLE collections(id, name);\nINSERT INTO collections VALUES (1,'{COLLECTION}');\n\
+             INSERT INTO segments VALUES (2,1);\nINSERT INTO embeddings VALUES (2);\n"
+        );
+        sql(&store, &tables).unwrap();
+        heal(&site, &sources(&site.corpus), || panic!("it has vectors"));
+    }
+
+    fn ask(site: &Site, query: &str) -> Vec<String> {
+        sql(&site.db, &format!("{query};\n")).unwrap()
+    }
+
+    #[test]
+    fn both_configured_models_get_the_collection_and_no_other_row_does() {
+        let (_folder, site) = site();
+        let old = r#"{"toolIds": ["custom-tool"], "knowledge": [{"id": "private-collection"}]}"#;
+        ask(&site, "ALTER TABLE model ADD COLUMN params");
+        ask(&site, &format!("INSERT INTO model VALUES ('mios-ai','{old}',1,'p'), ('MiOS AI','{old}',1,'p'), ('unrelated','{old}',1,'p')"));
+        let configured = |name: &str| match name {
+            "MIOS_OWUI_MODEL_ID" => Ok("mios-ai".into()),
+            "MIOS_AI_AGENT_MODEL" => Ok("MiOS AI".into()),
+            _ => Err(name.into()),
+        };
+        for _ in 0..2 {
+            let done = register(&site, || targets(configured), Default::default);
+            assert_eq!(done.unwrap(), 0);
+        }
+        let rows = "SELECT meta->>'$.toolIds'||params||(SELECT group_concat(value->>'id') FROM json_each(meta,'$.knowledge')) FROM model WHERE id<>'it''s' ORDER BY rowid";
+        let kept = r#"["custom-tool"]pprivate-collection"#;
+        let joined = format!("{kept},{COLLECTION}");
+        assert_eq!(ask(&site, rows), [joined.as_str(), &joined, kept]);
+        assert_eq!(ask(&site, "SELECT count(*) FROM knowledge_file"), ["2"]);
+        assert_eq!(targets(|_| Ok("one".into())).unwrap(), ["one"]);
+        assert!(targets(|name| Err(name.into())).is_err());
     }
 
     #[test]
     fn a_damaged_database_is_refused_and_one_in_use_is_brought_up_to_date() {
-        let (folder, site) = site(TABLES);
+        let (folder, site) = site();
+        // The next way to a token is tried for a key that is none.
+        for (stored, key) in [
+            ("'new'", Some("new")),
+            ("'sk'||char(10)", Some("sk")),
+            ("'sk-r'||char(13)", Some("sk-r")),
+            ("char(13)", None),
+            ("X'61FF62'", None),
+            ("''", None),
+        ] {
+            let set = format!("UPDATE api_key SET key=CAST({stored} AS TEXT)");
+            ask(&site, &set);
+            assert_eq!(stored_key(&site.db).as_deref(), key, "{stored}");
+        }
+
         ask(&site, "PRAGMA journal_mode=WAL");
         let web = rusqlite::Connection::open(&site.db).unwrap();
         web.execute_batch(
@@ -822,64 +914,5 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
         fs::write(&site.db, "no database, only text").unwrap();
         let why = apply(&site).unwrap_err().to_string();
         assert_eq!(why, "file is not a database");
-    }
-
-    /// The requests are the ones the Python sent.
-    #[test]
-    fn a_collection_without_vectors_is_indexed() {
-        let (_folder, site) = site(TABLES);
-        assert_eq!(stored_key(&site.db).as_deref(), Some("new"));
-        // The next way to a token is tried for a key that is none.
-        for (stored, key) in [
-            ("'sk'||char(10)", Some("sk")),
-            ("'sk-r'||char(13)", Some("sk-r")),
-            ("char(13)", None),
-            ("X'61FF62'", None),
-            ("''", None),
-        ] {
-            ask(
-                &site,
-                &format!("UPDATE api_key SET key=CAST({stored} AS TEXT)"),
-            );
-            assert_eq!(stored_key(&site.db).as_deref(), key, "{stored}");
-        }
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", server.server_addr());
-        let worker = std::thread::spawn(move || {
-            [200, 200, 400, 200, 500, 404].map(|status| {
-                let mut request = server.recv().unwrap();
-                let mut body = String::new();
-                request.as_reader().read_to_string(&mut body).unwrap();
-                let seen = format!("{} {} {body}", request.method(), request.url());
-                let auth = |h: &tiny_http::Header| h.field.equiv("Authorization") && h.value == "Bearer t";
-                assert!(request.headers().iter().any(auth));
-                let config = r#"{"RAG_EMBEDDING_MODEL": "m", "RAG_EMBEDDING_BATCH_SIZE": 4, "openai_config": {"url": "u"}}"#;
-                let reply = tiny_http::Response::from_string(config).with_status_code(status);
-                request.respond(reply).unwrap();
-                seen
-            })
-        });
-        heal(&site, &sources(&site.corpus), || (base, "t".into()));
-        let one = format!("POST /api/v1/knowledge/{COLLECTION}/file");
-        assert_eq!(
-            worker.join().unwrap(),
-            [
-                "GET /api/v1/retrieval/embedding ".to_owned(),
-                r#"POST /api/v1/retrieval/embedding/update {"RAG_EMBEDDING_ENGINE": "openai", "RAG_EMBEDDING_MODEL": "m", "RAG_EMBEDDING_BATCH_SIZE": 4, "ENABLE_ASYNC_EMBEDDING": false, "RAG_EMBEDDING_CONCURRENT_REQUESTS": 1, "openai_config": {"url": "u"}, "ollama_config": null, "azure_openai_config": null}"#.into(),
-                format!(r#"{one}/add {{"file_id": "id-d.md"}}"#),
-                format!(r#"{one}/update {{"file_id": "id-d.md"}}"#),
-                format!(r#"{one}/add {{"file_id": "id-t.json"}}"#),
-                format!(r#"{one}/update {{"file_id": "id-t.json"}}"#),
-            ]
-        );
-        fs::create_dir(&site.vectors).unwrap();
-        let store = format!("{}/chroma.sqlite3", site.vectors);
-        let tables = format!(
-            "CREATE TABLE embeddings(segment_id);\nCREATE TABLE segments(id, collection);\n\
-             CREATE TABLE collections(id, name);\nINSERT INTO collections VALUES (1,'{COLLECTION}');\n\
-             INSERT INTO segments VALUES (2,1);\nINSERT INTO embeddings VALUES (2);\n"
-        );
-        database(&store).create(&tables).unwrap();
-        heal(&site, &sources(&site.corpus), || panic!("it has vectors"));
     }
 }

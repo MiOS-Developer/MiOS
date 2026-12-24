@@ -1170,6 +1170,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
  "const-oid 0.9.6",
+ "pem-rfc7468",
  "zeroize",
 ]
 
@@ -2957,6 +2958,7 @@ name = "mios-gate"
 version = "0.3.0"
 dependencies = [
  "flate2",
+ "glob",
  "mios-aiplane-lint",
  "mios-ascii-sweep",
  "mios-build",
@@ -3060,8 +3062,10 @@ dependencies = [
  "libc",
  "miette 5.10.0",
  "mios-ssot-walk",
+ "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shlex 2.0.1",
  "tempfile",
  "thiserror 1.0.69",
@@ -3091,6 +3095,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "tungstenite",
  "ureq",
+ "zbus",
 ]
 
 [[package]]
@@ -3606,6 +3611,15 @@ dependencies = [
  "proc-macro2-diagnostics",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "pem-rfc7468"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
+dependencies = [
+ "base64ct",
 ]
 
 [[package]]

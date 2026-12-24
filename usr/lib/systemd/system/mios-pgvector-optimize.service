@@ -8,7 +8,7 @@ After=network.target mios-pgvector.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-optimize.py --parallel 4
+ExecStart=/usr/libexec/mios/db/mios-pgvector-optimize.py --parallel 4
 User=root
 StandardOutput=journal
 StandardError=journal
