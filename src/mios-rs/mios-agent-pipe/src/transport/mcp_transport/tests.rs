@@ -337,6 +337,12 @@ async fn a_command_that_cannot_start_is_reported() {
         format!("{missing}'/nowhere/server'")
     );
     assert_eq!(why("sh", Some("/nowhere")), format!("{missing}'/nowhere'"));
+    // Not blamed on the command: the byte may stand in a setting.
+    let mut launch = shell("");
+    launch.env.insert("A".into(), "x\0y".into());
+    let said = Session::stdio(launch, None).err().unwrap().message;
+    assert_eq!(said, "embedded null byte");
+    assert_eq!(why("/a\0b", None), said);
     let file = tempfile::NamedTempFile::new().unwrap();
     let file = file.path().to_str().unwrap();
     assert_eq!(
