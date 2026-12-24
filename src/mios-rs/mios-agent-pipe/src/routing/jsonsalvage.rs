@@ -148,13 +148,13 @@ fn fields(base: &str) -> Map<String, Value> {
     });
     let mut found = Map::new();
     for (_, [key, list]) in LISTS.captures_iter(base).map(|c| c.extract()) {
-        if let Ok(list) = serde_json::from_str(list) {
+        if let Ok(list) = serde_json::from_str(&py::whole_zeros(list)) {
             found.insert(key.to_owned(), list);
         }
     }
     for (_, [key, scalar]) in SCALARS.captures_iter(base).map(|c| c.extract()) {
         if !found.contains_key(key) {
-            if let Ok(scalar) = serde_json::from_str(scalar) {
+            if let Ok(scalar) = serde_json::from_str(&py::whole_zeros(scalar)) {
                 found.insert(key.to_owned(), scalar);
             }
         }
@@ -167,7 +167,12 @@ mod tests {
     use super::*;
 
     /// Each answer with what the Python gives for it, as JSON.
-    const CASES: [(&str, &str); 32] = [
+    const CASES: [(&str, &str); 34] = [
+        (r#"{"a": {"x": -0}}"#, r#"{"a": {"x": 0}, "x": 0}"#),
+        (
+            r#"{"args": {"q": {"k": -0}, "l": [-0]}, "why" oops "z": -0}"#,
+            r#"{"args": {"q": {"k": 0}, "l": [0]}, "l": [0], "k": 0, "z": 0}"#,
+        ),
         (
             "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
             r#"{"a": [[1]], "b": ["x"]}"#,
