@@ -182,7 +182,11 @@ impl Pipe {
             json!({"host": AI, "sign_in": ORIGIN, "backends": {"/mcp": "", "/mcp/computer": ""}});
         std::fs::write(&settings, known.to_string()).unwrap();
         let shipped = folder.path().join("mios.toml");
-        std::fs::write(&shipped, "[identity]\ndefault_password = \"shipped\"\n").unwrap();
+        let known = format!(
+            "[identity]\ndefault_password = \"shipped\"\n{}",
+            crate::approvals::testing::settings("off", true)
+        );
+        std::fs::write(&shipped, known).unwrap();
         let toml = format!("[mcp.gateway]\nsettings = {:?}\n{extra}", settings);
         let app = App::for_test(
             &toml,

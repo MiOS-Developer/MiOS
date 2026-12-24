@@ -113,7 +113,7 @@ fn account(key: &str, pick: impl Fn(&str, u32) -> bool) -> Option<(String, u32)>
     })
 }
 
-fn uid_of(login: &str) -> Option<u32> {
+pub(crate) fn uid_of(login: &str) -> Option<u32> {
     if login.is_empty() {
         return None;
     }

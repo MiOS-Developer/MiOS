@@ -1221,7 +1221,7 @@ mod tests {
             .into_iter()
             .map(|(m, p)| (m, unnamed(&p)))
             .collect();
-        assert_eq!(python.len(), 145);
+        assert_eq!(python.len(), 155);
         let mut served: BTreeMap<(String, String), &str> = BTreeMap::new();
         let (routers, whole) = ported_routers();
         for (name, router) in routers {

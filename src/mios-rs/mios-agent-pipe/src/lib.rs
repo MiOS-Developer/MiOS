@@ -5,6 +5,7 @@ pub mod access;
 pub mod account_identity;
 pub mod agent_apps_launch;
 pub mod app;
+pub mod approvals;
 pub mod argval;
 pub mod ast_diff;
 pub mod auth;
