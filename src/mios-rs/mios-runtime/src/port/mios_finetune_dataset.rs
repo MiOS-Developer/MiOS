@@ -1,7 +1,7 @@
 // AI-hint: Builds the chat-format fine-tuning JSONL for a MiOS role model by having a local teacher model write and label requests against the live verb catalog.
 // AI-related: usr/libexec/mios/mios-finetune-dataset, usr/lib/mios/mios_agent_helpers.py, usr/share/mios/mios.toml [finetune]
 use crate::support::{self, Json, Outcome};
-use std::{collections::HashMap, collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashMap, collections::HashSet, ffi::OsString, path::Path, time::Duration};
 use toml::{Table, Value};
 
 pub const TOOLS: &[crate::Tool] = &[("mios-finetune-dataset", main)];
@@ -544,13 +544,13 @@ fn build(merged: &Value, cfg: &Table, limit: Option<i64>) -> Outcome<Json> {
     ]))
 }
 
-/// A new owner-only file in the user's runtime directory, else the temp directory: an exclusive
+/// A new owner-only file in `dir` (the user's runtime directory), else the temp directory: an exclusive
 /// create under a random name, so a planted link cannot redirect the write.
-fn smoke_path(role: &str) -> Outcome<String> {
+fn smoke_path(role: &str, dir: Option<OsString>) -> Outcome<String> {
     let prefix = format!("mios-finetune-{role}-smoke-");
     let mut named = tempfile::Builder::new();
     named.prefix(&prefix).suffix(".jsonl").rand_bytes(8);
-    let file = std::env::var_os("XDG_RUNTIME_DIR")
+    let file = dir
         .filter(|dir| !dir.is_empty())
         .and_then(|dir| named.tempfile_in(dir).ok())
         .map_or_else(|| named.tempfile(), Ok)?;
@@ -645,7 +645,10 @@ fn work(asked: Options) -> Outcome<i32> {
     let mut cfg = role_config(&merged, &asked.role)?;
     let out = match (asked.out, asked.limit) {
         (Some(out), _) => Some(out),
-        (None, Some(_)) => Some(smoke_path(&asked.role)?),
+        (None, Some(_)) => Some(smoke_path(
+            &asked.role,
+            std::env::var_os("XDG_RUNTIME_DIR"),
+        )?),
         _ => None,
     };
     if let Some(out) = out {
@@ -831,13 +834,28 @@ mod tests {
     #[test]
     fn smoke_files_are_private_and_new() {
         use std::os::unix::fs::PermissionsExt;
-        let (one, two) = (smoke_path("micro").unwrap(), smoke_path("micro").unwrap());
-        assert_ne!(one, two);
-        for path in [one, two] {
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        let planted = dir.path().join("mios-finetune-micro-smoke-x.jsonl");
+        std::os::unix::fs::symlink(&victim, planted).unwrap();
+        let (runtime, missing) = (dir.path().to_path_buf(), dir.path().join("missing"));
+        let mut seen = Vec::new();
+        for (asked, parent) in [
+            (Some(runtime.clone()), runtime.clone()),
+            (Some(runtime.clone()), runtime),
+            (Some(missing), std::env::temp_dir()),
+            (None, std::env::temp_dir()),
+        ] {
+            let path = smoke_path("micro", asked.map(Into::into)).unwrap();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
             std::fs::remove_file(&path).unwrap();
-            assert_eq!(mode & 0o777, 0o600);
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::path::Path::new(&path).parent(), Some(parent.as_path()));
+            assert!(!seen.contains(&path));
+            seen.push(path);
         }
+        assert!(!victim.exists());
     }
 
     #[test]

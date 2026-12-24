@@ -504,7 +504,7 @@ python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file 
 [98-drift-checks] VIOLATION: check_metal_vs_hosted: generate-metal-vs-hosted: cannot read the SSOT: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_unit_projection: python3: can't open file '<ROOT>/tools/check-ssot.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_ssot_consumer_keys: python3: can't open file '<ROOT>/tools/check-ssot.py': [Errno 2] No such file or directory
-[98-drift-checks] VIOLATION: check_spec_coverage: python3: can't open file '<ROOT>/usr/libexec/mios/win/xbox/spec_coverage.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_spec_coverage: mios-install is not built -- build it in MiOS-DEV: cd tools/native && cargo build --release --bin mios-install
 [98-drift-checks] VIOLATION: check_fleet_safety: python3: can't open file '<ROOT>/tools/check-ssot.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_adr_index: VIOLATION: no ADR front-matter collected under usr/share/doc/mios/adr/ -- ADR.md cannot be verified
 [98-drift-checks] VIOLATION: check_vendored_assets_non_stub: vendored assets dir absent -- a tracked deliverable is missing, so this check cannot run

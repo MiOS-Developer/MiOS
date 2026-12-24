@@ -41,6 +41,27 @@ class TestTier1Credentials(E2ETestCase):
         self.assert_equal(code, 0, stderr)  # without miosd: the build command
         self.assert_in("fail-closed credential reads", stdout)
 
+    def test_feature_04_autologon_consistency_rejection(self):
+        """Feature 4 (D4): Verify autologon_user == svc_user is rejected consistently."""
+        sys.path.insert(0, os.path.join(REPO_ROOT, "usr/lib/mios"))
+        import mios_credentials
+
+        def resolve(autologon_user):
+            return mios_credentials.resolve({
+                "identity": {"username": "desktop_user", "default_password": "fixture-pass-1"},
+                "autounattend": {"autologon_user": autologon_user, "service": {"svc_user": "admin"}},
+            })
+
+        def neg_control():
+            try:
+                resolve("admin")
+                return False
+            except mios_credentials.CredentialError as e:
+                return "is the service account" in str(e)
+
+        self.assert_two_sided(lambda: resolve("desktop_user")["autologon"]["user"] == "desktop_user",
+                              neg_control, "AutoLogon user conflict detection")
+
     def test_feature_06_render_globals_secret_stripping(self):
         """Feature 6 (G2): the generated shell settings hold the account's name and never its password."""
         with open("/automation/lib/globals.sh", "r", encoding="utf-8") as f:
@@ -83,16 +104,13 @@ class TestTier1Credentials(E2ETestCase):
         self.assert_in("deny.literal-credential", stdout)
 
     def test_feature_13_credential_tests_exist(self):
-        """Feature 13: Verify test-credential-ssot.py and test-unattend.py exist."""
+        """Feature 13: Verify test-credential-ssot.py exists."""
         test_cred = "/tests/test-credential-ssot.py"
         staged_test = "/home/mios/mios-desktop-work-1/lanes/credentials/root/tests/test-credential-ssot.py"
         self.assert_true(
             os.path.exists(test_cred) or os.path.exists(staged_test),
             "test-credential-ssot.py missing from both live /tests/ and staged lane"
         )
-
-        test_unattend = "/tests/test-unattend.py"
-        self.assert_true(os.path.exists(test_unattend), f"Missing {test_unattend}")
 
 
 if __name__ == "__main__":

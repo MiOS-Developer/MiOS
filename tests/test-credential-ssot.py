@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Positive + negative controls for the ONE fail-closed layered-SSOT credential resolution across every MiOS image pipeline (Python/CLI resolver, unattend_gen, the PowerShell answer-file/NTLite/mios-provision/specialize renderers, Render-Sysrescue, the SystemRescue autorun, the kickstart template and the Linux user-creation hash).
-# AI-related: usr/lib/mios/mios_credentials.py, src/mios-rs/mios-runtime/src/shared/mios_credentials.rs, tools/lib/miosd.sh, usr/libexec/mios/win/unattend_gen.py
+# AI-hint: Positive + negative controls for the ONE fail-closed layered-SSOT credential resolution across every MiOS image pipeline (Python/CLI resolver, the PowerShell answer-file/NTLite/mios-provision/specialize renderers, Render-Sysrescue, the SystemRescue autorun, the kickstart template and the Linux user-creation hash).
+# AI-related: usr/lib/mios/mios_credentials.py, src/mios-rs/mios-runtime/src/shared/mios_credentials.rs, tools/lib/miosd.sh
 """Every renderer takes the account name, password and AutoLogon settings from the
 LAYERED SSOT (vendor < host /etc/mios/mios.d < user ~/.config/mios), and fails closed
 (non-zero, naming the key) when a credential is missing. Fixture values only -- no
@@ -14,7 +14,6 @@ when pwsh is absent.
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
 import os
 import re
@@ -350,58 +349,6 @@ class TestBakeHash(unittest.TestCase):
                 self._refused(fx, MIOS_PASSWORD_HASH=h)
             finally:
                 fx.cleanup()
-
-
-# ============================================================================ unattend_gen.py
-def _load_unattend_gen():
-    p = os.path.join(ROOT, "usr", "libexec", "mios", "win", "unattend_gen.py")
-    spec = importlib.util.spec_from_file_location("unattend_gen_credtest", p)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-class TestUnattendGen(unittest.TestCase):
-    def _cli(self, fx: Fixture, out: str):
-        code = ("import sys,runpy; sys.argv=['unattend_gen.py','--output',%r];"
-                "sys.exit(runpy.run_path(%r, run_name='m')['main']())") % (
-            out, os.path.join(ROOT, "usr/libexec/mios/win/unattend_gen.py"))
-        return subprocess.run([sys.executable, "-c", code], env=fx.env, capture_output=True, text=True, timeout=60)
-
-    def test_positive(self):
-        fx = _layered()
-        try:
-            out = fx.path("autounattend.xml")
-            r = self._cli(fx, out)
-            self.assertEqual(r.returncode, 0, r.stderr[-400:])
-            root = ET.parse(out).getroot()
-        finally:
-            fx.cleanup()
-        accts = root.findall(".//u:LocalAccount", NS)
-        self.assertEqual([a.findtext("u:Name", namespaces=NS) for a in accts], [H_USER])
-        self.assertEqual(_decode_pw(accts[0].find("u:Password", NS)), U_PASS)
-        al = root.find(".//u:AutoLogon", NS)
-        self.assertEqual(al.findtext("u:Username", namespaces=NS), H_USER)
-        self.assertEqual(_decode_pw(al.find("u:Password", NS)), U_PASS)
-        self.assertEqual(al.findtext("u:LogonCount", namespaces=NS), str(mc.PERSISTENT_LOGON_COUNT))
-        cmds = [c.findtext("u:CommandLine", namespaces=NS) for c in root.findall(".//u:SynchronousCommand", NS)]
-        self.assertTrue(any("AutoLogonCount" in (c or "") for c in cmds))
-        _assert_no_literal_creds(self, root)
-
-    def test_negative(self):
-        fx = Fixture(VENDOR.replace(f'default_password = "{V_PASS}"', 'default_password = ""'))
-        try:
-            out = fx.path("autounattend.xml")
-            r = self._cli(fx, out)
-            self.assertEqual(r.returncode, 3)
-            self.assertIn("identity.default_password", r.stderr)
-            self.assertFalse(os.path.exists(out))
-        finally:
-            fx.cleanup()
-        ug = _load_unattend_gen()
-        with self.assertRaises(ValueError):
-            ug.UnattendGenerator(ug.UnattendConfig(username="", password="")).build_xml_tree()
 
 
 # ============================================================================ PowerShell

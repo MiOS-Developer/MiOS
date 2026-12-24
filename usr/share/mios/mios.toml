@@ -21951,7 +21951,7 @@ fastfetch_config_ref = "branding.fastfetch_config"     # the MiOS fastfetch conf
 fastfetch_theme_ref  = "theme.fastfetch"               # its logo colour/padding and key/title/output colours
 verbs_ref            = "verbs"                         # the `mios <verb>` catalogue
 # Machine policy that lets the all-users profiles load (a Windows client defaults to Restricted). MiOS's policy is
-# RemoteSigned, never a machine-wide Bypass (usr/libexec/mios/win/ps_policy_config.py); PowerShell 7's MSI ships the
+# RemoteSigned, never a machine-wide Bypass (tools/native/mios-install/src/xbox/shell.rs); PowerShell 7's MSI ships the
 # same default, so render_spec accepts only this value until it also renders PowerShell 7's powershell.config.json.
 execution_policy     = "RemoteSigned"
 
@@ -29774,13 +29774,10 @@ unit = [
     "tests/test-sec.py",
     "tests/test-usb-format.py",
     "tests/test-oci-extractor.py",
-    "tests/test-unattend.py",
-    "tests/test-driver-slipstream.py",
     "tests/test-partition-dualboot.py",
     "tests/test-baremetal-install.py",
     "tests/test-nm-preseed.py",
     "tests/test-storage-verify.py",
-    "tests/test-ps-policy-config.py",
     "tests/test-iso-generate.py",
     "tests/test-ux.py",
     "tests/test-diff-snapshot.py",

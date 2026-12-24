@@ -599,6 +599,19 @@ mod tests {
         ] {
             assert_eq!(refused(dotted, value), why);
         }
+        // Windows takes a NetBIOS name: 1-15 letters, digits and hyphens.
+        for (name, ok) in [
+            ("MIOS-WORKSTATIO", true),
+            ("MiOS-Workstation", false),
+            ("TOO_LONG_COMPUTER_NAME_OVER_15", false),
+            ("Name With Space", false),
+            ("Bad:Char*", false),
+            ("", false),
+        ] {
+            let mut doc = doc();
+            set(&mut doc, "users.computer_name", name);
+            assert_eq!(render_answer_file(&doc).is_ok(), ok, "{name:?}");
+        }
     }
 
     #[test]
