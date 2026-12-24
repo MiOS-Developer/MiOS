@@ -338,25 +338,25 @@ fn broker_plan(v: &Value, app: &str, image_id: &str, arch: &str) -> Result<Json,
           "no_raw_host_display":true,"no_host_home":true,"no_credentials":true}}))
 }
 
-pub fn run(action: AgentAppsCommand) -> Result<(), String> {
+pub fn run(action: &AgentAppsCommand) -> Result<(), String> {
     let result = match action {
         AgentAppsCommand::Catalog { root, select, arch } => {
-            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(root)), false)
                 .map_err(|e| e.to_string())?;
-            catalog(&cfg, &select, &arch)?
+            catalog(&cfg, select, arch)?
         }
         AgentAppsCommand::InitRuntime { storage_config } => {
-            broker::initialize_runtime(&storage_config)?
+            broker::initialize_runtime(storage_config)?
         }
         AgentAppsCommand::DockCatalog {
             root,
             image_id,
             storage_config,
         } => {
-            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(root)), false)
                 .map_err(|e| e.to_string())?;
-            let metadata = broker::dock_metadata(&storage_config, &image_id)?;
-            let mut catalog = dock_projection(&cfg, &image_id, std::env::consts::ARCH, &metadata)?;
+            let metadata = broker::dock_metadata(storage_config, image_id)?;
+            let mut catalog = dock_projection(&cfg, image_id, std::env::consts::ARCH, &metadata)?;
             broker::preserve_verified_icons(&mut catalog);
             catalog
         }
@@ -368,14 +368,14 @@ pub fn run(action: AgentAppsCommand) -> Result<(), String> {
             seccomp_profile,
             nested_parent,
         } => {
-            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(root)), false)
                 .map_err(|e| e.to_string())?;
             broker::canary(
                 &cfg,
-                &root,
-                &app,
-                &image_id,
-                &storage_config,
+                root,
+                app,
+                image_id,
+                storage_config,
                 seccomp_profile.as_deref(),
                 nested_parent.as_deref(),
             )?;
@@ -386,9 +386,9 @@ pub fn run(action: AgentAppsCommand) -> Result<(), String> {
             app,
             image_id,
         } => {
-            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(root)), false)
                 .map_err(|e| e.to_string())?;
-            broker_plan(&cfg, &app, &image_id, std::env::consts::ARCH)?
+            broker_plan(&cfg, app, image_id, std::env::consts::ARCH)?
         }
     };
     println!(
