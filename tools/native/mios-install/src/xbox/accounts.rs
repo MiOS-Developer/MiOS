@@ -738,6 +738,11 @@ mod tests {
             refusal(&["tasks", "T", "component"], "relay"),
             "windows.xbox.tasks.T.component: relay is a per-request CLI (components.ship invocation): it has no daemon mode to run as a service or task"
         );
+        let mut odd = x.clone();
+        let ship = vec![dict! {"name" => "miosd", "invocation" => "daemon"}];
+        set(&mut odd, &["components", "ship"], ship);
+        let why = check_provision(&odd).unwrap_err().to_string();
+        assert!(why.starts_with("windows.xbox.components.ship[0].invocation: "));
         assert_eq!(
             refusal(&["services", "MiOS", "host"], "nssm"),
             "windows.xbox.services.MiOS.host: must be one of ('self', 'MiosServiceTool')"

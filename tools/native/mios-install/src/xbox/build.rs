@@ -1548,6 +1548,51 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_names_what_is_missing_and_only_asks_for_domain_states() {
+        struct Off;
+        impl Host for Off {
+            fn run(&self, argv: &[&str]) -> (i32, String) {
+                assert!(argv.contains(&"domstate"), "{argv:?}");
+                (0, "shut off\n".into())
+            }
+        }
+        let tree = repo();
+        let dir = tempfile::tempdir().unwrap();
+        let page = "[theme.wallpaper]\nhtml_path = '/usr/share/mios/branding/no-such-living-wallpaper.html'\n";
+        save(&dir.path().join("no-page.toml"), page);
+        let mut layers = LAYERS.map(|layer| tree.join(layer)).to_vec();
+        let got = plan(&layers, &tree, &Off).unwrap();
+        // Unmapped settings are the coverage test's; their names may hold these words.
+        let problems = |got: &Value| {
+            let rows = got["problems"].rows().iter().map(Value::text);
+            let rows = rows.filter(|row| !row.starts_with("spec coverage: "));
+            rows.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let odd = |row: &String| row.contains("wallpaper") || row.contains("services.");
+        assert!(!problems(&got).iter().any(odd), "{:?}", problems(&got));
+        assert_eq!(got["first_logon_commands"], Value::Bool(false));
+        assert_eq!(
+            got["capabilities_baked_offline"],
+            dict! {"OpenSSH.Server" => "OpenSSH-Server-Package"}
+        );
+        let known = &crate::xbox::testing::live().1["spec"]["services"];
+        let mut known: Vec<Value> = known.as_dict().unwrap().keys().map(Value::from).collect();
+        known.sort_by_key(|name| name.text().to_owned());
+        assert_eq!(got["services"].rows(), known);
+        let tools = got["tools"].as_dict().unwrap();
+        assert!(tools.get("pwsh").is_some());
+        for (tool, here) in tools.items() {
+            let missing = format!("host tool {tool} missing");
+            assert_eq!(problems(&got).contains(&missing), !here.truthy(), "{tool}");
+        }
+        layers.push(dir.path().join("no-page.toml"));
+        let bad = problems(&plan(&layers, &tree, &Off).unwrap());
+        assert!(bad
+            .iter()
+            .any(|row| row.starts_with("windows.xbox.wallpaper.html_ref: ")));
+    }
+
+    #[test]
     fn a_job_holds_the_inputs_and_refuses_what_is_missing() {
         let dir = tempfile::tempdir().unwrap();
         let b = small(dir.path());
@@ -1568,7 +1613,7 @@ mod tests {
         let write = |inputs: &Value| write_json(&path("work/build-1/inputs.json"), inputs).unwrap();
         write(&inputs);
         assert!(why(stage_job(&b, "BR_A")).contains("FOD set was not fetched"));
-        fs::create_dir(path("fod")).unwrap();
+        save(&path("fod/Ssh~31bf3856ad364e35~amd64~~.cab"), "cab");
         assert_eq!(
             why(stage_job(&b, "BR_A")),
             "[job] Start layout of family BR_A is not staged"
@@ -1579,6 +1624,7 @@ mod tests {
         );
         save(&b.tree.join("a/start2.bin"), "abc");
         let job = stage_job(&b, "BR_A").unwrap();
+        assert!(job.join("fod/Ssh~31bf3856ad364e35~amd64~~.cab").is_file());
         assert_eq!([mode(&job), mode(&job.join("uup/Sub"))], [0o700; 2]);
         let linked = fs::metadata(job.join("uup/Sub/a.esd")).unwrap();
         assert_eq!(linked.nlink(), 2);

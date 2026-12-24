@@ -952,10 +952,26 @@ mod tests {
             ("start.folders = ['Nope']", "start.folders[0]", "'Nope' is not in start.folders_universe"),
             ("start.folders = ['Settings', 'Settings']", "start.folders", "duplicate folder"),
             ("xbox.feature_overrides.q = { id = 0, enabled = true }", "xbox.feature_overrides.q.id", "positive"),
+            ("xbox.feature_overrides.q = { id = 59765208, enabled = true }", "xbox.feature_overrides.xbox_full_screen_experience_59765208.id", "duplicate feature id 59765208"),
+            ("provision.first_logon_commands = true", "provision.first_logon_commands", "must be false"),
+            ("provision.network_category = 'Public'", "provision.network_category", "must be one of"),
+            ("ssh.install = 'online'", "ssh.install", "must be"),
+            ("services.MiOS-FhsSync.component = 'not-shipped'", "services.MiOS-FhsSync.component", "must name a components.ship entry"),
+            ("tasks.MiOS-OsControl.run_as = 'admin'", "tasks.MiOS-OsControl.run_as", "must be one of"),
+            (
+                "tasks.MiOS-AgentRelay = { component = 'mios-agent-relay', run_as = 'system', trigger = 'startup' }",
+                "tasks.MiOS-AgentRelay.component",
+                "per-request",
+            ),
+            (
+                "services.MiOS-AgentRelay = { component = 'mios-agent-relay', host = 'self', args = '', display = 'x' }",
+                "services.MiOS-AgentRelay.component",
+                "per-request",
+            ),
             ("debloat = { enable = true, profile = 'q' }", "debloat.profiles.q", "missing"),
             ("devices.q.pci = ['1af4:1110']", "devices.q.pci", "'1af4:1110' is not \"VVVV:DDDD\""),
             ("guest_tools.winfsp.required_device = 'q'", "guest_tools.winfsp.required_device", "'q' is not a"),
-            ("guest_tools.looking_glass_host.install = true", "guest_tools.looking_glass_host.install", "false"),
+            ("guest_tools.looking_glass_host.install = true", "guest_tools.looking_glass_host.install", "one Looking Glass server per IVSHMEM device"),
             (
                 "registry_map.'vm.name' = { hive = 'SAM', key = 'a', name = 'b', type = 'REG_SZ' }",
                 "vm.name",
@@ -978,6 +994,116 @@ mod tests {
             let error = error.downcast::<SpecError>().unwrap();
             assert_eq!(error.key, full(named));
             assert!(error.why.contains(why), "{error}");
+        }
+    }
+
+    /// The feature ids the first MiOS-Xbox image had: the operator decided that all of them stay on.
+    const SHIPPED: &str = "\
+        35262205 35620393 35620394 38664959 38679741 39258685 40268500 40729001 40950262 41040327 41118774 \
+        41355275 41356296 41863571 42105254 42106010 42250125 42550315 42589465 42592269 42941381 43693406 \
+        44950080 45596742 45624564 45690266 45703317 46107637 47123936 47205210 47370305 47448915 47622034 \
+        48064775 48433719 48546544 48655351 49059846 49221331 49256040 49381526 49402389 49615568 49793372 \
+        49820095 50564196 50730971 50902630 52580392 53343270 53397005 54792954 55120633 55305888 55324166 \
+        55345819 55390938 55495322 55844454 55994763 56784836 57048216 57048218 57048226 57048231 57048237 \
+        57118881 57156807 57259990 57645315 57703775 57739723 57741219 57882334 57900749 57941090 58182453 \
+        58324036 58381341 58383338 58423575 58527096 58536988 58680439 58778013 58938944 58978959 58988972 \
+        58989002 58989021 58989070 59100632 59162732 59193521 59203365 59213523 59265307 59270880 59275076 \
+        59339532 59359094 59673297 59765208 59800000 59982341 60063638 60124892 60233104 60786016";
+
+    /// What is wrong with the feature list and the research settings, each named by its key.
+    fn catalogue_problems(merged: &Value) -> Vec<String> {
+        let x = &merged["windows"]["xbox"];
+        let sources = &x["research"]["sources"];
+        let sourced = |row: &Value| {
+            let mut names = row["sources"].rows().iter();
+            names.all(|name| sources.get(name.text()).is_some())
+        };
+        let mut wrong = Vec::new();
+        let mut on = HashSet::new();
+        for (key, feature) in feature_overrides(x) {
+            let id = feature["id"].to_string();
+            let stem = key.strip_suffix(&format!("_{id}")).unwrap_or_default();
+            let vague = ["shell_2026", "bundle_", "base_rollout"];
+            let sure = ["dictionary", "community", "unverified"];
+            for (ok, what) in [
+                (
+                    !stem.is_empty() && !vague.iter().any(|v| stem.starts_with(v)),
+                    "name",
+                ),
+                (!feature["desc"].text().trim().is_empty(), "desc"),
+                (feature["group"].truthy(), "group"),
+                (feature["enabled"].as_bool().is_some(), "enabled"),
+                (sure.contains(&feature["confidence"].text()), "confidence"),
+                (feature["sources"].truthy() && sourced(feature), "sources"),
+            ] {
+                if !ok {
+                    wrong.push(format!("{key}: {what}"));
+                }
+            }
+            if feature["enabled"] == Value::Bool(true) {
+                on.insert(id);
+            }
+        }
+        let off = SHIPPED.split(' ').filter(|id| !on.contains(*id));
+        wrong.extend(off.map(|id| format!("{id} is off or gone")));
+        let settings = x["research"]["settings"].as_dict().unwrap();
+        for (key, row) in settings.items() {
+            let fields = ["enabled", "method", "target", "desc", "sources"];
+            if fields.iter().any(|field| row.get(field).is_none()) || !sourced(row) {
+                wrong.push(format!("settings.{key}"));
+            }
+        }
+        wrong
+    }
+
+    #[test]
+    fn the_feature_catalogue_is_whole_and_sourced() {
+        let (merged, _) = testing::live();
+        assert_eq!(SHIPPED.split(' ').count(), 109);
+        assert_eq!(catalogue_problems(&merged), Vec::<String>::new());
+        let of = |id: i64| {
+            let rows = feature_overrides(&merged["windows"]["xbox"]).into_iter();
+            let mut rows = rows.filter(|row| row.1["id"].as_int() == Some(id));
+            rows.next().unwrap()
+        };
+        assert_eq!(of(42550315).1["name"].text(), "RunInPlaceUpgrade");
+        assert_eq!(of(55305888).1["name"].text(), "KnowYourPC_W11FAQList");
+        // Low latency profile on; taskbar position is the spec's own; Auto SR needs an NPU, which no VM has.
+        let on = [60716524, 59213768, 49579327].map(|id| of(id).1["enabled"].truthy());
+        assert_eq!(on, [true, false, false]);
+        let rows = feature_overrides(&merged["windows"]["xbox"]).into_iter();
+        let added = rows.filter(|row| row.1["group"].text() == "research_2026");
+        assert!(added.count() >= 20);
+
+        let table = "windows.xbox.xbox.feature_overrides";
+        let key = |id| format!("{table}.{}", of(id).0);
+        let gone = Value::Null;
+        for (path, value, want) in [
+            (key(58989070), gone, "58989070 is off or gone"),
+            (
+                format!("{}.enabled", key(59765208)),
+                false.into(),
+                "59765208 is off or gone",
+            ),
+            (
+                format!("{}.desc", key(42592269)),
+                " ".into(),
+                "taskbar_end_task_42592269: desc",
+            ),
+            (
+                format!("{}.sources", key(42592269)),
+                vec!["nowhere"].into(),
+                "taskbar_end_task_42592269: sources",
+            ),
+            (
+                format!("{table}.shell_2026_47205210"),
+                of(47205210).1.clone(),
+                "shell_2026_47205210: name",
+            ),
+        ] {
+            let mut bad = merged.clone();
+            testing::set(&mut bad, &path, value);
+            assert!(catalogue_problems(&bad).iter().any(|p| p == want), "{want}");
         }
     }
 

@@ -2,7 +2,7 @@
 // AI-related: tests/fixtures/mios-xbox/fixture-identity.toml, tools/native/mios-install/src/xbox/spec.rs, tools/native/mios-install/src/xbox/items.rs
 #![allow(dead_code)] // Until every Python test has moved; then drop this line and what is still unused.
 use super::{
-    answer::PKT,
+    answer::{PKT, SETUP_SCRIPT},
     base::{self, sha256_bytes, sha256_file, shell_file_bytes, vendored_member},
     conform,
     identity::{oem_logo_bmp, rgb, solid_bmp},
@@ -127,6 +127,19 @@ pub(crate) fn put_zip(
     }
     zip.finish().unwrap();
     path
+}
+
+/// The rendered setup stage of a payload with `\n` line ends, and its steps in order: (name, device or "", body).
+pub(crate) fn setup_stage(payload: &Path) -> (String, Vec<(String, String, String)>) {
+    let path = payload.join("Windows/Setup/Scripts").join(SETUP_SCRIPT);
+    let text = fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let step = r"(?ms)^Invoke-MiOS(?:Guest)?Step '([^']+)'(?: '([^']+)')? \{\n(.*?)^\}";
+    let steps = regex::Regex::new(step).unwrap();
+    let part = |found: &regex::Captures, at| found.get(at).map_or("", |m| m.as_str()).to_owned();
+    let steps = steps.captures_iter(&text);
+    let steps = steps.map(|found| (part(&found, 1), part(&found, 2), part(&found, 3)));
+    let steps = steps.collect();
+    (text, steps)
 }
 
 /// Whether the programs a test needs are here. The test must return when not; this says so past the output capture.

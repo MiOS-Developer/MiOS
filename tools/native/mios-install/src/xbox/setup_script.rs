@@ -1142,7 +1142,11 @@ pub fn render_setupcomplete_cmd(doc: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dict;
+    use crate::{
+        dict,
+        xbox::testing::{have, live, setup_stage, Case},
+    };
+    use mios_runtime::support;
 
     const DOC: &str = r#"{
       "spec": {
@@ -1311,6 +1315,12 @@ mod tests {
             render(&inputs),
             "canonical Protect-MiOSDir function markers are missing or duplicated"
         );
+        let config = root.path().join("win/tool.cfg");
+        fs::write(&config, "C:\\x.exe\n").unwrap();
+        assert_eq!(
+            service_binpath(&doc, "d", root.path()).unwrap_err().0,
+            "win/tool.cfg: needs an exe line and an argument line"
+        );
         set(&mut inputs, "installers/pwsh/signer", "");
         assert!(render(&inputs).ends_with("no Authenticode signer recorded for a signed installer"));
         fs::write(root.path().join("qemu_ga"), "swapped").unwrap();
@@ -1324,5 +1334,246 @@ mod tests {
     fn setupcomplete_is_byte_identical() {
         let (doc, ..) = fixture();
         assert_eq!(render_setupcomplete_cmd(&doc).unwrap(), "@echo off\r\nrem MiOS-Xbox SetupComplete (rendered by usr/libexec/mios/win/xbox/answer.py; runs as SYSTEM before first logon)\r\necho [SetupComplete] Starting provisioning > COM1 2>nul\r\nif not exist \"%ProgramData%\\MiOS\" mkdir \"%ProgramData%\\MiOS\"\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File \"%SystemRoot%\\Setup\\Scripts\\mios-xbox-setup.ps1\" >> \"%ProgramData%\\MiOS\\setupcomplete.log\" 2>&1\r\necho [SetupComplete] Provisioning complete (exit %ERRORLEVEL%) > COM1 2>nul\r\nexit /b 0\r\n");
+    }
+
+    #[test]
+    fn the_live_stage_does_the_privileged_work_as_system() {
+        let (merged, doc) = live();
+        let case = Case::live_payload();
+        let (script, steps) = setup_stage(&case.good);
+        let at = |name: &str| {
+            let found = steps.iter().position(|step| step.0 == name);
+            found.unwrap_or_else(|| panic!("no step {name}"))
+        };
+        assert_eq!(at("finalize_rid500"), steps.len() - 1);
+        for (first, then) in [
+            ("groups", "finalize_rid500"),
+            ("virtio_win_guest_tools", "virtio_drivers"),
+            ("qemu_ga", "virtio_drivers"),
+            ("spice_vdagent", "virtio_drivers"),
+            ("network_private", "rdp"),
+            ("network_private", "winrm"),
+            ("capability:OpenSSH.Server", "ssh_setup"),
+            ("wallpaper_setup", "service:MiOS-Wallpaper-Service"),
+            ("verify_task", "autologon_persistent"),
+            ("verify_task", "answer_file_cache"),
+        ] {
+            assert!(at(first) < at(then), "{first} before {then}");
+        }
+        for gone in ["rdp_firewall", "looking_glass_host", "task:MiOS-AgentRelay"] {
+            assert!(!steps.iter().any(|step| step.0 == gone), "{gone}");
+        }
+
+        let x = &doc["spec"];
+        let desk = &doc["users"]["desktop"]["name"];
+        let (dest, winrm) = (&x["components"]["dest_dir"], &doc["winrm"]["port"]);
+        let osc = &merged["ports"]["oscontrol"];
+        let verify = x["provision"]["verify_task"].text();
+        let verify = verify.rsplit('\\').next().unwrap();
+        let limited = format!("-UserId '{desk}' -LogonType Interactive -RunLevel Limited");
+        // What each step says, in this order.
+        for (step, says) in [
+            ("finalize_rid500", vec!["S-1-5-32-544", "Disable-LocalUser", "RID 500 is still enabled"]),
+            ("autologon_persistent", vec!["Remove-ItemProperty -Path $wl -Name 'AutoLogonCount'", &format!("-TaskName '{verify}'")]),
+            ("store_hydrate_task", vec!["-Stage Hydrate", &limited]),
+            ("verify_task", vec!["-Stage Verify", "-UserId 'SYSTEM' -LogonType ServiceAccount"]),
+            ("ssh_setup", vec![doc["ssh"]["settings_path"].text(), "-InboxOpenSsh"]),
+            ("capability:OpenSSH.Server", vec!["-Source $Fod -LimitAccess", r"Windows\System32\OpenSSH\sshd.exe"]),
+            ("service:MiOS-FhsSync", vec![&format!(r#"'"{dest}\miosd.exe" fhs-sync --daemon --interval 15 --root C:\'"#), "Start-MiOSService 'MiOS-FhsSync'"]),
+            ("service:MiOS-Wallpaper-Service", vec![&format!(r#""{dest}\mios-wallpaperd.exe""#)]),
+            ("service:miosd", vec![&format!(r#""{dest}\MiOS-Daemon.exe""#)]),
+            ("task:MiOS-OsControl", vec!["mios-oscontrol-server.ps1", &format!("-Port {osc}"), "-LogonType Interactive", &format!("http add urlacl url=http://127.0.0.1:{osc}/")]),
+            ("virtio_win_guest_tools", vec!["virtio-win-gt-x64.msi", "Invoke-MiOSMsi"]),
+            // COM+ registration inside the MSI needs MSDTC.
+            ("qemu_ga", vec!["Start-MiOSDtc", "Invoke-MiOSMsi", "Add-MiOSRetry 'qemu-ga'"]),
+            ("spice_vdagent", vec!["spice-vdagent-x64.msi", "Add-MiOSRetry 'spice-vdagent'", "Start-MiOSService 'spice-agent'"]),
+            ("virtio_drivers", vec!["Get-WindowsDriver -Online", "/add-driver (Join-Path $Drv '*.inf') /subdirs /install"]),
+            ("network_private", vec!["-NetworkCategory 'Private'"]),
+            ("winrm", vec![
+                "    try { Enable-PSRemoting -SkipNetworkProfileCheck -Force | Out-Null }\n    catch {",
+                r"New-Item -Path WSMan:\localhost\Listener -Transport HTTP -Address * -Force",
+                "New-NetFirewallRule -Name 'MiOS-WinRM-HTTP'",
+                "Start-MiOSService 'WinRM'",
+                &format!("Wait-MiOSListen {winrm} 'WinRM'"),
+            ]),
+            ("rdp", vec![
+                "fDenyTSConnections -ne 0",
+                r"WinStations\RDP-Tcp')).PortNumber",
+                "-Enabled True -Profile Any -RemoteAddress @('LocalSubnet', '100.64.0.0/10')",
+                "Start-Service -Name 'TermService'",
+                "Wait-MiOSListen $rdpPort 'Remote Desktop'",
+            ]),
+            ("answer_file_cache", vec![r"Panther\unattend.xml", r"Panther\unattend-original.xml", r"System32\Sysprep\unattend.xml", "throw"]),
+            ("guest_tools_retry", vec![
+                "-Stage Retry",
+                "$t = New-ScheduledTaskTrigger -AtStartup",
+                "$t2 = New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddMinutes(3))",
+                "'MiOS-GuestToolsRetry'",
+                "-Trigger @($t, $t2)",
+            ]),
+        ] {
+            let mut rest = steps[at(step)].2.as_str();
+            for part in says {
+                let found = rest.find(part);
+                rest = &rest[found.unwrap_or_else(|| panic!("{step}: no {part}"))..];
+            }
+        }
+        // One Looking Glass server, only with the shared-memory device.
+        assert_eq!(
+            steps[at("looking_glass_idd")].1,
+            x["drivers"]["looking_glass_idd"]["required_device"].text()
+        );
+        assert_eq!(
+            x["guest_tools"]["looking_glass_host"]["install"],
+            Value::Bool(false)
+        );
+
+        assert_eq!(
+            merged["vm"]["looking_glass"]["serial_log"].text(),
+            "/var/log/libvirt/qemu/{domain}-serial0.log"
+        );
+        let serial = &x["provision"]["serial_port"];
+        for said in [
+            "& $Prov -Stage Verify",
+            "System.IO.Ports.SerialPort",
+            &format!("$MiOSSerialPort = '{serial}'"),
+            "'/l*v'",
+        ] {
+            assert!(script.contains(said), "{said}");
+        }
+        let lower = script.to_lowercase();
+        for gone in [
+            "invoke-webrequest",
+            "invoke-restmethod",
+            "github.com",
+            "releases/latest",
+            "-install -config",
+            "mios-oscontrol-server.exe",
+            r"c:\usr\bin\miosd.exe",
+            "sc.exe create",
+            "virtio-win-guest-tools.exe",
+            "/install', '/quiet'",
+            "registered but not running",
+            "defaultusername is not the desktop account",
+            r"appendalltext('\\.\com1'",
+        ] {
+            assert!(!lower.contains(gone), "{gone}");
+        }
+        // The relay is a program run per request: shipped, never a task.
+        let mut actions = script
+            .lines()
+            .filter(|line| line.contains("New-ScheduledTaskAction"));
+        assert!(!actions.any(|line| line.contains("mios-agent-relay.exe'")));
+        let named = regex::Regex::new(
+            r"Test-Path -LiteralPath '([^']+)'\)\) \{ throw '[^']+ is not in the image'",
+        );
+        let named: Vec<_> = named
+            .unwrap()
+            .captures_iter(&script)
+            .map(|found| super::super::answer::win_rel(&found[1]))
+            .collect();
+        assert!(named.len() > 4);
+        for path in named {
+            assert!(case.good.join(&path).is_file(), "{path} is not staged");
+        }
+    }
+
+    #[test]
+    fn the_stage_behaves_in_powershell() {
+        if !have(&["pwsh"]) {
+            return;
+        }
+        let case = Case::live_payload();
+        let (_, steps) = setup_stage(&case.good);
+        let body = |name: &str| &steps.iter().find(|step| step.0 == name).unwrap().2;
+        let desk = case.doc["users"]["desktop"]["name"].text();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().display();
+        for file in [
+            "win/Panther/unattend.xml",
+            "win/Panther/unattend-original.xml",
+            "win/System32/Sysprep/unattend.xml",
+            // A directory with a file in it is not removed.
+            "stuck/Panther/unattend.xml/child",
+        ] {
+            crate::xbox::testing::put(dir.path(), file, "<unattend/>");
+        }
+        // No such port here: the log must go on without it.
+        let mut script = format!(
+            "$MiOSStage = 'test'\n$MiOSLogFile = '{root}/setup.log'\n$MiOSLogDir = '{root}'\n$MiOSSerialPort = 'COM9'\n$MiOSSerialBaud = 115200\n{PS_LIB}"
+        );
+        script += r#"
+function Get-NetTCPConnection { param($State, $LocalPort, $ErrorAction) if ($LocalPort -eq 4242) { [pscustomobject]@{ LocalPort = 4242 } } }
+Write-MiOSLog 'hello host' | Out-Null
+Invoke-MiOSStep 'boom' { throw 'x' } | Out-Null
+Invoke-MiOSStep 'up' { Wait-MiOSListen 4242 'Up' 4 } | Out-Null
+Invoke-MiOSStep 'down' { Wait-MiOSListen 4343 'Down' 3 } | Out-Null
+Invoke-MiOSStep 'qemu_ga' { try { throw 'msiexec qemu-ga exited 1603 RegisterCom 0x8004E00F' } catch { Add-MiOSRetry 'qemu-ga' 'C:\x.msi' 'abc' 'QEMU-GA'; throw } } | Out-Null
+"#;
+        for tree in ["win", "stuck"] {
+            let cache = body("answer_file_cache");
+            script += &format!("$env:SystemRoot = '{root}/{tree}'\nInvoke-MiOSStep 'cache:{tree}' {{\n{cache}}} | Out-Null\n");
+        }
+        script += "function Get-ItemProperty { param($Path) [pscustomobject]$script:wl }
+function Remove-ItemProperty { param($Path, $Name, $ErrorAction) $script:removed += $Name; $script:wl.Remove($Name) }
+function Get-ScheduledTask { param($TaskPath, $TaskName, $ErrorAction) if ($script:task) { $TaskName } }
+$removed = @()\n";
+        for (name, on, user, more, task) in [
+            // Winlogon as Windows leaves it at SetupComplete, with and without the Verify task.
+            ("deferred", 1, "defaultuser0", "", true),
+            ("no-task", 1, "defaultuser0", "", false),
+            ("off", 0, "defaultuser0", "", true),
+            ("moved", 1, desk, "; AutoLogonCount = '9999999'", true),
+        ] {
+            let step = body("autologon_persistent");
+            script += &format!(
+                "$wl = [ordered]@{{ AutoAdminLogon = '{on}'; DefaultUserName = '{user}'{more} }}; $task = ${task}\n\
+                 Invoke-MiOSStep 'logon:{name}' {{\n{step}}} | Out-Null\n$MiOSState['removed:{name}'] = $removed -join ' '\n"
+            );
+        }
+        let stage = case.good.join("Windows/Setup/Scripts").join(SETUP_SCRIPT);
+        script += &format!(
+            "$bad = $null; [void][Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$bad)\n\
+             $MiOSState['parse'] = \"$bad\"\n$MiOSState['retry'] = $script:MiOSRetry\nSave-MiOSState '{root}/state.json' | Out-Null\n",
+            stage.display()
+        );
+        let file = dir.path().join("t.ps1");
+        fs::write(&file, script).unwrap();
+        let argv = ["pwsh", "-NoProfile", "-NonInteractive", "-File"];
+        let argv = [&argv[..], &[file.to_str().unwrap()]].concat();
+        let done = support::run(&argv, None, None).unwrap();
+        let said = String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned();
+        assert_eq!(done.code, 0, "{said}");
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let state = Value::parse_json(&read("state.json")).unwrap();
+        let state = &state["steps"];
+        for (step, want) in [
+            ("boom", "failed: x"),
+            ("up", "ok"),
+            ("down", "failed: Down is not listening on TCP 4343 after 3 s"),
+            ("qemu_ga", "failed: msiexec qemu-ga exited 1603 RegisterCom 0x8004E00F"),
+            ("cache:win", "ok"),
+            ("logon:deferred", "ok"),
+            ("removed:deferred", ""),
+            ("logon:no-task", "failed: the SYSTEM Verify task that makes AutoLogon persistent after the first sign-in is not registered"),
+            ("logon:off", "failed: Winlogon AutoAdminLogon is not 1 (no AutoLogon is configured)"),
+            ("logon:moved", "ok"),
+            ("removed:moved", "AutoLogonCount"),
+            ("parse", ""),
+        ] {
+            assert_eq!(state[step].text(), want, "{step}");
+        }
+        assert!(state["cache:stuck"].text().starts_with("failed:"));
+        let retry = dict! {"name" => "qemu-ga", "msi" => r"C:\x.msi", "sha256" => "abc", "service" => "QEMU-GA"};
+        assert_eq!(state["retry"], vec![retry].into());
+        for gone in [
+            "Panther/unattend.xml",
+            "Panther/unattend-original.xml",
+            "System32/Sysprep/unattend.xml",
+        ] {
+            assert!(!dir.path().join("win").join(gone).exists(), "{gone}");
+        }
+        let log = read("setup.log");
+        assert!(log.contains("hello host") && log.contains("boom FAILED: x"));
     }
 }

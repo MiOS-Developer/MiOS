@@ -1253,6 +1253,10 @@ mod tests {
         let mut doc = dict! {"users" => users};
         let admin = ("admin".to_owned(), "secret".to_owned());
         assert_eq!(credentials(&doc, None), Ok(admin));
+        let desktop = |row| dict! {"users" => dict! {"desktop" => row}};
+        assert_eq!(credentials(&desktop(user("user")), None).unwrap().0, "user");
+        let why = credentials(&desktop(dict! {"name" => "user"}), None).unwrap_err();
+        assert!(why.0.contains("no SSOT credentials"));
         doc.as_dict_mut().unwrap().insert("in_memory", true);
         let why = credentials(&doc, None).unwrap_err().0;
         assert!(why.contains("one-off") && !why.contains("secret"));

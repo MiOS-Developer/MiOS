@@ -1119,7 +1119,11 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::{base::sha256_bytes, observe::Policy};
+    use crate::xbox::{
+        base::sha256_bytes,
+        observe::Policy,
+        testing::{answer_file, fixture_spec, have, ids, live, put, set, Case, Extra, IMAGE_TOOLS},
+    };
     use std::{collections::BTreeMap, fs};
 
     const SPEC: &str = r#"{"spec": {"drivers": {"deny_display_providers": []}}, "items": [
@@ -1291,5 +1295,234 @@ net user Administrator /active:no
         assert_eq!(run(&["rendered", &spec, "--input", "/"]), 1);
         assert_eq!(run(&["image", &spec, "--wim", "x", "--index", "z"]), 2);
         assert_eq!(run(&["image", &spec, "--wim", "x"]), 2);
+    }
+
+    #[test]
+    fn default_passwords_and_vendor_drivers_are_found_in_every_script() {
+        const PASSWORD: &str = "deny.literal-credential";
+        const DRIVER: &str = "deny.pnputil-nvidia-inf";
+        let lines = [
+            (
+                PASSWORD,
+                r#"schtasks /create /tn "MiOS\Legacy1" /ru user /rp mios /tr x.cmd /sc onlogon /f"#,
+            ),
+            (
+                PASSWORD,
+                r#"schtasks /create /tn "MiOS\Legacy2" /ru user /rp user /tr x.cmd /sc onlogon /f"#,
+            ),
+            (
+                PASSWORD,
+                r#"schtasks /create /tn "MiOS\Legacy3" /ru user /rp password /tr x.cmd /sc onlogon /f"#,
+            ),
+            (PASSWORD, "net user Admin mios /add"),
+            (PASSWORD, "net user Admin user /add"),
+            (PASSWORD, "net user Admin password /add"),
+            (
+                PASSWORD,
+                "$p = ConvertTo-SecureString 'mios' -AsPlainText -Force",
+            ),
+            (
+                PASSWORD,
+                "$p = ConvertTo-SecureString 'user' -AsPlainText -Force",
+            ),
+            (
+                PASSWORD,
+                "$p = ConvertTo-SecureString 'password' -AsPlainText -Force",
+            ),
+            (
+                PASSWORD,
+                r#"Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name DefaultPassword -Value "mios""#,
+            ),
+            (
+                PASSWORD,
+                r#"Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name DefaultPassword -Value "password""#,
+            ),
+            (DRIVER, "pnputil /add-driver nvlddmkm.inf /install"),
+            (DRIVER, "pnputil.exe -a nv_dispi.inf"),
+            (
+                DRIVER,
+                r"pnputil /add-driver C:\Drivers\NVIDIA\nvlddmkm.inf /install",
+            ),
+            (
+                DRIVER,
+                r#"pnputil.exe /add-driver "C:\Program Files\NVIDIA\nvaei.inf" /install"#,
+            ),
+            (DRIVER, "pnputil -a nv_disp.inf"),
+            (DRIVER, "PNPUTIL.EXE /Add-Driver NVLDDMKM.INF /Install"),
+            (DRIVER, "pnputil.exe /add-driver nv4_disp.inf"),
+            (
+                DRIVER,
+                "call pnputil.exe /add-driver nv_desktop.inf /install",
+            ),
+            (DRIVER, "PNPUTIL /ADD-DRIVER NV_DISP.INF"),
+            (
+                DRIVER,
+                r"pnputil.exe /add-driver C:\path\nvlddmkm.inf /install",
+            ),
+            (
+                DRIVER,
+                "echo setup & pnputil /add-driver nvlddmkm.inf /install & echo done",
+            ),
+            ("", "pnputil /add-driver viostor.inf /install"),
+            ("", "pnputil /add-driver netkvm.inf /install"),
+            (
+                "",
+                r"pnputil.exe /add-driver C:\Drivers\VirtIO\viorng.inf /install",
+            ),
+            ("", r#"pnputil.exe -a "C:\Drivers\viomem.inf""#),
+            ("", "pnputil.exe /add-driver qxldod.inf /install"),
+            ("", "pnputil.exe /add-driver virtio.inf"),
+            ("", "echo nvlddmkm.inf mentioned in log"),
+            ("", "pnputil /enum-drivers"),
+        ];
+        let mut doc = fixture_spec();
+        let mut items = crate::xbox::items::items_from_spec(&doc, None).unwrap();
+        items.retain(|item| item["kind"].text() == "user");
+        let gpu = spec_policy(&doc).unwrap();
+        let text = lines.map(|line| line.1).join("\r\n");
+        let scripts = [
+            "Windows/Setup/Scripts/SetupComplete.cmd",
+            "Windows/Setup/Scripts/cred.ps1",
+        ];
+        for password in ["Fixture-Only-Pw-7x!", "mios", "user", "password"] {
+            let own = items[0]["password_sha256"].text() == sha256_bytes(password.as_bytes());
+            assert_eq!(own, password.starts_with("Fixture"));
+            set(&mut doc, "users.desktop.password", password);
+            let dir = tempfile::tempdir().unwrap();
+            put(dir.path(), "autounattend.xml", answer_file(&doc, "", None));
+            for script in scripts {
+                put(dir.path(), script, &text);
+            }
+            let obs = collect_rendered(&[dir.path()]).unwrap();
+            let (_, found) = evaluate(&items, &obs, false, &gpu).unwrap();
+            let at = |source: &str| {
+                let found = found.iter().filter(|f| f.source.starts_with(source));
+                found.map(|f| f.id.as_str()).collect::<Vec<_>>()
+            };
+            let weak = ["deny.known-default-password", PASSWORD];
+            for id in weak {
+                assert_eq!(at("autounattend.xml").contains(&id), !own, "{password}");
+            }
+            for script in scripts {
+                for (n, (want, line)) in lines.iter().enumerate() {
+                    let found = found
+                        .iter()
+                        .filter(|f| f.source == format!("{script}:{}", n + 1));
+                    let found: Vec<_> = found.map(|f| f.id.as_str()).collect();
+                    match *want {
+                        "" => assert!(found.is_empty(), "{line}: {found:?}"),
+                        want => assert!(found.contains(&want), "{line}: {found:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_machine_value_must_be_set_as_the_spec_says() {
+        let rows = [
+            (
+                r"ControlSet001\Control\TimeZoneInformation",
+                "RealTimeIsUniversal",
+            ),
+            (
+                r"ControlSet001\Control\BitLocker",
+                "PreventDeviceEncryption",
+            ),
+        ];
+        let items = rows.map(|(path, name)| dict! {"id" => name, "kind" => "reg", "scope" => "system", "path" => path, "name" => name, "type" => "dword", "value" => 1});
+        let gpu = spec_policy(&fixture_spec()).unwrap();
+        for (set_to, status, finding) in [
+            (Some(1), "pass", None),
+            (Some(0), "fail", Some("off-spec")),
+            (None, "fail", Some("missing")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let add = |(path, name)| {
+                set_to.map_or(String::new(), |value| {
+                    format!(
+                        "reg add \"HKLM\\SYSTEM\\{path}\" /v {name} /t REG_DWORD /d {value} /f\r\n"
+                    )
+                })
+            };
+            put(dir.path(), "SetupComplete.cmd", rows.map(add).concat());
+            let obs = collect_rendered(&[dir.path()]).unwrap();
+            let (results, found) = evaluate(&items, &obs, false, &gpu).unwrap();
+            let want = rows
+                .iter()
+                .filter_map(|row| Some(format!("{}:{}", finding?, row.1)));
+            assert_eq!(ids(&found), want.collect::<Vec<_>>());
+            assert!(results.iter().all(|row| row["status"].text() == status));
+        }
+    }
+
+    #[test]
+    fn privileged_work_of_the_standard_user_is_refused() {
+        let command = "<FirstLogonCommands><SynchronousCommand><CommandLine>powershell.exe -File \"C:\\Windows\\Setup\\Scripts\\mios-xbox-firstlogon.ps1\"</CommandLine><Order>1</Order></SynchronousCommand></FirstLogonCommands><AutoLogon>";
+        let stage = STAGE.replace(
+            "net user Administrator /active:no",
+            "Start-Service -Name 'sshd' -EA 0",
+        );
+        let dir = bundle(&ANSWER.replace("<AutoLogon>", command), &stage);
+        put(
+            dir.path(),
+            "in/Windows/Setup/Scripts/mios-xbox-firstlogon.ps1",
+            "Invoke-MiOSStep 'finalize_rid500' {\n    Get-LocalUser | Where-Object { $_.SID.Value -like '*-500' } | Disable-LocalUser\n}\n",
+        );
+        let (code, report) = gate(dir.path());
+        let found = report["findings"].rows().iter();
+        let found: Vec<_> = found.map(|f| f["id"].text()).collect();
+        assert_eq!(code, 1);
+        assert_eq!(
+            found,
+            [
+                "deny.false-ok-step",
+                "users.rid500-not-system",
+                "users.firstlogon-standard-user"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_image_must_hold_the_capability_and_the_first_boot_command() {
+        let doc = live().1;
+        let mut items = crate::xbox::items::items_from_spec(&doc, None).unwrap();
+        let wanted = ["capabilities.OpenSSH.Server", "reg.settings.ssh.start"];
+        items.retain(|item| wanted.contains(&item["id"].text()));
+        assert_eq!(items.len(), 2);
+        let gpu = spec_policy(&doc).unwrap();
+        let judge = |baked: bool, command: &str| {
+            let mut obs = Observations::default();
+            let service = r"HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Services\sshd";
+            let exe = "Windows/System32/OpenSSH/sshd.exe";
+            obs.add_reg(service, "Start", "dword", 2.into(), "SYSTEM:1");
+            if baked {
+                obs.files.push((exe.to_lowercase(), "/dev/null".into()));
+                let path = format!("C:/{exe}").replace('/', r"\");
+                obs.add_reg(service, "ImagePath", "expand_sz", path.into(), "SYSTEM:2");
+            }
+            let setup = r"HKEY_LOCAL_MACHINE\SYSTEM\Setup";
+            obs.add_reg(setup, "CmdLine", "sz", command.into(), "SYSTEM:3");
+            let (_, found) = evaluate(&items, &obs, true, &gpu).unwrap();
+            ids(&found).join(" ")
+        };
+        assert_eq!(judge(true, r"oobe\windeploy.exe"), "");
+        assert_eq!(
+            judge(false, r"oobe\windeploy.exe"),
+            "off-spec:reg.settings.ssh.start.orphan-service missing:capabilities.OpenSSH.Server.offline"
+        );
+        let hook = r"cmd.exe /c C:\Windows\Setup\Scripts\SetupComplete.cmd";
+        assert_eq!(judge(true, hook), "deny.setup-cmdline-hook");
+
+        // The gate reads that key from a real image, although no item names it.
+        if !have(IMAGE_TOOLS) {
+            return;
+        }
+        let case = Case::new(fixture_spec());
+        let hooked = dict! {"id" => "hook", "kind" => "reg", "scope" => "system", "path" => "Setup", "name" => "CmdLine", "type" => "sz", "value" => hook};
+        let items = [&case.items[..], &[hooked]].concat();
+        let (_, found) = case.image(&items, Extra::default());
+        let mut found = found.iter().filter(|f| f.source.starts_with("SYSTEM:"));
+        assert!(found.any(|f| f.id == "deny.setup-cmdline-hook"));
     }
 }

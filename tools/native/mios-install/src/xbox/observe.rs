@@ -1004,6 +1004,38 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_step_may_not_silence_a_change() {
+        let stage = "Windows/Setup/Scripts/mios-xbox-setup.ps1";
+        let silent = |line: &str, source: &str| {
+            let mut obs = Observations::default();
+            parse_script(line, source, &mut obs);
+            let mut ids = obs.findings.iter().map(|f| f.id.as_str());
+            ids.any(|id| id == "deny.false-ok-step")
+        };
+        for (line, bad) in [
+            ("Set-Service -Name sshd -StartupType Automatic -ErrorAction SilentlyContinue", true),
+            ("Start-Service -Name sshd -ErrorAction SilentlyContinue", true),
+            ("Restart-Service -Name sshd -ErrorAction SilentlyContinue", true),
+            ("Enable-NetFirewallRule -Name 'RemoteDesktop-UserMode-In-TCP' -ErrorAction SilentlyContinue", true),
+            ("Set-NetFirewallRule -Name 'MiOS-RDP' -Enabled True -EA 0", true),
+            ("Start-Service -Name qemu-ga -ErrorAction Ignore", true),
+            ("Start-Service -Name looking-glass-host -EA 0", true),
+            ("New-Service -Name 'MiOS' -BinaryPathName 'x.exe' -ErrorAction SilentlyContinue", true),
+            // Probes, cleanups and logged failures.
+            ("Get-NetFirewallRule -Name 'WINRM-HTTP-In-TCP*' -ErrorAction SilentlyContinue | Disable-NetFirewallRule", false),
+            ("Remove-NetFirewallRule -Name 'MiOS-WinRM-HTTP' -ErrorAction SilentlyContinue", false),
+            ("if (-not (Get-LocalGroupMember -SID 'S-1-5-32-545' -Member 'u' -ErrorAction SilentlyContinue)) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member 'u' }", false),
+            ("try { Start-Service -Name 'MSDTC' } catch { Write-MiOSLog 'x' }", false),
+            ("Set-Service -Name 'x' -StartupType Automatic -ErrorAction Stop", false),
+        ] {
+            assert_eq!(silent(line, stage), bad, "{line}");
+        }
+        let line = "Start-Service -Name sshd -EA 0";
+        assert!(!silent(line, "Program Files/MiOS/Set-MiOSWallpaper.ps1"));
+        assert!(silent(line, &format!("install.wim:/{stage}")));
+    }
+
+    #[test]
     fn reg_text_yields_typed_values() {
         let text = "[HKEY_LOCAL_MACHINE\\MiOS_SYS\\ControlSet001\\X]\r\n\"q\\\\\"=\"a\\\"b\"\r\n@=hex(7):41,00,\\\r\n  00,00,42,00\r\n\"gone\"=-\r\n[-HKEY_CURRENT_USER\\Z]\r\n\"n\"=dword:1\r\n[HKEY_CURRENT_USER\\Z]\r\n\"n\"=hex(b):ff,ff,ff,ff,ff,ff,ff,ff\r\n\"d\"=dword:0x0000001f\r\n";
         let mut obs = Observations::default();

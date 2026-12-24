@@ -927,7 +927,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::testing::{at_mut, put, put_zip, repo};
+    use crate::xbox::testing::{at_mut, live, put, put_zip, repo, Case};
     use tempfile::{tempdir, TempDir};
 
     fn save(dir: &TempDir, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
@@ -1064,6 +1064,11 @@ mod tests {
         assert_eq!(
             why(stage_extras(&doc, &dirs("gone"), out.path(), root)),
             "build input fod_dir: the capability FOD set is not fetched/verified (inputs.json)"
+        );
+        let undriven = dict! {"fod_dir" => root.join("fod").to_str().unwrap()};
+        assert_eq!(
+            why(stage_extras(&doc, &undriven, out.path(), root)),
+            "build input drivers_dir: the verified virtio driver tree is not staged (inputs.json)"
         );
         fs::write(&exe, "swapped").unwrap();
         assert!(why(stage_components(x, out.path(), root, &native))
@@ -1244,6 +1249,87 @@ mod tests {
         assert_eq!(
             parse(&args("--spec --out")).unwrap_err(),
             "argument --spec: expected one argument"
+        );
+    }
+
+    #[test]
+    fn the_live_payload_holds_what_setup_reads() {
+        let (merged, doc) = live();
+        let case = Case::live_payload();
+        let x = &doc["spec"];
+        let dest = win_rel(x["components"]["dest_dir"].text());
+        let read = |rel: &str| fs::read_to_string(case.good.join(rel)).unwrap();
+        let json = |rel: &str| Value::parse_json(&read(rel)).unwrap();
+
+        // The zone Setup applies is the one the image build bakes; it reads it from the guest spec.
+        let zone = doc["region"]["timezone"].text();
+        let answer = read("autounattend.xml");
+        assert!(!answer.contains("FirstLogonCommands"));
+        assert!(answer.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
+        let zones: Vec<_> = answer.split("<TimeZone>").skip(1).collect();
+        assert!(zones.len() == 1 && zones[0].starts_with(&format!("{zone}</TimeZone>")));
+        let guest = json(&format!("{STATE_DIR}/xbox-spec.json"));
+        assert_eq!(guest["region"]["timezone"].text(), zone);
+
+        let scripts = fs::read_dir(case.good.join("Windows/Setup/Scripts")).unwrap();
+        let mut scripts: Vec<_> = scripts.map(|e| e.unwrap().file_name()).collect();
+        scripts.sort();
+        assert_eq!(scripts, ["SetupComplete.cmd", SETUP_SCRIPT]);
+        let hook = read("Windows/Setup/Scripts/SetupComplete.cmd");
+        assert!(hook.contains(SETUP_SCRIPT) && hook.contains("> COM1 2>nul"));
+
+        let ssh = |key: &str| win_rel(doc["ssh"][key].text());
+        let settings =
+            dict! {"port" => &merged["ports"]["ssh"], "windows" => &merged["ssh"]["windows"]};
+        assert_eq!(json(&ssh("settings_path")), settings);
+        let key = &merged["auth"]["existing_ssh_key"];
+        assert_eq!(read(&ssh("authorized_keys_path")), format!("{key}\n"));
+
+        // The relay is run per request: shipped, but no task.
+        let ship = x["components"]["ship"].rows().iter();
+        let relay = ship
+            .clone()
+            .find(|c| c["name"].text() == "mios-agent-relay");
+        assert_eq!(relay.unwrap()["invocation"].text(), "per-request");
+        assert!(x["tasks"].get("MiOS-AgentRelay").is_none());
+
+        let virtio = &x["drivers"]["virtio_win"];
+        let mut files = vec![
+            "mios-agent-relay.exe".to_owned(),
+            "fod/OpenSSH-Server-Package~31bf3856ad364e35~amd64~~.cab".into(),
+            format!("fod/{}", x["features"]["fod_metadata"]),
+            "installers/virtio-win-gt-x64.msi".into(),
+            "installers/spice-vdagent-x64.msi".into(),
+        ];
+        files.extend(virtio["inf"].rows().iter().map(|inf| {
+            let (os, arch) = (&virtio["os_dir"], &virtio["arch"]);
+            format!("drivers/{inf}/{os}/{arch}/{inf}.inf")
+        }));
+        let summary = json(&format!("{STATE_DIR}/payload.json"));
+        let rows = summary["components"].rows().iter();
+        let rows = rows.chain(
+            summary["installers"]
+                .as_dict()
+                .unwrap()
+                .items()
+                .map(|row| &row.1),
+        );
+        let staged: Vec<_> = rows.map(|row| row["path"].text()).collect();
+        for file in files {
+            let path = format!("{dest}/{file}");
+            assert!(staged.contains(&&*path), "{path} is not in the summary");
+            assert!(case.good.join(&path).is_file(), "{path}");
+        }
+
+        let bytes = |path: PathBuf| fs::read(path).unwrap();
+        let shipped = |name: &str| bytes(case.good.join(&dest).join(name));
+        assert_eq!(shipped("MiOS-Daemon.exe"), shipped("MiosServiceTool.exe"));
+        let config = read(&format!("{dest}/MiOS-Daemon.cfg"));
+        let wanted = format!("{}\\miosd.exe\r\ndaemon ", x["components"]["dest_dir"]);
+        assert!(config.starts_with(&wanted), "{config}");
+        assert_eq!(
+            bytes(case.good.join("Windows/Web/MiOS/living-wallpaper.html")),
+            bytes(repo().join("usr/share/mios/branding/living-wallpaper.html"))
         );
     }
 }
