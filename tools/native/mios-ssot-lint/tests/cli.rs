@@ -6,12 +6,21 @@ use std::{fs, path::Path, process::Command};
 
 #[test]
 fn cli_snapshots() {
-    trycmd::TestCases::new()
-        .register_bin(
-            "mios-ssot-lint",
-            std::path::Path::new(env!("CARGO_BIN_EXE_mios-ssot-lint")),
-        )
-        .case("tests/cmd/*.toml");
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cases = trycmd::TestCases::new();
+    cases.register_bin(
+        "mios-ssot-lint",
+        std::path::Path::new(env!("CARGO_BIN_EXE_mios-ssot-lint")),
+    );
+    for (name, code) in [("pass", 0), ("orphan", 1), ("empty", 0), ("nofiles", 2)] {
+        let case = format!("tests/cmd/{name}.toml");
+        let golden = std::fs::read_to_string(here.join(&case)).unwrap();
+        assert!(
+            golden.contains(&format!("status.code = {code}\n")),
+            "{case} is not exit {code}"
+        );
+        cases.case(case);
+    }
 }
 
 const BIN: &str = env!("CARGO_BIN_EXE_mios-ssot-lint");

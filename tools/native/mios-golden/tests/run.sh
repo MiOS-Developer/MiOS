@@ -15,10 +15,15 @@ mkdir -p "$HOME"
 case "$target" in
   oscap-gate)       exec python3 "$root/usr/libexec/mios/mios-oscap-gate" "$@" ;;
   clevis-luks-gen)  exec bash "$root/usr/libexec/mios/mios-clevis-luks-gen" "$@" ;;
-  enroll-mok)       # stubs for mokutil/openssl first on PATH; log dir inside scratch
-    export PATH="$here/data/stubs:$PATH" MIOS_MOK_LOG_DIR="$scratch/log"
+  enroll-mok)       # stubs for mokutil/openssl and this checkout's mios-mok first on PATH; log dir inside scratch
+    miosd="${MIOS_MIOSD_BIN:-$root/src/mios-rs/target/debug/miosd}"
+    [ -x "$miosd" ] || miosd=/usr/bin/miosd
+    [ -x "$miosd" ] || { echo "run.sh: miosd not found (set MIOS_MIOSD_BIN)" >&2; exit 99; }
+    mkdir "$scratch/bin"
+    ln -s "$miosd" "$scratch/bin/mios-mok"
+    export PATH="$here/data/stubs:$scratch/bin:$PATH" MIOS_ROOT="$root" MIOS_MOK_LOG_DIR="$scratch/log"
     export MIOS_GOLDEN_CASE="${1:?case}"; shift
-    exec bash "$root/automation/enroll-mok.sh" --key mok.der "$@" ;;
+    exec bash "$root/automation/enroll-mok.sh" "$@" --key mok.der ;;
   cosign-policy)    # read-only check of the checkout's committed policy against its SSOT
     gen="${MIOS_GEN_BIN:-/usr/libexec/mios/mios-gen}"
     [ -x "$gen" ] || { echo "run.sh: mios-gen not found (set MIOS_GEN_BIN)" >&2; exit 99; }
