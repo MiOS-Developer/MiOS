@@ -96,7 +96,7 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
     env = {key: value for key, value in os.environ.items()
            if key in {"HOME", "PATH", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "LANG", "LC_ALL"}}
     if storage_config:
-        validate_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["validate_storage_config"]
+        validate_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["prepare_storage_config"]
         storage_config=validate_storage(storage_config)
         env["CONTAINERS_STORAGE_CONF"] = str(storage_config)
     def pod(*args, **kwargs):

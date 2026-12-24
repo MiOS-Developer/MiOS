@@ -143,6 +143,34 @@ but Qt still could not initialize its platform and the app exited. Native
 broker changes have not yet been compiled. This is a failed GUI proof, not
 normal graphical admission.
 
+### Cold graphical session storage setup
+
+The relocated, persistent XFS graph and its immutable image remain unchanged
+across logout/reboot. Its deterministic private `runroot` in `/run/user/1000`
+is session tmpfs and must be initialized again after the previous session is
+removed. An explicitly requested apply-only sidecar build or already-admitted
+launcher/canary revalidates the configured storage, graph mount and existing
+SELinux identity first, and initializes only that exact owner-private 0700
+child. It does not create the graph, copy the image, change labels, or use a
+fallback store. Existing wrong-owner, symlink, permissive or separately
+mounted children fail closed rather than being repaired.
+
+For an early read-only dock catalog immediately after login, first run the
+standalone setup as the graphical operator, using the exact configured relocated
+storage path:
+
+```sh
+python3 tools/mios-agent-apps-storage-plan.py --initialize-runtime /srv/VAULT-0/.mios-agent-apps-store-1000/storage.conf
+# Equivalent native command once the native broker has been built and installed:
+miosd agent-apps init-runtime --storage-config /srv/VAULT-0/.mios-agent-apps-store-1000/storage.conf
+```
+
+This setup is explicit; no new boot autostart is introduced for the optional
+sidecar. Dock catalog validation stays read-only, including when the child is
+missing, and fails closed until setup completes. Image identity and member
+receipts must still pass their existing checks after re-entry. This does not
+admit ordinary graphical launch or prove the secondary-client transport.
+
 ### Multi-client broker admission
 
 A single preconnected libwayland descriptor does not support multiple

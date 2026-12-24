@@ -17,6 +17,11 @@ pub enum AgentAppsCommand {
         #[arg(long, default_value_t = std::env::consts::ARCH.to_string())]
         arch: String,
     },
+    /// Explicitly initialize only the configured owner-private session runroot.
+    InitRuntime {
+        #[arg(long)]
+        storage_config: PathBuf,
+    },
     /// Read-only dock projection for an exact locally built private image.
     DockCatalog {
         #[arg(long, default_value = "/")]
@@ -339,6 +344,9 @@ pub fn run(action: AgentAppsCommand) -> Result<(), String> {
             let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
                 .map_err(|e| e.to_string())?;
             catalog(&cfg, &select, &arch)?
+        }
+        AgentAppsCommand::InitRuntime { storage_config } => {
+            broker::initialize_runtime(&storage_config)?
         }
         AgentAppsCommand::DockCatalog {
             root,

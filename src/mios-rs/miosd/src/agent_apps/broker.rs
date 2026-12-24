@@ -7,7 +7,7 @@ use std::env;
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Read;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{
     symlink, DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
 };
@@ -69,13 +69,13 @@ fn actual_socket(runtime: &Path, name: &str) -> Result<(PathBuf, String), String
 }
 fn private_directory(path: &Path) -> Result<PathBuf, String> {
     let p = path.canonicalize().map_err(err)?;
-    let st = fs::metadata(&p).map_err(err)?;
-    if !st.is_dir() || st.uid() != OWNER || (st.mode() & 0o077) != 0 {
+    let st = fs::symlink_metadata(path).map_err(err)?;
+    if p != path || !st.is_dir() || st.uid() != OWNER || (st.mode() & 0o077) != 0 {
         return Err("not an operator-owned private directory".into());
     }
     Ok(p)
 }
-fn storage_path(p: &Path) -> Result<PathBuf, String> {
+fn storage_path(p: &Path, initialize: bool) -> Result<PathBuf, String> {
     let canonical = p.canonicalize().map_err(err)?;
     let st = fs::symlink_metadata(p).map_err(err)?;
     if !st.is_file() || st.uid() != OWNER || st.mode() & 0o022 != 0 || canonical != p {
@@ -85,15 +85,21 @@ fn storage_path(p: &Path) -> Result<PathBuf, String> {
     let cfg: Value = toml::from_str(&fs::read_to_string(&canonical).map_err(err)?).map_err(err)?;
     let storage = field(&cfg, "storage")?;
     let graph = private_directory(Path::new(string(storage, "graphroot")?))?;
-    let runroot = private_directory(Path::new(string(storage, "runroot")?))?;
+    let runroot = PathBuf::from(string(storage, "runroot")?);
     if !graph.starts_with(&dir) {
         return Err("graphroot is outside own private store".into());
     }
     if !runroot.starts_with(&dir) {
+        if initialize && (owner() != OWNER || unsafe { libc::getuid() } != OWNER) {
+            return Err("runtime setup requires MiOS operator UID1000".into());
+        }
         if string(storage, "driver")? != "overlay" {
             return Err("split store requires overlay".into());
         }
-        verify_split_storage(&dir, &graph, &runroot)?;
+        verify_split_storage(&dir, &graph, &runroot, initialize)?;
+    } else {
+        // Never recreate legacy contained stores or their persistent directories.
+        private_directory(&runroot)?;
     }
     Ok(canonical)
 }
@@ -129,6 +135,14 @@ fn mounted(path: &Path) -> Result<Json, String> {
         .cloned()
         .ok_or("missing storage mount".into())
 }
+fn exact_runtime_mount(runtime: &Path, mount: &Json) -> bool {
+    mount["target"].as_str() == runtime.to_str()
+        && mount["fstype"] == "tmpfs"
+        && mount["options"]
+            .as_str()
+            .is_some_and(|s| s.split(',').any(|x| x == "rw"))
+}
+
 fn split_layout(
     parent: &Path,
     graph: &Path,
@@ -156,27 +170,109 @@ fn split_layout(
             .as_str()
             .is_some_and(|s| s.split(',').any(|x| x == "rw"))
         || !xfs.contains("ftype=1")
-        || runtime_mount["fstype"] != "tmpfs"
+        || !exact_runtime_mount(Path::new("/run/user/1000"), runtime_mount)
     {
         return Err("split store is not exact local XFS + private tmpfs runroot".into());
     }
     Ok(())
 }
-fn verify_split_storage(parent: &Path, graph: &Path, runroot: &Path) -> Result<(), String> {
+fn verify_runtime_child(runtime: &Path, runroot: &Path, initialize: bool) -> Result<(), String> {
+    if runroot.parent() != Some(runtime) {
+        return Err("runtime child is outside operator session".into());
+    }
+    let initial = fs::symlink_metadata(runtime).map_err(err)?;
+    if private_directory(runtime)? != runtime
+        || initial.mode() & 0o7777 != 0o700
+        || !exact_runtime_mount(runtime, &mounted(runtime)?)
+    {
+        return Err("operator runtime is not exact writable private session tmpfs".into());
+    }
+    let parent = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(runtime)
+        .map_err(err)?;
+    let actual = parent.metadata().map_err(err)?;
+    if (initial.dev(), initial.ino()) != (actual.dev(), actual.ino())
+        || actual.uid() != OWNER
+        || actual.mode() & 0o7777 != 0o700
+    {
+        return Err("operator runtime identity changed".into());
+    }
+    let name = CString::new(
+        runroot
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid runroot name")?,
+    )
+    .map_err(err)?;
+    if initialize {
+        // Only the exact deterministic child has already passed the split-layout
+        // and persistent graph gates. Never create parents or modify existing modes.
+        let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) };
+        if rc != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(err(error));
+            }
+        }
+    }
+    let raw = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Err("private session runroot is absent; initialize the configured runtime before dock inspection".into());
+        }
+        return Err(err(error));
+    }
+    let child = unsafe { fs::File::from_raw_fd(raw) };
+    let st = child.metadata().map_err(err)?;
+    let by_path = fs::symlink_metadata(runroot).map_err(err)?;
+    if private_directory(runroot)? != runroot
+        || !st.is_dir()
+        || st.uid() != OWNER
+        || st.mode() & 0o7777 != 0o700
+        || st.dev() != actual.dev()
+        || (st.dev(), st.ino()) != (by_path.dev(), by_path.ino())
+        || !exact_runtime_mount(runtime, &mounted(runroot)?)
+    {
+        return Err("runtime child is not exact owner-private session directory".into());
+    }
+    Ok(())
+}
+
+fn verify_split_storage(
+    parent: &Path,
+    graph: &Path,
+    runroot: &Path,
+    initialize: bool,
+) -> Result<(), String> {
     let base = parent
         .parent()
         .and_then(Path::to_str)
         .ok_or("missing mounted XFS base")?;
+    let runtime = Path::new("/run/user/1000");
+    if env::var_os("XDG_RUNTIME_DIR").as_deref() != Some(runtime.as_os_str())
+        || private_directory(runtime)? != runtime
+    {
+        return Err("canonical operator graphical session runtime required".into());
+    }
     split_layout(
         parent,
         graph,
         runroot,
         &mounted(graph)?,
-        &mounted(runroot)?,
+        &mounted(runtime)?,
         &checked_output("/usr/bin/xfs_info", &[base])?,
     )?;
-    // Require the normal graphroot SELinux equivalence rather than changing
-    // the policy, broadening access or disabling labels.
+    // Require the normal graphroot SELinux equivalence before touching the
+    // tmpfs child, rather than changing policy, access or labels.
     let home =
         PathBuf::from(env::var("HOME").map_err(err)?).join(".local/share/containers/storage");
     let home = home.to_str().ok_or("invalid default storage")?;
@@ -187,13 +283,23 @@ fn verify_split_storage(parent: &Path, graph: &Path, runroot: &Path) -> Result<(
         .trim()
         .split(':')
         .nth(2)
+        .filter(|t| !t.is_empty())
         .ok_or("missing default graph SELinux type")?;
     if actual.trim().split(':').nth(2) != Some(typ) {
         return Err("missing normal rootless graph SELinux equivalence".into());
     }
     checked_output("/usr/bin/matchpathcon", &["-V", graph])?;
-    Ok(())
+    verify_runtime_child(runtime, runroot, initialize)
 }
+
+pub(super) fn initialize_runtime(storage: &Path) -> Result<Json, String> {
+    if owner() != OWNER || unsafe { libc::getuid() } != OWNER {
+        return Err("runtime setup requires MiOS operator UID1000".into());
+    }
+    let storage = storage_path(storage, true)?;
+    Ok(serde_json::json!({"storage_config":storage,"activation":false,"copy_started":false}))
+}
+
 fn non_chroot_rules(v: &Json) -> Result<(Json, Vec<Json>), String> {
     let mut header = v.as_object().ok_or("invalid seccomp profile")?.clone();
     let rules = header
@@ -463,7 +569,7 @@ pub(super) fn dock_metadata(storage: &Path, image: &str) -> Result<Json, String>
     if runtime != Path::new("/run/user/1000") || private_directory(&runtime)? != runtime {
         return Err("invalid operator runtime".into());
     }
-    let storage = storage_path(storage)?;
+    let storage = storage_path(storage, false)?;
     image_metadata(&runtime, &storage, image)
 }
 
@@ -626,7 +732,9 @@ pub(super) fn canary(
     }
     let display = env::var("WAYLAND_DISPLAY").map_err(err)?;
     let (socket, identity) = actual_socket(&runtime, &display)?;
-    let storage = storage_path(storage)?;
+    // The user-requested outer canary may initialize the session child. A
+    // nested child must only read the directory initialized by its real parent.
+    let storage = storage_path(storage, nested.is_none())?;
     let (theme, size, theme_source) = cursor_theme(cfg)?;
     let profile = profile.map(seccomp_file).transpose()?;
     if nested.is_none() {
@@ -857,7 +965,7 @@ mod tests {
         let run = Path::new("/run/user/1000")
             .join(format!("mios-agent-apps-store-1000-{}", &digest[..16]));
         let mount = serde_json::json!({"source":"/dev/md127","target":"/srv/VAULT-0","fstype":"xfs","options":"rw,nosuid,nodev"});
-        let runtime = serde_json::json!({"fstype":"tmpfs"});
+        let runtime = serde_json::json!({"target":"/run/user/1000","fstype":"tmpfs","options":"rw,nosuid,nodev"});
         assert!(split_layout(parent, &graph, &run, &mount, &runtime, "ftype=1").is_ok());
         assert!(split_layout(
             parent,
@@ -872,6 +980,12 @@ mod tests {
         let mut wrong = mount.clone();
         wrong["fstype"] = serde_json::json!("cifs");
         assert!(split_layout(parent, &graph, &run, &wrong, &runtime, "ftype=1").is_err());
+        let mut wrong_runtime = runtime.clone();
+        wrong_runtime["target"] = serde_json::json!("/run");
+        assert!(split_layout(parent, &graph, &run, &mount, &wrong_runtime, "ftype=1").is_err());
+        wrong_runtime = runtime.clone();
+        wrong_runtime["options"] = serde_json::json!("ro");
+        assert!(split_layout(parent, &graph, &run, &mount, &wrong_runtime, "ftype=1").is_err());
     }
 
     #[test]
