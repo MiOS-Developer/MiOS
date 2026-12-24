@@ -441,6 +441,9 @@ print(t.compile_template(sys.argv[1]).render('close_window', args))";
             hyprland(bin, &[app.window("Notes", "")]);
             close(bin, "Notes").ok()?;
             assert_eq!(fs::read_to_string(&sent)?, "window-close 7\n");
+            // Nor when the helper cannot answer.
+            stand_in(bin, "mios-pc-control", "#!/bin/sh\nexit 1\n");
+            close(bin, "Notes").refused("no window title matches")?;
             assert!(app.alive(), "graceful killed");
             Ok(())
         },
@@ -479,6 +482,9 @@ print(t.compile_template(sys.argv[1]).render('close_window', args))";
         assert!(!killed.exists());
         close("Notes --mode force").ok()?;
         assert_eq!(fs::read_to_string(&killed)?, "kill org.example.Notes\n");
+        let failing = flatpak.replace("echo \"$@\"", "exit 1; echo");
+        stand_in(bin, "flatpak", &failing);
+        close("Notes --mode force").refused("flatpak kill org.example.Notes failed")?;
         // The executor itself runs on Windows only.
         has(
             text("usr/share/mios/windows/mios-oscontrol-server.ps1"),

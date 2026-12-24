@@ -271,8 +271,8 @@ if [ -n "$_OSC_EP" ]; then
             fi
             # flatpak kill ends the app: force only. Graceful asks the window (WM_CLOSE), so the app can save.
             if [ -n "$_fp_id" ] && [ "$_close_mode" = "force" ]; then
-                _fp kill "$_fp_id" >/dev/null 2>&1; _rc=$?
-                echo "{\"ok\": true, \"op\": \"close\", \"method\": \"flatpak-kill\", \"app\": \"$_fp_id\", \"rc\": $_rc}"
+                _fp kill "$_fp_id" >/dev/null 2>&1 || { echo "mios-window: flatpak kill $_fp_id failed" >&2; exit 1; }
+                echo "{\"ok\": true, \"op\": \"close\", \"method\": \"flatpak-kill\", \"app\": \"$_fp_id\", \"rc\": 0}"
                 exit 0
             fi
             if [ "$_close_mode" = "force" ]; then
