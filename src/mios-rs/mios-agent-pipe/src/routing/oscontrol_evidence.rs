@@ -6,7 +6,8 @@ use crate::{
     py,
 };
 use futures_util::future::BoxFuture;
-use mios_runtime::shared::mios_oscontrol_client as client;
+use mios_runtime::{shared::mios_oscontrol_client as client, support::Json};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
@@ -206,7 +207,8 @@ pub(super) async fn interop_request(
     timeout_s: f64,
     required: Option<&'static str>,
 ) -> Result<Value, String> {
-    let body = body.map(py::json);
+    let body = body.map(Json::deserialize).transpose();
+    let body = body.map_err(|e| e.to_string())?;
     let timeout = Duration::from_secs_f64(timeout_s);
     let call = move || client::request_json(&url, method, body.as_ref(), timeout, required);
     let reply = tokio::task::spawn_blocking(call).await;

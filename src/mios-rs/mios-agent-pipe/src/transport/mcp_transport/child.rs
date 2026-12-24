@@ -29,8 +29,17 @@ impl Launch {
                 .iter()
                 .map(|arg| arg.as_str().map(str::to_owned))
                 .collect(),
+            // What Python's `list` makes of a text or an object where the list should be.
+            Value::String(text) => Some(text.chars().map(String::from).collect()),
+            Value::Object(rows) => Some(rows.keys().cloned().collect()),
             other => (!py::truthy(other)).then(Vec::new),
         };
+        if env
+            .as_object()
+            .is_some_and(|env| env.keys().any(|name| name.contains('=')))
+        {
+            return Err(RpcError::fatal("illegal environment variable name"));
+        }
         let mut env_of_child = sandbox::sanitize_child_env(app.env());
         env_of_child.extend(mcp_render_headers(app, env));
         // A server cannot do without these.
@@ -128,8 +137,10 @@ impl Session {
             command.current_dir(cwd);
         }
         let mut process = command.spawn().map_err(|why| {
-            let missing = cwd.filter(|cwd| !Path::new(cwd).is_dir());
-            let what = py::repr_str(missing.unwrap_or(&launch.command));
+            // "/." asks whether it can be entered, not only whether it is there.
+            let closed =
+                |cwd: &&str| cwd.is_empty() || std::fs::metadata(format!("{cwd}/.")).is_err();
+            let what = py::repr_str(cwd.filter(closed).unwrap_or(&launch.command));
             RpcError::fatal(format!("{}: {what}", os_error(&why)))
         })?;
         let group = Group(process.id().and_then(|id| i32::try_from(id).ok()));

@@ -707,11 +707,12 @@ async fn skills_show(State(app): Here, Query(query): Params) -> Response {
     }
 }
 
-/// Work with effects and a record of its own: it finishes even when the client leaves, which drops the handler.
+/// Work with effects and a record of its own: it finishes even when the client leaves, which drops the handler, but
+/// not when the client's permission ends.
 async fn to_the_end<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Option<T> {
-    ctx::spawn(work).await.ok()
+    ctx::spawn_held(work).await.ok().flatten()
 }
 
 async fn skills_run(State(app): Here, body: Bytes) -> Response {
