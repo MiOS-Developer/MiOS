@@ -86,14 +86,22 @@ impl Check for SBOMMetadataCheck {
                     continue;
                 }
                 let body = read(&ctx.root, &path)?;
+                let title = if name == "bound-images.tsv" {
+                    "image"
+                } else {
+                    "name"
+                };
                 for (line, row) in body
                     .lines()
                     .enumerate()
-                    .skip(1)
                     .filter(|(_, row)| !row.trim().is_empty())
                 {
-                    count += 1;
                     let fields: Vec<_> = row.split('\t').collect();
+                    // Only a header is not a subject: a table without one starts with data.
+                    if line == 0 && fields[0] == title {
+                        continue;
+                    }
+                    count += 1;
                     if fields.len() < columns
                         || fields[..columns].iter().any(|v| v.trim().is_empty())
                     {
@@ -488,6 +496,12 @@ mod tests {
                     put(images(), "image\tdigest\tgroup\nbase\tunpinned\t\n"),
                 ],
                 fail([models(), binaries(), images()].map(|t| format!("{t}:2: empty or missing metadata fields")).join("\n")),
+            ),
+            row(
+                "tables without a header",
+                sbom,
+                vec![put(binaries(), "b\t1\tdeadbeef\n"), put(images(), "base\tunpinned\t\n")],
+                fail(format!("{}:1: invalid SHA256\n{}:1: empty or missing metadata fields", binaries(), images())),
             ),
             row("the committed table absent", sbom, vec![gone(images())], fail(format!("{}: {ABSENT}", images()))),
             row(

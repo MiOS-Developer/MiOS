@@ -1,7 +1,7 @@
 // AI-hint: Governance and language policy checks for miosd drift runner.
 // AI-related: usr/share/mios/mios.toml [laws.target_languages]
 
-use super::audit::{self, files, finish, read, ssot, strings};
+use super::audit::{self, finish, read, ssot, strings};
 use super::{Check, DriftCtx, Verdict};
 
 pub struct TargetLanguagesCheck;
@@ -155,16 +155,22 @@ impl Check for LintIsFinalCheck {
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         audit::verdict((|| {
-            let paths = files(&ctx.root, "")?;
+            // Links count: what a build of the linked file does is what this image does.
+            let mut paths = Vec::new();
+            for entry in std::fs::read_dir(&ctx.root).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("Containerfile") && !entry.path().is_dir() {
+                    paths.push(name);
+                }
+            }
+            paths.sort();
             let label =
                 regex::Regex::new(r#"(?i)^LABEL\s+.*containers\.bootc=[\"']?1(?:[\"']|\s|$)"#)
                     .map_err(|e| e.to_string())?;
             let mut count = 0;
             let mut errors = Vec::new();
-            for path in paths
-                .iter()
-                .filter(|p| !p.contains('/') && p.starts_with("Containerfile"))
-            {
+            for path in &paths {
                 let body = read(&ctx.root, path)?;
                 let lines: Vec<_> = body
                     .lines()
@@ -374,6 +380,19 @@ globs = ['src/x/*', 'lib/?.go']
                         "LABEL containers.bootc='1'\nRUN bootc container lint\n",
                     )],
                     Ok("2 subject"),
+                ),
+                (
+                    "a linked Containerfile counts",
+                    &[
+                        Put("a/Containerfile", "LABEL containers.bootc=1\nRUN true\n"),
+                        Link("Containerfile.d", "a/Containerfile"),
+                    ],
+                    Err(&["Containerfile.d: final instruction must be RUN bootc container lint"]),
+                ),
+                (
+                    "a link to nothing",
+                    &[Link("Containerfile.d", "gone")],
+                    Err(&["Containerfile.d: No such file or directory"]),
                 ),
                 (
                     "an ordinary image",

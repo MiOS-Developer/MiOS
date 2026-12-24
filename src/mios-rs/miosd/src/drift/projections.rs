@@ -3,6 +3,7 @@
 
 use super::regen::{regen_and_diff_phase, regen_and_diff_shell};
 use super::{Check, DriftCtx, Verdict};
+use std::process::Command;
 
 pub struct PodQuadletsCheck;
 impl Check for PodQuadletsCheck {
@@ -17,21 +18,101 @@ impl Check for PodQuadletsCheck {
         // path automation/98-drift-checks.sh has always checked. The old
         // usr/share/mios/quadlets has never existed, so this check hard-failed
         // the in-image `miosd drift-check` on every build.
-        let output = crate::native_generator::command(&ctx.root, "pod-quadlets", true)
-            .and_then(|mut command| command.output().map_err(|e| e.to_string()));
-        match output {
-            Ok(out) if out.status.success() => {
-                Verdict::Pass("Native Quadlet projection matches SSOT".into())
-            }
-            Ok(out) => Verdict::Fail(format!(
+        let mut errors = Vec::new();
+        match pod_quadlets(ctx, "--check") {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => errors.push(format!(
                 "Native Quadlet check failed ({}): {} {}",
                 out.status,
                 String::from_utf8_lossy(&out.stdout).trim(),
                 String::from_utf8_lossy(&out.stderr).trim()
             )),
-            Err(error) => Verdict::Fail(error),
+            Err(error) => return Verdict::Fail(error),
+        }
+        match loose_quadlets(ctx) {
+            Ok(loose) if loose.is_empty() => {}
+            Ok(loose) => errors.push(format!(
+                "rendered Quadlet(s) neither tracked nor git-ignored; add each to the rendered Quadlet block of .gitignore: {}",
+                loose.join(" ")
+            )),
+            Err(error) => errors.push(error),
+        }
+        if errors.is_empty() {
+            Verdict::Pass("Native Quadlet projection matches SSOT".into())
+        } else {
+            Verdict::Fail(errors.join("\n"))
         }
     }
+}
+
+/// Runs the generator with a bare environment: MIOS_* values that the caller exports
+/// must not bake into the comparison.
+fn pod_quadlets(ctx: &DriftCtx, mode: &str) -> Result<std::process::Output, String> {
+    let mut command = crate::native_generator::command(&ctx.root, "pod-quadlets", false)?;
+    command.arg(mode).env_clear();
+    for name in ["PATH", "HOME"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        .output()
+        .map_err(|e| format!("mios-gen pod-quadlets {mode}: {e}"))
+}
+
+/// Rendered Quadlets are build outputs: in a git checkout each one is tracked or git-ignored.
+/// One that is neither shows up as untracked after every render, gets deleted as debris, and
+/// is then reported as drift.
+fn loose_quadlets(ctx: &DriftCtx) -> Result<Vec<String>, String> {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&ctx.root)
+            .args(args)
+            .output()
+            .map_err(|e| format!("git: {e}"))
+    };
+    let inside = git(&["rev-parse", "--is-inside-work-tree"]);
+    if !inside.is_ok_and(|out| out.status.success()) {
+        return if ctx.root.join(".git").exists() {
+            Err("git cannot read this checkout, so no rendered Quadlet can be looked up".into())
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    let listed = pod_quadlets(ctx, "--list")?;
+    let units = String::from_utf8_lossy(&listed.stdout);
+    if !listed.status.success() || units.trim().is_empty() {
+        return Err(format!(
+            "mios-gen pod-quadlets --list named no unit ({}): {}",
+            listed.status,
+            String::from_utf8_lossy(&listed.stderr).trim()
+        ));
+    }
+    let tracked = super::audit::tracked(ctx)?;
+    let mut loose: Vec<String> = units
+        .lines()
+        .filter(|unit| !unit.is_empty())
+        .map(|unit| format!("usr/share/containers/systemd/{unit}"))
+        .filter(|path| !tracked.contains(path))
+        .collect();
+    if loose.is_empty() {
+        return Ok(loose);
+    }
+    let mut args = vec!["-c", "core.quotePath=false", "check-ignore", "--"];
+    args.extend(loose.iter().map(String::as_str));
+    let ignored = git(&args)?;
+    // 1 says that it ignores none of them.
+    if !matches!(ignored.status.code(), Some(0 | 1)) {
+        return Err(format!(
+            "git check-ignore {}: {}",
+            ignored.status,
+            String::from_utf8_lossy(&ignored.stderr).trim()
+        ));
+    }
+    let ignored = String::from_utf8_lossy(&ignored.stdout);
+    loose.retain(|path| !ignored.lines().any(|hit| hit == path));
+    Ok(loose)
 }
 
 pub struct EgressFirewallCheck;
@@ -113,7 +194,28 @@ impl Check for NutProjectionCheck {
         "Assert NUT config projection matches committed file"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        regen_and_diff_phase(ctx, "43-nut-render.sh", "UPS_CONF_DIR", "etc/ups")
+        const PRESET: &str = "usr/lib/systemd/system-preset/90-mios.preset";
+        let mut errors = Vec::new();
+        let projected = regen_and_diff_phase(ctx, "43-nut-render.sh", "UPS_CONF_DIR", "etc/ups");
+        if let Verdict::Fail(error) = &projected {
+            errors.push(error.clone());
+        }
+        match super::audit::read(&ctx.root, PRESET) {
+            Ok(preset) => {
+                for unit in ["nut-server.service", "nut-monitor.service"] {
+                    let enabled = |line: &str| line.split_whitespace().take(2).eq(["enable", unit]);
+                    if !preset.lines().any(enabled) {
+                        errors.push(format!("{PRESET}: no line enables {unit}"));
+                    }
+                }
+            }
+            Err(error) => errors.push(error),
+        }
+        if errors.is_empty() {
+            projected
+        } else {
+            Verdict::Fail(errors.join("\n"))
+        }
     }
 }
 
@@ -382,7 +484,11 @@ mod tests {
         ] {
             let stub = format!(
                 "#!/bin/sh\n\
-                 if [ \"$#\" -ne 4 ] || [ \"$1\" != '{verb}' ] || [ \"$2\" != --root ] || [ \"$4\" != --check ]; then\n\
+                 if [ \"$#\" -ne 4 ] || [ \"$1\" != '{verb}' ] || [ \"$2\" != --root ]; then\n\
+                   echo \"unexpected arguments: $*\" >&2; exit 64\n\
+                 fi\n\
+                 [ \"$1 $4\" != 'pod-quadlets --list' ] || exec cat \"$3/units\"\n\
+                 if [ \"$4\" != --check ] || {{ [ \"$1\" = pod-quadlets ] && [ -n \"$MIOS_ROOT\" ]; }}; then\n\
                    echo \"unexpected arguments: $*\" >&2; exit 64\n\
                  fi\n\
                  cmp -s \"$3/rendered\" \"$3/committed\" || {{ echo \"$3/committed drifted\"; exit 1; }}\n"
@@ -408,8 +514,54 @@ mod tests {
                 ],
                 if shadowed { &rows[..2] } else { &rows },
             );
+            if verb != "pod-quadlets" {
+                continue;
+            }
+            // In a git checkout, each unit the generator lists is tracked or ignored.
+            const UNITS: &str = "usr/share/containers/systemd";
+            let loose = format!("[FAIL] rendered Quadlet(s) neither tracked nor git-ignored; add each to the rendered Quadlet block of .gitignore: {UNITS}/c.pod");
+            for (name, ignore, units, want) in [
+                (
+                    "each unit is tracked or ignored",
+                    "c.pod\n",
+                    "a.pod\nc.pod\n",
+                    pass.as_str(),
+                ),
+                (
+                    "a unit that is neither",
+                    "b.pod\n",
+                    "a.pod\nb.pod\nc.pod\n",
+                    &loose,
+                ),
+                (
+                    "a generator that lists nothing",
+                    "",
+                    "",
+                    "[FAIL] mios-gen pod-quadlets --list named no unit (exit status: 0): ",
+                ),
+            ] {
+                let (temp, ctx) = tree(&[
+                    (GEN, Some(&stub)),
+                    ("rendered", Some("unit = 1\n")),
+                    ("committed", Some("unit = 1\n")),
+                    (".gitignore", Some(ignore)),
+                    ("units", Some(units)),
+                    (&format!("{UNITS}/a.pod"), Some("")),
+                ]);
+                for args in [&["init", "-q"][..], &["add", UNITS]] {
+                    let git = Command::new("git")
+                        .arg("-C")
+                        .arg(temp.path())
+                        .args(args)
+                        .status();
+                    assert!(git.unwrap().success(), "git {args:?}");
+                }
+                let got = text(&check.run(&ctx), temp.path());
+                misses.check(&format!("{} / {name}", check.id()), &got, want);
+            }
         }
 
+        const PRESET: &str = "usr/lib/systemd/system-preset/90-mios.preset";
         const KARGS: &str = "usr/lib/bootc/kargs.d/00-mios.toml";
         misses.run(
             &KargsProjectionCheck,
@@ -447,9 +599,30 @@ mod tests {
         ] {
             let stub = format!("#!/bin/sh\n[ \"$*\" = \"build-phase --root $MIOS_ROOT --phase {phase}\" ] || exit 64\ncp \"$MIOS_ROOT/rendered\" \"{out}\"\n");
             let leaf = file.rsplit('/').next().unwrap();
+            let base = [
+                ("stubs/miosd", Some(stub.as_str())),
+                (SSOT, Some("")),
+                ("rendered", Some("server = a\n")),
+                (file, Some("server = a\n")),
+                (
+                    PRESET,
+                    Some("enable nut-server.service\n  enable\tnut-monitor.service\n"),
+                ),
+            ];
+            if target == "etc/ups" {
+                misses.run(
+                    check,
+                    &base,
+                    &[
+                        ("neither unit enabled", &[(PRESET, Some("# enable nut-server.service\ndisable nut-monitor.service\n"))],
+                         &format!("[FAIL] {PRESET}: no line enables nut-server.service\n{PRESET}: no line enables nut-monitor.service")),
+                        ("no preset", &[(PRESET, None)], &format!("[FAIL] {PRESET}: OS ERROR")),
+                    ],
+                );
+            }
             misses.run(
                 check,
-                &[("stubs/miosd", Some(&stub)), (SSOT, Some("")), ("rendered", Some("server = a\n")), (file, Some("server = a\n"))],
+                &base,
                 &[
                     ("fresh", &[], &format!("[PASS] {target} matches the SSOT projection")),
                     ("hand edit", &[(file, Some("server = a\nserver = b\n"))],

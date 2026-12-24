@@ -104,6 +104,19 @@ fn offline_install(ctx: &DriftCtx) -> audit::Audit {
     let network = Regex::new(r"https?://|git clone|podman pull|skopeo copy docker://")
         .map_err(|e| format!("network pull pattern: {e}"))?;
     let (mut subjects, mut errors) = (0, Vec::new());
+    if ctx.root.join(OCI_ARCHIVE_CONSUMER).is_file() {
+        let parsed = std::process::Command::new("bash")
+            .arg("-n")
+            .arg(ctx.root.join(OCI_ARCHIVE_CONSUMER))
+            .output()
+            .map_err(|e| format!("bash -n {OCI_ARCHIVE_CONSUMER}: {e}"))?;
+        if !parsed.status.success() {
+            errors.push(format!(
+                "{OCI_ARCHIVE_CONSUMER}: bash -n syntax check failed ({})",
+                parsed.status
+            ));
+        }
+    }
     for path in [OCI_ARCHIVE_CONSUMER, OCI_KICKSTART] {
         let code = oci_code(&audit::read(&ctx.root, path)?);
         subjects += 1;
@@ -907,6 +920,18 @@ mod tests {
                 )],
                 fail(format!(
                     "{OCI_ARCHIVE_CONSUMER}: executable code names no oci-archive: install source"
+                )),
+            ),
+            row(
+                "installer that does not parse",
+                check,
+                vec![swap(
+                    OCI_ARCHIVE_CONSUMER,
+                    "LEGACY_ARCHIVE=",
+                    "if true\nLEGACY_ARCHIVE=",
+                )],
+                fail(format!(
+                    "{OCI_ARCHIVE_CONSUMER}: bash -n syntax check failed (exit status: 2)"
                 )),
             ),
             row(
