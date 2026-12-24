@@ -7566,6 +7566,8 @@ branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 # and handed to the IDE terminal by [ide.agents] (non-credential settings only).
 # The payload under linux_prefix is read-only and image-baked, so a CLI's own
 # self-updater is turned off; updates arrive with the image or `mios agents --update`.
+# grok's GROK_AGENT_HOST_RUNTIME_DIR names that baked runtime as the copy source;
+# launch stages a writable per-user directory and points the process at it.
 tools = [
   { name = "hermes", header_glyph = "\u269A", header_ascii = "[he]", kind = "native", executable = "/usr/bin/hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", system_owned = true, mcp = false, experimental = false, launch_template = "hermes chat -q {task}", required_credentials = [] },
   { name = "vibe", header_glyph = "󱠾", header_ascii = "[vb]", package = "mistral-vibe", kind = "python", mcp = false, experimental = false, launch_template = "vibe --prompt {task} --output json", required_credentials = ["MISTRAL_API_KEY"] },
@@ -7577,6 +7579,8 @@ tools = [
   { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
   { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
   { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+  { name = "grok", header_glyph = "", header_ascii = "[gr]", kind = "native", mcp = true, experimental = false, launch_template = "grok --no-auto-update -p {task} --output-format json", required_credentials = [], env = { GROK_DISABLE_AUTOUPDATER = "1", GROK_AGENT_HOST_RUNTIME_DIR = "/usr/lib/mios/agent-cli/native/grok-2.0.25/runtime" } },
+  { name = "cursor-agent", header_glyph = "", header_ascii = "[cu]", kind = "native", mcp = true, experimental = false, launch_template = "cursor-agent -p {task} --output-format json", required_credentials = [] },
   { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
   { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
   { name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
@@ -7590,6 +7594,28 @@ tools = [
 # upstream -dev-loop skills (/dev-loop, /goal, /verify ...) come before the MiOS repo's own and the image's.
 # `roots` are searched in order for the repo checkouts ("~" = the agent's home); an image tree needs no root.
 # A link is only ever written over a link this projection made; a user's own folder is never replaced.
+# Vendor release payloads, not the user-specific signed-in worker home. Both
+# commands retain their independent login flow; only Linux payloads are baked.
+[agent_cli.native_assets.grok]
+version = "2.0.25"
+format = "binary"
+[agent_cli.native_assets.grok.x86_64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64"
+sha256 = "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f"
+[agent_cli.native_assets.grok.aarch64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-aarch64"
+sha256 = "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e"
+
+[agent_cli.native_assets.cursor-agent]
+version = "2026.12.15-99da7c2"
+format = "tar.gz"
+[agent_cli.native_assets.cursor-agent.x86_64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz"
+sha256 = "af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343"
+[agent_cli.native_assets.cursor-agent.aarch64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz"
+sha256 = "9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c"
+
 # Optional, explicit build lane for native graphical agent applications. Not a
 # core/full profile dependency and never boot-activated. Proprietary payloads are
 # admitted only for local personal builds, never redistributed by this catalog.
@@ -8059,6 +8085,8 @@ local = { opencode = "--opencode-stdin" }
 aider = { method = "uv-tool", package_key = "aider_package" }
 agy = { method = "script", url_key = "antigravity_linux_installer" }
 hermes = { method = "image" }
+grok = { method = "image" }
+cursor-agent = { method = "image" }
 vibe = { method = "uv-tool", package_key = "vibe_package" }
 zcode = { method = "image" }
 
@@ -8074,6 +8102,8 @@ copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
 zcode = [".zcode/"]
 agy = [".gemini/antigravity-cli/"]
+grok = [".grok/"]
+cursor-agent = [".cursor/"]
 gh-agent-task = [".config/gh/"]
 
 # Extensions code-server installs from its Open VSX gallery on first start and refreshes to their
@@ -8096,6 +8126,8 @@ terminal_only = [
   { agent = "codex-cloud", reason = "the codex row's extension and CLI serve it" },
   { agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor's own editors only" },
   { agent = "zcode", reason = "no Open VSX extension" },
+  { agent = "grok", reason = "vendor native Terminal UI; available in the IDE terminal" },
+  { agent = "cursor-agent", reason = "vendor native legacy CLI; available in the IDE terminal" },
   { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
   { agent = "aider", reason = "no Open VSX extension" },
   { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
@@ -8303,7 +8335,7 @@ relay_id_prefix = "head-"            # registers as head-<short hostname>
 # Claude head = Fable (most capable tier, 1M context by default), effort high, with
 # Remote Control on (interactive only; headless -p lanes cannot carry it) (operator, Dec 17).
 launch_args = { claude = ["--model", "fable", "--effort", "high", "--remote-control"] }
-prompt_args = { agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+prompt_args = { grok = ["{prompt}"], cursor-agent = ["{prompt}"], agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
@@ -26034,7 +26066,7 @@ unit            = "mios-ide.service"
 image           = "localhost/mios-ide:latest"
 containerfile   = "/usr/share/mios/ide/Containerfile"
 workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
-open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_CODE_WORKSPACE}"
 # The host's deployed root, read-only beside the checkouts. [workspace].primary is the operator's
 # own checkout, so it can be edited; `mios sync` sends its changes upstream as a pull request.
 system_root     = "/workspaces/system"       # a folder of [workspace].root
@@ -29506,6 +29538,9 @@ unit = [
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
+    "tests/test-ide-live-parity.py",
+    "tests/test-grok-native-clis.py",
+    "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
