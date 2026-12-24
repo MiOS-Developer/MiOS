@@ -9352,6 +9352,20 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                     .count(),
                 1
             );
+            // Nothing else changes with the switch: without its section, bar rule and tile exclusion, on equals off.
+            let chunk = project(&on).unwrap();
+            let from = chunk.find("mios_section(\"shaderglass\"").unwrap();
+            let to = from + chunk[from..].find("\nend)\n").unwrap() + "\nend)\n".len();
+            let rest = (chunk[..from].to_owned() + &chunk[to..]).replacen(
+                r#", class = "negative:^(shaderglass\\.exe)$""#,
+                "",
+                1,
+            );
+            let rest = rest
+                .lines()
+                .filter(|l| !l.contains("mios-shaderglass-bars"));
+            let off = project(&disabled).unwrap();
+            assert!(rest.eq(off.lines()), "the overlay switch changed more");
             let out = record_rules(&on);
             assert!(!out.contains("error "), "{out}");
             let pane = rule_line(&out, "mios-shaderglass")
