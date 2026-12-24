@@ -119,7 +119,11 @@ fn consumer_sources(root: &Path) -> Result<Vec<String>, String> {
             {
                 continue;
             }
-            // Most tools here are links to miosd, whose source is in the last base.
+            // The source of a tool that links to miosd is in the last base. The built program
+            // holds every tool's text, its tests' and the SSOT's too, so it consumes nothing.
+            if std::fs::read_link(&path).is_ok_and(|to| to.ends_with("bin/miosd")) {
+                continue;
+            }
             let Ok(text) = lossy(&path) else { continue };
             sources.push(if rust {
                 rust_code(&text)?
@@ -480,6 +484,7 @@ mod tests {
                 "thread started outside the TASKS table, where nothing asks for the host-pressure gate: std::thread::scope(|s| s.run());\nthread started outside the TASKS table, where nothing asks for the host-pressure gate: scope.spawn(|| {});",
             ),
             ("a knob nothing reads", &[(source, KNOB, "")], DEAD),
+            ("a knob only in the built miosd behind the link", &[(source, KNOB, ""), ("usr/bin/miosd", "", "\"knob_a\"")], DEAD),
             ("a knob agent-pipe owns", &[(source, KNOB, ""), (support::SSOT, "knob_a", "window_s")], clean),
             ("a knob in a comment", &[(source, KNOB, "// knob(\"knob_a\")")], DEAD),
             ("a knob after code, in a comment", &[(source, KNOB, "work(); // knob(\"knob_a\")")], DEAD),
