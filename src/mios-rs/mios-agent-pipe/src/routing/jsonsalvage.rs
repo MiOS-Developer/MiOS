@@ -34,7 +34,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         (Some(open), Some(close)) if open < close => &content[open..=close],
         _ => content,
     };
-    let base = &paired(base);
     let known = fields(base);
     let Some(mut object) = object(base).or_else(|| repaired(base)) else {
         return (!known.is_empty()).then_some(Value::Object(known));
@@ -45,22 +44,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         }
     }
     Some(Value::Object(object))
-}
-
-/// `text` with U+FFFD for each half of a surrogate pair standing alone. A Rust string cannot hold one, and refusing it would
-/// lose the whole field, so that a tool ran on its default instead.
-fn paired(text: &str) -> Cow<'_, str> {
-    static HALVES: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"(\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2})|\\u[dD][89a-fA-F][[:xdigit:]]{2}",
-        )
-    });
-    HALVES.replace_all(text, |found: &Captures| {
-        found
-            .get(1)
-            .map_or(r"\ufffd", |kept| kept.as_str())
-            .to_owned()
-    })
 }
 
 fn object(text: &str) -> Option<Map<String, Value>> {
@@ -74,7 +57,9 @@ fn parsed(text: &str) -> Option<Value> {
     if LONG.is_match(text) {
         return py::loads_ids(text).ok();
     }
-    serde_json::from_str(text).ok()
+    let strict = serde_json::from_str(text).ok();
+    // Python's reader takes more: NaN, Infinity and deep nesting.
+    strict.or_else(|| py::loads(text).ok())
 }
 
 /// `text` with its brackets closed: the lists first, then the objects.
@@ -291,6 +276,13 @@ mod tests {
         assert_eq!(
             loads_lenient(r#"{"a": NaN, "b": 1}"#),
             Some(serde_json::json!({"a": null, "b": 1}))
+        );
+        // What follows it stays, and no word inside a text changes.
+        assert_eq!(
+            loads_lenient(r#"{"a": -Infinity, "b": {"c": "NaN True"}, "d": NaN}"#),
+            Some(
+                serde_json::json!({"a": null, "b": {"c": "NaN True"}, "d": null, "c": "NaN True"})
+            )
         );
     }
 }
