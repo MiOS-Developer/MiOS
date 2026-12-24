@@ -77,16 +77,22 @@ fn random_hex(count: usize) -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Put a complete 0600 file in place in one step.
-fn publish(path: &Path, text: &str) -> io::Result<()> {
+/// An empty 0600 file beside `path`, removed unless it is put in place.
+fn stage(path: &Path) -> io::Result<tempfile::NamedTempFile> {
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let mut staged = tempfile::Builder::new()
+    let staged = tempfile::Builder::new()
         .prefix(".mios-secrets-")
         .suffix(".tmp")
         .tempfile_in(folder.unwrap_or(Path::new(".")))?;
     staged
         .as_file()
         .set_permissions(Permissions::from_mode(0o600))?;
+    Ok(staged)
+}
+
+/// Put a complete 0600 file in place in one step.
+fn publish(path: &Path, text: &str) -> io::Result<()> {
+    let mut staged = stage(path)?;
     staged.write_all(text.as_bytes())?;
     staged.as_file().sync_all()?;
     staged.persist(path)?;
@@ -489,5 +495,75 @@ mod tests {
         for args in [&["--bogus"][..], &["--rotate"], &["--secrets", "x"], &["x"]] {
             assert!(call(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn from_test_mios_owui_accounts() {
+        let home = tempfile::tempdir().unwrap();
+        let names = ["a", "b"].map(|machine| {
+            let folder = home.path().join(machine);
+            write_service_files(&init(&folder.join("s.env")).unwrap(), &folder).unwrap();
+            let file = folder.join("open-webui-signin.env");
+            crate::shared::mios_owui_accounts::read_header_name(file.to_str().unwrap())
+        });
+        assert_ne!(names[0], names[1]);
+        assert!(
+            names
+                .iter()
+                .all(|name| name.len() == "X-MiOS-Signin-".len() + 32),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn from_test_sec() {
+        let home = tempfile::tempdir().unwrap();
+        let count = |path: &Path| fs::read_dir(path).unwrap().count();
+        // A new file is private and out of sight before the first secret is in it.
+        let (file, held) = (home.path().join("s.env"), home.path().join("held"));
+        let staged = stage(&file).unwrap();
+        assert_eq!((mode(staged.path()), staged.path() == file), (0o600, false));
+        assert_eq!(
+            (fs::read(staged.path()).unwrap().len(), file.exists()),
+            (0, false)
+        );
+        drop(staged);
+        assert_eq!(count(home.path()), 0);
+        // An existing one is replaced as a whole, never written in place.
+        fs::write(&file, "K3S_TOKEN=keep\n").unwrap();
+        fs::hard_link(&file, &held).unwrap();
+        let mut keys = init(&file).unwrap();
+        assert_eq!(fs::read_to_string(&held).unwrap(), "K3S_TOKEN=keep\n");
+        assert_eq!(keys[0], ("K3S_TOKEN".into(), "keep".into()));
+        assert_eq!(count(home.path()), 2);
+        // A file that cannot be put in place is an error, and nothing else changes.
+        let taken = home.path().join("taken");
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("x"), "").unwrap();
+        assert!(publish(&taken, "K=secret\n").is_err());
+        assert_eq!((count(home.path()), count(&taken)), (3, 1));
+        // A file that is there but cannot be opened is not taken for a missing one.
+        let shut = home.path().join("shut");
+        let _socket = std::os::unix::net::UnixListener::bind(&shut).unwrap();
+        assert!(init(&shut).is_err());
+        assert!(!shut.is_file() && shut.exists());
+        fs::remove_file(&shut).unwrap();
+        // A changed key rewrites the file of its own service only.
+        let folder = home.path().join("secrets");
+        let inodes =
+            || SERVICE_FILES.map(|(name, _)| fs::metadata(folder.join(name)).unwrap().ino());
+        write_service_files(&keys, &folder).unwrap();
+        assert_eq!(count(&folder), SERVICE_FILES.len());
+        let before = inodes();
+        set(&mut keys, "SEARXNG_SECRET", "new".into());
+        write_service_files(&keys, &folder).unwrap();
+        let searxng = fs::read_to_string(folder.join("searxng.env")).unwrap();
+        assert_eq!(searxng, "SEARXNG_SECRET=new\n");
+        for ((name, _), (old, new)) in SERVICE_FILES.iter().zip(before.iter().zip(inodes())) {
+            assert_eq!(*old != new, *name == "searxng.env", "{name}");
+        }
+        let drawn: std::collections::HashSet<_> =
+            (0..1000).map(|_| random_hex(32).unwrap()).collect();
+        assert_eq!(drawn.len(), 1000);
     }
 }

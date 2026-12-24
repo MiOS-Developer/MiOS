@@ -4,7 +4,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TOOL="${ROOT_DIR}/usr/libexec/mios/mios-vscode-custom-css"
+LINK="${ROOT_DIR}/usr/libexec/mios/mios-vscode-custom-css"
+TOOL=(bash "${ROOT_DIR}/tools/lib/miosd.sh" mios-vscode-custom-css)
+help_rc=0
+help_out="$("${TOOL[@]}" --help 2>&1)" || help_rc=$?
+if [[ "$help_rc" -eq 127 ]]; then
+    echo "[test-vscode-custom-css] SKIP: $help_out"
+    exit 77
+fi
 VSIX="${ROOT_DIR}/usr/share/mios/extensions/vscode-custom-css-7.5.1.vsix"
 EXT_DIR="${ROOT_DIR}/usr/share/mios/extensions/be5invis.vscode-custom-css"
 CSS_FILE="${ROOT_DIR}/usr/share/mios/themes/code-server-terminal.css"
@@ -78,19 +85,19 @@ fi
 
 # Test 4: CLI tool execution
 echo "[test-vscode-custom-css] Test 4: CLI tool validation"
-if [[ -x "$TOOL" ]]; then
-    assert_pass "mios-vscode-custom-css is executable"
+if [[ "$(readlink "$LINK")" == ../../bin/miosd ]]; then
+    assert_pass "mios-vscode-custom-css starts miosd"
 else
-    assert_fail "mios-vscode-custom-css is not executable"
+    assert_fail "mios-vscode-custom-css is not a link to miosd"
 fi
 
-if "$TOOL" --help >/dev/null 2>&1; then
+if [[ "$help_rc" -eq 0 ]]; then
     assert_pass "mios-vscode-custom-css --help succeeds"
 else
     assert_fail "mios-vscode-custom-css --help failed"
 fi
 
-if "$TOOL" status >/dev/null 2>&1; then
+if "${TOOL[@]}" status >/dev/null 2>&1; then
     assert_pass "mios-vscode-custom-css status succeeds"
 else
     assert_fail "mios-vscode-custom-css status failed"
@@ -100,10 +107,11 @@ fi
 echo "[test-vscode-custom-css] Test 5: Synthetic functional installation"
 SYN_EXT="${TMP_DIR}/test-user/.vscode/extensions"
 SYN_SETTINGS="${TMP_DIR}/test-user/.config/Code/User/settings.json"
-mkdir -p "$SYN_EXT" "$(dirname "$SYN_SETTINGS")"
+# The extensions directory itself is the install command's to create.
+mkdir -p "$(dirname "$SYN_EXT")" "$(dirname "$SYN_SETTINGS")"
 echo '{"editor.fontSize": 12}' > "$SYN_SETTINGS"
 
-if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_SETTINGS" >/dev/null 2>&1; then
+if "${TOOL[@]}" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_SETTINGS" >/dev/null 2>&1; then
     assert_pass "install command succeeded with explicit targets"
 else
     assert_fail "install command failed with explicit targets"
@@ -129,7 +137,7 @@ fi
 
 SYN_STALE_SETTINGS="${TMP_DIR}/test-user/.config/Code/User/stale-settings.json"
 echo '{"containers.environment": {"DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock", "CUSTOM_KEY": "keep"}}' > "$SYN_STALE_SETTINGS"
-if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_STALE_SETTINGS" >/dev/null 2>&1 && python3 -c "import json; s = json.load(open('$SYN_STALE_SETTINGS')); assert s.get('containers.environment') == {'CUSTOM_KEY': 'keep'}" 2>/dev/null; then
+if "${TOOL[@]}" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_STALE_SETTINGS" >/dev/null 2>&1 && python3 -c "import json; s = json.load(open('$SYN_STALE_SETTINGS')); assert s.get('containers.environment') == {'CUSTOM_KEY': 'keep'}" 2>/dev/null; then
     assert_pass "install strips stale DOCKER_HOST socket while preserving custom containers.environment entries"
 else
     assert_fail "install failed to strip stale DOCKER_HOST or clobbered custom containers.environment entries"
@@ -137,7 +145,7 @@ fi
 
 SYN_EMPTY_CENV="${TMP_DIR}/test-user/.config/Code/User/empty-cenv-settings.json"
 echo '{"containers.environment": {"DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock"}}' > "$SYN_EMPTY_CENV"
-if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_EMPTY_CENV" >/dev/null 2>&1 && python3 -c "import json; s = json.load(open('$SYN_EMPTY_CENV')); assert 'containers.environment' not in s" 2>/dev/null; then
+if "${TOOL[@]}" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_EMPTY_CENV" >/dev/null 2>&1 && python3 -c "import json; s = json.load(open('$SYN_EMPTY_CENV')); assert 'containers.environment' not in s" 2>/dev/null; then
     assert_pass "install removes containers.environment when only stale DOCKER_HOST was present"
 else
     assert_fail "install left empty containers.environment behind"
@@ -151,7 +159,7 @@ import json, sys
 with open(sys.argv[1], 'w') as stream:
     json.dump({'containers.environment': {'DOCKER_HOST': sys.argv[2], 'CUSTOM_KEY': 'keep'}}, stream)
 ENDPOINT
-    if "$TOOL" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_CUSTOM_SETTINGS" >/dev/null 2>&1 && python3 - "$SYN_CUSTOM_SETTINGS" "$endpoint" <<'ENDPOINT'
+    if "${TOOL[@]}" install --extensions-dir "$SYN_EXT" --settings-file "$SYN_CUSTOM_SETTINGS" >/dev/null 2>&1 && python3 - "$SYN_CUSTOM_SETTINGS" "$endpoint" <<'ENDPOINT'
 import json, sys
 assert json.load(open(sys.argv[1]))['containers.environment'] == {'DOCKER_HOST': sys.argv[2], 'CUSTOM_KEY': 'keep'}
 ENDPOINT
@@ -182,7 +190,7 @@ EOF
 printf '%s' 'var L0e=4,fGn=0,vGn=4,Wre=0;function Hre(s){return s.isModernUICompact()?fGn:L0e}function P0e(s){return s.isModernUICompact()?vGn:L0e}class X{get scrollbarWidth(){return this._configurationService.getValue("workbench.experimental.modernUI")===!0?10:14}}' > "${TMP_DIR}/workbench.js"
 BAKE_ARGS=(--target "$SYN_HTML" --css "$CSS_FILE" --scrollbar-px 0 --perimeter-px 0)
 
-if "$TOOL" patch "${BAKE_ARGS[@]}" >/dev/null 2>&1; then
+if "${TOOL[@]}" patch "${BAKE_ARGS[@]}" >/dev/null 2>&1; then
     assert_pass "patch command succeeded"
 else
     assert_fail "patch command failed"
@@ -194,13 +202,13 @@ else
     assert_fail "workbench.html missing the inlined stylesheet, or carries a file:// link"
 fi
 
-if "$TOOL" verify "${BAKE_ARGS[@]}" >/dev/null 2>&1; then
+if "${TOOL[@]}" verify "${BAKE_ARGS[@]}" >/dev/null 2>&1; then
     assert_pass "verify accepts the baked workbench"
 else
     assert_fail "verify rejected the baked workbench"
 fi
 
-if "$TOOL" unpatch --target "$SYN_HTML" >/dev/null 2>&1; then
+if "${TOOL[@]}" unpatch --target "$SYN_HTML" >/dev/null 2>&1; then
     assert_pass "unpatch command succeeded"
 else
     assert_fail "unpatch command failed"

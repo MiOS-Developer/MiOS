@@ -3,6 +3,7 @@
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 
 import asyncio
+import contextvars
 import json
 
 import mios_secset
@@ -92,6 +93,34 @@ class _FakeClient:
 class _FakeHttpx:
     AsyncClient = _FakeClient
 
+def test_an_approval_releases_exactly_that_action():
+    store = []
+
+    async def _read(_sql, *, pg_sql, pg_params):
+        assert "\x00" not in str(pg_params["ah"]), "PostgreSQL refuses a NUL"
+        return [{"result": [r for r in store if r["status"] == "approved"
+                            and r["action_hash"] == pg_params["ah"]
+                            and r["session_id"] == pg_params["sid"]]}]
+
+    var = contextvars.ContextVar("approved", default="")
+    M.configure(hitl_enable=True, hitl_mode="gate", hitl_scope={"rm"}, db_read=_read, pg_primary=True,
+                pg_mirror=lambda _table, row: store.append(row), db_create=lambda *a, **k: "",
+                emit_session_event=lambda *a: None, hitl_approved_var=var)
+
+    def blocked(args, session="s1"):
+        return asyncio.run(M._hitl_gate("rm", args, session)) is not None
+
+    assert blocked({"path": "/x"}) and "\x00" not in store[0]["action_hash"]
+    assert blocked({"path": "/x"}), "still waiting"
+    store[0]["status"] = "approved"
+    assert not blocked({"path": "/x"}), "the approved action must run"
+    assert blocked({"path": "/y"}) and blocked({"path": "/x"}, "s2"), "nothing else may"
+    store.clear()
+    var.set(M._pending_hash("rm", {"path": "/x"}))
+    assert not blocked({"path": "/x"}) and blocked({"path": "/y"}), "an in-chat yes releases only its action"
+    var.set("")
+    print("ok: an approval releases exactly that action")
+
 def test_classify_approval_reply():
     orig_httpx = M.httpx
     M.httpx = _FakeHttpx
@@ -171,6 +200,7 @@ if __name__ == "__main__":
     test_action_hash()
     test_pending_hash()
     test_hitl_gate_namekeyed()
+    test_an_approval_releases_exactly_that_action()
     test_classify_approval_reply()
     test_hitl_approve_logic()
     print("\nALL mios_hitlflow TESTS PASSED")

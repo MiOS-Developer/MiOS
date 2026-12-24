@@ -865,6 +865,11 @@ spec:
         }
         for (from, to, why) in [
             (
+                "forge = { enabled = false }",
+                "",
+                "svc:forge: not in the [tailscale.services] catalogue",
+            ),
+            (
                 workload,
                 "namespace = 'other'",
                 ".namespace is 'other' but workloads are rendered into",

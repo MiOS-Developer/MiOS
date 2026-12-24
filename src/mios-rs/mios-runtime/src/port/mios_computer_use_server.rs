@@ -11,7 +11,7 @@ use std::{
     fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
     process::{Child, Command, Stdio},
     sync::{
@@ -1003,7 +1003,11 @@ impl Desk {
         }
     }
 
-    fn serve(&self, stream: TcpStream) -> io::Result<()> {
+    fn serve(
+        &self,
+        stream: TcpStream,
+        owner: fn(SocketAddr, SocketAddr) -> Option<Caller>,
+    ) -> io::Result<()> {
         stream.set_read_timeout(Some(CALLER_IDLE))?;
         stream.set_write_timeout(Some(COMMAND_LIMIT))?;
         let mut from = BufReader::new(&stream);
@@ -1256,7 +1260,7 @@ fn listen() -> Outcome<()> {
             continue; // the caller sees a closed connection
         }
         let desk = desk.clone();
-        let _ = thread::Builder::new().spawn(move || desk.serve(stream));
+        let _ = thread::Builder::new().spawn(move || desk.serve(stream, owner));
     }
 }
 
@@ -1632,5 +1636,165 @@ esac"#;
         }
         let chunk = "100000\r\n".to_owned() + &"x".repeat(1 << 20) + "\r\n";
         assert_eq!(read(&chunk.repeat(5)).unwrap().len() as u64, BODY_MAX + 1);
+    }
+
+    #[test]
+    fn a_caller_the_kernel_does_not_name_is_refused_whatever_it_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = desk(dir.path());
+        desk.token.clear();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = server.local_addr().unwrap();
+        let forged = "x-forwarded-for: 127.0.0.1\r\nforwarded: for=127.0.0.1\r\nx-forwarded-user: root\r\nauthorization: Bearer x\r\n";
+        for method in [
+            "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "BREW",
+        ] {
+            for path in ["/mcp", "/health", "/a2a", "/input/click", "/none"] {
+                for headers in ["", forged, "mcp-session-id: s1\r\n"] {
+                    let mut client = TcpStream::connect(here).unwrap();
+                    let head = format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\n{headers}");
+                    let request = format!("{head}content-length: 2\r\n\r\n{{}}");
+                    client.write_all(request.as_bytes()).unwrap();
+                    client.shutdown(Shutdown::Write).unwrap();
+                    let (stream, _) = server.accept().unwrap();
+                    desk.serve(stream, |_, _| None).unwrap();
+                    let mut answer = String::new();
+                    client.read_to_string(&mut answer).unwrap();
+                    assert!(
+                        answer.starts_with("HTTP/1.1 401 "),
+                        "{method} {path}: {answer}"
+                    );
+                    assert!(answer.contains("www-authenticate: Bearer\r\n"));
+                }
+            }
+        }
+        assert!(!dir.path().join("log").exists());
+    }
+
+    #[test]
+    fn from_test_cua_wayland() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = desk(dir.path());
+        desk.token.clear();
+        for (tool, says) in [
+            (
+                "cu.screenshot",
+                r#"\"bytes\": 5, \"provenance_taint\": true"#,
+            ),
+            ("cu.ground", r#"\"provenance_taint\": true"#),
+            ("cu.atspi_query", r#"\"provenance_taint\": true"#),
+            ("cu.window_list", r#"\"provenance_taint\": true"#),
+            ("cu.click", r#"\"provenance_taint\": false"#),
+        ] {
+            let body = format!(r#"{{"id":1,"method":"tools/call","params":{{"name":"{tool}"}}}}"#);
+            let (status, answer) = ask(&desk, "POST /mcp", &body);
+            assert!(status == 200 && answer.contains(says), "{tool}: {answer}");
+        }
+
+        let stub = r#"printf '%s|' "$MIOS_EXECUTION_SESSION" "$@" >> launches; . ./receipt"#;
+        desk.launcher = program(&dir.path().join("launch"), stub);
+        let file = |name| dir.path().join(name);
+        let other = SESSION.replace("s1", "s2");
+        let window = r#""confirmed":true"#;
+        let refused = r#""launched":false"#;
+        for (app, receipt, session, code, status, says) in [
+            (
+                "Text Editor",
+                r#""success":true,"already_running":true"#,
+                SESSION,
+                0,
+                200,
+                window,
+            ),
+            (
+                "Text Editor",
+                r#""dispatched":true,"fired":false,"launched":true"#,
+                SESSION,
+                69,
+                409,
+                refused,
+            ),
+            (
+                "Text Editor",
+                r#""dispatched":true"#,
+                &other,
+                0,
+                409,
+                refused,
+            ),
+            (
+                "Text Editor; touch touched",
+                r#""dispatched":true"#,
+                SESSION,
+                0,
+                200,
+                r#""confirmed":false"#,
+            ),
+        ] {
+            let receipt = format!(r#"{{{receipt},"execution_target":{session}}}"#);
+            fs::write(file("receipt"), format!("echo '{receipt}'; exit {code}")).unwrap();
+            let body = format!(r#"{{"app":"{app}","execution_target":{SESSION}}}"#);
+            let answer = ask(&desk, "POST /launch", &body);
+            assert!(
+                answer.0 == status && answer.1.contains(says),
+                "{receipt}: {answer:?}"
+            );
+            let launched = fs::read_to_string(file("launches")).unwrap();
+            assert_eq!(launched, format!("loc|{app}|"), "once, and as one argument");
+            fs::remove_file(file("launches")).unwrap();
+        }
+        assert!(!file("touched").exists());
+    }
+
+    /// The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program.
+    #[test]
+    fn from_test_mios_callers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = desk(dir.path());
+        desk.token.clear();
+        for (headers, status) in [
+            ("origin: https://evil.example", 403),
+            ("origin: null", 403),
+            ("host: evil.example:1\r\norigin: http://evil.example:1", 403),
+            ("host: evil.example:1", 403),
+            ("origin: http://[x", 403),
+            ("accept: */*", 200),
+            ("host: localhost:1", 200),
+            ("host: localhost:1\r\norigin: http://localhost:8200", 200),
+        ] {
+            for (request, body) in [
+                ("POST /input/type", r#"{"text":"x"}"#),
+                ("POST /window/focus", "{}"),
+                (
+                    "POST /mcp",
+                    r#"{"id":1,"method":"tools/call","params":{"name":"cu.type"}}"#,
+                ),
+                ("GET /windows", ""),
+            ] {
+                let request = format!("{request}\ncontent-type: text/plain\r\n{headers}");
+                assert_eq!(ask(&desk, &request, body).0, status, "{request}");
+            }
+            assert_eq!(dir.path().join("log").exists(), status == 200, "{headers}");
+        }
+        let log = fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(log.lines().count(), 12);
+
+        // An account the kernel names but the rules do not: 503 where this machine has no rules to read.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let request = "POST /input/key HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\n{}";
+        client.write_all(request.as_bytes()).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let (stream, _) = server.accept().unwrap();
+        desk.serve(stream, |_, _| Some(NOBODY)).unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        let refused = ["HTTP/1.1 401 ", "HTTP/1.1 503 "];
+        assert!(
+            refused.iter().any(|start| answer.starts_with(start)),
+            "{answer}"
+        );
+        let after = fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(after, log);
     }
 }

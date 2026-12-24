@@ -3951,6 +3951,8 @@ fields = [
   { key = "desktop.dock.targets.verify_ms", label = "Live move verification (ms)", min = 100 },
   { key = "desktop.dock.targets.close_timeout_ms", label = "Migrate: wait for the app to close (ms)", min = 0 },
   { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
+  { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
+  { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
   { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
   { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
   { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -7911,8 +7913,9 @@ agy = "type"
 # prompt (a line matching idle_prompt near the bottom), it types one nudge: the
 # global goal, live agent panes vs target_agents, agent panes quiet for
 # dispatch.evidence_s, and the next open tasks from tasks_file (relative to the
-# head's directory). Never types over prompt text; the same nudge repeats only
-# after dispatch.busy_interval_s. Operator ask, Dec 17: "all agents should have a global goal".
+# head's directory). Never types over prompt text. Every nudge costs the head a
+# turn, so an unchanged one is never typed again and a changed one waits for
+# dispatch.busy_interval_s. Panes with no agent in them are not counted. Operator ask, Dec 17: "all agents should have a global goal".
 [mcp.tmux.workspace.feed]
 enabled = true
 socket_name = "mios-human"
@@ -11648,6 +11651,8 @@ enable         = true
 client_tools_passthrough = true
 client_grammar_max_bytes  = 16384   # all custom tool grammars in one request together; bigger ones cost seconds and gigabytes
 client_grammar_lexer_fuel = 20000   # work allowed per grammar step before it is refused
+client_grammar_cpu_seconds = 2      # processor time to check one request's grammars, in a process of their own
+client_grammar_memory_mb = 1024     # memory that process may use
 tool_backend             = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
 tool_backend_model       = "granite4.1:8b"
 ingress_key              = ""
@@ -18413,8 +18418,9 @@ auth_probe_paths = [
   "/dci/schema", "/dci/deliberate", "/kg/lookup",
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
-  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/classic", "/portal/device", "/portal/devices",
-  "/portal/desktop",
+  "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/home/wallpaper", "/portal/classic", "/portal/device", "/portal/devices",
+  "/portal/desktop", "/portal/second-factor", "/portal/sign-in/second-factor",
+  "/portal/approvals", "/portal/approvals/answer", "/portal/approvals/connected", "/portal/approvals/open", "/portal/approvals/wait",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 
@@ -19964,7 +19970,7 @@ dock_hide_delay_ms       = 600  # dock stays up this long after the pointer leav
 dock_fullscreen_reveal   = true # under a fullscreen window the dock hides; true = the bottom-edge hot zone reveals it as an overlay above the window (reserves nothing)
 drawer_full_pane         = true # app drawer morphs out of the dock to the full glass pane; false = to drawer_*_fraction size
 drawer_pane_margin_px    = 48   # full-pane drawer inset from the usable screen area on every side
-drawer_fill_opacity_pct  = 55   # full-pane drawer glass fill: the dock fill morphs to bg at this alpha (legible over busy windows)
+drawer_fill_opacity_pct  = 75   # full-pane drawer glass fill: the dock fill morphs to bg at this alpha (legible over busy windows; 55 let windows read through it on the PS5, Kabu chose 75 on Dec 22)
 
 # Glass opacity per window state (operator 2026-10-30: "Glass layers get GLOBAL opacity levels per state"). The colour
 # layer of every shell glass surface (status island, app-menu pills, dock, popups, notifications -- Glass.fill) takes the
@@ -27703,7 +27709,7 @@ retired_code_exemptions = [
 # (enforcement | cleanup | upstream-compat | history). A listed file that stops naming the token
 # fails too, so the register only shrinks. Gate: tests/test-task-2495-ai-plane-v1-only.py.
 retired_backend_tokens = ["ollama"]
-retired_backend_sites = { "usr/libexec/mios/test_mios_owui_websearch.py" = "enforcement", "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat", "usr/libexec/mios/mios-mcp-server" = "upstream-compat", "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
+retired_backend_sites = { "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat", "usr/libexec/mios/mios-mcp-server" = "upstream-compat", "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
 
 # Ratchet floors, monotone decreasing. Measured, not guessed.
 # Method + full census: docs/design/doc-generative-documentation.md
@@ -29516,7 +29522,6 @@ unit = [
     "tests/test-heavy-resource-guard.py",
     "tests/test-owui-native-mcp.py",
     "tests/test-owui-canonical-skills.py",
-    "tests/test-owui-tool-visibility.py",
     "tests/test-new-machine.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
@@ -29759,7 +29764,6 @@ unit = [
     "tests/test-task-3580-gce-runs-mios-natively.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
     "tests/test-task-3582-adr-states-why-stays.py",
-    "tests/test-task-3583-headscale-server-url-listen.py",
     "tests/test-task-3584-ai-walk-mostly-dead.py",
     "tests/test-task-3586-test-gateway-wallpaper-rust.py",
     "tests/test-task-3587-shipped-units-restate-ssot.py",
@@ -29782,12 +29786,10 @@ unit = [
     "tests/test-task-3704-expose-mios-mons-render.py",
     "tests/test-task-3706-implement-mios-mons-gameplay.py",
     "tests/test-task-3790-port-portal-spec-snapshot.py",
-    "tests/test-task-3792-operator-decision-tailnet-https.py",
     "tests/test-task-3796-port-portal-status-renderer.py",
     "tests/test-task-3799-declare-forge-pull-mirrors.py",
     "tests/test-task-3800-mirror-ssot-serve-routes.py",
     "tests/test-task-3805-carry-host-tier-loopback.py",
-    "tests/test-task-3806-collapse-duplicate-value-groups.py",
     "tests/test-task-3811-package-host-venv-services.py",
     "tests/test-task-3812-k3s-cluster-membership-ssot.py",
     "tests/test-task-415-unified-host-gpu-driver.py",
@@ -29880,7 +29882,6 @@ tier = "unit"
 "usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_comments.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_owner_password.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/lib/mios/test_mios_owui_accounts.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_people.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_gpu_arbiter.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -31021,7 +31022,7 @@ calls = [
 # MiOS-Portal product tree (src/mios-portal) from [desktop.portal.gecko] through [dotfiles.registry.portal-*].
 [[generation.sync.steps]]
 id = "portal.projection"
-calls = [{ script = "usr/libexec/mios/mios-dotfiles-render", args = ["render", "portal-*"] }]
+calls = [{ tool = "miosd", args = ["run", "mios-dotfiles-render", "render", "portal-*"] }]
 [[generation.sync.steps]]
 id = "wsl.reference"
 copy = ["etc/wsl.conf", "usr/lib/wsl.conf"]
@@ -31034,7 +31035,7 @@ calls = [{ tool = "mios-gen", args = ["k3s", "--root", "{root}"] }]
 # After k3s.workloads: a front door is refused while its workload has no rendered manifest.
 [[generation.sync.steps]]
 id = "k3s.tailscale-frontdoors"
-calls = [{ script = "usr/libexec/mios/mios-k3s-tailscale-frontdoors", args = ["--root", "{root}"] }]
+calls = [{ tool = "miosd", args = ["run", "mios-k3s-tailscale-frontdoors", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
@@ -31113,7 +31114,7 @@ calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]
 # The verb-catalog manifest (ai/v1/tools.generated.json) projects [verbs.*].
 [[generation.sync.steps]]
 id = "ai.verb-catalog"
-calls = [{ script = "usr/libexec/mios/mios-ai-manifest-gen", args = ["--root", "{root}"] }]
+calls = [{ tool = "miosd", args = ["run", "mios-ai-manifest-gen", "--root", "{root}"] }]
 # Canonical AST package surface includes every mounted public router before parity gates run.
 [[generation.sync.steps]]
 id = "ai.surface"
@@ -31124,9 +31125,9 @@ calls = [{ script = "usr/libexec/mios/mios-ai-metadata.py", args = ["--root", "{
 [[generation.sync.steps]]
 id = "corpus.ledger"
 calls = [
-  { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "render"] },
-  { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "ledger", "--write"] },
-  { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "coverage", "--write-floor"] },
+  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "render"] },
+  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "ledger", "--write"] },
+  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "coverage", "--write-floor"] },
 ]
 # The published SKILLS archive, packed from the skill trees SKILLS/MANIFEST.json names (source_files);
 # last, after every step that may rewrite a packed source.
@@ -32016,6 +32017,8 @@ close_timeout_ms = 5000           # migrate: wait this long for the source app t
 relaunch_timeout_ms = 15000       # migrate: the app must map in the target session within this long, else the move is reported failed
 stateless_apps = []               # window classes that migrate by relaunch even though they are not containerized (Flatpak / podman apps always do)
 waypipe_hosts = []                # remote hosts offered as waypipe targets (only when waypipe is installed)
+mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH; false also refuses apps other machines send
+mesh_timeout_ms = 10000           # how long the other machine may take to answer, beyond relaunch_timeout_ms for the app's window
 
 # AI-hint: Nested MiOS desktop sessions (mios-gen nested-session): own compositor, runtime, HUD, Tmux-OS namespace and input
 # namespace, launched as a parent PiP/window, a whole attached output (second local user), the parent's remote display
@@ -39914,7 +39917,6 @@ files = [
   "usr/lib/mios/mios_agent_tui.py",
   "usr/lib/mios/mios_mcp_federation.py",
   "usr/lib/mios/mios_owui_accounts.py",
-  "usr/lib/mios/test_mios_owui_accounts.py",
 ]
 
 [[scripts.register]]
@@ -40010,7 +40012,6 @@ files = [
   "usr/libexec/mios/mios-swarm-pack-firstboot",
   "usr/libexec/mios/test_mios_mcp_gateway.py",
   "usr/libexec/mios/test_mios_mcp_port.py",
-  "usr/libexec/mios/test_mios_owui_websearch.py",
 ]
 
 [[scripts.register]]
@@ -40481,7 +40482,6 @@ files = [
   "usr/libexec/mios/test_mios_os_recipe_safety.py",
   "usr/libexec/mios/test_mios_pgwire.py",
   "usr/libexec/mios/test_mios_rechunk.py",
-  "usr/libexec/mios/test_mios_skills_passk.py",
   "usr/libexec/mios/test_mios_speech_storage.py",
   "usr/libexec/mios/test_mios_subprocess_safety.py",
   "usr/libexec/mios/test_mios_tailscale_sync.py",
