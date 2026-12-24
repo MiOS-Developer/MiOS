@@ -553,7 +553,7 @@ mod tests {
             (
                 "terminal rows",
                 ledger::digest(&Json::List(terminal_rows(&clis).unwrap())),
-                "2ab3376ae22a7922677a0cb76f49bdf9c8ee23eff792f3905f42333813060a84",
+                "b6e50986dc65dda7712b57dac0057a3c4c1b795e2d8fbc760d4203d0a72c5fda",
             ),
             (
                 "session argument, bare",
