@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5842,
-  "total_metadata_entries": 4438,
-  "total_hints": 4432,
-  "total_functions_indexed": 3609,
-  "total_related_links": 9907,
+  "total_files_scanned": 5844,
+  "total_metadata_entries": 4439,
+  "total_hints": 4433,
+  "total_functions_indexed": 3610,
+  "total_related_links": 9909,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -12731,6 +12731,20 @@
         "usr/share/mios/mios.toml [ai.firstboot_models]"
       ],
       "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-monitor-profile-geometry.sh",
+      "hint": "Tracked CI wrapper that runs the Lua monitor-profile geometry fixture with a test-relative repo root.",
+      "related": [
+        "tests/test-monitor-profile-geometry.lua",
+        "tools/native/mios-gen/src/render.rs"
+      ],
+      "functions": [
+        "main"
+      ],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
