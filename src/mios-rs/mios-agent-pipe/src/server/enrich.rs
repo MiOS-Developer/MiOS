@@ -670,7 +670,9 @@ async fn request_embedding(
 ) -> Result<Option<Vec<f64>>, String> {
     let settings = app.part::<Settings>();
     let body = json!({"model": settings.verb_embed_model, "input": text});
-    let request = http::post(&settings.verb_embed_url, &body).timeout(httpclient::DEFAULT_TIMEOUT);
+    let request = http::post(&settings.verb_embed_url, &body)
+        .body(py::dumps(&body))
+        .timeout(httpclient::DEFAULT_TIMEOUT);
     let reply = {
         let _slot = embedgate::embed_slot(app, caller, background, 1).await;
         let reply = httpclient::post(app, request)
@@ -1108,6 +1110,29 @@ echo '{"hits":[{"source":"a.md","text":"  one "},{"text":"two"},{"source":null,"
             assert_eq!(seen.len(), 1);
             assert_eq!(seen[0]["messages"][1]["content"], "19387*4472");
         }
+    }
+
+    #[tokio::test]
+    async fn an_embedding_request_is_written_as_python_writes_it() {
+        let sent = Arc::new(Mutex::new(String::new()));
+        let keep = sent.clone();
+        let reply = move |body: String| async move {
+            *keep.lock().unwrap() = body;
+            axum::Json(json!({"data": [{"embedding": [1.0]}]}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
+        let router = axum::Router::new().route("/v1/embeddings", axum::routing::post(reply));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let env = [
+            ("MIOS_VERB_EMBED_URL", url.as_str()),
+            ("MIOS_AI_EMBED_MODEL", "e"),
+        ];
+        embed_one(&App::for_test("", &env), "\u{e9}", None, "t", false).await;
+        assert_eq!(
+            *sent.lock().unwrap(),
+            r#"{"model": "e", "input": "\u00e9"}"#
+        );
     }
 
     #[tokio::test]
