@@ -52,6 +52,201 @@ Singleton {
         return stripDesktop(String(entryOrId.id || entryOrId.appId || entryOrId.startupClass || "").trim())
     }
 
+    // The read-only runtime inventory derives bundled status from exact package/overlay provenance
+    // and XDG OnlyShowIn/NotShowIn. The UI never promotes arbitrary category strings into system apps.
+    property var desktopInventory: ({})
+    property Process inventoryReader: Process {
+        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_INVENTORY") || "/usr/libexec/mios/mios-dock-app-inventory"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const data = JSON.parse(text)
+                    if (data.schema_version === 1 && data.entries && typeof data.entries === "object") {
+                        if (JSON.stringify(data.entries) !== JSON.stringify(lamp.desktopInventory)) lamp.desktopInventory = data.entries
+                    }
+                } catch(e) {}
+            }
+        }
+    }
+    function refreshInventory() { if (!inventoryReader.running) inventoryReader.running = true }
+    property Timer inventoryTimer: Timer {
+        interval: DockConfig.inventoryIntervalMs
+        running: DockConfig.loaded
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: lamp.refreshInventory()
+    }
+    property Connections inventoryChanges: Connections {
+        target: DesktopEntries.applications
+        ignoreUnknownSignals: true
+        function onValuesChanged() { lamp.refreshInventory() }
+    }
+    function desktopVisible(entry) {
+        const meta = lamp.desktopInventory[lamp.canonAppId(entry).toLowerCase()]
+        return !meta || meta.visible !== false
+    }
+
+    // Local sidecar receipt is display-only. It is never an executable, URL or launch authority.
+    property var agentApps: []
+    property FileView agentAppsView: FileView {
+        path: Quickshell.env("MIOS_AGENT_APPS_CATALOG") || (lamp.runtimeDir + "/mios-agent-apps-catalog.json")
+        watchChanges: true
+        preload: true
+        printErrors: false
+        onLoaded: lamp.parseAgentApps(text())
+        onFileChanged: reload()
+        onLoadFailed: lamp.agentApps = []
+    }
+    function parseAgentApps(raw) {
+        try {
+            if (String(raw).length > 262144) throw "receipt too large"
+            const value = JSON.parse(raw)
+            if (value.schema_version !== 1 || !/^sha256:[0-9a-f]{64}$/.test(value.image_id || "")
+                || !/^sha256:[0-9a-f]{64}$/.test(value.image_digest || "") || !Array.isArray(value.apps) || value.apps.length > 32) throw "invalid receipt"
+            const rows = [], seen = new Set()
+            for (const app of value.apps) {
+                if (!app || !/^[a-z][a-z0-9-]{0,63}$/.test(app.id || "") || seen.has(app.id)
+                    || app.desktop_id !== "mios-agent-apps." + app.id + ".desktop" || app.payload_present !== true) continue
+                const aliases = Array.isArray(app.native_aliases) ? app.native_aliases.filter(id => typeof id === "string" && /^[A-Za-z0-9_.+@-]{1,200}\.desktop$/.test(id)) : []
+                const name = String(app.title || app.id).slice(0,100)
+                const icon = /^[a-zA-Z0-9_.+-]{1,100}$/.test(app.icon || "") ? app.icon : "application-x-executable-symbolic"
+                rows.push({ id: app.desktop_id, agentId: app.id, name: name, icon: icon, aliases: aliases,
+                    agentApp: true, agentAdmitted: false, agentReason: String(app.reason || "Container launch not admitted").slice(0,180),
+                    runtimeOnly: true, keywords: ["AI","container"] })
+                seen.add(app.id)
+            }
+            lamp.agentApps = rows
+        } catch(e) { lamp.agentApps = [] }
+    }
+    // Actual raster assets only from the bounded local verifier, never from a raw catalog URL.
+    property var iconAssets: ({agent:{},services:{}})
+    property Process iconReader: Process {
+        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_ICON_ASSETS") || "/usr/libexec/mios/mios-dock-icon-assets"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const v=JSON.parse(text)
+                    if (v.schema_version!==1 || !v.agent || !v.services) return
+                    if (JSON.stringify(v.agent)!==JSON.stringify(lamp.iconAssets.agent) || JSON.stringify(v.services)!==JSON.stringify(lamp.iconAssets.services))
+                        lamp.iconAssets={agent:v.agent,services:v.services}
+                } catch(e) {}
+            }
+        }
+    }
+    function refreshIcons() { if (!iconReader.running) iconReader.running=true }
+    property Timer iconTimer: Timer {
+        interval: 60000
+        running: DockConfig.loaded
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: lamp.refreshIcons()
+    }
+    onAgentAppsChanged: refreshIcons()
+    onServiceCatalogChanged: refreshIcons()
+    function verifiedIcon(asset, folder, id) {
+        if (!asset || typeof asset.url!=="string" || !/^[0-9a-f]{64}$/.test(asset.sha256 || "") || !/^[a-z][a-z0-9-]*$/.test(id)) return ""
+        const expected="file://" + lamp.runtimeDir + "/" + folder + "/" + id + "-" + asset.sha256 + ".png"
+        return asset.url===expected ? expected : ""
+    }
+    function iconSource(entry) {
+        if (!entry) return ""
+        if (entry.agentId) {
+            const agent=lamp.iconAssets.agent[entry.agentId]
+            const url=lamp.verifiedIcon(agent,"mios-agent-apps-icons",entry.agentId)
+            if (url) return url
+        }
+        if (entry.meshServiceId) {
+            const service=lamp.iconAssets.services[entry.meshServiceId]
+            const url=lamp.verifiedIcon(service,"mios-dock-service-icons",entry.meshServiceId)
+            if (url) return url
+            if (service && /^[a-zA-Z0-9_.+-]{1,100}$/.test(service.theme || "")) return Quickshell.iconPath(service.theme,true)
+        }
+        return Quickshell.iconPath(entry.icon || "application-x-executable-symbolic",true)
+    }
+
+    function mergeAgentApps(apps) {
+        const rows = apps.slice()
+        for (const sidecar of lamp.agentApps) {
+            const aliases = new Set(sidecar.aliases.map(id => lamp.canonAppId(id).toLowerCase()))
+            const index = rows.findIndex(row => aliases.has(lamp.canonAppId(row).toLowerCase()))
+            if (index < 0) rows.push(sidecar)
+            else {
+                const native = rows[index]
+                // Keep exact native ID and actual native execution; no second fake tile or pin.
+                rows[index] = { id: native.id, name: native.name, genericName: native.genericName, icon: native.icon,
+                    keywords: native.keywords || [], agentApp: true, agentId: sidecar.agentId, agentAdmitted: false,
+                    agentNative: native, agentReason: sidecar.agentReason }
+            }
+        }
+        return rows
+    }
+
+    function catalogApplications(entries, pinned) {
+        return lamp.meshApplications(AppLaunch.choices(entries, pinned), pinned).sort((a,b) => a.name.localeCompare(b.name))
+    }
+    function starredApplicationsFor(applications) {
+        const out = []
+        for (const id of lamp.starredApps || []) {
+            const canonical = String(id).toLowerCase()
+            const mesh = lamp.serviceCatalog.find(row => row.id.toLowerCase() === canonical)
+            const app = mesh ? lamp.serviceEntry(mesh) : applications.find(a => lamp.canonAppId(a).toLowerCase() === canonical) || DesktopEntries.heuristicLookup(id)
+            if (app && !app.noDisplay && !out.some(x => x.id === app.id)) out.push(app)
+        }
+        return out
+    }
+
+    // Virtual folders group only actual bundled entries, in the canonical category-policy order.
+    function appGridRows(applications, starred, query, folderId) {
+        const seen = new Set(), ordered = []
+        for (const app of (starred || []).concat(applications || [])) {
+            const id = lamp.canonAppId(app).toLowerCase()
+            if (!id || seen.has(id) || !lamp.desktopVisible(app)) continue
+            seen.add(id); ordered.push(app)
+        }
+        const entries = lamp.mergeAgentApps(ordered)
+        const filter = String(query || "").trim().toLowerCase()
+        if (filter) return entries.filter(e => [e.name, e.genericName, (e.keywords || []).join(" ")].join(" ").toLowerCase().includes(filter))
+        if (!DockConfig.appFoldersEnabled) return entries
+        const starredIds = new Set((starred || []).map(app => lamp.canonAppId(app).toLowerCase()))
+        const groups = DockConfig.appFolderGroups.filter(g => g && /^[a-z0-9-]+$/.test(g.id || "") && g.name)
+        const groupIds = new Set(), groupRows = []
+        for (const group of groups) {
+            if (groupIds.has(group.id)) continue
+            groupIds.add(group.id)
+            groupRows.push({ id: "mios-folder-" + group.id, folderId: group.id, name: String(group.name),
+                icon: String(group.icon || DockConfig.folderIcon), folder: true, apps: [], mesh: group.mesh_services === true,
+                categories: Array.isArray(group.categories) ? group.categories : [], roles: Array.isArray(group.package_roles) ? group.package_roles : [],
+                fallback: group.fallback === true })
+        }
+        const mesh = groupRows.find(row => row.mesh), fallback = groupRows.find(row => row.fallback)
+        const loose = []
+        for (const app of entries) {
+            const id = lamp.canonAppId(app).toLowerCase(), meta = lamp.desktopInventory[id]
+            let group = mesh && /^mios-svc-[a-z0-9-]+$/.test(id) ? mesh : null
+            if (!group && meta && meta.bundled === true && (!app.agentApp || app.agentNative)) {
+                const cats = Array.isArray(meta.categories) ? meta.categories : []
+                const roles = Array.isArray(meta.package_roles) ? meta.package_roles : []
+                group = groupRows.find(row => row.categories.some(c => cats.includes(c)))
+                    || groupRows.find(row => row.roles.some(r => roles.includes(r))) || fallback
+            }
+            if (!group || starredIds.has(id)) loose.push(app)
+            else group.apps.push(app)
+        }
+        const opened = groupRows.find(row => row.folderId === folderId)
+        if (opened && opened.apps.length) return [{ id: "mios-folder-back", folderBack: true,
+            name: "Back · " + opened.name, icon: DockConfig.folderBackIcon }].concat(opened.apps)
+        // Folders always first, then explicit stars and loose third-party/optional apps.
+        return groupRows.filter(row => row.apps.length).concat(loose.filter(app => starredIds.has(lamp.canonAppId(app).toLowerCase())),
+            loose.filter(app => !starredIds.has(lamp.canonAppId(app).toLowerCase())))
+    }
+
+    function folderSnapshot() {
+        const apps = lamp.catalogApplications(DesktopEntries.applications.values, DockConfig.theme.dockPinned)
+        const rows = lamp.appGridRows(apps, lamp.starredApplicationsFor(apps), "", "")
+        return { enabled: DockConfig.appFoldersEnabled, rows: rows.map(row => ({ id: lamp.canonAppId(row), folder: !!row.folder,
+            children: row.folder ? row.apps.map(app => lamp.canonAppId(app)) : [], agent_app: row.agentId || "" })) }
+    }
+
     function parsePrefs(raw) {
         if (prefsWriter.running || lamp.queuedPrefsJson !== "") return
         try {
@@ -221,6 +416,96 @@ Singleton {
         xhr.setRequestHeader("Accept", "application/json")
         if (sent) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.send(sent ? JSON.stringify({ revision: lamp.pinsRevision, pins: sent }) : undefined)
+    }
+
+    // The account-gated mesh service catalog shares the pins' native loopback
+    // identity gate. It is one singleton poll for all outputs, never a launch.
+    property var serviceCatalog: []
+    property bool catalogReady: false
+    property var catalogRequest: null
+    property Timer catalogTimer: Timer {
+        interval: Math.max(1000, DockConfig.pinsSyncMs)
+        running: DockConfig.loaded && DockConfig.pinsSyncMs > 0 && DockConfig.serviceUrl !== ""
+        triggeredOnStart: true
+        repeat: true
+        onTriggered: lamp.refreshCatalog()
+    }
+    function catalogUnknown() {
+        // On an interrupted poll, a remembered service is not still online.
+        const next = lamp.serviceCatalog.map(s => Object.assign({}, s, { state: "unknown", href: "" }))
+        if (JSON.stringify(next) !== JSON.stringify(lamp.serviceCatalog)) lamp.serviceCatalog = next
+    }
+    function refreshCatalog() {
+        if (lamp.catalogRequest) {
+            if (Date.now() - lamp.catalogRequest.began < 10000) return
+            const late = lamp.catalogRequest.xhr
+            lamp.catalogRequest = null
+            late.abort()
+            lamp.catalogUnknown()
+        }
+        if (!DockConfig.serviceUrl) return
+        const xhr = new XMLHttpRequest()
+        const mine = { xhr: xhr, began: Date.now() }
+        lamp.catalogRequest = mine
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE || lamp.catalogRequest !== mine) return
+            lamp.catalogRequest = null
+            if (xhr.status === 403 || xhr.status === 401 || xhr.status === 404) {
+                lamp.serviceCatalog = []
+                lamp.catalogReady = false
+                return
+            }
+            if (xhr.status !== 200) { lamp.catalogUnknown(); return }
+            try {
+                const answer = JSON.parse(xhr.responseText)
+                if (!Array.isArray(answer.services)) { lamp.catalogUnknown(); return }
+                const rows = [], seen = new Set()
+                for (const s of answer.services) {
+                    if (!s || !/^mios-svc-[a-z0-9-]+$/.test(s.id || "") || seen.has(s.id)) continue
+                    const state = ["online", "offline", "unknown"].includes(s.state) ? s.state : "unknown"
+                    const href = state === "online" && lamp.serviceHrefValid(s.href, s.service) ? s.href : ""
+                    rows.push({ id: s.id, service: String(s.service || ""), name: String(s.name || s.id),
+                        icon: String(s.icon || "applications-internet"), state: href ? "online" : (state === "online" ? "unknown" : state),
+                        href: href, local_port: Number(s.local_port) || 0 })
+                    seen.add(s.id)
+                }
+                // No model churn on identical polls. A revoked service is absent
+                // from the fresh authorized response, even if once pinned.
+                if (JSON.stringify(rows) !== JSON.stringify(lamp.serviceCatalog)) lamp.serviceCatalog = rows
+                lamp.catalogReady = true
+            } catch (e) { lamp.catalogUnknown() }
+        }
+        xhr.open("GET", DockConfig.serviceUrl + "/portal/dock-catalog")
+        xhr.setRequestHeader("Accept", "application/json")
+        xhr.send()
+    }
+    function serviceHrefValid(value, service) {
+        // Never accept a URI from a process command, file, or arbitrary host.
+        return typeof value === "string" && typeof service === "string" && /^[a-z0-9-]+$/.test(service)
+            && value.startsWith("https://" + service + ".") && /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net\/[^\s?#\\]*$/i.test(value)
+    }
+    function serviceEntry(row) {
+        return { id: row.id + ".desktop", name: row.name, genericName: "Cluster service",
+            icon: row.icon, keywords: [row.service, "cluster", "service"], noDisplay: false,
+            meshService: true, meshServiceId: row.service, meshState: row.state, startupClass: "", appId: "" }
+    }
+    function meshApplications(local, pinned) {
+        const available = []
+        const known = new Set(lamp.serviceCatalog.map(s => s.id.toLowerCase()))
+        for (const e of local) if (!known.has(lamp.canonAppId(e).toLowerCase())) available.push(e)
+        for (const row of lamp.serviceCatalog) {
+            if (row.state === "online" || lamp.isPinned(row.id, pinned))
+                available.push(lamp.serviceEntry(row))
+        }
+        return available
+    }
+    function openService(entry) {
+        if (!entry || !entry.meshService) return false
+        const current = lamp.serviceCatalog.find(row => row.id === lamp.canonAppId(entry))
+        // A stale entry held by a menu cannot launch when the account loses
+        // entitlement or the service no longer answers.
+        if (!current || current.state !== "online" || !lamp.serviceHrefValid(current.href, current.service)) return false
+        return Qt.openUrlExternally(current.href)
     }
 
     function pinApp(entryOrId, defaultPinned) {
@@ -1100,6 +1385,12 @@ Singleton {
                 custom_pinned: lamp.customPinned,
                 pins_sync: { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent, status: lamp.pinsSyncStatus, before: lamp.pinsBeforeSync },
                 starred_apps: lamp.starredApps,
+                mesh_catalog: { ready: lamp.catalogReady, rows: lamp.serviceCatalog.map(row => ({ id: row.id, state: row.state })) },
+                app_folders: lamp.folderSnapshot(),
+                agent_apps: lamp.agentApps.map(app => ({ id: app.agentId, payload_present: true, launch_admitted: false })),
+                verified_icons: { agent: Object.keys(lamp.iconAssets.agent).filter(id => !!lamp.verifiedIcon(lamp.iconAssets.agent[id],"mios-agent-apps-icons",id)),
+                    mesh: Object.keys(lamp.iconAssets.services).filter(id => !!lamp.verifiedIcon(lamp.iconAssets.services[id],"mios-dock-service-icons",id)),
+                    sources: Object.keys(lamp.iconAssets.services).map(id => ({id:id,source:lamp.iconAssets.services[id].source})) },
                 reorder_mode: lamp.reorderMode,
                 outputs: lamp.outputs,
                 pending: lamp.pendingLaunches

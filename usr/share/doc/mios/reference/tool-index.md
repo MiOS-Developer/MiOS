@@ -112,6 +112,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-disk-encrypt` | In-place LUKS2 encryption, run by hand only: read-only plan per disk, backup-check, and apply for one disk at a time after the owner's yes and a fresh verified backup. apply is refused unless... |
 | `usr/libexec/mios/mios-doc-distill` | Day-N+1 runner -- distils source comments into the manual and re-renders every derived section, refusing to touch a read-only tree so a booted immutable host no-ops instead of failing. |
 | `usr/libexec/mios/mios-docgen` | A headless document generation engine using Pandoc and LibreOffice to convert markdown/text into office binaries (docx, pptx, xlsx, pdf) or perform format conversions, gated by the... |
+| `usr/libexec/mios/mios-dock-app-inventory` | Read-only XDG desktop inventory joined to MiOS image/SSOT provenance; emits metadata only. |
 | `usr/libexec/mios/mios-docs-index` | Generates a unified index of all system documentation (.md files) across MiOS directories to allow agents to discover and selectively load specific documentation into context via grep or direct path... |
 | `usr/libexec/mios/mios-doctor` | A diagnostic tool for identifying system-level failures in MiOS, checking sudo permissions, hermes-agent status, and mount-namespace escapability to troubleshoot environment issues. |
 | `usr/libexec/mios/mios-dotfiles` | Compatibility command for the authoritative `miosd dotfiles` dispatcher; Python projector selection is governed by [migration].use_rust_projector/[migration].rust_surfaces. |
@@ -165,6 +166,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-host-launch` | Wraps host GUI binaries (e.g., gnome-software) to inject the operator's session environment (DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS) via systemd-run when invoked by service-level agents. |
 | `usr/libexec/mios/mios-html` | A shim script that resolves and opens the mios.html configurator in the operator's default browser via a WSL UNC path, mapping "configurator" and "settings" commands to the UI for editing mios.toml. |
 | `usr/libexec/mios/mios-ide-agents` | The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in |
+| `usr/libexec/mios/mios-ide-native-preflight` | Fail closed when a MiOS IDE base lacks SSOT native CLI assets; validate without signing in. |
 | `usr/libexec/mios/mios-ide-ssh` | ssh into the IDE container ([ide.ssh], off by default: [ide.ssh].enabled and the user socket): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in... |
 | `usr/libexec/mios/mios-ingest` | Python script for offline ingestion of local files (md, txt, rst, org) into the Postgres+pgvector knowledge table via parameterized mios-pg-query (extended-protocol bound params), utilizing... |
 | `usr/libexec/mios/mios-install-provenance` | Install-provenance record and check. `record` stores the digest of the media an install actually came from (read from the local media, never the registry); `verify` compares the running image digest... |
@@ -334,7 +336,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 304 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 306 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
