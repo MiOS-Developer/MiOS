@@ -1,6 +1,6 @@
 // AI-hint: MiOS Portal link resolution: a web app or host surface opens through its tailscale serve route on the node's MagicDNS name when that route is on, else [portal].public_host, else the host:port the client reached the Portal by, else localhost; also each mesh host's Portal root, web terminal and ssh:// link, and the Portal's own page addresses (#/page, #/@machine/page).
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/view.ts, /usr/share/mios/mios.toml [tailscale.serve] [tailscale.services] [ports] [urls] [portal]
-// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, serviceHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, openTarget, parseRoute, startPlace, deviceFrameHref, frameHref, portalJoinHref
+// AI-functions: bareDns, isLoopback, hostPart, joinPath, serveHref, serviceHref, parseUrlTemplate, appLinks, portalRoot, webTerminal, sshHref, routeHref, openTarget, parseRoute, startPlace, deviceFrameHref, deviceFrameAllow, nanokvmVideoMode, nanokvmStreamPath, nanokvmCaptureMode, frameHref, portalJoinHref
 
 import type { Link, Probe, Route, Ssot } from "./facts.ts";
 
@@ -243,6 +243,37 @@ export function deviceFrameHref(viewer: string, here: { protocol: string; hostna
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(viewer);
   if (!m || tail === "." || here.protocol !== "https:" || !here.hostname.toLowerCase().endsWith(tail) || !m[1].toLowerCase().endsWith(tail)) return "";
   return viewer;
+}
+
+/** iframe allow= list the NanoKVM player needs: autoplay for H.264/direct, and the capture stream. */
+export const DEVICE_FRAME_ALLOW = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+
+/** NanoKVM video modes the viewer exposes. Native H.264 is named direct or h264; MJPEG is the fallback. */
+export const NANOKVM_VIDEO_MODES = ["direct", "h264", "mjpeg", "webrtc"] as const;
+
+export function nanokvmVideoMode(mode: string): string {
+  const want = String(mode || "").toLowerCase();
+  return (NANOKVM_VIDEO_MODES as readonly string[]).includes(want) ? want : "direct";
+}
+
+/** Stream path on the KVM origin, as the NanoKVM desktop player names them. */
+export function nanokvmStreamPath(mode: string): string {
+  const m = nanokvmVideoMode(mode);
+  if (m === "mjpeg") return "/api/stream/mjpeg";
+  if (m === "webrtc") return "/api/stream/h264/webrtc";
+  return "/api/stream/h264/direct";
+}
+
+/** True when a Hyprland mode is one the NanoKVM capture chip can lock. */
+export function nanokvmCaptureMode(mode: string, allowed: string[] | undefined): boolean {
+  const want = String(mode || "").replace(/Hz$/i, "").replace(/@(\d+(?:\.\d+)?)$/, (_, n) => "@" + String(Math.round(Number(n))));
+  const list = allowed && allowed.length ? allowed : ["1920x1080@60", "2560x1440@60"];
+  return list.some((m) => {
+    if (want === m) return true;
+    const [res, hz] = m.split("@");
+    const [wantRes, wantHz] = want.split("@");
+    return wantRes === res && Number.isFinite(Number(wantHz)) && Math.abs(Number(wantHz) - Number(hz)) < 1;
+  });
 }
 
 export function frameHref(portal: string, page: string, here: { protocol: string; hostname: string }, suffix: string): string {
