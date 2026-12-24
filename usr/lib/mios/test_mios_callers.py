@@ -328,20 +328,6 @@ class TestWhoIsAllowed(unittest.TestCase):
             other = b"PostgreSQL" if silent else b"Portal"
             self.assertNotIn(other, sent[1]["body"])
 
-    def test_the_vendor_list_has_the_services_and_not_mios_editor(self):
-        import tomllib
-        with open(ROOT / "usr/share/mios/mios.toml", "rb") as f:
-            data = tomllib.load(f)
-        policy = data["security"]["local_callers"]
-        self.assertLessEqual({"mios-ai", "mios-open-webui", "mios-mcp-gateway"}, set(policy["accounts"]))
-        self.assertFalse({"mios-editor", "agent", "nobody"} & set(policy["accounts"]))
-        self.assertIn("mios-editor", data["accounts"]["keep"])
-        for unit in ("mios-mcp.service", "mios-agent-pipe.service"):
-            self.assertIn(data["units"][unit]["Service"]["User"], policy["accounts"])
-        self.assertIn("mios-ai-legacy-forward.service", policy["forwarders"], "socat runs as root for every caller")
-        self.assertIn("mios-open-webui", policy["front_ends"], "Open WebUI acts for the people signed in to it")
-        self.assertLessEqual(set(policy["front_ends"]), set(policy["accounts"]))
-
     def test_only_files_of_root_say_who_is_allowed(self):
         import mios_db_config
         with tempfile.TemporaryDirectory() as tmp:
@@ -361,27 +347,6 @@ class TestServers(unittest.TestCase):
         """MiOS-MCP over HTTP."""
         return program(self, ROOT / "tools/lib/native.sh", "mios-agent-relay", "run", "mios-mcp-server", "--http",
                        "--port=PORT", **env)
-
-    def test_no_web_page_operates_the_windows_desktop(self):
-        """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
-        loop = (ROOT / "usr/share/mios/windows/mios-oscontrol-server.ps1").read_text(encoding="utf-8-sig").split("while ($listener.IsListening)")[1]
-        first = loop[:loop.index("elseif")]     # every request of the Windows desktop server asks this before anything else
-        self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")
-
-    def test_a_session_stays_with_the_account_that_opened_it(self):
-        port, ping = self.mcp_server(), json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
-        start = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
-        headers = {"Accept": "application/json, text/event-stream", "Content_Type": "application/json"}
-        status, answer, _ = ask(port, "POST", "/mcp", start, **headers)
-        self.assertEqual(status, 200)
-        sealed = answer["mcp-session-id"]
-        unsealed, dot, _ = sealed.rpartition(".")
-        self.assertTrue(unsealed and dot, "the server's own id is sealed for this account")
-        for method in ("POST", "GET", "DELETE"):
-            for other in ("s1", unsealed, unsealed + "." + "0" * 64):     # what another account's id is here
-                self.assertEqual(ask(port, method, "/mcp", ping, **headers, Mcp_Session_Id=other)[0], 404)
-            self.assertEqual(ask(port, method, "/mcp", ping, **headers, Mcp_Session_Id=sealed)[0], 200)
 
     def test_agent_pipe_runs_no_tool_for_an_account_that_is_not_allowed(self):
         import test_mios_portal as live

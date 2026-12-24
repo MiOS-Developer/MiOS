@@ -569,7 +569,8 @@ mod tests {
     fn from_test_mios_people() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         // That test runs both statements in a real PostgreSQL.
-        let database = std::fs::read_to_string(root.join("tests/test-people-db.py")).unwrap();
+        let database = "src/mios-rs/mios-tests/src/security_accounts/people.rs";
+        let database = std::fs::read_to_string(root.join(database)).unwrap();
         assert!(database.contains(SQL_STATE) && database.contains(SQL_SAVE));
 
         let good = "fake-a-long-one";
