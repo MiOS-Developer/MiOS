@@ -65,7 +65,9 @@ class TestGamemodeOffload(unittest.TestCase):
         for unit in cfg["quiesce_system_units"]:
             self.assertFalse(self.helper.is_protected_unit(unit), f"protected: {unit}")
         for must in (
-            "k3s.service", "tailscaled.service", "sshd.service", "NetworkManager.service",
+            "k3s.service", "k3s-agent.service", "mios-k3s.service",
+            "mios-k3s-cluster-config.service", "mios-system-pod.service",
+            "tailscaled.service", "sshd.service", "NetworkManager.service",
             "mios-login-db.service", "mios-pgvector.service", "mios-agent-pipe.service",
             "greetd.service", "mios-inputd.service", "pipewire.service",
             "wireplumber.service", "mios-shell.service", "mios-framerate.service",
@@ -132,6 +134,10 @@ class TestGamemodeOffload(unittest.TestCase):
                     "mios-cpu-node.service": ("loaded", "activating", "auto-restart"),
                     "mios-guacd.service": ("loaded", "failed", "failed"),
                     "k3s.service": ("loaded", "active", "running"),
+                    "k3s-agent.service": ("loaded", "active", "running"),
+                    "mios-k3s.service": ("loaded", "active", "running"),
+                    "mios-k3s-cluster-config.service": ("loaded", "activating", "start"),
+                    "mios-system-pod.service": ("loaded", "active", "running"),
                 }
 
                 def fake_systemctl(_bin, args, timeout_s=15.0):
@@ -145,7 +151,7 @@ class TestGamemodeOffload(unittest.TestCase):
                 fake_root = tdir / "root"
                 (fake_root / "etc/mios").mkdir(parents=True)
                 (fake_root / "etc/mios/mios.toml").write_text(
-                    '[gaming.offload]\nquiesce_system_units = ["mios-whisper.service","mios-cpu-node.service","mios-guacd.service","k3s.service"]\ndrop_caches = false\ncompact_memory = false\nprobe_timeout_s = 1.0\n'
+                    '[gaming.offload]\nquiesce_system_units = ["mios-whisper.service","mios-cpu-node.service","mios-guacd.service","k3s.service","k3s-agent.service","mios-k3s.service","mios-k3s-cluster-config.service","mios-system-pod.service"]\ndrop_caches = false\ncompact_memory = false\nprobe_timeout_s = 1.0\n'
                 )
                 common = ["--root", str(fake_root), "--proc-root", str(proc), "--state-dir", str(state_dir), "--overlay-path", str(overlay), "--mesh-lanes-path", str(mesh)]
 
@@ -172,7 +178,9 @@ class TestGamemodeOffload(unittest.TestCase):
                 self.assertEqual((bp / "oom_score_adj").read_text().strip(), "0")
                 self.assertIn("stop mios-whisper.service", calls)
                 self.assertIn("stop mios-cpu-node.service", calls)
-                self.assertNotIn("stop k3s.service", calls)
+                for unit in ("k3s.service", "k3s-agent.service", "mios-k3s.service",
+                             "mios-k3s-cluster-config.service", "mios-system-pod.service"):
+                    self.assertFalse(any(call.endswith(f" {unit}") for call in calls), unit)
                 self.assertNotIn("stop mios-guacd.service", calls)
                 self.assertIn("start mios-whisper.service", calls)
                 self.assertNotIn("start mios-cpu-node.service", calls)

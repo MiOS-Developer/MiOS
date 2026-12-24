@@ -22,7 +22,11 @@ from urllib.request import Request, urlopen
 SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:-]+$")
 
 PROTECTED_EXACT = frozenset({
-    "k3s.service", "k3s-agent.service", "tailscaled.service", "sshd.service",
+    # The generated system pod owns the Podman K3s server. Never stop it or
+    # abort cluster-config while the native server or agent is starting.
+    "k3s.service", "k3s-agent.service", "mios-k3s.service",
+    "mios-k3s-cluster-config.service", "mios-system-pod.service",
+    "tailscaled.service", "sshd.service",
     "NetworkManager.service", "mios-login-db.service", "mios-pgvector.service",
     "mios-agent-pipe.service", "greetd.service", "mios-inputd.service",
     "pipewire.service", "wireplumber.service", "mios-shell.service",

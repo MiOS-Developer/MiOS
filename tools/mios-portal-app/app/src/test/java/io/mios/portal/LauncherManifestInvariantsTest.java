@@ -124,6 +124,13 @@ public class LauncherManifestInvariantsTest {
 
         assertTrue("MainActivity must schedule post-first-frame WebView init",
                 src.contains("Choreographer.getInstance().postFrameCallback"));
+        int create = src.indexOf("protected void onCreate(");
+        int resume = src.indexOf("protected void onResume(", create);
+        String cold = src.substring(create, resume);
+        assertFalse("MainActivity must not capture glass before the first frame",
+                cold.contains("scheduleBackdropCapture("));
+        assertTrue("MainActivity glass capture waits for the first frame",
+                src.contains("if (!firstFrameDrawn || !resumed"));
         assertTrue("MainActivity must include Mesh Portal preset",
                 src.contains("preset_mesh_portal"));
         assertTrue("MainActivity must include MiOS Home action",

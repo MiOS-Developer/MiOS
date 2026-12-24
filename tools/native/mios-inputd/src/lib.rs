@@ -20,6 +20,8 @@ pub mod tmux_capture;
 pub mod tmux_handoff;
 #[cfg(target_os = "linux")]
 mod tmux_pointer;
+#[cfg(target_os = "linux")]
+pub mod touchpad;
 pub use config::{normalize_chord, Binding, GlobalConfig};
 pub mod vm;
 #[cfg(target_os = "linux")]
