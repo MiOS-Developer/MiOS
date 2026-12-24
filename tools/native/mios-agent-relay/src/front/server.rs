@@ -477,6 +477,9 @@ pub fn workspace_witness() -> Option<String> {
 }
 
 pub fn bind_workspace_stdio(http: bool) {
+    bind_workspace(http, workspace_witness);
+}
+pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String>) {
     set_verified_workspace(None);
     if http {
         return;
@@ -499,7 +502,7 @@ pub fn bind_workspace_stdio(http: bool) {
     if !scoped && env("TMUX_PANE").is_none() {
         return;
     }
-    let witness = workspace_witness();
+    let witness = witness();
     set_verified_workspace(witness.clone());
     if let Some(role) = witness {
         add(&role);
