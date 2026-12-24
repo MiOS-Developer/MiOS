@@ -1004,6 +1004,21 @@ mod tests {
                 "Q is not a TerminalServer.admx policy",
             ),
             (
+                "registry_map.'settings.rdp.allow_location'.name = 'fDisableLocation'",
+                "registry_map.settings.rdp.allow_location",
+                "writes fDisableLocationRedir, not fDisableLocation",
+            ),
+            (
+                "registry_map.'settings.rdp.allow_camera'.name = 'fDisableCam'",
+                "registry_map.settings.rdp.allow_camera",
+                "writes fDisableCameraRedir, not fDisableCam",
+            ),
+            (
+                "settings.rdp.allow_camera = 2",
+                "registry_map.settings.rdp.allow_camera",
+                "the policy's values are 1 (Enabled) and 0 (Disabled)",
+            ),
+            (
                 "registry_map.'vm.name' = { hive = 'SYSTEM', key = 'a', name = 'b', type = 'REG_SZ' }
                  registry_map.'vm.pool' = { hive = 'SYSTEM', key = 'A', name = 'B', type = 'REG_SZ' }",
                 "vm.pool",
@@ -1016,6 +1031,16 @@ mod tests {
             assert_eq!(error.key, full(named));
             assert!(error.why.contains(why), "{error}");
         }
+        let (mut merged, clipboard) = (testing::live().0, "settings.rdp.allow_clipboard");
+        let map = testing::at_mut(&mut merged, "windows.xbox.registry_map");
+        let row = map.as_dict_mut().unwrap().get_mut(clipboard).unwrap();
+        row.as_dict_mut().unwrap().remove("policy");
+        let error = rendered(&merged, &Trace::default()).unwrap_err();
+        let error = error.downcast::<SpecError>().unwrap();
+        assert_eq!(error.key, full(&format!("registry_map.{clipboard}")));
+        assert!(error
+            .why
+            .contains("without naming its TerminalServer.admx policy"));
     }
 
     /// The feature ids the first MiOS-Xbox image had: the operator decided that all of them stay on.

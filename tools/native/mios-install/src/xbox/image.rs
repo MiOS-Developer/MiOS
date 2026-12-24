@@ -496,6 +496,7 @@ mod tests {
         assert_eq!(obs.group_adds[0].2, "image:/Windows/Setup/Scripts/s.cmd:1");
         let apps = BTreeSet::from(["a.b_8wekyb3d8bbwe".into()]);
         assert_eq!(obs.provisioned_apps, Some(apps));
+        assert!(obs.admx.is_none());
     }
 
     #[test]
@@ -524,9 +525,16 @@ mod tests {
         let families = windowsapps_families(&[
             "/Program Files/WindowsApps/Microsoft.Foo_1.0_x64__8wekyb3d8bbwe/a",
             r"\program files\windowsapps\B-c_1_neutral_~_8WEKYB3D8BBWE",
+            "/Program Files/WindowsApps/A.B_1.0_neutral_split.scale-100_8wekyb3d8bbwe",
             "/Program Files/WindowsApps/Bad_x64",
+            "/Program Files/WindowsApps/Deleted",
+            "/Program Files/WindowsApps/MovedPackages",
         ]);
-        let expected = ["b-c_8wekyb3d8bbwe", "microsoft.foo_8wekyb3d8bbwe"];
+        let expected = [
+            "a.b_8wekyb3d8bbwe",
+            "b-c_8wekyb3d8bbwe",
+            "microsoft.foo_8wekyb3d8bbwe",
+        ];
         assert_eq!(families, BTreeSet::from(expected.map(String::from)));
         let key = offline_key("system", r"/CurrentControlSet\\A/b");
         assert_eq!(key, r"\ControlSet001\A\b");

@@ -569,7 +569,9 @@ mod tests {
         let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let row = dict! {"name" => "up.cab", "size" => 3, "sha256" => sha256};
         let check = |integrity: Value, member: Option<&str>| {
-            let art = dict! {"integrity" => integrity, "fod_files" => vec![row.clone()]};
+            let mut app = row.clone();
+            app.as_dict_mut().unwrap().insert("name", "IPA_g_A.msix");
+            let art = dict! {"integrity" => integrity, "fod_files" => vec![row.clone()], "app_files" => vec![app]};
             let manifest = dict! {"artifacts" => dict! {"x" => art}};
             verify_file(&manifest, "x", &file, member)
         };
@@ -583,7 +585,9 @@ mod tests {
             assert_eq!(check(anchor(kind, value, Some(3)), None).unwrap(), kind);
         }
         let per_file = || dict! {"kind" => "sha256-per-file"};
-        assert_eq!(check(per_file(), Some("up.cab")).unwrap(), "sha256");
+        for member in ["up.cab", "IPA_g_A.msix"] {
+            assert_eq!(check(per_file(), Some(member)).unwrap(), "sha256");
+        }
         for (got, want) in [
             (
                 check(per_file(), None),
@@ -617,10 +621,12 @@ mod tests {
             assert_eq!(why(got), want);
         }
         fs::write(&file, "abd").unwrap();
-        assert_eq!(
-            why(check(per_file(), Some("up.cab"))),
-            "a.msi: sha256/size mismatch against the resolved UUP file list"
-        );
+        for member in ["up.cab", "IPA_g_A.msix"] {
+            assert_eq!(
+                why(check(per_file(), Some(member))),
+                "a.msi: sha256/size mismatch against the resolved UUP file list"
+            );
+        }
         fs::write(&file, "").unwrap();
         assert_eq!(
             why(check(anchor("sha256-observed", "", Some(0)), None)),

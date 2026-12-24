@@ -1196,7 +1196,7 @@ mod tests {
     fn fixture() -> (Value, Value, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let checkout = crate::xbox::testing::repo();
+        let checkout = testing::repo();
         let cert = root.join(RELEASE_CERT);
         fs::create_dir_all(cert.parent().unwrap()).unwrap();
         fs::create_dir(root.join("win")).unwrap();
@@ -1229,6 +1229,12 @@ mod tests {
         node.as_dict_mut().unwrap().insert(last, value);
     }
 
+    /// The body of a step of the script.
+    fn step<'a>(script: &'a str, name: &str) -> &'a str {
+        let (_, body) = script.split_once(&format!("Step '{name}'")).unwrap();
+        body.split_once("\n}").unwrap().0
+    }
+
     #[test]
     fn the_script_is_byte_identical() {
         let (mut doc, inputs, root) = fixture();
@@ -1241,6 +1247,17 @@ mod tests {
             full, "1184eb6bd0240666aa53f7024527614336d5fa33a3a112c23d3846e1cf9ec3d7",
             "{text}"
         );
+        // With a terminal as the default console, a hidden PowerShell still opens a window over the desktop; only
+        // the desktop user's tasks need the headless host.
+        let headless = "New-ScheduledTaskAction -Execute $ConhostExe -Argument ('--headless";
+        for (name, desktop) in [
+            ("task:a", true),
+            ("store_hydrate_task", true),
+            ("task:b", false),
+        ] {
+            assert_eq!(step(&text, name).contains(headless), desktop, "{name}");
+        }
+        assert!(step(&text, "store_hydrate_task").contains("-Stage Hydrate' -f $PsExe, $Prov)"));
         set(&mut doc, "spec/release_signing/trust_root", false);
         set(
             &mut doc,
@@ -1792,5 +1809,72 @@ $removed = @()\n";
         }
         let devices = seen["devices"].as_dict().unwrap();
         assert!(devices.items().all(|device| device.1["present"].truthy()));
+    }
+
+    #[test]
+    fn only_installers_their_publisher_signs_are_checked_for_a_signature() {
+        let (dir, repo) = (tempfile::tempdir().unwrap(), testing::repo());
+        let (_, doc) = live();
+        assert!(doc["spec"]["resolve"].get("qemu_ga_signer").is_none());
+        let mut inputs = testing::build_inputs(dir.path(), &doc);
+        const MICROSOFT: &str = "Microsoft Corporation";
+        for role in INSTALLER_ROLES {
+            let signer = match *role {
+                "webview2" | "pwsh" => MICROSOFT,
+                "looking_glass_host" | "looking_glass_idd" => "HostFission",
+                _ => "",
+            };
+            set(&mut inputs, &format!("installers/{role}/signer"), signer);
+        }
+        let text = render_setup_script(&doc, &inputs, &repo).unwrap();
+        for name in ["virtio_win_guest_tools", "qemu_ga", "spice_vdagent"] {
+            let step = step(&text, name);
+            assert!(step.contains("Assert-MiOSSha256 $f") && !step.contains("Assert-MiOSSigned"));
+        }
+        let signed = format!("Assert-MiOSSigned $f '{MICROSOFT}'");
+        for name in ["webview2", "shell_pwsh"] {
+            assert!(step(&text, name).contains(&signed), "{name}");
+        }
+        let layout = step(&text, "portal_home_layout");
+        assert!(layout.contains(r"Register-MiOSPortalHome.ps1' -ConfigPath 'C:\ProgramData\MiOS\portal-home.json' -LayoutOnly"));
+        assert!(!PS_LIB.contains("NotSigned"));
+
+        // Nor does the image build accept an unsigned file by the name of its vendor.
+        let bypass = r"(?i)Status\s+-eq\s+'NotSigned'\s+-and\s+\$\w+\s+-eq\s+'Red Hat'";
+        let bypass = regex::Regex::new(bypass).unwrap();
+        assert!(bypass.is_match("if ($s.Status -eq 'NotSigned' -and $Signer -eq 'Red Hat') {"));
+        let build = repo.join("usr/share/mios/windows/build/New-MiOSXboxImage.ps1");
+        assert!(!bypass.is_match(&fs::read_to_string(build).unwrap()));
+        set(&mut inputs, "installers/webview2/signer", "");
+        let refused = render_setup_script(&doc, &inputs, &repo).unwrap_err().0;
+        assert!(refused.contains("no Authenticode signer"), "{refused}");
+    }
+
+    #[test]
+    fn only_a_valid_signature_of_the_named_signer_passes() {
+        if !have(&["pwsh"]) {
+            return;
+        }
+        let script = [
+            PS_LIB,
+            r#"
+$MiOSLogDir = [IO.Path]::GetTempPath()
+function Get-AuthenticodeSignature { param([string]$LiteralPath)
+    [pscustomobject]@{ Status = $status; SignerCertificate = $(if ($subject) { [pscustomobject]@{ Subject = $subject } } else { $null }) } }
+foreach ($row in @(
+    @('NotSigned', '', 'Red Hat'),
+    @('Valid', 'CN=Evil, O=Evil', 'Red Hat'),
+    @('Valid', 'CN=Red Hat, O=Red Hat, Inc.', ''),
+    @('Valid', 'CN=Microsoft Corporation, O=Microsoft Corporation', 'Microsoft Corporation'))) {
+    $status, $subject, $signer = $row
+    try { Assert-MiOSSigned 'a.exe' $signer; 'ok' } catch { 'threw' }
+}"#,
+        ]
+        .concat();
+        let argv = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", &script];
+        let done = support::run(&argv, None, None).unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        let said: Vec<_> = said.split_whitespace().collect();
+        assert_eq!(said, ["threw", "threw", "threw", "ok"]);
     }
 }

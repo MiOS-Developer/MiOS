@@ -1121,10 +1121,13 @@ mod tests {
     use super::*;
     use crate::xbox::{
         base::sha256_bytes,
+        image::windowsapps_families,
+        items::tests::{DRIVER_INSTALLS, GPU_INSTALLS, RDP},
         observe::{is_answer_file, parse_answer_file, parse_script, Policy},
         testing::{
-            answer_file, build_image, fixture_spec, have, ids, item_mut, live, program, put,
-            put_json, reg_add_line, repo, set, virtio_inf, Case, Extra, IMAGE_TOOLS,
+            answer_file, at_mut, build_image, fixture_spec, have, ids, item_mut, live, program,
+            put, put_json, reg_add_line, repo, set, terminalserver_admx, virtio_inf, Case, Extra,
+            IMAGE_TOOLS,
         },
     };
     use std::{collections::BTreeMap, fs, io::Write};
@@ -1262,6 +1265,8 @@ net user Administrator /active:no
         obs.admx = Some(BTreeMap::from([("TS_CLIENT_PNP".into(), known)]));
         assert!(found(&obs, &good).is_empty());
         let off_spec = format!("off-spec:p.policy {TS_ADMX}");
+        let newer = dict! {"id" => "p", "policy" => "TS_CLIENT_LPT", "name" => "fDisableLPT", "path" => TS_POLICY_KEY, "value" => 1};
+        assert_eq!(found(&obs, &newer), [off_spec.as_str()]);
         assert_eq!(
             found(&obs, &item("fDisablePNPRedir", 0)),
             [off_spec.as_str()]
@@ -1929,6 +1934,193 @@ net user Administrator /active:no
             let file = put(dir.path(), name, line);
             let found = retired_in(std::slice::from_ref(&file), true);
             assert!(found.contains(&(want.into(), file)), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn every_inbox_app_must_be_in_the_image() {
+        let (_, doc) = live();
+        let items = items_from_spec(&doc, None).unwrap();
+        let items: Vec<_> = items
+            .into_iter()
+            .filter(|item| item["kind"].text() == "appx")
+            .collect();
+        let gpu = spec_policy(&doc).unwrap();
+        let gate = |apps: Option<Vec<String>>, image: bool| {
+            let obs = Observations {
+                provisioned_apps: apps.map(|apps| windowsapps_families(&apps)),
+                ..Default::default()
+            };
+            let (rows, found) = evaluate(&items, &obs, image, &gpu).unwrap();
+            let failed: Vec<_> = ids(&found).into_iter().map(str::to_owned).collect();
+            let of = |status: &str| {
+                let rows = rows.iter().filter(|row| row["status"].text() == status);
+                rows.map(|row| row["id"].to_string()).collect::<Vec<_>>()
+            };
+            for id in of("fail") {
+                assert!(failed.contains(&format!("missing:{id}")), "{id}");
+            }
+            (of("pass"), of("fail"), of("skipped"))
+        };
+        let apps = doc["spec"]["source"]["apps"].rows().iter();
+        let folder = |app: &Value| {
+            let (name, id) = app.text().rsplit_once('_').unwrap();
+            format!("/Program Files/WindowsApps/{name}_1.0.0.0_x64__{id}")
+        };
+        let folders: Vec<_> = apps.clone().map(folder).collect();
+        let all: Vec<_> = apps.map(|app| format!("source.apps.{app}")).collect();
+        let (pass, fail, skipped) = gate(Some(folders.clone()), true);
+        assert_eq!((pass, fail), (all.clone(), vec![]));
+        assert!(skipped.contains(&"store_hydrate.Microsoft.GamingServices".into()));
+        // An image that has only other apps, one without the first, and one whose listing failed.
+        let other = "/Program Files/WindowsApps/Microsoft.OneDriveSync_1.0_neutral__8wekyb3d8bbwe";
+        assert_eq!(gate(Some(vec![other.into()]), true).1, all);
+        let (pass, fail, _) = gate(Some(folders[1..].to_vec()), true);
+        assert_eq!((&pass[..], &fail[..]), (&all[1..], &all[..1]));
+        assert_eq!(gate(None, true).1, all);
+        // Rendered inputs hold no image, so they decide nothing.
+        let (pass, fail, skipped) = gate(None, false);
+        assert!(pass.is_empty() && fail.is_empty() && skipped.len() == items.len());
+    }
+
+    #[test]
+    fn setup_scripts_and_the_guest_spec_are_gated() {
+        if !have(&["pwsh"]) {
+            return;
+        }
+        const SCRIPT: &str = "payload/Windows/Setup/Scripts/SetupComplete.cmd";
+        let case = Case::new(live().1);
+        let of = |role: &str| {
+            let item = case.items.iter().find(|item| item["id"].text() == role);
+            item.unwrap()
+        };
+        let guest = format!("payload/{}", of("gpu.post_setup")["spec_path"]);
+        let own = fs::read_to_string(case.good.join(SCRIPT)).unwrap();
+        let gate = |script: &str, change: &dyn Fn(&mut Value)| {
+            let bundle = case.copy();
+            put(&bundle, SCRIPT, format!("{own}{script}"));
+            let path = bundle.join(&guest);
+            let mut spec = Value::parse_json(&fs::read_to_string(&path).unwrap()).unwrap();
+            change(&mut spec);
+            match spec {
+                Value::Null => fs::remove_file(&path).unwrap(),
+                spec => fs::write(&path, spec.json().compact(false, true)).unwrap(),
+            }
+            case.rendered(&[bundle]).1
+        };
+        // The separate administrator may be one, and other drivers may be installed.
+        let admin = format!(
+            "Add-LocalGroupMember -SID 'S-1-5-32-544' -Member '{}'",
+            of("users.admin")["name"]
+        );
+        let good = [&[&*admin], DRIVER_INSTALLS].concat().join("\r\n");
+        assert_eq!(gate(&good, &|_| ()), []);
+
+        let user = &of("users.desktop")["name"];
+        let mut lines = vec![
+            (
+                format!("Add-LocalGroupMember -SID 'S-1-5-32-544' -Member '{user}'"),
+                "users.autologon-admin",
+            ),
+            (
+                format!("Add-LocalGroupMember -Group Administrators -Member {user}"),
+                "users.autologon-admin",
+            ),
+            (
+                format!("net localgroup Administrators {user} /add"),
+                "users.autologon-admin",
+            ),
+            (
+                format!(
+                    r#"reg add "HKLM\SOFTWARE\{TS_POLICY_KEY}" /v fDisableLocation /t REG_DWORD /d 0 /f"#
+                ),
+                "deny.unknown-ts-policy-value",
+            ),
+        ];
+        lines.extend(
+            GPU_INSTALLS
+                .iter()
+                .map(|(line, rule)| ((*line).to_owned(), *rule)),
+        );
+        let script: Vec<_> = lines.iter().map(|line| line.0.as_str()).collect();
+        let found = gate(&script.join("\r\n"), &|spec| {
+            at_mut(spec, "spec").as_dict_mut().unwrap().remove("gpu");
+        });
+        for (at, (line, rule)) in lines.iter().enumerate() {
+            let source = format!("SetupComplete.cmd:{}", own.lines().count() + at + 1);
+            let found = found.iter().filter(|f| f.source.ends_with(&source));
+            let found: Vec<_> = found.map(|f| f.id.as_str()).collect();
+            assert_eq!(found, [*rule], "{line}");
+        }
+        let unread = found.iter().find(|f| f.id == "off-spec:gpu.post_setup");
+        assert!(unread.unwrap().detail.contains("windows.xbox.gpu missing"));
+
+        type Change = fn(&mut Value);
+        let changes: [(Change, &str); 3] = [
+            (
+                |spec| set(spec, "spec.drivers.gpu", "nvidia-package"),
+                "off-spec:gpu.post_setup",
+            ),
+            (
+                |spec| set(spec, "spec.gpu.record_path", r"C:\elsewhere.json"),
+                "off-spec:gpu.post_setup",
+            ),
+            (|spec| *spec = Value::Null, "missing:gpu.post_setup"),
+        ];
+        for (change, id) in changes {
+            let found = gate("", &change);
+            assert!(ids(&found).contains(&id), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn an_image_is_gated_by_its_own_policy_template() {
+        if !have(IMAGE_TOOLS) {
+            return;
+        }
+        let case = Case::new(live().1);
+        let (rows, found) = case.image(&case.items, Extra::default());
+        let policy = |id: &&str| id.contains("rdp") || id.contains("policy");
+        assert_eq!(ids(&found).into_iter().find(policy), None);
+        let rdp = RDP.iter().map(|row| format!("reg.settings.rdp.{}", row.0));
+        for id in rdp.chain(["gpu.post_setup".into()]) {
+            let row = rows.iter().find(|row| row["id"].text() == id);
+            assert_eq!(row.unwrap()["status"].text(), "pass", "{id}");
+        }
+        let (rows, _) = case.rendered(&[&case.good]);
+        let gpu = rows.iter().find(|row| row["id"].text() == "gpu.post_setup");
+        assert_eq!(gpu.unwrap()["status"].text(), "pass");
+
+        // An older image: no camera value, a location value no policy writes, a template without the location policy;
+        // and no guest spec.
+        let (camera, location) = (
+            "reg.settings.rdp.allow_camera",
+            "reg.settings.rdp.allow_location",
+        );
+        let mut old = case.items.clone();
+        old.retain(|item| item["id"].text() != camera);
+        set(item_mut(&mut old, location), "name", "fDisableLocation");
+        let mut policies = TS_POLICIES.to_vec();
+        policies.retain(|policy| policy.0 != "TS_LOCATION_REDIRECTION");
+        let guest = case
+            .items
+            .iter()
+            .find(|i| i["id"].text() == "gpu.post_setup");
+        let extra = Extra {
+            admx: Some(terminalserver_admx(&policies)),
+            drop: vec![guest.unwrap()["spec_path"].text()],
+            ..Default::default()
+        };
+        let (_, found) = case.image(&old, extra);
+        let found = ids(&found);
+        for id in [
+            &format!("missing:{camera}"),
+            &format!("missing:{location}"),
+            &format!("off-spec:{location}.policy"),
+            "deny.unknown-ts-policy-value",
+            "missing:gpu.post_setup",
+        ] {
+            assert!(found.contains(&id), "{id}: {found:?}");
         }
     }
 }

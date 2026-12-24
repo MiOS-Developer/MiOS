@@ -626,6 +626,8 @@ mod tests {
         resolve::{Call, Failure, Response},
     };
     use super::*;
+    use crate::xbox::{fetch_parts::tests as parts, testing};
+    use sha1::{Digest, Sha1};
     use std::cell::RefCell;
     use tar::EntryType;
 
@@ -662,20 +664,22 @@ mod tests {
         }
     }
 
-    fn tarball(path: &Path, rows: &[(&str, EntryType)]) {
-        let zip = flate2::write::GzEncoder::new(File::create(path).unwrap(), Default::default());
-        let mut made = tar::Builder::new(zip);
-        for (name, kind) in rows {
+    /// A source tarball; a file's text is its last field.
+    fn packed(rows: &[(&str, EntryType, &str)]) -> Vec<u8> {
+        let mut made = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            Default::default(),
+        ));
+        for (name, kind, text) in rows {
             let mut header = tar::Header::new_gnu();
             // set_path refuses the very names this needs.
             header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
             header.set_entry_type(*kind);
-            header.set_size(if kind.is_file() { 2 } else { 0 });
+            header.set_size(text.len() as u64);
             header.set_cksum();
-            made.append(&header, if kind.is_file() { &b"ok"[..] } else { b"" })
-                .unwrap();
+            made.append(&header, text.as_bytes()).unwrap();
         }
-        made.into_inner().unwrap().finish().unwrap();
+        made.into_inner().unwrap().finish().unwrap()
     }
 
     #[test]
@@ -684,7 +688,9 @@ mod tests {
         let (from, out) = (dir.path().join("t.tgz"), dir.path().join("out"));
         let file = EntryType::Regular;
         let extract = |rows: &[(&str, EntryType)]| {
-            tarball(&from, rows);
+            let text = |kind: EntryType| if kind.is_file() { "ok" } else { "" };
+            let rows: Vec<_> = rows.iter().map(|row| (row.0, row.1, text(row.1))).collect();
+            fs::write(&from, packed(&rows)).unwrap();
             safe_extract(&from, &out, "sub")
         };
         extract(&[
@@ -751,8 +757,30 @@ mod tests {
             why(render(dict! {"AutoStart" => true})),
             "windows.xbox.build.converter.config.AutoStart: must be an integer or string"
         );
-        let (store, list) = converter_store_apps(&spec(vec![], Value::Null)).unwrap();
-        assert_eq!((store.get("SkipApps"), list), (Some(&Value::Int(1)), None));
+        let absent = dict! {"NoSuchKey" => 1};
+        let absent = [("Store_Apps", "store_apps", absent.as_dict().unwrap())];
+        assert_eq!(
+            why(render_converter_config(UPSTREAM, &absent)),
+            "windows.xbox.build.converter.store_apps: upstream ConvertConfig.ini has no [Store_Apps] key(s) NoSuchKey"
+        );
+        // Each app of the settings on a line of its own, as full apps; without one the converter skips them.
+        let mut doc = testing::live().1;
+        let apps = doc["spec"]["source"]["apps"].clone();
+        let (store, list) = converter_store_apps(&doc).unwrap();
+        assert_eq!(
+            Value::from(store).repr(),
+            "{'StubAppsFull': 1, 'SkipApps': 0, 'CustomList': 1}"
+        );
+        let list = list.unwrap();
+        let lines: Vec<_> = list.strip_suffix("\r\n").unwrap().split("\r\n").collect();
+        assert!(lines[0].starts_with("###"));
+        assert_eq!(Value::from(lines[1..].to_vec()), apps);
+        testing::set(&mut doc, "spec.source.apps", Value::List(vec![]));
+        let (store, list) = converter_store_apps(&doc).unwrap();
+        assert_eq!(
+            (Value::from(store).repr().as_str(), list),
+            ("{'StubAppsFull': 1, 'SkipApps': 1, 'CustomList': 0}", None)
+        );
         assert_eq!(
             why(converter_store_apps(&spec(vec![], dict! {"customlist" => 0}))),
             "windows.xbox.build.converter.store_apps.customlist: derived from windows.xbox.source.apps, never set"
@@ -853,9 +881,20 @@ mod tests {
             fields.insert("size", 1);
             fields.insert("sha256", &x);
             let name = row["name"].text().to_owned();
-            let live =
-                dict! {name => dict! {"sha256" => x.to_uppercase(), "url" => "http://cdn.test/f"}};
-            let art = dict! {"uuid" => "u", "integrity" => dict! {"kind" => "sha256-per-file"}, key => vec![row]};
+            let changed = row["name"].text() == "IPA_g_moved";
+            let sha = if changed {
+                "00".into()
+            } else {
+                x.to_uppercase()
+            };
+            let framework = dict! {"name" => "IPA_f_W.appx", "role" => "framework", "size" => 1, "sha256" => &x};
+            let live = dict! {
+                name => dict! {"sha256" => sha, "url" => "http://cdn.test/f"},
+                "IPA_f_W.appx" => dict! {"sha256" => &x, "url" => "http://cdn.test/f"},
+            };
+            let mut rows = vec![row];
+            rows.extend((key == "app_files").then_some(framework));
+            let art = dict! {"uuid" => "u", "integrity" => dict! {"kind" => "sha256-per-file"}, key => rows};
             let manifest = dict! {"artifacts" => dict! {"windows_uup" => art}};
             let spec = dict! {"spec" => dict! {
                 "resolve" => dict! {"uupdump_api" => "https://api.test/"},
@@ -872,6 +911,7 @@ mod tests {
         let bad = "sha256/size mismatch against the resolved UUP file list";
         for (got, want) in [
             (run("app_files", &app("IPA_g_A.msix"), b"y"), format!("IPA_g_A.msix: {bad}")),
+            (run("app_files", &app("IPA_g_moved"), b"x"), "inbox app IPA_g_moved: live sha256 differs from the resolved list".into()),
             (run("app_files", &app("IPA_../A"), b"x"), "unsafe inbox app file name 'IPA_../A'".into()),
             (run("app_files", &[("name", "IPA_f"), ("pfn", "F")], b"x"), "the manifest's inbox apps differ from windows.xbox.source.apps (re-resolve): 1 wanted, 0 resolved".into()),
             (run("fod_files", &[("name", "s.cab"), ("canonical", "..")], b"x"), "unsafe FOD file name '..'".into()),
@@ -881,12 +921,21 @@ mod tests {
             assert_eq!(why(got), format!("[windows_uup] {want}"));
         }
         assert!(files(dir.path()).is_empty());
+        // No app wanted: nothing is asked upstream, where no list is served.
+        let art = dict! {"integrity" => dict! {"kind" => "sha256-per-file"}, "app_files" => Value::List(vec![])};
+        let none = dict! {"artifacts" => dict! {"windows_uup" => art}};
+        let up = Upstream(b"", Value::Null);
+        fetch_apps(&none, &Value::Null, dir.path(), &up, &up).unwrap();
+        assert!(files(dir.path()).is_empty());
         run("app_files", &app("IPA_g_A.msix"), b"x").unwrap();
         // Verified before, so not fetched again: the upstream would now serve other bytes.
         run("app_files", &app("IPA_g_A.msix"), b"y").unwrap();
         let ssh = [("name", "s.cab"), ("canonical", "S~~.cab")];
         run("fod_files", &ssh, b"x").unwrap();
-        assert_eq!(files(dir.path()), ["IPA_g_A.msix", "S~~.cab"]);
+        assert_eq!(
+            files(dir.path()),
+            ["IPA_f_W.appx", "IPA_g_A.msix", "S~~.cab"]
+        );
     }
 
     #[test]
@@ -1087,5 +1136,154 @@ mod tests {
             assert!(got.contains(label), "{row:?}: {got}");
             assert_eq!((downloads, left), (0, vec![]), "{row:?}");
         }
+    }
+
+    #[test]
+    fn a_whole_fetch_names_a_signer_only_for_files_their_publisher_signs() {
+        const INI: &str = "[convert-UUP]\r\nAutoStart    =0\r\n[Store_Apps]\r\nSkipApps     =0\r\nCustomList   =0\r\n";
+        let source = [
+            ("ConvertConfig.ini", INI),
+            ("convert.cmd", "@echo off"),
+            ("CustomAppsList.txt", "Theirs"),
+            ("CustomAppsList2.txt", "Theirs"),
+        ];
+        let paths = source.map(|(name, _)| format!("top/sub/{name}"));
+        let source_rows: Vec<_> = paths
+            .iter()
+            .zip(source)
+            .map(|(path, (_, text))| (path.as_str(), EntryType::Regular, text))
+            .collect();
+        /// The package and the converter's source by their URLs, "x" for any other; and the update's live files.
+        struct Mirror(Vec<u8>);
+        impl Download for Mirror {
+            fn tries(&self) -> u32 {
+                1
+            }
+            fn get(&self, url: &str, dest: &Path, _: Option<u64>) -> Result<()> {
+                let body = match url.rsplit_once('.').unwrap().1 {
+                    "rpm" => parts::unpacked(parts::RPM),
+                    "tgz" => self.0.clone(),
+                    _ => b"x".to_vec(),
+                };
+                fs::write(dest, body).map_err(at(dest))
+            }
+        }
+        impl Http for Mirror {
+            fn request(&self, url: &str, _: &Call) -> std::result::Result<Response, Failure> {
+                let name = match url.contains("edition=pro") {
+                    true => "a.esd",
+                    false => "IPA_g_A.msix",
+                };
+                let file = dict! {"sha256" => sha256_bytes(b"x"), "url" => "http://cdn.test/f.x"};
+                let body = dict! {"response" => dict! {"files" => dict! {name => file}}};
+                Ok(Response::new(200, &[], body.json().dumps(false, true)))
+            }
+        }
+
+        let (header, pins) = parts::header_and_pins();
+        let mut manifest = parts::package(&header, &pins);
+        let mut add = |name: &str, more: Value| {
+            let mut art = dict! {"version" => "v", "source" => "https://v.test/"};
+            for (key, value) in more.as_dict().unwrap().items() {
+                testing::set(&mut art, key, value);
+            }
+            testing::set(&mut manifest, &format!("artifacts.{name}"), art);
+        };
+        let x = sha256_bytes(b"x");
+        let pin = || dict! {"kind" => "sha256", "value" => &x};
+        for (name, file) in [
+            ("qemu_ga", "ga.msi"),
+            ("winfsp", "fsp.msi"),
+            ("webview2", "wv2.exe"),
+            ("looking_glass_host", "host.zip"),
+            ("looking_glass_idd", "idd.zip"),
+            ("pwsh", "pwsh.msi"),
+            ("oh_my_posh", "omp.exe"),
+            ("fastfetch", "ff.zip"),
+        ] {
+            let url = format!("https://v.test/{file}");
+            add(name, dict! {"fetch" => url, "integrity" => pin()});
+        }
+        let url = "https://github.com/o/c/releases/download/v2/C.zip";
+        add(
+            "cursor_windows",
+            dict! {"asset" => "C.zip", "fetch" => url, "integrity" => pin()},
+        );
+        let blobs = source.map(|(path, text)| {
+            let blob = Sha1::digest(format!("blob {}\0{text}", text.len()));
+            dict! {"path" => path, "git_sha1" => format!("{blob:x}")}
+        });
+        add(
+            "uup_converter",
+            dict! {
+                "fetch" => "https://v.test/t.tgz", "subdir" => "sub",
+                "integrity" => dict! {"kind" => "git-tree"}, "files" => blobs.to_vec(),
+            },
+        );
+        let row = |name: &str| dict! {"name" => name, "role" => "app", "pfn" => "A_x", "size" => 1, "sha256" => &x};
+        add(
+            "windows_uup",
+            dict! {
+                "uuid" => "u", "lang" => "en-us", "edition" => "pro",
+                "integrity" => dict! {"kind" => "sha256-per-file"},
+                "files" => vec![row("a.esd")], "app_files" => vec![row("IPA_g_A.msix")],
+            },
+        );
+        testing::set(&mut manifest, "artifacts.virtio_win.version", "v");
+        let spec = Value::parse_json(r#"{"identity": {"cursor": {"asset": "C.zip", "repo": "o/c"}}, "spec": {
+            "source": {"apps": ["A_x"]}, "features": {},
+            "drivers": {"virtio_win": {"os_dir": "w11", "arch": "amd64", "inf": ["netkvm"]}},
+            "guest_tools": {"virtio_win_guest_tools": {"file": "gt.msi"}, "qemu_ga": {"package": "ga.msi"},
+                "spice_vdagent": {"product": "Agent", "package": "spice.msi"}},
+            "build": {"converter": {"entry": "convert.cmd", "config": {"AutoStart": 1}}},
+            "resolve": {"uupdump_api": "https://api.test/", "webview2_signer": "Microsoft Corporation", "lg_signer": "HostFission"},
+            "shell": {"pwsh": {"signer": "Microsoft Corporation"}, "oh_my_posh": {}, "fastfetch": {}}}}"#).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = Mirror(packed(&source_rows));
+        let got = fetch_all(&manifest, &spec, dir.path(), Some(&mirror), &mirror);
+        let got = got.unwrap();
+
+        let rows = ["installers", "shell"].map(|key| got[key].as_dict().unwrap().items());
+        let rows = rows.into_iter().flatten().map(|(role, row)| {
+            assert!(
+                row["anchor"].text().contains("sha256") || role == "webview2",
+                "{role}"
+            );
+            (role.as_str(), row["signer"].text())
+        });
+        let rows: BTreeMap<_, _> = rows.collect();
+        assert_eq!(
+            rows,
+            BTreeMap::from([
+                ("virtio_guest_tools", ""),
+                ("spice_vdagent", ""),
+                ("qemu_ga", ""),
+                ("winfsp", ""),
+                ("oh_my_posh", ""),
+                ("fastfetch", ""),
+                ("webview2", "Microsoft Corporation"),
+                ("looking_glass_host", "HostFission"),
+                ("looking_glass_idd", "HostFission"),
+                ("pwsh", "Microsoft Corporation"),
+            ])
+        );
+        assert_eq!(
+            files(Path::new(got["uup_dir"].text())),
+            ["IPA_g_A.msix", "a.esd"]
+        );
+        // The converter prefers upstream's second list, so only the rendered one is left.
+        let converter = Path::new(got["converter_dir"].text());
+        assert_eq!(
+            files(converter),
+            ["ConvertConfig.ini", "CustomAppsList.txt", "convert.cmd"]
+        );
+        let list = fs::read_to_string(converter.join("CustomAppsList.txt")).unwrap();
+        assert!(list.starts_with("###") && list.ends_with("\r\nA_x\r\n"));
+        let ini = fs::read_to_string(converter.join("ConvertConfig.ini")).unwrap();
+        assert_eq!(
+            ini,
+            INI.replace("AutoStart    =0", "AutoStart    =1")
+                .replace("CustomList   =0", "CustomList   =1")
+        );
     }
 }

@@ -928,7 +928,7 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use crate::xbox::testing::{
-        at_mut, cursor_inputs, live, put, put_zip, read_utf, repo, set, Case,
+        self, at_mut, cursor_inputs, live, put, put_zip, read_utf, repo, set, Case,
     };
     use tempfile::{tempdir, TempDir};
 
@@ -1621,5 +1621,39 @@ mod tests {
             .unwrap();
         assert!(pass.contains(&want), "{pass}");
         assert_eq!(answer.matches("<Themes>").count(), 1);
+    }
+
+    #[test]
+    fn the_portal_and_its_home_are_staged_from_an_unchanged_pack() {
+        let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
+        let (_, doc) = live();
+        let pack = testing::portal_pack(dir.path());
+        let stage = |pack: &Path| {
+            let inputs = dict! {"portal_pack_dir" => pack.to_str().unwrap()};
+            stage_portal_home(&doc, &inputs, out.path(), &repo())
+        };
+        assert_eq!(
+            named(&out, &stage(&pack).unwrap()),
+            [
+                "portal:browser/application.ini Program Files/MiOS/Portal/browser/application.ini",
+                "portal:browser/chrome/icons/default/main-window.ico Program Files/MiOS/Portal/browser/chrome/icons/default/main-window.ico",
+                "portal:firefox.exe Program Files/MiOS/Portal/firefox.exe",
+                "portal-home:register Program Files/MiOS/windows/Register-MiOSPortalHome.ps1",
+                "portal-home:launcher Program Files/MiOS/PortalHome/mios-portal-home.cs",
+                "portal-home:config ProgramData/MiOS/portal-home.json",
+            ]
+        );
+        let config = fs::read_to_string(out.path().join("ProgramData/MiOS/portal-home.json"));
+        let config = Value::parse_json(&config.unwrap()).unwrap();
+        assert_eq!(config["aumid"], doc["portal_home"]["aumid"]);
+        assert_eq!(config["language"], doc["region"]["ui_language"]);
+        let refused = why(stage(&dir.path().join("absent")));
+        let named = refused.contains("portal_home.pack_dir");
+        assert!(
+            named && refused.contains("mios-portal-winpack build"),
+            "{refused}"
+        );
+        put(&pack, "app/firefox.exe", "tampered");
+        assert!(why(stage(&pack)).contains("firefox.exe differs"));
     }
 }

@@ -840,32 +840,34 @@ mod tests {
     const COMMIT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
     const API: &str = "GET https://api.test/repos/o/r";
 
-    /// Headers of a small driver package: the ISO, bundle, MSI and agent, 840 bytes.
+    const ROOT: &str = "usr/share/virtio-win";
+    /// The driver package's ISO, bundle, MSI and agent: path, sha256, size.
+    const FILES: [(&str, &str, u32); 4] = [
+        (
+            "guest-agent/ga.msi",
+            "d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824",
+            5,
+        ),
+        (
+            "installer/gt.exe",
+            "1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+            6,
+        ),
+        (
+            "installer/gt.msi",
+            "90a6401c0b04754f52f374c3a98710ba88e9215d132bdbc98e01dd245a90e695",
+            6,
+        ),
+        (
+            "virtio-win-0.1.302.iso",
+            "e0e4548df88a35d5854d052281c5deedad16f286f82cb2c23f2f9dea494834ac",
+            3,
+        ),
+    ];
+
+    /// The headers of that package, 840 bytes.
     fn rpm() -> Vec<u8> {
-        let root = "usr/share/virtio-win";
-        let files = [
-            (
-                "guest-agent/ga.msi",
-                "d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824",
-                5,
-            ),
-            (
-                "installer/gt.exe",
-                "1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
-                6,
-            ),
-            (
-                "installer/gt.msi",
-                "90a6401c0b04754f52f374c3a98710ba88e9215d132bdbc98e01dd245a90e695",
-                6,
-            ),
-            (
-                "virtio-win-0.1.302.iso",
-                "e0e4548df88a35d5854d052281c5deedad16f286f82cb2c23f2f9dea494834ac",
-                3,
-            ),
-        ]
-        .map(|(rel, sha, size)| (format!("{root}/{rel}"), sha, size));
+        let files = FILES.map(|(rel, sha, size)| (format!("{ROOT}/{rel}"), sha, size));
         let files = files
             .each_ref()
             .map(|file| (file.0.as_str(), file.1, file.2));
@@ -957,7 +959,21 @@ mod tests {
             "710cb02098af2369215c52e30ddd0697b60f262052926aec0a5ebcc55b709685"
         );
         assert_eq!(virtio["members"].repr(), "{'iso': 'usr/share/virtio-win/virtio-win-0.1.302.iso', 'guest_tools': 'usr/share/virtio-win/installer/gt.exe', 'gt_msi': 'usr/share/virtio-win/installer/gt.msi', 'qemu_ga': 'usr/share/virtio-win/guest-agent/ga.msi'}");
+        assert!(at("integrity.chain").contains("NOT Authenticode-signed"));
+        let digests = virtio["member_digests"].as_dict().unwrap();
+        assert_eq!(digests.items().count(), 4);
+        for (file, sha, size) in FILES {
+            let pin = &virtio["member_digests"][&*format!("{ROOT}/{file}")];
+            assert_eq!(
+                (pin["sha256"].text(), pin["size"].as_int()),
+                (sha, Some(size as i64))
+            );
+        }
         let agent = resolve_qemu_ga(&cfg, &http, &virtio).unwrap();
+        // Unsigned upstream: the header's sha256 is the anchor, and no signature is claimed.
+        assert_eq!(agent["integrity"]["kind"].text(), "sha256");
+        assert_eq!(agent["integrity"]["signed"], false.into());
+        assert!(!agent.repr().to_lowercase().contains("authenticode"));
         assert_eq!(agent["version"].text(), "110.2.3-2.el10");
         assert_eq!(
             agent["integrity"]["value"].text(),
@@ -966,6 +982,7 @@ mod tests {
         let (_, other) = drivers(rpm(), "6");
         let refused = why(resolve_qemu_ga(&cfg, &other, &virtio));
         assert!(refused.starts_with("latest-qemu-ga 110.2.3-2.el10 (6 bytes) is not the ga.msi of virtio-win 0.1.302-1 (5 bytes)"));
+        assert!(refused.contains("cannot be anchored"));
     }
 
     #[test]
@@ -976,9 +993,25 @@ mod tests {
             data
         };
         let short = rpm()[..831].to_vec();
+        let sha = "0".repeat(64);
+        let two = [
+            "usr/share/virtio-win/installer/gt.exe",
+            "usr/share/virtio-win/installer/gt.msi",
+            "usr/share/virtio-win/virtio-win-0.1.302.iso",
+            "usr/share/virtio-win/guest-agent/ga.msi",
+            "usr/share/virtio-win/guest-agent/old/ga.msi",
+        ]
+        .map(|path| (path, &*sha, 1));
         // In the main header's index: the digest algorithm, a directory index, and where the base names start.
         for (data, expect) in [
-            (change(600, 0), "tampered or truncated"),
+            (
+                change(600, 0),
+                "does not match the sha256 in its signature header (tampered or truncated)",
+            ),
+            (
+                rpm_header("virtio-win", "0.1.302", "1", &two),
+                "2 regular files named 'ga.msi'",
+            ),
             (short, "RPM main header is larger than the 831 bytes read"),
             (b"<html>".repeat(30), "not an RPM"),
             (

@@ -864,6 +864,9 @@ mod tests {
             assert_eq!(cfg[key].text(), value, "{key}");
         }
         assert_eq!(cfg["fod_packages"].repr(), "{'Ssh': 'P'}");
+        assert_eq!(cfg["app_frameworks"].text(), "^F");
+        let none = load("apps = [\"A.b_8wekyb3d8bbwe\"], ", "").unwrap();
+        assert_eq!(none["app_packages"].repr(), "[]");
     }
 
     #[test]
@@ -872,6 +875,8 @@ mod tests {
             ("edition = \"professional\", ", "", "missing resolver inputs: uup_edition ("),
             ("capability_fod.Ssh.package = \"P\"", "capability_fod = {}", "capability_fod.<capability>.package"),
             ("[\"A.b_8wekyb3d8bbwe\"]", "[\"A.b\"]", "distinct package family names"),
+            ("[\"A.b_8wekyb3d8bbwe\"]", "[\"A.b_8wekyb3d8bbwe\", \"A.b_8wekyb3d8bbwe\"]", "distinct package family names"),
+            ("[\"A.b_8wekyb3d8bbwe\"]", "\"A.b_8wekyb3d8bbwe\"", "distinct package family names"),
             ("\"^F\"", "\"(\"", "is not a regular expression"),
             ("en_US.UTF-8", "english", "locale 'english' does not map"),
             ("Release Preview", "nightly", "unknown source channel 'nightly'; expected one of ['beta', 'canary',"),
