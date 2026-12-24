@@ -19,6 +19,15 @@ The stock loader reads a FAT32 partition on a USB stick and starts
 dumps the Wi-Fi firmware to `<FAT>/lib/nxp/pcieuartiw620_combo_v1.bin`, which
 `ps5-stage-firmware.service` copies to `/etc/firmware`.
 
+MiOS requires the loader partition to mount before the upstream firmware stage.
+Read-only pre/post admission checks reject an absent or empty payload, a failed
+copy, a wrong firmware search path, or conflicting loader/staged bytes without
+overwriting either. A previously staged nonempty firmware file is retained when
+the loader payload is absent. These checks do not unload or reload modules and
+do not prove WLAN or access-point readiness. The upstream boot service retains
+its own recovery behavior; do not restart it casually on a live desktop.
+
+
 - `bzImage` is the image's own PS5 kernel (NVMe built in).
 - `initrd.img` is **stage-1** (`/usr/lib/ps5-boot/stage1.img`, busybox + kexec).
   It finds `ps5boot.root=LABEL=mios-ps5-m2`, falls back to
