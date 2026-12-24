@@ -9155,7 +9155,7 @@ context_stale_ms = 1000                # transport failure never invents termina
                                        # reverts after this long (a failed ownership transaction reverts at once)
 capture_hold_ms = 500                 # THE hold threshold: North tap/hold, L3+R3 release, and every nav [tap, hold] pair
 guide_button = "BTN_MODE"
-guide_double_press_ms = 300          # two clean Guide taps within this window are one double tap; a single tap waits this long
+guide_double_press_ms = 300          # a second clean Guide press within this window after the first release makes a double tap (its release may come later); a single tap waits this long
 # Guide (Kabu, 2026-12-22): one tap opens the dock (the nav profiles' BTN_MODE, quickshell:drawer-toggle on the desktop
 # and in the room), a double tap turns 3D mode (the Hypr3D room) on or off, from every graphical context including a
 # captured app. A captured app still gets the single tap; L3+R3 releases it to reach the dock.
@@ -21128,6 +21128,21 @@ window_controls = [
   { label = "Minimize", icon = "\u2013", action = "hyprctl dispatch '(hl.plugin.mios_lamp and hl.plugin.mios_lamp.minimize({window = \"address:{address}\"}) or hl.dsp.window.move({workspace = \"special:minimized\", window = \"address:{address}\", follow = false}))'" },
   { label = "Float",    icon = "\u25A1", action = "hyprctl dispatch 'hl.dsp.window.float({action = \"toggle\", window = \"address:{address}\"})'" },
 ]
+
+# A phone shows a remote desktop edge to edge, with its own clock, signal, battery and camera cutout drawn over the top
+# of the picture. On such an output the status island becomes a header like the Portal's: one glass panel from the top
+# edge down past the phone's status line, with the island's row below it (PanelWindow.qml headerOn, Mobile.statusInset).
+# No remote protocol carries the phone's cutout, so its size comes from the output's shape: every phone with a cutout is
+# at least min_aspect tall, and its status line is about height_per_width of the screen's width (62 of 402 points).
+[desktop.mobile.status_area]
+enabled             = true
+applies_to          = ["remote"]             # which outputs: "local" and/or "remote"
+min_aspect          = 2.0                    # upright and at least this height / width = a whole phone screen with a cutout
+keyboard_max_aspect = 1.6                    # shorter than this after a whole screen = the phone's keyboard is open; the cutout is still there
+height_per_width    = 0.155                  # height of the phone's status line as a share of the output's width
+row_px              = 44                     # height of the island's row in the header (shell px): one touch target
+start_per_width     = 0.13                   # the row starts here (share of the width): the Portal viewer's menu button is left of it
+hide                = ["clock", "network"]   # island items the phone's status line already shows
 
 # Cheaper glass for windows on remote outputs (the RDP display): rendered and captured up to [remote.rdp].target_hz
 # while HDMI keeps its refresh, so it must cost less GPU per frame. mios-gen defines hyprglass preset `preset` as a copy of

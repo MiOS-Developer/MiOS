@@ -7529,6 +7529,15 @@ window_controls = [
 { label = "Minimize", icon = "–", action = "hyprctl dispatch '(hl.plugin.mios_lamp and hl.plugin.mios_lamp.minimize({window = \"address:{address}\"}) or hl.dsp.window.move({workspace = \"special:minimized\", window = \"address:{address}\", follow = false}))'" },
 { label = "Float", icon = "□", action = "hyprctl dispatch 'hl.dsp.window.float({action = \"toggle\", window = \"address:{address}\"})'" },
 ]
+[desktop.mobile.status_area]
+enabled = true
+applies_to = ["remote"]
+min_aspect = 2.0
+keyboard_max_aspect = 1.6
+height_per_width = 0.155
+row_px = 44
+start_per_width = 0.13
+hide = ["clock", "network"]
 [desktop.mobile.remote_effects]
 enabled = false
 applies_to = ["remote"]

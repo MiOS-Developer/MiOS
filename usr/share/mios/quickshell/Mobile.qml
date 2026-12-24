@@ -35,8 +35,9 @@ Singleton {
     function parse(t) {
         try {
             const j = JSON.parse(t) || ({})
-            outputs = j.outputs || ({})
             config = j.config || ({})
+            noteCutouts(j.outputs || ({}))
+            outputs = j.outputs || ({})
             hyprbarsTabs = j.hyprbars_tabs === true
         } catch (e) {
             // A torn read keeps the last good verdict; the next poll rereads.
@@ -79,6 +80,33 @@ Singleton {
         if (!o || !r || typeof r !== "object" || r.enabled === false) return null
         const on = Array.isArray(r.applies_to) ? r.applies_to : ["remote"]
         return on.indexOf(o.origin) >= 0 ? r : null
+    }
+    // ---- the viewing phone's own status line ([desktop.mobile.status_area]) ----------------------------------------
+    // A phone shows a remote desktop edge to edge, so its clock, signal, battery and camera cutout lie over the top of
+    // the picture. Its shape says so: an upright output at least min_aspect tall is a whole phone screen with a cutout
+    // (a browser tab is shorter). With the phone's keyboard open the output gets shorter than keyboard_max_aspect while
+    // the cutout stays, so the last whole-screen verdict holds there. On its side the phone draws no status line.
+    property var cutouts: ({})
+    function statusCfg(name) {
+        const o = name ? outputs[name] : null, a = config.status_area
+        if (!o || !a || typeof a !== "object" || a.enabled !== true) return null
+        return Array.isArray(a.applies_to) && a.applies_to.indexOf(o.origin) >= 0 ? a : null
+    }
+    function noteCutouts(next) {
+        const a = config.status_area || ({}), seen = {}
+        for (const name in next) {
+            const w = Number(next[name].logical_width) || 0, h = Number(next[name].logical_height) || 0
+            const upright = h > w && w > 0
+            if (upright && h / w >= a.min_aspect) seen[name] = true
+            else if ((!upright || h / w < a.keyboard_max_aspect) && cutouts[name]) seen[name] = true
+        }
+        cutouts = seen
+    }
+    // Height of that status line on the output, in compositor px; 0 where there is none.
+    function statusInset(name) {
+        const o = name ? outputs[name] : null, a = statusCfg(name)
+        if (!a || !(o.logical_height > o.logical_width) || !cutouts[name]) return 0
+        return Math.round(o.logical_width * a.height_per_width)
     }
     function layerNamespace(base, name) { return remoteEffects(name) ? base + "-remote" : base }
 

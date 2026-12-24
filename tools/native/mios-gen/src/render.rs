@@ -5703,6 +5703,7 @@ end
             }
         };
         let fx = remote_effects(data, t)?;
+        status_area(t)?;
         int("notch_gap_px", 0, 256)?;
         int("shoulder_dot_px", 2, 128)?;
         flag("app_menu")?;
@@ -5791,6 +5792,43 @@ end
             .replace("@@EXPLICIT@@", &lua(&Value::Table(explicit))?)
             .replace("@@POLICY_FN@@\n", &policy_fn);
         Ok(format!("{MOBILE_BEGIN}\n{body}{MOBILE_END}\n"))
+    }
+
+    /// [desktop.mobile.status_area]: read by the shell only (Mobile.qml), validated here like the rest of the table.
+    fn status_area(mobile: &toml::map::Map<String, Value>) -> Result<(), String> {
+        let Some(a) = mobile.get("status_area") else {
+            return Ok(());
+        };
+        const CTX: &str = "desktop.mobile.status_area";
+        let a = a.as_table().ok_or(format!("{CTX} must be a table"))?;
+        a.get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or(format!("{CTX}.enabled must be a boolean"))?;
+        let number = |k: &str, lo: f64, hi: f64| {
+            a.get(k)
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                .filter(|v| (lo..=hi).contains(v))
+                .ok_or(format!("{CTX}.{k} must be a number in {lo}..={hi}"))
+        };
+        let min = number("min_aspect", 1.0, 4.0)?;
+        if number("keyboard_max_aspect", 1.0, 4.0)? > min {
+            return Err(format!("{CTX}.keyboard_max_aspect must not exceed min_aspect"));
+        }
+        number("height_per_width", 0.0, 0.5)?;
+        number("row_px", 1.0, 256.0)?;
+        number("start_per_width", 0.0, 0.5)?;
+        for (k, allowed) in [("applies_to", Some(["local", "remote"])), ("hide", None)] {
+            let ok = a.get(k).and_then(Value::as_array).is_some_and(|l| {
+                l.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|s| !s.is_empty() && allowed.is_none_or(|x| x.contains(&s)))
+                })
+            });
+            if !ok {
+                return Err(format!("{CTX}.{k} has an unknown entry"));
+            }
+        }
+        Ok(())
     }
 
     /// Preset keys of [desktop.mobile.remote_effects].overrides: only knobs that make the remote glass
@@ -6568,6 +6606,29 @@ report("again")
                     mobile_profile(&d).is_err(),
                     "hyprbars_tab = {bad:?} accepted"
                 );
+            }
+        }
+
+        #[test]
+        fn the_phones_status_area_is_validated() {
+            let base = "enabled = true\napplies_to = [\"remote\"]\nmin_aspect = 2.0\nkeyboard_max_aspect = 1.6\nheight_per_width = 0.155\nrow_px = 44\nstart_per_width = 0.13\nhide = [\"clock\"]\n";
+            let check = |body: &str| {
+                let t: toml::map::Map<String, Value> =
+                    toml::from_str(&format!("[status_area]\n{body}")).unwrap();
+                status_area(&t)
+            };
+            assert_eq!(status_area(&toml::map::Map::new()), Ok(()));
+            assert_eq!(check(base), Ok(()));
+            for (good, bad, names) in [
+                ("[\"remote\"]", "[\"phone\"]", "applies_to"),
+                ("keyboard_max_aspect = 1.6", "keyboard_max_aspect = 2.5", "keyboard_max_aspect"),
+                ("0.155", "0.9", "height_per_width"),
+                ("row_px = 44\n", "", "row_px"),
+                ("[\"clock\"]", "[1]", "hide"),
+                ("enabled = true", "enabled = 1", "enabled"),
+            ] {
+                let e = check(&base.replacen(good, bad, 1)).unwrap_err();
+                assert!(e.contains(names), "{bad}: {e}");
             }
         }
 

@@ -28,7 +28,7 @@ BEGIN, END = "-- MiOS mobile layout profile ([desktop.mobile])", "-- end MiOS mo
 KEYS = {
     "enabled", "portrait", "breakpoint_px", "applies_to", "remote_name_prefixes", "layout", "gaps_in_px",
     "gaps_out_px", "hyprbars_tab", "notch_gap_px",
-    "shoulder_dot_px", "app_menu", "window_controls", "remote_effects",
+    "shoulder_dot_px", "app_menu", "window_controls", "remote_effects", "status_area",
     "island_motion", "island_hold",   # the status island's motion between the window tabs (PanelWindow.qml)
 }
 CONNECTOR = re.compile(r"\b(?:HDMI|DP|eDP|DVI|VGA|WAYLAND|X11)-[A-Z]?-?\d|HEADLESS-[A-Z0-9]")
@@ -214,13 +214,26 @@ QS.ShellRoot {
     Component { id: panel; MiOS.PanelWindow {} }
     Component { id: dock; MiOS.Sidebar {} }
     Component.onCompleted: MiOS.Mobile.outputs
+    // The phone's status line on one output as it changes: [width, height, origin] in turn.
+    function headers() {
+        const out = {}, cfg = MiOS.Mobile.config, runs = { phone: [[735, 1599, "remote"]], tab: [[735, 1250, "remote"]],
+            local: [[735, 1599, "local"]], side: [[735, 1599, "remote"], [1599, 735, "remote"]],
+            keyboard: [[735, 1599, "remote"], [735, 900, "remote"]], short: [[735, 900, "remote"]],
+            turned_back: [[735, 1599, "remote"], [1599, 735, "remote"], [735, 1599, "remote"]] }
+        for (const k in runs) {
+            MiOS.Mobile.parse(JSON.stringify({ config: cfg, outputs: {} }))
+            for (const v of runs[k]) MiOS.Mobile.parse(JSON.stringify({ config: cfg, outputs: { X: { mobile: true, origin: v[2], logical_width: v[0], logical_height: v[1] } } }))
+            out[k] = MiOS.Mobile.statusInset("X")
+        }
+        return out
+    }
     Timer {
         interval: 2500
         running: true
         onTriggered: {
             console.warn("PROBE " + JSON.stringify({ panel: panel.status === Component.Ready, dock: dock.status === Component.Ready,
                 phone: MiOS.Mobile.isMobile("HEADLESS-MIOS-RDP"), desk: MiOS.Mobile.isMobile("HDMI-A-1"),
-                controls: (MiOS.Mobile.config.window_controls || []).length }))
+                controls: (MiOS.Mobile.config.window_controls || []).length, header: headers() }))
             Qt.quit()
         }
     }
@@ -252,6 +265,8 @@ class QuickshellProbe(unittest.TestCase):
             "HDMI-A-1": {"mobile": False, "origin": "local", "logical_width": 1920, "logical_height": 1080},
             "HEADLESS-MIOS-RDP": {"mobile": True, "origin": "remote", "logical_width": 550, "logical_height": 1040}}})
         r = self.probe(fixture)
+        # the header needs a whole phone screen of a remote output; the phone's keyboard keeps it, a turn drops it
+        self.assertEqual(r.pop("header"), {"phone": 114, "tab": 0, "local": 0, "side": 0, "keyboard": 114, "short": 0, "turned_back": 114})
         self.assertEqual(r, {"panel": True, "dock": True, "phone": True, "desk": False, "controls": 3})
 
     def test_negative_missing_and_malformed_files_mean_desktop(self):
