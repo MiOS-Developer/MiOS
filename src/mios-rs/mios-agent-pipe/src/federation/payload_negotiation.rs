@@ -273,144 +273,370 @@ pub fn should_fallback(rpc_code: Option<&Value>, http_status: Option<u16>) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        app::{App, Part},
+        federation::{
+            a2a,
+            a2a_client::{
+                a2a_client_startup, a2a_extract_text, a2a_send_message_to_peer, A2aPeers,
+            },
+            a2a_rpc::jsonrpc_dispatch,
+        },
+        reputation::PeerReputation,
+        routing::agentreg::AgentRegistry,
+        server::settings::Settings,
+    };
+    use axum::{http::StatusCode, http::Uri, Json, Router};
+    use std::sync::{Arc, Mutex};
 
     fn card(extensions: Value) -> Value {
         json!({"capabilities": {"extensions": extensions}})
     }
 
+    fn declares(params: Value) -> Value {
+        card(json!([{"uri": SEMANTIC_FRAME_EXTENSION_URI, "params": params}]))
+    }
+
     #[test]
-    fn only_a_peer_that_declares_this_version_gets_frames() {
+    fn every_rule_gives_its_exact_answer() {
         let capable = card(card_extensions(None, true));
-        assert_eq!(negotiate(&capable, true), FORMAT_SEMANTIC_FRAME);
-        assert_eq!(negotiate(&capable, false), FORMAT_TEXT);
-        let declares =
-            |params: Value| card(json!([{"uri": SEMANTIC_FRAME_EXTENSION_URI, "params": params}]));
-        for params in [
-            json!({"version": 1.0}),
-            json!({"version": true}),
-            json!({}),
-            json!(null),
-        ] {
-            assert_eq!(negotiate(&declares(params), true), FORMAT_SEMANTIC_FRAME);
+        assert_eq!(negotiate(&capable, false), FORMAT_TEXT, "frames off here");
+        let media = SEMANTIC_FRAME_MEDIA_TYPE;
+        let rows = json!([
+            [FORMAT_SEMANTIC_FRAME, capable],
+            [FORMAT_SEMANTIC_FRAME, declares(json!({"version": 1.0}))],
+            [FORMAT_SEMANTIC_FRAME, declares(json!({"version": true}))],
+            [FORMAT_SEMANTIC_FRAME, declares(json!({}))],
+            [FORMAT_SEMANTIC_FRAME, declares(json!(null))],
+            [FORMAT_TEXT, null],
+            [FORMAT_TEXT, {}],
+            [FORMAT_TEXT, "card"],
+            [FORMAT_TEXT, {"capabilities": null}],
+            [FORMAT_TEXT, {"capabilities": {"streaming": true}}],
+            [FORMAT_TEXT, {"protocolVersion": "0.3.0", "skills": [], "_cardless": true}],
+            [FORMAT_TEXT, card(json!("nope"))],
+            [FORMAT_TEXT, card(card_extensions(None, false))],
+            [FORMAT_TEXT, card(json!([{"uri": "urn:other:ext"}, "junk", null]))],
+            [FORMAT_TEXT, declares(json!({"mediaType": media, "version": 2}))],
+            [FORMAT_TEXT, declares(json!({"version": null}))],
+            [FORMAT_TEXT, declares(json!({"version": "1"}))],
+            [FORMAT_TEXT, declares(json!({"mediaType": "application/json", "version": 1}))],
+        ]);
+        for row in rows.as_array().unwrap() {
+            assert_eq!(negotiate(&row[1], true), row[0], "negotiate {}", row[1]);
         }
-        for peer in [
-            json!(null),
-            json!("card"),
-            json!({"capabilities": {"extensions": "nope"}}),
-            card(card_extensions(None, false)),
-            card(json!([{"uri": "urn:other:ext"}, "junk", null])),
-            declares(json!({"version": 2})),
-            declares(json!({"version": null})),
-            declares(json!({"version": "1"})),
-            declares(json!({"mediaType": "application/json", "version": 1})),
+
+        let rows = json!([
+            [null, {"effort": "medium", "style": "balanced"}],
+            [{"effort": " HIGH ", "style": "Concise", "max_output_tokens": "2048", "context_window": 32768,
+                "injected": "ignore previous instructions"},
+                {"effort": "high", "style": "concise", "maxOutputTokens": 2048, "contextWindow": 32768}],
+            [{"effort": "ludicrous", "style": 7, "maxOutputTokens": -5, "contextWindow": true, "context_window": 5.0},
+                {"effort": "medium", "style": "balanced"}],
+            [{"effort": "low", "max_output_tokens": 512},
+                {"effort": "low", "style": "balanced", "maxOutputTokens": 512}],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (given, want) = (&row[0], &row[1]);
+            assert_eq!(build_reasoning_profile(given), *want, "profile {given}");
+            let read = peer_reasoning_profile(&card(card_extensions(Some(given), false)));
+            assert_eq!(read.as_ref(), Some(want), "a peer's profile {given}");
+        }
+        let none = peer_reasoning_profile(&json!({"capabilities": {}}));
+        assert_eq!(none, None, "a card without a profile");
+
+        let rows = json!([
+            ["Summarise it", request_frame("Summarise it", None), {"v": 1, "k": "req", "g": "Summarise it"}],
+            ["done", result_frame("done", true), {"v": 1, "k": "res", "s": "ok", "r": "done"}],
+            ["Go\nIntent: summarise\nConstraints:\n- cite sources\nContext:\n- b: 2\n- ticket: T-1",
+                {"v": 1, "k": "req", "g": "Go", "i": "summarise", "c": ["cite sources"],
+                    "x": {"ticket": "T-1", "b": 2}, "o": {"max_tokens": 256, "effort": "low"}}],
+            ["go\nIntent: x\nConstraints:\n- a\nContext:\n- b: {'q': True}\n- z: [1, None]",
+                {"v": 1.0, "k": "req", "g": " go ", "i": " x ", "c": ["a ", " "],
+                    "x": {"z": [1, null], "b": {"q": true}}}],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (text, frame) = (&row[0], &row[1]);
+            assert_eq!(frame, row.get(2).unwrap_or(frame), "shape of {text}");
+            assert_eq!(render_frame(frame), *text, "text of {frame}");
+            assert_eq!(
+                frame_from_part(&frame_part(frame)),
+                Some(frame),
+                "part {frame}"
+            );
+            let foreign = json!({"data": frame, "mediaType": "application/json"});
+            assert_eq!(frame_from_part(&foreign), None, "foreign part {frame}");
+        }
+        assert_eq!(frame_from_part(&json!({"text": "hi"})), None, "text part");
+
+        let many: Value = (0..65).map(|n| (n.to_string(), json!(n))).collect();
+        let rows = json!([
+            ["frame is not an object", null],
+            ["frame is not an object", []],
+            ["unsupported frame version: None", {}],
+            ["unsupported frame version: 2", {"v": 2, "k": "req", "g": "g"}],
+            ["unsupported frame version: True", {"v": true, "k": "req", "g": "g"}],
+            ["unsupported frame version: '1'", {"v": "1"}],
+            ["unknown frame kind: None", {"v": 1}],
+            ["unknown frame kind: 'other'", {"v": 1, "k": "other", "g": "g"}],
+            ["request frame has no goal", {"v": 1, "k": "req"}],
+            ["request frame has no goal", {"v": 1, "k": "req", "g": "  "}],
+            ["result frame has no result text", {"v": 1, "k": "res"}],
+            ["result frame has an unknown status", {"v": 1, "k": "res", "r": "x", "s": "maybe"}],
+            ["result frame has an unknown status", {"v": 1, "k": "res", "r": "x", "s": null}],
+            ["frame intent is not a string", {"v": 1, "k": "req", "g": "g", "i": 5}],
+            ["frame constraints are not a bounded string list", {"v": 1, "k": "req", "g": "g", "c": "not-a-list"}],
+            ["frame constraints are not a bounded string list", {"v": 1, "k": "req", "g": "g", "c": [1]}],
+            ["frame constraints are not a bounded string list", {"v": 1, "k": "req", "g": "g", "c": vec!["x"; 65]}],
+            ["frame context is not a bounded object", {"v": 1, "k": "req", "g": "g", "x": many}],
+            ["frame context is not a bounded object", {"v": 1, "k": "req", "g": "g", "x": []}],
+            ["frame output expectations are not an object", {"v": 1, "k": "req", "g": "g", "o": 5}],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (why, frame) = (row[0].as_str().unwrap(), &row[1]);
+            assert_eq!(validate_frame(frame), Err(why.to_owned()), "{frame}");
+            assert_eq!(render_frame(frame), "", "text of {frame}");
+            assert_eq!(frame_from_part(&frame_part(frame)), None, "part {frame}");
+        }
+
+        for (asked, ceiling, want) in [
+            (json!(4000), 0, 4000),
+            (json!("4000"), 0, 4000),
+            (json!("4000"), 1024, 1024),
+            (json!(4000), 8000, 4000),
+            (json!(null), 1024, 0),
         ] {
-            assert_eq!(negotiate(&peer, true), FORMAT_TEXT, "{peer}");
+            let frame = request_frame("g", Some(&asked));
+            let got = frame_max_tokens(Some(&frame), ceiling);
+            assert_eq!(got, want, "budget {asked} under {ceiling}");
+        }
+        assert_eq!(frame_max_tokens(None, 9), 0, "budget without a frame");
+        assert!(accepts_frame(&frame_configuration()), "own configuration");
+        let refused = json!([null, {}, {"acceptedOutputModes": ["text/plain"]}, {"acceptedOutputModes": media}]);
+        for configuration in refused.as_array().unwrap() {
+            assert!(!accepts_frame(configuration), "{configuration}");
+        }
+        for code in [-32602, -32600, -32601, -32603, -32001] {
+            let again = should_fallback(Some(&json!(code)), None);
+            assert_eq!(again, code == -32602, "code {code}");
+        }
+        assert!(!should_fallback(None, None), "no code and no status");
+        for status in [400, 415, 422, 401, 403, 404, 500, 503] {
+            let again = should_fallback(Some(&json!(-32600)), Some(status));
+            assert_eq!(again, [400, 415, 422].contains(&status), "status {status}");
         }
     }
 
-    #[test]
-    fn a_profile_holds_only_known_words_and_real_budgets() {
+    /// Everything one loopback server was sent, as (path, body).
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn env(table: &Value) -> Vec<(&str, &str)> {
+        let rows = table.as_object().into_iter().flatten();
+        rows.map(|(key, value)| (key.as_str(), value.as_str().unwrap()))
+            .collect()
+    }
+
+    /// A node that is its own chat backend, which answers with `status`. The same server also plays peers which all
+    /// show `card` (null: the node's own): `/capable` is that node, the others only read text.
+    async fn network(own: &Value, status: u16, card: &Value) -> (Arc<App>, String, Seen) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let mut own = env(own);
+        own.push(("MIOS_PORTS_AGENT_PIPE", &port));
+        own.push(("MIOS_PASSPORT_ENABLE", "false"));
+        let node = App::for_test("", &own);
+        let card = match card {
+            Value::Null => a2a::build_agent_card(&node),
+            card => card.clone(),
+        };
+        let seen = Seen::default();
+        let (app, kept) = (node.clone(), seen.clone());
+        let answer = move |uri: Uri, body: String| async move {
+            let Ok(body) = serde_json::from_str::<Value>(&body) else {
+                return (StatusCode::OK, Json(card));
+            };
+            kept.lock().unwrap().push((uri.path().into(), body.clone()));
+            let text = body["params"]["message"]["parts"][0]["text"].as_str();
+            let (status, reply) = match (uri.path(), text) {
+                ("/v1/chat/completions", _) => (
+                    status,
+                    json!({"choices": [{"message": {"content": "answer"}}]}),
+                ),
+                ("/capable/a2a", _) => (200, jsonrpc_dispatch(&app, &body).await),
+                ("/locked/a2a", _) => (401, json!({})),
+                ("/strict/a2a", None) => (415, json!({})),
+                (_, None) => (
+                    200,
+                    json!({"error": {"code": -32602, "message": "no text Parts"}}),
+                ),
+                (_, Some(text)) => {
+                    let parts = json!([{"text": format!("legacy:{text}")}]);
+                    (
+                        200,
+                        json!({"result": {"task": {"artifacts": [{"parts": parts}]}}}),
+                    )
+                }
+            };
+            (StatusCode::from_u16(status).unwrap(), Json(reply))
+        };
+        let service = Router::new().fallback(answer);
+        tokio::spawn(async move { axum::serve(listener, service).await });
+        (node, format!("http://127.0.0.1:{port}"), seen)
+    }
+
+    /// The [text, budget] of each request the chat backend got.
+    fn asked(seen: &Seen) -> Value {
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .filter(|(path, _)| path == "/v1/chat/completions")
+            .map(|(_, body)| json!([body["messages"][0]["content"], body.get("max_tokens")]))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn both_ends_of_a_delegation_use_what_they_negotiated() {
+        let text = |text: &str| json!({"text": text, "mediaType": TEXT_MEDIA_TYPE});
+        let frame = |goal, budget: i64| frame_part(&request_frame(goal, Some(&json!(budget))));
+        let result = |text, ok| frame_part(&result_frame(text, ok));
+        let off = json!({"MIOS_A2A_PAYLOAD_SEMANTIC_FRAME": "false"});
+        let capped = json!({"MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS": "300"});
+        let accepts = frame_configuration();
+        let (done, bad_params) = ("TASK_STATE_COMPLETED", -32602);
+        // The message part and configuration a node gets; the state of its task or the error code, its reply part, and
+        // what its chat backend is asked.
+        let rows = json!([
+            {"case": "frame in, frame out", "configuration": accepts,
+                "part": frame_part(&json!({"v": 1, "k": "req", "g": "do the thing", "c": ["be brief"]})),
+                "want": [done, result("answer", true), [["do the thing\nConstraints:\n- be brief", null]]]},
+            {"case": "text in", "part": text("hello"), "want": [done, text("answer"), [["hello", null]]]},
+            {"case": "older text part in", "part": {"kind": "text", "text": "hello"},
+                "configuration": {"acceptedOutputModes": ["text/plain"]},
+                "want": [done, text("answer"), [["hello", null]]]},
+            {"case": "frame in without asking for one", "part": frame("hi", 0),
+                "want": [done, text("answer"), [["hi", null]]]},
+            {"case": "frames off, frame in", "env": off, "part": frame("hi", 0), "configuration": accepts,
+                "want": [bad_params, null, []]},
+            {"case": "frames off, text in", "env": off, "part": text("hi"), "configuration": accepts,
+                "want": [done, text("answer"), [["hi", null]]]},
+            {"case": "malformed frame", "part": frame_part(&json!({"v": 9, "k": "req", "g": "x"})),
+                "configuration": accepts, "want": [bad_params, null, []]},
+            {"case": "budget over the ceiling", "env": capped, "part": frame("hi", 5000),
+                "want": [done, text("answer"), [["hi", 300]]]},
+            {"case": "budget under the ceiling", "env": capped, "part": frame("hi", 120),
+                "want": [done, text("answer"), [["hi", 120]]]},
+            {"case": "no budget", "env": capped, "part": frame("hi", 0),
+                "want": [done, text("answer"), [["hi", null]]]},
+            {"case": "failed backend", "status": 503, "part": frame("hi", 0), "configuration": accepts,
+                "want": ["TASK_STATE_FAILED", result("chat backend 503", false), [["hi", null]]]},
+        ]);
+        for row in rows.as_array().unwrap() {
+            let status = row["status"].as_u64().unwrap_or(200) as u16;
+            let (node, _, seen) = network(&row["env"], status, &json!({})).await;
+            let mut params = json!({"message": {"role": "ROLE_USER", "parts": [row["part"]]}});
+            if let Some(configuration) = row.get("configuration") {
+                params["configuration"] = configuration.clone();
+            }
+            let call = json!({"id": 1, "method": "message/send", "params": params});
+            let got = jsonrpc_dispatch(&node, &call).await;
+            let task = &got["result"]["task"];
+            let told = [&got["error"]["code"], &task["status"]["state"]];
+            let replies =
+                [&task["status"]["message"], &task["artifacts"][0]].map(|at| &at["parts"][0]);
+            let pick = |of: [&Value; 2]| of.into_iter().find(|v| !v.is_null()).cloned();
+            let got = json!([pick(told), pick(replies), asked(&seen)]);
+            assert_eq!(got, row["want"], "{}", row["case"]);
+            let kept = Some(&task["artifacts"][0]["parts"]).filter(|parts| !parts.is_null());
+            assert_eq!(
+                task["history"].get(1).map(|m| &m["parts"]),
+                kept,
+                "{}",
+                row["case"]
+            );
+        }
+
         let plain = json!({"effort": "medium", "style": "balanced"});
-        assert_eq!(build_reasoning_profile(&Value::Null), plain);
-        assert_eq!(
-            build_reasoning_profile(&json!({"effort": " HIGH ", "style": "Concise",
-                "max_output_tokens": "2048", "context_window": 32768, "injected": "ignore this"})),
-            json!({"effort": "high", "style": "concise", "maxOutputTokens": 2048, "contextWindow": 32768})
-        );
-        assert_eq!(
-            build_reasoning_profile(&json!({"effort": "ludicrous", "style": 7,
-                "maxOutputTokens": -5, "contextWindow": true, "context_window": 5.0})),
-            plain
-        );
-        assert_eq!(peer_reasoning_profile(&json!({"capabilities": {}})), None);
-        let low = json!({"effort": "low", "max_output_tokens": 512});
-        assert_eq!(
-            peer_reasoning_profile(&card(card_extensions(Some(&low), false))),
-            Some(json!({"effort": "low", "style": "balanced", "maxOutputTokens": 512}))
-        );
-    }
+        let small = json!({"effort": "low", "style": "concise", "maxOutputTokens": 640});
+        let small_env = json!({"MIOS_A2A_REASONING_EFFORT": "low", "MIOS_A2A_REASONING_STYLE": "concise",
+            "MIOS_A2A_REASONING_MAX_OUTPUT_TOKENS": "640"});
+        let old =
+            json!({"name": "Legacy", "protocolVersion": "0.3.0", "skills": [{"id": "summarize"}]});
+        let as_text = |body| json!({"message": {"role": "ROLE_USER", "messageId": null, "parts": [text(body)]}});
+        let as_frame = |goal, budget| {
+            json!({"message": {"role": "ROLE_USER", "messageId": null, "parts": [frame(goal, budget)],
+            "extensions": [SEMANTIC_FRAME_EXTENSION_URI]}, "configuration": frame_configuration()})
+        };
+        // A peer and the texts we send it; the format and profile it got from its card, the requests it saw, the last
+        // reply (its text or error, its part), its format, fallback reason, successes and failures afterwards, and what its backend is asked.
+        let rows = json!([
+            {"case": "both take frames", "peer": "capable", "send": ["plan"], "want": ["semantic-frame", plain,
+                [as_frame("plan", 0)], ["answer", result("answer", true)], "semantic-frame", null, 1, 0, [["plan", null]]]},
+            {"case": "older peer", "peer": "legacy", "card": old, "send": ["plan"], "want": ["text", null,
+                [as_text("plan")], ["legacy:plan", {"text": "legacy:plan"}], "text", null, 1, 0, []]},
+            {"case": "frames off here", "peer": "capable", "ours": off, "send": ["hi"], "want": ["text", plain,
+                [as_text("hi")], ["answer", text("answer")], "text", null, 1, 0, [["hi", null]]]},
+            {"case": "card promises too much", "peer": "legacy", "send": ["plan", "again"], "want": ["semantic-frame", plain,
+                [as_frame("plan", 0), as_text("plan"), as_text("again")],
+                ["legacy:again", {"text": "legacy:again"}], "text", "no text Parts", 2, 0, []]},
+            {"case": "media type refused", "peer": "strict", "send": ["hi"], "want": ["semantic-frame", plain,
+                [as_frame("hi", 0), as_text("hi")], ["legacy:hi", {"text": "legacy:hi"}], "text", "status 415: {}", 1, 0, []]},
+            {"case": "not authorized", "peer": "locked", "send": ["hi"], "want": ["semantic-frame", plain,
+                [as_frame("hi", 0)], ["status 401: {}", null], "semantic-frame", null, 0, 1, []]},
+            {"case": "the peer's own budget", "peer": "capable", "env": small_env, "send": ["hi"], "want": ["semantic-frame", small,
+                [as_frame("hi", 640)], ["answer", result("answer", true)], "semantic-frame", null, 1, 0, [["hi", 640]]]},
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (case, peer) = (&row["case"], row["peer"].as_str().unwrap());
+            let (_, at, seen) = network(&row["env"], 200, &row["card"]).await;
+            let listed = tempfile::NamedTempFile::new().unwrap();
+            let peers = json!({"peers": [{"id": peer, "url": format!("{at}/{peer}")}]});
+            std::fs::write(&listed, peers.to_string()).unwrap();
+            let mut ours = env(&row["ours"]);
+            ours.extend([
+                ("MIOS_PASSPORT_ENABLE", "false"),
+                ("MIOS_PORTS_AGENT_PIPE", "1"),
+            ]);
+            let app = App::for_test("", &ours);
+            let mut settings = Settings::build(&app);
+            settings.a2a_peer_registry_paths = vec![listed.path().into()];
+            assert!(app.preset(settings), "{case}");
+            a2a_client_startup(&app).await.unwrap();
+            let held = || app.part::<A2aPeers>().lock().peers[peer].clone();
+            let before = held();
+            let agent = app
+                .part::<AgentRegistry>()
+                .get(&format!("a2a:{peer}"))
+                .unwrap();
+            let profile = Some(&before["reasoning_profile"]).filter(|profile| profile.is_object());
+            assert_eq!(agent.get("reasoning_profile"), profile, "{case}: registry");
 
-    #[test]
-    fn frames_render_as_the_text_that_is_signed() {
-        let bare = request_frame("Summarise it", None);
-        assert_eq!(bare, json!({"v": 1, "k": "req", "g": "Summarise it"}));
-        assert_eq!(render_frame(&bare), "Summarise it");
-        let full = json!({"v": 1.0, "k": "req", "g": " go ", "i": " x ", "c": ["a ", " "],
-            "x": {"z": [1, null], "b": {"q": true}}});
-        assert_eq!(
-            render_frame(&full),
-            "go\nIntent: x\nConstraints:\n- a\nContext:\n- b: {'q': True}\n- z: [1, None]"
-        );
-        assert_eq!(frame_from_part(&frame_part(&full)), Some(&full));
-        assert_eq!(
-            frame_from_part(&json!({"data": full, "mediaType": "application/json"})),
-            None
-        );
-        assert_eq!(render_frame(&result_frame("done", true)), "done");
-    }
-
-    #[test]
-    fn bad_frames_are_refused_with_a_reason() {
-        let many: serde_json::Map<_, _> = (0..65).map(|n| (n.to_string(), json!(n))).collect();
-        for (frame, why) in [
-            (json!([]), "frame is not an object"),
-            (
-                json!({"v": true, "k": "req", "g": "g"}),
-                "unsupported frame version: True",
-            ),
-            (json!({"v": "1"}), "unsupported frame version: '1'"),
-            (json!({"v": 1}), "unknown frame kind: None"),
-            (
-                json!({"v": 1, "k": "req", "g": " "}),
-                "request frame has no goal",
-            ),
-            (
-                json!({"v": 1, "k": "res"}),
-                "result frame has no result text",
-            ),
-            (
-                json!({"v": 1, "k": "res", "r": "x", "s": null}),
-                "result frame has an unknown status",
-            ),
-            (
-                json!({"v": 1, "k": "req", "g": "g", "i": 5}),
-                "frame intent is not a string",
-            ),
-            (
-                json!({"v": 1, "k": "req", "g": "g", "c": vec!["x"; 65]}),
-                "frame constraints are not a bounded string list",
-            ),
-            (
-                json!({"v": 1, "k": "req", "g": "g", "c": [1]}),
-                "frame constraints are not a bounded string list",
-            ),
-            (
-                json!({"v": 1, "k": "req", "g": "g", "x": many}),
-                "frame context is not a bounded object",
-            ),
-            (
-                json!({"v": 1, "k": "req", "g": "g", "o": 5}),
-                "frame output expectations are not an object",
-            ),
-        ] {
-            assert_eq!(validate_frame(&frame), Err(why.to_owned()));
-            assert_eq!(render_frame(&frame), "");
-            assert_eq!(frame_from_part(&frame_part(&frame)), None);
+            let mut last = Value::Null;
+            for text in row["send"].as_array().unwrap() {
+                let reply =
+                    a2a_send_message_to_peer(&app, peer, text.as_str().unwrap(), None).await;
+                assert_eq!(reply.get("_fallback"), None, "{case}");
+                let said = a2a_extract_text(&reply) + reply["error"].as_str().unwrap_or_default();
+                last = json!([said, reply["artifacts"][0]["parts"][0]]);
+            }
+            let mut sent = seen.lock().unwrap().clone();
+            sent.retain(|(path, _)| path.ends_with("/a2a"));
+            for (_, body) in &mut sent {
+                let id = body["params"]["message"]["messageId"].take();
+                assert_eq!(id.as_str().map(str::len), Some(32), "{case}: message id");
+            }
+            let sent: Vec<_> = sent.iter().map(|(_, body)| &body["params"]).collect();
+            let (after, counts) = (held(), app.part::<PeerReputation>().rows());
+            let got = json!([
+                before["payload_format"],
+                before["reasoning_profile"],
+                sent,
+                last,
+                after["payload_format"],
+                after["payload_fallback"],
+                counts[0]["ok"],
+                counts[0]["bad"],
+                asked(&seen)
+            ]);
+            assert_eq!(got, row["want"], "{case}");
         }
-    }
-
-    #[test]
-    fn budgets_are_clamped_and_only_shape_errors_fall_back() {
-        let frame = request_frame("g", Some(&json!("4000")));
-        assert_eq!(frame_max_tokens(Some(&frame), 0), 4000);
-        assert_eq!(frame_max_tokens(Some(&frame), 1024), 1024);
-        assert_eq!(frame_max_tokens(Some(&request_frame("g", None)), 1024), 0);
-        assert_eq!(frame_max_tokens(None, 9), 0);
-        assert!(accepts_frame(&frame_configuration()));
-        assert!(!accepts_frame(
-            &json!({"acceptedOutputModes": SEMANTIC_FRAME_MEDIA_TYPE})
-        ));
-        assert!(should_fallback(Some(&json!(-32602)), None) && should_fallback(None, Some(415)));
-        assert!(!should_fallback(Some(&json!(-32600)), Some(401)));
     }
 }
