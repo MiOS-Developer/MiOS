@@ -132,6 +132,7 @@ pub const CASES: &[Case] = &[
                 ("alias", "fine"),
                 ("built", "mios-gen"),
                 ("itself", "itself"),
+                ("to-empty", "empty"),
                 ("gone", "nothing"),
                 ("home", "/home/mios/tool"),
                 ("windows", "C:\\tool"),
@@ -141,7 +142,15 @@ pub const CASES: &[Case] = &[
             let bad = dead_tools(&dir, &["ported"].into(), &["mios-gen"].into())?;
             assert_eq!(
                 bad,
-                ["empty", "gone", "home", "itself", "not-ported", "windows"]
+                [
+                    "empty",
+                    "gone",
+                    "home",
+                    "itself",
+                    "not-ported",
+                    "to-empty",
+                    "windows"
+                ]
             );
             Ok(())
         },
@@ -203,15 +212,52 @@ pub const CASES: &[Case] = &[
             Ok(())
         },
     ),
-    ("a refused native catalog prints no path", || {
-        let image = tempfile::tempdir()?;
-        let done = native("miosd")
-            .args(["native-overlay-paths", "--arch", "x86_64", "--root"])
-            .args([repo(), Path::new("--installed-root"), image.path()])
-            .done()?;
-        assert!(done.code != 0 && done.out.is_empty(), "{done:?}");
-        has(&done.err, &["Native overlay prerequisites"])
-    }),
+    (
+        "the native catalog prints its paths, or nothing if one is wrong",
+        || {
+            let (source, image) = (tempfile::tempdir()?, tempfile::tempdir()?);
+            let vendor = source.path().join("usr/share/mios/mios.toml");
+            write(&vendor, NATIVE_CATALOG);
+            let paths = || {
+                let run = run(miosd_program()?)
+                    .args(["native-overlay-paths", "--arch", "aarch64", "--root"])
+                    .args([source.path(), Path::new("--installed-root"), image.path()])
+                    .env("PATH", "")
+                    .env("MIOS_TOML_ROOT", source.path())
+                    .env("MIOS_VENDOR_TOML", &vendor)
+                    .env("MIOS_HOST_TOML", source.path().join("no-host"))
+                    .env("MIOS_USER_TOML", source.path().join("no-user"));
+                run.done()
+            };
+            fs::create_dir_all(image.path().join("usr/libexec/mios"))?;
+            for name in ["a", "b"] {
+                fs::write(
+                    stand_in(&image.path().join("usr/bin"), name, ""),
+                    static_program(),
+                )?;
+                symlink(
+                    format!("/usr/bin/{name}"),
+                    image.path().join("usr/libexec/mios").join(name),
+                )?;
+            }
+            let good = paths()?;
+            let wanted = "./bin/a\n./bin/b\n./libexec/mios/a\n./libexec/mios/b\n";
+            assert_eq!((good.code, &*good.out, &*good.err), (0, wanted, ""));
+            for replaced in [Some("#!/bin/sh\nexit 0\n"), None] {
+                fs::remove_file(image.path().join("usr/bin/b"))?;
+                if let Some(text) = replaced {
+                    stand_in(&image.path().join("usr/bin"), "b", text);
+                }
+                let bad = paths()?;
+                assert!(bad.code != 0 && bad.out.is_empty(), "{bad:?}");
+                has(
+                    &bad.err,
+                    &["Native overlay prerequisites: installed native b"],
+                )?;
+            }
+            Ok(())
+        },
+    ),
     (
         "the image overlay keeps the native programs and replaces the rest",
         || {
@@ -272,6 +318,45 @@ const HARDCODED: &[&str] = &[
     "\":11450\"",
 ];
 
+const NATIVE_CATALOG: &str = r#"[build.native]
+workspaces = ["x"]
+windows_only = []
+[build.native.linux]
+jobs = 1
+targets = { aarch64 = "aarch64-unknown-linux-musl" }
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+pie = { aarch64 = false }
+[build.native.categories]
+cli = { binaries = ["a", "b"], install_dir = "/usr/bin", expose_bin = false, compat_dirs = ["/usr/libexec/mios"] }
+apps = { binaries = [], install_dir = "/usr/bin", expose_bin = false, compat_dirs = [] }
+services = { binaries = [], install_dir = "/usr/bin", expose_bin = false, compat_dirs = [] }
+daemons = { binaries = [], install_dir = "/usr/bin", expose_bin = false, compat_dirs = [] }
+"#;
+
+/// A static aarch64 program as small as the check accepts: one executable segment that holds the entry point.
+fn static_program() -> Vec<u8> {
+    let mut elf = vec![0u8; 120];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    // Type, machine, version, program headers' offset, header size, entry size, count; then load, executable, sizes.
+    let fields = [
+        (16, 2),
+        (18, 183),
+        (20, 1),
+        (32, 64),
+        (52, 64),
+        (54, 56),
+        (56, 1),
+    ];
+    for (at, value) in fields
+        .into_iter()
+        .chain([(64, 1), (68, 5), (96, 120), (104, 120)])
+    {
+        elf[at] = value;
+    }
+    elf
+}
+
 /// An agent verb has `desc`; a command of `mios` has `description` and `surface`.
 fn silent_verbs(verbs: &toml::Table) -> Vec<&str> {
     let silent = |name: &str| {
@@ -284,13 +369,14 @@ fn silent_verbs(verbs: &toml::Table) -> Vec<&str> {
     names
 }
 
-/// The empty files in `dir`, and the links to nothing. A link to usr/bin/miosd needs its name in `tools`; one to a
-/// program that only the image build makes needs that program in `programs`.
+/// The empty files in `dir`, and the links to nothing or to an empty file. A link to usr/bin/miosd needs its name in
+/// `tools`; one to a program that only the image build makes needs that program in `programs`.
 fn dead_tools(
     dir: &Path,
     tools: &BTreeSet<&str>,
     programs: &BTreeSet<&str>,
 ) -> Result<Vec<String>, Box<dyn Error>> {
+    let full = |path: &Path| path.metadata().is_ok_and(|m| m.is_dir() || m.len() > 0);
     let mut dead = Vec::new();
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
@@ -299,9 +385,9 @@ fn dead_tools(
             Ok(to) if to == Path::new("../../bin/miosd") => tools.contains(&*name),
             Ok(to) => {
                 let built = to.to_str().is_some_and(|to| programs.contains(to));
-                to.is_relative() && (path.exists() || built)
+                to.is_relative() && (built || full(&path))
             }
-            Err(_) => path.is_dir() || path.metadata()?.len() > 0,
+            Err(_) => full(&path),
         };
         if !alive {
             dead.push(name);
