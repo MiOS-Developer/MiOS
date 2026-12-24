@@ -23,6 +23,11 @@ pub fn whole_characters(json: &str) -> Cow<'_, str> {
     })
 }
 
+/// Whether JSON text holds half a surrogate pair. Python keeps such a half and then cannot send it to any command.
+pub fn has_half_character(json: &str) -> bool {
+    whole_characters(json) != json
+}
+
 /// The object found in `content`, always a `Value::Object`; None when nothing can be saved.
 pub fn loads_lenient(content: &str) -> Option<Value> {
     if content.is_empty() {
@@ -34,7 +39,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         (Some(open), Some(close)) if open < close => &content[open..=close],
         _ => content,
     };
-    let base = &paired(base);
     let known = fields(base);
     let Some(mut object) = object(base).or_else(|| repaired(base)) else {
         return (!known.is_empty()).then_some(Value::Object(known));
@@ -45,22 +49,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         }
     }
     Some(Value::Object(object))
-}
-
-/// `text` with U+FFFD for each half of a surrogate pair standing alone. A Rust string cannot hold one, and refusing it would
-/// lose the whole field, so that a tool ran on its default instead.
-fn paired(text: &str) -> Cow<'_, str> {
-    static HALVES: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"(\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2})|\\u[dD][89a-fA-F][[:xdigit:]]{2}",
-        )
-    });
-    HALVES.replace_all(text, |found: &Captures| {
-        found
-            .get(1)
-            .map_or(r"\ufffd", |kept| kept.as_str())
-            .to_owned()
-    })
 }
 
 fn object(text: &str) -> Option<Map<String, Value>> {
