@@ -142,7 +142,6 @@ impl<T> Drop for Owned<T> {
     }
 }
 
-<<<<<<< Updated upstream
 /// How much of a request's current work is given up when its client leaves; the server sets it for each request.
 #[derive(Clone)]
 pub struct Abandon(tokio::sync::watch::Sender<usize>);
@@ -177,7 +176,8 @@ impl Drop for EndsWithClient {
             works.send_modify(|works| *works -= 1);
         }
     }
-=======
+}
+
 /// Resolves once a request has lost its permission.
 pub type Lost = Shared<BoxFuture<'static, ()>>;
 
@@ -211,7 +211,6 @@ where
             done = work => Some(done),
         }
     })
->>>>>>> Stashed changes
 }
 
 pub type TextStream = Pin<Box<dyn futures_util::Stream<Item = String> + Send>>;
