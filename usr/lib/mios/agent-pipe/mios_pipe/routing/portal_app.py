@@ -361,6 +361,10 @@ var watch=setInterval(function(){var sample=look(),st=stageOf(sample);document.b
     if(!done){done=true;show("",false);onReady();}return;}
   if(st.fail){show(st.text,true);if(st.stage!=="tunnel")clearInterval(watch);}},250);
 f.addEventListener("load",function(){loaded=true;lastRemote="";later();nudgeFrame();});
+// A pinch is the desktop's own (touchpad mode zooms the picture): the phone must not zoom the page around it, which would
+// push the toolbar off the screen. Safari's gesture events do that; other browsers have none.
+function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.addEventListener(n,function(e){e.preventDefault();},{passive:false});});}catch(e){}}
+if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);});}
 f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.

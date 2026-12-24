@@ -4391,6 +4391,9 @@ function openPeerDesktop(src        , link        )       {
     '<iframe title="' + esc(name) + ' desktop" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>';
   const frame = layer.querySelector("iframe")                     ;
   const close = layer.querySelector("button")                     ;
+  const viewport = q("meta[name=viewport]");
+  const normal = viewport?.getAttribute("content") || "";
+  viewport?.setAttribute("content", normal + ", maximum-scale=1");
   let asked = 0;
   const wait = window.setTimeout(() => {
     const p = layer.querySelector("p");
@@ -4426,6 +4429,7 @@ function openPeerDesktop(src        , link        )       {
     window.visualViewport?.removeEventListener("resize", fit);
     window.visualViewport?.removeEventListener("scroll", fit);
     layer.remove();
+    viewport?.setAttribute("content", normal);
     if (shell) shell.inert = false;
     if (back && (window.history.state                                 )?.miosDesk) window.history.back();
     opener?.focus();
