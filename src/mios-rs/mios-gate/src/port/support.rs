@@ -211,28 +211,35 @@ pub fn tracked_modes(root: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(modes)
 }
 
-/// Whether `path` is a tool: a file of its own, or a link to miosd under a name that mios-runtime
-/// answers to. The link dangles in a checkout, where miosd is not installed.
+/// The programs that tools are links to, each with its source and how that names a tool.
+const PROGRAMS: [(&str, &str, &str); 3] = [
+    ("bin/miosd", "src/mios-rs/mios-runtime/src/port", ROW),
+    ("bin/mios-install", "tools/native/mios-install/src", ROW),
+    (
+        "mios-agent-relay",
+        "tools/native/mios-agent-relay/src",
+        r#""NAME"\s*=>"#,
+    ),
+];
+const ROW: &str = r#"(?:\(\s*|const \w+: &str = )"NAME"\s*[,;]"#;
+
+/// Whether `path` is a tool: a file of its own, or a link to a MiOS program under a name that the
+/// program answers to. The link dangles in a checkout, where the programs are not installed.
 pub fn tool_present(root: &Path, path: &Path) -> bool {
-    path.exists() || linked_to_miosd(root, path)
+    path.exists() || linked_to_program(root, path)
 }
 
-pub fn linked_to_miosd(root: &Path, path: &Path) -> bool {
+pub fn linked_to_program(root: &Path, path: &Path) -> bool {
     ported_source(root, path).is_some()
 }
 
-/// The source of the tool a link to miosd stands for: the first mios-runtime module that names it.
+/// The source of the tool a link stands for: the first module of its program that names it.
 pub fn ported_source(root: &Path, path: &Path) -> Option<String> {
     let target = std::fs::read_link(path).ok()?;
-    if !target.ends_with("bin/miosd") {
-        return None;
-    }
+    let (_, sources, row) = PROGRAMS.iter().find(|p| target.ends_with(p.0))?;
     let name = regex::escape(path.file_name()?.to_str()?);
-    let row = format!(r#"(?:\(\s*|const \w+: &str = )"{name}"\s*[,;]"#);
-    let row = regex::Regex::new(&row).ok()?;
-    let entries = std::fs::read_dir(root.join("src/mios-rs/mios-runtime/src/port")).ok()?;
-    let mut modules: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    modules.sort();
+    let row = regex::Regex::new(&row.replace("NAME", &name)).ok()?;
+    let modules = walk(&root.join(sources), Walk::default());
     let mut sources = modules
         .iter()
         .filter_map(|m| std::fs::read_to_string(m).ok());
@@ -583,13 +590,26 @@ mod tests {
                 "src/mios-rs/mios-runtime/src/port/b.rs",
                 "const NAME: &str = \"named\";",
             ),
+            Write(
+                "tools/native/mios-install/src/x/c.rs",
+                "&[(\"built\", main)]",
+            ),
+            Write(
+                "tools/native/mios-agent-relay/src/d.rs",
+                "\"front\" => run,",
+            ),
             Write("bin/own", ""),
+            Link("bin/built", "../../bin/mios-install"),
+            Link("bin/front", "mios-agent-relay"),
+            Link("bin/other", "../../bin/mios-install"),
             Link("bin/known", "../../bin/miosd"),
             Link("bin/named", "../../bin/miosd"),
             Link("bin/unknown", "../../bin/miosd"),
         ];
         let tools: Ask = |root| {
-            let names = ["own", "known", "named", "unknown", "absent"];
+            let names = [
+                "own", "known", "named", "built", "front", "unknown", "other", "absent",
+            ];
             let there = names.map(|n| tool_present(root, &root.join("bin").join(n)));
             format!("{there:?}")
         };
@@ -738,18 +758,18 @@ mod tests {
                 "cannot tell whether a.txt is tracked: git ls-files failed in <root> (exit 128): fatal: invalid gitfile format: <root>/.git",
             ),
             (
-                "a dangling link counts only for a name miosd answers to",
+                "a dangling link counts only for a name its program answers to",
                 TOOLS,
                 &[],
                 tools,
-                "[true, true, true, false, false]",
+                "[true, true, true, true, true, false, false, false]",
             ),
             (
                 "a dangling link to another program does not count",
                 TOOLS,
                 &[Link("bin/known", "../../bin/other")],
                 tools,
-                "[true, false, true, false, false]",
+                "[true, false, true, true, true, false, false, false]",
             ),
             (
                 "TOML",
