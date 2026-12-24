@@ -38,7 +38,8 @@ def run_gate(root, native):
         + f"ROOT={root}\nnative_bin() {{ {'echo ' + native if native else 'return 1'}; }}\n"
         + shell_function("check_k3s_workloads") + "check_k3s_workloads\n"
     )
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False).stdout
+    env = {k: v for k, v in os.environ.items() if k != "MIOS_DRIFT_REQUIRE_TOOLS"}
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, env=env).stdout
 
 
 class Tree:
@@ -117,7 +118,7 @@ class Tree:
 class GateFunction(unittest.TestCase):
     def test_gate_defined_and_called(self):
         self.assertIsNotNone(shell_function("check_k3s_workloads"))
-        self.assertRegex(GATE.read_text(), r"(?m)^\s+check_k3s_workloads$")
+        self.assertRegex(GATE.read_text(), r"(?m)^\s+(?:_run_check )?check_k3s_workloads$")
 
     def test_soft_skip_without_native_gen(self):
         out = run_gate(ROOT, None)

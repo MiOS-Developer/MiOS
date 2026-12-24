@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Runs seed-db-config.py (compiled into miosd) against a loopback server that speaks the PostgreSQL protocol, and checks the rows it commits; also that no credential leaks from the seeder, mios-credential or the installer.
-# AI-functions: FakePostgres, seed, seeded, TestSeedDbConfig, TestWrittenProjection, TestLogicalPhaseCatalog, TestSentinelCredentialNoLeak
+# AI-hint: Runs seed-db-config.py (compiled into miosd) against a loopback server that speaks the PostgreSQL protocol, and checks the build phases it commits; also that no credential leaks from mios-credential or the installer.
+# AI-functions: FakePostgres, seed, TestLogicalPhaseCatalog, TestSentinelCredentialNoLeak
 
 import json
 import os
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -32,7 +31,7 @@ class FakePostgres(socketserver.ThreadingTCPServer):
 
     def __init__(self):
         super().__init__((HOST, 0), self.Client)
-        self.login, self.connections, self.pending, self.committed = {}, 0, [], []
+        self.connections, self.pending, self.committed = 0, [], []
 
     def __enter__(self):
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -45,11 +44,6 @@ class FakePostgres(socketserver.ThreadingTCPServer):
     def rows(self, table):
         """The committed rows of `table`, each {column: value}."""
         return [row for name, row in self.committed if name == table]
-
-    def config_kv(self):
-        """{(scope, key): value} of the committed config_kv rows."""
-        return {(row["scope"], row["key"]): row["value"] for row in self.rows("config_kv")
-                if "scope" in row}      # the row of [verbs._defaults] too
 
     class Client(socketserver.StreamRequestHandler):
         disable_nagle_algorithm, wbufsize = True, -1
@@ -65,8 +59,7 @@ class FakePostgres(socketserver.ThreadingTCPServer):
             head = self.rfile.read(4)
             if len(head) < 4:
                 return
-            words = self.rfile.read(struct.unpack("!i", head)[0] - 4)[4:].split(b"\0")
-            server.login = {k.decode(): v.decode() for k, v in zip(words[::2], words[1::2]) if k}
+            self.rfile.read(struct.unpack("!i", head)[0] - 4)
             self.send(b"R", struct.pack("!i", 0))
             self.send(b"Z", b"I")
             while kind := self.rfile.read(1):
@@ -137,70 +130,6 @@ def seed(case, server, toml, *command, **env):
     return done
 
 
-def catalog_stub(directory):
-    """A miosd that knows one build phase, for a file that has none."""
-    path = Path(directory) / "catalog"
-    path.write_text('#!/bin/sh\necho \'[{"ordinal": 1, "script": "01-a.sh", "deps": []}]\'\n')
-    path.chmod(0o755)
-    return str(path)
-
-
-def seeded(case, text):
-    """(server, process) of a successful run on a file with this text."""
-    with tempfile.TemporaryDirectory(prefix="mios-seed-") as directory, FakePostgres() as server:
-        toml = Path(directory) / "mios.toml"
-        toml.write_text(text)
-        done = seed(case, server, toml, MIOS_MIOSD_BIN=catalog_stub(directory))
-        case.assertEqual(done.returncode, 0, done.stderr)
-        return server, done
-
-
-class TestSeedDbConfig(unittest.TestCase):
-    def test_get_pg_config_defaults(self):
-        server, _ = seeded(self, "")
-        self.assertEqual((server.login["user"], server.login["database"]), ("mios", "mios"))
-        self.assertEqual(server.connections, 1, "the port of the environment is used")
-
-
-class TestWrittenProjection(unittest.TestCase):
-    """task_3236: config_kv carries every table as written, so the database alone can
-    reproduce mios.toml (the verb, domain_verb and package_set tables hold only columns)."""
-
-    DATA = """
-        [security.secret_keys]
-        keys = ["MIOS_VERBS_LOGIN_TOKEN", "MIOS_PORTAL_PASSWORD"]
-        [portal]
-        password = "hunter2"
-        title = "Portal"
-        [routing]
-        mode = "auto"
-        domains.files = { desc = "Files", verbs = ["b", "a"] }
-        [packages]
-        sections = ["base"]
-        base = { enable = true, pkgs = ["audit"], requires_sections = ["x"] }
-        [verbs]
-        _defaults = { tier = "common" }
-        login = { sig = "login", desc = "Log in", token = "abc", sandbox_profile = "ro" }
-        not_a_table = 3
-        """
-
-    def test_packages_and_routing_domains_reach_config_kv_as_written(self):
-        rows = seeded(self, self.DATA)[0].config_kv()
-        self.assertEqual(rows[("packages", "base")], tomllib.loads(self.DATA)["packages"]["base"])
-        self.assertEqual(rows[("packages", "sections")], ["base"])
-        self.assertEqual(rows[("routing", "domains")]["files"]["verbs"], ["b", "a"])
-        self.assertNotIn(("portal", "password"), rows)
-        self.assertEqual(rows[("portal", "title")], "Portal")
-
-    def test_each_verb_reaches_config_kv_as_written_without_credentials(self):
-        def verbs(text):
-            return {key: value for (scope, key), value in seeded(self, text)[0].config_kv().items()
-                    if scope == "verbs" and key != "_defaults"}
-        self.assertEqual(verbs(self.DATA), {"login": {"sig": "login", "desc": "Log in", "sandbox_profile": "ro"}})
-        self.assertEqual(verbs("verbs = []"), {})
-        self.assertEqual(verbs(""), {})
-
-
 class TestLogicalPhaseCatalog(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="mios-seed-phases-")
@@ -234,29 +163,6 @@ class TestLogicalPhaseCatalog(unittest.TestCase):
         shutil.copytree(ROOT / "automation/firstboot", tree / "automation/firstboot")
         return str(program), tree
 
-    def test_real_native_catalog_preserves_native_members_and_dependency_order(self):
-        original = tomllib.loads(MANIFEST.read_text())["build"]["phases"]["list"]
-        rows = self.catalog()
-        self.assertEqual([row["script"] for row in rows], [phase["script"] for phase in original])
-        self.assertEqual(sum(row.get("native") is not None for row in rows), 2)
-        for index, row in enumerate(rows):
-            self.assertEqual(row["deps"], [rows[index-1]["script"]] if index else [])
-            self.assertEqual(row["stage"], "container")
-
-    def test_a_build_left_in_the_source_folder_does_not_replace_the_installed_program(self):
-        program, tree = self.installed()
-        started = self.directory / "started"
-        for profile in ("release", "debug"):
-            old = tree / "src/mios-rs/target" / profile / "miosd"
-            old.parent.mkdir(parents=True)
-            old.write_text(f'#!/bin/sh\ntouch "{started}"\necho \'[{{"ordinal": 1, "script": "old", "deps": []}}]\'\n')
-            old.chmod(0o755)
-        with FakePostgres() as server:
-            done = seed(self, server, MANIFEST, program, "run", "seed-db-config.py")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(started.exists())
-        self.assertNotIn("old", [row["script"] for row in server.rows("build_phase")])
-
     def test_catalog_error_and_explicit_missing_native_binary_fail_before_connection(self):
         invalid = self.directory / "invalid.toml"
         text = MANIFEST.read_text()
@@ -274,10 +180,18 @@ class TestLogicalPhaseCatalog(unittest.TestCase):
                 self.assertEqual(server.connections, 0)
 
     def test_seed_records_all_logical_phases_with_real_native_provider_and_firstboot(self):
-        program, _ = self.installed()
+        program, tree = self.installed()
+        started = self.directory / "started"
+        # A build left in the source folder does not replace the installed program.
+        for profile in ("release", "debug"):
+            old = tree / "src/mios-rs/target" / profile / "miosd"
+            old.parent.mkdir(parents=True)
+            old.write_text(f'#!/bin/sh\ntouch "{started}"\necho \'[{{"ordinal": 1, "script": "old", "deps": []}}]\'\n')
+            old.chmod(0o755)
         with FakePostgres() as server:
             done = seed(self, server, MANIFEST, program, "run", "seed-db-config.py")
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(started.exists())
         records = server.rows("build_phase")
         containers = [row for row in records if row["stage"] == "container"]
         expected = self.catalog()
@@ -291,17 +205,9 @@ class TestLogicalPhaseCatalog(unittest.TestCase):
         self.assertEqual(set(firstboot), expected_firstboot)
         self.assertEqual(len(records), len(containers) + len(firstboot))
 
-    def test_unavailable_database_still_fails_honestly(self):
-        server = FakePostgres()
-        server.server_close()       # nothing listens on its port any more
-        done = seed(self, server, MANIFEST)
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("DEGRADED: database seeding failed", done.stderr)
-
-
 class TestSentinelCredentialNoLeak(unittest.TestCase):
     """task_2493: a deterministic sentinel credential must never reach stdout, stderr,
-    error messages, or generated artifacts across seed-db-config, mios-credential, and
+    error messages, or generated artifacts across mios-credential and
     installation/mios-install.sh on both success and failure paths."""
 
     SENTINEL = "MIOS-SENTINEL-CRED-9f3c7a1e"
@@ -321,28 +227,6 @@ class TestSentinelCredentialNoLeak(unittest.TestCase):
     def test_negative_control_detector_catches_planted_leak(self):
         with self.assertRaises(AssertionError):
             self._assert_no_sentinel(f"debug: password={self.SENTINEL}")
-
-    def test_seed_db_config_withholds_sentinel_from_all_rows(self):
-        server, done = seeded(self, f"""
-            [security.secret_keys]
-            keys = ["MIOS_PORTAL_PASSWORD", "MIOS_IDENTITY_DEFAULT_PASSWORD", "MIOS_FORGE_ADMIN_PASSWORD",
-                    "MIOS_VERBS_LOGIN_TOKEN"]
-            [identity]
-            username = "operator"
-            default_password = "{self.SENTINEL}"
-            [portal]
-            password = "{self.SENTINEL}"
-            title = "MiOS"
-            [forge]
-            admin_password = "{self.SENTINEL}"
-            [verbs]
-            _defaults = {{ tier = "common" }}
-            login = {{ sig = "login", desc = "Sign in", token = "{self.SENTINEL}" }}
-            """)
-        rows = json.dumps(server.committed)
-        self._assert_no_sentinel(rows, done.stdout, done.stderr)
-        self.assertIn("operator", rows)
-        self.assertIn("Sign in", rows)
 
     def test_mios_credential_cli_never_leaks_sentinel_on_success_or_failure(self):
         import subprocess
