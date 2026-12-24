@@ -150,47 +150,7 @@ pub(crate) fn query_int(text: &str) -> Option<i64> {
 
 /// A request body as JSON; like the Python service it may be UTF-8, UTF-16 or UTF-32, told apart by its first bytes.
 fn parse_json(body: &[u8]) -> Option<Value> {
-    if let Some(text) = wide_text(body) {
-        return serde_json::from_str(&py::whole_zeros(&text?)).ok();
-    }
-    let text = std::str::from_utf8(body).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    serde_json::from_str(&py::whole_zeros(text)).ok()
-}
-
-/// The text of a UTF-16 or UTF-32 body, Some(None) when it is a broken one, and None for any other body.
-fn wide_text(body: &[u8]) -> Option<Option<String>> {
-    let (wide, big, skip) = match *body {
-        [0, 0, 0xfe, 0xff, ..] => (true, true, 4),
-        [0xff, 0xfe, 0, 0, ..] => (true, false, 4),
-        [0xfe, 0xff, ..] => (false, true, 2),
-        [0xff, 0xfe, ..] => (false, false, 2),
-        [0, second, _, _, ..] => (second == 0, true, 0),
-        [_, 0, third, fourth, ..] => (third == 0 && fourth == 0, false, 0),
-        [0, _] => (false, true, 0),
-        [_, 0] => (false, false, 0),
-        _ => return None,
-    };
-    let size = if wide { 4 } else { 2 };
-    let units = body[skip..].chunks_exact(size);
-    if !units.remainder().is_empty() {
-        return Some(None);
-    }
-    let mut codes = units.map(|unit| {
-        let join = |all: u32, byte: &u8| all << 8 | u32::from(*byte);
-        if big {
-            unit.iter().fold(0, join)
-        } else {
-            unit.iter().rev().fold(0, join)
-        }
-    });
-    Some(if wide {
-        codes.map(char::from_u32).collect()
-    } else {
-        char::decode_utf16(codes.by_ref().map(|code| code as u16))
-            .collect::<Result<_, _>>()
-            .ok()
-    })
+    py::loads_bytes(body).ok()
 }
 
 /// The text of a body that is valid JSON.
@@ -917,6 +877,12 @@ mod tests {
             ),
             (
                 "/dci/deliberate",
+                "\u{feff}{\"user_text\":\"\\u001c\\u001f\"}",
+                400,
+                r#"{"error":"user_text required"}"#,
+            ),
+            (
+                "/dci/deliberate",
                 r#"{"user_text":"q","envelope":"s"}"#,
                 400,
                 r#"{"error":"envelope must be an object"}"#,
@@ -995,6 +961,10 @@ mod tests {
             assert_eq!(parse_json(&body), Some(json!({"name": "é\u{1f600}"})));
         }
         assert_eq!(parse_json(b"5\0"), Some(json!(5)));
+        assert_eq!(
+            parse_json(b"{\"intent\":\"dag\",\"n\":NaN}"),
+            Some(json!({"intent": "dag", "n": null}))
+        );
         for broken in [&b"{\0}"[..], b"\xff\xfe{\0\0\xd8", b"\0", b""] {
             assert_eq!(parse_json(broken), None);
         }

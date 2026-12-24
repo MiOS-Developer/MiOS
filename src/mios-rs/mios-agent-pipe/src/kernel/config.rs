@@ -164,14 +164,60 @@ pub fn reload(app: &App) -> Arc<Value> {
 }
 
 fn read_files(tiers: &TierDirs) -> Value {
+    let above_vendor = tiers.layer_paths().into_iter().skip(1);
+    let odd = above_vendor
+        .filter_map(|path| read_layer(&path).ok()?)
+        .any(|layer| resolver_refuses(&layer));
     match mios_runtime::support::config() {
-        Ok(table) => from_toml(&table),
+        Ok(table) if !odd => from_toml(&table),
         // A broken overlay must not stop the service. The error may quote a line of the file, so it stays unsaid.
-        Err(_) => {
-            crate::warning!("a settings file cannot be read or parsed and is left out");
-            merge_layers(tiers.layer_paths())
+        found => {
+            crate::warning!(
+                "{}",
+                if found.is_ok() {
+                    "a settings file has a [colors] or [ports] value that is not valid"
+                } else {
+                    "a settings file cannot be read or parsed and is left out"
+                }
+            );
+            let mut data = merge_layers(tiers.layer_paths());
+            apply_named_palette(&mut data);
+            data
         }
     }
+}
+
+/// mios-resolver leaves out a whole file for one such value, and with it the switches that guard this service.
+fn resolver_refuses(layer: &Value) -> bool {
+    static COLOR: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"));
+    let rows = |name: &str| layer[name].as_object().into_iter().flatten();
+    rows("colors").any(|(_, color)| !color.as_str().is_some_and(|text| COLOR.is_match(text)))
+        || rows("ports").any(|(name, port)| {
+            let number = port.as_i64().is_some_and(|n| (1..=65535).contains(&n));
+            name != "stack_id" && !number && !port.is_array() && !port.is_object()
+        })
+}
+
+/// The palette `[theme].palette_name` names, over `[colors]` and `[theme.palette]`; a name with no table changes nothing.
+fn apply_named_palette(data: &mut Value) {
+    let theme = &data["theme"];
+    let name = theme["palette_name"].as_str().unwrap_or_default();
+    let chosen = theme["palettes"].get(name).and_then(Value::as_object);
+    let Some(chosen) = chosen.filter(|_| name != "mios").cloned() else {
+        return;
+    };
+    let colors = chosen
+        .iter()
+        .filter(|(k, v)| v.is_string() && *k != "label");
+    let colors: Map<_, _> = colors.map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut over = json!({ "colors": colors });
+    for variant in ["dark", "light"] {
+        if let Some(table) = chosen.get(variant).filter(|table| table.is_object()) {
+            over["theme"]["palette"][variant] = table.clone();
+        }
+    }
+    deep_merge(data, over);
 }
 
 /// The table at a dotted path, {} when there is none.
@@ -2173,6 +2219,32 @@ zoom = 1
         let served = to_toml(&redact_secrets(&live));
         for secret in ["shipped", "s1"] {
             assert!(!served.contains(secret), "{served}");
+        }
+    }
+
+    #[test]
+    fn one_bad_port_or_color_does_not_drop_the_file_around_it() {
+        for bad in ["[ports]\nextra = 0\n", "[colors]\nbg = \"navy\"\n"] {
+            let place = install(&format!(
+                "{bad}[mons]\nzoom = 2\n[theme]\npalette_name = \"sea\"\n[theme.palettes.sea]\nlabel = \"Sea\"\nfg = \"#001122\"\ndark = {{ bg = \"#000000\" }}\n"
+            ));
+            let live = read_files(&TierDirs::of(&place.app));
+            assert_eq!(live["mons"], json!({"zoom": 2}), "{bad}");
+            assert_eq!(live["colors"]["fg"], "#001122");
+            assert_eq!(live["colors"]["label"], Value::Null);
+            assert_eq!(live["theme"]["palette"]["dark"]["bg"], "#000000");
+        }
+        for (layer, refused) in [
+            (
+                json!({"ports": {"a": 65535, "stack_id": 0, "categories": {}}}),
+                false,
+            ),
+            (json!({"colors": {"bg": "#abc", "fg": "#AABBCCDD"}}), false),
+            (json!({"ports": {"a": 65536}}), true),
+            (json!({"ports": {"a": "80"}}), true),
+            (json!({"colors": {"bg": "#abcde"}}), true),
+        ] {
+            assert_eq!(resolver_refuses(&layer), refused, "{layer}");
         }
     }
 

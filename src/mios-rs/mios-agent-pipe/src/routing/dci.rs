@@ -8,7 +8,7 @@ use crate::{
     http, info,
     kernel::config::{cfg_num, env_set, env_str, toml_section, Config},
     kernel::httpclient,
-    py,
+    py::{self, strip},
     routing::{
         jsonsalvage::loads_lenient,
         lanes_resolver::{inference_headers, pick_inference_backend},
@@ -431,7 +431,7 @@ async fn ask(
     let Ok(bytes) = reply.bytes().await else {
         return Ok(None);
     };
-    let body: Value = match serde_json::from_slice(&bytes) {
+    let body: Value = match py::loads_bytes(&bytes) {
         Ok(body) => body,
         Err(e) => {
             warning!("dci {who} error: {e}");
@@ -448,7 +448,7 @@ async fn ask(
         return Ok(None);
     }
     let content = content.as_str().ok_or("the content is not text")?;
-    Ok(Said::parse(who, content.trim(), allowed))
+    Ok(Said::parse(who, strip(content), allowed))
 }
 
 /// One persona's act on the workspace, with `persona` and `family` added.
@@ -893,7 +893,8 @@ mod tests {
                 .unwrap()
                 .0
         };
-        json!({"choices": [{"message": {"content": stage.said[who]}}]}).to_string()
+        let reply = json!({"choices": [{"message": {"content": stage.said[who]}}]});
+        format!("\u{feff}{reply}")
     }
 
     async fn stage(more: &[(&'static str, &'static str)], dci: &str) -> (Arc<App>, Arc<Stage>) {
