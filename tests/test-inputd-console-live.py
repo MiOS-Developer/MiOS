@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of mios-inputd step I3 in an owned nested MiOS PiP session: one fixture bridge follows the nested compositor AND a private logind state, so the same pad press lands in the nested window while this user's graphical session is active, in a pty standing in for the VT while the tty session is active (console bytes, O-6 West hold, C-17 VT switch instead of the room), nowhere (and ungrabbed) while the greeter owns the seat, and in the nested window again after; then a VT tmux client behind the C-18 console bridge gets tmux verbs and an evdev-pointer click as an SGR report. The pre-I3 binary is the negative control.
+# AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of mios-inputd step I3 in an owned nested MiOS PiP session: one fixture bridge follows the nested compositor AND a private logind state, so the same pad press lands in the nested window while this user's graphical session is active, in a pty standing in for the VT while the tty session is active (console bytes, O-6 West hold, L3+R3 consumed: no VT switch, no room), nowhere (and ungrabbed) while the greeter owns the seat, and in the nested window again after; then a VT tmux client behind the C-18 console bridge gets tmux verbs and an evdev-pointer click as an SGR report. The pre-I3 binary is the negative control.
 # AI-related: tools/native/mios-inputd/src/runtime.rs, tools/native/mios-inputd/src/console.rs, tests/test-inputd-console.py, tests/test-inputd-nav-live.py, docs/design/mios-global-bindings-tests.md (I3)
 # AI-functions: check, Nested, Pad, Bridge, Probe, Vt
 # Environment: MIOS_LIVE_NESTED=1 (else skip), MIOS_INPUTD_BIN = candidate (default installed), MIOS_INPUTD_OLD_BIN +
@@ -328,13 +328,16 @@ try:
     pad.send((1, L3, 1), (1, R3, 1), hold=0.1); pad.send((1, L3, 0), (1, R3, 0), hold=0.5)
     sw = br.records('vt_switch')[ns:]
     room = [r for r in br.records('action') if r.get('action') == 'mios:hyprland-3d-toggle']
-    check('C-17: L3+R3 on the VT switches to the graphical VT (Ctrl+Alt+F2), never the room',
-          [(r['vt_switch'], r['submitted']) for r in sw] == [('CTRL+ALT+F2', True)] and not room, (sw, room))
+    check('L3+R3 on a bare VT is the global attach/detach with no pane to attach: no VT switch, never the room',
+          not sw and not room and vt.since(mv) == gv and gui.since(m) == b'', (sw, room))
 
     seat('gr')
     check('INV-8: the greeter owns the seat -> the grab is released', wait(lambda: br.seat() == 'released', 5) and pad.grab_free(), br.records('seat')[-2:])
     m, mv = gui.mark(), vt.mark()
+    other = os.open(pad.path, os.O_RDONLY | os.O_NONBLOCK)  # the other session's reader: a fixture pad only emits while grabbed
+    fcntl.ioctl(other, EVIOCGRAB, 1)
     pad.tap(SOUTH)
+    os.close(other)
     got, gv = gui.since(m), vt.since(mv)
     check('INV-8: nothing is synthesized for another session', got == b'' and gv == b'', (got, gv))
 

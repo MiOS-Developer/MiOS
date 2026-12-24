@@ -116,9 +116,11 @@ class Pad:
         procs.append(self.p)
         self.info = json.loads(self.p.stdout.readline())
         self.path = self.info['path']
+        self.swap = {NORTH: WEST, WEST: NORTH} if layout == 'xpad' else {}  # xpad reports the top button as 0x134
 
     def send(self, *events, hold=0.05):
-        self.p.stdin.write(json.dumps({'events': [list(e) for e in events]}) + '\n')
+        events = [[kind, self.swap.get(code, code) if kind == 1 else code, value] for kind, code, value in events]
+        self.p.stdin.write(json.dumps({'events': events}) + '\n')
         self.p.stdin.flush()
         self.p.stdout.readline()
         time.sleep(hold)
@@ -210,6 +212,7 @@ try:
     # terminal through the SSOT copy's terminal context list.
     t = (root / 'usr/share/mios/mios.toml').read_text().replace('terminal = ["mios-terminal", "mios-nested-terminal", "Alacritty", "kitty", "foot"]',
                                                                'terminal = ["mios-terminal", "mios-nested-terminal", "Alacritty", "kitty", "foot", "mios-i2-tmux"]')
+    assert '"foot", "mios-i2-tmux"]' in t, 'the tmux probe must count as a terminal'
     (root / 'usr/share/mios/mios.toml').write_text(t)
 
     # Two probes side by side on the active workspace, opted out of PiP gravity (which keeps one visible window), so

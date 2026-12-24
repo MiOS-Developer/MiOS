@@ -23,7 +23,7 @@ TREE = Path(__file__).resolve().parents[1]
 SSOT = Path(os.environ.get('MIOS_VENDOR_TOML', str(TREE / 'usr/share/mios/mios.toml')))
 BIN = os.environ.get('MIOS_INPUTD_BIN', '/usr/libexec/mios/mios-inputd')
 OLD = os.environ.get('MIOS_INPUTD_OLD_BIN', '/usr/libexec/mios/mios-inputd')
-NORTH, RB, SELECT, GUIDE, L3, R3 = 0x133, 0x137, 0x13a, 0x13c, 0x13d, 0x13e
+NORTH, WEST, RB, SELECT, GUIDE, L3, R3 = 0x133, 0x134, 0x137, 0x13a, 0x13c, 0x13d, 0x13e
 CAP, REL, FS = 'mios-input-captured', 'mios-input-released', 'mios-input-fullscreen'
 res = []
 
@@ -128,8 +128,10 @@ class Pad:
         procs.append(self.p)
         self.info = json.loads(self.p.stdout.readline())
         self.path = self.info['path']
+        self.swap = {NORTH: WEST, WEST: NORTH} if layout == 'xpad' else {}  # xpad reports the top button as 0x134
 
     def send(self, events):
+        events = [[kind, self.swap.get(code, code) if kind == 1 else code, value] for kind, code, value in events]
         self.p.stdin.write(json.dumps({'events': events}) + '\n')
         self.p.stdin.flush()
         return json.loads(self.p.stdout.readline())
@@ -147,6 +149,12 @@ class Pad:
         for c in codes:
             self.send([[1, c, 0]])
         time.sleep(0.3)
+
+    def half_capture(self):
+        """Guide+Select: half capture in a captured app, cursor mode elsewhere; again = back."""
+        for code, value in ((GUIDE, 1), (SELECT, 1), (SELECT, 0), (GUIDE, 0)):
+            self.send([[1, code, value]])
+        time.sleep(0.2)
 
     def stick(self, x):
         self.send([[3, 0, x]])
@@ -315,9 +323,9 @@ try:
             t.append(f"captured RB actions={br.since(m)[0]} app-got-RB={(RB, 1) in [(c, v) for _, c, v in got]}")
             # Half-capture (Guide+Select): RB and North stay with the app; Guide+Select again returns to full capture.
             m = br.mark()
-            pad.send([[1, GUIDE, 1]]); pad.send([[1, SELECT, 1]]); pad.send([[1, SELECT, 0]]); pad.send([[1, GUIDE, 0]]); time.sleep(0.2)
+            pad.half_capture()
             pad.tap(RB); pad.tap(NORTH)
-            pad.send([[1, GUIDE, 1]]); pad.send([[1, SELECT, 1]]); pad.send([[1, SELECT, 0]]); pad.send([[1, GUIDE, 0]]); time.sleep(0.2)
+            pad.half_capture()
             t.append(f"half-capture={br.since(m)}")
             m = br.mark(); pad.hold([L3, R3])
             wait(lambda: REL in n.tags(cls), 3)
@@ -342,6 +350,13 @@ try:
         check(f'{layout}: North hold = fullscreen + capture, marked as the bridge fullscreen',
               "tags=['mios-input-captured', 'mios-input-fullscreen'] fs=2" in first[9], first[9])
         check(f'{layout}: release unsets the bridge fullscreen', "tags=['mios-input-released'] fs=0" in first[10], first[10])
+        if 'terminal' in transcripts:
+            # A captured terminal keeps the bridge's navigation (capture_navigation_contexts): it never gets raw buttons.
+            t = transcripts['terminal']
+            check(f'{layout}: a captured terminal never gets RB as a raw button', t[5] == 'captured RB actions=[] app-got-RB=False', t[5])
+            check(f'{layout}: North in a half-captured terminal captures it fully again',
+                  t[6].startswith("half-capture=(['input:cursor on', 'input:window on', 'input:cursor on'],"), t[6])
+            transcripts['terminal'] = t[:5] + first[5:7] + t[7:]
         for kind, t in transcripts.items():
             check(f'{layout}: {kind} captures and releases exactly like a native window', t == first,
                   '' if t == first else [(a, b) for a, b in zip(first, t) if a != b])
@@ -363,6 +378,7 @@ try:
                   f"fs={n.fullscreen(cls)} tags={n.tags(cls)}")
             check('released fullscreen window no longer owns the controller', n.context().get('controller_owner') == 'mios', n.context())
             n.eval("hl.dispatch(hl.dsp.window.fullscreen({mode='fullscreen',action='unset'}))")
+            pad.half_capture()  # the release left cursor mode on, which would suspend the room camera
             # Room: one sink per axis. Uncaptured, the left stick drives the camera packet and never the app.
             r = sh(['/usr/bin/mios-gen', 'hyprland-3d-toggle'], env=n.env, timeout=60)
             room = n.eval("if not (hl.plugin.hypr3d and hl.plugin.hypr3d.active()) then error('room inactive',0) end").stdout.strip() == 'ok'
@@ -386,8 +402,13 @@ try:
                 wait(lambda: n.context().get('context') == 'desktop-3d', 3)
                 drain(vfd); pad.stick(30000); time.sleep(0.3)
                 lx, app_x = packet_lx(pad_path), [e for e in drain(vfd) if e[:2] == (3, 0)]
-                check('room release: the stick drives the camera again, not the app', br.since(m)[1] == [('off', True)] and lx and lx > 0.5 and not app_x,
+                check('room release: cursor mode has the stick, neither the camera nor the app', br.since(m)[1] == [('off', True)] and lx == 0.0 and not app_x,
                       f'{br.since(m)} lx={lx} app={app_x[:3]}')
+                pad.stick(0); time.sleep(0.2)
+                pad.half_capture()
+                drain(vfd); pad.stick(30000); time.sleep(0.3)
+                lx, app_x = packet_lx(pad_path), [e for e in drain(vfd) if e[:2] == (3, 0)]
+                check('room release: with cursor mode off the stick drives the camera again, not the app', lx and lx > 0.5 and not app_x, f'lx={lx} app={app_x[:3]}')
                 pad.stick(0)
                 sh(['/usr/bin/mios-gen', 'hyprland-3d-toggle'], env=n.env, timeout=60)
                 check('nested room left', wait(lambda: n.eval("if hl.plugin.hypr3d.active() then error('room',0) end").stdout.strip() == 'ok', 10, 0.2))
