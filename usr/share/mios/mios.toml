@@ -3745,6 +3745,7 @@ fields = [
   { key = "desktop.scaling.session_min", min = 0.1, max = 8 },
   { key = "desktop.scaling.session_max", min = 0.1, max = 8 },
   { key = "desktop.shaderglass.wine.driver", options = ["x11", "wayland"] },
+  { key = "desktop.shaderglass.wine.max_fps", label = "ShaderGlass overlay FPS cap", min = 15, max = 60 },
   { key = "desktop.shaderglass.launch.cycle_shortcut", label = "Next-shader key" },
   { key = "desktop.shaderglass.state.persist", label = "Keep each app's ShaderGlass profile" },
   { key = "desktop.shaderglass.state.save_timeout_ms", min = 100, max = 60000 },
@@ -16090,6 +16091,7 @@ wineboot = "/usr/bin/wineboot"
 prefix = "mios/shaderglass/prefix" # under $XDG_DATA_HOME, per user (created headless on first attach; never in git)
 driver = "x11"                     # x11 (XWayland: ShaderGlass' Win32 menus and popups) | wayland (winewayland.drv, to evaluate)
 d3d = "dxvk"                       # dxvk (Fedora wine-dxvk, through alternatives) | wined3d (WINEDLLOVERRIDES d3d11,dxgi=b)
+max_fps = 30                       # DXVK presentation ceiling for ShaderGlass Wine children only (15..60); does not change display mode or game FPS
 gpu = "compositor"                 # compositor (DXVK_FILTER_DEVICE_NAME = the vendor of the compositor's first AQ_DRM_DEVICES card, read at run time: no PRIME copy per frame) | any (DXVK's choice)
 debug = "-all"                     # WINEDEBUG
 dll_overrides = "mscoree,mshtml=;winedbg.exe=d"  # no Mono/Gecko installer prompt when the prefix is created; no winedbg crash dialog over the desktop (a crashed pane exits and is relaunched or closed)
@@ -16110,7 +16112,7 @@ PixelSize = "1"
 DPIScaling = "0"
 AspectRatio = "1"
 OutputScale = "Free"
-FrameSkip = "0"
+FrameSkip = "2"                    # upstream mnemonic 2 = every other 60Hz logical shader step (nominal 30); valid 1 = no skip
 Clone = "1"
 Transparent = "0"
 CaptureCursor = "0"
