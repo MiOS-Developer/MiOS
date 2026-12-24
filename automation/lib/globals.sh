@@ -5262,6 +5262,9 @@ _mios_input MIOS_VERSIONS_K3S MIOS_VERSION_K3S || { return 1 2>/dev/null || exit
 : "${MIOS_KEYBINDINGS_TMUX_RELOAD_MESSAGE:=MiOS-Tmux configuration reloaded}"
 : "${MIOS_KEYBINDINGS_VSCODE_ALLOW_CHORDS:=false}"
 : "${MIOS_KEYBINDINGS_VSCODE_ALLOW_MNEMONICS:=false}"
+: "${MIOS_KEYBINDINGS_VSCODE_CAPTURE_COMMANDS:=mios.home,mios.terminal,mios.newTerminal,runCommands,workbench.action.terminal.toggleTerminal,workbench.action.showCommands,workbench.action.quickOpen,workbench.action.findInFiles,workbench.view.explorer,workbench.view.scm}"
+[ -n "${MIOS_KEYBINDINGS_VSCODE_DIRECT_COMMANDS+x}" ] || MIOS_KEYBINDINGS_VSCODE_DIRECT_COMMANDS='{ command = "workbench.action.showCommands", key = "p" },{ command = "workbench.action.quickOpen", key = "o" },{ command = "workbench.action.findInFiles", key = "f" },{ command = "workbench.view.explorer", key = "e" },{ command = "workbench.view.scm", key = "s" }'
+: "${MIOS_KEYBINDINGS_VSCODE_DIRECT_MODIFIER:=ctrl+alt}"
 : "${MIOS_KEYBINDINGS_VSCODE_PASSTHROUGH_COMMANDS:=workbench.action.toggleSidebarVisibility}"
 : "${MIOS_KEYBINDINGS_VSCODE_PREFIX:=ctrl+b}"
 [ -n "${MIOS_KEYBINDINGS_VSCODE_WORKSPACE+x}" ] || MIOS_KEYBINDINGS_VSCODE_WORKSPACE='{ command = "mios.home", key = "ctrl+alt+h" },{ command = "mios.terminal", key = "ctrl+alt+t" },{ command = "mios.newTerminal", key = "ctrl+alt+n" }'

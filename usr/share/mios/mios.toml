@@ -8411,6 +8411,17 @@ readline_editing = "emacs"
 enabled = true
 tmux_prefix = "C-b"
 vscode_prefix = "ctrl+b"
+# Direct IDE commands stay usable in Blink, browsers and native editors; the
+# desktop modifier is projected as a second alias for the same actions.
+vscode_direct_modifier = "ctrl+alt"
+vscode_direct_commands = [
+  { key = "p", command = "workbench.action.showCommands" },
+  { key = "o", command = "workbench.action.quickOpen" },
+  { key = "f", command = "workbench.action.findInFiles" },
+  { key = "e", command = "workbench.view.explorer" },
+  { key = "s", command = "workbench.view.scm" },
+]
+vscode_capture_commands = ["mios.home", "mios.terminal", "mios.newTerminal", "runCommands", "workbench.action.terminal.toggleTerminal", "workbench.action.showCommands", "workbench.action.quickOpen", "workbench.action.findInFiles", "workbench.view.explorer", "workbench.view.scm"]
 # Single-stroke commands remain available while tmux owns the chord prefix.
 vscode_workspace = [
   { command = "mios.home", key = "ctrl+alt+h" },

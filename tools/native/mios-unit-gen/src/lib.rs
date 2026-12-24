@@ -794,6 +794,11 @@ pub fn render_keybindings_for(
         ));
     }
     let modifier = string(config, "desktop_modifier")?;
+    let direct_modifier = string(config, "vscode_direct_modifier")?;
+    if direct_modifier != "ctrl+alt" {
+        return Err(UnitGenError::GoldenMaster("vscode_direct_modifier must preserve the mobile-safe Ctrl+Alt pair".into()));
+    }
+    let desktop_editor_modifier = modifier.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join("+");
     let accelerator = string(config, "desktop_accelerator")?;
     let header =
         "# AI-hint: Generated from mios.toml [keybindings] by mios-unit-gen keybindings.\n";
@@ -864,20 +869,52 @@ pub fn render_keybindings_for(
             if let Some(shell) = action.get("vscode_shell").and_then(toml::Value::as_str) {
                 row["args"] = serde_json::json!({"commands": ["workbench.action.terminal.new", {"command": "workbench.action.terminal.sendSequence", "args": {"text": format!("{shell}\r")}}]});
             }
-            editor.push(row);
+            editor.push(row.clone());
+            // The existing Ctrl+B chords remain editor-only so focused tmux
+            // continues receiving its prefix. Direct aliases work at any focus.
+            for direct in [&direct_modifier, &desktop_editor_modifier] {
+                let mut alias = row.clone();
+                alias["key"] = serde_json::json!(format!("{direct}+{key}"));
+                alias.as_object_mut().unwrap().remove("when");
+                // The workspace extension owns Ctrl+Alt+T; the generic editor
+                // fallback is only active when that extension is not ready.
+                if id == "terminal" && direct == &direct_modifier {
+                    alias["when"] = serde_json::json!("!mios.workspaceReady");
+                }
+                editor.push(alias);
+            }
             mobile.push(
                 serde_json::json!({"name":label,"prefix":prefix,"key":key,"command":command}),
             );
         }
+        let mut direct_keys = keys.clone();
+        for binding in config_value(config, "keybindings", "vscode_direct_commands")?
+            .as_array()
+            .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_direct_commands".into()))?
+        {
+            let key = string(binding, "key")?;
+            let command = string(binding, "command")?;
+            if key.len() != 1 || !key.as_bytes()[0].is_ascii_lowercase()
+                || !direct_keys.insert(key.clone()) || !command.starts_with("workbench.")
+            {
+                return Err(UnitGenError::GoldenMaster(format!("invalid or duplicate direct IDE shortcut: {key} {command}")));
+            }
+            editor.push(serde_json::json!({"key":format!("{direct_modifier}+{key}"),"command":command}));
+        }
+        // Global workspace keys lead the list: VS Code evaluates keybindings
+        // bottom-up, so the later `!mios.workspaceReady` Ctrl+Alt+T fallback
+        // wins only while the extension is not ready.
+        let mut workspace_rows = Vec::new();
         for binding in config_value(config, "keybindings", "vscode_workspace")?
             .as_array()
             .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_workspace".into()))?
         {
-            editor.push(serde_json::json!({
+            workspace_rows.push(serde_json::json!({
                 "command": string(binding, "command")?,
                 "key": string(binding, "key")?.to_lowercase(),
             }));
         }
+        editor.splice(0..0, workspace_rows);
         desktop += &format!(
             "\n[org/gnome/settings-daemon/plugins/media-keys]\ncustom-keybindings=[{}]\n",
             paths.join(", ")
@@ -887,7 +924,7 @@ pub fn render_keybindings_for(
             tmux += &tmux_desktop::render(&doc)?;
         }
     }
-    let passthrough = config_value(config, "keybindings", "vscode_passthrough_commands")?
+    let mut passthrough = config_value(config, "keybindings", "vscode_passthrough_commands")?
         .as_array()
         .ok_or_else(|| {
             UnitGenError::GoldenMaster("vscode_passthrough_commands must be an array".into())
@@ -899,6 +936,16 @@ pub fn render_keybindings_for(
                 .ok_or_else(|| UnitGenError::GoldenMaster("invalid passthrough command".into()))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    for command in config_value(config, "keybindings", "vscode_capture_commands")?
+        .as_array()
+        .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_capture_commands".into()))?
+    {
+        let value = command.as_str().filter(|value| !value.is_empty() && !value.starts_with('-'))
+            .ok_or_else(|| UnitGenError::GoldenMaster("invalid IDE capture command".into()))?;
+        if !passthrough.contains(&value.to_owned()) {
+            passthrough.push(value.to_owned());
+        }
+    }
     let settings = serde_json::json!({"terminal.integrated.allowChords": config_bool(config,"keybindings","vscode_allow_chords")?, "terminal.integrated.allowMnemonics": config_bool(config,"keybindings","vscode_allow_mnemonics")?, "terminal.integrated.commandsToSkipShell": passthrough});
     let encode = |value: &serde_json::Value| {
         // Cargo can unify mios-task's preserve_order feature into a CI build.
@@ -2730,18 +2777,26 @@ mod tests {
         let actions = doc["keybindings"]["actions"].as_array().unwrap().len();
         let workspace = doc["keybindings"]["vscode_workspace"].as_array().unwrap();
         assert!(actions > 0);
-        assert_eq!(editor.as_array().unwrap().len(), actions + workspace.len());
-        assert!(editor
-            .as_array()
-            .unwrap()
-            .iter()
-            .take(actions)
-            .all(|row| row["when"] == "!terminalFocus"));
-        for (row, binding) in editor.as_array().unwrap().iter().skip(actions).zip(workspace) {
+        let direct = doc["keybindings"]["vscode_direct_commands"].as_array().unwrap().len();
+        let rows = editor.as_array().unwrap();
+        assert_eq!(rows.len(), workspace.len() + actions * 3 + direct);
+        for (row, binding) in rows.iter().zip(workspace) {
             assert_eq!(row["command"], binding["command"]);
             assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
             assert!(row.get("when").is_none());
         }
+        assert_eq!(rows.iter().filter(|row| row["when"] == "!terminalFocus").count(), actions);
+        for key in ["ctrl+alt+t", "ctrl+alt+a", "ctrl+alt+g", "ctrl+alt+m", "ctrl+alt+p", "ctrl+alt+o", "ctrl+alt+shift+t"] {
+            assert!(rows.iter().any(|row| row["key"] == key), "{key}");
+        }
+        let fallback = rows.iter().position(|row| row["key"] == "ctrl+alt+t" && row["when"] == "!mios.workspaceReady").unwrap();
+        let global = rows.iter().position(|row| row["key"] == "ctrl+alt+t" && row.get("when").is_none()).unwrap();
+        assert!(global < fallback, "the not-ready fallback must follow the global workspace key");
+        let settings: serde_json::Value = serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-settings.json"]).unwrap();
+        assert!(settings["terminal.integrated.commandsToSkipShell"].as_array().unwrap().iter().any(|row| row == "mios.terminal"));
+        assert!(settings["terminal.integrated.commandsToSkipShell"].as_array().unwrap().iter().any(|row| row == "runCommands"));
+        let duplicate = ssot.replacen("{ key = \"p\", command = \"workbench.action.showCommands\" }", "{ key = \"a\", command = \"workbench.action.showCommands\" }", 1);
+        assert!(super::render_keybindings(&duplicate).is_err());
     }
 
     #[test]
