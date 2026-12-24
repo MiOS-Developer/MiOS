@@ -38,21 +38,12 @@ fn two_sided(check: fn(&Value) -> Check, planted: &str) -> Check {
     check(&shipped)?;
     for line in planted.trim().lines() {
         let [path, value, why] = fields(line);
-        let (table, key) = path.rsplit_once('.').unwrap();
         let mut broken = shipped.clone();
-        let table = table.split('.').fold(&mut broken, |v, k| match v {
-            Value::Array(all) => &mut all[k.parse::<usize>().unwrap()],
-            _ => &mut v[k],
+        let changed = path.split('.').fold(&mut broken, |v, key| match v {
+            Value::Array(all) => &mut all[key.parse::<usize>().unwrap()],
+            _ => (v.as_table_mut().unwrap().entry(key)).or_insert(false.into()),
         });
-        match table {
-            Value::Array(all) => all[key.parse::<usize>()?] = value.into(),
-            _ => {
-                table
-                    .as_table_mut()
-                    .unwrap()
-                    .insert(key.into(), value.into());
-            }
-        }
+        *changed = value.into();
         refused_for(check(&broken), why);
     }
     Ok(())
@@ -202,8 +193,12 @@ fn windows_host(settings: &Value) -> Check {
     let registry = dsc("registry");
     let good = !registry.is_empty() && registry.iter().all(|line| entry.is_match(line));
     must(good, "a registry line is not KEY|NAME|NUMBER")?;
+    let prereqs = &settings["bootstrap"]["prereqs"];
+    let features = prereqs["features"].as_table();
+    let named = features.is_some_and(|all| all.values().any(Value::is_str));
+    must(named, "no Windows feature")?;
     let mut packages = values(settings, "packages.windows.pkgs");
-    let needed = settings["bootstrap"]["prereqs"].as_table().unwrap().iter();
+    let needed = prereqs.as_table().unwrap().iter();
     let needed = needed.filter(|(key, value)| key.ends_with("_pkg") && value.is_str());
     packages.extend(needed.map(|(_, value)| value.as_str().unwrap().into()));
     let mut packages: Vec<_> = packages.iter().map(|p| p.to_lowercase()).collect();
@@ -432,6 +427,7 @@ const CASES: &[Case] = &[
                 windows.dsc.schema |  | no schema
                 windows.dsc.set_cmd | winget | missing: dsc config set
                 windows.dsc.registry | HKLM\\SOFTWARE\\MiOS|Managed|yes | a registry line
+                bootstrap.prereqs.features |  | no Windows feature
                 packages.windows.pkgs.1 | {first} | declared twice
                 bootstrap.prereqs.x_pkg | {first} | declared twice"
         );
