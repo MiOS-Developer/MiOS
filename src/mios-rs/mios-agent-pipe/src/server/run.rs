@@ -441,8 +441,9 @@ fn application(
     }))
 }
 
-/// The last of each header counts, and "websocket" must be the only upgrade it offers.
-fn is_websocket(headers: &HeaderMap) -> bool {
+/// Whether the request asks for a websocket. The last of each header counts, and "websocket" must be the only upgrade it
+/// offers. Whatever treats websockets apart asks here: two readings of one request would let it past a gate.
+pub(crate) fn is_websocket(headers: &HeaderMap) -> bool {
     let last = |name| {
         let value = headers.get_all(name).iter().next_back();
         value.and_then(|value| value.to_str().ok()).unwrap_or("")
@@ -803,6 +804,9 @@ async fn answer(
     }
     if websocket {
         scope.scheme = "ws".into();
+        // axum reads the first of several headers.
+        let upgrade = HeaderValue::from_static("Upgrade");
+        request.headers_mut().insert(header::CONNECTION, upgrade);
     }
     request.extensions_mut().insert(scope);
     let abandon = ctx::Abandon::new();
@@ -1221,7 +1225,7 @@ mod tests {
             .into_iter()
             .map(|(m, p)| (m, unnamed(&p)))
             .collect();
-        assert_eq!(python.len(), 145);
+        assert_eq!(python.len(), 155);
         let mut served: BTreeMap<(String, String), &str> = BTreeMap::new();
         let (routers, whole) = ported_routers();
         for (name, router) in routers {
@@ -1663,6 +1667,17 @@ mod tests {
                 ],
                 401,
             ),
+            ("GET", ["Upgrade: h2c\r\n", UPGRADE, KEY], 426),
+            // The last of two headers counts.
+            (
+                "GET",
+                [
+                    "Connection: Upgrade\r\nConnection: keep-alive\r\nUpgrade: websocket\r\n",
+                    KEY,
+                    VERSION,
+                ],
+                401,
+            ),
         ] {
             let mut stream = TcpStream::connect(running.address).await.unwrap();
             let headers = headers.concat();
@@ -1673,6 +1688,16 @@ mod tests {
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
         }
+        // axum, which reads the first, opens it all the same.
+        let mut stream = TcpStream::connect(running.address).await.unwrap();
+        let text = format!(
+            "GET /v1/events/ws HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n{UPGRADE}{KEY}{VERSION}\r\n"
+        );
+        stream.write_all(text.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        stream.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 101");
+        drop(stream);
         // A whole one to a path without a websocket: refused as the Python's websocket library does.
         let text = format!("GET /health HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
         let stream = TcpStream::connect(running.address).await.unwrap();
