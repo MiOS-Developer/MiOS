@@ -231,6 +231,8 @@ struct InFlight {
 #[derive(Default)]
 struct Calls {
     in_flight: Mutex<HashMap<String, InFlight>>,
+    /// Held while a call looks at the host and joins the queue of its lane.
+    entering: tokio::sync::Mutex<()>,
     sessions: Spent,
     autonomous: Spent,
 }
@@ -538,6 +540,8 @@ async fn join_or_start(
         }
     }
 
+    // One call at a time looks at the host and joins the queue of its lane: the first asked is the first served.
+    let entering = calls.entering.lock().await;
     let mut engine = prefer_cpu.then(|| agent_offload_engine(app, cfg)).flatten();
     let (mut ep, mut model) = agent_binding(app, cfg, engine.as_deref());
     let big_model =
@@ -584,20 +588,28 @@ async fn join_or_start(
         source,
     };
     let answer = {
-        let mut in_flight = lock(&calls.in_flight);
-        let call = in_flight.entry(key.clone()).or_insert_with(|| {
-            let task = ctx::spawn_owned(job.run());
-            InFlight {
-                answer: async move { task.await.unwrap_or_else(|why| Err(why.to_string())) }
-                    .boxed()
-                    .shared(),
-                subscribers: 0,
-            }
+        let joined = lock(&calls.in_flight).get_mut(&key).map(|call| {
+            call.subscribers += 1;
+            call.answer.clone()
         });
-        call.subscribers += 1;
-        call.answer.clone()
+        joined.unwrap_or_else(|| {
+            let task = ctx::spawn_in_order(job.run());
+            let answer = async move { task.await.unwrap_or_else(|why| Err(why.to_string())) }
+                .boxed()
+                .shared();
+            let call = InFlight {
+                answer: answer.clone(),
+                subscribers: 1,
+            };
+            lock(&calls.in_flight).insert(key.clone(), call);
+            answer
+        })
     };
-    let _subscriber = Subscriber { calls, key };
+    let _subscriber = Subscriber {
+        calls: calls.clone(),
+        key,
+    };
+    drop(entering);
     answer.await
 }
 
@@ -832,7 +844,10 @@ impl Lane<'_> {
                     allow_write: false,
                     tool_choice: None,
                     session_id: Some(session.as_str()).filter(|session| !session.is_empty()),
-                    max_tokens,
+                    max_tokens: payload
+                        .get("max_tokens")
+                        .filter(|limit| !limit.is_null())
+                        .cloned(),
                     action_steps: 0,
                     on_delta: None,
                     chat_template_kwargs: None,
@@ -1018,7 +1033,10 @@ async fn stream_reply(
                 allow_write: false,
                 tool_choice: None,
                 session_id: Some(session.as_str()).filter(|session| !session.is_empty()),
-                max_tokens: py::int(&payload["max_tokens"]),
+                max_tokens: payload
+                    .get("max_tokens")
+                    .filter(|limit| !limit.is_null())
+                    .cloned(),
                 action_steps: 0,
                 on_delta: Some(on_delta.clone()),
                 chat_template_kwargs: payload.get("chat_template_kwargs").cloned(),
