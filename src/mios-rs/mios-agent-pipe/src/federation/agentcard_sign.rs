@@ -85,69 +85,41 @@ mod tests {
     use crate::identity::principal::{passport_load_public, tests::keyed_app};
 
     #[test]
-    fn the_signature_is_the_python_one_and_verifies() {
+    fn a_card_is_signed_as_the_python_does_and_checked() {
+        let unkeyed = App::for_test("", &[("MIOS_PASSPORT_ENABLE", "false")]);
+        assert_eq!(agent_card_signature(&unkeyed, &json!({})), None, "no key");
+
         let (_dir, app) = keyed_app();
         let key = passport_load_public(&app, "agent-pipe").unwrap();
-        let mut card =
+        let card =
             json!({"name": "MiOS – é", "version": 1.0, "skills": [{"id": "x"}], "signatures": [1]});
-        let signature = agent_card_signature(&app, &card).unwrap();
+        let good = json!({
+            "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImFnZW50LXBpcGUtdjMifQ",
+            "signature": "ku4UCsIO79SJ6ypmk10jgR3rVt17peH26RUNxYmIoPsjP2r9cy8dPbnStcGSWBDjPqNv29xFCPpafy-hG7i9BA",
+        });
         assert_eq!(
-            signature,
-            json!({
-                "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImFnZW50LXBpcGUtdjMifQ",
-                "signature": "ku4UCsIO79SJ6ypmk10jgR3rVt17peH26RUNxYmIoPsjP2r9cy8dPbnStcGSWBDjPqNv29xFCPpafy-hG7i9BA",
-            })
+            agent_card_signature(&app, &card).as_ref(),
+            Some(&good),
+            "the signature"
         );
-        card["signatures"] = json!([signature]);
-        assert_eq!(
-            verify_agent_card_signature(&card, &key),
-            (Some(true), "ok".into())
-        );
-        let mut changed = card.clone();
-        changed["name"] = "Other".into();
-        assert_eq!(
-            verify_agent_card_signature(&changed, &key),
-            (Some(false), "invalid_signature".into())
-        );
-
         let header = |text: &str| URL_SAFE_NO_PAD.encode(text);
-        let good = &signature["protected"];
-        for (signatures, verdict, reason) in [
-            (json!(null), None, "unsigned"),
-            (json!([]), None, "unsigned"),
-            (json!([3]), Some(false), "malformed_signature"),
-            (
-                json!([{"protected": "a", "signature": "b"}]),
-                Some(false),
-                "bad_protected_header",
-            ),
-            (
-                json!([{"protected": header(r#"{"alg":"none"}"#), "signature": "b"}]),
-                Some(false),
-                "unsupported_alg:none",
-            ),
-            (
-                json!([{"protected": header("[]"), "signature": "b"}]),
-                Some(false),
-                "unsupported_alg:None",
-            ),
-            (
-                json!([{"protected": good, "signature": "abc"}]),
-                Some(false),
-                "invalid_signature",
-            ),
-        ] {
-            card["signatures"] = signatures;
-            assert_eq!(
-                verify_agent_card_signature(&card, &key),
-                (verdict, reason.to_owned())
-            );
+        let rows = json!([
+            ["MiOS – é", [good], true, "ok"],
+            ["Other", [good], false, "invalid_signature"],
+            ["MiOS – é", null, null, "unsigned"],
+            ["MiOS – é", [], null, "unsigned"],
+            ["MiOS – é", [3], false, "malformed_signature"],
+            ["MiOS – é", [{"protected": "a", "signature": "b"}], false, "bad_protected_header"],
+            ["MiOS – é", [{"protected": header(r#"{"alg":"none"}"#), "signature": "b"}], false, "unsupported_alg:none"],
+            ["MiOS – é", [{"protected": header("[]"), "signature": "b"}], false, "unsupported_alg:None"],
+            ["MiOS – é", [{"protected": good["protected"], "signature": "abc"}], false, "invalid_signature"],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let mut card = card.clone();
+            card["name"] = row[0].clone();
+            card["signatures"] = row[1].clone();
+            let (verdict, reason) = verify_agent_card_signature(&card, &key);
+            assert_eq!(json!([verdict, reason]), json!([row[2], row[3]]), "{row}");
         }
-    }
-
-    #[test]
-    fn a_service_without_a_key_does_not_sign() {
-        let app = App::for_test("", &[("MIOS_PASSPORT_ENABLE", "false")]);
-        assert_eq!(agent_card_signature(&app, &json!({})), None);
     }
 }

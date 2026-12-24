@@ -688,6 +688,11 @@ impl Kept {
         held.any(|(at, held)| is(held) && text.contains(&format!("\"{}{at}\"", self.mark)))
     }
 
+    /// Whether a `Value` holds this part, and every key of the whole text, without a change.
+    pub fn exact(&self, value: &Value) -> bool {
+        !self.odd_key && !self.has(value, |_| true)
+    }
+
     /// Whether `str` of this part is that of the Python: a lone surrogate has no text here.
     pub fn has_str(&self, value: &Value) -> bool {
         !self.has(value, |held| matches!(held, Held::Text(_)))
