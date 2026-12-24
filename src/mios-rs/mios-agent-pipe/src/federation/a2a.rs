@@ -1024,7 +1024,7 @@ mod tests {
             ("/v1/a2a/dispatch", "x", 400, r#"{"error":"invalid json"}"#),
             (
                 "/v1/a2a/dispatch",
-                r#"{"message":{"parts":[{}]}}"#,
+                r#"{"message":{"parts":[{},{"text":"\u001c"}]}}"#,
                 400,
                 r#"{"error":"missing 'text' or 'message'"}"#,
             ),
@@ -1063,11 +1063,7 @@ mod tests {
             (json!(1.8446744073709552e19), "18446744073709551615", false),
             (json!(1.8446744073709552e19), "18446744073709551616", false),
             (json!(u64::MAX), "18446744073709551615", true),
-            (
-                json!(-9.223372036854776e18),
-                "-9223372036854775809",
-                false,
-            ),
+            (json!(-9.223372036854776e18), "-9223372036854775809", false),
             (json!(-0.0), "-0.0", true),
             (json!(-0.0), "-0", false),
             (json!("\"-0"), r#""\"-0""#, true),
@@ -1532,6 +1528,12 @@ mod tests {
         assert_eq!(
             get(&app, "/passport/public-key?agent=nobody").await,
             (404, r#"{"error":"no public key for nobody"}"#.to_owned())
+        );
+        assert_eq!(
+            get(&app, "/passport/public-key?agent=%1Cagent-pipe+")
+                .await
+                .0,
+            200
         );
     }
 

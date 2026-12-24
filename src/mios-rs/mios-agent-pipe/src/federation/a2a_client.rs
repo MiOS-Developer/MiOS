@@ -471,16 +471,13 @@ async fn autodiscover_peers(app: &Arc<App>, own_port: u16, known: &HashSet<Strin
         let card = fetch_card(app, url, &json!({}), DISCOVER_TIMEOUT_S).await;
         let card = Value::Object(card.ok()?);
         let name = py::str_or_empty(either(&card["name"], &card["agent_name"]));
-        let mut id = py::str_or_empty(&card["id"]).trim().to_owned();
+        let mut id = py::strip(&py::str_or_empty(&card["id"])).to_owned();
         if id.is_empty() {
             let host = url.split_once("//").map_or(url.as_str(), |(_, rest)| rest);
             id = format!("auto-{}", host.replace(':', "-").replace('/', ""));
         }
-        let label = if name.trim().is_empty() {
-            &id
-        } else {
-            name.trim()
-        };
+        let name = py::strip(&name);
+        let label = if name.is_empty() { &id } else { name };
         Some(json!({"id": id, "url": url, "label": label, "_autodiscovered": true}))
     }))
     .await;
@@ -751,6 +748,7 @@ mod tests {
         seen.lock().unwrap().push((path.into(), params.clone()));
         let part = &params["message"]["parts"][0];
         let reply = match part["text"].as_str() {
+            None if part["data"]["g"] == "kept" => json!({"result": {"b": 2, "_fallback": true}}),
             None if part["data"]["g"] == "mark" => {
                 json!({"result": {"error": "own words", "_fallback": true}})
             }
@@ -814,7 +812,7 @@ mod tests {
             .to_string(),
             "not json".into(),
             json!({"peers": [
-                {"peer_id": " one ", "base_url": format!("{at}/one/"),
+                {"peer_id": "\u{1c} one ", "base_url": format!("{at}/one/"),
                  "headers": {"X-Key": "k-${KEY}"}, "label": "L"},
                 {"id": "bare", "url": format!("{at}/bare")},
                 {"id": "bad", "url": format!("{at}/bad")},
@@ -1009,6 +1007,7 @@ mod tests {
         // The peer's own mark on a refused frame also asks for the text.
         app.part::<A2aPeers>().lock().peers["one"]["payload_format"] =
             pn::FORMAT_SEMANTIC_FRAME.into();
+        assert_eq!(send("one", "kept", None).await, json!({"b": 2}));
         assert_eq!(send("one", "mark", None).await, json!({"b": 1}));
         assert_eq!(
             send("bare", "auth", None).await,
@@ -1031,7 +1030,7 @@ mod tests {
             counts,
             [
                 ("bare", &json!(1), &json!(4)),
-                ("one", &json!(3), &json!(0))
+                ("one", &json!(4), &json!(0))
             ]
         );
     }

@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     io::Write,
+    net::Ipv4Addr,
     pin::Pin,
     process::Stdio,
     sync::{LazyLock, Mutex, PoisonError},
@@ -356,15 +357,20 @@ fn sendable(value: &str) -> bool {
 }
 
 /// Whether httpx would send to this URL. The URL parser here is a browser's: it repairs `http:/host` and
-/// `http:host`, ends the host at a backslash, decodes `%` in it and drops line breaks, so it would reach a host
-/// that the Python refuses to name.
+/// `http:host`, ends the host at a backslash, decodes `%` in it, drops line breaks and turns full-width digits or
+/// `127.0.0.1.` into an address, so it would reach a host that the Python refuses to name.
 fn requestable(url: &str) -> bool {
     let Some((_, rest)) = url.split_once("://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
-    !url.starts_with(char::is_whitespace)
+    let name = host.split(':').next().unwrap_or_default();
+    let address = |url: reqwest::Url| Some(url.host_str()?.parse::<Ipv4Addr>().is_ok());
+    let respelled = !name.is_ascii() || name.ends_with('.');
+    let readdressed = respelled && reqwest::Url::parse(url).ok().and_then(address) == Some(true);
+    !readdressed
+        && !url.starts_with(char::is_whitespace)
         && !url.contains(|c: char| c.is_ascii_control())
         && !host.is_empty()
         && !host.contains('%')
@@ -651,6 +657,8 @@ mod tests {
             format!("{at}\\echo"),
             format!("{at}\\@{host}/echo"),
             format!("http://%31{}/echo", &host[1..]),
+            format!("http://\u{ff11}{}/echo", &host[1..]),
+            format!("http://a@{}/echo", host.replace(':', ".:")),
         ] {
             let Error::Other(why) = get(&url).send().await.err().unwrap() else {
                 panic!("{url:?} was sent");
