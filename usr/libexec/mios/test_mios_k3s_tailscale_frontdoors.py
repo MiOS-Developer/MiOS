@@ -218,13 +218,14 @@ class TestCopiedTree(unittest.TestCase):
         self.assertIn(f"[k3s.tailscale_operator.services.{self.name}].namespace is '{other}'", r.stderr)
 
     def test_projection_is_registered_and_synced(self):
-        rel = "usr/libexec/mios/mios-k3s-tailscale-frontdoors"
+        name = "mios-k3s-tailscale-frontdoors"
+        rel = f"usr/libexec/mios/{name}"
         rows = [s for s in self.doc["laws"]["projection_registry"]["surfaces"] if s["generator"] == rel]
         self.assertEqual([r["check"] for r in rows], ["check_tailnet_publishers"])
         steps = [s for s in self.doc["generation"]["sync"]["steps"]
-                 if any(c.get("script") == rel for c in s.get("calls", []))]
+                 if any(name in c.get("args", []) for c in s.get("calls", []))]
         self.assertEqual(len(steps), 1)
-        self.assertEqual(steps[0]["calls"][0]["args"], ["--root", "{root}"], "the vendor tier alone, never this host's overlay")
+        self.assertEqual(steps[0]["calls"], [{"tool": "miosd", "args": ["run", name, "--root", "{root}"]}], "the vendor tier alone, never this host's overlay")
         order = [s["id"] for s in self.doc["generation"]["sync"]["steps"]]
         self.assertLess(order.index("k3s.workloads"), order.index(steps[0]["id"]), "workloads render first")
 
