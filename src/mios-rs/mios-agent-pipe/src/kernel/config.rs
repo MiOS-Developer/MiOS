@@ -15,6 +15,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    thread,
 };
 
 fn regex(pattern: &str) -> Regex {
@@ -95,9 +96,9 @@ impl Loaded {
     fn read(app: &App) -> Loaded {
         let tiers = TierDirs::of(app);
         let raw = read_files(&tiers);
-        let database = decides(app, &raw)
-            .then(mios_db_config::load_db_config)
-            .flatten();
+        // On a thread of its own: this client starts a runtime, which ends the program where one is running already.
+        let ask = || thread::scope(|scope| scope.spawn(mios_db_config::load_db_config).join().ok());
+        let database = decides(app, &raw).then(ask).flatten().flatten();
         Loaded::of(&tiers, raw, database.map(|data| from_toml(&data)))
     }
 
@@ -2156,6 +2157,13 @@ zoom = 1
         let on = json!({"ai": {"db_authoritative": true}});
         assert!(decides(&switch("Yes"), &json!({})) && !decides(&switch("on"), &on));
         assert!(decides(&place.app, &on) && !decides(&place.app, &json!({})));
+    }
+
+    /// The one-shot programs ask for their first setting there; the database's client used to end the process.
+    #[tokio::test]
+    async fn the_database_may_be_asked_where_async_work_runs() {
+        let app = App::for_test("", &[("MIOS_DB_AUTHORITATIVE", "1")]);
+        assert!(Loaded::read(&app).files.is_object());
     }
 
     #[test]
