@@ -80,7 +80,7 @@ pub struct Bridge {
     pub wants_desktop: bool,
     /// Set by `start` when a desktop pane is bound; read it through `desktop()`.
     pub desktop: OnceLock<Desktop>,
-    owner_id: String,
+    pub owner_id: String,
     slots: Vec<Mutex<()>>,
     allocation: Mutex<()>,
     live: OnceLock<Result<Live, String>>,

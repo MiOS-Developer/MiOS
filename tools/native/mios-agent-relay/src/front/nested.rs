@@ -701,7 +701,7 @@ fn workspace_slots(bridge: &Bridge) -> Res<Json> {
     }
     Ok(obj! {
         "visible" => true, "headPane" => ui.get("pane"), "windowId" => ui.get("window"),
-        "owner" => bridge.desktop().map(|own| &own.owner_id), "slots" => slots, "reservedEmptySlots" => reserved,
+        "owner" => &bridge.owner_id, "slots" => slots, "reservedEmptySlots" => reserved,
     })
 }
 /// The panes that belong to this head's workspace by pane ID, and its waiting empty cells.
