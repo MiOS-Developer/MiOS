@@ -602,7 +602,8 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
             false => respond(status, headers, why.body()),
         }
     };
-    if websocket && scope.as_ref().is_none_or(|scope| scope.server.is_none()) {
+    let on_unix = |scope: &Scope| scope.is_unix_socket || scope.server.is_none();
+    if websocket && scope.as_ref().is_none_or(on_unix) {
         return refused(Refusal::Account); // the unix socket serves requests only
     }
     const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");

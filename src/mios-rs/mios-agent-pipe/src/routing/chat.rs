@@ -924,11 +924,7 @@ async fn answer_at_once(app: &Arc<App>, pending: &mut Pending) -> Option<Respons
     Some(prompt_response(app, reply, turn.streaming, chat_id, model))
 }
 
-<<<<<<< HEAD
 /// Open the turn's row. Its id comes from the older store; "" when that keeps none, as while PostgreSQL is primary.
-=======
-/// Record the turn as a session row. Only the older store names its row; "" with PostgreSQL.
->>>>>>> f92eff795e1842acbacd57bf7c21b27403feefa2
 async fn open_session(app: &Arc<App>, model: &str) -> String {
     let options = Create {
         now_fields: &["started_at"],
