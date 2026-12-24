@@ -51,12 +51,12 @@ const CASES: &[Case] = &[
         let dir = tempfile::tempdir()?;
         let (layer, marker) = (dir.path().join("mios.toml"), dir.path().join("injected"));
         let hostile = format!("; touch {}; echo 'pwned", marker.display());
-        for (recipe, runs, said) in [
-            ("echo -n {msg}", "echo -n ", hostile.clone()),
-            ("echo -n {msg} | cat", "/bin/bash -c ", hostile.clone()),
+        for (recipe, shell, said) in [
+            ("echo -n {msg}", false, hostile.clone()),
+            ("echo -n {msg} | cat", true, hostile.clone()),
             (
-                "echo {msg} | tr a-z A-Z",
-                "/bin/bash -c ",
+                "echo {msg} | tr 'a-z' 'A-Z'",
+                true,
                 hostile.to_uppercase() + "\n",
             ),
         ] {
@@ -67,9 +67,19 @@ const CASES: &[Case] = &[
                 .env("MIOS_TOML", &layer)
                 .ok()?;
             let report: Value = serde_json::from_str(&report)?;
+            // The command as the shell splits it: the hostile text is one word of its own.
             let ran = report["template"].as_str().unwrap();
-            assert!(ran.starts_with(runs), "{ran}");
-            assert_eq!(ran.contains("\"$1\""), recipe.contains('|'), "{ran}");
+            let words = run("bash").args(["-c", &format!("printf '%s\\n' {ran}")]);
+            let words = words.ok()?;
+            let words: Vec<_> = words.lines().collect();
+            match shell {
+                false => assert_eq!(words, ["echo", "-n", &hostile]),
+                true => {
+                    assert_eq!(words[..2], ["/bin/bash", "-c"], "{ran}");
+                    assert!(words[2].contains("\"$1\""), "{ran}");
+                    assert_eq!(words[3..], ["mios-os-recipe", &hostile], "{ran}");
+                }
+            }
             assert_eq!(report["exit_code"], 0, "{recipe}");
             assert_eq!(report["stdout"], said, "{recipe}");
             assert!(!marker.exists(), "{recipe} ran its parameter");
@@ -140,7 +150,7 @@ const CASES: &[Case] = &[
     }),
     (
         "the agent daemon answers when nothing behind it works",
-        || daemon_answers(),
+        daemon_answers,
     ),
     ("the computer-use tools keep their parameters", || {
         let tools = miosd("mios-computer-use").args(["--openai-tools"]).ok()?;
@@ -270,6 +280,8 @@ const CASES: &[Case] = &[
             let differs = shadow(&["mirror", "--mock", "--simulate-divergence"]);
             let report = differs.refused("Final Verdict:       FAIL")?;
             has(&report, &["Status code mismatch"])?;
+            let journal = || shadow(&["status", "--json"]).ok();
+            has(&journal()?, &["\"last_verdict\": \"FAIL\""])?;
 
             let requests = dir.path().join("requests.json");
             let chat =
@@ -283,7 +295,7 @@ const CASES: &[Case] = &[
             ]);
             fs::write(&requests, trace.to_string())?;
             let mirrored = shadow(&["mirror", "--mock", "--requests", requests.to_str().unwrap()]);
-            let blocked = "Blocked state-mutating request:";
+            let blocked = "[GUARD] Blocked state-mutating request:";
             has(
                 &mirrored.ok()?,
                 &[
@@ -305,7 +317,6 @@ const CASES: &[Case] = &[
                 &port,
             ]);
             has(&validated.ok()?, &["VERDICT: PROMOTION_ALLOWED"])?;
-            let journal = || shadow(&["status", "--json"]).ok();
             has(&journal()?, &["\"last_verdict\": \"PASS\""])?;
             shadow(&["status", "--clear"]).ok()?;
             has(&journal()?, &["No shadow test runs recorded yet"])
@@ -340,30 +351,42 @@ const CASES: &[Case] = &[
     (
         "a workspace path with odd characters reaches the container",
         || {
-            let quadlet = Path::new("/usr/libexec/podman/quadlet");
-            if !quadlet.exists() {
-                return skip("the Quadlet generator is not installed");
-            }
             let runs = CodeRuns::new();
             let root = runs.home.join("custom projects % \"quoted\"");
             let start = runs.session("start", "proof");
             start.env("MIOS_CODERUN_WORKSPACE_ROOT", root).ok()?;
+            has(
+                &fs::read_to_string(runs.unit("proof"))?,
+                &[r#"/custom projects %% \"quoted\"/proof:/work:Z""#],
+            )?;
             let units = runs.runtime.join("containers/systemd");
             let name = "mios-coderun-sandbox@.container";
             let shipped =
                 text("usr/share/containers/systemd/users/mios-coderun-sandbox@.container");
             write(&units.join(name), shipped);
-            let made = run(quadlet)
-                .args(["--user", "--dryrun"])
-                .env("XDG_RUNTIME_DIR", &runs.runtime)
-                .env("QUADLET_UNIT_DIRS", &units)
-                .done()?;
-            let made = made.out + &made.err;
-            if made.contains("unsupported key") {
-                return skip(format!("the Quadlet generator is too old: {made}"));
+            let quadlet = Path::new("/usr/libexec/podman/quadlet");
+            let made = quadlet.exists().then(|| {
+                run(quadlet)
+                    .args(["--user", "--dryrun"])
+                    .env("XDG_RUNTIME_DIR", &runs.runtime)
+                    .env("QUADLET_UNIT_DIRS", &units)
+                    .done()
+            });
+            let made = made.transpose()?;
+            runs.session("stop", "proof").ok()?;
+            assert!(!runs.unit("proof").exists());
+            assert!(units.join(name).exists(), "the shipped unit is not removed");
+
+            let Some(made) = made else {
+                return skip("the Quadlet generator is not installed");
+            };
+            let all = made.out + &made.err;
+            if all.contains("unsupported key") {
+                return skip(format!("the Quadlet generator is too old: {all}"));
             }
+            assert_eq!(made.code, 0, "{all}");
             has(
-                &made,
+                &all,
                 &[
                     "mios-coderun-sandbox@proof.service",
                     "custom projects %%",
@@ -372,10 +395,7 @@ const CASES: &[Case] = &[
                     "--security-opt=no-new-privileges",
                 ],
             )?;
-            lacks(&made, &["--userns=keep-id"])?;
-            runs.session("stop", "proof").ok()?;
-            assert!(units.join(name).exists(), "the shipped unit is not removed");
-            Ok(())
+            lacks(&all, &["--userns=keep-id"])
         },
     ),
     ("a running code run keeps its workspace", || {
@@ -512,9 +532,7 @@ esac
         }
     }
     fn alone(&self, run: Run) -> Run {
-        run.env("HOME", &self.home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        run.env("HOME", &self.home).env("GIT_CONFIG_NOSYSTEM", "1")
     }
     fn session(&self, action: &str, name: &str) -> Run {
         let dir = self.dir.path();
@@ -568,7 +586,8 @@ impl Drop for Started {
 fn daemon_answers() -> Check {
     let dir = tempfile::tempdir()?;
     let none = dir.path().join("none");
-    let (port, dead) = (free_port(), format!("http://127.0.0.1:{}", free_port()));
+    // Nothing listens on port 1.
+    let (port, dead) = (free_port(), "http://127.0.0.1:1");
     let log = fs::File::create(dir.path().join("log"))?;
     let mut command = Command::new("bash");
     command
@@ -579,8 +598,8 @@ fn daemon_answers() -> Check {
         .env("HOME", dir.path())
         .env("MIOS_DAEMON_AGENT_PORT", port.to_string())
         .env("MIOS_DAEMON_STATE_DIR", dir.path().join("state"))
-        .env("MIOS_DAEMON_ENDPOINT", &dead)
-        .env("MIOS_DAEMON_AGENT_ENDPOINT", &dead);
+        .env("MIOS_DAEMON_ENDPOINT", dead)
+        .env("MIOS_DAEMON_AGENT_ENDPOINT", dead);
     for name in [
         "LAUNCHER_SOCK",
         "DAEMON_CRON_TOML",
