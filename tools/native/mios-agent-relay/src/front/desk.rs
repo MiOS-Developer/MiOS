@@ -678,6 +678,7 @@ self_start = true
             (sent.s("session"), sent.s("socket")),
             ("ops", desk.socket.as_str())
         );
+        assert_eq!(sent.s("directory"), root);
         // The last row: an ambient pane that does not hold up refuses the call.
         let refused = r#"{"ok": false, "error": "no room"}"#;
         let junk = "failed to parse workspace response: ";
