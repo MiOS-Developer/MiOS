@@ -400,8 +400,8 @@ fn seed_workspace_extension(root: &Path, data: &Path) -> Result<usize, String> {
     }
     let version = manifest["version"].as_str().filter(|v| !v.is_empty() && v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).ok_or("invalid MiOS workspace extension version")?;
     let target = data.join("extensions").join(format!("mios.mios-workspace-{version}"));
-    if fs::symlink_metadata(&target).is_ok() {
-        if fs::symlink_metadata(&target).map_err(|e| e.to_string())?.file_type().is_symlink() { return Err("workspace extension target is a symlink".into()); }
+    if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("workspace extension target is a symlink".into());
     }
     copy_missing(&source, &target).map_err(|e| e.to_string())
 }
