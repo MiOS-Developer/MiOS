@@ -280,7 +280,11 @@ async fn start(app: &Arc<App>) -> Result<Vec<ctx::Owned<()>>, String> {
         });
     }
     spawn!(|app| daemons::selfimprove_loop(&app).await);
-    spawn!(|app| a2a_client::a2a_client_startup(&app).await);
+    spawn!(
+        |app| if let Err(why) = a2a_client::a2a_client_startup(&app).await {
+            crate::warning!("a2a client: no peers: {why}");
+        }
+    );
     app.part::<McpClientPool>().startup(app).await;
     Ok(tasks)
 }

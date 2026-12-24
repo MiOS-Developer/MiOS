@@ -384,6 +384,26 @@ impl Style {
     }
 }
 
+/// `bytes.decode()`, with Python's error text.
+pub fn utf8(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|e| {
+        let at = e.valid_up_to();
+        let last = e.error_len().map_or(bytes.len(), |n| at + n) - 1;
+        let first = bytes[at];
+        let place = if last == at {
+            format!("byte {first:#04x} in position {at}")
+        } else {
+            format!("bytes in position {at}-{last}")
+        };
+        let why = match (e.error_len(), first) {
+            (None, _) => "unexpected end of data",
+            (_, 0xc2..=0xf4) => "invalid continuation byte",
+            _ => "invalid start byte",
+        };
+        format!("'utf-8' codec can't decode {place}: {why}")
+    })
+}
+
 /// The text of `json.loads(bytes)`, decoded the way the first bytes tell: UTF-8, UTF-16 or UTF-32.
 pub fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
     let wide = |rest: &[u8], code: fn([u8; 4]) -> u32| -> Option<String> {
@@ -404,23 +424,7 @@ pub fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
         [0, _] | [0, _, _, _, ..] => ("utf-16-be", halves(bytes, u16::from_be_bytes)),
         [_, 0] | [_, 0, _, _, ..] => ("utf-16-le", halves(bytes, u16::from_le_bytes)),
         _ => {
-            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-            return std::str::from_utf8(bytes).map(Cow::from).map_err(|e| {
-                let at = e.valid_up_to();
-                let last = e.error_len().map_or(bytes.len(), |n| at + n) - 1;
-                let first = bytes[at];
-                let place = if last == at {
-                    format!("byte {first:#04x} in position {at}")
-                } else {
-                    format!("bytes in position {at}-{last}")
-                };
-                let why = match (e.error_len(), first) {
-                    (None, _) => "unexpected end of data",
-                    (_, 0xc2..=0xf4) => "invalid continuation byte",
-                    _ => "invalid start byte",
-                };
-                format!("'utf-8' codec can't decode {place}: {why}")
-            });
+            return utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).map(Cow::from);
         }
     };
     text.map(Cow::from)
@@ -515,6 +519,257 @@ pub fn loads_ids(text: &str) -> Result<Value, String> {
     loads(&(quoted + &text[done..]))
 }
 
+/// What a `Value` cannot hold.
+enum Held {
+    /// The digits of a whole number beyond i64.
+    Whole(String),
+    /// NaN or an infinity.
+    Float(f64),
+    /// UTF-16 with a lone surrogate.
+    Text(Vec<u16>),
+}
+
+/// `json.loads(bytes)` without a change. In `value` a string that holds a random mark stands for each value that a
+/// `Value` would change, and the methods put the real one back; nobody else can name the mark.
+pub struct Kept {
+    pub value: Value,
+    mark: String,
+    held: Vec<Held>,
+    /// A key has a lone surrogate, which `value` shows as U+FFFD.
+    pub odd_key: bool,
+}
+
+impl Kept {
+    /// Numbers only; a lone surrogate becomes U+FFFD.
+    pub fn numbers(bytes: &[u8]) -> Result<Kept, String> {
+        Kept::read(&json_text(bytes)?, false, false)
+    }
+
+    /// Strings too, also those whose surrogates came as raw bytes.
+    pub fn whole(bytes: &[u8]) -> Result<Kept, String> {
+        match json_text(bytes) {
+            Ok(text) => Kept::read(&text, true, false),
+            Err(why) => {
+                let escaped = escaped_surrogates(bytes).ok_or(why)?;
+                Kept::read(&json_text(&escaped)?, true, true)
+            }
+        }
+    }
+
+    /// `raw`: some surrogate escapes were bytes, which Python does not join to one character.
+    fn read(text: &str, strings: bool, raw: bool) -> Result<Kept, String> {
+        static PIECES: LazyLock<Option<Regex>> = LazyLock::new(|| {
+            Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|NaN|-?Infinity"#).ok()
+        });
+        let text = whole_zeros(text);
+        // Only a text that is JSON as it stands may get the marks.
+        loads(&text)?;
+        let mark = uuid_hex() + ":";
+        let (mut held, mut odd_key) = (Vec::new(), false);
+        let (mut marked, mut done) = (String::new(), 0);
+        for piece in PIECES.iter().flat_map(|re| re.find_iter(&text)) {
+            let word = piece.as_str();
+            let kept = if word.starts_with('"') {
+                if !strings || !word.contains("\\u") {
+                    continue;
+                }
+                let units = utf16_units(word);
+                let odd = |unit: &u16| (0xd800..0xe000).contains(unit);
+                if String::from_utf16(&units).is_ok() && !(raw && units.iter().any(odd)) {
+                    continue;
+                }
+                if text[piece.end()..].trim_start().starts_with(':') {
+                    odd_key = true;
+                    continue;
+                }
+                Held::Text(units)
+            } else if word.contains(['.', 'e', 'E', 'N', 'I']) {
+                match word.parse() {
+                    Ok(number) if !f64::is_finite(number) => Held::Float(number),
+                    _ => continue,
+                }
+            } else if word.parse::<i64>().is_err() {
+                Held::Whole(word.into())
+            } else {
+                continue;
+            };
+            marked.push_str(&text[done..piece.start()]);
+            marked.push_str(&format!("\"{mark}{}\"", held.len()));
+            held.push(kept);
+            done = piece.end();
+        }
+        marked.push_str(&text[done..]);
+        Ok(Kept {
+            value: loads(&marked)?,
+            mark,
+            held,
+            odd_key,
+        })
+    }
+
+    fn held(&self, value: &Value) -> Option<&Held> {
+        let at = value.as_str()?.strip_prefix(&self.mark)?;
+        self.held.get(at.parse::<usize>().ok()?)
+    }
+
+    /// `text` with each quoted mark replaced.
+    fn fill(&self, text: &str, quote: char, write: fn(&Held) -> String) -> String {
+        let open = format!("{quote}{}", self.mark);
+        let mut pieces = text.split(&open);
+        let mut out = pieces.next().unwrap_or_default().to_owned();
+        for piece in pieces {
+            let (at, rest) = piece.split_once(quote).unwrap_or((piece, ""));
+            let held = at.parse::<usize>().ok().and_then(|at| self.held.get(at));
+            out.push_str(&held.map(write).unwrap_or_default());
+            out.push_str(rest);
+        }
+        out
+    }
+
+    /// `str(value)` for a part of `value`.
+    pub fn str(&self, value: &Value) -> String {
+        match self.held(value) {
+            Some(held) => held.repr(),
+            None => self.fill(&str(value), '\'', Held::repr),
+        }
+    }
+
+    /// Whether `str` of this part is exact: a lone surrogate has no text here.
+    pub fn has_str(&self, value: &Value) -> bool {
+        let text = value.to_string();
+        let mut held = self.held.iter().enumerate();
+        !held.any(|(at, held)| {
+            matches!(held, Held::Text(_)) && text.contains(&format!("\"{}{at}\"", self.mark))
+        })
+    }
+
+    /// `json.dumps` text made from a part of `value`, as Python has it.
+    pub fn dumped(&self, text: &str) -> String {
+        self.fill(text, '"', Held::dumps)
+    }
+
+    /// The same for a reply: NaN and infinities, which JSON has not, become null and a lone surrogate U+FFFD.
+    pub fn json(&self, text: &str) -> String {
+        self.fill(text, '"', |held| match held {
+            Held::Whole(digits) => digits.clone(),
+            Held::Float(_) => "null".into(),
+            Held::Text(units) => Value::from(String::from_utf16_lossy(units)).to_string(),
+        })
+    }
+
+    /// A part of `value` as an ordinary value: a whole number beyond 64 bits is the text of its digits, the rest as in `json`.
+    pub fn plain(&self, value: Value) -> Value {
+        match (self.held(&value), value) {
+            (Some(Held::Whole(digits)), _) => match digits.parse::<u64>() {
+                Ok(number) => number.into(),
+                Err(_) => digits.clone().into(),
+            },
+            (Some(Held::Float(_)), _) => Value::Null,
+            (Some(Held::Text(units)), _) => String::from_utf16_lossy(units).into(),
+            (None, Value::Array(rows)) => rows.into_iter().map(|row| self.plain(row)).collect(),
+            (None, Value::Object(rows)) => rows
+                .into_iter()
+                .map(|(key, row)| (key, self.plain(row)))
+                .collect(),
+            (None, value) => value,
+        }
+    }
+
+    /// `value` when its `str` is that of the Python: a whole number gives its digits. None for the others.
+    pub fn named(&self, value: &Value) -> Option<Value> {
+        match self.held(value) {
+            Some(Held::Whole(digits)) => Some(digits.clone().into()),
+            Some(_) => None,
+            None => (!value.to_string().contains(&self.mark)).then(|| value.clone()),
+        }
+    }
+}
+
+impl Held {
+    fn repr(&self) -> String {
+        match self {
+            Held::Whole(digits) => digits.clone(),
+            Held::Float(number) if number.is_nan() => "nan".into(),
+            Held::Float(number) => number.to_string(),
+            Held::Text(units) => repr_str(&String::from_utf16_lossy(units)),
+        }
+    }
+
+    fn dumps(&self) -> String {
+        match self {
+            Held::Whole(digits) => digits.clone(),
+            Held::Float(number) => Json::Float(*number).dumps(false, true),
+            Held::Text(units) => {
+                let mut out = String::from("\"");
+                for unit in char::decode_utf16(units.iter().copied()) {
+                    match unit {
+                        Ok(c) => {
+                            let text = Json::Str(c.into()).dumps(false, true);
+                            out.push_str(&text[1..text.len() - 1]);
+                        }
+                        Err(lone) => out.push_str(&format!("\\u{:04x}", lone.unpaired_surrogate())),
+                    }
+                }
+                out + "\""
+            }
+        }
+    }
+}
+
+/// What a valid JSON string with its quotes says.
+fn utf16_units(quoted: &str) -> Vec<u16> {
+    let mut units = Vec::new();
+    let mut chars = quoted[1..quoted.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\\' => match chars.next() {
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    units.extend(u16::from_str_radix(&hex, 16));
+                    continue;
+                }
+                Some('b') => '\u{8}',
+                Some('f') => '\u{c}',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                other => other.unwrap_or_default(),
+            },
+            c => c,
+        };
+        units.extend(c.encode_utf16(&mut [0; 2]).iter());
+    }
+    units
+}
+
+/// UTF-8 in which surrogates stand as three bytes each, which Python's JSON reads, with an escape for each.
+fn escaped_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+    // A zero byte or a byte order mark tells another encoding.
+    if bytes.contains(&0) || bytes.starts_with(b"\xff") || bytes.starts_with(b"\xfe") {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some((&first, after)) = rest.split_first() {
+        match rest {
+            [0xed, second @ 0xa0..=0xbf, third @ 0x80..=0xbf, tail @ ..] => {
+                // After a backslash the escape would mean something else, where Python finds an error.
+                if out.iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1 {
+                    return None;
+                }
+                let unit = 0xd000 | u16::from(second & 0x3f) << 6 | u16::from(third & 0x3f);
+                out.extend(format!("\\u{unit:04x}").bytes());
+                rest = tail;
+            }
+            _ => {
+                out.push(first);
+                rest = after;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
 pub fn whole_zeros(json: &str) -> Cow<'_, str> {
     static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -584,6 +839,36 @@ macro_rules! error { ($($t:tt)*) => { $crate::py::log("ERROR", format_args!($($t
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn kept_values_come_back_as_python_has_them() {
+        let sent = br#"{"a":[18446744073709551616,NaN,-1e400,"it's"],"b":-0,"c":123456789012345678901234567890}"#;
+        let kept = Kept::numbers(sent).unwrap();
+        assert_eq!(
+            kept.str(&kept.value["a"]),
+            r#"[18446744073709551616, nan, -inf, "it's"]"#
+        );
+        assert_eq!(kept.str(&kept.value["c"]), "123456789012345678901234567890");
+        assert_eq!(
+            kept.json(&kept.value.to_string()),
+            r#"{"a":[18446744073709551616,null,null,"it's"],"b":0,"c":123456789012345678901234567890}"#
+        );
+        assert_eq!(
+            kept.plain(kept.value["a"].clone()),
+            json!(["18446744073709551616", null, null, "it's"])
+        );
+        // A mark never makes JSON of what is none.
+        for bad in [
+            &b"{NaN: 1}"[..],
+            b"[1 NaN]",
+            b"\"\\\xed\xa0\xbd\"",
+            b"\xed\xa0\xbd",
+            b"[\"\xff\"]",
+        ] {
+            assert!(Kept::whole(bad).is_err(), "{bad:x?}");
+        }
+        assert!(Kept::whole(br#"{"\ud800":1}"#).unwrap().odd_key);
+    }
 
     #[test]
     fn a_body_is_read_as_python_reads_it() {

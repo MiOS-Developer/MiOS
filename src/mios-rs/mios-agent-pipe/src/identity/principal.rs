@@ -120,9 +120,18 @@ fn canonical(value: &Value) -> String {
 /// `sha256:` and the digest of `table:` plus the canonical fields; the `mios-passport` command
 /// computes the same, so each side verifies what the other signed.
 fn op_hash(table: &str, fields: &Value) -> String {
+    op_hash_of(table, fields, |canonical| canonical)
+}
+
+/// `op_hash` for fields whose canonical text `finish` still completes.
+pub(crate) fn op_hash_of(
+    table: &str,
+    fields: &Value,
+    finish: impl FnOnce(String) -> String,
+) -> String {
     let mut fields = fields.as_object().cloned().unwrap_or_default();
     fields.shift_remove("passport");
-    let canonical = canonical(&Value::Object(fields));
+    let canonical = finish(canonical(&Value::Object(fields)));
     format!("sha256:{}", text_digest(&format!("{table}:{canonical}")))
 }
 
@@ -357,17 +366,23 @@ pub fn passport_verify(
     envelope: &Value,
     payload: Option<(&str, &Value)>,
 ) -> (bool, String) {
-    match check_passport(app, envelope, payload) {
+    let expected = payload.map(|(table, fields)| op_hash(table, fields));
+    passport_verify_hash(app, envelope, expected.as_deref())
+}
+
+/// `passport_verify` with the `op_hash` that the payload has.
+pub fn passport_verify_hash(
+    app: &Arc<App>,
+    envelope: &Value,
+    expected: Option<&str>,
+) -> (bool, String) {
+    match check_passport(app, envelope, expected) {
         Ok(()) => (true, "ok".into()),
         Err(reason) => (false, reason),
     }
 }
 
-fn check_passport(
-    app: &Arc<App>,
-    envelope: &Value,
-    payload: Option<(&str, &Value)>,
-) -> Result<(), String> {
+fn check_passport(app: &Arc<App>, envelope: &Value, expected: Option<&str>) -> Result<(), String> {
     let envelope = envelope.as_object().ok_or("envelope_not_dict")?;
     let field = |name| {
         envelope
@@ -380,7 +395,7 @@ fn check_passport(
     if let Some(alg) = envelope.get("alg").filter(|alg| *alg != "ed25519") {
         return Err(format!("unsupported_alg:{}", py::str(alg)));
     }
-    if payload.is_some_and(|(table, fields)| *declared != op_hash(table, fields)) {
+    if expected.is_some_and(|expected| *declared != expected) {
         return Err("op_hash_mismatch".into());
     }
     let agent = py::str(agent);

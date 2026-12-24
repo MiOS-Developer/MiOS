@@ -6,14 +6,14 @@ use crate::{
     context::grounding::get_client_env,
     ctx,
     federation::{
-        a2a_client::{a2a_send_message_to_peer, A2aPeers},
+        a2a_client::{send_to_peer, A2aPeers},
         a2a_crl::{crl_persist_revoke, load_crl, revoke_ids_from_body},
         a2a_msg::{
             a2a_make_task, a2a_now, a2a_reply_format, a2a_reply_part, a2a_request_frame,
             a2a_rpc_err, a2a_rpc_ok, a2a_text_from_message, uuid4, A2A_REASON_INVALID_ARGUMENT,
             ROLE_AGENT, TS_COMPLETED, TS_FAILED, TS_WORKING,
         },
-        a2a_rpc::{jsonrpc_dispatch, param},
+        a2a_rpc::jsonrpc_dispatch,
         agentcard::{self, AgentCardInput},
         agentcard_sign::agent_card_signature,
         passport::build_agent_passport,
@@ -44,14 +44,8 @@ use axum::{
 };
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
 use futures_util::{future::BoxFuture, StreamExt};
-use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::{
-    collections::HashMap,
-    convert::Infallible,
-    future::Future,
-    sync::{Arc, LazyLock},
-};
+use std::{collections::HashMap, convert::Infallible, future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
 /// What to do with an incoming message whose signed principal is missing or wrong.
@@ -477,6 +471,10 @@ fn unauthorized() -> Response {
     error(StatusCode::UNAUTHORIZED, why)
 }
 
+fn json_response(text: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], text).into_response()
+}
+
 /// The body as JSON, of any size, as the Python reads it.
 async fn json_body(body: Body) -> Option<Value> {
     parse_json(&axum::body::to_bytes(body, usize::MAX).await.ok()?)
@@ -780,19 +778,30 @@ fn ready_peers(app: &App, skill: &str) -> Vec<String> {
 
 /// `{peer_id?, skill?, text|message, contextId?}`: without a peer, the most reliable ready one with that skill.
 async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
-    let Some(body) = json_body(body).await else {
+    let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
+    let Some(kept) = raw.and_then(|raw| py::Kept::numbers(&raw).ok()) else {
         return error(StatusCode::BAD_REQUEST, "invalid json");
     };
-    let mut text = param(&body, &["text"]);
+    let body = &kept.value;
+    let text_of = |value: &Value| {
+        let text = py::truthy(value).then(|| kept.str(value));
+        text.unwrap_or_default()
+    };
+    let param = |names: &[&str]| {
+        let found = names.iter().map(|name| text_of(&body[*name]));
+        let text = found.into_iter().find(|text| !text.is_empty());
+        py::strip(&text.unwrap_or_default()).to_owned()
+    };
+    let mut text = param(&["text"]);
     if !py::truthy(&body["text"]) {
         let parts = body["message"]["parts"].as_array().into_iter().flatten();
-        text = parts.map(|part| py::str_or_empty(&part["text"])).collect();
+        text = parts.map(|part| text_of(&part["text"])).collect();
         text = py::strip(&text).to_owned();
     }
     if text.is_empty() {
         return error(StatusCode::BAD_REQUEST, "missing 'text' or 'message'");
     }
-    let (mut peer, skill) = (param(&body, &["peer_id"]), param(&body, &["skill"]));
+    let (mut peer, skill) = (param(&["peer_id"]), param(&["skill"]));
     if peer.is_empty() && !skill.is_empty() {
         let ranked = app
             .part::<PeerReputation>()
@@ -803,65 +812,58 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
         let why = "no peer matched (provide peer_id or skill)";
         return error(StatusCode::NOT_FOUND, why);
     }
-    let context = Some(param(&body, &["contextId", "context_id"])).filter(|id| !id.is_empty());
-    let reply = to_the_end(async move {
-        a2a_send_message_to_peer(&app, &peer, &text, context.as_deref()).await
-    });
-    reply.await.map(Json).into_response()
-}
-
-/// Whether `Value` holds everything in this JSON text as it stands. A whole number beyond 64 bits becomes the nearest
-/// float, NaN and infinities become null and a lone surrogate U+FFFD, so different payloads would get one digest.
-fn kept_exact(text: &str) -> bool {
-    static PIECES: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|[NI]"#).ok());
-    let Some(pieces) = &*PIECES else {
-        return false;
-    };
-    pieces
-        .find_iter(text)
-        .map(|piece| piece.as_str())
-        .all(|piece| match piece {
-            "N" | "I" => false,
-            piece if piece.starts_with('"') => {
-                !piece.contains("\\u") || serde_json::from_str::<String>(piece).is_ok()
-            }
-            piece if piece.contains(['.', 'e', 'E']) => {
-                piece.parse::<f64>().is_ok_and(f64::is_finite)
-            }
-            piece => piece.parse::<i64>().is_ok() || piece.parse::<u64>().is_ok(),
-        })
+    let context = Some(param(&["contextId", "context_id"])).filter(|id| !id.is_empty());
+    let reply =
+        to_the_end(async move { send_to_peer(&app, &peer, &text, context.as_deref()).await });
+    match reply.await {
+        Ok((value, Some(kept))) => json_response(kept.json(&value.to_string())),
+        Ok((value, None)) => Json(value).into_response(),
+        Err(status) => status.into_response(),
+    }
 }
 
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
-    let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
-    let read =
-        text.and_then(|text| Some((py::loads(&py::whole_zeros(&text)).ok()?, kept_exact(&text))));
-    let Some((body, exact)): Option<(Value, bool)> = read else {
+    let Some(kept) = raw.and_then(|raw| py::Kept::whole(&raw).ok()) else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let envelope = &body["envelope"];
-    if !envelope.is_object() {
+    let body = &kept.value;
+    let sent = &body["envelope"];
+    if !sent.is_object() {
         return error(StatusCode::BAD_REQUEST, "envelope object required");
     }
-    let (table, fields) = (py::str_or_empty(&body["table"]), &body["fields"]);
-    let payload = (!table.is_empty() && fields.is_object()).then_some((table.as_str(), fields));
-    let (ok, reason) = match principal::passport_verify(&app, envelope, payload) {
+    // The signature covers the `str` of these. Where that cannot be had exactly, another text would be checked.
+    let mut envelope = Map::new();
+    let mut exact = !kept.odd_key;
+    for name in ["agent", "ts", "nonce", "op_hash", "sig", "kid", "alg"] {
+        if let Some(value) = sent.get(name) {
+            let named = kept.named(value);
+            exact &= named.is_some();
+            let value = named.unwrap_or_else(|| kept.plain(value.clone()));
+            envelope.insert(name.into(), value);
+        }
+    }
+    let (table, fields) = (&body["table"], &body["fields"]);
+    let bound = py::truthy(table) && fields.is_object();
+    exact &= !bound || kept.has_str(table);
+    let expected =
+        bound.then(|| principal::op_hash_of(&kept.str(table), fields, |text| kept.dumped(&text)));
+    let verdict =
+        principal::passport_verify_hash(&app, &Value::Object(envelope), expected.as_deref());
+    let (ok, reason) = match verdict {
         (true, _) if !exact => (false, "verify_error:a value cannot be read exactly".into()),
         verdict => verdict,
     };
-    Json(json!({
+    let reply = json!({
         "ok": ok,
         "reason": reason,
-        "agent": envelope["agent"],
-        "kid": envelope["kid"],
-        "alg": envelope["alg"],
-    }))
-    .into_response()
+        "agent": sent["agent"],
+        "kid": sent["kid"],
+        "alg": sent["alg"],
+    });
+    json_response(kept.json(&reply.to_string()))
 }
 
-/// The public key of `?agent=`, or of this service.
 async fn passport_public_key(
     State(app): State<Arc<App>>,
     Query(query): Query<HashMap<String, String>>,
@@ -1077,6 +1079,7 @@ mod tests {
             (json!([u64::MAX, -0.0]), "[18446744073709551615, -0]", false),
             (json!([u64::MAX, 0]), "[18446744073709551615, -0]", true),
             (json!("\"-0"), r#""\"-0""#, true),
+            (json!([-0.0, 1]), "[-0.0, 1]", true),
             (json!(null), "NaN", false),
             (json!(null), "-Infinity", false),
             (json!(null), "1e400", false),
@@ -1090,6 +1093,102 @@ mod tests {
             let reply: Value = serde_json::from_str(&reply).unwrap();
             assert_eq!((status, &reply["ok"]), (200, &json!(ok)), "{signed} {sent}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_signature_over_what_a_value_cannot_hold_is_checked() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let (_dir, app) = principal::tests::keyed_app();
+        let key = SigningKey::from_bytes(&std::array::from_fn(|at| at as u8));
+        // As the Python hashes the fields.
+        let (large, odd, face) = (
+            "sha256:88ec3ffb935aaee8775df787aceb520b29aaae986af80edcefe7b3c978bda10b",
+            "sha256:3ef19eb5dba2e249928c81f4705d42d567b24cdc3ad10e225488dcb9b72d14f4",
+            "sha256:c30786ae1c2b06455b76142e5c497525a155e4c1a64357a00ace1a6f03e8f104",
+        );
+        let deep = |number: &str| format!("{}{number}{}", "[".repeat(200), "]".repeat(200));
+        let odd_fields = br#"{"z":[NaN,-Infinity,1e400,"x\ud800\u00e9\n"],"a":{"n":-123456789012345678901234567890}}"#;
+        for (hash, ts, fields, reason) in [
+            (large, "\"1\"", &br#"{"a":18446744073709551616}"#[..], "ok"),
+            (
+                large,
+                "18446744073709551616",
+                br#"{"a":18446744073709551616}"#,
+                "ok",
+            ),
+            (
+                large,
+                "[18446744073709551616]",
+                br#"{"a":18446744073709551616}"#,
+                "verify_error:a value cannot be read exactly",
+            ),
+            (
+                large,
+                "\"1\"",
+                br#"{"a":18446744073709551617}"#,
+                "op_hash_mismatch",
+            ),
+            (
+                large,
+                "\"1\"",
+                br#"{"a":18446744073709551616.0}"#,
+                "op_hash_mismatch",
+            ),
+            (
+                large,
+                "\"1\"",
+                br#"{"a":"18446744073709551616"}"#,
+                "op_hash_mismatch",
+            ),
+            (odd, "\"1\"", odd_fields, "ok"),
+            (face, "\"1\"", b"{\"a\":\"\xed\xa0\xbd\xed\xb8\x80\"}", "ok"),
+            (face, "\"1\"", b"{\"a\":\"\xf0\x9f\x98\x80\"}", "ok"),
+            (
+                face,
+                "\"1\"",
+                b"{\"a\":\"\xed\xa0\xbd\"}",
+                "op_hash_mismatch",
+            ),
+        ] {
+            let text = ts.trim_matches('"');
+            let text = if ts.starts_with('[') {
+                "['18446744073709551616']"
+            } else {
+                text
+            };
+            let sig = key.sign(format!("agent-pipe\n{text}\nn\n{hash}").as_bytes());
+            let sig =
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sig.to_bytes());
+            let mut body = format!(r#"{{"envelope":{{"agent":"agent-pipe","ts":{ts},"nonce":"n","op_hash":"{hash}","sig":"{sig}","kid":18446744073709551616,"x":NaN}},"table":"t","fields":"#).into_bytes();
+            body.extend_from_slice(fields);
+            body.push(b'}');
+            let request = Request::post("/passport/verify")
+                .body(Body::from(body))
+                .unwrap();
+            let reply = router()
+                .with_state(app.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let reply = axum::body::to_bytes(reply.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(reply.to_vec()).unwrap(),
+                format!(
+                    r#"{{"ok":{},"reason":"{reason}","agent":"agent-pipe","kid":18446744073709551616,"alg":null}}"#,
+                    reason == "ok"
+                ),
+                "{}",
+                String::from_utf8_lossy(fields)
+            );
+        }
+        // Also below the depth that serde_json reads by itself.
+        let kept = py::Kept::whole(deep("18446744073709551615").as_bytes()).unwrap();
+        assert_eq!(
+            kept.dumped(&py::json(&kept.value).compact(true, true)),
+            deep("18446744073709551615")
+        );
     }
 
     #[test]
