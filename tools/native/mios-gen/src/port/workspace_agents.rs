@@ -442,6 +442,46 @@ mod tests {
         assert_eq!(entry["enable_subagent_tools"], false);
     }
 
+    /// Every shipped role reaches its CLI in a form that CLI can read.
+    #[test]
+    fn the_shipped_roles_are_projected() {
+        let shipped = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let read = |root: &Path, name: &str| fs::read_to_string(root.join(name)).unwrap();
+        let mut roles = markdown_files(&shipped.join(ROLE_DIR));
+        assert!(!roles.is_empty());
+        let count = 10 + roles.len();
+        roles.extend([shipped.join(ROLE), shipped.join(SYSTEM)]);
+        for path in &roles {
+            let name = path.strip_prefix(shipped).unwrap().to_str().unwrap();
+            put(root, name, &read(shipped, name));
+        }
+        let done = |word| Ok(format!("{count} MiOS agent assets {word}"));
+        assert_eq!(run(root, false), done("projected"));
+        assert_eq!(run(root, true), done("verified"));
+        let agent = read(root, ".agents/agents/mios-workspace/agent.md");
+        for part in [
+            "name: \"mios-workspace\"",
+            "subagent: true",
+            "mainAgent: true",
+            "# MiOS Workspace agent",
+            "## Worker role",
+            "## Head role (only when explicitly assigned)",
+            ROUTING_HEADING,
+        ] {
+            assert!(agent.contains(part), "{part}");
+        }
+        let table = |cli: &str| -> toml::Table {
+            let name = format!(".{cli}/agents/mios-workspace.toml");
+            read(root, &name).parse().unwrap()
+        };
+        assert_eq!(table("codex")["name"].as_str(), Some("mios-workspace"));
+        let vibe = table("vibe");
+        assert!(!vibe.contains_key("name"));
+        assert_eq!(vibe["display_name"].as_str(), Some("MiOS Workspace"));
+    }
+
     #[test]
     fn refuses_changed_and_operator_files() {
         let dir = tree();
