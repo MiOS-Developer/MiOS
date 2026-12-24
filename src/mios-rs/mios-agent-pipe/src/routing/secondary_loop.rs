@@ -10,7 +10,7 @@ use crate::{
     py,
     routing::{
         endpoints::endpoint_supports_parallel_tools,
-        jsonsalvage::loads_lenient,
+        jsonsalvage::{loads_lenient, whole_characters},
         lanes_resolver::is_cpu_node_endpoint,
         reflect,
         sse::{self, EventSink},
@@ -461,7 +461,7 @@ async fn reflect_on(
 ) -> bool {
     let args = match &call["function"]["arguments"] {
         Value::String(text) if !text.is_empty() => {
-            serde_json::from_str(text).unwrap_or_else(|_| text.as_str().into())
+            serde_json::from_str(&whole_characters(text)).unwrap_or_else(|_| text.as_str().into())
         }
         args if py::truthy(args) => args.clone(),
         _ => json!({}),

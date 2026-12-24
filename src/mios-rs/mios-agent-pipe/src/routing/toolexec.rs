@@ -13,7 +13,7 @@ use crate::{
     py,
     routing::{
         aci, chat, codemode,
-        jsonsalvage::loads_lenient,
+        jsonsalvage::{has_half_character, loads_lenient},
         skills::execute_skill,
         swarm::{agent_dag_from_tasks, plan_swarm, respond_agent_dag, SwarmTurn},
         toolcatalogue,
@@ -360,6 +360,9 @@ struct Round<'a> {
     orch: Option<OrchCtx>,
     push: Push<'a>,
     allow_write: bool,
+    /// The current call's arguments hold half a character. Running it with a stand-in would act on another path or text
+    /// than the model named, so it fails, as it does in Python.
+    garbled: bool,
 }
 
 impl Round<'_> {
@@ -369,6 +372,13 @@ impl Round<'_> {
         } else {
             (self.push)(&format!(" {what}"));
         }
+    }
+
+    /// The failure of a call whose arguments cannot be sent; None when they can.
+    fn unsendable(&self) -> Option<Value> {
+        self.garbled.then(|| {
+            json!({"error": "'utf-8' codec can't encode character in the arguments: surrogates not allowed"})
+        })
     }
 
     /// READ_TOOL_ENRICH_CHARS of a result.
@@ -402,10 +412,15 @@ impl Round<'_> {
         }
         let label = format!("skill:{skill}");
         self.announce(&format!("🔧 {label}"), args);
-        let work = execute_skill(self.app, skill, args, None);
-        let res = within(self.settings.read_tool_enrich_timeout * 2.0, work)
-            .await
-            .unwrap_or_else(|| json!({"error": ""}));
+        let res = match self.unsendable() {
+            Some(failure) => failure,
+            None => {
+                let work = execute_skill(self.app, skill, args, None);
+                within(self.settings.read_tool_enrich_timeout * 2.0, work)
+                    .await
+                    .unwrap_or_else(|| json!({"error": ""}))
+            }
+        };
         ran(label, self.head(&result_text(&res)))
     }
 
@@ -434,6 +449,9 @@ impl Round<'_> {
 
     /// Run a verb for `rounds` times the usual limit; a failure comes back as `{"error": ...}`.
     async fn dispatch(&self, verb: &str, args: &Value, rounds: f64) -> Value {
+        if let Some(failure) = self.unsendable() {
+            return failure;
+        }
         let work = dispatch_mios_verb(self.app, verb, args, None);
         match within(self.settings.read_tool_enrich_timeout * rounds, work).await {
             Some(Ok(res)) => res,
@@ -449,16 +467,21 @@ impl Round<'_> {
             ));
         }
         self.announce(&format!("🔧 {name}"), args);
-        let work = mcp_call_tool(self.app, name, args, true);
-        let res = within(self.settings.read_tool_enrich_timeout * 2.0, work)
-            .await
-            .unwrap_or_else(|| {
-                json!({
-                    "error": "MCP call outcome unknown; reconcile before retrying",
-                    "code": -32001,
-                    "outcome": "unknown_effect",
-                })
-            });
+        let res = match self.unsendable() {
+            Some(failure) => failure,
+            None => {
+                let work = mcp_call_tool(self.app, name, args, true);
+                within(self.settings.read_tool_enrich_timeout * 2.0, work)
+                    .await
+                    .unwrap_or_else(|| {
+                        json!({
+                            "error": "MCP call outcome unknown; reconcile before retrying",
+                            "code": -32001,
+                            "outcome": "unknown_effect",
+                        })
+                    })
+            }
+        };
         let out = result_text(&res);
         self.record_mcp_taint(name, args, !py::truthy(&res["error"]), &out);
         ran(name, self.head(&out))
@@ -584,6 +607,8 @@ impl Round<'_> {
                 "error": "Refused search-engine SERP URL; call fetch_page on a real target result \
                           URL from web_search instead.",
             })
+        } else if let Some(failure) = self.unsendable() {
+            failure
         } else {
             let limit = toolcatalogue::time_limit(
                 self.app,
@@ -808,7 +833,7 @@ pub fn exec_tool_calls<'a>(
             return (replay_tool_calls(tcs), true);
         }
         let orch = ctx::get::<OrchCtx>();
-        let round = Round {
+        let mut round = Round {
             app,
             settings: app.part(),
             session: orch
@@ -819,13 +844,16 @@ pub fn exec_tool_calls<'a>(
             orch,
             push,
             allow_write,
+            garbled: false,
         };
         let outer = ctx::set(chat::InExecToolCalls(true));
         let mut messages = Vec::with_capacity(tcs.len());
         let mut attempted = false;
         for call in tcs {
             let (name, mut message) = tool_message(call);
-            let args = args_object(&call["function"]["arguments"]);
+            let written = &call["function"]["arguments"];
+            let args = args_object(written);
+            round.garbled = written.as_str().is_some_and(has_half_character);
             let outcome = round.run(&name, &args).await;
             if let Some(label) = &outcome.label {
                 push(&format!("\n\n🤝 {label} output:\n{}\n", outcome.content));
@@ -1069,6 +1097,21 @@ mod tests {
                  \n\n🤝 fetch_page output:\n{content}\n"
             )
         );
+    }
+
+    #[tokio::test]
+    async fn half_a_character_in_the_arguments_stops_the_call() {
+        let app = App::for_test(
+            "[verbs.view]\nsection = \"Files\"\npermission = \"read\"\ncmd = \"cat {path}\"\n",
+            &[],
+        );
+        for name in ["view", "mios_recipe__x", "mios_skill__x", "mcp.a.b"] {
+            let cut = exec(&app, call(name, json!(r#"{"path": "/a\ud83d"}"#)), true).await;
+            assert!(cut.0.contains("surrogates not allowed"), "{cut:?}");
+            let whole = json!(r#"{"path": "/a\ud83d\ude00 \\ud83d"}"#);
+            let whole = exec(&app, call(name, whole), true).await;
+            assert!(!whole.0.contains("surrogates not allowed"), "{whole:?}");
+        }
     }
 
     #[tokio::test]

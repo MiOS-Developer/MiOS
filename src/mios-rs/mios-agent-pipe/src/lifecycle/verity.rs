@@ -234,8 +234,8 @@ pub struct PolishOptions<'a> {
     pub persona_system: &'a str,
     /// The tools that really ran. None leaves them out of the prompt; an empty list says "(none)".
     pub agent_tools: Option<&'a [String]>,
-    /// None or 0 uses the configured limit.
-    pub max_tokens: Option<i64>,
+    /// None and what Python takes for empty use the configured limit; what is no number refuses the polish.
+    pub max_tokens: Option<&'a Value>,
     /// Some streams the synthesis as events (`kind`: start, content, reasoning, error or done). The polish waits
     /// for the sink, within its own time limit.
     pub on_delta: Option<EventSink>,
@@ -505,16 +505,24 @@ async fn quick_search(app: &Arc<App>, query: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a model gave as a list, as Python walks it: an object by its names, a text by its characters.
+fn listed(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items.iter().map(py::str).collect(),
+        Value::Object(items) => items.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Searches the uncertain claims of a web turn's draft and returns the results for the final pass; "" when
 /// there is nothing to check. Adds its steps to `refined`.
 async fn factcheck(app: &Arc<App>, draft: &str, user_q: &str, refined: &mut Value) -> String {
     static THINKING: LazyLock<Regex> = LazyLock::new(|| regex(r"(?is)<think>.*?</think>\s*"));
     let settings = app.part::<Verity>();
-    let on_the_web = refined["hint_tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|tool| WEB_VERBS.contains(&py::str(tool).to_lowercase().trim()));
+    let on_the_web = listed(&refined["hint_tools"])
+        .iter()
+        .any(|tool| WEB_VERBS.contains(&tool.to_lowercase().trim()));
     if !settings.factcheck || draft.trim().is_empty() || !on_the_web {
         return String::new();
     }
@@ -567,13 +575,7 @@ async fn factcheck(app: &Arc<App>, draft: &str, user_q: &str, refined: &mut Valu
     };
     let found =
         loads_lenient(&THINKING.replace_all(content.unwrap_or_default(), "")).unwrap_or_default();
-    let queries: Vec<String> = match &found["queries"] {
-        Value::Array(queries) => queries.iter().map(py::str).collect(),
-        // Queries given as the names of an object count too.
-        Value::Object(queries) => queries.keys().cloned().collect(),
-        _ => Vec::new(),
-    };
-    let queries: Vec<String> = queries
+    let queries: Vec<String> = listed(&found["queries"])
         .iter()
         .map(|query| query.trim().to_owned())
         .filter(|query| !query.is_empty())
@@ -651,7 +653,9 @@ pub fn recover_final_answer<'a>(
             endpoint,
             model,
             &Value::Array(history),
-            token_limit(&config, max_tokens),
+            max_tokens
+                .filter(|n| *n != 0)
+                .unwrap_or(config.polish_max_tokens),
             0.0,
         );
         let call = complete(
@@ -685,12 +689,6 @@ pub fn recover_final_answer<'a>(
         }
         text.to_owned()
     })
-}
-
-fn token_limit(config: &Config, asked: Option<i64>) -> i64 {
-    asked
-        .filter(|n| *n != 0)
-        .unwrap_or(config.polish_max_tokens)
 }
 
 fn polish_deadline(config: &Config) -> Duration {
@@ -832,6 +830,16 @@ async fn polish(
         false,
     )
     .await?;
+    let limit = match options.max_tokens.filter(|limit| py::truthy(limit)) {
+        None => config.polish_max_tokens,
+        Some(asked) => {
+            let Some(limit) = py::int(asked) else {
+                warning!("polish: max_tokens is not a number");
+                return Ok(None);
+            };
+            limit
+        }
+    };
     let (url, payload) = polish_post(
         &endpoint,
         &model,
@@ -839,7 +847,7 @@ async fn polish(
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ]),
-        token_limit(&config, options.max_tokens),
+        limit,
         0.0,
     );
     let sink = options.on_delta.as_ref();
@@ -2000,6 +2008,41 @@ mod tests {
             polish_response(&off, "raw", Some(&mut refined), PolishOptions::default()).await,
             Ok(None)
         );
+    }
+
+    #[test]
+    fn a_list_that_is_none_is_walked_as_python_does() {
+        assert_eq!(listed(&json!([1.5, null, "a b"])), ["1.5", "None", "a b"]);
+        assert_eq!(listed(&json!({"web_search": 1})), ["web_search"]);
+        assert_eq!(listed(&json!("fé ")), ["f", "é", " "]);
+        assert!(listed(&json!(true)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_limit_that_is_no_number_keeps_the_draft() {
+        let (url, asked) = model(vec![says("Short."), says("Short."), says("Short.")]).await;
+        let app = polishing(&url, &[]);
+        for (limit, sent) in [
+            (json!("abc"), None),
+            (json!([1]), None),
+            (json!("77"), Some(77)),
+            (json!(7.9), Some(7)),
+            (json!([]), Some(800)),
+        ] {
+            let before = asked.lock().unwrap().len();
+            let options = PolishOptions {
+                max_tokens: Some(&limit),
+                ..PolishOptions::default()
+            };
+            let mut refined = json!({"intended_outcome": "x"});
+            let answer = polish_response(&app, "raw", Some(&mut refined), options)
+                .await
+                .unwrap();
+            assert_eq!(answer.as_deref(), sent.map(|_| "Short."), "{limit}");
+            let asked = asked.lock().unwrap();
+            let got = asked.get(before).map(|payload| &payload["max_tokens"]);
+            assert_eq!(got, sent.map(|n| json!(n)).as_ref());
+        }
     }
 
     #[tokio::test]

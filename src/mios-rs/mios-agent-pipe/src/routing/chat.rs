@@ -924,17 +924,13 @@ async fn answer_at_once(app: &Arc<App>, pending: &mut Pending) -> Option<Respons
     Some(prompt_response(app, reply, turn.streaming, chat_id, model))
 }
 
-/// Open the turn's row in the older store; "" when that keeps none.
+/// Open the turn's row. Its id comes from the older store; "" when that keeps none, as while PostgreSQL is primary.
 async fn open_session(app: &Arc<App>, model: &str) -> String {
-    // PostgreSQL's table takes only rows that bring an id, so it would refuse this one.
-    if app.part::<Config>().pg_primary {
-        return String::new();
-    }
     let options = Create {
-        mirror: false,
         now_fields: &["started_at"],
         extra: "RETURN id",
         passport_sign: false,
+        ..Create::default()
     };
     let row = json!({"platform": "mios-agent-pipe", "model": model});
     let answer = db::post(app, &db_create(app, "session", &row, options)).await;
@@ -1143,6 +1139,18 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::pg::testing::Database;
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_turn_leaves_its_session_row() {
+        let database = Database::with_schema("turn_session").await;
+        let app = database.app("", &[]);
+        assert_eq!(open_session(&app, "m").await, "");
+        // The table keeps neither platform nor model.
+        let row = "SELECT count(*) FROM session WHERE id <> '' AND chain_hash <> ''";
+        database.until(row, 1).await;
+    }
 
     #[test]
     fn a_plan_is_described_and_clients_echoes_are_recognised() {
