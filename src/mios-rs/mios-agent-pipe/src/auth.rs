@@ -14,7 +14,7 @@ use crate::{
         portal::{self, Portal, PORTAL_COOKIE},
         portal_person,
     },
-    server::settings::Settings,
+    server::{run::is_websocket, settings::Settings},
     shared_login,
 };
 use axum::{

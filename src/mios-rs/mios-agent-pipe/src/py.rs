@@ -516,9 +516,12 @@ pub fn loads_ids(text: &str) -> Result<Value, String> {
 }
 
 /// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
+/// A string that never ends counts as one up to the end: looking for its end again at every number would take the square
+/// of the time.
 pub fn whole_zeros(json: &str) -> Cow<'_, str> {
     static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-*[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
+        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*(?:"|\\?\z)|-*[0-9][0-9.eE+-]*"#)
+            .expect("a fixed pattern")
     });
     if !json.contains("-0") {
         return json.into();
@@ -727,6 +730,12 @@ mod tests {
         ] {
             assert_eq!(whole_zeros(sent), read);
         }
+        let started = std::time::Instant::now();
+        for end in ["", "\\"] {
+            let open = format!("[-0, \"-0{}{end}", "1\\\"".repeat(20_000));
+            assert_eq!(whole_zeros(&open), open.replacen("-0", "0 ", 1));
+        }
+        assert!(started.elapsed().as_secs() < 5);
         let table = toml::from_str("a = inf\nb = -inf\nc = nan").unwrap();
         let table = from_toml(&table);
         assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));

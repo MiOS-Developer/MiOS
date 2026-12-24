@@ -167,7 +167,12 @@ mod tests {
     use super::*;
 
     /// Each answer with what the Python gives for it, as JSON.
-    const CASES: [(&str, &str); 32] = [
+    const CASES: [(&str, &str); 34] = [
+        (r#"{"a": {"x": -0}}"#, r#"{"a": {"x": 0}, "x": 0}"#),
+        (
+            r#"{"args": {"q": {"k": -0}, "l": [-0]}, "why" oops "z": -0}"#,
+            r#"{"args": {"q": {"k": 0}, "l": [0]}, "l": [0], "k": 0, "z": 0}"#,
+        ),
         (
             "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
             r#"{"a": [[1]], "b": ["x"]}"#,

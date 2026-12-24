@@ -9,6 +9,7 @@ use crate::{
     kernel::config::{self, env_str, toml_section},
     py,
     routing::{portal, portal_home},
+    server::run::is_websocket,
 };
 use axum::{
     body::Body,
@@ -187,7 +188,7 @@ impl Forward {
     pub fn call(&self, request: Request) -> BoxFuture<'static, Response> {
         let service = self.clone();
         Box::pin(async move {
-            if is_websocket(&request) {
+            if is_websocket(request.headers()) {
                 service.websocket(request).await
             } else {
                 service.http(request).await
@@ -293,17 +294,6 @@ impl Forward {
         }
         response
     }
-}
-
-fn is_websocket(request: &Request) -> bool {
-    let names = |name: HeaderName, what: &str| {
-        let lines = request.headers().get_all(name).iter();
-        lines
-            .filter_map(|line| line.to_str().ok())
-            .flat_map(|line| line.split(','))
-            .any(|part| part.trim().eq_ignore_ascii_case(what))
-    };
-    names(header::CONNECTION, "upgrade") && names(header::UPGRADE, "websocket")
 }
 
 fn upgrade_headers(headers: &mut HeaderMap) {
@@ -555,7 +545,7 @@ pub fn person_gate(inner: Router) -> Router {
 }
 
 async fn admit(name: String, mut request: Request, next: Next) -> Response {
-    let http = !is_websocket(&request);
+    let http = !is_websocket(request.headers());
     let own_page = http && request.uri().path() == "/portal/session";
     match request.extensions_mut().get_mut::<auth::Scope>() {
         Some(scope) if scope.server.is_none() => {

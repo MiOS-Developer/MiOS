@@ -149,16 +149,6 @@ pub(crate) async fn whole(conn: &Parts, body: Body) -> Result<Bytes, Response> {
     read.map_err(IntoResponse::into_response)
 }
 
-/// Whether the request asks for a websocket.
-pub(super) fn is_websocket(headers: &HeaderMap) -> bool {
-    let has = |name, want: &str| {
-        let text = header_text(headers, name).unwrap_or_default();
-        text.split(',')
-            .any(|token| token.trim().eq_ignore_ascii_case(want))
-    };
-    has("connection", "upgrade") && has("upgrade", "websocket")
-}
-
 /// The path without percent-encoding. In the gates only refusals go by it.
 pub(super) fn decoded_path(conn: &Parts) -> String {
     unquote(conn.uri.path(), false)
