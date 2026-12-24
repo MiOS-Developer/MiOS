@@ -30,30 +30,6 @@ if [[ ! -d "${SRC_DIR}" ]]; then
     die "Missing ${SRC_DIR}"
 fi
 
-cp "${SHIM_SRC}" "${SRC_DIR}/mios_tools.py"
-
-log "  Building localhost/mios-coderun-sandbox:latest"
-# The sandbox now shares the global native terminal/MCP base. This phase runs
-# after native-build and fonts in the SSOT registry. Provision only that base
-# here; the service image builder builds its peers.
-bash /usr/libexec/mios/57-mios-sys-build.sh --base-only
-_crs_built=0
-for _attempt in 1 2 3; do
-    if podman build \
-        --network=host \
-        --cap-add all \
-        --security-opt seccomp=unconfined \
-        --security-opt apparmor=unconfined \
-        -t localhost/mios-coderun-sandbox:latest "${SRC_DIR}"; then
-        _crs_built=1
-        break
-    fi
-    log "  [!] coderun-sandbox build attempt ${_attempt}/3 failed"
-    [[ "${_attempt}" -lt 3 ]] && sleep $(( _attempt * 5 ))
-done
-if [[ "${_crs_built}" == 1 ]] && podman image exists localhost/mios-coderun-sandbox:latest; then
-    log "  baked localhost/mios-coderun-sandbox:latest"
-else
-    die "coderun-sandbox bake failed after 3 attempts"
-fi
-exit 0
+# Reuse the service builder's export store and cache-backed scratch directory.
+# Buildah cannot mount a nested context overlay on the default /var/tmp in a bake.
+exec bash /usr/libexec/mios/57-mios-sys-build.sh --coderun-sandbox "${SRC_DIR}" "${SHIM_SRC}"

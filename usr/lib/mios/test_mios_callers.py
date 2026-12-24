@@ -243,13 +243,73 @@ class TestWhoIsAllowed(unittest.TestCase):
                 pass
         with http.server.HTTPServer(("127.0.0.1", 0), Portal) as portal:
             threading.Thread(target=portal.serve_forever, daemon=True).start()
-            policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{portal.server_port}"}
+            policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{portal.server_port}", "portal_wait_s": 1}
             with mock.patch.object(callers, "_policy", lambda: policy), mock.patch.object(callers, "_pg", side_effect=AssertionError("this machine's own database")):
                 self.assertEqual([callers._administrator(uid) for uid in (2001, 2002, 2003)], [True, False, None])
             portal.shutdown()
         with mock.patch.object(callers, "_policy", lambda: policy):
             self.assertIsNone(callers._administrator(2001), "no answer is not a yes")
             self.assertIs(callers._administrator(1000), True, "the owner's own tools need no other machine")
+
+    def test_a_restarting_portal_gets_portal_wait_s_and_is_named(self):
+        """The Portal restarts: tool callers wait for it instead of hearing that PostgreSQL is down."""
+        class Portal(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"admin": True}).encode())
+
+            def log_message(self, *_):
+                pass
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        policy = {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{port}", "portal_wait_s": 4}
+
+        def start_later():
+            time.sleep(1.2)
+            server = http.server.HTTPServer(("127.0.0.1", port), Portal)
+            started.append(server)
+            server.serve_forever()
+        started = []
+        threading.Thread(target=start_later, daemon=True).start()
+        try:
+            with mock.patch.object(callers, "_policy", lambda: policy):
+                begun = time.monotonic()
+                self.assertIs(callers._administrator(2001), True, "the Portal answered within portal_wait_s")
+                self.assertGreater(time.monotonic() - begun, 1)
+        finally:
+            for server in started:
+                server.shutdown()
+                server.server_close()
+        seen = []
+        callers.unanswered.set(seen)
+        with mock.patch.object(callers, "_policy", lambda: {**policy, "portal_wait_s": 1}):
+            self.assertIsNone(callers._administrator(2001), "a Portal that never answers is no yes")
+        self.assertEqual(seen, ["portal"], "it was the Portal that did not answer, not PostgreSQL")
+
+    def test_without_portal_wait_the_first_silence_is_final(self):
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        seen = []
+        callers.unanswered.set(seen)
+        with mock.patch.object(callers, "_policy", lambda: {**POLICY, "shared": True, "portal": f"http://127.0.0.1:{port}", "portal_wait_s": 0}):
+            begun = time.monotonic()
+            self.assertIsNone(callers._administrator(2001))
+            self.assertLess(time.monotonic() - begun, 0.5, "no wait asked, none taken")
+        self.assertEqual(seen, ["portal"])
+
+    def test_the_refusal_names_what_did_not_answer(self):
+        import asyncio
+        for silent, words in ((False, b"PostgreSQL does not answer"), (True, b"the MiOS Portal does not answer")):
+            sent = []
+
+            async def send(message):
+                sent.append(message)
+            asyncio.run(callers.LocalCallers.refuse({"type": "http"}, send, 503, silent))
+            self.assertEqual(sent[0]["status"], 503, "still refused")
+            self.assertIn(words, sent[1]["body"])
+            other = b"PostgreSQL" if silent else b"Portal"
+            self.assertNotIn(other, sent[1]["body"])
 
     def test_the_vendor_list_has_the_services_and_not_mios_editor(self):
         import tomllib

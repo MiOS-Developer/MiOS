@@ -1143,6 +1143,105 @@ impl Drop for Device {
         self.release();
     }
 }
+/// A controller's own touchpad node, read only while Guide is held (touchpad.rs). Never a controller itself: the
+/// bridge does not route it, and it is grabbed only for the Guide gesture and released with Guide.
+pub struct TouchpadNode {
+    file: File,
+    pub path: PathBuf,
+    x: AbsInfo,
+    y: AbsInfo,
+    pub slots: usize,
+    grabbed: bool,
+}
+impl TouchpadNode {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)?;
+        let fd = file.as_raw_fd();
+        if name_of(fd)?.starts_with(VIRTUAL_PREFIX) {
+            return Err(io::Error::other("refusing a virtual touchpad: replay loop"));
+        }
+        let keys = codes(&bitset(fd, EV_KEY as u8)?);
+        let abs = codes(&bitset(fd, EV_ABS as u8)?);
+        let mut props = [0u8; 4];
+        // EVIOCGPROP(len) = _IOC(_IOC_READ, 'E', 0x09, len).
+        ioctl_ptr(fd, read_ioctl(0x09, props.len()), &mut props)?;
+        if !crate::touchpad::is_touchpad(&keys, &abs, &codes(&props)) {
+            return Err(io::Error::other("not a touchpad"));
+        }
+        let info = |code: u16| -> io::Result<AbsInfo> {
+            let mut info = AbsInfo::default();
+            ioctl_ptr(fd, read_ioctl(0x40 + code as u8, std::mem::size_of::<AbsInfo>()), &mut info)?;
+            Ok(info)
+        };
+        let slot = info(crate::touchpad::ABS_MT_SLOT).unwrap_or_default();
+        Ok(Self {
+            x: info(crate::touchpad::ABS_MT_POSITION_X)?,
+            y: info(crate::touchpad::ABS_MT_POSITION_Y)?,
+            slots: usize::try_from(slot.maximum + 1).unwrap_or(1).max(1),
+            file,
+            path: path.into(),
+            grabbed: false,
+        })
+    }
+    /// The touchpad's X range (minimum, maximum).
+    pub fn x_range(&self) -> (i32, i32) {
+        (self.x.minimum, self.x.maximum)
+    }
+    /// Device units per millimetre across X (`width_mm` when the driver reports no resolution).
+    pub fn units_per_mm(&self, width_mm: u32) -> i32 {
+        if self.x.resolution > 0 {
+            self.x.resolution
+        } else {
+            ((self.x.maximum - self.x.minimum) / i32::try_from(width_mm.max(1)).unwrap_or(1)).max(1)
+        }
+    }
+    pub fn grabbed(&self) -> bool {
+        self.grabbed
+    }
+    pub fn grab(&mut self) -> io::Result<()> {
+        ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 1)?;
+        self.grabbed = true;
+        Ok(())
+    }
+    pub fn release(&mut self) {
+        if self.grabbed {
+            let _ = ioctl_int(self.file.as_raw_fd(), ioc(1, b'E', 0x90, 4), 0);
+            self.grabbed = false;
+        }
+    }
+    /// Every event queued on this descriptor, raw codes (an empty Vec when none). While not grabbed the caller drops
+    /// them: the desktop got the same events.
+    pub fn read_events(&mut self) -> io::Result<Vec<Event>> {
+        let size = std::mem::size_of::<InputEvent>();
+        let mut bytes = vec![0u8; size * 64];
+        let mut out = vec![];
+        loop {
+            let len = match self.file.read(&mut bytes) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(out),
+                r => r?,
+            };
+            if len == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "touchpad removed"));
+            }
+            for chunk in bytes[..len - len % size].chunks_exact(size) {
+                // SAFETY: input_event is plain integers/timeval; read_unaligned copies one complete kernel event.
+                let e = unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<InputEvent>()) };
+                out.push(Event::new(e.kind, e.code, e.value));
+            }
+            if len < bytes.len() {
+                return Ok(out);
+            }
+        }
+    }
+}
+impl Drop for TouchpadNode {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 pub struct VirtualDevice {
     file: File,
     pub name: String,
@@ -1218,6 +1317,8 @@ impl std::fmt::Display for EmitError {
 #[derive(Default)]
 struct UinputExtras<'a> {
     phys: &'a str,
+    /// INPUT_PROP_* bits (UI_SET_PROPBIT): a touchpad is a pointer, and a clickpad a button pad.
+    props: &'a [u16],
     ff: &'a [u16],
     ff_effects_max: u32,
 }
@@ -1292,6 +1393,10 @@ impl VirtualDevice {
                 ioc(1, b'U', 4, std::mem::size_of::<UinputAbsSetup>()),
                 &mut a,
             )?;
+        }
+        for prop in extras.props {
+            // UI_SET_PROPBIT = _IOW('U', 110, int).
+            ioctl_int(fd, ioc(1, b'U', 110, 4), i32::from(*prop))?;
         }
         if !extras.phys.is_empty() {
             // UI_SET_PHYS = _IOW('U', 108, char *): the argument is the string's address.
@@ -1478,6 +1583,63 @@ impl VirtualDevice {
             &crate::nav::keyboard_codes(),
             &BTreeMap::new(),
             &[],
+        )
+    }
+    /// The Guide mirror of a controller's touchpad (touchpad.rs): `mios-vctl-touchpad-<eventN>`, a clickpad with
+    /// touchpad::SLOTS slots over the controller touchpad's own ranges. Its resolution is the touchpad's, or, when the
+    /// driver reports none (hid-playstation), `width_mm` across X so libinput measures gestures in real millimetres.
+    /// udev (70-mios-input.rules) leaves it to libinput, unlike the virtual pads.
+    pub fn touchpad(pad: &Path, source: &TouchpadNode, width_mm: u32) -> io::Result<Self> {
+        use crate::touchpad as tp;
+        let name = format!(
+            "{VIRTUAL_PREFIX}-touchpad-{}",
+            pad.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let (x, y) = (source.x, source.y);
+        let res = source.units_per_mm(width_mm);
+        let axis = |a: AbsInfo, res: i32| AbsInfo {
+            value: 0,
+            minimum: a.minimum,
+            maximum: a.maximum,
+            fuzz: 0,
+            flat: 0,
+            resolution: res,
+        };
+        let yres = if y.resolution > 0 { y.resolution } else { res };
+        let mut abs = BTreeMap::new();
+        abs.insert(tp::ABS_X, axis(x, res));
+        abs.insert(tp::ABS_Y, axis(y, yres));
+        abs.insert(tp::ABS_MT_POSITION_X, axis(x, res));
+        abs.insert(tp::ABS_MT_POSITION_Y, axis(y, yres));
+        abs.insert(
+            tp::ABS_MT_SLOT,
+            AbsInfo {
+                maximum: tp::SLOTS as i32 - 1,
+                ..AbsInfo::default()
+            },
+        );
+        abs.insert(
+            tp::ABS_MT_TRACKING_ID,
+            AbsInfo {
+                maximum: 65535,
+                ..AbsInfo::default()
+            },
+        );
+        Self::create_with(
+            &name,
+            RawInputId {
+                bustype: 6,
+                vendor: 0,
+                product: 0,
+                version: 1,
+            },
+            &tp::KEYS,
+            &abs,
+            &[],
+            &UinputExtras {
+                props: &[tp::INPUT_PROP_POINTER, tp::INPUT_PROP_BUTTONPAD],
+                ..UinputExtras::default()
+            },
         )
     }
     /// I4: the agent virtual controller (`mios-inputd vpad`): a DualSense-like gamepad on BUS_VIRTUAL with positional

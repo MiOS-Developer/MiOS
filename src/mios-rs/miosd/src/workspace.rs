@@ -468,10 +468,20 @@ pub fn load_plan(root: Option<&Path>) -> Result<Plan, String> {
 /// The multi-root code-workspace: one folder per repo, relative to the
 /// workspace root that holds the file, in table order.
 pub fn render_code_workspace(plan: &Plan) -> String {
-    let folders: Vec<serde_json::Value> = plan
-        .repos
-        .iter()
-        .map(|r| serde_json::json!({ "name": r.label, "path": r.name }))
+    render_code_workspace_rows(
+        plan.repos
+            .iter()
+            .map(|r| (r.label.as_str(), r.name.as_str())),
+    )
+}
+
+/// Shared projection for the development image and the separate IDE checkout mount.
+pub fn render_code_workspace_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let folders: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(label, name)| serde_json::json!({ "name": label, "path": name }))
         .collect();
     let mut out = serde_json::to_string_pretty(&serde_json::json!({ "folders": folders }))
         .unwrap_or_default();

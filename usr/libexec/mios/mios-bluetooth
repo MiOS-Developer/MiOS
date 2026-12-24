@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# AI-hint: Bluetooth radio status and enable/disable for MiOS Hyprland. Uses the kernel rfkill device when it exists; a host without a radio is reported unsupported and is never treated as having Bluetooth. Settings opens the GNOME Bluetooth panel with XDG_CURRENT_DESKTOP=GNOME so the toggle is reachable outside GNOME Shell. Does not claim DualSense hidraw nodes.
+# AI-related: usr/lib/systemd/user/mios-gnome-rfkill.service, usr/share/applications/mios-bluetooth.desktop, usr/lib/udev/rules.d/72-mios-input-hidraw.rules, usr/share/mios/mios.toml [desktop.topbar.commands]
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional
+
+RFKILL = os.environ.get("MIOS_RFKILL_DEV", "/dev/rfkill")
+RFKILL_BIN = os.environ.get("MIOS_RFKILL_BIN", "/usr/bin/rfkill")
+SETTINGS = ["gnome-control-center", "bluetooth"]
+
+
+def radio_present(rfkill_dev: str = RFKILL) -> bool:
+    """True only when the kernel rfkill character device exists."""
+    try:
+        return os.path.exists(rfkill_dev)
+    except OSError:
+        return False
+
+
+def _rfkill_argv(rfkill_bin: str, *args: str) -> List[str]:
+    if rfkill_bin.endswith(".py"):
+        return [sys.executable, rfkill_bin, *args]
+    return [rfkill_bin, *args]
+
+
+def _rfkill_json(rfkill_bin: str) -> List[Dict[str, Any]]:
+    if not os.path.isfile(rfkill_bin) and not shutil.which(rfkill_bin):
+        return []
+    try:
+        out = subprocess.run(
+            _rfkill_argv(rfkill_bin, "--json"),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0 or not out.stdout.strip():
+        return []
+    try:
+        data = json.loads(out.stdout)
+    except json.JSONDecodeError:
+        return []
+    devices = data.get("rfkilldevices", data if isinstance(data, list) else [])
+    return devices if isinstance(devices, list) else []
+
+
+def bluetooth_radios(rfkill_dev: str = RFKILL, rfkill_bin: str = RFKILL_BIN) -> List[Dict[str, Any]]:
+    if not radio_present(rfkill_dev):
+        return []
+    radios = []
+    for item in _rfkill_json(rfkill_bin):
+        kind = str(item.get("type") or item.get("type_name") or "").lower()
+        if kind == "bluetooth":
+            radios.append(item)
+    return radios
+
+
+def radio_status(rfkill_dev: str = RFKILL, rfkill_bin: str = RFKILL_BIN) -> Dict[str, Any]:
+    """Report whether a Bluetooth radio exists and whether it is blocked."""
+    if not radio_present(rfkill_dev):
+        return {"supported": False, "reason": "no rfkill device", "radios": []}
+    radios = bluetooth_radios(rfkill_dev, rfkill_bin)
+    if not radios:
+        return {"supported": False, "reason": "no bluetooth radio", "radios": []}
+    blocked = all(_blocked(item) for item in radios)
+    return {"supported": True, "blocked": blocked, "radios": radios}
+
+
+def _blocked(item: Dict[str, Any]) -> bool:
+    soft = str(item.get("soft") or item.get("soft_blocked") or "").lower()
+    hard = str(item.get("hard") or item.get("hard_blocked") or "").lower()
+    return soft in ("blocked", "1", "true") or hard in ("blocked", "1", "true")
+
+
+def set_blocked(block: bool, rfkill_dev: str = RFKILL, rfkill_bin: str = RFKILL_BIN) -> int:
+    """Block or unblock every Bluetooth radio. Exit 2 when no radio is present."""
+    status = radio_status(rfkill_dev, rfkill_bin)
+    if not status["supported"]:
+        print(json.dumps(status), file=sys.stderr)
+        return 2
+    action = "block" if block else "unblock"
+    try:
+        result = subprocess.run(
+            _rfkill_argv(rfkill_bin, action, "bluetooth"),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[mios-bluetooth] rfkill {action} failed: {exc}", file=sys.stderr)
+        return 1
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr or result.stdout)
+        return result.returncode or 1
+    print(json.dumps(radio_status(rfkill_dev, rfkill_bin)))
+    return 0
+
+
+def open_settings() -> int:
+    """Open the GNOME Bluetooth panel. The panel itself reports a missing adapter."""
+    env = os.environ.copy()
+    env["XDG_CURRENT_DESKTOP"] = "GNOME"
+    program = shutil.which(SETTINGS[0])
+    if not program:
+        print("[mios-bluetooth] gnome-control-center is not installed", file=sys.stderr)
+        return 1
+    os.execvpe(program, [program, SETTINGS[1]], env)
+    return 1
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="MiOS Bluetooth radio helper")
+    parser.add_argument("command", choices=("status", "enable", "disable", "settings"))
+    parser.add_argument("--json", action="store_true", help="Print status as JSON")
+    args = parser.parse_args(argv)
+    if args.command == "status":
+        status = radio_status()
+        print(json.dumps(status) if args.json else json.dumps(status))
+        return 0 if status["supported"] else 2
+    if args.command == "enable":
+        return set_blocked(False)
+    if args.command == "disable":
+        return set_blocked(True)
+    return open_settings()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

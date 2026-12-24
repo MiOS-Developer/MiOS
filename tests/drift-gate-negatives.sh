@@ -5677,6 +5677,30 @@ test_drift_stubs() {
     log "check_drift_stubs negative test passed"
 }
 
+test_unwired_tools() {
+    log "Testing check_unwired_tools"
+    local toml="${ROOT}/usr/share/mios/mios.toml" tool="${ROOT}/usr/libexec/mios/sec/negtest_unwired.py"
+    local bak; bak="$(mktemp)"; cp "$toml" "$bak"
+    _uw_fail() {
+        cp "$bak" "$toml"; git -C "$ROOT" rm -q --cached -f -- "$tool" 2>/dev/null; rm -f "$bak" "$tool"
+        unset -f _uw_fail
+        die "$1"
+    }
+    # A new security tool that nothing starts.
+    echo 'print("sealed")' > "$tool"; git -C "$ROOT" add -f -N -- "$tool"
+    _neg_gate check_unwired_tools && _uw_fail "check_unwired_tools passed with a tool nothing starts"
+    [[ "$_NEG_GATE_OUT" == *"negtest_unwired.py: nothing starts it"* ]] || _uw_fail "check_unwired_tools failed without naming the tool: $_NEG_GATE_OUT"
+    git -C "$ROOT" rm -q --cached -f -- "$tool"; rm -f "$tool"
+    # A list entry for a tool that is gone.
+    sed -i 's|^  "usr/libexec/mios/sec/uki_enroll.py",$|&\n  "usr/libexec/mios/sec/negtest_gone.py",|' "$toml"
+    _neg_gate check_unwired_tools && _uw_fail "check_unwired_tools passed with a stale list entry"
+    [[ "$_NEG_GATE_OUT" == *"negtest_gone.py"* ]] || _uw_fail "check_unwired_tools failed without naming the stale entry"
+    cp "$bak" "$toml"; rm -f "$bak"
+    unset -f _uw_fail
+    _neg_gate check_unwired_tools || die "check_unwired_tools failed after restoration"
+    log "check_unwired_tools negative test passed"
+}
+
 test_native_twinless() {
     log "Testing check_native_twinless"
     local sql="${ROOT}/usr/share/mios/postgres/schema-init.sql"
@@ -5790,6 +5814,41 @@ test_signature_policy() {
     _neg_gate check_signature_policy || die "check_signature_policy failed after restoration: ${_NEG_GATE_OUT}"
     log "check_signature_policy negative test passed"
 }
+
+test_projection_self_checks() (
+    log "Testing check_projection_self_checks"
+    local rule="${ROOT}/usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"
+    local toml_file="${ROOT}/usr/share/mios/mios.toml"
+    local rbak tbak; rbak="$(mktemp)"; tbak="$(mktemp)"; cp -p "$rule" "$rbak"; cp -p "$toml_file" "$tbak"
+    trap 'cp -p "$rbak" "$rule"; cp -p "$tbak" "$toml_file"; rm -f "$rbak" "$tbak"' EXIT
+    _neg_gate check_projection_self_checks || die "check_projection_self_checks failed on the unmutated tree: ${_NEG_GATE_OUT}"
+    # A hand edit to a file its generator renders.
+    printf '# hand edit\n' >> "$rule"
+    _neg_gate check_projection_self_checks && die "check_projection_self_checks accepted a hand-edited projection"
+    [[ "$_NEG_GATE_OUT" == *"usb_storage.rs::check_projection_self_checks"*"99-mios-usb-storage-power.rules is stale"* ]] \
+        || die "check_projection_self_checks did not name the row and the stale file: ${_NEG_GATE_OUT}"
+    cp -p "$rbak" "$rule"
+    # A generator that is not built is a failure to run, never a pass: only the gate is
+    # in the bin dir, so mios-gen cannot be resolved.
+    local gate="" only c
+    for c in "${MIOS_GATE_BIN:-}" "${MIOS_NATIVE_BIN_DIR:+$MIOS_NATIVE_BIN_DIR/mios-gate}" \
+             "${ROOT}/src/mios-rs/target/release/mios-gate" "${ROOT}/src/mios-rs/target/debug/mios-gate"; do
+        [[ -n "$c" && -x "$c" ]] && { gate="$c"; break; }
+    done
+    if [[ -n "$gate" ]]; then
+        only="$(mktemp -d)"; cp "$gate" "$only/mios-gate"
+        MIOS_NATIVE_BIN_DIR="$only" _neg_gate check_projection_self_checks && { rm -rf "$only"; die "check_projection_self_checks passed with no generator built"; }
+        rm -rf "$only"
+        [[ "$_NEG_GATE_OUT" == *"could not run: tool 'mios-gen' is not built"* ]] || die "check_projection_self_checks did not say the generator is not built: ${_NEG_GATE_OUT}"
+    fi
+    # A row that names this check and carries nothing to run.
+    sed -i 's|, self_check = { tool = "mios-gen", args = \["render-usb-storage", "--root", "{root}", "--check"\] }||' "$toml_file"
+    _neg_gate check_projection_self_checks && die "check_projection_self_checks accepted a row with nothing to run"
+    [[ "$_NEG_GATE_OUT" == *"carries no \`self_check\`"* ]] || die "check_projection_self_checks did not name the row with no self_check: ${_NEG_GATE_OUT}"
+    cp -p "$tbak" "$toml_file"
+    _neg_gate check_projection_self_checks || die "check_projection_self_checks failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_projection_self_checks negative test passed"
+)
 
 test_projection_coverage() {
     log "Testing check_projection_coverage"
@@ -7943,8 +8002,10 @@ _run_test test_leaked_fixtures
     _run_test test_build_tool_dispatch
     _run_test test_phase_registry
     _run_test test_signature_policy
+    _run_test test_projection_self_checks
     _run_test test_projection_coverage
     _run_test test_drift_stubs
+    _run_test test_unwired_tools
     _run_test test_native_twinless
     _run_test test_doc_refs_resolve
     _run_test test_desktop_launchers

@@ -188,6 +188,58 @@ if (( _hl_rc == 0 )); then
 fi
 rm -rf -- "$_hl_rpms"
 
+# Rebuild xdg-desktop-portal-hyprland with the PipeWire reconnect patch
+# ([desktop.hyprland.xdph]). A live host keeps the running portal binary.
+_xdph_bake() {
+    local url version patch binary tag build before after body
+    # shellcheck source=/dev/null
+    source "${SCRIPT_DIR}/lib/common.sh"
+    url="${MIOS_DESKTOP_HYPRLAND_XDPH_SOURCE_REPOSITORY:-}"
+    version="${MIOS_DESKTOP_HYPRLAND_XDPH_VERSION:-}"
+    patch="${MIOS_DESKTOP_HYPRLAND_XDPH_PATCH:-}"
+    binary="${MIOS_DESKTOP_HYPRLAND_XDPH_BINARY:-}"
+    [[ -n "$url" && -n "$version" && -n "$patch" && -n "$binary" ]] \
+        || { mios_err "xdph bake: [desktop.hyprland.xdph] is missing source_repository, version, patch or binary"; return 1; }
+    [[ "$patch" = /* ]] || patch="${_rpm_source_root}/${patch}"
+    [[ -f "$patch" ]] || { mios_err "xdph bake: reconnect patch is missing: $patch"; return 1; }
+    if [[ ! -x "$binary" ]] && ! rpm -q --quiet xdg-desktop-portal-hyprland; then
+        mios_log "xdph bake: portal backend is not installed; skip"
+        return 0
+    fi
+    tag="v${version#v}"
+    before="$(mktemp)"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$before" && [[ -s "$before" ]] || return 1
+    install_packages "xdph-build" || { mios_err "xdph bake: builder packages did not install"; rm -f -- "$before"; return 1; }
+    build="$(mktemp -d)"
+    git clone --branch "$tag" --depth 1 --recurse-submodules "$url" "$build/src" \
+        || { mios_err "xdph bake: clone of ${url} ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    body="$build/reconnect.patch"
+    grep -v '^#' "$patch" > "$body"
+    git -C "$build/src" apply --verbose "$body" \
+        || { mios_err "xdph bake: reconnect patch no longer applies to ${tag}"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    cmake -S "$build/src" -B "$build/out" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DSYSTEMD_SERVICES=OFF \
+        && cmake --build "$build/out" --parallel "$(nproc)" \
+        || { mios_err "xdph bake: compile of ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    install -D -m 0755 "$build/out/xdg-desktop-portal-hyprland" "$binary" \
+        || { mios_err "xdph bake: could not install $binary"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    grep -aFq 'PipeWire reconnect failed after a stale portal backend' "$binary" \
+        || { mios_err "xdph bake: installed binary is missing the reconnect fix"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    after="$(mktemp)"
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$after" && [[ -s "$after" ]] || { rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+    mapfile -t added < <(comm -13 "$before" "$after")
+    if ((${#added[@]})); then
+        dnf -y remove --noautoremove "${added[@]}" || { mios_err "xdph bake: builder packages not removed"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+    fi
+    rm -rf -- "$build"
+    rm -f -- "$before" "$after"
+    mios_ok "xdph ${tag}: installed PipeWire reconnect rebuild at ${binary}"
+}
+if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
+    mios_warn "xdph not rebuilt on a live host; keeping the installed portal backend"
+else
+    _xdph_bake || { mios_err "xdph PipeWire reconnect rebuild failed"; exit 1; }
+fi
+
 # The fallback and remote greeters share an owned GNU/NSS RPM. A stock distro
 # upgrade must not quietly replace the login-name/display-name correction.
 _tg_root="$(cd "${SCRIPT_DIR}/.." && pwd)"
