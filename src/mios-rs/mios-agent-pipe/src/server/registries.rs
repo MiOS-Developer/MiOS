@@ -338,7 +338,7 @@ fn reload_agents(app: &Arc<App>) -> Result<usize, String> {
 
 /// Build the agents and nodes again from the configuration in use, and read and probe the A2A peers again, without a
 /// restart. An edited mios.toml shows only after `kernel::config::reload`. Returns `{reason}` with `agents` or
-/// `agents_error`, and `a2a_peers`.
+/// `agents_error`, and `a2a_peers` or `a2a_error`.
 pub fn reload_membership<'a>(app: &'a Arc<App>, reason: &'a str) -> BoxFuture<'a, Value> {
     Box::pin(async move {
         let mut out = json!({ "reason": reason });
@@ -353,8 +353,13 @@ pub fn reload_membership<'a>(app: &'a Arc<App>, reason: &'a str) -> BoxFuture<'a
         }
         // Stale peers go; the probes bring back the live ones.
         app.part::<A2aPeers>().lock().peers.clear();
-        a2a_client_startup(app).await;
-        out["a2a_peers"] = json!(app.part::<A2aPeers>().lock().peers.len());
+        match a2a_client_startup(app).await {
+            Ok(()) => out["a2a_peers"] = json!(app.part::<A2aPeers>().lock().peers.len()),
+            Err(why) => {
+                out["a2a_error"] = json!(py::head(&why, 160));
+                crate::warning!("membership reload: a2a peer refresh failed: {why}");
+            }
+        }
         invalidate_worker_cache(app);
         crate::info!("membership reloaded ({reason}): {}", py::repr(&out));
         out

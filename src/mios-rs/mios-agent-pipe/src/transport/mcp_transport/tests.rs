@@ -428,8 +428,8 @@ fn the_gatekeeper_runs_the_server_when_the_sandbox_is_on() {
 
 // ---- HTTP --------------------------------------------------------------------------------------
 
-/// The compressed replies a client takes; Python names the same two, with a space between them.
-const ENCODINGS: &str = "gzip,deflate";
+/// The compressed replies a client takes, as the Python names them.
+const ENCODINGS: &str = "gzip, deflate";
 
 /// Method, path, headers (without those every client sends) and body.
 type Seen = (String, String, HashMap<String, String>, Value);
