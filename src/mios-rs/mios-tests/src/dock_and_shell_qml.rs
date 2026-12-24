@@ -1,9 +1,23 @@
-// AI-hint: Tests of the Dock and the other Quickshell surfaces, as one table of cases.
+// AI-hint: Tests of the Dock and the other Quickshell surfaces, as one table of cases gathered from the files in dock_and_shell_qml/.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
 use crate::support::*;
 
-const CASES: &[Case] = &[];
+mod app_menus;
+mod design;
+mod dock;
+mod greeter_and_install;
+mod hud;
+mod islands;
+
 #[test]
 fn dock_and_shell_qml() {
-    table(CASES);
+    let cases: [&[Case]; 6] = [
+        app_menus::CASES,
+        design::CASES,
+        dock::CASES,
+        greeter_and_install::CASES,
+        hud::CASES,
+        islands::CASES,
+    ];
+    table(&cases.concat());
 }
