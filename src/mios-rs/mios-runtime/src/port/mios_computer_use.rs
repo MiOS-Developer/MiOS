@@ -10,7 +10,7 @@ use super::{
     cu_screen::capture,
     cu_windows::{
         invocation_inventory, invocation_window_list, print_windows, requested_session_launch,
-        session_target,
+        select_session, session_target,
     },
 };
 use crate::support::{float_repr, quiet_pipe, run, Json, Outcome};
@@ -627,6 +627,7 @@ fn dispatch(call: &Call) -> Outcome<i32> {
                 .ok_or("Session launch requires an application name")?;
             return requested_session_launch(name, rest);
         }
+        "session-select" => return select_session(words.first().unwrap_or(&"")),
         "screen_observe" | "screen-observe" => return Ok(show(&handle_observe(&words)?, as_json)),
         "mouse_action" | "mouse-action" => return Ok(show(&handle_mouse(&words)?, as_json)),
         "keyboard_action" | "keyboard-action" => {

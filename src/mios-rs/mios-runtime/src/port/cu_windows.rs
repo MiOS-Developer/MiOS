@@ -331,6 +331,30 @@ fn requested_session() -> String {
     setting("MIOS_EXECUTION_SESSION").trim().to_owned()
 }
 
+/// The one local session `wanted` names, with the variables that bind a program to its compositor;
+/// an empty object when no session is wanted.
+pub fn select_session(wanted: &str) -> Outcome<i32> {
+    let inventory = invocation_inventory()?;
+    if wanted.is_empty() {
+        return print("{}");
+    }
+    let sessions = list(&inventory, "sessions").iter();
+    let matches: Vec<&Json> = sessions
+        .filter(|row| session_matches(row, wanted))
+        .collect();
+    let [row] = matches[..] else {
+        return Err("Requested desktop session is no longer ready".into());
+    };
+    let (runtime, signature) = local_session(row)?;
+    let runtime = Json::Str(runtime.to_string_lossy().into_owned());
+    let environment = dict([
+        ("XDG_RUNTIME_DIR", runtime),
+        ("HYPRLAND_INSTANCE_SIGNATURE", Json::Str(signature)),
+    ]);
+    let selected = dict([("session", row.clone()), ("environment", environment)]);
+    print(&selected.dumps(false, true))
+}
+
 /// Launch an application on the registered session MIOS_EXECUTION_SESSION names; status 64 when
 /// none is named or it is a local one, which the ordinary desktop bridge serves.
 pub fn requested_session_launch(name: &str, arguments: &[String]) -> Outcome<i32> {
@@ -516,6 +540,7 @@ mod tests {
         let json = words.iter().any(|w| w == "--json");
         let done = match words[0].as_str() {
             "window-list" => invocation_window_list(json, words.iter().any(|w| w == "--local")),
+            "session-select" => select_session(words.get(1).map_or("", String::as_str)),
             _ => requested_session_launch(&words[1], &words[2..]),
         };
         let code = done.unwrap_or_else(|e| super::super::cu_base::die(&e.to_string()));
@@ -728,6 +753,30 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(done.status.code(), Some(1));
+    }
+
+    #[test]
+    fn one_local_session_is_bound_by_its_own_socket() {
+        let desk = Desktop::new();
+        let row = r#"{"session": {"available": true, "scope": "nested", "runtime": "ROOT", "execution_target": {"id": "ROOT/hypr/inner/.socket.sock", "platform": "linux", "session_id": "inner", "backend": "hyprland"}}, "environment": {"XDG_RUNTIME_DIR": "ROOT", "HYPRLAND_INSTANCE_SIGNATURE": "inner"}}"#;
+        let gone = "Requested desktop session is no longer ready";
+        for (call, code, stdout, error) in [
+            ("session-select inner", 0, row, ""),
+            ("session-select", 0, "{}", ""),
+            ("session-select gone", 1, "", gone),
+            ("session-select linux", 1, "", gone),
+        ] {
+            let stdout = stdout.to_owned() + if code == 0 { "\n" } else { "" };
+            assert_eq!(desk.run(call, &[]), (code, stdout, error.into()), "{call}");
+        }
+        // A socket swapped for a plain file after the inventory was taken is not the session.
+        let socket = desk.dir.path().join("hypr/inner/.socket.sock");
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, "").unwrap();
+        let changed = "Desktop session ownership changed";
+        assert_eq!(desk.run("session-select inner", &[]).2, changed);
+        std::fs::write(desk.dir.path().join("inventory"), "{}").unwrap();
+        assert_eq!(desk.run("session-select", &[]).0, 1);
     }
 
     #[test]

@@ -6023,12 +6023,9 @@ exempt_files = [
     "usr/libexec/mios/ux/gnome_extension\\.py$",
     "usr/libexec/mios/ux/status_bar\\.py$",
     "usr/libexec/mios/ux/wm_config_gen\\.py$",
-    "usr/libexec/mios/win/ps_policy_config\\.py$",
     "usr/libexec/mios/node/capabilities\\.py$",
     "usr/libexec/mios/sec/greenboot_gate\\.py$",
     "usr/libexec/mios/sec/uki_enroll\\.py$",
-    "usr/libexec/mios/win/driver_slipstream\\.py$",
-    "usr/libexec/mios/win/unattend_gen\\.py$",
     "usr/libexec/mios/win/xbox/answer\\.py$",
     "usr/libexec/mios/a2a/attestation\\.py$",
     "usr/libexec/mios/capability\\-audit\\.sh$",
@@ -6722,7 +6719,6 @@ oversize = [
 "usr/lib/mios/mios_worker_launch.py" = 3035
 "usr/libexec/mios/audio/wakeword.py" = 862
 "usr/libexec/mios/mios-blade-enroll" = 821
-"usr/libexec/mios/mios-computer-use" = 1864
 "usr/libexec/mios/mios-daemon" = 2991
 "usr/libexec/mios/mios-dotfiles-render" = 1412
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
@@ -6741,11 +6737,6 @@ oversize = [
 "usr/libexec/mios/mios-workspace-dispatch" = 1050
 "usr/libexec/mios/test_mios_tailscale_sync.py" = 2305
 "usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
-"usr/libexec/mios/win/unattend_validate.py" = 935
-"usr/libexec/mios/win/xbox/answer.py" = 1589
-"usr/libexec/mios/win/xbox/conform.py" = 1424
-"usr/libexec/mios/win/xbox/render_spec.py" = 1843
-"usr/libexec/mios/win/xbox/resolve_latest.py" = 1159
 
 
 # ----------------------------------------------------------------------------
@@ -30695,7 +30686,6 @@ scope = [
   "tools/lib/generate-sbom.py",
   "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
-  "usr/libexec/mios/win/xbox/capture.py",
 ]
 crates = [
   "generate-names-registry", "mios-render-quadlets", "mios-unit-gen",
@@ -40526,14 +40516,9 @@ files = [
   "usr/libexec/mios/virt/vfio_bind.py",
   "usr/libexec/mios/virt/virtiofs_mount.py",
   "usr/libexec/mios/virt/vtpm_provision.py",
-  "usr/libexec/mios/win/driver_slipstream.py",
-  "usr/libexec/mios/win/ps_policy_config.py",
-  "usr/libexec/mios/win/unattend_gen.py",
-  "usr/libexec/mios/win/unattend_validate.py",
   "usr/libexec/mios/win/wt_profile_inject.py",
   "usr/libexec/mios/win/xbox/answer.py",
   "usr/libexec/mios/win/xbox/build.py",
-  "usr/libexec/mios/win/xbox/capture.py",
   "usr/libexec/mios/win/xbox/conform.py",
   "usr/libexec/mios/win/xbox/fetch.py",
   "usr/libexec/mios/win/xbox/owner_password.py",
