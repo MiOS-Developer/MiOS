@@ -544,6 +544,71 @@ class TestFibonacciWorkerSlots(unittest.TestCase):
         self.tmux("respawn-pane", "-k", "-t", row["paneId"], "sleep 3600")
         self.assertEqual(server.slots(), [])
 
+    def test_1j_a_parked_fleet_worker_needs_its_own_storage_and_receipt(self):
+        """A fleet worker outside the head's window is listed only from this head's storage and with a live receipt."""
+        head, _, session = self._desktop("adv-parked")
+        window = self.tmux("display-message", "-p", "-t", head, "#{window_id}")
+        ui = {"socket": str(self.socket), "pane": head, "window": window, "session": session}
+        self.tmux("set-option", "-p", "-t", head, "@mios-agent-role", "head")
+        context = workspace_call("launch-context", ui)
+        server = self._head_server(head)
+        launch, storage = "a" * 64, "mios-workspace-" + head.lstrip("%")
+        # The storage session may already hold the workspace's own parked windows.
+        command = "sh -c 'sleep 3600 & wait'"
+        if subprocess.run(["tmux", "-S", str(self.socket), "has-session", "-t", f"={storage}"],
+                          capture_output=True, timeout=5).returncode:
+            pane = self.tmux("new-session", "-d", "-s", storage, "-P", "-F", "#{pane_id}", command)
+        else:
+            pane = self.tmux("new-window", "-d", "-t", f"={storage}:", "-P", "-F", "#{pane_id}", command)
+        marks = {"@mios-mcp-owner": launch, "@mios-worker-launch-id": launch, "@mios-workspace-worker": head,
+                 "@mios-workspace-slot": "3", "@mios-workspace-storage-for": head}
+        for option, value in marks.items():
+            self.tmux("set-option", "-p", "-t", pane, option, value)
+        pid = int(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
+        children = Path(f"/proc/{pid}/task/{pid}/children")
+        for _ in range(100):
+            if child := children.read_text().split():
+                break
+            time.sleep(0.05)
+        receipt = {
+            "launch_id": launch, "generation": context["generation"], "state": "cli_started", "pane": pane,
+            "head_pane": head, **{key: ui[key] for key in ("socket", "session", "window")}, "bootstrap_pid": pid,
+            "bootstrap_start": int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]),
+            "cli_pid": int(child[0]), "agent": "tool", "task_id": "task", "worker_id": "worker",
+        }
+        ledger = Path(server.folder.name) / "state/worker-launches"
+        ledger.mkdir(mode=0o700, exist_ok=True)
+        path = ledger / f"{launch}.json"
+
+        def record(**change):
+            path.write_text(json.dumps(receipt | change), encoding="utf-8")
+            path.chmod(0o600)
+
+        def listed():
+            return [(row["paneId"], row["slot"], row["parked"]) for row in server.slots()]
+
+        self.assertEqual(listed(), [])
+        record()
+        self.assertEqual(listed(), [(pane, 3, True)])
+        for change in ({"generation": "old"}, {"state": "exited"}, {"cli_pid": 1}):
+            with self.subTest(change=change):
+                record(**change)
+                self.assertEqual(listed(), [])
+        record()
+        for option in ("@mios-workspace-worker", "@mios-workspace-storage-for", "@mios-worker-launch-id"):
+            with self.subTest(option=option):
+                self.tmux("set-option", "-p", "-t", pane, option, "%999")
+                self.assertEqual(listed(), [])
+                self.tmux("set-option", "-p", "-t", pane, option, marks[option])
+                self.assertEqual(listed(), [(pane, 3, True)])
+        # A second pane in its window, then a session that is not this head's storage.
+        extra = self.tmux("split-window", "-d", "-t", pane, "-P", "-F", "#{pane_id}", "sleep 3600")
+        self.assertEqual(listed(), [])
+        self.tmux("kill-pane", "-t", extra)
+        self.assertEqual(listed(), [(pane, 3, True)])
+        self.tmux("rename-session", "-t", f"={storage}", "mios-workspace-999")
+        self.assertEqual(listed(), [])
+
     def test_1i_legacy_claim_and_release_of_a_reserved_slot(self):
         """A pre-reserved slot can still be claimed and released."""
         head, _, target_session = self._desktop("adv-legacy")
