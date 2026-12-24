@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5842,
-  "total_metadata_entries": 4438,
-  "total_hints": 4432,
-  "total_functions_indexed": 3609,
-  "total_related_links": 9907,
+  "total_files_scanned": 5869,
+  "total_metadata_entries": 4448,
+  "total_hints": 4442,
+  "total_functions_indexed": 3623,
+  "total_related_links": 9920,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5852,6 +5852,29 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/android.rs",
+      "hint": "`miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs, and the one thing it changes by itself is the memory limit of [android.adb].vm_app. Exit codes are the EXIT_* constants.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-launcher-daemon",
+        "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"
+      ],
+      "functions": [
+        "run",
+        "Config",
+        "Adb",
+        "parse_devices",
+        "parse_mdns",
+        "remote_quote",
+        "input_text_command",
+        "parse_ui",
+        "find_element"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/appmenu.rs",
       "hint": "miosd appmenu: follows Hyprland focus and exports the focused app's real menus (GTK org.gtk.Menus, dbusmenu AppMenu registrar) to $XDG_RUNTIME_DIR/mios/appmenu.json for the top-bar pills.",
       "related": [
@@ -9159,6 +9182,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-android-tv-browser.py",
+      "hint": "Static manifest/build boundary checks for the optional Google TV browser-only package.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-app-launch-health.py",
       "hint": "Two-sided compiled launcher checks with private document-portal buses/runtime dirs: mount recovery, concurrent coalescing, disabled recovery, sandbox errors, timeouts and invalid desktop IDs. Never restart the operator's portal.",
       "related": [
@@ -9280,6 +9312,15 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch76-remote-attestation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-audio-sharing.py",
+      "hint": "DualSense/BT capture sharing, Discord Flatpak mic path, and Hyprland portal PipeWire reconnect regressions.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/audio.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -17248,6 +17289,17 @@
         "usr/libexec/mios/win/unattend_validate.py",
         "tests/_mios_xbox_fixtures.py",
         "tests/test-mios-xbox-conform.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-xdg-filechooser-routing.py",
+      "hint": "Guard native portal FileChooser/AppChooser routing under Hyprland. The installed GNOME backend advertises these interfaces in gnome.portal but can fail to implement them without a GNOME session. GTK implements both; preserve the Hyprland capture and independent Secret routes.",
+      "related": [
+        "etc/xdg/xdg-desktop-portal/portals.conf"
       ],
       "functions": [],
       "doc": null,
@@ -32308,6 +32360,10 @@
         "parseRoute",
         "startPlace",
         "deviceFrameHref",
+        "deviceFrameAllow",
+        "nanokvmVideoMode",
+        "nanokvmStreamPath",
+        "nanokvmCaptureMode",
         "frameHref",
         "portalJoinHref"
       ],
@@ -32585,6 +32641,7 @@
         "unitRow",
         "hostRows",
         "pageOf",
+        "sharedServiceLabel",
         "appGroups",
         "laneRows",
         "unitRows",
@@ -36193,6 +36250,17 @@
       "hint": "A WSL guest is on the tailnet through its Windows host, so tailscaled does not start there.",
       "related": [
         "mios-tailscale-sync.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/ttyd_uds.service.d/10-mios-hidden-tab.conf",
+      "hint": "Keeps the phone's Terminal tab alive while the app is off screen. Android freezes a hidden tab, so it stops answering ttyd's pings; ttyd then closed it after some minutes, and the app shuts the whole VM down when its last tab closes. 43200 s is 12 hours. Takes effect only in a phone's Terminal VM, the one place this unit exists.",
+      "related": [
+        "src/mios-rs/miosd/src/android.rs"
       ],
       "functions": [],
       "doc": null,
@@ -41114,6 +41182,15 @@
       "functions": [
         "main"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-ide-native-preflight",
+      "hint": "Fail closed when a MiOS IDE base lacks SSOT native CLI assets; validate without signing in.",
+      "related": [],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -46524,6 +46601,30 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5-HiFi.conf",
+      "hint": "DualSense USB HiFi UCM. Internal mic is channel 0 of the 2-channel capture PCM; headset mic is the conflicting stereo path. PipeWire ACP opens hw once and shares it.",
+      "related": [
+        "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf",
+        "usr/share/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf",
+      "hint": "DualSense USB UCM card profile. Capture stays on the shared hardware PCM so PipeWire can serve simultaneous clients; never exclusive-lock the device.",
+      "related": [
+        "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5-HiFi.conf",
+        "usr/share/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/share/applications/hyprland-mimeapps.list",
@@ -56894,6 +56995,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/xdph/patches/pipewire-reconnect.patch",
+      "hint": "xdg-desktop-portal-hyprland 1.5.0 PipeWire reconnect. A stale Hyprland portal backend can still answer SelectSources, then Start fails because the PipeWire core stayed disconnected. Reconnect the core before creating a stream, keep the backend alive across a PipeWire hangup, and exit non-zero so systemd restarts a stale backend.",
+      "related": [
+        "tests/test-audio-sharing.py",
+        "usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/wayland-sessions/hyprland.desktop",
       "hint": "Generated MiOS desktop session; hardware profile is the only session difference.",
       "related": [
@@ -56936,6 +57049,18 @@
       "related": [
         "tools/native/mios-gen/src/nested_headless.rs",
         "usr/share/mios/mios.toml [desktop.nested.targets.headless]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf",
+      "hint": "DualSense USB and Bluetooth capture policy. Keep UCM, never exclusive-lock the ALSA device, and let PipeWire share one capture open across Discord, Steam and other clients.",
+      "related": [
+        "usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf",
+        "usr/libexec/mios/audio/wireplumber_manager.py"
       ],
       "functions": [],
       "doc": null,

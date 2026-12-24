@@ -6192,6 +6192,89 @@ src/mios-rs/miosd/Cargo.toml			1	12	7e6a801b2c0a	STAY	local-scoped		0				0
 src/mios-rs/miosd/Cargo.toml			1	21	90c01f782eef	STAY	local-scoped		0				0
 src/mios-rs/miosd/Cargo.toml			1	9	9e8713a07ce5	STAY	local-scoped		0				0
 src/mios-rs/miosd/Cargo.toml			1	7	ffc3113433ec	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	13	042f8dbcdeea	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	10	07dc2a5e15b8	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	9	08cc63c9b7da	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	12	09e40d78e8dd	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	14	0ff9a4314346	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	17	10ada9340584	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	10	13680f8c9b7b	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	13	140065ac8603	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	1600fa0a7434	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	14	18d53e3cfa84	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	8	266163b81b12	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	7	27b88e3daa0d	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	17	2cd48383a705	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	23	32eeae3ef156	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			3	47	3569d8183b7f	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	11	3ec9b9737872	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	17	3ed9cd67736d	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	1	41d42be249f1	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	14	481852b03a2b	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	12	4948aeee9280	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	29	49d0386b9588	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	3	49e5973f94c4	DROP	commented-out-code		0				0
+src/mios-rs/miosd/src/android.rs			1	16	543b475396ef	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	16	56efaae8b57c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	16	58aead54f15a	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	7	63f1e6a25f43	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	19	64be9f1dde73	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	16	657b99894765	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	15	65e398b5b931	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	8	68cab5be870f	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	17	73a026aa8dbc	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	14	76c25be01d57	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	15	77746a2fe71d	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	20	79141b1a3eab	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	7ac16a8c404c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	1	7bc5153522f5	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	6	7c669aa0f86e	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	9	7ed892064aca	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	29	80637f66f69c	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	13	81ac3e989da4	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	16	82354f0d69b2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	18	88633a0f8119	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	89500735d0c1	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	9	89fdff9f57d0	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	19	8e0d98f07c60	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	13	8e68a932433c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	912a0d99479e	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	6	91fedb5fb398	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	35	936af3c857a0	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	17	94472604d7f2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	35	9bf5238ffb24	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	4	a36242ca09ca	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	8	a4177e2a1e6c	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	9	a58899c1f9b1	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	a647877e2993	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	13	a711a2f7be46	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	12	b17df7d3b5a0	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	15	b2335af6046b	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	13	b3037ba3149b	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	2	b48e5374c226	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	7	b5e16ef1f053	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	12	b8e42cdeb56e	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	bc36270a0e5e	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	38	bf48ccbaba6f	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	9	c003385834e6	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			3	68	c572bdc64940	STAY	ai-header		0				0
+src/mios-rs/miosd/src/android.rs			1	1	c67a4ec4d31c	STAY	inline-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	20	ce64dc7da75a	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	34	d0b5c77c69c5	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			2	29	d0f001ccef0e	STAY	midsize-why		0				0
+src/mios-rs/miosd/src/android.rs			1	13	d2711b119b3f	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	16	d49cb8eda1f2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	11	d851fa060133	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	0	da523e8b106b	DROP	banner		0				0
+src/mios-rs/miosd/src/android.rs			1	13	dcf8bddc4eed	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	7	e19da1fa2b48	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	12	e34a60138f93	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	14	e4903982a2cd	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	13	eb0be5dff087	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	18	ecce2803c337	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	17	f4da1af31d03	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	14	f64b0c2e7ac8	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			1	19	f7bd64c1e61e	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/appmenu.rs			1	16	0023a46a1b33	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/appmenu.rs			2	21	02f0e209ab52	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/appmenu.rs			1	15	0c5ea587f438	STAY	local-scoped		0				0
@@ -7434,6 +7517,7 @@ src/mios-rs/miosd/src/main.rs			1	12	27918d1b44d7	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			3	29	2956d0042f37	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/main.rs			1	7	2a3e73188eb2	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	7	2a8f8f3412fe	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/main.rs			1	27	2abd5a2f455a	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/main.rs			1	8	2af69dbcedbd	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	17	2c0924ae2276	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/main.rs			1	8	2cc905c073c2	STAY	local-scoped		0				0
@@ -11664,6 +11748,8 @@ tests/test-android-portal-themes.py			1	5	68afb26c3cb4	STAY	local-scoped		0				0
 tests/test-android-portal-themes.py			1	7	d88a01f5b30a	STAY	local-scoped		0				0
 tests/test-android-terminal-themes.py			3	15	5198d9cebe5e	STAY	ai-header		0				0
 tests/test-android-terminal-themes.py			1	10	d5b284e03f83	STAY	local-scoped		0				0
+tests/test-android-tv-browser.py			1	5	5069589bd6fc	STAY	inline-scoped		0				0
+tests/test-android-tv-browser.py			2	14	9fe369b009ea	STAY	ai-header		0				0
 tests/test-app-launch-health.py			1	11	23da24a93e2a	STAY	local-scoped		0				0
 tests/test-app-launch-health.py			1	9	3412019678be	STAY	local-scoped		0				0
 tests/test-app-launch-health.py			2	25	46200733ea46	STAY	local-scoped		0				0
@@ -17972,7 +18058,9 @@ tests/test-ps-policy-config.py			1	9	67260ed17e42	STAY	local-scoped		0				0
 tests/test-ps-policy-config.py			3	19	e9ca0f6dffcc	STAY	ai-header		0				0
 tests/test-ps5-inventory.py			1	11	6af39d2a579b	STAY	local-scoped		0				0
 tests/test-ps5-inventory.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
+tests/test-ps5-kernel-modules.py			2	19	94241fb06cca	STAY	local-scoped		0				0
 tests/test-ps5-kernel-modules.py			2	20	d7400f55d159	STAY	ai-header		0				0
+tests/test-ps5-kernel-modules.py			1	10	e1c752bdf438	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	12	1d38cdc26c9b	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	9	84214213a605	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
@@ -23036,9 +23124,11 @@ tools/check-registrations.py			4	42	423fe169446d	STAY	ai-header		0				0
 tools/check-registrations.py			14	98	8cdee261c683	MIGRATE	narrative-rationale		0				0
 tools/check-registrations.py			1	11	db58017abf2d	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	02334118ba5d	STAY	local-scoped		0				0
+tools/check-release-readiness.py			2	21	11ac6d434d58	STAY	local-scoped		0				0
 tools/check-release-readiness.py			3	21	9ad83fe6e186	STAY	ai-header		0				0
 tools/check-release-readiness.py			2	17	9c4f09865b29	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	aaf1e691e95c	STAY	local-scoped		0				0
+tools/check-release-readiness.py			1	13	b37622c9bd33	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	cf858a628b2a	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	10	faae3aa6a046	STAY	local-scoped		0				0
 tools/check-rollout-preflight.py			3	36	0096cb4682a0	STAY	ai-header		0				0
@@ -26253,6 +26343,7 @@ tools/native/mios-gen/src/render.rs			1	5	0937411f6b8f	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	8	0a45e9322084	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			3	44	0a7cefefcb81	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	13	0bf7b4f4e292	STAY	local-scoped		0				0
+tools/native/mios-gen/src/render.rs			1	8	0e0f99771833	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	14	0efd205ae279	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			3	43	0f400a716aa4	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			2	22	0f988b058ee4	STAY	local-scoped		0				0
@@ -26290,6 +26381,7 @@ tools/native/mios-gen/src/render.rs			2	24	2c3bbe505bae	STAY	local-scoped		0				
 tools/native/mios-gen/src/render.rs			1	19	2c71862eade0	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	12	2dce8b72865b	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	10	2dd5da547a21	STAY	local-scoped		0				0
+tools/native/mios-gen/src/render.rs			1	13	2ea77937d26c	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	11	2f2f8e84689c	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	1	2f34fef12988	DROP	commented-out-code		0				0
 tools/native/mios-gen/src/render.rs			1	14	2f622da823fe	STAY	local-scoped		0				0
@@ -26297,6 +26389,7 @@ tools/native/mios-gen/src/render.rs			1	13	318bafa4aa39	STAY	local-scoped		0				
 tools/native/mios-gen/src/render.rs			2	30	31b3e680893b	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	2	3223c167f98c	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	29	3283298cf19e	STAY	midsize-why		0				0
+tools/native/mios-gen/src/render.rs			1	16	331fb396c332	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	12	334fa28b8594	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	4	343d73d1f2d5	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	3	3494fa4b30ee	STAY	inline-scoped		0				0
@@ -26315,6 +26408,7 @@ tools/native/mios-gen/src/render.rs			1	8	3ccf72e23356	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			5	53	3cfb4db6a44c	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	7	3e96aac9378d	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	10	40376f8614b2	STAY	local-scoped		0				0
+tools/native/mios-gen/src/render.rs			1	12	40688fa5098d	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	4	409070706567	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	2	40ba30c41982	STAY	inline-scoped		0				0
 tools/native/mios-gen/src/render.rs			1	2	40ba30c41982	STAY	inline-scoped		0				0
@@ -26493,6 +26587,7 @@ tools/native/mios-gen/src/render.rs			1	7	cef63b2ce075	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			3	35	cf8c50243e15	STAY	ai-header		0				0
 tools/native/mios-gen/src/render.rs			1	15	cf92e2287bd8	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	32	cfbe4737c898	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/src.md	mios-src:cfbe4737c898	32	0
+tools/native/mios-gen/src/render.rs			2	34	cfd96ec017ba	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			1	14	d0a2c762c6f1	STAY	local-scoped		0				0
 tools/native/mios-gen/src/render.rs			2	30	d0d151cc6b83	STAY	midsize-why		0				0
 tools/native/mios-gen/src/render.rs			2	32	d1ebcc686040	STAY	midsize-why		0				0
@@ -27338,6 +27433,7 @@ tools/native/mios-inputd/src/config.rs			2	35	de80f72dba06	STAY	midsize-why		0		
 tools/native/mios-inputd/src/config.rs			1	19	dffd68f4e7c1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	16	e017d3c7bd1c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			2	18	e02d4e850890	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/config.rs			1	16	e056da941960	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	16	e10bcf4c3e0e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	12	e27958ab03c0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/config.rs			1	2	e36a198d4fd8	STAY	local-scoped		0				0
@@ -27844,9 +27940,11 @@ tools/native/mios-inputd/src/osk.rs			1	10	fe92330a3368	STAY	local-scoped		0				
 tools/native/mios-inputd/src/router.rs			1	9	04a3180984e1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	17	066c1cc1698a	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	18	0671c4ae1daa	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			3	45	069aa1daa1c7	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			2	27	079225c28138	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	11	095a78ab841f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	17	0abcdd2509ea	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			2	33	0b2aae16a745	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	15	0ba1b78654ec	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	20	0ffe50f58916	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	31	10f6e43cec4a	STAY	midsize-why		0				0
@@ -27868,6 +27966,7 @@ tools/native/mios-inputd/src/router.rs			1	11	22fa043c1031	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	15	25c4760f72d9	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	35	26d529dc25bf	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	17	2713696a6d12	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	13	2723f8a87184	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	55	2757eb6173bd	MIGRATE	midsize-narrative		0				0
 tools/native/mios-inputd/src/router.rs			1	16	27d3a09ffed9	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	12	28450174d62b	STAY	local-scoped		0				0
@@ -27905,8 +28004,10 @@ tools/native/mios-inputd/src/router.rs			1	14	3b0d9cf733b5	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	10	3d5e2e2c28ec	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	11	3dae766ab4d4	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	11	3de5785e075a	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	13	3dfb3cf8b1e3	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	17	3ff35798f5ef	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	4015491afce2	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	7	407e4ea01eeb	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	16	41930567c3c0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	4	41a8578816d1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	53	426887ec6c8f	STAY	midsize-why		0				0
@@ -27938,6 +28039,8 @@ tools/native/mios-inputd/src/router.rs			1	13	5a43cdd7df92	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	25	5ab8e14b7b2e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	5cdd57a3bf7d	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	14	5cf91afed2fb	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	22	5e1053ef9868	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	19	5fec74a34f88	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			5	45	604713afecbb	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	10	61cc769a9a2c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	12	65e109550264	STAY	local-scoped		0				0
@@ -27956,7 +28059,6 @@ tools/native/mios-inputd/src/router.rs			1	13	6df6e4681d87	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	33	6edade5d3500	MIGRATE	fat-inline-narrative	note	0				0
 tools/native/mios-inputd/src/router.rs			2	20	6f865c0ab907	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	19	6f8ac90d18d0	STAY	local-scoped		0				0
-tools/native/mios-inputd/src/router.rs			1	8	704ba0352067	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	19	70efe8590fd9	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	18	721ddb4bab50	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	10	7296e50fa17c	STAY	local-scoped		0				0
@@ -27971,6 +28073,7 @@ tools/native/mios-inputd/src/router.rs			1	12	7bc069ad1403	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	34	7cb7a374eea6	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	17	807b71b8e998	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	28	841683fc4ad6	STAY	midsize-why		0				0
+tools/native/mios-inputd/src/router.rs			1	14	8659d94c4c0d	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	29	869231e27bda	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	10	86979fb39838	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	32	8702ef0a10ce	STAY	midsize-why		0				0
@@ -27989,6 +28092,7 @@ tools/native/mios-inputd/src/router.rs			1	16	8fe15fb1fdf9	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	17	920609861a39	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	22	9224ed6f7a40	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	31	92caea60d8e4	STAY	midsize-why		0				0
+tools/native/mios-inputd/src/router.rs			4	66	92d4780762bb	MIGRATE	narrative-history		0				0
 tools/native/mios-inputd/src/router.rs			1	14	92ec6a963ff7	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	19	93b713b484f0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			3	32	94c43c4c3ef4	STAY	midsize-why		0				0
@@ -27997,6 +28101,7 @@ tools/native/mios-inputd/src/router.rs			1	15	99368207a7f3	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	13	9e9ab4f69ada	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	a09eed912203	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	a0c05cc05073	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	19	a19ad9af22d0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	a32a4d1cbfeb	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	17	a3723c6b63c1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	a3ba7785d3a0	STAY	local-scoped		0				0
@@ -28029,6 +28134,7 @@ tools/native/mios-inputd/src/router.rs			1	21	be6b895da64b	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			1	15	bebe3382cc16	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	19	bf8ac9c7686c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	13	c0b3e65c0fef	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	9	c1ef8b30554e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	c385422bf90f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	22	c5601f2ddd32	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	19	c697be2c6365	STAY	local-scoped		0				0
@@ -28037,7 +28143,9 @@ tools/native/mios-inputd/src/router.rs			1	8	c7e2481f54e3	STAY	local-scoped		0		
 tools/native/mios-inputd/src/router.rs			1	14	c92c8d9bb6db	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	c9d04d4e82f0	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			2	31	ca2eb767d3f0	STAY	ai-header		0				0
+tools/native/mios-inputd/src/router.rs			1	10	cb60e9d8065f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	9	cde8e2ccbb14	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	7	ce434a230395	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	7	d073b8cc361e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	10	d08e0863f65f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	d11998b91771	STAY	local-scoped		0				0
@@ -28073,6 +28181,7 @@ tools/native/mios-inputd/src/router.rs			1	13	e419f9e86ebf	STAY	local-scoped		0	
 tools/native/mios-inputd/src/router.rs			2	28	e5b4c21198b4	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			2	30	e791e68cc8e0	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/router.rs			1	12	e83cf0fa92c1	STAY	local-scoped		0				0
+tools/native/mios-inputd/src/router.rs			1	19	e96ebd542cf1	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	15	ea3b335a1fdc	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	16	ea55d8f5b734	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/router.rs			1	10	ebb9524ae9bf	STAY	local-scoped		0				0
@@ -38250,11 +38359,13 @@ usr/lib/mios/agent-pipe/test_mios_tokenize.py			1	4	9eeef32d2bf0	STAY	inline-sco
 usr/lib/mios/agent-pipe/test_mios_tokenize.py			3	18	e98c2bc330ee	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_batch.py			3	12	a14b91234f49	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_batch.py			1	4	b15377cc4fb6	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	19	08277a23ff27	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	9	2c4c95b60767	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	12	42bf33f6118a	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	1	53f10dab7602	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	3	5ffb942b6c2b	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	1	71048e90620c	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	18	7892a2aaa4d0	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			1	6	7b2ad1b71fe0	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			3	61	7cb3e9dbd5ae	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_tool_catalogue.py			2	25	7cceac55df0c	STAY	local-scoped		0				0
@@ -40267,6 +40378,7 @@ usr/lib/systemd/system/systemd-suspend.service.d/nvidia-suspend-nofreeze.conf			
 usr/lib/systemd/system/systemd-timedated.service.d/10-remain-after-exit.conf			1	10	d986a79d11b0	STAY	ai-header		0				0
 usr/lib/systemd/system/systemd-udevd.service.d/syscall-architecture.conf			1	24	60c0bd143d14	STAY	ai-header		0				0
 usr/lib/systemd/system/tailscaled.service.d/10-mios.conf			2	20	42d9a408114b	STAY	ai-header		0				0
+usr/lib/systemd/system/ttyd_uds.service.d/10-mios-hidden-tab.conf			2	68	eabe1b572473	STAY	ai-header		0				0
 usr/lib/systemd/system/ublue-nvctk-cdi.service.d/10-mios.conf			1	31	88bc31b441ad	STAY	ai-header		0				0
 usr/lib/systemd/system/upower.service.d/10-mios-wsl2.conf			2	20	4083ac15f74b	STAY	local-scoped		0				0
 usr/lib/systemd/system/upower.service.d/10-mios-wsl2.conf			1	23	cfdacc65c271	STAY	ai-header		0				0
@@ -46781,6 +46893,7 @@ usr/libexec/mios/ps5/mios-ps5			3	33	085b7dd47fa7	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	6	0a959de690c2	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	13	14240272928f	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	33	16cb244a75e6	STAY	midsize-why		0				0
+usr/libexec/mios/ps5/mios-ps5			5	55	1753cde0d90c	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	11	1b04b013c107	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	32	1ff8e1deae65	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	14	21f0fb859c37	STAY	local-scoped		0				0
@@ -46805,6 +46918,7 @@ usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			3	32	4c537d10150a	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	4c7a4c408a66	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	10	50d80063c0ca	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	25	5357982b38b8	STAY	local-scoped		0				0
@@ -46823,6 +46937,7 @@ usr/libexec/mios/ps5/mios-ps5			2	19	68c6d8f44071	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	8	6a9bc47fcd23	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	6ab37b693c54	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	11	72af3ccf9156	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			1	6	7a5dbc7cda33	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	27	7b6fbb8954a6	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	1	84e314b034f3	DROP	commented-out-code		0				0
 usr/libexec/mios/ps5/mios-ps5			1	1	84e314b034f3	DROP	commented-out-code		0				0
@@ -46833,10 +46948,12 @@ usr/libexec/mios/ps5/mios-ps5			1	15	9c9b655192e9	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	14	a86ff8bb2183	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	4	a94135cc97e2	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	17	a9d0ac8dcfc9	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			2	23	a9d39da0cbd4	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	7	aced941359c3	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	13	af053cc221f6	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	9	af07fee59aa2	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			10	88	b3df199aa003	STAY	ai-header		0				0
+usr/libexec/mios/ps5/mios-ps5			1	7	b48078216ef5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	38	b79ca0284c4b	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			2	27	b9e6edcdb66c	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			3	30	bc8f9d96b2d3	STAY	midsize-why		0				0
@@ -46859,7 +46976,9 @@ usr/libexec/mios/ps5/mios-ps5			1	3	ea54906f6bf5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	ebdce499b54e	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	2	ed33f50d8cef	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	5	ee2a2a49186a	STAY	inline-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			2	25	f2ef7bb1307c	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	f5bc2cacb4ce	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			3	38	f7f7eba95b96	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			3	30	fb029d041d0e	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	11	fc1783bc2f49	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	2	fdcb3c4be86f	STAY	inline-scoped		0				0
@@ -49944,6 +50063,7 @@ usr/share/mios/mios.toml			1	7	0da08f570f52	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	0db0d9935f54	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	36	0db4db32fb50	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:0db4db32fb50	36	0
 usr/share/mios/mios.toml			1	9	0dcae53bb1fa	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	14	0dfd534e7254	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	0e0263aa5aeb	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	12	0e1c4a28b1b3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	7	0e25297622be	STAY	midsize-why		0				0
@@ -51391,6 +51511,7 @@ usr/share/mios/mios.toml			1	10	4cdef0c0e04c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	54	4ce088f67e79	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	7	4ce17ada6d51	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	4ceb38e97254	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			4	70	4cee164c4068	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	37	4cf5dd4694d9	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			5	58	4d0e6fbf35a5	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	36	4d1229fddb83	STAY	inline-scoped		0				0
@@ -51917,6 +52038,7 @@ usr/share/mios/mios.toml			15	147	626fd6b45de8	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	4	62766604966e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	627bb6f9e653	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	15	6284b1296c82	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			2	39	62a53c1d6c60	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	4	62b36aaa6a3b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	25	62b6066ff4a1	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	6	62bee0ad13e6	STAY	inline-scoped		0				0
@@ -52230,6 +52352,7 @@ usr/share/mios/mios.toml			1	3	6fdda2f79482	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	36	6fe0121bc45c	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	8	6fed12263126	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	35	6ff42d121614	STAY	midsize-why		0				0
+usr/share/mios/mios.toml			1	6	6fffcbb6f1b3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			11	131	702544e7ba33	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	21	702fa512d996	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	7041d3d17813	STAY	inline-scoped		0				0
@@ -52357,6 +52480,7 @@ usr/share/mios/mios.toml			1	3	72dc96dad5a6	DROP	banner		0				0
 usr/share/mios/mios.toml			1	20	72df84a8b938	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	9	72eb33c9fc9f	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	7	72eec03f7c06	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	13	7300ef26a440	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	73016d7cb8dd	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	7307c4be80d1	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			2	18	730dbf54a30b	STAY	local-scoped		0				0
@@ -52539,6 +52663,7 @@ usr/share/mios/mios.toml			2	18	7a92a14945b2	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	10	7a95d48af30b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			8	139	7aa219558666	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/mios.md	mios-src:7aa219558666	139	0
 usr/share/mios/mios.toml			1	16	7aa96cf162ae	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	6	7aadeee42d82	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	7abdc827bdb3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			2	23	7ac4dcc972f7	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	2	7ac718bfc8d2	STAY	local-scoped		0				0
@@ -52877,6 +53002,7 @@ usr/share/mios/mios.toml			5	58	89b746e75a14	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			4	31	89bdb011875d	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	7	89bfab49b7a5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			13	151	89c3b237782f	MIGRATE	narrative-rationale		0				0
+usr/share/mios/mios.toml			1	7	89d1d24af2af	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	89d7aa4d4466	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	89dc6b245205	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			8	106	89dd80da7073	MIGRATE	narrative-rationale		0				0
@@ -53054,6 +53180,7 @@ usr/share/mios/mios.toml			1	8	90cd6373efc7	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	90d843fda7b0	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	16	90d9f22e6bef	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			6	86	90ef26db9aed	MIGRATE	narrative-history		0				0
+usr/share/mios/mios.toml			1	6	90f59f7c375f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	9104498fdfa3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	91257271a188	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	912b93238ad6	STAY	local-scoped		0				0
@@ -53114,6 +53241,7 @@ usr/share/mios/mios.toml			1	1	931eb6a23222	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	24	933c7843952e	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			7	111	933eed5a160d	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	6	936145e6dc1a	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			1	17	937855471504	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	938ffc836170	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	18	9399f3340229	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			7	82	939cbfc76d21	MIGRATE	narrative-history		0				0
@@ -53416,6 +53544,7 @@ usr/share/mios/mios.toml			1	2	a09436ef5ebb	DROP	banner		0				0
 usr/share/mios/mios.toml			5	52	a09b190d373a	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	8	a0a3b21788af	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	a0a669daaa88	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	25	a0b777bedee5	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			6	51	a0b7821c19f4	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	9	a0b8cac6aa41	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	a0bac011ccc4	STAY	inline-scoped		0				0
@@ -54304,6 +54433,7 @@ usr/share/mios/mios.toml			1	40	c67641bbcbf4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	25	c68013ff4fb8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	48	c6854119aecd	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	c69c06c32367	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	69	c69dd4febe68	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	15	c6a4e6a57680	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	3	c6afa9f215dc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	3	c6afa9f215dc	STAY	inline-scoped		0				0
@@ -54411,6 +54541,7 @@ usr/share/mios/mios.toml			1	6	cac6953bc3ec	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	cad82c48c411	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	caeb5d76c0e3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	18	caefedcb6238	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	19	caf3d2864841	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	39	cafffd08d54e	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	21	cb0521f495dc	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	35	cb1665db72d7	STAY	midsize-why		0				0
@@ -54950,6 +55081,7 @@ usr/share/mios/mios.toml			3	29	e2f4d814b3b9	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	6	e301d5b9eaa2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	30	e3148062d379	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	26	e31558a36648	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	19	e31dc6f63f18	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	35	e31e8ba2f513	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	24	e328ad079c2a	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	e32fd6e4e14d	STAY	inline-scoped		0				0
