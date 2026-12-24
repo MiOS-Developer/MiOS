@@ -433,6 +433,7 @@ async fn containers_are_found_by_port_and_name() {
     let list = json!([
         {"Names": ["owui", "alias"], "State": "Running", "Image": "img", "Ports": [{"host_port": 3030}, {"host_port": 0}]},
         {"Id": "0123456789abcdef", "Names": null, "Ports": [{"host_port": 81}, "x"]},
+        {"Names": ["lost"], "State": null, "Ports": [{"host_port": 82}]},
     ]);
     std::fs::write(file.path(), list.to_string()).unwrap();
     let app = App::for_test(
@@ -442,14 +443,20 @@ async fn containers_are_found_by_port_and_name() {
     let found = podman_ps(&app).await;
     let owui = json!({"container": "owui", "state": "running", "image": "img"});
     let bare = json!({"container": "0123456789ab", "state": "", "image": ""});
+    let lost = json!({"container": "lost", "state": "none", "image": ""});
     assert_eq!(
         found,
-        json!({"port": {"3030": owui, "81": bare}, "name": {"owui": owui, "alias": owui}})
+        json!({"port": {"3030": owui, "81": bare, "82": lost}, "name": {"owui": owui, "alias": owui, "lost": lost}})
     );
     let of = |svc: Value| container_of(&found, &svc);
     assert_eq!(of(json!({"port": 3030, "container_name": ""})), owui);
     assert_eq!(of(json!({"port": 1, "container_name": "alias"})), owui);
     assert_eq!(of(json!({"port": 1, "container_name": ""})), json!({}));
+    // Only a list that says nothing at all is an answer by itself; for the others podman is asked.
+    assert_eq!(container_list(b""), Some(json!([])));
+    assert_eq!(container_list(b"\xef\xbb\xbf[5]"), Some(json!([5])));
+    assert_eq!(container_list(b"null"), None);
+    assert_eq!(container_list(b" "), None);
 }
 
 #[tokio::test]
@@ -570,7 +577,9 @@ async fn the_dashboard_shows_what_answers() {
     let service = Router::new()
         .route(
             "/v1/models",
-            get(|| async { r#"{"data":[{"id":"m1"},{"id":""},7,{"id":"m2"}]}"# }),
+            get(|| async {
+                "\u{feff}{\"data\":[{\"id\":\"m1\"},{\"id\":\"\"},7,{\"id\":\"m2\"}]}"
+            }),
         )
         .fallback(|| async { StatusCode::BAD_GATEWAY });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

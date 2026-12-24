@@ -118,7 +118,7 @@ fn regex(pattern: &str) -> Regex {
 }
 
 /// `text.splitlines()`
-pub(super) fn splitlines(mut text: &str) -> Vec<&str> {
+pub(crate) fn splitlines(mut text: &str) -> Vec<&str> {
     let breaks =
         |c| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
     let mut lines = Vec::new();

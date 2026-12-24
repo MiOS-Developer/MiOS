@@ -10,7 +10,10 @@ fn the_tailnet_keeps_only_plain_names() {
         "Peer": {"k1": {"HostName": "b550", "Tags": null, "Online": false, "TailscaleIPs": ["fd7a::3"]},
                  "k2": {"HostName": "bad name;rm", "OS": "linux"}},
     });
-    let tailnet = parse_tailnet(raw.to_string().as_bytes()).unwrap();
+    // One name that is no UTF-8 costs that node, not the list.
+    let raw = raw.to_string().replace("bad name", "bad\u{1}").into_bytes();
+    let raw = Vec::from_iter(raw.into_iter().map(|b| if b == 1 { 0xe9 } else { b }));
+    let tailnet = parse_tailnet(&raw).unwrap();
     assert_eq!(
         tailnet,
         json!({"suffix": "tail1234.ts.net",
@@ -33,7 +36,7 @@ fn a_skipped_unit_says_which_condition_failed() {
     .unwrap();
     let show = |since: &str, file: &Path| {
         let raw = format!(
-            "Id=a.service\nLoadState=loaded\nDescription=A = b\n\nId=c.service\nConditionResult=no\n\
+            "Id=a.service\nLoadState=loaded\nDescription=A = b\u{2028}more\n\nId=c.service\nConditionResult=no\n\
              ConditionTimestampMonotonic={since}\nFragmentPath={}\n",
             file.display()
         );
@@ -74,7 +77,7 @@ fn interfaces_containers_and_accounts_are_whitelisted() {
          "addr_info": [{"local": "192.0.2.4", "scope": "global"}, {"local": "fe80::1", "scope": "link"}],
          "stats64": {"rx": {"bytes": 7}}}]);
     assert_eq!(
-        parse_interfaces(raw.to_string().as_bytes()).unwrap(),
+        parse_interfaces(format!("\u{feff}{raw}").as_bytes()).unwrap(),
         [
             json!({"name": "eth-none", "state": "up", "speed_mbps": null, "addresses": ["192.0.2.4"], "rx": 7, "tx": 0})
         ]
@@ -265,8 +268,13 @@ async fn a_silent_listener_costs_one_time_limit() {
 /// The whole round on this machine: whatever is installed here, every part of the answer is there.
 #[tokio::test]
 async fn a_machine_without_the_mesh_still_gives_every_part() {
+    let served = Router::new().route("/v1/models", get(|| async { "{}" }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, served).await });
     let app = App::for_test("[network]\nloopback = \"127.0.0.1\"", &[]);
-    let ssot = json!({"ports": {"lane": 1}, "home": {"lanes": ["lane", "gone"]}});
+    let ssot = json!({"ports": {"lane": 1, "both": port}, "home": {"lanes": ["lane", "gone", "both"]},
+        "serve": {"routes": {"b": {"proto": "https", "upstream": "both"}}}});
     let got = collect(&app, &crate::kernel::config::merged(&app), &ssot, 5.0).await;
     let keys: Vec<_> = got
         .as_object()
@@ -294,6 +302,8 @@ async fn a_machine_without_the_mesh_still_gives_every_part() {
     );
     assert!(got["host"]["kernel"].is_string());
     assert_eq!(got["lanes"]["lane"]["ok"], false);
+    assert_eq!(got["lanes"]["both"]["status"], 404);
+    assert_eq!(got["lanes"]["both"], got["apps"]["both"]);
     assert_eq!(got["sessions"]["state"], "unavailable");
 }
 

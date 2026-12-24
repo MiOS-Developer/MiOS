@@ -52,7 +52,7 @@ use crate::{
     http,
     kernel::config::{self, env_set, env_str, Config, TierDirs},
     observability::session_events::sanitize_tool_text,
-    py,
+    portal_status, py,
     server::run::is_websocket,
 };
 
@@ -705,6 +705,14 @@ async fn output(argv: &[&str], errors: bool, limit: Duration) -> Option<Vec<u8>>
     Some(bytes)
 }
 
+/// What podman or the kept list says: nothing at all is no containers, `null` or no JSON is no answer.
+fn container_list(said: &[u8]) -> Option<Value> {
+    if said.is_empty() {
+        return Some(json!([]));
+    }
+    portal_status::parse(said).filter(|list| !list.is_null())
+}
+
 /// `{"port": {"<host port>": info}, "name": {name: info}}`, info being `{container, state, image}`.
 pub fn podman_ps(app: &Arc<App>) -> BoxFuture<'_, Value> {
     Box::pin(async move {
@@ -714,15 +722,14 @@ pub fn podman_ps(app: &Arc<App>) -> BoxFuture<'_, Value> {
             "MIOS_PODMAN_PS_SNAPSHOT",
             "/var/lib/mios/podman-ps.json",
         );
-        let list = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes).ok();
-        let kept = tokio::fs::read(snapshot).await.ok().and_then(list);
+        let kept = tokio::fs::read(snapshot).await.ok();
+        let kept = kept.as_deref().and_then(container_list);
         let containers = match kept {
             Some(kept) => Some(kept),
             None => {
                 let argv = ["podman", "ps", "-a", "--format", "json"];
-                output(&argv, false, Duration::from_secs(4))
-                    .await
-                    .and_then(list)
+                let said = output(&argv, false, Duration::from_secs(4)).await;
+                said.as_deref().and_then(container_list)
             }
         };
         by_port_and_name(&containers.unwrap_or_default())
@@ -737,7 +744,7 @@ fn by_port_and_name(containers: &Value) -> Value {
             || py::head(&py::str_or_empty(&container["Id"]), 12).to_owned(),
             py::str,
         );
-        let info = json!({"container": first, "state": py::str_or_empty(&container["State"]).to_lowercase(),
+        let info = json!({"container": first, "state": container.get("State").map_or_else(String::new, py::str).to_lowercase(),
                           "image": container.get("Image").cloned().unwrap_or_else(|| "".into())});
         for name in rows("Names") {
             by_name.insert(py::str(name), info.clone());
@@ -871,7 +878,7 @@ async fn swarm_probe(app: &Arc<App>, name: &str, cfg: &Value) -> Value {
     let found = found.filter(|(status, _)| *status < 500);
     let listed = found
         .as_ref()
-        .and_then(|(_, body)| serde_json::from_slice::<Value>(body).ok())
+        .and_then(|(_, body)| portal_status::parse(body))
         .unwrap_or_default();
     let live: Vec<String> = listed["data"]
         .as_array()

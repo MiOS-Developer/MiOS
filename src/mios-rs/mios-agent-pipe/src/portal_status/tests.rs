@@ -145,7 +145,7 @@ fn each(rows: &Value, keys: &[&str]) -> Value {
 #[test]
 fn a_planted_tree_reads_as_in_python() {
     let tree = Tree::new();
-    tree.program("systemctl", "echo active; echo odd; exit 3");
+    tree.program("systemctl", r"printf 'active\rodd\r\n'; exit 3");
     tree.program(
         "mios-task",
         r#"case "$1" in next) echo '[{"id":"task_9","number":9,"priority":"P0"},4]';; *) echo '{"overrides":3}'; exit 1;; esac"#,
@@ -159,7 +159,7 @@ fn a_planted_tree_reads_as_in_python() {
     ];
     let ledger: String = ledger.iter().map(|row| format!("{row}\n\n")).collect();
     tree.put("repo/tasks.jsonl", &ledger);
-    tree.put("repo/.devloop/GOALS-x.md", "# X goal\n\n| ID | Condition |\n|--|--|\n| SC-1 | **First.** a \\| b | e |\n| SC-2 | |\n| SC-3 | c |\n");
+    tree.put("repo/.devloop/GOALS-x.md", "intro\r# X goal\n\n| ID | Condition |\n|--|--|\n| SC-1 | **First.** a \\| b | e |\u{2028}| SC-2 | |\n| SC-\u{663} | c |\n");
     tree.put("repo/.devloop/goal_state.json", &json!({"objective": "Ship", "criteria": [
         {"id": "1", "passed": false, "details": null}, {"id": "2", "passed": true, "details": "ok"}, 5], "non_goals": ["n", 5]}).to_string());
     let body = tree.body();
@@ -225,7 +225,7 @@ fn a_planted_tree_reads_as_in_python() {
     assert_eq!(
         body["goals"],
         json!([{"path": ".devloop/GOALS-x.md", "title": "X goal", "conditions": [
-            {"id": "SC-1", "condition": "First. a | b"}, {"id": "SC-3", "condition": "c"}]}])
+            {"id": "SC-1", "condition": "First. a | b"}, {"id": "SC-\u{663}", "condition": "c"}]}])
     );
     let tasks = &body["tasks"];
     assert_eq!(
@@ -362,6 +362,8 @@ fn an_untrusted_publisher_invents_no_peers() {
 fn missing_sources_and_settings_degrade() {
     let mut tree = Tree::new();
     tree.program("systemctl", "echo active");
+    // The tool's answer is text already, where a byte order mark is an error.
+    tree.program("mios-task", r#"printf '\357\273\277{"overrides":3}'"#);
     tree.put("repo/tasks.jsonl", "bad\n");
     let body = tree.body();
     assert_eq!(source(&body, "services"), ("unavailable", D_NO_SYSTEMCTL));
