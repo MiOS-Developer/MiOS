@@ -1171,6 +1171,8 @@ mod tests {
   <cpu mode='host-passthrough'><topology sockets='1' cores='4' threads='2'/></cpu>
   <devices>
     <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/base/disk.qcow2'/><target dev='vda' bus='virtio'/></disk>
+    <disk type='file' device='cdrom'><source file='/base/virtio.iso'/><target dev='sdc' bus='sata'/></disk>
+    <channel type='spicevmc'><target type='virtio' name='com.redhat.spice.0'/></channel>
     <controller type='sata' index='0'/><controller type='virtio-serial' index='0'/>
     <interface type='network'><source network='default'/><model type='e1000e'/><address type='pci' bus='0x02'/></interface>
     <graphics type='spice'/><sound model='ich9'/><audio id='1' type='spice'/>
@@ -1245,6 +1247,11 @@ mod tests {
         state: RefCell<Option<&'static str>>,
         memory: f64,
         stubborn: bool,
+        /// The state of the target and the base domain.
+        others: [&'static str; 2],
+        /// Whether virsh may not read the files written here.
+        denied: bool,
+        armed: bool,
         log: Rc<RefCell<Vec<String>>>,
         faults: Rc<RefCell<Vec<Error>>>,
         slept: RefCell<Vec<u64>>,
@@ -1257,6 +1264,9 @@ mod tests {
                 state: RefCell::new(None),
                 memory: 64.0,
                 stubborn: false,
+                others: ["shut off"; 2],
+                denied: false,
+                armed: false,
                 log: Rc::default(),
                 faults: Rc::default(),
                 slept: RefCell::default(),
@@ -1310,12 +1320,19 @@ mod tests {
                     Some(state) => return (0, format!("{state}\n")),
                     None => return (1, "error: no domain".into()),
                 },
-                [_, _, _, "domstate", _] => return (0, "shut off\n".into()),
+                [_, _, _, "domstate", other] => {
+                    let state = self.others[usize::from(*other == "base")];
+                    return (0, format!("{state}\n"));
+                }
                 [_, _, _, "domifaddr", .., "lease"] => String::new(),
                 [_, _, _, "domifaddr", ..] => " vnet0 52:54:00 ipv4 127.0.0.1/24\n".into(),
                 [_, _, _, "dumpxml", ..] => self.base.clone(),
                 [_, _, "test:///default", _, probe] => {
                     assert!(fs::read_to_string(probe).unwrap().contains("type='test'"));
+                    assert!(probe.contains("/worker/.virsh-probe."), "{probe}");
+                    if self.denied {
+                        return (1, format!("error: open '{probe}': Permission denied"));
+                    }
                     String::new()
                 }
                 [_, _, _, verb @ ("define" | "start" | "shutdown" | "destroy" | "undefine"), ..] => {
@@ -1352,7 +1369,7 @@ mod tests {
             Ok(self.memory)
         }
         fn watchdog_inactive(&self) -> Result<bool> {
-            Ok(true)
+            Ok(!self.armed)
         }
         fn qemu_access(&self, _: &WorkerConfig, _: bool) -> Result<()> {
             Ok(())
@@ -1405,7 +1422,8 @@ mod tests {
         define(&cfg, &host).unwrap();
         assert_eq!(fs::read(cfg.nvram()).unwrap(), b"vars");
         start(&cfg, &host).unwrap();
-        assert!(drop_overlay(&cfg, &host).is_err() && cfg.overlay().exists());
+        let kept = drop_overlay(&cfg, &host).unwrap_err().0;
+        assert!(kept.contains("only after the worker stopped") && cfg.overlay().exists());
         let guest = wait_winrm(&cfg, &host).unwrap();
         assert_eq!(quiesce(&*guest, &host).unwrap(), "ok");
         for name in ["../x.ps1", "a b.ps1", "x.cmd", "x.ps1; rm"] {
@@ -1464,6 +1482,49 @@ mod tests {
         let cfg = config(dir.path());
         let mut host = Fake::new(BASE);
         preflight(&cfg, &host).unwrap();
+        let refused = |host: Fake| {
+            let error = preflight(&cfg, &host).unwrap_err().0;
+            // The probe file is gone, and no domain was defined or started.
+            assert_eq!(fs::read_dir(&cfg.work_dir).unwrap().count(), 0);
+            let asked = ["virsh define", "virsh start"];
+            let log = host.log.borrow().join("\n");
+            assert!(!asked.iter().any(|verb| log.contains(verb)), "{log}");
+            error
+        };
+        let fake = || Fake::new(BASE);
+        for (host, why) in [
+            (
+                Fake {
+                    others: ["running", "shut off"],
+                    ..fake()
+                },
+                "target is running",
+            ),
+            (
+                Fake {
+                    others: ["shut off", "paused"],
+                    ..fake()
+                },
+                "base is paused",
+            ),
+            (
+                Fake {
+                    armed: true,
+                    ..fake()
+                },
+                "watchdog is armed",
+            ),
+        ] {
+            let error = refused(host);
+            assert!(error.contains(why), "{error}");
+        }
+        let error = refused(Fake {
+            denied: true,
+            ..fake()
+        });
+        for part in ["virsh cannot read", "Permission denied", "initrc_t"] {
+            assert!(error.contains(part), "{error}");
+        }
         host.memory = 3.0;
         assert_eq!(
             preflight(&cfg, &host).unwrap_err().0,

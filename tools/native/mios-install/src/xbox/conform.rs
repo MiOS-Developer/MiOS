@@ -2123,4 +2123,99 @@ net user Administrator /active:no
             assert!(found.contains(&id), "{id}: {found:?}");
         }
     }
+
+    #[test]
+    fn a_changed_live_payload_is_named() {
+        const LEGACY: &str = "Windows/Setup/Scripts/legacy.cmd";
+        const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion";
+        if !have(&["pwsh"]) {
+            return;
+        }
+        let case = Case::live_payload();
+        let drivers = Path::new(case.inputs["drivers_dir"].text());
+        let add = |key: &str, name: &str, value: i32| {
+            format!("reg add \"{KEY}\\{key}\" /v {name} /t REG_DWORD /d {value} /f\n")
+        };
+        let answer = fs::read_to_string(case.good.join("autounattend.xml")).unwrap();
+        let swap = |from: &str, to: &str| {
+            assert!(answer.contains(from), "{from}");
+            Some(answer.replace(from, to))
+        };
+        let users = &case.doc["users"];
+        let name = |role: &str| format!("<Username>{}</Username>", users[role]["name"]);
+        for (path, text, found) in [
+            (
+                LEGACY,
+                Some(add(r"Explorer\Advanced", "TaskbarAl", 0)),
+                &["deny.TaskbarAl=0"][..],
+            ),
+            (
+                LEGACY,
+                Some(
+                    add("Search", "SearchboxTaskbarMode", 1)
+                        + &add("Start", "Start_ShowDownloads", 1),
+                ),
+                &["deny.SearchboxTaskbarMode=1", "deny.Start_ShowDownloads=1"],
+            ),
+            (
+                "autounattend.xml",
+                swap(&name("desktop"), &name("service_account")),
+                &["users.autologon-service-account"],
+            ),
+            (
+                "autounattend.xml",
+                swap("<LogonCount>9999999<", "<LogonCount>1<"),
+                &["users.autologon-persistent"],
+            ),
+            (
+                "Program Files/MiOS/windows/mios-gpu-driver.ps1",
+                None,
+                &["missing:gpu.script"],
+            ),
+            (
+                "Program Files/MiOS/miosd.exe",
+                None,
+                &["missing:components.miosd"],
+            ),
+            (
+                "Program Files/MiOS/installers/qemu-ga-x86_64.msi",
+                None,
+                &["missing:guest_tools.qemu_ga"],
+            ),
+        ] {
+            let payload = case.copy();
+            match text {
+                Some(text) => drop(put(&payload, path, text)),
+                None => fs::remove_file(payload.join(path)).unwrap(),
+            }
+            let (_, seen) = case.rendered(&[&payload, drivers]);
+            for id in found {
+                assert!(
+                    ids(&seen).contains(id),
+                    "{path}: {id} not in {:?}",
+                    ids(&seen)
+                );
+            }
+        }
+        // An answer file of the retired pipeline on its own.
+        let old = case.scratch();
+        let command = add(r"Explorer\Advanced", "TaskbarAl", 0);
+        let text = format!(
+            "<unattend xmlns=\"urn:schemas-microsoft-com:unattend\"><settings pass=\"oobeSystem\">\
+             <component name=\"Microsoft-Windows-Shell-Setup\"><AutoLogon><Enabled>true</Enabled><LogonCount>1</LogonCount>\
+             <Username>mios-sudo</Username><Password><Value>x-not-ssot</Value><PlainText>true</PlainText></Password></AutoLogon>\
+             <FirstLogonCommands><SynchronousCommand><CommandLine>cmd /c {}</CommandLine></SynchronousCommand>\
+             </FirstLogonCommands></component></settings></unattend>",
+            command.trim()
+        );
+        put(&old, "autounattend.xml", text);
+        let (_, seen) = case.rendered(&[&old, drivers]);
+        for id in [
+            "deny.TaskbarAl=0",
+            "users.autologon",
+            "users.autologon-service-account",
+        ] {
+            assert!(ids(&seen).contains(&id), "{id} not in {:?}", ids(&seen));
+        }
+    }
 }

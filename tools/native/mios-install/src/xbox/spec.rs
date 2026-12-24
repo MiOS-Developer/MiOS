@@ -1154,6 +1154,66 @@ mod tests {
     }
 
     #[test]
+    fn a_standard_desktop_user_signs_in_and_never_an_administrator() {
+        let (merged, doc) = testing::live();
+        let users = &doc["users"];
+        let desktop = &users["desktop"];
+        assert_eq!(desktop["name"].text(), "mios-fixture");
+        assert_eq!(desktop["logon_count"], Value::Int(9_999_999));
+        for flag in ["autologon", "autologon_persistent", "one_off"] {
+            assert_eq!(desktop[flag], Value::Bool(true), "{flag}");
+        }
+        assert!(["Users", "Administrators"].contains(&desktop["groups"].rows()[0].text()));
+        assert_eq!(users["admin"]["groups"].rows()[0].text(), "Administrators");
+        let service = users["service_account"]["name"].text();
+        assert_ne!(service.to_lowercase(), "mios-fixture");
+        let builtin = &users["builtin_administrator"];
+        assert_eq!(builtin["disable_at"].text(), "finalize");
+
+        // Its passwords are this build's own: no layer supplies one, and the next build has others.
+        let mut bare = merged;
+        let identity = testing::at_mut(&mut bare, "identity")
+            .as_dict_mut()
+            .unwrap();
+        for key in ["default_password", "admin_password"] {
+            identity.remove(key);
+        }
+        let again = [0; 2].map(|_| testing::render(&bare, None).unwrap());
+        for role in ["desktop", "builtin_administrator"] {
+            let [a, b] = [0, 1].map(|at| again[at]["users"][role]["password"].text());
+            assert!(!a.is_empty() && !b.is_empty() && a != b, "{role}");
+        }
+
+        // Once a layer supplies the password, a refusal never repeats it.
+        const NAMED: &str =
+            "[windows.xbox.users.desktop]\npassword_ref = 'identity.default_password'\n";
+        let named = |extra: &str| testing::merged(&format!("{NAMED}{extra}"));
+        let mut empty = named("");
+        testing::render(&empty, None).unwrap();
+        testing::set(&mut empty, "identity.default_password", "");
+        for (merged, why) in [
+            (
+                named("name_ref = 'autounattend.service.svc_user'"),
+                "resolves to the service account",
+            ),
+            (
+                named("autologon_persistent = false"),
+                "autologon_persistent",
+            ),
+            (
+                named("[autounattend]\nautologon_user = 'mios-sudo'"),
+                "identity/autounattend",
+            ),
+            (named("[identity]\nusername = 'Administrator'"), "RID 500"),
+            (empty, "identity.default_password"),
+        ] {
+            let error = testing::render(&merged, None).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+            assert!(!error.contains("Fixture-Only-Pw-7x!"));
+        }
+    }
+
+    #[test]
     fn the_command_line_takes_one_output_and_its_own_options() {
         let parse = |line: &str| {
             let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();

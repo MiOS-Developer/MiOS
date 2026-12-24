@@ -158,6 +158,10 @@ fn free_bytes(path: &Path) -> io::Result<u64> {
     Ok(st.f_bavail.saturating_mul(st.f_frsize))
 }
 
+fn holds(free_bytes: u64, gib: u64) -> bool {
+    u128::from(free_bytes) >= u128::from(gib) * u128::from(GIB)
+}
+
 /// The room on the filesystems of the two build roots. Only what exists is looked at: this must not create the roots.
 fn storage_capacity(build: &Value) -> Outcome<Value> {
     let required = build["exchange_disk_gib"].as_int();
@@ -188,7 +192,7 @@ fn storage_capacity(build: &Value) -> Outcome<Value> {
         let (path, ancestor) = (path.display().to_string(), ancestor.display().to_string());
         let row = match room {
             Ok((device, free)) => {
-                let enough = u128::from(free) >= u128::from(required) * u128::from(GIB);
+                let enough = holds(free, required);
                 if !enough {
                     blockers.push(format!(
                         "storage {key} {path}: {} GiB free on {ancestor} < {required} GiB required by windows.xbox.build.exchange_disk_gib",
@@ -1099,6 +1103,13 @@ struct Args<'a> {
     family: Option<&'a str>,
 }
 
+impl Args<'_> {
+    /// Whether the command goes on with an existing build.
+    fn resumes(&self) -> bool {
+        matches!(self.command, "service" | "gate")
+    }
+}
+
 fn parse(args: &[String]) -> Result<Args<'_>, String> {
     let mut out = Args::default();
     let mut rest = args.iter().map(String::as_str);
@@ -1134,31 +1145,38 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     Ok(out)
 }
 
-fn run(args: &Args, argv: &[String]) -> Outcome<i32> {
-    let (command, tree, layers) = (args.command, base::tree(), build_layers());
-    if command == "plan" {
-        let plan = plan(&layers, &tree, &ThisHost)?;
-        let _ = io::stdout().write_all(json_text(&plan).as_bytes());
-        let stuck = plan["problems"].truthy() || plan["blockers"].truthy();
-        return Ok(if stuck { 2 } else { 0 });
+/// 2 when the build could not run, else 0.
+fn plan_code(plan: &Value) -> i32 {
+    let stuck = plan["problems"].truthy() || plan["blockers"].truthy();
+    if stuck {
+        2
+    } else {
+        0
     }
-    if !is_root() {
+}
+
+fn allowed(args: &Args, root: bool) -> Outcome<()> {
+    let command = args.command;
+    if !root {
         return refuse("stage/service/gate/run write root-only build artefacts and drive libvirt: run with sudo");
     }
-    let resumes = matches!(command, "service" | "gate");
-    if resumes && args.build_dir.is_none() {
+    if args.resumes() && args.build_dir.is_none() {
         return refuse(format!("{command} needs --build-dir build-<ts>"));
     }
-    let merged = base::load_merged(Some(&layers))?;
-    admit(&merged, &layers, &tree)?;
-    let doc = render(&merged, &layers, &tree, &operator_home(), None)?;
+    Ok(())
+}
+
+/// Every check that needs no other program, before anything is started or written. Returns the rendered spec.
+fn admitted(args: &Args, merged: &Value, layers: &[PathBuf], tree: &Path) -> Outcome<Value> {
+    admit(merged, layers, tree)?;
+    let doc = render(merged, layers, tree, &operator_home(), None)?;
     let build = &doc["spec"]["build"];
     // Before the handoff below, which may create the lock file, and again inside the scope.
     require_storage(build)?;
     if let Some(dir) = args.build_dir {
         // A resumed build keeps the work root it recorded, wherever the defaults point by now.
         let mut build = build.clone();
-        if resumes {
+        if args.resumes() {
             let saved = read_json(&Path::new(dir).join("xbox-spec.json"));
             build = match saved.as_ref().map(|saved| saved.at("spec.build")) {
                 Ok(Some(build)) => build.clone(),
@@ -1176,20 +1194,41 @@ fn run(args: &Args, argv: &[String]) -> Outcome<i32> {
         }
         require_storage(&build)?;
     }
+    Ok(doc)
+}
+
+/// The build directory, made only once this host passed.
+fn begin(
+    args: &Args,
+    doc: &Value,
+    layers: Vec<PathBuf>,
+    tree: PathBuf,
+    merged: Value,
+    host: &dyn Host,
+) -> Outcome<Build> {
+    host_preflight(args.command, doc, host)?;
+    if let Some(dir) = args.build_dir {
+        return Build::open(Path::new(dir), layers, tree, merged);
+    }
+    let artifacts = doc["spec"]["build"]["artifact_root"].text();
+    Build::create(Path::new(artifacts), layers, tree, merged)
+}
+
+fn run(args: &Args, argv: &[String]) -> Outcome<i32> {
+    let (command, tree, layers) = (args.command, base::tree(), build_layers());
+    if command == "plan" {
+        let plan = plan(&layers, &tree, &ThisHost)?;
+        let _ = io::stdout().write_all(json_text(&plan).as_bytes());
+        return Ok(plan_code(&plan));
+    }
+    allowed(args, is_root())?;
+    let merged = base::load_merged(Some(&layers))?;
+    let doc = admitted(args, &merged, &layers, &tree)?;
     if env::var_os(SCOPED_ENV).is_none_or(|set| set != "1") {
-        let failed = scoped(argv, build)?.exec();
+        let failed = scoped(argv, &doc["spec"]["build"])?.exec();
         return refuse(format!("[preflight] cannot run flock: {failed}"));
     }
-    host_preflight(command, &doc, &ThisHost)?;
-    let b = match args.build_dir {
-        Some(dir) => Build::open(Path::new(dir), layers, tree, merged)?,
-        None => Build::create(
-            Path::new(build["artifact_root"].text()),
-            layers,
-            tree,
-            merged,
-        )?,
-    };
+    let b = begin(args, &doc, layers, tree, merged, &ThisHost)?;
     if command == "capture" {
         b.step("render", || stage_render(&b))?;
         b.step("capture", || {
@@ -1243,7 +1282,7 @@ mod tests {
     use crate::xbox::{
         identity::write_oem_logo_projection,
         resolve::{Call, Failure, Response},
-        testing::{declared, live, put, repo, set, LAYERS},
+        testing::{declared, have, live, put, put_hive, repo, set, LAYERS},
     };
     use std::{
         cell::{Cell, RefCell},
@@ -1262,6 +1301,9 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+    /// Below a filesystem that never has free room.
+    const FULL: &str = "/proc/none";
+
     /// A build in `dir` that rendered a spec with only what the stages under test read.
     fn small(dir: &Path) -> Build {
         let text = |name: &str| dir.join(name).display().to_string();
@@ -1315,8 +1357,28 @@ mod tests {
         );
         assert!(row["free_bytes"].as_int() > Some(GIB as i64) && row["sufficient"].truthy());
         require_storage(&build).unwrap();
-        assert!(!dir.path().join("w").exists());
+        assert_eq!(capacity["required_gib"], Value::Int(1));
+        assert!(!capacity["blockers"].truthy());
+        let row = &capacity["roots"]["artifact_root"];
+        assert_eq!(
+            row["existing_ancestor"].text(),
+            dir.path().to_str().unwrap()
+        );
+        assert!(!dir.path().join("w").exists() && !dir.path().join("a").exists());
 
+        // Each root counts on its own: a filesystem without room blocks that root alone.
+        for low in ["work_root", "artifact_root"] {
+            let mut build = build.clone();
+            set(&mut build, low, FULL);
+            let capacity = storage_capacity(&build).unwrap();
+            let [blocker] = capacity["blockers"].rows() else {
+                panic!("{}", capacity.repr())
+            };
+            assert!(blocker.text().starts_with(&format!("storage {low} {FULL}")));
+            assert!(blocker.text().contains("exchange_disk_gib"));
+            assert!(!capacity["roots"][low]["sufficient"].truthy());
+        }
+        assert!(holds(3 * GIB, 3) && !holds(3 * GIB - 1, 3));
         set(&mut build, "exchange_disk_gib", 1_i64 << 40);
         let refused = why(require_storage(&build));
         assert!(refused.starts_with("[preflight] storage work_root "));
@@ -1371,6 +1433,11 @@ mod tests {
         assert_eq!(mode(&b.guest_spec_path()), 0o644);
         let secret = "Fixture-Only-Pw-7x!";
         assert!(!json_text(&read_json(&b.guest_spec_path()).unwrap()).contains(secret));
+        let users = &read_json(&b.guest_spec_path()).unwrap()["users"];
+        assert!(users.truthy() && !json_text(users).contains("password"));
+        // A directory that is there, as in the same second, is not taken over.
+        let next = Build::create(&artifacts, layers.clone(), tree.clone(), merged.clone());
+        assert!(next.map_or(true, |next| next.root != b.root));
         let log = fs::read_to_string(b.path("build.log")).unwrap();
         assert!(log.contains("] stage render: start\n") && log.ends_with("] stage render: ok\n"));
 
@@ -1550,6 +1617,8 @@ mod tests {
             "[spec.coverage]\ngated = []\n",
         );
         put(&path("parity"), "more.toml", private_parity());
+        let full = "[windows.xbox.build]\nexchange_disk_gib = 1099511627776\n";
+        put(&path("full"), "more.toml", full);
         // `more` names the folder of the layers on top.
         let run = |command: &str, more: &str, tree: &Path| {
             let args = match command {
@@ -1586,6 +1655,12 @@ mod tests {
         assert_eq!(run("stage", "none", &tree).0, Some(9));
         assert_eq!(fs::read_to_string(&ran).unwrap(), "flock\n");
         fs::remove_file(&ran).unwrap();
+        let (code, said) = run("run", "full", &tree);
+        assert!(
+            code == Some(2) && said.contains("exchange_disk_gib"),
+            "{said}"
+        );
+        assert!(!ran.exists());
 
         outdate(&tree);
         let outside = own_tree(&path("outside"));
@@ -1636,9 +1711,11 @@ mod tests {
         capture: Option<(String, &'static str)>,
         state: RefCell<Option<&'static str>>,
         log: Rc<RefCell<Vec<String>>>,
+        /// How many times submitting the job fails with a fault that a retry clears.
+        faults: Rc<Cell<u32>>,
     }
 
-    struct Guest(&'static str, Rc<RefCell<Vec<String>>>);
+    struct Guest(&'static str, Rc<RefCell<Vec<String>>>, Rc<Cell<u32>>);
 
     impl PowerShell for Guest {
         fn run_ps(&self, script: &str) -> winrm::Result<Reply> {
@@ -1646,6 +1723,13 @@ mod tests {
             let mut log = self.1.borrow_mut();
             if script.contains("Register-ScheduledTask") {
                 log.push("submit".into());
+                assert!(script.contains("S-1-5-18"));
+                if let Some(left) = self.2.get().checked_sub(1) {
+                    self.2.set(left);
+                    let mut fault = winrm::Error::new(winrm::Kind::WsmanFault, "key deleted");
+                    fault.wsman_fault_code = Some(0x8007_03FA);
+                    return Err(fault);
+                }
             }
             if script.contains("shutdown.exe") {
                 log.push("reboot".into());
@@ -1726,7 +1810,11 @@ mod tests {
             _: &WorkerConfig,
             _: Ipv4Addr,
         ) -> Result<Box<dyn PowerShell>, WorkerError> {
-            Ok(Box::new(Guest(self.status, self.log.clone())))
+            Ok(Box::new(Guest(
+                self.status,
+                self.log.clone(),
+                self.faults.clone(),
+            )))
         }
     }
 
@@ -1734,6 +1822,7 @@ mod tests {
     fn drive(
         status: &'static str,
         interrupt: bool,
+        faults: u32,
     ) -> (std::thread::Result<Outcome<()>>, String, usize) {
         let dir = tempfile::tempdir().unwrap();
         let mut b = small(dir.path());
@@ -1754,6 +1843,7 @@ mod tests {
             capture: None,
             state: RefCell::default(),
             log: Rc::default(),
+            faults: Rc::new(Cell::new(faults)),
         };
         let done = catch_unwind(AssertUnwindSafe(|| stage_worker(&b, &job, &host)));
         assert!(!job.exists() && host.state.borrow().is_none());
@@ -1766,21 +1856,35 @@ mod tests {
     #[test]
     fn the_worker_is_always_copied_out_and_removed() {
         const ORDER: &str = "exchange,guestfish --rw overlay=false,dumpxml,overlay,define,start,submit,shutdown,guestfish --ro overlay=false,undefine";
-        let (done, log, left) = drive(r#"{"stage": "done", "status": "done"}"#, false);
+        let (done, log, left) = drive(r#"{"stage": "done", "status": "done"}"#, false, 0);
         done.ok().unwrap().unwrap();
         assert_eq!((log.as_str(), left), (ORDER, 0));
 
         let failed = r#"{"stage": "convert", "status": "failed", "error": "no space"}"#;
-        let (done, log, left) = drive(failed, false);
+        let (done, log, left) = drive(failed, false, 0);
         assert_eq!(
             why(done.ok().unwrap()),
             "worker job convert failed: no space"
         );
         assert_eq!((log.as_str(), left), (ORDER, 0));
 
-        let (done, log, left) = drive("{}", true);
+        let (done, log, left) = drive("{}", true, 0);
         assert!(done.unwrap_err().is::<Interrupt>());
         assert_eq!((log.as_str(), left), (ORDER, 0));
+
+        // One lost shell is retried; a worker that never recovers is named, and still removed.
+        let (done, log, left) = drive(r#"{"stage": "done", "status": "done"}"#, false, 1);
+        done.ok().unwrap().unwrap();
+        assert_eq!(
+            (log, left),
+            (ORDER.replace("submit", &["submit"; 2].join(",")), 0)
+        );
+        let (done, log, left) = drive("{}", false, 99);
+        assert!(why(done.ok().unwrap()).contains("0x800703fa, attempt 7/7"));
+        assert_eq!(
+            (log, left),
+            (ORDER.replace("submit", &["submit"; 7].join(",")), 0)
+        );
     }
 
     #[test]
@@ -1822,6 +1926,7 @@ mod tests {
                 capture: Some((record, "abc")),
                 state: RefCell::default(),
                 log: Rc::default(),
+                faults: Rc::default(),
             };
             let done = stage_capture(&b, Some("br_a"), &host);
             let family = stage_family(&b, "br_a");
@@ -1956,6 +2061,10 @@ mod tests {
             why(stage_family(&b, "br_a")),
             "[family] a/start2.bin (family br_a) is not captured yet (capture it on the worker: build.py capture); no fallback blob"
         );
+        assert_eq!(
+            why(stage_family(&b, "ge_unknown")),
+            "[family] image build family 'ge_unknown' has no [windows.xbox.start.layout_assets.ge_unknown] (capture it on the worker: build.py capture); no fallback blob"
+        );
         save(&b.tree.join("a/start2.bin"), "abc");
         let job = stage_job(&b, "BR_A").unwrap();
         assert!(job.join("fod/Ssh~31bf3856ad364e35~amd64~~.cab").is_file());
@@ -1998,7 +2107,8 @@ mod tests {
             r#"{"stage": "done", "status": "failed"}"#,
         ] {
             save(&out.join("status.json"), status);
-            assert!(why(stage_gate_image(&b, &gate(0))).contains("stale or partial"));
+            let gated = stage_gate_image(&b, &|_, _| panic!("a stale image was gated"));
+            assert!(why(gated).contains("stale or partial") && iso.is_file());
         }
         save(
             &out.join("status.json"),
@@ -2077,33 +2187,197 @@ mod tests {
         assert!(bad(&["gate", "--build-dir", "--family"]).contains("expected one"));
     }
 
-    #[test]
-    fn preflight_refuses_a_context_whose_virsh_reads_nothing() {
-        struct Denied;
-        impl Host for Denied {
-            fn run(&self, _: &[&str]) -> (i32, String) {
-                (1, "Permission denied".into())
-            }
-            fn qemu_access(&self, _: &WorkerConfig, _: bool) -> Result<(), WorkerError> {
-                Ok(())
-            }
+    /// Records its programs and answers all of them with one code.
+    struct Answers {
+        code: i32,
+        access: Result<(), WorkerError>,
+        ran: RefCell<Vec<String>>,
+    }
+    impl Host for Answers {
+        fn run(&self, argv: &[&str]) -> (i32, String) {
+            self.ran.borrow_mut().push(argv[0].to_owned());
+            (self.code, "Permission denied".into())
         }
+        fn qemu_access(&self, cfg: &WorkerConfig, validate_only: bool) -> Result<(), WorkerError> {
+            assert!(validate_only && cfg.work_dir.starts_with(&cfg.work_root));
+            self.access.clone()
+        }
+    }
+    fn answers(code: i32) -> Answers {
+        Answers {
+            code,
+            access: Ok(()),
+            ran: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn preflight_asks_for_room_then_paths_then_a_virsh_that_reads() {
+        const HEAVY: [&str; 4] = ["capture", "stage", "service", "run"];
         let dir = tempfile::tempdir().unwrap();
         let mut b = small(dir.path());
-        let artifacts = dir.path().display().to_string();
+        let artifacts = dir.path().join("art");
+        let mut doc = b.doc.take().unwrap();
         set(
-            b.doc.get_mut().unwrap(),
+            &mut doc,
             "spec.build.artifact_root",
-            artifacts,
+            artifacts.display().to_string(),
         );
-        let doc = b.spec().unwrap();
-        for command in ["capture", "stage", "service", "run"] {
-            let refused = why(host_preflight(command, doc, &Denied));
+        let denied = answers(1);
+        for command in HEAVY {
+            let refused = why(host_preflight(command, &doc, &denied));
             assert!(
                 refused.starts_with("[preflight] virsh cannot read"),
                 "{refused}"
             );
         }
-        host_preflight("gate", doc, &Denied).unwrap();
+        assert_eq!(denied.ran.take(), ["virsh"; 4]);
+        host_preflight("gate", &doc, &denied).unwrap(); // no VM: no program runs
+        host_preflight("run", &doc, &answers(0)).unwrap();
+
+        let start = |doc: &Value, host: &Answers| {
+            let args = Args {
+                command: "stage",
+                ..Args::default()
+            };
+            begin(&args, doc, vec![], b.tree.clone(), Value::dict(), host)
+        };
+        assert!(why(start(&doc, &denied)).contains("virsh cannot read") && !artifacts.exists());
+        assert!(start(&doc, &answers(0)).unwrap().root.is_dir());
+
+        let unsafe_path = Answers {
+            access: Err(WorkerError("unsafe path".into())),
+            ..answers(0)
+        };
+        assert_eq!(
+            why(host_preflight("run", &doc, &unsafe_path)),
+            "[preflight] unsafe path"
+        );
+        let mut full = doc.clone();
+        set(&mut full, "spec.build.work_root", FULL);
+        let silent = answers(0);
+        for command in HEAVY.into_iter().chain(["gate"]) {
+            assert!(why(host_preflight(command, &full, &silent)).contains("storage work_root"));
+        }
+        assert!(silent.ran.take().is_empty() && unsafe_path.ran.take().is_empty());
+    }
+
+    #[test]
+    fn a_command_is_admitted_before_anything_starts() {
+        let args = |command, build_dir| Args {
+            command,
+            build_dir,
+            ..Args::default()
+        };
+        assert!(why(allowed(&args("stage", None), false)).ends_with("run with sudo"));
+        assert!(why(allowed(&args("gate", None), true)).contains("needs --build-dir"));
+        allowed(&args("run", None), true).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        let tree = own_tree(dir.path());
+        let mut layers = LAYERS.map(|layer| repo().join(layer)).to_vec();
+        layers.push(put(dir.path(), "own.toml", declared()));
+        let mut merged = base::load_merged(Some(&layers)).unwrap();
+        for (key, value) in [
+            ("work_root", path("work").into()),
+            ("artifact_root", path("art").into()),
+            ("exchange_disk_gib", Value::Int(1)),
+        ] {
+            set(&mut merged, &format!("windows.xbox.build.{key}"), value);
+        }
+        let admit = |args: &Args, merged: &Value| admitted(args, merged, &layers, &tree);
+        admit(&args("run", None), &merged).unwrap();
+        let mut full = merged.clone();
+        set(&mut full, "windows.xbox.build.work_root", FULL);
+        assert!(why(admit(&args("run", None), &full)).contains("exchange_disk_gib"));
+
+        // A resumed build is measured where it recorded its work and where its output is.
+        let (old, recorded) = (path("old"), path("recorded"));
+        for command in ["gate", "service"] {
+            let resume = |work: &str, gib: i64| {
+                let build = dict! {"work_root" => work, "exchange_disk_gib" => gib};
+                let saved = dict! {"spec" => dict! {"build" => build}};
+                save(
+                    &dir.path().join("old/xbox-spec.json"),
+                    &saved.json().dumps(false, true),
+                );
+                admit(&args(command, Some(&old)), &merged)
+            };
+            resume(&recorded, 1).unwrap();
+            let refused = why(resume(FULL, 1));
+            assert!(
+                refused.contains(&format!("storage work_root {FULL}"))
+                    && !refused.contains("artifact_root")
+            );
+            let refused = why(resume(&recorded, 1 << 40));
+            for low in [
+                format!("work_root {recorded}"),
+                format!("artifact_root {old}"),
+            ] {
+                assert!(refused.contains(&format!("storage {low}: ")), "{refused}");
+            }
+        }
+        assert!(!dir.path().join("work").exists() && !dir.path().join("art").exists());
+
+        let layer =
+            format!("[windows.xbox.build]\nwork_root = '{FULL}'\nartifact_root = '{FULL}'\n");
+        let top = dir.path().join("top.toml");
+        save(&top, &layer);
+        let layers = [layers.to_vec(), vec![top]].concat();
+        let mut plan = plan(&layers, &tree, &answers(1)).unwrap();
+        let blockers = plan["blockers"].rows().iter().map(Value::text);
+        let blockers: Vec<_> = blockers.filter(|why| why.starts_with("storage ")).collect();
+        assert!(blockers[0].contains("work_root") && blockers[1].contains("artifact_root"));
+        assert_eq!(
+            plan["storage"]["required_gib"],
+            live().1["spec"]["build"]["exchange_disk_gib"]
+        );
+        set(&mut plan, "problems", Value::Null);
+        assert_eq!(plan_code(&plan), 2);
+        set(&mut plan, "blockers", Value::Null);
+        assert_eq!(plan_code(&plan), 0);
+    }
+
+    #[test]
+    fn the_image_names_its_own_build_family() {
+        if !have(&["wimlib-imagex", "hivexregedit"]) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = small(dir.path());
+        let doc = b.doc.get_mut().unwrap();
+        set(doc, "spec.source", dict! {"edition" => "Professional"});
+        set(doc, "spec.start.layout_family_source", "BuildBranch");
+        let windows = dict! {"edition" => "professional", "lang" => "en-us"};
+        let manifest = dict! {"artifacts" => dict! {"windows_uup" => windows}};
+        save(&b.path(MANIFEST_NAME), &json_text(&manifest));
+        let (image, uup) = (dir.path().join("image"), dir.path().join("uup"));
+        let inputs = dict! {"uup_dir" => uup.display().to_string()};
+        save(
+            &dir.path().join("work/build-1/inputs.json"),
+            &json_text(&inputs),
+        );
+        fs::create_dir(&uup).unwrap();
+        assert!(why(image_family(&b)).ends_with("no professional_en-us.esd"));
+        let hive = "[\\Microsoft\\Windows NT\\CurrentVersion]\n\"BuildBranch\"=\"ge_unknown\"\n";
+        put_hive(&image, "Windows/System32/config/SOFTWARE", hive);
+        let esd = uup.join("professional_en-us.esd");
+        let argv = [
+            "wimlib-imagex",
+            "capture",
+            image.to_str().unwrap(),
+            esd.to_str().unwrap(),
+            "Pro",
+            "--image-property=WINDOWS/EDITIONID=Professional",
+        ];
+        assert_eq!(support::run(&argv, None, None).unwrap().code, 0);
+        assert_eq!(image_family(&b).unwrap(), "ge_unknown");
+        let renamed = uup.join("MetadataESD_professional_en-us.esd");
+        fs::rename(esd, &renamed).unwrap();
+        assert_eq!(
+            edition_esd(&uup, "professional", "en-us").unwrap(),
+            Some(renamed)
+        );
     }
 }

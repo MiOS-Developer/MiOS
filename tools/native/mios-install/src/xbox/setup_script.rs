@@ -1286,6 +1286,8 @@ mod tests {
     fn a_bad_spec_is_refused_by_name() {
         for (path, value, why) in [
             ("spec/release_signing/trust_root", Value::from("false"), "windows.xbox.release_signing.trust_root: must be true or false"),
+            ("spec/release_signing/trust_root", 0.into(), "windows.xbox.release_signing.trust_root: must be true or false"),
+            ("spec/release_signing/trust_root", Value::Null, "windows.xbox.release_signing.trust_root: must be true or false"),
             ("spec/devices/shm/pci", Value::Null, "windows.xbox.devices.shm.pci: empty"),
             ("spec/guest_tools/qemu_ga/required_device", "gone".into(), "windows.xbox.guest_tools.qemu_ga.required_device: 'gone' is not a [windows.xbox.devices] table"),
             ("spec/guest_tools/winfsp/asset", "x*".into(), "build input winfsp: winfsp does not match guest_tools.winfsp.asset"),
@@ -1324,6 +1326,11 @@ mod tests {
         assert_eq!(
             render(&inputs),
             "MiOS-Xbox release publisher certificate digest mismatch"
+        );
+        fs::remove_file(&cert).unwrap();
+        assert_eq!(
+            render(&inputs),
+            "MiOS-Xbox release publisher certificate missing"
         );
         let begin = "# BEGIN Protect-MiOSDir\n";
         for text in [
@@ -1876,5 +1883,58 @@ foreach ($row in @(
         let said = String::from_utf8_lossy(&done.stdout);
         let said: Vec<_> = said.split_whitespace().collect();
         assert_eq!(said, ["threw", "threw", "threw", "ok"]);
+    }
+
+    #[test]
+    fn the_release_publisher_is_trusted_before_the_installers_or_not_at_all() {
+        let case = Case::live_payload();
+        let mut doc = case.doc.clone();
+        // MiOS-Xbox images trust the MiOS-Xbox release publisher unless a layer says otherwise.
+        assert_eq!(
+            doc["spec"]["release_signing"]["trust_root"],
+            Value::Bool(true)
+        );
+        const INSTALLER: &str = "Invoke-MiOSGuestStep 'virtio_win_guest_tools'";
+        const REFUSAL: &str = "if (-not $ReleasePublisherReady) { throw";
+        let step = regex::Regex::new(r"Invoke-MiOS(?:Guest)?Step '([^']+)'").unwrap();
+        let steps = |script: &str| -> Vec<String> {
+            let steps = step.captures_iter(script);
+            steps.map(|step| step[1].to_owned()).collect()
+        };
+        let script = render_setup_script(&doc, &case.inputs, &case.root).unwrap();
+        assert_eq!(
+            steps(&script)[..2],
+            ["environment_probe", "release_publisher_trust"]
+        );
+        for want in [
+            RELEASE_CERT_THUMBPRINT,
+            "$publisher.HasPrivateKey",
+            "'Root', 'LocalMachine'",
+            "1.3.6.1.5.5.7.3.3",
+        ] {
+            assert!(script.contains(want), "{want}");
+        }
+        assert!(script.find(REFUSAL).unwrap() < script.find(INSTALLER).unwrap());
+        let encoded = script.split_once("FromBase64String('").unwrap().1;
+        let encoded = encoded.split_once('\'').unwrap().0;
+        let cert = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(cert, fs::read(case.root.join(RELEASE_CERT)).unwrap());
+
+        testing::set(&mut doc, "spec.release_signing.trust_root", false);
+        let script = render_setup_script(&doc, &case.inputs, &case.root).unwrap();
+        let steps = steps(&script);
+        assert_eq!(steps[0], "environment_probe");
+        assert!(!steps.contains(&"release_publisher_trust".to_owned()));
+        for never in [
+            "ReleasePublisherReady",
+            "FromBase64String",
+            "'Root', 'LocalMachine'",
+            RELEASE_CERT_THUMBPRINT,
+        ] {
+            assert!(!script.contains(never), "{never}");
+        }
+        assert!(script.contains(INSTALLER));
     }
 }

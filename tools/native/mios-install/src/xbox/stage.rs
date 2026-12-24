@@ -927,8 +927,9 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::testing::{
-        self, at_mut, cursor_inputs, live, put, put_zip, read_utf, repo, set, Case,
+    use crate::xbox::{
+        testing::{self, at_mut, cursor_inputs, live, put, put_zip, read_utf, repo, set, Case},
+        xml,
     };
     use tempfile::{tempdir, TempDir};
 
@@ -1655,5 +1656,143 @@ mod tests {
         );
         put(&pack, "app/firefox.exe", "tampered");
         assert!(why(stage(&pack)).contains("firefox.exe differs"));
+    }
+
+    #[test]
+    fn the_live_payload_carries_the_settings_and_one_credential_file() {
+        let case = Case::live_payload();
+        let (doc, users) = (&case.doc, &case.doc["users"]);
+        let scripts = case.good.join("Windows/Setup/Scripts");
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+
+        let answer = case.good.join("autounattend.xml");
+        assert_eq!(
+            fs::metadata(&answer).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let answer = xml::parse(&fs::read(&answer).unwrap()).unwrap();
+        let ns = |path: &str| {
+            let tags = path.split('/');
+            let tags = tags.map(|tag| format!("{{urn:schemas-microsoft-com:unattend}}{tag}"));
+            tags.collect::<Vec<_>>().join("/")
+        };
+        let found = |path: &str| answer.findtext(&format!(".//{}", ns(path))).unwrap();
+        let home = doc["spec"]["xbox"]["start_on_startup"].truthy().to_string();
+        for (path, want) in [
+            ("AutoLogon/Username", users["desktop"]["name"].text()),
+            ("AutoLogon/LogonCount", "9999999"),
+            (
+                "AutoLogon/Password/Value",
+                users["desktop"]["password"].text(),
+            ),
+            (
+                "AdministratorPassword/Value",
+                users["builtin_administrator"]["password"].text(),
+            ),
+            ("ComputerName", users["computer_name"].text()),
+            ("TimeZone", doc["region"]["timezone"].text()),
+            ("StartupToGamingHome", &home),
+        ] {
+            assert_eq!(found(path), want, "{path}");
+        }
+        for (role, group) in [
+            ("desktop", users["desktop"]["groups"].rows()[0].text()),
+            ("admin", "Administrators"),
+        ] {
+            let name = users[role]["name"].text();
+            let tag = ns("LocalAccount");
+            let account = answer.iter_tag(&tag).find_map(|account| {
+                let named = account.findtext(&ns("Name")) == Some(name);
+                named.then(|| account.findtext(&ns("Group")).unwrap())
+            });
+            assert_eq!(account, Some(group), "{role}");
+        }
+
+        let mut files = vec![case.good.clone()];
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if path.ends_with("autounattend.xml") {
+                continue;
+            }
+            let data = fs::read(&path).unwrap();
+            for role in ["desktop", "builtin_administrator"] {
+                let secret = users[role]["password"].text();
+                let wide: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                for secret in [secret.as_bytes(), &wide] {
+                    let holds = data.windows(secret.len()).any(|part| part == secret);
+                    assert!(!holds, "{} holds a credential", path.display());
+                }
+            }
+        }
+
+        let units = fs::read(case.good.join("ProgramData/MiOS/xbox-registry.reg")).unwrap();
+        let units = units.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        let registry = String::from_utf16(&units.collect::<Vec<_>>()).unwrap();
+        assert!(registry.starts_with("\u{feff}Windows Registry Editor Version 5.00"));
+        for want in [
+            "\"TaskbarAl\"=dword:00000001",
+            "\"SearchboxTaskbarMode\"=dword:00000000",
+            r"[HKEY_LOCAL_MACHINE\MiOS_DEFU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]",
+        ] {
+            assert!(registry.contains(want), "{want}");
+        }
+        assert!(!registry.contains("\"TaskbarAl\"=dword:00000000"));
+
+        let setup = read(&scripts.join(SETUP_SCRIPT));
+        let complete = read(&scripts.join("SetupComplete.cmd"));
+        assert!(complete.contains(SETUP_SCRIPT));
+        for want in [
+            "virtio-win-gt-x64.msi",
+            "spice-vdagent-x64.msi",
+            "Invoke-MiOSMsi",
+            "qemu-ga-x86_64.msi",
+            "winfsp-9.9.99999.msi",
+            "VirtioFsSvc",
+            "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+            "mios-looking-glass-idd.ps1",
+            "mios-gpu-driver.ps1",
+            "-Register",
+            "Enable-PSRemoting",
+            "MiOS-WinRM-HTTP",
+            "-RemoteAddress 'LocalSubnet'",
+            "Assert-MiOSSigned",
+            "Assert-MiOSSha256",
+            "S-1-5-32-555",
+            "Add-WindowsCapability",
+            // What the first sign-in once did is SYSTEM's work.
+            "Disable-LocalUser",
+            "AutoLogonCount",
+            "MiOS-StoreHydrate",
+            "MiOS-Verify",
+            // Each guest tool runs behind its device gate; the display driver is the one Looking Glass server.
+            "\nInvoke-MiOSGuestStep 'looking_glass_idd' 'ivshmem' {",
+            "\nInvoke-MiOSGuestStep 'qemu_ga' 'virtio_serial' {",
+        ] {
+            assert!(setup.contains(want), "{want}");
+        }
+        for never in [
+            "AllowUnencrypted -Value $true",
+            "looking-glass-host-setup.exe",
+            "virtio-win-guest-tools.exe",
+        ] {
+            assert!(!setup.contains(never), "{never}");
+        }
+        let password = Regex::new(r"(?i)-Password\s").unwrap();
+        for text in [&setup, &complete] {
+            assert!(!text.contains("TaskbarAl") && !password.is_match(text));
+        }
+
+        let summary = read(&case.good.join("ProgramData/MiOS/payload.json"));
+        let summary = Value::parse_json(&summary).unwrap();
+        let staged = summary["components"].rows();
+        let find = |name: &str| staged.iter().find(|row| row["name"].text() == name);
+        for shipped in doc["spec"]["components"]["ship"].rows() {
+            assert!(find(shipped["name"].text()).is_some(), "{}", shipped.repr());
+        }
+        let gpu = &find("mios-gpu-driver").unwrap()["task"];
+        assert_eq!(gpu, &doc["spec"]["gpu"]["task_name"]);
     }
 }

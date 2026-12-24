@@ -1202,6 +1202,7 @@ mod tests {
     use super::super::{
         items,
         setup_script::render_setup_script,
+        spec::guest_projection,
         testing::{
             assert_parses, at_mut, fixture_root, fixture_spec, ids, live, program, put_json,
             recorded, repo, set, Case,
@@ -1567,6 +1568,8 @@ mod tests {
         doc.as_dict_mut().unwrap().insert("in_memory", true);
         let why = credentials(&doc, None).unwrap_err().0;
         assert!(why.contains("one-off") && !why.contains("secret"));
+        let guest = guest_projection(&doc);
+        assert!(credentials(&guest, None).is_err());
         let (doc, items) = fixture(&repo()).unwrap();
         let password = doc["users"]["desktop"]["password"].text();
         let own = ("mios-fixture".to_owned(), password.to_owned());
@@ -1690,7 +1693,10 @@ mod tests {
         args.root = root.to_str();
         assert_eq!((args.command, act(&args).unwrap()), ("run", 2));
         let report = Value::parse_json(&fs::read_to_string(report).unwrap()).unwrap();
-        assert_eq!(report["reachable"], Value::Bool(false));
+        assert_eq!(
+            [&report["reachable"], &report["ok"]],
+            [&Value::Bool(false); 2]
+        );
         assert!(report["items"]
             .rows()
             .iter()
