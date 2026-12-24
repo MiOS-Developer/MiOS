@@ -1538,6 +1538,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_password_the_settings_name_must_still_be_there() {
+        for (one_off, want) in [(true, ""), (false, "users.password:users.desktop")] {
+            let item = dict! {
+                "id" => "users.desktop", "kind" => "user", "role" => "desktop", "name" => "kabu", "autologon" => true,
+                "groups" => Vec::<Value>::new(), "password_sha256" => "built", "one_off" => one_off,
+            };
+            let user =
+                dict! {"present" => true, "enabled" => true, "groups" => Vec::<Value>::new()};
+            let logon = dict! {"auto_admin_logon" => "1", "default_user" => "kabu", "password_sha256" => "joined"};
+            let answer = dict! {"schema" => PROBE_SCHEMA, "observations" => dict! {"users.desktop" => user}, "autologon" => logon};
+            let (_, found) = evaluate(&[item], &answer, &Value::Null).unwrap();
+            assert_eq!(ids(&found).join(" "), want);
+        }
+    }
+
+    #[test]
     fn credentials_are_the_admins_and_never_leave_in_a_request() {
         let user = |name: &str| dict! {"name" => name, "password" => "secret", "one_off" => true};
         let users = dict! {"desktop" => user("user"), "admin" => user("admin")};

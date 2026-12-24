@@ -446,5 +446,10 @@ mod tests {
         trace.pause(false);
         let read: Vec<_> = trace.read().into_iter().collect();
         assert_eq!(read, ["a", "a.c", "a.c[].d", "gone"]);
+        // Going through a table reads each of its keys, and so does asking for one.
+        assert_eq!(copy["a"].as_dict().unwrap().items().count(), 2);
+        assert!(copy.as_dict().unwrap().contains("e"));
+        let read = trace.read();
+        assert!(read.contains("a.b") && read.contains("e"));
     }
 }

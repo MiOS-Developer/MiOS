@@ -500,22 +500,22 @@ fn main(args: &[String]) -> i32 {
         Ok(None)
     };
     match password {
-        Ok(Some(password)) => set(&join, &password),
-        Ok(None) => {
-            eprintln!("owner_password: no password typed at a terminal: nothing changed");
-            3
-        }
+        Ok(password) => set(&join, password.as_deref(), &|text| eprintln!("{text}")),
         Err(e) => failed("owner_password", &e),
     }
 }
 
-fn set(join: &Join, password: &str) -> i32 {
-    let wrong = join.apply(password, true, &|text| eprintln!("{text}"));
+fn set(join: &Join, password: Option<&str>, say: &dyn Fn(&str)) -> i32 {
+    let Some(password) = password else {
+        say("owner_password: no password typed at a terminal: nothing changed");
+        return 3;
+    };
+    let wrong = join.apply(password, true, say);
     for what in &wrong {
-        eprintln!("owner_password: {what}");
+        say(&format!("owner_password: {what}"));
     }
     if !wrong.is_empty() {
-        eprintln!("owner_password: run it again to repair; the same password is fine");
+        say("owner_password: run it again to repair; the same password is fine");
         return 1;
     }
     let Accounts { desktop, admin } = &join.accounts;
@@ -718,6 +718,7 @@ fn canary_main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use crate::dict;
+    use base64::engine::general_purpose::STANDARD;
     use sha2::{Digest, Sha256};
     use std::{cell::RefCell, rc::Rc};
 
@@ -868,7 +869,35 @@ mod tests {
             (state.admin.as_str(), &state.stdin[..]),
             (NEW, &[NEW.to_owned()][..])
         );
-        assert!(state.desktop != NEW && state.scripts.iter().all(|script| !script.contains(NEW)));
+        assert!(![NEW, ONE_OFF].contains(&&*state.desktop) && state.secret == state.desktop);
+        let base64 = STANDARD.encode(NEW);
+        for secret in [NEW, &base64, &state.desktop, ONE_OFF] {
+            assert!(!said.contains(secret));
+            assert!(state.scripts.iter().all(|script| !script.contains(secret)));
+        }
+        // The guest's own proof of AutoLogon comes last.
+        assert_eq!(state.scripts.last(), Some(&verify_script(&join.accounts)));
+    }
+
+    #[test]
+    fn the_exit_code_says_what_is_left_to_do() {
+        let (state, join) = guest();
+        let run = |password: Option<&str>| {
+            let said = RefCell::new(String::new());
+            let code = set(&join, password, &|text| *said.borrow_mut() += text);
+            (code, said.into_inner())
+        };
+        assert_eq!(run(None).0, 3);
+        assert!(state.borrow().scripts.is_empty());
+        state.borrow_mut().drop_after = "desktop";
+        let (code, said) = run(Some(NEW));
+        assert!(code == 1 && said.contains("run it again") && !said.contains(NEW));
+        assert_eq!(state.borrow().admin, ONE_OFF);
+        state.borrow_mut().drop_after = "";
+        assert_eq!(run(Some(NEW)).0, 0);
+        let state = state.borrow();
+        assert_eq!((&*state.admin, &state.secret), (NEW, &state.desktop));
+        assert_eq!(failed("owner_password", &SpecError("why".into())), 2);
     }
 
     #[test]
@@ -903,7 +932,9 @@ mod tests {
         let (wrong, said) = apply(&join);
         assert_eq!(wrong, ["the owner's password does not sign the admin in"]);
         assert!(said.contains("refused the change (exit 1)"));
-        assert_eq!(state.borrow().admin, ONE_OFF);
+        let state = state.borrow();
+        let left = [&state.admin, &state.desktop, &state.secret].map(String::as_str);
+        assert_eq!(left, [ONE_OFF, ONE_OFF, ""]);
     }
 
     #[test]
@@ -954,6 +985,8 @@ mod tests {
             (Ok(Some(NEW.into())), 0)
         );
         assert_eq!(typing(&["short"; 4]), (Ok(None), 1));
+        let twice = [NEW, "Owner-typed-Passw0rdx"];
+        assert_eq!(typing(&[twice, twice, twice].concat()), (Ok(None), 0));
         assert_eq!(typing(&[NEW]), (Err(ErrorKind::UnexpectedEof), 0));
     }
 
@@ -1001,11 +1034,14 @@ mod tests {
             let ok = canary.run(&join, &mut |line| lines.push(line)).unwrap();
             let shown = lines.join("\n");
             let state = state.borrow();
-            assert!(!shown.contains(&state.admin) && !shown.contains(ONE_OFF));
-            (ok, lines, state.stdin.len())
+            for secret in [&*state.admin, &*state.desktop, ONE_OFF] {
+                assert!(!shown.contains(secret));
+            }
+            let reboots = state.scripts.iter().filter(|s| s.starts_with("Restart-"));
+            (ok, lines, (state.stdin.len(), reboots.count()))
         };
-        let (ok, lines, _) = run(true, "xbox-canary");
-        assert!(ok && lines.len() == 9, "{lines:?}");
+        let (ok, lines, (_, reboots)) = run(true, "xbox-canary");
+        assert!(ok && reboots == 1 && lines.len() == 9, "{lines:?}");
         assert!(lines.iter().all(|line| line.starts_with("[PASS] ")));
 
         let (ok, lines, _) = run(false, "xbox-canary");
@@ -1016,7 +1052,7 @@ mod tests {
         );
 
         let (ok, lines, changes) = run(true, "real-xbox");
-        assert_eq!((ok, lines.len(), changes), (false, 2, 0));
+        assert_eq!((ok, lines.len(), changes), (false, 2, (0, 0)));
         assert_eq!(
             lines[1],
             "[FAIL] the guest is the one named disposable -- it is 'XBOX-CANARY'"

@@ -1121,13 +1121,13 @@ mod tests {
     use super::*;
     use crate::xbox::{
         base::sha256_bytes,
-        observe::Policy,
+        observe::{is_answer_file, parse_answer_file, parse_script, Policy},
         testing::{
             answer_file, build_image, fixture_spec, have, ids, item_mut, live, program, put,
-            put_json, reg_add_line, set, virtio_inf, Case, Extra, IMAGE_TOOLS,
+            put_json, reg_add_line, repo, set, virtio_inf, Case, Extra, IMAGE_TOOLS,
         },
     };
-    use std::{collections::BTreeMap, fs};
+    use std::{collections::BTreeMap, fs, io::Write};
 
     const SPEC: &str = r#"{"spec": {"drivers": {"deny_display_providers": []}}, "items": [
         {"id": "align", "kind": "reg", "scope": "user", "path": "Software\\Explorer", "name": "TaskbarAl", "type": "dword", "value": 1},
@@ -1823,5 +1823,112 @@ net user Administrator /active:no
         let (_, found) = case.image(&items, Extra::default());
         let mut found = found.iter().filter(|f| f.source.starts_with("SYSTEM:"));
         assert!(found.any(|f| f.id == "deny.setup-cmdline-hook"));
+    }
+
+    /// The retired settings and names in `files`, as (finding, file). With `retired`, a script that starts by refusing
+    /// (tests/test-mios-xbox-legacy-retired.py runs those) may keep dead driver and wallpaper lines.
+    fn retired_in(files: &[PathBuf], retired: bool) -> Vec<(String, PathBuf)> {
+        let gone = Regex::new(
+            r"(?i)\bSet-MiOSCustomDefaults\b([\t ]+(\(|was removed|call removed))?|UserOnce\.ps1",
+        );
+        let gone = gone.unwrap();
+        let dead = [
+            "deny.stable-virtio",
+            "deny.ForceUnsigned",
+            "deny.static-wallpaper",
+        ];
+        let mut hits = Vec::new();
+        for file in files {
+            let source = file.to_str().unwrap();
+            let text = String::from_utf8_lossy(&fs::read(file).unwrap()).into_owned();
+            let refuses = retired && text.contains("RETIRED for MiOS-Xbox images (xb-20");
+            let kept = |line: &&str| !line.contains("pin-gate:allow");
+            let text: Vec<_> = text.lines().filter(kept).collect();
+            let text = text.join("\n");
+            let mut obs = Observations::default();
+            if is_answer_file(file).unwrap() {
+                parse_answer_file(file, source, &mut obs).unwrap();
+            } else {
+                parse_script(&text, source, &mut obs);
+            }
+            let reg = obs.reg.iter();
+            let mut ids: Vec<_> = reg
+                .flat_map(|o| reg_deny_hits(o.scope, &o.name, &o.vtype, &o.value))
+                .map(str::to_owned)
+                .collect();
+            ids.extend(obs.findings.iter().map(|f| f.id.clone()));
+            let named = gone
+                .captures_iter(&text)
+                .filter(|found| found.get(1).is_none());
+            ids.extend(named.map(|_| "legacy".to_owned()));
+            ids.retain(|id| !(refuses && dead.contains(&id.as_str())));
+            hits.extend(ids.into_iter().map(|id| (id, file.clone())));
+        }
+        hits
+    }
+
+    #[test]
+    fn no_shipped_script_carries_a_retired_setting() {
+        let files = |dir: &Path, ends: &[&str]| -> Vec<PathBuf> {
+            let files = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            let ends = |path: &PathBuf| {
+                ends.iter()
+                    .any(|end| path.extension().is_some_and(|e| e == *end))
+            };
+            files.filter(|path| path.is_file() && ends(path)).collect()
+        };
+        let windows = repo().join("usr/share/mios/windows");
+        for (dir, ends) in [
+            ("", &["ps1", "cfg"][..]),
+            ("build", &["ps1"]),
+            ("xbox", &["ps1"]),
+        ] {
+            let files = files(&windows.join(dir), ends);
+            assert!(!files.is_empty());
+            assert_eq!(retired_in(&files, false), []);
+        }
+        let other = std::env::var_os("MIOS_BOOTSTRAP_TREE")
+            .map_or_else(
+                || "/var/lib/mios-build/repos/mios-bootstrap-build".into(),
+                PathBuf::from,
+            )
+            .join("field/autounattend");
+        if other.is_dir() {
+            let files = files(&other, &["ps1", "cmd", "xml", "sh"]);
+            assert_eq!(retired_in(&files, true), []);
+        } else {
+            let why = format!("UNRUN bootstrap scripts: no {}\n", other.display());
+            std::io::stderr().write_all(why.as_bytes()).unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, line, want) in [
+            (
+                "a.ps1",
+                r"Set-ItemProperty -LiteralPath 'Registry::HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'TaskbarAl' -Type 'DWord' -Value 0",
+                "deny.TaskbarAl=0",
+            ),
+            (
+                "b.cmd",
+                r#"reg add "HKU\DefaultUser\Software\Microsoft\Windows\CurrentVersion\Search" /v SearchboxTaskbarMode /t REG_DWORD /d 1 /f"#,
+                "deny.SearchboxTaskbarMode=1",
+            ),
+            (
+                "c.ps1",
+                "function Set-MiOSCustomDefaults { param($Mount) }",
+                "legacy",
+            ),
+            (
+                "d.ps1",
+                r"Copy-Item mios-wallpaper.jpg C:\Windows\Web",
+                "deny.static-wallpaper",
+            ),
+        ] {
+            let file = put(dir.path(), name, line);
+            let found = retired_in(std::slice::from_ref(&file), true);
+            assert!(found.contains(&(want.into(), file)), "{found:?}");
+        }
     }
 }

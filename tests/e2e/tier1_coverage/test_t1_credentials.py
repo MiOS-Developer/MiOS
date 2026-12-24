@@ -4,7 +4,6 @@
 Covers:
 - Feature 2: Credential Helper Mode (D1)
 - Feature 3: PowerShell Layered Readers (D2/D3)
-- Feature 4: AutoLogon Consistency (D4)
 - Feature 5: Bootstrap SSOT Deduplication (G1)
 - Feature 6: Render Globals Secret Stripping (G2)
 - Feature 7: WSL Conf Default User (G3)
@@ -21,7 +20,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-import importlib.util
 import tomllib
 
 # Ensure repository root is in sys.path for standalone execution
@@ -37,70 +35,18 @@ class TestTier1Credentials(E2ETestCase):
     tier = 1
     suite_name = "T1_Credentials_Architecture"
 
-    def test_feature_02_credential_helper_permissions(self):
-        """Feature 2 (D1): Verify /usr/libexec/mios/mios-credential is executable (0755)."""
-        helper_path = "/usr/libexec/mios/mios-credential"
-        staged_path = "/home/mios/mios-desktop-work-1/lanes/credentials/root/usr/libexec/mios/mios-credential"
-        
-        target = helper_path if os.path.exists(helper_path) else staged_path
-        self.assert_true(os.path.exists(target), f"mios-credential missing at {target}")
-        
-        mode = os.stat(target).st_mode
-        is_exec = bool(mode & 0o111)
-        self.assert_true(is_exec, f"mios-credential at {target} is not executable (mode: {oct(mode)})")
-
-    def test_feature_04_autologon_consistency_rejection(self):
-        """Feature 4 (D4): Verify autologon_user == svc_user is rejected consistently."""
-        unattend_gen_path = "/usr/libexec/mios/win/unattend_gen.py"
-        self.assert_true(os.path.exists(unattend_gen_path), f"Missing {unattend_gen_path}")
-
-        spec = importlib.util.spec_from_file_location("unattend_gen", unattend_gen_path)
-        self.assert_true(spec is not None and spec.loader is not None, "Failed to load spec for unattend_gen")
-        ug = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = ug
-        spec.loader.exec_module(ug)
-
-        # Two-sided control: valid user passes, autologon_user == svc_user rejected
-        def pos_control():
-            cfg = ug.UnattendConfig(
-                username="desktop_user",
-                password="secret_password",
-                autologon_user="desktop_user",
-                svc_user="admin",
-                autologon_enable=True
-            )
-            tree = ug.UnattendGenerator(cfg).build_xml_tree()
-            return tree is not None
-
-        def neg_control():
-            cfg = ug.UnattendConfig(
-                username="admin",
-                password="secret_password",
-                autologon_user="admin",
-                svc_user="admin",
-                autologon_enable=True
-            )
-            try:
-                ug.UnattendGenerator(cfg).build_xml_tree()
-                return False
-            except ValueError as e:
-                return "is the service account" in str(e) or "autologon" in str(e).lower()
-
-        self.assert_two_sided(pos_control, neg_control, "AutoLogon user conflict detection")
+    def test_feature_02_credential_helper_runs(self):
+        """Feature 2 (D1): the credential helper starts."""
+        code, stdout, stderr = self.run_cmd([os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "mios-credential", "--help"])
+        self.assert_equal(code, 0, stderr)  # without miosd: the build command
+        self.assert_in("fail-closed credential reads", stdout)
 
     def test_feature_06_render_globals_secret_stripping(self):
-        """Feature 6 (G2): Verify render.rs has is_credential_name and globals strip secrets."""
-        render_rs = "/tools/native/mios-gen/src/render.rs"
-        staged_render_rs = "/home/mios/mios-desktop-work-1/lanes/credentials/root/tools/native/mios-gen/src/render.rs"
-        target_rs = render_rs if os.path.exists(render_rs) else staged_render_rs
-        
-        self.assert_true(os.path.exists(target_rs), f"render.rs missing at {target_rs}")
-        with open(target_rs, "r", encoding="utf-8") as f:
+        """Feature 6 (G2): the generated shell settings hold the account's name and never its password."""
+        with open("/automation/lib/globals.sh", "r", encoding="utf-8") as f:
             content = f.read()
-
-        # Check for credential stripping logic
-        has_secret_strip = "is_credential_name" in content or "_PASSWORD" in content
-        self.assert_true(has_secret_strip, "render.rs lacks secret stripping logic")
+        self.assert_in("MIOS_IDENTITY_USERNAME", content)
+        self.assert_not_in("MIOS_IDENTITY_DEFAULT_PASSWORD", content)
 
     def test_feature_10_kickstart_sha512_crypt(self):
         """Feature 10 (G6): Verify ConvertTo-MiosSha512Crypt implementation in PowerShell library."""
@@ -127,13 +73,14 @@ class TestTier1Credentials(E2ETestCase):
             self.assert_in("%%", content)
 
     def test_feature_12_xbox_conformance_deny_list(self):
-        """Feature 12: Verify conform.py denies hardcoded credentials while verifying against SSOT."""
-        conform_py = "/usr/libexec/mios/win/xbox/conform.py"
-        self.assert_true(os.path.exists(conform_py), f"Missing {conform_py}")
-        with open(conform_py, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assert_in("deny.literal-credential", content)
+        """Feature 12: conform.py names a password a script carries that is not the settings' own."""
+        tool = ["env", f"MIOS_ROOT={REPO_ROOT}", os.path.join(REPO_ROOT, "tools/lib/native.sh"), "mios-install", "run"]
+        with IsolatedEnvironment() as env:
+            spec = env.write_file('{"spec": {"drivers": {"deny_display_providers": []}}, "items": []}', "spec.json")
+            script = env.write_file("net user desk not-from-the-settings /add\n", "stage.cmd")
+            code, stdout, stderr = self.run_cmd(tool + ["conform.py", "rendered", "--spec", spec, "--input", script])
+        self.assert_equal(code, 1, stdout + stderr)  # without mios-install: the build command
+        self.assert_in("deny.literal-credential", stdout)
 
     def test_feature_13_credential_tests_exist(self):
         """Feature 13: Verify test-credential-ssot.py and test-unattend.py exist."""

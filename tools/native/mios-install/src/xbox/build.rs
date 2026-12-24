@@ -598,6 +598,7 @@ fn stage_render(b: &Build) -> Outcome<()> {
 }
 
 fn stage_resolve(b: &Build, http: &dyn Http) -> Outcome<()> {
+    b.spec()?; // A saved spec that no longer fits stops here, before any request.
     let manifest = resolve_all(&load_config(&b.merged, IMAGE)?, http)?;
     let path = b.path(MANIFEST_NAME);
     write_manifest(&path, &manifest).map_err(at(&path))
@@ -1239,9 +1240,13 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::super::winrm::{self, PowerShell, Reply};
     use super::*;
-    use crate::xbox::testing::{live, repo, set, LAYERS};
+    use crate::xbox::{
+        identity::write_oem_logo_projection,
+        resolve::{Call, Failure, Response},
+        testing::{declared, live, put, repo, set, LAYERS},
+    };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         net::{Ipv4Addr, TcpListener},
         os::unix::{fs::symlink, process::ExitStatusExt},
         rc::Rc,
@@ -1332,15 +1337,32 @@ mod tests {
 
     #[test]
     fn a_resumed_build_must_still_render_to_its_saved_spec() {
-        let tree = repo();
-        let layers = LAYERS.map(|layer| tree.join(layer)).to_vec();
         let dir = tempfile::tempdir().unwrap();
+        let tree = own_tree(dir.path());
+        let mut layers = LAYERS.map(|layer| repo().join(layer)).to_vec();
+        layers.push(put(dir.path(), "own.toml", "[colors]\nbg = \"#010203\"\n"));
         let mut merged = base::load_merged(Some(&layers)).unwrap();
+        let edition = merged["windows"]["xbox"]["source"]["edition"].clone();
         let recorded = dir.path().join("work").display().to_string();
         set(&mut merged, "windows.xbox.build.work_root", &recorded);
         let artifacts = dir.path().join("art");
         let b = Build::create(&artifacts, layers.clone(), tree.clone(), merged.clone()).unwrap();
+        // The layers saved after the admission change nothing.
+        let late = "[windows.xbox.source]\nedition = \"late\"\n[colors]\nbg = \"#040506\"\n";
+        put(dir.path(), "own.toml", late);
         b.step("render", || stage_render(&b)).unwrap();
+        let saved = read_json(&b.spec_path()).unwrap();
+        assert_eq!(saved["source"]["edition"], edition);
+        assert_eq!(
+            load_config(&b.merged, IMAGE).unwrap()["uup_edition"],
+            edition
+        );
+        // The operator's colour is in the image; the tracked logo keeps to the vendor's.
+        assert_eq!(
+            saved["identity"]["oem_logo"]["background"].text(),
+            "#010203"
+        );
+        assert_eq!(check_oem_logo_projection(&tree).unwrap(), [""; 0]);
         assert_eq!([mode(&b.root), mode(&b.path("reports"))], [0o700; 2]);
         assert_eq!(
             [mode(&b.spec_path()), mode(&b.path("build.log"))],
@@ -1361,9 +1383,248 @@ mod tests {
             resume(&merged).work().unwrap(),
             Path::new(&recorded).join(name)
         );
-        set(&mut merged, "windows.xbox.build.iso_label", "OTHER");
-        assert!(why(resume(&merged).work()).contains("cannot bind saved spec"));
+        // Only a saved spec that still fits lets the resolver ask anything.
+        let files = || [b.spec_path(), b.guest_spec_path()].map(|path| fs::read(path).unwrap());
+        let before = files();
+        let asked = Asked::default();
+        assert!(stage_resolve(&resume(&merged), &asked).is_err());
+        assert!(asked.0.take() > 0);
+        let mut missing = resume(&merged);
+        missing.root = dir.path().join("missing");
+        let refused = why(stage_resolve(&missing, &asked));
+        assert!(refused.contains("start a new build or re-render"));
+        for (key, value) in [("build.iso_label", "OTHER"), ("source.edition", "changed")] {
+            let mut merged = merged.clone();
+            set(&mut merged, &format!("windows.xbox.{key}"), value);
+            let refused = why(stage_resolve(&resume(&merged), &asked));
+            assert!(refused.contains("cannot bind saved spec"), "{refused}");
+            assert!(refused.contains("preserve this build state"), "{refused}");
+        }
+        assert_eq!((asked.0.get(), files()), (0, before));
+        assert!(!b.path(MANIFEST_NAME).exists());
         assert!(Build::open(Path::new("/"), Vec::new(), tree, merged).is_err());
+    }
+
+    /// Counts the requests and finds nothing.
+    #[derive(Default)]
+    struct Asked(Cell<usize>);
+
+    impl Http for Asked {
+        fn request(&self, _: &str, _: &Call) -> Result<Response, Failure> {
+            self.0.set(self.0.get() + 1);
+            Ok(Response::new(404, &[], ""))
+        }
+        fn sleep(&self, _: f64) {}
+    }
+
+    const UNREAD: &str = "[colors]\nspec_probe_unread = \"#010203\"\n";
+    const PRIVATE: &str = "fixture-private-parity-value";
+
+    fn private_parity() -> String {
+        format!("[identity]\ndefault_password = \"{PRIVATE}\"\n[spec.parity]\nequal = [[\"identity.default_password\", \"identity.username\"]]\n")
+    }
+
+    /// The parts of the checkout the image is rendered from, with a current tracked logo.
+    fn own_tree(dir: &Path) -> PathBuf {
+        let share = "usr/share/mios";
+        let tree = dir.join("tree");
+        for part in [
+            "branding",
+            "fastfetch",
+            "oh-my-posh",
+            "portal",
+            "vendored",
+            "windows",
+        ] {
+            link_tree(&repo().join(share).join(part), &tree.join(share).join(part)).unwrap();
+        }
+        copy(&repo().join(LAYERS[0]), &tree.join(LAYERS[0])).unwrap();
+        write_oem_logo_projection(&tree).unwrap();
+        tree
+    }
+
+    fn outdate(tree: &Path) {
+        let logo = tree.join("usr/share/mios/branding/mios-oem-logo.bmp");
+        fs::write(logo, "old").unwrap();
+    }
+
+    /// Point the tracked logo outside `tree`.
+    fn escape(tree: &Path) {
+        let vendor = tree.join(LAYERS[0]);
+        let text = fs::read_to_string(&vendor).unwrap();
+        let (from, to) = (
+            "\"usr/share/mios/branding/mios-oem-logo.bmp\"",
+            "\"../logo.bmp\"",
+        );
+        assert!(text.contains(from));
+        fs::write(vendor, text.replace(from, to)).unwrap();
+    }
+
+    const STALE: &str = "oem logo projection: usr/share/mios/branding/mios-oem-logo.bmp: sha256 ";
+    const ESCAPED: &str = "oem logo projection: windows.xbox.identity.oem_logo_projection";
+
+    #[test]
+    fn a_plan_lists_coverage_and_logo_faults_and_no_value() {
+        struct Quiet;
+        impl Host for Quiet {
+            fn run(&self, _: &[&str]) -> (i32, String) {
+                (0, "shut off\n".into())
+            }
+            fn mem_available_gib(&self) -> Result<f64, WorkerError> {
+                Ok(1024.0)
+            }
+            fn watchdog_inactive(&self) -> Result<bool, WorkerError> {
+                Ok(true)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut layers = LAYERS.map(|layer| repo().join(layer)).to_vec();
+        layers.push(put(dir.path(), "own.toml", declared()));
+        let tree = own_tree(dir.path());
+        let faults = |layers: &[PathBuf], tree: &Path| {
+            let plan = plan(layers, tree, &Quiet).unwrap();
+            let problems = plan["problems"].rows().iter().map(Value::to_string);
+            let named =
+                |why: &String| why.starts_with("spec coverage:") || why.starts_with("oem logo");
+            (problems.filter(named).collect::<Vec<_>>(), plan)
+        };
+        let (found, clean) = faults(&layers, &tree);
+        assert_eq!(found, [""; 0]);
+        let covered = clean["spec_coverage"]["images"][IMAGE]["covered"].as_int();
+        assert!(covered > Some(0));
+
+        outdate(&tree);
+        let (found, _) = faults(&layers, &tree);
+        assert!(found.len() == 1 && found[0].starts_with(STALE), "{found:?}");
+        escape(&tree);
+        layers.push(put(
+            dir.path(),
+            "more.toml",
+            UNREAD.to_owned() + &private_parity(),
+        ));
+        let (found, plan) = faults(&layers, &tree);
+        let unread = "spec coverage: mios-xbox: colors.spec_probe_unread applies";
+        let parity =
+            "spec coverage: parity: identity.default_password differs from identity.username ";
+        assert_eq!(found.len(), 3, "{found:?}");
+        for (why, want) in found.iter().zip([unread, parity, ESCAPED]) {
+            assert!(why.starts_with(want), "{why}");
+        }
+        assert!(!json_text(&plan).contains(PRIVATE));
+    }
+
+    #[test]
+    fn every_command_is_refused_before_it_touches_anything() {
+        const CHILD: &str = "XBOX_BUILD_TEST_ADMISSION";
+        if let Some(line) = env::var_os(CHILD) {
+            let line = line.into_string().unwrap();
+            let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let ran = path("ran");
+        for program in [
+            "flock",
+            "systemd-run",
+            "virsh",
+            "qemu-img",
+            "guestfish",
+            "curl",
+            "7z",
+        ] {
+            let text = format!("#!/bin/sh\necho {program} >> '{}'\nexit 9\n", ran.display());
+            let made = put(&path("bin"), program, text);
+            fs::set_permissions(made, Permissions::from_mode(0o755)).unwrap();
+        }
+        let saved = put(&path("saved"), "xbox-spec.json", "saved");
+        let own = format!(
+            "[windows.xbox.build]\nwork_root = \"{0}/work\"\nartifact_root = \"{0}/made\"\nexchange_disk_gib = 1\n",
+            dir.path().display()
+        );
+        put(dir.path(), "own.toml", own + &declared());
+        put(&path("unread"), "more.toml", UNREAD);
+        put(
+            &path("ungated"),
+            "more.toml",
+            "[spec.coverage]\ngated = []\n",
+        );
+        put(&path("parity"), "more.toml", private_parity());
+        // `more` names the folder of the layers on top.
+        let run = |command: &str, more: &str, tree: &Path| {
+            let args = match command {
+                "service" | "gate" => format!("{command} --build-dir {}", path("saved").display()),
+                _ => command.to_owned(),
+            };
+            let exe = env::current_exe().unwrap();
+            let mut child = Command::new("unshare");
+            child.arg("--map-root-user").arg(exe); // the build itself wants root
+            let done = child
+                .args(["xbox::build::tests::every_command_is_refused_before_it_touches_anything"])
+                .args(["--exact", "--nocapture"])
+                .env(CHILD, args)
+                .env("MIOS_ROOT", tree)
+                .env("MIOS_VENDOR_TOML", repo().join(LAYERS[0]))
+                .env("MIOS_VENDOR_TOML_D", path("none"))
+                .env("MIOS_HOST_TOML", repo().join(LAYERS[1]))
+                .env("MIOS_HOST_TOML_D", path("none"))
+                .env("MIOS_USER_TOML", path("own.toml"))
+                .env("MIOS_USER_TOML_D", path(more))
+                .env("PATH", format!("{}:/usr/bin:/bin", path("bin").display()))
+                .env_remove(SCOPED_ENV)
+                .output()
+                .unwrap();
+            let said = [done.stdout, done.stderr].concat();
+            let said = String::from_utf8_lossy(&said).into_owned();
+            assert!(!path("work").exists() && !path("made").exists(), "{said}");
+            assert_eq!(fs::read_dir(path("saved")).unwrap().count(), 1);
+            assert_eq!(fs::read_to_string(&saved).unwrap(), "saved");
+            (done.status.code(), said)
+        };
+        // Settings that pass get as far as the build lock.
+        let tree = own_tree(dir.path());
+        assert_eq!(run("stage", "none", &tree).0, Some(9));
+        assert_eq!(fs::read_to_string(&ran).unwrap(), "flock\n");
+        fs::remove_file(&ran).unwrap();
+
+        outdate(&tree);
+        let outside = own_tree(&path("outside"));
+        escape(&outside);
+        let (stale, escaped) = (
+            format!("[preflight] {STALE}"),
+            format!("[preflight] {ESCAPED}"),
+        );
+        let unread = "[preflight] spec coverage: mios-xbox: colors.spec_probe_unread ";
+        let mut cases = vec![
+            ("run", "none", &outside, &*escaped),
+            ("run", "ungated", &tree, "this pipeline requires its image"),
+            (
+                "run",
+                "parity",
+                &tree,
+                "identity.default_password differs from identity.username",
+            ),
+        ];
+        for command in &COMMANDS[1..] {
+            cases.push((command, "unread", &tree, unread));
+            cases.push((command, "none", &tree, &stale));
+        }
+        let (run, ran) = (&run, &ran);
+        std::thread::scope(|scope| {
+            for cases in cases.chunks(cases.len().div_ceil(4)) {
+                scope.spawn(move || {
+                    for (command, more, tree, want) in cases {
+                        let (code, said) = run(command, more, tree);
+                        assert_eq!(code, Some(2), "{command} {more}: {said}");
+                        assert!(said.contains(want), "{command} {more}: {said}");
+                        assert!(
+                            !said.contains(PRIVATE) && !ran.exists(),
+                            "{command} {more}: {said}"
+                        );
+                    }
+                });
+            }
+        });
     }
 
     /// Answers like virsh, qemu-img and libguestfs, and unwinds in the first wait when told to.

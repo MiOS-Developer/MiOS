@@ -4,7 +4,7 @@
 use super::{
     answer::{PKT, SETUP_SCRIPT},
     base::{self, sha256_bytes, sha256_file, shell_file_bytes, vendored_member},
-    conform,
+    conform, coverage,
     identity::{oem_logo_bmp, rgb, solid_bmp},
     image::collect_image,
     items::{
@@ -65,6 +65,25 @@ pub(crate) fn live() -> (Value, Value) {
         (merged, doc)
     });
     LIVE.clone()
+}
+
+/// Settings text that declares every key the image does not read yet, so that the settings with it pass the coverage
+/// gate. tests/test-mios-spec-coverage.sh checks the settings without it.
+pub(crate) fn declared() -> String {
+    static DECLARED: LazyLock<String> = LazyLock::new(|| {
+        let (_, bad) = coverage::check(&live().0, &[], &repo(), None).unwrap();
+        let named = |prefix: &str, end: &str, set: &str| -> String {
+            let keys = bad
+                .iter()
+                .filter_map(|why| why.strip_prefix(prefix)?.split_once(end));
+            keys.map(|(key, _)| format!("\"{key}\" = {set}\n"))
+                .collect()
+        };
+        let sections = named("spec section [", "] has no ", "{ images = \"all\" }");
+        let keys = named("mios-xbox: ", " applies to ", "\"declared for this test\"");
+        format!("[spec.coverage.sections]\n{sections}[spec.coverage.pending.mios-xbox]\n{keys}")
+    });
+    DECLARED.clone()
 }
 
 /// The recorded spec; its values do not follow the settings.

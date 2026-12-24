@@ -442,6 +442,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::testing::{declared, merged, repo, set};
 
     const SSOT: &str = r#"
 [images.mios-xbox]
@@ -482,7 +483,8 @@ gone = { images = "some" }
 [spec.coverage.pending.ps5]
 x = "an image nobody has"
 [spec.parity]
-equal = [["colors.bg", "theme.edge.w"], ["colors.bg", "colors.fg"], ["colors.bg", "no.key"], ["colors.bg", " "], 3]
+equal = [["colors.bg", "theme.edge.w"], ["colors.bg", "colors.fg"], ["colors.bg", "no.key"], ["colors.bg", " "], 3,
+         ["colors.bg", "colors.bg", "no.key"], ["colors.bg", 3], ["", "colors.bg"], ["colors.bg"]]
 "#;
     /// What the Python reports for SSOT.
     const VIOLATIONS: &str = r#"[spec.coverage.sections].theme: unknown image(s) ['b', "it's"]
@@ -507,6 +509,10 @@ parity: colors.bg differs from colors.fg (Windows and Linux images must match)
 [spec.parity]: no.key is not an SSOT key
 [spec.parity].equal: entry is not a pair of SSOT keys (exactly two non-empty string key paths required)
 [spec.parity].equal: entry is not a pair of SSOT keys (exactly two non-empty string key paths required)
+[spec.parity].equal: entry is not a pair of SSOT keys (exactly two non-empty string key paths required)
+[spec.parity].equal: entry is not a pair of SSOT keys (exactly two non-empty string key paths required)
+[spec.parity].equal: entry is not a pair of SSOT keys (exactly two non-empty string key paths required)
+[spec.parity].equal: entry is not a pair of SSOT keys (exactly two non-empty string key paths required)
 "#;
 
     #[test]
@@ -527,7 +533,7 @@ parity: colors.bg differs from colors.fg (Windows and Linux images must match)
         let none = check(&Value::dict(), &[], Path::new("/"), Some(TRACED)).unwrap();
         assert_eq!(none.0.repr(), "{'images': {}}");
         assert_eq!(none.1, ["[spec.coverage].images_ref names no image table"]);
-        let merged = dict! {
+        let mut merged = dict! {
             "images" => dict! {"mios" => 1},
             "spec" => dict! {"coverage" => dict! {"images_ref" => "images"}},
         };
@@ -540,37 +546,72 @@ parity: colors.bg differs from colors.fg (Windows and Linux images must match)
                 "mios-xbox: this pipeline requires its image in [spec.coverage].gated"
             ]
         );
+        // Another image cannot stand in for it, and one without a tracer is never taken as passed.
+        set(&mut merged, "spec.coverage.gated", vec!["mios"]);
+        let (_, bad) = check(&merged, &[], Path::new("/"), Some(TRACED)).unwrap();
+        assert_eq!(
+            bad,
+            [
+                "[spec.coverage].gated: no pipeline tracer for mios",
+                "mios-xbox: this pipeline requires its image in [spec.coverage].gated",
+                "mios: configured pipeline tracer is unavailable"
+            ]
+        );
+        // A map without roots covers nothing.
+        let mut bad = Vec::new();
+        let plan = plan(&merged, &mut bad).unwrap();
+        bad.clear();
+        evaluate(&merged, &plan, TRACED, &BTreeSet::new(), &mut bad);
+        let none = "mios-xbox: no applicable coverage units are mapped to this gated image";
+        assert_eq!(bad, [none]);
     }
 
     #[test]
     fn the_repository_pipeline_is_traced() {
-        let root = crate::xbox::testing::repo();
-        let vendor = [root.join("usr/share/mios/mios.toml")];
-        let mut merged = base::load_merged(Some(&vendor)).unwrap();
-        let reads = trace(&merged, &vendor, &root).unwrap();
+        let root = repo();
+        let mut merged = merged(&declared());
+        let reads = trace(&merged, &[], &root).unwrap();
         assert!(reads.contains("autounattend.service.svc_password"));
         assert!(!reads.contains("autounattend.c_partition_gb"));
-        let mut set = |section: &str, key: &str, value: &str| {
-            let mut node = &mut merged;
-            for key in section.split('.') {
-                node = node.as_dict_mut().unwrap().get_mut(key).unwrap();
-            }
-            node.as_dict_mut().unwrap().insert(key, value);
-            check(&merged, &vendor, &root, Some(TRACED)).unwrap()
-        };
-        let (report, bad) = set("colors", "spec_probe", "#010203");
-        let unread = |key: &str| format!("mios-xbox: {key} applies to mios-xbox but");
-        assert!(bad
-            .iter()
-            .any(|v| v.starts_with(&unread("colors.spec_probe"))));
-        assert!(!bad.iter().any(|v| v.starts_with(&unread("colors.bg"))));
-        let counts = &report["images"][TRACED];
-        assert!(counts["covered"].as_int() > Some(0) && counts["pending"].as_int() > Some(0));
 
-        let (report, bad) = set("windows.xbox.source", "language_ref", "no.such");
+        let grade = |merged: &Value| check(merged, &[], &root, Some(TRACED)).unwrap();
+        let (report, bad) = grade(&merged);
+        assert_eq!(bad, [""; 0]);
+        let counts = &report["images"][TRACED];
+        let [covered, not_applicable, pending, units] =
+            ["covered", "not_applicable", "pending", "units"].map(|k| counts[k].as_int().unwrap());
+        assert_eq!(units, covered + not_applicable + pending);
+        assert!(covered > 0 && pending > 0);
+        let coverage = &merged["spec"]["coverage"];
+        let mut keys: Vec<_> = table(&coverage["pending"][TRACED])
+            .map(|row| row.0.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(counts["pending_keys"], Value::from(keys));
+        assert!(report["not_gated"].rows().contains(&"mios".into()));
+
+        // [theme.edge] belongs to other images; [theme.terminal] to this one too.
+        set(&mut merged, "colors.spec_probe", "#010203");
+        set(&mut merged, "theme.edge.spec_probe", 1);
+        set(&mut merged, "theme.terminal.spec_probe", 1);
+        let unread: Vec<_> = (grade(&merged).1.iter())
+            .map(|why| {
+                why.split_once(" applies to mios-xbox but its pipeline never reads it")
+                    .unwrap()
+                    .0
+                    .to_owned()
+            })
+            .collect();
+        let want = ["colors.spec_probe", "theme.terminal.spec_probe"];
+        assert_eq!(unread, want.map(|key| format!("mios-xbox: {key}")));
+
+        set(&mut merged, "windows.xbox.source.language_ref", "no.such");
+        let (report, bad) = grade(&merged);
         assert!(report["images"].get(TRACED).is_none());
-        assert!(bad
-            .iter()
-            .any(|v| v.starts_with("mios-xbox: its pipeline does not render from this SSOT (")));
+        let broken = "mios-xbox: its pipeline does not render from this SSOT (";
+        assert!(
+            bad.len() == 1 && bad[0].starts_with(broken) && bad[0].contains("uup_lang"),
+            "{bad:?}"
+        );
     }
 }

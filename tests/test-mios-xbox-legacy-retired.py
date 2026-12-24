@@ -1,110 +1,27 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided tests that the legacy MiOS-Xbox paths are gone or refuse (XB-1): every main-repo pipeline file and the bootstrap autounattend tree carry no legacy shell literal (TaskbarAl=0, SearchboxTaskbarMode=1, Start_ShowDownloads/Documents=1, static jpg wallpaper, stable-virtio, -ForceUnsigned, Set-MiOSCustomDefaults/UserOnce) while a planted one is caught; each bootstrap image entry (New-MiOSISO, Build-MiOSXbox[ISO], Deploy-MiOSXbox, Merge-MiOSPresets, ConvertTo-MiOSPreset, New-MiOSAutounattend -SourceIso/-OutIso, mios-build-iso.sh) refuses before doing anything; MiOS-Provision.lib.ps1's global preferences read the [windows.xbox] spec (centered taskbar, hidden search, the 4 Start folders) and refuse when the spec key is missing, and follow a changed spec value (no hardcode).
-# AI-related: usr/libexec/mios/win/xbox/spec_items.py, usr/libexec/mios/win/xbox/conform.py, /var/lib/mios-build/repos/mios-bootstrap-build/field/autounattend
+# AI-hint: Tests that the bootstrap repository's old MiOS-Xbox image scripts refuse before doing anything, and that MiOS-Provision.lib.ps1 takes its global preferences from the [windows.xbox] settings and refuses when a key is missing. The scan of all scripts for retired settings is conform.rs's no_shipped_script_carries_a_retired_setting.
+# AI-related: tools/native/mios-install/src/xbox/conform.rs, usr/share/mios/mios.toml, /var/lib/mios-build/repos/mios-bootstrap-build/field/autounattend
 """Run: python3 -I tests/test-mios-xbox-legacy-retired.py -v   (pwsh optional: its tests skip without it)"""
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
-sys.path.insert(0, os.path.join(ROOT, "usr", "libexec", "mios", "win", "xbox"))
-import conform as C  # noqa: E402
-import spec_items as S  # noqa: E402
 
 BS = os.environ.get("MIOS_BOOTSTRAP_TREE", "/var/lib/mios-build/repos/mios-bootstrap-build")
 AU = os.path.join(BS, "field", "autounattend")
 VENDOR = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
 PWSH = shutil.which("pwsh")
-LEGACY_TEXT = re.compile(r"\bSet-MiOSCustomDefaults\b(?!\s+(?:\(|was removed|call removed))|UserOnce\.ps1", re.I)
 ENTRIES = ("New-MiOSISO.ps1", "Build-MiOSXboxISO.ps1", "Build-MiOSXbox.ps1", "Deploy-MiOSXbox.ps1",
            "Merge-MiOSPresets.ps1", "ConvertTo-MiOSPreset.ps1")
-
-
-def pipeline_files():
-    out = []
-    for d, exts in ((os.path.join(ROOT, "usr", "libexec", "mios", "win", "xbox"), (".py",)),
-                    (os.path.join(ROOT, "usr", "share", "mios", "windows", "build"), (".ps1",)),
-                    (os.path.join(ROOT, "usr", "share", "mios", "windows", "xbox"), (".ps1",)),
-                    (os.path.join(ROOT, "usr", "share", "mios", "windows"), (".ps1", ".cfg"))):
-        for n in sorted(os.listdir(d)):
-            if n.endswith(exts) and os.path.isfile(os.path.join(d, n)):
-                out.append(os.path.join(d, n))
-    return out
-
-
-RETIRED_MARK = "RETIRED for MiOS-Xbox images (xb-20"
-DEAD_CODE_OK = {"deny.stable-virtio", "deny.ForceUnsigned", "deny.static-wallpaper"}
-
-
-def scan(paths, retired_dead_code_ok=False):
-    """Legacy registry values (parsed like the gate) + legacy text literals; deny-list definitions are skipped.
-    With retired_dead_code_ok, a script whose FIRST statement is the xb-20 refusal (TestBootstrapRefuses proves
-    it) may keep unreachable stable-virtio/ForceUnsigned/jpg text; the shell-layout literals must still be gone."""
-    retired = set()
-    if retired_dead_code_ok:
-        for p in paths:
-            with open(p, encoding="utf-8", errors="replace") as fh:
-                if RETIRED_MARK in fh.read():
-                    retired.add(p)
-    obs = C.Observations()
-    hits = []
-    for p in paths:
-        with open(p, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
-        if os.path.basename(p) in ("spec_items.py", "conform.py"):
-            continue   # the gate's own deny-list patterns
-        text = "\n".join("" if "pin-gate:allow" in ln else ln for ln in text.splitlines())
-        if p.endswith(".xml") and C._is_answer_file(p):
-            C.parse_answer_file(p, p, obs)
-        else:
-            C.parse_script(text, p, obs)
-        for n, line in enumerate(text.splitlines(), 1):
-            if "pin-gate:allow" in line:
-                continue
-            if LEGACY_TEXT.search(line):
-                hits.append(("legacy.UserOnce/Set-MiOSCustomDefaults", f"{p}:{n}"))
-    for o in obs.reg:
-        for fid in S.reg_deny_hits(o.scope, o.name, o.vtype, o.value):
-            hits.append((fid, o.source))
-    hits += [(f.id, f.source) for f in obs.findings]
-    return [h for h in hits if not (h[0] in DEAD_CODE_OK and h[1].rsplit(":", 1)[0] in retired)]
-
-
-class TestNoLegacyLiterals(unittest.TestCase):
-    def test_main_repo_pipeline_is_clean(self):
-        self.assertEqual([], scan(pipeline_files()))
-
-    @unittest.skipUnless(os.path.isdir(AU), "bootstrap tree not present")
-    def test_bootstrap_autounattend_is_clean(self):
-        files = [os.path.join(AU, n) for n in sorted(os.listdir(AU))
-                 if n.endswith((".ps1", ".cmd", ".xml", ".sh")) and os.path.isfile(os.path.join(AU, n))]
-        self.assertEqual([], scan(files, retired_dead_code_ok=True))
-
-    def test_negative_planted_literals_are_caught(self):
-        with tempfile.TemporaryDirectory() as t:
-            planted = {
-                "a.ps1": "Set-ItemProperty -LiteralPath 'Registry::HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'TaskbarAl' -Type 'DWord' -Value 0",
-                "b.cmd": 'reg add "HKU\\DefaultUser\\Software\\Microsoft\\Windows\\CurrentVersion\\Search" /v SearchboxTaskbarMode /t REG_DWORD /d 1 /f',
-                "c.ps1": "function Set-MiOSCustomDefaults { param($Mount) }",
-                "d.ps1": "Copy-Item mios-wallpaper.jpg C:\\Windows\\Web",
-            }
-            for n, body in planted.items():
-                with open(os.path.join(t, n), "w") as fh:
-                    fh.write(body + "\n")
-            ids = {h[0] for h in scan([os.path.join(t, n) for n in planted])}
-            for fid in ("deny.TaskbarAl=0", "deny.SearchboxTaskbarMode=1", "legacy.UserOnce/Set-MiOSCustomDefaults",
-                        "deny.static-wallpaper"):
-                self.assertIn(fid, ids)
 
 
 @unittest.skipUnless(os.path.isdir(AU), "bootstrap tree not present")

@@ -35,6 +35,9 @@ if REPO_ROOT not in sys.path:
 from tests.e2e.e2e_framework import E2ETestCase, IsolatedEnvironment, run_standalone
 
 
+# The Xbox tools, judging this tree.
+TOOL = ["env", f"MIOS_ROOT={REPO_ROOT}", os.path.join(REPO_ROOT, "tools/lib/native.sh"), "mios-install", "run"]
+
 
 class TestTier1Xbox(E2ETestCase):
     tier = 1
@@ -66,9 +69,6 @@ class TestTier1Xbox(E2ETestCase):
 
     def test_feature_25_domain_generator_contract(self):
         """Feature 25 (xb-13): Verify setup-looking-glass.py configures q35, OVMF, SPICE 5930, IVSHMEM 128M."""
-        gen_script = "/usr/libexec/mios/vfio/setup-looking-glass.py"
-        self.assert_true(os.path.exists(gen_script), f"Missing {gen_script}")
-
         tool = [os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "setup-looking-glass.py"]
         code, args, stderr = self.run_cmd(tool + ["--client-args"])
         self.assert_equal(code, 0, stderr)  # without miosd: the build command
@@ -98,22 +98,26 @@ class TestTier1Xbox(E2ETestCase):
         self.assert_in("Get-AuthenticodeSignature", content)
 
     def test_feature_27_pins_gate_follow_ups(self):
-        """Feature 27: Verify pin regex in resolve_latest.py and pin-gate compatibility."""
-        resolve_latest = "/usr/libexec/mios/win/xbox/resolve_latest.py"
-        self.assert_true(os.path.exists(resolve_latest), f"Missing {resolve_latest}")
-
-        with open(resolve_latest, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assert_in("_PIN_URL", content)
+        """Feature 27: resolve_latest.py refuses a pinned download URL before any request."""
+        with IsolatedEnvironment() as env:
+            pin = env.write_file('[windows.xbox.drivers.virtio_win]\nupstream = "https://example.invalid/stable-virtio/v.iso"\n', "pin.toml")
+            out = env.path("build-manifest.json")
+            code, _, stderr = self.run_cmd(TOOL + ["resolve_latest.py", "resolve", "--out", out,
+                                                   "--layers", "/usr/share/mios/mios.toml", pin])
+            self.assert_false(os.path.exists(out))
+        self.assert_in("pins are forbidden", stderr)  # without mios-install: the build command
+        self.assert_not_equal(code, 0)
 
     def test_feature_31_offline_conformance_script_contract(self):
-        """Feature 31 (xb-16): Verify conform.py runs and has two-sided tests."""
-        conform_script = "/usr/libexec/mios/win/xbox/conform.py"
-        self.assert_true(os.path.exists(conform_script), f"Missing {conform_script}")
-
-        # Its two-sided tests are in the module itself.
-        module = "/tools/native/mios-install/src/xbox/conform.rs"
-        self.assert_true(os.path.exists(module), f"Missing {module}")
+        """Feature 31 (xb-16): conform.py passes a clean script and names a retired setting."""
+        with IsolatedEnvironment() as env:
+            spec = env.write_file('{"spec": {"drivers": {"deny_display_providers": []}}, "items": []}', "spec.json")
+            script = env.path("in", "stage.cmd")
+            for line, want in (("echo fine\n", False), ("reg add HKCU\\Software /v TaskbarAl /t REG_DWORD /d 0 /f\n", True)):
+                env.write_file(line, "in", "stage.cmd")
+                code, stdout, stderr = self.run_cmd(TOOL + ["conform.py", "rendered", "--spec", spec, "--input", script])
+                self.assert_equal(code, 1, stdout + stderr)  # there is no answer file either
+                self.assert_equal("FINDING deny.TaskbarAl=0" in stdout, want, stdout)
 
     def test_feature_32_cold_gpu_domain_launch_contract(self):
         """Feature 32 (xb-17): Verify mios-xbox domain definition, specs, and cold launch invariants."""
@@ -142,20 +146,16 @@ class TestTier1Xbox(E2ETestCase):
         self.assert_true(os.path.exists("/var/lib/mios-build/vms/mios-xbox-baseline/disk.qcow2"))
 
     def test_feature_33_in_guest_probe_contract(self):
-        """Feature 33 (xb-18/19): Verify probe.py and mios-xbox-probe.ps1 exist and two-sided verification."""
-        probe_py = "/usr/libexec/mios/win/xbox/probe.py"
+        """Feature 33 (xb-18/19): Verify mios-xbox-probe.ps1 exists and probe.py tells recorded guests apart."""
+        probe = TOOL + ["probe.py"]
         probe_ps1 = "/usr/share/mios/windows/xbox/mios-xbox-probe.ps1"
 
-        self.assert_true(os.path.exists(probe_py), f"Missing {probe_py}")
         self.assert_true(os.path.exists(probe_ps1), f"Missing {probe_ps1}")
-
-        venv_py = "/var/lib/mios-build/venv/bin/python"
-        py_bin = venv_py if os.path.exists(venv_py) else sys.executable
 
         # Positive control: offline recorded conforming fixture
         conforming_fixture = os.path.join(REPO_ROOT, "tests/fixtures/mios-xbox/probe-conforming.recorded.json")
         r_good = subprocess.run(
-            [py_bin, probe_py, "--recorded", conforming_fixture],
+            probe + ["--recorded", conforming_fixture],
             capture_output=True, text=True, timeout=30
         )
         self.assert_equal(r_good.returncode, 0, f"Positive control failed: {r_good.stdout} {r_good.stderr}")
@@ -165,7 +165,7 @@ class TestTier1Xbox(E2ETestCase):
         legacy_fixture = os.path.join(REPO_ROOT, "tests/fixtures/mios-xbox/probe-legacy.recorded.json")
         if os.path.exists(legacy_fixture):
             r_bad = subprocess.run(
-                [py_bin, probe_py, "--recorded", legacy_fixture],
+                probe + ["--recorded", legacy_fixture],
                 capture_output=True, text=True, timeout=30
             )
             self.assert_equal(r_bad.returncode, 1, "Negative control should have failed with exit code 1")
@@ -173,7 +173,7 @@ class TestTier1Xbox(E2ETestCase):
 
         # Negative control: live probe fails closed when domain is unreachable
         r_unreach = subprocess.run(
-            [py_bin, probe_py, "--domain", "nonexistent-test-domain"],
+            probe + ["--domain", "nonexistent-test-domain"],
             capture_output=True, text=True, timeout=30
         )
         self.assert_equal(r_unreach.returncode, 1, "Unreachable live domain must fail closed with exit code 1")
