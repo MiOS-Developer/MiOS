@@ -2,6 +2,8 @@
 // AI-related: usr/lib/mios/agent-pipe/server.py, tools/native/mios-agent-relay/src/main.rs, src/mios-rs/mios-agent-pipe/src/app.rs
 #![allow(clippy::module_inception)] // module names follow the Python files
 pub mod access;
+pub mod account_identity;
+pub mod agent_apps_launch;
 pub mod app;
 pub mod argval;
 pub mod ast_diff;
@@ -14,6 +16,7 @@ pub mod dbwrite;
 pub mod deliberate;
 pub mod devices;
 pub mod dispatch;
+pub mod dock_catalog;
 pub mod dock_pins;
 pub mod errors;
 pub mod events;

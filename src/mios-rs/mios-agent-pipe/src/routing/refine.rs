@@ -413,7 +413,8 @@ fn watched(sink: EventSink, open: Open) -> EventSink {
     })
 }
 
-/// The plan for a request, or None when refinement is off, fails or passes its total deadline.
+/// The plan for a request, or None when refinement is off, fails or passes its total deadline. Err when the prompt
+/// cannot be built or the shared inference pool is unavailable.
 /// `history` is the chat's messages (empty for none). With `on_event` the answer is streamed to it, and
 /// `chat_template_kwargs` (the caller's) decides whether the model's thinking is shown; without it they are ignored.
 /// An event holds `kind` (`start`, `done`, `error` or a delta kind), `lane` "refine", `attempt`, and `model`,
@@ -424,7 +425,7 @@ pub fn refine_intent<'a>(
     history: &'a [Value],
     on_event: Option<EventSink>,
     chat_template_kwargs: Option<&'a Value>,
-) -> BoxFuture<'a, Option<Value>> {
+) -> BoxFuture<'a, Result<Option<Value>, String>> {
     Box::pin(async move {
         let config = app.part::<Config>();
         let mut limit = config.refine_timeout_s.max(0) as f64;
@@ -450,7 +451,7 @@ pub fn refine_intent<'a>(
                 events.as_ref(),
                 chat_template_kwargs,
             )
-            .await;
+            .await?;
             let left = open.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some((attempt, model)) = left {
                 let mut end =
@@ -463,14 +464,14 @@ pub fn refine_intent<'a>(
                 }
                 sse::emit_stream_event(events.as_ref(), end).await;
             }
-            plan
+            Ok(plan)
         };
         // The per-read limits below never end a stream that keeps sending.
         match tokio::time::timeout(Duration::from_secs_f64(limit), work).await {
             Ok(plan) => plan,
             Err(_) => {
                 crate::warning!("refine: total deadline exceeded after {limit}s");
-                None
+                Ok(None)
             }
         }
     })
@@ -490,21 +491,21 @@ async fn refine(
     history: &[Value],
     events: Option<&EventSink>,
     chat_template_kwargs: Option<&Value>,
-) -> Option<Value> {
+) -> Result<Option<Value>, String> {
     let config = app.part::<Config>();
     if !config.refine_enabled || user_text.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let action = deterministic_action_route(app, user_text);
     if let Some(plan) = &action {
         if plan["intent"] == "dispatch" && names_fastpath_verb(app, plan) {
-            return action;
+            return Ok(action);
         }
     }
     if let Some(plan) = deterministic_located_weather_route(user_text) {
-        return Some(plan);
+        return Ok(Some(plan));
     }
-    let picked = lanes_resolver::pick_inference_backend(
+    let (endpoint, model) = lanes_resolver::pick_inference_backend(
         app,
         &config.refine_endpoint,
         &config.refine_model,
@@ -512,14 +513,7 @@ async fn refine(
         &["MIOS_REFINE_MODEL"],
         false,
     )
-    .await;
-    let (endpoint, model) = match picked {
-        Ok(picked) => picked,
-        Err(why) => {
-            crate::warning!("refine: no backend: {why}");
-            return None;
-        }
-    };
+    .await?;
     let cpu = lanes_resolver::is_cpu_node_endpoint(app, &endpoint);
     let mut structured = not_off(app, "MIOS_REFINE_STRUCTURED");
     let mut template = None;
@@ -545,13 +539,7 @@ async fn refine(
         .map(String::as_str)
         .collect();
     verbs.sort_unstable();
-    let mut parts = match instructions(app, structured, cpu, &verbs) {
-        Ok(parts) => parts,
-        Err(why) => {
-            crate::warning!("refine: no grounding: {why}");
-            return None;
-        }
-    };
+    let mut parts = instructions(app, structured, cpu, &verbs)?;
     let reference = grounding::temporal_reference(None, None);
     parts.push(if structured {
         String::new()
@@ -590,18 +578,20 @@ async fn refine(
     }
 
     let began = Instant::now();
-    let answer = ask(app, &endpoint, &model, &payload, cpu, events).await?;
+    let Some(answer) = ask(app, &endpoint, &model, &payload, cpu, events).await else {
+        return Ok(None);
+    };
     let elapsed = began.elapsed().as_secs_f64();
     let content = answer["choices"][0]["message"]["content"]
         .as_str()
         .map_or("", str::trim);
     if content.is_empty() {
         crate::warning!("refine: {elapsed:.1}s empty_content");
-        return None;
+        return Ok(None);
     }
     let Some(mut plan) = read_plan(content) else {
         crate::warning!("refine: {elapsed:.1}s the answer is not a JSON object");
-        return None;
+        return Ok(None);
     };
     if plan["refined_text"]
         .as_str()
@@ -637,7 +627,7 @@ async fn refine(
     };
     let sql = dbwrite::db_create(app, "event", &row, options);
     dbwrite::db_fire_post(app, sql);
-    Some(plan)
+    Ok(Some(plan))
 }
 
 /// The parts of the system prompt that do not depend on the time.
@@ -1327,7 +1317,10 @@ hermes = 8720
         // The request's domain is known, so nothing is classified.
         crate::ctx::scope(async {
             crate::ctx::set(enrich::RoutedDomain(Some("web".into())));
-            refine_intent(&app, text, &[], None, None).await.unwrap()
+            refine_intent(&app, text, &[], None, None)
+                .await
+                .unwrap()
+                .unwrap()
         })
         .await
     }
@@ -1448,23 +1441,41 @@ hermes = 8720
             },
         ] {
             let app = lane.app(&[("MIOS_REFINE_ATTEMPTS", "3")]).await;
-            assert_eq!(refine_intent(&app, "hello", &[], None, None).await, None);
+            assert_eq!(
+                refine_intent(&app, "hello", &[], None, None).await,
+                Ok(None)
+            );
             assert_eq!(lane.requests().len(), 1);
         }
         let answer = "<think>a {b}</think>\n```json\n{\"intent\": \"chat\"}\n```";
         let app = Lane::says(answer).app(&[]).await;
-        let plan = refine_intent(&app, "hello", &[], None, None).await.unwrap();
+        let plan = refine_intent(&app, "hello", &[], None, None).await;
+        let plan = plan.unwrap().unwrap();
         assert_eq!(plan["intent"], "chat");
         // The rest of the reply does not spoil the plan.
         let reply = "\u{feff}{\"choices\": [{\"message\": {\"content\": \"{\\\"intent\\\": \\\"chat\\\"}\"}}], \
                      \"usage\": NaN, \"note\": \"\\ud83d\"}";
         let app = Lane::new(200, vec![Some(reply.into())]).app(&[]).await;
-        let plan = refine_intent(&app, "hello", &[], None, None).await.unwrap();
-        assert_eq!(plan["intent"], "chat");
+        let plan = refine_intent(&app, "hello", &[], None, None).await;
+        assert_eq!(plan.unwrap().unwrap()["intent"], "chat");
         let lane = Lane::says("{}");
         let off = lane.app(&[("MIOS_REFINE_ENABLE", "false")]).await;
-        assert_eq!(refine_intent(&off, "hello", &[], None, None).await, None);
+        assert_eq!(
+            refine_intent(&off, "hello", &[], None, None).await,
+            Ok(None)
+        );
         assert!(lane.requests().is_empty());
+
+        // The free prompt names the ports of the lanes: without them the turn fails.
+        let env = [
+            ("MIOS_REFINE_ENDPOINT", "http://127.0.0.1:1/v1"),
+            ("MIOS_REFINE_STRUCTURED", "off"),
+            ("MIOS_PGVECTOR_ENABLE", "false"),
+        ];
+        let bare = App::for_test("[ports]\nagent_pipe = 8640\nllm_light = 8500", &env);
+        let why = refine_intent(&bare, "hello", &[], None, None).await;
+        let why = why.unwrap_err();
+        assert!(why.contains("ports.llm_heavy is missing"), "{why}");
     }
 
     #[tokio::test]
@@ -1519,6 +1530,7 @@ hermes = 8720
             None,
         )
         .await
+        .unwrap()
         .unwrap();
         assert_eq!(
             (&plan["web"], &plan["_deterministic"]),
@@ -1561,7 +1573,9 @@ hermes = 8720
             let lane = Lane::new(200, pieces);
             let app = lane.app(&[]).await;
             let (sink, events) = recorder();
-            let plan = refine_intent(&app, "hello", &[], Some(sink), template).await;
+            let plan = refine_intent(&app, "hello", &[], Some(sink), template)
+                .await
+                .unwrap();
             assert_eq!(plan.is_some(), last == "done");
             let events = events.lock().unwrap().clone();
             let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -1594,7 +1608,7 @@ hermes = 8720
         let began = Instant::now();
         assert_eq!(
             refine_intent(&app, "hello", &[], Some(sink), None).await,
-            None
+            Ok(None)
         );
         assert!(began.elapsed() < Duration::from_secs(3));
         assert_eq!(lane.requests().len(), 1);
@@ -1624,7 +1638,7 @@ hermes = 8720
         let (sink, events) = recorder();
         assert_eq!(
             refine_intent(&app, "hello", &[], Some(sink), None).await,
-            None
+            Ok(None)
         );
         let events = events.lock().unwrap().clone();
         let seen: Vec<_> = events

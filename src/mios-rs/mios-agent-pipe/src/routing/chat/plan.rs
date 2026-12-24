@@ -30,9 +30,9 @@ pub const IDENTITY: &str = "You are MiOS AI, the local agentic assistant of MiOS
     linux_input).";
 
 /// The plan by rules, or by the refine model when the question is long and a graphics card would plan it.
-pub async fn plan(app: &Arc<App>, text: &str, history: &[Value]) -> Option<Value> {
+pub async fn plan(app: &Arc<App>, text: &str, history: &[Value]) -> Result<Option<Value>, String> {
     if rules_plan(app, text).await {
-        Some(plan_by_rules(app, text))
+        Ok(Some(plan_by_rules(app, text)))
     } else {
         refine_intent(app, text, history, None, None).await
     }

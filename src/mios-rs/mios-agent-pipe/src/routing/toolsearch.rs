@@ -32,6 +32,8 @@ use std::{
 
 const FOR_DOCUMENT: Option<&str> = Some("search_document: ");
 const FOR_QUERY: Option<&str> = Some("search_query: ");
+/// The longest number the request validator reads.
+const MAX_DIGITS: usize = 4300;
 /// The app inventory is listed again when it is older than this.
 const INVENTORY_AGE: Duration = Duration::from_secs(300);
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -120,9 +122,16 @@ fn field(row: &Value, key: &str) -> String {
 /// `facing: description` and the example requests, if there are any.
 fn embed_text(facing: &str, description: &str, examples: &Value) -> String {
     let mut text = strip(&format!("{facing}: {description}")).to_owned();
-    let examples = examples.as_array().into_iter().flatten();
+    let examples: Vec<String> = match examples {
+        Value::Array(rows) => rows.iter().map(py::str).collect(),
+        // What Python makes of a text or an object where the list should be.
+        Value::String(text) => text.chars().map(String::from).collect(),
+        Value::Object(rows) => rows.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
     let examples: Vec<_> = examples
-        .map(|example| strip(&py::str(example)).to_owned())
+        .iter()
+        .map(|example| strip(example))
         .filter(|example| !example.is_empty())
         .collect();
     if !examples.is_empty() {
@@ -533,11 +542,30 @@ impl Ask {
             return Ok(5);
         }
         let text = self.text("limit");
-        let Some(whole) = WHOLE.captures(text.trim()) else {
+        let number = text.strip_prefix('-').unwrap_or(text);
+        let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+        // The validator tells a number that is only too long from other text when it starts with its first digit.
+        let too_long = digits > MAX_DIGITS && !number.starts_with('0');
+        let whole = WHOLE.captures(text.trim()).filter(|whole| {
+            let digits = whole[2].trim_start_matches(['0', '_']).bytes();
+            digits.filter(u8::is_ascii_digit).count() <= MAX_DIGITS
+        });
+        let Some(whole) = whole else {
+            let (kind, why) = if too_long {
+                (
+                    "int_parsing_size",
+                    "Unable to parse input string as an integer, exceeded maximum size",
+                )
+            } else {
+                (
+                    "int_parsing",
+                    "Input should be a valid integer, unable to parse string as an integer",
+                )
+            };
             let detail = json!([{
-                "type": "int_parsing",
+                "type": kind,
                 "loc": ["query", "limit"],
-                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "msg": why,
                 "input": text,
             }]);
             return Err((
@@ -834,6 +862,14 @@ mod tests {
         assert_eq!(mcp_embed_text(&tool), "duckdb_query: run a SQL query");
         let tool = json!({"namespace": "db_", "tool": "db_query", "description": null});
         assert_eq!(mcp_embed_text(&tool), "db_query:");
+        // A list that was written as a text or an object.
+        for (examples, text) in [(json!("a é"), "a | é"), (json!({"k": 1, "l": 2}), "k | l")] {
+            let tool = json!({"tool": "t", "examples": examples});
+            assert_eq!(
+                mcp_embed_text(&tool),
+                format!("t:\nExample requests: {text}")
+            );
+        }
 
         let known = "319f8a51b044a5b73ca8379357fac419049a5f9b94b0216242cec4c5fedcb391";
         assert_eq!(fingerprint(&verbs()), known);
@@ -940,6 +976,37 @@ mod tests {
                 .unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["detail"][0]["input"], limit);
+        }
+    }
+
+    #[test]
+    fn a_limit_is_read_as_the_request_validator_reads_it() {
+        let read = |text: &str| match Ask(vec![("limit".into(), text.into())]).limit() {
+            Ok(limit) => limit.to_string(),
+            Err(answer) => {
+                let body = axum::body::to_bytes(answer.into_body(), 99_999);
+                let body = futures_util::FutureExt::now_or_never(body)
+                    .unwrap()
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                body["detail"][0]["type"].as_str().unwrap().to_owned()
+            }
+        };
+        let (most, over) = ("9".repeat(4300), "9".repeat(4301));
+        for (text, expected) in [
+            (most.clone(), i64::MAX.to_string()),
+            (format!("-{most}.0"), (-i64::MAX).to_string()),
+            (format!(" 0_0{most} "), i64::MAX.to_string()),
+            ("0".repeat(5000), "5".into()),
+            (over.clone(), "int_parsing_size".into()),
+            (format!("-{over}"), "int_parsing_size".into()),
+            (format!("{over}x"), "int_parsing_size".into()),
+            (format!("+{over}"), "int_parsing".into()),
+            (format!(" {over}"), "int_parsing".into()),
+            (format!("0{over}"), "int_parsing".into()),
+            (format!("9_{most}"), "int_parsing".into()),
+        ] {
+            assert_eq!(read(&text), expected, "{} characters", text.len());
         }
     }
 

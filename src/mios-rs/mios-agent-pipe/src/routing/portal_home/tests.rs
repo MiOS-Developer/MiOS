@@ -39,6 +39,10 @@ const HOME: &str = r#"
     devices = ["kvm-1.", "bad name"]
     ai_mode = { title = "AI Mode", port = 5000, embedded = true }
     viewer = { port = 70000 }
+    hdmi = { capture_modes = ["1920x1080@60", 4], preferred = "1920x1080@60", passthrough_vrr = true }
+    [k3s]
+    workloads = { "open-webui" = { tailscale_service = "open-webui", port_key = "open_webui", class = "K-and-more", image = "hush" }, Bad = {}, off = 1 }
+    per_blade = { cockpit = "this machine's own", odd = 3, "No id" = "x" }
     [[terminal.sessions.peers]]
     node = "x570"
     backend = "windows-interop"
@@ -139,7 +143,13 @@ fn the_browser_gets_a_whitelisted_view_and_a_mistyped_home_is_off() {
     );
     assert_eq!(
         ssot["nanokvm"],
-        json!({"title": "AI Mode", "port": 5000, "embedded": true, "viewer_port": null, "devices": ["kvm-1"]})
+        json!({"title": "AI Mode", "port": 5000, "embedded": true, "viewer_port": null, "devices": ["kvm-1"],
+               "hdmi": {"capture_modes": ["1920x1080@60"], "preferred": "1920x1080@60", "video_modes": [], "passthrough_vrr": 0}})
+    );
+    assert_eq!(
+        ssot["cluster"],
+        json!({"workloads": {"open-webui": {"tailscale_service": "open-webui", "port_key": "open_webui", "class": "K-and-mo"}},
+               "per_blade": {"cockpit": "this machine's own", "odd": ""}})
     );
     for (key, value) in [
         ("enabled", json!(false)),

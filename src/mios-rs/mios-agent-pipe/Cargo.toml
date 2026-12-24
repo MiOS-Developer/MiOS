@@ -13,6 +13,7 @@ base64 = "0.22"
 chrono.workspace = true
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
 fancy-regex = "0.14"
+flate2 = "1"
 futures-util = "0.3"
 hmac = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }

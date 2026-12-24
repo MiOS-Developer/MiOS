@@ -23,6 +23,11 @@ pub fn whole_characters(json: &str) -> Cow<'_, str> {
     })
 }
 
+/// Whether JSON text holds half a surrogate pair. Python keeps such a half and then cannot send it to any command.
+pub fn has_half_character(json: &str) -> bool {
+    whole_characters(json) != json
+}
+
 /// The object found in `content`, always a `Value::Object`; None when nothing can be saved.
 pub fn loads_lenient(content: &str) -> Option<Value> {
     if content.is_empty() {
@@ -34,7 +39,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         (Some(open), Some(close)) if open < close => &content[open..=close],
         _ => content,
     };
-    let base = &paired(base);
     let known = fields(base);
     let Some(mut object) = object(base).or_else(|| repaired(base)) else {
         return (!known.is_empty()).then_some(Value::Object(known));
@@ -47,22 +51,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
     Some(Value::Object(object))
 }
 
-/// `text` with U+FFFD for each half of a surrogate pair standing alone. A Rust string cannot hold one, and refusing it would
-/// lose the whole field, so that a tool ran on its default instead.
-fn paired(text: &str) -> Cow<'_, str> {
-    static HALVES: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"(\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2})|\\u[dD][89a-fA-F][[:xdigit:]]{2}",
-        )
-    });
-    HALVES.replace_all(text, |found: &Captures| {
-        found
-            .get(1)
-            .map_or(r"\ufffd", |kept| kept.as_str())
-            .to_owned()
-    })
-}
-
 fn object(text: &str) -> Option<Map<String, Value>> {
     parsed(text)?.as_object_mut().map(std::mem::take)
 }
@@ -70,11 +58,13 @@ fn object(text: &str) -> Option<Map<String, Value>> {
 /// A whole number too large for a `Value` becomes the text of its digits: rounded, it would name another window or file.
 fn parsed(text: &str) -> Option<Value> {
     static LONG: LazyLock<Regex> = LazyLock::new(|| regex("[0-9]{20}"));
-    let text = &py::whole_zeros(text);
-    if LONG.is_match(text) {
-        return py::loads_ids(text).ok();
+    let zeros = &py::whole_zeros(text);
+    if LONG.is_match(zeros) {
+        return py::loads_ids(zeros).ok();
     }
-    serde_json::from_str(text).ok()
+    serde_json::from_str(zeros)
+        .ok()
+        .or_else(|| py::loads(text).ok())
 }
 
 /// `text` with its brackets closed: the lists first, then the objects.
@@ -291,6 +281,12 @@ mod tests {
         assert_eq!(
             loads_lenient(r#"{"a": NaN, "b": 1}"#),
             Some(serde_json::json!({"a": null, "b": 1}))
+        );
+        // The words inside a text are not repaired when the document reads as it is.
+        let reply = r#"{"stdout": "NaN None True // x", "x": NaN, "y": -Infinity}"#;
+        assert_eq!(
+            loads_lenient(reply),
+            Some(serde_json::json!({"stdout": "NaN None True // x", "x": null, "y": null}))
         );
     }
 }

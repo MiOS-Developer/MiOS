@@ -384,7 +384,7 @@ fn kernel_multi_task_handler<'a>(
             turn.refined["_multi_task_active_idx"] = 0.into();
             return kernel_agent_handler(app, turn).await;
         }
-        let parts = plan_swarm(app, &turn.last_user_text, &turn.messages).await;
+        let parts = plan_swarm(app, &turn.last_user_text, &turn.messages).await?;
         if parts.is_empty() {
             crate::info!("multi_task: nothing to split, so the whole council answers");
             turn.force_council = true;

@@ -234,8 +234,8 @@ pub struct PolishOptions<'a> {
     pub persona_system: &'a str,
     /// The tools that really ran. None leaves them out of the prompt; an empty list says "(none)".
     pub agent_tools: Option<&'a [String]>,
-    /// None or 0 uses the configured limit.
-    pub max_tokens: Option<i64>,
+    /// None and what Python takes for empty use the configured limit; what is no number refuses the polish.
+    pub max_tokens: Option<&'a Value>,
     /// Some streams the synthesis as events (`kind`: start, content, reasoning, error or done). The polish waits
     /// for the sink, within its own time limit.
     pub on_delta: Option<EventSink>,
@@ -505,16 +505,24 @@ async fn quick_search(app: &Arc<App>, query: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a model gave as a list, as Python walks it: an object by its names, a text by its characters.
+fn listed(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items.iter().map(py::str).collect(),
+        Value::Object(items) => items.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Searches the uncertain claims of a web turn's draft and returns the results for the final pass; "" when
 /// there is nothing to check. Adds its steps to `refined`.
 async fn factcheck(app: &Arc<App>, draft: &str, user_q: &str, refined: &mut Value) -> String {
     static THINKING: LazyLock<Regex> = LazyLock::new(|| regex(r"(?is)<think>.*?</think>\s*"));
     let settings = app.part::<Verity>();
-    let on_the_web = refined["hint_tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|tool| WEB_VERBS.contains(&py::str(tool).to_lowercase().trim()));
+    let on_the_web = listed(&refined["hint_tools"])
+        .iter()
+        .any(|tool| WEB_VERBS.contains(&tool.to_lowercase().trim()));
     if !settings.factcheck || draft.trim().is_empty() || !on_the_web {
         return String::new();
     }
@@ -567,13 +575,7 @@ async fn factcheck(app: &Arc<App>, draft: &str, user_q: &str, refined: &mut Valu
     };
     let found =
         loads_lenient(&THINKING.replace_all(content.unwrap_or_default(), "")).unwrap_or_default();
-    let queries: Vec<String> = match &found["queries"] {
-        Value::Array(queries) => queries.iter().map(py::str).collect(),
-        // Queries given as the names of an object count too.
-        Value::Object(queries) => queries.keys().cloned().collect(),
-        _ => Vec::new(),
-    };
-    let queries: Vec<String> = queries
+    let queries: Vec<String> = listed(&found["queries"])
         .iter()
         .map(|query| query.trim().to_owned())
         .filter(|query| !query.is_empty())
@@ -651,7 +653,9 @@ pub fn recover_final_answer<'a>(
             endpoint,
             model,
             &Value::Array(history),
-            token_limit(&config, max_tokens),
+            max_tokens
+                .filter(|n| *n != 0)
+                .unwrap_or(config.polish_max_tokens),
             0.0,
         );
         let call = complete(
@@ -687,12 +691,6 @@ pub fn recover_final_answer<'a>(
     })
 }
 
-fn token_limit(config: &Config, asked: Option<i64>) -> i64 {
-    asked
-        .filter(|n| *n != 0)
-        .unwrap_or(config.polish_max_tokens)
-}
-
 fn polish_deadline(config: &Config) -> Duration {
     Duration::from_secs(config.polish_timeout_s.try_into().unwrap_or(0))
 }
@@ -700,13 +698,14 @@ fn polish_deadline(config: &Config) -> Duration {
 // ---- polish ----------------------------------------------------------------------------------
 
 /// The polished answer, or None when polishing is off, not worth it, or failed: keep the raw text then.
-/// Adds `_verity_steps` to `refined`.
+/// Adds `_verity_steps` to `refined`. Err when the prompt cannot be built or the shared
+/// inference pool is unavailable.
 pub fn polish_response<'a>(
     app: &'a Arc<App>,
     raw_text: &'a str,
     refined: Option<&'a mut Value>,
     options: PolishOptions<'a>,
-) -> BoxFuture<'a, Option<String>> {
+) -> BoxFuture<'a, Result<Option<String>, String>> {
     Box::pin(async move {
         let mut none = Value::Null;
         let refined = refined.unwrap_or(&mut none);
@@ -718,7 +717,7 @@ pub fn polish_response<'a>(
         // Biased: a limit inside the polish that runs out at the same moment must not report an error first.
         tokio::select! {
             biased;
-            () = tokio::time::sleep(limit) => None,
+            () = tokio::time::sleep(limit) => Ok(None),
             answer = polish(app, raw_text, refined, options) => answer,
         }
     })
@@ -775,15 +774,15 @@ async fn polish(
     raw_text: &str,
     refined: &mut Value,
     options: PolishOptions<'_>,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     if py::truthy(&refined["news"]) {
         if let Some(answer) = refined.get("_news_answer") {
-            return Some(answer).filter(|a| !a.is_null()).map(py::str);
+            return Ok(Some(answer).filter(|a| !a.is_null()).map(py::str));
         }
     }
     let config = app.part::<Config>();
     if !config.polish_enabled || raw_text.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let intended = py::str_or_empty(&refined["intended_outcome"]);
     let user_q = match options.original_user_text.trim() {
@@ -794,15 +793,9 @@ async fn polish(
     let a_tool_failed = tool_history.iter().any(|row| row["success"] == false);
     if intended.is_empty() && py::len(raw_text) < 200 && !a_tool_failed {
         info!("polish: skipped (no intended_outcome + raw<200 chars + no failed tools)");
-        return None;
+        return Ok(None);
     }
-    let grounding = match grounding::env_grounding(app).await {
-        Ok(text) => text,
-        Err(why) => {
-            warning!("polish: no grounding text: {why}");
-            return None;
-        }
-    };
+    let grounding = grounding::env_grounding(app).await?;
     let mut system = format!("{POLISH_SYSTEM}\n{grounding}");
     if !intended.is_empty() {
         system.push_str(&format!("\nIntended outcome: {intended}\n"));
@@ -828,7 +821,7 @@ async fn polish(
         ],
         &checked,
     );
-    let (endpoint, model) = match pick_inference_backend(
+    let (endpoint, model) = pick_inference_backend(
         app,
         &config.polish_endpoint,
         &config.polish_model,
@@ -836,12 +829,15 @@ async fn polish(
         &["MIOS_POLISH_MODEL"],
         false,
     )
-    .await
-    {
-        Ok(picked) => picked,
-        Err(why) => {
-            warning!("polish: no backend: {why}");
-            return None;
+    .await?;
+    let limit = match options.max_tokens.filter(|limit| py::truthy(limit)) {
+        None => config.polish_max_tokens,
+        Some(asked) => {
+            let Some(limit) = py::int(asked) else {
+                warning!("polish: max_tokens is not a number");
+                return Ok(None);
+            };
+            limit
         }
     };
     let (url, payload) = polish_post(
@@ -851,7 +847,7 @@ async fn polish(
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ]),
-        token_limit(&config, options.max_tokens),
+        limit,
         0.0,
     );
     let sink = options.on_delta.as_ref();
@@ -905,14 +901,14 @@ async fn polish(
         Err((why, code)) => {
             warning!("polish: {why} after {took:.1}s");
             failed(code).await;
-            return None;
+            return Ok(None);
         }
     };
     info!("polish: {took:.1}s");
     let message = &reply["choices"][0]["message"];
     let Some(polished) = reply_text(&message["content"]) else {
         warning!("polish: the reply is not text");
-        return None;
+        return Ok(None);
     };
     let polished = polished.trim().to_owned();
     if polished.is_empty()
@@ -920,7 +916,7 @@ async fn polish(
         || unfinished_tool_text(app, &polished, &[])
     {
         failed("unfinished_synthesis").await;
-        return None;
+        return Ok(None);
     }
     let sources = py::str_or_empty(&refined["_web_sources"]);
     let evidence = [raw_text, &sources, &checked].join("\n");
@@ -949,7 +945,7 @@ async fn polish(
     .await;
     store_knowledge(app, &user_q, &polished, options.session_id, &tool_history);
     skills::write_skill_md_fire(app, &user_q, &polished, &tool_history, options.session_id);
-    Some(polished)
+    Ok(Some(polished))
 }
 
 /// Append `note` and `block` as fenced JSON, which clients read.
@@ -1956,7 +1952,9 @@ mod tests {
             agent_tools: Some(&[]),
             ..PolishOptions::default()
         };
-        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone()).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone())
+            .await
+            .unwrap();
         assert_eq!(answer.as_deref(), Some("Costs $184."));
         assert_eq!(refined["_verity_steps"].as_array().unwrap().len(), 2);
         let prompt = py::str(&asked.lock().unwrap()[1]["messages"][1]["content"]);
@@ -1969,14 +1967,18 @@ mod tests {
              Raw answer from sub-agent:\ndraft"
         ));
         let mut refined = json!({"intended_outcome": "a price"});
-        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone()).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone())
+            .await
+            .unwrap();
         assert_eq!(
             answer.as_deref(),
             Some("Which one do you mean?\n\n```json\n{\"mios_clarification\": {\"question\": \"Which day?\"}}\n```")
         );
         // Queries given as an object: its names are searched.
         let mut refined = json!({"intended_outcome": "a price", "hint_tools": ["web_search"]});
-        let answer = polish_response(&app, "draft", Some(&mut refined), options).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options)
+            .await
+            .unwrap();
         assert_eq!(answer.as_deref(), Some("Costs $184."));
         assert_eq!(refined["_verity_steps"][0]["detail"], "fare price");
         assert_eq!(refined["_verity_steps"].as_array().unwrap().len(), 1);
@@ -1988,7 +1990,12 @@ mod tests {
         let app = polishing(&url, &[]);
         let run = |raw: &'static str, mut refined: Value| {
             let app = app.clone();
-            async move { polish_response(&app, raw, Some(&mut refined), PolishOptions::default()).await }
+            async move {
+                let options = PolishOptions::default();
+                polish_response(&app, raw, Some(&mut refined), options)
+                    .await
+                    .unwrap()
+            }
         };
         let news = json!({"news": true, "_news_answer": "checked"});
         assert_eq!(run("invented", news).await.as_deref(), Some("checked"));
@@ -1999,8 +2006,43 @@ mod tests {
         let mut refined = json!({"intended_outcome": "x"});
         assert_eq!(
             polish_response(&off, "raw", Some(&mut refined), PolishOptions::default()).await,
-            None
+            Ok(None)
         );
+    }
+
+    #[test]
+    fn a_list_that_is_none_is_walked_as_python_does() {
+        assert_eq!(listed(&json!([1.5, null, "a b"])), ["1.5", "None", "a b"]);
+        assert_eq!(listed(&json!({"web_search": 1})), ["web_search"]);
+        assert_eq!(listed(&json!("fé ")), ["f", "é", " "]);
+        assert!(listed(&json!(true)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_limit_that_is_no_number_keeps_the_draft() {
+        let (url, asked) = model(vec![says("Short."), says("Short."), says("Short.")]).await;
+        let app = polishing(&url, &[]);
+        for (limit, sent) in [
+            (json!("abc"), None),
+            (json!([1]), None),
+            (json!("77"), Some(77)),
+            (json!(7.9), Some(7)),
+            (json!([]), Some(800)),
+        ] {
+            let before = asked.lock().unwrap().len();
+            let options = PolishOptions {
+                max_tokens: Some(&limit),
+                ..PolishOptions::default()
+            };
+            let mut refined = json!({"intended_outcome": "x"});
+            let answer = polish_response(&app, "raw", Some(&mut refined), options)
+                .await
+                .unwrap();
+            assert_eq!(answer.as_deref(), sent.map(|_| "Short."), "{limit}");
+            let asked = asked.lock().unwrap();
+            let got = asked.get(before).map(|payload| &payload["max_tokens"]);
+            assert_eq!(got, sent.map(|n| json!(n)).as_ref());
+        }
     }
 
     #[tokio::test]
@@ -2017,7 +2059,9 @@ mod tests {
         for hints in [json!([]), json!([]), json!(["web_search"])] {
             let mut refined = json!({"intended_outcome": "x", "hint_tools": hints});
             let options = PolishOptions::default();
-            let answer = polish_response(&app, "raw", Some(&mut refined), options).await;
+            let answer = polish_response(&app, "raw", Some(&mut refined), options)
+                .await
+                .unwrap();
             let expect = (hints != json!([])).then_some("Done.");
             assert_eq!(answer.as_deref(), expect);
             assert_eq!(refined.get("_verity_steps"), None);
@@ -2041,7 +2085,9 @@ mod tests {
                 on_delta: Some(sink),
                 ..PolishOptions::default()
             };
-            polish_response(&app, "raw", Some(&mut refined), options).await
+            polish_response(&app, "raw", Some(&mut refined), options)
+                .await
+                .unwrap()
         };
         assert_eq!(run(sink.clone()).await.as_deref(), Some("Done."));
         let done = events.lock().unwrap().last().cloned();
