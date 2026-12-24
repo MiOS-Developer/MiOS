@@ -9662,13 +9662,14 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
         fn named_monitor_inherits_color_policy_and_runtime_geometry_uses_shared_helper() {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
             let mut data: Value = fs::read_to_string(path).unwrap().parse().unwrap();
-            let monitor = &mut data["desktop"]["hyprland"]["monitor"];
-            monitor["cm"] = Value::String("hdr".into());
-            monitor["bitdepth"] = Value::Integer(10);
-            monitor["sdrbrightness"] = Value::Float(2.0);
-            monitor["vrr"] = Value::Integer(0);
+            let hypr = data["desktop"]["hyprland"].as_table_mut().unwrap();
+            let monitor = hypr.get_mut("monitor").and_then(Value::as_table_mut).unwrap();
+            monitor.insert("cm".into(), Value::String("hdr".into()));
+            monitor.insert("bitdepth".into(), Value::Integer(10));
+            monitor.insert("sdrbrightness".into(), Value::Float(2.0));
+            monitor.insert("vrr".into(), Value::Integer(0));
             let layer: Value = toml::from_str("[monitors.HDMI-A-1]\nscale = 1.25\n").unwrap();
-            data["desktop"]["hyprland"]["monitors"] = layer["monitors"].clone();
+            hypr.insert("monitors".into(), layer["monitors"].clone());
             let rendered = project(&data).unwrap();
             let rule = rendered.lines().find(|l| l.starts_with("hl.monitor(") && l.contains("[\"output\"] = \"HDMI-A-1\"")).unwrap();
             for field in ["[\"cm\"] = \"hdr\"", "[\"bitdepth\"] = 10", "[\"sdrbrightness\"] = 2", "[\"vrr\"] = 0"] {
