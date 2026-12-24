@@ -1,0 +1,302 @@
+diff -ru '--exclude=only-cmake.patch' a/src/window/CMakeLists.txt b/src/window/CMakeLists.txt
+--- a/src/window/CMakeLists.txt	2026-12-23 16:47:53.713849459 -0500
++++ b/src/window/CMakeLists.txt	2026-12-23 16:47:53.819905600 -0500
+@@ -26,10 +26,56 @@
+ 
+ target_link_libraries(quickshell-window-init PRIVATE Qt::Qml)
+ 
+-qs_module_pch(quickshell-window SET large)
++# The HDR bridge changes private includes/definitions; keep the shared C++ PCH
++# exactly as upstream for the default build, not for the experimental target.
++option(MIOS_NATIVE_HDR_BRIDGE "Build the MiOS per-surface FP16 admission adapter" OFF)
++if (NOT MIOS_NATIVE_HDR_BRIDGE)
++    qs_module_pch(quickshell-window SET large)
++endif()
+ 
+ target_link_libraries(quickshell PRIVATE quickshell-windowplugin quickshell-window-init)
+ 
+ if (BUILD_TESTING)
+ 	add_subdirectory(test)
+ endif()
++
++# MiOS experimental source integration; disabled in normal packages until Qt ABI,
++# native wire/scene and SDR fallback canaries are complete.
++set(MIOS_NATIVE_HDR_DIR "" CACHE PATH "MiOS native HDR source adapter directory")
++if (MIOS_NATIVE_HDR_BRIDGE)
++    if (NOT IS_DIRECTORY "${MIOS_NATIVE_HDR_DIR}")
++        message(FATAL_ERROR "MIOS_NATIVE_HDR_DIR must point to the verified adapter source")
++    endif()
++    enable_language(C)
++    find_program(MIOS_WAYLAND_SCANNER wayland-scanner REQUIRED)
++    find_package(PkgConfig REQUIRED)
++    pkg_get_variable(MIOS_WAYLAND_PROTOCOLS wayland-protocols pkgdatadir)
++    if (NOT IS_DIRECTORY "${MIOS_WAYLAND_PROTOCOLS}")
++        message(FATAL_ERROR "Wayland protocol development files are required")
++    endif()
++    find_package(Qt6 REQUIRED COMPONENTS WaylandClient)
++    set(MIOS_HDR_PROTOCOL_OUTPUTS)
++    foreach(proto color-management-v1 presentation-time)
++        if (proto STREQUAL "color-management-v1")
++            set(xml "${MIOS_WAYLAND_PROTOCOLS}/staging/color-management/color-management-v1.xml")
++        else()
++            set(xml "${MIOS_WAYLAND_PROTOCOLS}/stable/presentation-time/presentation-time.xml")
++        endif()
++        set(header "${CMAKE_CURRENT_BINARY_DIR}/${proto}-client.h")
++        set(code "${CMAKE_CURRENT_BINARY_DIR}/${proto}-client.c")
++        add_custom_command(OUTPUT "${header}" "${code}"
++            COMMAND "${MIOS_WAYLAND_SCANNER}" client-header "${xml}" "${header}"
++            COMMAND "${MIOS_WAYLAND_SCANNER}" private-code "${xml}" "${code}"
++            DEPENDS "${xml}" VERBATIM)
++        list(APPEND MIOS_HDR_PROTOCOL_OUTPUTS "${header}" "${code}")
++    endforeach()
++    # Generated Wayland stubs are C. Keep them out of quickshell-window's
++    # C++ target and shared PCH language/compile-definition contract.
++    add_library(mios-hdr-wayland-protocols STATIC ${MIOS_HDR_PROTOCOL_OUTPUTS})
++    set_target_properties(mios-hdr-wayland-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
++    target_link_libraries(mios-hdr-wayland-protocols PRIVATE wayland-client)
++    add_dependencies(quickshell-window mios-hdr-wayland-protocols)
++    target_include_directories(quickshell-window PRIVATE "${MIOS_NATIVE_HDR_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
++    target_compile_definitions(quickshell-window PRIVATE MIOS_NATIVE_HDR_BRIDGE=1)
++    target_link_libraries(quickshell-window PRIVATE Qt::WaylandClient Qt::WaylandClientPrivate wayland-client mios-hdr-wayland-protocols)
++endif()
+diff -ru a/src/window/proxywindow.cpp b/src/window/proxywindow.cpp
+--- a/src/window/proxywindow.cpp	2026-12-23 16:18:56.384016121 -0500
++++ b/src/window/proxywindow.cpp	2026-12-23 16:22:04.000476280 -0500
+@@ -1,4 +1,14 @@
+ #include "proxywindow.hpp"
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++#include "quickshell-window-candidate.hpp"
++struct MiosNativeHdrState {
++    std::unique_ptr<mios::hdr::QuickshellWindowCandidate> candidate;
++    quint64 epoch=0;
++    bool fallback=false;
++};
++#else
++struct MiosNativeHdrState {};
++#endif
+ 
+ #include <private/qquickwindow_p.h>
+ #include <qcontainerfwd.h>
+@@ -142,12 +152,61 @@
+ 		}
+ 	}
+ 
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++    // Explicit candidates must renegotiate on reload; no reused HDR surface.
++    if (qsSurfaceFormat.nativeHdrPermitted && qsSurfaceFormat.nativeHdrLinearAuthored)
++        useOldWindow=false;
++    clearNativeHdr();
++#endif
+ 	if (useOldWindow) return;
+ 	delete this->window;
+ 	this->window = nullptr; // createQQuickWindow may indirectly reference this->window
+ 	this->window = this->createQQuickWindow();
+ 	this->window->setFormat(format);
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++    if (qsSurfaceFormat.nativeHdrPermitted && qsSurfaceFormat.nativeHdrLinearAuthored
++        && mColor.alpha()==0) {
++        if (!mHdrState) mHdrState=std::make_unique<MiosNativeHdrState>();
++        if (mHdrState->fallback) return;
++        if (mScreen) this->window->setScreen(mScreen);
++        const auto epoch=++mHdrState->epoch;
++        auto candidate=std::make_unique<mios::hdr::QuickshellWindowCandidate>(this);
++        if (candidate->prepare(this->window,epoch,qsSurfaceFormat.nativeHdrPermitted,
++            qsSurfaceFormat.nativeHdrLinearAuthored,[this,epoch](bool active){nativeHdrResult(epoch,active);})) {
++            mSurfaceFormat=this->window->requestedFormat();
++            mHdrState->candidate=std::move(candidate);
++        }
++    }
++#endif
++}
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++void ProxyWindowBase::clearNativeHdr() {
++    if (!mHdrState) return;
++    ++mHdrState->epoch;
++    if (mHdrState->candidate && window) window->contentItem()->setOpacity(0.0);
++    mHdrState->candidate.reset();
++    if (mHdrLinearActive) {
++        mHdrLinearActive=false;
++        emit hdrLinearActiveChanged();
++    }
++}
++void ProxyWindowBase::nativeHdrResult(quint64 epoch,bool active) {
++    if (!mHdrState || mHdrState->epoch!=epoch || !mHdrState->candidate || !window) return;
++    if (active && mHdrState->candidate->active()) {
++        mHdrLinearActive=true;
++        emit hdrLinearActiveChanged(); // color-space dependent bindings first
++        window->contentItem()->setOpacity(1.0);
++        window->requestUpdate();
++        return;
++    }
++    mHdrState->fallback=true;
++    clearNativeHdr();
++    // Disconnect/disown the old platform window before constructing SDR.
++    // Never send encoded SDR paint through the old linear description.
++    deleteWindow();
++    if (mVisible) setVisibleDirect(true);
+ }
++#endif
+ 
+ void ProxyWindowBase::createWindow() {
+ 	this->ensureQWindow();
+@@ -163,6 +222,9 @@
+ 
+ ProxiedWindow* ProxyWindowBase::disownWindow(bool keepItemOwnership) {
+ 	if (this->window == nullptr) return nullptr;
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++    clearNativeHdr();
++#endif
+ 
+ 	QObject::disconnect(this->window, nullptr, this, nullptr);
+ 
+@@ -240,6 +302,13 @@
+ 		                      << message;
+ 	}
+ 
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++    if (mHdrState && mHdrState->candidate) {
++        const auto epoch=mHdrState->epoch;
++        QMetaObject::invokeMethod(this,[this,epoch]{nativeHdrResult(epoch,false);},Qt::QueuedConnection);
++        return;
++    }
++#endif
+ 	emit this->resourcesLost();
+ 	this->mVisible = false;
+ 	this->setVisibleDirect(false);
+@@ -421,6 +490,17 @@
+ 
+ void ProxyWindowBase::setColor(QColor color) {
+ 	this->mColor = color;
++#ifdef MIOS_NATIVE_HDR_BRIDGE
++    // This first native implementation allows only a transparent clear color.
++    // Do not reset a live candidate's requested format back to 8-bit here.
++    if (mHdrState && mHdrState->candidate) {
++        if (color.alpha()!=0) {
++            const auto epoch=mHdrState->epoch;
++            QMetaObject::invokeMethod(this,[this,epoch]{nativeHdrResult(epoch,false);},Qt::QueuedConnection);
++        }
++        return;
++    }
++#endif
+ 
+ 	if (this->window == nullptr) {
+ 		if (color != this->mColor) emit this->colorChanged();
+diff -ru a/src/window/proxywindow.hpp b/src/window/proxywindow.hpp
+--- a/src/window/proxywindow.hpp	2026-12-23 16:18:56.491017893 -0500
++++ b/src/window/proxywindow.hpp	2026-12-23 16:22:04.000137620 -0500
+@@ -22,6 +22,8 @@
+ #include "../core/region.hpp"
+ #include "../core/reload.hpp"
+ #include "windowinterface.hpp"
++#include <memory>
++struct MiosNativeHdrState;
+ 
+ class ProxiedWindow;
+ class ProxyWindowContentItem;
+@@ -57,6 +59,7 @@
+ 	Q_PROPERTY(QObject* windowTransform READ windowTransform NOTIFY windowTransformChanged);
+ 	Q_PROPERTY(bool backingWindowVisible READ isVisibleDirect NOTIFY backerVisibilityChanged);
+ 	Q_PROPERTY(QsSurfaceFormat surfaceFormat READ surfaceFormat WRITE setSurfaceFormat NOTIFY surfaceFormatChanged);
++	Q_PROPERTY(bool hdrLinearActive READ hdrLinearActive NOTIFY hdrLinearActiveChanged);
+ 	Q_PROPERTY(QQmlListProperty<QObject> data READ data);
+ 	// clang-format on
+ 	Q_CLASSINFO("DefaultProperty", "data");
+@@ -139,6 +142,7 @@
+ 
+ 	[[nodiscard]] QsSurfaceFormat surfaceFormat() const { return this->qsSurfaceFormat; }
+ 	void setSurfaceFormat(QsSurfaceFormat format);
++	[[nodiscard]] bool hdrLinearActive() const { return mHdrLinearActive; }
+ 
+ 	[[nodiscard]] QObject* windowTransform() const { return nullptr; } // NOLINT
+ 
+@@ -163,6 +167,7 @@
+ 	void colorChanged();
+ 	void maskChanged();
+ 	void surfaceFormatChanged();
++	void hdrLinearActiveChanged();
+ 	void polished();
+ 
+ protected slots:
+@@ -218,6 +223,10 @@
+ 	);
+ 
+ private:
++    bool mHdrLinearActive = false;
++    std::unique_ptr<MiosNativeHdrState> mHdrState;
++    void nativeHdrResult(quint64 epoch, bool active);
++    void clearNativeHdr();
+ 	void polishItems();
+ 	void updateMask();
+ };
+diff -ru a/src/window/windowinterface.cpp b/src/window/windowinterface.cpp
+--- a/src/window/windowinterface.cpp	2026-12-23 16:21:18.645371974 -0500
++++ b/src/window/windowinterface.cpp	2026-12-23 16:21:18.673332672 -0500
+@@ -126,6 +126,7 @@
+ 
+ QsSurfaceFormat WindowInterface::surfaceFormat() const { return this->proxyWindow()->surfaceFormat(); };
+ void WindowInterface::setSurfaceFormat(QsSurfaceFormat format) const { this->proxyWindow()->setSurfaceFormat(format); };
++bool WindowInterface::hdrLinearActive() const { return this->proxyWindow()->hdrLinearActive(); };
+ 
+ QQmlListProperty<QObject> WindowInterface::data() const { return this->proxyWindow()->data(); };
+ // clang-format on
+@@ -148,6 +149,7 @@
+ 	QObject::connect(window, &ProxyWindowBase::colorChanged, this, &WindowInterface::colorChanged);
+ 	QObject::connect(window, &ProxyWindowBase::maskChanged, this, &WindowInterface::maskChanged);
+ 	QObject::connect(window, &ProxyWindowBase::surfaceFormatChanged, this, &WindowInterface::surfaceFormatChanged);
++	QObject::connect(window, &ProxyWindowBase::hdrLinearActiveChanged, this, &WindowInterface::hdrLinearActiveChanged);
+ 	// clang-format on
+ }
+ 
+diff -ru a/src/window/windowinterface.hpp b/src/window/windowinterface.hpp
+--- a/src/window/windowinterface.hpp	2026-12-23 16:18:56.738021983 -0500
++++ b/src/window/windowinterface.hpp	2026-12-23 16:21:18.672966079 -0500
+@@ -20,10 +20,14 @@
+ 	QML_VALUE_TYPE(surfaceFormat);
+ 	QML_STRUCTURED_VALUE;
+ 	Q_PROPERTY(bool opaque MEMBER opaque WRITE setOpaque);
++	Q_PROPERTY(bool nativeHdrPermitted MEMBER nativeHdrPermitted);
++	Q_PROPERTY(bool nativeHdrLinearAuthored MEMBER nativeHdrLinearAuthored);
+ 
+ public:
+ 	bool opaque = false;
+ 	bool opaqueModified = false;
++	bool nativeHdrPermitted = false;
++	bool nativeHdrLinearAuthored = false;
+ 
+ 	void setOpaque(bool opaque) {
+ 		this->opaque = opaque;
+@@ -31,7 +35,9 @@
+ 	}
+ 
+ 	[[nodiscard]] bool operator==(const QsSurfaceFormat& other) const {
+-		return other.opaqueModified == this->opaqueModified && other.opaque == this->opaque;
++		return other.opaqueModified == this->opaqueModified && other.opaque == this->opaque
++		    && other.nativeHdrPermitted == this->nativeHdrPermitted
++		    && other.nativeHdrLinearAuthored == this->nativeHdrLinearAuthored;
+ 	}
+ };
+ 
+@@ -143,6 +149,7 @@
+ 	///
+ 	/// > [!NOTE] The surface format cannot be changed after the window is created.
+ 	Q_PROPERTY(QsSurfaceFormat surfaceFormat READ surfaceFormat WRITE setSurfaceFormat NOTIFY surfaceFormatChanged);
++	Q_PROPERTY(bool hdrLinearActive READ hdrLinearActive NOTIFY hdrLinearActiveChanged);
+ 	Q_PROPERTY(QQmlListProperty<QObject> data READ data);
+ 	// clang-format on
+ 	Q_CLASSINFO("DefaultProperty", "data");
+@@ -230,6 +237,7 @@
+ 
+ 	[[nodiscard]] QsSurfaceFormat surfaceFormat() const;
+ 	void setSurfaceFormat(QsSurfaceFormat format) const;
++	[[nodiscard]] bool hdrLinearActive() const;
+ 
+ 	[[nodiscard]] QQmlListProperty<QObject> data() const;
+ 
+@@ -258,6 +266,7 @@
+ 	void colorChanged();
+ 	void maskChanged();
+ 	void surfaceFormatChanged();
++	void hdrLinearActiveChanged();
+ 
+ protected:
+ 	void connectSignals() const;
