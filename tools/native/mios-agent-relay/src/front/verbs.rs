@@ -1095,6 +1095,23 @@ mod tests {
             hermes_environment(&names, |name| name == "SEARXNG_URL"),
             BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
         );
+        let names = BTreeMap::from(
+            [
+                ("MIOS_URLS_SEARXNG", "http://127.0.0.1:8811"),
+                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
+                ("MIOS_PORTS_FIRECRAWL", "3002"),
+                ("MIOS_PORTS_CRAWL4AI", "3003"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        let given = [
+            ("SEARXNG_URL", "http://127.0.0.1:8811"),
+            ("MIOS_CRAWL_SERVICE_URL", "http://127.0.0.1:3003"),
+        ];
+        assert_eq!(
+            hermes_environment(&names, |name| name == "FIRECRAWL_API_URL"),
+            given.map(|(key, value)| (key, value.to_string())).into()
+        );
         assert_eq!(tree("/opt/x/usr/bin/mios"), tree("/opt/x/usr/bin/other"));
     }
 
@@ -1190,7 +1207,7 @@ mod tests {
         let local = |host: &str, name: &str| format!("http://{host}:{}", ports["ports"][name]);
         let payload = dir.path().join("hermes-payload");
         let script =
-            "#!/bin/sh\necho \"ran $* $SEARXNG_URL $FIRECRAWL_API_URL $MIOS_CRAWL_SERVICE_URL\"\n";
+            "#!/bin/sh\nprintf '%s|' ran \"$@\" \"$SEARXNG_URL\" \"$FIRECRAWL_API_URL\" \"$MIOS_CRAWL_SERVICE_URL\"\n";
         std::fs::write(&payload, script).unwrap();
         std::fs::set_permissions(&payload, PermissionsExt::from_mode(0o755)).unwrap();
         let absent = dir.path().join("absent");
@@ -1201,7 +1218,7 @@ mod tests {
             (
                 &payload,
                 &[][..],
-                format!("ran chat -q hello {searxng} {firecrawl} {crawl}\n"),
+                format!("ran|chat|-q|hello|{searxng}|{firecrawl}|{crawl}|"),
             ),
             (
                 &payload,
@@ -1210,7 +1227,7 @@ mod tests {
                     ("FIRECRAWL_API_URL", "http://custom:1"),
                     ("MIOS_CRAWL_SERVICE_URL", ""),
                 ],
-                format!("ran chat -q hello {searxng} http://custom:1 {crawl}\n"),
+                format!("ran|chat|-q|hello|{searxng}|http://custom:1|{crawl}|"),
             ),
             (&absent, &[], "not started: 127".into()),
             (&absent, &[], "direct install not found".into()),

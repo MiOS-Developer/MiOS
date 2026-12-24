@@ -156,10 +156,9 @@ pub fn tool_rows() -> Vec<Json> {
         ),
         row(
             ADOPT,
-            "Head only. Adopt one running external lane as a read-only viewer tile in the Agents area. \
-             The PID owner and kernel cwd, the worktree root and the log owner are verified, never trusted. \
-             The lane is never signalled and never counts toward worker capacity. Repeating a lane_id returns \
-             its receipt. Status reports lane_state finished once the PID exits; then release the tile with mios_tmux_worker_stop.",
+            "Head only. Show one running external lane as a read-only viewer tile. It is verified, never signalled, and \
+             takes no worker capacity. A repeated lane_id returns its receipt. Once lane_state is finished, release it \
+             with mios_tmux_worker_stop.",
             &[
                 ("lane_id", "Lane identifier: letters, digits, '_', '.', '-'."),
                 ("worktree", "Absolute owned Git worktree root that is the lane process's current directory."),
@@ -438,16 +437,52 @@ mod tests {
         let rows = tool_rows();
         let names: Vec<_> = rows.iter().map(|row| row.s("name")).collect();
         assert!(names.len() == TOOL_NAMES.len() && names.iter().all(|n| TOOL_NAMES.contains(n)));
-        // sha256 of json.dumps(tool_rows(), separators=(",", ":")) from the Python launcher.
-        let text = Json::List(rows).compact(false, true);
-        assert_eq!(text.len(), 11807, "{text}");
+        // sha256 of json.dumps(tool_rows(), separators=(",", ":")) from the Python launcher
+        // with the adopt description as it is here: Python's was over the limit checked below.
+        let text = Json::List(rows.clone()).compact(false, true);
+        assert_eq!(text.len(), 11648, "{text}");
         assert_eq!(
             <sha2::Sha256 as sha2::Digest>::digest(&text)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>(),
-            "f96a9e720b6ae5a19cfc2e1375d5170f841d03e1db51722b83a1e25b48a01719"
+            "a68318dd0ce6906f5b3398ca8565c8fe883e7338bda3f39d56cf5f12823a0f92"
         );
+        // A session that is no head never lists the adopt row, so tests/test-ai-tool-catalogue.py misses it.
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let vendor: toml::Table = std::fs::read_to_string(vendor).unwrap().parse().unwrap();
+        let limit = vendor["mcp"]["catalog"]["desc_max_chars"]
+            .as_integer()
+            .unwrap();
+        let mut hinted = rows;
+        super::super::relay::annotate_static(&mut hinted);
+        for row in &hinted {
+            let (name, said) = (row.s("name"), row.s("description"));
+            let size = said.chars().count() as i64;
+            assert!(!said.trim().is_empty() && size <= limit, "{name}: {size}");
+            let hints = row.get("annotations").unwrap_or_else(|| panic!("{name}"));
+            assert!(hints.has("readOnlyHint"), "{name}");
+            let spec = [
+                "title",
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ];
+            assert!(
+                hints.rows().iter().all(|(key, _)| spec.contains(&&**key)),
+                "{name}"
+            );
+            for (field, schema) in row.at("inputSchema.properties").unwrap().rows() {
+                if let Some(said) = schema.get("description").and_then(Json::as_str) {
+                    let empty = said.trim().is_empty() || said == format!("value for {field}");
+                    assert!(!empty, "{name}.{field}");
+                }
+            }
+        }
 
         assert_eq!(tools(&obj! { "tools" => [1, 2] }).map(<[_]>::len), Ok(2));
         for table in [obj! {}, obj! { "tools" => "codex" }] {
