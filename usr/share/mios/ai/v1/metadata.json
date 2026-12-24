@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5874,
-  "total_metadata_entries": 4447,
-  "total_hints": 4441,
-  "total_functions_indexed": 3614,
-  "total_related_links": 9916,
+  "total_files_scanned": 5869,
+  "total_metadata_entries": 4448,
+  "total_hints": 4442,
+  "total_functions_indexed": 3623,
+  "total_related_links": 9920,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5849,6 +5849,29 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/android.rs",
+      "hint": "`miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs, and the one thing it changes by itself is the memory limit of [android.adb].vm_app. Exit codes are the EXIT_* constants.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-launcher-daemon",
+        "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"
+      ],
+      "functions": [
+        "run",
+        "Config",
+        "Adb",
+        "parse_devices",
+        "parse_mdns",
+        "remote_quote",
+        "input_text_command",
+        "parse_ui",
+        "find_element"
+      ],
+      "doc": null,
+      "comment_style": "slash",
       "has_shebang": false
     },
     {
@@ -36234,6 +36257,17 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/ttyd_uds.service.d/10-mios-hidden-tab.conf",
+      "hint": "Keeps the phone's Terminal tab alive while the app is off screen. Android freezes a hidden tab, so it stops answering ttyd's pings; ttyd then closed it after some minutes, and the app shuts the whole VM down when its last tab closes. 43200 s is 12 hours. Takes effect only in a phone's Terminal VM, the one place this unit exists.",
+      "related": [
+        "src/mios-rs/miosd/src/android.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/ublue-nvctk-cdi.service.d/10-mios.conf",
       "hint": "Configures the ublue-nvctk-cdi service to only activate if the NVIDIA device driver is present, ensuring the NVIDIA Container Toolkit CDI specification is only generated on systems with functional GPU hardware.",
       "related": [],
@@ -40282,15 +40316,6 @@
         "/usr/share/mios/mios.toml",
         "/etc/mios/mios.toml"
       ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/mios-dock-app-inventory",
-      "hint": "Read-only XDG desktop inventory joined to MiOS image/SSOT provenance; emits metadata only.",
-      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",

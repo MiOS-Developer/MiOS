@@ -63,6 +63,7 @@ mios_section("framerate", function()
 end)
 mios_section("mios-pacing", function()
 hl.plugin.load("/usr/lib64/mios/mios-pacing.so")
+if not hl.plugin.mios_pacing then mios_plugin_missing("mios-pacing") return end
 hl.config({["plugin"] = {["mios_pacing"] = {["slack_us"] = 500, ["require_vrr"] = true, ["wallpaper_namespaces"] = "mios-wallpaper", ["capture_guard"] = true}}})
 hl.config({["plugin"] = {["mios_pacing"] = {["max_fps"] = mios_rate.cap_hz, ["exclude_prefixes"] = "HEADLESS-", ["wallpaper_fps"] = (mios_rate.wallpaper_paced and mios_rate.wallpaper_fps or 0)}}})
 end)
@@ -266,7 +267,11 @@ hl.window_rule({["name"] = "mios-fx-portals-close", ["match"] = {["class"] = "^(
 end)
 mios_section("mios-wobbly", function()
 hl.plugin.load("/usr/lib64/mios/mios-wobbly.so")
-pcall(hl.config, {["plugin"] = {["mios_wobbly"] = {["spring_k"] = 520, ["anchor_k"] = 40, ["friction"] = 11, ["max_stretch"] = 0.3, ["grid"] = 24, ["pane_fade"] = 1, ["tag"] = "mios-wobbly", ["exclude_tag"] = "mios-nowobbly"}}})
+if hl.plugin.mios_lamp then
+ pcall(hl.config, {["plugin"] = {["mios_wobbly"] = {["spring_k"] = 520, ["anchor_k"] = 40, ["friction"] = 11, ["max_stretch"] = 0.3, ["grid"] = 24, ["pane_fade"] = 1, ["tag"] = "mios-wobbly", ["exclude_tag"] = "mios-nowobbly"}}})
+else
+ mios_plugin_missing("mios-wobbly")
+end
 hl.window_rule({["name"] = "mios-wobbly", ["match"] = {["class"] = ".*"}, ["tag"] = "+mios-wobbly"})
 hl.window_rule({["name"] = "mios-wobbly-skip-0", ["match"] = {["title"] = "^(Picture-in-Picture|Picture in picture)$"}, ["tag"] = "+mios-nowobbly"})
 hl.window_rule({["name"] = "mios-wobbly-skip-1", ["match"] = {["initial_title"] = "^Discord Popout$"}, ["tag"] = "+mios-nowobbly"})

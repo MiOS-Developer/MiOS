@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14971 keys.
+Registry total: 15126 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -112,7 +112,7 @@ Registry total: 14971 keys.
 | `hardware` | 22 | `MIOS_HARDWARE_` |
 | `metal` | 22 | `MIOS_METAL_` |
 | `meta` | 4 | `MIOS_META_` |
-| `verbs` | 1643 | `MIOS_VERBS_` |
+| `verbs` | 1793 | `MIOS_VERBS_` |
 | `install_phases` | 2 | `MIOS_INSTALL_PHASES_` |
 | `messages` | 38 | `MIOS_MESSAGES_` |
 | `smoke_tests` | 4 | `MIOS_SMOKE_TESTS_` |
@@ -170,7 +170,7 @@ Registry total: 14971 keys.
 | `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
-| `keybindings` | 589 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 590 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
@@ -191,7 +191,7 @@ Registry total: 14971 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1286 | `MIOS_DESKTOP_` |
+| `desktop` | 1281 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -294,6 +294,7 @@ Registry total: 14971 keys.
 | `repro_gate` | 5 | `MIOS_REPRO_GATE_` |
 | `namespace_bijection` | 2 | `MIOS_NAMESPACE_BIJECTION_` |
 | `verify_snapshot` | 2 | `MIOS_VERIFY_SNAPSHOT_` |
+| `android` | 9 | `MIOS_ANDROID_` |
 | `security_enroll` | 3 | `MIOS_SECURITY_ENROLL_` |
 | `typing` | 3 | `MIOS_TYPING_` |
 | `cli_contract` | 2 | `MIOS_CLI_CONTRACT_` |
