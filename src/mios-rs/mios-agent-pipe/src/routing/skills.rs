@@ -413,15 +413,19 @@ impl<'a> Invocation<'a> {
         params: &Map<String, Value>,
         session: Option<&'a str>,
     ) -> Self {
-        let params_text = py::dumps(&json!(params));
         let mut signed = json!({"started_at": "time::now()", "skill": skill, "params": params});
+        let link = session.filter(|session| !session.is_empty());
+        if let Some(session) = link {
+            signed["session"] = session.into();
+        }
+        let signed = pg::redacted(app, "skill_invocation", &signed);
+        let params_text = py::dumps(&signed["params"]);
         let mut sql = format!(
             "CREATE skill_invocation SET started_at = time::now(), skill = {}, params = {params_text}",
             py::str(skill)
         );
-        if let Some(session) = session.filter(|session| !session.is_empty()) {
+        if let Some(session) = link {
             sql += &format!(", session = {session}");
-            signed["session"] = session.into();
         }
         let passport = passport_sign(app, "skill_invocation", &signed).map(|p| py::dumps(&p));
         if let Some(passport) = &passport {
@@ -682,6 +686,10 @@ pub fn write_skill_md_fire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        identity::principal::{passport_verify, tests::keyed_app},
+        memory::pg::testing::Database,
+    };
     use axum::{extract::State, routing::post};
     use std::sync::Mutex;
 
@@ -888,6 +896,28 @@ mod tests {
         };
         seen.lock().unwrap().push(sql);
         axum::Json(json!([{"status": "OK"}, {"status": "OK", "result": result}]))
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_run_with_a_secret_is_signed_as_it_is_stored() {
+        let database = Database::with_schema("skill_run").await;
+        let (keys, _) = keyed_app();
+        let app = database.app(
+            "[security.redact]\ntables = ['skill_invocation']",
+            &[("MIOS_PASSPORT_KEY_DIR", keys.path().to_str().unwrap())],
+        );
+        let params = json!({"cmd": "psql password=x", "n": 1});
+        let skill = json!("skill:1");
+        Invocation::open(&app, &skill, params.as_object().unwrap(), Some("s1")).await;
+        let rows = database.rows("SELECT params, passport FROM skill_invocation");
+        let row = rows.await.remove(0);
+        assert_eq!(row["params"]["cmd"], "psql password=[REDACTED_SECRET]");
+        let stored = json!({"started_at": "time::now()", "skill": skill, "params": row["params"],
+                            "session": "s1"});
+        let signed = Some(("skill_invocation", &stored));
+        let checked = passport_verify(&app, &row["passport"], signed);
+        assert_eq!(checked, (true, "ok".into()));
     }
 
     #[tokio::test]

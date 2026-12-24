@@ -8,7 +8,7 @@ use crate::{
     http,
     kernel::config::{env_set, is_on, toml_section},
     py,
-    redact::redact,
+    redact::redact_value,
 };
 use futures_util::future::BoxFuture;
 use mios_runtime::shared::mios_db_login::{self, Login};
@@ -90,7 +90,7 @@ impl Part for Postgres {
 
 /// PostgreSQL stores no NUL. One in a tool's argument or a fetched page would lose the row, with the taint it records,
 /// and stop every other statement for `BACKOFF`: the firewall would then see no taint.
-pub fn without_nul(value: &mut Value) {
+fn without_nul(value: &mut Value) {
     match value {
         Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
         Value::Array(items) => items.iter_mut().for_each(without_nul),
@@ -128,8 +128,8 @@ impl Postgres {
         without_nul(&mut params);
         if self.covers(sql) {
             let clean = |value: &mut Value| {
-                if let Value::String(text) = value {
-                    *text = clean_text(text);
+                if value.is_string() {
+                    redact_value(value);
                 }
             };
             match &mut params {
@@ -142,66 +142,15 @@ impl Postgres {
     }
 }
 
-/// JSON is cleaned inside its strings: a mark in place of a value and the quote behind it would make the database
-/// refuse the row.
-fn clean_text(text: &str) -> String {
-    if text.starts_with(['{', '[']) {
-        if let Ok(mut value) = serde_json::from_str(text) {
-            return match clean_json(&mut value) {
-                true => py::dumps(&value),
-                false => text.to_owned(),
-            };
-        }
-    }
-    redact(text).0
-}
-
-/// Whether it held a secret.
-fn clean_json(value: &mut Value) -> bool {
-    match value {
-        Value::String(text) => {
-            let (clean, found) = redact(text);
-            *text = clean;
-            found
-        }
-        Value::Array(rows) => rows
-            .iter_mut()
-            .fold(false, |found, row| clean_json(row) | found),
-        Value::Object(fields) => {
-            let mut found = false;
-            let mut clean = Map::new();
-            for (name, mut value) in std::mem::take(fields) {
-                let (name, secret) = redact(&name);
-                found |= clean_json(&mut value) | secret;
-                clean.insert(name, value);
-            }
-            *fields = clean;
-            found
-        }
-        _ => false,
-    }
-}
-
-/// A row as its table will hold it, for a caller that signs or chains it: a signature over a secret that is then
-/// removed would never match.
+/// A row as its table will hold it, for a caller that signs or chains it: a hash of what is then changed would never match.
 pub fn redacted(app: &App, table: &str, fields: &Value) -> Value {
     let mut fields = fields.clone();
-    if !app.part::<Postgres>().covers(table) {
-        return fields;
-    }
-    // The write removes secrets once more, and that may still take a character right behind a mark. So go on until
-    // it has nothing left to change.
-    for _ in 0..REDACT_PASSES {
-        let before = fields.clone();
-        for value in fields.as_object_mut().into_iter().flat_map(Map::values_mut) {
-            match value {
-                Value::String(text) => *text = clean_text(text),
-                value => _ = clean_json(value),
-            }
-        }
-        if fields == before {
-            break;
-        }
+    without_nul(&mut fields);
+    let tables = &app.part::<Postgres>().redacted_tables;
+    if tables.contains(&table.to_lowercase()) {
+        // The write removes secrets once more, and that may still take a character right behind a mark. So go on until
+        // it has nothing left to change.
+        let _ = (0..REDACT_PASSES).any(|_| !redact_value(&mut fields));
     }
     fields
 }
@@ -1489,13 +1438,17 @@ mod tests {
         assert_eq!(clean(off, "INSERT INTO verb"), json!("pass=x"));
         // A statement gets JSON as text, and it is JSON afterwards.
         let state = App::for_test("", &[]).part::<Postgres>();
-        let json = |text: &str| state.clean("event", &json!([text]))[0].clone();
         assert_eq!(
-            json(r#"{"a": ["é pass=x", 1e-7], "pass=y": "token=z"}"#),
-            r#"{"a": ["\u00e9 pass=[REDACTED_SECRET]", 1e-07], "pass=[REDACTED_SECRET]": "token=[REDACTED_SECRET]"}"#
+            state.clean("event", &json!([r#"{"a": "é pass=x"}"#])),
+            json!([r#"{"a": "\u00e9 pass=[REDACTED_SECRET]"}"#])
         );
-        assert_eq!(json(r#"{"a":1,"b":"é"}"#), r#"{"a":1,"b":"é"}"#);
-        assert_eq!(json("[1] pass=x"), "[1] pass=[REDACTED_SECRET]");
+        // The row a caller signs is the one of exactly that table, without anything the write would still change.
+        let row = |table: &str, text: &str| {
+            let app = App::for_test("", &[]);
+            redacted(&app, table, &json!({ "a": [text] }))["a"][0].clone()
+        };
+        assert_eq!(row("Event", "pass=x\0"), "pass=[REDACTED_SECRET]");
+        assert_eq!(row("event_kind", "pass=x\0"), "pass=x\u{fffd}");
         // Switched off without a list counts as unreadable.
         assert_eq!(clean("[security.redact]\nenable = false", "event"), marked);
     }
