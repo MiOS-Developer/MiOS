@@ -3700,7 +3700,6 @@ tools = [
 { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
 { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
 { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
-{ name = "jules", header_glyph = "󰊤", header_ascii = "[jl]", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
 { name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
 [agent_cli.skills]
@@ -3823,7 +3822,6 @@ copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
 zcode = [".zcode/"]
 agy = [".gemini/antigravity-cli/"]
-jules = [".config/jules/"]
 gh-agent-task = [".config/gh/"]
 [ide.extensions]
 enabled = true
@@ -3842,7 +3840,6 @@ terminal_only = [
 { agent = "zcode", reason = "no Open VSX extension" },
 { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
 { agent = "aider", reason = "no Open VSX extension" },
-{ agent = "jules", reason = "no Open VSX extension" },
 { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
 { agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },
 { agent = "vibe", reason = "no Open VSX extension" },
