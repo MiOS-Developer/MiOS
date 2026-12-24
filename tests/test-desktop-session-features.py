@@ -13,6 +13,7 @@ import pathlib
 import re
 import resource
 import shutil
+import shlex
 import subprocess
 import tempfile
 import tomllib
@@ -168,27 +169,127 @@ class SessionServices(unittest.TestCase):
             for env in (ended, {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime}):
                 self.assertIn(subprocess.run(condition, env=env, capture_output=True, timeout=20).returncode, range(1, 255))
 
-    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session"),
-                         "IBus or dbus-run-session is not installed")
+    def test_ibus_adopts_fedora_generic_service_without_duplicate_bus_name(self):
+        units=SSOT["user_units"]
+        unit=units["mios-ibus.service"]
+        service=unit["Service"]
+        upstream="org.freedesktop.IBus.session.generic.service"
+        self.assertIn("mios-ibus.service",units["mios-desktop.target"]["Unit"]["Wants"].split())
+        self.assertEqual(service["Type"],"oneshot")
+        self.assertNotIn("BusName",service)
+        self.assertFalse(any(u.get("Service",{}).get("BusName")=="org.freedesktop.IBus"
+                             for name,u in units.items() if name.startswith("mios-")))
+        self.assertEqual(unit["Unit"]["ConditionEnvironment"],"XDG_CURRENT_DESKTOP=Hyprland")
+        self.assertEqual(unit["Unit"]["Requisite"],"graphical-session.target")
+        self.assertNotIn("Wants",unit["Unit"])
+        self.assertNotIn("Requires",unit["Unit"])
+        self.assertEqual(service["ExecStart"],"/usr/bin/systemctl --user --job-mode=fail start "+upstream)
+        self.assertIn("gnome-session-initialized.target",service["ExecCondition"])
+        dropin=units[upstream+".d/10-mios-xim.conf"]["Service"]
+        args=shlex.split(dropin["Environment"])
+        self.assertEqual(args,["IBUS_DAEMON_ARGS=--panel disable --xim"])
+        for rel in ("mios-ibus.service",upstream+".d/10-mios-xim.conf"):
+            data=(ROOT/"usr/lib/systemd/user"/rel).read_text()
+            self.assertNotIn("BusName=org.freedesktop.IBus",data)
+            self.assertNotIn("--replace",data)
+            self.assertNotIn("--enable-wayland-im",data)
+            self.assertNotIn("XMODIFIERS",data)
+        generator=shutil.which("mios-unit-gen")
+        if generator:
+            for rel in ("mios-ibus.service",upstream+".d/10-mios-xim.conf"):
+                r=subprocess.run([generator,"--toml",str(ROOT/"usr/share/mios/mios.toml"),"--render",rel,"--user"],
+                                 capture_output=True,timeout=10,check=True)
+                self.assertEqual(r.stdout,(ROOT/"usr/lib/systemd/user"/rel).read_bytes())
+
+    def test_ibus_guard_only_starts_when_gnome_not_active(self):
+        # Evaluate the actual parsed unit condition with a private fake systemctl.
+        # systemd $$ escapes a literal $ for the shell; no live user manager called.
+        condition=shlex.split(SSOT["user_units"]["mios-ibus.service"]["Service"]["ExecCondition"])
+        self.assertEqual(condition[:2],["/usr/bin/bash","-c"])
+        # A shell function is a pure fixture; no executable in an untrusted
+        # temporary directory and no actual systemctl call.
+        mock = 'mios_test_systemctl() { [[ "$MOCK_FAIL" == 0 ]] || return 1; printf "%s\\n" "$MOCK_STATE"; }\n'
+        script=mock+condition[2].replace("$$","$").replace("/usr/bin/systemctl","mios_test_systemctl")
+        for state in ("inactive","failed","active","activating","deactivating","unknown",""):
+            with self.subTest(state=state):
+                r=subprocess.run(["/usr/bin/bash","-c",script],env={"MOCK_STATE":state,"MOCK_FAIL":"0"},
+                                 capture_output=True,timeout=2)
+                self.assertEqual(r.returncode,0 if state in ("inactive","failed") else 1,r.stderr)
+        r=subprocess.run(["/usr/bin/bash","-c",script],env={"MOCK_STATE":"inactive","MOCK_FAIL":"1"},
+                         capture_output=True,timeout=2)
+        self.assertNotEqual(r.returncode,0)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze") and
+                         pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service").is_file(),
+                         "Fedora upstream generic IBus unit or systemd-analyze missing")
+    def test_ibus_duplicate_bus_name_reproduction_and_new_unit_verification(self):
+        upstream=pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service")
+        source=ROOT/"usr/lib/systemd/user"
+        with tempfile.TemporaryDirectory(prefix="mios-ibus-unit-verify-") as home:
+            root=pathlib.Path(home)
+            def fixture(name,old):
+                path=root/name;path.mkdir()
+                shutil.copyfile(upstream,path/upstream.name)
+                for t in ("basic.target","shutdown.target","graphical-session.target",
+                          "gnome-session-initialized.target","mios-desktop.target"):
+                    (path/t).write_text("[Unit]\nDescription=Private verification fixture\nDefaultDependencies=no\n")
+                (path/"session.slice").write_text("[Unit]\nDescription=Private verification slice\nDefaultDependencies=no\n")
+                (path/"dbus.socket").write_text("[Unit]\nDescription=Private verification socket\nDefaultDependencies=no\n[Socket]\nListenStream=%t/mios-private-verify-bus\nService=dbus.service\n")
+                (path/"dbus.service").write_text("[Unit]\nDescription=Private D-Bus fixture\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n")
+                unit=path/"mios-ibus.service"
+                if old:
+                    # Old defect: a second unit claims the exact upstream BusName.
+                    unit.write_text("[Service]\nType=dbus\nBusName=org.freedesktop.IBus\nExecStart=/usr/bin/true\n")
+                else:
+                    shutil.copyfile(source/unit.name,unit)
+                    dropin=path/(upstream.name+".d");dropin.mkdir()
+                    shutil.copyfile(source/(upstream.name+".d")/"10-mios-xim.conf",dropin/"10-mios-xim.conf")
+                env={"PATH":"/usr/bin","HOME":home,"XDG_RUNTIME_DIR":home,"SYSTEMD_UNIT_PATH":str(path)}
+                return subprocess.run(["systemd-analyze","--user","verify","--man=no","--generators=no",
+                                       str(unit),str(path/upstream.name)],env=env,capture_output=True,text=True,timeout=10)
+            old=fixture("old",True); new=fixture("new",False)
+            self.assertNotEqual(old.returncode,0)
+            self.assertIn("same bus name org.freedesktop.IBus",old.stderr+old.stdout)
+            self.assertEqual(new.returncode,0,new.stderr+new.stdout)
+
+    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session")
+                         and shutil.which("gdbus") and shutil.which("ibus-daemon"),
+                         "IBus or private D-Bus utilities missing")
     def test_the_ibus_portal_finds_a_daemon_in_the_session(self):
-        started = [unit["Service"] for name, unit in SSOT["user_units"].items()
-                   if name in SSOT["user_units"]["mios-desktop.target"]["Unit"]["Wants"].split()
-                   and unit.get("Service", {}).get("BusName") == "org.freedesktop.IBus"]
-        daemon = started[0]["ExecStart"] if started else ":"
-        script = f"""{daemon} &
-trap 'kill $! 2>/dev/null' EXIT
-for _ in $(seq 50); do
-    busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 && break
+        # Run only the actual upstream generic daemon args under a disposable
+        # session bus/home/runtime, never start or stop the host systemd unit.
+        envline=SSOT["user_units"]["org.freedesktop.IBus.session.generic.service.d/10-mios-xim.conf"]["Service"]["Environment"]
+        args=shlex.split(shlex.split(envline)[0].split("=",1)[1])
+        daemon=shlex.join(["/usr/bin/ibus-daemon",*args])
+        script=f"""set -eu
+{daemon} &
+daemon_pid=$!
+trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true' EXIT
+# Wait for the actual private daemon before activating the separate portal;
+# a racing activation can cache a failed startup while IBus is unavailable.
+ready=0
+for _ in $(seq 25); do
+    if timeout --kill-after=1 1 ibus list-engine >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
     sleep 0.1
 done
-busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 || /usr/libexec/ibus-portal
+test "$ready" = 1
+gdbus call --session --timeout 3 --dest org.freedesktop.portal.IBus --object-path /org/freedesktop/IBus --method org.freedesktop.IBus.Portal.CreateInputContext mios-ibus-test > "$HOME/context"
+grep -q '/org/freedesktop/IBus/InputContext_' "$HOME/context"
 """
         with tempfile.TemporaryDirectory(prefix="mios-ibus-") as home:
-            env = {"PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": "wayland-none",
-                   "XDG_SESSION_TYPE": "wayland"}
-            result = subprocess.run(["timeout", "20", "dbus-run-session", "--", "bash", "-c", script],
-                                    env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            env={"PATH":"/usr/bin","HOME":home,"XDG_RUNTIME_DIR":home,"XDG_CONFIG_HOME":home+"/config",
+                 "XDG_CACHE_HOME":home+"/cache","XDG_DATA_HOME":home+"/data",
+                 "XDG_SESSION_TYPE":"wayland","GSETTINGS_BACKEND":"memory","NO_AT_BRIDGE":"1"}
+            # A daemon/portal descendant must not hold the parent's capture
+            # pipe after the bounded private session exits.
+            with tempfile.TemporaryFile() as log:
+                result=subprocess.run(["timeout","--kill-after=2","20","dbus-run-session","--","bash","-c",script],
+                                      env=env,stdout=log,stderr=subprocess.STDOUT,timeout=25)
+                log.seek(0);diagnostic=log.read().decode(errors="replace")
+        self.assertEqual(result.returncode,0,diagnostic)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
