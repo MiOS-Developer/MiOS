@@ -29,7 +29,7 @@ use crate::{
 
 mod desktops;
 mod glass;
-mod probes;
+pub(crate) mod probes;
 
 pub use glass::glass_tokens;
 
@@ -64,7 +64,7 @@ fn pattern(text: &str) -> Regex {
     Regex::new(text).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
 }
 
-fn str_of(value: &Value) -> &str {
+pub(crate) fn str_of(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
 
@@ -84,11 +84,11 @@ fn on(value: &Value) -> bool {
     value.as_bool() == Some(true)
 }
 
-fn rows(value: &Value) -> &[Value] {
+pub(crate) fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
+pub(crate) fn entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().into_iter().flatten()
 }
 
@@ -122,7 +122,7 @@ fn is_id(text: &str) -> bool {
 }
 
 /// File work off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(work).await {
         Ok(done) => done,
         Err(why) => match why.try_into_panic() {
@@ -136,7 +136,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 // ---- [portal.home] -------------------------------------------------------------------------------
 
 /// [portal.home] validated, or None (/ is then a plain list of the services) when a required key is missing or mistyped.
-fn home_config(app: &Arc<App>, merged: &Value) -> Option<Value> {
+pub(crate) fn home_config(app: &Arc<App>, merged: &Value) -> Option<Value> {
     static COCKPIT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:/[a-z][a-z-]*)+$"));
     let h = &merged["portal"]["home"];
     if !on(&h["enabled"]) {
@@ -215,7 +215,7 @@ fn port(value: &Value) -> Option<i64> {
 }
 
 /// The browser's view of the settings: no credential name, probe list, identity file, account or config path.
-fn ssot_facts(app: &App, merged: &Value, home: &Value) -> Value {
+pub(crate) fn ssot_facts(app: &App, merged: &Value, home: &Value) -> Value {
     let ports: Map<_, _> = entries(&merged["ports"])
         .filter(|(_, v)| v.is_i64() || v.is_u64())
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -282,9 +282,26 @@ fn ssot_facts(app: &App, merged: &Value, home: &Value) -> Value {
     units.retain(|_, unit| !personal.iter().any(|own| own == str_of(unit)));
     let kvm = &merged["nanokvm"];
     let ai_mode = &kvm["ai_mode"];
+    let hdmi = &kvm["hdmi"];
+    let vrr = Some(&hdmi["passthrough_vrr"]).filter(|n| n.is_i64() || n.is_u64());
     let mut devices = strs(&kvm["devices"], MAX_LIST);
     devices = devices.into_iter().map(|d| name(&d.into())).collect();
     devices.retain(|d| !d.is_empty() && on(&kvm["enabled"]));
+    let k3s = &merged["k3s"];
+    let workloads: Map<_, _> = entries(&k3s["workloads"])
+        .filter(|(id, w)| w.is_object() && is_id(id))
+        .map(|(id, w)| {
+            (
+                id.clone(),
+                json!({"tailscale_service": text(&w["tailscale_service"], 64), "port_key": text(&w["port_key"], 64),
+                       "class": text(&w["class"], 8)}),
+            )
+        })
+        .collect();
+    let per_blade: Map<_, _> = entries(&k3s["per_blade"])
+        .filter(|(id, _)| is_id(id))
+        .map(|(id, reason)| (id.clone(), text(reason, 240).into()))
+        .collect();
     let shown: Map<_, _> = [
         "title",
         "refresh_s",
@@ -309,11 +326,15 @@ fn ssot_facts(app: &App, merged: &Value, home: &Value) -> Value {
         "home": shown, "public_host": public, "ports": ports, "port_categories": categories,
         "serve": {"enabled": on(&serve["enabled"]), "routes": routes},
         "services": {"enabled": on(&services["enabled"]), "items": items},
+        "cluster": {"workloads": workloads, "per_blade": per_blade},
         "urls": str_map(&merged["urls"]), "units": units, "peers": peers,
         "host_tags": strs(&services["host_tags"], MAX_LIST), "node_os": strs(&sessions["node_os"], MAX_LIST),
         "remote_sessions": on(&merged["remote"]["sessions"]["enabled"]),
         "nanokvm": {"title": text(&ai_mode["title"], MAX_TEXT), "port": port(&ai_mode["port"]),
-                    "embedded": on(&ai_mode["embedded"]), "viewer_port": port(&kvm["viewer"]["port"]), "devices": devices},
+                    "embedded": on(&ai_mode["embedded"]), "viewer_port": port(&kvm["viewer"]["port"]), "devices": devices,
+                    "hdmi": {"capture_modes": strs(&hdmi["capture_modes"], MAX_LIST), "preferred": text(&hdmi["preferred"], 32),
+                             "video_modes": strs(&hdmi["video_modes"], MAX_LIST),
+                             "passthrough_vrr": vrr.cloned().unwrap_or(json!(0))}},
     })
 }
 
@@ -475,7 +496,7 @@ fn fresh(at: f64, home: &Value, limit: &str) -> bool {
 }
 
 /// The settings in use and their [portal.home].
-async fn read_home(app: &Arc<App>) -> (Value, Option<Value>) {
+pub(crate) async fn read_home(app: &Arc<App>) -> (Value, Option<Value>) {
     let app = app.clone();
     blocking(move || {
         let merged = merged(&app);

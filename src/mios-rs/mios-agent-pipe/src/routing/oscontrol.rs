@@ -529,7 +529,7 @@ pub fn respond_os_control<'a>(
             return stream_action(app, job, turn);
         }
         match job.start(app, None).await {
-            Ok(Ok(text)) => Json(json!({
+            Ok(Some(Ok(text))) => Json(json!({
                 "id": turn.chat_id,
                 "object": "chat.completion",
                 "created": py::now() as i64,
@@ -543,7 +543,8 @@ pub fn respond_os_control<'a>(
             .into_response(),
             failed => {
                 let why = match failed {
-                    Ok(answer) => answer.err().unwrap_or_default(),
+                    Ok(Some(answer)) => answer.err().unwrap_or_default(),
+                    Ok(None) => "the sign-in ended".into(),
                     Err(broke) => broke.to_string(),
                 };
                 crate::error!("os-control {tool} failed: {why}");
@@ -567,14 +568,15 @@ struct Job {
 }
 
 impl Job {
-    /// A task of its own: an action that has begun is finished and recorded even if the caller leaves.
+    /// A task of its own: an action that has begun is finished and recorded even if the caller leaves. None when it was
+    /// ended with the caller's sign-in.
     fn start(
         self,
         app: &Arc<App>,
         steps: Option<UnboundedSender<Step>>,
-    ) -> JoinHandle<Result<String, String>> {
+    ) -> JoinHandle<Option<Result<String, String>>> {
         let app = app.clone();
-        ctx::spawn(async move { act(&app, &self, steps).await })
+        ctx::spawn_held(async move { act(&app, &self, steps).await })
     }
 }
 
@@ -602,7 +604,7 @@ fn stream_action(app: &Arc<App>, job: Job, turn: OsTurn) -> Response {
             }
         }
         let answer = match work.await {
-            Ok(Ok(text)) => text,
+            Ok(Some(Ok(text))) => text,
             _ => "I couldn't complete or verify the OS-control action.".into(),
         };
         let chunk = |content, role, finish_reason| {
@@ -976,15 +978,16 @@ async fn act(
          fabricated confirmation -- nothing beyond success + details + \
          follow-ups.\n\n{source}"
     );
+    let limit = json!(app.part::<Limits>().reply_max_tokens);
     let options = PolishOptions {
         session_id,
         original_user_text: &job.user_text,
         persona_system: &job.persona,
-        max_tokens: Some(app.part::<Limits>().reply_max_tokens),
+        max_tokens: Some(&limit),
         ..PolishOptions::default()
     };
     let polished = polish_response(app, &request, Some(&mut refined), options)
-        .await
+        .await?
         .map_or_else(String::new, |text| strip_think_tags(&text));
     if polished.trim().is_empty() {
         return Ok(block);

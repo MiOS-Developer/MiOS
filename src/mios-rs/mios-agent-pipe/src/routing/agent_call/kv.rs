@@ -9,8 +9,8 @@ use crate::{
     routing::endpoints::endpoint_is_llamacpp,
     server::registries::{conv_key, ConvKey},
 };
+use mios_runtime::port::mios_cron_schedule::md5;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -168,6 +168,14 @@ pub(super) async fn is_gemma_or_qwen(app: &Arc<App>, model: &str) -> bool {
         .any(|(names, command)| names.first().is_some_and(|key| family(key)) || family(command))
 }
 
+/// Which of `count` slots a conversation uses.
+fn slot_of(conv: &str, count: u64) -> u64 {
+    let rest = md5(conv.as_bytes()).iter().fold(0, |rest, byte| {
+        (rest * 256 + u128::from(*byte)) % u128::from(count.max(1))
+    });
+    rest as u64
+}
+
 /// One llama.cpp slot, the same one for every call of a conversation.
 pub(super) struct Slot<'a> {
     app: &'a Arc<App>,
@@ -185,12 +193,8 @@ impl<'a> Slot<'a> {
             model,
             id: 0,
         };
-        let hash = Sha256::digest(conv);
-        let hash = hash
-            .iter()
-            .take(8)
-            .fold(0, |all, byte| all << 8 | u64::from(*byte));
-        slot.id = hash % slot.count().await;
+        let count = slot.count().await;
+        slot.id = slot_of(conv, count);
         slot
     }
 
@@ -360,5 +364,17 @@ impl Lane<'_> {
             lock(&self.app.part::<SlotState>().saved).insert(child.clone());
             ctx::set(ConvKey(child));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_uses_the_slot_the_python_gave_it() {
+        let slots = |conv| [1, 2, 3, 4, 7, 4096].map(|count| slot_of(conv, count));
+        assert_eq!(slots("default"), [0, 0, 2, 2, 4, 1666]);
+        assert_eq!(slots("chat-é漢"), [0, 1, 1, 3, 6, 3939]);
     }
 }

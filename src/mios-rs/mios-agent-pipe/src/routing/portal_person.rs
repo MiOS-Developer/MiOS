@@ -15,7 +15,6 @@ use axum::{
     extract::Request,
     http::{
         header::{self, HeaderMap, HeaderName, HeaderValue},
-        request::Parts,
         Method, StatusCode, Uri, Version,
     },
     middleware::{self, Next},
@@ -916,8 +915,10 @@ mod tests {
         };
         let front = Router::new().fallback(move |mut request: Request| {
             if request.uri().path() == "/decoded" {
-                let mut scope = auth::Scope::default();
-                scope.sent_uri = Some(Uri::from_static("/echo?a%2Fb"));
+                let scope = auth::Scope {
+                    sent_uri: Some(Uri::from_static("/echo?a%2Fb")),
+                    ..Default::default()
+                };
                 request.extensions_mut().insert(scope);
             }
             forward.call(request)

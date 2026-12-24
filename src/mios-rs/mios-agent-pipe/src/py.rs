@@ -1,6 +1,7 @@
 // AI-hint: Python value rules the ported modules rely on: truthiness, str(), int(), slicing by character, json.dumps text.
 // AI-related: src/mios-rs/mios-runtime/src/support.rs
 use mios_runtime::support::Json;
+use regex::Regex;
 use serde_json::Value;
 use std::{borrow::Cow, num::IntErrorKind, sync::LazyLock};
 
@@ -33,9 +34,14 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
-/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
+/// What `strip` and `split` take for white space: Rust leaves out the control characters 0x1c to 0x1f.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `text.strip()`
 pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    text.trim_matches(is_space)
 }
 
 /// `repr(value)`
@@ -71,9 +77,25 @@ fn printable(c: char) -> bool {
     c.is_ascii_graphic() || !HIDDEN.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
-/// A number's text without the underscores Python allows between two digits; None where one stands elsewhere.
+/// A decimal digit of any script. Each script has its ten in a row, and those that touch are whole tens too.
+fn digit(c: char) -> Option<char> {
+    static DIGIT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^\p{Nd}$").expect("a valid pattern"));
+    let is_digit = |code: u32| {
+        char::from_u32(code).is_some_and(|c| DIGIT.is_match(c.encode_utf8(&mut [0; 4])))
+    };
+    let code = c as u32;
+    if c.is_ascii() || !is_digit(code) {
+        return None;
+    }
+    let before = (1..).take_while(|n| is_digit(code - n)).count();
+    char::from_digit(before as u32 % 10, 10)
+}
+
+/// A number's text with plain digits and without the underscores Python allows between two of them; None where one stands
+/// elsewhere.
 fn digits(text: &str) -> Option<String> {
-    let text = strip(text);
+    let text: String = strip(text).chars().map(|c| digit(c).unwrap_or(c)).collect();
     let bytes = text.as_bytes();
     let digit = |at: Option<usize>| {
         at.and_then(|at| bytes.get(at))
@@ -193,6 +215,33 @@ pub fn float(value: &Value) -> Option<f64> {
     }
 }
 
+/// `pattern` as `re.IGNORECASE` reads it: beyond Rust's `(?i)`, an i is also the Turkish `İ` and `ı`, in a range too.
+pub fn ignore_case(pattern: &str) -> String {
+    let mut out = String::from("(?i)");
+    let (mut escaped, mut class) = (false, false);
+    let mut before = ['\0'; 2];
+    for c in pattern.chars() {
+        let letter = !escaped && matches!(c, 'i' | 'I');
+        if letter && before != ['(', '?'] {
+            out.push_str(if class { "iİı" } else { "[iİı]" });
+        } else {
+            out.push(c);
+        }
+        if class && matches!((before, c), (['a', '-'], 'z') | (['A', '-'], 'Z')) {
+            out.push_str("İı");
+        }
+        match c {
+            _ if escaped => {}
+            '[' => class = true,
+            ']' => class = false,
+            _ => {}
+        }
+        escaped = !escaped && c == '\\';
+        before = [before[1], c];
+    }
+    out
+}
+
 /// `text[:n]`, counted in characters.
 pub fn head(text: &str, n: usize) -> &str {
     text.char_indices()
@@ -215,56 +264,124 @@ pub fn len(text: &str) -> usize {
 
 /// `" ".join(text.split())`
 pub fn squeeze(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn ordered(value: &Value) -> Json {
-    match value {
-        Value::Null => Json::Null,
-        Value::Bool(b) => Json::Bool(*b),
-        Value::Number(n) => n
-            .as_i64()
-            .map_or_else(|| Json::Float(n.as_f64().unwrap_or(f64::NAN)), Json::Int),
-        Value::String(s) => Json::Str(s.clone()),
-        Value::Array(rows) => Json::List(rows.iter().map(ordered).collect()),
-        Value::Object(rows) => {
-            Json::Dict(rows.iter().map(|(k, v)| (k.clone(), ordered(v))).collect())
-        }
-    }
+    text.split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `json.dumps(value)`: ", " and ": " separators, non-ASCII escaped.
 pub fn dumps(value: &Value) -> String {
-    text_of(value, true)
+    json(value).dumps(false, true)
 }
 /// `json.dumps(value, ensure_ascii=False)`
 pub fn dumps_utf8(value: &Value) -> String {
-    text_of(value, false)
-}
-/// Kept apart from `Json`, whose integers stop at i64::MAX.
-fn text_of(value: &Value, ascii: bool) -> String {
-    match value {
-        Value::Number(n) if n.as_i64().is_none() && n.is_u64() => n.to_string(),
-        Value::Array(rows) => {
-            let rows: Vec<_> = rows.iter().map(|row| text_of(row, ascii)).collect();
-            format!("[{}]", rows.join(", "))
-        }
-        Value::Object(rows) => {
-            let pair = |(key, row): (&String, &Value)| {
-                let key = Json::Str(key.clone()).dumps(false, ascii);
-                format!("{key}: {}", text_of(row, ascii))
-            };
-            format!(
-                "{{{}}}",
-                rows.iter().map(pair).collect::<Vec<_>>().join(", ")
-            )
-        }
-        leaf => ordered(leaf).dumps(false, ascii),
-    }
+    json(value).dumps(false, false)
 }
 /// Every other json.dumps form: `py::json(value).compact(sort, ascii)`, `.dumps(sort, ascii)`, `.pretty(indent, sort, ascii)`.
-pub fn json(value: &Value) -> Json {
-    ordered(value)
+pub fn json(value: &Value) -> Text<'_> {
+    Text(value)
+}
+
+/// A value to print the way json.dumps does. `Json` prints the leaves; its own integers stop at i64::MAX, a `Value`'s do not.
+pub struct Text<'a>(&'a Value);
+
+struct Style {
+    sort: bool,
+    ascii: bool,
+    comma: &'static str,
+    colon: &'static str,
+    indent: Option<usize>,
+}
+
+impl Text<'_> {
+    /// `json.dumps(value)`; `sort` is sort_keys, `ascii` is ensure_ascii.
+    pub fn dumps(&self, sort: bool, ascii: bool) -> String {
+        self.print(sort, ascii, (", ", ": "), None)
+    }
+    /// `json.dumps(value, separators=(",", ":"))`
+    pub fn compact(&self, sort: bool, ascii: bool) -> String {
+        self.print(sort, ascii, (",", ":"), None)
+    }
+    /// `json.dumps(value, indent=width)`
+    pub fn pretty(&self, width: usize, sort: bool, ascii: bool) -> String {
+        self.print(sort, ascii, (",", ": "), Some(width))
+    }
+    fn print(
+        &self,
+        sort: bool,
+        ascii: bool,
+        (comma, colon): (&'static str, &'static str),
+        indent: Option<usize>,
+    ) -> String {
+        let style = Style {
+            sort,
+            ascii,
+            comma,
+            colon,
+            indent,
+        };
+        let mut out = String::new();
+        style.write(&mut out, self.0, 0);
+        out
+    }
+}
+
+impl Style {
+    fn write(&self, out: &mut String, value: &Value, depth: usize) {
+        let leaf = match value {
+            Value::Array(rows) if !rows.is_empty() => {
+                return self.block(out, ('[', ']'), rows, depth, |out, row| {
+                    self.write(out, row, depth + 1)
+                });
+            }
+            Value::Object(rows) if !rows.is_empty() => {
+                let mut rows: Vec<_> = rows.iter().collect();
+                if self.sort {
+                    rows.sort_by_key(|(key, _)| *key);
+                }
+                return self.block(out, ('{', '}'), rows, depth, |out, (key, row)| {
+                    out.push_str(&Json::Str(key.clone()).dumps(false, self.ascii));
+                    out.push_str(self.colon);
+                    self.write(out, row, depth + 1);
+                });
+            }
+            Value::Array(_) => Json::List(Vec::new()),
+            Value::Object(_) => Json::Dict(Vec::new()),
+            Value::Null => Json::Null,
+            Value::Bool(b) => Json::Bool(*b),
+            Value::String(s) => Json::Str(s.clone()),
+            Value::Number(n) if !n.is_f64() => return out.push_str(&n.to_string()),
+            Value::Number(n) => Json::Float(n.as_f64().unwrap_or(f64::NAN)),
+        };
+        out.push_str(&leaf.dumps(false, self.ascii));
+    }
+
+    fn block<T>(
+        &self,
+        out: &mut String,
+        (open, close): (char, char),
+        rows: impl IntoIterator<Item = T>,
+        depth: usize,
+        mut write: impl FnMut(&mut String, T),
+    ) {
+        let line = |out: &mut String, depth: usize| {
+            if let Some(width) = self.indent {
+                out.push('\n');
+                out.push_str(&" ".repeat(width * depth));
+            }
+        };
+        out.push(open);
+        for (at, row) in rows.into_iter().enumerate() {
+            if at > 0 {
+                out.push_str(self.comma);
+            }
+            line(out, depth + 1);
+            write(out, row);
+        }
+        line(out, depth);
+        out.push(close);
+    }
 }
 
 /// The text of `json.loads(bytes)`, decoded the way the first bytes tell: UTF-8, UTF-16 or UTF-32.
@@ -329,6 +446,47 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
     loads(&json_text(bytes)?)
 }
 
+/// The strings and the words of a JSON text.
+static TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|[-+.\w]+"#).ok());
+
+/// `text` with the words of `words` replaced where they stand outside a string: for what Python's JSON has and serde_json
+/// has not.
+pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
+    let mut out = String::new();
+    let mut done = 0;
+    if words.iter().any(|(word, _)| text.contains(word)) {
+        for token in TOKEN.iter().flat_map(|re| re.find_iter(text)) {
+            if let Some((_, new)) = words.iter().find(|(word, _)| *word == token.as_str()) {
+                out.push_str(&text[done..token.start()]);
+                out.push_str(new);
+                done = token.end();
+            }
+        }
+    }
+    if done == 0 {
+        return text.into();
+    }
+    out.push_str(&text[done..]);
+    out.into()
+}
+
+/// `json.loads(bytes)` for a request that must arrive unchanged: what a `Value` cannot hold is refused.
+pub fn loads_unchanged(bytes: &[u8]) -> Option<Value> {
+    let text = json_text(bytes).ok()?;
+    let value = serde_json::from_str(&reworded(&text, &[("-0", "0")])).ok()?;
+    // serde_json would round these.
+    let rounded = |word: &str| {
+        let digits = word.strip_prefix('-').unwrap_or(word);
+        digits.len() > 18
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && word.parse::<u64>().is_err()
+            && word.parse::<i64>().is_err()
+    };
+    let mut words = TOKEN.iter().flat_map(|re| re.find_iter(&text));
+    (!words.any(|word| rounded(word.as_str()))).then_some(value)
+}
+
 /// `loads` for a document whose numbers may be ids: a whole number beyond i64 becomes the text of its digits, where
 /// `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
 pub fn loads_ids(text: &str) -> Result<Value, String> {
@@ -360,7 +518,7 @@ pub fn loads_ids(text: &str) -> Result<Value, String> {
 /// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
 pub fn whole_zeros(json: &str) -> Cow<'_, str> {
     static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
+        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-*[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
     });
     if !json.contains("-0") {
         return json.into();
@@ -466,6 +624,48 @@ mod tests {
     }
 
     #[test]
+    fn digits_of_every_script_are_read() {
+        for (text, whole, real) in [
+            ("１２", Some(12), Some(12.0)),
+            ("१२.5", None, Some(12.5)),
+            (" -１_٣\u{a0}", Some(-13), Some(-13.0)),
+            ("𝟗𝟘𝟿", Some(909), Some(909.0)),
+            ("²", None, None),
+            ("１__２", None, None),
+        ] {
+            let value = json!(text);
+            assert_eq!(integer(&value), whole.map(Value::from), "{text}");
+            assert_eq!((int(&value), float(&value)), (whole, real), "{text}");
+        }
+        let all = (0..=u32::from(char::MAX)).filter_map(char::from_u32);
+        assert!(all.filter_map(digit).count() >= 670);
+    }
+
+    #[test]
+    fn a_body_that_must_arrive_unchanged_is_refused_when_it_cannot() {
+        let read = |text: &str| loads_unchanged(text.as_bytes()).map(|value| dumps(&value));
+        let text = r#"{"a": [-0, -0.0, -01e-0], "b": "-0 \" -0", "c": 18446744073709551615}"#;
+        assert_eq!(
+            read(&text.replace("-01e-0", "-1e-0")).as_deref(),
+            Some(r#"{"a": [0, -0.0, -1.0], "b": "-0 \" -0", "c": 18446744073709551615}"#)
+        );
+        for refused in [text, "[--0]", "[1-0]", "[NaN]", "[1e999]", r#""\ud800""#] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+        for (number, held) in [
+            ("18446744073709551615", true),
+            ("18446744073709551616", false),
+            ("-9223372036854775808", true),
+            ("-9223372036854775809", false),
+            ("123456789012345678901.5", true),
+            (r#""18446744073709551616""#, true),
+        ] {
+            assert_eq!(read(number).is_some(), held, "{number}");
+        }
+        assert_eq!(loads_unchanged(b"\xff\xfe5\0"), Some(json!(5)));
+    }
+
+    #[test]
     fn a_number_that_is_an_id_keeps_its_digits() {
         let long = "9".repeat(4300);
         for (text, value) in [
@@ -495,6 +695,23 @@ mod tests {
         }
         assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
         assert_eq!(strip("\u{200b}"), "\u{200b}");
+        assert_eq!(squeeze("\u{1c} a\u{1c}b \u{1f} c"), "a b c");
+    }
+
+    #[test]
+    fn a_pattern_without_case_reads_the_turkish_i() {
+        for (pattern, text, matches) in [
+            (r"^in\b", "\u{131}n Oslo", true),
+            (r"^in\b", "\u{130}N Oslo", true),
+            (r"^[a-z]+$", "\u{130}\u{131}", true),
+            (r"^[^i]$", "\u{131}", false),
+            (r"^\[i$", "[\u{130}", true),
+            (r"^(?i:an)$", "AN", true),
+            (r"^on\b", "\u{131}n", false),
+        ] {
+            let read = regex::Regex::new(&ignore_case(pattern)).unwrap();
+            assert_eq!(read.is_match(text), matches, "{pattern} {text}");
+        }
     }
 
     #[test]
@@ -502,6 +719,7 @@ mod tests {
         for (sent, read) in [
             ("[-0,-0]", "[0 ,0 ]"),
             ("-0", "0 "),
+            ("[--0]", "[--0]"),
             (
                 r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", -0]}"#,
                 r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", 0 ]}"#,
@@ -535,6 +753,15 @@ mod tests {
         assert_eq!(
             dumps(&json!([12345678901234567890u64, {}, [], {"é": -1}])),
             r#"[12345678901234567890, {}, [], {"\u00e9": -1}]"#
+        );
+        let v = json!({"b": [u64::MAX, 1e22, []], "a": {"é": i64::MIN}, "c": {}});
+        assert_eq!(
+            json(&v).compact(true, true),
+            r#"{"a":{"\u00e9":-9223372036854775808},"b":[18446744073709551615,1e+22,[]],"c":{}}"#
+        );
+        assert_eq!(
+            json(&v).pretty(2, false, false),
+            "{\n  \"b\": [\n    18446744073709551615,\n    1e+22,\n    []\n  ],\n  \"a\": {\n    \"é\": -9223372036854775808\n  },\n  \"c\": {}\n}"
         );
         assert_eq!(
             (head("éab", 2), tail("éab", 2), tail("a", 5)),

@@ -12,7 +12,7 @@ use axum::{
 use mios_runtime::shared::mios_callers;
 use serde_json::{json, Value};
 
-use super::{dispatch_mios_verb, failed, Without};
+use super::{dispatch_mios_verb, failed};
 use crate::{
     app::App,
     argval::strip,
@@ -194,10 +194,6 @@ async fn dispatch_verb(app: Arc<App>, request: Request) -> Response {
     if !session.is_empty() && !is_session_key(&session) {
         return bad("session id");
     }
-    let without = conn.headers.get_all(mios_callers::WITHOUT);
-    if let (false, Some(without)) = (scope(&conn).tailnet, without.iter().next_back()) {
-        ctx::set(Without(latin1(without)));
-    }
     let session = if session.is_empty() {
         conversation.clone()
     } else {
@@ -207,16 +203,17 @@ async fn dispatch_verb(app: Arc<App>, request: Request) -> Response {
         ctx::set(ConvKey(conversation));
     }
     // A task of its own: a caller that hangs up must not keep what ran, and its taint, out of the record.
-    let done = ctx::spawn(async move {
+    // Only the end of its permission stops it.
+    let done = ctx::spawn_held(async move {
         let named = Some(session.as_str()).filter(|session| !session.is_empty());
         let result = dispatch_mios_verb(&app, &tool, &args, named).await?;
         record_call(&app, &tool, &result, &session);
         Ok::<_, String>(result)
     });
     match done.await {
-        Ok(Ok(result)) => Json(result).into_response(),
+        Ok(Some(Ok(result))) => Json(result).into_response(),
         failure => {
-            if let Ok(Err(why)) = failure {
+            if let Ok(Some(Err(why))) = failure {
                 crate::error!("/v1/dispatch failed: {why}");
             }
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()

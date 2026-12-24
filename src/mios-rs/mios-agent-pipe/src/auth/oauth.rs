@@ -35,8 +35,8 @@ pub fn router() -> Router<Arc<App>> {
 /// tailnet ([mcp.gateway].settings). Without them no program can sign in.
 async fn public(app: &Arc<App>) -> Option<(String, HashSet<String>)> {
     let mcp = toml_section(app, "mcp");
-    let text = tokio::fs::read(mcp["gateway"]["settings"].as_str()?).await;
-    let known = py::loads_bytes(&text.ok()?).ok()?;
+    let text = tokio::fs::read_to_string(mcp["gateway"]["settings"].as_str()?).await;
+    let known = py::loads(&text.ok()?).ok()?;
     let (portal, host) = (known["sign_in"].as_str()?, known["host"].as_str()?);
     let paths = known["backends"].as_object()?.keys();
     let resources = paths.map(|path| format!("https://{host}{path}")).collect();

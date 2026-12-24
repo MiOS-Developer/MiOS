@@ -350,7 +350,7 @@ async fn ask(app: &Arc<App>, user_text: &str, domain: Option<&str>) -> Option<Va
     if reply.status != 200 {
         return None;
     }
-    serde_json::from_slice(&reply.bytes().await.ok()?)
+    py::loads_bytes(&reply.bytes().await.ok()?)
         .inspect_err(|why| crate::warning!("planner unexpected error: {why}"))
         .ok()
 }

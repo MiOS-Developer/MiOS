@@ -483,6 +483,29 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_row_with_a_nul_is_hashed_as_it_is_stored() {
+        use crate::dbwrite::{db_create, Create};
+        let database = pg::testing::Database::with_schema("audit_nul").await;
+        let app = database.app("", &[]);
+        seed_from_db(&app).await;
+        let row = json!({"source": "s", "kind": "k\0", "summary": "a\0b",
+                         "payload": {"args": {"p\0": ["/a\0b"]}}});
+        db_create(&app, "event", &row, Create::default());
+        database.until("SELECT count(*) FROM event", 1).await;
+        let Ok(Json(found)) = chain_verify(State(app), Query(HashMap::new())).await else {
+            panic!("no report");
+        };
+        assert_eq!((&found["ok"], &found["checked"]), (&json!(true), &json!(1)));
+        let stored = database.rows("SELECT summary, payload FROM event").await;
+        let payload = json!({"args": {"p\u{fffd}": ["/a\u{fffd}b"]}});
+        assert_eq!(
+            stored,
+            [json!({"summary": "a\u{fffd}b", "payload": payload})]
+        );
+    }
+
     #[test]
     fn edits_and_deletions_are_found() {
         let app = seeded("");

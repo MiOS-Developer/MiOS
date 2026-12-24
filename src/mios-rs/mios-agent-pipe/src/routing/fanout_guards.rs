@@ -266,7 +266,7 @@ fn failed_calls(messages: &Value) -> Vec<String> {
         } else if is_tool_result(message) {
             let text = py::str_or_empty(&message["content"]);
             let failure = has_fail_marker(&text)
-                || serde_json::from_str::<Value>(&text)
+                || py::loads(&text)
                     .is_ok_and(|result| result.is_object() && reports(&result, false));
             if !failure {
                 continue;
@@ -291,7 +291,7 @@ fn failed_calls(messages: &Value) -> Vec<String> {
 fn call_key(call: &Value) -> (String, String) {
     let arguments = &call["function"]["arguments"];
     let parsed = match arguments {
-        Value::String(text) => serde_json::from_str(text).ok(),
+        Value::String(text) => py::loads(text).ok(),
         other => Some(other.clone()),
     };
     let normalized = match parsed {
@@ -317,7 +317,7 @@ fn tool_records(messages: &Value) -> Vec<((String, String), bool)> {
             }
         } else if is_tool_result(message) {
             let text = py::str_or_empty(&message["content"]);
-            let result = serde_json::from_str(&text)
+            let result = py::loads(&text)
                 .ok()
                 .filter(Value::is_object)
                 .unwrap_or(Value::Null);
@@ -423,7 +423,7 @@ pub fn tc_failed_calls_advisory(messages: &Value) -> Option<String> {
 
 /// Corrects invented past years in web searches and drops malformed labels.
 pub fn tc_rewrite_tool_args(fn_name: &str, raw_args: &str, user_texts: &[String]) -> String {
-    let Ok(Value::Object(mut fields)) = serde_json::from_str(raw_args) else {
+    let Ok(Value::Object(mut fields)) = py::loads(raw_args) else {
         return raw_args.to_owned();
     };
     let mut changed = false;
