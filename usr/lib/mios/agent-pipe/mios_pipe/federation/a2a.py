@@ -409,7 +409,9 @@ def _a2a_verify_principal(in_msg: dict) -> "tuple[Optional[bool], str, dict]":
     if verdict and isinstance(claims, dict):
         try:
             crl = _load_crl()
-            for _pid in (claims.get("principal"), claims.get("agent")):
+            # The kid on file, not the envelope's: nothing signs that one.
+            for _pid in (claims.get("principal"), claims.get("agent"),
+                         _a2a_pp._passport_kid(str(claims.get("agent") or ""))):
                 if _pid and crl.is_revoked(str(_pid)):
                     return (False, f"revoked principal: {_pid}", claims)
         except Exception:  # noqa: BLE001 -- degrade-open: a CRL bug never blocks
@@ -554,6 +556,7 @@ def _a2a_sse(mid, result=None, error=None) -> bytes:
     return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
 
 async def _a2a_stream_response(msg: dict) -> StreamingResponse:
+    from mios_pipe.federation.a2a_rpc import principal_refusal
     mid = msg.get("id")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
     in_msg = params.get("message") if isinstance(params.get("message"), dict) else None
@@ -566,6 +569,10 @@ async def _a2a_stream_response(msg: dict) -> StreamingResponse:
                     "data": [{"@type": _A2A_ERRINFO_TYPE,
                               "reason": _A2A_REASON_INVALID_ARGUMENT,
                               "domain": _A2A_ERROR_DOMAIN}]})
+                return
+            refused = principal_refusal(in_msg)
+            if refused:
+                yield _a2a_sse(mid, error={"code": -32600, "message": refused})
                 return
             task = _a2a_make_task(in_msg.get("contextId") or "", in_msg)
             await _a2a_task_record(task)

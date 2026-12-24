@@ -1,6 +1,7 @@
 // AI-hint: Self-contained interactive on-screen keyboard for MiOS Dock and mobile surfaces.
 // Styled with Phosh OSK mobile/terminal navigation bar and complete QWERTY/symbols layout.
-// Types into the focused search field, else sends each key to the active window through the compositor (hl.dsp.send_shortcut).
+// Types into the focused search field; else, while a text field holds the input method (imBridge: OskBridge.qml), commits
+// plain text through it; else sends each key to the active window through the compositor (hl.dsp.send_shortcut).
 // AI-related: usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Glass.qml
 import QtQuick
 import Quickshell as QS
@@ -10,6 +11,8 @@ import Quickshell.Io
 KeyboardLayout {
     id: keyboardRoot
     property var targetInput: null
+    // OskBridge.qml (the seat's input method) or null. Text without Ctrl/Alt/Super goes through it while it is active.
+    property QtObject imBridge: null
     implicitHeight: DockConfig.oskHeight
     onCharacter: (value, xkbKey) => dispatchChar(value, xkbKey)
     onSpecial: (xkbKey, fallbackChar) => dispatchKey(xkbKey, fallbackChar)
@@ -22,6 +25,8 @@ KeyboardLayout {
             targetInput.text = (targetInput.text || "") + charStr
             if (typeof targetInput.cursorPosition === "number")
                 targetInput.cursorPosition = targetInput.text.length
+        } else if (imBridge && imBridge.active && !ctrlActive && !altActive && !superActive) {
+            imBridge.commit(charStr)   // the key's label already carries Shift/Caps
         } else {
             const chord = chordFor(charStr)
             const mods = buildMods().split(" ").filter(m => m && m !== "SHIFT")
@@ -91,14 +96,20 @@ KeyboardLayout {
         return { key: "", shift: false }
     }
 
-    function shortcutExpr(mods, keyName) {
-        // The expanded dock that holds this keyboard has the keyboard focus, so without a window the key comes back to
-        // the dock. The compositor's active window is still the application the person was in.
-        return "hl.dsp.send_shortcut({mods = " + JSON.stringify(mods) + ", key = " + JSON.stringify(keyName) + ", window = \"activewindow\"})"
+    function shortcutExpr(mods, keyName, address) {
+        // Only the compositor window that is currently verified, never an unscoped activewindow dispatch.
+        if (!/^0x[0-9a-f]+$/.test(address || "")) return ""
+        return "hl.dsp.send_shortcut({mods = " + JSON.stringify(mods) + ", key = " + JSON.stringify(keyName)
+                + ", window = " + JSON.stringify("address:" + address) + "})"
     }
 
     function sendHyprShortcut(mods, keyName) {
-        if (keyName) Hyprland.dispatch(shortcutExpr(mods, keyName))
+        if (!keyName || !imBridge || !imBridge.local || !imBridge.keyboardVisible) return
+        if (!imBridge.active && !imBridge.navigationRequested) return
+        const address = imBridge.targetAddress
+        if (!address || DockLamp.addressOf(Hyprland.activeToplevel) !== address) return
+        const expr = shortcutExpr(mods, keyName, address)
+        if (expr) Hyprland.dispatch(expr)
     }
 
     // Automation / testing IPC endpoint

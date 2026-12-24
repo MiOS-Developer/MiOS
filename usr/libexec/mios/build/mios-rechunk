@@ -38,7 +38,13 @@ def scan_directory(dpath: str):
                 pass
     return blocks
 
-def create_delta(old_dir: str, new_dir: str, out_tar: str, priv_key: str = None):
+def create_delta(old_dir: str, new_dir: str, out_tar: str, key_path: str):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    with open(key_path, "rb") as fh:
+        key = load_pem_private_key(fh.read(), password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        sys.exit(f"mios-rechunk: {key_path} is not an Ed25519 private key")
     print("Scanning old directory...")
     old_blocks = scan_directory(old_dir)
     print(f"Found {len(old_blocks)} unique blocks in old directory.")
@@ -108,17 +114,14 @@ def create_delta(old_dir: str, new_dir: str, out_tar: str, priv_key: str = None)
         with open(manifest_path, "w", newline="\n") as mf:
             json.dump(manifest, mf, indent=2)
             
-        if priv_key:
-            with open(manifest_path, "rb") as mf:
-                content = mf.read()
-            sig = hashlib.sha256(content + priv_key.encode()).hexdigest()
-            with open(os.path.join(tmpdir, "signature.sha256"), "w", newline="\n") as sf:
-                sf.write(sig)
+        # The manifest pins every block by hash, so signing it signs the whole image.
+        sig_path = os.path.join(tmpdir, "signature.ed25519")
+        with open(manifest_path, "rb") as mf, open(sig_path, "wb") as sf:
+            sf.write(key.sign(mf.read()))
 
         with tarfile.open(out_tar, "w") as tar:
             tar.add(manifest_path, arcname="manifest.json")
-            if priv_key:
-                tar.add(os.path.join(tmpdir, "signature.sha256"), arcname="signature.sha256")
+            tar.add(sig_path, arcname="signature.ed25519")
             tar.add(data_dir, arcname="data")
             
     print(f"Delta created at {out_tar}")
@@ -128,7 +131,7 @@ def main():
     parser.add_argument("old_dir", help="Previous OCI directory")
     parser.add_argument("new_dir", help="New OCI directory")
     parser.add_argument("out_tar", help="Output delta tar file")
-    parser.add_argument("--key", help="Private key for SEC-03 signature", default=None)
+    parser.add_argument("--key", required=True, help="Ed25519 private key file (PEM) that signs the bundle")
     args = parser.parse_args()
     
     create_delta(args.old_dir, args.new_dir, args.out_tar, args.key)
