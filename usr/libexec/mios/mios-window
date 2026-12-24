@@ -240,10 +240,10 @@ if [ -n "$_OSC_EP" ]; then
         _t="$(_json_str "$_title")"
     fi
 
-    _op_user="$(awk -F\" '/^[[:space:]]*username[[:space:]]*=/{print $2; exit}' /usr/share/mios/mios.toml 2>/dev/null)"
+    _op_user="$(awk -F\" '/^[[:space:]]*username[[:space:]]*=/{print $2; exit}' /usr/share/mios/mios.toml 2>/dev/null || true)"
     [ -z "$_op_user" ] && _op_user="mios"
-    _op_uid="$(id -u "$_op_user" 2>/dev/null)"
-    _me_user="$(id -un 2>/dev/null)"
+    _op_uid="$(id -u "$_op_user" 2>/dev/null || true)"
+    _me_user="$(id -un 2>/dev/null || true)"
     _fp() {  # run `flatpak <args...>` in the operator's session
         if [ "$_me_user" = "$_op_user" ] || [ -z "$_op_uid" ]; then
             flatpak "$@"
@@ -267,7 +267,7 @@ if [ -n "$_OSC_EP" ]; then
             if command -v flatpak >/dev/null 2>&1 && [ -n "$_needle_lc" ]; then
                 _fp_id="$(_fp ps --columns=application 2>/dev/null | awk -v n="$_needle_lc" '
                     { id=$1; seg=id; sub(/.*\./,"",seg); slc=tolower(seg); ilc=tolower(id);
-                      if (index(n, slc)>0 || index(slc, n)>0 || index(ilc, n)>0) { print id; exit } }')"
+                      if (index(n, slc)>0 || index(slc, n)>0 || index(ilc, n)>0) { print id; exit } }' || true)"
             fi
             # flatpak kill ends the app: force only. Graceful asks the window (WM_CLOSE), so the app can save.
             if [ -n "$_fp_id" ] && [ "$_close_mode" = "force" ]; then
