@@ -224,7 +224,7 @@ mod tests {
 
     /// One line per case: what differs from a head found, as `name=value`; only `ok` cases find it.
     const CASES: &str = "ok
-ok|rows=junk\n%8|400|%8|head|200|0|grok
+ok|rows=junk~%8|400|%8|head|200|0|grok
 ok|sockets=2
 chain=1|# ends at a detached process
 chain=2|# ends at another account's process
@@ -236,7 +236,7 @@ rows=%8|400|%8|head|200|0|Grok
 rows=%8|600|%8|head|200|0|grok
 rows=%8|200|%8|head|400|0|grok
 rows=%8|700|%8|head|200|0|grok
-rows=%8|400|%8|head|200|0|grok\n%8|400|%8|head|200|0|grok
+rows=%8|400|%8|head|200|0|grok~%8|400|%8|head|200|0|grok
 rows=
 actor=1
 actor=2
@@ -298,7 +298,7 @@ open=2";
             let tmux = |at: &str, args: &[&str]| {
                 assert_eq!((at, args.last()), (socket, Some(&FIELDS)), "{case}");
                 Ok(match args[0] {
-                    "list-panes" => set("rows").unwrap_or(ROW).replace("\\n", "\n"),
+                    "list-panes" => set("rows").unwrap_or(ROW).replace('~', "\n"),
                     _ => set("current").unwrap_or(ROW).to_owned(),
                 })
             };

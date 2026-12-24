@@ -13,7 +13,7 @@ use std::{
         ffi::OsStrExt,
         fs::{symlink, MetadataExt, PermissionsExt},
     },
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -947,6 +947,7 @@ echo "Error: Not signed in." >&2; exit 1
         std::env::set_var(RUNTIME_ENV, &baked);
         assert_ne!(stage_from(&cfg, &row, None).unwrap(), Some(baked));
 
+        std::env::remove_var(RUNTIME_ENV);
         let inside = prefix.to_str();
         assert_eq!(
             why(stage_from(&cfg, &row, inside)),
