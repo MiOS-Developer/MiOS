@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="90dp"
+    android:viewportWidth="160" android:viewportHeight="90">
+    <path android:fillColor="@color/mios_icon_bg" android:pathData="M0,0H160V90H0Z" />
+    <group android:translateX="56" android:translateY="21">
+        <path android:fillColor="@android:color/transparent"
+            android:strokeColor="#FFEDEAF5" android:strokeWidth="2.1"
+            android:strokeLineJoin="round" android:strokeLineCap="round"
+            android:pathData="M13,12H35Q38,12 38,15V33Q38,36 35,36H13Q10,36 10,33V15Q10,12 13,12Z M10,18H38"/>
+        <path android:fillColor="@color/mios_accent"
+            android:pathData="M17,31L23,21L31,24L25,33Z M20.5,29L24.2,30L27.5,25.9L24.1,24.7Z"
+            android:fillType="evenOdd"/>
+    </group>
+</vector>

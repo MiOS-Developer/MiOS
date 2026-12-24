@@ -13,10 +13,12 @@ class WirePlumberManager:
         self,
         bluez_conf_path: str = "/etc/wireplumber/wireplumber.conf.d/50-bluez.conf",
         pipewire_loopback_path: str = "/etc/pipewire/pipewire.conf.d/20-virtual-loopbacks.conf",
+        dualsense_conf_path: str = "/etc/wireplumber/wireplumber.conf.d/51-mios-dualsense-capture.conf",
         dry_run: bool = False,
     ):
         self.bluez_conf_path = bluez_conf_path
         self.pipewire_loopback_path = pipewire_loopback_path
+        self.dualsense_conf_path = dualsense_conf_path
         self.dry_run = dry_run
 
     def render_bluez_config(self) -> str:
@@ -34,7 +36,54 @@ monitor.bluez.rules = [
         "bluez5.enable-msbc" = true,
         "bluez5.codecs" = [ "ldac", "aptx_hd", "aptx", "aac", "sbc" ],
         "bluez5.ldac.quality" = "hq",
-        "bluez5.auto-connect" = [ "a2dp_sink", "hfp_hf" ]
+        "bluez5.auto-connect" = [ "a2dp_sink", "hfp_hf", "hsp_hs" ]
+      }
+    }
+  }
+]
+"""
+
+    def render_dualsense_capture_config(self) -> str:
+        """Renders DualSense USB/BT capture rules that share the device across clients."""
+        return """# MiOS DualSense capture policy
+# Generated dynamically by wireplumber_manager.py
+monitor.alsa.rules = [
+  {
+    matches = [
+      { "device.name" = "~alsa_card.usb-Sony_Interactive_Entertainment_DualSense*" }
+    ]
+    actions = {
+      update-props = {
+        "api.alsa.use-ucm" = true,
+        "api.acp.auto-profile" = true,
+        "api.acp.auto-port" = true
+      }
+    }
+  },
+  {
+    matches = [
+      { "node.name" = "~alsa_input.usb-Sony_Interactive_Entertainment_DualSense*" }
+    ]
+    actions = {
+      update-props = {
+        "api.alsa.use-ucm" = true,
+        "node.exclusive" = false,
+        "node.pause-on-idle" = false,
+        "session.suspend-timeout-seconds" = 0,
+        "priority.session" = 2100
+      }
+    }
+  }
+]
+
+monitor.bluez.rules = [
+  {
+    matches = [
+      { "device.description" = "~*DualSense*" }
+    ]
+    actions = {
+      update-props = {
+        "bluez5.auto-connect" = [ "hfp_hf", "hsp_hs", "a2dp_sink" ]
       }
     }
   }
@@ -93,29 +142,36 @@ context.modules = [
         """Writes Bluetooth and Loopback configurations to destination paths."""
         bluez_conf = self.render_bluez_config()
         loopback_conf = self.render_virtual_loopbacks_config()
+        dualsense_conf = self.render_dualsense_capture_config()
 
         if self.dry_run:
             return {
                 "status": "dry_run",
                 "bluez_conf_path": self.bluez_conf_path,
                 "pipewire_loopback_path": self.pipewire_loopback_path,
+                "dualsense_conf_path": self.dualsense_conf_path,
                 "bluez_config": bluez_conf,
                 "loopback_config": loopback_conf,
+                "dualsense_config": dualsense_conf,
                 "mock": True,
             }
 
         os.makedirs(os.path.dirname(self.bluez_conf_path), exist_ok=True)
         os.makedirs(os.path.dirname(self.pipewire_loopback_path), exist_ok=True)
+        os.makedirs(os.path.dirname(self.dualsense_conf_path), exist_ok=True)
 
         with open(self.bluez_conf_path, "w", encoding="utf-8") as f:
             f.write(bluez_conf)
         with open(self.pipewire_loopback_path, "w", encoding="utf-8") as f:
             f.write(loopback_conf)
+        with open(self.dualsense_conf_path, "w", encoding="utf-8") as f:
+            f.write(dualsense_conf)
 
         return {
             "status": "success",
             "bluez_conf_path": self.bluez_conf_path,
             "pipewire_loopback_path": self.pipewire_loopback_path,
+            "dualsense_conf_path": self.dualsense_conf_path,
             "mock": False,
         }
 

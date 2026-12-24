@@ -2133,8 +2133,10 @@ def uncovered_routes(routes: set, probes: list, gated: set, open_paths: set) -> 
         if scope:   # inbound_auth_mw gates the prefix: one probe under it proves the gate
             if not any(q.startswith(scope) and q not in open_paths for q in probes):
                 missing.append(f"{path} (no probe under {scope})")
-        elif re.sub(r"\{[^}]+\}", "0", path) not in probes:
-            missing.append(path)
+        else:
+            concrete = re.sub(r"\{[^}]+\}", "0", path)
+            if concrete not in probes and not (method == "post" and "post:" + concrete in probes):
+                missing.append(path)
     return missing
 
 
@@ -2167,6 +2169,12 @@ class TestPortalProbeCoverage(unittest.TestCase):
         extra = self.routes | {("get", "/newcap/run"), ("websocket", "/newws")}
         self.assertEqual(uncovered_routes(extra, self.probes, self.gated, self.open),
                          ["/newcap/run", "websocket /newws"])
+
+    def test_method_specific_post_probe_does_not_cover_anonymous_get(self):
+        self.assertEqual(uncovered_routes({("post", "/newcap/run")}, ["post:/newcap/run"], set(), set()), [])
+        self.assertEqual(uncovered_routes({("get", "/newcap/run")}, ["post:/newcap/run"], set(), set()),
+                         ["/newcap/run"])
+        self.assertEqual(uncovered_routes({("post", "/newcap/run")}, [], set(), set()), ["/newcap/run"])
 
     def test_public_exemptions_still_name_real_routes(self):
         paths = {p for _m, p in self.routes}

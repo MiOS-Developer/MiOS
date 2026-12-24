@@ -81,6 +81,43 @@ class ReleasePrep(unittest.TestCase):
             with self.assertRaises(prep.Refused):
                 prep.check_evidence(bad, REV, REQUIRED, NOW)
 
+    def test_remote_mount_rejects_missing_mount_wrong_uuid_readonly_and_nested_mount(self):
+        expected = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mount = root / "vault"
+            graph = mount / "graph"
+            images = mount / "images"
+            graph.mkdir(parents=True)
+            images.mkdir()
+            stores = {"Podman graph root": graph, "Podman imagestore": images}
+            good = {"target": str(mount), "fstype": "ext4", "uuid": expected,
+                    "options": "rw,relatime"}
+            def data(row):
+                return json.dumps({"filesystems": [row]})
+            with patch.object(prep, "command", side_effect=[data(good)] * 3) as query:
+                prep.checked_remote_mount(root, mount, expected, stores)
+                self.assertIn("--mountpoint", query.call_args_list[0].args)
+                self.assertIn("--target", query.call_args_list[1].args)
+            for row in ({"target": str(root), "fstype": "ext4", "uuid": expected, "options": "rw"},
+                        {**good, "uuid": "11111111-1111-1111-1111-111111111111"},
+                        {**good, "fstype": "cifs"}, {**good, "options": "ro,relatime"}):
+                with self.subTest(row=row), patch.object(prep, "command", return_value=data(row)):
+                    with self.assertRaisesRegex(prep.Refused, "wrong mount, filesystem UUID or access"):
+                        prep.checked_remote_mount(root, mount, expected, stores)
+            with patch.object(prep, "command", side_effect=prep.Refused("could not verify findmnt")):
+                with self.assertRaisesRegex(prep.Refused, "not verifiable"):
+                    prep.checked_remote_mount(root, mount, expected, stores)
+            with patch.object(prep, "command", side_effect=[data(good), data({**good, "target": str(graph)})]):
+                with self.assertRaisesRegex(prep.Refused, "wrong mount"):
+                    prep.checked_remote_mount(root, mount, expected, stores)
+            with patch.object(prep, "command", return_value=data(good)):
+                with self.assertRaisesRegex(prep.Refused, "outside"):
+                    prep.checked_remote_mount(root, mount, expected, {"Podman graph root": root})
+            for path, identifier in ((mount, None), (None, expected)):
+                with self.assertRaisesRegex(prep.Refused, "requires both"):
+                    prep.checked_remote_mount(root, path, identifier, stores)
+
     def test_graphroot_and_host_volume_are_separate_gates(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

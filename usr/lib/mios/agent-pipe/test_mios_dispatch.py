@@ -2,6 +2,7 @@
 # AI-related: usr/lib/mios/agent-pipe/mios_dispatch.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Stdlib assert-script gates for mios_dispatch -- run: python test_mios_dispatch.py"""
+import shlex
 import asyncio
 import contextvars
 import time
@@ -642,6 +643,8 @@ _CATALOG = {
     # ever be sandbox-wrapped.
     "confined":    {"cmd": "mios-run {x!}", "permission": "write",
                     "sandbox_profile": "strict"},
+    "selfconfined": {"cmd": "already-confined {x!}", "permission": "write",
+                     "sandbox_profile": "strict"},
     # A write verb WITHOUT the explicit opt-in: tier alone must not wrap it.
     "unconfined":  {"cmd": "mios-run {x!}", "permission": "write"},
 }
@@ -712,10 +715,16 @@ def t_sandbox_wrap_is_opt_in():
     _check_dispatch_cmd("wrap: a write verb WITHOUT the explicit opt-in is never wrapped",
           cmd == "echo hi" and ws is None, f"{cmd!r} {ws!r}")
 
-    cmd, ws = C._sandbox_wrap_cmd("confined", "already-confined echo hi",
-                                  C._dispatch_sandbox_profile("confined"))
+    cmd, ws = C._sandbox_wrap_cmd("selfconfined", "already-confined echo hi",
+                                  C._dispatch_sandbox_profile("selfconfined"))
     _check_dispatch_cmd("wrap: a self-confining cmd is left alone",
           cmd == "already-confined echo hi" and ws is None, f"{cmd!r}")
+
+    line = "echo already-confined | tee out; mios-run x"
+    cmd, ws = C._sandbox_wrap_cmd("confined", line, C._dispatch_sandbox_profile("confined"))
+    argv = shlex.split(cmd)
+    _check_dispatch_cmd("wrap: an argument cannot opt out, and the whole line is inside",
+          ws is not None and argv[0] == "mios-sandbox-exec" and argv[-3:] == ["bash", "-c", line], cmd)
 
 def t_normalize_container_exec():
     _check_dispatch_cmd("normalize: docker -> podman",

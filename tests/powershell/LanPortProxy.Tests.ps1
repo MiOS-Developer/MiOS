@@ -60,6 +60,8 @@ BeforeAll {
 
         if (-not $OmitBuildScript) {
             Copy-Item -LiteralPath $script:CanonicalBuildScript -Destination (Join-Path $tree 'build-mios.ps1') -Force
+            $null = New-Item -ItemType Directory -Path (Join-Path $tree 'automation\lib') -Force
+            Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'automation\lib\MiOS.Toml.psm1') -Destination (Join-Path $tree 'automation\lib\MiOS.Toml.psm1') -Force
         }
 
         $vendorDst = Join-Path $tree 'usr\share\mios\mios.toml'
@@ -318,7 +320,20 @@ function global:Set-NetFirewallPortFilter {
 }
 
 function global:New-ScheduledTaskAction { param($Execute, $Argument) [pscustomobject]@{ Execute = [string]$Execute; Arguments = [string]$Argument } }
-function global:New-ScheduledTaskTrigger { param([switch]$Once, $At, $RepetitionInterval) [pscustomobject]@{ Once = [bool]$Once } }
+function global:New-ScheduledTaskTrigger { param([switch]$Once, [switch]$AtStartup, $At, $RepetitionInterval) [pscustomobject]@{ Once = [bool]$Once } }
+# The USB tether task (TetherMetric.Tests.ps1 covers it): an event trigger, and a host with no phone attached.
+function global:Get-CimClass { param($ClassName, $Namespace) [pscustomobject]@{ Name = $ClassName } }
+function global:New-CimInstance { param($CimClass, [switch]$ClientOnly, $Property) [pscustomobject]$Property }
+function global:Get-NetAdapter { param($ErrorAction) }
+# The Wi-Fi policy it sets, on a host where it is set exactly when the tether task is there.
+$global:WifiPolicy = $null
+function global:Get-ItemProperty {
+    param($Path, $Name, $ErrorAction)
+    if ($null -ne $global:WifiPolicy -or $global:Tasks.Contains('\MiOS\MiOS-Tether-Metric')) { [pscustomobject]@{ fMinimizeConnections = 0 } }
+}
+function global:New-Item { param($Path, $ItemType, [switch]$Force, $ErrorAction) if ($Path -notlike 'HKLM:*') { Microsoft.PowerShell.Management\New-Item @PSBoundParameters } }
+function global:New-ItemProperty { param($Path, $Name, $PropertyType, $Value, [switch]$Force, $ErrorAction) $global:WifiPolicy = $Value }
+function global:gpupdate.exe { }
 function global:New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) [pscustomobject]@{ UserId = [string]$UserId } }
 function global:New-ScheduledTaskSettingsSet { param([switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable, $MultipleInstances, $ExecutionTimeLimit) [pscustomobject]@{} }
 function global:New-ScheduledTask {
@@ -393,7 +408,7 @@ function global:Get-NetIPAddress { param($AddressFamily, $ErrorAction) [pscustom
 function global:Write-Host { param([Parameter(Position = 0)]$Object, $ForegroundColor, [switch]$NoNewline) $global:Hosts.Add([string]$Object) }
 
 # Phase 4 as build-mios.ps1 holds it, for this harness's own runs and for the worker it would hand to UAC.
-$phase4Source = ''; $phase4Top = @()
+$phase4Source = ''; $phase4Top = @(); $phase4Toml = Join-Path (Split-Path -Parent $BuildScript) 'automation\lib\MiOS.Toml.psm1'
 if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $BuildScript) {
     $phase4Source = [IO.File]::ReadAllText($BuildScript)
     $tok = $null; $perr = $null
@@ -408,6 +423,8 @@ foreach ($v in @('$script:_MiosTomlCache', '$DevDistro')) {
 $runPhase4 = {
     Set-StrictMode -Off
     [MiosLanTestStub.Principal]::IsAdmin = ($Phase4Admin -ne '0')
+    Import-Module $phase4Toml -Force -DisableNameChecking
+    Set-MiosTomlLayerProvider { Resolve-MiosTomlLayers }
     . ([scriptblock]::Create($phase4Defs -join "`n`n"))
     $script:MiosBuildSource = $phase4Source
     $script:IsAdmin = ($Phase4Admin -ne '0')
@@ -445,7 +462,7 @@ if ($workerBuilder.Count -eq 1) {
     $expectedWorker = & {
         . ([scriptblock]::Create($workerBuilder[0].Extent.Text))
         $enc = New-Object Text.UTF8Encoding($true)
-        [Convert]::ToBase64String([byte[]]($enc.GetPreamble() + $enc.GetBytes((Get-MiosLanExposureWorkerScript $phase4Source))))
+        [Convert]::ToBase64String([byte[]]($enc.GetPreamble() + $enc.GetBytes((Get-MiosLanExposureWorkerScript $phase4Source ([IO.File]::ReadAllText($phase4Toml))))))
     }
 }
 
@@ -562,12 +579,12 @@ if ($workerBuilder.Count -eq 1) {
         }
     }
 
-    # Phase 4's elevated step also keeps the SYSTEM refresh task; the same task, byte for byte, as Phase 4 registers.
+    # Phase 4's elevated step also keeps its two SYSTEM tasks (port refresh, USB tether metric), byte for byte as Phase 4 registers them.
     function script:Assert-RefreshTaskAsPhase4 {
         param($Got, $Phase4)
-        @($Got.tasks).Count | Should -Be 1
+        @($Got.tasks.Name) | Should -Be @('\MiOS\MiOS-DEV-PortProxy-Refresh', '\MiOS\MiOS-Tether-Metric')
         ($Got.tasks | ConvertTo-Json -Depth 4 -Compress) | Should -Be ($Phase4.tasks | ConvertTo-Json -Depth 4 -Compress)
-        $Got.tasks[0].UserId | Should -Be 'S-1-5-18'
+        @($Got.tasks.UserId | Select-Object -Unique) | Should -Be 'S-1-5-18'
     }
 
     # As the operator with the host already matching Phase 4: no UAC request at all, and nothing changed.

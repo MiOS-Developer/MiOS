@@ -50,6 +50,15 @@ def _redact_targets(sql: str) -> list[str]:
 def _redact_fail_closed() -> bool:
     return bool(_redact_cfg().get("fail_closed", True))
 
+def redact_row(table: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """The row as it will be stored. Writers call this before they hash or sign a row,
+    so the audit chain and the passport cover what the database really holds."""
+    cfg = _redact_cfg()
+    if not cfg.get("enable", True) or table.lower() not in cfg.get("tables", []):
+        return fields
+    from mios_pipe.redact import redact_value
+    return {k: redact_value(v) for k, v in fields.items()}
+
 def _pg_skip() -> bool:
     return time.monotonic() < _pg_down_until
 
@@ -480,25 +489,11 @@ async def execute(sql: str, params: Optional[Any] = None,
 
     if params and _redact_targets(sql):
         try:
-            from mios_pipe.redact import redact
+            from mios_pipe.redact import redact_value
             if isinstance(params, dict):
-                new_params = {}
-                for k, v in params.items():
-                    if isinstance(v, str):
-                        redacted_val, _ = redact(v)
-                        new_params[k] = redacted_val
-                    else:
-                        new_params[k] = v
-                params = new_params
+                params = {k: redact_value(v) if isinstance(v, str) else v for k, v in params.items()}
             elif isinstance(params, (list, tuple)):
-                new_params_list = []
-                for v in params:
-                    if isinstance(v, str):
-                        redacted_val, _ = redact(v)
-                        new_params_list.append(redacted_val)
-                    else:
-                        new_params_list.append(v)
-                params = type(params)(new_params_list)
+                params = type(params)([redact_value(v) if isinstance(v, str) else v for v in params])
         except Exception as e:  # noqa: BLE001
             if _redact_fail_closed():
                 log.error("redact failed for %s; refusing the write (fail_closed): %s",

@@ -320,12 +320,18 @@ class TestSeatActivatesNothing(unittest.TestCase):
             requires = spec.get("Unit", {}).get("Requires", "").split()
             self.assertEqual([r for r in requires if r[:-len(".service")] in self.d["containers"]], [], name)
 
+    # Seat-side units that ship off on a new machine, each with the reason.
+    SEAT_OFF = {
+        "mios-keys": "the trusted-key watch can power a machine off: the owner enrols a key and enables it per machine",
+    }
+
     def test_what_the_person_touches_is_on(self):
         presets = self._presets()
         for name in self.d["blade"]["seat_side"]:
             install = self.d["units"].get(name + ".service", {}).get("Install", {})
             if install.get("WantedBy"):
-                self.assertEqual(presets.get(name + ".service"), "enable", name)
+                want = "disable" if name in self.SEAT_OFF else "enable"
+                self.assertEqual(presets.get(name + ".service"), want, name)
 
     def test_every_required_capability_is_grantable(self):
         granted = set()
