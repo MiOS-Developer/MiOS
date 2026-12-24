@@ -997,7 +997,10 @@ mod tests {
             ),
         ] {
             let block = obj! { "type" => "text", "text" => args(data).dumps(false, true) };
-            let answer = plan.report(3, &obj! { "content" => arr![block] }, false);
+            let mut wire = obj! { "content" => arr![block] };
+            let answer = plan.report(3, &wire, false);
+            wire.put("structuredContent", args(data));
+            assert_eq!(plan.report(3, &wire, false), answer, "{data}");
             assert_eq!(
                 (answer.s("status"), answer.s(key)),
                 (status, text),
@@ -1008,6 +1011,7 @@ mod tests {
             let real = !data.contains(r#":"0""#);
             assert_eq!(answer.is_true("receiptVerified"), real, "{data}");
             assert_eq!(answer.int("exitCode").is_some(), real, "{data}");
+            assert_eq!(answer.get("exitCode") == Some(&Json::Null), !real, "{data}");
             let talk = answer.get("communication").unwrap();
             assert_eq!(talk.get("acknowledged"), Some(&Json::Bool(false)));
         }

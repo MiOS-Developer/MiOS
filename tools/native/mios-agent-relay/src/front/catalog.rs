@@ -961,6 +961,11 @@ mod tests {
                     crate::front::server::bind_workspace_stdio(true);
                     Json::Null
                 }
+                // A stdio server whose witness is this role.
+                "bind" => {
+                    crate::front::server::bind_workspace(false, || Some(rest.into()));
+                    Json::Null
+                }
                 "confirm" => elicit_confirm_tools().to_json(),
                 "write" => {
                     let (path, text) = rest.split_once(' ').unwrap();
@@ -1239,7 +1244,7 @@ args = ["path", ""]
         let head = r#"["mios_tmux_fleet_start", "mios_tmux_fleet_stop", "mios_tmux_worker_context", "mios_tmux_worker_launch", "mios_tmux_worker_status", "mios_tmux_worker_stop"]"#;
         let named = "allows file_edit run_in_shell web_search skill_lookup mios_tmux_fleet_start mios_tmux_fleet_stop mios_tmux_worker_launch mios_workspace_release_slot mios_tmux_send_keys";
         let bound = |role: &str| {
-            format!("verified {role}\nbind-http\nallows file_edit\nverified {role}\n{named}\nscope unknown\nallows file_edit")
+            format!("verified {role}\nbind-http\nallows file_edit\nbind {role}\n{named}\nscope unknown\nallows file_edit")
         };
         for (scope, script, expected) in [
             // The catalogue of the vendor file.

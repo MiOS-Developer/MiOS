@@ -463,8 +463,17 @@ pub fn admit(
     caller: Option<Caller>,
     session: Option<&str>,
 ) -> Result<Option<String>, Refusal> {
+    admit_by(seal, caller, session, |caller| verdict(caller, None))
+}
+
+fn admit_by(
+    seal: &Seal,
+    caller: Option<Caller>,
+    session: Option<&str>,
+    verdict: impl Fn(Caller) -> Result<bool, Refusal>,
+) -> Result<Option<String>, Refusal> {
     let caller = caller.ok_or(Refusal::Account)?;
-    if !verdict(caller, None)? {
+    if !verdict(caller)? {
         return Err(Refusal::Account);
     }
     let uid = caller.0.to_string();
@@ -779,6 +788,25 @@ mod tests {
         }
         assert_eq!(Seal::new().unwrap().open(&sealed, &["1000"]), None);
         assert_eq!(admit(&seal, None, None), Err(Refusal::Account));
+        // 1000 and 1001 may use the tools, 830 may not, and nobody can say it of 9.
+        let verdict = |(uid, _): Caller| match uid {
+            9 => Err(Refusal::Database),
+            uid => Ok(uid >= 1000),
+        };
+        for (uid, session, admitted) in [
+            (1000, None, Ok(None)),
+            (1000, Some(&*sealed), Ok(Some("s.1".to_owned()))),
+            (1000, Some("s.1"), Err(Refusal::Session)),
+            (1001, Some(&*sealed), Err(Refusal::Session)),
+            (830, None, Err(Refusal::Account)),
+            (830, Some(&*sealed), Err(Refusal::Account)),
+            (9, Some(&*sealed), Err(Refusal::Database)),
+        ] {
+            let found = admit_by(&seal, Some((uid, 0)), session, verdict);
+            assert_eq!(found, admitted, "{uid} {session:?}");
+        }
+        let refusals = [Refusal::Account, Refusal::Session, Refusal::Database];
+        assert_eq!(refusals.map(Refusal::status), [401, 404, 503]);
     }
 
     #[test]
