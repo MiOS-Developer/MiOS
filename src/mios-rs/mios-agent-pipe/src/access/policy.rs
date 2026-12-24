@@ -243,7 +243,7 @@ pub fn hitl_arbiter_verdict<'a>(
             let status = reply.status;
             let body = reply.bytes().await?;
             let verdict: Value = if status == 200 && !body.is_empty() {
-                serde_json::from_slice(&body).map_err(|e| http::Error::Other(e.to_string()))?
+                py::loads_bytes(&body).map_err(http::Error::Other)?
             } else {
                 Value::Null
             };
@@ -253,12 +253,18 @@ pub fn hitl_arbiter_verdict<'a>(
         match answer {
             Err(why) => {
                 crate::warning!("HITL arbiter unreachable for {tool}: {why}");
+                // The event says it as the Python does; the log above has the detail.
+                let why = match &why {
+                    http::Error::ConnectTimeout(_) | http::Error::ReadTimeout(_) => "",
+                    http::Error::Connect(_) => "All connection attempts failed",
+                    http::Error::Other(why) => why,
+                };
                 no_verdict(
                     "unreachable",
                     "unreachable",
                     "arbiter_unreachable",
                     &format!("HITL arbiter unreachable block for {tool}: {why}"),
-                    json!({"verb": tool, "error": why.to_string(), "args": args}),
+                    json!({"verb": tool, "error": why, "args": args}),
                 )
             }
             Ok((200, verdict)) => match verdict["allow"].as_bool() {
@@ -916,9 +922,18 @@ mod tests {
         // A yes that comes after the 5 seconds is none.
         let late = stub::late(6.0, r#"{"allow": true}"#.into()).await;
         assert_eq!(
-            ask(&late, "", run, json!({})).await.unwrap(),
+            ask(&late, "", run, json!({"n": "late"})).await.unwrap(),
             "'powershell_run' blocked: policy arbiter unreachable (fail-closed)."
         );
+        // The event names the failure in the Python's words, and never the arbiter's address.
+        for why in [
+            "All connection attempts failed",
+            "Expecting value: line 1 column 1 (char 0)",
+            "",
+        ] {
+            let error = format!(r#""error": "{why}""#);
+            stub::sent(&seen, &["arbiter_unreachable", &error]).await;
+        }
         // Below the threshold it is not asked.
         assert_eq!(ask(NOWHERE, "", "web_search", json!({})).await, None);
     }

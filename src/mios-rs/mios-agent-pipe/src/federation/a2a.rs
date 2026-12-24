@@ -487,13 +487,13 @@ pub(super) fn parse_json(bytes: &[u8]) -> Option<Value> {
     py::loads_bytes(bytes).ok()
 }
 
-/// Work that goes on when the caller hangs up, so that a task does not stay in the working state.
+/// Work that goes on when the caller hangs up, so that a task does not stay in the working state. It ends with the
+/// caller's permission.
 async fn to_the_end<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, StatusCode> {
-    ctx::spawn(work)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    let done = ctx::spawn_held(work).await.ok().flatten();
+    done.ok_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Whether the request carries a credential, whatever `[security].api_require_auth` says.

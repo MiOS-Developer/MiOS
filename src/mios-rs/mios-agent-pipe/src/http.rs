@@ -350,11 +350,15 @@ fn sendable(value: &str) -> bool {
 }
 
 async fn plain(request: &Request) -> Result<Response, Error> {
-    let classify = |e: reqwest::Error| match (e.is_connect(), e.is_timeout()) {
-        (true, true) => Error::ConnectTimeout(chain(&e)),
-        (true, false) => Error::Connect(chain(&e)),
-        (false, true) => Error::ReadTimeout(chain(&e)),
-        _ => Error::Other(chain(&e)),
+    let classify = |e: reqwest::Error| {
+        // Error texts are stored and shown, and a URL can hold an address or a secret.
+        let e = e.without_url();
+        match (e.is_connect(), e.is_timeout()) {
+            (true, true) => Error::ConnectTimeout(chain(&e)),
+            (true, false) => Error::Connect(chain(&e)),
+            (false, true) => Error::ReadTimeout(chain(&e)),
+            _ => Error::Other(chain(&e)),
+        }
     };
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
         .map_err(|e| Error::Other(e.to_string()))?;

@@ -566,6 +566,40 @@ async fn a_session_ends_with_its_row_its_user_and_its_password() {
 }
 
 #[tokio::test]
+async fn a_tool_that_waits_does_not_run_once_the_sign_in_is_gone() {
+    let mut pipe = Pipe::new("");
+    let (runs, mut ran) = tokio::sync::mpsc::unbounded_channel();
+    // A route as POST /v1/dispatch is: its call outlives a client that hangs up.
+    let slow = any(move || {
+        let runs = runs.clone();
+        crate::ctx::scope(async move {
+            let call = crate::ctx::spawn_held(async move {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                runs.send(()).unwrap();
+            });
+            respond(200, &[], format!("{:?}", call.await))
+        })
+    });
+    pipe.router = test_gate().around(&pipe.app, pipe.router.clone().route("/slow", slow));
+    let session = pipe.sign_in("owner", "own pässword").await;
+    let cookie = [("Cookie", session.as_str())];
+    let hung_up = pipe.ask("GET", "/slow", &cookie, "");
+    let hung_up = tokio::time::timeout(Duration::from_millis(200), hung_up).await;
+    assert!(hung_up.is_err());
+    let limit = Duration::from_secs(5);
+    let after = tokio::time::timeout(limit, ran.recv()).await;
+    assert_eq!(after, Ok(Some(())), "it still ran for the one who hung up");
+    let leave = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        pipe.change(|t| t.sessions.clear());
+    };
+    let (answer, ()) = tokio::join!(pipe.ask("GET", "/slow", &cookie, ""), leave);
+    assert_eq!(answer.0, 500);
+    let after = tokio::time::timeout(Duration::from_secs(1), ran.recv()).await;
+    assert!(after.is_err(), "ran without the permission");
+}
+
+#[tokio::test]
 async fn an_open_stream_and_an_open_terminal_end_with_their_session() {
     let mut pipe = Pipe::new("");
     let session = pipe.sign_in("owner", "own pässword").await;
@@ -1093,6 +1127,8 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     let ask = |session: Option<String>| {
         let mut request = axum::http::Request::get("/mcp").extension(scope.clone());
         if session.is_none() {
+            // The last of two counts.
+            request = request.header("mios-without", "x");
             request = request.header("mios-without", "desktop");
         }
         if let Some(session) = session {
