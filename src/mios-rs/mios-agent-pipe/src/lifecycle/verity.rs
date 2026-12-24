@@ -832,13 +832,7 @@ async fn polish(
     .await?;
     let limit = match options.max_tokens.filter(|limit| py::truthy(limit)) {
         None => config.polish_max_tokens,
-        Some(asked) => {
-            let Some(limit) = py::int(asked) else {
-                warning!("polish: max_tokens is not a number");
-                return Ok(None);
-            };
-            limit
-        }
+        Some(asked) => py::int(asked).ok_or("max_tokens is not a number")?,
     };
     let (url, payload) = polish_post(
         &endpoint,
@@ -2019,7 +2013,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_limit_that_is_no_number_keeps_the_draft() {
+    async fn a_limit_that_is_no_number_is_an_error() {
         let (url, asked) = model(vec![says("Short."), says("Short."), says("Short.")]).await;
         let app = polishing(&url, &[]);
         for (limit, sent) in [
@@ -2035,10 +2029,9 @@ mod tests {
                 ..PolishOptions::default()
             };
             let mut refined = json!({"intended_outcome": "x"});
-            let answer = polish_response(&app, "raw", Some(&mut refined), options)
-                .await
-                .unwrap();
-            assert_eq!(answer.as_deref(), sent.map(|_| "Short."), "{limit}");
+            let answer = polish_response(&app, "raw", Some(&mut refined), options).await;
+            let expect = sent.map(|_| Some("Short.".to_owned()));
+            assert_eq!(answer.ok(), expect, "{limit}");
             let asked = asked.lock().unwrap();
             let got = asked.get(before).map(|payload| &payload["max_tokens"]);
             assert_eq!(got, sent.map(|n| json!(n)).as_ref());
