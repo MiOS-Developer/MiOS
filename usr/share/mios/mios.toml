@@ -15328,7 +15328,6 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
-    "python3-rpm", # read-only desktop package provenance for the native dock
     "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
