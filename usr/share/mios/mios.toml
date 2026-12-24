@@ -2650,7 +2650,7 @@ max_unconforming = 0
 # usr/share/mios/templates/conformance-grandfathered.list (check_grandfather_ceiling).
 # Appending an entry fails the gate; lower this number as each de-grandfathering
 # tranche lands.
-grandfather_ceiling = 426
+grandfather_ceiling = 367
 
 # Sidecar AI-hint registry for compiled ports (task 1693). A binary has no
 # `# AI-hint:` header, so its hint metadata lives here and is the SSOT for it:
