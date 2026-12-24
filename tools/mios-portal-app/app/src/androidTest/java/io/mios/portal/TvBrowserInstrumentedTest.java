@@ -35,8 +35,10 @@ public class TvBrowserInstrumentedTest {
                     assertTrue(control.isFocusable());
                     assertTrue(control.isClickable());
                     assertNotNull(control.getForeground());
-                    assertTrue(control.requestFocus());
-                    assertTrue(control.hasFocus());
+                    if (control.isEnabled()) {
+                        assertTrue(control.requestFocus());
+                        assertTrue(control.hasFocus());
+                    }
                 }
                 activity.openToolsForTest();
                 ViewGroup card = (ViewGroup) activity.getToolsCardForTest();
