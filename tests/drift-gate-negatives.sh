@@ -6821,7 +6821,6 @@ PY
     _neg_gate check_projector_coverage && { cp "$bak" "$toml"; die "check_projector_coverage passed with an unclaimed artifact"; }
     [[ "$_NEG_GATE_OUT" == *"etc/btop-neg-probe"* ]] || { cp "$bak" "$toml"; die "check_projector_coverage did not name the unclaimed artifact: $_NEG_GATE_OUT"; }
     cp "$bak" "$toml"
-    local prod="${ROOT}/automation/77-composefs-verity.sh"
     python3 - "$toml" <<'PY'
 import sys; p=sys.argv[1]; s=open(p).read()
 open(p,"w").write(s.replace('"automation/77-composefs-verity.sh" = "task_2025"\n','',1))
