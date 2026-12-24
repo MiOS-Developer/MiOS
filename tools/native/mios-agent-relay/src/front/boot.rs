@@ -22,13 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(test))]
-const BRIEF: &str = "/usr/share/mios/ai/worker-startup.md";
-#[cfg(test)]
-const BRIEF: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../usr/share/mios/ai/worker-startup.md"
-);
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
 const POLICY_LIMIT: u64 = 2 * 1024 * 1024;
 /// What a head session leaves in the environment and its worker must not inherit.
@@ -484,6 +477,9 @@ fn succeeds(mut cmd: Command, limit: Duration) -> Res<bool> {
 
 fn verified_remote_account(program: &str) -> bool {
     let bases = ["/usr/lib/mios/agent-cli", "/usr/local/lib/mios/agent-cli"];
+    signed_in_beneath(&bases.map(Path::new), program)
+}
+fn signed_in_beneath(bases: &[&Path], program: &str) -> bool {
     let verified = || -> Res<bool> {
         let program = fs::canonicalize(program)?;
         let info = fs::metadata(&program)?;
@@ -590,6 +586,7 @@ pub fn run_cli(argv: Vec<String>, held: bool) -> Res<i32> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::entry;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -603,10 +600,11 @@ mod tests {
         let words: Vec<String> = words.map(|w| w.as_str().unwrap().into()).collect();
         let result = match words[0].as_str() {
             "boot" => bootstrap(&words[1..]),
-            _ => run_cli(
+            "cli" => run_cli(
                 words[1..].to_vec(),
                 env("BOOT_HELD").as_deref() == Some("1"),
             ),
+            _ => Ok(entry::main(&words)),
         };
         std::process::exit(result.unwrap_or_else(|error| {
             eprintln!("raised {error}");
@@ -620,8 +618,11 @@ mod tests {
 case $1 in
 --hold-version) echo 1; exit;;
 --hold) cat <&$2 >$BOOT_DIR/plan; eval "exec $2<&-"
-    BOOT_ARGS=$BOOT_CLI "$BOOT_EXE" front::boot::tests::probe --exact --ignored
-    echo $? >$BOOT_DIR/status; exit;;
+    [ -z "$BOOT_DIRTY" ] || echo x >$BOOT_DIR/wt/dirty
+    # The launch itself projects the client files into HOME.
+    MIOS_HELD_LAUNCH=$BOOT_HELD HOME=$BOOT_DIR BOOT_ARGS=$BOOT_CLI "$BOOT_EXE" front::boot::tests::probe --exact --ignored
+    echo "$? $$" >$BOOT_DIR/status
+    tmux display-message -p -t $TMUX_PANE "$BOOT_TAGS" >$BOOT_DIR/after; exit;;
 --workspace) echo '{"ok":true,"result":{"managed":true,"generation":"g","head":"%0"}}'; exit;;
 esac
 in=$(cat); printf '%s\n' "$in" >>$BOOT_DIR/calls
@@ -642,7 +643,7 @@ esac
 
     /// Bootstrap one worker, its receipt changed by EDIT, in a pane of a private tmux server:
     /// (its folder, the receipt afterwards, what it told its stderr).
-    fn launched(edit: Json) -> (tempfile::TempDir, Json, String) {
+    fn launched(mut edit: Json, held_launch: bool) -> (tempfile::TempDir, Json, String) {
         let held = tempfile::tempdir().unwrap();
         let dir = held.path().canonicalize().unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -651,23 +652,26 @@ esac
         script(&dir.join("relay"), RELAY);
         script(
             &codex,
-            "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n",
+            "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\necho \"$$ $PPID\" >$BOOT_DIR/pids\n\
+             tmux display-message -p -t $TMUX_PANE \"$BOOT_TAGS\" >$BOOT_DIR/during\nexit 5\n",
         );
+        // Started by this name, a launch runs the programs beside it.
+        let exe = dir.join("bin/mios-mcp-server");
+        script(&dir.join("bin/mios-gen"), "#!/bin/sh\n");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
+        script(&dir.join("bin/mios-ai-config"), "#!/bin/sh\ncat\n");
+        let agy = "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n";
+        script(&dir.join("cli/native/agy"), agy);
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
-             [keybindings]\nsocket_name=\"mios-human\"\n",
+             [keybindings]\nsocket_name=\"mios-human\"\n\
+             [mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in=true\n",
             dir.display()
         );
         fs::write(at("host.toml"), overlay).unwrap();
         let git = |args: &[&str]| {
-            let who = [
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ];
+            let who = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false";
+            let who: Vec<_> = who.split(' ').collect();
             let repo = at("repo");
             let argv = [&["git", "-C", &repo], &who[..], args].concat();
             output(&argv, Duration::from_secs(20)).unwrap()
@@ -684,35 +688,29 @@ esac
         let vendor = Path::new(BRIEF).with_file_name("../mios.toml");
         let mut server = Command::new("tmux");
         for (key, _) in std::env::vars() {
-            if ["MIOS_", "TMUX", "XDG_", "CODEX_", "CLAUDE_", "VIBE_"]
-                .iter()
-                .any(|p| key.starts_with(p))
-            {
+            let ours = ["MIOS_", "TMUX", "XDG_", "CODEX_", "CLAUDE_", "VIBE_"];
+            if ours.iter().any(|p| key.starts_with(p)) {
                 server.env_remove(key);
             }
         }
+        let dirty = edit.take("dirty").map_or("", |_| "1");
+        let cli = match edit.s("agent") {
+            // Its folder is trusted by the session settings this one already has.
+            "agy" => arr!["cli", at("cli/native/agy"), "--settings", "{}", "-i", "go"],
+            _ => arr!["--launch-agent", "codex", "go"],
+        };
+        let tags = PANE_TAGS.map(|tag| format!("#{{{tag}}}")).join("|");
         server
-            .args([
-                "-S",
-                &socket,
-                "-f",
-                "/dev/null",
-                "new-session",
-                "-d",
-                "-s",
-                "main",
-                "-x",
-                "150",
-            ])
-            .args(["-c", &at("repo"), "sleep 100"])
+            .args(["-S", &socket, "-f", "/dev/null", "new-session", "-d"])
+            .args("-s main -x 150 -c".split(' '))
+            .args([&at("repo"), "sleep 100"])
             .env("HOME", &home)
             .env("BOOT_DIR", &dir)
-            .env("BOOT_EXE", std::env::current_exe().unwrap())
-            .env(
-                "BOOT_CLI",
-                arr!["cli", codex.to_string_lossy().to_string(), "go"].dumps(false, true),
-            )
-            .env("BOOT_HELD", "1")
+            .env("BOOT_EXE", &exe)
+            .env("BOOT_CLI", cli.dumps(false, true))
+            .env("BOOT_HELD", if held_launch { "1" } else { "" })
+            .env("BOOT_TAGS", tags)
+            .env("BOOT_DIRTY", dirty)
             .env("MIOS_VENDOR_TOML", vendor)
             .env("MIOS_HOST_TOML", at("host.toml"))
             .env("MIOS_USER_TOML", at("none"))
@@ -721,14 +719,8 @@ esac
 
         let mut profile = profile();
         for (key, _) in profile.clone().rows() {
-            profile.put(
-                key,
-                if key == "HOME" {
-                    home.to_str().unwrap()
-                } else {
-                    ""
-                },
-            );
+            let home = home.to_str().unwrap();
+            profile.put(key, if key == "HOME" { home } else { "" });
         }
         let row = obj! {
             "launch_id" => ID, "state" => "admitted", "generation" => "g", "head_id" => "head",
@@ -749,6 +741,8 @@ esac
         )
         .unwrap();
         for (tag, value) in [
+            ("@mios-agent-role", "worker"),
+            ("@mios-agent-state", "running"),
             ("@mios-worker-launch-id", ID),
             ("@mios-workspace-worker", "%0"),
             ("@mios-mcp-owner", ID),
@@ -771,174 +765,294 @@ esac
     }
 
     #[test]
-    fn an_admitted_worker_registers_and_becomes_its_cli_under_the_waiter() {
-        let (dir, row, told) = launched(obj! {});
+    fn a_launch_becomes_its_cli_or_gives_back_what_it_took() {
+        let (dir, row, told) = launched(obj! {}, true);
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(told, "");
-        let seen = [
-            "state",
-            "relay_status",
-            "layout_status",
-            "folder_trust",
-            "remote_control",
-        ];
-        assert_eq!(
-            seen.map(|key| row.s(key)),
-            [
-                "cli_started",
-                "queued",
-                "managed",
-                "scoped_cli_config",
-                "owner_opt_in_required"
-            ]
-        );
-        assert_eq!(
-            row.s("startup_message_id"),
-            format!("startup-{}", &ID[..48])
-        );
+        let (startup, worktree) = (format!("startup-{}", &ID[..48]), row.s("worktree"));
+        for (key, value) in [
+            ("state", "cli_started"),
+            ("relay_status", "queued"),
+            ("layout_status", "managed"),
+            ("folder_trust", "scoped_cli_config"),
+            // The account's own overlay allows it, but only /etc/mios counts.
+            ("remote_control", "owner_opt_in_required"),
+            ("startup_message_id", &startup),
+        ] {
+            assert_eq!(row.s(key), value, "{key}");
+        }
         assert!(row.int("cli_pid").is_some() && row.int("cli_start").is_some());
-        let worktree = row.s("worktree");
-        assert_eq!(
-            read("cli.out"),
-            format!("-c projects.\"{worktree}\".trust_level=\"trusted\" go\n")
+        let approved = WORKSPACE_AUTO_TOOLS.map(|tool| {
+            format!("-c mcp_servers.mios-control.tools.{tool}.approval_mode=\"approve\" ")
+        });
+        let ran = format!(
+            "-c projects.\"{worktree}\".trust_level=\"trusted\" {}go\n",
+            approved.concat()
         );
-        assert_eq!(read("status"), "5\n");
+        assert_eq!(read("cli.out"), ran);
+        // The waiter is this pane's first process, and the receipt names the CLI under it.
+        let number = |key: &str| row.int(key).unwrap();
+        let waiter = number("bootstrap_pid");
+        assert_eq!(read("status"), format!("5 {waiter}\n"));
+        let pids = format!("{} {waiter}\n", number("cli_pid"));
+        assert_eq!(read("pids"), pids);
+        // The waiter clears the tags; a launch without one clears its own.
+        assert_eq!(read("during"), "codex|worker|running\n");
+        assert_eq!(read("after"), "codex|worker|running\n");
+        let (unheld, left, told) = launched(obj! {}, false);
+        assert_eq!((told.as_str(), left.s("state")), ("", "cli_started"));
+        for (file, text) in [("during", "codex|worker|running\n"), ("after", "||\n")] {
+            let seen = fs::read_to_string(unheld.path().join(file)).unwrap();
+            assert_eq!(seen, text, "{file}");
+        }
         let plan = strict_json(&read("plan")).unwrap();
-        let lease = dir.path().join(format!("state/worker-launches/{ID}.lease"));
-        let token = plan.at("worker.token").and_then(Json::as_str).unwrap();
-        assert_eq!(fs::read_to_string(&lease).unwrap(), token);
-        assert_eq!(fs::metadata(lease).unwrap().mode() & 0o777, 0o600);
-        assert!(!canonical(&row).contains(token) && !plan.list("argv").is_empty());
-        assert_eq!(plan.list("after").len(), 3);
-        assert_eq!(read("calls").matches("unregister").count(), 0);
-    }
-
-    #[test]
-    fn a_refused_launch_is_recorded_and_gives_its_lease_back() {
-        let (dir, row, told) = launched(obj! { "execution" => 5 });
-        assert_eq!(told, "[mios-worker] unsupported_worker_execution\n");
-        assert_eq!(
-            [row.s("state"), row.s("blocker")],
-            ["blocked", "unsupported_worker_execution"]
-        );
-        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-        assert!(calls.lines().last().unwrap().contains("unregister"));
-        let store = dir.path().join("state/worker-launches");
-        assert!(!store.join(format!("{ID}.lease")).exists());
-
-        // Someone else's claim is not this process's receipt to change.
-        let (_dir, row, told) = launched(obj! { "state" => "bootstrapping" });
-        assert_eq!(told, "[mios-worker] bootstrap_already_claimed_or_invalid\n");
-        assert_eq!(row.s("state"), "bootstrapping");
-        assert!(!row.has("blocker"));
-    }
-
-    #[test]
-    fn a_damaged_receipt_starts_nothing() {
-        let (dir, row, told) = launched(obj! { "task" => Json::Null });
-        assert_eq!(told, "[mios-worker] worker_startup_unverified\n");
-        assert_eq!(row.s("state"), "outcome_unknown");
-        assert!(!dir.path().join("plan").exists());
-    }
-
-    #[test]
-    fn an_interrupted_start_gives_its_identity_back() {
-        let (dir, row, told) = launched(obj! { "task_id" => "stop" });
-        assert_eq!(told, "");
-        assert_eq!(
-            (row.s("state"), row.has("blocker")),
-            ("bootstrap_registered", false)
-        );
-        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
-        assert!(calls.lines().last().unwrap().contains("unregister"));
         let lease = format!("state/worker-launches/{ID}.lease");
-        assert!(!dir.path().join(lease).exists() && !dir.path().join("plan").exists());
-    }
+        let token = plan.at("worker.token").and_then(Json::as_str).unwrap();
+        assert_eq!(read(&lease), token);
+        let mode = fs::metadata(dir.path().join(&lease)).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!canonical(&row).contains(token));
+        let brief = fs::read_to_string(BRIEF).unwrap();
+        let start = arr![
+            "--launch-agent",
+            "codex",
+            "--disable",
+            "daemon_auto_start",
+            worker_prompt(&row, &brief)
+        ];
+        assert_eq!(plan.list("argv")[1..].to_json(), start);
+        assert_eq!(plan.list("after").len(), 3);
+        // The CLI gets its own words and then the one prompt.
+        let argv = plan.list("argv").iter().filter_map(Json::as_str);
+        let argv: Vec<&str> = argv.collect();
+        let brief = fs::read_to_string(BRIEF).unwrap();
+        let [.., disable, daemon, prompt] = &argv[..] else {
+            panic!("{argv:?}")
+        };
+        assert_eq!([*disable, *daemon], ["--disable", "daemon_auto_start"]);
+        assert_eq!(*prompt, worker_prompt(&row, &brief));
 
-    #[test]
-    fn a_status_check_waits_for_the_program_alone() {
-        let sh = |script: &str, limit| {
+        // A folder that changed, or settings of its own, stop the CLI before it runs.
+        let agy = obj! { "agent" => "agy", "prompt_template" => arr!["-i", "{prompt}"] };
+        for (edit, blocker) in [
+            (obj! { "dirty" => 1 }, "folder_trust_dirty_worktree"),
+            (agy, "folder_trust_conflicting_settings"),
+        ] {
+            let (dir, row, _) = launched(edit, true);
+            let status = fs::read_to_string(dir.path().join("status")).unwrap();
+            assert_eq!(status.split(' ').next(), Some("2"), "{blocker}");
+            let seen = ["state", "blocker", "folder_trust"].map(|key| row.s(key));
+            assert_eq!(seen, ["blocked", blocker, "blocked"]);
+            assert!(!dir.path().join("cli.out").exists(), "{blocker}");
+        }
+        assert_eq!(read("calls").matches("unregister").count(), 0);
+
+        // The real waiter, given this plan, records the exit and gives back the identity and its lease.
+        let mut given: serde_json::Value = serde_json::from_str(&read("plan")).unwrap();
+        given["argv"] = serde_json::json!(["/bin/sh", "-c", "exit 5"]);
+        assert_eq!(crate::hold::hold(&given), Ok(5));
+        let ended = Ledger::new(&dir.path().join("state/worker-launches"), 9).unwrap();
+        let ended = ended.get(ID).unwrap().unwrap();
+        let exit = (
+            ended.s("state"),
+            ended.int("exit_code"),
+            ended.int("cli_pid"),
+        );
+        assert_eq!(exit, ("exited", Some(5), row.int("cli_pid")));
+        assert!(!dir.path().join(&lease).exists());
+        let asked = strict_json(&read("state/asked")).unwrap();
+        let asked = ["action", "agent_id", "token"].map(|key| asked.s(key));
+        assert_eq!(asked, ["unregister", "w1", token]);
+
+        let (mode, damaged) = ("unsupported_worker_execution", "worker_startup_unverified");
+        let claimed = "bootstrap_already_claimed_or_invalid";
+        let refused = [
+            (obj! { "execution" => 5 }, mode, "blocked", Some(mode), true),
+            // Someone else's claim is not this process's receipt to change.
+            (
+                obj! { "state" => "bootstrapping" },
+                claimed,
+                "bootstrapping",
+                None,
+                false,
+            ),
+            // A damaged receipt starts nothing.
+            (
+                obj! { "task" => Json::Null },
+                damaged,
+                "outcome_unknown",
+                Some(damaged),
+                true,
+            ),
+            // The operator interrupted it.
+            (
+                obj! { "task_id" => "stop" },
+                "",
+                "bootstrap_registered",
+                None,
+                true,
+            ),
+        ]
+        .map(|row| {
+            let edit = row.0.clone();
+            (row, std::thread::spawn(move || launched(edit, true)))
+        });
+        for ((edit, said, state, blocker, registered), launch) in refused {
+            let (dir, row, told) = launch.join().unwrap();
+            let said = if said.is_empty() {
+                String::new()
+            } else {
+                format!("[mios-worker] {said}\n")
+            };
+            assert_eq!(told, said, "{edit:?}");
+            assert_eq!(row.s("state"), state, "{edit:?}");
+            assert_eq!(
+                row.get("blocker"),
+                blocker.map(|b| b.to_json()).as_ref(),
+                "{edit:?}"
+            );
+            let calls = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+            let last = calls.lines().last().unwrap_or_default();
+            assert_eq!(last.contains("unregister"), registered, "{edit:?}");
+            for left in [&lease, "plan"] {
+                assert!(!dir.path().join(left).exists(), "{edit:?} left {left}");
+            }
+        }
+
+        // A status check waits for the program alone.
+        for (script, limit, passed) in [
+            ("sleep 30 & exit 0", 15_000, true),
+            ("exit 1", 15_000, false),
+            ("exec sleep 30", 50, false),
+        ] {
             let mut cmd = Command::new("sh");
             cmd.args(["-c", script]);
             let begun = Instant::now();
             let answer = succeeds(cmd, Duration::from_millis(limit)).unwrap();
-            assert!(begun.elapsed() < Duration::from_secs(20));
-            answer
-        };
-        assert!(sh("sleep 30 & exit 0", 15_000));
-        assert!(!sh("exit 1", 15_000));
-        assert!(!sh("exec sleep 30", 50));
+            assert_eq!(answer, passed, "{script}");
+            assert!(begun.elapsed() < Duration::from_secs(20), "{script}");
+        }
     }
 
     #[test]
-    fn bad_arguments_and_missing_programs_are_errors() {
-        let refused = blocked("invalid_bootstrap_arguments");
-        assert_eq!(bootstrap(&["x".into(), "/".into()]), refused);
-        assert_eq!(bootstrap(&[ID.into()]), refused);
-        assert!(replace_process(&["/nonexistent/cli".into()]).is_err());
-        assert!(replace_process(&[]).is_err());
-    }
+    fn bad_arguments_and_remote_control_without_its_owner_are_refused() {
+        for argv in [&["x".into(), "/".into()][..], &[ID.into()]] {
+            assert_eq!(
+                bootstrap(argv),
+                blocked("invalid_bootstrap_arguments"),
+                "{argv:?}"
+            );
+        }
+        for argv in [&["/nonexistent/cli".into()][..], &[]] {
+            assert!(replace_process(argv).is_err(), "{argv:?}");
+        }
 
-    #[test]
-    fn remote_control_needs_the_owner_and_a_signed_in_provider() {
-        let plan = |agent, headless, allowed, signed_in: Option<bool>, words: &[&str]| {
-            let mut argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            // None: this plan must not ask the provider.
-            let ask = |_: &str| signed_in.unwrap();
-            let status = worker_remote_control(agent, headless, allowed, &mut argv, ask);
-            (status, argv.join(" "))
-        };
-        let words = ["/x/agy", "-i", "go"];
-        let same = |status| (status, "/x/agy -i go".to_owned());
-        assert_eq!(
-            plan("agy", false, false, None, &words),
-            same("owner_opt_in_required")
-        );
-        assert_eq!(plan("agy", true, true, None, &words), same("unsupported"));
-        assert_eq!(
-            plan("codex", false, true, None, &words),
-            same("unsupported")
-        );
-        assert_eq!(
-            plan("agy", false, true, Some(false), &words),
-            same("signed_in_supported_provider_unverified")
-        );
-        assert_eq!(
-            plan("agy", false, true, Some(true), &words),
-            (
-                "requested_unverified",
-                "/x/agy --remote-control -i go".into()
-            )
-        );
-        let status = plan("agy", false, true, None, &["/x/agy", "--remote-control"]).0;
-        assert_eq!(status, "unexpected_existing_option");
+        let (go, twice) = ("/x/agy -i go", "/x/agy --remote-control");
+        let unverified = "signed_in_supported_provider_unverified";
+        let (requested, added) = ("requested_unverified", "/x/agy --remote-control -i go");
+        let present = "unexpected_existing_option";
+        // Signed in is None where the provider must not be asked.
+        for (agent, headless, allowed, signed_in, words, status, ran) in [
+            ("agy", false, false, None, go, "owner_opt_in_required", go),
+            ("agy", true, true, None, go, "unsupported", go),
+            ("codex", false, true, None, go, "unsupported", go),
+            ("codex", true, true, None, go, "unsupported", go),
+            ("claude", false, true, None, go, "unsupported", go),
+            ("vibe", false, true, None, go, "unsupported", go),
+            ("agy", false, true, Some(false), go, unverified, go),
+            ("agy", false, true, Some(true), go, requested, added),
+            ("agy", false, true, None, twice, present, twice),
+        ] {
+            let mut argv: Vec<String> = words.split(' ').map(String::from).collect();
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |program: &str| {
+                asked.borrow_mut().push(program.to_owned());
+                signed_in.unwrap()
+            };
+            let told = worker_remote_control(agent, headless, allowed, &mut argv, ask);
+            let once = signed_in.map(|_| "/x/agy".to_owned());
+            assert_eq!(asked.into_inner(), Vec::from_iter(once), "{agent}");
+            assert_eq!(
+                (told, argv.join(" ").as_str()),
+                (status, ran),
+                "{agent} {signed_in:?}"
+            );
+        }
         assert!(!verified_remote_account("/bin/sh"));
-    }
 
-    #[test]
-    fn only_a_policy_that_root_alone_can_write_allows_remote_control() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("mios.toml");
-        let policy = |value: &str| {
-            let text =
-                format!("[mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in = {value}\n");
+        // Only root's own program of the known build is asked, and only for its version and status.
+        let held = tempfile::tempdir().unwrap();
+        let (dir, root) = (held.path(), uid() == 0);
+        let dir = &fs::canonicalize(dir).unwrap();
+        let (program, log) = (dir.join("agy"), dir.join("log"));
+        let version = "--version pipe\n";
+        let both = "--version pipe\nlogin --status /dev/null /dev/null\n";
+        for (build, status, mode, owner, signed_in, calls) in [
+            ("1.5.30", 0, 0o755, 0, true, both),
+            ("1.5.30", 1, 0o755, 0, false, both),
+            ("1.5.31", 0, 0o755, 0, false, version),
+            ("1.5.30", 0, 0o755, 1000, false, ""),
+            ("1.5.30", 0, 0o775, 0, false, ""),
+        ] {
+            // The shell writes the program, so no other test's fork holds it open for writing.
+            let script = r#"#!/bin/sh
+fd() { readlink /proc/$$/fd/$1; }
+case $1 in
+--version) echo "$* pipe" >> LOG; echo BUILD ;;
+*) echo "$* $(fd 1) $(fd 2)" >> LOG; exit STATUS ;;
+esac
+"#
+            .replace("LOG", log.to_str().unwrap())
+            .replace("BUILD", build)
+            .replace("STATUS", &status.to_string());
+            let mut write = Command::new("sh");
+            write.args(["-c", "rm -f \"$0\" \"$2\"; printf %s \"$1\" > \"$0\""]);
+            write.arg(&program).arg(script).arg(&log);
+            assert!(write.status().unwrap().success());
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+            if root {
+                std::os::unix::fs::chown(&program, Some(owner), None).unwrap();
+            }
+            let row = format!("{build} {status} {mode:o} {owner}");
+            let seen = signed_in_beneath(&[dir], program.to_str().unwrap());
+            assert_eq!(seen, signed_in && root, "{row}");
+            let told = fs::read_to_string(&log).unwrap_or_default();
+            assert_eq!(told, if root { calls } else { "" }, "{row}");
+            // Nor is one outside its folder.
+            assert!(!signed_in_beneath(
+                &[&dir.join("x")],
+                program.to_str().unwrap()
+            ));
+        }
+
+        // Only a policy that root alone can write counts, never one of any other account.
+        let file = dir.join("mios.toml");
+        for (value, file_mode, dir_mode, allowed) in [
+            ("true", 0o644, 0o700, root),
+            ("false", 0o644, 0o700, false),
+            ("", 0o644, 0o700, false),
+            ("1", 0o644, 0o700, false),
+            ("\"true\"", 0o644, 0o700, false),
+            ("broken [", 0o644, 0o700, false),
+            ("true", 0o664, 0o700, false),
+            ("true", 0o644, 0o775, false),
+            ("true", 0o644, 0o755, root),
+        ] {
+            let line = match value {
+                "" => String::new(),
+                _ => format!("remote_control_owner_opt_in = {value}\n"),
+            };
+            let text = format!("[mcp.tmux.workspace.dispatch]\n{line}");
             fs::write(&file, text).unwrap();
-            owner_allows_remote_control(dir.path())
-        };
-        // A policy of any other account never counts.
-        assert_eq!(policy("true"), uid() == 0);
-        assert!(!policy("1") && !policy("\"true\"") && !policy("broken ["));
-        policy("true");
-        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
-        mode(&file, 0o664).unwrap();
-        assert!(!owner_allows_remote_control(dir.path()));
-        mode(&file, 0o644).unwrap();
-        mode(dir.path(), 0o775).unwrap();
-        assert!(!owner_allows_remote_control(dir.path()));
-        mode(dir.path(), 0o755).unwrap();
-        fs::rename(&file, dir.path().join("real")).unwrap();
+            for (path, mode) in [(file.as_path(), file_mode), (dir, dir_mode)] {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let row = format!("{value} {file_mode:o} {dir_mode:o}");
+            assert_eq!(owner_allows_remote_control(dir), allowed, "{row}");
+        }
+        fs::rename(&file, dir.join("real")).unwrap();
         std::os::unix::fs::symlink("real", &file).unwrap();
-        assert!(!owner_allows_remote_control(dir.path()));
-        assert!(!owner_allows_remote_control(&dir.path().join("none")));
+        assert!(!owner_allows_remote_control(dir), "a linked policy");
+        assert!(!owner_allows_remote_control(&dir.join("none")), "no folder");
     }
 }

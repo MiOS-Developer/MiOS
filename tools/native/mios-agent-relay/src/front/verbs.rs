@@ -5,7 +5,7 @@ use crate::{arr, obj};
 use mios_runtime::support::{self, Json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader, ErrorKind, IsTerminal, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::Command,
@@ -158,9 +158,8 @@ fn settings() -> toml::Value {
     merged().unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
 }
 /// Every MIOS_* name from the SSOT with this process's own inputs over it; none when it does not resolve.
-fn exports() -> BTreeMap<String, String> {
-    let resolved = || {
-        let mut merged = settings();
+fn exports(mut merged: toml::Value) -> BTreeMap<String, String> {
+    let mut resolved = || {
         mios_resolver::names::overlay_inputs(&mut merged, |name| std::env::var(name).ok()).ok()?;
         let offset = mios_resolver::stack_offset_of(&merged);
         let mut map = mios_resolver::emit::build_exports_map(&merged, offset);
@@ -189,37 +188,42 @@ fn hermes_environment(
     names
 }
 
-/// Run a verb another program answers.
-fn run_verb(verb: &str, row: &[&str], rest: &[&str], root: &Path) -> i32 {
-    let mut cmd = row.to_vec();
+/// VERB's program and its own arguments. NATIVE says miosd is here to take the vfio verbs.
+fn verb_command(
+    verb: &str,
+    row: &[&str],
+    settings: impl Fn() -> toml::Value,
+    native: bool,
+) -> Vec<String> {
+    let mut cmd: Vec<String> = row.iter().map(|word| word.to_string()).collect();
     if matches!(verb, "vfio" | "vfio-check" | "vfio-toggle")
-        && executable(Path::new(MIOSD))
+        && native
         && support::at(&settings(), "migration.use_native_vfio")
             .is_some_and(|value| from_toml(value).truthy())
     {
-        cmd = vec![
-            MIOSD,
-            "vfio",
-            verb.strip_prefix("vfio-").unwrap_or("config"),
-        ];
+        let action = verb.strip_prefix("vfio-").unwrap_or("config");
+        cmd = [MIOSD, "vfio", action].map(String::from).into();
     }
-    let mut url = String::new();
     if let Some((url_key, port_key)) = match verb {
         "code" => Some(("MIOS_URLS_CODE_SERVER", "MIOS_PORTS_CODE_SERVER")),
         "ai-web" => Some(("MIOS_URLS_OPEN_WEBUI", "MIOS_PORTS_OPEN_WEBUI")),
         _ => None,
     } {
-        let names = exports();
+        let names = exports(settings());
         let value = |key: &str| names.get(key).map_or("", |value| value.trim());
-        url = match (value(url_key), value(port_key)) {
-            ("", "") => String::new(),
-            ("", port) => format!("http://localhost:{port}/"),
-            (url, _) => url.into(),
-        };
+        match (value(url_key), value(port_key)) {
+            ("", "") => {}
+            ("", port) => cmd.push(format!("http://localhost:{port}/")),
+            (url, _) => cmd.push(url.into()),
+        }
     }
-    if !url.is_empty() {
-        cmd.push(&url);
-    }
+    cmd
+}
+
+/// Run a verb another program answers.
+fn run_verb(verb: &str, row: &[&str], rest: &[&str], root: &Path) -> i32 {
+    let cmd = verb_command(verb, row, settings, executable(Path::new(MIOSD)));
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let target = cmd[0];
     let mut places = vec![
         PathBuf::from(target),
@@ -252,7 +256,7 @@ fn run_verb(verb: &str, row: &[&str], rest: &[&str], root: &Path) -> i32 {
         return 127;
     };
     let envs = if hermes {
-        hermes_environment(&exports(), |name| env(name).is_some())
+        hermes_environment(&exports(settings()), |name| env(name).is_some())
     } else {
         BTreeMap::new()
     };
@@ -306,7 +310,8 @@ fn plugins(dirs: &[PathBuf]) -> std::io::Result<Vec<Plugin>> {
             let stem = file.strip_suffix(".py");
             let name = stem.unwrap_or(&file);
             let name = name.strip_prefix("mios-").unwrap_or(name).to_owned();
-            let python = stem.is_some();
+            // A shipped plugin may be a link to the compiled program that answers for its name.
+            let python = stem.is_some() && !compiled(&path);
             if found.iter().any(|plugin| plugin.name == name) {
                 continue;
             }
@@ -314,12 +319,18 @@ fn plugins(dirs: &[PathBuf]) -> std::io::Result<Vec<Plugin>> {
                 name,
                 description: description(&path, python)
                     .unwrap_or_else(|| "external plugin subcommand".into()),
-                path: path.canonicalize().unwrap_or(path),
+                path,
                 python,
             });
         }
     }
     Ok(found)
+}
+/// Whether PATH is a program for the kernel to start, not a script.
+fn compiled(path: &Path) -> bool {
+    let mut magic = [0; 4];
+    let read = std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut magic));
+    read.is_ok() && magic == *b"\x7fELF"
 }
 fn plugin_dirs(root: &Path) -> Vec<PathBuf> {
     [root, Path::new("/")]
@@ -908,6 +919,9 @@ fn daemon(args: &[&str]) -> i32 {
 
 /// ARGS is argv with the program name first; the exit status.
 pub fn main(args: &[String]) -> i32 {
+    answer(args, known)
+}
+fn answer(args: &[String], known: impl Fn(&str) -> Option<&'static [&'static str]>) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let root = tree(words.first().copied().unwrap_or_default());
     let Some((&first, rest)) = words.get(1..).and_then(<[&str]>::split_first) else {
@@ -1011,7 +1025,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn reports_read_as_the_python_libraries_drew_them() {
+    fn reports_prompts_and_defaults() {
         let data = strict_json(
             r#"{"status":"healthy","on":true,"note":"x: y","n":"0","v":"0.3.0","none":null,
             "layers":["SELinux","TPM2","Cosign"],"disk":[{"mount":"/","deep":[1.5,[]]}],
@@ -1037,10 +1051,19 @@ mod tests {
 │ immutable_root  │ True                │
 └─────────────────┴─────────────────────┘"
         );
-    }
-
-    #[test]
-    fn only_a_clear_prompt_opens_an_app() {
+        let wide = "1234567890 ".repeat(9);
+        let data = obj! { "a  b  c" => "x", wide.trim_end() => wide.trim_end() };
+        for width in [20, 40, 41, 60] {
+            let text = table(&data, "T", width, false);
+            assert!(text.lines().all(|line| length(line) == width), "{text}");
+        }
+        // Both columns are too wide, so they share the room; the first takes the odd cell.
+        assert!(table(&data, "T", 40, false).contains(&format!(
+            "┏{}┳{}┓",
+            "━".repeat(19),
+            "━".repeat(18)
+        )));
+        assert_eq!(wrap("a  ba  b", 5), ["a  ba", "b"]);
         let routing = obj! {
             "launch_triggers" => arr!["open", "Launch", "run"],
             "launch_filler_phrases" => arr!["for me please", "on my desktop", "for me", "please", "now"],
@@ -1065,17 +1088,156 @@ mod tests {
         ] {
             assert_eq!(launch_target(prompt, &routing).as_deref(), app, "{prompt}");
         }
-        assert!(launch_followup("Epiphany DIDN'T launch for me", &routing));
-        assert!(!launch_followup("hello there", &routing));
-        assert!(!launch_followup(
-            &format!("{} try again", "x".repeat(161)),
-            &routing
-        ));
         assert_eq!(launch_target("open x", &Json::Null), None);
+        let long = format!("{} try again", "x".repeat(161));
+        for (prompt, expected) in [
+            ("Epiphany DIDN'T launch for me", true),
+            ("hello there", false),
+            (long.as_str(), false),
+        ] {
+            assert_eq!(launch_followup(prompt, &routing), expected, "{prompt}");
+        }
+        let names = BTreeMap::from(
+            [
+                ("MIOS_URLS_SEARXNG", "http://localhost:1"),
+                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
+                ("MIOS_PORTS_FIRECRAWL", "2"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        assert_eq!(
+            hermes_environment(&names, |name| name == "SEARXNG_URL"),
+            BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
+        );
+        let names = BTreeMap::from(
+            [
+                ("MIOS_URLS_SEARXNG", "http://127.0.0.1:8811"),
+                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
+                ("MIOS_PORTS_FIRECRAWL", "3002"),
+                ("MIOS_PORTS_CRAWL4AI", "3003"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        let given = [
+            ("SEARXNG_URL", "http://127.0.0.1:8811"),
+            ("MIOS_CRAWL_SERVICE_URL", "http://127.0.0.1:3003"),
+        ];
+        assert_eq!(
+            hermes_environment(&names, |name| name == "FIRECRAWL_API_URL"),
+            given.map(|(key, value)| (key, value.to_string())).into()
+        );
+        assert_eq!(tree("/opt/x/usr/bin/mios"), tree("/opt/x/usr/bin/other"));
     }
 
     #[test]
-    fn a_tick_extends_live_leases_and_keeps_the_registry_private() {
+    fn verbs_start_their_programs() {
+        let vendor =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+        let mut shipped = mios_resolver::layers::merge_layer_files(&[vendor]).unwrap();
+        mios_resolver::ports::derive_ports(&mut shipped);
+        let page = |port: &str| {
+            let port = support::at(&shipped, &format!("ports.{port}")).unwrap();
+            format!("http://localhost:{}/", port.as_integer().unwrap())
+        };
+        let opener = "/usr/libexec/mios/mios-open-url";
+        let vfio =
+            |on: bool| toml::from_str(&format!("[migration]\nuse_native_vfio = {on}")).unwrap();
+        for (verb, settings, native, want) in [
+            ("update", shipped.clone(), true, "/usr/bin/mios-update"),
+            (
+                "diff",
+                shipped.clone(),
+                true,
+                "/usr/libexec/mios/mios-diff-audit",
+            ),
+            (
+                "summary",
+                shipped.clone(),
+                true,
+                "/usr/libexec/mios/miosd summary",
+            ),
+            ("env", shipped.clone(), true, "/usr/libexec/mios/miosd env"),
+            (
+                "code",
+                shipped.clone(),
+                true,
+                &format!("{opener} {}", page("code_server")),
+            ),
+            (
+                "ai-web",
+                shipped.clone(),
+                true,
+                &format!("{opener} {}", page("open_webui")),
+            ),
+            // Without a page of its own the verb opens its port.
+            (
+                "ai-web",
+                toml::from_str("[ports]\nopen_webui = 8123").unwrap(),
+                true,
+                &format!("{opener} http://localhost:8123/"),
+            ),
+            (
+                "vfio",
+                vfio(true),
+                true,
+                "/usr/libexec/mios/miosd vfio config",
+            ),
+            (
+                "vfio-check",
+                vfio(true),
+                true,
+                "/usr/libexec/mios/miosd vfio check",
+            ),
+            (
+                "vfio-toggle",
+                vfio(true),
+                true,
+                "/usr/libexec/mios/miosd vfio toggle",
+            ),
+            (
+                "vfio-check",
+                vfio(false),
+                true,
+                "/usr/libexec/mios/vfio-check.sh",
+            ),
+            (
+                "vfio",
+                vfio(true),
+                false,
+                "/usr/libexec/mios/vfio-config.sh",
+            ),
+        ] {
+            let command = verb_command(verb, known(verb).unwrap(), || settings.clone(), native);
+            assert_eq!(command.join(" "), want, "{verb} {native}");
+        }
+        assert!(HELP.contains("mios diff audit"));
+    }
+
+    #[test]
+    fn files_and_programs() {
+        if let Some(payload) = env("HERMES_TEST_PAYLOAD") {
+            let given = env("HERMES_TEST_ARGS").unwrap();
+            let args = ["mios", "hermes"].into_iter().chain(given.split(' '));
+            let args: Vec<_> = args.map(String::from).collect();
+            let row: &[&str] = Box::leak(Box::new([&*payload.leak()]));
+            let code = answer(&args, |verb| {
+                if verb == "hermes" {
+                    Some(row)
+                } else {
+                    known(verb)
+                }
+            });
+            panic!("not started: {code}");
+        }
+        // The layers come from the environment, so a child process reads them.
+        if env("MIOS_USER_TOML").is_some_and(|path| path.ends_with("broken-layer.toml")) {
+            assert_eq!(
+                support::at(&settings(), "migration.use_native_vfio")
+                    .and_then(toml::Value::as_bool),
+                Some(true)
+            );
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.json");
         assert_eq!(refresh_leases(dir.path(), 1000), Ok((0, vec![])));
@@ -1102,23 +1264,15 @@ mod tests {
             r#"{"agents":{"a":{"expires":999}},"messages":null}"#,
         ] {
             std::fs::write(&state, text).unwrap();
-            assert!(refresh_leases(dir.path(), 1000).is_err());
+            assert!(refresh_leases(dir.path(), 1000).is_err(), "{text}");
             assert_eq!(std::fs::read_to_string(&state).unwrap(), text);
         }
-    }
 
-    #[test]
-    fn the_cron_rule_is_added_once() {
-        let dir = tempfile::tempdir().unwrap();
         let rules = dir.path().join("mios/cron-rules.toml");
         install_cron(&rules).unwrap();
         install_cron(&rules).unwrap();
         assert_eq!(std::fs::read_to_string(&rules).unwrap(), CRON_RULE);
-    }
 
-    #[test]
-    fn plugins_come_in_search_order_and_the_first_name_wins() {
-        let dir = tempfile::tempdir().unwrap();
         let dirs = ["one", "two", "absent"].map(|name| dir.path().join(name));
         for (at, name, text) in [
             (0, "mios-greet", "#!/bin/sh\n# Description:  greets \n"),
@@ -1130,6 +1284,9 @@ mod tests {
             std::fs::create_dir_all(&dirs[at]).unwrap();
             std::fs::write(dirs[at].join(name), text).unwrap();
         }
+        // The link's own name must reach the program, which picks its answer by it.
+        let native = dirs[1].join("mios-native.py");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &native).unwrap();
         let found = plugins(&dirs).unwrap();
         let rows: Vec<_> = found
             .iter()
@@ -1140,76 +1297,85 @@ mod tests {
             [
                 ("greet", "greets", false),
                 ("docs", "Doc plugin.", true),
+                ("native", "external plugin subcommand", false),
                 ("zap", "external plugin subcommand", false)
             ]
         );
-    }
 
-    #[test]
-    fn web_tool_defaults_never_replace_the_callers_values() {
-        let names = BTreeMap::from(
-            [
-                ("MIOS_URLS_SEARXNG", "http://localhost:1"),
-                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
-                ("MIOS_PORTS_FIRECRAWL", "2"),
-            ]
-            .map(|(key, value)| (key.to_string(), value.to_string())),
-        );
-        assert_eq!(
-            hermes_environment(&names, |name| name == "SEARXNG_URL"),
-            BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
-        );
-    }
+        assert_eq!(found[2].path, native);
 
-    #[test]
-    fn a_broken_layer_leaves_the_others() {
-        // The layers come from the environment, so a child process reads them.
-        if env("MIOS_USER_TOML").is_none_or(|path| !path.ends_with("broken-layer.toml")) {
-            let dir = tempfile::tempdir().unwrap();
-            let [vendor, broken] = ["vendor.toml", "broken-layer.toml"].map(|n| dir.path().join(n));
-            std::fs::write(&vendor, "[migration]\nuse_native_vfio = true\n").unwrap();
-            std::fs::write(&broken, "[migration\n").unwrap();
+        let row = ["/usr/libexec/mios/no-such-program"];
+        assert_eq!(run_verb("blade", &row, &[], dir.path()), 127);
+
+        // Hermes replaces this program, with the vendor's local endpoints where the caller set none.
+        let venv = "/usr/lib/mios/agents/.venv/bin/hermes";
+        assert_eq!(known("hermes"), Some(&[venv][..]));
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let ports: toml::Table = std::fs::read_to_string(vendor).unwrap().parse().unwrap();
+        let local = |host: &str, name: &str| format!("http://{host}:{}", ports["ports"][name]);
+        let payload = dir.path().join("hermes-payload");
+        let script =
+            "#!/bin/sh\nprintf '%s|' ran \"$@\" \"$SEARXNG_URL\" \"$FIRECRAWL_API_URL\" \"$MIOS_CRAWL_SERVICE_URL\"\n";
+        std::fs::write(&payload, script).unwrap();
+        std::fs::set_permissions(&payload, PermissionsExt::from_mode(0o755)).unwrap();
+        let absent = dir.path().join("absent");
+        let searxng = local("localhost", "searxng");
+        let firecrawl = local("127.0.0.1", "firecrawl");
+        let crawl = local("127.0.0.1", "crawl4ai");
+        for (program, given, set, told) in [
+            (
+                &payload,
+                "chat -q hello",
+                &[][..],
+                format!("ran|chat|-q|hello|{searxng}|{firecrawl}|{crawl}|"),
+            ),
+            (
+                &payload,
+                "chat -q hello",
+                &[
+                    ("SEARXNG_URL", ""),
+                    ("FIRECRAWL_API_URL", "http://custom:1"),
+                    ("MIOS_CRAWL_SERVICE_URL", ""),
+                ],
+                format!("ran|chat|-q|hello|{searxng}|http://custom:1|{crawl}|"),
+            ),
+            (&absent, "status", &[], "not started: 127".into()),
+            (&absent, "status", &[], "direct install not found".into()),
+        ] {
             let done = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "front::verbs::tests::a_broken_layer_leaves_the_others",
+                    "--nocapture",
+                    "front::verbs::tests::files_and_programs",
                 ])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.path())
                 .env("MIOS_VENDOR_TOML", vendor)
-                .env("MIOS_HOST_TOML", dir.path().join("absent"))
-                .env("MIOS_USER_TOML", broken)
+                .env("MIOS_HOST_TOML", &absent)
+                .env("MIOS_USER_TOML", &absent)
+                .env("HERMES_TEST_PAYLOAD", program)
+                .env("HERMES_TEST_ARGS", given)
+                .envs(set.iter().copied())
                 .output()
                 .unwrap();
-            assert!(done.status.success(), "{}", text(&done.stdout));
-            return;
+            let said = text(&done.stdout) + &text(&done.stderr);
+            assert!(said.contains(&told), "{told}: {said}");
         }
-        assert_eq!(
-            support::at(&settings(), "migration.use_native_vfio").and_then(toml::Value::as_bool),
-            Some(true)
-        );
-    }
 
-    #[test]
-    fn a_table_keeps_to_its_width() {
-        let wide = "1234567890 ".repeat(9);
-        let data = obj! { "a  b  c" => "x", wide.trim_end() => wide.trim_end() };
-        for width in [20, 40, 41, 60] {
-            let text = table(&data, "T", width, false);
-            assert!(text.lines().all(|line| length(line) == width), "{text}");
-        }
-        // Both columns are too wide, so they share the room; the first takes the odd cell.
-        assert!(table(&data, "T", 40, false).contains(&format!(
-            "┏{}┳{}┓",
-            "━".repeat(19),
-            "━".repeat(18)
-        )));
-        assert_eq!(wrap("a  ba  b", 5), ["a  ba", "b"]);
-    }
-
-    #[test]
-    fn a_verb_without_its_program_is_unavailable() {
-        let dir = tempfile::tempdir().unwrap();
-        let row = ["/usr/libexec/mios/no-such-program"];
-        assert_eq!(run_verb("blade", &row, &[], dir.path()), 127);
-        assert_eq!(tree("/opt/x/usr/bin/mios"), tree("/opt/x/usr/bin/other"));
+        let [vendor, broken] = ["vendor.toml", "broken-layer.toml"].map(|n| dir.path().join(n));
+        std::fs::write(&vendor, "[migration]\nuse_native_vfio = true\n").unwrap();
+        std::fs::write(&broken, "[migration\n").unwrap();
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "front::verbs::tests::files_and_programs"])
+            .env("MIOS_VENDOR_TOML", vendor)
+            .env("MIOS_HOST_TOML", dir.path().join("absent"))
+            .env("MIOS_USER_TOML", broken)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", text(&done.stdout));
     }
 }

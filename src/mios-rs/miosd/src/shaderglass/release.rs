@@ -1880,7 +1880,7 @@ mod tests {
         let active = super::super::active_tree(&host).expect("the baked tree is in use");
         assert_eq!(active.dir, tree);
         assert_eq!(active.origin, super::super::Origin::Image);
-        assert_eq!(active.tag().as_deref(), Some("v9.9.9"));
+        assert_eq!(active.tag(), Some("v9.9.9"));
 
         // Baking again replaces both directories whole.
         std::fs::write(src.join("stale"), b"x").unwrap();
@@ -1921,7 +1921,8 @@ mod tests {
 
     #[test]
     fn a_bake_that_fails_leaves_the_image_untouched() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Bench, &Path)>, &str)> = vec![
+        type Change = Box<dyn Fn(&mut Bench, &Path)>;
+        let cases: Vec<(&str, Change, &str)> = vec![
             (
                 "archive digest",
                 Box::new(|b, _| b.pin.sha256 = "0".repeat(64)),

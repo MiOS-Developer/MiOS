@@ -169,7 +169,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     MIOS_THEME_ROOT=/ctx MIOS_TOML_ROOT=/ctx MIOS_TOML=/ctx/usr/share/mios/mios.toml \
         MIOS_VENDOR_TOML=/ctx/usr/share/mios/mios.toml \
         MIOS_HOST_TOML=/nonexistent MIOS_USER_TOML=/nonexistent \
-        python3 -I /ctx/usr/libexec/mios/mios-portal-tree verify-image-context \
+        /usr/bin/miosd run mios-portal-tree verify-image-context \
             --phase-list "$_portal_plan" --run /ctx/artifacts/portal; \
     rm -f "$_portal_plan"; \
     bash /tmp/build/automation/55-native-build.sh --toolchain; \
@@ -190,7 +190,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     mios-gen sync --root /tmp/build; \
     CTX=/tmp/build bash /tmp/build/automation/01-system-files-overlay.sh; \
     install_packages_strict mcp; \
-    python3.13 /tmp/build/usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
+    /usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
     chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \

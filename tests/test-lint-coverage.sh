@@ -47,7 +47,7 @@ REQUIRED_FILES=(
     "tools/check-module-length.py"
     "automation/validate-kargs.py"
     "tests/test-theme-merge.py"
-    "usr/bin/mios"
+    "usr/libexec/mios/mios-computer-use"
 )
 
 missing_files=()

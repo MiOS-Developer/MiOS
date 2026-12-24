@@ -283,7 +283,8 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}//", server.server_addr());
         let request_body = format!(r#"{{"model": "m", "input": "{}"}}"#, r"\u00e9".repeat(4000));
-        let cases: [(&str, &[(u16, &str)], &[f64]); 3] = [
+        type Case<'a> = (&'a str, &'a [(u16, &'a str)], &'a [f64]);
+        let cases: [Case; 3] = [
             (
                 "data",
                 &[(200, r#"{"data":[{"embedding":[1,0.5]}]}"#)],

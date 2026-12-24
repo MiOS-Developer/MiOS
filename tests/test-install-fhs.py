@@ -172,7 +172,6 @@ def test_prepare_fedora_host():
     assert "mios-mcp-server --install-native" in pathlib.Path(_ROOT, "Containerfile").read_text()
     trigger = _function(source, "trigger_mios_install")
     assert trigger.index("prepare_fedora_host || return 1") < trigger.index("if ! systemd-sysusers")
-    steps = ["identity person", "login person", "mcp person"]
     # Nothing is built when the installer names the login, so a bare copy of the shipped program must do it alone.
     tool = pathlib.Path("usr/libexec/mios/user/uid_enforce.py")
     shipped = pathlib.Path(_ROOT, tool)
@@ -198,19 +197,37 @@ def test_prepare_fedora_host():
         assert result.returncode == 0, result
         assert "person:x:1000:1000::/home/anna:/bin/bash" in (etc / "passwd").read_text().splitlines()
         assert (etc / "group").read_text() == "wheel:x:10:person\nperson:x:1000:\n"
-    # From here a stand-in takes its place: the real program renames this machine's login.
-    harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
-               'step() { echo "$*"; [[ "$FAIL" != "$1" ]]; }\nwrite_host_identity() { step identity "$1"; }\n'
-               + _function(source, "claim_login") + 'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
+    login, server, build = "usr/libexec/mios/user/uid_enforce.py", "usr/libexec/mios/mios-mcp-server", "automation/55-native-build.sh"
+    assert os.access(os.path.join(_ROOT, login), os.X_OK) and os.path.isfile(os.path.join(_ROOT, build))
+    stub = '#!/bin/bash\necho "%s"; [[ "$FAIL" != "${0##*/}" ]]\n'
+    mcp = stub % "mcp $MIOS_IDENTITY_USERNAME $*"
     env = {k: v for k, v in os.environ.items() if k != "MIOS_IDENTITY_USERNAME"}
-    with tempfile.TemporaryDirectory(prefix="mios-fedora-host-") as tmp:
-        stand_in = pathlib.Path(tmp, tool)
-        stand_in.parent.mkdir(parents=True)
-        stand_in.write_text('#!/bin/bash\necho "login $*"\n[[ "$FAIL" != login ]]\n')
-        stand_in.chmod(0o755)
-        for count, failing in enumerate(("identity", "login", "mcp", ""), 1):
-            result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True,
-                                    env=dict(env, FAIL=failing, ROOT=tmp))
+    # The runtime's installer is a native program: a source that has none yet builds it first.
+    for built in (True, False):
+        steps = ["identity person", "login person", "build", "mcp person --install-native --source-root /"]
+        fails = ["identity", os.path.basename(login), os.path.basename(build), os.path.basename(server), ""]
+        if built:
+            del steps[2], fails[2]
+        for count, failing in enumerate(fails, 1):
+            with tempfile.TemporaryDirectory(prefix="mios-fedora-host-") as root:
+                programs = {login: stub % "login $*", build: "#!/bin/bash\necho build\n"
+                            f"printf '%s' {shlex.quote(mcp)} > {root}/{server}; chmod +x {root}/{server}\n"
+                            f'[[ "$FAIL" != "${{0##*/}}" ]]\n'}
+                if built:
+                    programs[server] = mcp
+                for path, text in programs.items():
+                    program = pathlib.Path(root, path)
+                    program.parent.mkdir(parents=True, exist_ok=True)
+                    program.write_text(text)
+                    program.chmod(0o755)
+                # Every program is the fixture's: the real ones would rename the login of this machine.
+                private = (_function(source, "claim_login") + body).replace("${ROOT}/", "/")
+                private, count_moved = re.subn(r"(?<![\w}])/(?=usr/|automation/)", root + "/", private)
+                assert count_moved == 4, private
+                harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
+                           'write_host_identity() { echo "identity $1"; [[ "$FAIL" != identity ]]; }\n'
+                           + private + "\nprepare_fedora_host\n")
+                result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=dict(env, FAIL=failing))
             assert (result.returncode == 0) == (failing == ""), (failing, result)
             assert result.stdout.splitlines() == steps[:count], (failing, result)
     print("PASS a Fedora host gets its login and the MCP runtime before the stages")

@@ -1,8 +1,11 @@
 // AI-hint: Makes or re-aligns the web UI's first administrator in its database with the operator's one login, and exports that account's API key.
 // AI-related: usr/libexec/mios/mios-owui-bootstrap-admin, usr/libexec/mios/mios-hermes-firstboot, usr/lib/mios/mios_credentials.py
 use crate::{
-    shared::mios_credentials::{operator_load, surface_password, RANDOM_OPT_IN},
-    support::{at, run, standard_flags, Outcome},
+    shared::{
+        mios_credentials::{operator_load, surface_password, RANDOM_OPT_IN},
+        sqlite::{first, Sqlite},
+    },
+    support::{at, standard_flags, Outcome},
 };
 use std::{
     env,
@@ -33,28 +36,24 @@ const NO_CREDENTIAL: i32 = 2;
 const NO_MATCH: i32 = 4;
 const NOT_READY: i32 = 5;
 
-/// Runs one statement per input line, as the sqlite3 shell does, where the host has no such shell.
-const PYTHON_SHELL: &str = r#"import sqlite3, sys
-c = sqlite3.connect(sys.argv[1], isolation_level=None)
-for line in sys.stdin:
-    for row in c.execute(line):
-        print("" if row[0] is None else row[0])"#;
-
 fn main(args: &[String]) -> i32 {
     if let Some(code) = standard_flags("mios-owui-bootstrap-admin", HELP, args) {
         return code;
     }
-    let db = path("MIOS_OWUI_DB", DB);
-    let sql = |script: &str| query(&db, script);
+    let db = Sqlite {
+        path: &path("MIOS_OWUI_DB", DB),
+        wait: Duration::from_secs(5),
+        limit: Some(Duration::from_secs(30)),
+    };
     let verify = args.iter().any(|arg| arg == "--verify");
-    let columns = match user_columns(&db, &sql) {
+    let columns = match user_columns(&db) {
         Ok(columns) => columns,
         Err((code, why)) => {
             log(&why);
             return code;
         }
     };
-    bootstrap(&sql, &columns, verify).unwrap_or_else(|error| {
+    bootstrap(&db, &columns, verify).unwrap_or_else(|error| {
         log(&format!("failed: {error}"));
         1
     })
@@ -70,27 +69,30 @@ fn path(name: &str, default: &str) -> PathBuf {
 
 /// The columns of the user table, or the exit status and why there are none. A database that is only
 /// busy is not ready; one that is broken or cannot be opened is a failure.
-fn user_columns(db: &Path, sql: Sql) -> Result<Vec<String>, (i32, String)> {
-    if !db.exists() {
+fn user_columns(db: &Sqlite) -> Result<Vec<String>, (i32, String)> {
+    if !db.path.exists() {
         return Err((
             NOT_READY,
             format!(
                 "OWUI db {} not present yet -- skipping (re-run after first OWUI start)",
-                db.display()
+                db.path.display()
             ),
         ));
     }
-    let columns = sql("SELECT name FROM pragma_table_info('user');\n").map_err(|error| {
-        let why = error.to_string();
-        if why.contains("locked") || why.contains("I/O error") {
-            (
-                NOT_READY,
-                format!("OWUI db schema not ready -- skipping ({why})"),
-            )
-        } else {
-            (1, format!("failed: {why}"))
-        }
-    })?;
+    let columns = db
+        .write("SELECT name FROM pragma_table_info('user')")
+        .map_err(|error| {
+            let why = error.to_string();
+            if why.contains("locked") || why.contains("I/O error") {
+                (
+                    NOT_READY,
+                    format!("OWUI db schema not ready -- skipping ({why})"),
+                )
+            } else {
+                (1, format!("failed: {why}"))
+            }
+        })?;
+    let columns = first(&columns);
     if columns.iter().any(|column| column == "id") {
         Ok(columns)
     } else {
@@ -101,12 +103,12 @@ fn user_columns(db: &Path, sql: Sql) -> Result<Vec<String>, (i32, String)> {
     }
 }
 
-fn bootstrap(sql: Sql, columns: &[String], verify: bool) -> Outcome<i32> {
+fn bootstrap(db: &Sqlite, columns: &[String], verify: bool) -> Outcome<i32> {
     let data = operator_load()?.data;
     let who = identity(&data);
     if verify
-        && find_user(sql, &who.email)?
-            .or(find_user(sql, &who.before)?)
+        && find_user(db, &who.email)?
+            .or(find_user(db, &who.before)?)
             .is_some()
     {
         log("--verify: the OWUI admin is present -- nothing written");
@@ -125,7 +127,7 @@ fn bootstrap(sql: Sql, columns: &[String], verify: bool) -> Outcome<i32> {
     } else {
         (login.tier, login.value)
     };
-    let Some(done) = reconcile(sql, columns, &who, &password)? else {
+    let Some(done) = reconcile(db, columns, &who, &password)? else {
         return Ok(NO_MATCH);
     };
     write_receipt(
@@ -136,7 +138,7 @@ fn bootstrap(sql: Sql, columns: &[String], verify: bool) -> Outcome<i32> {
         generated.then_some(&password),
     )?;
     export_api_key(
-        sql,
+        db,
         &done.id,
         &path("MIOS_OWUI_API_KEY_FILE", "/etc/mios/owui-admin.key"),
     );
@@ -185,7 +187,7 @@ struct Admin {
 /// Give the operator's account the password and the admin role, or make it in an empty table.
 /// None when there are users and none is the operator.
 fn reconcile(
-    sql: Sql,
+    db: &Sqlite,
     columns: &[String],
     who: &Identity,
     password: &str,
@@ -194,7 +196,7 @@ fn reconcile(
     let mut found = None;
     for email in [&who.email, &who.before] {
         if found.is_none() {
-            found = find_user(sql, email)?.map(|id| (id, email));
+            found = find_user(db, email)?.map(|id| (id, email));
         }
     }
     let now = chrono::Utc::now().timestamp();
@@ -207,7 +209,7 @@ fn reconcile(
         } else {
             String::new()
         };
-        sql(&format!(
+        db.write(&format!(
             "BEGIN IMMEDIATE;\n\
              UPDATE auth SET email={address}, password={hash}, active=1 WHERE id={id};\n\
              INSERT INTO auth (id, email, password, active) SELECT {id}, {address}, {hash}, 1 WHERE NOT EXISTS (SELECT 1 FROM auth WHERE id={id});\n\
@@ -219,11 +221,10 @@ fn reconcile(
             created: false,
         }));
     }
-    let users = first(sql("SELECT count(*) FROM user;\n")?);
-    if users.as_deref() != Some("0") {
+    let users = first(&db.write("SELECT count(*) FROM user")?).concat();
+    if users != "0" {
         log(&format!(
-            "OWUI has {} user(s), none matching the configured admin -- leaving as-is",
-            users.unwrap_or_default()
+            "OWUI has {users} user(s), none matching the configured admin -- leaving as-is"
         ));
         return Ok(None);
     }
@@ -252,7 +253,7 @@ fn reconcile(
     .into_iter()
     .filter(|column| has(column.0))
     .unzip();
-    sql(&format!(
+    db.write(&format!(
         "BEGIN IMMEDIATE;\n\
          INSERT INTO user ({}) VALUES ({});\n\
          INSERT INTO auth (id, email, password, active) VALUES ({id}, {email}, {hash}, 1);\n\
@@ -331,20 +332,22 @@ fn write_file(path: &Path, body: &str, mode: u32, flags: i32) -> std::io::Result
 
 /// The agents cannot read the database, so they get the administrator's key in a file of their
 /// group. A failure is only logged: the login above is what first boot needs.
-fn export_api_key(sql: Sql, id: &str, out: &Path) {
+fn export_api_key(db: &Sqlite, id: &str, out: &Path) {
     let export = || -> Outcome<()> {
-        let columns = sql("SELECT name FROM pragma_table_info('api_key');\n")?;
+        let columns = first(&db.write("SELECT name FROM pragma_table_info('api_key')")?);
         if !columns.iter().any(|column| column == "key") {
             return Ok(());
         }
-        let key = first(sql(&format!(
-            "SELECT key FROM api_key WHERE user_id={id} ORDER BY created_at DESC LIMIT 1;\n"
-        ))?);
-        let Some(key) = key.filter(|key| !key.is_empty()) else {
+        let key = first(&db.write(&format!(
+            "SELECT key FROM api_key WHERE user_id={id} ORDER BY created_at DESC LIMIT 1"
+        ))?)
+        .concat();
+        let key = usable_key(&key).ok_or("the key is not UTF-8")?;
+        if key.is_empty() {
             log("no OWUI admin api_key minted yet -- skipping export (install-pipe mints it; a later boot will export)");
             return Ok(());
-        };
-        write_file(out, &(key + "\n"), 0o640, 0)?;
+        }
+        write_file(out, &format!("{key}\n"), 0o640, 0)?;
         let group = CString::new("mios-ai")?;
         // SAFETY: the static record is read at once, and this program has no other thread now.
         if let Some(entry) = unsafe { libc::getgrnam(group.as_ptr()).as_ref() } {
@@ -361,23 +364,27 @@ fn export_api_key(sql: Sql, id: &str, out: &Path) {
     }
 }
 
-/// Runs a script of one statement per line and returns the first column of each row.
-type Sql<'a> = &'a dyn Fn(&str) -> Outcome<Vec<String>>;
-
-fn first(rows: Vec<String>) -> Option<String> {
-    rows.into_iter().next()
+/// The first line of a stored API key, up to a NUL and without the carriage return that may end it: none of them fits
+/// in a header. None for bytes that were no UTF-8.
+pub(super) fn usable_key(stored: &str) -> Option<&str> {
+    let key = stored.split('\0').next()?;
+    let readable = !key.contains(char::REPLACEMENT_CHARACTER);
+    // Not `lines`: that keeps a carriage return with no newline after it.
+    let line = key.split('\n').next()?;
+    readable.then(|| line.strip_suffix('\r').unwrap_or(line))
 }
 
 /// The id of the user with this address, as an SQL expression.
-fn find_user(sql: Sql, email: &str) -> Outcome<Option<String>> {
-    let rows = sql(&format!(
-        "SELECT hex(id) FROM user WHERE email={} LIMIT 1;\n",
+fn find_user(db: &Sqlite, email: &str) -> Outcome<Option<String>> {
+    let rows = db.write(&format!(
+        "SELECT hex(id) FROM user WHERE email={} LIMIT 1",
         text(email)
     ))?;
-    Ok(first(rows).map(|hex| format!("CAST(X'{hex}' AS TEXT)")))
+    let hex = first(&rows).pop();
+    Ok(hex.map(|hex| format!("CAST(X'{hex}' AS TEXT)")))
 }
 
-/// A text value for SQL. Hex keeps any content inside its one line and its own literal.
+/// A text value for SQL. Hex keeps any content inside its own literal, and out of any error.
 fn text(value: &str) -> String {
     let mut out = String::from("CAST(X'");
     for byte in value.bytes() {
@@ -386,42 +393,22 @@ fn text(value: &str) -> String {
     out + "' AS TEXT)"
 }
 
-/// Scripts go in on stdin, so no password hash reaches the process list.
-fn query(db: &Path, script: &str) -> Outcome<Vec<String>> {
-    let db = db.to_str().ok_or("the database path is not UTF-8")?;
-    let shell = [
-        "sqlite3",
-        "-batch",
-        "-bail",
-        "-init",
-        "/dev/null",
-        "-cmd",
-        ".timeout 5000",
-        db,
-    ];
-    let start = |argv: &[&str]| run(argv, Some(script.as_bytes()), Some(Duration::from_secs(30)));
-    let done = match start(&shell) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            start(&["python3", "-I", "-c", PYTHON_SHELL, db])
-        }
-        done => done,
-    }
-    .map_err(|error| format!("neither sqlite3 nor python3 can be run: {error}"))?;
-    if done.code != 0 {
-        // Only this line: the shell goes on to quote the statement, which holds a password hash.
-        let text = String::from_utf8_lossy(&done.stderr);
-        let line = text.lines().find(|line| line.contains("rror"));
-        return Err(format!("database: {}", line.unwrap_or("no message")).into());
-    }
-    Ok(String::from_utf8(done.stdout)?
-        .lines()
-        .map(String::from)
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(path: &Path) -> Sqlite<'_> {
+        Sqlite {
+            path,
+            wait: Duration::from_millis(100),
+            limit: None,
+        }
+    }
+
+    /// The first column of every row, making the database when there is none.
+    fn ran(path: &Path, script: &str) -> Outcome<Vec<String>> {
+        Ok(first(&at(path).create(script)?))
+    }
 
     const SCHEMA: &str = "CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER, oauth TEXT);\nCREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);\n";
 
@@ -433,18 +420,18 @@ mod tests {
     fn the_database_gets_one_admin_and_gives_its_api_key() {
         let home = tempfile::tempdir().unwrap();
         let db = home.path().join("webui.db");
-        let sql = |script: &str| query(&db, script);
-        assert_eq!(user_columns(&db, &sql).unwrap_err().0, NOT_READY);
+        let sql = |script: &str| ran(&db, script);
+        assert_eq!(user_columns(&at(&db)).unwrap_err().0, NOT_READY);
         let broken = home.path().join("broken.db");
         fs::write(&broken, "no database, only text. ".repeat(99)).unwrap();
-        let failed = user_columns(&broken, &|script: &str| query(&broken, script)).unwrap_err();
+        let failed = user_columns(&at(&broken)).unwrap_err();
         assert!(
             failed.0 == 1 && failed.1.contains("not a database"),
             "{failed:?}"
         );
 
         sql(SCHEMA).unwrap();
-        let columns = user_columns(&db, &sql).unwrap();
+        let columns = user_columns(&at(&db)).unwrap();
         let config = "identity = { username = 'Op', email = 'old@x.y' }\n\
                       owui.accounts = { enabled = true, email_domain = 'localhost' }";
         let owner = identity(&toml::from_str(config).unwrap());
@@ -460,9 +447,9 @@ mod tests {
         ];
         for (label, before, given, created, valid, email) in cases {
             sql(before).unwrap();
-            let done = reconcile(&sql, &columns, &owner, given).unwrap();
+            let done = reconcile(&at(&db), &columns, &owner, given).unwrap();
             assert_eq!(done.map(|admin| admin.created), created, "{label}");
-            let hash = first(sql("SELECT password FROM auth;\n").unwrap()).unwrap();
+            let hash = sql("SELECT password FROM auth;\n").unwrap().concat();
             assert!(hash.starts_with("$2b$12$"), "{label}: {hash}");
             assert!(bcrypt::verify(valid, &hash).unwrap(), "{label}");
             let row = "SELECT json_array(name, u.email, role, oauth, active, u.id=a.id) FROM user u, auth a;\n";
@@ -472,19 +459,32 @@ mod tests {
 
         // Half an account would lock the operator out.
         sql("DELETE FROM user;\nDROP TABLE auth;\n").unwrap();
-        let error = reconcile(&sql, &columns, &owner, "x").err().unwrap();
+        let error = reconcile(&at(&db), &columns, &owner, "x").err().unwrap();
         let error = error.to_string();
         assert!(error.ends_with("no such table: auth"), "{error}");
         assert_eq!(sql("SELECT count(*) FROM user;\n").unwrap(), ["0"]);
 
         let out = home.path().join("k/key");
         sql("CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);\n").unwrap();
-        export_api_key(&sql, &text("u1"), &out);
+        export_api_key(&at(&db), &text("u1"), &out);
         assert!(!out.exists());
         sql("INSERT INTO api_key VALUES('u1','old',1),('u1','new',2),('u2','no',3);\n").unwrap();
-        export_api_key(&sql, &text("u1"), &out);
+        export_api_key(&at(&db), &text("u1"), &out);
         assert_eq!(fs::read_to_string(&out).unwrap(), "new\n");
         assert_eq!(mode(&out), 0o640);
+        // A key that is none leaves the file alone; one with more lines or a NUL is cut there.
+        for (stored, file) in [
+            ("X'61FF62'", "new\n"),
+            ("'sk-a'||char(13,10)||'b'", "sk-a\n"),
+            ("'sk-b'||char(0)||'b'", "sk-b\n"),
+            ("'sk-c'||char(13)", "sk-c\n"),
+            ("char(13)", "sk-c\n"),
+            ("''", "sk-c\n"),
+        ] {
+            sql(&format!("UPDATE api_key SET key=CAST({stored} AS TEXT)")).unwrap();
+            export_api_key(&at(&db), &text("u1"), &out);
+            assert_eq!(fs::read_to_string(&out).unwrap(), file, "{stored}");
+        }
     }
 
     #[test]
@@ -525,11 +525,13 @@ mod tests {
     fn from_test_mios_owui_accounts() {
         let home = tempfile::tempdir().unwrap();
         let db = home.path().join("webui.db");
-        let sql = |script: &str| query(&db, script);
+        let sql = |script: &str| ran(&db, script);
         sql(SCHEMA).unwrap();
         sql("INSERT INTO user(id,name,email,role) VALUES('a','x','old@x.y','user'),('b','x','op@localhost','user');\n").unwrap();
-        let columns = user_columns(&db, &sql).unwrap();
-        let taken = reconcile(&sql, &columns, &owner(), "new").unwrap().unwrap();
+        let columns = user_columns(&at(&db)).unwrap();
+        let taken = reconcile(&at(&db), &columns, &owner(), "new")
+            .unwrap()
+            .unwrap();
         assert!(!taken.created);
         assert_eq!(
             sql("SELECT id||email FROM user WHERE role='admin';\n").unwrap(),
@@ -543,7 +545,7 @@ mod tests {
     fn from_test_mios_cli_sqlsafety() {
         let home = tempfile::tempdir().unwrap();
         let db = home.path().join("webui.db");
-        let sql = |script: &str| query(&db, script);
+        let sql = |script: &str| ran(&db, script);
         // Columns this program does not know, named so that a script with one of them would do harm.
         let hostile = r#""email) VALUES ('x'); --", """email"" --", "x; DROP TABLE y", unknown"#;
         sql(&format!(
@@ -561,9 +563,11 @@ mod tests {
             email: email.into(),
             before: email.into(),
         };
-        let columns = user_columns(&db, &sql).unwrap();
+        let columns = user_columns(&at(&db)).unwrap();
         for created in [true, false] {
-            let done = reconcile(&sql, &columns, &who, "it's").unwrap().unwrap();
+            let done = reconcile(&at(&db), &columns, &who, "it's")
+                .unwrap()
+                .unwrap();
             assert_eq!(done.created, created);
             let row = format!("SELECT json_array(name, u.email, a.email, role, u.id=a.id, y.id, {hostile}) FROM user u, auth a, y;\n");
             assert_eq!(
@@ -573,5 +577,35 @@ mod tests {
                 )]
             );
         }
+    }
+
+    #[test]
+    fn a_web_ui_that_is_running_is_waited_for_and_no_error_shows_the_hash() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("webui.db");
+        let db = at(&path);
+        db.create(&format!("PRAGMA journal_mode=WAL; {SCHEMA}"))
+            .unwrap();
+        let web = rusqlite::Connection::open(&path).unwrap();
+        web.execute_batch("INSERT INTO user(id, email) VALUES('u1', 'op@localhost');")
+            .unwrap();
+        let columns = user_columns(&db).unwrap();
+        web.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let refused = || reconcile(&db, &columns, &owner(), "x").err().unwrap();
+        assert_eq!(refused().to_string(), "database is locked");
+        web.execute_batch("COMMIT; ALTER TABLE auth RENAME COLUMN password TO other;")
+            .unwrap();
+        assert_eq!(refused().to_string(), "no such column: password");
+        web.execute_batch("ALTER TABLE auth RENAME COLUMN other TO password;")
+            .unwrap();
+        let done = reconcile(&db, &columns, &owner(), "x").unwrap().unwrap();
+        assert!(!done.created);
+        let count = "SELECT count(*) FROM user u JOIN auth a USING(id) WHERE role='admin'";
+        assert_eq!(web.query_row(count, [], |row| row.get(0)), Ok(1));
+
+        web.execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let busy = user_columns(&db).unwrap_err();
+        assert_eq!(busy.0, NOT_READY, "{busy:?}");
     }
 }

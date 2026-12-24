@@ -4,6 +4,7 @@
 
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
+mod android;
 #[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
@@ -764,6 +765,8 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Drive an Android phone over ADB ([android.adb]). Exit: 3 no phone, 4 unauthorized, 5 offline, 6 several phones, 7 not one element, 124 timeout, 127 no adb
+    Android(android::AndroidArgs),
     /// System-wide CPU isolation and latency tuning ([tune]): `--dry-run` prints the mutation plan, `--apply` performs it with checked writes
     #[cfg(target_os = "linux")]
     Tune {
@@ -2565,6 +2568,7 @@ async fn run(args: Vec<String>) {
             }
         }
         Commands::Summary => std::process::exit(summary::run()),
+        Commands::Android(args) => std::process::exit(android::run(args)),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
         #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
@@ -4088,10 +4092,9 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
 }
 
 /// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
-const CODE_SERVER_BAKE_SOURCES: [&str; 4] = [
+const CODE_SERVER_BAKE_SOURCES: [&str; 3] = [
     "/usr/share/mios/themes/code-server-terminal.css",
-    "/usr/libexec/mios/mios-vscode-custom-css",
-    "/usr/libexec/mios/mios-ide-native-preflight",
+    "/usr/bin/miosd",
     "/usr/share/mios/mios.toml",
 ];
 
@@ -4708,6 +4711,8 @@ fi
             .sources
             .iter()
             .any(|s| s.ends_with("code-server-terminal.css")));
+        // The preflight and the patcher are links to this program, so a new one rebuilds the layer.
+        assert!(layer.sources.iter().any(|s| s == "/usr/bin/miosd"));
         for b in &builds {
             assert!(b.required, "{b:?}");
             assert!(

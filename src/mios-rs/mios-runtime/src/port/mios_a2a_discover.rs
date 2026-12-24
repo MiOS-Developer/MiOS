@@ -147,7 +147,8 @@ fn refresh_peers() -> Outcome<()> {
     }
     let live = peers.len();
     let list = Json::Dict(vec![("peers".into(), Json::List(peers))]);
-    write_in(&out, &list.pretty(2, false, true)).map_err(|error| format!("{out}: {error}"))?;
+    crate::support::write_changed(Path::new(&out), &list.pretty(2, false, true))
+        .map_err(|error| format!("{out}: {error}"))?;
     say(&format!(
         "mios-a2a-discover: {live} live peer(s) probed from {} candidate(s) -> {out}",
         candidates.len()

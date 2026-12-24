@@ -329,16 +329,16 @@ pub fn published_defaults(surface: &str) -> BTreeSet<String> {
         .collect()
 }
 
-struct Account {
+pub struct Account {
     name: String,
     uid: u32,
-    gid: u32,
+    pub gid: u32,
     home: PathBuf,
     shell: String,
 }
 
 /// getent rather than getpwnam: a static binary has no NSS modules.
-fn account(name: &str) -> Option<Account> {
+pub fn account(name: &str) -> Option<Account> {
     let done = run(&["getent", "passwd", "--", name], "", 30).ok()?;
     let row = String::from_utf8(done.stdout).ok()?;
     let fields: Vec<&str> = row.trim_end_matches('\n').split(':').collect();
@@ -4088,6 +4088,7 @@ service.svc_user = "svc"
                 r#"count = """#,
                 "*'autounattend.autologon_count' is missing*",
             ),
+            (r#""fixop""#, r#""""#, "*'identity.username' is missing*"),
             (
                 r#""pä\"ss""#,
                 r#""""#,

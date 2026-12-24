@@ -654,15 +654,11 @@ impl Endpoint {
         }
         self.accepted.clear();
         let remote = &packet["members"];
+        let peers = remote.as_object().ok_or("peer packet has no members")?;
         if self.members.is_empty() || remote[&self.peer] != "head" {
             return Ok(());
         }
-        self.targets = remote
-            .as_object()
-            .into_iter()
-            .flat_map(Map::keys)
-            .cloned()
-            .collect();
+        self.targets = peers.keys().cloned().collect();
         self.targets_from = Instant::now();
         let now = now();
         let field = |name: &str, absent: Value| packet.get(name).cloned().unwrap_or(absent);
@@ -1313,6 +1309,9 @@ mod tests {
         let packet = |head: &str, peer: &str, role: &str| json!({"head": head, "peer": peer, "members": {b: role}, "notes": [], "accepted": []});
         assert!(endpoint.ingest(&packet(c, a, "head")).is_err());
         assert!(endpoint.ingest(&packet(b, c, "head")).is_err());
+        let mut odd = packet(b, a, "head");
+        odd["members"] = json!([b]);
+        assert!(endpoint.ingest(&odd).is_err());
         endpoint.ingest(&packet(b, a, "task")).unwrap();
         let record = root.join("peer-x-members.json");
         assert!(!record.exists() && endpoint.targets.is_empty());
@@ -1320,5 +1319,23 @@ mod tests {
         assert_eq!(read_json(&record).unwrap()["members"], json!({b: "head"}));
         assert_eq!(endpoint.targets, [b]);
         assert_eq!(mode(&record), 0o600);
+
+        // A round offers only this peer's notes, and only while the peer still names its members.
+        let pid = std::process::id();
+        let state = json!({
+            "agents": {a: {"expires": now() + 60, "runtime_pid": pid, "runtime_start": started(pid.into())}},
+            "messages": [
+                {"from": a, "to": "peer-x", "message": format!("@peer {b} hi"), "created": 1, "message_id": "m1"},
+                {"from": a, "to": "peer-x", "message": "@peer other hi", "created": 1, "message_id": "m2"},
+            ],
+        });
+        fs::write(root.join("state.json"), state.to_string()).unwrap();
+        for (age, offered) in [(0, vec!["m1"]), (21, vec![])] {
+            endpoint.targets_from = Instant::now() - Duration::from_secs(age);
+            let sent = endpoint.snapshot().unwrap();
+            let sent = sent["notes"].as_array().unwrap();
+            let ids: Vec<&Value> = sent.iter().map(|note| &note["mid"]).collect();
+            assert_eq!(ids, offered, "members named {age}s ago");
+        }
     }
 }

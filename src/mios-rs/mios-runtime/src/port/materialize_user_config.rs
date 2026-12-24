@@ -392,6 +392,7 @@ mod tests {
             (&[vendor][..], Ok(8700)),
             (&[vendor, "[ports]\nagent_pipe = 9\n"], Ok(9)),
             (&[vendor, "not toml [[["], Ok(8700)),
+            (&["[ports]\n"], Err(refused.to_owned())),
             (&["ports = 3"], Err(refused.to_owned())),
             (&[], Err(refused.to_owned())),
         ] {

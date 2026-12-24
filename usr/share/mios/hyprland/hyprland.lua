@@ -63,6 +63,7 @@ mios_section("framerate", function()
 end)
 mios_section("mios-pacing", function()
 hl.plugin.load("/usr/lib64/mios/mios-pacing.so")
+if not hl.plugin.mios_pacing then mios_plugin_missing("mios-pacing") return end
 hl.config({["plugin"] = {["mios_pacing"] = {["slack_us"] = 500, ["require_vrr"] = true, ["wallpaper_namespaces"] = "mios-wallpaper", ["capture_guard"] = true}}})
 hl.config({["plugin"] = {["mios_pacing"] = {["max_fps"] = mios_rate.cap_hz, ["exclude_prefixes"] = "HEADLESS-", ["wallpaper_fps"] = (mios_rate.wallpaper_paced and mios_rate.wallpaper_fps or 0)}}})
 end)
@@ -200,7 +201,7 @@ hl.plugin.load("/usr/lib64/mios/hyprglass.so")
 if hl.plugin.hyprglass then
  local hg = hl.plugin.hyprglass
  hg.preset("mios", {["inherits"] = "glass", ["blur_strength"] = 0.25, ["blur_iterations"] = 2, ["refraction_strength"] = 1, ["refraction_flow"] = 0.6, ["refraction_spread"] = 0.85, ["lens_distortion"] = 0.8, ["chromatic_aberration"] = 0.35, ["fresnel_strength"] = 0.18, ["specular_strength"] = 0.25, ["bevel_strength"] = 0.12, ["bevel_shadow"] = 0.12, ["bevel_size"] = 10, ["edge_thickness"] = 0.12, ["glass_opacity"] = 1, ["specular_angle"] = 0, ["bevel_angle"] = 0, ["dark"] = {["brightness"] = 1, ["contrast"] = 1, ["saturation"] = 1, ["adaptive_dim"] = 0.1, ["tint_color"] = 909398036, ["fresnel_color"] = 3083458559, ["bevel_color"] = 3890205695}})
- hg.config({["fade_gamma"] = 6, ["default_theme"] = "dark", ["default_preset"] = "mios", ["skip_opaque_windows"] = false, ["subsurfaces"] = {["enabled"] = true}, ["layers"] = {["enabled"] = true, ["exclude_namespaces"] = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection", ["live_resample"] = true, ["popups"] = {["enabled"] = true}}})
+ hg.config({["fade_gamma"] = 6, ["default_theme"] = "dark", ["default_preset"] = "mios", ["skip_opaque_windows"] = false, ["subsurfaces"] = {["enabled"] = true}, ["layers"] = {["enabled"] = true, ["exclude_namespaces"] = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection", ["live_resample"] = true, ["popups"] = {["enabled"] = true}}})
  hg.config({["layers"] = {["live_resample_fps"] = mios_rate.glass_fps}, ["windows"] = {["live_resample_fps"] = mios_rate.glass_fps}})
  hg.layer("*")
  hg.layer("mios-topbar", {mask_mode = "contour", mask_threshold = 0.15})
@@ -266,7 +267,11 @@ hl.window_rule({["name"] = "mios-fx-portals-close", ["match"] = {["class"] = "^(
 end)
 mios_section("mios-wobbly", function()
 hl.plugin.load("/usr/lib64/mios/mios-wobbly.so")
-pcall(hl.config, {["plugin"] = {["mios_wobbly"] = {["spring_k"] = 520, ["anchor_k"] = 40, ["friction"] = 11, ["max_stretch"] = 0.3, ["grid"] = 24, ["pane_fade"] = 1, ["tag"] = "mios-wobbly", ["exclude_tag"] = "mios-nowobbly"}}})
+if hl.plugin.mios_lamp then
+ pcall(hl.config, {["plugin"] = {["mios_wobbly"] = {["spring_k"] = 520, ["anchor_k"] = 40, ["friction"] = 11, ["max_stretch"] = 0.3, ["grid"] = 24, ["pane_fade"] = 1, ["tag"] = "mios-wobbly", ["exclude_tag"] = "mios-nowobbly"}}})
+else
+ mios_plugin_missing("mios-wobbly")
+end
 hl.window_rule({["name"] = "mios-wobbly", ["match"] = {["class"] = ".*"}, ["tag"] = "+mios-wobbly"})
 hl.window_rule({["name"] = "mios-wobbly-skip-0", ["match"] = {["title"] = "^(Picture-in-Picture|Picture in picture)$"}, ["tag"] = "+mios-nowobbly"})
 hl.window_rule({["name"] = "mios-wobbly-skip-1", ["match"] = {["initial_title"] = "^Discord Popout$"}, ["tag"] = "+mios-nowobbly"})

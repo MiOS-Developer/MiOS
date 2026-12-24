@@ -1,12 +1,12 @@
 // AI-hint: mios-rechunk: writes a signed tar holding only the 1 MiB blocks of a new OCI layout that the old layout lacks.
 // AI-related: usr/libexec/mios/build/mios-rechunk, usr/libexec/mios/mios-oci-delta-apply
-use crate::support::{quiet_pipe, run, Outcome};
+use crate::support::{run, Outcome};
 use ed25519_dalek::{pkcs8::DecodePrivateKey, Signer, SigningKey};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -91,8 +91,14 @@ fn member(tar: &mut impl Write, name: &str, data: &[u8]) -> std::io::Result<()> 
 }
 
 fn compress(data: &[u8]) -> Outcome<Vec<u8>> {
-    let done = run(&["zstd", "-c", "-19", "--quiet"], Some(data), None)
-        .map_err(|e| format!("cannot run zstd: {e}"))?;
+    let done = match run(&["zstd", "-c", "-19", "--quiet"], Some(data), None) {
+        // The reader tells a plain block from a compressed one by the zstd magic number.
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            eprintln!("WARNING: zstd not found, storing uncompressed");
+            return Ok(data.to_vec());
+        }
+        done => done.map_err(|e| format!("cannot run zstd: {e}"))?,
+    };
     if done.code != 0 {
         let why = String::from_utf8_lossy(&done.stderr);
         return Err(format!("zstd failed ({}): {}", done.code, why.trim()).into());
@@ -100,13 +106,26 @@ fn compress(data: &[u8]) -> Outcome<Vec<u8>> {
     Ok(done.stdout)
 }
 
-fn create(old: &Path, new: &Path, out: &Path, key: &str) -> Outcome<()> {
-    // The parse error never quotes the key.
-    let pem = std::fs::read_to_string(key).map_err(|e| format!("--key {key}: {e}"))?;
-    let key = SigningKey::from_pkcs8_pem(&pem)
-        .map_err(|_| format!("--key {key} is not a PEM file with a PKCS8 Ed25519 private key"))?;
+/// Progress lines only: a reader that went away must not stop the bundle.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
 
-    println!("Scanning old directory...");
+/// The first PKCS8 block of a PEM file, which may hold other text around it.
+fn signing_key(pem: &[u8]) -> Option<SigningKey> {
+    let (begin, end) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+    let pem = String::from_utf8_lossy(pem);
+    let block = &pem[pem.find(begin)?..];
+    let block = &block[..block.find(end)? + end.len()];
+    SigningKey::from_pkcs8_pem(block).ok()
+}
+
+fn create(old: &Path, new: &Path, out: &Path, key: &str) -> Outcome<()> {
+    let pem = std::fs::read(key).map_err(|e| format!("--key {key}: {e}"))?;
+    let key = signing_key(&pem)
+        .ok_or_else(|| format!("--key {key} is not a PEM file with a PKCS8 Ed25519 private key"))?;
+
+    say("Scanning old directory...");
     let mut known: HashMap<String, (String, u64)> = HashMap::new();
     for (name, path) in files(old, false)? {
         let read = blocks(&path, |index, hash, _| {
@@ -118,7 +137,10 @@ fn create(old: &Path, new: &Path, out: &Path, key: &str) -> Outcome<()> {
             eprintln!("WARNING: {}: {e}", path.display());
         }
     }
-    println!("Found {} unique blocks in old directory.", known.len());
+    say(&format!(
+        "Found {} unique blocks in old directory.",
+        known.len()
+    ));
 
     let folder = match out.parent() {
         Some(parent) if parent != Path::new("") => parent,
@@ -161,12 +183,12 @@ fn create(old: &Path, new: &Path, out: &Path, key: &str) -> Outcome<()> {
     std::io::copy(&mut spool, &mut tar)?;
     tar.write_all(&[0; 1024])?;
     tar.persist(out)?;
-    println!("Delta created at {}", out.display());
+    say(&format!("Delta created at {}", out.display()));
     Ok(())
 }
 
 fn main(args: &[String]) -> i32 {
-    quiet_pipe();
+    // SIGPIPE stays ignored: a zstd that dies early must end in an error, not kill this program.
     let (mut key, mut paths, mut only_paths) = (None, Vec::new(), false);
     let mut rest = args.iter();
     let refuse = |why: String| {
@@ -178,7 +200,7 @@ fn main(args: &[String]) -> i32 {
             _ if only_paths => paths.push(arg),
             "--" => only_paths = true,
             "-h" | "--help" => {
-                println!("{USAGE}\n{HELP}");
+                say(&format!("{USAGE}\n{HELP}"));
                 return 0;
             }
             "--key" => match rest.next() {
@@ -210,7 +232,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{pkcs8::EncodePrivateKey, Signature};
+    use ed25519_dalek::{pkcs8::spki::EncodePublicKey, pkcs8::EncodePrivateKey, Signature};
     use std::fs;
 
     fn arg(path: &Path) -> String {
@@ -219,10 +241,6 @@ mod tests {
 
     #[test]
     fn a_bundle_rebuilds_the_new_layout_and_verifies() {
-        if run(&["zstd", "--version"], None, None).is_err() {
-            eprintln!("skipped: zstd is not installed");
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let [old, new, key, out, got] =
             ["old", "new", "key.pem", "delta.tar", "got"].map(|name| dir.path().join(name));
@@ -245,6 +263,11 @@ mod tests {
         assert_eq!(main(&signed), 0);
         let untar = run(&["tar", "xf", &args[2], "-C", &arg(&got)], None, None).unwrap();
         assert_eq!(untar.code, 0, "{}", String::from_utf8_lossy(&untar.stderr));
+        let members = run(&["tar", "tf", &args[2]], None, None).unwrap().stdout;
+        assert_eq!(
+            String::from_utf8(members).unwrap(),
+            "manifest.json\nsignature.ed25519\ndata/\ndata/data_0.zst\n"
+        );
         let manifest = fs::read(got.join("manifest.json")).unwrap();
         let signature = fs::read(got.join("signature.ed25519")).unwrap();
         let signature = Signature::from_slice(&signature).unwrap();
@@ -260,9 +283,11 @@ mod tests {
         let data = arg(&got
             .join("data")
             .join(one["blocks"][1]["file"].as_str().unwrap()));
-        let plain = run(&["zstd", "-dc", "--quiet", &data], None, None)
-            .unwrap()
-            .stdout;
+        let mut plain = fs::read(&data).unwrap();
+        if plain.starts_with(b"\x28\xb5\x2f\xfd") {
+            let unpacked = run(&["zstd", "-dc", "--quiet", &data], None, None);
+            plain = unpacked.unwrap().stdout;
+        }
         assert_eq!(plain, large[BLOCK as usize..]);
         let hash = format!("{:x}", Sha256::digest(&plain));
         assert_eq!(one["blocks"][1]["sha256"], hash.as_str());
@@ -273,13 +298,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let [tree, key, out] = ["tree", "key.pem", "delta.tar"].map(|name| dir.path().join(name));
         fs::create_dir(&tree).unwrap();
-        fs::write(&key, "not a key").unwrap();
-        let error = create(&tree, &tree, &out, &arg(&key))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("PKCS8"), "{error}");
-        let pem = SigningKey::from_bytes(&[7; 32]).to_pkcs8_pem(Default::default());
-        fs::write(&key, pem.unwrap().as_bytes()).unwrap();
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let public = signer.verifying_key();
+        let public = public.to_public_key_pem(Default::default()).unwrap();
+        let pem = signer.to_pkcs8_pem(Default::default()).unwrap();
+        // The same bytes with the X25519 algorithm number.
+        let other = pem.replacen("K2Vw", "K2Vu", 1);
+        assert_ne!(other, *pem);
+        for bad in ["not a key", &public, &other] {
+            fs::write(&key, bad).unwrap();
+            let error = create(&tree, &tree, &out, &arg(&key)).unwrap_err();
+            assert!(error.to_string().contains("PKCS8"), "{bad}: {error}");
+            assert!(!out.exists());
+        }
+        let around = [
+            b"# \xe9\n".as_slice(),
+            public.as_bytes(),
+            pem.as_bytes(),
+            b"\n\nend\n",
+        ];
+        assert_eq!(signing_key(&around.concat()), Some(signer));
+        fs::write(&key, pem.as_bytes()).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", tree.join("link")).unwrap();
         assert!(create(&tree, &tree, &out, &arg(&key)).is_err());
         assert!(!out.exists());

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The kernel lookup and the two servers are the real ones.
+# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from agent-pipe whatever it sends (from MiOS-MCP: its own tests), an allowed one works, and a session stays with its account. The kernel lookup and the two servers are the real ones.
 # AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/agent-pipe/server.py
-# AI-functions: load, serve, TestOwner, TestWhoIsAllowed, TestServers
+# AI-functions: program, serve, TestOwner, TestWhoIsAllowed, TestServers
 """WHEN a program of this machine calls a tool server THE SYSTEM SHALL serve it only if its account may use the tools."""
 import http.client
 import http.server
-import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -33,17 +33,34 @@ import uvicorn  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 
 ME = os.getuid()
-METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
 FORGED = {"X-Forwarded-For": "127.0.0.1", "Forwarded": "for=127.0.0.1", "X-Forwarded-User": "root", "X-MiOS-User": "user",
           "Authorization": "Bearer x", "Cookie": "mios_portal=x", "Tailscale-User-Login": "owner@example.com"}
 POLICY = {"accounts": ["root"], "group": "wheel", "forwarders": ["tailscaled.service"]}
 
 
-def load(program):
-    loader = importlib.machinery.SourceFileLoader(program.replace("-", "_"), str(ROOT / "usr/libexec/mios" / program))
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
+def program(test, *argv, **env):
+    """The port of a program of this tree that listens there; "PORT" in argv and env stands for it."""
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    home = tempfile.TemporaryDirectory(prefix="mios-callers-")
+    test.addCleanup(home.cleanup)
+    kept = {k: v for k, v in os.environ.items() if k in ("PATH", "MIOS_NATIVE_BIN_DIR", "MIOS_MIOSD_BIN")}
+    env = {"HOME": home.name, "MIOS_TOML": str(ROOT / "usr/share/mios/mios.toml"), **env}
+    argv, env = [str(a).replace("PORT", str(port)) for a in argv], {k: v.replace("PORT", str(port)) for k, v in env.items()}
+    log = open(f"{home.name}/log", "w+", encoding="utf-8")
+    test.addCleanup(log.close)
+    process = subprocess.Popen(argv, env={**kept, **env}, stdout=log, stderr=log)
+    test.addCleanup(process.wait, 20)
+    test.addCleanup(process.terminate)
+    for _ in range(300):
+        try:
+            socket.create_connection(("127.0.0.1", port)).close()
+            return port
+        except OSError:
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+    raise AssertionError(f"{argv[0]} did not start: " + Path(log.name).read_text())
 
 
 def serve(test, app, **settings):
@@ -340,33 +357,10 @@ class TestWhoIsAllowed(unittest.TestCase):
 
 
 class TestServers(unittest.TestCase):
-    def mcp_server(self):
-        """What mios-mcp-server starts for HTTP, with a small MCP server behind it."""
-        from starlette.applications import Starlette
-        from starlette.routing import Mount
-        async def handler(scope, receive, send):
-            await JSONResponse({"served": scope["path"]}, headers={"Mcp-Session-Id": "s1"})(scope, receive, send)
-        app = Starlette(routes=[Mount("/", app=handler)])
-        started = {}
-        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
-            load("mios-mcp-server")._serve_http(mock.Mock(streamable_http_app=lambda **_: app), 1)
-        return started
-
-    def port(self, started):
-        return serve(self, started["app"], **{k: v for k, v in started["kwargs"].items() if k not in ("host", "port")})
-
-    def refuses_everything(self, name, port):
-        for path in ("/mcp", "/health", "/a2a", "/input/click"):
-            for method in METHODS:
-                for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
-                    self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
-
-    def test_the_mcp_servers_refuse_an_account_that_is_not_allowed(self):
-        port = self.port(self.mcp_server())
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, "an allowed account")
-        stranger(self)
-        self.refuses_everything("control", port)
+    def mcp_server(self, **env):
+        """MiOS-MCP over HTTP."""
+        return program(self, ROOT / "tools/lib/native.sh", "mios-agent-relay", "run", "mios-mcp-server", "--http",
+                       "--port=PORT", **env)
 
     def test_no_web_page_operates_the_windows_desktop(self):
         """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
@@ -375,15 +369,19 @@ class TestServers(unittest.TestCase):
         self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")
 
     def test_a_session_stays_with_the_account_that_opened_it(self):
-        port = self.port(self.mcp_server())
-        sealed = ask(port, "POST", "/mcp", "{}")[1]["mcp-session-id"]
-        self.assertNotEqual(sealed, "s1")
+        port, ping = self.mcp_server(), json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        start = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
+        headers = {"Accept": "application/json, text/event-stream", "Content_Type": "application/json"}
+        status, answer, _ = ask(port, "POST", "/mcp", start, **headers)
+        self.assertEqual(status, 200)
+        sealed = answer["mcp-session-id"]
+        unsealed, dot, _ = sealed.rpartition(".")
+        self.assertTrue(unsealed and dot, "the server's own id is sealed for this account")
         for method in ("POST", "GET", "DELETE"):
-            self.assertEqual(ask(port, method, "/mcp", "{}", Mcp_Session_Id=sealed)[0], 200)
-            self.assertEqual(ask(port, method, "/mcp", "{}", Mcp_Session_Id="s1")[0], 404)
-            with mock.patch.object(callers, "owner", lambda *_: (ME + 1, 0)), mock.patch.object(
-                    callers, "may_use_tools", lambda *_: True):       # allowed too, but somebody else
-                self.assertEqual(ask(port, method, "/mcp", "{}", Mcp_Session_Id=sealed)[0], 404)
+            for other in ("s1", unsealed, unsealed + "." + "0" * 64):     # what another account's id is here
+                self.assertEqual(ask(port, method, "/mcp", ping, **headers, Mcp_Session_Id=other)[0], 404)
+            self.assertEqual(ask(port, method, "/mcp", ping, **headers, Mcp_Session_Id=sealed)[0], 200)
 
     def test_agent_pipe_runs_no_tool_for_an_account_that_is_not_allowed(self):
         import test_mios_portal as live
@@ -448,12 +446,8 @@ class TestServers(unittest.TestCase):
                     ("system_status", {}))]
         free = {**toolcatalogue._cfg(), "require_approval": False}      # as the owner set it on every machine
         with live._LiveAgentPipe() as pipe, mock.patch.object(mios_dispatch, "_dispatch_bounded", run), \
-                mock.patch.object(toolcatalogue, "_cfg", lambda: free), mock.patch.dict(
-                os.environ, {"MIOS_AGENT_PIPE_URL": f"http://127.0.0.1:{pipe.local}", "MIOS_MCP_TOOLS_CACHE": f"{pipe.tmp.name}/tools"}):
-            server, started = load("mios-mcp-server"), {}
-            with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs={**kwargs, "lifespan": "on"})):
-                server._serve_http(server._sdk_server(http=True), 1)
-            port = self.port(started)
+                mock.patch.object(toolcatalogue, "_cfg", lambda: free):
+            port = self.mcp_server(MIOS_AGENT_PIPE_URL=f"http://127.0.0.1:{pipe.local}", MIOS_MCP_TOOLS_CACHE=f"{pipe.tmp.name}/tools")
             answers = asyncio.run(calls(port, {"Mios-Without": "desktop"}))
             self.assertEqual(["not operate the desktop" in answer for answer in answers], [True] * 4 + [False] * 2, answers)
             self.assertEqual(reached, ["linux_input", "system_status"])

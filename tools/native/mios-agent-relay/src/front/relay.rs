@@ -188,7 +188,9 @@ fn static_hints(name: &str) -> Option<Json> {
         | "mios_tmux_open_pane"
         | "mios_tmux_write_to_display"
         | "mios_tmux_notify" => writes(false, false),
-        "mios_agent_ack" | "mios_tmux_worker_launch" => writes(false, false).with(&idempotent),
+        "mios_agent_ack" | "mios_tmux_worker_launch" | "mios_tmux_worker_adopt" => {
+            writes(false, false).with(&idempotent)
+        }
         "mios_agent_unregister" | "mios_tmux_worker_stop" => writes(true, false).with(&idempotent),
         "mios_workspace_release_slot" | "mios_tmux_session_close" | "mios_tmux_close_pane" => {
             writes(true, false)
@@ -407,171 +409,189 @@ mod tests {
     use crate::arr;
     use std::os::unix::fs::PermissionsExt;
 
-    fn refusal(name: &str, arguments: Json) -> String {
-        let operation = OPERATIONS.iter().find(|row| row.0 == name).unwrap();
-        check_arguments(&format!("mios_agent_{name}"), operation, &arguments)
-            .map_or_else(|error| error.to_string(), |()| String::new())
-    }
-
     #[test]
-    fn arguments_are_refused_without_repeating_them() {
-        assert_eq!(refusal("send", obj! { "to" => "b", "secret-key" => 1 }), "Invalid agent relay arguments for mios_agent_send: missing agent_id, message, token. Use this session's tools/list schema. Never copy another session's credentials.");
-        let unexpected = refusal("list", obj! { "secret-key" => "s3cret" });
-        assert!(
-            unexpected.contains("mios_agent_list: unexpected fields.")
-                && !unexpected.contains("s3cret")
-                && !unexpected.contains("secret-key")
-        );
-        assert_eq!(
-            refusal("probe", obj! { "agent_id" => 1 }),
-            "Agent relay arguments must be strings"
-        );
-        assert_eq!(
-            refusal("observe", obj! { "scope" => "" }),
-            "Observation scope must be local or global"
-        );
-        assert_eq!(refusal("observe", obj! {}), "");
-        for arguments in [Json::Null, arr!["agent_id"]] {
-            assert_eq!(
-                refusal("list", arguments),
-                "Agent relay arguments must be an object"
-            );
-        }
-    }
-
-    #[test]
-    fn a_registration_names_this_process_and_a_known_kind() {
-        let clis = obj! { "tools" => arr![obj! { "name" => "cli-a" }] };
-        let try_with = |fields: Json| {
-            let mut request = fields;
-            prepare_registration(&mut request, || Ok(clis.clone())).map(|()| request)
+    fn requests_are_judged_and_rows_annotated() {
+        // A refusal repeats no unexpected key and no value.
+        let invalid = |what: &str| {
+            format!("Invalid agent relay arguments for mios_agent_{what}. Use this session's tools/list schema. Never copy another session's credentials.")
         };
-        let row = try_with(obj! { "kind" => "cli-a" }).unwrap();
+        let object = "Agent relay arguments must be an object";
+        for (name, arguments, refusal) in [
+            (
+                "send",
+                obj! { "to" => "b", "secret-key" => 1 },
+                invalid("send: missing agent_id, message, token"),
+            ),
+            (
+                "list",
+                obj! { "secret-key" => "s3cret" },
+                invalid("list: unexpected fields"),
+            ),
+            (
+                "probe",
+                obj! { "agent_id" => 1 },
+                "Agent relay arguments must be strings".into(),
+            ),
+            (
+                "observe",
+                obj! { "scope" => "" },
+                "Observation scope must be local or global".into(),
+            ),
+            ("observe", obj! {}, String::new()),
+            ("list", Json::Null, object.into()),
+            ("list", arr!["agent_id"], object.into()),
+        ] {
+            let operation = OPERATIONS.iter().find(|row| row.0 == name).unwrap();
+            let judged = check_arguments(&format!("mios_agent_{name}"), operation, &arguments);
+            let told = judged.map_or_else(|error| error.to_string(), |()| String::new());
+            assert_eq!(told, refusal, "{name} {arguments:?}");
+        }
+
+        let clis = || Ok(obj! { "tools" => arr![obj! { "name" => "cli-a" }] });
+        let mut row = obj! { "kind" => "cli-a" };
+        prepare_registration(&mut row, clis).unwrap();
+        let own = std::process::id();
         assert!(is_hex(row.s("token")));
-        assert_eq!(row.s("runtime_pid"), std::process::id().to_string());
-        assert_eq!(
-            row.s("runtime_start"),
-            own_proc_start(std::process::id().into())
-                .unwrap()
-                .to_string()
-        );
-        let kept =
-            try_with(obj! { "kind" => "operator", "role" => "operator", "token" => "" }).unwrap();
+        assert_eq!(row.s("runtime_pid"), own.to_string());
+        let start = own_proc_start(own.into()).unwrap();
+        assert_eq!(row.s("runtime_start"), start.to_string());
+        let mut kept = obj! { "kind" => "operator", "role" => "operator", "token" => "" };
+        prepare_registration(&mut kept, clis).unwrap();
         assert_eq!(kept.get("token"), Some(&Json::Str(String::new())));
-        assert_eq!(
-            try_with(obj! { "kind" => "cli-a", "role" => "root" }),
-            fail("Agent role must be head, worker, or operator")
-        );
-        assert_eq!(
-            try_with(obj! { "kind" => "operator" }),
-            fail("Agent kind is not in the SSOT CLI catalog")
-        );
-        // The role is judged before the catalog is read.
-        assert_eq!(
-            prepare_registration(&mut obj! { "role" => "root" }, || fail("no catalog")),
-            fail("Agent role must be head, worker, or operator")
-        );
-    }
-
-    #[test]
-    fn state_goes_where_a_file_can_be_written() {
-        let root = tempfile::tempdir().unwrap();
-        let (state, service, blocked) = (
-            root.path().join("state"),
-            root.path().join("service"),
-            root.path().join("file"),
-        );
-        std::fs::write(&blocked, "").unwrap();
-        assert_eq!(
-            choose_directory("a/b", &state, &service),
-            Ok(state.join("a/b"))
-        );
-        assert_eq!(std::fs::read_dir(state.join("a/b")).unwrap().count(), 0);
-        assert!(!service.exists());
-        assert_eq!(
-            choose_directory("a/b", &blocked, &service),
-            Ok(service.join("a/b"))
-        );
-        assert_eq!(
-            choose_directory("a/b", &blocked, &blocked),
-            Ok(blocked.join("a/b"))
-        );
-        for outside in ["/a", "a/../../b"] {
-            assert_eq!(
-                choose_directory(outside, &state, &service),
-                fail("[mcp.agents].state_directory must stay beneath caller state")
-            );
+        let role = "Agent role must be head, worker, or operator";
+        for (mut request, catalog, refusal) in [
+            (obj! { "kind" => "cli-a", "role" => "root" }, clis(), role),
+            (
+                obj! { "kind" => "operator" },
+                clis(),
+                "Agent kind is not in the SSOT CLI catalog",
+            ),
+            // The role is judged before the catalog is read.
+            (obj! { "role" => "root" }, fail("no catalog"), role),
+        ] {
+            let judged = prepare_registration(&mut request, || catalog);
+            assert_eq!(judged, fail(refusal), "{request:?}");
         }
-    }
 
-    #[test]
-    fn the_request_reaches_the_relay_on_stdin_only() {
-        let root = tempfile::tempdir().unwrap();
-        let stub = root.path().join("relay");
-        let run_for = |body: &str, limit| {
-            // A subshell writes it, so no other test's fork holds the script open for writing.
-            let script = format!("#!/bin/sh\nread -r request\n{body}\n");
-            let made = Command::new("sh")
-                .args(["-c", "printf %s \"$1\" > \"$0\""])
-                .arg(&stub)
-                .arg(script)
-                .status()
-                .unwrap();
-            assert!(made.success());
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-            exchange(
-                &obj! { "binary" => stub.to_str().unwrap() },
-                Path::new("/s"),
-                &obj! { "token" => "é" },
-                limit,
-            )
-        };
-        let run = |body| run_for(body, RELAY_WAIT);
-        assert_eq!(
-            run(r#"printf '{"ok":true,"result":{"args":"%s","sent":%s}}' "$*" "$request""#),
-            Ok((
-                true,
-                obj! { "ok" => true, "result" => obj! { "args" => "--state /s", "sent" => obj! { "token" => "é" } } }
-            ))
-        );
-        assert_eq!(
-            run(r#"echo '{"ok":false,"error":"denied"}'; exit 1"#),
-            Ok((false, obj! { "ok" => false, "error" => "denied" }))
-        );
-        assert_eq!(
-            run(r#"echo '{"ok":true}'; exit 1"#).map(|done| done.0),
-            Ok(false)
-        );
-        assert!(run("echo broken").is_err());
-        assert!(run(r#"printf '{"ok":true,"result":"\377"}'"#).is_err());
-        let broken = |cfg| exchange(&cfg, Path::new("/s"), &obj! {}, RELAY_WAIT).unwrap_err();
-        assert!(broken(obj! { "binary" => "/nonexistent" })
-            .to_string()
-            .starts_with("/nonexistent: "));
-        assert_eq!(
-            broken(obj! { "binary" => 5 }).to_string(),
-            "[mcp.agents].binary must be a command"
-        );
-        // The relay answered and left, but its child still holds the pipe.
-        assert!(matches!(
-            run_for(r#"sleep 4 & echo '{"ok":true}'"#, Duration::from_secs(1)),
-            Err(Fail::Timeout(_))
-        ));
-    }
-
-    #[test]
-    fn rows_keep_their_own_annotations() {
         let mut rows = [
             tool_row(&OPERATIONS[5]),
             obj! { "name" => "translate_frames", "annotations" => obj! { "title" => "t" } },
             obj! { "name" => "other" },
         ];
         annotate_static(&mut rows);
+        let context = translation_tools()[0]
+            .at("inputSchema.properties.context_id")
+            .cloned();
+        assert_eq!(context, Some(typed("string")));
         assert_eq!(
             rows[0].dumps(false, true),
             r#"{"name": "mios_agent_ack", "description": "Acknowledge a message after reading it: its exact message_id and the recipient identity used for mios_agent_receive (agent_id = the message's to, never its from). Confirms reading only.", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "token": {"type": "string"}, "message_id": {"type": "string"}, "workspace_id": {"type": "string"}}, "required": ["agent_id", "token", "message_id"], "additionalProperties": false}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true}}"#
         );
         assert_eq!(rows[1].get("annotations"), Some(&obj! { "title" => "t" }));
         assert!(!rows[2].has("annotations"));
+    }
+
+    #[test]
+    fn state_finds_a_writable_home_and_the_relay_reads_stdin_only() {
+        const NAME: &str =
+            "front::relay::tests::state_finds_a_writable_home_and_the_relay_reads_stdin_only";
+        if env("RELAY_DIR_CHILD").is_some() {
+            println!("chosen={}", agent_relay_directory().unwrap().display());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        std::fs::write(at("file"), "").unwrap();
+        let outside = || fail("[mcp.agents].state_directory must stay beneath caller state");
+        for (relative, state, service, chosen) in [
+            ("/a", "state", "service", outside()),
+            ("a/../../b", "state", "service", outside()),
+            ("a/b", "state", "service", Ok(at("state/a/b"))),
+            ("a/b", "file", "file", Ok(at("file/a/b"))),
+            ("a/b", "file", "service", Ok(at("service/a/b"))),
+            // These exist but nobody can write there, like a hardened unit's view of the caller's home.
+            ("proc/sys", "/", "file", Ok("/proc/sys".into())),
+            ("proc/sys", "/", "/proc/self/root", Ok("/proc/sys".into())),
+            ("proc/sys", "/", "service", Ok(at("service/proc/sys"))),
+        ] {
+            let row = format!("{relative} in {state} or {service}");
+            let used = matches!(&chosen, Ok(path) if path.starts_with(at("service")));
+            let _ = std::fs::remove_dir_all(at("service"));
+            assert_eq!(
+                choose_directory(relative, &at(state), &at(service)),
+                chosen,
+                "{row}"
+            );
+            assert_eq!(at("service").exists(), used, "{row}");
+        }
+        assert_eq!(std::fs::read_dir(at("state/a/b")).unwrap().count(), 0);
+
+        // The caller's and the service's roots come from the environment, the rest from the SSOT.
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let data: toml::Value = toml::from_str(&std::fs::read_to_string(vendor).unwrap()).unwrap();
+        let relative = data["mcp"]["agents"]["state_directory"].as_str().unwrap();
+        for (state, chosen) in [("home", "home"), ("file", "mcp")] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "--nocapture", NAME]);
+            child.env_remove("MIOS_AGENT_RELAY_STATE");
+            for (name, value) in [
+                ("RELAY_DIR_CHILD", Path::new("1")),
+                ("XDG_STATE_HOME", &at(state)),
+                ("MIOS_MCP_STATE_DIR", &at("mcp")),
+                ("MIOS_VENDOR_TOML", Path::new(vendor)),
+                ("MIOS_HOST_TOML", &at("none")),
+                ("MIOS_USER_TOML", &at("none")),
+            ] {
+                child.env(name, value);
+            }
+            let told = text(&child.output().unwrap().stdout);
+            let want = format!("chosen={}\n", at(chosen).join(relative).display());
+            assert!(told.contains(&want), "{state}: {told}");
+        }
+
+        let stub = at("relay");
+        let run = |body: &str, limit| {
+            // A subshell writes it, so no other test's fork holds the script open for writing.
+            let script = format!("#!/bin/sh\nread -r request\n{body}\n");
+            let mut write = Command::new("sh");
+            write.args(["-c", "printf %s \"$1\" > \"$0\""]);
+            assert!(write.arg(&stub).arg(script).status().unwrap().success());
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cfg = obj! { "binary" => stub.to_str().unwrap() };
+            exchange(&cfg, Path::new("/s"), &obj! { "token" => "é" }, limit)
+        };
+        let echoed = obj! { "args" => "--state /s", "sent" => obj! { "token" => "é" } };
+        for (body, answer) in [
+            (
+                r#"printf '{"ok":true,"result":{"args":"%s","sent":%s}}' "$*" "$request""#,
+                Some((true, obj! { "ok" => true, "result" => echoed })),
+            ),
+            (
+                r#"echo '{"ok":false,"error":"denied"}'; exit 1"#,
+                Some((false, obj! { "ok" => false, "error" => "denied" })),
+            ),
+            (
+                r#"echo '{"ok":true}'; exit 1"#,
+                Some((false, obj! { "ok" => true })),
+            ),
+            ("echo broken", None),
+            (r#"printf '{"ok":true,"result":"\377"}'"#, None),
+        ] {
+            assert_eq!(run(body, RELAY_WAIT).ok(), answer, "{body}");
+        }
+        // The relay answered and left, but its child still holds the pipe.
+        let held = run(r#"sleep 4 & echo '{"ok":true}'"#, Duration::from_secs(1));
+        assert!(matches!(held, Err(Fail::Timeout(_))), "{held:?}");
+        let broken = |binary: Json| {
+            let cfg = obj! { "binary" => binary };
+            let answer = exchange(&cfg, Path::new("/s"), &obj! {}, RELAY_WAIT);
+            answer.unwrap_err().to_string()
+        };
+        assert!(broken("/nonexistent".to_json()).starts_with("/nonexistent: "));
+        let refusal = "[mcp.agents].binary must be a command";
+        assert_eq!(broken(5.to_json()), refusal);
     }
 }

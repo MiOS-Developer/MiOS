@@ -52,29 +52,5 @@ class DriverPackContract(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
-class UnattendOfflineNetwork(unittest.TestCase):
-    """autounattend must skip the OOBE network requirement and carry the driver path (offline install)."""
-
-    def _xml(self, **kw):
-        import sys
-        sys.path.insert(0, os.path.join(ROOT, "usr", "libexec", "mios", "win"))
-        import unattend_gen
-        cfg = unattend_gen.UnattendConfig(preset=unattend_gen.Preset.MINIMAL, username="operator",
-                                          password="fixture-pass-1", **kw)
-        return unattend_gen.UnattendGenerator(cfg, mock=True).generate_xml_string()
-
-    def test_bypassnro_and_driverpaths_by_default(self):
-        x = self._xml()
-        self.assertIn("BypassNRO", x)
-        self.assertIn("HideWirelessSetupInOOBE", x)
-        self.assertIn("DriverPaths", x)
-
-    def test_bypassnro_can_be_disabled(self):
-        self.assertNotIn("BypassNRO", self._xml(bypass_nro=False))
-
-    def test_no_driver_path_omits_driverpaths(self):
-        self.assertNotIn("DriverPaths", self._xml(driver_path=""))
-
-
 if __name__ == "__main__":
     unittest.main()

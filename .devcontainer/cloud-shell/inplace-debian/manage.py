@@ -113,9 +113,9 @@ if settings.is_file(): file(P/'data/code-server/User/settings.json', settings.re
 theme = R/'usr/share/mios/extensions/mios-theme-mobile'
 if theme.is_dir(): link(P/'data/extensions/mios-theme-mobile', theme)
 commands = {
-    'mios': [str(P/'venv/bin/python'), str(R/'usr/bin/mios')],
+    'mios': [str(P/'native/mios-agent-relay'), 'run', 'mios'],
     'mios-toml-get': [str(P/'venv/bin/python'), str(R/'usr/libexec/mios/mios-toml-get')],
-    'mios-mcp-server': [str(P/'venv/bin/python'), str(R/'usr/libexec/mios/mios-mcp-server')],
+    'mios-mcp-server': [str(P/'native/mios-agent-relay'), 'run', 'mios-mcp-server'],
     'mios-agent-pipe-dev': ['bash', str(R/'.devcontainer/mios-agent-pipe-dev')],
     'tmux': [str(P/'debian/usr/bin/tmux')],
     'code-server': [str(P/'ide/code-server-4.139.1-linux-amd64/bin/code-server')],

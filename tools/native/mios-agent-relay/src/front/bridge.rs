@@ -80,7 +80,7 @@ pub struct Bridge {
     pub wants_desktop: bool,
     /// Set by `start` when a desktop pane is bound; read it through `desktop()`.
     pub desktop: OnceLock<Desktop>,
-    owner_id: String,
+    pub owner_id: String,
     slots: Vec<Mutex<()>>,
     allocation: Mutex<()>,
     live: OnceLock<Result<Live, String>>,
@@ -203,10 +203,17 @@ fn runtime_directory() -> Res<(PathBuf, TempDir)> {
 /// Remove PATH once its shells are gone. A pane shell's own exit can still write into its HOME
 /// during the walk, so a directory that refills is retried for BUDGET.
 fn remove_private_directory(path: &Path, budget: Duration) -> std::io::Result<()> {
+    retry_removal(path, budget, || fs::remove_dir_all(path))
+}
+fn retry_removal(
+    path: &Path,
+    budget: Duration,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let end = Instant::now() + budget;
     let mut opened = false;
     loop {
-        match fs::remove_dir_all(path) {
+        match remove() {
             Err(error) if error.kind() == ErrorKind::PermissionDenied && !opened => {
                 // Tools leave read-only directories in a HOME; chmod -R follows no link inside it.
                 opened = true;
@@ -1243,6 +1250,10 @@ impl Drop for Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::process::CommandExt,
+    };
 
     fn sh(script: &str) -> String {
         output(&["sh", "-c", script], Duration::from_secs(30)).unwrap()
@@ -1267,41 +1278,61 @@ mod tests {
 
     #[test]
     fn a_wrong_policy_is_refused_and_a_disabled_one_starts_nothing() {
+        let positive = "must be a positive integer";
         for (field, value, needle) in [
-            (
-                "max_slots",
-                Json::Bool(true),
-                "max_slots must be a positive integer",
-            ),
-            (
-                "timeout_s",
-                Json::Float(3.0),
-                "timeout_s must be a positive integer",
-            ),
-            (
-                "allowed_tools",
-                arr![],
-                "allowed_tools must be a non-empty list",
-            ),
+            ("max_slots", Json::Bool(true), positive),
+            ("timeout_s", Json::Float(3.0), positive),
+            ("allowed_tools", arr![], "must be a non-empty list"),
             (
                 "completed_pane_timeout_s",
                 Json::Int(-1),
                 "must be a non-negative integer",
             ),
         ] {
-            let mut config = policy();
-            config.put(field, value);
-            let error = Bridge::new(config, false).err().unwrap().to_string();
-            assert!(error.contains(needle), "{error}");
+            let error = Bridge::new(policy().with(&obj! { field => value }), false);
+            let error = error.err().unwrap().to_string();
+            assert!(error.contains(&format!("{field} {needle}")), "{error}");
         }
         let off = Bridge::new(obj! {}, true).unwrap();
         off.start().unwrap();
         assert!(off.tools().is_empty() && off.visible().is_none());
         let refused = off.call("mios_tmux_list_slots", &obj! {}).unwrap();
         assert_eq!(message(&refused), "unknown or disallowed MiOS tmux tool");
+
+        // Only an object may be structured content; a list stays in the text.
+        for (upstream, slot, data) in [
+            ("list-slots", None, r#"[{"slot": 1, "isAlive": true}]"#),
+            ("list-slots", None, "[]"),
+            (
+                "close-pane",
+                Some(1),
+                r#"[{"slot": 1, "action": "killed"}]"#,
+            ),
+            ("notify", None, r#"[{"slot": 1, "action": "killed"}]"#),
+            ("pane-state", Some(1), r#"{"slot": 1, "isAlive": true}"#),
+        ] {
+            let json = strict_json(data).unwrap();
+            let given = text_result(data, false).with(&obj! { "structuredContent" => &json });
+            let done = off.finish(upstream, given, json.clone(), slot, false);
+            let object = matches!(json, Json::Dict(_));
+            assert_eq!(message(&done), data);
+            assert_eq!(
+                done.get("structuredContent"),
+                object.then_some(&json),
+                "{data}"
+            );
+        }
     }
 
+    /// Owns the directory SWEEP_OWNED names until it is killed; its child outlives it.
     #[test]
+    #[ignore = "started by only_a_dead_owners_server_is_swept"]
+    fn owner() {
+        let _held = claim_private_directory(Path::new(&env("SWEEP_OWNED").unwrap())).unwrap();
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        println!("claimed");
+        child.wait().unwrap();
+    }
     fn only_a_dead_owners_server_is_swept() {
         let base = tempfile::tempdir_in("/tmp").unwrap();
         let server = |name: &str| {
@@ -1326,8 +1357,28 @@ mod tests {
         let links = tempfile::tempdir_in("/tmp").unwrap();
         symlink(&orphan.0, links.path().join(format!("uid-{}-link", uid()))).unwrap();
         assert_eq!(sweep_orphan_bridges(links.path()), 0);
+        assert!(proc_stat(orphan.1).is_ok_and(|stat| stat.0 != 'Z'));
         assert_eq!(sweep_orphan_bridges(base.path()), 1);
         assert!(gone(orphan.1) && !orphan.0.exists());
+
+        let killed = server("killed");
+        let mut owner = Command::new(std::env::current_exe().unwrap());
+        owner.args(["--ignored", "--exact", "--nocapture"]);
+        owner.arg("front::bridge::tests::owner");
+        owner.env("SWEEP_OWNED", &killed.0).process_group(0);
+        let mut owner = owner.stdout(Stdio::piped()).spawn().unwrap();
+        let told = BufReader::new(owner.stdout.take().unwrap()).lines();
+        assert!(told
+            .map_while(Result::ok)
+            .any(|line| line.contains("claimed")));
+        assert_eq!(sweep_orphan_bridges(base.path()), 0);
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        let group = format!("-{}", owner.id());
+        sh(&format!("kill -0 {group}")); // the child still runs
+        assert_eq!(sweep_orphan_bridges(base.path()), 1);
+        sh(&format!("kill -9 {group}"));
+        assert!(gone(killed.1) && !killed.0.exists());
         for (path, pid) in [&owned, &unknown] {
             assert!(proc_stat(*pid).is_ok() && path.is_dir());
             sh(&format!(
@@ -1338,10 +1389,51 @@ mod tests {
         }
     }
 
+    /// A shell that still writes into its HOME is waited out for the budget; no other error is.
+    fn a_directory_that_refills_is_retried_for_its_budget() {
+        let top = tempfile::tempdir_in("/tmp").unwrap();
+        let home = top.path().join("home");
+        // An access error gets one more try, after the directory was opened up.
+        for (error, times, budget_ms, calls, kind) in [
+            (libc::ENOTEMPTY, 2, 5000, 3..=3, None),
+            (
+                libc::EACCES,
+                99,
+                5000,
+                2..=2,
+                Some(ErrorKind::PermissionDenied),
+            ),
+            (libc::EBUSY, 99, 5000, 1..=1, Some(ErrorKind::ResourceBusy)),
+            (
+                libc::ENOTEMPTY,
+                99,
+                200,
+                2..=9,
+                Some(ErrorKind::DirectoryNotEmpty),
+            ),
+        ] {
+            fs::create_dir_all(&home).unwrap();
+            let mut made = 0;
+            let done = retry_removal(&home, Duration::from_millis(budget_ms), || {
+                made += 1;
+                if made <= times {
+                    fs::write(home.join(format!("late-{made}")), "history")?;
+                    return Err(std::io::Error::from_raw_os_error(error));
+                }
+                fs::remove_dir_all(&home)
+            });
+            assert_eq!(done.err().map(|e| e.kind()), kind, "{error} {budget_ms}");
+            assert!(calls.contains(&made), "{error} {budget_ms}: {made}");
+            assert_eq!(home.exists(), kind.is_some(), "{error} {budget_ms}");
+        }
+    }
+
     /// The vendored upstream server drives a real private tmux in a process of its own, because a
     /// bridge reads its directories and settings from the environment.
     #[test]
     fn private_sessions_run_commands_and_clean_up() {
+        only_a_dead_owners_server_is_swept();
+        a_directory_that_refills_is_retried_for_its_budget();
         let top = tempfile::Builder::new()
             .prefix("bt")
             .tempdir_in("/tmp")
@@ -1364,35 +1456,26 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--ignored", "--exact", "--nocapture"]);
         child.arg("front::bridge::tests::private_session");
-        for (name, file) in [
-            ("HOME", "home"),
-            ("MIOS_TMUX_RUNTIME_DIR", "run"),
-            ("MIOS_AGENT_RELAY_STATE", "relay"),
-            ("MIOS_GEN", "mios-gen"),
-            ("MIOS_TMUX_MCP_BINARY", "tmux-mcp"),
-        ] {
-            child.env(name, top.path().join(file));
-        }
-        for name in [
-            "MIOS_TMUX_UI_SOCKET",
-            "MIOS_TMUX_UI_PANE",
-            "TMUX",
-            "TMUX_PANE",
-        ] {
+        let file = |name: &str| top.path().join(name).display().to_string();
+        // Together the two long values pass the size of one tmux command.
+        let long = "/a".repeat(5000);
+        child.envs([
+            ("HOME", file("home")),
+            ("MIOS_TMUX_RUNTIME_DIR", file("run")),
+            ("MIOS_AGENT_RELAY_STATE", file("relay")),
+            ("MIOS_GEN", file("mios-gen")),
+            ("MIOS_TMUX_MCP_BINARY", file("tmux-mcp")),
+            ("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1".into()),
+            ("MIOS_AI_MODEL", "m".into()),
+            ("MIOS_AGENT_NATIVE_PATHS", long.clone()),
+            ("MIOS_AGENT_NATIVE_BIN_LONG", long),
+            ("MIOS_PLANTED_SECRET", "planted".into()),
+            ("LANG", "C".into()),
+        ]);
+        let unset = "MIOS_TMUX_UI_SOCKET MIOS_TMUX_UI_PANE TMUX TMUX_PANE LC_ALL LC_CTYPE";
+        for name in unset.split(' ') {
             child.env_remove(name);
         }
-        child
-            .env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1")
-            .env("MIOS_AI_MODEL", "m");
-        // Together these pass the size of one tmux command.
-        for name in ["MIOS_AGENT_NATIVE_PATHS", "MIOS_AGENT_NATIVE_BIN_LONG"] {
-            child.env(name, "/a".repeat(5000));
-        }
-        child
-            .env("MIOS_PLANTED_SECRET", "planted")
-            .env("LANG", "C")
-            .env_remove("LC_ALL")
-            .env_remove("LC_CTYPE");
         let done = capture(child, None, Duration::from_secs(90)).unwrap();
         assert_eq!(done.code, 0, "{}{}", text(&done.stdout), text(&done.stderr));
         assert!(text(&done.stdout).contains("1 passed"));
@@ -1444,34 +1527,26 @@ mod tests {
         assert_eq!(home.metadata().unwrap().mode() & 0o777, 0o700);
         assert_eq!((home.parent(), left()), (Some(run.as_path()), 2));
 
+        let slot = "tmux slot must be an integer in 1..4";
+        let timeout = "timeoutSeconds must be positive and <= [mcp.tmux].timeout_s";
+        let extra = "unsupported tmux arguments: isolated, paneId";
         for (args, needle) in [
-            (obj! { "slot" => 0 }, "tmux slot must be an integer in 1..4"),
-            (
-                obj! { "slot" => true },
-                "tmux slot must be an integer in 1..4",
-            ),
-            (
-                obj! { "slot" => "all" },
-                "tmux slot must be an integer in 1..4",
-            ),
-            (
-                obj! { "paneId" => "%0", "isolated" => false },
-                "unsupported tmux arguments: isolated, paneId",
-            ),
-            (
-                obj! { "timeoutSeconds" => 21 },
-                "timeoutSeconds must be positive and <= [mcp.tmux].timeout_s",
-            ),
+            (obj! { "slot" => 0 }, slot),
+            (obj! { "slot" => true }, slot),
+            (obj! { "slot" => "all" }, slot),
+            (obj! { "paneId" => "%0", "isolated" => false }, extra),
+            (obj! { "timeoutSeconds" => 21 }, timeout),
         ] {
             let args = obj! { "command" => "true" }.with(&args);
             let refused = bridge.call("mios_tmux_execute_command", &args).unwrap();
-            assert_eq!(message(&refused), needle);
-            assert!(refused.is_true("isError"));
+            assert_eq!(message(&refused), needle, "{args:?}");
+            assert!(refused.is_true("isError"), "{args:?}");
         }
 
         // A slot in use refuses a workflow; another one is found, and its shell is reclaimed.
         let slots = || {
             let listed = bridge.call("mios_tmux_list_slots", &obj! {}).unwrap();
+            assert!(!listed.has("structuredContent"));
             let Json::List(rows) = Bridge::payload(&listed) else {
                 panic!("{listed:?}")
             };

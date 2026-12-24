@@ -429,7 +429,10 @@ pub fn check_assets(doc: &Value, family: &str, tree: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::winrm::{self, PowerShell, Reply},
+        super::{
+            testing::{assert_parses, at_mut, live, render, repo},
+            winrm::{self, PowerShell, Reply},
+        },
         *,
     };
     use std::{cell::RefCell, net::Ipv4Addr, net::TcpListener, rc::Rc, time::Duration};
@@ -509,6 +512,7 @@ mod tests {
         let user = "windows.xbox.start.capture.user";
         for (name, why) in [
             ("SVC", "'SVC' collides with a real account of the image"),
+            ("mios", "'mios' collides with a real account of the image"),
             (
                 "Administrator",
                 "'Administrator' collides with a real account of the image",
@@ -545,6 +549,89 @@ mod tests {
                 "Start policy item start.pins:ConfigureStartPins is not a SOFTWARE value"
             );
         }
+    }
+
+    #[test]
+    fn the_live_settings_give_the_capture_its_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (merged, doc) = live();
+        capture_job(
+            &doc,
+            Some("rs_prerelease"),
+            &dir.path().join("job"),
+            &repo(),
+        )
+        .unwrap();
+        let text = fs::read_to_string(dir.path().join("job/capture.json")).unwrap();
+        for role in ["desktop", "builtin_administrator"] {
+            let secret = doc["users"][role]["password"].text();
+            assert!(!secret.is_empty() && !text.contains(secret), "{role}");
+        }
+        let (job, start) = (Value::parse_json(&text).unwrap(), &doc["spec"]["start"]);
+        assert_eq!(job["family"].text(), "rs_prerelease");
+        assert_eq!(job["user"], start["capture"]["user"]);
+        let data = |name: &str| {
+            let mut rows = job["registry"].rows().iter();
+            rows.find(|row| row["name"].text() == name)
+                .map(|row| &row["data"])
+        };
+        let pins = Value::parse_json(data("ConfigureStartPins").unwrap().text()).unwrap();
+        assert_eq!(pins, dict! {"pinnedList" => &start["pins"]});
+        for folder in start["folders_universe"].rows() {
+            let on = data(&format!("{}{folder}", start["folder_policy_prefix"])).unwrap();
+            let want = start["folders"].rows().contains(folder);
+            assert_eq!(*on == Value::Int(1), want, "{folder}");
+        }
+
+        for (table, key) in [("start.capture", "settle_s"), ("gate", "negative_controls")] {
+            let mut merged = merged.clone();
+            let table = at_mut(&mut merged, &format!("windows.xbox.{table}"));
+            table.as_dict_mut().unwrap().remove(key).unwrap();
+            let error = render(&merged, None).unwrap_err().to_string();
+            assert!(error.contains(key), "{error}");
+        }
+    }
+
+    /// The script runs on Windows alone: here it must parse, refuse before it changes anything, and keep its secret.
+    #[test]
+    fn the_capture_script_refuses_first_and_keeps_its_secret() {
+        let path = repo().join(SCRIPT_DIR).join(SCRIPT);
+        let text = fs::read_to_string(&path).unwrap();
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what}"));
+        assert!(at("capture refused") < at("New-LocalUser"));
+        assert!(at("capture refused") < at("Remove-ItemProperty"));
+        for needed in [
+            "RandomNumberGenerator",
+            "$secret = $null",
+            "StartupToGamingHome",
+        ] {
+            at(needed);
+        }
+        for legacy in [
+            "'TaskbarAl' -Value 0",
+            "Start_ShowDownloads",
+            "LayoutModification.xml' -Value",
+            "ForceUnsigned",
+        ] {
+            assert!(!text.contains(legacy), "{legacy}");
+        }
+        // Windows refuses a longer account description.
+        let described = regex::Regex::new(r"-Description\s+'([^']*)'").unwrap();
+        for found in described.captures_iter(&text) {
+            assert!(found[1].chars().count() <= 48, "{}", &found[1]);
+        }
+        for line in text.lines().filter(|line| line.contains("$secret")) {
+            for leak in [
+                "Write-",
+                "ConvertTo-Json",
+                "$rec",
+                "Out-File",
+                "Add-Content",
+            ] {
+                assert!(!line.contains(leak), "{line}");
+            }
+        }
+        assert_parses(&path);
     }
 
     const DATA: &[u8] = b"blob\0\x01";
@@ -754,6 +841,17 @@ mod tests {
             let got = check("rs_pre").unwrap();
             assert!(got.starts_with(why), "{got}");
         }
+        fs::write(&path, &good).unwrap();
+        assert_eq!(
+            (fs::read(&blob).unwrap(), check("rs_pre")),
+            (DATA.to_vec(), None)
+        );
+        fs::write(&blob, [DATA, b"tamper"].concat()).unwrap();
+        let altered = "w/rs/start2.bin differs from its capture record";
+        assert!(check("rs_pre").unwrap().starts_with(altered));
+        fs::remove_file(&path).unwrap();
+        let gone = "w/rs/vp.json (family rs_pre) is not captured yet";
+        assert_eq!(check("rs_pre").unwrap(), gone);
     }
 
     /// Answers like virsh, the disk tools and the guest, and records what was asked.
@@ -763,6 +861,9 @@ mod tests {
         base: String,
         broken: bool,
         panics: bool,
+        stuck: bool,
+        /// The restarts before this session opened.
+        boot: usize,
     }
 
     impl Fake {
@@ -778,10 +879,12 @@ mod tests {
     impl PowerShell for Fake {
         fn run_ps(&self, script: &str) -> winrm::Result<Reply> {
             self.log.borrow_mut().push(script.to_owned());
-            assert!(!(self.panics && script.contains("-Phase collect")), "stop");
+            let collect = script.contains("-Phase collect");
+            assert!(!(self.panics && collect), "stop");
+            assert!(!collect || self.boot == 1, "collected from the old boot");
             let out = match script {
-                s if s.contains("LastBootUpTime") => format!("boot-{}", self.asked("shutdown.exe")),
-                s if s.contains("-Phase collect") && self.broken => {
+                s if s.contains("LastBootUpTime") => format!("boot-{}", self.boot),
+                _ if collect && self.broken => {
                     return Ok(Reply {
                         status_code: 1,
                         std_err: b"no layout".to_vec(),
@@ -820,7 +923,9 @@ mod tests {
             self.log.borrow_mut().push(argv.join(" "));
             (code, out.into())
         }
-        fn sleep(&self, _: Duration) {}
+        fn sleep(&self, _: Duration) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         fn mem_available_gib(&self) -> Worked<f64> {
             Ok(64.0)
         }
@@ -831,13 +936,23 @@ mod tests {
             Ok(())
         }
         fn session(&self, _: &WorkerConfig, _: Ipv4Addr) -> Worked<Box<dyn PowerShell>> {
-            Ok(Box::new(self.clone()))
+            let boot = if self.stuck {
+                0
+            } else {
+                self.asked("shutdown.exe")
+            };
+            Ok(Box::new(Fake {
+                boot,
+                ..self.clone()
+            }))
         }
     }
 
     #[test]
     fn the_worker_is_removed_whether_the_capture_works_or_not() {
-        for (broken, panics) in [(false, false), (true, false), (false, true)] {
+        for end in ["done", "broken", "panics", "stuck"] {
+            let [broken, panics, stuck] = ["broken", "panics", "stuck"].map(|bad| bad == end);
+            let limit = if stuck { 1 } else { 5 };
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().display();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -845,7 +960,7 @@ mod tests {
             let spec = format!(
                 r#"{{"spec": {{"vm": {{"name": "target", "worker": {{"name": "worker", "overlay_of": "base", "memory_gib": 8,
                 "gpu_passthrough": false, "vcpus": 6, "credential_source": "base-answer-file", "base_answer_file": "/none"}}}},
-                "build": {{"work_root": "{root}", "memory_headroom_gib": 6, "exchange_disk_gib": 9, "worker_boot_timeout_s": 5,
+                "build": {{"work_root": "{root}", "memory_headroom_gib": 6, "exchange_disk_gib": 9, "worker_boot_timeout_s": {limit},
                 "worker_build_timeout_s": 5, "worker_poll_s": 1, "extract_memsize_mib": 768}},
                 "probe": {{"winrm_port": {port}, "transport": "ntlm", "operation_timeout_s": 120, "read_timeout_s": 180}}}}}}"#
             );
@@ -863,6 +978,7 @@ mod tests {
                 base,
                 broken,
                 panics,
+                stuck,
                 ..Default::default()
             };
             let (job, dest) = (dir.path().join("job"), dir.path().join("copy"));
@@ -881,12 +997,15 @@ mod tests {
                 "capture: worker rebooted into the capture account's autologon",
                 "capture: collect 2 bytes of record",
             ];
-            if broken || panics {
-                lines.pop();
-            }
+            lines.truncate(match end {
+                "done" => 5,
+                "stuck" => 3,
+                _ => 4,
+            });
             match done {
+                Ok(Err(e)) if stuck => assert!(e.0.contains("did not come back"), "{e}"),
                 Ok(Err(e)) => assert_eq!(e.0, "worker command failed rc=1: no layout"),
-                Ok(Ok(out)) => assert!(!broken && out == dest.join("out")),
+                Ok(Ok(out)) => assert!(end == "done" && out == dest.join("out")),
                 Err(_) => {}
             }
             assert_eq!(*said.borrow(), lines);
@@ -897,6 +1016,7 @@ mod tests {
                 "--rw",
                 " define ",
                 "start worker",
+                "quiesced",
                 "-Phase prepare",
                 "shutdown.exe",
                 "-Phase collect",
@@ -905,7 +1025,10 @@ mod tests {
                 "undefine worker",
             ];
             let mut from = 0;
-            for step in steps {
+            for step in steps
+                .into_iter()
+                .filter(|s| !stuck || !s.contains("collect"))
+            {
                 from += asked[from..]
                     .find(step)
                     .unwrap_or_else(|| panic!("{step} is out of order in {asked}"));

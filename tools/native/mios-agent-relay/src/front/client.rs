@@ -843,11 +843,104 @@ done"#
     fn call(client: &Client, name: &str) -> Res<Json> {
         client.call_tool(name, &obj! {}, Some(LIMIT))
     }
+    /// Whether the process ends within the time a loaded machine may take to act on a kill.
     fn gone(pid: u32) -> bool {
-        !matches!(proc_stat(pid.into()), Ok((state, _, _)) if state != 'Z')
+        (0..100).any(|_| {
+            let alive = matches!(proc_stat(pid.into()), Ok((state, _, _)) if state != 'Z');
+            if alive {
+                thread::sleep(SECOND / 50);
+            }
+            !alive
+        })
     }
 
     #[test]
+    fn rows_and_structured_content_are_judged_like_the_sdk() {
+        let fits = |kind: &str, text: &str| {
+            fit(&strict_json(text).unwrap(), kind).map(|row| row.compact(false, false))
+        };
+        let refused: [(_, &[&str]); 4] = [
+            (
+                "tool",
+                &[
+                    r#"{"name":"t","inputSchema":{}}"#,
+                    r#"{"name":"t","inputSchema":{"type":"object","required":[1]}}"#,
+                    r#"{"name":"t","inputSchema":{"type":"object"},"description":5}"#,
+                    r#"{"name":"t","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":"maybe"}}"#,
+                ],
+            ),
+            ("page", &[r#"{"tools":[],"nextCursor":3}"#]),
+            (
+                "result",
+                &[
+                    r#"{"content":["x"]}"#,
+                    r#"{"content":[],"isError":null}"#,
+                    r#"{"content":[],"structuredContent":[1]}"#,
+                    r#"{"content":[{"type":"text"}]}"#,
+                    r#"{"content":[{"type":"weird","text":"x"}]}"#,
+                    r#"{"content":[{"type":"text","text":"","annotations":{"priority":7}}]}"#,
+                ],
+            ),
+            (
+                "hello",
+                &[r#"{"protocolVersion":"2025-11-25","capabilities":{}}"#],
+            ),
+        ];
+        for (kind, texts) in refused {
+            for text in texts {
+                assert_eq!(fits(kind, text), None, "{text}");
+            }
+        }
+        assert_eq!(
+            fits("result", r#"{"x":1,"content":[{"type":"resource","resource":{"uri":"u","blob":"","mimeType":null,"z":1}},{"type":"resource_link","uri":"a","name":"n","size":"15"}],"isError":"true","_meta":{"k":null}}"#).unwrap(),
+            r#"{"_meta":{"k":null},"content":[{"type":"resource","resource":{"uri":"u","blob":""}},{"name":"n","uri":"a","size":15,"type":"resource_link"}],"isError":true}"#
+        );
+
+        let judge = |schema: &str, value: &str| {
+            let (schema, value) = (strict_json(schema).unwrap(), strict_json(value).unwrap());
+            conform(&value, &schema, &schema, 0, &Cell::new(STEPS_MAX)).is_ok()
+        };
+        // A schema, a value that fits it and one that does not, two spaces apart.
+        for row in [
+            r#"{"enum":["a",1]}  1.0  true"#,
+            r#"{"const":{"a":1,"b":[2]}}  {"b":[2],"a":1.0}  {}"#,
+            r#"{"type":["string","null"]}  null  3"#,
+            r#"{"minimum":1,"exclusiveMaximum":5,"multipleOf":0.5}  1.5  5"#,
+            r#"{"minLength":2,"maxLength":3,"pattern":"^a"}  "aéé"  "é""#,
+            r#"{"items":{"type":"integer"},"uniqueItems":true}  [1,2]  [1,1.0]"#,
+            r#"{"prefixItems":[{"type":"string"}],"items":false}  ["a"]  ["a",1]"#,
+            r#"{"properties":{"a":{}},"patternProperties":{"^x":{"type":"integer"}},"additionalProperties":false}  {"a":1,"x1":2}  {"q":1}"#,
+            r#"{"anyOf":[{"type":"string"},{"required":["z"],"type":"object"}]}  {"z":1}  {}"#,
+            r#"{"oneOf":[{"type":"integer"},{"minimum":3}]}  1  5"#,
+            r#"{"allOf":[{"not":{"type":"string"}}]}  1  "s""#,
+            r#"{"if":{"type":"string"},"then":{"minLength":2},"else":{"minimum":3}}  4  "a""#,
+            r##"{"type":["object","null"],"properties":{"n":{"$ref":"#"}}}  {"n":{"n":null}}  {"n":{"n":4}}"##,
+        ] {
+            let [schema, good, bad] = row.split("  ").collect::<Vec<_>>()[..] else {
+                panic!("{row}")
+            };
+            assert!(judge(schema, good) && !judge(schema, bad), "{row}");
+        }
+        // A schema that only refers to itself ends too.
+        assert!(!judge(r##"{"anyOf":[{"$ref":"#"},{"$ref":"#"}]}"##, "1"));
+    }
+
+    #[test]
+    fn live_servers_are_spoken_to_and_ended_like_the_sdk() {
+        let scenarios: [fn(); 5] = [
+            requests_and_answers_match_the_sdk,
+            failed_calls_say_what_the_sdk_says,
+            a_connection_that_cannot_start_fails,
+            close_ends_a_quiet_server_and_kills_a_stubborn_tree,
+            a_server_that_stops_reading_outlasts_no_timeout_and_no_close,
+        ];
+        thread::scope(|scope| {
+            for scenario in scenarios {
+                scope.spawn(scenario);
+            }
+        });
+    }
+
     fn requests_and_answers_match_the_sdk() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
@@ -904,104 +997,121 @@ done"#
         );
     }
 
-    #[test]
     fn failed_calls_say_what_the_sdk_says() {
-        let client = connect(
-            r#"
+        let body = r#"
   *cancelled*) seen=$line ;;
+  *tools/list*) ok '{"tools":[{"name":"a","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}}]}' ;;
+  *'"name":"a"'*) args=${line#*\"arguments\":}; ok "{\"content\":[],\"structuredContent\":${args%\}\}}}" ;;
   *'"name":"err"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"bad\"}}" ;;
   *'"name":"broken"'*) ok '{"content":[{"type":"text","text":"\ud800"}]}' ;;
   *'"name":"nan"'*) ok '{"content":[{"id":7}],"structuredContent":{"a":NaN}}' ;;
   *'"name":"null"'*) say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[]},\"error\":null}" ;;
   *'"name":"empty"'*) ok '{}' ;;
   *'"name":"seen"'*) ok "{\"content\":[],\"structuredContent\":$seen}" ;;
-  *'"name":"exit"'*) exit 3 ;;"#,
-        );
-        let said = |name| call(&client, name).unwrap_err().to_string();
-        assert_eq!(said("err"), "bad");
-        assert_eq!(said("broken"), "Server response contains undecodable text");
-        assert_eq!(
-            said("empty"),
-            "the server's result for tool empty is not valid"
-        );
-        assert!(said("nan").starts_with("Server response cannot be read: "));
-        assert!(call(&client, "null").is_ok());
-        thread::scope(|scope| {
-            // A silent call holds up no other.
-            let silent = scope.spawn(|| client.call_tool("silent", &obj! {}, Some(SECOND * 2)));
-            assert_eq!(said("err"), "bad");
-            assert_eq!(
-                silent.join().unwrap(),
-                Err(Fail::Timeout("Request 'tools/call' timed out".into()))
-            );
-        });
-        let seen = call(&client, "seen").unwrap();
-        assert_eq!(
-            seen.at("structuredContent.params.reason")
-                .and_then(Json::as_str),
-            Some("timed out after 2s")
-        );
-        assert!(client.alive());
-        assert_eq!(said("exit"), "Connection closed");
-        assert_eq!(said("err"), "Connection closed");
-        assert!(!client.alive());
-    }
-
-    #[test]
-    fn a_cancelled_call_is_withdrawn() {
-        let client = connect(
-            r#"
-  *cancelled*) seen=$line ;;
-  *'"name":"seen"'*) ok "{\"content\":[],\"structuredContent\":$seen}" ;;"#,
-        );
-        let mark = AtomicBool::new(false);
-        let begun = Instant::now();
-        thread::scope(|scope| {
-            let silent =
-                scope.spawn(|| client.call_tool_until("silent", &obj! {}, Some(LIMIT), &mark));
-            thread::sleep(SECOND / 5);
+  *'"name":"endless"'*) head -c 70000000 /dev/zero | tr '\0' x; echo; ok '{"content":[]}' ;;
+  *'"name":"exit"'*) exit 3 ;;"#;
+        let client = connect(body);
+        // Nobody listed tool a, so its schema is looked up once it ran. A text that ends in ": " is a prefix.
+        for (name, args, want) in [
+            (
+                "a",
+                obj! { "n" => "x" },
+                "Invalid structured content returned by tool a: \"x\" is not of type 'integer'",
+            ),
+            (
+                "a",
+                obj! {},
+                "Invalid structured content returned by tool a: 'n' is a required property",
+            ),
+            ("a", obj! { "n" => 1.0 }, "ok"),
+            ("err", obj! {}, "bad"),
+            (
+                "broken",
+                obj! {},
+                "Server response contains undecodable text",
+            ),
+            (
+                "empty",
+                obj! {},
+                "the server's result for tool empty is not valid",
+            ),
+            ("nan", obj! {}, "Server response cannot be read: "),
+            ("null", obj! {}, "ok"),
+        ] {
+            let said = client.call_tool(name, &args, Some(LIMIT));
+            let said = said.map_or_else(|error| error.to_string(), |_| "ok".into());
+            let prefix = want.ends_with(": ") && said.starts_with(want);
+            assert!(said == want || prefix, "{name} {args:?}: {said}");
+        }
+        let timeout = Fail::Timeout("Request 'tools/call' timed out".into());
+        for (limit, cancel, failure, reason) in [
+            (SECOND * 2, false, timeout, "timed out after 2s"),
+            (
+                LIMIT,
+                true,
+                Fail::Blocked(CANCELLED.into()),
+                "caller cancelled",
+            ),
+        ] {
+            let mark = AtomicBool::new(false);
+            let until = |name, limit| client.call_tool_until(name, &obj! {}, Some(limit), &mark);
+            let begun = Instant::now();
+            thread::scope(|scope| {
+                // A silent call holds up no other.
+                let silent = scope.spawn(|| until("silent", limit));
+                assert_eq!(call(&client, "err"), fail("bad"), "{reason}");
+                thread::sleep(SECOND / 5);
+                mark.store(cancel, SeqCst);
+                assert_eq!(silent.join().unwrap(), Err(failure), "{reason}");
+            });
+            assert!(!cancel || begun.elapsed() < SECOND * 2, "{reason}");
+            let seen = call(&client, "seen").unwrap();
+            let told = seen.at("structuredContent.params.reason");
+            assert_eq!(told.and_then(Json::as_str), Some(reason));
+            // One that was cancelled before it began is never sent.
             mark.store(true, SeqCst);
-            assert_eq!(silent.join().unwrap(), blocked(CANCELLED));
-        });
-        assert!(begun.elapsed() < SECOND * 2);
-        let seen = call(&client, "seen").unwrap();
-        let reason = seen.at("structuredContent.params.reason");
-        assert_eq!(reason.and_then(Json::as_str), Some("caller cancelled"));
-        // One that was cancelled before it began is never sent.
-        let late = client.call_tool_until("exit", &obj! {}, Some(LIMIT), &mark);
-        assert_eq!(late, blocked(CANCELLED));
-        assert!(client.alive());
+            assert_eq!(until("exit", LIMIT), blocked(CANCELLED), "{reason}");
+            assert!(client.alive(), "{reason}");
+        }
+        for (client, last) in [(client, "exit"), (connect(body), "endless")] {
+            for name in [last, "err"] {
+                assert_eq!(
+                    call(&client, name),
+                    fail("Connection closed"),
+                    "{last}, {name}"
+                );
+            }
+            assert!(!client.alive(), "{last}");
+        }
     }
 
-    #[test]
     fn a_connection_that_cannot_start_fails() {
-        let error = Client::connect(Command::new("/nonexistent/server"), LIMIT).err();
-        assert!(error
-            .unwrap()
-            .to_string()
-            .starts_with("/nonexistent/server: "));
-        assert_eq!(
-            Client::connect(Command::new("true"), LIMIT)
-                .err()
-                .unwrap()
-                .to_string(),
-            "Connection closed"
-        );
-        let mut other = Command::new("bash");
-        other.args(["-c", r#"read -r _; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1999-01-01","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}'; cat"#]);
-        assert_eq!(
-            Client::connect(other, LIMIT).err().unwrap().to_string(),
-            "Unsupported protocol version from the server: 1999-01-01"
-        );
-        let mut silent = Command::new("bash");
-        silent.args(["-c", "cat >/dev/null"]);
-        assert_eq!(
-            Client::connect(silent, SECOND / 10).err(),
-            Some(Fail::Timeout("Request 'initialize' timed out".into()))
-        );
+        let old = r#"read -r _; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1999-01-01","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}'; cat"#;
+        let other = |text: &str| Fail::Other(text.into());
+        for (argv, limit, failure) in [
+            (
+                &["/nonexistent/server"][..],
+                LIMIT,
+                other("/nonexistent/server: No such file or directory (os error 2)"),
+            ),
+            (&["true"], LIMIT, other("Connection closed")),
+            (
+                &["bash", "-c", old],
+                LIMIT,
+                other("Unsupported protocol version from the server: 1999-01-01"),
+            ),
+            (
+                &["bash", "-c", "cat >/dev/null"],
+                SECOND / 10,
+                Fail::Timeout("Request 'initialize' timed out".into()),
+            ),
+        ] {
+            let mut cmd = Command::new(argv[0]);
+            cmd.args(&argv[1..]);
+            assert_eq!(Client::connect(cmd, limit).err(), Some(failure), "{argv:?}");
+        }
     }
 
-    #[test]
     fn close_ends_a_quiet_server_and_kills_a_stubborn_tree() {
         let quiet = connect("x) ;;");
         let pid = lock(&quiet.child).id();
@@ -1029,167 +1139,27 @@ done"#
         assert!(gone(pid) && gone(below));
     }
 
-    #[test]
-    fn a_server_that_stops_reading_cannot_hold_close() {
-        let client = connect("*notifications/initialized*) exec sleep 60 ;;");
-        let pid = lock(&client.child).id();
-        let big = obj! { "text" => "x".repeat(1 << 20) };
-        thread::scope(|scope| {
-            let stuck = scope.spawn(|| client.call_tool("a", &big, None).unwrap_err());
-            thread::sleep(SECOND / 5);
-            client.close();
-            assert_eq!(stuck.join().unwrap().to_string(), "Connection closed");
-        });
-        assert!(gone(pid));
-    }
-
-    #[test]
-    fn a_server_that_stops_reading_cannot_outlast_a_timeout() {
-        let client = connect("*notifications/initialized*) exec sleep 60 ;;");
-        let big = obj! { "text" => "x".repeat(1 << 20) };
-        let start = Instant::now();
-        // More calls than the queue holds.
-        for _ in 0..QUEUE_MAX + 2 {
-            assert_eq!(
-                client.call_tool("a", &big, Some(SECOND / 20)),
-                Err(Fail::Timeout("Request 'tools/call' timed out".into()))
-            );
+    fn a_server_that_stops_reading_outlasts_no_timeout_and_no_close() {
+        // The second row makes more calls than the queue holds.
+        for calls in [0, QUEUE_MAX + 2] {
+            let client = connect("*notifications/initialized*) exec sleep 60 ;;");
+            let pid = lock(&client.child).id();
+            let big = obj! { "text" => "x".repeat(1 << 20) };
+            let start = Instant::now();
+            for _ in 0..calls {
+                assert_eq!(
+                    client.call_tool("a", &big, Some(SECOND / 20)),
+                    Err(Fail::Timeout("Request 'tools/call' timed out".into()))
+                );
+            }
+            assert!(start.elapsed() < SECOND * 10);
+            thread::scope(|scope| {
+                let stuck = scope.spawn(|| client.call_tool("a", &big, None));
+                thread::sleep(SECOND / 5);
+                client.close();
+                assert_eq!(stuck.join().unwrap(), fail("Connection closed"), "{calls}");
+            });
+            assert!(gone(pid), "{calls}");
         }
-        assert!(start.elapsed() < SECOND * 10);
-    }
-
-    #[test]
-    fn invalid_rows_and_results_are_refused_and_unknown_members_dropped() {
-        let fits = |kind: &str, text: &str| {
-            fit(&strict_json(text).unwrap(), kind).map(|row| row.compact(false, false))
-        };
-        for (kind, text) in [
-            ("tool", r#"{"name":"t","inputSchema":{}}"#),
-            (
-                "tool",
-                r#"{"name":"t","inputSchema":{"type":"object","required":[1]}}"#,
-            ),
-            (
-                "tool",
-                r#"{"name":"t","inputSchema":{"type":"object"},"description":5}"#,
-            ),
-            (
-                "tool",
-                r#"{"name":"t","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":"maybe"}}"#,
-            ),
-            ("page", r#"{"tools":[],"nextCursor":3}"#),
-            ("result", r#"{"content":["x"]}"#),
-            ("result", r#"{"content":[],"isError":null}"#),
-            ("result", r#"{"content":[],"structuredContent":[1]}"#),
-            ("result", r#"{"content":[{"type":"text"}]}"#),
-            ("result", r#"{"content":[{"type":"weird","text":"x"}]}"#),
-            (
-                "result",
-                r#"{"content":[{"type":"text","text":"","annotations":{"priority":7}}]}"#,
-            ),
-            (
-                "hello",
-                r#"{"protocolVersion":"2025-11-25","capabilities":{}}"#,
-            ),
-        ] {
-            assert_eq!(fits(kind, text), None, "{text}");
-        }
-        assert_eq!(
-            fits("result", r#"{"x":1,"content":[{"type":"resource","resource":{"uri":"u","blob":"","mimeType":null,"z":1}},{"type":"resource_link","uri":"a","name":"n","size":"15"}],"isError":"true","_meta":{"k":null}}"#).unwrap(),
-            r#"{"_meta":{"k":null},"content":[{"type":"resource","resource":{"uri":"u","blob":""}},{"name":"n","uri":"a","size":15,"type":"resource_link"}],"isError":true}"#
-        );
-    }
-
-    #[test]
-    fn structured_content_is_held_to_the_output_schema() {
-        let client = connect(
-            r#"
-  *tools/list*) ok '{"tools":[{"name":"a","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}}]}' ;;
-  *tools/call*) args=${line#*\"arguments\":}; ok "{\"content\":[],\"structuredContent\":${args%\}\}}}" ;;"#,
-        );
-        // Nobody listed the tool, so its schema is looked up once it ran.
-        let said = |args: Json| {
-            client
-                .call_tool("a", &args, Some(LIMIT))
-                .map_err(|e| e.to_string())
-        };
-        assert_eq!(
-            said(obj! { "n" => "x" }).unwrap_err(),
-            "Invalid structured content returned by tool a: \"x\" is not of type 'integer'"
-        );
-        assert!(said(obj! {})
-            .unwrap_err()
-            .ends_with("a: 'n' is a required property"));
-        assert!(said(obj! { "n" => 1.0 }).is_ok());
-    }
-
-    #[test]
-    fn output_schemas_judge_like_json_schema() {
-        let judge = |schema: &str, value: &str| {
-            let (schema, value) = (strict_json(schema).unwrap(), strict_json(value).unwrap());
-            conform(&value, &schema, &schema, 0, &Cell::new(STEPS_MAX)).is_ok()
-        };
-        for (schema, good, bad) in [
-            (r#"{"enum":["a",1]}"#, "1.0", "true"),
-            (r#"{"const":{"a":1,"b":[2]}}"#, r#"{"b":[2],"a":1.0}"#, "{}"),
-            (r#"{"type":["string","null"]}"#, "null", "3"),
-            (
-                r#"{"minimum":1,"exclusiveMaximum":5,"multipleOf":0.5}"#,
-                "1.5",
-                "5",
-            ),
-            (
-                r#"{"minLength":2,"maxLength":3,"pattern":"^a"}"#,
-                r#""aéé""#,
-                r#""é""#,
-            ),
-            (
-                r#"{"items":{"type":"integer"},"uniqueItems":true}"#,
-                "[1,2]",
-                "[1,1.0]",
-            ),
-            (
-                r#"{"prefixItems":[{"type":"string"}],"items":false}"#,
-                r#"["a"]"#,
-                r#"["a",1]"#,
-            ),
-            (
-                r#"{"properties":{"a":{}},"patternProperties":{"^x":{"type":"integer"}},"additionalProperties":false}"#,
-                r#"{"a":1,"x1":2}"#,
-                r#"{"q":1}"#,
-            ),
-            (
-                r#"{"anyOf":[{"type":"string"},{"required":["z"],"type":"object"}]}"#,
-                r#"{"z":1}"#,
-                "{}",
-            ),
-            (r#"{"oneOf":[{"type":"integer"},{"minimum":3}]}"#, "1", "5"),
-            (r#"{"allOf":[{"not":{"type":"string"}}]}"#, "1", r#""s""#),
-            (
-                r#"{"if":{"type":"string"},"then":{"minLength":2},"else":{"minimum":3}}"#,
-                "4",
-                r#""a""#,
-            ),
-            (
-                r##"{"type":["object","null"],"properties":{"n":{"$ref":"#"}}}"##,
-                r#"{"n":{"n":null}}"#,
-                r#"{"n":{"n":4}}"#,
-            ),
-        ] {
-            assert!(judge(schema, good) && !judge(schema, bad), "{schema}");
-        }
-        // A schema that only refers to itself ends too.
-        assert!(!judge(r##"{"anyOf":[{"$ref":"#"},{"$ref":"#"}]}"##, "1"));
-    }
-
-    #[test]
-    fn an_endless_line_ends_the_connection() {
-        let client = connect(
-            r#"*tools/call*) head -c 70000000 /dev/zero | tr '\0' x; echo; ok '{"content":[]}' ;;"#,
-        );
-        assert_eq!(
-            call(&client, "a").unwrap_err().to_string(),
-            "Connection closed"
-        );
     }
 }

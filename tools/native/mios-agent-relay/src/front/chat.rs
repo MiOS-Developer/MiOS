@@ -1343,15 +1343,150 @@ mod tests {
         let said = chat_streaming(gateway, &request, msgs, dir, stop, &mut out, &mut err);
         (said, text(&out), text(&err))
     }
-    fn failure(replies: Vec<String>) -> String {
-        let (gateway, seen) = serve(replies);
-        let (said, ..) = chat(&gateway, Path::new("/nowhere"), &AtomicBool::new(false));
-        seen.join().unwrap();
-        said.unwrap_err().to_string()
+    fn tool(dir: &Path, name: &str, script: &str) {
+        let tool = dir.join(name);
+        fs::write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
-    fn thinking_of_many_models_prints_in_whole_blocks() {
+    fn settings_sessions_and_thinking_read_and_print_as_documented() {
+        for (port, urls) in [
+            (Some(Some(80)), &["http://[::1]:80/v1"][..]),
+            (Some(None), &["HTTPS://h/v1"]),
+            (
+                None,
+                &[
+                    "ftp://h",
+                    "http:///v1",
+                    "http://h:0/",
+                    "http://h:99999",
+                    "http://h:x",
+                    "http://u@h/",
+                    "http://h/?k=1",
+                    "http://h#x",
+                    "http://[::1/v1",
+                    "http://a b/",
+                    "h/v1",
+                ],
+            ),
+        ] {
+            for url in urls {
+                assert_eq!(endpoint_port(url), port, "{url}");
+            }
+        }
+        assert_eq!(
+            key_in("# x\nOTHER=1\nMIOS_AI_KEY = \"a b\" # c\nOPENAI_API_KEY=z\n"),
+            Some("a b".into())
+        );
+        let config = |ai: Json| AiConfig {
+            ai,
+            location: String::new(),
+            exports: [("MIOS_X".to_string(), "9".to_string())].into(),
+        };
+        let cli = |key: &str, value: &Json| config(obj! { "cli" => obj! { key => value.clone() } });
+        for (value, want) in [
+            (Json::Str("${MIOS_X}".into()), Some(9)),
+            (Json::Int(1 << 40), Some(u32::MAX)),
+            (Json::Str("9".repeat(30)), Some(u32::MAX)),
+            (Json::Int(-1), None),
+            (Json::Float(1.0), None),
+            (Json::Bool(true), None),
+            (Json::Null, None),
+            (Json::Str("²".into()), None),
+        ] {
+            let got = cli("max_retries", &value).retries().ok();
+            assert_eq!(got, want, "max_retries {value:?}");
+        }
+        for (value, want) in [
+            (Json::Float(2.5), Some(Duration::from_millis(2500))),
+            (Json::Float(12.5), Some(Duration::from_millis(12500))),
+            (Json::Str("3.5".into()), Some(Duration::from_millis(3500))),
+            (Json::Str("0.25".into()), Some(Duration::from_millis(250))),
+            (Json::Int(0), None),
+            (Json::Float(f64::NAN), None),
+            (Json::Str("inf".into()), None),
+            (Json::Bool(true), None),
+        ] {
+            for key in ["timeout_s", "connect_timeout_s"] {
+                let got = cli(key, &value).seconds(key).ok();
+                assert_eq!(got, want, "{key} {value:?}");
+            }
+        }
+        let unset = config(Json::Null).retries().unwrap_err().to_string();
+        assert!(unset.starts_with("ai.cli must"), "{unset}");
+        let secret = config(Json::Null).expanded("MIOS_AI_KEY", Some("s3cret${MIOS_NONE}"));
+        assert!(!secret.unwrap_err().to_string().contains("s3cret"));
+
+        let long = "{\"id\": 18446744073709551615}";
+        for (wrote, want) in [
+            (long, long),
+            ("{\"é\":1e2}", "{\"\\u00e9\": 100.0}"),
+            ("", "{}"),
+            ("{x", "{\"_raw\": \"{x\"}"),
+        ] {
+            assert_eq!(tool_input(wrote), want, "{wrote}");
+        }
+        for (set, want) in [
+            (&["HTTP_PROXY"][..], Some("HTTP_PROXY")),
+            (&["HTTP_PROXY", "http_proxy"], None),
+        ] {
+            let got = capital_proxy(|name: &str| set.contains(&name).then(|| name.to_owned()));
+            assert_eq!(got.as_deref(), want, "{set:?}");
+        }
+        // Rust starts every program with SIGPIPE ignored.
+        assert!(ignored(libc::SIGPIPE) && !ignored(libc::SIGWINCH));
+
+        let exports = [
+            ("MIOS_URLS_SEARXNG", "http://127.0.0.1:8811"),
+            ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
+            ("MIOS_PORTS_CRAWL4AI", "3003"),
+        ];
+        let exports = exports
+            .map(|(name, value)| (name.into(), value.into()))
+            .into();
+        assert_eq!(
+            hermes_urls(&exports),
+            ["http://127.0.0.1:8811", "", "http://127.0.0.1:3003"]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["vendor", "broken", "user"].map(|name| dir.path().join(name));
+        fs::write(&paths[0], "[ai]\nmodel = 'a'\nendpoint = 'b'\n").unwrap();
+        fs::write(&paths[1], "[ai\n").unwrap();
+        fs::write(&paths[2], "[ai]\nmodel = 'c'\n").unwrap();
+        let merged = usable_layers(paths.into()).unwrap();
+        assert_eq!(merged["ai"]["model"].as_str(), Some("c"));
+        assert_eq!(merged["ai"]["endpoint"].as_str(), Some("b"));
+
+        let path = dir.path().join("s.json");
+        let mut first = load_from(&path, 1800);
+        assert!(matches("mios-cli-[0-9a-f]{16}", first.s("id")));
+        let rows: Vec<Json> = (0..30)
+            .map(|n| obj! { "role" => "user", "content" => n })
+            .collect();
+        first.put("history", rows);
+        save_to(&path, first.clone());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!path.with_extension("tmp").exists());
+        let mut again = load_from(&path, 1800);
+        assert_eq!(
+            (again.s("id"), again.list("history").len()),
+            (first.s("id"), 24)
+        );
+        assert_eq!(again.list("history")[0].int("content"), Some(6));
+        let ttl = whole(Some(" -1 ".into()), 1800);
+        assert_ne!(load_from(&path, ttl).s("id"), first.s("id"));
+        again.put("updated", now() - 1e6);
+        fs::write(&path, again.dumps(false, true)).unwrap();
+        let rolled = load_from(&path, 1800);
+        assert!(rolled.s("id") != first.s("id") && rolled.list("history").is_empty());
+        fs::write(&path, "[1]").unwrap();
+        assert!(load_from(&path, 1800).has("last_app"));
+
         let who = |id: &str, kind: &str| {
             obj! { "id" => id, "kind" => kind, "processor" => "CPU", "machine" => id,
             "agent" => format!("node:{id}-cpu") }
@@ -1384,11 +1519,9 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_runs_and_its_result_goes_back() {
+    fn a_live_gateway_answers_runs_tools_fails_and_sees_a_hang_up() {
         let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("look");
-        fs::write(&tool, "#!/bin/sh\ncat; echo done\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        tool(dir.path(), "look", "cat; echo done");
         let call = |id: Option<&str>, args: &str| {
             let mut call = obj! { "index" => 0, "function" => obj! { "arguments" => args } };
             if let Some(id) = id {
@@ -1413,91 +1546,75 @@ mod tests {
             r#"[{"role": "user", "content": "q \"\\\n"}, {"tool_calls": [{"id": "c1", "type": "function", "function": {"name": "look", "arguments": "{\"a\":\"é\"}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "{\"a\": \"\\u00e9\"}done\n"}]"#
         );
         assert!(seen[0].is_true("stream") && seen[0].s("user") == "u");
-    }
 
-    #[test]
-    fn a_tool_that_fails_or_is_not_there_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("bad");
-        fs::write(&tool, "#!/bin/sh\necho o; echo e >&2; exit 3\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        let run = |name: &str| dispatch_tool(dir.path(), name, "{}").unwrap();
-        assert_eq!(
-            run("bad"),
-            r#"{"error": "tool 'bad' exited 3", "stderr": "e", "stdout": "o"}"#
-        );
-        for name in ["none", "../bad", "/bin/sh"] {
-            assert!(run(name).contains("not implemented at"), "{name}");
+        tool(dir.path(), "bad", "echo o; echo e >&2; exit 3");
+        let absent = "not implemented at";
+        for (name, want) in [
+            (
+                "bad",
+                r#"{"error": "tool 'bad' exited 3", "stderr": "e", "stdout": "o"}"#,
+            ),
+            ("none", absent),
+            ("../bad", absent),
+            ("/bin/sh", absent),
+        ] {
+            let got = dispatch_tool(dir.path(), name, "{}").unwrap();
+            let fits = got == want || (want == absent && got.contains(absent));
+            assert!(fits, "{name}: {got}");
         }
-    }
 
-    #[test]
-    fn a_tool_reads_the_numbers_the_model_wrote() {
-        let long = "{\"id\": 18446744073709551615}";
-        assert_eq!(tool_input(long), long);
-        assert_eq!(tool_input("{\"é\":1e2}"), "{\"\\u00e9\": 100.0}");
-        assert_eq!(tool_input(""), "{}");
-        assert_eq!(tool_input("{x"), "{\"_raw\": \"{x\"}");
-    }
-
-    #[test]
-    fn an_answer_that_did_not_end_well_is_an_error() {
+        let nowhere = Path::new("/nowhere");
+        let yes = || ok(says("Yes.") + &ends("stop"));
         let whole = "RuntimeError: Gateway stream ended without a completed assistant answer (finish_reason=";
-        let done = "data: [DONE]\n\n";
-        assert_eq!(
-            failure(vec![ok(says("par") + done)]),
-            format!("{whole}None)")
-        );
-        assert_eq!(
-            failure(vec![ok(says(" ") + &ends("stop"))]),
-            format!("{whole}'stop')")
-        );
-        assert!(failure(vec![ok(says("par") + &ends("length"))]).starts_with("LengthFinish"));
-        let broke = "data: {\"error\": {\"message\": \"it broke\"}}\n\n";
-        assert_eq!(failure(vec![ok(broke.into())]), "APIError: it broke");
-        assert_eq!(
-            failure(vec![ok(broke.replace("it broke", ""))]),
-            "APIError: An error occurred during streaming"
-        );
-        assert_eq!(
-            failure(vec!["HTTP/1.1 200 OK\r\ncontent-type: text".into()]),
-            "APIConnectionError: Connection error."
-        );
+        let (none, stop) = (format!("{whole}None)"), format!("{whole}'stop')"));
+        let broke = |why| format!("data: {{\"error\": {{\"message\": \"{why}\"}}}}\n\n");
         let begun = |rest| format!("HTTP/1.1 200 OK\r\n{rest}\r\n\r\n{}", says("Part"));
-        assert_eq!(
-            failure(vec![begun("content-length: 9999")]),
-            "ReadTimeout: timed out"
-        );
-        assert!(failure(vec![begun("content-length: 900")]).starts_with("RemoteProtocolError: "));
-        assert_eq!(
-            failure(vec![page("503 No", "{\"error\": 1}")]),
-            "InternalServerError: Error code: 503 - {\"error\": 1}"
-        );
-        assert_eq!(failure(vec![page("400 No", "why")]), "BadRequestError: why");
-        assert_eq!(
-            failure(vec![String::new()]),
-            "APIConnectionError: Connection error."
-        );
-    }
-
-    #[test]
-    fn only_a_request_without_an_answer_is_asked_again() {
         let busy = "HTTP/1.1 503 No\r\nretry-after-ms: 5\r\ncontent-length: 0\r\n\r\n";
-        let (mut gateway, seen) = serve(vec![busy.into(), ok(says("Yes.") + &ends("stop"))]);
-        gateway.retries = 1;
-        let (said, ..) = chat(&gateway, Path::new("/nowhere"), &AtomicBool::new(false));
-        assert_eq!((said, seen.join().unwrap().len()), (Ok("Yes.".into()), 2));
+        let lost = "APIConnectionError: Connection error.";
+        // A `*` ends what the text only has to start with; each reply after the first is a retry.
+        for (replies, want) in [
+            (vec![ok(says("par") + "data: [DONE]\n\n")], none.as_str()),
+            (vec![ok(says(" ") + &ends("stop"))], &stop),
+            (vec![ok(says("par") + &ends("length"))], "LengthFinish*"),
+            (vec![ok(broke("it broke"))], "APIError: it broke"),
+            (
+                vec![ok(broke(""))],
+                "APIError: An error occurred during streaming",
+            ),
+            (vec!["HTTP/1.1 200 OK\r\ncontent-type: text".into()], lost),
+            (
+                vec![begun("content-length: 9999")],
+                "ReadTimeout: timed out",
+            ),
+            (vec![begun("content-length: 900")], "RemoteProtocolError: *"),
+            (
+                vec![page("503 No", "{\"error\": 1}")],
+                "InternalServerError: Error code: 503 - {\"error\": 1}",
+            ),
+            (vec![page("400 No", "why")], "BadRequestError: why"),
+            (vec![String::new()], lost),
+            (vec![busy.into(), yes()], "said Yes."),
+        ] {
+            let (row, asked) = (format!("{replies:?}"), replies.len());
+            let (mut gateway, seen) = serve(replies);
+            gateway.retries = asked as u32 - 1;
+            let (said, ..) = chat(&gateway, nowhere, &AtomicBool::new(false));
+            assert_eq!(seen.join().unwrap().len(), asked, "{row}");
+            let got = said.map_or_else(|e| e.to_string(), |said| format!("said {said}"));
+            let fits = match want.strip_suffix('*') {
+                Some(start) => got.starts_with(start),
+                None => got == want,
+            };
+            assert!(fits, "{row}: {got}");
+        }
 
-        let (gateway, seen) = serve(vec![ok(says("Yes.") + &ends("stop"))]);
-        let (said, out, _) = chat(&gateway, Path::new("/nowhere"), &AtomicBool::new(true));
+        let (gateway, _seen) = serve(vec![yes()]);
+        let (said, out, _) = chat(&gateway, nowhere, &AtomicBool::new(true));
         assert!(said.is_err() && out.is_empty());
         // The stopped client may never have connected.
         let _ = std::net::TcpStream::connect(("127.0.0.1", gateway.port.unwrap()));
-        drop(seen);
-    }
 
-    #[test]
-    fn a_request_longer_than_a_line_of_curls_settings_arrives_whole() {
+        // Longer than one line of curl's settings may be.
         let body = obj! { "a" => format!("{}é\\\"", "@x".repeat(LINE_MAX)), "b" => "@@" };
         let long = body.compact(false, true);
         assert!(pieces(&long).len() > 5 && pieces("@").concat() == "\\u0040");
@@ -1506,10 +1623,7 @@ mod tests {
         gateway.timeout = Duration::from_secs(20);
         assert!(gateway.ask(&long, &AtomicBool::new(false)).is_ok());
         assert!(seen.join().unwrap() == [body]);
-    }
 
-    #[test]
-    fn the_gateway_sees_a_program_that_was_killed_hang_up() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let (mut gateway, _) = serve(vec![]);
         gateway.endpoint = format!("http://{}", server.local_addr().unwrap());
@@ -1525,147 +1639,5 @@ mod tests {
         asker.join().unwrap();
         link.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         link.read_to_end(&mut vec![]).unwrap();
-    }
-
-    #[test]
-    fn a_layer_nobody_can_use_is_left_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = ["vendor", "broken", "user"].map(|name| dir.path().join(name));
-        fs::write(&paths[0], "[ai]\nmodel = 'a'\nendpoint = 'b'\n").unwrap();
-        fs::write(&paths[1], "[ai\n").unwrap();
-        fs::write(&paths[2], "[ai]\nmodel = 'c'\n").unwrap();
-        let merged = usable_layers(paths.into()).unwrap();
-        assert_eq!(merged["ai"]["model"].as_str(), Some("c"));
-        assert_eq!(merged["ai"]["endpoint"].as_str(), Some("b"));
-    }
-
-    #[test]
-    fn a_proxy_in_capitals_counts_unless_the_small_one_is_set() {
-        let given = |names: &'static [&str]| {
-            move |name: &str| names.contains(&name).then(|| name.to_owned())
-        };
-        let capital = Some("HTTP_PROXY".to_owned());
-        assert_eq!(capital_proxy(given(&["HTTP_PROXY"])), capital);
-        assert_eq!(capital_proxy(given(&["HTTP_PROXY", "http_proxy"])), None);
-    }
-
-    #[test]
-    fn a_background_job_keeps_ignoring_the_terminal() {
-        // Rust starts every program with SIGPIPE ignored.
-        assert!(ignored(libc::SIGPIPE) && !ignored(libc::SIGWINCH));
-    }
-
-    #[test]
-    fn a_session_is_private_bounded_and_rolls_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        let mut first = load_from(&path, 1800);
-        assert!(matches("mios-cli-[0-9a-f]{16}", first.s("id")));
-        let rows: Vec<Json> = (0..30)
-            .map(|n| obj! { "role" => "user", "content" => n })
-            .collect();
-        first.put("history", rows);
-        save_to(&path, first.clone());
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert!(!path.with_extension("tmp").exists());
-        let mut again = load_from(&path, 1800);
-        assert_eq!(
-            (again.s("id"), again.list("history").len()),
-            (first.s("id"), 24)
-        );
-        assert_eq!(again.list("history")[0].int("content"), Some(6));
-        let ttl = whole(Some(" -1 ".into()), 1800);
-        assert_ne!(load_from(&path, ttl).s("id"), first.s("id"));
-        again.put("updated", now() - 1e6);
-        fs::write(&path, again.dumps(false, true)).unwrap();
-        let rolled = load_from(&path, 1800);
-        assert!(rolled.s("id") != first.s("id") && rolled.list("history").is_empty());
-        fs::write(&path, "[1]").unwrap();
-        assert!(load_from(&path, 1800).has("last_app"));
-    }
-
-    #[test]
-    fn settings_are_checked_before_anything_is_sent() {
-        assert_eq!(endpoint_port("http://[::1]:80/v1"), Some(Some(80)));
-        assert_eq!(endpoint_port("HTTPS://h/v1"), Some(None));
-        for bad in [
-            "ftp://h",
-            "http:///v1",
-            "http://h:0/",
-            "http://h:99999",
-            "http://h:x",
-            "http://u@h/",
-            "http://h/?k=1",
-            "http://h#x",
-            "http://[::1/v1",
-            "http://a b/",
-            "h/v1",
-        ] {
-            assert_eq!(endpoint_port(bad), None, "{bad}");
-        }
-        assert_eq!(
-            key_in("# x\nOTHER=1\nMIOS_AI_KEY = \"a b\" # c\nOPENAI_API_KEY=z\n"),
-            Some("a b".into())
-        );
-        let config = |ai: Json| AiConfig {
-            ai,
-            location: String::new(),
-            exports: [("MIOS_X".to_string(), "9".to_string())].into(),
-        };
-        let cli = |key: &str, value: Json| config(obj! { "cli" => obj! { key => value } });
-        assert_eq!(
-            cli("max_retries", Json::Str("${MIOS_X}".into())).retries(),
-            Ok(9)
-        );
-        for many in [Json::Int(1 << 40), Json::Str("9".repeat(30))] {
-            assert_eq!(cli("max_retries", many).retries(), Ok(u32::MAX));
-        }
-        for bad in [
-            Json::Int(-1),
-            Json::Float(1.0),
-            Json::Bool(true),
-            Json::Null,
-            Json::Str("²".into()),
-        ] {
-            assert!(cli("max_retries", bad).retries().is_err());
-        }
-        assert_eq!(
-            cli("timeout_s", Json::Float(2.5)).seconds("timeout_s"),
-            Ok(Duration::from_millis(2500))
-        );
-        for bad in [
-            Json::Int(0),
-            Json::Float(f64::NAN),
-            Json::Str("inf".into()),
-            Json::Bool(true),
-        ] {
-            assert!(cli("timeout_s", bad).seconds("timeout_s").is_err());
-        }
-        assert!(config(Json::Null)
-            .retries()
-            .unwrap_err()
-            .to_string()
-            .starts_with("ai.cli must"));
-        let secret = config(Json::Null).expanded("MIOS_AI_KEY", Some("s3cret${MIOS_NONE}"));
-        assert!(!secret.unwrap_err().to_string().contains("s3cret"));
-    }
-
-    #[test]
-    fn web_tool_urls_come_from_the_ports() {
-        let exports = [
-            ("MIOS_URLS_SEARXNG", "http://127.0.0.1:8811"),
-            ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
-            ("MIOS_PORTS_CRAWL4AI", "3003"),
-        ];
-        let exports = exports
-            .map(|(name, value)| (name.into(), value.into()))
-            .into();
-        assert_eq!(
-            hermes_urls(&exports),
-            ["http://127.0.0.1:8811", "", "http://127.0.0.1:3003"]
-        );
     }
 }

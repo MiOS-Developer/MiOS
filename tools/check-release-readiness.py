@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import uuid
 
 
 GIB = 1024 ** 3
@@ -59,7 +60,47 @@ def release_revision(root):
     return head
 
 
-def check_headroom(root, backing_store):
+def checked_remote_mount(root, mount, expected_uuid, writable_stores):
+    """An opted-in remote builder must never fall back to the guest root disk."""
+    if mount is None and expected_uuid is None:
+        return
+    if mount is None or expected_uuid is None:
+        raise Refused("remote build storage requires both mount path and filesystem UUID")
+    if not mount.is_absolute() or not mount.is_dir() or mount.resolve(strict=True) != mount:
+        raise Refused("remote build mount must be an existing canonical absolute directory")
+    try:
+        expected = str(uuid.UUID(expected_uuid))
+    except (ValueError, AttributeError, TypeError):
+        raise Refused("remote build filesystem UUID is invalid") from None
+
+    def verify(path, selector):
+        try:
+            data = json.loads(command(root, "findmnt", "--json", selector, str(path),
+                                      "--output", "TARGET,FSTYPE,UUID,OPTIONS"))
+            rows = data.get("filesystems", [])
+        except (Refused, ValueError, AttributeError):
+            raise Refused(f"remote build mount is not verifiable: {path}") from None
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise Refused(f"remote build mount is not unambiguously mounted: {path}")
+        row = rows[0]
+        if (row.get("target") != str(mount) or row.get("fstype") not in {"ext4", "xfs"}
+                or str(row.get("uuid", "")).lower() != expected
+                or "rw" not in str(row.get("options", "")).split(",")):
+            raise Refused(f"remote build storage has wrong mount, filesystem UUID or access: {path}")
+
+    # --mountpoint requires the named mount itself; --target alone could return
+    # the guest root after a disconnected mount silently exposes the directory.
+    verify(mount, "--mountpoint")
+    for label, path in writable_stores.items():
+        if not path.is_absolute() or not path.is_dir():
+            raise Refused(f"{label} is not an accessible absolute directory")
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(mount):
+            raise Refused(f"{label} is outside the configured remote build mount")
+        verify(resolved, "--target")
+
+
+def check_headroom(root, backing_store, remote_mount=None, remote_uuid=None):
     cfg = tomllib.loads((root / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
     floor = cfg["preflight"]["build"]["min_disk_free_gb"]
     if type(floor) is not int or floor < 1:
@@ -82,9 +123,12 @@ def check_headroom(root, backing_store):
     # Store.imageStore reports image counts. Writable image-store paths are in
     # graphOptions; additionalImageStores are read-only and not build destinations.
     graph_options = store.get("graphOptions") or {}
+    writable_stores = {"Podman graph root": Path(graph)}
     for option in ("imagestore", "overlay.imagestore"):
         if graph_options.get(option):
-            disks[f"Podman {option}"] = Path(graph_options[option])
+            label = f"Podman {option}"
+            disks[label] = writable_stores[label] = Path(graph_options[option])
+    checked_remote_mount(root, remote_mount, remote_uuid, writable_stores)
     if backing_store is not None:
         disks["backing host volume"] = backing_store
     for label, disk in disks.items():
@@ -137,6 +181,13 @@ def main():
     backing_default = os.environ.get("MIOS_RELEASE_BACKING_STORE")
     parser.add_argument("--backing-store", type=Path, default=Path(backing_default) if backing_default else None,
                         help="Windows volume directory holding the WSL build VHDX (or MIOS_RELEASE_BACKING_STORE)")
+    remote_default = os.environ.get("MIOS_RELEASE_REMOTE_BUILD_MOUNT")
+    parser.add_argument("--remote-build-mount", type=Path,
+                        default=Path(remote_default) if remote_default else None,
+                        help="optional mounted filesystem for the local Podman graph and writable image store")
+    parser.add_argument("--remote-build-fs-uuid",
+                        default=os.environ.get("MIOS_RELEASE_REMOTE_BUILD_FS_UUID"),
+                        help="expected filesystem UUID of the optional remote build mount")
     args = parser.parse_args()
     try:
         if os.name != "posix":
@@ -145,7 +196,7 @@ def main():
             raise Refused("required host names must be nonempty and unique")
         root = Path(__file__).resolve().parents[1]
         commit = release_revision(root)
-        check_headroom(root, args.backing_store)
+        check_headroom(root, args.backing_store, args.remote_build_mount, args.remote_build_fs_uuid)
         check_evidence(json.loads(args.evidence.read_text(encoding="utf-8")), commit,
                        set(args.hosts), datetime.now(timezone.utc))
     except Refused as exc:

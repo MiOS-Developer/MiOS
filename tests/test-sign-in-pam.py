@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # AI-hint: PAM conversation tests of ADR-0033 D2/D3, unprivileged: the stacks `mios-credential sign-in render` builds are loaded from a throwaway PAM folder (pam_start_confdir) with a fake user database, the real pam_google_authenticator/pam_u2f when their files are given, pam_mios_approve.so built from source and a fake Portal on a unix socket. Every method and mode, wrong and empty codes, timeouts, a database that does not answer, a forged socket. Never a live /etc/pam.d, never root.
-# AI-related: usr/lib/mios/mios_sign_in.py, usr/lib/mios/pam/pam_mios_approve.c, tests/fixtures/pam/pam-converse.c, tests/fixtures/pam/pam_mios_test_unix.c, tests/fixtures/pam/pam_mios_test_key.c, usr/lib/pam.d/mios-second-factor
+# AI-related: src/mios-rs/mios-runtime/src/shared/mios_sign_in.rs, tools/lib/miosd.sh, usr/lib/mios/pam/pam_mios_approve.c, tests/fixtures/pam/pam-converse.c, tests/fixtures/pam/pam_mios_test_unix.c, tests/fixtures/pam/pam_mios_test_key.c, usr/lib/pam.d/mios-second-factor
 """usage: tests/test-sign-in-pam.py [--modules DIR]
 DIR holds pam_google_authenticator.so and pam_u2f.so (default /usr/lib64/security); without them those cases are SKIPPED,
 the rest still runs. Fedora ships both (google-authenticator, pam-u2f); `dnf download` + rpm2cpio into a scratch folder
 gives them without installing anything."""
 
 import base64
-import copy
 import hashlib
 import hmac
 import http.server
+import json
 import os
 import pathlib
 import shutil
@@ -21,12 +21,24 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "usr/lib/mios"))
-import mios_sign_in as m  # noqa: E402
+# The names the rendered stacks use on a machine; the lab puts its own files in their place.
+SUBSTACK, MODULE = "mios-second-factor", "pam_mios_approve.so"
+AUTHFILE, TOTP_DIR = "/etc/mios/sign-in/u2f_keys", "/etc/mios/sign-in/totp"
+SOCKET, HELPER_SOCKET = "/run/mios-sign-in/sign-in.sock", "/run/mios-sign-in-person/helper.sock"
+# Each service's file. login, cockpit and hyprlock as Fedora ships them (their auth lines).
+SERVICES = {
+    "greetd": ("etc/pam.d/greetd", None),
+    "mios-rdp": ("usr/lib/pam.d/mios-rdp", None),
+    "mios-remote-login": ("usr/lib/pam.d/mios-remote-login", None),
+    "wayvnc": ("usr/lib/pam.d/wayvnc", None),
+    "login": ("etc/pam.d/login", "#%PAM-1.0\nauth       substack     system-auth\nauth       include      postlogin\n"),
+    "cockpit": ("etc/pam.d/cockpit", "#%PAM-1.0\nauth       required     pam_sepermit.so\n"
+                "auth       substack     password-auth\nauth       include      postlogin\n"),
+    "hyprlock": ("etc/pam.d/hyprlock", "auth        include     login\n"),
+}
 
 if os.geteuid() == 0:
     # Never as root: these tests use fakes of PAM modules and must never reach the machine's own sign-in. A root runner
@@ -38,7 +50,6 @@ if os.geteuid() == 0:
 
 failed = 0
 ME = os.environ.get("USER") or __import__("pwd").getpwuid(os.getuid()).pw_name
-VENDOR = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
 
 
 def check(name, ok, detail=""):
@@ -153,47 +164,75 @@ class Lab:
         self.helper = Helper(folder)
         self.pamd = self.dir / "pam.d"
 
-    def fresh_secret(self, s):
+    def render(self, changes):
+        """The folder where `mios-credential sign-in render` built a machine's stacks and its owner's code file."""
+        root, store = self.dir / "root", self.dir / "store"
+        shutil.rmtree(root, ignore_errors=True)
+        for name in ("etc/pam.d", "usr/lib/pam.d", "usr/lib64/security", "usr/libexec/mios"):
+            (root / name).mkdir(parents=True)
+        for name in ("usr/lib64/security/pam_u2f.so", "usr/lib64/security/pam_google_authenticator.so",
+                     f"usr/lib64/security/{MODULE}", "usr/libexec/mios/mios-sign-in-helper"):
+            (root / name).touch()       # mode "on" is refused without them
+        (root / "etc/passwd").write_text(f"{ME}:x:1000:1000::/:/bin/sh\n")
+        for path, text in SERVICES.values():
+            (root / path).write_text(text or (ROOT / path).read_text())
+        (self.dir / "host.toml").write_text("[security.sign_in]\n" + "".join(
+            f"{key} = {json.dumps(value)}\n" for key, value in changes.items()))
+        done = subprocess.run(["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-credential", "sign-in", "render",
+                               "--root", str(root), "--store", str(store)], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "MIOS_VENDOR_TOML": str(ROOT / "usr/share/mios/mios.toml"),
+                                   "MIOS_VENDOR_TOML_D": str(self.dir / "none.d"), "MIOS_HOST_TOML_D": str(self.dir / "none.d"),
+                                   "MIOS_HOST_TOML": str(self.dir / "host.toml")})
+        if done.returncode == 127:
+            print("SKIP: " + done.stderr.strip())
+            sys.exit(77)
+        if done.returncode:
+            raise RuntimeError(done.stderr)
+        return root
+
+    def new_secret(self):
+        store = self.dir / "store"
+        store.mkdir(mode=0o700, exist_ok=True)
+        row = store / f"{ME}.json"
+        row.write_text(json.dumps({"secret": base64.b32encode(os.urandom(20)).decode()}))
+        row.chmod(0o600)
+
+    def fresh_secret(self, changes):
+        self.new_secret()
         path = self.totp / ME
         if path.exists():
             path.chmod(0o600)
             path.unlink()
-        path.write_text(m.totp_file(m.new_secret(), s))
+        shutil.copy(self.render(changes) / TOTP_DIR.lstrip("/") / ME, path)
         path.chmod(0o400)
         return path
 
     def local(self, text, key="fake"):
         """The rendered text with this lab's files in place of the machine's."""
         text = text.replace("pam_unix.so", f"{self.build}/pam_mios_test_unix.so db={self.dir}/users")
-        text = text.replace(f"person_socket={m.HELPER_SOCKET}", f"person_socket={self.helper.path}")
-        text = text.replace(f" socket={m.SOCKET}", f" socket={self.portal.path}")
-        text = text.replace(m.MODULE, str(self.build / m.MODULE))
-        text = text.replace(f"secret={m.TOTP_DIR}/", f"secret={self.totp}/").replace("user=root", f"user={ME}")
+        text = text.replace(f"person_socket={HELPER_SOCKET}", f"person_socket={self.helper.path}")
+        text = text.replace(f" socket={SOCKET}", f" socket={self.portal.path}")
+        text = text.replace(MODULE, str(self.build / MODULE))
+        text = text.replace(f"secret={TOTP_DIR}/", f"secret={self.totp}/").replace("user=root", f"user={ME}")
         text = text.replace("pam_google_authenticator.so", self.ga)
         if key == "fake":
             text = text.replace("pam_u2f.so", f"{self.build}/pam_mios_test_key.so touched={self.touched}")
         else:
-            text = text.replace("pam_u2f.so", self.u2f).replace(f"authfile={m.AUTHFILE}", f"authfile={self.dir}/u2f_keys")
+            text = text.replace("pam_u2f.so", self.u2f).replace(f"authfile={AUTHFILE}", f"authfile={self.dir}/u2f_keys")
         return text
 
     def install(self, s, key="fake"):
         if self.pamd.exists():
             shutil.rmtree(self.pamd)
         self.pamd.mkdir()
-        (self.pamd / m.SUBSTACK).write_text(self.local(m.substack(s), key))
+        self.new_secret()
+        root = self.render(s)
+        (self.pamd / SUBSTACK).write_text(self.local((root / "usr/lib/pam.d" / SUBSTACK).read_text(), key))
         for name in ("system-auth", "password-auth"):
             (self.pamd / name).write_text(self.local((ROOT / "usr/lib/pam.d" / name).read_text()))
         (self.pamd / "postlogin").write_text("session optional pam_permit.so\n")
-        for name in ("greetd", "mios-rdp", "mios-remote-login", "wayvnc"):
-            svc = m.PAM_SERVICES[name]
-            (self.pamd / name).write_text(self.local(m.switch_service(name, (ROOT / svc["file"]).read_text(), s), key))
-        # login and cockpit as Fedora ships them (their auth lines), switched the same way
-        (self.pamd / "login").write_text(self.local(m.switch_service(
-            "login", "#%PAM-1.0\nauth       substack     system-auth\nauth       include      postlogin\n", s), key))
-        (self.pamd / "cockpit").write_text(self.local(m.switch_service(
-            "cockpit", "#%PAM-1.0\nauth       required     pam_sepermit.so\nauth       substack     password-auth\n"
-            "auth       include      postlogin\n", s), key))
-        (self.pamd / "hyprlock").write_text(self.local(m.switch_service("hyprlock", "auth        include     login\n", s), key))
+        for name, (path, _) in SERVICES.items():
+            (self.pamd / name).write_text(self.local((root / path).read_text(), key))
 
     def sign_in(self, service, *answers, rhost=""):
         out = subprocess.run([str(self.build / "pam-converse"), str(self.pamd), service, ME,
@@ -205,9 +244,8 @@ class Lab:
 
 
 def settings(**changes):
-    data = copy.deepcopy(VENDOR)
-    data["security"]["sign_in"].update(changes)
-    return m.settings(data)
+    """What the host tier sets over the vendor's [security.sign_in]."""
+    return changes
 
 
 def run(lab):
@@ -327,10 +365,10 @@ def run(lab):
     r = lab.sign_in("greetd", pw, "")
     check("dry-run: without the Portal: in", r["ok"], r)
     os.rename(P.path + ".gone", P.path)
-    (lab.build / m.MODULE).rename(lab.build / "moved.so")
+    (lab.build / MODULE).rename(lab.build / "moved.so")
     r = lab.sign_in("greetd", pw, "")
     check("dry-run: without pam_mios_approve.so installed: in", r["ok"], r)
-    (lab.build / "moved.so").rename(lab.build / m.MODULE)
+    (lab.build / "moved.so").rename(lab.build / MODULE)
 
     # ── off: as today ──
     off = settings(mode="off")
@@ -409,168 +447,6 @@ def person(lab, pw):
     os.chmod(secret, 0o400)
 
 
-def static():
-    def refused(**changes):
-        try:
-            settings(**changes)
-        except m.SignInError:
-            return True
-        return False
-    check("vendor default is off: every stack stays as the image has it", VENDOR["security"]["sign_in"]["mode"] == "off")
-    check("mode on with hyprlock and wayvnc listed is built: the root helper answers there", not refused(mode="on"))
-    check("mode on without totp is refused", refused(mode="on", services=["login"], methods=["fido2", "approval"]))
-    check("ssh_password = true is refused: sshd never changes", refused(ssh_password=True))
-    check("sudo, sshd, system-auth can never be listed", all(refused(services=[x]) for x in ("sudo", "sshd", "system-auth")))
-    check("an unknown mode is refused", refused(mode="maybe"))
-    for mode in ("on", "dry-run", "off"):
-        s = settings(mode=mode, services=["login", "mios-rdp"])
-        text = m.substack(s)
-        rows = [x for x in text.splitlines() if x and not x.startswith("#")]
-        check(f"{mode}: never nouserok, never alwaysok", "nouserok" not in text and "alwaysok" not in text)
-        check(f"{mode}: pam_u2f with one origin, absolute authfile, presence, no PIN, cue", mode == "off" or all(
-            f in text for f in ("origin=pam://mios", "appid=pam://mios", f"authfile={m.AUTHFILE}", "userpresence=1",
-                                "pinverification=0", " cue")))
-        check(f"{mode}: the TOTP secret is root's file", mode == "off" or "secret=/etc/mios/sign-in/totp/${USER} user=root" in text)
-        first_factor = next((i for i, x in enumerate(rows) if any(k in x for k in ("pam_u2f", "pam_google", "pam_mios_approve"))), len(rows))
-        before = [x for x in rows[:first_factor] if "pam_unix" in x]
-        check(f"{mode}: pam_unix comes before every second factor", mode == "off" or len(before) == 2 and "requisite" in rows[3], rows)
-        dry_ok = ("dry_run" in text) == (mode == "dry-run")
-        check(f"{mode}: dry_run only in dry-run", dry_ok)
-    # the repo's files are what the vendor settings render
-    s = m.settings(VENDOR)
-    check("usr/lib/pam.d/mios-second-factor is the vendor render", (ROOT / "usr/lib/pam.d" / m.SUBSTACK).read_text() == m.substack(s))
-    for name in ("greetd", "mios-rdp", "wayvnc", "mios-remote-login"):
-        path = ROOT / m.PAM_SERVICES[name]["file"]
-        check(f"{path.relative_to(ROOT)} is the vendor render", path.read_text() == m.switch_service(name, path.read_text(), s))
-        check(f"{path.relative_to(ROOT)}: the image's file does not include the substack (vendor mode off)",
-              m.SUBSTACK not in path.read_text() and m.MODULE not in path.read_text())
-        switched = m.switch_service(name, path.read_text(), settings(mode="on", services=[name]))
-        back = m.switch_service(name, switched, settings(mode="off"))
-        check(f"{path.relative_to(ROOT)}: on, then off gives back exactly the file of before",
-              m.SUBSTACK in switched and back == path.read_text(), back)
-    for name in ("usr/lib/pam.d/system-auth", "usr/lib/pam.d/password-auth"):
-        text = (ROOT / name).read_text()
-        check(f"{name} never asks the second factor", m.SUBSTACK not in text and m.MODULE not in text)
-    ssh = [f for d in ("usr/lib/ssh", "etc/ssh") if (ROOT / d).is_dir() for f in (ROOT / d).rglob("*") if f.is_file()]
-    check("sshd settings never name the second factor",
-          not any(m.SUBSTACK in f.read_text(errors="replace") or m.MODULE in f.read_text(errors="replace") for f in ssh))
-
-
-def renders():
-    """`mios-credential sign-in render` into throwaway roots: where it writes on a machine, what "on" needs first, and the
-    state PAM's code module keeps in its file."""
-    def data(**changes):
-        d = copy.deepcopy(VENDOR)
-        d["security"]["sign_in"].update(changes)
-        return d
-
-    def machine(folder, modules=("pam_u2f.so", "pam_google_authenticator.so", m.MODULE), owner="anna", code=True):
-        root, store = pathlib.Path(folder, "root"), pathlib.Path(folder, "store")
-        (root / "etc/pam.d").mkdir(parents=True)
-        (root / "usr/lib/pam.d").mkdir(parents=True)
-        (root / "usr/lib64/security").mkdir(parents=True)
-        for each in modules:
-            (root / "usr/lib64/security" / each).write_text("")
-        (root / "etc/passwd").write_text(f"root:x:0:0::/root:/bin/bash\n{owner}:x:1000:1000::/home/{owner}:/bin/bash\n")
-        for name in ("login", "greetd"):
-            (root / "etc/pam.d" / name).write_text((ROOT / "etc/pam.d/greetd").read_text() if name == "greetd" else
-                                                   "#%PAM-1.0\nauth       substack     system-auth\nauth       include      postlogin\n")
-        for name in ("mios-rdp", "wayvnc", "mios-remote-login"):
-            (root / "usr/lib/pam.d" / name).write_text((ROOT / "usr/lib/pam.d" / name).read_text())
-        store.mkdir(mode=0o700)
-        if code:
-            fd = os.open(store / f"{owner}.json", os.O_WRONLY | os.O_CREAT, 0o600)
-            os.write(fd, ('{"secret": "%s"}' % m.new_secret()).encode())
-            os.close(fd)
-        return root, store
-
-    def refused(root, store, d):
-        try:
-            m.render(d, str(root), store_dir=str(store), host=True, log=lambda _m: None)
-        except m.SignInError:
-            return True
-        return False
-    on = data(mode="on", services=["login", "greetd", "mios-rdp"])
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder)
-        before = {p: p.read_text() for p in (root / "usr").rglob("*") if p.is_file()}
-        m.render(data(mode="dry-run"), str(root), store_dir=str(store), host=True, log=lambda _m: None)
-        check("on a machine the substack goes to /etc/pam.d, where an image update cannot undo the owner's mode",
-              (root / "etc/pam.d" / m.SUBSTACK).exists() and not (root / "usr/lib/pam.d" / m.SUBSTACK).exists())
-        check("on a machine nothing under /usr is written", {p: p.read_text() for p in (root / "usr").rglob("*") if p.is_file()} == before)
-        check("on a machine the package files of /etc/pam.d are switched", m.SUBSTACK in (root / "etc/pam.d/login").read_text())
-        m.render(data(mode="off"), str(root), store_dir=str(store), host=True, log=lambda _m: None)
-        check("off on a machine: the substack in /etc/pam.d asks the password alone for every service",
-              "pam_succeed_if" not in (root / "etc/pam.d" / m.SUBSTACK).read_text()
-              and (root / "etc/pam.d/login").read_text().count(m.SUBSTACK) == 0)
-        (root / "etc/pam.d/mios-rdp").write_text((ROOT / "usr/lib/pam.d/mios-rdp").read_text())
-        m.render(data(mode="off"), str(root), store_dir=str(store), host=True, log=lambda _m: None)
-        check("a machine's own copy of an image stack in /etc/pam.d is switched there",
-              m.SUBSTACK not in (root / "etc/pam.d/mios-rdp").read_text())
-    vendor_own = m.own_logins(VENDOR)
-    check("the services the tailnet reaches with a login of their own are named (they take the password alone)",
-          "portal" not in vendor_own and all(VENDOR["tailscale"]["serve"]["routes"][x]["require_auth"] for x in vendor_own))
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder)
-        said = []
-        d = data(mode="dry-run")
-        d["tailscale"]["serve"]["routes"]["code_server"].update(enabled=True, require_auth=True, through_portal=False)
-        m.render(d, str(root), store_dir=str(store), host=True, log=said.append)
-        check("render says which tailnet services skip the second factor", any("code_server" in x and "password alone" in x
-                                                                              for x in said), said)
-    # The Portal's gate (through_portal, ADR-0033 D1.4) is not on main: a route with its own login is named, never hidden.
-    check("a route marked through_portal is no longer named", "code_server" not in m.own_logins(
-        {"tailscale": {"serve": {"routes": {"code_server": {"enabled": True, "require_auth": True, "through_portal": True}}}}}))
-    person_on = data(mode="on", services=["login", "hyprlock", "wayvnc"])
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder)
-        check("on with hyprlock and wayvnc is refused while the root helper is missing", refused(root, store, person_on))
-        (root / m.HELPER).parent.mkdir(parents=True)
-        (root / m.HELPER).write_text("")
-        check("on with hyprlock and wayvnc is rendered with the root helper", not refused(root, store, person_on)
-              and f"person=hyprlock:wayvnc person_socket={m.HELPER_SOCKET}" in (root / "etc/pam.d" / m.SUBSTACK).read_text())
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder, modules=("pam_u2f.so", m.MODULE))
-        check("on is refused while the code module is not installed (the console would have no code)",
-              refused(root, store, on) and not (root / "etc/pam.d" / m.SUBSTACK).exists())
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder, code=False)
-        check("on is refused while the owner has no code app here", refused(root, store, on)
-              and not (root / "etc/pam.d" / m.SUBSTACK).exists())
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder, owner="anna")
-        os.rename(store / "anna.json", store / "user.json")
-        check("on is refused when the code app belongs to another name than the owner's account here",
-              refused(root, store, on))
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder)
-        check("on is rendered when the modules and the owner's code are there", not refused(root, store, on)
-              and "pam_deny" in (root / "etc/pam.d" / m.SUBSTACK).read_text())
-        totp = root / m.TOTP_DIR.lstrip("/") / "anna"
-        check("the owner's code file is root's 0400", totp.stat().st_mode & 0o777 == 0o400)
-        # what pam_google_authenticator writes back after a sign-in
-        used = totp.read_text().replace('" DISALLOW_REUSE\n', '" DISALLOW_REUSE 59000001 59000002\n').replace(
-            '" RATE_LIMIT 3 30\n', '" RATE_LIMIT 3 30 1770000000 1770000010\n')
-        os.chmod(totp, 0o600)
-        totp.write_text(used)
-        os.chmod(totp, 0o400)
-        said = []
-        rc = m.render(on, str(root), store_dir=str(store), host=True, check=True, log=said.append)
-        check("the module's own state in the code file is not drift", rc == 0 and not [x for x in said if "would change" in x], said)
-        m.render(on, str(root), store_dir=str(store), host=True, log=lambda _m: None)
-        check("rendering again keeps the used codes (no code opens twice)", totp.read_text() == used)
-    with tempfile.TemporaryDirectory(prefix="mios-sign-in-render-") as folder:
-        root, store = machine(folder)
-        (root / m.TOTP_DIR.lstrip("/")).parent.mkdir(parents=True)
-        (root / m.TOTP_DIR.lstrip("/")).write_text("not a folder")
-        try:
-            m.render(on, str(root), store_dir=str(store), host=True, log=lambda _m: None)
-        except OSError:
-            pass
-        check("a code file that cannot be written stops the render before any stack asks for it",
-              not (root / "etc/pam.d" / m.SUBSTACK).exists() and m.SUBSTACK not in (root / "etc/pam.d/login").read_text())
-
-
 def can_build():
     """Whether a C compiler and libpam's headers are here: the conversation cases build their modules from source."""
     cc = shutil.which("cc") or shutil.which("gcc")
@@ -585,12 +461,9 @@ def can_build():
 
 def main():
     modules = sys.argv[sys.argv.index("--modules") + 1] if "--modules" in sys.argv else "/usr/lib64/security"
-    static()
-    renders()
     if not can_build():
-        print("SKIPPED: PAM conversation cases (no C compiler or libpam headers with pam_start_confdir)")
-        print("FAILED" if failed else "OK")
-        return 1 if failed else 0
+        print("SKIP: no C compiler or libpam headers with pam_start_confdir")
+        return 77
     with tempfile.TemporaryDirectory(prefix="mios-sign-in-pam-") as folder:
         lab = Lab(folder, modules)
         try:

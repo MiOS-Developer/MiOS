@@ -23,11 +23,12 @@ const ICO_SIZES: [(&str, &[usize]); 2] = [
     ("firefox64.ico", &[16, 32, 48, 64]),
 ];
 /// Command, required options, optional ones. `--root-owned` is the only one without a value.
-const COMMANDS: [(&str, &[&str], &[&str]); 6] = [
+const COMMANDS: [(&str, &[&str], &[&str]); 7] = [
     ("stage", &["--out", "--versions"], &["--lane"]),
     ("check-import", &["--project"], &["--engine"]),
     ("verify-stage", &["--stage"], &["--overlay"]),
     ("verify-run", &["--run"], &[]),
+    ("verify-image-context", &["--run", "--phase-list"], &[]),
     ("stage-run", &["--run", "--out"], &[]),
     (
         "verify-install",
@@ -71,6 +72,12 @@ fn main(args: &[String]) -> i32 {
             verify_stage(&root, &given("--stage")?, overlay.map(Path::new))
         }
         "verify-run" => verify_run(&root, &path("--run")?).map(drop),
+        "verify-image-context" => verify_image_context(
+            &root,
+            &support::config()?,
+            options["--run"].as_ref(),
+            options["--phase-list"].as_ref(),
+        ),
         "stage-run" => stage_run(&root, &path("--run")?, &path("--out")?),
         _ => verify_install(
             &path("--run")?,
@@ -184,10 +191,13 @@ fn say(line: String) -> Outcome<()> {
 }
 
 /// Name the path an I/O error is about.
-/// `root`'s mios-dotfiles-render. In a source checkout that is a link to a miosd which is not there: then this one.
+/// `root`'s mios-dotfiles-render. In a source checkout that is a link to a miosd which is not there, or a text file
+/// that holds the link's target where git makes no links (Windows): then this one.
 pub(super) fn renderer(root: &Path) -> Result<Command, String> {
     let own = root.join("usr/libexec/mios/mios-dotfiles-render");
-    if own.is_file() {
+    let mut start = [0; 2];
+    let read = File::open(&own).and_then(|mut file| file.read_exact(&mut start));
+    if read.is_ok() && [b"#!", b"\x7fE"].contains(&&start) {
         return Ok(Command::new(own));
     }
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
@@ -622,6 +632,48 @@ fn verify_run(root: &Path, run: &Path) -> Outcome<String> {
         "verify-run: staged Portal {version}, package sha256 {sum}"
     ))?;
     Ok(name.into())
+}
+
+/// Whether the native phase plan, one `SCRIPT:FATAL` a line, runs `script`.
+fn planned(script: &str, plan: &str) -> Outcome<bool> {
+    let is_script = |name: &str| {
+        let known = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        name.strip_suffix(".sh")
+            .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(known))
+    };
+    if !is_script(script) {
+        return Err("mios.toml [desktop.portal.gecko].phase_script is invalid".into());
+    }
+    let mut selected = BTreeSet::new();
+    for row in plan.lines() {
+        let name = row.strip_suffix(":true").or(row.strip_suffix(":false"));
+        if !name.is_some_and(|name| is_script(name) && selected.insert(name)) {
+            return Err("invalid or duplicate entry in the native build phase plan".into());
+        }
+    }
+    if selected.is_empty() {
+        return Err("native build phase plan is empty".into());
+    }
+    Ok(selected.contains(script))
+}
+
+/// Admit the artifact before the system bake, when the selected profile installs it at all.
+fn verify_image_context(
+    root: &Path,
+    merged: &toml::Value,
+    run: &Path,
+    phase_list: &Path,
+) -> Outcome<()> {
+    let script = text(table(merged, "desktop.portal.gecko")?, "phase_script").unwrap_or("");
+    let plan = on(phase_list, fs::read_to_string(phase_list))
+        .map_err(|e| format!("cannot read the native build phase plan: {e}"))?;
+    if !planned(script, &plan)? {
+        return say(format!(
+            "image-context: {script} is outside the selected profile"
+        ));
+    }
+    verify_run(root, &plain(run)?)?;
+    say("image-context: verified before system bake".into())
 }
 
 /// Export only a verified deliverable, never the artifact store or its logs.
@@ -1219,8 +1271,74 @@ mod tests {
             "stage --out x",
             "stage --out --versions v",
             "verify-run --run r x",
+            "verify-image-context --run r",
         ] {
             assert_eq!(parsed(bad).unwrap_err().0, 2, "{bad}");
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("usr/libexec/mios/mios-dotfiles-render");
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        for (held, ours) in [
+            ("", false),
+            ("../../bin/miosd", false),
+            ("#!/bin/sh\n", true),
+            ("\x7fELF", true),
+        ] {
+            fs::write(&own, held).unwrap();
+            let used = renderer(root.path()).unwrap();
+            assert_eq!(used.get_program() == own.as_os_str(), ours, "{held:?}");
+        }
+        fs::remove_file(&own).unwrap();
+        symlink("../../bin/miosd", &own).unwrap();
+        let used = renderer(root.path()).unwrap();
+        assert_ne!(used.get_program(), own.as_os_str(), "a link to nothing");
+
+        for (script, plan, wanted) in [
+            ("6-b.sh", "5-a.sh:true\n6-b.sh:false\n", Ok(true)),
+            ("6-b.sh", "5-a.sh:true\r\n", Ok(false)),
+            ("6-b.sh", "", Err("plan is empty")),
+            ("6-b.sh", "6-b\n", Err("invalid or duplicate")),
+            ("6-b.sh", "6-b.sh:maybe\n", Err("invalid or duplicate")),
+            ("6-b.sh", "6-b.sh:true:true\n", Err("invalid or duplicate")),
+            ("6-b.sh", "../6-b.sh:true\n", Err("invalid or duplicate")),
+            ("6-b.sh", ".sh:true\n", Err("invalid or duplicate")),
+            ("6-b.sh", "6-b.sh:true\n\n", Err("invalid or duplicate")),
+            (
+                "6-b.sh",
+                "6-b.sh:true\n6-b.sh:false\n",
+                Err("invalid or duplicate"),
+            ),
+            ("", "6-b.sh:true\n", Err("phase_script is invalid")),
+        ] {
+            match (planned(script, plan), wanted) {
+                (Ok(got), Ok(wanted)) => assert_eq!(got, wanted, "{plan:?}"),
+                (Err(got), Err(wanted)) => {
+                    assert!(got.to_string().contains(wanted), "{plan:?}: {got}");
+                }
+                (got, _) => panic!("{plan:?}: {got:?}"),
+            }
+        }
+
+        // A run that is not there matters only to a profile which installs the Portal.
+        let top = tempfile::tempdir().unwrap();
+        let gecko: toml::Value =
+            toml::from_str("[desktop.portal.gecko]\nphase_script = \"6-b.sh\"").unwrap();
+        for (name, plan, wanted) in [
+            ("plan", "5-a.sh:true\n", None),
+            ("plan", "6-b.sh:true\n", Some("invalid Portal artifact")),
+            (
+                "absent",
+                "",
+                Some("cannot read the native build phase plan"),
+            ),
+        ] {
+            write(&top.path().join("plan"), plan.as_bytes()).unwrap();
+            let (run, list) = (top.path().join("run"), top.path().join(name));
+            let why = verify_image_context(top.path(), &gecko, &run, &list).err();
+            let why = why.map(|e| e.to_string());
+            assert_eq!(why.is_some(), wanted.is_some(), "{plan:?}: {why:?}");
+            assert!(why.unwrap_or_default().contains(wanted.unwrap_or("")));
         }
 
         let versions = Versions::from([("firefox_version".into(), "158.0".into())]);

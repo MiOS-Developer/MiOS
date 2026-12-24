@@ -515,7 +515,11 @@ fn host_findings(host: &Value, found: &mut Findings) {
 }
 
 /// One result per item, and every finding.
-fn evaluate(items: &[Value], answer: &Value, host: &Value) -> Outcome<(Vec<Value>, Findings)> {
+pub(super) fn evaluate(
+    items: &[Value],
+    answer: &Value,
+    host: &Value,
+) -> Outcome<(Vec<Value>, Findings)> {
     if answer["schema"].text() != PROBE_SCHEMA {
         refuse(format!("not a {PROBE_SCHEMA} document"))?;
     }
@@ -567,6 +571,9 @@ fn evaluate(items: &[Value], answer: &Value, host: &Value) -> Outcome<(Vec<Value
 
 // ---- the VM's host side, read-only ----
 
+/// Runs a command with a limit in seconds: its exit code, stdout and stderr.
+type Run<'a> = dyn Fn(&[&str], u64) -> (i32, String, String) + 'a;
+
 /// The exit code, stdout and stderr; 127 and the reason when the command cannot run or takes too long.
 fn command(argv: &[&str], seconds: u64) -> (i32, String, String) {
     match support::run(argv, None, Some(Duration::from_secs(seconds))) {
@@ -597,6 +604,7 @@ fn host_checks(
     shm: Option<&str>,
     shm_size: Option<i64>,
     connect: &str,
+    run: &Run<'_>,
 ) -> Value {
     let mut out = Value::dict();
     let mut set = |name: String, ok: bool, detail: String| {
@@ -607,7 +615,7 @@ fn host_checks(
     if let Some(domain) = domain {
         let ping = r#"{"execute":"guest-ping"}"#;
         let argv = ["virsh", "-c", connect, "qemu-agent-command", domain, ping];
-        let (code, said, error) = command(&argv, 30);
+        let (code, said, error) = run(&argv, 30);
         let said = said + &error;
         let detail = match said.trim() {
             "" => format!("rc={code}"),
@@ -804,16 +812,10 @@ fn default_spec() -> Outcome<Value> {
     Ok(doc)
 }
 
-/// The recorded test spec below `root`, with the items its stand-in tree gives.
-fn fixture(root: &Path) -> Outcome<(Value, Vec<Value>)> {
-    let path = root.join("tests/fixtures/mios-xbox/xbox-spec.fixture.json");
-    let doc = load_spec(&path.to_string_lossy())?;
-    let spec = &doc["spec"];
-    let tree = tempfile::Builder::new()
-        .prefix("mios-xbox-probe-fixture.")
-        .tempdir()?;
+/// Stand-ins below `root` for every component source and Start asset that `spec` names.
+pub(super) fn fixture_tree(root: &Path, spec: &Value) -> Outcome<()> {
     let put = |rel: &str, data: &[u8]| -> Outcome<()> {
-        let path = tree.path().join(rel);
+        let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap_or(&path))?;
         Ok(fs::write(path, data)?)
     };
@@ -829,6 +831,17 @@ fn fixture(root: &Path) -> Outcome<(Value, Vec<Value>)> {
     for (family, assets) in layouts.into_iter().flat_map(|rows| rows.items()) {
         put(assets["start2"].text(), &Sha256::digest(family).repeat(8))?;
     }
+    Ok(())
+}
+
+/// The recorded test spec below `root`, with the items its stand-in tree gives.
+fn fixture(root: &Path) -> Outcome<(Value, Vec<Value>)> {
+    let path = root.join("tests/fixtures/mios-xbox/xbox-spec.fixture.json");
+    let doc = load_spec(&path.to_string_lossy())?;
+    let tree = tempfile::Builder::new()
+        .prefix("mios-xbox-probe-fixture.")
+        .tempdir()?;
+    fixture_tree(tree.path(), &doc["spec"])?;
     let items = items_from_spec(&doc, Some(tree.path()))?;
     Ok((doc, items))
 }
@@ -1088,6 +1101,35 @@ fn act(args: &Args) -> Outcome<i32> {
     }
 }
 
+/// The VM of [windows.xbox.vm], then the ports, shared memory, its size and the libvirt connection of
+/// [vm.looking_glass]; what `args` names wins.
+fn ssot_host<'a>(
+    args: &Args<'a>,
+    doc: &'a Value,
+    merged: &'a Value,
+) -> (
+    Option<&'a str>,
+    Vec<i64>,
+    Option<&'a str>,
+    Option<i64>,
+    &'a str,
+) {
+    let glass = merged.at("vm.looking_glass").unwrap_or(&Value::Null);
+    let number = |key: &str| glass[key].as_int().filter(|n| *n != 0);
+    let ports = match &args.ports[..] {
+        [] => number("spice_port").into_iter().collect(),
+        ports => ports.to_vec(),
+    };
+    let size = args.shm_size.filter(|size| *size != 0);
+    (
+        args.get("--domain").or(doc["spec"]["vm"]["name"].as_str()),
+        ports,
+        glass["shm_path"].as_str().filter(|path| !path.is_empty()),
+        size.or_else(|| number("shm_size_mb").map(|mb| mb.saturating_mul(1 << 20))),
+        glass["connect"].as_str().unwrap_or(CONNECT),
+    )
+}
+
 fn run(args: &Args, doc: &Value, items: &[Value]) -> Outcome<i32> {
     let report = args.get("--report");
     let settings = probe_settings(doc)?;
@@ -1098,22 +1140,11 @@ fn run(args: &Args, doc: &Value, items: &[Value]) -> Outcome<i32> {
     let shm = args.get("--shm");
     let host = if args.host_from_ssot {
         let merged = base::load_merged(None)?;
-        let glass = merged.at("vm.looking_glass").unwrap_or(&Value::Null);
-        let number = |key: &str| glass[key].as_int().filter(|n| *n != 0);
-        let ports = match &args.ports[..] {
-            [] => number("spice_port").into_iter().collect(),
-            ports => ports.to_vec(),
-        };
-        let size = args.shm_size.filter(|size| *size != 0);
-        host_checks(
-            domain.or(named),
-            &ports,
-            shm.or(glass["shm_path"].as_str().filter(|path| !path.is_empty())),
-            size.or_else(|| number("shm_size_mb").map(|mb| mb.saturating_mul(1 << 20))),
-            glass["connect"].as_str().unwrap_or(CONNECT),
-        )
+        let (domain, ports, own_shm, size, connect) = ssot_host(args, doc, &merged);
+        let shm = shm.or(own_shm);
+        host_checks(domain, &ports, shm, size, connect, &command)
     } else if !args.ports.is_empty() || shm.is_some() {
-        host_checks(domain, &args.ports, shm, args.shm_size, CONNECT)
+        host_checks(domain, &args.ports, shm, args.shm_size, CONNECT, &command)
     } else {
         Value::Null
     };
@@ -1168,22 +1199,18 @@ fn run(args: &Args, doc: &Value, items: &[Value]) -> Outcome<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::winrm::{self, Kind, Reply};
+    use super::super::{
+        items,
+        setup_script::render_setup_script,
+        spec::guest_projection,
+        testing::{
+            assert_parses, at_mut, fixture_root, fixture_spec, ids, live, program, put_json,
+            recorded, repo, set, Case,
+        },
+        winrm::{self, Kind, Reply},
+    };
     use super::*;
-    use std::cell::RefCell;
-
-    fn repo() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-    fn recorded(name: &str) -> Value {
-        let path = repo().join(format!(
-            "tests/fixtures/mios-xbox/probe-{name}.recorded.json"
-        ));
-        Value::parse_json(&fs::read_to_string(path).unwrap()).unwrap()
-    }
-    fn ids(found: &Findings) -> Vec<&str> {
-        found.iter().map(|finding| finding.id.as_str()).collect()
-    }
+    use std::{cell::RefCell, collections::BTreeSet};
 
     #[test]
     fn recorded_guests_are_told_apart() {
@@ -1191,12 +1218,22 @@ mod tests {
         let (results, found) = evaluate(&items, &recorded("conforming"), &Value::Null).unwrap();
         assert_eq!((results.len(), ids(&found)), (234, vec![]));
         let host = dict! {"port-1" => dict! {"ok" => false}, "shm" => dict! {"ok" => true}};
-        let (results, found) = evaluate(&items, &recorded("legacy"), &host).unwrap();
+        let legacy = recorded("legacy");
+        let known: BTreeSet<_> = legacy["observations"].as_dict().unwrap().keys().collect();
+        let own: BTreeSet<_> = items.iter().map(|item| item["id"].text()).collect();
+        assert_eq!(known, own);
+        let (results, found) = evaluate(&items, &legacy, &host).unwrap();
         let failed = results.iter().filter(|row| row["status"].text() == "fail");
         assert_eq!((failed.count(), found.len()), (108, 113));
         for id in [
+            "off-spec:reg.preferences.taskbar_align",
             "deny.TaskbarAl=0",
+            "deny.SearchboxTaskbarMode=1",
             "missing:guest_tools.qemu_ga",
+            "missing:guest_tools.spice_vdagent",
+            "missing:drivers.virtio_win.viostor",
+            "missing:components.mios-wallpaperd",
+            "missing:store_hydrate.Microsoft.GamingServices",
             "users.missing:users.desktop",
             "users.rid500-enabled",
             "missing:gpu.post_setup",
@@ -1207,7 +1244,261 @@ mod tests {
         }
         let line = "off-spec:users.computer_name: computer name 'MIOS-XBOX', spec 'MIOS-XBOX-FIX'";
         assert!(found.iter().any(|finding| finding.to_string() == line));
-        assert!(evaluate(&items, &Value::dict(), &Value::Null).is_err());
+        for bad in [Value::dict(), dict! {"schema" => "other"}] {
+            assert!(evaluate(&items, &bad, &Value::Null).is_err());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let doc = fixture_spec();
+        let password = doc["users"]["desktop"]["password"].text();
+        let tree = fixture_root(dir.path(), &doc);
+        let spec = put_json(dir.path(), "spec.json", &doc);
+        let report = dir.path().join("report.json");
+        for (name, code) in [("conforming", 0), ("legacy", 1)] {
+            let answer = put_json(dir.path(), "answer.json", &recorded(name));
+            let [tree, spec, answer, report] =
+                [&tree, &spec, &answer, &report].map(|path| path.to_str().unwrap());
+            let args = [
+                "--root",
+                tree,
+                "evaluate",
+                "--spec",
+                spec,
+                "--recorded",
+                answer,
+                "--report",
+                report,
+            ];
+            let test = "xbox::probe::tests::recorded_guests_are_told_apart";
+            let (got, said) = program(test, main, &args);
+            assert_eq!(got, code, "{said}");
+            assert!(said.contains(" findings -> ") && !said.contains(password));
+            let report = fs::read_to_string(report).unwrap();
+            assert!(report.contains("\"ok\"") && !report.contains(password));
+        }
+    }
+
+    /// Change one thing a conforming guest said, and only that is found.
+    #[test]
+    fn each_deviation_of_a_guest_is_named() {
+        let (doc, items) = fixture(&repo()).unwrap();
+        let sha = |text: &str| format!("{:?}", format!("{:x}", Sha256::digest(text)));
+        let own = sha(doc["users"]["desktop"]["password"].text());
+        let other = sha("not-the-ssot-value");
+        let fse = "reg.xbox.feature_overrides.xbox_fse_";
+        let fse = items
+            .iter()
+            .map(|item| item["id"].text())
+            .find(|id| id.starts_with(fse));
+        let fse = fse.unwrap();
+        let fse_missing = format!("missing:{fse}");
+        let zeros = format!(r#"{{"present": true, "sha256": "{}"}}"#, "0".repeat(64));
+        let no_gpu = r#"{"schema": 1, "status": "no-gpu", "devices": [], "skipped": []}"#;
+        let virtual_display = recorded("conforming")["display"].rows()[1]
+            .json()
+            .dumps(false, true);
+        let virtual_display = format!("[{virtual_display}]");
+        // An item ("" for the answer itself), a path in it ("" for all of it) and the new value.
+        type Change<'a> = (&'a str, &'a str, &'a str);
+        const GPU: &str = "gpu.post_setup";
+        let cases: &[(&[Change], &str)] = &[
+            (
+                &[(
+                    "reg.preferences.taskbar_align",
+                    "",
+                    r#"{"present": true, "type": "dword", "value": 0}"#,
+                )],
+                "off-spec:reg.preferences.taskbar_align deny.TaskbarAl=0",
+            ),
+            (&[(fse, "", r#"{"present": false}"#)], &fse_missing),
+            (
+                &[(
+                    "features.Microsoft-Hyper-V-All",
+                    "",
+                    r#"{"state": "Enabled"}"#,
+                )],
+                "off-spec:features.Microsoft-Hyper-V-All",
+            ),
+            (
+                &[
+                    (
+                        "features.VirtualMachinePlatform",
+                        "",
+                        r#"{"state": "Disabled"}"#,
+                    ),
+                    ("", "nested_virt", "true"),
+                ],
+                "missing:features.VirtualMachinePlatform",
+            ),
+            (
+                &[(
+                    "guest_tools.qemu_ga",
+                    "",
+                    r#"{"service": {"present": true, "status": "Stopped"}}"#,
+                )],
+                "guest_tools.not-running:guest_tools.qemu_ga",
+            ),
+            (
+                &[("components.Set-MiOSWallpaper", "", &zeros)],
+                "off-spec:components.Set-MiOSWallpaper",
+            ),
+            (
+                &[(
+                    "gpu.script",
+                    "",
+                    r#"{"present": true, "task": {"present": false}}"#,
+                )],
+                "off-spec:gpu.script missing:gpu.script.task",
+            ),
+            (
+                &[("", "autologon.default_user", r#""user""#)],
+                "users.autologon",
+            ),
+            (
+                &[("", "autologon.password_sha256", &other)],
+                "users.password:users.desktop",
+            ),
+            (&[("", "autologon.password_sha256", &own)], ""),
+            (
+                &[("", "autologon.logon_count", "1")],
+                "users.autologon-persistent",
+            ),
+            (
+                &[
+                    (GPU, "record.status", r#""failed""#),
+                    (GPU, "record.devices.0.status", r#""failed""#),
+                ],
+                "gpu.step-failed gpu.not-installed",
+            ),
+            (
+                &[(
+                    GPU,
+                    "record.devices.0.installed_driver_version",
+                    r#""31.0.15.1111""#,
+                )],
+                "gpu.driver-mismatch",
+            ),
+            (
+                &[("", "display", &virtual_display), (GPU, "record", no_gpu)],
+                "",
+            ),
+            (
+                &[("", "display", &virtual_display)],
+                "gpu.unexpected-install gpu.unexpected-install",
+            ),
+            (
+                &[(GPU, "record", no_gpu)],
+                "gpu.not-installed gpu.not-installed",
+            ),
+            (
+                &[("", "branch", r#""fixture_unknown_release""#)],
+                "start.family-mismatch",
+            ),
+            (
+                &[(
+                    "drivers.virtio_win.netkvm",
+                    "",
+                    r#"{"error": "Get-WindowsDriver failed"}"#,
+                )],
+                "probe.error:drivers.virtio_win.netkvm",
+            ),
+            (
+                &[("users.rid500", "", "null")],
+                "probe.no-observation:users.rid500",
+            ),
+        ];
+        for (changes, want) in cases {
+            let mut answer = recorded("conforming");
+            for (item, path, value) in *changes {
+                let value = Value::parse_json(value).unwrap();
+                let mut node = &mut answer;
+                if !item.is_empty() {
+                    let rows = at_mut(node, "observations").as_dict_mut().unwrap();
+                    node = rows.get_mut(item).unwrap();
+                }
+                match path.is_empty() {
+                    true => *node = value,
+                    false => set(node, path, value),
+                }
+            }
+            let (_, found) = evaluate(&items, &answer, &Value::Null).unwrap();
+            assert_eq!(ids(&found).join(" "), *want, "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn the_host_answers_for_the_agent_the_ports_and_the_shared_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let shm = dir.path().join("shm");
+        fs::File::create(&shm).unwrap().set_len(128 << 20).unwrap();
+        let [open, closed] = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let [up, down] = [&open, &closed].map(|port| i64::from(port.local_addr().unwrap().port()));
+        drop(closed);
+        let (_, items) = fixture(&repo()).unwrap();
+        let judge = |ports: &[i64], size: i64, reply: (i32, &str)| {
+            let run = |argv: &[&str], _: u64| {
+                let ping = r#"{"execute":"guest-ping"}"#;
+                let want = ["virsh", "-c", CONNECT, "qemu-agent-command", "vm", ping];
+                assert_eq!(argv, want);
+                (reply.0, reply.1.to_owned(), String::new())
+            };
+            let host = host_checks(Some("vm"), ports, shm.to_str(), Some(size), CONNECT, &run);
+            let (_, found) = evaluate(&items, &recorded("conforming"), &host).unwrap();
+            (host.as_dict().unwrap().len(), ids(&found).join(" "))
+        };
+        assert_eq!(
+            judge(&[up, down], 128 << 20, (0, r#"{"return":{}}"#)),
+            (4, format!("host.port-{down}"))
+        );
+        let silent = (1, "error: Guest agent is not responding");
+        assert_eq!(
+            judge(&[], 64 << 20, silent),
+            (2, "host.guest-ping host.shm".into())
+        );
+    }
+
+    #[test]
+    fn the_guest_script_answers_every_item_and_only_reads() {
+        let path = repo().join(GUEST_SCRIPT);
+        let text = fs::read_to_string(&path).unwrap();
+        for (kind, _) in items::KINDS.iter().filter(|kind| kind.0 != "file_hash") {
+            assert!(text.contains(&format!("'{kind}'")), "no branch for {kind}");
+        }
+        let code = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'));
+        let code: Vec<_> = code.collect();
+        for writes in [
+            "Set-ItemProperty",
+            "New-ItemProperty",
+            "Remove-Item",
+            "New-Item ",
+            "Set-Content",
+            "Add-Content",
+            "Enable-WindowsOptionalFeature",
+            "Disable-WindowsOptionalFeature",
+            "Set-Service",
+            "Start-Service",
+            "Stop-Service",
+            "Restart-",
+            "reg.exe add",
+            "reg.exe delete",
+            "reg add",
+            "reg delete",
+            "Set-LocalUser",
+            "Enable-LocalUser",
+            "Disable-LocalUser",
+            "Register-ScheduledTask",
+            "Out-File",
+        ] {
+            let found = code.iter().find(|line| line.contains(writes));
+            assert_eq!(found, None, "{writes}");
+        }
+        // Of the AutoLogon password only the hash leaves the guest.
+        assert!(text.contains("password_sha256") && text.contains("$dp = $null"));
+        let leaked = Regex::new(r"default_password\s*=\s*\$dp\b").unwrap();
+        assert!(!leaked.is_match(&text));
+        assert_parses(&path);
     }
 
     #[test]
@@ -1248,19 +1539,48 @@ mod tests {
     }
 
     #[test]
+    fn only_a_password_the_settings_name_must_still_be_there() {
+        for (one_off, want) in [(true, ""), (false, "users.password:users.desktop")] {
+            let item = dict! {
+                "id" => "users.desktop", "kind" => "user", "role" => "desktop", "name" => "kabu", "autologon" => true,
+                "groups" => Vec::<Value>::new(), "password_sha256" => "built", "one_off" => one_off,
+            };
+            let user =
+                dict! {"present" => true, "enabled" => true, "groups" => Vec::<Value>::new()};
+            let logon = dict! {"auto_admin_logon" => "1", "default_user" => "kabu", "password_sha256" => "joined"};
+            let answer = dict! {"schema" => PROBE_SCHEMA, "observations" => dict! {"users.desktop" => user}, "autologon" => logon};
+            let (_, found) = evaluate(&[item], &answer, &Value::Null).unwrap();
+            assert_eq!(ids(&found).join(" "), want);
+        }
+    }
+
+    #[test]
     fn credentials_are_the_admins_and_never_leave_in_a_request() {
         let user = |name: &str| dict! {"name" => name, "password" => "secret", "one_off" => true};
         let users = dict! {"desktop" => user("user"), "admin" => user("admin")};
         let mut doc = dict! {"users" => users};
         let admin = ("admin".to_owned(), "secret".to_owned());
         assert_eq!(credentials(&doc, None), Ok(admin));
+        let desktop = |row| dict! {"users" => dict! {"desktop" => row}};
+        assert_eq!(credentials(&desktop(user("user")), None).unwrap().0, "user");
+        let why = credentials(&desktop(dict! {"name" => "user"}), None).unwrap_err();
+        assert!(why.0.contains("no SSOT credentials"));
         doc.as_dict_mut().unwrap().insert("in_memory", true);
         let why = credentials(&doc, None).unwrap_err().0;
         assert!(why.contains("one-off") && !why.contains("secret"));
+        let guest = guest_projection(&doc);
+        assert!(credentials(&guest, None).is_err());
         let (doc, items) = fixture(&repo()).unwrap();
-        assert_eq!(credentials(&doc, None).unwrap().0, "mios-fixture");
-        let request = build_request(&items).unwrap().json().dumps(false, true);
         let password = doc["users"]["desktop"]["password"].text();
+        let own = ("mios-fixture".to_owned(), password.to_owned());
+        assert_eq!(credentials(&doc, None), Ok(own));
+        let mut empty = doc.clone();
+        set(&mut empty, "users.desktop.password", "");
+        assert!(credentials(&empty, None).is_err());
+        let request = build_request(&items).unwrap();
+        assert_eq!(request["schema"].text(), "mios-xbox-probe-request/1");
+        assert_eq!(request["desktop_user"].text(), "mios-fixture");
+        let request = request.json().dumps(false, true);
         assert!(!request.contains(password) && !request.contains("sha256"));
         assert!(!request.contains("\"value\""));
     }
@@ -1274,10 +1594,19 @@ mod tests {
         };
         let settings = probe_settings(&doc(180, "ntlm")).unwrap();
         assert_eq!(settings.connect_timeout, Duration::from_secs(5));
+        let (merged, live) = live();
+        let own = probe_settings(&live).unwrap();
+        assert_eq!((own.winrm_port, &*own.transport), (5985, "ntlm"));
+        assert!(own.read_timeout_s > own.operation_timeout_s);
+        let args = Args::default();
+        let (domain, ports, ..) = ssot_host(&args, &live, &merged);
+        assert!(!ports.is_empty() && ports.iter().all(|port| *port > 0));
+        assert_eq!(domain, live["spec"]["vm"]["name"].as_str());
+        assert!(domain.is_some());
         let why = |doc| probe_settings(&doc).unwrap_err().0;
         assert_eq!(why(doc(180, "")), "windows.xbox.probe.transport missing");
         assert_eq!(why(Value::dict()), "windows.xbox.probe.winrm_port missing");
-        let host = host_checks(None, &[], Some("/nonexistent/shm"), None, CONNECT);
+        let host = host_checks(None, &[], Some("/nonexistent/shm"), None, CONNECT, &command);
         let detail = host["shm"]["detail"].text();
         assert_eq!(detail, "/nonexistent/shm: No such file or directory");
         assert!(why(doc(120, "ntlm")).ends_with("must exceed operation_timeout_s"));
@@ -1330,6 +1659,13 @@ mod tests {
         assert_eq!(run_guest(&good, &request).unwrap(), dict! {"a" => 1});
         let ran = good.ran.borrow();
         assert!(ran.len() > 3 && ran.iter().all(|command| command.len() < 8000));
+        assert!(ran.last().unwrap().contains("Remove-Item"));
+        let piece = Regex::new(r"\.b64'\) -Value '([^']*)'").unwrap();
+        let sent = ran.iter().filter_map(|command| piece.captures(command));
+        let sent: String = sent.map(|piece| piece[1].to_owned()).collect();
+        let script = fs::read_to_string(repo().join(GUEST_SCRIPT)).unwrap();
+        let sent = String::from_utf8(STANDARD.decode(sent).unwrap()).unwrap();
+        assert_eq!(sent, script.replace("\r\n", "\n"));
         let why = |answer| run_guest(&guest(answer), &request).unwrap_err().to_string();
         assert_eq!(why(Ok(say(3, ""))), "probe failed rc=3: no");
         assert_eq!(why(Ok(say(0, "x"))), "the guest printed no JSON answer");
@@ -1357,7 +1693,10 @@ mod tests {
         args.root = root.to_str();
         assert_eq!((args.command, act(&args).unwrap()), ("run", 2));
         let report = Value::parse_json(&fs::read_to_string(report).unwrap()).unwrap();
-        assert_eq!(report["reachable"], Value::Bool(false));
+        assert_eq!(
+            [&report["reachable"], &report["ok"]],
+            [&Value::Bool(false); 2]
+        );
         assert!(report["items"]
             .rows()
             .iter()
@@ -1375,5 +1714,224 @@ mod tests {
             "argument --port: invalid int value: 'x'"
         );
         assert!(refused("evaluate").ends_with("required: --recorded"));
+    }
+
+    #[test]
+    fn guest_tools_are_judged_by_the_devices_the_guest_lists() {
+        let case = Case::live_payload();
+        let guest = |item: &Value| ["guest_tool", "looking_glass"].contains(&item["kind"].text());
+        let items: Vec<_> = case
+            .items
+            .iter()
+            .filter(|item| guest(item))
+            .cloned()
+            .collect();
+        let services = items
+            .iter()
+            .filter(|item| item["install"] != Value::Bool(false));
+        let services: Vec<_> = services.map(|item| item["service"].text()).collect();
+        const METAL: &[&str] = &[
+            "10DE:2489",
+            "1022:1480",
+            "1022:1481",
+            "8086:1539",
+            "1987:5021",
+        ];
+        const VM: &[&str] = &[
+            "1AF4:1000",
+            "1AF4:1003",
+            "1AF4:1041",
+            "1AF4:105A",
+            "1AF4:1110",
+            "1B36:0001",
+            "10DE:2489",
+        ];
+        let no_shm: Vec<_> = VM.iter().copied().filter(|id| *id != "1AF4:1110").collect();
+        /// What the guest answers: its PCI functions, running and stopped services, and the display server's state.
+        #[derive(Clone, Copy)]
+        struct Seen<'a> {
+            pci: Option<&'a [&'a str]>,
+            running: &'a [&'a str],
+            stopped: &'a str,
+            idd: bool,
+            task: Option<&'a str>,
+            old: &'a [&'a str],
+            host: bool,
+        }
+        let judge = |items: &[Value], seen: Seen| {
+            let service = |name: &str| {
+                let state = match name {
+                    name if name == seen.stopped => "Stopped",
+                    name if seen.running.contains(&name) => "Running",
+                    _ => return dict! {"present" => false},
+                };
+                dict! {"present" => true, "status" => state, "start" => "Automatic"}
+            };
+            let rows = items.iter().map(|item| {
+                let row = match (item["kind"].text(), item["service"].text()) {
+                    ("guest_tool", "") => Value::dict(),
+                    ("guest_tool", name) => dict! {"service" => service(name)},
+                    _ => dict! {
+                        "idd" => seen.idd, "legacy_tasks" => seen.old.to_vec(),
+                        "task" => dict! {"present" => seen.task.is_some(), "state" => seen.task},
+                        "host_service" => dict! {"present" => seen.host, "status" => "Stopped", "start" => "Automatic"},
+                    },
+                };
+                (item["id"].text(), row)
+            });
+            let mut answer =
+                dict! {"schema" => PROBE_SCHEMA, "observations" => rows.collect::<Value>()};
+            if let (Some(pci), Some(answer)) = (seen.pci, answer.as_dict_mut()) {
+                answer.insert("pci_present", pci.to_vec());
+            }
+            let (rows, found) = evaluate(items, &answer, &Value::Null).unwrap();
+            let status = |id: &str| {
+                let row = rows.iter().find(|row| row["id"].text() == id);
+                row.map_or("", |row| row["status"].text()).to_owned()
+            };
+            let state = [
+                status("looking_glass.idd"),
+                status("guest_tools.qemu_ga"),
+                status("guest_tools.looking_glass_host"),
+            ];
+            (rows, state.join(" "), ids(&found).join(" "))
+        };
+
+        let metal = Seen {
+            pci: Some(METAL),
+            running: &[],
+            stopped: "",
+            idd: false,
+            task: None,
+            old: &[],
+            host: false,
+        };
+        let vm = Seen {
+            pci: Some(VM),
+            running: &services,
+            idd: true,
+            task: Some("Ready"),
+            ..metal
+        };
+        let (rows, _, found) = judge(&items, metal);
+        assert_eq!(found, "");
+        for row in rows {
+            assert_eq!(row["status"].text(), "not-applicable", "{}", row["id"]);
+            let why = row["detail"].text();
+            let absent = why.contains(" device (PCI ") && why.contains(" absent");
+            assert!(absent || why.contains("not installed by the SSOT"), "{why}");
+        }
+        let (idle, none) = ("missing:looking_glass.idd.task", "not-applicable");
+        for (seen, state, want) in [
+            // One display server: the driver, so the host service is not installed.
+            (vm, "pass pass", ""),
+            (
+                Seen { idd: false, ..vm },
+                "fail pass",
+                "missing:looking_glass.idd",
+            ),
+            (Seen { task: None, ..vm }, "fail pass", idle),
+            (
+                Seen {
+                    task: Some("Disabled"),
+                    ..vm
+                },
+                "fail pass",
+                idle,
+            ),
+            (
+                Seen {
+                    pci: Some(&no_shm),
+                    task: None,
+                    ..vm
+                },
+                "fail pass",
+                "looking_glass.idd-without-ivshmem",
+            ),
+            (
+                Seen {
+                    task: Some("Ready"),
+                    ..metal
+                },
+                "fail not-applicable",
+                "looking_glass.mirror-without-ivshmem",
+            ),
+            (
+                Seen {
+                    running: &["QEMU-GA"],
+                    ..metal
+                },
+                "not-applicable fail",
+                "guest_tools.running-not-applicable:guest_tools.qemu_ga",
+            ),
+            (
+                Seen {
+                    old: &["\\MiOS display mirror"],
+                    ..vm
+                },
+                "fail pass",
+                "looking_glass.legacy-mirror-task",
+            ),
+            (
+                Seen { host: true, ..vm },
+                "fail pass",
+                "looking_glass.two-servers",
+            ),
+            (
+                Seen {
+                    stopped: "QEMU-GA",
+                    ..vm
+                },
+                "pass fail",
+                "guest_tools.not-running:guest_tools.qemu_ga",
+            ),
+            (
+                Seen { pci: None, ..vm },
+                "fail pass",
+                "probe.device-unknown:looking_glass.idd",
+            ),
+        ] {
+            let (_, got, found) = judge(&items, seen);
+            assert_eq!((got, found), (format!("{state} {none}"), want.into()));
+        }
+        // Without a list nothing is waived.
+        let (_, _, found) = judge(&items, Seen { pci: None, ..metal });
+        for id in [
+            "missing:guest_tools.qemu_ga",
+            "probe.device-unknown:looking_glass.idd",
+            "missing:looking_glass.idd",
+            idle,
+        ] {
+            assert!(found.split(' ').any(|have| have == id), "{id}: {found}");
+        }
+
+        // The settings can do without the mirror task.
+        let mut doc = case.doc.clone();
+        let display = doc.as_dict_mut().unwrap().get_mut("resolved");
+        let display = display
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .get_mut("vm.display_ref");
+        display
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .insert("mirror_displays", false);
+        let stage = render_setup_script(&doc, &case.inputs, &case.root).unwrap();
+        assert!(stage.contains("-MirrorDisplays 0"));
+        let part = |items: Vec<Value>| -> Vec<Value> {
+            let kept = items.into_iter();
+            kept.filter(|item| item["kind"].text() == "looking_glass")
+                .collect()
+        };
+        let free = part(items_from_spec(&doc, Some(&case.root)).unwrap());
+        assert_eq!(free.len(), 1);
+        assert_eq!(free[0]["mirror_required"], Value::Bool(false));
+        assert_eq!(part(items.clone())[0]["mirror_required"], Value::Bool(true));
+        for task in [None, Some("Disabled")] {
+            let (_, state, found) = judge(&free, Seen { task, ..vm });
+            assert_eq!((state.trim(), &*found), ("pass", ""));
+        }
     }
 }

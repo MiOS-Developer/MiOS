@@ -1,6 +1,7 @@
 // AI-hint: The MiOS MCP application: which tools each session sees and where every call goes.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
+    ancestry,
     bridge::for_request,
     catalog,
     common::*,
@@ -45,7 +46,7 @@ const TERMINAL_ROWS: &str = r#"[
      "description": "Target git branch; cloud agents must match branch_rule (e.g. cloud/<purpose>)."
     },
     "env_id": {"type": "string", "description": "Cloud environment ID (e.g. codex-cloud)."},
-    "repo": {"type": "string", "description": "owner/repo for cloud agents (jules, gh-agent-task)."},
+    "repo": {"type": "string", "description": "owner/repo for cloud agents with repository-scoped launches (gh-agent-task)."},
     "base": {"type": "string", "description": "Base branch for cloud execution (default: main)."},
     "agent_session": {"type": "string", "description": "Target subagent session identifier."},
     "task_id": {"type": "string", "description": "Target subagent task identifier."},
@@ -476,7 +477,12 @@ pub fn workspace_witness() -> Option<String> {
     bound.then(|| "workspace_head".into())
 }
 
-pub fn bind_workspace_stdio(http: bool) {
+/// PLAIN: the ordinary local command without arguments, whose head may be found by process ancestry.
+pub fn bind_workspace_stdio(http: bool, plain: bool) {
+    ancestry::allow(plain && !http);
+    bind_workspace(http, workspace_witness);
+}
+pub(super) fn bind_workspace(http: bool, witness: impl FnOnce() -> Option<String>) {
     set_verified_workspace(None);
     if http {
         return;
@@ -496,10 +502,10 @@ pub fn bind_workspace_stdio(http: bool) {
     let scoped = scopes
         .iter()
         .any(|scope| scope == "workspace_head" || scope == "workspace_worker");
-    if !scoped && env("TMUX_PANE").is_none() {
+    if !scoped && env("TMUX_PANE").is_none() && ancestry::head_context().is_none() {
         return;
     }
-    let witness = workspace_witness();
+    let witness = witness();
     set_verified_workspace(witness.clone());
     if let Some(role) = witness {
         add(&role);
@@ -529,71 +535,88 @@ mod tests {
     }
 
     #[test]
-    fn terminal_rows_are_the_ones_the_python_lists() {
+    fn rows_bounds_and_answers_are_the_ones_the_python_gives() {
         let clis = obj! { "tools" => arr![obj! { "name" => "b" }, obj! { "name" => "a" }] };
-        assert_eq!(
-            ledger::digest(&Json::List(terminal_rows(&clis).unwrap())),
-            "2ab3376ae22a7922677a0cb76f49bdf9c8ee23eff792f3905f42333813060a84"
-        );
-    }
-
-    #[test]
-    fn a_bad_observation_bound_does_not_stop_the_server() {
-        let bounds = |refresh: Json, max: Json| {
-            observation_bounds(&obj! { "mcp" => obj! { "agents" => obj! {
-                "observation" => obj! { "refresh_s" => refresh }, "max_state_bytes" => max,
-            } } })
-        };
-        assert_eq!(bounds(Json::Int(2), Json::Int(9)), Ok((Some(2), 9)));
-        for bad in [Json::Int(0), Json::Float(1.5), "x".to_json()] {
-            assert_eq!(bounds(bad, Json::Int(-1)), Ok((None, 0)));
-        }
-        assert!(observation_bounds(&obj! {}).is_err());
-    }
-
-    #[test]
-    fn a_terminal_row_gains_the_session_argument() {
         let bare = obj! { "name" => "t", "inputSchema" => obj! { "type" => "object" } };
-        assert_eq!(
-            with_session(bare).dumps(false, true),
-            r#"{"name": "t", "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}}}"#
-        );
         let held = obj! { "inputSchema" => obj! {
             "properties" => obj! { "slot" => obj! {} }, "required" => arr!["slot"],
         } };
-        assert_eq!(
-            with_session(held).dumps(false, true),
-            r#"{"inputSchema": {"properties": {"slot": {}, "session": {"type": "string"}}, "required": ["slot"]}}"#
-        );
-    }
-
-    #[test]
-    fn answers_carry_the_text_the_python_writes() {
-        assert_eq!(
-            told(obj! { "status" => "failed", "output" => "é" }, true).dumps(false, false),
-            r#"{"content": [{"type": "text", "text": "{\"status\": \"failed\", \"output\": \"\\u00e9\"}"}], "isError": true, "structuredContent": {"status": "failed", "output": "é"}}"#
-        );
-    }
-
-    #[test]
-    fn remote_control_needs_the_user_the_gateway_named() {
-        let denied =
-            r#"{"content": [{"type": "text", "text": "remote control denied"}], "isError": true}"#;
+        let failed = obj! { "status" => "failed", "output" => "é" };
         let unnamed = HttpInfo {
             control_user: Some(String::new()),
             ..Default::default()
         };
-        for http in [None, Some(HttpInfo::default()), Some(unnamed)] {
-            let reply = app(false).call_tool(&ctx(http), "x", obj! {}).unwrap();
-            assert_eq!(reply.dumps(false, false), denied);
+        let control = |http| {
+            let reply = app(false).call_tool(&ctx(http), "x", obj! {});
+            reply.unwrap().dumps(false, false)
+        };
+        let denied =
+            r#"{"content": [{"type": "text", "text": "remote control denied"}], "isError": true}"#;
+        for (name, got, want) in [
+            (
+                "terminal rows",
+                ledger::digest(&Json::List(terminal_rows(&clis).unwrap())),
+                "b6e50986dc65dda7712b57dac0057a3c4c1b795e2d8fbc760d4203d0a72c5fda",
+            ),
+            (
+                "session argument, bare",
+                with_session(bare).dumps(false, true),
+                r#"{"name": "t", "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}}}"#,
+            ),
+            (
+                "session argument, held",
+                with_session(held).dumps(false, true),
+                r#"{"inputSchema": {"properties": {"slot": {}, "session": {"type": "string"}}, "required": ["slot"]}}"#,
+            ),
+            (
+                "answer",
+                told(failed, true).dumps(false, false),
+                r#"{"content": [{"type": "text", "text": "{\"status\": \"failed\", \"output\": \"\\u00e9\"}"}], "isError": true, "structuredContent": {"status": "failed", "output": "é"}}"#,
+            ),
+            ("control, no gateway", control(None), denied),
+            (
+                "control, no user",
+                control(Some(HttpInfo::default())),
+                denied,
+            ),
+            ("control, empty user", control(Some(unnamed)), denied),
+        ] {
+            assert_eq!(got, want, "{name}");
         }
         assert!(!app(false).has_resources());
+
+        for (refresh, max, want) in [
+            (Json::Int(2), 9, (Some(2), 9)),
+            (Json::Int(0), -1, (None, 0)),
+            (Json::Float(1.5), -1, (None, 0)),
+            ("x".to_json(), -1, (None, 0)),
+        ] {
+            let name = format!("{refresh:?}");
+            let cfg = obj! { "mcp" => obj! { "agents" => obj! {
+                "observation" => obj! { "refresh_s" => refresh }, "max_state_bytes" => Json::Int(max),
+            } } };
+            assert_eq!(observation_bounds(&cfg), Ok(want), "{name}");
+        }
+        assert!(observation_bounds(&obj! {}).is_err());
     }
 
-    /// Runs in a child with its own environment: a command whose request is cancelled does not go on.
+    /// A federation member that never answers a call and keeps the reason it was cancelled for.
+    const MEMBER: &str = r#"while IFS= read -r line; do
+  id=${line#*'"id":'}; id=${id%%[,\}]*}
+  case $line in
+  *'"initialize"'*) result='{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"m","version":"1"}}' ;;
+  *'"tools/list"'*) result='{"tools":[{"name":"wait","inputSchema":{"type":"object"}}]}' ;;
+  *'"tools/call"'*) : > "$TOP/asked"; continue ;;
+  *notifications/cancelled*) printf '%s' "$line" > "$TOP/withdrawn"; continue ;;
+  *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+
+    /// Runs in a child with its own environment: a call whose request is cancelled does not go on.
     #[test]
-    #[ignore = "started by a_cancelled_command_ends"]
-    fn cancelled_command() {
+    #[ignore = "started by a_cancelled_call_ends"]
+    fn cancelled_call() {
         let policy = obj! {
             "enabled" => true, "max_slots" => 1, "timeout_s" => 30, "history_limit" => 900,
             "max_sessions" => 1, "session_idle_s" => 60, "helper_prompt" => "> ",
@@ -601,43 +624,62 @@ mod tests {
         };
         let mut app = app(true);
         app.sessions = Some(Sessions::new(policy).unwrap());
-        let run = |ctx: &Ctx, command: &str| {
-            let args = obj! { "command" => command };
-            let reply = app.call_tool(ctx, "mios_tmux_execute_command", args);
+        app.federation = federation::open(false);
+        let members = app.federation.as_ref().unwrap();
+        assert_eq!(members.tool_rows(&BTreeSet::new(), true).len(), 1);
+        let run = |ctx: &Ctx, name: &str, command: &str| {
+            let reply = app.call_tool(ctx, name, obj! { "command" => command });
             reply.unwrap().list("content")[0].s("text").to_owned()
         };
-        assert!(run(&ctx(None), "echo on").contains(r#""output": "on""#));
-        let (stopped, since) = (ctx(None), std::time::Instant::now());
-        std::thread::scope(|scope| {
-            let call = scope.spawn(|| run(&stopped, "touch began; sleep 25"));
-            while !Path::new("began").exists() {
-                assert!(!call.is_finished());
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            stopped
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(call.join().unwrap(), "Request cancelled");
-        });
-        assert!(since.elapsed().as_secs() < 20);
+        let execute = "mios_tmux_execute_command";
+        assert!(run(&ctx(None), execute, "echo on").contains(r#""output": "on""#));
+        for (name, command, sign) in [
+            (execute, "touch began; sleep 25", "began"),
+            ("fx_wait", "", "asked"),
+        ] {
+            let (stopped, since) = (ctx(None), std::time::Instant::now());
+            std::thread::scope(|scope| {
+                let call = scope.spawn(|| run(&stopped, name, command));
+                while !Path::new(sign).exists() {
+                    assert!(!call.is_finished());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                stopped
+                    .cancelled
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(call.join().unwrap(), "Request cancelled");
+            });
+            assert!(since.elapsed().as_secs() < 20);
+        }
+        let member = members.status().list("servers")[0].clone();
+        assert_eq!(member.s("status"), "ready");
+        assert_eq!(member.get("failures"), Some(&Json::Int(0)));
         app.close();
     }
+
     #[test]
-    fn a_cancelled_command_ends() {
+    fn a_cancelled_call_ends() {
         let top = tempfile::Builder::new().prefix("sv").tempdir().unwrap();
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
             "amd64"
         };
-        let bundle = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../usr/share/mios/vendored/bin.tar"
-        );
+        let share = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../usr/share/mios");
         let script = format!(
-            "mkdir run; tar xOf {bundle} tmux-mcp/tmux-mcp_linux_{arch}.tar.gz | tar xz tmux-mcp
+            "mkdir run; tar xOf {share}/vendored/bin.tar tmux-mcp/tmux-mcp_linux_{arch}.tar.gz | tar xz tmux-mcp
              printf '%s\n' '#!/bin/sh' 'for d; do :; done; : > \"$d/tmux.conf\"' > mios-gen; chmod +x mios-gen
-             exec \"$0\" --ignored --exact --nocapture front::server::tests::cancelled_command"
+             exec \"$0\" --ignored --exact --nocapture front::server::tests::cancelled_call"
+        );
+        let file = |name: &str, text: &str| std::fs::write(top.path().join(name), text).unwrap();
+        file("member.sh", MEMBER);
+        file(
+            "user.toml",
+            &format!(
+                "[mcp.servers.one]\ncommand = \"/bin/bash\"\nargs = [{:?}]\nnamespace = \"fx_\"\nenv = {{ TOP = {:?} }}\n",
+                top.path().join("member.sh"),
+                top.path(),
+            ),
         );
         let mut child = std::process::Command::new("sh");
         child.args(["-c", &script]).current_dir(top.path());
@@ -646,6 +688,8 @@ mod tests {
             ("HOME", ""),
             ("MIOS_TMUX_RUNTIME_DIR", "run"),
             ("MIOS_AGENT_RELAY_STATE", "relay"),
+            ("XDG_STATE_HOME", "state"),
+            ("MIOS_USER_TOML", "user.toml"),
             ("MIOS_GEN", "mios-gen"),
             ("MIOS_TMUX_MCP_BINARY", "tmux-mcp"),
         ] {
@@ -660,10 +704,14 @@ mod tests {
         ] {
             child.env_remove(name);
         }
+        child.env("MIOS_TOML", format!("{share}/mios.toml"));
         child.env("LC_ALL", "C.UTF-8").env("MIOS_AI_MODEL", "m");
         child.env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1");
         let done = capture(child, None, std::time::Duration::from_secs(90)).unwrap();
         let told = text(&done.stdout) + &text(&done.stderr);
         assert!(done.code == 0 && told.contains("1 passed"), "{told}");
+        // Written before the member saw its input end.
+        let withdrawn = std::fs::read_to_string(top.path().join("withdrawn")).unwrap();
+        assert!(withdrawn.contains("caller cancelled"), "{withdrawn}");
     }
 }

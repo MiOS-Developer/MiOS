@@ -1,54 +1,15 @@
 #!/usr/bin/env python3
-"""Task 1735: mios-finetune-dataset must not use a predictable /tmp path."""
-import importlib.machinery
-import importlib.util
+"""Task 1735: no Python tool uses a predictable /tmp path (mios-finetune-dataset is Rust; its own tests cover it)."""
 import os
 import stat
-import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "usr/libexec/mios/mios-finetune-dataset"
-
-
-def load():
-    loader = importlib.machinery.SourceFileLoader("ftd", str(TOOL))
-    spec = importlib.util.spec_from_loader("ftd", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
 
 
 class T(unittest.TestCase):
-    def test_no_literal_tmp(self):
-        self.assertNotIn("/tmp/", TOOL.read_text())
-
-    def test_smoke_path_unique_private(self):
-        m = load()
-        with tempfile.TemporaryDirectory() as d:
-            os.environ["XDG_RUNTIME_DIR"] = d
-            try:
-                a, b = m.smoke_dataset_path("micro"), m.smoke_dataset_path("micro")
-            finally:
-                del os.environ["XDG_RUNTIME_DIR"]
-            self.assertNotEqual(a, b)
-            self.assertTrue(a.startswith(d + os.sep))
-            self.assertEqual(stat.S_IMODE(os.stat(a).st_mode), 0o600)
-
-    def test_symlink_not_followed(self):
-        m = load()
-        with tempfile.TemporaryDirectory() as d:
-            os.symlink(os.path.join(d, "victim"), os.path.join(d, "mios-finetune-micro-smoke-x.jsonl"))
-            os.environ["XDG_RUNTIME_DIR"] = d
-            try:
-                p = m.smoke_dataset_path("micro")
-            finally:
-                del os.environ["XDG_RUNTIME_DIR"]
-            self.assertFalse(os.path.islink(p))
-            self.assertFalse(os.path.exists(os.path.join(d, "victim")))
-
     def test_toml_gate_keys(self):
         lint = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["drift"]["lint"]
         self.assertIs(lint.get("python_forbid_tmp_literal"), True)
@@ -59,7 +20,7 @@ class T(unittest.TestCase):
         import re
         bad = []
         for f in (ROOT / "usr/libexec/mios").rglob("*.py"):
-            if re.match(r"test[_-]", f.name):
+            if f.is_symlink() or re.match(r"test[_-]", f.name):  # a link is a ported program
                 continue
             for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
                 if re.search(r"/tmp(/|\b)", line) and "tmpfiles" not in line:

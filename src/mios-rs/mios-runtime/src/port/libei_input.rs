@@ -482,6 +482,7 @@ mod tests {
 
         let two = r#"[{"id":0,"width":2560,"height":1440,"x":0,"y":0,"scale":1.25},
             {"id":1,"width":1920,"height":1080,"x":2048,"y":-100,"scale":0,"focused":true}]"#;
+        let right = r#"[{"id":1,"width":2560,"height":1440,"x":1920,"y":0,"scale":1.25}]"#;
         let truthy = r#"[{"x":1},{"x":7,"focused":{"a":1}}]"#;
         // Halves round to even.
         let tiny = r#"[{"id":0,"width":1,"height":"3"}]"#;
@@ -489,6 +490,10 @@ mod tests {
             (two, 500.0, 500.0, 0, Some((1024, 576))),
             (two, 333.3, 1.0, 1, Some((2688, -99))),
             (two, 10.0, 10.0, 9, Some((2067, -89))),
+            (right, 500.0, 500.0, 1, Some((2944, 576))),
+            ("[]", 500.0, 500.0, 0, Some((960, 540))),
+            ("[]", 0.0, 0.0, 0, Some((0, 0))),
+            ("[]", 1000.0, 1000.0, 0, Some((1920, 1080))),
             ("[]", 1000.0, 0.5, 0, Some((1920, 1))),
             (truthy, 0.0, 0.0, 0, Some((7, 0))),
             (tiny, 500.0, 500.0, 0, Some((0, 2))),
@@ -547,6 +552,19 @@ mod tests {
             // A report starts with a brace and no error does.
             let got = report.map_or_else(|e| e.to_string(), |r| r.dumps(false, true));
             assert_eq!(got, want);
+        }
+        for (x, y) in [
+            (-100, 1500),
+            (1001, 500),
+            (500, -1),
+            (-50, -50),
+            (1500, 2000),
+        ] {
+            let (at_x, at_y) = (format!("--x={x}"), format!("--y={y}"));
+            let refused = moused(&["--mouse-action", "click", &at_x, &at_y]).unwrap_err();
+            let want =
+                format!("Coordinates out of bounds: ({x}.0, {y}.0). Expected range [0, 1000].");
+            assert_eq!(refused.to_string(), want);
         }
     }
 }

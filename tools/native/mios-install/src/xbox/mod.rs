@@ -26,6 +26,8 @@ pub mod setup_script;
 pub mod shell;
 pub mod spec;
 pub mod stage;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod value;
 pub mod winrm;
 pub mod worker;

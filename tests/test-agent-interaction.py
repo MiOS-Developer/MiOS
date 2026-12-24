@@ -9,8 +9,7 @@
 #      0600, unrelated keys kept), is idempotent, --check reports and writes nothing (rc 1), a malformed client file
 #      is left untouched with a note on stderr (rc 0: a broken client file must not block launching another agent),
 #      and without --home it only validates the table.
-#   3. the launcher names a non-executable agent binary (mode 0700 after a root self-update) instead of "not installed".
-# AI-related: tools/native/mios-gen/src/agent_interaction.rs, usr/libexec/mios/mios-mcp-server,
+# AI-related: tools/native/mios-gen/src/agent_interaction.rs, tools/native/mios-agent-relay/src/front/entry.rs,
 # usr/share/mios/mios.toml [agent_cli.interaction] [generation.sync]
 """Agent interaction projection and launcher contract tests."""
 
@@ -18,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 import subprocess
 import tempfile
@@ -27,9 +25,10 @@ import unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
-MCP = os.path.join(ROOT, "usr", "libexec", "mios", "mios-mcp-server")
 GEN = os.environ.get("MIOS_GEN", "/usr/bin/mios-gen")
 GEN_OLD = os.environ.get("MIOS_GEN_OLD", "")
+# What mios-mcp-server runs; front/entry.rs checks the calls themselves.
+LAUNCHER_VERBS = {"render-agent-interaction", "ide-agents"}
 
 
 def ssot():
@@ -43,9 +42,7 @@ def called_verbs():
         for call in step.get("calls", []):
             if call.get("tool") == "mios-gen" and call.get("args"):
                 verbs.add(call["args"][0])
-    with open(MCP, encoding="utf-8") as f:
-        verbs.update(re.findall(r'"/usr/libexec/mios/mios-gen",\s*"([a-z0-9-]+)"', f.read()))
-    return sorted(verbs)
+    return sorted(verbs | LAUNCHER_VERBS)
 
 
 def missing(binary):
@@ -161,14 +158,6 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("table valid", r.stdout)
         self.assertEqual(os.listdir(self.home.name), [])
-
-
-class Launcher(unittest.TestCase):
-    def test_non_executable_binary_is_named(self):
-        with open(MCP, encoding="utf-8") as f:
-            src = f.read()
-        self.assertIn("is not executable by this user", src)
-        self.assertIn("render-agent-interaction", src)
 
 
 if __name__ == "__main__":
