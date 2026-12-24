@@ -193,7 +193,11 @@ fn undocumented_components(root: &Path) -> Result<i64, String> {
     Ok(count)
 }
 
-const CODE_DIRS: [&str; 2] = ["usr/libexec/mios", "usr/lib/mios"];
+const CODE_DIRS: [&str; 3] = [
+    "usr/libexec/mios",
+    "usr/lib/mios",
+    "src/mios-rs/mios-runtime/src",
+];
 /// How shipped binaries start: ELF, PE, PNG, the font formats and ZIP.
 const MAGIC: [&[u8]; 9] = [
     b"\x7fELF",
@@ -347,6 +351,10 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
                 }
             };
             for (number, line) in lines(&text) {
+                // A module's tests end its file; the ports there are test data.
+                if rel.ends_with(".rs") && line.starts_with("#[cfg(test)]") {
+                    break;
+                }
                 let Some(hit) = port_in.captures(line) else {
                     continue;
                 };
@@ -648,6 +656,15 @@ mod tests {
                         code("usr/lib/mios/bare", 1, 11450, "http://localhost:11450/v1"),
                         code("usr/lib/mios/bare", 2, 8640, "LEGACY_PORT = 8640"),
                         code("usr/lib/mios/renamed.so", 2, 8640, "PORT = 8640"),
+                    ]),
+                ),
+                row(
+                    "a live port in a Rust tool, but not in the tests that end it",
+                    &[],
+                    &[("src/mios-rs/mios-runtime/src/port/a.rs", "const PORT: u16 = 8640;\n#[cfg(test)]\nmod tests {\n    // 11450\n}\n"), ("usr/lib/mios/a.py", "#[cfg(test)]\nPORT = 8640\n")],
+                    &trimmed(&[
+                        code("usr/lib/mios/a.py", 2, 8640, "PORT = 8640"),
+                        code("src/mios-rs/mios-runtime/src/port/a.rs", 1, 8640, "const PORT: u16 = 8640;"),
                     ]),
                 ),
                 row("a document that is a binary", &[], &[("README.md", "raw:\u{7f}ELF\0\n11450")], &unread("README.md", "NUL byte in a text input")),
