@@ -54,8 +54,8 @@ use crypt::crypt_accepts;
 pub use gate::{local_caller, local_callers, tailnet_sign_in};
 pub use oauth::router;
 use web::*;
+pub(crate) use web::{cookie, form, query, quote, requested_host, same};
 pub use web::{own_page, page, url_hostname};
-pub(crate) use web::{cookie, form, query, requested_host, same};
 
 /// The owner's login on every machine.
 pub const OWNER_UID: u32 = 1000;
@@ -107,6 +107,8 @@ pub struct Scope {
     pub server: Option<SocketAddr>,
     /// `mios_peer`: the other end of the accepted socket.
     pub peer: Option<SocketAddr>,
+    /// The address as it came, where the request now has the decoded one: `raw_path`.
+    pub sent_uri: Option<axum::http::Uri>,
     /// The caller's address, which X-Forwarded-For may have named; "" when unknown.
     pub client: String,
     pub is_unix_socket: bool,
@@ -413,11 +415,7 @@ fn random_token() -> String {
 }
 
 /// Whether the device behind a request may use this text.
-pub fn for_this_device<'a>(
-    app: &'a Arc<App>,
-    conn: &'a Parts,
-    text: &'a str,
-) -> BoxFuture<'a, bool> {
+pub fn for_this_device<'a>(conn: &'a Parts, text: &'a str) -> BoxFuture<'a, bool> {
     Box::pin(async move {
         let mut codes = text.split('~').skip(1).peekable();
         if codes.peek().is_none() {
@@ -456,8 +454,7 @@ pub fn signed_in<'a>(app: &'a Arc<App>, conn: &'a Parts) -> BoxFuture<'a, Option
         for token in tokens(conn) {
             let session = session(app, &token, "").await?;
             if py::truthy(&session)
-                && (!scope(conn).tailnet
-                    || for_this_device(app, conn, &login_text(app, &token)).await)
+                && (!scope(conn).tailnet || for_this_device(conn, &login_text(app, &token)).await)
             {
                 return Some(session);
             }

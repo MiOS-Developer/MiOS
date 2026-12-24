@@ -732,9 +732,9 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
         tools.clone()
     };
     let asked_limit = turn.max_tokens.as_ref().filter(|limit| !limit.is_null());
-    let mut loop_limit = asked_limit.and_then(py::int);
+    let mut loop_limit = asked_limit.cloned();
     if lane.cpu && asked_limit.is_none() && (from_web || from_state || small_talk) {
-        loop_limit = Some(if from_state { 300 } else { 240 });
+        loop_limit = Some(if from_state { 300 } else { 240 }.into());
     }
     if from_web {
         messages.push(prompt::note(prompt::SHORT_WEB));
@@ -769,7 +769,8 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
         persona_system: turn.persona_system.clone(),
     });
     let ask = |messages: Vec<Value>, tool_choice: Option<Value>| {
-        let (on_delta, template) = (on_delta.clone(), template.clone());
+        let (on_delta, template, max_tokens) =
+            (on_delta.clone(), template.clone(), loop_limit.clone());
         let (lane, push, loop_tools, actions) = (&lane, &push, &loop_tools, &actions);
         async move {
             v1_secondary_tool_loop(
@@ -785,7 +786,7 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
                     allow_write,
                     tool_choice,
                     session_id: None,
-                    max_tokens: loop_limit,
+                    max_tokens,
                     action_steps: actions.len(),
                     chat_template_kwargs: on_delta.is_some().then_some(template),
                     on_delta,

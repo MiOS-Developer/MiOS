@@ -844,7 +844,10 @@ impl Lane<'_> {
                     allow_write: false,
                     tool_choice: None,
                     session_id: Some(session.as_str()).filter(|session| !session.is_empty()),
-                    max_tokens,
+                    max_tokens: payload
+                        .get("max_tokens")
+                        .filter(|limit| !limit.is_null())
+                        .cloned(),
                     action_steps: 0,
                     on_delta: None,
                     chat_template_kwargs: None,
@@ -1030,7 +1033,10 @@ async fn stream_reply(
                 allow_write: false,
                 tool_choice: None,
                 session_id: Some(session.as_str()).filter(|session| !session.is_empty()),
-                max_tokens: py::int(&payload["max_tokens"]),
+                max_tokens: payload
+                    .get("max_tokens")
+                    .filter(|limit| !limit.is_null())
+                    .cloned(),
                 action_steps: 0,
                 on_delta: Some(on_delta.clone()),
                 chat_template_kwargs: payload.get("chat_template_kwargs").cloned(),

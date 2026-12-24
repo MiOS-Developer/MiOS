@@ -141,6 +141,42 @@ impl<T> Drop for Owned<T> {
     }
 }
 
+/// How much of a request's current work is given up when its client leaves; the server sets it for each request.
+#[derive(Clone)]
+pub struct Abandon(tokio::sync::watch::Sender<usize>);
+
+impl Abandon {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Abandon {
+        Abandon(tokio::sync::watch::Sender::new(0))
+    }
+
+    /// Ends once the request is in work that is given up.
+    pub async fn wanted(&self) {
+        let _ = self.0.subscribe().wait_for(|works| *works > 0).await;
+    }
+}
+
+/// While this is held, a client that leaves ends the whole request; without it the request goes on to its end.
+#[must_use = "the request is only given up while this is held"]
+pub struct EndsWithClient(Option<Abandon>);
+
+pub fn ends_with_client() -> EndsWithClient {
+    let abandon = get::<Abandon>();
+    if let Some(Abandon(works)) = &abandon {
+        works.send_modify(|works| *works += 1);
+    }
+    EndsWithClient(abandon)
+}
+
+impl Drop for EndsWithClient {
+    fn drop(&mut self) {
+        if let Some(Abandon(works)) = &self.0 {
+            works.send_modify(|works| *works -= 1);
+        }
+    }
+}
+
 pub type TextStream = Pin<Box<dyn futures_util::Stream<Item = String> + Send>>;
 
 /// Where a producer hands over its next piece of text.
@@ -270,7 +306,7 @@ mod tests {
         let flag = Flag(stopped.clone());
         let mut texts = stream(|out| async move {
             let _flag = flag;
-            for n in 0.. {
+            for n in 0..u32::MAX {
                 out.send(n.to_string()).await;
             }
         });

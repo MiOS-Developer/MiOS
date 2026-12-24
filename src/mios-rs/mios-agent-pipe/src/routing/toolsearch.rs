@@ -400,10 +400,15 @@ pub fn refresh_app_inventory<'a>(app: &'a Arc<App>, background: bool) -> BoxFutu
 
 /// The inventory `lister` prints, one JSON object a line, kept in `file`.
 async fn list_apps(lister: &str, file: &Path) -> Result<(), String> {
-    let failed = |why: std::io::Error| why.to_string();
+    let failed = |what: &Path| {
+        let what = what.display().to_string();
+        move |why: std::io::Error| format!("{what}: {why}")
+    };
     if let Some(folder) = file.parent() {
-        tokio::fs::create_dir_all(folder).await.map_err(failed)?;
+        let made = tokio::fs::create_dir_all(folder).await;
+        made.map_err(failed(folder))?;
     }
+    let program = failed(Path::new(lister));
     let mut lister = tokio::process::Command::new(lister);
     lister
         .arg("--json")
@@ -411,8 +416,9 @@ async fn list_apps(lister: &str, file: &Path) -> Result<(), String> {
         .stderr(Stdio::null())
         .kill_on_drop(true);
     let listed = tokio::time::timeout(INVENTORY_TIMEOUT, lister.output()).await;
-    let listed = listed.map_err(|_| "it took too long")?.map_err(failed)?;
-    tokio::fs::write(file, listed.stdout).await.map_err(failed)
+    let listed = listed.map_err(|_| "it took too long")?.map_err(program)?;
+    let written = tokio::fs::write(file, listed.stdout).await;
+    written.map_err(failed(file))
 }
 
 async fn refresh_from(app: &Arc<App>, background: bool, lister: &str) {

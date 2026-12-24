@@ -9,13 +9,17 @@ use crate::{
     opencode_gateway,
     routing::portal_edge,
     server,
+    transport::grammar_check,
 };
 
 /// A program's name and entry point; the entry point gets the arguments after the name.
 type Tool = (&'static str, fn(&[String]) -> i32);
 
 const TOOLS: &[Tool] = &[
-    ("mios-agent-pipe", |args| server::run::main(args.to_vec())),
+    ("mios-agent-pipe", |args| match args {
+        [flag] if flag == grammar_check::CHILD_FLAG => grammar_check::child(),
+        _ => server::run::main(args.to_vec()),
+    }),
     ("mios-opencode-gateway", |_| {
         on_runtime(|app| async move { opencode_gateway::main(&app).await })
     }),
