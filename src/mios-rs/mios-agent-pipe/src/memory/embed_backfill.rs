@@ -2,16 +2,18 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py, usr/lib/systemd/system/mios-embed-backfill.service
 use crate::{
     app::App,
-    http,
+    argval, http,
     kernel::config::env_set,
     memory::pg,
     py,
     routing::{toolsearch, verbcatalog},
 };
 use futures_util::future::BoxFuture;
+use mios_runtime::support::{float_repr, Json};
+use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
 use std::{
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
@@ -46,16 +48,20 @@ const TABLES: [Table; 11] = [
     table(
         "tool_call",
         &["id"],
-        "id, tool, args, result_preview, output",
+        "id, tool, args::text AS args, result_preview, output",
     ),
     table("directory_entry", &["id"], "id, path, kind, size, summary"),
     table("event", &["id"], "id, act_type, summary"),
     table("session", &["id"], "id, meta"),
-    table("config_kv", &["id"], "id, scope, key, description, value"),
+    table(
+        "config_kv",
+        &["id"],
+        "id, scope, key, description, value::text AS value",
+    ),
     table(
         "account_preference",
         &["account_id", "layer", "key"],
-        "account_id, layer, key, value",
+        "account_id, layer, key, value::text AS value",
     ),
     table("feature_set", &["id"], "id, name, description"),
     table("system_logs", &["id"], "id, unit, message"),
@@ -70,6 +76,24 @@ fn decoded(value: &Value) -> Value {
     inner.unwrap_or_else(|| value.clone())
 }
 
+/// `json.dumps` of a jsonb column that was selected as text: PostgreSQL writes the same but for non-ASCII characters
+/// and fractions. A number of any size and any depth of nesting stay as they are.
+fn dumped(text: &str) -> String {
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#""(?:[^"\\]|\\.)*"|-?\d+\.\d+"#)
+            .unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
+    });
+    let python = |token: &Captures| {
+        let token = &token[0];
+        match (serde_json::from_str::<String>(token), token.parse()) {
+            (Ok(text), _) => py::dumps(&text.into()),
+            (_, Ok(number)) => float_repr(number),
+            _ => token.to_owned(),
+        }
+    };
+    TOKEN.replace_all(text, python).into_owned()
+}
+
 /// `row.get(a) or row.get(b) or ""`
 fn first(row: &Value, names: [&str; 2]) -> String {
     let set = names.into_iter().map(|name| &row[name]);
@@ -81,9 +105,9 @@ fn first(row: &Value, names: [&str; 2]) -> String {
 /// The text a row is embedded by; empty when it has none.
 fn document(table: &str, row: &Value) -> String {
     let field = |name: &str| py::str_or_empty(&row[name]);
-    let value = || match &row["value"] {
-        Value::Null => String::new(),
-        value => py::dumps(value),
+    let value = || match row["value"].as_str() {
+        None | Some("null") => String::new(),
+        Some(value) => dumped(value),
     };
     let text = match table {
         "skill" => format!(
@@ -100,18 +124,30 @@ fn document(table: &str, row: &Value) -> String {
             let stored = Some(&row["examples"]).filter(|examples| py::truthy(examples));
             if let Some(Value::Array(examples)) = stored.map(decoded) {
                 let mut examples: Vec<_> = examples.iter().map(py::str).collect();
-                examples.retain(|example| !example.trim().is_empty());
+                examples.retain(|example| !argval::strip(example).is_empty());
                 text.push_str("\nExample requests: ");
                 text.push_str(&examples.join(" | "));
             }
             text
         }
         "tool_call" => {
-            let args = Some(&row["args"]).filter(|args| py::truthy(args));
+            let args = match row["args"].as_str() {
+                None => "{}".into(),
+                Some(text) => match serde_json::from_str::<Value>(text) {
+                    Ok(args) if !py::truthy(&args) => "{}".into(),
+                    Ok(Value::String(inner)) => match serde_json::from_str(&inner) {
+                        Ok(args) => py::dumps(&args),
+                        // What only Python's reader takes, such as NaN.
+                        Err(_) => Json::parse(&inner)
+                            .map_or_else(|_| dumped(text), |args| args.dumps(false, true)),
+                    },
+                    _ => dumped(text),
+                },
+            };
             format!(
                 "Tool Call: {}\nArguments: {}\nResult: {}",
                 field("tool"),
-                py::dumps(&args.map_or_else(|| json!({}), decoded)),
+                args,
                 first(row, ["result_preview", "output"])
             )
         }
@@ -154,7 +190,24 @@ fn document(table: &str, row: &Value) -> String {
         "system_logs" => format!("[{}] {}", field("unit"), field("message")),
         _ => field("description"),
     };
-    text.trim().to_owned()
+    argval::strip(&text).to_owned()
+}
+
+/// `float(value)`, or None where Python raises.
+fn float(value: &Json) -> Option<f64> {
+    match value {
+        Json::Float(number) => Some(*number),
+        Json::Int(number) => Some(*number as f64),
+        Json::Bool(yes) => Some(f64::from(u8::from(*yes))),
+        Json::Str(text) => py::float(&text.as_str().into()),
+        _ => None,
+    }
+}
+
+/// The status and the body; an answer that breaks off is a failure whatever its status.
+async fn whole(request: http::Request) -> Result<(u16, Vec<u8>), http::Error> {
+    let answer = request.send().await?;
+    Ok((answer.status, answer.bytes().await?))
 }
 
 struct Lane {
@@ -174,19 +227,22 @@ impl Lane {
         }
     }
 
+    /// `/v1/models` of the same server; without a server in the URL the path alone, which cannot be asked.
+    fn probe(&self) -> String {
+        let server = self.url.trim_start().split_once("://");
+        let server = server.map(|(scheme, rest)| {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            format!("{}://{}", scheme.to_lowercase(), &rest[..end])
+        });
+        server.unwrap_or_default() + "/v1/models"
+    }
+
     async fn ready(&self) -> bool {
-        let Ok(mut probe) = reqwest::Url::parse(&self.url) else {
-            crate::warning!("The embeddings URL cannot be read; skipping backfill.");
-            return false;
-        };
-        probe.set_path("/v1/models");
-        probe.set_query(None);
-        probe.set_fragment(None);
-        match http::get(probe.as_str()).timeout(5.0).send().await {
-            Ok(answer) if answer.status == 200 => return true,
-            Ok(answer) => crate::warning!(
-                "Embeddings readiness probe {probe} returned HTTP {}; skipping backfill.",
-                answer.status
+        let probe = self.probe();
+        match whole(http::get(&probe).timeout(5.0)).await {
+            Ok((200, _)) => return true,
+            Ok((status, _)) => crate::warning!(
+                "Embeddings readiness probe {probe} returned HTTP {status}; skipping backfill."
             ),
             Err(why) => crate::warning!(
                 "Embeddings readiness probe {probe} failed ({why}); skipping backfill."
@@ -211,21 +267,24 @@ impl Lane {
     }
 
     async fn ask(&self, body: &Value) -> Result<Vec<f64>, String> {
-        let raised = |why: http::Error| format!("raised exception: {why}");
-        let answer = http::post(&self.url, body)
-            .timeout(10.0)
-            .send()
+        let (status, body) = whole(http::post(&self.url, body).timeout(10.0))
             .await
-            .map_err(raised)?;
-        let status = answer.status;
+            .map_err(|why| format!("raised exception: {why}"))?;
         if status == 200 {
-            let data = answer.json().await.map_err(raised)?;
-            let vector = Some(&data["embedding"])
-                .filter(|vector| !vector.is_null())
-                .unwrap_or(&data["data"][0]["embedding"]);
-            if let Some(vector) = vector.as_array().filter(|vector| !vector.is_empty()) {
-                let vector: Option<Vec<f64>> = vector.iter().map(py::float).collect();
-                return vector.ok_or_else(|| "answered with a vector that is not numbers".into());
+            let body = String::from_utf8(body).map_err(|why| format!("raised exception: {why}"))?;
+            // Not serde: it refuses the whole answer for one NaN, and asking again would not change it.
+            let data = Json::parse(&body).map_err(|why| format!("raised exception: {why}"))?;
+            let item = match data.get("data") {
+                Some(Json::List(items)) => items.first(),
+                _ => None,
+            };
+            let vector = data
+                .get("embedding")
+                .filter(|vector| **vector != Json::Null)
+                .or_else(|| item?.get("embedding"));
+            if let Some(Json::List(numbers)) = vector.filter(|v| **v != Json::List(Vec::new())) {
+                let numbers: Option<Vec<f64>> = numbers.iter().map(float).collect();
+                return numbers.ok_or_else(|| "answered with a vector that is not numbers".into());
             }
         }
         Err(format!("failed with status {status}"))
@@ -279,17 +338,19 @@ pub(super) async fn run_backfill(app: &Arc<App>) -> Result<Map<String, Value>, S
             if text.is_empty() {
                 continue;
             }
-            let id: Value = key.iter().map(|k| row[*k].clone()).collect();
+            let id = match key {
+                [one] => py::str(&row[*one]),
+                _ => py::repr(&key.iter().map(|k| row[*k].clone()).collect()),
+            };
             let vector = lane.embed(&text).await;
             if vector.is_none() {
-                crate::warning!("Failed to embed text for {name} row {}", py::repr(&id));
+                crate::warning!("Failed to embed text for {name} row {id}");
             }
             let usable = vector.filter(|vector| {
                 let usable = vector.len() == DIMENSIONS && vector.iter().all(|x| x.is_finite());
                 if !usable {
                     crate::warning!(
-                        "Rejecting embedding for {name} row {}: expected {DIMENSIONS} finite dimensions, got {}",
-                        py::repr(&id),
+                        "Rejecting embedding for {name} row {id}: expected {DIMENSIONS} finite dimensions, got {}",
                         vector.len()
                     );
                 }
@@ -408,8 +469,30 @@ mod tests {
             ),
             (
                 "tool_call",
-                json!({"tool": "t", "args": {"b": 2, "n": 1.5, "q": "é"}, "result_preview": null, "output": "out"}),
-                "Tool Call: t\nArguments: {\"b\": 2, \"n\": 1.5, \"q\": \"\\u00e9\"}\nResult: out",
+                json!({"tool": "t", "args": r#"{"b": 2, "n": 1.50, "q": "é 1.50", "big": 12345678901234567890123, "low": 0.0000001}"#,
+                       "result_preview": null, "output": "out"}),
+                "Tool Call: t\nArguments: {\"b\": 2, \"n\": 1.5, \"q\": \"\\u00e9 1.50\", \
+                 \"big\": 12345678901234567890123, \"low\": 1e-07}\nResult: out",
+            ),
+            (
+                "tool_call",
+                json!({"tool": "t", "args": r#""{\"b\":1}""#, "output": "\u{1c}\u{1f}"}),
+                "Tool Call: t\nArguments: {\"b\": 1}\nResult:",
+            ),
+            (
+                "tool_call",
+                json!({"tool": "t", "args": r#""{\"b\": NaN}""#}),
+                "Tool Call: t\nArguments: {\"b\": NaN}\nResult:",
+            ),
+            (
+                "tool_call",
+                json!({"tool": "t", "args": "\"ü 1.50\""}),
+                "Tool Call: t\nArguments: \"\\u00fc 1.50\"\nResult:",
+            ),
+            (
+                "tool_call",
+                json!({"tool": "t", "args": "0.00"}),
+                "Tool Call: t\nArguments: {}\nResult:",
             ),
             (
                 "tool_call",
@@ -438,12 +521,12 @@ mod tests {
             ),
             (
                 "config_kv",
-                json!({"scope": "ai", "key": "model", "description": "desc", "value": {"a": [1, null]}}),
+                json!({"scope": "ai", "key": "model", "description": "desc", "value": r#"{"a": [1, null]}"#}),
                 "Config [ai.model]: desc\nValue: {\"a\": [1, null]}",
             ),
             (
                 "config_kv",
-                json!({"scope": "ai", "key": "x", "description": null, "value": null}),
+                json!({"scope": "ai", "key": "x", "description": null, "value": "null"}),
                 "Config [ai.x]: \nValue:",
             ),
             (
@@ -530,6 +613,35 @@ mod tests {
         server.abort();
     }
 
+    #[test]
+    fn the_probe_asks_the_same_server() {
+        for (url, probe) in [
+            ("http://h:1/x/embeddings?a=1#b", "http://h:1/v1/models"),
+            (" HTTPS://u:p@[::1]:1", "https://u:p@[::1]:1/v1/models"),
+            ("http://h:word?x", "http://h:word/v1/models"),
+            ("h:1/v1/embeddings", "/v1/models"),
+        ] {
+            let (url, model) = (url.into(), String::new());
+            assert_eq!(Lane { url, model }.probe(), probe);
+        }
+    }
+
+    /// Python's json reads NaN and 1e999, so such a vector is an answer to reject, not one to ask for again.
+    #[tokio::test]
+    async fn a_vector_that_is_not_finite_is_an_answer() {
+        let body = r#"{"data": [{"embedding": [NaN, 1e999, "1.5"]}]}"#;
+        let router = Router::new().route("/", axum::routing::post(move || async move { body }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lane = Lane {
+            url: format!("http://{}/", listener.local_addr().unwrap()),
+            model: "m".into(),
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let vector = lane.ask(&json!({})).await.unwrap();
+        assert!(vector[0].is_nan() && vector[1..] == [f64::INFINITY, 1.5]);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn an_unready_lane_leaves_the_database_alone() {
         let (lane, _, server) = lane(vec![]).await;
@@ -538,6 +650,19 @@ mod tests {
         assert_eq!(run_backfill(&app).await, Ok(Map::new()));
         server.abort();
         assert_eq!(run_backfill(&app).await, Ok(Map::new()));
+        // One whose answer breaks off is not ready either.
+        let cut = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", cut.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut peer, _) = cut.accept().await.unwrap();
+            let _ = peer.read(&mut [0; 4096]).await;
+            let part = b"HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\n{";
+            peer.write_all(part).await.unwrap();
+        });
+        let model = String::new();
+        assert!(!Lane { url, model }.ready().await);
+        server.await.unwrap();
     }
 
     #[tokio::test]

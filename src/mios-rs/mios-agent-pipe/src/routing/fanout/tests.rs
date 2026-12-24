@@ -279,6 +279,18 @@ async fn every_member_is_closed_with_its_reason() {
     assert!((0.4..0.8).contains(&took), "{took}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn lanes_that_share_a_permit_are_asked_in_the_order_of_their_names() {
+    let toml = council_toml(5.0, 5.0, 0.0, 0.0) + "lane_concurrency = 1\n";
+    let app = mesh(&toml, &["good", "talker", "broken"]).await;
+    // The council itself must run on the worker: there the newest task would run first.
+    let seen = tokio::spawn(async move { events(&app, false).await.0 });
+    let seen = seen.await.unwrap();
+    let started = seen.iter().filter(|(_, kind, _)| kind == "start");
+    let started: Vec<&str> = started.map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(started, ["node:broken", "node:good", "node:talker"]);
+}
+
 #[tokio::test]
 async fn a_lane_that_talks_is_not_cut_off_but_a_silent_one_is() {
     let app = mesh(&council_toml(0.5, 0.1, 0.25, 5.0), &["talker", "silent"]).await;

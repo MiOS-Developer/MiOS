@@ -47,7 +47,9 @@ use super::{
 use crate::{
     access::authn::probe_auth_headers,
     app::{App, Part},
-    auth, ctx, http,
+    auth, ctx,
+    federation::http_caps::query_int,
+    http,
     kernel::config::{self, env_set, env_str, Config, TierDirs},
     observability::session_events::sanitize_tool_text,
     py,
@@ -91,6 +93,14 @@ impl Portal {
 
     fn setting(&self, section: &str, key: &str) -> Value {
         setting(&self.toml, section, key)
+    }
+
+    /// Whose password a password alone is: the applied login's, else, with none applied, the machine's owner.
+    fn owner(&self) -> String {
+        match self.user.as_str() {
+            "" => py::str_or_empty(&self.setting("identity", "username")),
+            user => user.to_owned(),
+        }
     }
 }
 
@@ -552,7 +562,7 @@ fn html(text: String, cache: &'static str) -> Response {
 
 /// FastAPI's answer to a parameter that is no whole number.
 fn whole_number(text: &str, place: &str, name: &str) -> Result<i64, Box<Response>> {
-    crate::federation::http_caps::query_int(text).ok_or_else(|| {
+    query_int(text).ok_or_else(|| {
         let why = "Input should be a valid integer, unable to parse string as an integer";
         Box::new(answer(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1028,7 +1038,7 @@ async fn login(State(app): State<Arc<App>>, request: Request) -> Response {
     let mut user = portal.user.clone();
     if portal.require_login && (portal.password.is_empty() || !cteq(&password, &portal.password)) {
         // The shared login database: an administrator's own password.
-        let name = field("username").unwrap_or_else(|| portal.user.clone());
+        let name = field("username").unwrap_or_else(|| portal.owner());
         let found = match password.as_str() {
             "" => Some(String::new()),
             password => auth::local_admin_login(&app, &name, password).await,

@@ -31,7 +31,7 @@ pub const CHANGED_MEANWHILE: &str =
 /// Inode, change time in seconds and nanoseconds, and size of a settings file.
 type State = (u64, i64, i64, u64);
 /// Each settings file, with None while there is none.
-type Seen = Vec<(PathBuf, Option<State>)>;
+pub(super) type Seen = Vec<(PathBuf, Option<State>)>;
 
 /// The settings files as the settings in use were read from them.
 #[derive(Default)]
@@ -43,9 +43,9 @@ impl Part for Files {
     }
 }
 
-/// Read the settings again when one of their files changed: what another program wrote is not overwritten.
-fn fresh(app: &Arc<App>) {
-    let now: Seen = TierDirs::of(app)
+/// The settings files as they are now.
+pub(super) fn files_now(app: &App) -> Seen {
+    TierDirs::of(app)
         .layer_paths()
         .into_iter()
         .map(|path| {
@@ -54,7 +54,12 @@ fn fresh(app: &Arc<App>) {
                 .map(|at| (at.ino(), at.mtime(), at.mtime_nsec(), at.size()));
             (path, state)
         })
-        .collect();
+        .collect()
+}
+
+/// Read the settings again when one of their files changed: what another program wrote is not overwritten.
+fn fresh(app: &Arc<App>) {
+    let now = files_now(app);
     let files = app.part::<Files>();
     let mut seen = files.0.lock().unwrap_or_else(PoisonError::into_inner);
     if *seen != now {

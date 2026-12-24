@@ -112,6 +112,20 @@ fn a_request_is_signed_in_by_cookie_bearer_or_gate() {
         &parts(&[("cookie", &unclosed)], here())
     ));
     assert!(portal_authed(&app, &with_bearer) && !websocket_authed(&app, &with_bearer));
+    // Of several Cookie headers the last cookie counts; a quote in the header hides the cookie before it.
+    let own = format!("mios_portal={token}");
+    let quoted = format!("mios_portal=\"{}\"", token.replace('.', "\\056"));
+    let half = format!("a=\"x; {own}\"");
+    for (cookies, signed_in) in [
+        (["a=b", own.as_str()], true),
+        ([own.as_str(), "a=b"], true),
+        ([own.as_str(), "mios_portal=x"], false),
+        (["mios_portal=x", quoted.as_str()], true),
+        (["a=b", half.as_str()], false),
+    ] {
+        let asks = parts(&cookies.map(|value| ("cookie", value)), here());
+        assert_eq!(portal_authed(&app, &asks), signed_in, "{cookies:?}");
+    }
     assert!(!portal_authed(
         &app,
         &parts(&[("authorization", "bearer")], here())
@@ -162,6 +176,11 @@ async fn the_password_gives_a_session_and_nothing_else_does() {
             assert_eq!(refused.status(), 401);
             assert_eq!(text(refused).await, r#"{"error":"incorrect password"}"#);
         }
+    }
+    // Whom a password alone asks the shared login database for.
+    let owned = App::for_test("[identity]\nusername = \"captain\"\n", &[]);
+    for (app, owner) in [(&app, "op"), (&owned, "captain"), (&bare, "")] {
+        assert_eq!(app.part::<Portal>().owner(), owner);
     }
     let out = ask(&app, "/portal/logout", &[], "").await;
     assert_eq!(place(&out), (303, "/login"));
@@ -239,11 +258,25 @@ async fn a_parameter_that_is_no_number_is_refused_as_fastapi_does() {
         text(refused).await,
         r#"{"detail":[{"type":"int_parsing","loc":["path","port"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"abc"}]}"#
     );
-    assert_eq!(ask(&app, "/login?e=", &[], "").await.status(), 422);
     // A number as pydantic reads it, which is then no terminal.
     for port in ["8_310.0", "99999999999999999999"] {
         let page = ask(&app, &format!("/portal/terminal/{port}"), &[], "").await;
         assert_eq!(place(&page), (303, "/login"), "{port}");
+    }
+    for (e, status) in [
+        ("", 422),
+        ("1.5", 422),
+        ("1.0", 200),
+        ("1_0", 200),
+        ("99999999999999999999", 200),
+    ] {
+        let page = ask(&app, &format!("/login?e={e}"), &[], "").await;
+        assert_eq!(page.status(), status, "{e}");
+        assert_eq!(
+            text(page).await.contains("Incorrect password"),
+            status == 200,
+            "{e}"
+        );
     }
     let page = ask(&app, "/portal/term/9305", &[], "").await;
     assert_eq!(page.status(), 404); // the terminal is a websocket only

@@ -1,9 +1,15 @@
 // AI-hint: The programs this crate stands in for; mios-agent-relay answers to each one's name.
 // AI-related: tools/native/mios-agent-relay/src/main.rs, src/mios-rs/mios-runtime/src/lib.rs
 //! `mios-agent-relay run NAME [ARGS]`, or a link to it named after the program, as miosd does for mios-runtime.
-use std::{future::Future, path::Path, sync::Arc};
+use std::{future::Future, sync::Arc};
 
-use crate::{app::App, memory::embed_backfill, opencode_gateway, routing::portal_edge, server};
+use crate::{
+    app::{process_env, App},
+    memory::embed_backfill,
+    opencode_gateway,
+    routing::portal_edge,
+    server,
+};
 
 /// A program's name and entry point; the entry point gets the arguments after the name.
 type Tool = (&'static str, fn(&[String]) -> i32);
@@ -20,13 +26,11 @@ const TOOLS: &[Tool] = &[
         })
     }),
     ("mios-portal-edge", |args| {
-        let app = App::from_process();
-        let tree = app
-            .env()
-            .get("MIOS_TOML_ROOT")
-            .cloned()
-            .unwrap_or_else(|| "/".into());
-        portal_edge::main(&app, Path::new(&tree), args)
+        // The Python program is no part of the server's package, so an empty MIOS_* variable counts as set.
+        let app = App::with_env(process_env());
+        let tree = app.env().get("MIOS_TOML_ROOT").cloned();
+        let tree = tree.filter(|tree| !tree.is_empty());
+        portal_edge::main(&app, tree.as_deref().unwrap_or("/"), args)
     }),
 ];
 

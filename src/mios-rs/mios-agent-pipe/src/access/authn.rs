@@ -113,12 +113,13 @@ fn caller_key(app: &Arc<App>, token: &str) -> Option<Value> {
     );
     let mut cache = keys.cache.lock().unwrap_or_else(PoisonError::into_inner);
     let Ok(changed) = std::fs::metadata(path).and_then(|file| file.modified()) else {
-        *cache = Default::default();
+        // The time stays: a file put back with the time it had does not bring its keys back.
+        cache.1 = Value::Null;
         return None;
     };
     if cache.0 != Some(changed) {
-        let text = std::fs::read(path).unwrap_or_default();
-        if let Ok(data) = serde_json::from_slice::<Value>(&text) {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        if let Ok(data) = text.and_then(|text| py::loads_ids(&text)) {
             let held = data.get("keys").cloned().unwrap_or(data);
             *cache = (Some(changed), held);
         }
@@ -224,7 +225,8 @@ pub fn whois<'a>(
     socket: &'a str,
 ) -> BoxFuture<'a, Option<Value>> {
     Box::pin(async move {
-        let address = ip_address(address)?;
+        // Only a link-local address has a zone, and none of the tailnet's is one.
+        let address = ip_address(address).filter(|_| !address.contains('%'))?;
         let request = format!(
             "GET /localapi/v0/whois?addr={address} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\
              Sec-Tailscale: localapi\r\nConnection: close\r\n\r\n"
@@ -256,7 +258,11 @@ pub fn whois_identity(found: Option<&Value>, policy: &OffboxPolicy) -> String {
         let tags = &found.get("Node")?.as_object()?.get("Tags");
         if let Some(tags) = tags.filter(|tags| py::truthy(tags)) {
             // Anything but a list of names is still a tagged device, and matches nothing.
-            let worn: Vec<_> = tags.as_array()?.iter().filter_map(Value::as_str).collect();
+            let tags = tags.as_array()?;
+            if tags.iter().any(|tag| tag.is_object() || tag.is_array()) {
+                return None;
+            }
+            let worn: Vec<_> = tags.iter().filter_map(Value::as_str).collect();
             return policy.tags.iter().find(|tag| worn.contains(&tag.as_str()));
         }
         let login = found.get("UserProfile")?.get("LoginName")?.as_str()?;
@@ -304,7 +310,7 @@ pub(crate) mod tests {
                 let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
                 let address = asked.split("addr=").nth(1).unwrap().split(' ').next();
                 let found = match address.unwrap() {
-                    "100.64.0.9" => {
+                    "100.64.0.9" | "fd7a::9" => {
                         json!({"Node": {"Tags": null}, "UserProfile": {"LoginName": "owner@example.com"}})
                     }
                     "100.64.0.11" => {
@@ -420,8 +426,18 @@ pub(crate) mod tests {
         write(r#"{"b": "bob", "c": ""}"#, 3);
         assert_eq!(caller_key(&app, "b"), Some(json!("bob")));
         assert_eq!((caller_key(&app, "a"), caller_key(&app, "c")), (None, None));
-        drop(file);
-        assert_eq!(caller_key(&app, "b"), None);
+        write(
+            r#"{"n": {"principal": "night", "since": NaN, "seen": 1e999}}"#,
+            4,
+        );
+        assert_eq!(caller_key(&app, "n").unwrap()["principal"], "night");
+        let away = tempfile::tempdir().unwrap();
+        std::fs::rename(&path, away.path().join("keys")).unwrap();
+        assert_eq!(caller_key(&app, "n"), None);
+        std::fs::rename(away.path().join("keys"), &path).unwrap();
+        assert_eq!(caller_key(&app, "n"), None, "the time it had");
+        write(r#"{"n": "night"}"#, 5);
+        assert!(caller_key(&app, "n").is_some());
     }
 
     #[tokio::test]
@@ -442,6 +458,8 @@ pub(crate) mod tests {
             ("100.64.0.12", ""),
             ("100.64.0.99", ""),
             ("100.64.0.9 HTTP/1.0\r\nX: y", ""),
+            ("fd7a::9", "tailnet:owner@example.com"),
+            ("fd7a::9%eth0", ""),
         ] {
             let found = whois(&app, address, &policy.socket).await;
             assert_eq!(whois_identity(found.as_ref(), &policy), want, "{address}");
@@ -449,6 +467,8 @@ pub(crate) mod tests {
         assert_eq!(whois(&app, "100.64.0.9", "/nonexistent.sock").await, None);
         let odd = json!({"Node": {"Tags": "tag:mios-admin"}, "UserProfile": {"LoginName": "owner@example.com"}});
         assert_eq!(whois_identity(Some(&odd), &policy), "");
+        let mixed = json!({"Node": {"Tags": ["tag:mios-admin", {"x": 1}]}});
+        assert_eq!(whois_identity(Some(&mixed), &policy), "");
     }
 
     #[test]

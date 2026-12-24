@@ -9,11 +9,12 @@ use super::audit;
 use crate::{
     app::App,
     dbwrite::{db_create, db_fire_post, pg_mirror, Create},
+    memory::pg,
 };
 
 /// Stamp an `event` row into the audit chain and write it in the background.
 pub fn emit_session_event(app: &Arc<App>, fields: Value, session_id: Option<&str>) {
-    let fields = audit::stamp(app, fields);
+    let fields = audit::stamp(app, pg::redacted(app, "event", &fields));
     let mut row = fields.clone();
     if let Some(row) = row.as_object_mut() {
         row.insert("session_id".into(), session_id.into());

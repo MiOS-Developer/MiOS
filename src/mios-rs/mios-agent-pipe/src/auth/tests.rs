@@ -806,6 +806,12 @@ async fn tailscale_names_the_device() {
         device(&pipe.app, "--socket=/tmp/x").await,
         ("--socket=/tmp/x".into(), vec![])
     );
+    let wrong = node("").replace("/32", "/33"); // one bad address, and none counts
+    says(&wrong);
+    assert_eq!(
+        device(&pipe.app, "100.64.0.9").await,
+        ("100.64.0.9".into(), vec![])
+    );
     let program = "A program on this machine (uid 1005)".to_owned();
     assert_eq!(device(&pipe.app, "uid 1005").await, (program, vec![]));
     for bad in ["echo no match", "exec /bin/sleep 20"] {
@@ -1446,6 +1452,14 @@ async fn a_program_gets_a_token_for_one_service() {
     );
     for (path, want) in [
         ("/portal/administrator?uid=1000", (200, r#"{"admin":true}"#)),
+        (
+            "/portal/administrator?uid=1_000.0",
+            (200, r#"{"admin":true}"#),
+        ),
+        (
+            "/portal/administrator?uid=99999999999999999999",
+            (200, r#"{"admin":false}"#),
+        ),
         (
             "/portal/administrator?uid=1006",
             (200, r#"{"admin":false}"#),

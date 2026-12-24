@@ -248,19 +248,6 @@ fn single_heavy_engine(app: &App) -> bool {
     env_str(app, "MIOS_CONVERGE_INFERENCE_HEAVY_ENGINE_MODE", "dual") == "single"
 }
 
-/// Only a body labelled as JSON is read as JSON: a page of another site cannot send that label unasked.
-fn labelled_json(headers: &HeaderMap) -> bool {
-    let kind = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    kind.strip_prefix("application/")
-        .is_some_and(|sub| sub == "json" || sub.ends_with("+json"))
-}
-
 async fn lora_load(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
     let wanted = match LoraLoadRequest::from_body(&headers, &body) {
         Ok(wanted) => wanted,
@@ -398,27 +385,24 @@ async fn ast_review_endpoint(State(app): State<Arc<App>>, body: Bytes) -> Respon
 
 fn review(gate: &TwoPeerReviewGate, body: &Map<String, Value>) -> Result<Response, String> {
     let text = |key: &str| text_field(body, key, "");
-    // An empty value of any type asks for the generated one.
-    let label = |key: &str| body.get(key).map_or_else(String::new, py::str_or_empty);
+    // Ids, titles and comments keep the type they came with.
+    let any = |key: &str| body.get(key).cloned().unwrap_or_else(|| "".into());
     let action = body.get("action").map_or_else(|| "create".into(), py::str);
     let record = match action.as_str() {
-        "create" => {
-            let patch_id = label("patch_id");
-            gate.create_review(
-                &text("original")?,
-                &text("modified")?,
-                &text_field(body, "language", "python")?,
-                &label("title"),
-                Some(patch_id.as_str()).filter(|id| !id.is_empty()),
-            )?
-        }
+        "create" => gate.create_review(
+            &text("original")?,
+            &text("modified")?,
+            &text_field(body, "language", "python")?,
+            any("title"),
+            any("patch_id"),
+        )?,
         "vote" => gate.submit_vote(
-            &label("review_id"),
+            &any("review_id"),
             &text("role")?,
             &text("decision")?,
-            &label("comment"),
+            any("comment"),
         )?,
-        "status" => gate.get_review(&label("review_id"))?,
+        "status" => gate.get_review(&any("review_id"))?,
         other => return Ok(refuse(400, &format!("Unknown action: {other}"))),
     };
     Ok(reply(200, record))
@@ -568,6 +552,7 @@ fn base_url(conn: &Parts) -> String {
         .and_then(|host| host.to_str().ok())
         .filter(|host| {
             !host.contains('@')
+                && !(host.starts_with('[') && host.contains('%'))
                 && host
                     .parse::<Authority>()
                     .is_ok_and(|a| a.host() == *host || a.port_u16().is_some())
@@ -1243,21 +1228,6 @@ mod tests {
         assert!(relay(http::get("http://127.0.0.1:1/")).await.is_err());
     }
 
-    #[test]
-    fn only_json_labels_make_a_json_body() {
-        for (kind, expected) in [
-            ("application/json", true),
-            ("Application/x+JSON; charset=utf-8", true),
-            ("text/plain", false),
-            ("text/json", false),
-            ("", false),
-        ] {
-            let headers = HeaderMap::from_iter([(header::CONTENT_TYPE, kind.parse().unwrap())]);
-            assert_eq!(labelled_json(&headers), expected, "{kind}");
-        }
-        assert!(!labelled_json(&HeaderMap::new()));
-    }
-
     #[tokio::test]
     async fn bad_ast_requests_are_refused() {
         let app = App::for_test("", &[]);
@@ -1375,7 +1345,7 @@ mod tests {
             base(Some("blade.lan:8640"), server, "https"),
             "https://blade.lan:8640"
         );
-        for bad in ["x:", "x:99999", "x:http"] {
+        for bad in ["x:", "x:99999", "x:http", "[fe80::1%eth0]:1"] {
             assert_eq!(base(Some(bad), server, "https"), "https://[::1]", "{bad}");
         }
         assert_eq!(

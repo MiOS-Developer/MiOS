@@ -803,8 +803,11 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
 }
 
 /// The address with its path as routes and gates read it: percent-encoding undone once, so that "%2F" separates and a
-/// byte that is no UTF-8 becomes U+FFFD. None when nothing changes.
+/// byte that is no UTF-8 becomes U+FFFD. A whole URL is a path that nothing serves. None when nothing changes.
 fn plain_path(uri: &Uri) -> Option<Uri> {
+    if uri.scheme().is_some() {
+        return format!("/{uri}").parse().ok();
+    }
     let path = quote(&unquote(uri.path()), "/:@!$&'()*+,;=");
     let query = uri.query().map(|query| format!("?{query}"));
     if !uri.path().contains('%') || path == uri.path() {
@@ -862,7 +865,7 @@ async fn answer(
             .flatten()
             .and_then(Result::ok)
     };
-    let Some(Ok(response)) = answered else {
+    let Some(Ok(mut response)) = answered else {
         crate::error!("a request handler failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
@@ -1099,6 +1102,26 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap()["info"]["title"],
             "MiOS Agent Pipe"
         );
+    }
+
+    #[test]
+    fn the_gates_and_routes_see_a_plain_path() {
+        for (sent, seen) in [
+            ("/%6cogin?a=%6c", "/login?a=%6c"),
+            ("/v1/%61gents%2F", "/v1/agents/"),
+            ("/a%2541%3f", "/a%2541%3F"),
+            ("/a%2e%2E/%+1", "/a../%25+1"),
+            (
+                "http://127.0.0.1:1/health?x=1",
+                "/http://127.0.0.1:1/health?x=1",
+            ),
+        ] {
+            let uri: Uri = sent.parse().unwrap();
+            assert_eq!(plain_path(&uri).unwrap(), seen, "{sent}");
+        }
+        for kept in ["/login?a=%6c", "*", "/"] {
+            assert_eq!(plain_path(&kept.parse().unwrap()), None, "{kept}");
+        }
     }
 
     #[tokio::test]
@@ -1627,6 +1650,24 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
         assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
+        running.stop().await;
+    }
+
+    /// The client waits for the end of the connection it wanted to turn into a websocket.
+    #[tokio::test]
+    async fn a_refused_websocket_ends_its_connection() {
+        let router = application(&app(), stub_routes(), |router| router);
+        let running = Running::new(router, |_| {}).await;
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let text = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                    Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        let answer = timeout(KEEP_ALIVE / 2, exchange(stream, text))
+            .await
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert!(
+            answer.contains("connection: close") && answer.contains("content-type: text/plain")
+        );
         running.stop().await;
     }
 
