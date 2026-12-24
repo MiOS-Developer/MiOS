@@ -16,6 +16,7 @@ use crate::{
     argval, py,
 };
 
+// Where case does not matter, Python takes the dotted capital and the dotless small i for an i.
 static SECURITY_PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
         (
@@ -27,11 +28,11 @@ static SECURITY_PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             "Direct shell command execution",
         ),
         (
-            r#"(?i)\b(?:password|passwd|secret|api_key|token)[\s\x1c-\x1f]*=[\s\x1c-\x1f]*['"][^'"]{6,}['"]"#,
+            r#"(?i)\b(?:password|passwd|secret|ap[iİı]_key|token)[\s\x1c-\x1f]*=[\s\x1c-\x1f]*['"][^'"]{6,}['"]"#,
             "Potential plaintext secret/credential literal",
         ),
         (
-            r"(?i)\b(?:SELECT|INSERT|UPDATE|DELETE)\b.*?\+[\s\x1c-\x1f]*[a-zA-Z_]",
+            r"(?i)\b(?:SELECT|[iİı]NSERT|UPDATE|DELETE)\b.*?\+[\s\x1c-\x1f]*[a-zA-Z_İı]",
             "Potential SQL injection query concatenation",
         ),
         (
@@ -535,6 +536,8 @@ mod tests {
             ("eval\u{301}(x)", false),
             ("medieval(x)", false),
             ("\u{b2}eval(x)", false),
+            ("\u{131}nsert + \u{130}", true),
+            ("AP\u{130}_\u{212a}EY = 'secret'", true),
         ] {
             let diff = compute_ast_diff("", code, "js").unwrap();
             assert_eq!(diff["has_security_risks"], seen, "{code:?}");
