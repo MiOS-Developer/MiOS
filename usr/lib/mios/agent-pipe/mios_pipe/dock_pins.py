@@ -19,6 +19,9 @@ from fastapi.responses import JSONResponse
 from mios_pipe import shared_login
 
 PATH = "/portal/dock-pins"
+IDENTITY_PATH = "/portal/account"
+CATALOG_PATH = "/portal/dock-catalog"
+AGENT_APPS_PATH = "/portal/agent-apps"
 MAX_PINS = 64
 MAX_ID = 128
 MAX_BYTES = 8385        # as in the table

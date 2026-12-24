@@ -284,6 +284,7 @@ pub struct ImState {
     pub hint: u32,
     /// The number of done events: the serial a commit names.
     pub serial: u32,
+    pub activation_generation: u32,
     pending_active: Option<bool>,
     pending_purpose: u32,
     pending_hint: u32,
@@ -296,6 +297,7 @@ impl Default for ImState {
             purpose: 0,
             hint: 0,
             serial: 0,
+            activation_generation: 0,
             pending_active: None,
             pending_purpose: 0,
             pending_hint: 0,
@@ -323,6 +325,7 @@ impl ImState {
         self.serial = self.serial.wrapping_add(1);
         if let Some(a) = self.pending_active.take() {
             self.active = a;
+            if a { self.activation_generation = self.activation_generation.wrapping_add(1); }
         }
         (self.purpose, self.hint) = if self.active {
             (self.pending_purpose, self.pending_hint)
@@ -334,6 +337,7 @@ impl ImState {
         *self = Self {
             available: false,
             serial: self.serial,
+            activation_generation: self.activation_generation,
             ..Self::default()
         };
     }
@@ -341,39 +345,6 @@ impl ImState {
         self.active
             && (matches!(self.purpose, 8 | 9)
                 || self.hint & (HINT_HIDDEN_TEXT | HINT_SENSITIVE_DATA) != 0)
-    }
-}
-/// A text field that already had focus when this input method was granted gets no `activate` from the compositor:
-/// Hyprland hands a new input method only the text input's `enter`, skips even that for a text input it still counts as
-/// entered, and activates only on the text input's own enable. So after a Dock restart over a focused field the keyboard
-/// stayed shut until the focus moved away and back (PS5, Dec 22). Once per grant, an input method still inactive after
-/// the settle time is given back and requested again: the compositor then leaves and re-enters the focused text input,
-/// its client enables it again, and that activates the new input method. With no text field focused the second request
-/// changes nothing. An input method requested this way never arms another.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Regrab {
-    since: Option<Instant>,
-}
-impl Regrab {
-    /// A new input method was requested at start or after `unavailable`.
-    pub fn granted(&mut self, now: Instant) {
-        self.since = Some(now);
-    }
-    /// True once, when the input method granted last is still inactive after `settle`. A field that activates it, or a
-    /// refusal (`unavailable`), ends the wait.
-    pub fn due(&mut self, now: Instant, settle: Duration, im: &ImState) -> bool {
-        let Some(since) = self.since else {
-            return false;
-        };
-        if !im.available || im.active {
-            self.since = None;
-            return false;
-        }
-        if now.saturating_duration_since(since) < settle {
-            return false;
-        }
-        self.since = None;
-        true
     }
 }
 /// text-input-v3 content_purpose names (the keyboard picks its layer from them).
@@ -407,23 +378,27 @@ pub fn committable(text: &str) -> bool {
 pub struct Routing {
     pub im: ImState,
     pub visible: bool,
+    /// Shell explicitly requests navigation for a verified manual/accessibility target.
+    pub navigation: bool,
     pub local: bool,
     pub physical_keyboard: Option<bool>,
 }
 impl Routing {
     pub fn routed(&self) -> bool {
-        self.im.available && self.im.active && self.visible && self.local
+        self.visible && self.local && ((self.im.available && self.im.active) || self.navigation)
     }
     pub fn state_json(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "state",
             "available": self.im.available,
             "active": self.im.active,
+            "activation_generation": self.im.activation_generation,
             "purpose": if self.im.active { purpose_name(self.im.purpose) } else { "none" },
             "sensitive": self.im.sensitive(),
             "physical_keyboard": self.physical_keyboard,
             "local": self.local,
             "visible": self.visible,
+            "navigation": self.navigation,
             "routed": self.routed(),
         })
     }
@@ -644,8 +619,6 @@ pub struct ServeOptions {
     pub recheck: Duration,
     /// How long after `unavailable` a new input method is requested.
     pub retry: Duration,
-    /// How long a granted input method may stay inactive before it is requested once more (Regrab).
-    pub regrab: Duration,
     /// USB ids that never count as a typing keyboard ([desktop.dock.osk].ignore_keyboards).
     pub ignore_keyboards: Vec<(u16, u16)>,
 }
@@ -693,6 +666,8 @@ struct Msg {
     commit: Option<String>,
     #[serde(default)]
     visible: Option<bool>,
+    #[serde(default)]
+    navigation: Option<bool>,
 }
 
 /// The bridge. It exits 0 when its keyboard closes stdin (the shell stopped it) or on SIGTERM/SIGINT/SIGHUP.
@@ -724,11 +699,8 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         im_state: ImState::default(),
         im: manager.as_ref().map(|m| m.get_input_method(&wl_seat, &qh, ())),
     };
-    let mut regrab = Regrab::default();
     if manager.is_none() {
         wl.im_state.unavailable();
-    } else {
-        regrab.granted(Instant::now());
     }
     let listener = bind_socket(&opt.socket)?;
     let socket_ino = std::fs::metadata(&opt.socket).map(|m| m.ino()).ok();
@@ -755,23 +727,15 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     }
                     wl.im_state = ImState {
                         serial: 0,
+                        activation_generation: wl.im_state.activation_generation,
                         ..ImState::default()
                     };
                     wl.im = Some(m.get_input_method(&wl_seat, &qh, ()));
                     unavailable_at = None;
-                    regrab.granted(Instant::now());
                 }
             }
         } else {
             unavailable_at = None;
-        }
-        if regrab.due(Instant::now(), opt.regrab, &wl.im_state) {
-            if let (Some(m), Some(old)) = (&manager, wl.im.take()) {
-                old.destroy();
-                wl.im_state = ImState::default();
-                wl.im = Some(m.get_input_method(&wl_seat, &qh, ()));
-                eprintln!("mios-inputd osk: no text field activated the input method; requested it once more");
-            }
         }
         if recheck_at <= Instant::now() {
             routing.local = local_graphical();
@@ -837,6 +801,10 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
                     };
                     if let Some(v) = msg.visible {
                         routing.visible = v;
+                        if !v { routing.navigation = false; }
+                    }
+                    if let Some(v) = msg.navigation {
+                        routing.navigation = v && routing.visible;
                     }
                     if let (Some(text), Some(im)) = (msg.commit, wl.im.as_ref()) {
                         if wl.im_state.available && wl.im_state.active && committable(&text) {
@@ -1029,41 +997,6 @@ mod tests {
         assert!(!r.holding());
     }
 
-    /// A field focused before the grant (a Dock restart) gets the input method requested once more; a field that
-    /// activated it, a refusal, or the second request itself never does.
-    #[test]
-    fn an_input_method_no_field_activated_is_requested_once_more() {
-        let settle = Duration::from_millis(1000);
-        let t0 = Instant::now();
-        let idle = ImState::default();
-        let mut r = Regrab::default();
-        assert!(!r.due(t0 + settle, settle, &idle), "nothing granted, nothing to request again");
-        r.granted(t0);
-        assert!(!r.due(t0 + Duration::from_millis(999), settle, &idle), "not before the settle time");
-        assert!(r.due(t0 + settle, settle, &idle), "inactive after the settle time: once more");
-        assert!(
-            !r.due(t0 + 10 * settle, settle, &idle),
-            "the input method requested again never arms another"
-        );
-
-        let mut active = ImState::default();
-        active.activate();
-        active.done();
-        let mut r = Regrab::default();
-        r.granted(t0);
-        assert!(!r.due(t0 + Duration::from_millis(10), settle, &active));
-        assert!(!r.due(t0 + 2 * settle, settle, &idle), "a field that activated it ends the wait");
-
-        let mut refused = ImState::default();
-        refused.unavailable();
-        let mut r = Regrab::default();
-        r.granted(t0);
-        assert!(!r.due(t0 + 2 * settle, settle, &refused), "a refusal is the retry's job");
-        assert!(!r.due(t0 + 3 * settle, settle, &idle));
-        r.granted(t0 + 3 * settle);
-        assert!(r.due(t0 + 4 * settle, settle, &idle), "the retry's grant arms it again");
-    }
-
     /// zwp_input_method_v2: nothing applies before done; activate resets the content type; unavailable clears all.
     #[test]
     fn input_method_state_is_double_buffered() {
@@ -1089,6 +1022,7 @@ mod tests {
         let r = Routing {
             im: s,
             visible: true,
+            navigation: false,
             local: true,
             physical_keyboard: Some(false),
         };
@@ -1103,6 +1037,7 @@ mod tests {
         let full = Routing {
             im: im.clone(),
             visible: true,
+            navigation: false,
             local: true,
             physical_keyboard: Some(true),
         };
@@ -1118,6 +1053,11 @@ mod tests {
         assert_eq!(j["type"], "state");
         assert_eq!(j["purpose"], "normal");
         assert_eq!(j["routed"], true);
+        let manual = Routing { im: ImState::default(), navigation: true, ..full.clone() };
+        assert!(manual.routed());
+        assert!(!Routing { local: false, ..manual.clone() }.routed());
+        assert!(!Routing { visible: false, ..manual.clone() }.routed());
+        assert!(!Routing { navigation: false, ..manual }.routed());
     }
 
     #[test]

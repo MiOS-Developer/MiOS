@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5813,
-  "total_metadata_entries": 4421,
-  "total_hints": 4415,
-  "total_functions_indexed": 3605,
-  "total_related_links": 9876,
+  "total_files_scanned": 5842,
+  "total_metadata_entries": 4438,
+  "total_hints": 4432,
+  "total_functions_indexed": 3609,
+  "total_related_links": 9907,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -3172,6 +3172,15 @@
       "has_shebang": false
     },
     {
+      "path": "docs/design/doc-service-families.md",
+      "hint": "Design for minimal Fedora service families: isolated units, auth, and versioned OCI/RPM sources. Not a single privileged mega-container.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "docs/design/doc-tmux-os-integration.md",
       "hint": "Tmux-as-OS: the dual-tier tmux topology, 'mios ai' dispatch as it actually runs, and milestone M8 -- one ratatui tmux desktop, a miosd applet, in every MiOS image, replacing today's monitors and TUIs.",
       "related": [
@@ -5843,29 +5852,6 @@
       "has_shebang": false
     },
     {
-      "path": "src/mios-rs/miosd/src/android.rs",
-      "hint": "`miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs and never changes a phone setting. Exit codes are the EXIT_* constants.",
-      "related": [
-        "usr/share/mios/mios.toml",
-        "usr/libexec/mios/mios-launcher-daemon",
-        "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"
-      ],
-      "functions": [
-        "run",
-        "Config",
-        "Adb",
-        "parse_devices",
-        "parse_mdns",
-        "remote_quote",
-        "input_text_command",
-        "parse_ui",
-        "find_element"
-      ],
-      "doc": null,
-      "comment_style": "slash",
-      "has_shebang": false
-    },
-    {
       "path": "src/mios-rs/miosd/src/appmenu.rs",
       "hint": "miosd appmenu: follows Hyprland focus and exports the focused app's real menus (GTK org.gtk.Menus, dbusmenu AppMenu registrar) to $XDG_RUNTIME_DIR/mios/appmenu.json for the top-bar pills.",
       "related": [
@@ -6588,7 +6574,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/head_feed.rs",
-      "hint": "`miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt and never repeats the same nudge within busy_interval_s. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].",
+      "hint": "`miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt, types a nudge only when it differs from the last one that head got, and at most once per busy_interval_s. Workspace panes with no agent in them are not counted. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].",
       "related": [
         "usr/share/mios/mios.toml [mcp.tmux.workspace.feed]",
         "usr/lib/systemd/user/mios-head-feed.service",
@@ -8850,6 +8836,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-account-identity.py",
+      "hint": "Account identity is versioned by the shared login authority; a local header or cache cannot name the person.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-acoustic-wakeword-pipeline.py",
       "hint": "Automated benchmark and unit test suite for Three-Stage Acoustic Wake-Word Engine (task_523 / task_524).",
       "related": [
@@ -8938,6 +8933,15 @@
         "usr/libexec/mios/db/mios-db-migrate.py",
         "usr/libexec/mios/sec/mios-luks-rotate"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-agent-apps-launcher.py",
+      "hint": "Optional GUI sidecar launcher catalog is SSOT-driven, fail-closed, and never builds or starts an image.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -9725,6 +9729,21 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-controller-accounts.py",
+      "hint": "Hardware-independent regressions for controller-account desktop work: global OSK auto-open and d-pad routing, USBGuard owner-scoped Xbox GIP approvals with xpad/xone fallback, and Bluetooth radio enable/disable that stays off when no rfkill device exists.",
+      "related": [
+        "usr/share/mios/quickshell/Config.qml",
+        "usr/libexec/mios/mios-usbguard",
+        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules",
+        "usr/libexec/mios/mios-bluetooth",
+        "usr/lib/systemd/user/mios-gnome-rfkill.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-core-sched.sh",
       "hint": "Automated unit and integration test suite for Linux Core Scheduling cookie tagger, SMT isolation, and CPU affinity (task_802).",
       "related": [
@@ -10095,6 +10114,24 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch44-host-package-overrides-and-dnf5.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-app-inventory.py",
+      "hint": "System dock folders come from provenance and categories; user-installed apps stay loose; hardcoded app lists fail.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-catalog.py",
+      "hint": "Cluster catalog discovery uses canonical SSOT service names, account entitlement, and fail-closed probes.",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -11078,6 +11115,21 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ide-live-parity.py",
+      "hint": "Integrated IDE live-parity checks for the candidate tree: SSOT four-repo workspace hydration, MiOS start-page catalog heads, Grok writable executable runtime staging, Cursor/Grok head wrappers, packaged webfont URLs, and -- when code-server is present -- an isolated authenticated code-server start that does not touch the host IDE unit.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/extensions/mios-workspace/extension.js",
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/libexec/mios/mios-vscode-custom-css",
+        "tests/test-ide-container.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/ide.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-ide-ssh.py",
       "hint": "ssh into the IDE container ([ide.ssh], off by default): the SSOT keys and their off defaults, the loopback user socket and its per-connection service, the sshd command line (keys only, no password, no PAM, nothing from /etc/ssh), a real key login through that command line run unprivileged over a pipe (the way the socket hands a connection to sshd -i), and the podman exec into the running IDE container. Runs as an ordinary user; starts no listener.",
       "related": [
@@ -11397,6 +11449,15 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-jules-retired.py",
+      "hint": "The retired Jules CLI is absent from the agent catalog, generated projections, and CLI selectors.",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -13869,6 +13930,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-rollout-preflight.py",
+      "hint": "Rollout preflight must refuse stale artifacts, mixed hashes, wrong architecture, missing signatures, stale health, an active game, and a broken two-voter quorum.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-route-reload.py",
       "hint": "Automated unit test suite for WS-AI model route table hot-reload.",
       "related": [
@@ -13991,6 +14061,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-service-families.py",
+      "hint": "Minimal Fedora service families keep daemons isolated, authenticated, and sourced from versioned OCI/RPM.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-service-mesh-proxy.py",
@@ -17580,6 +17659,20 @@
         "Justfile",
         "usr/share/mios/mios.toml [preflight.build]",
         "CONTRIBUTING.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/check-rollout-preflight.py",
+      "hint": "Read-only rollout receipt/preflight for the existing MiOS provisioning workflow. Maps install type to the build-generated manifest and refuses unsafe activation. Does not deploy, reboot, or change voters.",
+      "related": [
+        "Justfile",
+        "usr/share/mios/mios.toml [preflight.rollout]",
+        "tools/check-release-readiness.py",
+        "tests/test-rollout-preflight.py"
       ],
       "functions": [],
       "doc": null,
@@ -26411,6 +26504,37 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/account_identity.py",
+      "hint": "Versioned account identity from the shared login database. The kernel names the caller; a local cache is never the authority.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/share/mios/mios.toml [shared_login].additions"
+      ],
+      "functions": [
+        "get",
+        "snapshot",
+        "account_identity"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py",
+      "hint": "Optional GUI sidecar launcher catalog. Reads [agent_cli.desktop_apps] when present; never builds an image or opens a display.",
+      "related": [
+        "usr/share/mios/mios.toml [agent_cli]",
+        "usr/share/doc/mios/guides/agent-apps.md"
+      ],
+      "functions": [
+        "catalog",
+        "plan_launch"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
       "hint": "ADR-0033 D2/D3 in the Portal: approval requests of sign-ins (opened by pam_mios_approve.so or the Portal's own second step, shown on the person's unlocked MiOS desktops by ApprovalPrompt.qml, answered with one of three numbers), connection notices, and the TOTP code check and enrolment page. Everything is a confirmed save in portal_code of the login database; no answer is a no. With [security.sign_in].mode = \"off\" (the vendor default) the PAM and desktop routes refuse and the Portal asks the password alone.",
       "related": [
@@ -26606,6 +26730,23 @@
         "ask",
         "wait",
         "devices"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py",
+      "hint": "Account-gated discovery of remotely hosted cluster services and [remote.apps] from the canonical SSOT catalog.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "usr/share/mios/mios.toml [tailscale.services] [remote.apps]"
+      ],
+      "functions": [
+        "named_rows",
+        "remote_apps",
+        "get"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -31126,6 +31267,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/desktop_inventory.py",
+      "hint": "Generative desktop inventory from XDG entries and source/RPM/Flatpak provenance. User-installed apps stay loose; system folders are categories, never a hardcoded app list.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.dock.app_inventory]"
+      ],
+      "functions": [
+        "load_groups",
+        "classify",
+        "inventory"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/ebpf/xdp_router.c",
       "hint": "Native eBPF XDP network fastpath and WireGuard packet router (task_746).",
       "related": [],
@@ -31881,6 +32037,22 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/service_families.py",
+      "hint": "Minimal Fedora service families: each daemon stays its own unit or Quadlet, with auth, fault isolation, and versioned OCI/RPM sources.",
+      "related": [
+        "usr/share/mios/mios.toml [services.families]",
+        "[security.privileged_quadlets]",
+        "[pods]"
+      ],
+      "functions": [
+        "load",
+        "problems"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/test_mios_callers.py",
@@ -36047,9 +36219,10 @@
     },
     {
       "path": "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
-      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.",
+      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.",
       "related": [
         "usr/lib/usbguard/usbguard-daemon.conf",
+        "usr/libexec/mios/mios-usbguard",
         "usr/lib/systemd/system-preset/90-mios.preset",
         "automation/51-hardening.sh"
       ],
@@ -36882,9 +37055,10 @@
     },
     {
       "path": "usr/lib/usbguard/usbguard-daemon.conf",
-      "hint": "Vendor usbguard-daemon policy (block unknown devices, apply the rule set to present and inserted devices, keep controllers); the daemon reads it unless an admin override exists at /etc/usbguard/usbguard-daemon.conf.",
+      "hint": "Vendor usbguard-daemon policy (block unknown devices, apply the rule set to present and inserted devices, keep controllers); the daemon reads it unless an admin override exists at /etc/usbguard/usbguard-daemon.conf. IPCAllowedUsers is root only; IPCAccessControlFiles then grant owner modify and wheel list/listen. Do not set IPCAllowedGroups=wheel: USBGuard 1.1.4 gives that group full IPC and later :wheel ACL files do not replace it.",
       "related": [
         "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
+        "usr/libexec/mios/mios-usbguard",
         "etc/usbguard/rules.conf",
         "automation/51-hardening.sh"
       ],
@@ -39236,6 +39410,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch74-blade-pre-enrollment.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-bluetooth",
+      "hint": "Bluetooth radio status and enable/disable for MiOS Hyprland. Uses the kernel rfkill device when it exists; a host without a radio is reported unsupported and is never treated as having Bluetooth. Settings opens the GNOME Bluetooth panel with XDG_CURRENT_DESKTOP=GNOME so the toggle is reachable outside GNOME Shell. Does not claim DualSense hidraw nodes.",
+      "related": [
+        "usr/lib/systemd/user/mios-gnome-rfkill.service",
+        "usr/share/applications/mios-bluetooth.desktop",
+        "usr/lib/udev/rules.d/72-mios-input-hidraw.rules",
+        "usr/share/mios/mios.toml [desktop.topbar.commands]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -46344,6 +46532,19 @@
         "usr/share/mios/mios.toml [desktop].flatpaks [mios-find.aliases]",
         "etc/xdg/mimeapps.list (web types)",
         "tests/test-default-apps.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/applications/mios-bluetooth.desktop",
+      "hint": "Hyprland-visible Bluetooth settings entry. The stock GNOME panel is OnlyShowIn=GNOME;Unity and stays hidden on a Hyprland session; this launcher opens the same panel with XDG_CURRENT_DESKTOP=GNOME.",
+      "related": [
+        "usr/libexec/mios/mios-bluetooth",
+        "usr/lib/systemd/user/mios-gnome-rfkill.service",
+        "usr/share/mios/mios.toml [desktop.topbar.commands]"
       ],
       "functions": [],
       "doc": null,

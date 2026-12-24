@@ -66,6 +66,39 @@ def panel_glass_expected(merged):
             "specular_angle": float(mios["specular_angle"]), "edge_pass": float(hypr["hyprglass"]["config"]["edge_pass"])}
 
 
+def _edid_modes(blob: bytes) -> set[tuple[int, int, int]]:
+    """Preferred and CEA detailed timings as (width, height, refresh rounded to Hz)."""
+    modes: set[tuple[int, int, int]] = set()
+
+    def dtd(off: int) -> None:
+        if off + 18 > len(blob):
+            return
+        clock = blob[off] | (blob[off + 1] << 8)
+        if clock == 0:
+            return
+        ha = blob[off + 2] | ((blob[off + 4] & 0xF0) << 4)
+        hbl = blob[off + 3] | ((blob[off + 4] & 0x0F) << 8)
+        va = blob[off + 5] | ((blob[off + 7] & 0xF0) << 4)
+        vbl = blob[off + 6] | ((blob[off + 7] & 0x0F) << 8)
+        if ha and va and (ha + hbl) and (va + vbl):
+            hz = round(clock * 10000 / ((ha + hbl) * (va + vbl)))
+            modes.add((ha, va, hz))
+
+    dtd(54)
+    if len(blob) >= 256 and blob[126] >= 1 and blob[128] == 0x02:
+        dtd_off = blob[130]
+        i = 132
+        end = 128 + dtd_off if dtd_off >= 4 else 255
+        while i + 18 <= min(end, 256):
+            dtd(i)
+            i += 18
+        i = 128 + (dtd_off if dtd_off >= 4 else 4)
+        while i + 18 <= 255:
+            dtd(i)
+            i += 18
+    return modes
+
+
 STATUS = {
     "MagicDNSSuffix": "example.ts.net.",
     "Self": {"HostName": "mios-cloud-x", "TailscaleIPs": ["100.70.0.1"], "Online": True, "Tags": ["tag:mios-cloud"]},
@@ -283,6 +316,31 @@ class RenderTests(unittest.TestCase):
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["terminal"]["enabled"] = False
         self.assertEqual(self.r.render(m, STATUS)["terminal"], {"enabled": False})
+
+    def test_hdmi_capture_edids_prefer_1080p60_or_1440p60(self):
+        hdmi = mios_toml.vendor_tree(str(TREE))["nanokvm"]["hdmi"]
+        self.assertEqual(hdmi["capture_modes"], ["1920x1080@60", "2560x1440@60"])
+        self.assertEqual(hdmi["video_modes"], ["direct", "h264", "mjpeg", "webrtc"])
+        self.assertEqual(hdmi["passthrough_vrr"], 0)
+        fixtures = TREE / "tests/fixtures/nanokvm/edid"
+        want = {
+            "mios-kvm-fw-1080p60.bin": {(1920, 1080, 60)},
+            "nanokvm-pro-1920x1080-60.bin": {(1920, 1080, 60)},
+            "nanokvm-pro-2560x1440-60.bin": {(2560, 1440, 60)},
+        }
+        for name, modes in want.items():
+            blob = (fixtures / name).read_bytes()
+            self.assertGreaterEqual(len(blob), 128, name)
+            self.assertEqual(blob[:8], b"\x00\xff\xff\xff\xff\xff\xff\x00", name)
+            got = _edid_modes(blob)
+            for mode in modes:
+                self.assertIn(mode, got, f"{name} missing {mode}: {sorted(got)}")
+            self.assertFalse(any(h >= 120 and w == 2560 for w, hgt, h in got), f"{name} must not advertise 1440p120+")
+
+    def test_negative_1440p144_is_not_a_capture_mode(self):
+        modes = mios_toml.vendor_tree(str(TREE))["nanokvm"]["hdmi"]["capture_modes"]
+        self.assertNotIn("2560x1440@144", modes)
+        self.assertNotIn("3840x2160@60", modes)
 
 
 if __name__ == "__main__":

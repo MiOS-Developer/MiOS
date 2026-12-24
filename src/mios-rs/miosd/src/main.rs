@@ -4077,9 +4077,11 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
 }
 
 /// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
-const CODE_SERVER_BAKE_SOURCES: [&str; 2] = [
+const CODE_SERVER_BAKE_SOURCES: [&str; 4] = [
     "/usr/share/mios/themes/code-server-terminal.css",
     "/usr/libexec/mios/mios-vscode-custom-css",
+    "/usr/libexec/mios/mios-ide-native-preflight",
+    "/usr/share/mios/mios.toml",
 ];
 
 fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {

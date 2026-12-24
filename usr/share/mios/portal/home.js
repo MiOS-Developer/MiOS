@@ -371,6 +371,33 @@ function deviceFrameHref(viewer        , here                                   
   return viewer;
 }
 
+const DEVICE_FRAME_ALLOW = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+
+const NANOKVM_VIDEO_MODES = ["direct", "h264", "mjpeg", "webrtc"]         ;
+
+function nanokvmVideoMode(mode        )         {
+  const want = String(mode || "").toLowerCase();
+  return (NANOKVM_VIDEO_MODES                     ).includes(want) ? want : "direct";
+}
+
+function nanokvmStreamPath(mode        )         {
+  const m = nanokvmVideoMode(mode);
+  if (m === "mjpeg") return "/api/stream/mjpeg";
+  if (m === "webrtc") return "/api/stream/h264/webrtc";
+  return "/api/stream/h264/direct";
+}
+
+function nanokvmCaptureMode(mode        , allowed                      )          {
+  const want = String(mode || "").replace(/Hz$/i, "").replace(/@(\d+(?:\.\d+)?)$/, (_, n) => "@" + String(Math.round(Number(n))));
+  const list = allowed && allowed.length ? allowed : ["1920x1080@60", "2560x1440@60"];
+  return list.some((m) => {
+    if (want === m) return true;
+    const [res, hz] = m.split("@");
+    const [wantRes, wantHz] = want.split("@");
+    return wantRes === res && Number.isFinite(Number(wantHz)) && Math.abs(Number(wantHz) - Number(hz)) < 1;
+  });
+}
+
 function frameHref(portal        , page        , here                                        , suffix        )         {
   const tail = "." + bareDns(suffix).toLowerCase();
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
@@ -755,6 +782,19 @@ function pageOf(nav           , portKey        )         {
   return owner ? owner.id : "apps";
 }
 
+function sharedServiceLabel(ssot               , routeId        )         {
+  if (!routeId) return "";
+  const items = ssot.services.items || {};
+  const catalog = ssot.cluster;
+  const placed = new Set        ();
+  if (catalog) {
+    for (const w of Object.values(catalog.workloads || {})) if (w.tailscale_service) placed.add(w.tailscale_service);
+    for (const name of Object.keys(catalog.per_blade || {})) placed.add(name);
+  }
+  const names = Object.keys(items).filter((label) => (items[label].routes || []).includes(routeId));
+  return names.find((label) => placed.has(label)) || names[0] || "";
+}
+
 function appOff(f       , port        , ok                , unit                )         {
   if (ok !== false) return "";
   if (unit && unit.reason) return unit.reason;
@@ -798,6 +838,11 @@ function appGroups(f       )             {
     const probe = f.probes.apps[s.portKey];
     const unit = unitRow(f, s.portKey) || (s.routeId ? unitRow(f, s.routeId) : null) || (s.urlKey ? unitRow(f, s.urlKey) : null);
     const labels = ssot.home.labels;
+    const shared = links[0] && links[0].via === "service"
+      ? (sharedServiceLabel(ssot, s.routeId) || (/^https:\/\/([a-z0-9-]+)\./.exec(links[0].href) || [])[1] || "")
+      : "";
+    const sharedProbe = shared && f.probes.services ? f.probes.services[shared] : undefined;
+    const live = sharedProbe || probe;
     tiles.push({
       id: s.portKey,
       label: labels[s.portKey] || labels[s.routeId] || labels[s.urlKey] || titleCase(s.routeId || s.urlKey || s.portKey),
@@ -806,11 +851,11 @@ function appGroups(f       )             {
       primary: links[0],
       alternates: links.slice(1),
       requireAuth: Boolean(s.routeId && ssot.serve.routes[s.routeId] && ssot.serve.routes[s.routeId].require_auth),
-      tone: probe ? (probe.ok ? "ok" : "bad") : "muted",
-      ms: probe ? probe.ms : null,
+      tone: live ? (live.ok ? "ok" : "bad") : "muted",
+      ms: live ? live.ms : null,
       unit,
       page: pageOf(ssot.home.nav, s.portKey),
-      off: appOff(f, ssot.ports[s.portKey], probe ? probe.ok : null, unit),
+      off: appOff(f, ssot.ports[s.portKey], live ? live.ok : null, sharedProbe && sharedProbe.ok ? null : unit),
     });
   }
   const order = Object.keys(ssot.port_categories).concat(["other"]);
@@ -1147,6 +1192,7 @@ function homeSheet(phone        , style                   , glass        )      
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}
 :where(:root){--mh-g-edge:0 0 transparent}
 :root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
@@ -1162,12 +1208,11 @@ color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-s
 #mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
 #mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
-:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
 :root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
 @media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
 #mh-living-wallpaper{display:none}}
 @media (prefers-reduced-motion:reduce){
-:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}}
 @media (prefers-reduced-transparency:reduce){
 :root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
 @media (forced-colors:active){
@@ -3878,6 +3923,10 @@ function showPeer(s           )       {
     box.appendChild(f);
   }
   f.title = label + " on " + (host ? host.label : "");
+  if (host && host.kind === "device") {
+    f.setAttribute("allow", DEVICE_FRAME_ALLOW);
+    f.setAttribute("allowfullscreen", "");
+  }
   if (f.getAttribute("src") !== src) f.src = src;
 }
 
