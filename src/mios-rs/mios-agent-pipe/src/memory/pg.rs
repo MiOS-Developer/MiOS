@@ -146,7 +146,7 @@ impl Postgres {
 /// refuse the row.
 fn clean_text(text: &str) -> String {
     if text.trim_start().starts_with(['{', '[']) {
-        if let Ok(mut value) = serde_json::from_str(text) {
+        if let Ok(mut value) = py::loads_ids(text) {
             return match clean_json(&mut value) {
                 true => py::dumps(&value),
                 false => text.to_owned(),
@@ -160,7 +160,9 @@ fn clean_text(text: &str) -> String {
 fn clean_json(value: &mut Value) -> bool {
     match value {
         Value::String(text) => {
-            let (clean, found) = redact(text);
+            // The text may be JSON itself.
+            let clean = clean_text(text);
+            let found = clean != *text;
             *text = clean;
             found
         }
@@ -1497,6 +1499,13 @@ mod tests {
         assert_eq!(json(r#"{"a":1,"b":"é"}"#), r#"{"a":1,"b":"é"}"#);
         assert_eq!(json("[1] pass=x"), "[1] pass=[REDACTED_SECRET]");
         assert_eq!(json(" [\"pass=x\"]"), r#"["pass=[REDACTED_SECRET]"]"#);
+        // JSON that is a text inside JSON keeps its shape too, and its huge numbers their digits.
+        let inner = r#"{"a": "pass=x", "n": 123456789012345678901234}"#;
+        let clean_inner = r#"{"a": "pass=[REDACTED_SECRET]", "n": "123456789012345678901234"}"#;
+        assert_eq!(
+            json(&py::dumps(&json!({"title": inner}))),
+            py::dumps(&json!({"title": clean_inner}))
+        );
         // Switched off without a list counts as unreadable.
         assert_eq!(clean("[security.redact]\nenable = false", "event"), marked);
     }
