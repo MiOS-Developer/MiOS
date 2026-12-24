@@ -1,9 +1,9 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5872,
-  "total_metadata_entries": 4451,
-  "total_hints": 4445,
-  "total_functions_indexed": 3623,
+  "total_files_scanned": 5883,
+  "total_metadata_entries": 4454,
+  "total_hints": 4448,
+  "total_functions_indexed": 3627,
   "total_related_links": 9930,
   "entries": [
     {
@@ -27958,6 +27958,7 @@
         "guacamole_target_roles",
         "guacamole_client_binding",
         "guacamole_bindings",
+        "guacamole_own_binding",
         "private_browser_host_portal",
         "guacamole_target_available",
         "portal_desktop_href"
@@ -28012,6 +28013,8 @@
         "quick_stats",
         "mesh_suffixes",
         "origin_allowed",
+        "portal_origins",
+        "desktop_place",
         "cors_headers",
         "home_enabled",
         "plain_list",
@@ -32405,6 +32408,7 @@
         "nanokvmStreamPath",
         "nanokvmCaptureMode",
         "frameHref",
+        "peerDesktopHref",
         "portalJoinHref"
       ],
       "doc": null,
@@ -36327,7 +36331,7 @@
     },
     {
       "path": "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
-      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.",
+      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account; if that fails the daemon still starts, because without it every USB device is allowed.",
       "related": [
         "usr/lib/usbguard/usbguard-daemon.conf",
         "usr/libexec/mios/mios-usbguard",
@@ -40356,6 +40360,15 @@
         "/usr/share/mios/mios.toml",
         "/etc/mios/mios.toml"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-dock-app-inventory",
+      "hint": "Read-only XDG desktop inventory joined to MiOS image/SSOT provenance; emits metadata only.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -53662,7 +53675,7 @@
     },
     {
       "path": "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch",
-      "hint": "Native dock capture glow uses the room window material, transformed mesh, rounded/curved SDF and existing depth ordering; bounded monotonic heartbeats fail closed.",
+      "hint": "Native dock capture glow uses padded exterior face-plane shadow polygons in existing BSP depth ordering; shared palette, soft opacity and bounded leases.",
       "related": [
         "usr/share/mios/mios.toml [desktop.hyprland.hypr3d]",
         "usr/share/mios/quickshell/Config.qml",
@@ -54975,6 +54988,15 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/quickshell/CaptureGlow.qml",
+      "hint": "One padded rounded-window exterior halo; input-transparent surface is owned by Config.qml.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/quickshell/Config.qml",
       "hint": "MiOS shell surfaces share one app drawer and follow compositor output hotplug.",
       "related": [],
@@ -55502,6 +55524,15 @@
       "functions": [],
       "doc": null,
       "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/shaders/capture-glow-soft.frag",
+      "hint": "Analytic outward window capture shadow mask. Logical pixels, premultiplied output.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
       "has_shebang": false
     },
     {

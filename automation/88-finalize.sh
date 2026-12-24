@@ -67,4 +67,11 @@ fi
 # of the exit code is what made the old miosd leg unfalsifiable.
 "$_miosd" finalize-osrelease --path "$OSR" --version "$MIOS_VERSION"
 
+# Capture only the clean baked image's actual desktop package owners and
+# Flatpak exports, plus the checked-in overlay desktop entries. Never run this
+# system-wide capture on a mutable user machine: later operator apps stay loose.
+if [[ -f /usr/libexec/mios/mios-dock-app-inventory ]]; then
+    /usr/bin/python3 /usr/libexec/mios/mios-dock-app-inventory --capture-bundle --source-root "$_here"
+fi
+
 mios_ok "Finalized"

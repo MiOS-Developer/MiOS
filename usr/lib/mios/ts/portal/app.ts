@@ -889,6 +889,11 @@ function openPeerDesktop(src: string, link: string): void {
     '<iframe title="' + esc(name) + ' desktop" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>';
   const frame = layer.querySelector("iframe") as HTMLIFrameElement;
   const close = layer.querySelector("button") as HTMLButtonElement;
+  // A page zoomed by a pinch or a focused field would show only part of the desktop and push its toolbar off the screen.
+  // Only this top page's viewport counts on a phone: hold it at 1 while the layer is open, which also undoes a zoom.
+  const viewport = q("meta[name=viewport]");
+  const normal = viewport?.getAttribute("content") || "";
+  viewport?.setAttribute("content", normal + ", maximum-scale=1");
   let asked = 0;
   const wait = window.setTimeout(() => {
     const p = layer.querySelector("p");
@@ -926,6 +931,7 @@ function openPeerDesktop(src: string, link: string): void {
     window.visualViewport?.removeEventListener("resize", fit);
     window.visualViewport?.removeEventListener("scroll", fit);
     layer.remove();
+    viewport?.setAttribute("content", normal);
     if (shell) shell.inert = false;
     if (back && (window.history.state as { miosDesk?: boolean } | null)?.miosDesk) window.history.back();
     opener?.focus();

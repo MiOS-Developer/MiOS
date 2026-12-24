@@ -336,7 +336,7 @@ pub fn geometry(cfg: &Config, m: &MonitorBox) -> Geometry {
         .unwrap_or(m.reserved);
     let uw = (m.w - rl - rr).max(1.0);
     let uh = (m.h - rt - rb).max(1.0);
-    let ppm = (m.width_mm > 0.0).then(|| m.w / m.width_mm);
+    let ppm = (m.width_mm > 0.0).then_some(m.w / m.width_mm);
     let (w, h) = size_for(cfg, uw, uh, ppm);
     Geometry {
         x: (m.x + rl + (uw - w) / 2.0).round() as i64,
