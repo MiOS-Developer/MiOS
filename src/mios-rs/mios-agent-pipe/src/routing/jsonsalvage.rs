@@ -57,7 +57,7 @@ fn object(text: &str) -> Option<Map<String, Value>> {
 
 /// A whole number too large for a `Value` becomes the text of its digits: rounded, it would name another window or file.
 fn parsed(text: &str) -> Option<Value> {
-    static LONG: LazyLock<Regex> = LazyLock::new(|| regex("[0-9]{20}"));
+    static LONG: LazyLock<Regex> = LazyLock::new(|| regex("[0-9]{19}"));
     let zeros = &py::whole_zeros(text);
     if LONG.is_match(zeros) {
         return py::loads_ids(zeros).ok();
@@ -167,7 +167,12 @@ mod tests {
     use super::*;
 
     /// Each answer with what the Python gives for it, as JSON.
-    const CASES: [(&str, &str); 32] = [
+    const CASES: [(&str, &str); 34] = [
+        (r#"{"a": {"x": -0}}"#, r#"{"a": {"x": 0}, "x": 0}"#),
+        (
+            r#"{"args": {"q": {"k": -0}, "l": [-0]}, "why" oops "z": -0}"#,
+            r#"{"args": {"q": {"k": 0}, "l": [0]}, "l": [0], "k": 0, "z": 0}"#,
+        ),
         (
             "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
             r#"{"a": [[1]], "b": ["x"]}"#,
@@ -266,6 +271,11 @@ mod tests {
 
     #[test]
     fn a_number_beyond_64_bits_keeps_its_digits() {
+        // A seed is any number of 64 bits, and a model server takes no text for it.
+        assert_eq!(
+            loads_lenient(r#"{"seed": 18446744073709551615, "low": -9223372036854775809}"#),
+            Some(serde_json::json!({"seed": u64::MAX, "low": "-9223372036854775809"}))
+        );
         let plan = r#"{"args": {"title": 12345678901234567890123}, "ids": [98765432109876543210], "n": 7,}"#;
         assert_eq!(
             loads_lenient(plan),
