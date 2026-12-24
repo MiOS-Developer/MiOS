@@ -3,7 +3,7 @@
 use mios_oscap_gate::{evaluate, normalize_gate};
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("usage: mios-oscap-gate <results.(arf|xml)> [severity_gate]");

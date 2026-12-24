@@ -293,13 +293,8 @@ mod tests {
 [mios-dotfiles-render] diff r: REFUSED -- /etc/x: outside HOME
 ";
 
-    #[test]
-    fn status_prints_what_the_python_printed() {
-        let (code, out, warning) = report("status", 1, DIFF);
-        assert_eq!((code, warning), (1, ""));
-        assert_eq!(
-            out,
-            "MiOS dotfiles -- SSOT projection status (linux)
+    /// What the Python printed for DIFF.
+    const STATUS: &str = "MiOS dotfiles -- SSOT projection status (linux)
 
 Applicable on this platform (5):
   long-name_1  up-to-date    /h/a (b)
@@ -313,38 +308,33 @@ Not applicable here (1 -- other-OS/system surfaces):
   noT  no template (x.tmpl)
 
 Run `mios dotfiles diff` to preview, `mios dotfiles sync` to apply.
-"
-        );
-    }
+";
 
     #[test]
-    fn apply_groups_a_backup_with_its_write() {
-        let raw = "[mios-dotfiles-render] apply b: backed up existing -> /h/b.bak\n\
-                   [mios-dotfiles-render] apply b: wrote /h/b\n";
-        assert_eq!(
-            report("apply", 0, raw),
-            (
-                0,
-                "MiOS dotfiles -- sync to live HOME (linux):\n\n  b  applied       /h/b\n\n  \
-                 tally: 1 changed, 0 up-to-date, 0 skipped (not applicable here), 0 refused\n"
-                    .into(),
-                ""
-            )
-        );
-    }
+    fn the_renderer_is_run_and_its_answer_summarised() {
+        let backup = "[mios-dotfiles-render] apply b: backed up existing -> /h/b.bak\n\
+                      [mios-dotfiles-render] apply b: wrote /h/b\n";
+        let applied = "MiOS dotfiles -- sync to live HOME (linux):\n\n  b  applied       /h/b\n\n  \
+                       tally: 1 changed, 0 up-to-date, 0 skipped (not applicable here), 0 refused\n";
+        let silent = "no surfaces reported by the engine";
+        let refused = "one or more surfaces were REFUSED by the engine's HOME-scope backstop \
+                       (target resolves outside HOME) -- left untouched";
+        for (verb, engine_code, raw, code, text, warning) in [
+            ("status", 1, DIFF, 1, Some(STATUS), ""),
+            ("apply", 0, backup, 0, Some(applied), ""),
+            ("apply", 0, DIFF, 1, None, refused),
+            ("diff", 3, DIFF, 3, None, ""),
+            ("diff", 0, "", 1, Some(""), silent),
+            ("diff", -9, "Traceback", -9, Some(""), silent),
+        ] {
+            let label = format!("{verb} after {engine_code}: {raw}");
+            let got = report(verb, engine_code, raw);
+            assert_eq!((got.0, got.2), (code, warning), "{label}");
+            if let Some(text) = text {
+                assert_eq!(got.1, text, "{label}");
+            }
+        }
 
-    #[test]
-    fn engine_faults_reach_the_exit_code() {
-        assert_eq!(report("diff", 3, DIFF).0, 3);
-        assert_eq!(report("diff", 0, "").0, 1);
-        assert_eq!(report("diff", -9, "Traceback").0, -9);
-        assert!(report("diff", -9, "Traceback").2.starts_with("no surfaces"));
-        let (code, _, warning) = report("apply", 0, DIFF);
-        assert!(code == 1 && warning.contains("REFUSED"));
-    }
-
-    #[test]
-    fn the_engine_gets_the_verb_and_names_and_must_exist() {
         let dir = tempfile::tempdir().unwrap();
         let error = run_engine(dir.path(), "diff", &[]).unwrap_err().to_string();
         assert!(error.starts_with("projection engine not found: "));

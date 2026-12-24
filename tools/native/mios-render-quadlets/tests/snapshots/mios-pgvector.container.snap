@@ -41,10 +41,10 @@ WantedBy=multi-user.target default.target
 [Service]
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
-ExecReload=/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector
+ExecReload=/usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector
 ExecReload=/usr/bin/podman exec mios-pgvector psql -p 8600 -U mios -d mios -v ON_ERROR_STOP=1 -q -f /run/mios-pgvector/roles.sql -c 'SELECT pg_reload_conf()'
 ExecStartPost=/usr/bin/bash -c 'for i in $(seq 1 45); do /usr/bin/podman exec mios-pgvector pg_isready -p 8600 -U mios -d mios -q && break; sleep 2; done; /usr/bin/podman exec mios-pgvector psql -p 8600 -v ON_ERROR_STOP=0 -U mios -d mios -f /docker-entrypoint-initdb.d/10-mios-schema.sql -f /run/mios-pgvector/roles.sql || true'
-ExecStartPre=/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector
+ExecStartPre=/usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector
 Restart=on-failure
 RestartSec=10s
 RuntimeDirectory=mios-pgvector

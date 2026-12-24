@@ -601,7 +601,7 @@ pub fn check_git_diff(root: &str, base: &str) -> (bool, Vec<String>) {
     (violations.is_empty(), violations)
 }
 
-fn main() {
+pub fn main() {
     let args = Args::parse();
 
     if let Some(ref diff_files) = args.diff_files {

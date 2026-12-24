@@ -376,21 +376,37 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn json(text: &str) -> Json {
-        Json::parse(text).unwrap()
-    }
-
     #[test]
-    fn registers_one_game_and_starts_offload_for_each_new_one() {
-        let dir = tempfile::tempdir().unwrap();
+    fn finds_games_and_registers_one_at_a_time() {
+        let clients = br#"[{"class":"steam_app_620","pid":7},{"class":"","initialClass":"steam_app_1","pid":8},
+            {"class":"steam_app_x","pid":9},{"class":"kitty","initialClass":"steam_app_1","pid":10},{"class":"steam_app_2","pid":1}]"#;
+        assert_eq!(steam_windows(clients), [7, 8].into(), "window classes");
+        assert_eq!(steam_windows(b"no clients"), [].into(), "not JSON");
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let shell = "0::/user.slice/app-kitty.scope\n";
+        let steam = "0::/user.slice/app-steam-app620-1.scope\n";
+        for (name, comm, cgroup) in [
+            ("5", "gamescope\n", shell),
+            ("6", "hl2\n", steam),
+            ("7", "bash\n", shell),
+            ("self", "gamescope\n", steam),
+        ] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("comm"), comm).unwrap();
+            fs::write(root.join(name).join("cgroup"), cgroup).unwrap();
+        }
+        fs::create_dir(root.join("8")).unwrap();
+        let uid = fs::metadata(root).unwrap().uid();
+        assert_eq!(game_processes(root, uid), [5, 6].into(), "own processes");
+        assert_eq!(game_processes(root, uid + 1), [].into(), "another user's");
+
+        let calls = root.join("calls");
         let stub = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            let calls = dir.path().join("calls");
-            fs::write(
-                &path,
-                format!("#!/bin/sh\necho \"$*\" >> {calls:?}\n{body}\n"),
-            )
-            .unwrap();
+            let path = root.join(name);
+            let script = format!("#!/bin/sh\necho \"$*\" >> {calls:?}\n{body}\n");
+            fs::write(&path, script).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             path.to_str().unwrap().to_owned()
         };
@@ -401,10 +417,10 @@ mod tests {
             games.update(&current, &busctl, &starter).unwrap();
         }
         games.release(&busctl).unwrap();
-        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
         let call = "--user call com.feralinteractive.GameMode /com/feralinteractive/GameMode com.feralinteractive.GameMode ";
+        let made = fs::read_to_string(&calls).unwrap().replace(call, "");
         assert_eq!(
-            calls.replace(call, "").lines().collect::<Vec<_>>(),
+            made.lines().collect::<Vec<_>>(),
             [
                 "RegisterGame i 20",
                 "start",
@@ -420,45 +436,21 @@ mod tests {
 
         let refuses = stub("refuses", "echo 'i -1'");
         games.update(&[9].into(), &refuses, &starter).unwrap();
-        assert_eq!(games.registered, None);
-        assert!(games.update(&[9].into(), "/nonexistent", &starter).is_err());
+        assert_eq!(games.registered, None, "GameMode refused");
+        let missing = games.update(&[9].into(), "/nonexistent", &starter);
+        assert!(missing.is_err(), "no busctl");
     }
 
     #[test]
-    fn finds_games_by_window_class_scope_and_command() {
-        let clients = br#"[{"class":"steam_app_620","pid":7},{"class":"","initialClass":"steam_app_1","pid":8},
-            {"class":"steam_app_x","pid":9},{"class":"kitty","initialClass":"steam_app_1","pid":10},{"class":"steam_app_2","pid":1}]"#;
-        assert_eq!(steam_windows(clients), [7, 8].into());
-        assert!(steam_windows(b"no clients").is_empty());
-
-        let proc_root = tempfile::tempdir().unwrap();
-        let shell = "0::/user.slice/app-kitty.scope\n";
-        let steam = "0::/user.slice/app-steam-app620-1.scope\n";
-        for (name, comm, cgroup) in [
-            ("5", "gamescope\n", shell),
-            ("6", "hl2\n", steam),
-            ("7", "bash\n", shell),
-            ("self", "gamescope\n", steam),
-        ] {
-            let dir = proc_root.path().join(name);
-            fs::create_dir(&dir).unwrap();
-            fs::write(dir.join("comm"), comm).unwrap();
-            fs::write(dir.join("cgroup"), cgroup).unwrap();
-        }
-        fs::create_dir(proc_root.path().join("8")).unwrap();
-        let uid = fs::metadata(proc_root.path()).unwrap().uid();
-        assert_eq!(game_processes(proc_root.path(), uid), [5, 6].into());
-        assert!(game_processes(proc_root.path(), uid + 1).is_empty());
-    }
-
-    #[test]
-    fn renders_a_role_as_the_agents_read_it() {
+    fn renders_role_prompts() {
+        let json = |text: &str| Json::parse(text).unwrap();
         let agent = json(r#"{"role":"","system":"  Do é things.\n ","tools":["a",5]}"#);
         let peers = [
-            json(r#"{"id":"n1","url":"u"}"#),
-            json(r#"{"url":"http://x"}"#),
-            json("\"junk\""),
-        ];
+            r#"{"id":"n1","url":"u"}"#,
+            r#"{"url":"http://x"}"#,
+            "\"junk\"",
+        ]
+        .map(json);
         assert_eq!(
             render_role("zed", &agent, &peers),
             "# Role overlay (operate under the /MiOS.md system identity)\n\n\
@@ -467,27 +459,25 @@ mod tests {
              Fleet: 2 A2A peer node(s) available for delegation -> n1, http://x. Use a2a_delegate/handoff to spread sub-tasks across them."
         );
         let alone = render_role("alpha", &json(r#"{"role":"coding"}"#), &[]);
-        assert_eq!(alone.chars().count(), 340);
-    }
+        assert_eq!(alone.chars().count(), 340, "no system, tools or peers");
 
-    #[test]
-    fn counts_named_verbs_only() {
-        let catalog =
-            r#"{"verbs":[],"tools":[{"name":"a"},{"function":{"name":"b"}},{"x":1},"s"]}"#;
-        assert_eq!(named_verbs(&json(catalog)), 2);
-        assert_eq!(named_verbs(&json("[]")), 0);
-    }
-
-    #[test]
-    fn refuses_bad_arguments() {
+        for (catalog, named) in [
+            (
+                r#"{"verbs":[],"tools":[{"name":"a"},{"function":{"name":"b"}},{"x":1},"s"]}"#,
+                2,
+            ),
+            ("[]", 0),
+        ] {
+            assert_eq!(named_verbs(&json(catalog)), named, "{catalog}");
+        }
         for args in [
             &["--bogus"][..],
             &["--out"],
             &["--out", "--dry-run"],
             &["--dry-run=1"],
         ] {
-            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
-            assert_eq!(gen_role_system(&args), 2);
+            let owned: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(gen_role_system(&owned), 2, "{args:?}");
         }
     }
 }

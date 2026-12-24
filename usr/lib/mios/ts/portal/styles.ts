@@ -214,6 +214,7 @@ function homeSheet(phone: number, style: Style | undefined, glass: string): stri
 html,body{height:100%}
 html{background:var(--c-page);overscroll-behavior:none}
 :root[data-embed]{background:transparent;overscroll-behavior:auto}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}
 :where(:root){--mh-g-edge:0 0 transparent}
 :root{--mios-native-backdrop-contract:1;--mh-viewport:100vh;--mh-safe-top:env(safe-area-inset-top,0px);--mh-safe-bottom:env(safe-area-inset-bottom,0px);--mh-safe-left:env(safe-area-inset-left,0px);--mh-safe-right:env(safe-area-inset-right,0px)}
 @supports(height:100dvh){:root{--mh-viewport:100dvh}}
@@ -229,12 +230,11 @@ color:var(--c-text);font:var(--mh-fs-base)/var(--mh-line-height) var(--mh-font-s
 #mh-living-wallpaper{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0}
 #mh-living-wallpaper[data-ready]{opacity:1}
 :root[data-embed] body{background:none}
-:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent}
 :root[data-mios-native-backdrop="true"] #mh-living-wallpaper,:root[data-embed] #mh-living-wallpaper{display:none}
 @media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce),(forced-colors:active){
 #mh-living-wallpaper{display:none}}
 @media (prefers-reduced-motion:reduce){
-:root[data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}}
+:root[data-mios-native-backdrop="true"],:root[data-mios-native-backdrop="true"] body{background:transparent;background-image:none}}
 @media (prefers-reduced-transparency:reduce){
 :root:not([data-embed]),:root:not([data-embed]) body{background:var(--c-page)}}
 @media (forced-colors:active){

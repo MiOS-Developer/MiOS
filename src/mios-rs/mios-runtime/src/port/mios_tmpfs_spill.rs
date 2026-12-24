@@ -267,9 +267,8 @@ fn sensitive(name: &str, path: &str) -> bool {
 }
 
 /// `[memory.tmpfs_spill]`: idle seconds, and name patterns of directories in-flight producers write to.
-fn spill_policy() -> Outcome<(f64, Vec<String>)> {
-    let merged = config()?;
-    let table = at(&merged, "memory.tmpfs_spill").ok_or("[memory.tmpfs_spill] is missing")?;
+fn spill_policy(merged: &toml::Value) -> Outcome<(f64, Vec<String>)> {
+    let table = at(merged, "memory.tmpfs_spill").ok_or("[memory.tmpfs_spill] is missing")?;
     let idle = table
         .get("min_idle_seconds")
         .and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64)))
@@ -493,7 +492,7 @@ fn dict<const N: usize>(rows: [(&str, Json); N]) -> Json {
 }
 
 /// One look at memory pressure, moving files when it is high. Without a readable policy nothing moves.
-fn evaluate(o: &Options, policy: fn() -> Outcome<(f64, Vec<String>)>) -> Outcome<Pass> {
+fn evaluate(o: &Options, policy: impl Fn() -> Outcome<(f64, Vec<String>)>) -> Outcome<Pass> {
     let (psi, ram) = (pressure(o), available_ram(o));
     let mut pass = Pass {
         timestamp: timestamp(),
@@ -563,7 +562,7 @@ fn watch(o: &Options) -> Outcome<()> {
         float_repr(o.threshold)
     );
     loop {
-        let pass = evaluate(o, spill_policy)?;
+        let pass = evaluate(o, || spill_policy(&config()?))?;
         if !pass.moved.is_empty() {
             println!(
                 "[{}] Spilled {} files ({} bytes) to NVMe (PSI={}%)",
@@ -615,7 +614,7 @@ fn act(o: &Options) -> Outcome<()> {
     } else if o.watch {
         watch(o)?;
     } else {
-        let pass = evaluate(o, spill_policy)?;
+        let pass = evaluate(o, || spill_policy(&config()?))?;
         let psi = float_repr(pass.psi);
         if o.json {
             println!("{}", pass.json(o.threshold).pretty(2, false, true));
@@ -661,19 +660,18 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn setup() -> (tempfile::TempDir, Options) {
+    fn setup(options: &str) -> (tempfile::TempDir, Options) {
         let dir = tempfile::tempdir().unwrap();
-        let args = ["--mock-psi=75", "--mock-ram-ratio", "0.5"].map(String::from);
+        let args = format!("--mock-psi=75 --mock-ram-ratio 0.5 --min-file-size 1000 {options}");
+        let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
         let mut o = Options::parse(&args).unwrap();
         (o.source, o.target) = (dir.path().join("src"), dir.path().join("out"));
-        o.min_size = 1000;
-        fs::create_dir(&o.source).unwrap();
         (dir, o)
     }
 
     /// A 4096-byte file last touched `age` seconds ago.
-    fn file(o: &Options, name: &str, age: u64) -> PathBuf {
-        let path = o.source.join(name);
+    fn file(source: &Path, name: &str, age: u64) -> PathBuf {
+        let path = source.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &name.repeat(4096)[..4096]).unwrap();
         let then = SystemTime::now() - Duration::from_secs(age);
@@ -683,27 +681,48 @@ mod tests {
         path
     }
 
-    fn policy() -> Outcome<(f64, Vec<String>)> {
-        Ok((900.0, vec!["BUILDROOT".into(), "*-build-*".into()]))
-    }
-
     #[test]
-    fn idle_files_are_linked_out_and_restored() {
-        let (_dir, o) = setup();
-        let paths = ["b/x.bin", "a/x.bin", "c/x.bin"].map(|name| file(&o, name, 5000));
+    fn idle_files_are_spilled_and_restored() {
+        let (_dir, mut o) = setup("");
+        let source = o.source.clone();
+        let policy = || Ok((900.0, vec!["BUILDROOT".into(), "*-build-*".into()]));
+
+        // Files in use or secret stay, here and in every pass below.
+        let kept = [
+            ("fresh.o", 60),
+            ("open.o", 5000),
+            ("BUILDROOT/a.so", 5000),
+            ("x-build-1/b.o", 5000),
+            ("agent.KEY", 5000),
+            ("my-token-dir/c.bin", 5000),
+        ]
+        .map(|(name, age)| file(&source, name, age));
+        let _open = fs::File::open(&kept[1]).unwrap();
+        assert_eq!(evaluate(&o, policy).unwrap().scanned, 0);
+        assert!(!o.target.exists());
+
+        // Without a policy or without pressure nothing moves.
+        let paths = ["b/x.bin", "a/x.bin", "c/x.bin"].map(|name| file(&source, name, 5000));
         fs::set_permissions(&paths[0], fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(evaluate(&o, || Err("unreadable".into())).is_err());
+        o.mock_psi = Some(12.0);
+        assert!(!evaluate(&o, policy).unwrap().under_pressure);
+        assert!(paths.iter().all(|path| !path.is_symlink()));
+
+        o.mock_psi = Some(75.0);
         let pass = evaluate(&o, policy).unwrap();
         assert_eq!(
             (pass.scanned, pass.moved.len(), pass.bytes()),
             (3, 3, 12288)
         );
         for (path, text) in paths.iter().zip(["b/x", "a/x", "c/x"]) {
-            assert!(path.is_symlink());
+            assert!(path.is_symlink(), "{text}");
             assert!(fs::read_to_string(path).unwrap().starts_with(text));
         }
         assert_eq!(paths[0].metadata().unwrap().mode() & 0o7777, 0o640);
         assert_eq!(Ledger::load(&o.target).total_spilled_bytes, 12288);
 
+        // A path that was written again is not overwritten.
         fs::remove_file(&paths[1]).unwrap();
         fs::write(&paths[1], "newer").unwrap();
         assert_eq!(unspill(&o.target).unwrap(), (2, 8192));
@@ -711,71 +730,38 @@ mod tests {
         assert_eq!(evaluate(&o, policy).unwrap().scanned, 0);
         assert_eq!(fs::read_to_string(&paths[1]).unwrap(), "newer");
         assert_eq!(Ledger::load(&o.target).spilled_files.len(), 1);
-    }
 
-    #[test]
-    fn files_in_use_or_secret_stay() {
-        let (_dir, o) = setup();
-        let names = [
-            "fresh.o",
-            "open.o",
-            "BUILDROOT/a.so",
-            "x-build-1/b.o",
-            "agent.KEY",
-            "my-token-dir/c.bin",
-        ];
-        let paths = names.map(|name| file(&o, name, if name == "fresh.o" { 60 } else { 5000 }));
-        let _open = fs::File::open(&paths[1]).unwrap();
-        assert_eq!(evaluate(&o, policy).unwrap().scanned, 0);
-        assert!(!o.target.exists());
-        assert!(paths.iter().all(|path| !path.is_symlink()));
-    }
-
-    #[test]
-    fn no_policy_or_no_pressure_moves_nothing() {
-        let (_dir, mut o) = setup();
-        let path = file(&o, "a.bin", 5000);
-        assert!(evaluate(&o, || Err("unreadable".into())).is_err());
-        o.mock_psi = Some(12.0);
-        assert!(!evaluate(&o, policy).unwrap().under_pressure);
-        assert!(!path.is_symlink());
-    }
-
-    #[test]
-    fn quota_stops_spilling_and_only_orphans_are_evicted() {
-        let (_dir, mut o) = setup();
-        let paths = ["1", "2", "3"].map(|name| file(&o, name, 5000));
-        o.quota = 9000;
-        assert_eq!(evaluate(&o, policy).unwrap().moved.len(), 2);
-        let mut ledger = Ledger::load(&o.target);
-        assert_eq!(ledger.evict(5000), 0);
-        let gone = paths.iter().find(|path| path.is_symlink()).unwrap();
-        fs::remove_file(gone).unwrap();
-        assert_eq!(ledger.evict(5000), 1);
-        assert_eq!(ledger.spilled_files.len(), 1);
-    }
-
-    #[test]
-    fn a_failed_restore_keeps_the_link_and_the_record() {
-        let (_dir, o) = setup();
-        let path = file(&o, "a.bin", 5000);
+        // A failed restore keeps the link and the record.
+        fs::remove_dir_all(&o.target).unwrap();
+        let path = file(&source, "a.bin", 5000);
         evaluate(&o, policy).unwrap();
         let mut ledger = Ledger::load(&o.target);
         let entry = ledger.spilled_files.values_mut().next().unwrap();
-        entry.orig_path = o.source.join("missing/a.bin").to_str().unwrap().into();
+        entry.orig_path = source.join("missing/a.bin").to_str().unwrap().into();
         ledger.save(&o.target).unwrap();
         assert_eq!(unspill(&o.target).unwrap(), (0, 0));
         assert_eq!(Ledger::load(&o.target).spilled_files.len(), 1);
         assert_eq!(fs::read(&path).unwrap().len(), 4096);
-    }
 
-    #[test]
-    fn an_unreadable_name_does_not_cost_the_other_records() {
-        let (_dir, o) = setup();
-        fs::create_dir(&o.target).unwrap();
-        let entry = |name: &str| format!(r#""{name}": {{"orig_path": "/{name}", "size": 7}}"#);
+        // The quota stops spilling, and only copies without a link are evicted.
+        fs::remove_dir_all(&o.target).unwrap();
+        let paths = ["1", "2", "3", "4"].map(|name| file(&source, name, 5000));
+        o.quota = 13000;
+        assert_eq!(evaluate(&o, policy).unwrap().moved.len(), 3);
+        let mut ledger = Ledger::load(&o.target);
+        assert_eq!(ledger.evict(9000), 0);
+        let gone = paths.iter().find(|path| path.is_symlink()).unwrap();
+        fs::remove_file(gone).unwrap();
+        assert_eq!(ledger.evict(9000), 1);
+        assert_eq!(ledger.spilled_files.len(), 2);
+        assert_eq!(fs::read_dir(&o.target).unwrap().count(), 3); // two copies and the ledger
+        let mut live = paths.iter().filter(|path| *path != gone);
+        assert!(live.all(|path| fs::read(path).is_ok()));
+        assert!(kept.iter().all(|path| !path.is_symlink()));
+
+        // A name that is not text does not cost the other records.
         let rows = [r"bad\udcff", r"ok\ud83d\udc80", r"c\\ud800"]
-            .map(entry)
+            .map(|name| format!(r#""{name}": {{"orig_path": "/{name}", "size": 7}}"#))
             .join(",");
         let text = format!(r#"{{"spilled_files": {{{rows}}}, "total_spilled_bytes": 21}}"#);
         fs::write(o.target.join(LEDGER), text).unwrap();
@@ -786,17 +772,64 @@ mod tests {
     }
 
     #[test]
-    fn bad_arguments_are_refused() {
-        for args in [
-            &["--target-dir", "--json"][..],
-            &["--interval", "x"],
-            &["--json=1"],
-            &["stray"],
-        ] {
-            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            assert!(Options::parse(&args).is_err(), "{args:?}");
+    fn options_and_settings_choose_the_files() {
+        for line in ["--target-dir --json", "--interval x", "--json=1", "stray"] {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert!(Options::parse(&args).is_err(), "{line}");
         }
         // Python: round(0.03125, 4), round(0.12345, 4)
         assert_eq!((round4(0.03125), round4(0.12345)), (0.0312, 0.1235));
+
+        let shipped = "min_idle_seconds = 900\nactive_tree_exclusions = ['operator-*']";
+        let open = "min_idle_seconds = 30\nactive_tree_exclusions = []";
+        let tree = "operator-tree/a.bin";
+        let secrets = "plain.bin id_rsa id_ed25519 ca.crt tls.pem token.jwt db_password.txt \
+            app.secret ssh-agent.1234 gpg-agent.socket daemon.sock systemd.lock";
+        // Files, seconds since each was used (the last repeats), options, settings, and what
+        // leaves, in order.
+        type Row<'a> = (&'a str, &'a [u64], &'a str, &'a str, &'a [&'a str]);
+        let rows: [Row; 8] = [
+            // The least recently used goes first.
+            (
+                "new.o old.o",
+                &[10, 500],
+                "--min-idle-seconds 0",
+                shipped,
+                &["old.o", "new.o"],
+            ),
+            ("small.o", &[5000], "--min-file-size 4097", shipped, &[]),
+            ("a.o", &[5000], "--psi-threshold 80", shipped, &[]),
+            ("a.o", &[5000], "--psi-threshold 60", shipped, &["a.o"]),
+            // The settings decide what is in use.
+            (tree, &[60], "", shipped, &[]),
+            (tree, &[5000], "", shipped, &[]),
+            (tree, &[60], "", open, &[tree]),
+            (secrets, &[5000], "", shipped, &["plain.bin"]),
+        ];
+        for (files, ages, options, settings, expected) in rows {
+            let label = format!("{files} {ages:?} {options} {settings}");
+            let (_dir, o) = setup(options);
+            let ages = ages.iter().chain(ages.last().into_iter().cycle());
+            for (name, age) in files.split_whitespace().zip(ages) {
+                file(&o.source, name, *age);
+            }
+            let settings = format!("[memory.tmpfs_spill]\n{settings}").parse().unwrap();
+            let settings = toml::Value::Table(settings);
+            let pass = evaluate(&o, || spill_policy(&settings)).unwrap();
+            let sources = pass.moved.iter().map(|row| Path::new(&row.0));
+            let moved: Vec<_> = sources
+                .map(|path| path.strip_prefix(&o.source).unwrap().to_str().unwrap())
+                .collect();
+            assert_eq!(moved, expected, "{label}");
+            let ledger = Ledger::load(&o.target);
+            assert_eq!(ledger.spilled_files.len(), expected.len(), "{label}");
+            for name in files.split_whitespace() {
+                let linked = o.source.join(name).is_symlink();
+                assert_eq!(linked, expected.contains(&name), "{name}: {label}");
+            }
+        }
+        let missing = toml::Value::Table("[mios]\nname = 'x'".parse().unwrap());
+        let error = spill_policy(&missing).unwrap_err().to_string();
+        assert!(error.contains("memory.tmpfs_spill"), "{error}");
     }
 }

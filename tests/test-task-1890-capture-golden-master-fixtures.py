@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 # AI-hint: Byte-parity harness: `mios-new <type> <name>` CLI output == committed golden snapshot, date pinned via MIOS_NEW_DATE.
-# AI-related: usr/libexec/mios/mios-new, tests/templates/golden.snap, tools/test_templates_golden.py, usr/share/mios/mios.toml
+# AI-related: tools/lib/miosd.sh, src/mios-rs/mios-runtime/src/port/mios_new.rs, tests/templates/golden.snap, tools/test_templates_golden.py, usr/share/mios/mios.toml
 """Characterization oracle for the `mios new` scaffolder (task 1890)."""
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MIOS_NEW = os.path.join(ROOT, "usr/libexec/mios/mios-new")
+MIOS_NEW = ["bash", os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-new"]
 GOLDEN = os.path.join(ROOT, "tests/templates/golden.snap")
 TEMPLATES = os.path.join(ROOT, "usr/share/mios/templates")
 PIN = "2026-07-17"  # the date baked into golden.snap
@@ -35,9 +34,10 @@ def sections(text):
 def scaffold(type_name, out, date=PIN):
     name = "0012-sample-test" if type_name == "adr" else "sample-test"
     env = dict(os.environ, MIOS_TEMPLATES_DIR=TEMPLATES, MIOS_NEW_DATE=date)
-    env.pop("MIOS_MIOSD", None)
-    r = subprocess.run([sys.executable, MIOS_NEW, "--out", out, type_name, name],
-                       env=env, capture_output=True, text=True)
+    r = subprocess.run(MIOS_NEW + ["--out", out, type_name, name],
+                       cwd=ROOT, env=env, capture_output=True, text=True)
+    if r.returncode == 127:  # no miosd is built; the message names the build command
+        raise unittest.SkipTest(r.stderr.strip())
     return r
 
 

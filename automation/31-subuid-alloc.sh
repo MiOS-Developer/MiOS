@@ -9,7 +9,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 mios_log "Allocating deterministic subordinate UID/GID blocks (task_421)"
 
-_alloc_bin="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/mios-subuid-alloc"
+_alloc_bin=/usr/libexec/mios/mios-subuid-alloc
 if [[ -x "${_alloc_bin}" ]]; then
     "${_alloc_bin}" --sync || true
     "${_alloc_bin}" --check || true

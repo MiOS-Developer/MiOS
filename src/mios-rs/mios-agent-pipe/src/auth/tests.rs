@@ -1104,7 +1104,10 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     };
     let (status, headers, body) = ask(None).await;
     if mios_callers::may_use_tools((me, 0)).is_none() {
-        assert_eq!((status, body.as_str()), (503, mios_callers::refusal(503)));
+        assert_eq!(
+            (status, body.as_str()),
+            (503, mios_callers::Refusal::Database.body())
+        );
         return; // no settings on this machine say who may
     }
     assert_eq!((status, body), (200, format!("Some({me})")));
@@ -1115,6 +1118,23 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     assert_eq!((again.0, latin1(&again.1["mcp-session-id"])), (200, sealed));
     assert_eq!(again.1["seen-without"], "nothing");
     assert_eq!(ask(Some("s1".into())).await.0, 404);
+
+    // On the unix socket the same account has requests, but no websocket.
+    let over_unix = |upgrade: &str| {
+        let scope = Scope {
+            peercred: Some((7, me, me)),
+            ..Scope::default()
+        };
+        let request = axum::http::Request::get("/mcp")
+            .header("connection", upgrade)
+            .header("upgrade", "websocket")
+            .extension(scope);
+        guarded
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+    };
+    assert_eq!(over_unix("close").await.unwrap().status(), 200);
+    assert_eq!(over_unix("upgrade").await.unwrap().status(), 403);
 }
 
 /// `_url(text)` as (scheme, netloc, path, query, fragment) and its hostname, from the Python.

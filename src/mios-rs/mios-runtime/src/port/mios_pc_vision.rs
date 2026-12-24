@@ -422,84 +422,57 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn words(line: &[&str]) -> Result<Args, String> {
-        parse(&line.iter().map(|w| w.to_string()).collect::<Vec<_>>())
-    }
-
     #[test]
-    fn command_line_matches_python() {
-        let args = words(&[
-            "a.png",
-            "--mod=m",
-            "--pretty",
-            "- the button",
-            "--format",
-            "json",
-        ]);
-        let args = args.unwrap();
+    fn reads_arguments_settings_and_replies() {
+        let words = |line: &[&str]| parse(&line.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        #[rustfmt::skip]
+        let args = words(&["a.png", "--mod=m", "--pretty", "- the button", "--format", "json"]).unwrap();
         assert_eq!(args.words, ["a.png", "- the button"]);
         assert_eq!((args.values[0].as_deref(), args.pretty), (Some("m"), true));
-        for (line, error) in [
-            (vec!["a"], "the following arguments are required: query"),
-            (vec!["a", "b", "c"], "unrecognized arguments: c"),
-            (
-                vec!["a", "b", "--model", "--pretty"],
-                "argument --model: expected one argument",
-            ),
-            (
-                vec!["a", "b", "--coord-space", "x"],
-                "argument --coord-space: invalid choice: 'x' (choose from 'image', 'thousand')",
-            ),
-        ] {
-            assert_eq!(words(&line).unwrap_err(), error);
+        #[rustfmt::skip]
+        let refused = [
+            (&["a"][..], "the following arguments are required: query"),
+            (&["a", "b", "c"], "unrecognized arguments: c"),
+            (&["a", "b", "--model", "--pretty"], "argument --model: expected one argument"),
+            (&["a", "b", "--coord-space", "x"], "argument --coord-space: invalid choice: 'x' (choose from 'image', 'thousand')"),
+        ];
+        for (line, error) in refused {
+            assert_eq!(words(line).unwrap_err(), error, "{line:?}");
         }
-    }
 
-    #[test]
-    fn options_win_over_configuration_and_auto_defers_to_it() {
         let table: toml::Value = toml::from_str(
             "[ai]\nvision_grounding_model = \"UI-TARS\"\nvision_grounding_endpoint = \"http://h/v1//\"",
         )
         .unwrap();
         let auto = Some("auto".to_owned());
-        assert_eq!(
-            resolve([None, None, auto.clone(), None], &table),
-            ["UI-TARS", "http://h/v1", "uitars", "image"]
-        );
-        assert_eq!(
-            resolve([auto, None, None, Some("thousand".into())], &table),
-            ["auto", "http://h/v1", "json", "thousand"]
-        );
-    }
+        #[rustfmt::skip]
+        let resolved = [
+            ("--format auto defers", [None, None, auto.clone(), None], ["UI-TARS", "http://h/v1", "uitars", "image"]),
+            ("options win", [auto, None, None, Some("thousand".into())], ["auto", "http://h/v1", "json", "thousand"]),
+        ];
+        for (label, given, settings) in resolved {
+            assert_eq!(resolve(given, &table), settings, "{label}");
+        }
 
-    #[test]
-    fn replies_match_python() {
-        let action =
-            |text, size, space| parse_action(text, size, space).unwrap().dumps(false, true);
-        assert_eq!(
-            action("Action: click(start_box='(10,20,31,41)')", None, "image"),
-            r#"{"x": 20, "y": 30, "confidence": 0.9, "reasoning": "Action: click(start_box='(10,20,31,41)')"}"#
-        );
-        assert_eq!(
-            action("<point>500 250</point>", Some((1920.0, 1080.0)), "thousand"),
-            r#"{"x": 960, "y": 270, "confidence": 0.9, "reasoning": "<point>500 250</point>"}"#
-        );
-        assert_eq!(
-            action("none", None, "image"),
-            r#"{"x": -1, "y": -1, "confidence": 0.0, "reasoning": "no coords in reply: none"}"#
-        );
-        assert_eq!(
-            parse_object("```json\n{\"x\": 81.9, \"y\": \"56\", \"confidence\": 1}\n```")
-                .unwrap()
-                .dumps(false, true),
-            r#"{"x": 81, "y": 56, "confidence": 1.0, "reasoning": ""}"#
-        );
-        assert_eq!(
-            parse_object(r#"{"x": true, "y": 2, "confidence": true, "reasoning": null}"#).unwrap(),
-            answer(1, 2, 1.0, "None".into())
-        );
-        for bad in ["no object", "{x: 1}", r#"{"x": "left"}"#] {
-            assert!(parse_object(bad).is_err(), "{bad}");
+        #[rustfmt::skip]
+        let replies = [
+            ("centre of a box", parse_action("Action: click(start_box='(10,20,31,41)')", None, "image"),
+                Some(r#"{"x": 20, "y": 30, "confidence": 0.9, "reasoning": "Action: click(start_box='(10,20,31,41)')"}"#)),
+            ("point in thousandths", parse_action("<point>500 250</point>", Some((1920.0, 1080.0)), "thousand"),
+                Some(r#"{"x": 960, "y": 270, "confidence": 0.9, "reasoning": "<point>500 250</point>"}"#)),
+            ("no coordinates", parse_action("none", None, "image"),
+                Some(r#"{"x": -1, "y": -1, "confidence": 0.0, "reasoning": "no coords in reply: none"}"#)),
+            ("fenced object", parse_object("```json\n{\"x\": 81.9, \"y\": \"56\", \"confidence\": 1}\n```"),
+                Some(r#"{"x": 81, "y": 56, "confidence": 1.0, "reasoning": ""}"#)),
+            ("true and null", parse_object(r#"{"x": true, "y": 2, "confidence": true, "reasoning": null}"#),
+                Some(r#"{"x": 1, "y": 2, "confidence": 1.0, "reasoning": "None"}"#)),
+            ("no object", parse_object("no object"), None),
+            ("not JSON", parse_object("{x: 1}"), None),
+            ("x is a word", parse_object(r#"{"x": "left"}"#), None),
+        ];
+        for (label, reply, found) in replies {
+            let reply = reply.ok().map(|reply| reply.dumps(false, true));
+            assert_eq!(reply.as_deref(), found, "{label}");
         }
     }
 

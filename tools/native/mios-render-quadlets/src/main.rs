@@ -294,7 +294,7 @@ fn surviving_defaults(rendered: &str) -> Vec<(usize, String)> {
     out
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut check = false;
     let mut args = std::env::args().skip(1);

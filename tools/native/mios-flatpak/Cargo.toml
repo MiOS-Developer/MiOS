@@ -6,5 +6,10 @@ version.workspace = true
 edition.workspace = true
 description = "Native JSON-envelope flatpak lifecycle CLI"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
+mios-resolver = { path = "../mios-resolver" }
 toml = { workspace = true }

@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14639 keys.
+Registry total: 14952 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -100,7 +100,7 @@ Registry total: 14639 keys.
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 199 | `MIOS_MCP_` |
+| `mcp` | 201 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
@@ -166,8 +166,8 @@ Registry total: 14639 keys.
 | `gossip` | 3 | `MIOS_GOSSIP_` |
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
-| `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 58 | `MIOS_IDE_` |
+| `agent_cli` | 359 | `MIOS_AGENT_CLI_` |
+| `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 589 | `MIOS_KEYBINDINGS_` |
@@ -191,7 +191,7 @@ Registry total: 14639 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1274 | `MIOS_DESKTOP_` |
+| `desktop` | 1277 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -230,7 +230,7 @@ Registry total: 14639 keys.
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
 | `apps` | 15 | `MIOS_APPS_` |
-| `preflight` | 8 | `MIOS_PREFLIGHT_` |
+| `preflight` | 12 | `MIOS_PREFLIGHT_` |
 | `quadlets` | 11 | `MIOS_QUADLETS_` |
 | `env` | 11 | `MIOS_ENV_` |
 | `finetune` | 54 | `MIOS_FINETUNE_` |

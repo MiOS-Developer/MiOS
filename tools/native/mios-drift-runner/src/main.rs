@@ -130,7 +130,7 @@ fn run_law(root: &str, args: &[String]) -> i32 {
     0
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let root = env::var("MIOS_ROOT").unwrap_or_else(|_| ".".to_string());
 

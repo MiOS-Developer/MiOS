@@ -78,6 +78,32 @@ class Guard(unittest.TestCase):
         root = make_root(self.tmp, [("tools/a.py", "mios-fake-port {root}")])
         self.assertEqual(guard(root, bindir).returncode, 0)
 
+    def parity_script(self, body):
+        with open(os.path.join(self.tmp, "parity.py"), "w") as f:
+            f.write("import unittest\nclass T(unittest.TestCase):\n" + body + "unittest.main()\n")
+        return make_root(self.tmp, [("tools/a.py", "python3 {root}/parity.py")])
+
+    def test_deleted_with_skipped_parity_test_fails(self):
+        r = guard(self.parity_script(
+            "    def test_a(self): pass\n"
+            "    def test_b(self): self.skipTest('no build')\n"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("parity command skipped", r.stderr)
+
+    def test_deleted_with_passing_parity_test_passes(self):
+        r = guard(self.parity_script("    def test_skipped_files(self): pass\n"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_parity_command_cannot_swallow_later_producers(self):
+        bindir = os.path.join(self.tmp, "bin"); os.makedirs(bindir)
+        fake_bin(bindir, "mios-fake-port", 0)
+        with open(os.path.join(bindir, "mios-fake-port"), "w") as f:
+            f.write("#!/bin/sh\ncat >/dev/null\n")
+        root = make_root(self.tmp, [("tools/a.py", "mios-fake-port {root}"), ("tools/b.py", "")])
+        r = guard(root, bindir)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("tools/b.py is deleted", r.stderr)
+
     def test_one_unproven_deletion_fails_the_whole_guard(self):
         bindir = os.path.join(self.tmp, "bin"); os.makedirs(bindir)
         fake_bin(bindir, "mios-fake-port", 0)

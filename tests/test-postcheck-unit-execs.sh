@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: bash Runs the 99-postcheck unit-exec gate (miosd unit-exec-check) on fixture roots built from the shipped units: an enabled timer whose service has its program passes; the same root without the program (the PS5 Blade defect) fails naming it; the shipped opt-in mios-finetune-serve passes enabled only while its venv guard stands.
+# AI-hint: bash Runs the 99-postcheck unit-exec gate (miosd unit-exec-check) on fixture roots built from the shipped units: an enabled timer whose service has its program, a link to miosd, passes; the same root without the program (the PS5 Blade defect) fails naming it; the shipped opt-in mios-finetune-serve passes enabled only while its venv guard stands.
 # AI-related: automation/99-postcheck.sh, src/mios-rs/mios-build/src/unit_exec.rs, usr/lib/systemd/system/mios-tailscale-sync.service, usr/lib/systemd/system/mios-finetune-serve.service
 # AI-doc: usr/share/doc/mios/manual/tests.md
 set -euo pipefail
@@ -47,7 +47,8 @@ enable() { ln -s "/usr/lib/systemd/system/$3" "$1/etc/systemd/system/$2/$3"; }
 log "Case 1: enabled mios-tailscale-sync.timer with its program present passes"
 mkroot "$fix/good" mios-tailscale-sync.service mios-tailscale-sync.timer
 enable "$fix/good" timers.target.wants mios-tailscale-sync.timer
-install -m 0755 "$ROOT/usr/libexec/mios/mios-tailscale-sync" "$fix/good/usr/libexec/mios/mios-tailscale-sync"
+cp -P "$ROOT/usr/libexec/mios/mios-tailscale-sync" "$fix/good/usr/libexec/mios/"
+install -m 0755 /dev/null "$fix/good/usr/bin/miosd"
 gate "$fix/good" || { cat "$fix/out" >&2; die "case 1: a complete root was rejected"; }
 
 log "Case 2: the same root without /usr/libexec/mios/mios-tailscale-sync fails (PS5 Blade defect)"
@@ -59,7 +60,7 @@ grep -q 'mios-tailscale-sync.service ExecStart=.*/usr/libexec/mios/mios-tailscal
 
 log "Case 3: a program present but not executable fails"
 cp -a "$fix/good" "$fix/noexec"
-chmod 0644 "$fix/noexec/usr/libexec/mios/mios-tailscale-sync"
+chmod 0644 "$fix/noexec/usr/bin/miosd"
 if gate "$fix/noexec"; then die "case 3: a non-executable program passed"; fi
 
 log "Case 4: the shipped mios-finetune-serve passes enabled without its operator-built venv"

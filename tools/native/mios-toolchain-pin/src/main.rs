@@ -96,7 +96,7 @@ fn read_pin(root: &Path) -> Result<Pin, String> {
     })
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut check = false;
     let mut args = std::env::args().skip(1);

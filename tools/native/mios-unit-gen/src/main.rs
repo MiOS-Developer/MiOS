@@ -54,7 +54,7 @@ fn read_ssot(root: &Path) -> String {
     }
 }
 
-fn main() -> miette::Result<()> {
+pub fn main() -> miette::Result<()> {
     run().map_err(|e| miette::miette!("{e}"))
 }
 

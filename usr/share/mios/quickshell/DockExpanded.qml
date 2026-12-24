@@ -8,7 +8,8 @@
 //   windows     previews of every window, minimized ones included (DockPreview.qml: flat, edge to edge, capture-safe);
 //               select one, then pick a target (or drag the preview onto a chip) to move it
 //   panes       the Apps | Services | Swarm | Terminals chips: in the Tab cycle, Left/Right move, Return or Space activates,
-//               Escape returns focus to the app grid
+//               Down goes to the app grid; Escape closes here as everywhere in the dock (the controller's Guide tap is
+//               Escape while the dock has the keyboard, and it left the dock open from the chips: PS5, Dec 22)
 //   apps        the installed apps, labels on up to label_lines lines shrunk to fit, the full name in a tooltip on
 //               hover and on keyboard/controller focus
 //   keyboard    the MiOS glass keyboard (VirtualKeyboard, the layout the Portal Android app ports), shown by the
@@ -341,7 +342,6 @@ FocusScope {
             Keys.onReturnPressed: activate(panes[currentIndex].id)
             Keys.onEnterPressed: activate(panes[currentIndex].id)
             Keys.onSpacePressed: activate(panes[currentIndex].id)
-            Keys.onEscapePressed: ex.section = 3
             Keys.onUpPressed: ex.section = 2
             Keys.onDownPressed: ex.section = 3
             Row {
@@ -398,9 +398,12 @@ FocusScope {
             visible: !ex.portalPane
             width: Math.max(ex.theme.appTile, Math.floor(parent.width / ex.theme.appTile) * ex.theme.appTile)
             anchors.horizontalCenter: parent.horizontalCenter
-            height: ex.portalPane ? 0 : Math.max(0, col.height - y)
+            // Whole rows only: a row cut at the bottom edge showed labels sliced through above the keyboard (PS5, Dec 22).
+            // Scrolling, by keys or by a flick, stops on a row.
+            height: ex.portalPane ? 0 : Math.floor(Math.max(0, col.height - y) / cellHeight) * cellHeight
             cellWidth: ex.theme.appTile
             cellHeight: ex.theme.appTile
+            snapMode: GridView.SnapToRow
             clip: true
             keyNavigationEnabled: true
             model: {

@@ -322,7 +322,7 @@ fn keyring_autounlock(args: &[String]) -> i32 {
         .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc_geteuid() }));
     let svc_dir = PathBuf::from(&runtime).join("dbus-1/services");
     if fs::create_dir_all(&svc_dir).is_ok() {
-        let me = env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+        let me = mios_resolver::folded::own_path().map(|p| p.display().to_string()).unwrap_or_default();
         let _ = fs::write(
             svc_dir.join("org.freedesktop.secrets.service"),
             format!("[D-BUS Service]\nName=org.freedesktop.secrets\nExec={me} keyring-autounlock --foreground\n"),
@@ -466,7 +466,7 @@ fn selinux_init() -> i32 {
     ok(T, "SELinux policy modules and booleans reconciled")
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let tool = args.first().map(String::as_str).unwrap_or("");
     let rest = if args.is_empty() { &args[..] } else { &args[1..] };

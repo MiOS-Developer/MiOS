@@ -640,6 +640,15 @@ def sc_manifest(root: str) -> list:
     sql = open(path, encoding="utf-8", errors="replace").read()
     return sc_CONSUMER_LINE.findall(sql)
 
+def sc_ported_module(root: str, tool: str) -> str:
+    """The source of a tool compiled into miosd: the module that registers its name. Empty when none does."""
+    import glob
+    for path in sorted(glob.glob(os.path.join(root, "src/mios-rs/mios-runtime/src/port/*.rs"))):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            if re.search(r'\(\s*"%s",\s*\w+' % re.escape(tool), fh.read()):
+                return path
+    return ""
+
 def sc_file_addresses(root: str, rel: str, table: str):
     """None when rel is a legitimate, tracked consumer file addressing table in
     SQL position (optional schema qualifier) or as a quoted name; else the reason."""
@@ -648,8 +657,11 @@ def sc_file_addresses(root: str, rel: str, table: str):
         return "is a doc/config/schema surface, which mentions a table without consuming it"
     if not sc_is_tracked(root, rel):
         return "is not tracked"
+    path = os.path.join(root, rel)
+    if os.path.islink(path):
+        path = sc_ported_module(root, os.path.basename(rel))
     try:
-        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
     except OSError:
         return "cannot be read"

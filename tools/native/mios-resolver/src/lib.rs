@@ -13,6 +13,7 @@ pub mod names;
 pub mod popup;
 // Public compatibility path; all name definitions live in the same module.
 pub use names as aliases;
+pub mod comments;
 pub mod db_overlay;
 pub mod emit;
 pub mod folded;
@@ -206,8 +207,9 @@ pub fn resolve_merged_readable(
 }
 
 /// `resolve_merged` for a reader that must survive a broken host or user file, as `mios_toml.load_merged()`
-/// does: such a file is left out. The vendor file stays mandatory.
+/// does: such a file is left out, and one that only holds a wrong value is not. The vendor file stays mandatory.
 pub fn resolve_merged_tolerant(root_dir: Option<&Path>) -> Result<Value, ResolverError> {
+    let _parse_only = layers::ParseOnly::start();
     let _reuse = layers::Reuse::start();
     merged_from(root_dir, tolerant::readable_layers(root_dir)?, false)
 }

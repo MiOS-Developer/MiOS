@@ -384,7 +384,7 @@ fn run_command(command: &[String], timeout: std::time::Duration) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(file) = &cli.desktop_file {
         let command = std::fs::read_to_string(file)

@@ -135,13 +135,17 @@ const SYSCALLS: &[(&str, u32, bool)] = &[
     ("name_to_handle_at", 303, true),
 ];
 
-/// The classic BPF program: a wrong architecture and every denied number jump to the last instruction.
+/// x32 calls carry the x86_64 architecture and this bit in their number.
+const X32_BIT: u32 = 0x4000_0000;
+
+/// The classic BPF program: a wrong architecture, an x32 call and every denied number jump to the last instruction.
 fn seccomp_program(denied: &[u32], kill: bool) -> Vec<u8> {
     let count = denied.len() as u8;
     let mut program = vec![
         (0x20u16, 0, 0, 4),
-        (0x15, 0, count + 1, AUDIT_ARCH_X86_64),
+        (0x15, 0, count + 3, AUDIT_ARCH_X86_64),
         (0x20, 0, 0, 0),
+        (0x35, count + 1, 0, X32_BIT),
     ];
     program.extend(
         (0..count)
@@ -368,10 +372,11 @@ fn run_attached(command: &mut Command, limit: Duration) -> Outcome<i32> {
         .unwrap_or_else(|| -status.signal().unwrap_or(0)))
 }
 
-fn enforce_signature_policy() -> Outcome<()> {
-    let state = std::env::var_os("MIOS_SIGPOLICY_STATE_DIR");
-    let state = state.map_or_else(|| PathBuf::from("/var/lib/mios"), PathBuf::from);
-    let bootc = std::env::var("MIOS_SIGPOLICY_BOOTC").unwrap_or_else(|_| "bootc".into());
+fn enforce_signature_policy(
+    settings: impl FnOnce() -> Settings,
+    bootc: &str,
+    state: &Path,
+) -> Outcome<()> {
     let sentinel = state.join(".sigpolicy-enforce-firstboot-done");
     if sentinel.try_exists()? {
         say(&format!(
@@ -380,11 +385,11 @@ fn enforce_signature_policy() -> Outcome<()> {
         ));
         return Ok(());
     }
-    if !enforcement_requested(&Settings::load())? {
+    if !enforcement_requested(&settings())? {
         say("[security.sigstore] does not request on-disk enforcement: nothing to do");
         return Ok(());
     }
-    let (transport, reference) = booted_image(&bootc)?;
+    let (transport, reference) = booted_image(bootc)?;
     say(&format!(
         "Bootstrapping signature-policy enforcement on {transport}:{reference}"
     ));
@@ -398,19 +403,31 @@ fn enforce_signature_policy() -> Outcome<()> {
         ));
         return Ok(());
     }
-    std::fs::create_dir_all(&state)?;
+    std::fs::create_dir_all(state)?;
     std::fs::File::create(&sentinel)?;
     say("Signature-policy enforcement bootstrapped (sentinel written).");
     Ok(())
 }
 
-fn sigpolicy_firstboot(_: &[String]) -> i32 {
-    if let Err(error) = enforce_signature_policy() {
+/// Always 0: a host that cannot switch still boots.
+fn bootstrap_signature_policy(
+    settings: impl FnOnce() -> Settings,
+    bootc: &str,
+    state: &Path,
+) -> i32 {
+    if let Err(error) = enforce_signature_policy(settings, bootc, state) {
         say(&format!(
             "WARN: signature-policy bootstrap incomplete: {error}; sentinel NOT written."
         ));
     }
     0
+}
+
+fn sigpolicy_firstboot(_: &[String]) -> i32 {
+    let state = std::env::var_os("MIOS_SIGPOLICY_STATE_DIR");
+    let state = state.map_or_else(|| PathBuf::from("/var/lib/mios"), PathBuf::from);
+    let bootc = std::env::var("MIOS_SIGPOLICY_BOOTC").unwrap_or_else(|_| "bootc".into());
+    bootstrap_signature_policy(Settings::load, &bootc, &state)
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -814,16 +831,9 @@ fn fit(limits: &Limits) -> Outcome<String> {
 mod tests {
     use super::*;
 
-    fn settings(trusted: &str, merged: &str) -> Settings {
-        let table = |text: &str| toml::Value::Table(text.parse().unwrap());
-        Settings {
-            merged: table(merged),
-            trusted: table(trusted),
-        }
-    }
-
     #[test]
-    fn a_broken_layer_leaves_the_others_in_force() {
+    fn settings_decide_the_sandbox_names_and_signature_policy() {
+        // A broken or absent layer leaves the others in force.
         let folder = tempfile::tempdir().unwrap();
         let layer = |name: &str, text: &str| {
             let path = folder.path().join(name);
@@ -833,93 +843,87 @@ mod tests {
         let machine = "[sandbox]\nseccomp_action = 'kill'\n[colors]\nbg = 'zzz'";
         let below = [layer("host", machine), folder.path().join("absent")];
         let own = [layer("bad", "x = = 1"), layer("own", "[sandbox]\na = 1")];
-        let settings = Settings::read(&below, &own);
-        let action = settings.get("sandbox.seccomp_action");
+        let read = Settings::read(&below, &own);
+        let action = read.get("sandbox.seccomp_action");
         assert_eq!(action.and_then(toml::Value::as_str), Some("kill"));
-        assert!(settings.get("sandbox.a").is_some());
-        assert!(at(&settings.trusted, "sandbox.a").is_none());
-    }
+        assert!(read.get("sandbox.a").is_some());
+        assert!(at(&read.trusted, "sandbox.a").is_none());
 
-    #[test]
-    fn a_fixed_setting_comes_from_the_machine_alone() {
-        let own = "[sandbox]\nseccomp_enable = false\nother = 2";
-        let read = |fixed: &str, key: &str| {
-            let machine = "[sandbox]\nseccomp_enable = true\nother = 1\n[settings_page]";
-            let settings = settings(&format!("{machine}\nfixed = [{fixed}]"), own);
-            settings.get(key).map(ToString::to_string).unwrap()
+        // A fixed setting comes from the machine alone.
+        let settings = |trusted: &str, merged: &str| {
+            let table = |text: &str| toml::Value::Table(text.parse().unwrap());
+            Settings {
+                merged: table(merged),
+                trusted: table(trusted),
+            }
         };
-        assert_eq!(read("", "sandbox.seccomp_enable"), "false");
-        assert_eq!(read("'sandbox'", "sandbox.seccomp_enable"), "true");
-        assert_eq!(read("'sandbox.seccomp_enable'", "sandbox.other"), "2");
-        assert_eq!(read("'sand'", "sandbox.seccomp_enable"), "false");
-    }
+        let machine = "[sandbox]\nseccomp_enable = true\nother = 1\n[settings_page]";
+        let own = "[sandbox]\nseccomp_enable = false\nother = 2";
+        for (fixed, key, want) in [
+            ("", "sandbox.seccomp_enable", "false"),
+            ("'sandbox'", "sandbox.seccomp_enable", "true"),
+            ("'sandbox.seccomp_enable'", "sandbox.other", "2"),
+            ("'sand'", "sandbox.seccomp_enable", "false"),
+        ] {
+            let settings = settings(&format!("{machine}\nfixed = [{fixed}]"), own);
+            let got = settings.get(key).map(ToString::to_string);
+            assert_eq!(got.as_deref(), Some(want), "fixed = [{fixed}], {key}");
+        }
 
-    #[test]
-    fn seccomp_program_refuses_a_foreign_architecture_and_each_denied_call() {
+        for (sigstore, want) in [
+            ("", Ok(false)),
+            ("enforce_on_disk = true", Ok(true)),
+            ("policy_mode = 'sigstoreSigned'", Ok(true)),
+            (
+                "enforce_on_disk = 'yes'",
+                Err("[security.sigstore].enforce_on_disk must be a boolean".to_owned()),
+            ),
+        ] {
+            let section = match sigstore {
+                "" => String::new(),
+                line => format!("[security.sigstore]\n{line}"),
+            };
+            let asked = enforcement_requested(&settings("", &section));
+            assert_eq!(asked.map_err(|why| why.to_string()), want, "{sigstore}");
+        }
+
         // Captured from the Python generator for mount and ptrace.
-        let expected = [
+        let program = [
             [0x20, 0, 0, 0, 4, 0, 0, 0],
-            [0x15, 0, 0, 3, 0x3e, 0, 0, 0xc0],
+            [0x15, 0, 0, 5, 0x3e, 0, 0, 0xc0],
             [0x20, 0, 0, 0, 0, 0, 0, 0],
+            [0x35, 0, 3, 0, 0, 0, 0, 0x40],
             [0x15, 0, 2, 0, 101, 0, 0, 0],
             [0x15, 0, 1, 0, 165, 0, 0, 0],
             [6, 0, 0, 0, 0, 0, 0xff, 0x7f],
             [6, 0, 0, 0, 1, 0, 5, 0],
         ];
-        assert_eq!(seccomp_program(&[101, 165], false), expected.concat());
+        assert_eq!(seccomp_program(&[101, 165], false), program.concat());
         assert!(seccomp_program(&[101], true).ends_with(&[0, 0, 0, 0x80]));
-        let args = ["--arch".to_owned(), "riscv64".to_owned()];
-        assert_eq!(seccomp_filter(&args), 4);
-    }
+        let foreign = ["--arch", "riscv64"].map(str::to_owned);
+        assert_eq!(seccomp_filter(&foreign), 4);
 
-    #[test]
-    fn catalog_is_a_gnu_mo_file() {
         let texts = BTreeMap::from([("".into(), "h\n".into()), ("a".into(), "bé".into())]);
-        let expected = b"\xde\x12\x04\x95\0\0\0\0\x02\0\0\0\x1c\0\0\0\x2c\0\0\0\0\0\0\0\0\0\0\0\
+        let gnu_mo = b"\xde\x12\x04\x95\0\0\0\0\x02\0\0\0\x1c\0\0\0\x2c\0\0\0\0\0\0\0\0\0\0\0\
             \0\0\0\0\x3c\0\0\0\x01\0\0\0\x3d\0\0\0\x02\0\0\0\x3f\0\0\0\x03\0\0\0\x42\0\0\0\
             \0a\0h\n\0b\xc3\xa9\0";
-        assert_eq!(catalog(&texts), expected);
-    }
+        assert_eq!(catalog(&texts), gnu_mo);
 
-    #[test]
-    fn enforcement_needs_a_clear_request() {
-        let asked = |text: &str| enforcement_requested(&settings("", text)).map_err(|_| ());
-        assert_eq!(asked(""), Ok(false));
-        assert_eq!(
-            asked("[security.sigstore]\nenforce_on_disk = true"),
-            Ok(true)
-        );
-        assert_eq!(
-            asked("[security.sigstore]\npolicy_mode = 'sigstoreSigned'"),
-            Ok(true)
-        );
-        assert_eq!(
-            asked("[security.sigstore]\nenforce_on_disk = 'yes'"),
-            Err(())
-        );
-    }
-
-    #[test]
-    fn an_attached_command_is_killed_at_its_limit() {
-        let run = |script: &str, ms| {
+        for (script, ms, want) in [("exit 7", 60_000, Some(7)), ("exec sleep 60", 50, None)] {
             let limit = Duration::from_millis(ms);
-            run_attached(Command::new("sh").args(["-c", script]), limit).ok()
-        };
-        assert_eq!(run("exit 7", 60_000), Some(7));
-        assert_eq!(run("exec sleep 60", 50), None);
+            let code = run_attached(Command::new("sh").args(["-c", script]), limit).ok();
+            assert_eq!(code, want, "{script}");
+        }
     }
 
     /// An 8x6 grey-alpha image written by Pillow.
     const PILLOW_PNG: &str = "89504e470d0a1a0a0000000d4948445200000008000000060804000000540c17700000003e49444154789c4dc8a10d004108454148b69557c5efbf0cdc3a4ee1509cb85c42c68ddb609b6be8edc868eaa3a2fe48254992fe0c773b3235457209827801b4dd2bbc8e54577a0000000049454e44ae426082";
 
-    fn sample() -> Vec<u8> {
-        let byte = |i| u8::from_str_radix(&PILLOW_PNG[i..i + 2], 16).unwrap();
-        (0..PILLOW_PNG.len()).step_by(2).map(byte).collect()
-    }
-
     #[test]
-    fn resized_pixels_match_pillow() {
-        let mut image = read_png(&sample()).unwrap();
+    fn screenshots_are_resized_to_the_grid_as_pillow_does() {
+        let byte = |i| u8::from_str_radix(&PILLOW_PNG[i..i + 2], 16).unwrap();
+        let good: Vec<u8> = (0..PILLOW_PNG.len()).step_by(2).map(byte).collect();
+        let mut image = read_png(&good).unwrap();
         let pixel = |x: usize, y: usize| [(x * 37 + y * 59) as u8, (255 - x * y * 7) as u8];
         let source: Vec<_> = (0..6)
             .flat_map(|y| (0..8).flat_map(move |x| pixel(x, y)))
@@ -939,40 +943,97 @@ mod tests {
             (again.width, again.height, again.samples),
             (5, 4, image.samples)
         );
+
+        let mut flipped = good.clone();
+        flipped[50] ^= 1;
+        for (label, bad) in [
+            ("cut short", &good[..70]),
+            ("one bit flipped", &flipped[..]),
+            ("a JPEG", &b"\xff\xd8\xff\xe0"[..]),
+        ] {
+            assert!(read_png(bad).is_err(), "{label}");
+        }
+
+        let grid = |(w, h), width, factor, max_pixels| {
+            let limits = Limits {
+                width,
+                height: 0,
+                factor,
+                min_pixels: 3136,
+                max_pixels,
+                max_ratio: 200,
+            };
+            grid_size(w, h, &limits).map_err(|why| why.to_string())
+        };
+        let narrow = "Constraint Violation: Aspect ratio 210.0 exceeds limit 200";
+        for (size, width, want) in [
+            ((1920, 1080), 0, Ok((1344, 728))),
+            ((400, 300), 0, Ok((392, 308))),
+            ((400, 300), 200, Ok((196, 140))),
+            ((2100, 10), 0, Err(narrow.to_owned())),
+        ] {
+            let got = grid(size, width, 28, 1_000_000);
+            assert_eq!(got, want, "{size:?} to width {width}");
+        }
+        assert!(grid((400, 300), 0, 100, 3200).is_err());
     }
 
     #[test]
-    fn damaged_images_are_refused() {
-        let good = sample();
-        let mut flipped = good.clone();
-        flipped[50] ^= 1;
-        for bad in [&good[..70], &flipped, b"\xff\xd8\xff\xe0"] {
-            assert!(read_png(bad).is_err());
+    fn from_test_task_2140_bootstrap_disk_signature_policy_py() {
+        const BOOTED: &str = r#"{"status":{"booted":{"image":{"image":{"image":"registry.test/mios:latest","transport":"registry"}}}}}"#;
+        const SWITCH: &str =
+            "switch --enforce-container-sigpolicy --transport registry registry.test/mios:latest\n";
+        let run_once = |folder: &Path, policy: &str, status: &str, code: i32| {
+            let bootc = folder.join("bootc").display().to_string();
+            let calls = folder.join("calls");
+            let stub = format!(
+                "#!/bin/sh\necho \"$@\" >>'{}'\n[ \"$1\" = status ] && {{ echo '{status}'; exit 0; }}\nexit {code}\n",
+                calls.display()
+            );
+            // Another process writes it: a descriptor open here could leak into a parallel test's child and make it busy.
+            let write = ["sh", "-c", "cat >\"$0\" && chmod 755 \"$0\"", &bootc];
+            let written = run(&write, Some(stub.as_bytes()), None).unwrap();
+            assert_eq!(written.code, 0);
+            let state = folder.join("state");
+            let policy = format!("[security.sigstore]\n{policy}");
+            let done = bootstrap_signature_policy(|| settings("", &policy), &bootc, &state);
+            (
+                done,
+                std::fs::read_to_string(calls).unwrap_or_default(),
+                state.join(".sigpolicy-enforce-firstboot-done").exists(),
+            )
+        };
+        let switched = format!("status --json\n{SWITCH}");
+        for (policy, status, code, calls, sentinel) in [
+            (
+                "policy_mode = 'insecureAcceptAnything'",
+                BOOTED,
+                0,
+                "",
+                false,
+            ),
+            ("policy_mode = 'sigstoreSigned'", BOOTED, 0, &switched, true),
+            ("enforce_on_disk = true", BOOTED, 0, &switched, true),
+            ("enforce_on_disk = true", BOOTED, 1, &switched, false),
+            ("enforce_on_disk = true", "{}", 0, "status --json\n", false),
+            ("enforce_on_disk = 'yes'", BOOTED, 0, "", false),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let expected = (0, calls.to_owned(), sentinel);
+            let found = run_once(folder.path(), policy, status, code);
+            assert_eq!(found, expected, "{policy} {status} {code}");
+            if sentinel {
+                let again = run_once(folder.path(), policy, status, code);
+                assert_eq!(again, expected, "a second boot switches nothing");
+            }
         }
     }
 
-    #[test]
-    fn grid_sizes_match_the_python_and_respect_the_limits() {
-        let limits = |width, height, factor, max_pixels, max_ratio| Limits {
-            width,
-            height,
-            factor,
-            min_pixels: 3136,
-            max_pixels,
-            max_ratio,
-        };
-        let usual = limits(0, 0, 28, 1_000_000, 200);
-        assert_eq!(grid_size(1920, 1080, &usual).unwrap(), (1344, 728));
-        assert_eq!(grid_size(400, 300, &usual).unwrap(), (392, 308));
-        assert_eq!(
-            grid_size(400, 300, &limits(200, 0, 28, 1_000_000, 200)).unwrap(),
-            (196, 140)
-        );
-        let error = grid_size(2100, 10, &usual).unwrap_err().to_string();
-        assert_eq!(
-            error,
-            "Constraint Violation: Aspect ratio 210.0 exceeds limit 200"
-        );
-        assert!(grid_size(400, 300, &limits(0, 0, 100, 3200, 200)).is_err());
+    fn settings(trusted: &str, merged: &str) -> Settings {
+        let table = |text: &str| toml::Value::Table(text.parse().unwrap());
+        Settings {
+            merged: table(merged),
+            trusted: table(trusted),
+        }
     }
 }
