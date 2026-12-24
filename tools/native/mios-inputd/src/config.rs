@@ -64,6 +64,9 @@ pub struct ControllerConfig {
     pub guide_double_press_ms: u64,
     #[serde(default)]
     pub guide_double_press_action: String,
+    /// Guide held alone for capture_hold_ms, then released (Kabu, 2026-12-22: 3D mode). Absent, empty or "none": off.
+    #[serde(default)]
+    pub guide_hold_action: String,
     pub mode_override_chord: Vec<String>,
     /// The legacy thumbstick chord controls focused-window ownership in every
     /// backend. Absent keeps the earlier room-toggle/held-release contract.
@@ -1033,6 +1036,13 @@ impl GlobalConfig {
             return Err(
                 "controller.guide_double_press_action must name a resolved desktop action".into(),
             );
+        }
+        if !matches!(guide.guide_hold_action.as_str(), "" | "none")
+            && !self
+                .resolved_actions
+                .contains_key(&guide.guide_hold_action)
+        {
+            return Err("controller.guide_hold_action must name a resolved desktop action".into());
         }
         if !self.shell_input_state_file.is_empty() {
             let name = &self.shell_input_state_file;
