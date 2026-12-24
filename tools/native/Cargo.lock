@@ -3036,6 +3036,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "hmac 0.12.1",
+ "image",
  "libc",
  "mios-resolver",
  "postgres",
