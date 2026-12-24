@@ -811,8 +811,7 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
 }
 
 /// Whether `Value` holds everything in this JSON text as it stands. A whole number beyond 64 bits becomes the nearest
-/// float, `-0` becomes `-0.0`, NaN and infinities become null and a lone surrogate U+FFFD, so different payloads would
-/// get one digest.
+/// float, NaN and infinities become null and a lone surrogate U+FFFD, so different payloads would get one digest.
 fn kept_exact(text: &str) -> bool {
     static PIECES: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|[NI]"#).ok());
@@ -823,7 +822,7 @@ fn kept_exact(text: &str) -> bool {
         .find_iter(text)
         .map(|piece| piece.as_str())
         .all(|piece| match piece {
-            "N" | "I" | "-0" => false,
+            "N" | "I" => false,
             piece if piece.starts_with('"') => {
                 !piece.contains("\\u") || serde_json::from_str::<String>(piece).is_ok()
             }
@@ -837,7 +836,8 @@ fn kept_exact(text: &str) -> bool {
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
     let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
-    let read = text.and_then(|text| Some((py::loads(&text).ok()?, kept_exact(&text))));
+    let read =
+        text.and_then(|text| Some((py::loads(&py::whole_zeros(&text)).ok()?, kept_exact(&text))));
     let Some((body, exact)): Option<(Value, bool)> = read else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
@@ -1073,6 +1073,9 @@ mod tests {
             (json!(-9.223372036854776e18), "-9223372036854775809", false),
             (json!(-0.0), "-0.0", true),
             (json!(-0.0), "-0", false),
+            (json!(0), "-0", true),
+            (json!([u64::MAX, -0.0]), "[18446744073709551615, -0]", false),
+            (json!([u64::MAX, 0]), "[18446744073709551615, -0]", true),
             (json!("\"-0"), r#""\"-0""#, true),
             (json!(null), "NaN", false),
             (json!(null), "-Infinity", false),
