@@ -66,3 +66,7 @@ def test_ide_layer_checks_base_before_editor():
     source=(ROOT/"usr/share/mios/ide/Containerfile").read_text()
     assert "COPY --from=mios /usr/libexec/mios/mios-ide-native-preflight" in source
     assert source.index("RUN python3 /usr/libexec/mios/mios-ide-native-preflight") < source.index("RUN --mount=type=bind,from=editor")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main(["-p", "no:cacheprovider", __file__]))
