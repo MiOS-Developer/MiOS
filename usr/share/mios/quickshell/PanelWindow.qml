@@ -1416,6 +1416,7 @@ QS.PanelWindow {
         ActionList { items: [
             { key: "settings", icon: "\u{f0493}", label: "Settings" }, { key: "display", icon: "\u{f0379}", label: "Display" },
             { key: "sound", icon: "\u{f057e}", label: "Sound" }, { key: "network", icon: "\u{f06f3}", label: "Network" },
+            { key: "bluetooth", icon: "\u{f00af}", label: "Bluetooth" },
             { key: "power_settings", icon: "\u{f06a5}", label: "Power" }, { key: "account", icon: "\u{f0004}", label: "Account" }] }
     }
     Component {

@@ -1213,7 +1213,7 @@ class TestAgentCliCatalog(unittest.TestCase):
             "claude", "claude-cloud",
             "codex", "codex-cloud",
             "gemini", "copilot", "opencode",
-            "agy", "aider", "jules", "gh-agent-task",
+            "agy", "aider", "gh-agent-task",
         }
         for expected in expected_tools:
             self.assertIn(expected, tool_names, f"Expected agent tool '{expected}' missing from SSOT catalog")
@@ -1237,9 +1237,6 @@ class TestAgentCliCatalog(unittest.TestCase):
 
         codex_cloud = tools_by_name["codex-cloud"]
         self.assertIn("--env", codex_cloud["launch_template"], "codex-cloud launch_template must include --env")
-
-        jules = tools_by_name["jules"]
-        self.assertIn("--repo", jules["launch_template"], "jules launch_template must include --repo")
 
         gh = tools_by_name["gh-agent-task"]
         self.assertIn("-b", gh["launch_template"], "gh-agent-task launch_template must include -b <base>")
@@ -1841,7 +1838,8 @@ class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
         mios_toml.clear_cache()
 
     async def _get_dispatched_command(self, agent, task, **extra_args):
-        with mock.patch("shutil.which", return_value="/usr/bin/mios"):
+        # A non-production fixture path exercises native dispatcher wrapping even in a source checkout.
+        with mock.patch("shutil.which", return_value="/fixture/bin/mios"):
             args = {"agent": agent, "task": task, **extra_args}
             await self.bridge.nested_workflow(args)
             call_args = self.bridge.arguments.call_args[0][1]
@@ -1864,20 +1862,17 @@ class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
     async def test_dynamic_command_resolution_cloud_tools(self):
         """Verify dynamic template resolution for cloud tools dispatches by catalogue ROW name."""
         cmd = await self._get_dispatched_command("claude-cloud", "analyze repo", branch="cloud/analysis")
-        self.assertIn("/usr/bin/mios agent claude-cloud --cloud 'analyze repo'", cmd)
+        self.assertIn("/fixture/bin/mios agent claude-cloud --cloud 'analyze repo'", cmd)
 
         cmd = await self._get_dispatched_command("codex-cloud", "fix bug", branch="cloud/bugfix", env_id="prod-env")
-        self.assertIn("/usr/bin/mios agent codex-cloud cloud exec --env prod-env 'fix bug'", cmd)
-
-        cmd = await self._get_dispatched_command("jules", "refactor module", branch="cloud/refactor", repo="org/repo")
-        self.assertIn("/usr/bin/mios agent jules remote new --repo org/repo --session 'refactor module'", cmd)
+        self.assertIn("/fixture/bin/mios agent codex-cloud cloud exec --env prod-env 'fix bug'", cmd)
 
         cmd = await self._get_dispatched_command("gh-agent-task", "deploy check", branch="cloud/deploy", base="main", repo="org/repo")
-        self.assertIn("/usr/bin/mios agent gh-agent-task agent-task create 'deploy check' -b main -R org/repo", cmd)
+        self.assertIn("/fixture/bin/mios agent gh-agent-task agent-task create 'deploy check' -b main -R org/repo", cmd)
 
     async def test_cloud_tool_parameter_injection_quoting(self):
         """Verify parameters with shell metacharacters are safely quoted with shlex."""
-        cmd = await self._get_dispatched_command("jules", "refactor", branch="cloud/safe", repo="evil/repo; rm -rf /")
+        cmd = await self._get_dispatched_command("gh-agent-task", "refactor", branch="cloud/safe", base="main", repo="evil/repo; rm -rf /")
         self.assertIn("'evil/repo; rm -rf /'", cmd)
 
     async def test_version_probe_preservation(self):
@@ -1898,7 +1893,7 @@ class TestNestedWorkflowDynamicResolution(unittest.IsolatedAsyncioTestCase):
         """Verify cloud tools require a branch matching branch_rule (^cloud/)."""
         # Valid branch: passes
         cmd = await self._get_dispatched_command("codex-cloud", "do task", branch="cloud/feature-1")
-        self.assertIn("/usr/bin/mios agent codex-cloud cloud exec --env", cmd)
+        self.assertIn("/fixture/bin/mios agent codex-cloud cloud exec --env", cmd)
         self.assertIn("'do task'", cmd)
 
     async def test_cloud_agent_dispatches_by_catalogue_row_not_first_word_of_template(self):

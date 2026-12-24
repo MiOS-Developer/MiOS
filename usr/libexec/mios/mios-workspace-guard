@@ -274,16 +274,6 @@ HARNESS_CAPABILITIES: Dict[str, Dict[str, Any]] = {
         "readonly_mios_mcp_path": ["mios_agent_observe"],
         "unavailable_runtime_features": ["Experimental cloud-dispatched session; no direct local tmux pane attachment."],
     },
-    "jules": {
-        "display_name": "Jules Cloud",
-        "projected_role_asset": None,
-        "preserves_builtin_selectors": True,
-        "native_custom_subagents": False,
-        "native_custom_slash_agent_override": False,
-        "native_pre_tool_hook": False,
-        "readonly_mios_mcp_path": [],
-        "unavailable_runtime_features": ["MCP disabled; cloud remote session only."],
-    },
     "gh-agent-task": {
         "display_name": "GitHub Agent Task",
         "projected_role_asset": None,
