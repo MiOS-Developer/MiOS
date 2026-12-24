@@ -37,7 +37,7 @@ def check(name, cond, detail=""):
 def sign_real(table, fields):
     """Deterministic fake passport: binds to a hash of (table, sorted-fields)."""
     blob = table + "|" + repr(sorted(fields.items()))
-    return {"sig": hashlib.sha256(blob.encode("utf-8")).hexdigest(), "table": table}
+    return {"sig": hashlib.sha256(blob.encode("utf-8")).hexdigest(), "table": table, "agent": fields["agent"]}
 
 def sign_nokey(table, fields):
     """No key provisioned -> degrade-open (unsigned)."""
@@ -172,6 +172,14 @@ def t_verify_claims_tampered_under_valid_sig():
     check("verify: tampered principal under old sig rejected", v is False, r)
     check("verify: reason bad_signature for claim tamper", r == "bad_signature")
 
+def t_verify_signer_must_be_the_claimed_agent():
+    """A key that signs claims naming another agent is not that agent."""
+    meta = ap.build_metadata("agentX", "alice", "peer1", "ctx42", "x", sign_real)
+    for signer in ("agentY", "", None):
+        meta["passport"]["agent"] = signer
+        v, r, _ = ap.verify(_wrap(meta), "x", verify_real)
+        check("verify: other signer rejected", v is False and r == "agent_mismatch", r)
+
 def t_verify_absent_and_malformed():
     text = "x"
     v, r, c = ap.verify({}, text, verify_should_not_run)
@@ -302,8 +310,54 @@ def t_passport_real_roundtrip():
           and env.get("op_hash") == ap._passport_op_hash("tbl", {"x": 1}))
     ok, reason = ap._passport_verify(env, payload_for_hash=("tbl", {"x": 1}))
     check("roundtrip: verify valid signature + matching payload", ok is True and reason == "ok", reason)
+    # A sender names the key to check against: a path must never pick a key outside the directory.
+    outside = tempfile.mkdtemp()
+    os.rename(os.path.join(kd, agent), os.path.join(outside, agent))
+    for name in (os.path.join(outside, agent), os.path.join("..", os.path.basename(outside), agent)):
+        ap._passport_pub_cache.clear()
+        check(f"load_public: the file exists for {name[:3]}", os.path.isfile(os.path.join(kd, name, "public.key")))
+        check("load_public: a path is not an agent name", ap._passport_load_public(name) is None)
+    os.rename(os.path.join(outside, agent), os.path.join(kd, agent))
     okt, rt = ap._passport_verify(env, payload_for_hash=("tbl", {"x": 2}))
     check("roundtrip: tampered payload -> op_hash_mismatch", okt is False and rt == "op_hash_mismatch", rt)
+
+def t_passport_rotation_takes_effect():
+    """A rotated key must stop verifying, and this service must sign with its new one, without a restart."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+    except Exception:  # noqa: BLE001 -- crypto lib optional on the build host
+        check("rotation: cryptography unavailable -> skipped", True)
+        return
+    kd, agent = _empty_keydir(), "testagent"
+    os.makedirs(os.path.join(kd, agent), exist_ok=True)
+
+    def provision():
+        # The same replace-by-rename that mios-passport does.
+        priv = Ed25519PrivateKey.generate()
+        for name, data in (
+                ("private.key", priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                   serialization.NoEncryption())),
+                ("public.key", priv.public_key().public_bytes(serialization.Encoding.PEM,
+                                                              serialization.PublicFormat.SubjectPublicKeyInfo))):
+            path = os.path.join(kd, agent, name)
+            with open(path + ".new", "wb") as fh:
+                fh.write(data)
+            os.replace(path + ".new", path)
+
+    ap.configure(passport_enable=True, passport_algo="ed25519", passport_key_dir=kd, passport_agent_name=agent)
+    check("rotation: no key yet -> unsigned", ap._passport_sign("tbl", {"x": 1}) is None)
+    provision()
+    old = ap._passport_sign("tbl", {"x": 1})
+    check("rotation: a key provisioned later is used", ap._passport_verify(old, ("tbl", {"x": 1})) == (True, "ok"))
+    provision()
+    check("rotation: the old key stops verifying",
+          ap._passport_verify(old, ("tbl", {"x": 1})) == (False, "invalid_signature"))
+    new = ap._passport_sign("tbl", {"x": 1})
+    check("rotation: signs with the new key", ap._passport_verify(new, ("tbl", {"x": 1})) == (True, "ok"))
+    os.unlink(os.path.join(kd, agent, "public.key"))
+    check("rotation: a deleted key verifies nothing",
+          ap._passport_verify(new, ("tbl", {"x": 1})) == (False, "no_public_key:testagent"))
 
 def main():
     t_text_digest()
@@ -314,6 +368,7 @@ def main():
     t_verify_unsigned_degrade()
     t_verify_bad_signature()
     t_verify_claims_tampered_under_valid_sig()
+    t_verify_signer_must_be_the_claimed_agent()
     t_verify_absent_and_malformed()
     t_verify_empty_text_consistency()
     t_constants()
@@ -324,6 +379,7 @@ def main():
     t_passport_load_public_missing()
     t_passport_verify_branches()
     t_passport_real_roundtrip()
+    t_passport_rotation_takes_effect()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
@@ -356,7 +412,7 @@ def _check_a2a_passport(name: str, ok: bool, detail: str = "") -> None:
     print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
 
 def _fake_sign(table, claims):
-    return {"t": table, "h": P.text_digest(repr(sorted(claims.items()))), "sig": "FAKE"}
+    return {"t": table, "h": P.text_digest(repr(sorted(claims.items()))), "sig": "FAKE", "agent": claims["agent"]}
 
 def _fake_verify(envelope, payload):
     table, claims = payload

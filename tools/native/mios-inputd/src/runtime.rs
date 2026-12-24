@@ -65,6 +65,124 @@ struct RunningDevice {
     suspended: bool,
     /// Deflected stick suppression until neutral zero-crossing.
     neutral_rearming: bool,
+    /// The inputs the glass keyboard took (their releases go to it as well).
+    osk: crate::osk::PadRoute,
+    /// The controller's own touchpad and its Guide mirror (touchpad.rs); None: no touchpad, or the mirror is off.
+    touch: Option<TouchLink>,
+}
+/// A controller's touchpad, the virtual touchpad it is replayed on while Guide is held, and the replay's state.
+struct TouchLink {
+    node: linux::TouchpadNode,
+    output: VirtualDevice,
+    mirror: crate::touchpad::Mirror,
+    extra: usize,
+    spacing: i32,
+    /// The grab failed during this Guide hold (another reader holds the touchpad): said once, retried next hold.
+    grab_failed: bool,
+}
+/// The Guide mirror for the pad node `pad`, when [keybindings.global.controller.touchpad].guide_mirror is on and the
+/// controller has a touchpad (a sibling input device under the same parent). Only the host bridge on the desktop seat
+/// makes one: no greeter, nested seat or fixture.
+fn touch_link(pad: &Path, global: &GlobalConfig, opt: &Options) -> Option<TouchLink> {
+    let cfg = &global.controller.touchpad;
+    if !cfg.guide_mirror || !opt.bridge || opt.fixture_only || opt.greeter || opt.nested.is_some() {
+        return None;
+    }
+    let event = pad.file_name()?.to_str()?;
+    let node_path = Path::new("/dev/input").join(crate::touchpad::sibling_touchpad(Path::new("/sys"), event)?);
+    let made = (|| -> std::io::Result<TouchLink> {
+        let node = linux::TouchpadNode::open(&node_path)?;
+        let output = VirtualDevice::touchpad(pad, &node, cfg.width_mm)?;
+        let spacing = node.units_per_mm(cfg.width_mm) * i32::try_from(cfg.finger_spacing_mm).unwrap_or(10);
+        let mirror = crate::touchpad::Mirror::new(cfg.extra_fingers, spacing, node.x_range(), node.slots);
+        Ok(TouchLink { node, output, mirror, extra: cfg.extra_fingers, spacing, grab_failed: false })
+    })();
+    match made {
+        Ok(link) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"touchpad":"guide-mirror","device":pad,"node":node_path,"virtual":link.output.name,"extra_fingers":link.extra})
+            );
+            Some(link)
+        }
+        Err(e) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"touchpad":"unavailable","device":pad,"node":node_path,"reason":e.to_string()})
+            );
+            None
+        }
+    }
+}
+/// The controller's touchpad this tick. While Guide is held on the desktop seat it is grabbed and replayed on its
+/// virtual touchpad with the extra fingers; a finger landing marks the Guide press as used (no Guide tap). Releasing
+/// Guide lifts every replayed finger and gives the touchpad back. Otherwise the desktop reads it, and the copies this
+/// descriptor queued are dropped. A read or write error ends the mirror for this controller.
+fn step_touchpad(path: &Path, dev: &mut RunningDevice) {
+    let Some(link) = dev.touch.as_mut() else {
+        return;
+    };
+    let held = dev.router.guide_held() && !dev.suspended && dev.session.is_none();
+    if !held {
+        link.grab_failed = false;
+    }
+    let step = (|| -> std::io::Result<bool> {
+        if held && !link.node.grabbed() && !link.grab_failed {
+            // What queued before the grab went to the desktop too.
+            link.node.read_events()?;
+            if let Err(e) = link.node.grab() {
+                link.grab_failed = true;
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"touchpad":"grab-refused","device":path,"node":link.node.path,"reason":e.to_string()})
+                );
+                return Ok(false);
+            }
+            link.mirror = crate::touchpad::Mirror::new(link.extra, link.spacing, link.node.x_range(), link.node.slots);
+        }
+        let events = link.node.read_events()?;
+        if !link.node.grabbed() {
+            return Ok(false);
+        }
+        let mut frame: Vec<_> = events.into_iter().flat_map(|e| link.mirror.feed(e)).collect();
+        if !held {
+            frame.extend(link.mirror.lift());
+            link.node.release();
+        }
+        if !frame.is_empty() {
+            link.output.write(&frame)?;
+        }
+        Ok(link.mirror.take_began())
+    })();
+    match step {
+        Ok(true) => dev.router.guide_used(),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"touchpad":"mirror-stopped","device":path,"reason":e.to_string()})
+            );
+            dev.touch = None;
+        }
+    }
+}
+/// [keybindings.global.controller.osk] resolved for the pad loop: where the keyboard bridge answers and which
+/// buttons it may take. None: off (SSOT, greeter, nested session, or no runtime dir).
+struct OskRoute {
+    socket: PathBuf,
+    timeout: Duration,
+    controls: BTreeMap<u16, crate::osk::Control>,
+}
+fn osk_route(global: &GlobalConfig, opt: &Options) -> Option<OskRoute> {
+    if opt.greeter || opt.nested.is_some() {
+        return None;
+    }
+    let cfg = &global.controller.osk;
+    Some(OskRoute {
+        socket: crate::osk::socket_path(cfg)?,
+        timeout: Duration::from_millis(cfg.request_timeout_ms),
+        controls: crate::osk::control_map(&cfg.controls),
+    })
 }
 #[derive(Clone)]
 struct CapturedTmux {
@@ -904,6 +1022,18 @@ fn signature() -> Result<String, String> {
     }
     std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
         .map_err(|_| "selected compositor signature missing".into())
+}
+/// C-16: a child (an action, a bounded helper) talks to the compositor this process follows, not the one in the
+/// environment it inherited. After a log out and log in that inherited HYPRLAND_INSTANCE_SIGNATURE names the old,
+/// gone instance: PS5 Dec 22, the Guide double tap ran mios-gen hyprland-3d-toggle against it and nothing happened
+/// until mios-inputd was restarted.
+fn follow_compositor(command: &mut Command) -> &mut Command {
+    if let Ok(sig) = signature().map(|s| s.trim().to_owned()) {
+        if !sig.is_empty() && !sig.contains('/') && !sig.contains("..") {
+            command.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+        }
+    }
+    command
 }
 fn proc_start(proc_root: &Path, pid: u32) -> Option<(u32, u64)> {
     let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
@@ -2388,6 +2518,8 @@ pub(crate) fn control_command(program: &str) -> Command {
             })
             .collect();
         command.env_clear().envs(minimal);
+    } else {
+        follow_compositor(&mut command);
     }
     command
 }
@@ -3057,7 +3189,8 @@ fn captured_key_lua(
 }
 fn event_socket() -> Option<UnixStream> {
     let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    // C-16: the followed instance, as compositor_socket uses; the inherited one is gone after a log out and log in.
+    let sig = signature().ok()?;
     if sig.contains('/') || sig.contains("..") {
         return None;
     }
@@ -4112,7 +4245,7 @@ fn dispatch_action(
         let args = configured_command(action, router.policy())?;
         if !args.is_empty() {
             admit_action_child(&sinks.children)?;
-            let child = Command::new(&args[0])
+            let child = follow_compositor(&mut Command::new(&args[0]))
                 .args(&args[1..])
                 .env("MIOS_INPUT_CONTEXT", &router.context)
                 .env("MIOS_INPUT_WINDOW", focus.address.as_deref().unwrap_or(""))
@@ -5188,6 +5321,7 @@ pub fn run(
             || opt.logind_state.is_some()
             || opt.nested.is_some());
     let nested = opt.nested.is_some();
+    let mut osk = osk_route(&global, &opt);
     let mut selected: Option<PathBuf> = None;
     let mut seed = PadState::default();
     if opt.bridge && opt.write_pad {
@@ -5964,6 +6098,7 @@ pub fn run(
                                     .map_err(|_| "context policy lock failed")? = next.clone();
                                 global = next;
                                 legacy = next_legacy;
+                                osk = osk_route(&global, &opt);
                                 eprintln!("input policy reloaded from layered SSOT");
                                 if let Some(e) = &global.controller.nav.app_error {
                                     eprintln!(
@@ -6204,6 +6339,8 @@ pub fn run(
                         capture_recovery_at: Instant::now() - Duration::from_secs(10),
                         suspended,
                         neutral_rearming,
+                        osk: Default::default(),
+                        touch: touch_link(&path, &global, &opt),
                     },
                 );
                 if !nested {
@@ -6412,6 +6549,7 @@ pub fn run(
                     _ => {}
                 }
                 if dev.suspended {
+                    step_touchpad(&path, dev);
                     service_force_feedback(&path, dev);
                     if dev.device.read_events().is_err() {
                         eprintln!("input disconnected {}", path.display());
@@ -6484,6 +6622,9 @@ pub fn run(
                         dev.capture_recovery_at = Instant::now();
                     }
                 }
+                // Before the pad's own events: a touch that lands during the Guide hold marks the press as used
+                // before its release can become a Guide tap.
+                step_touchpad(&path, dev);
                 service_force_feedback(&path, dev);
                 match dev.device.read_events() {
                     Ok(events) => {
@@ -6529,6 +6670,32 @@ pub fn run(
                                     }
                                     continue;
                                 }
+                                let mut event = event;
+                                if let Some(route) = &osk {
+                                    // The visible glass keyboard over a focused text field takes the d-pad (and the
+                                    // HAT) and its face buttons; a captured app, the Guide layer and the console keep
+                                    // theirs. The bridge answers per press; no answer leaves the button to the router.
+                                    // bridge_owns_input() is true on the desktop and false only while a raw captured
+                                    // app reads the pad itself (PS5 canary 2026-12-21: the negated form never routed).
+                                    let eligible = dev.session.is_none()
+                                        && !dev.suspended
+                                        && dev.router.bridge_owns_input()
+                                        && !dev.router.system_layer_held()
+                                        && !dev.router.console();
+                                    let mut ask = |c, p| crate::osk::request(&route.socket, c, p, route.timeout);
+                                    match dev.osk.filter(
+                                        event.kind,
+                                        event.code,
+                                        event.value,
+                                        eligible,
+                                        &route.controls,
+                                        &mut ask,
+                                    ) {
+                                        crate::osk::Filtered::Taken => continue,
+                                        crate::osk::Filtered::PassAs(v) => event.value = v,
+                                        crate::osk::Filtered::Pass => {}
+                                    }
+                                }
                                 let out = dev
                                     .router
                                     .event(event, (linux::monotonic_ns() / 1_000_000) as u64);
@@ -6540,6 +6707,11 @@ pub fn run(
                     }
                     Err(e) => {
                         eprintln!("input disconnected {}: {e}", path.display());
+                        if let Some(route) = &osk {
+                            dev.osk.release_all(&route.controls, &mut |c, p| {
+                                crate::osk::request(&route.socket, c, p, route.timeout)
+                            });
+                        }
                         let out = dev.router.reset();
                         emit(out, dev, &mut sinks, focus)?;
                         devices.remove(&path);
@@ -7059,6 +7231,8 @@ mod tests {
             capture_recovery_at: Instant::now(),
             suspended: false,
             neutral_rearming: false,
+            osk: Default::default(),
+            touch: None,
         };
         service_force_feedback(&path, &mut dev);
         assert_eq!(
@@ -8493,6 +8667,46 @@ mod tests {
         );
         assert!(sinks.children.is_empty(), "nothing was started");
     }
+    /// PS5 Dec 22 01:11Z: Kabu logged out and back in; mios-inputd rediscovered the new Hyprland, yet the Guide double
+    /// tap (mios-gen hyprland-3d-toggle, an action child) and every bounded helper still inherited the old
+    /// HYPRLAND_INSTANCE_SIGNATURE, and the event socket reconnected to the old instance.
+    #[test]
+    fn children_and_the_event_socket_follow_the_rediscovered_compositor() {
+        let Some(runtime) = private_compositor_runtime(
+            "runtime::tests::children_and_the_event_socket_follow_the_rediscovered_compositor",
+        ) else {
+            return;
+        };
+        assert_eq!(std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap(), "mios-private");
+        let new = runtime.join("hypr/mios-relogged");
+        std::fs::create_dir_all(&new).unwrap();
+        let _events = std::os::unix::net::UnixListener::bind(new.join(".socket2.sock")).unwrap();
+        assert!(event_socket().is_none(), "the old instance has no event socket");
+        *SIGNATURE.lock().unwrap() = Some("mios-relogged".into());
+        assert!(event_socket().is_some(), "the event socket follows the rediscovered instance");
+        let probe = ["/bin/sh".to_owned(), "-c".into(), "printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\"".into()];
+        assert_eq!(run_bounded(&probe, Duration::from_secs(5)).unwrap().trim(), "mios-relogged");
+        let out = runtime.join("action-signature");
+        let script = format!("printf %s \"$HYPRLAND_INSTANCE_SIGNATURE\" > {}", out.display());
+        let router = router_with_actions(&[("mios:hyprland-3d-toggle", &["/bin/sh", "-c", &script])]);
+        let mut sinks = host_sinks();
+        let mut capture = None;
+        let focus = ContextSnapshot::new("desktop-2d");
+        let _ = emit_actions(
+            vec!["mios:hyprland-3d-toggle".into()],
+            Path::new("/dev/input/event18"),
+            &router,
+            &mut capture,
+            None,
+            &mut sinks,
+            &focus,
+        );
+        assert_eq!(sinks.children.len(), 1, "the double tap's action started");
+        for (_, mut child) in sinks.children.drain(..) {
+            child.wait().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "mios-relogged");
+    }
     #[test]
     fn the_action_log_says_the_router_applied_cursor_mode() {
         // Live b550 14:08-14:14: each L3+R3 release logged "input:cursor on" as {"context":"app-capture",
@@ -9540,6 +9754,8 @@ mod app_detection {
                 capture_recovery_at: Instant::now(),
                 suspended: false,
                 neutral_rearming: false,
+                osk: Default::default(),
+                touch: None,
             },
         )]);
         super::update_active_manifest(

@@ -99,7 +99,21 @@ def voters(machines, agents, storage, allowed, unlisted, servers):
     return eligible[:quorum(len(eligible), servers)]
 
 
-def cluster_section(doc):
+def etcd_member(section):
+    """True when this host already holds embedded-etcd member data ([k3s.cluster].etcd_member_dir
+    exists and is non-empty): it is a sitting voter, whatever the roster now allows."""
+    path = _str(section, "etcd_member_dir")
+    try:
+        return bool(path) and os.path.isdir(path) and bool(os.listdir(path))
+    except OSError:
+        return False
+
+
+def cluster_section(doc, member=None):
+    """[k3s.cluster] resolved for this host. `member` (default: etcd_member()) says whether the
+    host already holds etcd member data: a sitting voter keeps its server role when the roster
+    shrinks the server count (two eligible machines run ONE server for a NEW cluster), because
+    turning one of two live voters into an agent loses quorum instead of avoiding it."""
     k3s = doc.get("k3s") or {}
     section = k3s.get("cluster") or {}
     if not isinstance(section, dict):
@@ -131,6 +145,9 @@ def cluster_section(doc):
         if role and role != "agent":
             if storage.get(local, unlisted) not in allowed:
                 raise ConfigError(refused.format(local, storage.get(local, unlisted), list(allowed)))
+            if role == "server" and local not in agents and (
+                    etcd_member(section) if member is None else member):
+                return section
             raise ConfigError(
                 f"{local} configured as a server, but this fleet of {len(machines)} machines runs "
                 f"{len(vote)} server(s): {', '.join(vote)}"

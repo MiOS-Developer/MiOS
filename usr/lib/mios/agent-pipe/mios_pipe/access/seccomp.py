@@ -7,9 +7,10 @@ from __future__ import annotations
 import struct
 from typing import Iterable, Sequence
 
-# BPF opcodes (linux/filter.h) -- the three this program needs.
+# BPF opcodes (linux/filter.h) -- the four this program needs.
 _LD_ABS_W = 0x20      # BPF_LD | BPF_W | BPF_ABS
 _JEQ_K = 0x15         # BPF_JMP | BPF_JEQ | BPF_K
+_JGE_K = 0x35         # BPF_JMP | BPF_JGE | BPF_K
 _RET_K = 0x06         # BPF_RET | BPF_K
 
 # seccomp return actions (linux/seccomp.h).
@@ -21,6 +22,9 @@ _EPERM = 1
 # struct seccomp_data { int nr; __u32 arch; ... } -- the two offsets used.
 _OFF_NR = 0
 _OFF_ARCH = 4
+
+# x32 calls carry the x86_64 arch word and this bit in the number (asm/unistd.h).
+_X32_BIT = 0x40000000
 
 AUDIT_ARCH = {
     "x86_64": 0xC000003E,
@@ -84,20 +88,21 @@ def _insn(code: int, jt: int, jf: int, k: int) -> bytes:
 def build_filter(machine: str, denied: Sequence[int], *, action: str = "errno") -> bytes:
     """The sock_filter program bwrap reads from --seccomp FD.
 
-    Arch mismatch denies; >255 denied syscalls is refused. Manual ch62."""
+    Arch mismatch and x32 calls deny; >252 denied syscalls is refused. Manual ch62."""
     arch = audit_arch(machine)
     nrs = list(denied or ())
     if not nrs:
         raise SeccompUnsupported("refusing to build a filter that denies nothing")
-    if len(nrs) > 255:
+    if len(nrs) > 252:
         raise SeccompUnsupported(f"{len(nrs)} denied syscalls exceeds the jump range")
     deny = RET_KILL_PROCESS if str(action).strip().lower() == "kill" else (_RET_ERRNO | _EPERM)
 
     n = len(nrs)
     prog = [
         _insn(_LD_ABS_W, 0, 0, _OFF_ARCH),
-        _insn(_JEQ_K, 0, n + 1, arch),      # wrong arch -> fall to DENY
+        _insn(_JEQ_K, 0, n + 3, arch),      # wrong arch -> DENY, past the ALLOW
         _insn(_LD_ABS_W, 0, 0, _OFF_NR),
+        _insn(_JGE_K, n + 1, 0, _X32_BIT),  # x32 call -> DENY
     ]
     for idx, nr in enumerate(nrs):
         prog.append(_insn(_JEQ_K, n - idx, 0, nr))   # hit -> jump to DENY

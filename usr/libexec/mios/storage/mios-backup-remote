@@ -459,13 +459,18 @@ def sync_delta_payload(
     return result
 
 
+def can_verify(remote_target: str, backend: str) -> bool:
+    """Only a target reachable as a local path can be read back."""
+    return backend == "local" or (not remote_target.startswith("s3:") and "@" not in remote_target and ":" not in remote_target)
+
+
 def verify_remote_manifest(
     remote_target: str,
     snapshot_id: str,
     backend: str = "local",
 ) -> Tuple[bool, str]:
     """Verifies that snapshot manifest and required chunk files exist and are valid on target."""
-    if backend == "local" or (not remote_target.startswith("s3:") and "@" not in remote_target and ":" not in remote_target):
+    if can_verify(remote_target, backend):
         manifest_path = os.path.join(remote_target, f"manifest_{snapshot_id}.json")
         if not os.path.isfile(manifest_path):
             return False, f"Manifest file missing: {manifest_path}"
@@ -538,6 +543,34 @@ def prune_old_manifests(
     return deleted
 
 
+def target_id(remote_target: str) -> str:
+    """Names a target in a local record without storing credentials its address may carry."""
+    return hash_bytes(remote_target.encode("utf-8", "surrogateescape"))
+
+
+def load_baseline(manifest_dir: str, remote_target: str) -> Optional[Dict[str, Any]]:
+    """
+    Newest local record of a snapshot that reached remote_target. A record without the
+    synced_to mark may come from a dry run or a failed sync, so it is not trusted: the
+    next backup then sends every chunk, including any that were skipped.
+    """
+    paths = [
+        os.path.join(manifest_dir, f)
+        for f in os.listdir(manifest_dir)
+        if f.startswith("manifest_") and f.endswith(".json")
+    ]
+    for path in sorted(paths, key=os.path.getmtime, reverse=True):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if (isinstance(manifest, dict) and manifest.get("synced_to") == target_id(remote_target)
+                and isinstance(manifest.get("chunk_index"), dict)):
+            return manifest
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="MiOS Remote Delta Snapshot Backup Synchronizer")
     parser.add_argument("--source", default="/var/lib/mios/backups", help="Source directory to back up")
@@ -556,19 +589,7 @@ def main() -> int:
     os.makedirs(args.manifest_dir, exist_ok=True)
 
     # 1. Locate baseline manifest
-    existing_manifests = [
-        os.path.join(args.manifest_dir, f)
-        for f in os.listdir(args.manifest_dir)
-        if f.startswith("manifest_") and f.endswith(".json")
-    ]
-    baseline_manifest = None
-    if existing_manifests:
-        existing_manifests.sort(key=lambda x: os.path.getmtime(x), reverse=True)
-        try:
-            with open(existing_manifests[0], "r", encoding="utf-8") as f:
-                baseline_manifest = json.load(f)
-        except Exception:
-            baseline_manifest = None
+    baseline_manifest = load_baseline(args.manifest_dir, args.dest)
 
     # 2. Build current manifest
     snapshot_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%SZ")
@@ -609,12 +630,7 @@ def main() -> int:
             dry_run=args.dry_run,
         )
 
-        # 6. Save manifest locally
-        local_manifest_file = os.path.join(args.manifest_dir, f"manifest_{snapshot_id}.json")
-        with open(local_manifest_file, "w", encoding="utf-8") as f:
-            json.dump(current_manifest, f, indent=2)
-
-        # 7. Verification if requested
+        # 6. Verification if requested
         verification_passed = True
         verification_msg = "Verification skipped"
         if args.verify and not args.dry_run:
@@ -624,8 +640,17 @@ def main() -> int:
                 backend=sync_res["backend_used"],
             )
 
-        # 8. Retention pruning
-        pruned = prune_old_manifests(args.manifest_dir, keep_count=args.retention_count)
+        # 7. Record the snapshot as sent only once it is: later backups skip every chunk
+        # it lists. A failed check of a target that cannot be read back says nothing.
+        pruned: List[str] = []
+        if sync_res["status"] == "success" and (
+                verification_passed or not can_verify(args.dest, sync_res["backend_used"])):
+            record = {**current_manifest, "synced_to": target_id(args.dest)}
+            _write_staged_file(
+                os.path.join(args.manifest_dir, f"manifest_{snapshot_id}.json"),
+                json.dumps(record, indent=2).encode("utf-8"),
+            )
+            pruned = prune_old_manifests(args.manifest_dir, keep_count=args.retention_count)
 
         report = {
             "snapshot_id": snapshot_id,

@@ -18,7 +18,7 @@ was `Seccomp: 0`. The filesystem and the network were jailed; the **syscall
 surface was not**. `mount`, `ptrace`, `keyctl`, `bpf`, `init_module` and
 `perf_event_open` were all reachable from inside a jail that read as strict.
 
-#### <a name="62_no_libseccomp"></a>62.No libseccomp: A Filter in 31 Instructions
+#### <a name="62_no_libseccomp"></a>62.No libseccomp: A Filter in 32 Instructions
 
 `bwrap --seccomp FD` wants a compiled classic-BPF program, which normally means
 linking libseccomp. It does not have to. The program the sandbox needs is small
@@ -28,6 +28,7 @@ and entirely regular:
 ld  [4]                  ; seccomp_data.arch
 jeq AUDIT_ARCH_X86_64  ->  next  else  DENY
 ld  [0]                  ; seccomp_data.nr
+jge 0x40000000         ->  DENY  (x32 call numbers)
 jeq <denied nr>        ->  DENY  (once per denied syscall)
 ...
 ret ALLOW
@@ -69,7 +70,8 @@ script already did for a missing `bwrap`. Confining a verb with no filter is
 not a degraded success; it is a silent downgrade of a security control.
 
 The program's own arch check follows the same rule: a mismatch jumps to DENY,
-never to ALLOW. Letting a mismatched personality through is the classic
+never to ALLOW, and so does an x32 call number, which carries the x86_64 arch
+word. Letting a mismatched personality through is the classic
 32-on-64 seccomp bypass, and the test asserts the jump target directly rather
 than trusting the shape.
 

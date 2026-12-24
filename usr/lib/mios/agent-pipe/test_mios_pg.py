@@ -920,6 +920,55 @@ class TestDbWrite(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
         self.assertIn("CREATE event SET", self.posts[0])
 
+    def test_a_row_with_a_secret_is_redacted_before_it_is_hashed(self):
+        import json
+        from unittest import mock
+        import mios_audit
+        import mios_pg
+        from mios_pipe.observability import session_events
+        from mios_pipe.redact import redact_value
+        rows = [
+            {"kind": "k", "summary": "password=hunter2 set", "payload": {"cmd": "psql password=hunter2"}},
+            {"kind": "k", "summary": "s", "payload": {"n": [1, "a@example.com", {"x": 'say "token: hunter2"'}]}},
+            {"kind": "k", "summary": "s", "payload": '{"cmd": "MIOS_DB_PASS=hunter2"}'},
+            {"kind": "k", "summary": "s", "payload": {"url": "postgresql://u:hunter2@h/db"}}]
+        written: list = []
+        emitted: list = []
+
+        def stored(fields):
+            # What reaches PostgreSQL: build_insert serializes, execute redacts the parameters again.
+            params = {k: redact_value(v) for k, v in mios_pg.build_insert("event", fields)[1].items()}
+            self.assertIsInstance(json.loads(params["payload"]), dict)
+            return params
+
+        def chain():
+            fresh = mios_audit.EventChainer()
+            fresh.seed(0, None)
+            return mock.patch.object(mios_audit._CHAINER, "stamp", fresh.stamp)
+
+        with chain(), mock.patch("mios_pipe.dbwrite._pg_mirror", lambda table, fields, **_k: written.append(fields)):
+            for row in rows:
+                _db_create("event", row)
+        with chain(), mock.patch.object(session_events, "_pg_mirror", lambda table, fields: emitted.append(fields)), \
+                mock.patch.object(session_events, "_db_create", None):
+            for row in rows:
+                session_events._emit_session_event(row, "s1")
+        for batch in (written, emitted):
+            kept = [stored(f) for f in batch]
+            self.assertEqual(mios_audit.verify_chain(kept),
+                             {"ok": True, "checked": len(rows), "first_broken_seq": None})
+            self.assertNotIn("hunter2", str(kept))
+            self.assertNotIn("a@example.com", str(kept))
+
+    def test_redact_value_keeps_json_parseable_and_plain_text_alone(self):
+        import json
+        from mios_pipe.redact import redact_value
+        self.assertEqual(json.loads(redact_value('{"cmd": "psql password=hunter2"}')),
+                         {"cmd": "psql password=[REDACTED_SECRET]"})
+        for same in ('{"b": 1,  "a": [2]}', "[0.1,0.25]", "{not json", "", "plain"):
+            self.assertEqual(redact_value(same), same)
+        self.assertEqual(redact_value("[note] password=hunter2"), "[note] password=[REDACTED_SECRET]")
+
     def test_pg_mirror_degrade_open(self):
         _pg_mirror("event", {"action": "logout"})
 

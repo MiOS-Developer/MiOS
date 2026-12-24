@@ -171,6 +171,88 @@ sudo() {
         self.assertEqual((result.returncode, self.calls.read_text()), (0, "firstboot --sandbox-image\n"), result.stderr)
 
 
+    def test_stage_54_delegates_to_the_service_builder_without_modifying_context(self):
+        source = self.put("ctx/etc/mios/containers/coderun-sandbox/Dockerfile", "FROM scratch\n")
+        shim = self.put("ctx/usr/libexec/mios/mios-codemode-api.py", "shim\n")
+        self.put("usr/libexec/mios/57-mios-sys-build.sh",
+                 """printf '%s\n' "$@" >> "$CALLS"
+test -f "$2/Dockerfile" && test -f "$3"
+""")
+        result = self.run_stage("54-bake-coderun-sandbox",
+                                "log() { :; }\npodman() { return 99; }\n",
+                                live=False, CTX=str(self.path("ctx")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["--coderun-sandbox", str(source.parent), str(shim)])
+        self.assertFalse(source.with_name("mios_tools.py").exists())
+
+    def test_sandbox_uses_the_base_store_and_cache_backed_scratch(self):
+        script = (ROOT / "usr/libexec/mios/57-mios-sys-build.sh").read_text()
+        script = re.sub(r'(?<=[\s"=])/usr/', f"{self.root}/usr/", script)
+        script = self.put("builder.sh", script)
+        paths = self.put("usr/lib/mios/paths.sh")
+        self.assertTrue(paths.is_file())
+        resolver = self.put("usr/bin/mios-resolver", """#!/bin/bash
+printf 'MIOS_MCP_PACKAGES=bash\nMIOS_AGENT_CLI_BUILD_PACKAGES=git\n'
+""")
+        getter = self.put("usr/bin/mios-toml-get", """#!/bin/bash
+case "$2" in
+image|login_db) echo localhost/sample:latest ;;
+source_url) echo https://example.test/sample ;;
+build_jobs) echo 2 ;;
+build_memory) echo 2g ;;
+go_memory_limit) echo 1GiB ;;
+*) echo sample ;;
+esac
+""")
+        podman = self.put("usr/bin/podman", """#!/bin/bash
+printf '%s\n' "$CONTAINERS_STORAGE_CONF $TMPDIR $*" >> "$CALLS"
+case "$*" in
+  *'build '*'mios-coderun-sandbox:latest '*)
+      ctx="${@: -1}"
+      [[ "$ctx" == "$SCRATCH/tmp/coderun-context."* ]] || exit 20
+      [[ "$(cat "$ctx/mios_tools.py")" == shim ]] || exit 21
+      [[ -f "$ctx/Dockerfile" && -f "$ctx/exec-init.c" ]] || exit 22
+      [[ "$(stat -c '%a' "$ctx")" == 700 ]] || exit 23
+      [[ "$(stat -c '%a' "$ctx/exec-init.c")" == 644 ]] || exit 24 ;;
+esac
+""")
+        self.path("usr/bin/env").symlink_to("/usr/bin/env")
+        for tool in (resolver, getter, podman):
+            tool.chmod(0o755)
+        source = self.put("ctx/Dockerfile", "FROM scratch\n")
+        exec_init = self.put("ctx/exec-init.c", "int main(void) { return 0; }\n")
+        shim = self.put("shim.py", "shim\n")
+        scratch = self.path("cache")
+        store = self.path("store")
+        calls = self.put("calls")
+        def run():
+            return subprocess.run(
+                ["bash", str(script), "--coderun-sandbox", str(source.parent), str(shim)],
+                check=False, capture_output=True, text=True, timeout=15,
+                env={"PATH": os.environ["PATH"], "SCRATCH": str(scratch),
+                     "STORE": str(store), "CALLS": str(calls)})
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        base_build, base_verify, sandbox_build, sandbox_verify = calls.read_text().splitlines()
+        for call in (base_build, base_verify, sandbox_build, sandbox_verify):
+            self.assertIn(f"{scratch}/storage.conf", call)
+            self.assertIn(f"--root {store} --runroot {scratch}/run", call)
+        for call in (base_build, sandbox_build):
+            self.assertIn(f"{scratch}/tmp", call)
+        self.assertIn("image exists localhost/mios-coderun-sandbox:latest", sandbox_verify)
+        self.assertFalse(source.with_name("mios_tools.py").exists())
+        self.assertEqual(list((scratch / "tmp").glob("coderun-context.*")), [])
+
+        calls.write_text("")
+        exec_init.unlink()
+        exec_init.symlink_to(shim)
+        rejected = run()
+        self.assertEqual(rejected.returncode, 2, rejected.stderr + rejected.stdout)
+        self.assertIn("not symlinks", rejected.stdout)
+        self.assertEqual(calls.read_text(), "", "reject linked build inputs before invoking Podman")
+
+
 class K3sPolicyTests(StageFixture):
     def test_a_running_machine_stages_the_policy_from_a_private_directory(self):
         """In /tmp/k3s-selinux, another user of the machine could have put the policy that root then installs."""
