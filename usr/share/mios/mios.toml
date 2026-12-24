@@ -33230,7 +33230,8 @@ min_width = 64           # minimum packed-raster width for detailed mode
 min_height = 48          # minimum packed-raster height for detailed mode
 hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
-[mons.verify]
+# Its own table: mios-mons refuses a key it does not know under [mons].
+[mons_verify]
 # Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
 quit_key = "q"
 enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame
