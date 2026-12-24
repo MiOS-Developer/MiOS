@@ -82,7 +82,7 @@ exec_line(){
       [ "$AUTO" = 1 ] && auto="--dangerously-skip-permissions"
       [ "$SANDBOX" = 1 ] && sb="--sandbox"
       [ -n "$agy_log" ] && lf="--log-file '$agy_log'"
-      echo "$AGY_BIN $mdl $eff"\$PROMPT\" < /dev/null"
+      echo "$AGY_BIN $mdl $eff --add-dir '$work' $auto $sb $lf -p \"\$PROMPT\" < /dev/null"
       ;;
     claude)
       mdl="${model_in:-$CLAUDE_MODEL}"; [ -n "$mdl" ] && mdl="--model '$mdl'" || mdl=""
@@ -93,7 +93,7 @@ exec_line(){
       mdl="${model_in:-$GEMINI_MODEL}"; [ -n "$mdl" ] && mdl="-m '$mdl'" || mdl=""
       [ "$AUTO" = 1 ] && auto="--approval-mode yolo" || auto="--approval-mode default"
       [ "$SANDBOX" = 1 ] && sb="--sandbox"
-      echo "$GEMINI_BIN $mdl $eff $auto"\$PROMPT\" < /dev/null"
+      echo "$GEMINI_BIN $mdl $eff $auto --skip-trust $sb -p \"\$PROMPT\" < /dev/null"
       ;;
     *) return 1;;
   esac
@@ -152,7 +152,7 @@ if [ "\$rc" = 0 ]; then
     fi
 
     if [ "\$_a2o_fail" = 1 ]; then
-      if [ "\$_is_quota" = 1 ]; then
+      if [ -z "\$_a2o_reason" ] && [ "\$_is_quota" = 1 ]; then
         _a2o_resets="\$(grep -oE 'Resets in [^.:]*' "$AGY_DEBUG_LOG" | head -1)"
         if [ -n "\$_a2o_resets" ]; then _a2o_reason="agy: quota exhausted (429), \${_a2o_resets,,}"; else _a2o_reason="agy: quota exhausted (429)"; fi
       fi
