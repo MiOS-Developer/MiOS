@@ -1384,8 +1384,7 @@ INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webui.db");
-        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
-        let sql = |script: &str| query(&argv, script).unwrap();
+        let sql = |script: &str| ran(&path, script);
         sql("CREATE TABLE tool (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, content TEXT, specs TEXT, meta TEXT, created_at INTEGER, updated_at INTEGER);
 CREATE TABLE model (id TEXT PRIMARY KEY, meta TEXT, updated_at INTEGER);
 CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
@@ -1393,7 +1392,7 @@ INSERT INTO user VALUES ('admin-fixture', 'admin', 1);
 INSERT INTO model VALUES ('mios-ai', '{}', 1);
 ").unwrap();
         assert_eq!(
-            install(&sql, &source, &["mios-ai".into()], &vendor).unwrap(),
+            install(&on(&path), &source, &["mios-ai".into()], &vendor).unwrap(),
             0
         );
         let stored =
