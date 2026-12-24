@@ -132,6 +132,46 @@ class Fixture:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
+class TestPortalRepoPreflight(unittest.TestCase):
+    def run_preflight(self, code):
+        with tempfile.TemporaryDirectory() as tmp:
+            mock = os.path.join(tmp, "dnf")
+            marker = os.path.join(tmp, "args")
+            with open(mock, "w", encoding="utf-8") as script:
+                script.write('#!/bin/bash\nprintf "%s\\n" "$@" > "$MARKER"\nexit "$MOCK_RC"\n')
+            os.chmod(mock, 0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       MARKER=marker, MOCK_RC=str(code))
+            result = subprocess.run(
+                ["bash", "-ceu", 'source "$1"; mios_ci_require_portal_repo_access',
+                 "portal-test", os.path.join(REPO, "tools/lib/ci-runtime.sh")],
+                env=env, capture_output=True, text=True, timeout=10)
+            with open(marker, encoding="utf-8") as args:
+                self.assertEqual(args.read().splitlines(), [
+                    "--setopt=timeout=5", "--setopt=retries=1", "--refresh", "makecache"])
+            return result
+
+    def test_repo_metadata_success(self):
+        result = self.run_preflight(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_repo_metadata_failure_is_explicit(self):
+        result = self.run_preflight(1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private network namespace", result.stderr)
+        self.assertIn("host connectivity is not sufficient", result.stderr)
+
+    def test_repo_preflight_precedes_bootstrap_inside_private_producer(self):
+        with open(os.path.join(REPO, "tools/lib/ci-runtime.sh"), encoding="utf-8") as src:
+            text = src.read()
+        self.assertIn("timeout --kill-after=5s 60s dnf", text)
+        producer = text.split("mios_ci_build_portal() (", 1)[1].split("mios_ci_verify_devcontainer_account()", 1)[0]
+        self.assertLess(producer.index("sudo podman exec"), producer.index("mios_ci_require_portal_repo_access"))
+        self.assertLess(producer.index("mios_ci_require_portal_repo_access"),
+                        producer.index("dnf install -y --setopt=install_weak_deps=False"))
+        self.assertNotIn("--network=host", producer.split("sudo podman exec", 1)[0])
+
+
 class TestBakePortal(unittest.TestCase):
     def setUp(self):
         self.f = Fixture()
