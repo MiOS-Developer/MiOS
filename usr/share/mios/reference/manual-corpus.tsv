@@ -6242,6 +6242,7 @@ src/mios-rs/miosd/src/android.rs			1	11	912a0d99479e	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	6	91fedb5fb398	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			2	35	936af3c857a0	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/android.rs			1	17	94472604d7f2	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/android.rs			2	35	9bf5238ffb24	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/android.rs			1	4	a36242ca09ca	STAY	inline-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	8	a4177e2a1e6c	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	9	a58899c1f9b1	STAY	local-scoped		0				0
@@ -6269,7 +6270,6 @@ src/mios-rs/miosd/src/android.rs			1	13	dcf8bddc4eed	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	7	e19da1fa2b48	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	12	e34a60138f93	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	14	e4903982a2cd	STAY	local-scoped		0				0
-src/mios-rs/miosd/src/android.rs			4	68	e84c675e4915	MIGRATE	narrative-rationale		0				0
 src/mios-rs/miosd/src/android.rs			1	13	eb0be5dff087	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	18	ecce2803c337	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/android.rs			1	17	f4da1af31d03	STAY	local-scoped		0				0

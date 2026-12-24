@@ -780,10 +780,8 @@ impl<'a> Adb<'a> {
         }
     }
 
-    /// Android halves an app's memory limit when it leaves the screen. A virtual machine larger than
-    /// that is then reclaimed without end and hangs until the phone restarts. The exemption takes one
-    /// app and is lost when the phone restarts, so it is asked for again each time. A phone without
-    /// the app, or an Android without the limiter, needs none: that is said and nothing fails.
+    /// Android halves an app's memory limit off screen, and a larger VM then hangs until the phone restarts.
+    /// The phone exempts one app and forgets it at a restart. Failing is said, never fatal.
     fn lift_vm_limit(&self, serial: &str) {
         let app = &self.config.vm_app;
         if app.is_empty() {
