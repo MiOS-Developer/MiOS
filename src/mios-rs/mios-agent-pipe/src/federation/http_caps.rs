@@ -961,6 +961,11 @@ mod tests {
         }
         assert_eq!(parse_json(b"5\0"), Some(json!(5)));
         assert_eq!(
+            parse_json(br#"{"ok": NaN, "text": "a \ud83d"}"#),
+            Some(json!({"ok": null, "text": "a \u{fffd}"}))
+        );
+        assert_eq!(parse_json(b"[-0]").unwrap().to_string(), "[0]");
+        assert_eq!(
             parse_json(b"{\"intent\":\"dag\",\"n\":NaN}"),
             Some(json!({"intent": "dag", "n": null}))
         );
