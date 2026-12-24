@@ -541,7 +541,7 @@ fn a_published_password_is_known_from_the_shipped_settings_alone() {
 
 #[test]
 fn this_machine_describes_itself() {
-    let stats = host_stats(&App::for_test("", &[]));
+    let stats = host_stats();
     assert!(stats["cpu"].as_i64() > Some(0) && stats["uptime_s"].is_i64());
     assert_eq!(stats["load"].as_array().unwrap().len(), 3);
     assert!((0..=100).contains(&stats["mem_used_pct"].as_i64().unwrap()));

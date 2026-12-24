@@ -140,7 +140,7 @@ fn no_answer() -> Response {
 /// and that never makes it last longer.
 async fn pending(app: &Arc<App>, parts: &Parts, number: &str, secret: &str) -> Option<bool> {
     let whole = number.len() == 6 && number.bytes().all(|b| b.is_ascii_digit());
-    if !whole || secret.is_empty() || !auth::for_this_device(app, parts, secret).await {
+    if !whole || secret.is_empty() || !auth::for_this_device(parts, secret).await {
         return Some(false);
     }
     let values =
@@ -160,7 +160,7 @@ async fn ask(State(app): State<Arc<App>>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let scope = auth::scope(&parts);
     if !scope.tailnet {
-        if in_front(&app, &parts).await.is_none() {
+        if in_front(&parts).await.is_none() {
             return auth::page(NOBODY, 403);
         }
         let own = app.part::<Portal>();
@@ -236,7 +236,7 @@ async fn wait(State(app): State<Arc<App>>, request: Request) -> Response {
     let (number, secret) = request_cookie(&parts);
     let values =
         json!({"number": auth::hash(&number), "waiting": auth::hash(&secret), "now": py::now()});
-    let rows = if auth::for_this_device(&app, &parts, &secret).await {
+    let rows = if auth::for_this_device(&parts, &secret).await {
         let sql = concat!(
             "SELECT login FROM portal_code",
             waits!(),
@@ -344,13 +344,13 @@ fn number_page(number: &str, home: &str, host: &str, port: u16, jump: Option<&st
 }
 
 /// The user number of the person in front of this machine, whose account owns the caller's connection.
-async fn in_front(app: &Arc<App>, parts: &Parts) -> Option<u32> {
+async fn in_front(parts: &Parts) -> Option<u32> {
     // A website can give its own name this machine's address. The browser then takes that site for the Portal.
     let host = auth::url_hostname(&format!("//{}", header(parts, HOST.as_str())))?;
     if !auth::LOOPBACK.contains(&host.as_str()) || !auth::own_page(parts) {
         return None;
     }
-    let (found, allowed) = auth::local_caller(app, parts).await;
+    let (found, allowed) = auth::local_caller(parts).await;
     let (uid, _) = found.filter(|_| allowed == Some(true))?;
     (uid >= auth::OWNER_UID).then_some(uid)
 }
@@ -361,7 +361,7 @@ async fn person(app: &Arc<App>, parts: &Parts) -> Option<String> {
     let found = if auth::scope(parts).tailnet {
         auth::signed_in(app, parts).await?
     } else {
-        let Some(uid) = in_front(app, parts).await else {
+        let Some(uid) = in_front(parts).await else {
             return Some(String::new());
         };
         let sql = "SELECT name AS username FROM account WHERE uid = %(uid)s AND kind = 'user' AND enabled \

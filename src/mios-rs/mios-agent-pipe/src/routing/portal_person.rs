@@ -172,10 +172,6 @@ fn socket_for(session: &Value, cfg: &Value) -> Option<PathBuf> {
         .filter(|path| path.exists())
 }
 
-/// The address as the browser sent it, on a request whose path `server::run` has decoded.
-#[derive(Clone, Debug)]
-pub struct SentAs(pub Uri);
-
 /// Hands a request, HTTP or websocket, to the service on a unix socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forward {
@@ -201,13 +197,7 @@ impl Forward {
     }
 
     /// The service's reply, and the task that drives the connection to it.
-    async fn ask(
-        &self,
-        request: &Parts,
-        method: Method,
-        mut headers: HeaderMap,
-        body: Body,
-    ) -> Reply {
+    async fn ask(&self, uri: &Uri, method: Method, mut headers: HeaderMap, body: Body) -> Reply {
         let socket = timeout(FORWARD_LIMIT, UnixStream::connect(&self.path))
             .await
             .map_err(|_| "timed out connecting".to_owned())?
@@ -221,11 +211,7 @@ impl Forward {
             let _ = connection.with_upgrades().await;
         });
         headers.insert(header::HOST, HeaderValue::from_static("person-portal"));
-        let sent = request
-            .extensions
-            .get()
-            .map_or(&request.uri, |SentAs(uri)| uri);
-        let target = sent.path_and_query().map_or("/", |target| target.as_str());
+        let target = uri.path_and_query().map_or("/", |target| target.as_str());
         let mut request = Request::new(body);
         *request.method_mut() = method;
         *request.uri_mut() = target.parse().map_err(|_| "bad path".to_owned())?;
@@ -237,7 +223,9 @@ impl Forward {
     async fn http(&self, request: Request) -> Response {
         let (parts, body) = request.into_parts();
         let headers = forward_headers(&parts.headers, &auth::scope(&parts).scheme);
-        let Ok((reply, driver)) = self.ask(&parts, parts.method.clone(), headers, body).await
+        let Ok((reply, driver)) = self
+            .ask(sent_uri(&parts), parts.method.clone(), headers, body)
+            .await
         else {
             return unavailable(&parts.headers, &self.what);
         };
@@ -271,7 +259,7 @@ impl Forward {
         }
         upgrade_headers(&mut headers);
         let opened = timeout(WEBSOCKET_LIMIT, async {
-            let ask = self.ask(&parts, Method::GET, headers, Body::empty());
+            let ask = self.ask(sent_uri(&parts), Method::GET, headers, Body::empty());
             let (mut reply, _driver) = ask.await?;
             if reply.status() != StatusCode::SWITCHING_PROTOCOLS {
                 return Err(format!("the service answered {}", reply.status()));
@@ -326,6 +314,12 @@ fn upgrade_headers(headers: &mut HeaderMap) {
 
 pub(super) fn latin1(value: &HeaderValue) -> String {
     value.as_bytes().iter().copied().map(char::from).collect()
+}
+
+/// The address as the browser sent it: the service decodes it itself.
+fn sent_uri(parts: &axum::http::request::Parts) -> &Uri {
+    let sent = auth::scope(parts).sent_uri.as_ref();
+    sent.unwrap_or(&parts.uri)
 }
 
 /// The request's headers without those of its connection, the Portal's login (cookie and bearer: the service never
@@ -549,7 +543,7 @@ pub fn doors(app: &Arc<App>) -> HashMap<u16, Forward> {
 /// Python's PersonGate, the outermost layer of a person's Portal: refuses TCP (`auth::Scope::server` is set, or the
 /// request has no `Scope`), answers /portal/session and signs every other request in as this process's own account by
 /// setting `tailnet`, `signed_in` and `username` in its `Scope`.
-pub fn person_gate(app: &Arc<App>, inner: Router) -> Router {
+pub fn person_gate(inner: Router) -> Router {
     let Some(name) = own_name() else {
         crate::error!(
             "a person's Portal needs a login for its own account; every request is refused"
@@ -843,7 +837,7 @@ mod tests {
                 format!("{:?} {} {}", scope.username, scope.tailnet, scope.signed_in)
             }),
         );
-        let gate = person_gate(&person_app(), inner);
+        let gate = person_gate(inner);
         let ask = |path: &str, scope: Option<auth::Scope>| {
             let mut request = Request::get(path).body(Body::empty()).unwrap();
             scope.map(|scope| request.extensions_mut().insert(scope));
@@ -922,8 +916,9 @@ mod tests {
         };
         let front = Router::new().fallback(move |mut request: Request| {
             if request.uri().path() == "/decoded" {
-                let sent = SentAs(Uri::from_static("/echo?a%2Fb"));
-                request.extensions_mut().insert(sent);
+                let mut scope = auth::Scope::default();
+                scope.sent_uri = Some(Uri::from_static("/echo?a%2Fb"));
+                request.extensions_mut().insert(scope);
             }
             forward.call(request)
         });

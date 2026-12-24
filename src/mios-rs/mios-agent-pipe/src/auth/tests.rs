@@ -509,10 +509,7 @@ async fn a_request_the_server_did_not_mark_must_sign_in() {
         pipe.router.clone().oneshot(request).await.unwrap().status(),
         401
     );
-    let alone = local_callers(
-        &pipe.app,
-        Router::new().route("/v1", any(|| async { "in" })),
-    );
+    let alone = local_callers(Router::new().route("/v1", any(|| async { "in" })));
     let request = axum::http::Request::get("/v1").body(Body::empty()).unwrap();
     assert_eq!(alone.oneshot(request).await.unwrap().status(), 401);
 }
@@ -773,10 +770,10 @@ async fn a_copied_session_works_on_no_other_device() {
     // only another account's socket could show the refusal; `for_this_device` is asked with what the kernel says.
     let (mut conn, ()) = axum::http::Request::new(()).into_parts();
     mark(&mut conn, |scope| scope.client = "100.64.0.9".into());
-    assert!(for_this_device(&pipe.app, &conn, &text).await);
-    assert!(for_this_device(&pipe.app, &conn, "no address").await);
+    assert!(for_this_device(&conn, &text).await);
+    assert!(for_this_device(&conn, "no address").await);
     mark(&mut conn, |scope| scope.client = "100.64.0.7".into());
-    assert!(!for_this_device(&pipe.app, &conn, &text).await);
+    assert!(!for_this_device(&conn, &text).await);
 }
 
 #[tokio::test]
@@ -1077,7 +1074,6 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         ..Scope::default()
     };
     assert_eq!(caller_of(&unix), Some((1007, 0)));
-    let pipe = Pipe::new("");
     let inner = Router::new().route(
         "/mcp",
         any(|request: Request| async move {
@@ -1093,7 +1089,7 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
             response
         }),
     );
-    let guarded = local_callers(&pipe.app, inner);
+    let guarded = local_callers(inner);
     let ask = |session: Option<String>| {
         let mut request = axum::http::Request::get("/mcp").extension(scope.clone());
         if session.is_none() {
