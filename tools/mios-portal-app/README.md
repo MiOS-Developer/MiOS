@@ -51,6 +51,23 @@ gradle wrapper --gradle-version 8.7
 # then sign with apksigner using your keystore.
 ```
 
+## Optional browser-only Android TV package
+
+To build a separate browser app for a TV, set `-PmiosTvBrowser=true`:
+
+```bash
+./gradlew -PmiosTvBrowser=true assembleRelease
+```
+
+This package is `io.mios.portal.tv`, has a Leanback launcher entry and does not
+register a HOME activity or keyboard service. The mobile build is unchanged.
+It uses the normal Portal browser, keeps system navigation, and exposes the
+focus state of its native controls for remote navigation. Use the ordinary
+release signing flow before device installation. A manifest and compile test
+alone do not prove full TV usability; verify D-pad navigation, input, Back,
+HTTPS Portal access, stock Home return and the TV's current firmware on-device.
+Do not select MiOS as the system Home or input method.
+
 ## Alternative — Bubblewrap (TWA from the PWA, uses the manifest)
 `node`/`npm` are present in the MiOS VM. With a build host that has internet
 once (Bubblewrap fetches JDK + Android SDK on first run):

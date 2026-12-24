@@ -347,7 +347,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent != null && (ACTION_OPEN_PORTAL_HOME.equals(intent.getAction())
-                || (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)))) {
+                || (Intent.ACTION_MAIN.equals(intent.getAction()) && (intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+                        || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))))) {
             openLauncherPortalHome();
             return;
         }
@@ -1038,6 +1039,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         omniboxPill.setGravity(Gravity.CENTER_VERTICAL);
         omniboxPill.setClickable(true);
         omniboxPill.setFocusable(true);
+        styleTvFocus(omniboxPill);
         omniboxPill.setOnClickListener(v -> showOmnibox());
 
         securityIcon = new ImageView(this);
@@ -1361,6 +1363,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         quickRow.setGravity(Gravity.CENTER);
         toolsLauncherBtn = makePillButton(getString(R.string.action_mios_home), v -> {
+            if (BuildConfig.MIOS_TV_BROWSER) return;
             hideTools();
             Intent home = new Intent(this, HomeLauncherActivity.class);
             home.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -1420,6 +1423,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
         toolsCard.addView(header);
         toolsCard.addView(toolsLauncherBtn);
+        if (BuildConfig.MIOS_TV_BROWSER) toolsLauncherBtn.setVisibility(View.GONE);
         toolsCard.addView(makePillButton(getString(R.string.portal_media_title), v -> {
             hideTools();
             mediaPreview.setForeground(resumed && hasWindowFocus());
@@ -2968,12 +2972,17 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         if (Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
     }
 
+    private void styleTvFocus(View control) {
+        if (BuildConfig.MIOS_TV_BROWSER) control.setForeground(getDrawable(R.drawable.mios_tv_focus));
+    }
+
     private ImageButton makeIconButton(String description, View.OnClickListener listener) {
         ImageButton btn = new ImageButton(this);
         setActionDescription(btn, description);
         btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         btn.setOnClickListener(listener);
         btn.setFocusable(true);
+        styleTvFocus(btn);
         return btn;
     }
 
@@ -2984,6 +2993,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         tv.setClickable(true);
         tv.setFocusable(true);
         tv.setOnClickListener(listener);
+        styleTvFocus(tv);
         return tv;
     }
 
