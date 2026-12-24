@@ -742,17 +742,18 @@ iptables-legacy
 
 ## Gaming
 
-Gaming clients normally use Flatpak. RetroArch is an explicit native system
-package in the full image (including the PS5 variant); the core/dev floor
-remains unchanged. Game ROMs and BIOS files are not distributed by MiOS.
-This section also supplies the system-level gaming dependencies: gamemode,
-Vulkan tooling, controller udev rules, and the shell extension.
+Other gaming clients and Wine retain the project’s strict Flatpak policy.
+RetroArch alone is an explicitly requested native system-package exception
+in the full image (including the PS5 variant); the core/dev floor remains
+unchanged. Game ROMs and BIOS files are not distributed by MiOS. The system
+gaming dependencies remain gamemode, Vulkan tooling, controller udev rules,
+and the shell extension.
 
 NTSYNC kernel module available in Fedora 44 for improved Wine/Steam
 performance via the Steam Flatpak's bundled Proton.
 
 ```packages-gaming
-# ── System daemons / shell extension / udev (NOT apps) ──
+# ── System gaming support and the RetroArch native exception ──
 gamemode
 gnome-shell-extension-gamemode
 retroarch
