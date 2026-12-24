@@ -62,7 +62,7 @@ fn rust_code(text: &str) -> Result<String, String> {
 
 /// The code of the program that miosd runs under the name of `link`.
 fn program(root: &Path, link: &str, source: &str) -> Result<String, String> {
-    if !support::linked_to_miosd(root, &root.join(link)) {
+    if !support::linked_to_program(root, &root.join(link)) {
         return Err(format!(
             "{link} is not a link to miosd under a name it answers to, so {source} does not say what it does"
         ));

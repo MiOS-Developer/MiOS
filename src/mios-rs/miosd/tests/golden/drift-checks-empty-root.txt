@@ -632,7 +632,7 @@ Error: generate-render-fastfetch: Missing SSOT toml file: <ROOT>/usr/share/mios/
 [98-drift-checks] VIOLATION: check_mios_atlas: Error: generate-atlas: cannot read the SSOT: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_unit_projection:     [unit-projection] cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_ssot_consumer_keys:     [consumer-keys] cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_spec_coverage: python3: can't open file '<ROOT>/usr/libexec/mios/win/xbox/spec_coverage.py': [Errno 2] No such file or directory
+[98-drift-checks] VIOLATION: check_spec_coverage: [spec-coverage] VIOLATION [spec.coverage].images_ref names no image table
 [98-drift-checks] VIOLATION: check_fleet_safety:     [fleet-safety] cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_adr_index: VIOLATION: no ADR front-matter collected under usr/share/doc/mios/adr/ -- ADR.md cannot be verified
 [98-drift-checks] VIOLATION: check_vendored_assets_non_stub: vendored assets dir absent -- a tracked deliverable is missing, so this check cannot run
