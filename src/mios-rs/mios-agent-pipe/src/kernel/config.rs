@@ -83,6 +83,12 @@ impl Merged {
     }
 }
 
+/// Do `work` on a thread of its own. The database's blocking client starts a runtime, and that ends the program on a
+/// thread that runs async work.
+fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    thread::scope(|scope| scope.spawn(work).join().ok())
+}
+
 impl Loaded {
     fn only(files: Value) -> Loaded {
         let files = Arc::new(files);
@@ -96,9 +102,10 @@ impl Loaded {
     fn read(app: &App) -> Loaded {
         let tiers = TierDirs::of(app);
         let raw = read_files(&tiers);
-        // On a thread of its own: this client starts a runtime, which ends the program where one is running already.
-        let ask = || thread::scope(|scope| scope.spawn(mios_db_config::load_db_config).join().ok());
-        let database = decides(app, &raw).then(ask).flatten().flatten();
+        let database = decides(app, &raw)
+            .then(|| apart(mios_db_config::load_db_config))
+            .flatten()
+            .flatten();
         Loaded::of(&tiers, raw, database.map(|data| from_toml(&data)))
     }
 
@@ -2159,11 +2166,14 @@ zoom = 1
         assert!(decides(&place.app, &on) && !decides(&place.app, &json!({})));
     }
 
-    /// The one-shot programs ask for their first setting there; the database's client used to end the process.
+    /// The one-shot programs ask for their first setting there.
     #[tokio::test]
     async fn the_database_may_be_asked_where_async_work_runs() {
-        let app = App::for_test("", &[("MIOS_DB_AUTHORITATIVE", "1")]);
-        assert!(Loaded::read(&app).files.is_object());
+        let client = || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(async { 7 })
+        };
+        assert_eq!(apart(client), Some(7));
     }
 
     #[test]
