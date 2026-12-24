@@ -212,18 +212,14 @@ pub fn loopback(address: IpAddr) -> bool {
 
 /// Whether the connection belongs to the local tailscaled, so that its X-Forwarded-For names the caller.
 /// Reads the kernel's socket tables: call it on a blocking thread.
-pub fn from_tailscaled(app: &Arc<App>, peer: SocketAddr, here: SocketAddr) -> bool {
+pub fn from_tailscaled(peer: SocketAddr, here: SocketAddr) -> bool {
     const GROUP: &str = "/sys/fs/cgroup/system.slice/tailscaled.service";
     matches!(owner(peer, here), Some((0, group))
         if std::fs::metadata(GROUP).is_ok_and(|unit| unit.ino() == group))
 }
 
 /// What the local tailscaled answers for an address, or None.
-pub fn whois<'a>(
-    app: &'a Arc<App>,
-    address: &'a str,
-    socket: &'a str,
-) -> BoxFuture<'a, Option<Value>> {
+pub fn whois<'a>(address: &'a str, socket: &'a str) -> BoxFuture<'a, Option<Value>> {
     Box::pin(async move {
         // Only a link-local address has a zone, and none of the tailnet's is one.
         let address = ip_address(address).filter(|_| !address.contains('%'))?;
@@ -461,10 +457,10 @@ pub(crate) mod tests {
             ("fd7a::9", "tailnet:owner@example.com"),
             ("fd7a::9%eth0", ""),
         ] {
-            let found = whois(&app, address, &policy.socket).await;
+            let found = whois(address, &policy.socket).await;
             assert_eq!(whois_identity(found.as_ref(), &policy), want, "{address}");
         }
-        assert_eq!(whois(&app, "100.64.0.9", "/nonexistent.sock").await, None);
+        assert_eq!(whois("100.64.0.9", "/nonexistent.sock").await, None);
         let odd = json!({"Node": {"Tags": "tag:mios-admin"}, "UserProfile": {"LoginName": "owner@example.com"}});
         assert_eq!(whois_identity(Some(&odd), &policy), "");
         let mixed = json!({"Node": {"Tags": ["tag:mios-admin", {"x": 1}]}});

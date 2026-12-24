@@ -383,6 +383,9 @@ mod tests {
         // The reader has not looked at the second list yet.
         (live.progress)(json!("reflecting"));
         assert!(events.try_recv().is_err());
-        assert_eq!(*late.lock().unwrap(), [json!("output"), json!("reflecting")]);
+        assert_eq!(
+            *late.lock().unwrap(),
+            [json!("output"), json!("reflecting")]
+        );
     }
 }
