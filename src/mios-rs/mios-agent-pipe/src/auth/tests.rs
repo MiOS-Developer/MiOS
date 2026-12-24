@@ -750,9 +750,37 @@ async fn only_the_owner_decides_that_the_database_has_the_passwords() {
             "{user} {password}"
         );
     }
-    let app = alone("[accounts]\napply = [\"portal\"]", "planted login");
-    assert!(password_ok(&app, "anna", "own pässword", &stored).await);
-    assert!(!password_ok(&app, "owner", "planted login", &stored).await);
+    // (the setting, whose password opens the Portal: the person's own, the machine's)
+    for (apply, own, machine) in [
+        (r#"["portal"]"#, true, false),
+        (r#"[1, "portal"]"#, true, false),
+        (r#""portal""#, true, false),
+        (r#""logins,portal""#, true, false),
+        ("{ portal = true }", true, false),
+        ("{ portal = false }", true, false),
+        (r#"[["portal"]]"#, false, true),
+        (r#"["Portal"]"#, false, true),
+        (r#""logins""#, false, true),
+        (r#"{ logins = "portal" }"#, false, true),
+        ("[]", false, true),
+        ("{}", false, true),
+        (r#""""#, false, true),
+        ("false", false, true),
+        ("0", false, true),
+        ("true", false, false),
+        ("5", false, false),
+    ] {
+        let app = alone(&format!("[accounts]\napply = {apply}"), "planted login");
+        for (user, password, want) in [
+            ("owner", "own pässword", own),
+            ("anna", "own pässword", own),
+            ("owner", "planted login", machine),
+            ("anna", "planted login", false),
+        ] {
+            let accepted = password_ok(&app, user, password, &stored).await;
+            assert_eq!(accepted, want, "{apply}: {user} {password}");
+        }
+    }
     for published in ["mios", "shipped", "p", ""] {
         let app = alone("", published);
         assert!(
@@ -760,6 +788,35 @@ async fn only_the_owner_decides_that_the_database_has_the_passwords() {
             "{published}"
         );
     }
+}
+
+#[tokio::test]
+async fn stored_hashes_are_checked_one_at_a_time() {
+    let app = App::for_test("[accounts]\napply = [\"portal\"]", &[]);
+    app.preset(SharedLogin {
+        servers: Mutex::default(),
+    });
+    app.preset(portal_part("owner", "planted login"));
+    let yescrypt =
+        json!("$y$j9T$abcdefghijklmnopqrstu.$L0YYRZsQ65SDT2LzX6DQlHOVYjz6dgdt7SsJHM2JV9D");
+    let checking = app.part::<SignIn>().checking.clone();
+    let wait = Duration::from_millis(100);
+
+    let turn = checking.lock().await;
+    let mut login = Box::pin(password_ok(&app, "anna", "own phrase", &yescrypt));
+    assert!(tokio::time::timeout(wait, &mut login).await.is_err());
+    drop(turn);
+    assert!(login.await);
+
+    // A caller who leaves does not make room for the next while the check still runs.
+    let mut login = Box::pin(password_ok(&app, "anna", "wrong", &yescrypt));
+    while checking.try_lock().is_ok() {
+        let step = Duration::from_millis(1);
+        assert!(tokio::time::timeout(step, &mut login).await.is_err());
+    }
+    drop(login);
+    assert!(checking.try_lock().is_err());
+    assert!(password_ok(&app, "anna", "own phrase", &yescrypt).await);
 }
 
 #[test]
