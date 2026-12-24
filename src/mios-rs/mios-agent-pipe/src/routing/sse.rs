@@ -321,7 +321,7 @@ impl Completion<'_> {
     async fn take_whole(&mut self, text: &str) -> Result<(), ChatStreamError> {
         let fault = || code("invalid_completion_fallback");
         self.buffered = true;
-        let mut raw: Value = serde_json::from_str(text).map_err(|_| fault())?;
+        let mut raw = py::loads(text).map_err(|_| fault())?;
         let choices = raw.get_mut("choices").and_then(Value::as_array_mut);
         for choice in choices.into_iter().flatten() {
             let mut message = choice.get("message").ok_or_else(fault)?.clone();
@@ -479,7 +479,7 @@ async fn read_chat_stream(
                 data.clear();
                 break 'reply;
             }
-            match serde_json::from_str(&event) {
+            match py::loads(&event) {
                 Ok(raw) => {
                     data.clear();
                     whole.take(&raw).await?;
@@ -1357,6 +1357,18 @@ mod tests {
         ] {
             assert_eq!(failure(text).await, "invalid_completion_fallback");
         }
+    }
+
+    #[tokio::test]
+    async fn a_piece_is_read_as_python_reads_json() {
+        // An engine writes NaN for a missing probability, and may cut a text inside an emoji.
+        let chunk = r#"{"choices": [{"delta": {"content": "a \ud83d"}, "logprobs": NaN, "finish_reason": "stop"}]}"#;
+        let (result, _) = collect("200 OK", vec![format!("data: {chunk}\n\n").into()]).await;
+        let message = &result.unwrap()["choices"][0]["message"];
+        assert_eq!(message["content"], "a \u{fffd}");
+        let whole = r#"{"choices": [{"message": {"content": "b"}, "logprobs": NaN, "finish_reason": "stop"}]}"#;
+        let (result, _) = collect("200 OK", vec![whole.into()]).await;
+        assert_eq!(result.unwrap()["choices"][0]["message"]["content"], "b");
     }
 
     #[tokio::test]

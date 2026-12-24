@@ -411,7 +411,7 @@ async fn check(
     let reply = reply.json().await.map_err(|_| "the reply is no JSON")?;
     let found: Value = reply["choices"][0]["message"]["content"]
         .as_str()
-        .and_then(|text| serde_json::from_str(text).ok())
+        .and_then(|text| py::loads(text).ok())
         .ok_or("the reply has no verdict")?;
     let more = found["addition"]
         .as_str()
