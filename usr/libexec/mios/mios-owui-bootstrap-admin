@@ -221,6 +221,12 @@ def _export_admin_api_key(conn, uid: str) -> None:
         _log("api_key export skipped: database or credential file unavailable")
 
 
+def _insert_auth(conn, uid: str, credentials: dict) -> None:
+    safe_cols = ", ".join(credentials)
+    safe_marks = ", ".join("?" for _ in credentials)
+    conn.execute(f"INSERT INTO auth (id, {safe_cols}) VALUES (?, {safe_marks})", (uid, *credentials.values()))
+
+
 def main():
     if not DB.exists():
         _log(f"OWUI db {DB} not present yet -- skipping (re-run after first OWUI start)")
@@ -258,19 +264,20 @@ def main():
         if not row and before != email:     # mios-owui-accounts has not made it the owner's account yet
             row = conn.execute("SELECT id FROM user WHERE email = ? LIMIT 1", (before,)).fetchone()
             email = before if row else email
+        # Open WebUI 0.14.3 has no auth.active: it archives an account instead of switching it off.
+        credentials = {"email": email, "password": password_hash}
+        if any(col[1] == "active" for col in conn.execute("PRAGMA table_info(auth)")):
+            credentials["active"] = 1
         if row:
             uid = row[0]
             arow = conn.execute("SELECT id FROM auth WHERE id = ?", (uid,)).fetchone()
             if arow:
-                conn.execute(
-                    "UPDATE auth SET email = ?, password = ?, active = 1 WHERE id = ?",
-                    (email, password_hash, uid),
-                )
+                safe_set = ", ".join(f"{col} = ?" for col in credentials)
+                conn.execute(f"UPDATE auth SET {safe_set} WHERE id = ?", (*credentials.values(), uid))
             else:
-                conn.execute(
-                    "INSERT INTO auth (id, email, password, active) VALUES (?,?,?,?)",
-                    (uid, email, password_hash, 1),
-                )
+                _insert_auth(conn, uid, credentials)
+            if "archived_at" in user_cols:
+                conn.execute("UPDATE user SET archived_at = NULL, archived_by = NULL WHERE id = ?", (uid,))
             if "role" in user_cols:
                 conn.execute("UPDATE user SET role = 'admin', updated_at = ? WHERE id = ?", (now, uid))
             conn.commit()
@@ -308,10 +315,7 @@ def main():
         safe_cols_sql = ", ".join('"%s"' % c for c in safe_cols)
         safe_ph_sql = ", ".join("?" for _ in safe_cols)
         conn.execute(f"INSERT INTO user ({safe_cols_sql}) VALUES ({safe_ph_sql})", tuple(use.values()))
-        conn.execute(
-            "INSERT INTO auth (id, email, password, active) VALUES (?,?,?,?)",
-            (uid, email, password_hash, 1),
-        )
+        _insert_auth(conn, uid, credentials)
         conn.commit()
         _log("admin user created (role=admin)")
         _write_credentials_receipt(name, email, source, receipt_password)
