@@ -55,7 +55,8 @@ tmux_tmp.mkdir(mode=0o700)
 root = tmp / 'root'
 (root / 'usr/share/mios').mkdir(parents=True)
 text = SSOT.read_text()
-text = text.replace('tmux_sockets = ["mios-human", "mios-nested"]', f'tmux_sockets = ["{sock}"]')
+text, swapped = re.subn(r'(?m)^tmux_sockets = \[.*\]', f'tmux_sockets = ["{sock}"]', text)
+assert swapped == 1, 'the private tmux socket must replace the shipped ones'
 text = re.sub(r'capture_osd_argv = \[.*\]', 'capture_osd_argv = ["/usr/bin/logger", "--no-act", "-s", "{message}"]', text)
 (root / 'usr/share/mios/mios.toml').write_text(text)
 home = tmp / 'home'
@@ -115,9 +116,11 @@ class Pad:
         procs.append(self.p)
         self.info = json.loads(self.p.stdout.readline())
         self.path = self.info['path']
+        self.swap = {NORTH: WEST, WEST: NORTH} if layout == 'xpad' else {}  # xpad reports the top button as 0x134
 
     def send(self, *events, hold=0.05):
-        self.p.stdin.write(json.dumps({'events': [list(e) for e in events]}) + '\n')
+        events = [[kind, self.swap.get(code, code) if kind == 1 else code, value] for kind, code, value in events]
+        self.p.stdin.write(json.dumps({'events': events}) + '\n')
         self.p.stdin.flush()
         self.p.stdout.readline()
         time.sleep(hold)
@@ -209,6 +212,7 @@ try:
     # terminal through the SSOT copy's terminal context list.
     t = (root / 'usr/share/mios/mios.toml').read_text().replace('terminal = ["mios-terminal", "mios-nested-terminal", "Alacritty", "kitty", "foot"]',
                                                                'terminal = ["mios-terminal", "mios-nested-terminal", "Alacritty", "kitty", "foot", "mios-i2-tmux"]')
+    assert '"foot", "mios-i2-tmux"]' in t, 'the tmux probe must count as a terminal'
     (root / 'usr/share/mios/mios.toml').write_text(t)
 
     # Two probes side by side on the active workspace, opted out of PiP gravity (which keeps one visible window), so
@@ -270,7 +274,7 @@ try:
         else:
             d, code, v, want = target
             n.focus(w['address']); time.sleep(0.5)
-            pad.axis(code, v); pad.axis(code, 0, hold=0.6)
+            pad.axis(code, v, hold=0.12); pad.axis(code, 0, hold=0.6)
             check(f'{layout}: right-stick flick {d} moves nested focus like the compositor movefocus', n.active() == want,
                   f"want={want} got={n.active()} projected={[r for r in br.records('projected') if r['projected'].startswith('hypr:')][-1:]}")
         # Terminal without tmux: East hold = Ctrl+C, and LT never runs tmux.
@@ -299,7 +303,7 @@ try:
         tty = tmux('list-clients', '-F', '#{client_tty}').stdout.strip()
         print('  tmux before flick:', tmux('display', '-p', '-c', tty, '-t', tty, '#{session_name} #{window_index}.#{pane_index} at_left=#{pane_at_left} w=#{window_width} left=#{pane_left}').stdout.strip(),
               tmux('list-panes', '-s', '-t', 't', '-F', '#{window_index}.#{pane_index}:#{pane_left},#{pane_width},#{?pane_active,A,}').stdout.split(), flush=True)
-        pad.axis(3, -30000); pad.axis(3, 0, hold=0.6)
+        pad.axis(3, -30000, hold=0.12); pad.axis(3, 0, hold=0.6)
         check(f'{layout}: tmux flick left inside the window selects the pane, not another window', pane() != p0 and n.active() == a0,
               f"pane {p0}->{pane()} active {a0}->{n.active()} {br.records('tmux')[-1:]}")
         # Capture OSD: one per confirmed capture and release, naming the class.
