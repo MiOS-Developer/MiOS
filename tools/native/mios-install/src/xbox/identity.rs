@@ -768,6 +768,8 @@ pub fn render_identity(x: &Value, resolved: &Value, root: &Path) -> Outcome<(Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::{base::vendored_member, testing};
+    use std::os::unix::fs::symlink;
 
     const SETTINGS: &str = r"accent = '#1A407F'
 bg = '#282262'
@@ -833,6 +835,35 @@ oem_logo_projection = 'b/logo.bmp'
         let side = side.to_be_bytes();
         [&side[..], &side, &[depth, colour, 0, 0, 0]].concat()
     }
+    /// Pixel bytes and their PNG, whose rows take `filters` in turn.
+    fn encoded(w: usize, h: usize, bpp: usize, filters: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut seed = 7_u32;
+        let mut byte = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let pixels: Vec<u8> = (0..w * h * bpp).map(|_| byte()).collect();
+        // The byte `back` columns and `up` rows before (x, y); 0 outside the image.
+        let at = |x: usize, y: usize, back: usize, up: usize| match (x >= back, y >= up) {
+            (true, true) => i16::from(pixels[(y - up) * w * bpp + x - back]),
+            _ => 0,
+        };
+        let mut raw = Vec::new();
+        for y in 0..h {
+            let kind = filters[y % filters.len()];
+            raw.push(kind);
+            for x in 0..w * bpp {
+                let [a, b, c] = [(bpp, 0), (0, 1), (bpp, 1)].map(|(back, up)| at(x, y, back, up));
+                let near = [a, b, c].into_iter().min_by_key(|v| (a + b - c - v).abs());
+                let guess = [0, a, b, (a + b) / 2, near.unwrap()][usize::from(kind)];
+                raw.push((at(x, y, 0, 0) - guess) as u8);
+            }
+        }
+        let mut head = header(w as u32, 8, if bpp == 4 { 6 } else { 2 });
+        head[4..8].copy_from_slice(&(h as u32).to_be_bytes());
+        let png = chunks(&[(b"IHDR", &head), (b"IDAT", &deflate(&raw)), (b"IEND", b"")]);
+        (pixels, png)
+    }
     /// A pattern that uses every row filter.
     fn png(side: usize, bpp: usize) -> Vec<u8> {
         let mut raw = Vec::new();
@@ -867,6 +898,7 @@ oem_logo_projection = 'b/logo.bmp'
         fs::create_dir(at("b")).unwrap();
         fs::write(at("mark.png"), png(130, 4)).unwrap();
         fs::write(at("small.png"), png(9, 4)).unwrap();
+        fs::write(at("wide.png"), encoded(240, 120, 3, &[0]).1).unwrap();
         let mut zip = zip::ZipWriter::new(File::create(at("f.zip")).unwrap());
         let bold = [
             (1, 0x409, 16, "no"),
@@ -899,8 +931,8 @@ oem_logo_projection = 'b/logo.bmp'
         let resolved = resolved.filter(|(name, _)| name.ends_with("_ref"));
         let resolved = resolved.map(|(name, key)| {
             let path = format!("identity.{name}");
-            let value = resolve_ref(&merged, &path, key.text(), false).unwrap();
-            (path, value)
+            let value = merged.at(key.text()).unwrap();
+            (path, value.clone())
         });
         let resolved = resolved.collect();
         (dir, x, resolved)
@@ -918,6 +950,14 @@ oem_logo_projection = 'b/logo.bmp'
             "0abb917b3cab1f6c5b0ae4934e3ca2d74eea29b4a4c27cfefacf7e29a71702c7"
         );
         assert_eq!(logo(2, 4, 1, [255, 0, 9])[54..], [0x34, 0x46, 0xbe, 0xff]);
+        // Two white and two clear pixels.
+        let half = [[255; 4], [0; 4], [0; 4], [255; 4]].concat();
+        for (bg, want) in [
+            ([0; 3], [128, 128, 128, 255]),
+            ([255, 0, 0], [128, 128, 255, 255]),
+        ] {
+            assert_eq!(rgba_to_bmp32(2, 2, &half, 1, bg)[54..], want);
+        }
         assert_eq!(
             sha256_bytes(&solid_bmp([1, 2, 3], 64)),
             "fc494c6476b0a76bd829b7f2f53f567f4bb8b7bb81a9f2272759413bad338bdd"
@@ -925,10 +965,64 @@ oem_logo_projection = 'b/logo.bmp'
     }
 
     #[test]
+    fn a_png_reads_back_and_shrinks_exactly() {
+        for bpp in [3, 4] {
+            for filters in [&[0][..], &[1], &[2], &[3], &[4], &[0, 1, 2, 3, 4]] {
+                let (pixels, png) = encoded(7, 5, bpp, filters);
+                let rgba = pixels
+                    .chunks(bpp)
+                    .flat_map(|p| [p, &[255][..4 - bpp]].concat());
+                assert_eq!(png_rgba(&png), Ok((7, 5, rgba.collect())), "{filters:?}");
+            }
+        }
+        let bg = [10, 200, 30];
+        for (w, h, px) in [(7, 7, 3), (5, 5, 5), (8, 8, 3), (6, 4, 3)] {
+            let (mut rgba, _) = encoded(w, h, 4, &[0]);
+            rgba.iter_mut()
+                .skip(3)
+                .step_by(8)
+                .for_each(|alpha| *alpha = 0);
+            let made = rgba_to_bmp32(w, h, &rgba, px, bg);
+            assert_eq!((&made[..2], made.len()), (&b"BM"[..], 54 + px * px * 4));
+            let side = (px as u32).to_le_bytes();
+            assert_eq!(
+                made[14..34],
+                [[40, 0, 0, 0], side, side, [1, 0, 32, 0], [0; 4]].concat()
+            );
+            // The share of source pixel `s` in target pixel `d`, in units of 1/px.
+            let share = |d: usize, s: usize, of: usize| {
+                let end = ((d + 1) * of).min((s + 1) * px);
+                end.saturating_sub((d * of).max(s * px))
+            };
+            for (at, got) in made[54..].chunks(4).enumerate() {
+                let (x, y) = (at % px, px - 1 - at / px);
+                let (mut sum, mut alpha) = ([0; 3], 0);
+                for (s, pixel) in rgba.chunks(4).enumerate() {
+                    let weight = share(x, s % w, w) * share(y, s / w, h) * usize::from(pixel[3]);
+                    alpha += weight;
+                    (0..3).for_each(|i| sum[i] += weight * usize::from(pixel[i]));
+                }
+                let whole = 255 * w * h;
+                let mean = |i: usize| {
+                    let sum = sum[i] + usize::from(bg[i]) * (whole - alpha);
+                    ((2 * sum + whole) / (2 * whole)) as u8
+                };
+                assert_eq!(got, [mean(2), mean(1), mean(0), 255], "{w}x{h} {x},{y}");
+            }
+        }
+        for (from, to) in [(512, 120), (5, 3), (3, 3)] {
+            for taps in box_taps(from, to) {
+                assert_eq!(taps.iter().map(|tap| tap.1).sum::<u64>(), from as u64);
+                assert!(taps.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+            }
+        }
+    }
+
+    #[test]
     fn a_png_it_cannot_read_is_refused() {
         let why = |data: &[u8]| png_rgba(data).unwrap_err();
         let good = png(4, 4);
-        assert_eq!(why(b"BM"), "not a PNG file");
+        assert_eq!(why(&[b"BM", &good[2..]].concat()), "not a PNG file");
         assert_eq!(why(&good[..good.len() - 12]), "PNG has no IEND chunk");
         for cut in [40, 60] {
             assert_eq!(why(&good[..cut]), "truncated PNG chunk");
@@ -941,6 +1035,9 @@ oem_logo_projection = 'b/logo.bmp'
         };
         let head = header(2, 8, 6);
         assert!(image(&header(2, 16, 6), b"x").starts_with("unsupported PNG (bit depth 16"));
+        assert!(image(&header(2, 8, 3), b"x").contains("colour type 3"));
+        let interlaced = [&head[..12], &[1]].concat();
+        assert!(image(&interlaced, b"x").contains("interlace 1"));
         assert_eq!(
             image(&header(5000, 8, 6), b"x"),
             "PNG size 5000x5000 is outside 1..4096"
@@ -957,9 +1054,10 @@ oem_logo_projection = 'b/logo.bmp'
         for data in [&b"not zlib"[..], &whole[..whole.len() - 1]] {
             assert!(image(&head, data).starts_with("PNG image data does not inflate"));
         }
-        assert!(oem_logo_bmp(&good, 5, [0; 3])
-            .unwrap_err()
-            .contains("at least 5x5"));
+        for (png, px) in [(&good, 5), (&encoded(8, 4, 4, &[0]).1, 4)] {
+            let error = oem_logo_bmp(png, px, [0; 3]).unwrap_err();
+            assert!(error.contains(&format!("square and at least {px}x{px}")));
+        }
     }
 
     #[test]
@@ -973,7 +1071,8 @@ oem_logo_projection = 'b/logo.bmp'
              'unattend': '%WINDIR%\\\\Web\\\\MiOS\\\\bg.bmp', 'color': '#282262', 'px': 64, \
              'sha256': '21d3a5aa7d6557e5285c5fd2c085377d6a6e1e62b6b6b53a7455c37f838663e9', 'size': 12342}}"
         );
-        assert_eq!(record["accent_abgr"], Value::Int(4286529562));
+        assert_eq!(record["accent_abgr"], Value::Int(0xff7f401a));
+        assert_eq!(record["accent_argb"], Value::Int(0xff1a407f));
         let logo = &record["oem_logo"];
         assert_eq!(logo["path"].text(), "windows/Web/M/logo.BMP");
         assert_eq!(
@@ -994,6 +1093,10 @@ oem_logo_projection = 'b/logo.bmp'
             (
                 0,
                 "identity.accent.dwm_accent|DEFAULT_USER|AccentColor|REG_DWORD|4286529562",
+            ),
+            (
+                2,
+                "identity.accent.menu|DEFAULT_USER|AccentColorMenu|REG_DWORD|4286529562",
             ),
             (
                 6,
@@ -1025,8 +1128,48 @@ oem_logo_projection = 'b/logo.bmp'
         }
     }
 
+    /// More of the same: old text, new text, the start of the refusal.
+    const REFUSED: &str = r"
+#1A407F ~ #1A407 ~ accent: '#1A407' is not #RRGGBB
+#1A407F ~ #05050A ~ accent: '#05050A' has HSL luminosity 3%
+#1A407F ~ #F0F0FA ~ accent: '#F0F0FA' has HSL luminosity 96%
+Tide-Windows ~ ../Tide ~ cur.asset: '../Tide.zip' must be a plain
+'Tide-Windows.zip' ~ '' ~ cur.asset: missing
+'a/b' ~ 'https://github.com/a/b' ~ repo: 'https://github.com/a/b' is not a GitHub
+Arrow = 'P.cur' ~ Arrow = '..\P.cur' ~ cur: cursor file '..\\P.cur' is not a plain
+Tide Cursors ~ Ebb Cursors ~ cur: the Windows build is not of the SSOT cursor theme 'Tide'
+= 24 ~ = 8 ~ cur.base_size: must be an integer 16..256
+Cursors\Tide ~ ..\..\Temp ~ cur.install_dir: path contains traversal
+'f.zip' ~ 'usr/share/mios/vendored/fonts/absent.zip' ~ font.native_archive: source is not a file in the tree
+'f.zip' ~ '../../f.zip' ~ font.native_archive: path contains traversal
+'f.zip' ~ 'C:\f.zip' ~ font.native_archive: drive paths
+'Windows\Fonts' ~ '../../outside' ~ windows.xbox.identity.font_dir: path contains traversal
+'Windows\Fonts' ~ 'C:\Windows\Fonts' ~ windows.xbox.identity.font_dir: drive paths
+'Windows\Fonts' ~ '\\host\share\Fonts' ~ windows.xbox.identity.font_dir: UNC
+' My theme ' ~ ' ' ~ name: must be a theme name
+= true ~ = 'yes' ~ clear: must be a boolean
+MiOS\bg.bmp ~ MiOS\bg.jpg ~ windows.xbox.identity.background: must be a .bmp
+'Windows\Web ~ 'ProgramData ~ windows.xbox.identity.background: must be a .bmp in a folder under system_root
+'Windows\Web ~ 'Windows\..\Temp ~ windows.xbox.identity.background: path contains traversal
+' MiOS ' ~ ' ' ~ text: must be a non-empty string
+support_url_ref = 'text' ~ support_url_ref = 'cur.base_size' ~ cur.base_size: must be a non-empty string
+'c:/ ~ 'D:/ ~ logo: 'D:\\windows
+'c:/ ~ ' ~ logo: 'windows\\Web
+logo.BMP ~ logo.png ~ logo: 'c:
+c:/windows/Web ~ C:\ProgramData ~ logo: 'C:\\ProgramData
+/Web/M/ ~ /Web// ~ logo: path contains traversal, a drive/stream, or an empty component
+/Web/M/ ~ /Web/@250@/ ~ logo: 'c:
+/mark.png ~ usr/share/mios/absent.png ~ mark: source is not a file in the tree
+/mark.png ~ ../outside.png ~ mark: path contains traversal
+/mark.png ~ /etc/hosts ~ mark: source is not a file in the tree
+/mark.png ~ wide.png ~ mark: wide.png: the mark is 240x120: it must be square and at least 120x120";
+
     #[test]
     fn a_setting_windows_would_not_honour_is_refused_by_its_key() {
+        let more = REFUSED.trim_start().lines().map(|line| {
+            let row: Vec<_> = line.split(" ~ ").collect();
+            (row[0], row[1], row[2])
+        });
         for (from, to, want) in [
             (
                 "#1A407F",
@@ -1085,8 +1228,12 @@ oem_logo_projection = 'b/logo.bmp'
             ),
             ("mark.png", "small.png", "mark: small.png: the mark is 9x9"),
             ("mark.png", "f.zip", "mark: f.zip: not a PNG file"),
-        ] {
-            let (dir, x, resolved) = tree(&[(from, to)]);
+        ]
+        .into_iter()
+        .chain(more)
+        {
+            let to = to.replace("@250@", &"x".repeat(250));
+            let (dir, x, resolved) = tree(&[(from, &to)]);
             let error = render_identity(&x, &resolved, dir.path())
                 .unwrap_err()
                 .to_string();
@@ -1147,5 +1294,449 @@ oem_logo_projection = 'b/logo.bmp'
             error.contains("'b/logo.png' must be a tree-relative .bmp path"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_tracked_logo_never_leaves_its_tree() {
+        let why = |dir: &Path| {
+            let found = check_oem_logo_projection(dir).unwrap_err();
+            assert!(found.is::<SpecError>());
+            found.to_string()
+        };
+        for path in [
+            "'../outside.bmp'",
+            "'/abs/logo.bmp'",
+            r"'b\logo.bmp'",
+            "''",
+            "'C:/outside.bmp'",
+            "'C:outside.bmp'",
+            "'//host/share/logo.bmp'",
+            "'safe/.. /logo.bmp'",
+            "'safe//logo.bmp'",
+            "'safe/./logo.bmp'",
+            "'safe/logo:stream.bmp'",
+            r#""safe/\u0000logo.bmp""#,
+            "1",
+        ] {
+            let (dir, ..) = tree(&[("'b/logo.bmp'", path)]);
+            let why = why(dir.path());
+            let named = why.starts_with("windows.xbox.identity.oem_logo_projection: ");
+            assert!(named, "{path}: {why}");
+        }
+        let (dir, ..) = tree(&[("oem_logo_projection =", "gone =")]);
+        assert!(why(dir.path()).contains("identity.oem_logo_projection: None"));
+        for source in [
+            "../outside.png",
+            "C:/outside.png",
+            "//host/share/logo.png",
+            "safe/.. /logo.png",
+        ] {
+            let (dir, ..) = tree(&[("/mark.png", source)]);
+            assert!(why(dir.path()).starts_with("mark: "), "{source}");
+        }
+
+        let outside = tempfile::tempdir().unwrap();
+        let kept = testing::put(outside.path(), "kept", "outside");
+        for link in ["mark.png", "b/logo.bmp", "b/logo.bmp.json"] {
+            let (dir, ..) = tree(&[]);
+            let (root, logo) = (dir.path(), dir.path().join("b/logo.bmp"));
+            write_oem_logo_projection(root).unwrap();
+            let before = fs::read(&logo).unwrap();
+            fs::remove_file(root.join(link)).unwrap();
+            symlink(&kept, root.join(link)).unwrap();
+            let write = write_oem_logo_projection(root).unwrap_err().to_string();
+            assert_eq!(write, why(root));
+            assert!(write.ends_with("path resolves outside its tree/payload root"));
+            assert_eq!(fs::read(&kept).unwrap(), b"outside");
+            assert!(link == "b/logo.bmp" || fs::read(&logo).unwrap() == before);
+        }
+
+        let (dir, ..) = tree(&[]);
+        let (root, logo) = (dir.path(), dir.path().join("b/logo.bmp"));
+        let trap = root.join("b/logo.bmp.tmp");
+        symlink(&kept, &trap).unwrap();
+        write_oem_logo_projection(root).unwrap();
+        assert!(check_oem_logo_projection(root).unwrap().is_empty() && trap.is_symlink());
+        assert_eq!(fs::read(&kept).unwrap(), b"outside");
+        // One bit names the bitmap alone; a new colour makes both files stale.
+        let mut data = fs::read(&logo).unwrap();
+        data[200] ^= 1;
+        fs::write(&logo, data).unwrap();
+        let bad = check_oem_logo_projection(root).unwrap();
+        assert!(bad.len() == 1 && bad[0].starts_with("b/logo.bmp: sha256 "));
+        write_oem_logo_projection(root).unwrap();
+        testing::edit(root, "usr/share/mios/mios.toml", &[("#282262", "#010203")]);
+        assert_eq!(check_oem_logo_projection(root).unwrap().len(), 2);
+        // A target that cannot be replaced stays, and no temporary file does.
+        fs::remove_file(&logo).unwrap();
+        testing::put(root, "b/logo.bmp/x", "original");
+        assert!(write_oem_logo_projection(root).is_err());
+        assert_eq!(fs::read(logo.join("x")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root.join("b")).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn the_shipped_identity_follows_the_settings() {
+        let (merged, doc) = testing::live();
+        let set = |key: &str| merged.at(key).unwrap();
+        let idn = &doc["identity"];
+        let rows = doc["registry"].rows();
+        let row = |owner: &str| {
+            let owner = format!("identity.{owner}");
+            let found = rows.iter().find(|row| row["owner"].text() == owner);
+            found.unwrap_or_else(|| panic!("no {owner}"))
+        };
+        let data = |owner: &str| row(owner)["data"].clone();
+        let small = |value: &Value| value.text().to_lowercase();
+
+        assert_eq!(idn["accent"], *set("colors.accent"));
+        // What Windows derives from WindowColor at the first sign-in is not pinned.
+        let accents = rows.iter().map(|row| row["owner"].text());
+        let accents = accents.filter_map(|owner| owner.strip_prefix("identity.accent."));
+        let pinned = ["dwm_accent", "dwm_prevalence", "menu", "prevalence"];
+        assert_eq!(accents.collect::<Vec<_>>(), pinned);
+
+        let (cur, windows) = (&idn["cursor"], set("theme.cursor_windows"));
+        assert_eq!(windows["channel"].text(), "latest");
+        assert_eq!(
+            (windows.get("asset_url"), windows.get("asset_sha256")),
+            (None, None)
+        );
+        assert_eq!(cur["repo"], *set("theme.cursor_linux.source_repo"));
+        assert!(!Regex::new(r"\d+\.\d+")
+            .unwrap()
+            .is_match(cur["asset"].text()));
+        let theme = set("theme.cursor_linux.theme").text();
+        assert!(cur["scheme_name"].text().starts_with(theme));
+        assert_eq!(row("cursor.scheme_name")["name"].text(), "");
+        assert_eq!(data("cursor.scheme_name"), cur["scheme_name"]);
+        assert_eq!(
+            data("cursor.scheme_source"),
+            Value::Int(SCHEME_SOURCE_SYSTEM)
+        );
+        let live = |file: &Value| format!(r"C:\Windows\{}\{file}", cur["install_dir"]);
+        for (role, file) in cur["roles"].as_dict().unwrap().items() {
+            assert_eq!(data(&format!("cursor.role.{role}")).text(), live(file));
+        }
+        let files: Vec<_> = cur["scheme_files"].rows().iter().map(live).collect();
+        assert_eq!(data("cursor.system_scheme").text(), files.join(","));
+
+        let font = &idn["font"];
+        let archive = vendored_member(&testing::repo(), font["archive"].text()).unwrap();
+        let fonts = font_members(font["family"].text(), &archive).unwrap();
+        assert!(!fonts.is_empty() && font["files"].rows() == fonts);
+        for font in &fonts {
+            assert!(is(r".*\.(otf|ttf)", font["file"].text()), "{}", font.repr());
+            let row = row(&format!("font.{}", font["file"]));
+            assert_eq!(
+                (&row["name"], &row["data"]),
+                (&font["registry_name"], &font["file"])
+            );
+        }
+
+        let (look, mode) = (&idn["theme"], set("theme.mode"));
+        let light = mode.text() == "light";
+        assert_eq!(look["name"], *set("theme.windows.theme_name"));
+        assert_eq!(look["mode"], *mode);
+        assert_eq!(look["uwp_apps_use_light_theme"], Value::Bool(light));
+        assert_eq!(look["transparency"], *set("theme.windows.transparency"));
+        for (owner, on) in [
+            ("theme.apps_light", light),
+            ("theme.system_light", light),
+            ("theme.transparency", look["transparency"].truthy()),
+        ] {
+            assert_eq!(data(owner), Value::Int(on.into()), "{owner}");
+        }
+        let ground = &look["background"];
+        let bg = rgb(ground["color"].text(), "bg").unwrap();
+        assert_eq!(small(&ground["color"]), small(set("colors.bg")));
+        assert!(small(&ground["unattend"]).starts_with(r"%windir%\web\"));
+        let made = solid_bmp(bg, BACKGROUND_PX);
+        assert_eq!(ground["sha256"].text(), sha256_bytes(&made));
+        assert_eq!(ground["size"], Value::Int(made.len() as i64));
+        assert_eq!(
+            (&made[..2], &made[18..30]),
+            (&b"BM"[..], &[64, 0, 0, 0, 64, 0, 0, 0, 1, 0, 24, 0][..])
+        );
+        assert_eq!(made[54..57], [bg[2], bg[1], bg[0]]);
+
+        for (value, name) in OEM_VALUES {
+            let (row, want) = (
+                row(&format!("oem.{name}")),
+                set(&format!("branding.oem_{name}")),
+            );
+            let place = [&row["hive"], &row["key"], &row["name"]].map(Value::text);
+            assert_eq!(place, ["SOFTWARE", OEM_KEY, value]);
+            assert_eq!((&row["data"], &idn["oem"][value]), (want, want));
+        }
+        let logo = &idn["oem_logo"];
+        assert_eq!(logo["live"], *set("branding.oem_logo"));
+        assert_eq!(logo["source"], *set("desktop.portal.gecko.icon_source"));
+        assert_eq!(
+            logo["path"].text(),
+            logo["live"].text()[3..].replace('\\', "/")
+        );
+        assert!(small(&logo["path"]).starts_with("windows/"));
+        assert_eq!(
+            (&logo["px"], small(&logo["background"])),
+            (&Value::Int(120), small(set("colors.bg")))
+        );
+        let mark = fs::read(testing::repo().join(logo["source"].text())).unwrap();
+        assert_eq!(logo["source_sha256"].text(), sha256_bytes(&mark));
+        let made = oem_logo_bmp(&mark, OEM_LOGO_PX, bg).unwrap();
+        assert_eq!(logo["sha256"].text(), sha256_bytes(&made));
+        assert_eq!(logo["size"], Value::Int(made.len() as i64));
+        assert_eq!(made[18..30], [120, 0, 0, 0, 120, 0, 0, 0, 1, 0, 32, 0]);
+        assert!(made[54..].chunks(4).all(|pixel| pixel[3] == 255));
+        let row = row("oem.logo");
+        let place = ["hive", "key", "name", "type"].map(|key| row[key].text());
+        assert_eq!(place, ["SOFTWARE", OEM_KEY, "Logo", "REG_SZ"]);
+        assert_eq!(row["data"], logo["live"]);
+
+        // The Windows bootstrap stages the same bitmap as the image.
+        let dir = tempfile::tempdir().unwrap();
+        for rel in ["usr/share/mios/mios.toml", logo["source"].text()] {
+            testing::put(
+                dir.path(),
+                rel,
+                fs::read(testing::repo().join(rel)).unwrap(),
+            );
+        }
+        let path = set("windows.xbox.identity.oem_logo_projection").text();
+        fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+        let written = write_oem_logo_projection(dir.path()).unwrap();
+        assert_eq!(written, [path.to_owned(), format!("{path}.json")]);
+        assert_eq!(fs::read(dir.path().join(path)).unwrap(), made);
+        let sidecar = fs::read_to_string(dir.path().join(&written[1])).unwrap();
+        let sidecar = Value::parse_json(&sidecar).unwrap();
+        for key in [
+            "sha256",
+            "size",
+            "px",
+            "background",
+            "source",
+            "source_sha256",
+        ] {
+            assert_eq!(sidecar[key], logo[key], "{key}");
+        }
+
+        let mut bad = merged.clone();
+        testing::set(&mut bad, "colors.accent", "blue");
+        let error = testing::render(&bad, None).unwrap_err().to_string();
+        assert!(error.contains("#RRGGBB"), "{error}");
+    }
+
+    #[test]
+    fn a_planted_drift_is_named_by_the_gate_and_the_probe() {
+        const PART: &[&str] = &["identity."];
+        let case = testing::Case::live_payload();
+        let idn = &case.doc["identity"];
+        let (font, theme, logo) = (&idn["font"], &idn["theme"], &idn["oem_logo"]);
+        let otf = &font["files"].rows()[0];
+        let cur = &idn["cursor"]["scheme_files"].rows()[0];
+        let part = case.part(PART);
+        let known = |id: &str| part.iter().any(|item| item["id"].text() == id);
+        for file in idn["cursor"]["scheme_files"].rows() {
+            assert!(known(&format!("identity.cursor.{file}")));
+        }
+        for font in font["files"].rows() {
+            assert!(known(&format!("identity.font.{}", font["file"])));
+        }
+
+        let files = [
+            format!("{}/{}", font["dest_dir"], otf["file"]),
+            format!("{}/{cur}", idn["cursor"]["dest_dir"]),
+            theme["background"]["path"].to_string(),
+            logo["path"].to_string(),
+        ];
+        const REG: &str = "ProgramData/MiOS/xbox-registry.reg";
+        const ANSWER: &str = "autounattend.xml";
+        let line = |name: &Value, value: &Value| {
+            format!("\"{name}\"=\"{}\"\r\n", value.text().replace('\\', r"\\"))
+        };
+        let gone = case.copy();
+        for file in &files {
+            fs::remove_file(gone.join(file)).unwrap();
+        }
+        for line in [
+            format!("@=\"{}\"\r\n", idn["cursor"]["scheme_name"]),
+            line(&otf["registry_name"], &otf["file"]),
+            line(&"Manufacturer".into(), &idn["oem"]["Manufacturer"]),
+            line(&"Logo".into(), &logo["live"]),
+        ] {
+            testing::edit(&gone, REG, &[(&line, "")]);
+        }
+        let answer = fs::read_to_string(gone.join(ANSWER)).unwrap();
+        let (above, below) = answer.split_once("<Themes>").unwrap();
+        let below = below.split_once("</Themes>").unwrap().1;
+        fs::write(gone.join(ANSWER), format!("{above}{below}")).unwrap();
+        let file_ids = [
+            format!("identity.font.{}", otf["file"]),
+            format!("identity.cursor.{cur}"),
+            "identity.theme.background".into(),
+            "identity.oem_logo".into(),
+        ];
+        let value_ids = [
+            "reg.identity.cursor.scheme_name".into(),
+            format!("reg.identity.font.{}", otf["file"]),
+            "reg.identity.oem.manufacturer".into(),
+            "reg.identity.oem.logo".into(),
+        ];
+        let sorted = |kind: &str, ids: &[&str]| {
+            let mut ids: Vec<_> = ids.iter().map(|id| format!("{kind}:{id}")).collect();
+            ids.sort();
+            ids
+        };
+        let ids = file_ids.iter().chain(&value_ids).map(String::as_str);
+        let ids: Vec<_> = ids.collect();
+        let missing = [&ids[..], &["identity.theme"]].concat();
+        assert_eq!(case.found(&gone, PART), sorted("missing", &missing));
+
+        let light = i32::from(theme["mode"].text() == "light");
+        let other = case.copy();
+        for file in [&files[0], &files[3]] {
+            let data = [fs::read(other.join(file)).unwrap(), vec![0]].concat();
+            fs::write(other.join(file), data).unwrap();
+        }
+        let accent = |colour: i64| format!("\"AccentColor\"=dword:{colour:08x}");
+        let system = |light: i32| format!("\"SystemUsesLightTheme\"=dword:{light:08x}");
+        let edits = [
+            (
+                accent(idn["accent_abgr"].as_int().unwrap()),
+                accent(0xff000000),
+            ),
+            (system(light), system(1 - light)),
+        ];
+        testing::edit(
+            &other,
+            REG,
+            &edits.each_ref().map(|(a, b)| (&a[..], &b[..])),
+        );
+        let apps = |light: bool| format!("<UWPAppsUseLightTheme>{light}<");
+        let edits = [
+            (
+                format!("<WindowColor>{}<", theme["window_color"]),
+                "<WindowColor>0xff0078d7<".into(),
+            ),
+            (
+                format!("<ThemeName>{}<", theme["name"]),
+                "<ThemeName>Windows<".into(),
+            ),
+            (apps(light == 1), apps(light != 1)),
+        ];
+        testing::edit(
+            &other,
+            ANSWER,
+            &edits.each_ref().map(|(a, b)| (&a[..], &b[..])),
+        );
+        let changed = [
+            &file_ids[0],
+            "identity.oem_logo",
+            "reg.identity.accent.dwm_accent",
+            "reg.identity.theme.system_light",
+        ];
+        let named = ["WindowColor", "ThemeName", "UWPAppsUseLightTheme"];
+        let named = named.map(|name| format!("identity.theme.{name}"));
+        let all: Vec<_> = changed
+            .into_iter()
+            .chain(named.iter().map(String::as_str))
+            .collect();
+        assert_eq!(case.found(&other, PART), sorted("off-spec", &all));
+
+        // The same drift on a running guest, which has no answer file.
+        let judge = |seen: &[(&str, Value)]| {
+            let (rows, found) = case.guest(PART, seen);
+            let theme = rows.iter().find(|row| row["id"].text() == "identity.theme");
+            assert_eq!(theme.unwrap()["status"].text(), "skipped");
+            let mut found: Vec<_> = found.into_iter().map(|finding| finding.id).collect();
+            found.sort();
+            (rows, found)
+        };
+        let (rows, found) = judge(&[]);
+        assert_eq!(found, [""; 0]);
+        for id in ids.iter().chain(&changed[2..]) {
+            let row = rows.iter().find(|row| row["id"].text() == *id);
+            assert_eq!(row.unwrap()["status"].text(), "pass", "{id}");
+        }
+        for id in ["apps_light", "transparency"] {
+            assert!(known(&format!("reg.identity.theme.{id}")));
+        }
+        for id in ["model", "support_url", "support_hours"] {
+            assert!(known(&format!("reg.identity.oem.{id}")));
+        }
+        let absent = ids.iter().map(|id| (*id, dict! {"present" => false}));
+        let absent: Vec<_> = absent.collect();
+        assert_eq!(judge(&absent).1, sorted("missing", &ids));
+        let hash = || dict! {"present" => true, "sha256" => "0".repeat(64)};
+        let is =
+            |kind: &str, value: Value| dict! {"present" => true, "type" => kind, "value" => value};
+        let seen = [
+            (changed[0], hash()),
+            (changed[1], hash()),
+            (changed[2], is("dword", 0xff000000_u32.into())),
+            (changed[3], is("dword", (1 - light).into())),
+            (
+                "reg.identity.oem.logo",
+                is("sz", r"C:\Windows\OEM\logo.bmp".into()),
+            ),
+        ];
+        let ids = seen.each_ref().map(|row| row.0);
+        assert_eq!(judge(&seen).1, sorted("off-spec", &ids));
+    }
+
+    #[test]
+    fn the_guest_hashes_a_pinned_file() {
+        if !testing::have(&["pwsh"]) {
+            return;
+        }
+        let case = testing::Case::live_payload();
+        let script = "usr/share/mios/windows/xbox/mios-xbox-probe.ps1";
+        let script = fs::read_to_string(testing::repo().join(script)).unwrap();
+        let lines = script
+            .lines()
+            .skip_while(|line| line.trim() != "'file_hash' {");
+        let mut branch: Vec<_> = lines.collect();
+        let indent = &branch[0][..branch[0].find('\'').unwrap()];
+        let end = branch
+            .iter()
+            .position(|line| *line == format!("{indent}}}"));
+        branch.truncate(end.unwrap() + 1);
+
+        let font = &case.doc["identity"]["font"];
+        let id = format!("identity.font.{}", font["files"].rows()[0]["file"]);
+        let mut part = case.part(&["identity.font."]);
+        let item = testing::item_mut(&mut part, &id).clone();
+        let mut absent = item.clone();
+        testing::set(&mut absent, "id", "absent");
+        testing::set(
+            &mut absent,
+            "path",
+            format!("{}/absent.otf", font["dest_dir"]),
+        );
+        let dir = case.scratch();
+        testing::put(
+            &dir,
+            item["path"].text(),
+            fs::read(case.good.join(item["path"].text())).unwrap(),
+        );
+        let ask = dict! {"items" => vec![item.clone(), absent]};
+        let ask = testing::put_json(&dir, "ask.json", &ask);
+        let said = testing::pwsh(
+            &dir,
+            &format!(
+                "$ErrorActionPreference = 'Stop'\n$env:SystemDrive = '{}'\n$obsMap = [ordered]@{{}}\n\
+                 $req = Get-Content -LiteralPath '{}' -Raw | ConvertFrom-Json\n\
+                 foreach ($it in @($req.items)) {{\n$id = [string]$it.id\nswitch ([string]$it.kind) {{\n{}\n}}\n}}\n\
+                 $obsMap | ConvertTo-Json -Depth 4 -Compress\n",
+                dir.display(),
+                ask.display(),
+                branch.join("\n")
+            ),
+        );
+        let seen = dict! {
+            id.as_str() => dict! {"present" => true, "sha256" => &item["sha256"]},
+            "absent" => dict! {"present" => false},
+        };
+        assert_eq!(Value::parse_json(&said).unwrap(), seen);
     }
 }

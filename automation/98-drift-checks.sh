@@ -245,10 +245,14 @@ _native_check() {
     shift 2
     [[ "$prog" == miosd ]] && override="${MIOS_MIOSD_BIN:-}"
     if [[ "$prog" == mios-gate ]]; then bin="$(_gate_bin)"; else bin="$(native_bin "$prog" "$override")"; fi || {
-        echo "$prog is not built -- build it in MiOS-DEV: cd src/mios-rs && cargo build --release --bin $prog"
+        local crates=src/mios-rs
+        [[ "$prog" != mios-install ]] || crates=tools/native
+        echo "$prog is not built -- build it in MiOS-DEV: cd $crates && cargo build --release --bin $prog"
         return 2
     }
-    if [[ "$name" == *.py ]]; then
+    if [[ "$prog" == mios-install ]]; then
+        MIOS_ROOT="$ROOT" "$bin" run "$name" "$@" 2>&1
+    elif [[ "$name" == *.py ]]; then
         MIOS_DRIFT_ROOT="$ROOT" "$bin" "$name" "$@" 2>&1
     elif [[ "$prog" == miosd ]]; then
         "$bin" drift-check --root "$ROOT" --only "$name" "$@" 2>&1
@@ -1284,7 +1288,10 @@ check_edge_generators() {
             continue
         fi
         local -a run=(python3 "$gen")
-        [[ ! -L "$ROOT/$gen" ]] || run=("$_self_dir/../tools/lib/miosd.sh" "${gen##*/}")
+        case "$(readlink "$ROOT/$gen" || true)" in
+            */mios-install) run=(env MIOS_ROOT="$ROOT" "$_self_dir/../tools/lib/native.sh" mios-install run "${gen##*/}") ;;
+            ?*) run=("$_self_dir/../tools/lib/miosd.sh" "${gen##*/}") ;;
+        esac
         if [[ ! -f "$ROOT/$gen" && ! -L "$ROOT/$gen" ]]; then
             _violation "$gen absent -- a tracked generator is missing, so its golden cannot be regenerated" || :
             continue
@@ -6552,7 +6559,7 @@ check_ports_bound() { _run_native_check check_ports_bound "mios-gate ports-bound
 check_blade_coverage() { _run_native_check check_blade_coverage "mios-gate blade-coverage" ""; }
 check_fleet_safety() { _run_native_check check_fleet_safety "mios-gate fleet-safety" ""; }
 check_ssot_consumer_keys() { _run_native_check check_ssot_consumer_keys "mios-gate consumer-keys" ""; }
-check_spec_coverage() { _run_py_check check_spec_coverage "usr/libexec/mios/win/xbox/spec_coverage.py --check --require-image mios-xbox"; }
+check_spec_coverage() { _run_native_check check_spec_coverage "mios-install spec_coverage.py --check --require-image mios-xbox"; }
 check_unit_projection() { _run_native_check check_unit_projection "mios-gate unit-projection" ""; }
 check_metal_vs_hosted() {
     echo "[98-drift-checks]   check_metal_vs_hosted"

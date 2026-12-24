@@ -1688,6 +1688,20 @@ mod tests {
         let (verdict, failed, row) = measured(&dir, &probe, "fsverity");
         assert_eq!((verdict.as_str(), failed), ("pass", json!([])), "{row}");
         assert!(row.contains("matches the commit abababababab metadata; 1 backing object(s)"));
+        let evidence = |probe: &Probe| {
+            let host = Host::new(dir.path().to_str().unwrap()).unwrap();
+            build_report(&host, probe).unwrap().0["boundaries"]["fsverity"]["evidence"].clone()
+        };
+        let image = format!("sysroot/ostree/deploy/default/deploy/{COMMIT}.0/.ostree.cfs");
+        let digest = userspace_digest(&dir.path().join(&image)).unwrap();
+        assert_eq!(evidence(&probe)["image_digest"], json!(digest));
+        assert_eq!(evidence(&probe)["objects"]["checked"], 1);
+        let store = dir.path().join("sysroot/ostree/repo/objects");
+        let objects = || verify_objects(&probe, &image, store.to_str().unwrap(), 0).unwrap();
+        assert_eq!(
+            (&objects()["status"], &objects()["bad"]),
+            (&json!("pass"), &json!([]))
+        );
 
         let fsverity = json!(["fsverity"]);
         write(dir.path(), "sysroot/ostree/repo/objects/aa/one.file", "two");
@@ -1696,6 +1710,18 @@ mod tests {
         assert_eq!(
             row,
             "fail: backing objects: 1 of 1 backing object(s) do not match the image"
+        );
+        let found = objects();
+        assert_eq!(found["boundary"], "backing-objects");
+        assert_eq!(
+            (&found["status"], &found["bad"][0]["reason"]),
+            (&json!("fail"), &json!("digest mismatch"))
+        );
+        assert_ne!(found["bad"][0]["expected"], found["bad"][0]["measured"]);
+        std::fs::remove_file(store.join("aa/one.file")).unwrap();
+        assert_eq!(
+            (&objects()["status"], &objects()["bad"][0]["reason"]),
+            (&json!("fail"), &json!("missing"))
         );
 
         command_stub(
@@ -1721,11 +1747,34 @@ mod tests {
         assert_eq!(failed, json!(["composefs", "fsverity"]));
         assert!(row.ends_with("(enabled = verity) but / is xfs on /dev/mapper/root"));
 
+        let report = |json: bool| {
+            let root = dir.path().to_str().unwrap().to_owned();
+            let mut opts =
+                HashMap::from([("--root".into(), root), ("--enforce".into(), "".into())]);
+            opts.extend(json.then(|| ("--json".into(), "".into())));
+            command("report", &opts).unwrap()
+        };
+        assert_eq!(report(true).0, 1);
+
         // Off a bootc boot the same breaches are not this host's to fail.
         std::fs::remove_file(dir.path().join("run/ostree-booted")).unwrap();
         let (verdict, failed, row) = measured(&dir, &unsealed, "composefs");
         assert_eq!((verdict.as_str(), failed), ("substrate-only", json!([])));
         assert!(row.starts_with("not-applicable: "));
+        write(
+            dir.path(),
+            "proc/sys/kernel/osrelease",
+            "6.6.87.2-microsoft-standard-WSL2\n",
+        );
+        let (code, text) = report(true);
+        let shown: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((code, &shown["substrate"]), (0, &json!("wsl")));
+        assert_eq!(shown["substrate_only"], true);
+        assert!(shown["label"].as_str().unwrap().contains("SUBSTRATE-ONLY"));
+        let evidence = &shown["boundaries"]["composefs"]["evidence"];
+        assert_eq!(evidence["substrate_status"], "fail");
+        let text = report(false).1;
+        assert!(text.starts_with("[boot-chain] SUBSTRATE-ONLY OBSERVATION (wsl)"));
     }
 
     #[test]
@@ -1747,13 +1796,178 @@ mod tests {
         }
     }
 
+    /// The policy, as the host sets it.
+    fn require(dir: &tempfile::TempDir, names: &[&str], strict: bool) {
+        let text = format!("[security.boot_chain]\nrequire = {names:?}\nstrict = {strict}\n");
+        write(dir.path(), "etc/mios/mios.toml", text);
+    }
+
+    #[test]
+    fn a_required_boundary_holds_only_when_it_was_measured_to() {
+        let conf = "etc/ostree/prepare-root.conf";
+        let verity = "overlay composefs ro,lowerdir+=/x,verity=require";
+        let plain = "overlay composefs ro,lowerdir+=/x";
+        let xfs = "xfs /dev/mapper/root rw";
+        for (mode, mount, want, verdict) in [
+            ("verity", verity, "pass", "pass"),
+            ("verity", plain, "fail", "fail"),
+            ("verity", xfs, "fail", "fail"),
+            ("yes", plain, "pass", "pass"),
+            ("yes", xfs, "fail", "fail"),
+            // Switched off is not passed.
+            ("off", xfs, "inactive", "fail"),
+            ("signed", plain, "fail", "fail"),
+        ] {
+            let (dir, probe) = fixture();
+            require(&dir, &["composefs"], false);
+            write(dir.path(), conf, format!("[composefs]\nenabled = {mode}\n"));
+            let line = format!("30 1 0:27 / / ro,relatime - {mount}\n");
+            write(dir.path(), "proc/self/mountinfo", line);
+            let (got, _, row) = measured(&dir, &probe, "composefs");
+            assert!(row.starts_with(want), "{mode} {mount}: {row}");
+            assert_eq!(got, verdict, "{mode} {mount}: {row}");
+        }
+
+        let both = &["secure_boot", "uki"][..];
+        for (secure, stub, names, strict, want, verdict, failed) in [
+            (
+                Some(1),
+                true,
+                both,
+                false,
+                ["pass", "pass"],
+                "pass",
+                &[][..],
+            ),
+            (
+                Some(0),
+                true,
+                &both[..1],
+                false,
+                ["fail", "pass"],
+                "fail",
+                &both[..1],
+            ),
+            // A signed boot does not stand in for the UKI.
+            (
+                Some(1),
+                false,
+                both,
+                false,
+                ["pass", "fail"],
+                "fail",
+                &both[1..],
+            ),
+            (
+                None,
+                false,
+                &both[..1],
+                false,
+                ["unmeasurable"; 2],
+                "degraded",
+                &[],
+            ),
+            (
+                None,
+                false,
+                &both[..1],
+                true,
+                ["unmeasurable"; 2],
+                "fail",
+                &[],
+            ),
+        ] {
+            let (dir, probe) = fixture();
+            require(&dir, names, strict);
+            let set = |name: &str, guid: &str, data: Vec<u8>| {
+                let path = format!("sys/firmware/efi/efivars/{name}-{guid}");
+                write(dir.path(), &path, data);
+            };
+            if let Some(secure) = secure {
+                set("SecureBoot", EFI_GLOBAL, vec![7, 0, 0, 0, secure]);
+                set("SetupMode", EFI_GLOBAL, vec![7, 0, 0, 0, 0]);
+            }
+            if stub {
+                set("StubInfo", EFI_LOADER, utf16("systemd-stub 257\0"));
+            }
+            for (name, want) in both.iter().zip(want) {
+                let (got, found, row) = measured(&dir, &probe, name);
+                assert!(row.starts_with(want), "{secure:?} {stub}: {row}");
+                assert_eq!(
+                    (&*got, found),
+                    (verdict, json!(failed)),
+                    "{secure:?} {stub}"
+                );
+            }
+        }
+
+        let signed = "enabled = signed\nkeypath = /etc/ostree/key.pub";
+        let unsigned =
+            "inactive: no commit signature is configured (enabled = verity, no keypath): \
+             the composefs image digest is not bound to a signed OSTree commit";
+        for (settings, recorded, wanted, want, verdict) in [
+            ("enabled = verity", false, "composefs", unsigned, "pass"),
+            (
+                "enabled = verity",
+                false,
+                "commit_signature",
+                unsigned,
+                "fail",
+            ),
+            (signed, true, "commit_signature", "pass: ", "pass"),
+            (signed, false, "commit_signature", "fail: ", "fail"),
+        ] {
+            let (dir, probe) = fixture();
+            require(&dir, &[wanted], false);
+            write(dir.path(), conf, format!("[composefs]\n{settings}\n"));
+            if recorded {
+                write(dir.path(), "run/ostree-booted", unhex(SIGNED));
+            }
+            let (got, _, row) = measured(&dir, &probe, "commit_signature");
+            assert!(row.starts_with(want), "{settings} {recorded}: {row}");
+            assert_eq!(got, verdict, "{settings} {recorded}");
+        }
+    }
+
+    #[test]
+    fn a_broken_probe_is_neither_a_pass_nor_a_breach() {
+        let (dir, probe) = fixture();
+        write(dir.path(), "bin/ostree", "#!/nonexistent/sh\n");
+        let (verdict, failed, row) = measured(&dir, &probe, "fsverity");
+        assert_eq!((verdict.as_str(), failed), ("degraded", json!([])));
+        assert!(
+            row.starts_with("unmeasurable: the probe itself failed"),
+            "{row}"
+        );
+        assert!(measured(&dir, &probe, "composefs").2.starts_with("pass: "));
+    }
+
+    #[test]
+    fn the_shipped_policy_names_boundaries_the_image_asks_for() {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let host = Host::new(tree.canonicalize().unwrap().to_str().unwrap()).unwrap();
+        let policy = load_policy(&host).unwrap();
+        assert_eq!(policy.source, "/usr/share/mios/mios.toml");
+        assert!(!policy.require.is_empty());
+        for name in &policy.require {
+            assert!(BOUNDARIES.contains(&name.as_str()), "{name}");
+        }
+        assert_eq!(prepare_root_conf(&host).mode, "verity");
+    }
+
     #[test]
     fn a_userspace_recompute_is_never_a_pass() {
         let (dir, probe) = fixture();
-        let probe = Probe {
+        let without = Probe {
             kernel: |_| Err("unsupported".into()),
-            userspace: true,
             ..probe
+        };
+        let (verdict, _, row) = measured(&dir, &without, "fsverity");
+        assert_eq!(verdict, "degraded");
+        assert!(row.starts_with("unmeasurable: "), "{row}");
+        let probe = Probe {
+            userspace: true,
+            ..without
         };
         let (verdict, _, row) = measured(&dir, &probe, "fsverity");
         assert_eq!(verdict, "degraded");
@@ -1776,6 +1990,11 @@ mod tests {
             write(dir.path(), "etc/mios/mios.toml", policy);
             let got = measured(&dir, &probe, "composefs");
             assert_eq!((got.0.as_str(), got.1), ("fail", failed));
+            if require.contains("fs-verity") {
+                let host = Host::new(dir.path().to_str().unwrap()).unwrap();
+                let report = build_report(&host, &probe).unwrap().0;
+                assert_eq!(report["unknown_required"], json!(["fs-verity"]));
+            }
         }
         // An empty `security` keeps the vendor or default requirement: the breach still fails.
         write(dir.path(), "etc/mios/mios.toml", "security = false\n");

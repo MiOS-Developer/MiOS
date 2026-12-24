@@ -1054,3 +1054,119 @@ mod compositor_layers {
         assert!(err.contains("[desktop.compositor] is off"), "{err}");
     }
 }
+
+mod desktop_tools {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    /// Killed at the end of the test, whatever its result.
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn health(port: u16) -> Result<String> {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let ask =
+            format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        stream.write_all(ask.as_bytes())?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        Ok(answer)
+    }
+
+    /// Each tool is a link to miosd, and /usr/local/bin holds links to those links.
+    #[test]
+    fn the_desktop_tools_start_through_a_link_to_their_link() -> Result<()> {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let temp = tempfile::tempdir()?;
+        let (local, usr) = (temp.path().join("local/bin"), temp.path().join("usr"));
+        let libexec = usr.join("libexec/mios");
+        for dir in [&local, &usr.join("bin"), &libexec] {
+            std::fs::create_dir_all(dir)?;
+        }
+        symlink(env!("CARGO_BIN_EXE_miosd"), usr.join("bin/miosd"))?;
+        let command = |name: &str| -> Result<Command> {
+            symlink(
+                std::fs::read_link(tree.join("usr/libexec/mios").join(name))?,
+                libexec.join(name),
+            )?;
+            symlink(libexec.join(name), local.join(name))?;
+            let mut command = Command::new(local.join(name));
+            command.current_dir(temp.path());
+            Ok(command)
+        };
+        for (name, flag, shown) in [
+            ("mios-computer-use", "--openai-tools", "screen_observe"),
+            ("mios-pc-control", "--help", "usage: mios-pc-control"),
+            ("mios-pc-vision", "--help", "usage: mios-pc-vision"),
+        ] {
+            let done = command(name)?.arg(flag).output()?;
+            let said = String::from_utf8(done.stdout)?;
+            let error = String::from_utf8_lossy(&done.stderr);
+            assert!(
+                done.status.success() && said.contains(shown),
+                "{name}: {said}{error}"
+            );
+        }
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let mut server = command("mios-computer-use-server")?;
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("MIOS_CU_") {
+                server.env_remove(name);
+            }
+        }
+        for tier in [
+            "HOST_TOML",
+            "USER_TOML",
+            "VENDOR_TOML_D",
+            "HOST_TOML_D",
+            "USER_TOML_D",
+        ] {
+            server.env(format!("MIOS_{tier}"), "/dev/null/none");
+        }
+        let server = server
+            .env("MIOS_VENDOR_TOML", tree.join("usr/share/mios/mios.toml"))
+            .env("MIOS_CU_SERVER_PORT", port.to_string())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let mut server = Server(server);
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            match health(port) {
+                Ok(answer) => {
+                    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+                    assert!(
+                        answer.contains(r#""prog":"mios-computer-use-server""#),
+                        "{answer}"
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    let ended = server.0.try_wait()?;
+                    assert!(
+                        ended.is_none(),
+                        "the desktop server did not start: {ended:?}"
+                    );
+                    assert!(
+                        Instant::now() < end,
+                        "the desktop server does not answer: {error}"
+                    );
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::dict;
 use mios_resolver::{layers::fragments, palette::palette_defaults};
-use mios_runtime::support::{quiet_pipe, Outcome};
+use mios_runtime::support::{quiet_pipe, Json, Outcome};
 use regex::Regex;
 use std::{
     fs::{self, File, Permissions},
@@ -301,11 +301,11 @@ fn load_settings(path: &Path) -> Outcome<Value> {
         let text = Regex::new(r"(?s)/\*.*?\*/")?.replace_all(&text, "");
         // `://` is a URL inside a string.
         let text = Regex::new(r"(?m)(^|[^:])//.*$")?.replace_all(&text, "$1");
-        let why = match Value::parse_json(&text) {
-            Ok(settings) => return Ok(settings),
+        let why = match Json::parse_exact(&text) {
+            Ok(settings) => return Ok(settings.into()),
             Err(e) => e.to_string(),
         };
-        let beyond = ["recursion limit", "number out of range", "hex escape"];
+        let beyond = ["maximum recursion depth", "number out of range"];
         if beyond.iter().any(|limit| why.contains(limit)) {
             return Err(format!("{}: {why}; left unchanged", path.display()).into());
         }
@@ -460,8 +460,7 @@ fn handle_fixture(root: &Path, write: bool) -> Outcome<i32> {
     Ok(0)
 }
 
-fn inject(args: &Args) -> Outcome<Value> {
-    let mut layers = layer_paths();
+fn inject(args: &Args, mut layers: Vec<PathBuf>) -> Outcome<Value> {
     layers.extend(args.toml.clone());
     let data = load_merged(Some(&layers))?;
     let scheme = color_scheme(&data)?;
@@ -519,7 +518,7 @@ fn main(args: &[String]) -> i32 {
             1
         });
     }
-    let (report, code) = match inject(&args) {
+    let (report, code) = match inject(&args, layer_paths()) {
         Ok(report) => (report, 0),
         Err(e) if args.json => {
             let error = dict! {"status" => "error", "error" => e.to_string()};
@@ -551,6 +550,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::testing::{live, put, repo, set, LAYERS};
 
     fn data(theme: &str) -> Value {
         let text = format!(
@@ -590,8 +590,10 @@ mod tests {
     fn a_scheme_takes_the_palette_and_refuses_a_bad_colour() {
         let mut data = data("padding=0");
         let palette = data.as_dict_mut().unwrap();
-        palette.insert("colors", dict! {"ansi_13_bright_magenta" => "#aBcDeF"});
+        let colors = dict! {"ansi_13_bright_magenta" => "#aBcDeF", "ansi_0_black" => "#123456"};
+        palette.insert("colors", colors);
         let scheme = color_scheme(&data).unwrap();
+        assert_eq!(scheme["black"].text(), "#123456");
         assert_eq!(scheme["brightPurple"].text(), "#aBcDeF");
         assert_eq!(scheme["cursorColor"].text(), "#F35C15");
         assert_eq!(scheme.as_dict().unwrap().len(), 21);
@@ -628,14 +630,19 @@ mod tests {
         );
         assert_eq!(rows[1]["icon"].text(), "i");
         assert_eq!(rows[1]["systemBackdrop"].text(), "acrylic");
-        assert_eq!(settings["profiles"]["defaults"]["opacity"], Value::Int(43));
+        assert_eq!(rows[2]["guid"].text(), WSL_GUID);
+        assert_eq!(rows[3]["guid"].text(), SERIAL_GUID);
+        let defaults = &settings["profiles"]["defaults"];
+        assert_eq!(defaults["opacity"], Value::Int(43));
+        let unfocused = "{'opacity': 37, 'useAcrylic': False}";
+        assert_eq!(defaults["unfocusedAppearance"].repr(), unfocused);
         assert_eq!(settings["$schema"].text(), "https://x/y");
         assert_eq!(settings["defaultProfile"].text(), WSL_GUID);
         let names: Vec<_> = settings["schemes"].rows().iter().collect();
         assert!(names.len() == 2 && *names[0] == scheme);
         fs::write(&file, "{\"a\": 1, // x\r\"b\": 2}").unwrap();
         assert_eq!(load_settings(&file).unwrap()["b"], Value::Int(2));
-        let deep = "[".repeat(200) + &"]".repeat(200);
+        let deep = "[".repeat(400) + &"]".repeat(400);
         for text in [
             r#"{"a": "\ud800"}"#,
             r#"{"a": "\udc00"}"#,
@@ -649,6 +656,119 @@ mod tests {
         assert_eq!(load_settings(&file).unwrap()["schemes"].rows().len(), 0);
         let mut wrong = Value::List(Vec::new());
         assert!(merge(&mut wrong, &profiles, &look, &scheme, false).is_err());
+        let mut data = data;
+        for key in ["opacity", "unfocused_opacity"] {
+            set(&mut data, &format!("theme.{key}"), 101);
+            let why = super::look(&data, &scheme).unwrap_err().to_string();
+            assert_eq!(why, "[theme] opacity must be an integer from 0 to 100");
+            set(&mut data, &format!("theme.{key}"), 43);
+        }
+    }
+
+    #[test]
+    fn the_settings_file_takes_the_layers_and_is_kept_as_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = r#"{"defaultProfile": "{initial-guid}", "schemes": [], "profiles": {"list": [
+            {"guid": "{initial-guid}", "name": "PowerShell", "commandline": "powershell.exe"}]}}"#;
+        let file = put(dir.path(), "settings.json", before);
+        let own = "[theme]\npadding = \"3\"\nscrollbar_state = \"always\"\n[theme.edge]\nwm_gaps_outer_px = 7\n";
+        let mut args = Args {
+            settings: Some(file.clone()),
+            toml: Some(put(dir.path(), "own.toml", own)),
+            ..Args::default()
+        };
+        let layers = vec![repo().join(LAYERS[0])];
+        let report = inject(&args, layers.clone()).unwrap();
+        assert_eq!(report["status"].text(), "success");
+        let counts = [&report["profiles_added"], &report["profiles_updated"]];
+        assert_eq!(counts, [&Value::Int(3), &Value::Int(0)]);
+
+        let made = load_settings(&file).unwrap();
+        assert_eq!(made["defaultProfile"].text(), "{initial-guid}");
+        let scheme = &live().0["theme"]["terminal"]["scheme_name"];
+        assert_eq!(made["schemes"].rows()[0]["name"], *scheme);
+        let names = [
+            "PowerShell",
+            "MiOS WSL (Development)",
+            "MiOS Host SSH",
+            "MiOS Serial Console",
+        ];
+        let rows = made["profiles"]["list"].rows();
+        assert_eq!(
+            rows.iter().map(|p| p["name"].text()).collect::<Vec<_>>(),
+            names
+        );
+        assert_eq!(rows[0]["commandline"].text(), "powershell.exe");
+        let font = "{'face': 'GeistMono Nerd Font Mono', 'size': 12, 'weight': 'normal'}";
+        for row in &rows[1..] {
+            let seen = [
+                "padding",
+                "scrollbarState",
+                "useAcrylic",
+                "opacity",
+                "systemBackdrop",
+                "font",
+            ]
+            .map(|key| row[key].to_string());
+            assert_eq!(seen, ["3", "always", "True", "50", "acrylic", font]);
+        }
+        let backup = dir.path().join("settings.json.bak");
+        assert_eq!(fs::read_to_string(backup).unwrap(), before);
+
+        args.settings = Some(dir.path().join("none.json"));
+        args.mock = true;
+        assert_eq!(
+            inject(&args, layers.clone()).unwrap()["mock"],
+            Value::Bool(true)
+        );
+        assert!(!dir.path().join("none.json").exists());
+        let vendor = layers[0].display().to_string();
+        let none = dir.path().join("none.json").display().to_string();
+        let line = [
+            "--settings-json",
+            &none,
+            "--ssh-port",
+            "2222",
+            "--ssh-user",
+            "mios",
+        ];
+        let line = [&line[..], &["--mock", "--json", "--toml-config", &vendor]].concat();
+        assert_eq!(
+            main(&line.into_iter().map(String::from).collect::<Vec<_>>()),
+            0
+        );
+        assert!(!dir.path().join("none.json").exists());
+    }
+
+    #[test]
+    fn the_wsl_template_follows_the_vendor_tier_and_a_changed_one_is_drift() {
+        let conf = fs::read_to_string(repo().join("etc/wsl-distribution.conf")).unwrap();
+        assert!(conf.contains(&format!("profileTemplate = /{GOLDEN}\n")));
+        let dir = tempfile::tempdir().unwrap();
+        let run = |option: &str| main(&[option.into(), dir.path().display().to_string()]);
+        assert_eq!((run("--write-fixture"), run("--check-fixture")), (0, 0));
+        let path = dir.path().join(GOLDEN);
+        let text = fs::read_to_string(&path).unwrap();
+        let vendor = load_merged(Some(&[repo().join(LAYERS[0])])).unwrap();
+        let (padding, scrollbar) = wt_edge(&vendor).unwrap();
+        let want = dict! {
+            "colorScheme" => &vendor["theme"]["terminal"]["scheme_name"],
+            "font" => dict! {"face" => "GeistMono Nerd Font Mono", "size" => 12, "weight" => "normal"},
+            "padding" => padding.clone(), "scrollbarState" => scrollbar,
+            "useAcrylic" => true, "opacity" => 50,
+            "unfocusedAppearance" => dict! {"opacity" => 50, "useAcrylic" => true},
+            "systemBackdrop" => "acrylic",
+        };
+        assert_eq!(
+            Value::parse_json(&text).unwrap()["profiles"],
+            vec![want].into()
+        );
+        let padding = format!("\"padding\": \"{padding}\"");
+        fs::write(&path, text.replacen(&padding, "\"padding\": \"8\"", 1)).unwrap();
+        assert_eq!(run("--check-fixture"), 1);
+        let why = golden_diff(&path, &text).unwrap();
+        let at = Regex::new(r#"terminal-profile\.json:\d+: committed '\s*"padding": "8",'"#);
+        assert!(at.unwrap().is_match(&why), "{why}");
     }
 
     #[test]

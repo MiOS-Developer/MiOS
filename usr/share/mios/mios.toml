@@ -6064,12 +6064,9 @@ exempt_files = [
     "usr/libexec/mios/ux/gnome_extension\\.py$",
     "usr/libexec/mios/ux/status_bar\\.py$",
     "usr/libexec/mios/ux/wm_config_gen\\.py$",
-    "usr/libexec/mios/win/ps_policy_config\\.py$",
     "usr/libexec/mios/node/capabilities\\.py$",
     "usr/libexec/mios/sec/greenboot_gate\\.py$",
     "usr/libexec/mios/sec/uki_enroll\\.py$",
-    "usr/libexec/mios/win/driver_slipstream\\.py$",
-    "usr/libexec/mios/win/unattend_gen\\.py$",
     "usr/libexec/mios/win/xbox/answer\\.py$",
     "usr/libexec/mios/a2a/attestation\\.py$",
     "usr/libexec/mios/capability\\-audit\\.sh$",
@@ -6761,7 +6758,6 @@ oversize = [
 "usr/lib/mios/mios_toml.py" = 1814
 "usr/libexec/mios/audio/wakeword.py" = 862
 "usr/libexec/mios/mios-blade-enroll" = 821
-"usr/libexec/mios/mios-computer-use" = 1864
 "usr/libexec/mios/mios-daemon" = 2991
 "usr/libexec/mios/mios-dotfiles-render" = 1412
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
@@ -6779,11 +6775,6 @@ oversize = [
 "usr/libexec/mios/mios-workspace-dispatch" = 1050
 "usr/libexec/mios/test_mios_tailscale_sync.py" = 2305
 "usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
-"usr/libexec/mios/win/unattend_validate.py" = 935
-"usr/libexec/mios/win/xbox/answer.py" = 1589
-"usr/libexec/mios/win/xbox/conform.py" = 1424
-"usr/libexec/mios/win/xbox/render_spec.py" = 1843
-"usr/libexec/mios/win/xbox/resolve_latest.py" = 1159
 
 
 # ----------------------------------------------------------------------------
@@ -22194,7 +22185,7 @@ fastfetch_config_ref = "branding.fastfetch_config"     # the MiOS fastfetch conf
 fastfetch_theme_ref  = "theme.fastfetch"               # its logo colour/padding and key/title/output colours
 verbs_ref            = "verbs"                         # the `mios <verb>` catalogue
 # Machine policy that lets the all-users profiles load (a Windows client defaults to Restricted). MiOS's policy is
-# RemoteSigned, never a machine-wide Bypass (usr/libexec/mios/win/ps_policy_config.py); PowerShell 7's MSI ships the
+# RemoteSigned, never a machine-wide Bypass (tools/native/mios-install/src/xbox/shell.rs); PowerShell 7's MSI ships the
 # same default, so render_spec accepts only this value until it also renders PowerShell 7's powershell.config.json.
 execution_policy     = "RemoteSigned"
 
@@ -29817,7 +29808,6 @@ unit = [
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-local-producer-sbom.py",
-    "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
     "tests/test-osk-focused-fallback.py",
@@ -29916,7 +29906,6 @@ unit = [
     "tests/test-visible12-view.py",
     "tests/test-mios-tmux-native-float-chrome.py",
     "tests/test-overflow-broker.py",
-    "tests/test-mios-xbox-owner-password.py",
     "tests/test-portal-login-session.py",
     "tests/test-livepatch-mok.py",
     "tests/test-xdp-fastpath.py",
@@ -30012,14 +30001,10 @@ unit = [
     "tests/test-sec.py",
     "tests/test-usb-format.py",
     "tests/test-oci-extractor.py",
-    "tests/test-unattend.py",
-    "tests/test-driver-slipstream.py",
     "tests/test-partition-dualboot.py",
     "tests/test-baremetal-install.py",
     "tests/test-nm-preseed.py",
     "tests/test-storage-verify.py",
-    "tests/test-wt-profile-inject.py",
-    "tests/test-ps-policy-config.py",
     "tests/test-iso-generate.py",
     "tests/test-ux.py",
     "tests/test-diff-snapshot.py",
@@ -30118,7 +30103,6 @@ unit = [
     "tests/test-fhs-sync-e2e.py",
     "tests/test-rde-engine.py",
     "tests/test-workspace-overlay-dryrun.sh",
-    "tests/test-cua-wayland.py",
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",
@@ -30169,12 +30153,6 @@ unit = [
     "tests/test-mios-rdp-windows.py",
     "tests/test-mios-services-firewall.py",
     "tests/test-mios-serve-defaults.py",
-    "tests/test-mios-xbox-conform.py",
-    "tests/test-mios-xbox-features-fragment.py",
-    "tests/test-mios-xbox-no-pin.sh",
-    "tests/test-mios-xbox-probe.py",
-    "tests/test-mios-xbox-resolve-latest.py",
-    "tests/test-mios-xbox-spec.py",
     "tests/test-mobile-controls-tab.py",
     "tests/test-mobile-glass-parity.py",
     "tests/test-mobile-layout.py",
@@ -30195,8 +30173,7 @@ unit = [
     "tests/test-service-families.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
-    "tests/test-mios-xbox-build.py",
-    "tests/test-mios-xbox-capture.py",
+    "tests/test-mios-xbox-build.sh",
     "tests/test-mios-xbox-legacy-retired.py",
     "tests/test-power-profiles.py",
     "tests/test-power-sampler.py",
@@ -30247,16 +30224,9 @@ unit = [
     "tests/test-hypr3d-spatial.py",
     "tests/test-shaderglass-overlay.py",
     "tests/test-framerate.py",
-    "tests/test-mios-xbox-reconcile.py",
-    "tests/test-mios-xbox-boot-r1.py",
-    "tests/test-mios-xbox-inbox-apps.py",
-    "tests/test-mios-xbox-policy-gates.py",
-    "tests/test-mios-xbox-provisioning.py",
-    "tests/test-mios-xbox-aio-devices.py",
-    "tests/test-mios-xbox-identity.py",
-    "tests/test-mios-xbox-fetch-pinned.py",
-    "tests/test-mios-xbox-shell.py",
-    "tests/test-mios-spec-coverage.py",
+    "tests/test-mios-portal-home-register.sh",
+    "tests/test-mios-xbox-oem-logo.sh",
+    "tests/test-mios-spec-coverage.sh",
     "tests/test-adversarial-r7-desktop-resilience.py",
     "tests/test-adversarial-r8-dock-drawer.py",
     "tests/test-tasks-integrity.py",
@@ -31475,7 +31445,6 @@ scope = [
   "tools/lib/generate-sbom.py",
   "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
-  "usr/libexec/mios/win/xbox/capture.py",
 ]
 crates = [
   "generate-names-registry", "mios-render-quadlets", "mios-unit-gen",
@@ -41353,14 +41322,9 @@ files = [
   "usr/libexec/mios/virt/vfio_bind.py",
   "usr/libexec/mios/virt/virtiofs_mount.py",
   "usr/libexec/mios/virt/vtpm_provision.py",
-  "usr/libexec/mios/win/driver_slipstream.py",
-  "usr/libexec/mios/win/ps_policy_config.py",
-  "usr/libexec/mios/win/unattend_gen.py",
-  "usr/libexec/mios/win/unattend_validate.py",
   "usr/libexec/mios/win/wt_profile_inject.py",
   "usr/libexec/mios/win/xbox/answer.py",
   "usr/libexec/mios/win/xbox/build.py",
-  "usr/libexec/mios/win/xbox/capture.py",
   "usr/libexec/mios/win/xbox/conform.py",
   "usr/libexec/mios/win/xbox/fetch.py",
   "usr/libexec/mios/win/xbox/owner_password.py",

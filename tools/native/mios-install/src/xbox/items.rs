@@ -17,7 +17,7 @@ use std::{
 pub const TOOLS: &[mios_runtime::Tool] = &[("spec_items.py", main)];
 
 /// Every item kind and the keys it must carry.
-const KINDS: &[(&str, &[&str])] = &[
+pub(super) const KINDS: &[(&str, &[&str])] = &[
     ("reg", &["scope", "path", "name", "type", "value"]),
     ("feature", &["name", "state"]),
     ("capability", &["name"]),
@@ -1116,15 +1116,73 @@ fn main(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::xbox::{
+        observe::parse_admx,
+        testing::{self, at_mut, fixture_spec as fixture},
+    };
+    use std::collections::BTreeSet;
 
-    fn fixture() -> Value {
-        Value::parse_json(include_str!(
-            "../../../../../tests/fixtures/mios-xbox/xbox-spec.fixture.json"
-        ))
-        .unwrap()
-    }
+    /// What the operator's Windows App redirections need: settings.rdp key, policy, value name, value.
+    pub(in crate::xbox) const RDP: &[(&str, &str, &str, i64)] = &[
+        ("allow_audio_playback", "TS_CLIENT_AUDIO", "fDisableCam", 0),
+        (
+            "allow_microphone",
+            "TS_CLIENT_AUDIO_CAPTURE",
+            "fDisableAudioCapture",
+            0,
+        ),
+        (
+            "allow_camera",
+            "TS_CAMERA_REDIRECTION",
+            "fDisableCameraRedir",
+            0,
+        ),
+        ("allow_drives", "TS_CLIENT_DRIVE_M", "fDisableCdm", 0),
+        ("allow_com_ports", "TS_CLIENT_COM", "fDisableCcm", 0),
+        ("allow_clipboard", "TS_CLIENT_CLIPBOARD", "fDisableClip", 0),
+        (
+            "allow_location",
+            "TS_LOCATION_REDIRECTION",
+            "fDisableLocationRedir",
+            0,
+        ),
+        (
+            "allow_time_zone",
+            "TS_TIME_ZONE",
+            "fEnableTimeZoneRedirection",
+            1,
+        ),
+    ];
+    /// Commands that install a GPU vendor's display driver, and the rule that names each.
+    pub(in crate::xbox) const GPU_INSTALLS: &[(&str, &str)] = &[
+        (
+            r"dism /online /add-driver /driver:C:\drv\nvidia\nv_dispi.inf",
+            GPU_SCRIPT,
+        ),
+        (
+            r"Add-WindowsDriver -Online -Driver 'C:\drv\nv_dispi.inf'",
+            GPU_SCRIPT,
+        ),
+        (r#"pnputil /add-driver "C:\amd\u0401095.inf""#, GPU_SCRIPT),
+        (r"pnputil /add-driver C:\intel\iigd_dch.inf", GPU_SCRIPT),
+        (
+            r"dism /image:C:\mnt /add-driver /driver:C:\Drivers\NVIDIA /recurse",
+            GPU_SCRIPT,
+        ),
+        (r"devcon install C:\x\amdkmdag.inf PCI\VEN_1002", GPU_SCRIPT),
+        (
+            r#"pnputil.exe /add-driver "C:\nvidia\nv_dispi.inf" /install"#,
+            PNPUTIL_NV,
+        ),
+    ];
+    /// Commands that install the virtio drivers, or whatever a variable names.
+    pub(in crate::xbox) const DRIVER_INSTALLS: &[&str] = &[
+        r"pnputil.exe /add-driver C:\drivers\viostor.inf /install",
+        "Add-WindowsDriver -Path $mount -Driver $DriversDir -Recurse | Out-Null",
+        r"$o = & (Join-Path $env:SystemRoot 'System32\pnputil.exe') /add-driver (Join-Path $Drv '*.inf') /subdirs /install",
+    ];
 
     #[test]
     fn a_rendered_spec_becomes_items_without_its_passwords() {
@@ -1143,6 +1201,61 @@ mod tests {
             sha256_bytes(password.as_bytes())
         );
         assert_eq!(spec_deny_findings(&items), []);
+        let kinds: BTreeSet<_> = items.iter().map(|item| item["kind"].text()).collect();
+        for kind in [
+            "reg",
+            "feature",
+            "capability",
+            "driver",
+            "guest_tool",
+            "component",
+            "build_family",
+            "user",
+            "rid500",
+            "computer_name",
+            "appx",
+            "gpu_step",
+        ] {
+            assert!(kinds.contains(kind), "{kind}");
+        }
+        find("reg.preferences.taskbar_align");
+        find("reg.preferences.search_box_mode");
+        let fse = "reg.xbox.feature_overrides.xbox_fse_";
+        assert!(items.iter().any(|item| item["id"].text().starts_with(fse)));
+
+        // What a setting of the user can turn on is refused in the items too.
+        let judge = |change: &dyn Fn(&mut Value)| {
+            let mut doc = doc.clone();
+            change(&mut doc);
+            let items = items_from_spec(&doc, None).unwrap();
+            let found = [spec_deny_findings(&items), spec_credential_warnings(&items)].concat();
+            found
+                .into_iter()
+                .map(|finding| finding.id)
+                .collect::<Vec<_>>()
+        };
+        let left = |doc: &mut Value| {
+            let Value::List(rows) = at_mut(doc, "registry") else {
+                panic!()
+            };
+            let row = rows
+                .iter_mut()
+                .find(|row| row["owner"].text() == "preferences.taskbar_align");
+            set(row.unwrap(), "data", 0);
+        };
+        assert_eq!(judge(&left), ["spec-deny.TaskbarAl=0"]);
+        let nvidia = |doc: &mut Value| {
+            let Value::List(infs) = at_mut(doc, "spec.drivers.virtio_win.inf") else {
+                panic!()
+            };
+            infs.push("nvlddmkm".into());
+        };
+        assert_eq!(judge(&nvidia), ["spec.gpu-driver"]);
+        let known = |doc: &mut Value| testing::set(doc, "users.desktop.password", "mios");
+        assert_eq!(
+            judge(&known),
+            ["deny.known-default-password", "warn.weak-credential"]
+        );
     }
 
     #[test]
@@ -1234,6 +1347,12 @@ mod tests {
             hits("pnputil -install my-nv.inf; dism /add-driver viostor.inf | nv.inf"),
             []
         );
+        for (line, rule) in GPU_INSTALLS {
+            assert_eq!(hits(line), [(*rule, 1)], "{line}");
+        }
+        for line in DRIVER_INSTALLS {
+            assert_eq!(hits(line), [], "{line}");
+        }
         for (text, rule) in [
             ("<layoutmodificationtemplate x>", "deny.LockedStartLayout"),
             ("STABLE-virtio", "deny.stable-virtio"),
@@ -1279,5 +1398,115 @@ mod tests {
         );
         assert_eq!(found[1].id, "deny.known-default-password");
         assert_eq!(spec_credential_warnings(&items).len(), 1);
+    }
+
+    #[test]
+    fn no_shipped_script_installs_a_gpu_driver() {
+        let mut dirs = vec![testing::repo().join("usr/share/mios/windows")];
+        let mut seen = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "ps1" || e == "cmd") {
+                    let hits = text_deny_hits(&std::fs::read_to_string(&path).unwrap());
+                    let gpu = |hit: &&(&str, usize)| [GPU_SCRIPT, PNPUTIL_NV].contains(&hit.0);
+                    assert_eq!(hits.iter().find(gpu), None, "{}", path.display());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 5);
+    }
+
+    /// MIOS_XBOX_TS_ADMX names a real TerminalServer.admx to compare the table with.
+    #[test]
+    fn the_settings_write_the_policies_of_microsofts_template() {
+        let mut table: Vec<_> = TS_POLICIES
+            .iter()
+            .map(|(policy, name, on, off)| format!("{policy} {name} {on} {off}\n"))
+            .collect();
+        table.sort();
+        // The TerminalServer.admx of build 29683, written the same way.
+        assert_eq!(
+            sha256_bytes(table.concat().as_bytes()),
+            "0410ba9f97c351eed863bc67686e461433d83b480d491affbf99747eb9f0466a"
+        );
+        if let Some(path) = std::env::var_os("MIOS_XBOX_TS_ADMX") {
+            let real = parse_admx(&std::fs::read_to_string(path).unwrap()).unwrap();
+            for (policy, name, on, off) in TS_POLICIES {
+                let got = &real[*policy];
+                let values = (got.enabled, got.disabled);
+                assert_eq!((&*got.value, values), (*name, (Some(*on), Some(*off))));
+                let key = format!(r"software\{TS_POLICY_KEY}");
+                assert!(got.key.eq_ignore_ascii_case(&key), "{policy}");
+            }
+        }
+
+        let (_, doc) = testing::live();
+        let rows = doc["registry"].rows();
+        for (key, policy, name, value) in RDP {
+            let owner = format!("settings.rdp.{key}");
+            let row = rows.iter().find(|row| row["owner"].text() == owner);
+            assert_eq!(
+                *row.unwrap(),
+                dict! {"owner" => owner, "hive" => "SOFTWARE", "key" => TS_POLICY_KEY, "name" => *name,
+                "type" => "REG_DWORD", "data" => *value, "policy" => *policy}
+            );
+        }
+        for row in rows {
+            if is_ts_policy_key(row["hive"].text(), row["key"].text()) {
+                assert!(row["policy"].truthy(), "{}", row.repr());
+                assert_ne!(row["name"].text(), "fDisableLocation");
+            }
+        }
+        let items = items_from_spec(&doc, None).unwrap();
+        let location = items
+            .iter()
+            .find(|item| item["id"].text() == "reg.settings.rdp.allow_location");
+        assert_eq!(
+            location.unwrap()["policy"].text(),
+            "TS_LOCATION_REDIRECTION"
+        );
+    }
+
+    #[test]
+    fn every_app_the_settings_name_is_an_item() {
+        let (_, doc) = testing::live();
+        let items = items_from_spec(&doc, Some(&testing::repo())).unwrap();
+        let find = |id: &str| items.iter().find(|item| item["id"].text() == id);
+        let inbox = items.iter().filter(|item| item["inbox"].truthy());
+        let inbox: Vec<_> = inbox.map(|item| item["pfn"].clone()).collect();
+        assert_eq!(inbox, doc["spec"]["source"]["apps"].rows());
+        let ph = &doc["portal_home"];
+        assert_eq!(
+            find("source.apps.Microsoft.Xbox.TCUI_8wekyb3d8bbwe").unwrap().repr(),
+            "{'id': 'source.apps.Microsoft.Xbox.TCUI_8wekyb3d8bbwe', 'kind': 'appx', 'name': 'Microsoft.Xbox.TCUI', 'pfn': 'Microsoft.Xbox.TCUI_8wekyb3d8bbwe', 'present': True, 'inbox': True}"
+        );
+        assert!(find("store_hydrate.Microsoft.GamingServices").is_some());
+        assert_eq!(
+            find("portal_home.package").unwrap().repr(),
+            format!("{{'id': 'portal_home.package', 'kind': 'appx', 'name': 'MiOS.PortalHome', 'pfn': '{}', 'present': True}}", ph["family"])
+        );
+        let launcher = find("portal_home.launcher_source").unwrap();
+        let source = testing::repo().join(ph["launcher_source"].text());
+        assert_eq!(
+            launcher["path"].text(),
+            "Program Files/MiOS/PortalHome/mios-portal-home.cs"
+        );
+        assert_eq!(
+            launcher["sha256"].text(),
+            sha256_bytes(&std::fs::read(source).unwrap())
+        );
+        // The script the GPU step reads its settings with, and the spec it reads them from.
+        let gpu = find("gpu.post_setup").unwrap();
+        assert_eq!(gpu["spec_path"].text(), "ProgramData/MiOS/xbox-spec.json");
+        assert_eq!(gpu["mode"].text(), "detect");
+        assert_eq!(gpu["script"], doc["spec"]["drivers"]["gpu_step"]);
+        let desktop = find("users.desktop").unwrap();
+        assert!(desktop["autologon"].truthy());
+        let mut groups = desktop["groups"].rows().iter();
+        assert!(!groups.any(|group| group.text().eq_ignore_ascii_case("administrators")));
     }
 }

@@ -17,7 +17,7 @@ SKIP_DIRS = {"__pycache__", "target", "node_modules"}
 
 PY_COPIES = {            # helper name -> the scripts that used to define their own
     "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-test"],
-    "load_cfg": ["usr/libexec/mios/mios-finetune", "usr/libexec/mios/mios-finetune-dataset"],
+    "load_cfg": ["usr/libexec/mios/mios-finetune"],
     "su_port_keys": ["tools/check-runtime.py"],
     "pb_port_keys": ["tools/check-ssot.py"],
 }
