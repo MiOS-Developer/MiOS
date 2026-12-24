@@ -471,7 +471,9 @@ async fn serve(
     let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let shown = headers
         .iter()
-        .filter(|(name, _)| !["host", "content-length", "content-type"].contains(&name.as_str()))
+        .filter(|(name, _)| {
+            !["host", "content-length", "content-type", "user-agent"].contains(&name.as_str())
+        })
         .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
         .collect();
     let path = uri.path().to_owned();
