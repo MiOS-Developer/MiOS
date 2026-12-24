@@ -441,7 +441,8 @@ mod tests {
     use futures_util::future::join_all;
     use std::{collections::BTreeSet, sync::Mutex};
 
-    /// An embedding server: what it was sent, and the answer it gives next. An answer of several texts gives one each.
+    /// An embedding server: what it was sent, and the answer it gives next. An answer of several texts gives one each,
+    /// an empty text is always a 503.
     #[derive(Clone, Default)]
     struct Server(Arc<Mutex<State>>);
 
@@ -465,7 +466,8 @@ mod tests {
                     (Method::POST, "/v1/embeddings") => {
                         let nth = held.asked.len() % held.bodies.len();
                         held.asked.push(body);
-                        (held.status, held.bodies[nth].clone())
+                        let body = held.bodies[nth].clone();
+                        (if body.is_empty() { 503 } else { held.status }, body)
                     }
                     _ => (404, Vec::new()),
                 };
@@ -718,6 +720,13 @@ mod tests {
                 Some(vec![2.0]),
                 1,
             ),
+            (
+                200,
+                vec!["", r#"{"data": [{"embedding": [0.5, 1]}]}"#],
+                "hi",
+                Some(vec![0.5, 1.0]),
+                2,
+            ),
             (200, vec![r#"{"data": []}"#], "hi", None, 3),
             (503, vec!["{}"], "hi", None, 3),
         ];
@@ -937,14 +946,18 @@ mod tests {
             format!("DELETE FROM threat_events; INSERT INTO threat_events (event_type, divergence, description)
                      SELECT 't', 1, 'row ' || n FROM generate_series(1, {count}) n")
         };
-        for (label, count, body, budget, asked, written) in [
-            ("failures", 8, numbers(DIMENSIONS + 1), "0", 5, 0),
-            ("failures of another kind", 8, first("NaN"), "0", 5, 0),
-            ("budget", 8, good[0].clone(), "0.000001", 0, 0),
-            ("batch", limit + 1, good[0].clone(), "", limit, limit),
+        let long = || numbers(DIMENSIONS + 1);
+        let mut now_and_then = vec![long(); 4];
+        now_and_then.push(good[0].clone());
+        for (label, count, bodies, budget, asked, written) in [
+            ("failures", 8, vec![long()], "0", 5, 0),
+            ("failures of another kind", 8, vec![first("NaN")], "0", 5, 0),
+            ("never five in a row", 11, now_and_then, "0", 11, 2),
+            ("budget", 8, vec![good[0].clone()], "0.000001", 0, 0),
+            ("batch", limit + 1, vec![good[0].clone()], "", limit, limit),
         ] {
             sql(&rows(count)).await;
-            server.answers(200, &[body]);
+            server.answers(200, &bodies);
             let budget = [("MIOS_EMBED_BACKFILL_BUDGET_S", budget)];
             let more = if label == "batch" { &[] } else { &budget[..] };
             assert_eq!(run(more).await, results(written), "{label}");
