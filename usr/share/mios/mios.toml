@@ -563,6 +563,10 @@ comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/us
 ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
+[units."ttyd_uds.service.d/10-mios-hidden-tab.conf".Service]
+comment = "# AI-hint: Keeps the phone's Terminal tab alive while the app is off screen. Android freezes a hidden tab, so it stops answering ttyd's pings; ttyd then closed it after some minutes, and the app shuts the whole VM down when its last tab closes. 43200 s is 12 hours. Takes effect only in a phone's Terminal VM, the one place this unit exists.\n# AI-related: src/mios-rs/miosd/src/android.rs"
+ExecStart = ["", "/usr/local/bin/ttyd -i /run/ttyd/ttyd.sock -P 43200 -t disableLeaveAlert=true -W /usr/bin/setpriv --reuid=droid --regid=users --init-groups /bin/bash -l"]
+
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
 comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, tests/test-valkey-damaged-data.py"
 StartLimitIntervalSec = "300"
