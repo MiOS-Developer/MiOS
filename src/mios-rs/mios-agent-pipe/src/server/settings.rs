@@ -715,12 +715,7 @@ impl Part for Settings {
             table("code_mode"),
             table("computer_use"),
         );
-        let (cost, hitl, knowledge, pgvector) = (
-            table("cost"),
-            table("hitl"),
-            table("knowledge"),
-            table("pgvector"),
-        );
+        let (cost, hitl, knowledge) = (table("cost"), table("hitl"), table("knowledge"));
         let (planner, refine, security) = (table("planner"), table("refine"), table("security"));
         let (slo, telemetry, web, worker_tools) = (
             table("slo"),

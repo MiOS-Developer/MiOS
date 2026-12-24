@@ -753,9 +753,8 @@ pub(super) async fn collect(app: &Arc<App>, merged: &Value, ssot: &Value, timeou
         blocking(move || parse_interfaces(&said)).await
     };
     let machine = {
-        let app = app.clone();
         blocking(move || {
-            let mut host = portal::host_stats(&app);
+            let mut host = portal::host_stats();
             if let Some(host) = host.as_object_mut() {
                 host.extend(system_facts());
             }

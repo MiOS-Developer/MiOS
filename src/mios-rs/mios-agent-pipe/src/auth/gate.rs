@@ -525,15 +525,14 @@ async fn proof(app: &Arc<App>, conn: &Parts, own: bool) -> Option<(Value, Still)
     let (peer, here) = (scope.peer?, scope.server?);
     let address = if loopback(peer.ip()) {
         // A proxy: its X-Forwarded-For counts only when the kernel says it is tailscaled.
-        let asks = app.clone();
-        if !blocking(move || authn::from_tailscaled(&asks, peer, here)).await? {
+        if !blocking(move || authn::from_tailscaled(peer, here)).await? {
             return None;
         }
         scope.client.clone()
     } else {
         peer.ip().to_string()
     };
-    let found = authn::whois(app, &address, &policy.socket).await;
+    let found = authn::whois(&address, &policy.socket).await;
     let who = authn::whois_identity(found.as_ref(), &policy);
     if who.is_empty() {
         return None;
@@ -544,7 +543,7 @@ async fn proof(app: &Arc<App>, conn: &Parts, own: bool) -> Option<(Value, Still)
         let (app, address, who) = (app.clone(), address.clone(), who.clone());
         Box::pin(async move {
             let policy = authn::offbox_policy(&app);
-            let found = authn::whois(&app, &address, &policy.socket).await;
+            let found = authn::whois(&address, &policy.socket).await;
             Some(authn::whois_identity(found.as_ref(), &policy) == who)
         })
     });
@@ -556,7 +555,7 @@ async fn proof(app: &Arc<App>, conn: &Parts, own: bool) -> Option<(Value, Still)
 /// `LocalCallers`, the layer between `tailnet_sign_in` and the routes: only an account of this machine that may use the
 /// MiOS tools gets through, and an MCP session stays with its account. Requests `tailnet_sign_in` admitted, /portal/session
 /// and `dock_pins::PATH` pass unchecked. Decisions and refusals are `mios_callers::admit` and `refusal`.
-pub fn local_callers(app: &Arc<App>, inner: Router) -> Router {
+pub fn local_callers(inner: Router) -> Router {
     let seal = Seal::new().map(Arc::new);
     if let Err(why) = &seal {
         crate::error!("no local account is admitted: no key for its sessions ({why})");
@@ -655,10 +654,7 @@ pub(super) fn caller_of(scope: &Scope) -> Option<Caller> {
 
 /// `LocalCallers.caller`: the user number and control group behind a request's socket, None when the kernel names nobody,
 /// and whether that account may use the MiOS tools, None when PostgreSQL gives no answer.
-pub fn local_caller<'a>(
-    app: &'a Arc<App>,
-    conn: &'a Parts,
-) -> BoxFuture<'a, (Option<Caller>, Option<bool>)> {
+pub fn local_caller(conn: &Parts) -> BoxFuture<'_, (Option<Caller>, Option<bool>)> {
     let scope = scope(conn).clone();
     Box::pin(async move {
         blocking(move || match caller_of(&scope) {

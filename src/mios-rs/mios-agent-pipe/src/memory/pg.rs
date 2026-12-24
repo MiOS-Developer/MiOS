@@ -487,11 +487,11 @@ impl<'a> FromSql<'a> for Cell {
     }
 }
 
-/// JSON that serde_json refuses: nested deeply, or a number beyond a double. As `py::loads` reads it, else its text.
+/// JSON that serde_json refuses: nested deeply, or a number beyond a double. As `py::loads_ids` reads it, else its text.
 fn odd_json(kind: &Type, raw: &[u8]) -> Result<Value, std::str::Utf8Error> {
     // jsonb has a version in front.
     let text = std::str::from_utf8(&raw[usize::from(*kind == Type::JSONB).min(raw.len())..])?;
-    Ok(py::loads(text).unwrap_or_else(|_| text.into()))
+    Ok(py::loads_ids(text).unwrap_or_else(|_| text.into()))
 }
 
 /// `str(datetime)`
@@ -1439,19 +1439,6 @@ mod tests {
     }
 
     #[test]
-    fn json_beyond_the_limits_of_this_program_stays_text() {
-        let read = |kind, text: &str| Cell::from_sql(&kind, text.as_bytes()).map(|cell| cell.0);
-        assert_eq!(read(Type::JSONB, "\u{1}[1.5]").unwrap(), json!([1.5]));
-        let number = "9".repeat(400);
-        let nested = "[".repeat(200) + &"]".repeat(200);
-        for text in [number, nested] {
-            let stored = format!("\u{1}{text}");
-            assert_eq!(read(Type::JSONB, &stored).unwrap(), json!(text));
-            assert_eq!(read(Type::JSON, &text).unwrap(), json!(text));
-        }
-    }
-
-    #[test]
     fn placeholders_and_values_must_fit() {
         let (sql, values) = bind(
             "%(b)s 5 %% 3 %(a)s %(b)s",
@@ -1616,7 +1603,8 @@ mod tests {
         let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
         assert_eq!(py::dumps(&jsonb(&deep)), deep);
         let huge = format!(r#"{{"a": 1{}, "b": 2}}"#, "0".repeat(400));
-        assert_eq!(jsonb(&huge), json!({"a": null, "b": 2}));
+        let digits = format!("1{}", "0".repeat(400));
+        assert_eq!(jsonb(&huge), json!({"a": digits, "b": 2}));
         let deeper = "[".repeat(400) + &"]".repeat(400);
         assert_eq!(jsonb(&deeper), json!(deeper));
     }

@@ -150,7 +150,7 @@ fn items(value: &Value) -> Result<Vec<Value>, String> {
 fn texts(value: &Value) -> Result<Value, String> {
     let texts: BTreeSet<String> = items(value)?
         .iter()
-        .map(|item| py::str(item).trim().to_owned())
+        .map(|item| py::strip(&py::str(item)).to_owned())
         .filter(|text| !text.is_empty())
         .collect();
     Ok(if texts.is_empty() {
@@ -194,7 +194,7 @@ fn normalized(mut row: Row) -> Result<Value, String> {
         let text = if value.is_null() || value == "" {
             Value::Null
         } else {
-            Value::from(py::str(value).trim())
+            Value::from(py::strip(&py::str(value)))
         };
         row.insert(key.into(), text);
     }
@@ -238,7 +238,7 @@ fn normalized_param(spec: &Value) -> Result<Value, String> {
     }
     for key in ["type", "desc"] {
         if let Some(text) = param.get_mut(key).filter(|text| !text.is_null()) {
-            *text = py::str(text).trim().into();
+            *text = py::strip(&py::str(text)).into();
         }
     }
     for key in ["aliases", "enum"] {
@@ -250,8 +250,7 @@ fn normalized_param(spec: &Value) -> Result<Value, String> {
     if let Some(default) = param.get_mut("default") {
         *default = match (kind.as_str(), &*default) {
             ("boolean", value) => switch(value).into(),
-            ("integer" | "number", value) => py::int(value)
-                .map(Value::from)
+            ("integer" | "number", value) => py::integer(value)
                 .or_else(|| py::float(value).map(Value::from))
                 .unwrap_or_else(|| value.clone()),
             (_, Value::String(text)) if text.eq_ignore_ascii_case("true") => true.into(),
@@ -701,7 +700,7 @@ fn model_name_map(catalog: &Value) -> (Row, Vec<String>) {
             .map(move |alias| ("hidden_alias", verb, alias))
     });
     for (kind, verb, name) in model_names.chain(aliases) {
-        let name = py::str_or_empty(&name).trim().to_owned();
+        let name = py::strip(&py::str_or_empty(&name)).to_owned();
         if name.is_empty() || name == *verb {
             continue;
         }
@@ -821,11 +820,12 @@ pub fn verb_to_openai_tool(vname: &str, vcfg: &Value) -> Value {
         spec.insert("type".into(), kind);
         props.insert(arg.clone(), Value::Object(spec));
     }
-    let model_name = py::str_or_empty(&vcfg["model_name"]).trim().to_owned();
+    let model_name = py::str_or_empty(&vcfg["model_name"]);
+    let model_name = py::strip(&model_name);
     let mut tool = json!({
         "type": "function",
         "function": {
-            "name": if model_name.is_empty() { vname } else { model_name.as_str() },
+            "name": if model_name.is_empty() { vname } else { model_name },
             "description": get("desc", ""),
             "strict": true,
             "parameters": strict_parameters(props),
@@ -968,6 +968,31 @@ args = ["message"]
         assert_eq!(
             tool["function"]["parameters"]["properties"]["n"],
             json!({"type": ["integer", "null"], "description": "how long", "enum": [1, null]})
+        );
+    }
+
+    #[test]
+    fn large_defaults_and_control_characters_come_out_as_python_writes_them() {
+        let row = json!({
+            "model_name": "\u{1c}name\u{1f}",
+            "desc": "\u{1d} d \u{1e}",
+            "examples": ["\u{1c}b", "\u{1f}"],
+            "params": {
+                "a": {"type": "integer", "default": 1e19},
+                "b": {"type": "number", "default": "18446744073709551615"},
+                "c": {"type": "number", "default": "1.5"},
+                "d": {"type": "integer", "default": "many"},
+            },
+        });
+        let verb = normalized(row.as_object().unwrap().clone()).unwrap();
+        assert_eq!(
+            json!([verb["model_name"], verb["desc"], verb["examples"]]),
+            json!(["name", "d", ["b"]])
+        );
+        let defaults = ["a", "b", "c", "d"].map(|name| verb["params"][name]["default"].clone());
+        assert_eq!(
+            json!(defaults),
+            json!([10000000000000000000u64, u64::MAX, 1.5, "many"])
         );
     }
 
