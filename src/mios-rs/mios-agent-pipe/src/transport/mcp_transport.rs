@@ -25,7 +25,7 @@ use tokio::{
 mod child;
 mod shape;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod web;
 
 use child::{Child, Launch};
