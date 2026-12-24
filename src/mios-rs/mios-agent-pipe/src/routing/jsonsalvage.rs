@@ -288,5 +288,12 @@ mod tests {
             loads_lenient(reply),
             Some(serde_json::json!({"stdout": "NaN None True // x", "x": null, "y": null}))
         );
+        // What follows it stays, and no word inside a text changes.
+        assert_eq!(
+            loads_lenient(r#"{"a": -Infinity, "b": {"c": "NaN True"}, "d": NaN}"#),
+            Some(
+                serde_json::json!({"a": null, "b": {"c": "NaN True"}, "d": null, "c": "NaN True"})
+            )
+        );
     }
 }
