@@ -499,6 +499,7 @@ enable mios-primary-inference-proof.timer
 disable mios-primary-inference-proof.service
 disable mios-shared-inference-proof.timer
 disable mios-shared-inference-proof.service
+enable mios-rdp-access.service
 # Reconcile [remote.rdp] policy; disabled RDP closes stale openings as well.
 enable mios-rdp-firewall.service
 # GNOME remote login ([remote.gnome]): generates its RDP sign-in when unset, then serves.

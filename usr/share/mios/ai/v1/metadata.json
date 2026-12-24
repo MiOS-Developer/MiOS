@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5872,
-  "total_metadata_entries": 4451,
-  "total_hints": 4445,
+  "total_files_scanned": 5873,
+  "total_metadata_entries": 4452,
+  "total_hints": 4446,
   "total_functions_indexed": 3627,
-  "total_related_links": 9929,
+  "total_related_links": 9932,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1623,7 +1623,7 @@
     },
     {
       "path": "automation/71-bake-rdp-server.sh",
-      "hint": "Builds the MiOS native RDP server (src/mios-rdp-server: mios-rdp-server + mios-rdp-priv) against IronRDP's default-branch HEAD, resolved now and never pinned (the resolved commit, the generated Cargo.lock hash and the enabled features are build output in /usr/libexec/mios/rdp-native/build.json and the SBOM), and installs it to /usr/libexec/mios/rdp-native/. Documented static-policy exceptions (rdp-native-design.md 12): both binaries are x86_64-unknown-linux-gnu, dynamically linked (E1 mios-rdp-server: libEGL/libgbm/libxkbcommon + dlopen of the Cisco libopenh264; E2 mios-rdp-priv: libpam). If the build fails nothing is installed (image) or the last good binary stays (RDP_DESTDIR host/dev builds), and [remote.rdp].server = \"native\" falls back to xrdp.",
+      "hint": "Builds the MiOS native RDP server (src/mios-rdp-server: mios-rdp-server + mios-rdp-priv) against IronRDP's default-branch HEAD, resolved now and never pinned (the resolved commit, the generated Cargo.lock hash and the enabled features are build output in /usr/libexec/mios/rdp-native/build.json and the SBOM), and installs it to /usr/libexec/mios/rdp-native/. Documented static-policy exceptions (rdp-native-design.md 12): both binaries are x86_64-unknown-linux-gnu, dynamically linked (E1 mios-rdp-server: libEGL/libgbm/libxkbcommon + dlopen of the Cisco libopenh264; E2 mios-rdp-priv: libpam). If the build fails nothing is installed (image) or the last good binary stays (RDP_DESTDIR host/dev builds), and [remote.rdp].server = \"native\" then serves nothing (fail closed).",
       "related": [
         "/usr/libexec/mios/mios-rdp",
         "/usr/lib/systemd/user/mios-rdp-native.service",
@@ -35063,6 +35063,19 @@
       "related": [
         "mios-ras-check.service",
         "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-access.service",
+      "hint": "Oneshot running `mios-rdp access` at every boot: creates the RDP sign-in group and sets its members to the people [remote.rdp] admits. It has no firewalld condition, so a machine without firewalld still admits its operator.",
+      "related": [
+        "/usr/libexec/mios/mios-rdp",
+        "/usr/share/mios/mios.toml",
+        "mios-rdp-priv.socket"
       ],
       "functions": [],
       "doc": null,

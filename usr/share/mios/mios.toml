@@ -187,6 +187,7 @@ legacy_root = [
   "mios-primary-inference-proof.service",
   "mios-pstore.service",
   "mios-ras-check.service",
+  "mios-rdp-access.service",
   "mios-rdp-cert.service",
   "mios-rdp-firewall.service",
   "mios-rdp-gnome.service",
@@ -1246,6 +1247,19 @@ Type = "oneshot"
 RemainAfterExit = "yes"
 ExecStart = "/usr/libexec/mios/mios-rdp firewall"
 [units."mios-rdp-firewall.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-rdp-access.service".Unit]
+comment = "# AI-hint: Oneshot running `mios-rdp access` at every boot: creates the RDP sign-in group and sets its members to the people [remote.rdp] admits. It has no firewalld condition, so a machine without firewalld still admits its operator.\n# AI-related: /usr/libexec/mios/mios-rdp, /usr/share/mios/mios.toml, mios-rdp-priv.socket"
+Description = "MiOS RDP sign-in group ([remote.rdp])"
+Documentation = "file:///usr/libexec/mios/mios-rdp"
+[units."mios-rdp-access.service".Service]
+Type = "oneshot"
+RemainAfterExit = "yes"
+ExecStart = "/usr/libexec/mios/mios-rdp access"
+ProtectKernelModules = "yes"
+ProtectControlGroups = "yes"
+[units."mios-rdp-access.service".Install]
 WantedBy = "multi-user.target"
 
 [units."mios-rdp-cert.service".Unit]
@@ -15024,7 +15038,7 @@ masked = [
   "mios-webtools-pod.service", "mios-webtools-redis.service", "mios-webtools-crawl4ai.service",
   "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-firstboot.service",
   # desktop and remote access
-  "mios-guacd.service", "mios-guacamole.service", "mios-rdp-cert.timer", "mios-rdp-firewall.service", "mios-vnc-firewall.service",
+  "mios-guacd.service", "mios-guacamole.service", "mios-rdp-access.service", "mios-rdp-cert.timer", "mios-rdp-firewall.service", "mios-vnc-firewall.service",
   "mios-stream-firewall.service", "mios-sunshine-login.timer", "mios-compositor.service", "mios-sync-theme.service",
   "mios-console-theme.service", "mios-dashboard-issue.service", "mios-dashboard-issue.timer",
   # infrastructure services an edge node does not host
@@ -39932,6 +39946,9 @@ enable = true
 [units."mios-primary-inference-proof.timer"]
 enable = true
 
+[units."mios-rdp-access.service"]
+enable = true
+
 [units."mios-rdp-cert.timer"]
 enable = true
 
@@ -40350,6 +40367,7 @@ order = [
   "mios-primary-inference-proof.service",
   "mios-shared-inference-proof.timer",
   "mios-shared-inference-proof.service",
+  "mios-rdp-access.service",
   "mios-rdp-firewall.service",
   "mios-rdp-gnome.service",
   "mios-gdm-remote.service",

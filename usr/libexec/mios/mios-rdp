@@ -433,11 +433,16 @@ _fw_open() { # service [nolan]: the tailnet zone (or tailscale_cidrs), the WSL h
     fi
 }
 
+# Every boot, whichever server runs and whether or not firewalld is there: without the group the native server refuses everyone.
+cmd_access() {
+    load_cfg
+    [[ "$RDP_ENABLED" == true ]] || return 0
+    ( operator_identity ) || { log "sign-in group ${ACCESS_GROUP} not set"; return 1; }
+}
+
 cmd_firewall() {
     load_cfg
     load_gnome_cfg
-    # Who may sign in belongs to every boot, whichever server runs: without the group the native server refuses everyone.
-    [[ "$RDP_ENABLED" != true ]] || ( operator_identity ) || log "sign-in group ${ACCESS_GROUP} not set"
     command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
     firewall-cmd --state >/dev/null 2>&1 || { log "firewalld not running"; exit 0; }
     _fw_define "$SVC" "MiOS RDP" "RDP into the MiOS live desktop (xrdp, [remote.rdp])" "$RDP_PORT"
@@ -1346,6 +1351,7 @@ case "${1:-}" in
     render)   cmd_render ;;
     cert)     load_cfg; ensure_cert ;;
     cert-renew) cmd_cert_renew ;;
+    access)   cmd_access ;;
     firewall) cmd_firewall ;;
     services-firewall) cmd_services_firewall ;;
     vnc)      cmd_vnc ;;

@@ -210,6 +210,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-radosgw.container` | `usr/share/containers/systemd` | MiOS' Ceph RADOS Gateway (S3 Object Storage) |
 | `mios-ras-check.service` | `usr/lib/systemd/system` | MiOS' hardware error check |
 | `mios-ras-check.timer` | `usr/lib/systemd/system` | MiOS' hardware error check schedule |
+| `mios-rdp-access.service` | `usr/lib/systemd/system` | MiOS RDP sign-in group ([remote.rdp]) |
 | `mios-rdp-cert.service` | `usr/lib/systemd/system` | MiOS RDP certificate enrollment and renewal ([remote.rdp].cert_tailnet) |
 | `mios-rdp-cert.timer` | `usr/lib/systemd/system` | MiOS RDP certificate renewal schedule |
 | `mios-rdp-firewall.service` | `usr/lib/systemd/system` | MiOS RDP firewall: open [ports].rdp and [ports].rdp_gnome on the tailnet zone only ([remote.rdp], [remote.gnome]) |
@@ -329,5 +330,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (321 unit(s)) -->
+<!-- derived from tracked unit files (322 unit(s)) -->
 <!-- /MIOS-GEN:units -->

@@ -1451,9 +1451,9 @@ automation/70-bake-wayvnc-upstream.sh			2	25	f53f4cc4866b	STAY	local-scoped		0		
 automation/70-bake-wayvnc-upstream.sh			1	21	fb678afd6ac2	STAY	local-scoped		0				0
 automation/71-bake-rdp-server.sh			1	5	024b2320144f	STAY	local-scoped		0				0
 automation/71-bake-rdp-server.sh			1	12	14649298ea37	STAY	local-scoped		0				0
-automation/71-bake-rdp-server.sh			5	103	245514feb873	MIGRATE_HEADER	overlong-hint		0				0
 automation/71-bake-rdp-server.sh			1	3	35ac649691fe	STAY	local-scoped		0				0
 automation/71-bake-rdp-server.sh			2	24	62498f6d5e17	STAY	local-scoped		0				0
+automation/71-bake-rdp-server.sh			5	104	6d62e4090d87	MIGRATE_HEADER	overlong-hint		0				0
 automation/71-bake-rdp-server.sh			1	13	a55af8f8e01f	STAY	local-scoped		0				0
 automation/71-bake-rdp-server.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
 automation/71-bake-rdp-server.sh			1	11	ee9874f799c8	STAY	local-scoped		0				0
@@ -40215,6 +40215,7 @@ usr/lib/systemd/system/mios-primary-inference-proof.timer			2	18	c02c14b18daf	ST
 usr/lib/systemd/system/mios-pstore.service			2	19	fa0a2ffed6fb	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-ras-check.service			2	37	333f3c72866e	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-ras-check.timer			2	21	92584786bb61	STAY	ai-header		0				0
+usr/lib/systemd/system/mios-rdp-access.service			2	40	e792b5cb1803	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-rdp-cert.service			2	39	6621043939fa	STAY	ai-header		0				0
 usr/lib/systemd/system/mios-rdp-cert.service			1	13	c8bf5319fec2	STAY	local-scoped		0				0
 usr/lib/systemd/system/mios-rdp-cert.timer			2	17	287fb5d7dbe4	STAY	ai-header		0				0
@@ -45234,7 +45235,6 @@ usr/libexec/mios/mios-rdp			1	2	3e7ec4d73e45	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-rdp			1	12	407b2f5e8f05	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-rdp			1	4	4247a5b87ada	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-rdp			1	14	44d310e865f3	STAY	inline-scoped		0				0
-usr/libexec/mios/mios-rdp			1	19	461de85c7e97	STAY	local-scoped		0				0
 usr/libexec/mios/mios-rdp			1	5	4748930906e9	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-rdp			1	10	49dd455db5a4	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-rdp			1	20	4aad69404f29	STAY	local-scoped		0				0
@@ -45309,6 +45309,7 @@ usr/libexec/mios/mios-rdp			3	49	d7c401b4caf5	STAY	midsize-why		0				0
 usr/libexec/mios/mios-rdp			1	21	d7d52e84963b	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-rdp			2	27	d9cc949e7e2f	MIGRATE	fat-inline-narrative	note	0	usr/share/doc/mios/manual/mios.md	mios-src:d9cc949e7e2f	27	0
 usr/libexec/mios/mios-rdp			1	17	db46faf94897	STAY	local-scoped		0				0
+usr/libexec/mios/mios-rdp			1	20	dbeb715f6f6b	STAY	local-scoped		0				0
 usr/libexec/mios/mios-rdp			1	16	dcd7238bcf27	STAY	local-scoped		0				0
 usr/libexec/mios/mios-rdp			2	22	ddb5c682bcea	STAY	local-scoped		0				0
 usr/libexec/mios/mios-rdp			1	9	de9dad2371dd	STAY	inline-scoped		0				0
@@ -54551,6 +54552,7 @@ usr/share/mios/mios.toml			1	7	c8c9b6dcda3b	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	29	c8d1cabdb4af	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	22	c8d867f04d55	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	42	c8dea3cd3495	STAY	midsize-why		0				0
+usr/share/mios/mios.toml			1	41	c8e92260e285	MIGRATE	fat-inline-narrative	note	0				0
 usr/share/mios/mios.toml			1	7	c8f2be714742	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	30	c8f6343c584f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	29	c8fe9389c01a	MIGRATE	fat-inline-narrative	note	0				0

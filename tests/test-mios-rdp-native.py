@@ -301,15 +301,15 @@ class TestBackendSelection(unittest.TestCase):
             _exe(self.tmp, "systemctl", systemctl)
         return subprocess.run(["bash", _RDP, *args], env=env, capture_output=True, text=True, timeout=30)
 
-    def test_the_firewall_step_of_every_boot_sets_the_sign_in_group(self):
+    def test_the_access_step_of_every_boot_sets_the_sign_in_group(self):
         _exe(self.tmp, "firewall-cmd", "raise SystemExit(1)\n")   # not running: the group must not depend on it
-        r = self.run_rdp("native", "firewall")
+        r = self.run_rdp("native", "access")
         self.assertEqual(r.returncode, 0, r.stderr)
         user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
         with open(self.groups) as f:
             self.assertIn(f"gpasswd -M {user} mios-rdp\n", f.read())
         os.unlink(self.groups)
-        self.assertEqual(self.run_rdp("native", "firewall", settings={"enabled": False}).returncode, 0)
+        self.assertEqual(self.run_rdp("native", "access", settings={"enabled": False}).returncode, 0)
         self.assertFalse(os.path.exists(self.groups))
 
     # ---- mios-rdp cert-renew: a private CA stands in for the public one; the tailscale stub hands out its files.
