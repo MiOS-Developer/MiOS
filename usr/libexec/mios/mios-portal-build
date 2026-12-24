@@ -111,7 +111,7 @@ stage_product() { # stage_product DIR VERSIONS: src/mios-portal -> a filled Surf
     [ -x "$TREE_TOOL" ] || die "$TREE_TOOL is missing"
     rm -rf "$out"
     # The lane goes INTO the stage (and its manifest), so phase 67's verify-stage re-derives it.
-    python3 -I "$TREE_TOOL" stage --out "$out" --versions "$versions" --lane "$PB_LANE" || die "mios-portal-tree stage failed"
+    "$TREE_TOOL" stage --out "$out" --versions "$versions" --lane "$PB_LANE" || die "mios-portal-tree stage failed"
 }
 
 case "$CMD" in
@@ -235,7 +235,7 @@ set -e
 kill "$SAMPLER" 2>/dev/null; wait "$SAMPLER" 2>/dev/null || true
 if [ "$rc" -eq 0 ] && [ "${PRODUCT_KIND%%:*}" = staged ]; then
     # The run must verify exactly as phase 67 will verify it (same tool, same tree).
-    python3 -I "$TREE_TOOL" verify-stage --stage "$RUN/stage.json" --overlay "$RUN/install-overlay" 2>&1 \
+    "$TREE_TOOL" verify-stage --stage "$RUN/stage.json" --overlay "$RUN/install-overlay" 2>&1 \
         | tee "$RUN/verify-stage.log"
     [ "${PIPESTATUS[0]}" -eq 0 ] || { log "verify-stage of the run failed"; rc=4; }
 fi

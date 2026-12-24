@@ -3857,7 +3857,8 @@ pub mod render_hyprland {
                     "desktop.screenshot.hyprland_permission must be allow, ask or deny".into(),
                 );
             }
-            let exe: String = binary
+            // Hyprland matches the running executable, not the link it was started through.
+            let exe: String = mios_resolver::folded::host_path(data, &binary)
                 .chars()
                 .flat_map(|c| {
                     if ".+*?()[]{}|^$\\".contains(c) {
@@ -8966,7 +8967,7 @@ end
             );
             assert!(
                 enforced.contains(
-                    " hl.permission(\"/usr/bin/mios-shot\", \"screencopy\", \"allow\")\n"
+                    " hl.permission(\"/usr/bin/miosd\", \"screencopy\", \"allow\")\n"
                 ),
                 "{enforced}"
             );

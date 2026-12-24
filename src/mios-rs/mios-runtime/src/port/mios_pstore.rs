@@ -569,20 +569,21 @@ mod tests {
 [  120.450210] ? after the trace
 ";
 
-    fn mode(path: &Path) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
     #[test]
-    fn a_panic_is_parsed_archived_and_purged() {
+    fn pstore_dumps_are_parsed_archived_and_purged() {
         let root = tempfile::tempdir().unwrap();
+        let archive_dir = root.path().join("log/panics");
+        let (absent, _) = extract("/nonexistent/pstore", &archive_dir, true, false);
+        assert_eq!(
+            absent.dumps(false, true),
+            r#"{"status": "absent", "pstore_dir": "/nonexistent/pstore", "dumps_found": 0, "panics": []}"#
+        );
+
         let source = root.path().join("pstore");
         fs::create_dir(&source).unwrap();
         fs::write(source.join("dmesg-ramoops-0"), PANIC).unwrap();
         fs::write(source.join("console-ramoops-0"), "kept").unwrap();
-        let archive_dir = root.path().join("log/panics");
         let source = source.to_str().unwrap();
-
         let (dry, _) = extract(source, &archive_dir, true, true);
         assert_eq!(dry.get("dumps_found"), Some(&Json::Int(1)));
         assert!(!archive_dir.exists());
@@ -604,76 +605,67 @@ mod tests {
             fs::read_to_string(archived).unwrap(),
             PANIC.replace('\r', "")
         );
-        assert_eq!(mode(&archive_dir), 0o750);
+        let mode = fs::metadata(&archive_dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
         assert_eq!(panics[0].get("purged"), Some(&Json::Bool(true)));
         assert_eq!(fs::read_dir(source).unwrap().count(), 1);
     }
 
     #[test]
-    fn a_missing_pstore_is_absent_not_an_error() {
-        let (report, _) = extract(
-            "/nonexistent/pstore",
-            Path::new("/nonexistent/a"),
-            true,
-            false,
-        );
-        assert_eq!(
-            report.dumps(false, true),
-            r#"{"status": "absent", "pstore_dir": "/nonexistent/pstore", "dumps_found": 0, "panics": []}"#
-        );
-    }
-
-    #[test]
-    fn free_text_with_a_dash_is_a_positional() {
-        let parse = |args: &[&str]| {
-            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            options(RAG_USAGE, &[("--k", true)], &args)
-        };
-        assert_eq!(
-            parse(&["- a list item", "--k", "-5"]),
-            Ok(vec![("", "- a list item".into()), ("--k", "-5".into())])
-        );
-        assert_eq!(parse(&["--", "--k"]), Ok(vec![("", "--k".into())]));
-        assert_eq!(parse(&["--k"]), Err(2));
-        assert_eq!(parse(&["--other"]), Err(2));
-    }
-
-    #[test]
-    fn chunks_overlap_as_before() {
-        assert_eq!(chunks("one \x0b\x1c\n\n\x1f\n\ntwo", 700), ["one\n\ntwo"]);
-        assert_eq!(
-            chunks(
-                "One two three.\n\n  é four five six \n\n\n\nseven eight nine ten eleven\n\nlast",
-                40
+    fn rag_splits_embeds_stores_and_finds_documents() {
+        for (args, want) in [
+            (
+                &["- a list item", "--k", "-5"][..],
+                Ok(vec![
+                    ("", "- a list item".to_owned()),
+                    ("--k", "-5".to_owned()),
+                ]),
             ),
-            [
-                "One two three.\n\né four five six",
-                "two three.\n\né four five six\n\n\n\nseven eight nine ten eleven",
-                "three.\n\né four five six\n\n\n\nseven eight nine ten eleven\n\n\n\nlast"
-            ]
-        );
-    }
+            (&["--", "--k"][..], Ok(vec![("", "--k".to_owned())])),
+            (&["--k"][..], Err(2)),
+            (&["--other"][..], Err(2)),
+        ] {
+            let given: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(
+                options(RAG_USAGE, &[("--k", true)], &given),
+                want,
+                "{args:?}"
+            );
+        }
+        for (content, limit, want) in [
+            ("one \x0b\x1c\n\n\x1f\n\ntwo", 700, &["one\n\ntwo"][..]),
+            (
+                "One two three.\n\n  é four five six \n\n\n\nseven eight nine ten eleven\n\nlast",
+                40,
+                &[
+                    "One two three.\n\né four five six",
+                    "two three.\n\né four five six\n\n\n\nseven eight nine ten eleven",
+                    "three.\n\né four five six\n\n\n\nseven eight nine ten eleven\n\n\n\nlast",
+                ][..],
+            ),
+        ] {
+            assert_eq!(chunks(content, limit), want);
+        }
 
-    #[test]
-    fn documents_are_embedded_stored_and_found() {
         let root = tempfile::tempdir().unwrap();
         let docs = root.path().join("docs");
         fs::create_dir_all(docs.join("a/.hidden")).unwrap();
-        fs::write(docs.join("a/one.md"), "a 'quoted'; text").unwrap();
-        fs::write(docs.join("a/.hidden/two.md"), "no").unwrap();
-        fs::write(docs.join("bad.txt"), "refused").unwrap();
+        for (name, content) in [
+            ("a/one.md", "a 'quoted'; text"),
+            ("a/.hidden/two.md", "no"),
+            ("bad.txt", "refused"),
+        ] {
+            fs::write(docs.join(name), content).unwrap();
+        }
         let log = root.path().join("log");
         let client = root.path().join("client");
-        fs::write(
-            &client,
-            format!(
-                "#!/bin/sh\nif [ \"$1\" = --exec-json ]; then i=$(cat); else i=$1; fi\n\
-                 printf '%s\\n' \"$i\" >>'{}'\ncase $i in\n*hnsw*|*refused*) echo no >&2; exit 1;;\n\
-                 *SELECT*) printf 'a.md\\tbody\\t0.5\\nshort\\n';;\nesac\n",
-                log.display()
-            ),
-        )
-        .unwrap();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --exec-json ]; then i=$(cat); else i=$1; fi\n\
+             printf '%s\\n' \"$i\" >>'{}'\ncase $i in\n*hnsw*|*refused*) echo no >&2; exit 1;;\n\
+             *SELECT*) printf 'a.md\\tbody\\t0.5\\nshort\\n';;\nesac\n",
+            log.display()
+        );
+        fs::write(&client, script).unwrap();
         fs::set_permissions(&client, fs::Permissions::from_mode(0o755)).unwrap();
         let client = client.to_str().unwrap();
 
@@ -686,10 +678,8 @@ mod tests {
                 r#"{"data":[{"embedding":[3]}]}"#,
                 r#"{"data":[{}]}"#,
             ] {
-                let request = server.recv().unwrap();
-                request
-                    .respond(tiny_http::Response::from_string(reply))
-                    .unwrap();
+                let reply = tiny_http::Response::from_string(reply);
+                server.recv().unwrap().respond(reply).unwrap();
             }
         });
         let dirs = [docs.to_str().unwrap().to_owned()];
@@ -698,11 +688,12 @@ mod tests {
             r#"{"ok": true, "files": 2, "chunks": 1}"#
         );
         let sent = fs::read_to_string(&log).unwrap();
-        assert!(sent.contains("\nTRUNCATE mios_rag;\n"));
-        assert!(
-            sent.contains(r#"/docs/a/one.md", "a 'quoted'; text", "[1.000000,-0.123457]"]}"#),
-            "{sent}"
-        );
+        for part in [
+            "\nTRUNCATE mios_rag;\n",
+            r#"/docs/a/one.md", "a 'quoted'; text", "[1.000000,-0.123457]"]}"#,
+        ] {
+            assert!(sent.contains(part), "{part} in {sent}");
+        }
         assert_eq!(
             query(client, &url, "q", 2).unwrap().dumps(false, true),
             r#"{"ok": true, "hits": [{"source": "a.md", "text": "body", "score": 0.5}]}"#
@@ -711,5 +702,35 @@ mod tests {
         assert_eq!(failed.to_string(), "embed_failed");
         lane.join().unwrap();
         assert!(ingest(client, &url, &["/nonexistent".into()], 700).is_err());
+    }
+
+    #[test]
+    fn from_test_pstore_crash_py() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("pstore");
+        fs::create_dir(&source).unwrap();
+        for (flags, kept, archived) in [
+            ("--extract --purge --dry-run", 1, 0),
+            ("--extract --json", 1, 1),
+            ("--extract --purge --json", 0, 1),
+            ("--extract --purge", 0, 1),
+        ] {
+            fs::write(source.join("dmesg-ramoops-0"), PANIC).unwrap();
+            let archive_dir = tempfile::tempdir_in(root.path()).unwrap();
+            let mut args = vec![
+                format!("--pstore-dir={}", source.display()),
+                "--archive-dir".into(),
+                archive_dir.path().display().to_string(),
+            ];
+            args.extend(flags.split(' ').map(str::to_owned));
+            assert_eq!(pstore(&args), 0, "{flags}");
+            assert_eq!(fs::read_dir(&source).unwrap().count(), kept, "{flags}");
+            let names: Vec<_> = fs::read_dir(archive_dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            assert_eq!(names.len(), archived, "{flags}");
+            assert!(names.iter().all(|name| name.ends_with("-dmesg-ramoops-0")));
+        }
     }
 }

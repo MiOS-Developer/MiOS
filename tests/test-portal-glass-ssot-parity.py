@@ -99,7 +99,7 @@ class TestSsotAndDesktopPatchBaseline(unittest.TestCase):
         self.assertEqual(shell["dock_height_px"], 56)
         self.assertEqual(shell["app_icon_px"], 32)
         self.assertEqual(shell["drawer_pane_margin_px"], 48)
-        self.assertEqual(shell["drawer_fill_opacity_pct"], 55)
+        self.assertEqual(shell["drawer_fill_opacity_pct"], 75)   # Kabu Dec 22: 55 let windows read through the drawer
         self.assertEqual(shell["fill_opacity_pct"], 22)
         self.assertEqual(shell["outline_opacity_pct"], 14)
         self.assertEqual(shell["scrim_opacity_pct"], 60)

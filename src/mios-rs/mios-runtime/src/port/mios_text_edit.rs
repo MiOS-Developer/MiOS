@@ -475,6 +475,8 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    type Args<'a> = &'a [(&'static str, &'a str)];
+
     fn told(result: Result<Fields, Stop>) -> (bool, String) {
         let (ok, fields) = match result {
             Ok(fields) => (true, fields),
@@ -486,91 +488,82 @@ mod tests {
     }
 
     #[test]
-    fn edits_a_file_as_the_python_did() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("new/deep/a.txt");
-        let check = |run: Verb, path: &Path, options: &[(&'static str, &str)], ok, json: &str| {
+    fn files_are_viewed_and_edited_outside_system_paths() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let (dir, binary) = (root.join("work"), root.join("binary"));
+        let file = dir.join("new/deep/a.txt");
+        fs::write(&binary, b"a\r\nb\xff").unwrap();
+        let edit = |run: Verb, path: &Path, options: Args| {
             let options = options.iter().map(|(k, v)| (*k, v.to_string())).collect();
-            let got = told(run(path.to_str().unwrap(), &options));
-            assert_eq!(got, (ok, json.to_owned()));
+            told(run(path.to_str().unwrap(), &options))
         };
-        let content = [("--content", "one\ntwo\nh\u{e9}")];
-        check(
-            create,
-            &file,
-            &content,
-            true,
-            r#"{"bytes": 11, "lines": 3}"#,
-        );
-        check(create, &file, &content, false, r#"{"error": "exists"}"#);
-        let inserted = r#"{"inserted_after_line": 1, "new_total_lines": 4}"#;
-        check(
-            insert,
-            &file,
-            &[("--line", "1"), ("--content", "x")],
-            true,
-            inserted,
-        );
-        let past = r#"{"error": "line_past_eof:9>4"}"#;
-        check(
-            insert,
-            &file,
-            &[("--line", "9"), ("--content", "x")],
-            false,
-            past,
-        );
-        let replaced = r#"{"delta": -2, "new_bytes": 11}"#;
-        check(
-            str_replace,
-            &file,
-            &[("--old", "two"), ("--new", "2")],
-            true,
-            replaced,
-        );
-        let ambiguous = r#"{"error": "old_ambiguous:3_matches", "note": "supply a larger old block to make it unique"}"#;
-        check(
-            str_replace,
-            &file,
-            &[("--old", "\n"), ("--new", "")],
-            false,
-            ambiguous,
-        );
-        let shown = r#"{"kind": "file", "total_lines": 4, "shown_range": [2, 4], "result": "    2\tx\n    3\t2\n    4\th\u00e9", "bytes": 7}"#;
-        check(view, &file, &[("--start", "2")], true, shown);
+        // Each step works on what the steps before it left.
+        let steps: &[(Verb, Args, bool, &str)] = &[
+            (
+                create,
+                &[("--content", "one\ntwo\nh\u{e9}")],
+                true,
+                r#"{"bytes": 11, "lines": 3}"#,
+            ),
+            (
+                create,
+                &[("--content", "x")],
+                false,
+                r#"{"error": "exists"}"#,
+            ),
+            (
+                insert,
+                &[("--line", "1"), ("--content", "x")],
+                true,
+                r#"{"inserted_after_line": 1, "new_total_lines": 4}"#,
+            ),
+            (
+                insert,
+                &[("--line", "9"), ("--content", "x")],
+                false,
+                r#"{"error": "line_past_eof:9>4"}"#,
+            ),
+            (
+                str_replace,
+                &[("--old", "two"), ("--new", "2")],
+                true,
+                r#"{"delta": -2, "new_bytes": 11}"#,
+            ),
+            (
+                str_replace,
+                &[("--old", "\n"), ("--new", "")],
+                false,
+                r#"{"error": "old_ambiguous:3_matches", "note": "supply a larger old block to make it unique"}"#,
+            ),
+            (
+                view,
+                &[("--start", "2")],
+                true,
+                r#"{"kind": "file", "total_lines": 4, "shown_range": [2, 4], "result": "    2\tx\n    3\t2\n    4\th\u00e9", "bytes": 7}"#,
+            ),
+        ];
+        for (run, options, ok, json) in steps {
+            let got = edit(*run, &file, options);
+            assert_eq!(got, (*ok, json.to_string()), "{options:?}");
+        }
         let listed = r#"{"kind": "dir", "entries": ["new/", "new/deep/"]}"#;
-        check(view, dir.path(), &[], true, listed);
-        fs::write(&file, b"a\r\nb\xff").unwrap();
-        let binary = r#"{"error": "binary_file_not_supported"}"#;
-        check(
-            str_replace,
-            &file,
-            &[("--old", "a"), ("--new", "b")],
-            false,
-            binary,
-        );
-        assert_eq!(fs::read(&file).unwrap(), b"a\r\nb\xff");
-    }
+        assert_eq!(edit(view, &dir, &[]), (true, listed.into()));
+        let got = edit(str_replace, &binary, &[("--old", "a"), ("--new", "b")]);
+        let refusal = r#"{"error": "binary_file_not_supported"}"#;
+        assert_eq!(got, (false, refusal.into()));
+        assert_eq!(fs::read(&binary).unwrap(), b"a\r\nb\xff");
 
-    #[test]
-    fn a_link_or_dots_do_not_reach_a_system_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let link = dir.path().join("link");
+        let (link, dangling) = (root.join("link"), root.join("dangling"));
         std::os::unix::fs::symlink("/etc", &link).unwrap();
-        let dangling = dir.path().join("dangling");
         std::os::unix::fs::symlink("link/mios-none", &dangling).unwrap();
-        let dots = PathBuf::from(format!(
-            "{}/{}ETC/x",
-            dir.path().display(),
-            "../".repeat(20)
-        ));
-        for path in [link.join("missing/x"), dangling, dots] {
+        let dots = format!("{}/{}ETC/x", root.display(), "../".repeat(20));
+        for path in [link.join("missing/x"), dangling, dots.into()] {
             // Only the check: a broken guard must not make this test write there.
             let got = told(check_writable(path.to_str().unwrap()).map(|()| Vec::new()));
-            assert_eq!(
-                got,
-                (false, r#"{"error": "write_denied_prefix:/etc/"}"#.into())
-            );
+            let denied = r#"{"error": "write_denied_prefix:/etc/"}"#;
+            assert_eq!(got, (false, denied.into()), "{}", path.display());
         }
-        assert!(check_writable(dir.path().join("a").to_str().unwrap()).is_ok());
+        assert!(check_writable(root.join("a").to_str().unwrap()).is_ok());
     }
 }

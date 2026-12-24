@@ -5,7 +5,6 @@
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
 # AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, KeyboardKeys, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
-import importlib.machinery
 import importlib.util
 import json
 import os
@@ -13,11 +12,11 @@ import pathlib
 import re
 import resource
 import shutil
+import shlex
 import subprocess
 import tempfile
 import tomllib
 import unittest
-import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
@@ -127,19 +126,25 @@ class SteamNotifications(unittest.TestCase):
     """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""
 
     def test_the_steam_popup_is_closed_with_a_dispatch_the_compositor_accepts(self):
-        path = str(ROOT / "usr/libexec/mios/mios-steam-notify-bridge")
-        spec = importlib.util.spec_from_loader("steam_bridge", importlib.machinery.SourceFileLoader("steam_bridge", path))
-        bridge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bridge)
-        sent = []
-
-        def record(argv, **_):
-            sent.append(argv)
-            return subprocess.CompletedProcess(argv, 0, "[]", "")
-
-        with unittest.mock.patch.object(bridge.subprocess, "run", record):
-            bridge.handle_event("openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop")
-            bridge.handle_event('openwindow>>1"})os.exit(),1,steam,notificationtoasts_48_desktop')
+        with tempfile.TemporaryDirectory(prefix="mios-steam-") as temporary:
+            log = pathlib.Path(temporary, "log")
+            for name in ("hyprctl", "notify-send"):
+                program = pathlib.Path(temporary, name)
+                program.write_text(f"""#!/bin/sh
+{{ printf '%s\\0' {name} "$@"; printf '\\n'; }} >>"$STEAM_TEST_LOG"
+echo '[]'
+""")
+                program.chmod(0o755)
+            env = {**os.environ, "PATH": f"{temporary}:{os.environ['PATH']}", "STEAM_TEST_LOG": str(log)}
+            for address, refused in (("55a8e1b20", False), ('1"})os.exit()', True)):
+                event = f"openwindow>>{address},1,steam,notificationtoasts_48_desktop"
+                done = subprocess.run([ROOT / "tools/lib/miosd.sh", "mios-steam-notify-bridge", "--test-event", event],
+                                      env=env, capture_output=True, text=True, timeout=30)
+                if done.returncode == 127:
+                    self.skipTest(done.stderr.strip())
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual("not a window address" in done.stderr, refused, done.stderr)
+            sent = [line.split("\0")[:-1] for line in log.read_text().splitlines()]
         self.assertEqual([argv[2:] for argv in sent if argv[:2] == ["hyprctl", "dispatch"]],
                          [['hl.dsp.window.close({window = "address:0x55a8e1b20"})']])
         self.assertIn(["notify-send", "-a", "Steam"], [argv[:3] for argv in sent])
@@ -168,27 +173,143 @@ class SessionServices(unittest.TestCase):
             for env in (ended, {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime}):
                 self.assertIn(subprocess.run(condition, env=env, capture_output=True, timeout=20).returncode, range(1, 255))
 
-    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session"),
-                         "IBus or dbus-run-session is not installed")
+    def test_ibus_adopts_fedora_generic_service_without_duplicate_bus_name(self):
+        units=SSOT["user_units"]
+        unit=units["mios-ibus.service"]
+        service=unit["Service"]
+        upstream="org.freedesktop.IBus.session.generic.service"
+        self.assertIn("mios-ibus.service",units["mios-desktop.target"]["Unit"]["Wants"].split())
+        self.assertEqual(service["Type"],"exec")
+        self.assertNotIn("BusName",service)
+        self.assertFalse(any(u.get("Service",{}).get("BusName")=="org.freedesktop.IBus"
+                             for name,u in units.items() if name.startswith("mios-")))
+        self.assertEqual(unit["Unit"]["ConditionEnvironment"],"XDG_CURRENT_DESKTOP=Hyprland")
+        self.assertEqual(unit["Unit"]["Requisite"],"graphical-session.target")
+        self.assertNotIn("Wants",unit["Unit"])
+        self.assertNotIn("Requires",unit["Unit"])
+        self.assertEqual(service["ExecStart"],"/usr/bin/ibus-daemon --panel disable --xim")
+        self.assertIn("gnome-session-initialized.target",service["ExecCondition"][0])
+        self.assertIn("NameHasOwner",service["ExecCondition"][1])
+        self.assertIn("GetConnectionUnixProcessID",service["ExecStartPost"][1])
+        self.assertNotIn(upstream+".d/10-mios-xim.conf",units)
+        rel="mios-ibus.service"
+        data=(ROOT/"usr/lib/systemd/user"/rel).read_text()
+        for forbidden in ("BusName=", "--replace", "--enable-wayland-im", "XMODIFIERS"):
+            self.assertNotIn(forbidden,data)
+        generator=shutil.which("mios-unit-gen")
+        if generator:
+            r=subprocess.run([generator,"--toml",str(ROOT/"usr/share/mios/mios.toml"),"--render",rel,"--user"],
+                             capture_output=True,timeout=10,check=True)
+            self.assertEqual(r.stdout,(ROOT/"usr/lib/systemd/user"/rel).read_bytes())
+
+    def test_ibus_guard_only_starts_when_gnome_not_active(self):
+        # Evaluate the actual parsed unit condition with a private fake systemctl.
+        # systemd $$ escapes a literal $ for the shell; no live user manager called.
+        condition=shlex.split(SSOT["user_units"]["mios-ibus.service"]["Service"]["ExecCondition"][0])
+        self.assertEqual(condition[:2],["/usr/bin/bash","-c"])
+        # A shell function is a pure fixture; no executable in an untrusted
+        # temporary directory and no actual systemctl call.
+        mock = 'mios_test_systemctl() { [[ "$MOCK_FAIL" == 0 ]] || return 1; printf "%s\\n" "$MOCK_STATE"; }\n'
+        script=mock+condition[2].replace("$$","$").replace("/usr/bin/systemctl","mios_test_systemctl")
+        for state in ("inactive","failed","active","activating","deactivating","unknown",""):
+            with self.subTest(state=state):
+                r=subprocess.run(["/usr/bin/bash","-c",script],env={"MOCK_STATE":state,"MOCK_FAIL":"0"},
+                                 capture_output=True,timeout=2)
+                self.assertEqual(r.returncode,0 if state in ("inactive","failed") else 1,r.stderr)
+        r=subprocess.run(["/usr/bin/bash","-c",script],env={"MOCK_STATE":"inactive","MOCK_FAIL":"1"},
+                         capture_output=True,timeout=2)
+        self.assertNotEqual(r.returncode,0)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze") and
+                         pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service").is_file() and
+                         pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.GNOME.service").is_file(),
+                         "Fedora upstream generic IBus unit or systemd-analyze missing")
+    def test_ibus_duplicate_bus_name_reproduction_and_new_unit_verification(self):
+        upstream=pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service")
+        source=ROOT/"usr/lib/systemd/user"
+        with tempfile.TemporaryDirectory(prefix="mios-ibus-unit-verify-") as home:
+            root=pathlib.Path(home)
+            def fixture(name,old,vendors):
+                path=root/name;path.mkdir()
+                shutil.copyfile(upstream,path/upstream.name)
+                gnome=upstream.with_name("org.freedesktop.IBus.session.GNOME.service")
+                shutil.copyfile(gnome,path/gnome.name)
+                for t in ("basic.target","shutdown.target","graphical-session.target",
+                          "gnome-session-initialized.target","gnome-session.target","mios-desktop.target"):
+                    (path/t).write_text("[Unit]\nDescription=Private verification fixture\nDefaultDependencies=no\n")
+                (path/"session.slice").write_text("[Unit]\nDescription=Private verification slice\nDefaultDependencies=no\n")
+                (path/"dbus.socket").write_text("[Unit]\nDescription=Private verification socket\nDefaultDependencies=no\n[Socket]\nListenStream=%t/mios-private-verify-bus\nService=dbus.service\n")
+                (path/"dbus.service").write_text("[Unit]\nDescription=Private D-Bus fixture\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n")
+                unit=path/"mios-ibus.service"
+                if old:
+                    # Old defect: a second unit claims the exact upstream BusName.
+                    unit.write_text("[Service]\nType=dbus\nBusName=org.freedesktop.IBus\nExecStart=/usr/bin/true\n")
+                else:
+                    shutil.copyfile(source/unit.name,unit)
+                env={"PATH":"/usr/bin","HOME":home,"XDG_RUNTIME_DIR":home,"SYSTEMD_UNIT_PATH":str(path)}
+                return subprocess.run(["systemd-analyze","--user","verify","--man=no","--generators=no",
+                                       *[str(path/v) for v in vendors],str(unit)],env=env,
+                                      capture_output=True,text=True,timeout=10)
+            # Loaded GNOME blocks the generic vendor unit independently of MiOS.
+            gnome="org.freedesktop.IBus.session.GNOME.service"
+            old=fixture("old",True,[gnome]); vendor=fixture("vendor",False,[gnome,upstream.name])
+            self.assertNotEqual(old.returncode,0)
+            self.assertIn("same bus name org.freedesktop.IBus",old.stderr+old.stdout)
+            self.assertNotEqual(vendor.returncode,0)
+            self.assertIn("same bus name org.freedesktop.IBus",vendor.stderr+vendor.stdout)
+            self.assertNotIn("mios-ibus.service: Two services",vendor.stderr+vendor.stdout)
+            for name,loaded in (("gnome",[gnome]),("generic",[upstream.name])):
+                valid=fixture(name,False,loaded)
+                self.assertEqual(valid.returncode,0,valid.stderr+valid.stdout)
+
+    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session")
+                         and shutil.which("gdbus") and shutil.which("ibus-daemon"),
+                         "IBus or private D-Bus utilities missing")
     def test_the_ibus_portal_finds_a_daemon_in_the_session(self):
-        started = [unit["Service"] for name, unit in SSOT["user_units"].items()
-                   if name in SSOT["user_units"]["mios-desktop.target"]["Unit"]["Wants"].split()
-                   and unit.get("Service", {}).get("BusName") == "org.freedesktop.IBus"]
-        daemon = started[0]["ExecStart"] if started else ":"
-        script = f"""{daemon} &
-trap 'kill $! 2>/dev/null' EXIT
-for _ in $(seq 50); do
-    busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 && break
+        # Run only the actual upstream generic daemon args under a disposable
+        # session bus/home/runtime, never start or stop the host systemd unit.
+        unit=SSOT["user_units"]["mios-ibus.service"]["Service"]
+        daemon=shlex.join(shlex.split(unit["ExecStart"]))
+        precheck=shlex.join([*shlex.split(unit["ExecCondition"][1])[:2],
+                             shlex.split(unit["ExecCondition"][1])[2].replace("$$","$")])
+        wait_ready=unit["ExecStartPost"][0]
+        exact_pid=shlex.join([*shlex.split(unit["ExecStartPost"][1])[:2],
+                              shlex.split(unit["ExecStartPost"][1])[2].replace("$$","$")])
+        script=f"""set -eu
+{precheck}
+{daemon} &
+daemon_pid=$!
+trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true' EXIT
+{wait_ready}
+MAINPID="$daemon_pid" {exact_pid}
+if MAINPID=1 {exact_pid}; then exit 1; fi
+if {precheck}; then exit 1; fi
+kill -0 "$daemon_pid"
+# Wait for the actual private daemon before activating the separate portal;
+# a racing activation can cache a failed startup while IBus is unavailable.
+ready=0
+for _ in $(seq 25); do
+    if timeout --kill-after=1 1 ibus list-engine >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
     sleep 0.1
 done
-busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 || /usr/libexec/ibus-portal
+test "$ready" = 1
+gdbus call --session --timeout 3 --dest org.freedesktop.portal.IBus --object-path /org/freedesktop/IBus --method org.freedesktop.IBus.Portal.CreateInputContext mios-ibus-test > "$HOME/context"
+grep -q '/org/freedesktop/IBus/InputContext_' "$HOME/context"
 """
         with tempfile.TemporaryDirectory(prefix="mios-ibus-") as home:
-            env = {"PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": "wayland-none",
-                   "XDG_SESSION_TYPE": "wayland"}
-            result = subprocess.run(["timeout", "20", "dbus-run-session", "--", "bash", "-c", script],
-                                    env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            env={"PATH":"/usr/bin","HOME":home,"XDG_RUNTIME_DIR":home,"XDG_CONFIG_HOME":home+"/config",
+                 "XDG_CACHE_HOME":home+"/cache","XDG_DATA_HOME":home+"/data",
+                 "XDG_SESSION_TYPE":"wayland","GSETTINGS_BACKEND":"memory","NO_AT_BRIDGE":"1"}
+            # A daemon/portal descendant must not hold the parent's capture
+            # pipe after the bounded private session exits.
+            with tempfile.TemporaryFile() as log:
+                result=subprocess.run(["timeout","--kill-after=2","20","dbus-run-session","--","bash","-c",script],
+                                      env=env,stdout=log,stderr=subprocess.STDOUT,timeout=25)
+                log.seek(0);diagnostic=log.read().decode(errors="replace")
+        self.assertEqual(result.returncode,0,diagnostic)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

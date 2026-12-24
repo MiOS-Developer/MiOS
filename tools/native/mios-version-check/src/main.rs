@@ -65,7 +65,7 @@ fn extract_containerfile_version(path: &Path) -> Option<String> {
     None
 }
 
-fn main() {
+pub fn main() {
     let root = find_repo_root();
     let version_file = root.join("VERSION");
     let toml_file = root.join("usr/share/mios/mios.toml");

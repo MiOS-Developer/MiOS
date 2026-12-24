@@ -2,6 +2,7 @@
 // AI-related: automation/98-drift-checks.sh, ADR-0003
 
 use super::audit::{self, at, files, finish, read, ssot};
+use super::security::walk;
 use super::{Check, DriftCtx, Verdict};
 
 pub struct ContainerfilePinnedClonesCheck;
@@ -14,13 +15,15 @@ impl Check for ContainerfilePinnedClonesCheck {
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         audit::verdict((|| {
-            let paths: Vec<_> = files(&ctx.root, "")?
+            let paths: Vec<_> = walk(ctx, "", false)?
                 .into_iter()
                 .filter(|p| p.rsplit('/').next().unwrap_or("").contains("Containerfile"))
                 .collect();
             let (mut examined, mut errors) = (0, Vec::new());
             for path in &paths {
-                let body = read(&ctx.root, path)?;
+                let bytes =
+                    std::fs::read(ctx.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
+                let body = String::from_utf8_lossy(&bytes);
                 // A zero-byte Containerfile has no clone to judge: not a subject.
                 if body.is_empty() {
                     continue;
@@ -35,8 +38,9 @@ impl Check for ContainerfilePinnedClonesCheck {
                         .any(|pin| text.contains(pin))
                     {
                         errors.push(format!(
-                            "{path}:{}: git clone lacks a selected ref",
-                            line + 1
+                            "{path}:{}: git clone lacks a selected ref: {}",
+                            line + 1,
+                            text.trim()
                         ));
                     }
                 }
@@ -352,6 +356,7 @@ mod empty_subject_tests {
         }
         assert!(!passes(&ContainerfilePinnedClonesCheck, temp.path()));
         for i in 0..5 {
+            assert!(!passes(&ContainerfilePinnedClonesCheck, temp.path()));
             put(
                 temp.path(),
                 &format!("d{i}/Containerfile"),
@@ -359,6 +364,39 @@ mod empty_subject_tests {
             );
         }
         assert!(passes(&ContainerfilePinnedClonesCheck, temp.path()));
+    }
+
+    #[test]
+    fn an_unpinned_clone_fails_wherever_the_walk_contract_reaches() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for i in 0..5 {
+            put(root, &format!("d{i}/Containerfile"), "FROM scratch\n");
+        }
+        let bad = "FROM a\nRUN git clone https://e/x\n";
+        put(root, "ok/Containerfile", "# git clone https://e/x\nRUN git clone --branch v1 https://e/x\nRUN git clone https://e/x@v1\n");
+        std::fs::write(root.join("ok/Containerfile.latin1"), b"FROM a # \xff\n").unwrap();
+        put(root, "vendored/Containerfile", bad);
+        put(root, ".agents/Containerfile", bad);
+        put(root, "nested/.git", "gitdir: elsewhere");
+        put(root, "nested/Containerfile", bad);
+        assert!(passes(&ContainerfilePinnedClonesCheck, root));
+        put(root, "venv/Containerfile.dev", bad);
+        let verdict = ContainerfilePinnedClonesCheck.run(&DriftCtx::new(root.into(), false));
+        assert_eq!(
+            verdict,
+            Verdict::Fail(
+                "venv/Containerfile.dev:2: git clone lacks a selected ref: RUN git clone https://e/x"
+                    .into()
+            )
+        );
+        #[cfg(unix)]
+        {
+            put(root, "venv/Containerfile.dev", "FROM a\n");
+            put(root, "recipe", bad);
+            std::os::unix::fs::symlink("recipe", root.join("Containerfile")).unwrap();
+            assert!(!passes(&ContainerfilePinnedClonesCheck, root));
+        }
     }
 
     fn bundle(root: &Path, rel: &str, members: &[(&str, usize)]) {

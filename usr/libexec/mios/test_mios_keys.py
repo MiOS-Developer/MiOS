@@ -20,6 +20,7 @@ import os
 import pathlib
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1017,7 +1018,7 @@ class Crash(Fleet):
 class Owner(Fleet):
     """cancel over the control socket: the owner's login and root only."""
 
-    def serve_once(self, watch, username):
+    def serve_once(self, watch, username, peer_uid=None):
         watch.s["username"] = username
         path = self.nodes["mios-a"]["root"] / "run/mios-keys/control.sock"
         if path.exists():
@@ -1027,11 +1028,23 @@ class Owner(Fleet):
         server.listen(1)
         self.addCleanup(server.close)
         thread = threading.Thread(target=lambda: self.mk.serve(server, watch, self.nodes["mios-a"]["uptime"]))
-        thread.start()
+        original_getsockopt = socket.socket.getsockopt
+
+        def peer_credentials(sock, level, optname, *args):
+            value = original_getsockopt(sock, level, optname, *args)
+            if peer_uid is not None and level == socket.SOL_SOCKET and optname == socket.SO_PEERCRED:
+                pid, _, gid = struct.unpack("3i", value)
+                return struct.pack("3i", pid, peer_uid, gid)
+            return value
+
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch.multiple(self.mk, ROOT=str(self.nodes["mios-a"]["root"])):
+        # The image build runs the suite as root. Use explicit non-root peer identities
+        # at the kernel-credential boundary; the real socket, request and handler remain in use.
+        with mock.patch.object(socket.socket, "getsockopt", new=peer_credentials), \
+                contextlib.redirect_stdout(out), mock.patch.multiple(self.mk, ROOT=str(self.nodes["mios-a"]["root"])):
+            thread.start()
             code = self.mk.main(["cancel"])
-        thread.join(5)
+            thread.join(5)
         return code, out.getvalue()
 
     def test_the_owner_can_cancel_and_another_login_cannot(self):
@@ -1039,11 +1052,20 @@ class Owner(Fleet):
         watch = self.start("mios-a", machines=[], mode="on")
         watch.removal = watch.last + 100
         import pwd
-        me = pwd.getpwuid(os.getuid()).pw_name
-        code, text = self.serve_once(watch, "nobody" if me != "nobody" else "root")
+        owner = pwd.getpwnam("nobody") if os.getuid() == 0 else pwd.getpwuid(os.getuid())
+        other_uid = 1 if owner.pw_uid != 1 else 2
+        code, text = self.serve_once(watch, owner.pw_name, other_uid)
         self.assertEqual(code, 1)
         self.assertIsNotNone(watch.removal)
-        code, text = self.serve_once(watch, me)
+        code, text = self.serve_once(watch, owner.pw_name, owner.pw_uid)
+        self.assertEqual(code, 0, text)
+        self.assertIsNone(watch.removal)
+
+    def test_root_can_cancel_for_the_owner(self):
+        self.boot_at("mios-a", BOOT_GRACE + 300)
+        watch = self.start("mios-a", machines=[], mode="on")
+        watch.removal = watch.last + 100
+        code, text = self.serve_once(watch, "nobody", 0)
         self.assertEqual(code, 0, text)
         self.assertIsNone(watch.removal)
 

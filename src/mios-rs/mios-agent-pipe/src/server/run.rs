@@ -80,6 +80,8 @@ use wire::{Io, Stream, Wire};
 const HEAD_BYTES: usize = 64 * 1024;
 /// More headers than any client sends. The parser reserves room for all of them.
 const HEADERS: usize = 1024;
+/// The stack of each thread, as large as the main one's usual limit. Only what is used takes memory.
+const THREAD_STACK: usize = 8 << 20;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -112,6 +114,8 @@ fn process() -> Result<i32, String> {
     prepare(&app)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Parsers descend once per nested bracket; an overflow here would end the whole server.
+        .thread_stack_size(THREAD_STACK)
         .build()
         .map_err(|e| format!("cannot start: {e}"))?;
     let served = runtime.block_on(run(&app, inherited.listeners, person));
@@ -139,6 +143,7 @@ fn prepare(app: &Arc<App>) -> Result<(), String> {
     app.part::<AgentCatalog>();
     app.part::<AllowlistHosts>();
     app.part::<PortalServices>();
+    app.part::<portal_status::Script>();
     Ok(())
 }
 
@@ -594,7 +599,8 @@ async fn not_found(known: Router, request: Request) -> Response {
         .filter(|query| !query.is_empty())
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let location = format!("{}{other}{query}", ops::base_url(&parts));
+    let place = format!("{}{other}{query}", ops::base_url(&parts));
+    let location = quote(&place, ":/%#?=@[]!$&'()*+,;");
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -763,13 +769,13 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     if !wire.is_websocket() {
         return;
     }
-    let code = tokio::select! {
+    let (code, reason) = tokio::select! {
         _ = &mut gone => return,
-        _ = is_cut.wait_for(|cut| *cut) => 1008u16,
-        _ = halted.wait_for(|stop| *stop) => 1012,
-        () = wire.silent(serving.options.ping) => 1011,
+        _ = is_cut.wait_for(|cut| *cut) => (1008u16, ""),
+        _ = halted.wait_for(|stop| *stop) => (1012, ""),
+        () = wire.silent(serving.options.ping) => (1011, "keepalive ping timeout"),
     };
-    wire.close(code).await;
+    wire.close(code, reason).await;
     // The handler sees its connection end and finishes.
     let _ = gone.await;
 }
@@ -987,6 +993,22 @@ mod tests {
                 307,
                 "location",
                 "https://localhost/portal/dock-pins?a=1",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?q=a|%20^",
+                307,
+                "location",
+                "https://localhost/health?q=a%7C%20%5E",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?",
+                307,
+                "location",
+                "https://localhost/health",
                 "",
             ),
             (
@@ -1507,7 +1529,12 @@ mod tests {
         let router = Router::new()
             .route(
                 "/at/{*path}",
-                get(|uri: Uri| async move { uri.to_string() }),
+                get(|request: Request| async move {
+                    let sent = request.extensions().get::<Scope>();
+                    let sent = sent.and_then(|scope| scope.sent_uri.as_ref());
+                    let sent = sent.map(|uri| format!(" sent {uri}"));
+                    format!("{}{}", request.uri(), sent.unwrap_or_default())
+                }),
             )
             .route("/who", get(who))
             .route("/size", post(size))
@@ -1532,7 +1559,10 @@ mod tests {
 
         let tcp = || TcpStream::connect(running.address);
         for (path, seen) in [
-            ("/at%2Fa%20%e9/%252e?%2F", "/at/a%20%EF%BF%BD/%252e?%2F"),
+            (
+                "/at%2Fa%20%e9/%252e?%2F",
+                "/at/a%20%EF%BF%BD/%252e?%2F sent /at%2Fa%20%e9/%252e?%2F",
+            ),
             ("/at/a`b?q=\"c\"<%0a", "/at/a%60b?q=%22c%22%3C%0a"),
             ("/at/\u{e9}", "Invalid HTTP request received."),
         ] {
@@ -1642,11 +1672,11 @@ mod tests {
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
         }
-        // One that is refused is told so, and its connection ends.
+        // A refused one ends its connection: this reads to the end of it.
         let stream = TcpStream::connect(running.address).await.unwrap();
-        let text = format!("GET /v1/models HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
+        let text = format!("GET /nope HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
         let answer = exchange(stream, &text).await;
-        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
         assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
         running.stop().await;
@@ -1829,7 +1859,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(bytes.ends_with(&[0x88, 2, 0x03, 0xf3]), "{bytes:?}");
+        let end = b"\x88\x18\x03\xf3keepalive ping timeout";
+        assert!(bytes.ends_with(end), "{bytes:?}");
         assert!(began.elapsed() >= 4 * every);
         running.stop().await;
     }

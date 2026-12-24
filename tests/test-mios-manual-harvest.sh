@@ -5,12 +5,13 @@ set -euo pipefail
 
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$_self_dir/.." && pwd)"
-CLI="$ROOT/usr/libexec/mios/mios-manual"
+manual() { bash "$ROOT/tools/lib/miosd.sh" mios-manual "$@"; }
 
 log() { printf '[test-mios-manual-harvest] %s\n' "$*"; }
 die() { printf '[test-mios-manual-harvest] ERROR: %s\n' "$*" >&2; exit 1; }
 
-[ -r "$CLI" ] || die "missing $CLI"
+rc=0; manual --help >/dev/null || rc=$?
+[ "$rc" -ne 127 ] || { log "SKIP: this suite needs the miosd build named above"; exit 77; }
 command -v git >/dev/null 2>&1 || die "git required"
 
 fix="$(mktemp -d)"
@@ -38,7 +39,7 @@ EOF
 
 ( cd "$fix" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm f )
 
-run() { MIOS_ROOT="$fix" python3 "$CLI" --root "$fix" "$@"; }
+run() { MIOS_ROOT="$fix" manual --root "$fix" "$@"; }
 
 log "Case 1: ledger records the block as MIGRATE"
 run ledger --write >/dev/null
@@ -124,7 +125,7 @@ mkdir -p "$alt/src"
 cp "$ROOT/usr/share/mios/mios.toml" "$alt/mios.toml"
 printf '#!/usr/bin/env bash\n# AI-hint: fixture.\n# AI-related: none\necho hi\n' > "$alt/src/x.sh"
 ( cd "$alt" && git init -q . && git add -A && git -c user.email=t@t -c user.name=t commit -qm f )
-MIOS_ROOT="$alt" python3 "$CLI" --root "$alt" coverage --json >/dev/null 2>&1 \
+MIOS_ROOT="$alt" manual --root "$alt" coverage --json >/dev/null 2>&1 \
     || { rm -rf "$alt"; die "case 11: CLI failed against a root-level mios.toml (bootstrap layout)"; }
 rm -rf "$alt"
 

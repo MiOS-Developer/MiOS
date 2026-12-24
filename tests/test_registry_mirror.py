@@ -6,32 +6,17 @@
 from __future__ import annotations
 
 import http.server
-import importlib.machinery
-import importlib.util
-import os
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REG_CFG_BIN = ROOT / "usr/libexec/mios/mios-registry-config"
+REG_CFG = [str(ROOT / "tools/lib/miosd.sh"), "mios-registry-config"]
 BAKE_GROUP_BIN = ROOT / "usr/libexec/mios/mios-bake-group"
-
-
-def _load_registry_module():
-    loader = importlib.machinery.SourceFileLoader("mios_registry_config_mod", str(REG_CFG_BIN))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-REG_MOD = _load_registry_module()
 
 
 def _write_exec(path: Path, body: str) -> Path:
@@ -133,12 +118,10 @@ class TestRegistryMirrorAndRateLimit(unittest.TestCase):
         return env, etc_dir, log_file
 
     def _run_cfg(self, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-I", str(REG_CFG_BIN), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        proc = subprocess.run([*REG_CFG, *args], env=env, capture_output=True, text=True)
+        if proc.returncode == 127:
+            self.skipTest(proc.stderr.strip())
+        return proc
 
     def test_positive_install_time_mirror_and_auth_file_rendering(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mios-reg-pos-") as td:
@@ -187,73 +170,50 @@ class TestRegistryMirrorAndRateLimit(unittest.TestCase):
                 ],
             }
         ) as srv:
-            # Subcase A: transient 429 recovers within bounded retries honoring Retry-After.
-            sleeps_a: list[float] = []
-            res_a = REG_MOD.probe_registry_http(
-                [srv.url("/v2/transient/manifests/latest")],
-                retries=2,
-                base_delay_s=5.0,
-                max_delay_s=10.0,
-                sleep_fn=sleeps_a.append,
-            )
-            self.assertTrue(res_a["ok"], res_a)
-            self.assertEqual(res_a["attempts"], 3)
-            self.assertEqual(sleeps_a, [1.0, 2.0])
+            with tempfile.TemporaryDirectory(prefix="mios-reg-429-ok-") as td:
+                # The 60s base delay would show up in the run time if Retry-After were ignored.
+                env, _, _ = self._make_stub_env(Path(td), "retries=2\nretry_delay=60s\n")
 
-            # Subcase B: primary persistently rate-limited -> fails over to mirror within bounded retries.
-            sleeps_b: list[float] = []
-            res_b = REG_MOD.probe_registry_http(
-                [
-                    srv.url("/v2/primary-limited/manifests/latest"),
-                    srv.url("/v2/mirror-ok/manifests/latest"),
-                ],
-                retries=2,
-                base_delay_s=1.0,
-                max_delay_s=10.0,
-                sleep_fn=sleeps_b.append,
-            )
-            self.assertTrue(res_b["ok"], res_b)
-            self.assertEqual(res_b["url"], srv.url("/v2/mirror-ok/manifests/latest"))
-            self.assertEqual(srv.counts["/v2/primary-limited/manifests/latest"], 3)
-            self.assertEqual(srv.counts["/v2/mirror-ok/manifests/latest"], 1)
-            self.assertEqual(sleeps_b, [1.0, 1.0])
+                # Subcase A: transient 429 recovers within bounded retries honoring Retry-After.
+                url = srv.url("/v2/transient/manifests/latest")
+                start = time.monotonic()
+                res_a = self._run_cfg(["probe", url], env)
+                elapsed = time.monotonic() - start
+                self.assertEqual(res_a.returncode, 0, res_a.stdout + res_a.stderr)
+                self.assertIn(f"probe OK {url} (attempts=3)", res_a.stdout)
+                self.assertGreaterEqual(elapsed, 3.0)
+                self.assertLess(elapsed, 30.0)
+
+                # Subcase B: primary persistently rate-limited -> fails over to mirror within bounded retries.
+                mirror = srv.url("/v2/mirror-ok/manifests/latest")
+                start = time.monotonic()
+                res_b = self._run_cfg(["probe", srv.url("/v2/primary-limited/manifests/latest"), mirror], env)
+                elapsed = time.monotonic() - start
+                self.assertEqual(res_b.returncode, 0, res_b.stdout + res_b.stderr)
+                self.assertIn(f"probe OK {mirror} (attempts=4)", res_b.stdout)
+                self.assertEqual(srv.counts["/v2/primary-limited/manifests/latest"], 3)
+                self.assertEqual(srv.counts["/v2/mirror-ok/manifests/latest"], 1)
+                self.assertGreaterEqual(elapsed, 2.0)
+                self.assertLess(elapsed, 30.0)
 
     def test_negative_persistent_http_429_stops_bounded_and_reports_rate_limited(self) -> None:
-        with _RateLimitFixtureServer(
-            {
-                "/v2/always-429/manifests/latest": [
-                    (429, {"Retry-After": "9999"}, '{"errors":[{"code":"TOOMANYREQUESTS"}]}'),
-                ],
-            }
-        ) as srv:
-            # Direct helper check: exact bounded attempt count (retries + 1 = 3) and capped backoff.
-            sleeps: list[float] = []
-            res = REG_MOD.probe_registry_http(
-                [srv.url("/v2/always-429/manifests/latest")],
-                retries=2,
-                base_delay_s=1.0,
-                max_delay_s=30.0,
-                sleep_fn=sleeps.append,
-            )
-            self.assertFalse(res["ok"])
-            self.assertTrue(res["rate_limited"])
-            self.assertEqual(res["attempts"], 3)
-            self.assertEqual(sleeps, [30.0, 30.0])
-
-            # End-to-end CLI probe with retries=1, retry_delay=0s against live 429 fixture.
-            with tempfile.TemporaryDirectory(prefix="mios-reg-429-cli-") as td:
+        # The capped wait for a huge Retry-After is in the tool's own tests: here it would take a minute.
+        path = "/v2/fast-429/manifests/latest"
+        limited = (429, {"Retry-After": "0"}, '{"errors":[{"code":"TOOMANYREQUESTS"}]}')
+        for retries in (1, 2):
+            with (
+                self.subTest(retries=retries),
+                _RateLimitFixtureServer({path: [limited]}) as srv,
+                tempfile.TemporaryDirectory(prefix="mios-reg-429-cli-") as td,
+            ):
                 env, _, _ = self._make_stub_env(
                     Path(td),
-                    "retries=1\nretry_delay=0s\non_rate_limit=fail\n",
+                    f"retries={retries}\nretry_delay=60s\non_rate_limit=fail\n",
                 )
-                # Use a fresh path with Retry-After=0 so the CLI subprocess finishes instantaneously.
-                srv.responses["/v2/fast-429/manifests/latest"] = [
-                    (429, {"Retry-After": "0"}, '{"errors":[{"code":"TOOMANYREQUESTS"}]}'),
-                ]
-                proc = self._run_cfg(["probe", srv.url("/v2/fast-429/manifests/latest")], env)
+                proc = self._run_cfg(["probe", srv.url(path)], env)
                 self.assertEqual(proc.returncode, 75, proc.stdout + proc.stderr)
                 self.assertIn("RATE-LIMITED", proc.stderr)
-                self.assertEqual(srv.counts["/v2/fast-429/manifests/latest"], 2)
+                self.assertEqual(srv.counts[path], retries + 1)
 
     def test_positive_and_negative_pull_recovery_policies(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mios-reg-pol-") as td:

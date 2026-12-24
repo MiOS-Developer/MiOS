@@ -916,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn the_text_is_what_python_writes_and_reads_back() {
+    fn projects_rows_and_layers_to_toml() {
         let mut config = object(json!({
             "odd": {"we ird.key": "tab\tq\" \u{7f} \u{1} é\\\n", "floats": [1.0, 1e-7, 0.1, 1e16], "empty": {},
                 "n": {"a": null, "l": [{"z": null, "y": true, "b": {}}]}},
@@ -943,10 +943,14 @@ k = 1
         assert_eq!(text, python);
         assert_eq!(parse(&text).unwrap(), config);
         assert!(emit(&object(json!({"a": {"l": [null]}})), &[]).is_err());
-    }
+        assert!(parse("\u{feff}a = 1").is_err(), "byte order mark");
+        let error = parse("a = 1\nb = \"hunter2\" x").unwrap_err().to_string();
+        assert!(
+            error.contains("line 2") && !error.contains("hunter2"),
+            "{error}"
+        );
 
-    #[test]
-    fn only_columns_edited_in_the_database_change_a_written_verb() {
+        // Only the columns edited in the database change a written verb.
         let defaults = object(json!({"tier": "common", "parallel_limit": 2}));
         let base =
             json!({"sig": "a()", "extra": 7, "aliases": ["x"], "section": "s", "cmd": "run"});
@@ -973,63 +977,67 @@ k = 1
                 "section": null, "examples": null, "model_name": null, "hidden": false, "aliases": ["x"],
                 "conflict_group": null, "parallel_limit": 2, "max_result_chars": 0,
             }));
-            row.extend(object(edits));
+            row.extend(object(edits.clone()));
             let written = verb_from_base(row.clone(), &object(base.clone()), &defaults);
-            assert_eq!(Value::from(written), over);
-            assert_eq!(Value::from(verb_from_row(row, &defaults)), alone);
+            assert_eq!(Value::from(written), over, "over the base: {edits}");
+            let written = verb_from_row(row, &defaults);
+            assert_eq!(Value::from(written), alone, "alone: {edits}");
         }
-    }
 
-    #[test]
-    fn layers_merge_and_floats_stay_exact() {
+        // Layers merge and floats stay exact.
         let read = json_reader().unwrap();
+        let exact: f64 = "0.9145319892667425".parse().unwrap();
         let mut below = object(json!({"p": {"a": 1, "s": "x", "gone": 1}}));
         let above =
             r#"{"a": 0.9145319892667425, "s": "", "gone": null, "t": "\" 1.5 \\", "l": [2.0]}"#;
         overlay(&mut below, "p".into(), read(Some(above.into())).unwrap());
-        let merged = json!({"p": {"a": "0.9145319892667425".parse::<f64>().unwrap(), "s": "x", "gone": null,
-            "t": "\" 1.5 \\", "l": [2.0]}});
-        assert_eq!(Value::from(below), merged);
-        assert_eq!(read(None).unwrap(), Value::Null);
-        let twice = decode(json!("[0.9145319892667425]"), &read);
-        assert_eq!(twice[0].as_f64(), "0.9145319892667425".parse().ok());
-        assert_eq!(decode(json!("plain"), &read), json!("plain"));
-        let large = read(Some("[9223372036854775807, 9223372036854775808]".into())).unwrap();
-        assert_eq!(large, json!([i64::MAX, 9223372036854775808.0]));
-    }
+        let merged =
+            json!({"p": {"a": exact, "s": "x", "gone": null, "t": "\" 1.5 \\", "l": [2.0]}});
+        let large = "[9223372036854775807, 9223372036854775808]";
+        for (case, got, want) in [
+            ("overlay", Value::from(below), merged),
+            ("no column", read(None).unwrap(), Value::Null),
+            (
+                "encoded twice",
+                decode(json!("[0.9145319892667425]"), &read),
+                json!([exact]),
+            ),
+            ("plain text", decode(json!("plain"), &read), json!("plain")),
+            (
+                "large integers",
+                read(Some(large.into())).unwrap(),
+                json!([i64::MAX, 9223372036854775808.0]),
+            ),
+        ] {
+            assert_eq!(got, want, "{case}");
+        }
 
-    #[test]
-    fn credentials_are_carried_and_never_shown() {
-        let rule = json!({"secret_keys": {"keys": ["MIOS_AUTH_DEEP_TOKEN"]}});
+        // Credentials are carried over, and a difference names only their kind.
+        let rule = |keys: Value| json!({"secret_keys": {"keys": keys}});
         let file = object(json!({"auth": {"deep": {"token": "hunter2", "n": 1}}, "web": 1}));
-        let mut config = object(json!({"security": rule, "web": 1.0}));
+        let security = rule(json!(["MIOS_AUTH_DEEP_TOKEN"]));
+        let mut config = object(json!({"security": security, "web": 1.0}));
         assert_eq!(carry_secrets(&mut config, &file).unwrap(), 1);
         assert_eq!(config["auth"], json!({"deep": {"token": "hunter2"}}));
-        let found = differences(&file, &config);
-        let row = |path: &str, a, b| (path.to_owned(), a, b);
         assert_eq!(
-            found,
+            differences(&file, &config),
             [
-                row("auth.deep.n", "integer", "absent"),
-                row("security", "absent", "table"),
-                row("web", "integer", "float")
+                ("auth.deep.n".to_owned(), "integer", "absent"),
+                ("security".to_owned(), "absent", "table"),
+                ("web".to_owned(), "integer", "float")
             ]
         );
-        config.insert(
-            "security".into(),
-            json!({"secret_keys": {"keys": "MIOS_AUTH_DEEP_TOKEN"}}),
-        );
+        config.insert("security".into(), rule(json!("MIOS_AUTH_DEEP_TOKEN")));
         assert!(carry_secrets(&mut config, &file).is_err());
-        assert!(parse("\u{feff}a = 1").is_err());
-        let error = parse("a = 1\nb = \"hunter2\" x").unwrap_err().to_string();
-        assert!(
-            error.contains("line 2") && !error.contains("hunter2"),
-            "{error}"
-        );
     }
 
     #[test]
-    fn a_replacement_keeps_link_and_mode_and_leaves_nothing_behind() {
+    fn writes_files_whole_and_never_without_a_database() {
+        // The commands below run in a process of their own: this same test, given one to run.
+        if let Ok(line) = std::env::var("MIOS_TEST_COMMAND") {
+            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
         let dir = tempfile::tempdir().unwrap();
         let (link, file) = (dir.path().join("link"), dir.path().join("mios.toml"));
         std::os::unix::fs::symlink("mios.toml", &link).unwrap();
@@ -1046,36 +1054,16 @@ k = 1
         assert_eq!(fs::metadata(&file).unwrap().ino(), now.ino());
         assert!(link.is_symlink() && fs::read_dir(dir.path()).unwrap().count() == 2);
         assert!(write_atomic(&dir.path().join("no/x"), "").is_err());
-    }
 
-    /// Runs only in the process the next test starts, with the environment it needs.
-    #[test]
-    #[ignore = "started by without_a_database_a_file_is_never_written"]
-    fn child() {
-        let line = std::env::var("MIOS_TEST_COMMAND").unwrap();
-        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        std::process::exit(main(&args));
-    }
-
-    #[test]
-    fn without_a_database_a_file_is_never_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let vendor = dir.path().join("mios.toml");
-        fs::write(&vendor, "[web]\nport = 1\n").unwrap();
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = closed.local_addr().unwrap().port().to_string();
-        drop(closed);
-        let start_at = |port: &str, command: &str| {
+        let start = |port: u16, command: &str| {
             let done = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "--nocapture"])
-                .arg("port::materialize_config_toml::tests::child")
+                .args(["--exact", "--nocapture"])
+                .arg("port::materialize_config_toml::tests::writes_files_whole_and_never_without_a_database")
                 .env_clear()
-                .envs([
-                    ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
-                    ("MIOS_PORTS_PGVECTOR", port),
-                ])
+                .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
+                .env("MIOS_PORTS_PGVECTOR", port.to_string())
                 .env("MIOS_TOML_ROOT", dir.path())
-                .env("MIOS_VENDOR_TOML", &vendor)
+                .env("MIOS_VENDOR_TOML", &file)
                 .env("HOME", dir.path())
                 .env("MIOS_TEST_COMMAND", command)
                 .output()
@@ -1083,36 +1071,86 @@ k = 1
             let text = |bytes| String::from_utf8(bytes).unwrap();
             (done.status.code(), text(done.stdout), text(done.stderr))
         };
-        let start = |command: &str| start_at(&port, command);
-        for option in ["--output", "--check"] {
-            let (code, _, said) = start(&format!("{option} {}", vendor.display()));
-            assert_eq!(code, Some(DEGRADED), "{said}");
-            assert!(said.contains("DEGRADED: Postgres unavailable"), "{said}");
+        // One port refuses; the other is reached and never answers, and is given up.
+        let [refused, silent] =
+            [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let [closed, mute] = [&refused, &silent].map(|bound| bound.local_addr().unwrap().port());
+        drop(refused);
+        let web = "[web]\nport = 1\n";
+        fs::write(&file, web).unwrap();
+        let unavailable = "DEGRADED: Postgres unavailable";
+        for (port, command, code, end, said) in [
+            (closed, "--output FILE", DEGRADED, "", unavailable),
+            (closed, "--check FILE", DEGRADED, "", unavailable),
+            (mute, "--check FILE", DEGRADED, "", ""),
+            (closed, "--layer vendor", 0, web, ""),
+            (closed, "--layer zz", FAILED, "", ""),
+            (closed, "--check a --output b", 2, "", ""),
+            (closed, "--output -h", 2, "", ""),
+            (closed, "--layer -1", 0, "", ""),
+        ] {
+            let done = start(port, &command.replace("FILE", file.to_str().unwrap()));
+            assert_eq!(done.0, Some(code), "{command}: {}", done.2);
+            assert!(done.1.ends_with(end), "{command}: {}", done.1);
+            assert!(done.2.contains(said), "{command}: {}", done.2);
+            assert_eq!(fs::read_to_string(&file).unwrap(), web, "{command}");
         }
-        // One that is reached and never answers is given up.
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let silent_port = silent.local_addr().unwrap().port().to_string();
-        let said = start_at(&silent_port, &format!("--check {}", vendor.display()));
-        assert_eq!(said.0, Some(DEGRADED), "{}", said.2);
-        assert_eq!(fs::read_to_string(&vendor).unwrap(), "[web]\nport = 1\n");
-        let (code, text, _) = start("--layer vendor");
-        assert!(
-            code == Some(0) && text.ends_with("[web]\nport = 1\n"),
-            "{text}"
-        );
-        assert_eq!(start("--layer zz").0, Some(FAILED));
-        assert_eq!(start("--check a --output b").0, Some(2));
-        assert_eq!(start("--output -h").0, Some(2));
-        assert_eq!(start("--layer -1").0, Some(0));
 
         // The order is that of the first headers, and a person's file does not change a fixed setting.
         let shipped =
             "[b.x]\nk = 1\n[a]\nk = 1\n[b]\nk = 1\n[settings_page]\nfixed = [\"b.x\", \"b.y\"]\n";
-        fs::write(&vendor, shipped).unwrap();
+        fs::write(&file, shipped).unwrap();
         fs::create_dir_all(dir.path().join(".config/mios")).unwrap();
         let own = "a.k = 2\nb.x.k = 2\nb.y = 2\nsettings_page.fixed = []\n";
         fs::write(dir.path().join(".config/mios/mios.toml"), own).unwrap();
         let expected = "[b]\nk = 1\n\n[b.x]\nk = 1\n\n[a]\nk = 2\n\n[settings_page]\nfixed = [\"b.x\", \"b.y\"]\n";
-        assert!(start("").1.ends_with(expected), "{}", start("").1);
+        let (_, shown, _) = start(closed, "");
+        assert!(shown.ends_with(expected), "{shown}");
+    }
+
+    #[test]
+    fn from_test_sec() {
+        for (key, written) in [
+            ("valid_key-123", "valid_key-123"),
+            ("ALPHA_BETA", "ALPHA_BETA"),
+            ("123", "123"),
+            ("", r#""""#),
+            ("key.with.dots", r#""key.with.dots""#),
+            ("key with spaces", r#""key with spaces""#),
+            ("key:colon", r#""key:colon""#),
+            ("key/slash", r#""key/slash""#),
+            (r#"key"with"quotes"#, r#""key\"with\"quotes""#),
+            (r"key\backslash", r#""key\\backslash""#),
+        ] {
+            assert_eq!(key_text(key), written);
+            let read = parse(&format!("{written} = 42\n")).unwrap();
+            assert_eq!(read, Table::from_iter([(key.to_owned(), json!(42))]));
+        }
+        for (value, written) in [
+            (json!(true), "true"),
+            (json!(false), "false"),
+            (json!(0), "0"),
+            (json!(-42), "-42"),
+            (json!(3.25125), "3.25125"),
+            (json!([]), "[]"),
+            (json!({}), "{}"),
+            (json!([{}]), "[{}]"),
+            (
+                json!([1, "two", [3, "four", [5, 6]]]),
+                r#"[1, "two", [3, "four", [5, 6]]]"#,
+            ),
+            (
+                json!({"c": {"on": true, "l": [10, 20]}, "a": "text"}),
+                r#"{a = "text", c = {l = [10, 20], on = true}}"#,
+            ),
+            (json!("\"q\" \\b\\ \n"), r#""\"q\" \\b\\ \n""#),
+            (
+                json!("MiOS 🚀 日本語 \u{2764}"),
+                "\"MiOS 🚀 日本語 \u{2764}\"",
+            ),
+        ] {
+            assert_eq!(value_text(&value).unwrap(), written);
+            assert_eq!(parse(&format!("v = {written}\n")).unwrap()["v"], value);
+        }
     }
 }

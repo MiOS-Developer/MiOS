@@ -119,6 +119,8 @@ fn native(root: &Path, name: &str) -> Result<PathBuf, String> {
     }
     [
         root.join("tools/native/target/release").join(&file),
+        // miosd belongs to the other workspace: a plain checkout builds it there.
+        root.join("src/mios-rs/target/release").join(&file),
         PathBuf::from("/usr/bin").join(&file),
         PathBuf::from("/usr/libexec/mios").join(&file),
         PathBuf::from("/opt/mios/bin").join(&file),

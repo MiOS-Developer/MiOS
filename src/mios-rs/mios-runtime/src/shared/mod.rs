@@ -12,4 +12,5 @@ pub mod mios_fleet_peers;
 pub mod mios_oscontrol_client;
 pub mod mios_owui_accounts;
 pub mod mios_people;
+pub mod mios_sign_in;
 pub mod wire;

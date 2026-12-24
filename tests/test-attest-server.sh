@@ -87,17 +87,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ATTEST_SERVER="${ROOT_DIR}/usr/libexec/mios/mios-attest-server"
+# mios-attest-server is compiled into miosd; the runner exits 127 when no build has it.
+ATTEST_SERVER=("${ROOT_DIR}/tools/lib/miosd.sh" mios-attest-server)
 SERVICE_FILE="${ROOT_DIR}/usr/lib/systemd/system/mios-attest.service"
 
 log "=== MiOS RFC 9334 RATS TPM 2.0 Quote Verifier Test Suite (task_474, task_2707) ==="
 
+help_rc=0
+help_out="$("${ATTEST_SERVER[@]}" --help 2>&1)" || help_rc=$?
+if [[ "$help_rc" -eq 127 ]]; then
+    log "SKIP: $help_out"
+    exit 77
+fi
+
 if [[ "$DRY_RUN" == "true" ]]; then
-    log "Running in dry-run mode: verifying syntax and static properties"
-    if python3 -m py_compile "$ATTEST_SERVER"; then
-        assert_pass "Python syntax compilation of mios-attest-server"
+    log "Running in dry-run mode: verifying the program loads and static properties"
+    if [[ "$help_rc" -eq 0 ]]; then
+        assert_pass "mios-attest-server loads"
     else
-        assert_fail "Python syntax compilation failed"
+        assert_fail "mios-attest-server does not load" "$help_out"
     fi
     if [[ -f "$SERVICE_FILE" ]]; then
         assert_pass "Systemd service file present"
@@ -113,19 +121,20 @@ fi
 # ==============================================================================
 log "Test 1: Tooling and CLI verification"
 
-if [[ -x "$ATTEST_SERVER" ]]; then
-    assert_pass "Tooling: mios-attest-server is executable at $ATTEST_SERVER"
+INSTALLED="${ROOT_DIR}/usr/libexec/mios/mios-attest-server"
+if [[ "$(realpath -m "$INSTALLED")" == "${ROOT_DIR}/usr/bin/miosd" ]]; then
+    assert_pass "Tooling: $INSTALLED runs miosd"
 else
-    assert_fail "Tooling: mios-attest-server not found or not executable"
+    assert_fail "Tooling: $INSTALLED is not a link to miosd"
 fi
 
-if "$ATTEST_SERVER" --help >/dev/null 2>&1; then
+if [[ "$help_rc" -eq 0 ]]; then
     assert_pass "CLI: mios-attest-server --help returns exit status 0"
 else
     assert_fail "CLI: mios-attest-server --help execution failed"
 fi
 
-status_out="$("$ATTEST_SERVER" status --mock)"
+status_out="$("${ATTEST_SERVER[@]}" status --mock)"
 if echo "$status_out" | grep -q "MiOS RFC 9334 RATS Attestation Registry Status" && \
    echo "$status_out" | grep -q "blade-mock-01"; then
     assert_pass "CLI: mios-attest-server status --mock displays enrolled blades"
@@ -141,7 +150,7 @@ log "Test 2: Positive control - valid quote verification and cluster onboarding"
 VALID_NONCE="a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
 VALID_QUOTE="${TMP_DIR}/valid-quote.json"
 
-"$ATTEST_SERVER" generate-quote blade-mock-01 "$VALID_NONCE" --output "$VALID_QUOTE" --mock
+"${ATTEST_SERVER[@]}" generate-quote blade-mock-01 "$VALID_NONCE" --output "$VALID_QUOTE" --mock
 if [[ -f "$VALID_QUOTE" && -s "$VALID_QUOTE" ]]; then
     assert_pass "Generated synthetic TPM 2.0 quote fixture for blade-mock-01"
 else
@@ -149,7 +158,7 @@ else
 fi
 
 set +e
-verify_out="$("$ATTEST_SERVER" verify-quote blade-mock-01 "$VALID_QUOTE" "$VALID_NONCE" --mock 2>&1)"
+verify_out="$("${ATTEST_SERVER[@]}" verify-quote blade-mock-01 "$VALID_QUOTE" "$VALID_NONCE" --mock 2>&1)"
 verify_rc=$?
 set -e
 
@@ -170,10 +179,10 @@ log "Test 3: Negative control - tampered quote rejection (tampered signature or 
 
 # 3a. Tampered Signature
 BAD_SIG_QUOTE="${TMP_DIR}/bad-sig-quote.json"
-"$ATTEST_SERVER" generate-quote blade-mock-01 "$VALID_NONCE" --tamper signature --output "$BAD_SIG_QUOTE" --mock
+"${ATTEST_SERVER[@]}" generate-quote blade-mock-01 "$VALID_NONCE" --tamper signature --output "$BAD_SIG_QUOTE" --mock
 
 set +e
-badsig_out="$("$ATTEST_SERVER" verify-quote blade-mock-01 "$BAD_SIG_QUOTE" "$VALID_NONCE" --mock 2>&1)"
+badsig_out="$("${ATTEST_SERVER[@]}" verify-quote blade-mock-01 "$BAD_SIG_QUOTE" "$VALID_NONCE" --mock 2>&1)"
 badsig_rc=$?
 set -e
 
@@ -185,10 +194,10 @@ fi
 
 # 3b. Altered PCR 11 measurement (firmware / UKI tampering)
 BAD_PCR_QUOTE="${TMP_DIR}/bad-pcr-quote.json"
-"$ATTEST_SERVER" generate-quote blade-mock-01 "$VALID_NONCE" --tamper pcr --output "$BAD_PCR_QUOTE" --mock
+"${ATTEST_SERVER[@]}" generate-quote blade-mock-01 "$VALID_NONCE" --tamper pcr --output "$BAD_PCR_QUOTE" --mock
 
 set +e
-badpcr_out="$("$ATTEST_SERVER" verify-quote blade-mock-01 "$BAD_PCR_QUOTE" "$VALID_NONCE" --mock 2>&1)"
+badpcr_out="$("${ATTEST_SERVER[@]}" verify-quote blade-mock-01 "$BAD_PCR_QUOTE" "$VALID_NONCE" --mock 2>&1)"
 badpcr_rc=$?
 set -e
 
@@ -200,10 +209,10 @@ fi
 
 # 3c. Corrupted Composite PCR Digest
 BAD_DIGEST_QUOTE="${TMP_DIR}/bad-digest-quote.json"
-"$ATTEST_SERVER" generate-quote blade-mock-01 "$VALID_NONCE" --tamper digest --output "$BAD_DIGEST_QUOTE" --mock
+"${ATTEST_SERVER[@]}" generate-quote blade-mock-01 "$VALID_NONCE" --tamper digest --output "$BAD_DIGEST_QUOTE" --mock
 
 set +e
-baddigest_out="$("$ATTEST_SERVER" verify-quote blade-mock-01 "$BAD_DIGEST_QUOTE" "$VALID_NONCE" --mock 2>&1)"
+baddigest_out="$("${ATTEST_SERVER[@]}" verify-quote blade-mock-01 "$BAD_DIGEST_QUOTE" "$VALID_NONCE" --mock 2>&1)"
 baddigest_rc=$?
 set -e
 
@@ -221,7 +230,7 @@ log "Test 4: Negative control - mismatched nonce rejection (replay attack defens
 REPLAY_NONCE="9999999999999999999999999999999999999999999999999999999999999999"
 
 set +e
-replay_out="$("$ATTEST_SERVER" verify-quote blade-mock-01 "$VALID_QUOTE" "$REPLAY_NONCE" --mock 2>&1)"
+replay_out="$("${ATTEST_SERVER[@]}" verify-quote blade-mock-01 "$VALID_QUOTE" "$REPLAY_NONCE" --mock 2>&1)"
 replay_rc=$?
 set -e
 
@@ -237,7 +246,7 @@ fi
 log "Test 5: Negative control - un-enrolled blade rejection"
 
 set +e
-unenrolled_out="$("$ATTEST_SERVER" verify-quote un-enrolled-blade-999 "$VALID_QUOTE" "$VALID_NONCE" --mock 2>&1)"
+unenrolled_out="$("${ATTEST_SERVER[@]}" verify-quote un-enrolled-blade-999 "$VALID_QUOTE" "$VALID_NONCE" --mock 2>&1)"
 unenrolled_rc=$?
 set -e
 
@@ -321,7 +330,7 @@ log "Test 7: Mock end-to-end attestation workflow (--mock daemon serve)"
 DAEMON_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("", 0)); print(s.getsockname()[1]); s.close()')"
 diag "Selected ephemeral port for test daemon: $DAEMON_PORT"
 
-"$ATTEST_SERVER" serve --port "$DAEMON_PORT" --mock > "${TMP_DIR}/daemon.log" 2>&1 &
+"${ATTEST_SERVER[@]}" serve --port "$DAEMON_PORT" --mock > "${TMP_DIR}/daemon.log" 2>&1 &
 DAEMON_PID=$!
 diag "Started mios-attest-server serve in background (PID $DAEMON_PID)"
 
@@ -355,7 +364,7 @@ fi
 
 # 7b. Generate quote matching issued challenge
 LIVE_QUOTE_FILE="${TMP_DIR}/live-quote.json"
-"$ATTEST_SERVER" generate-quote blade-mock-01 "$live_nonce" --output "$LIVE_QUOTE_FILE" --mock
+"${ATTEST_SERVER[@]}" generate-quote blade-mock-01 "$live_nonce" --output "$LIVE_QUOTE_FILE" --mock
 
 # 7c. Submit quote to daemon for appraisal
 live_quote_json="$(cat "$LIVE_QUOTE_FILE")"
@@ -382,7 +391,7 @@ fi
 
 # 7d. Submit tampered quote to daemon and assert 403 Forbidden
 BAD_LIVE_QUOTE="${TMP_DIR}/bad-live-quote.json"
-"$ATTEST_SERVER" generate-quote blade-mock-01 "$live_nonce" --tamper signature --output "$BAD_LIVE_QUOTE" --mock
+"${ATTEST_SERVER[@]}" generate-quote blade-mock-01 "$live_nonce" --tamper signature --output "$BAD_LIVE_QUOTE" --mock
 bad_quote_json="$(cat "$BAD_LIVE_QUOTE")"
 bad_payload="$(python3 -c "
 import json

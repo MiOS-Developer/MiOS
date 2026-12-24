@@ -17,12 +17,15 @@ use axum::{
         FromRequestParts, Path as UrlPath, Request, State,
     },
     http::{
-        header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE},
+        header::{
+            ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SEC_WEBSOCKET_PROTOCOL,
+            SET_COOKIE,
+        },
         request::Parts,
         StatusCode,
     },
     response::{IntoResponse, Response},
-    routing::{get, on, post, MethodFilter},
+    routing::{any, get, on, post, MethodFilter},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -1217,7 +1220,8 @@ async fn terminal_socket_route(
     let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut request, &app).await else {
         return answer(StatusCode::NOT_FOUND, json!({"detail": "Not Found"}));
     };
-    let port = port.trim().parse::<u16>().ok();
+    let port = whole_number(&port, "path", "port").ok();
+    let port = port.and_then(|port| u16::try_from(port).ok());
     let port = port.filter(|port| terminal(&app, i64::from(*port)).is_some());
     // Python closes the socket before it accepts it, which a browser sees as a 403.
     let Some(port) = port.filter(|_| websocket_authed(&app, &request)) else {
@@ -1230,8 +1234,7 @@ async fn terminal_socket_route(
         Some(_) => portal_term::identity(&app, &request),
         None => None,
     };
-    upgrade
-        .protocols(["tty"])
+    let mut response = upgrade
         .max_message_size(WS_MAX_BYTES)
         .max_frame_size(WS_MAX_BYTES)
         .on_upgrade(move |mut browser| {
@@ -1258,7 +1261,13 @@ async fn terminal_socket_route(
                     }
                 }
             })
-        })
+        });
+    // The Portal speaks nothing else here, and says so whatever the browser offered.
+    let protocol = HeaderValue::from_static("tty");
+    response
+        .headers_mut()
+        .insert(SEC_WEBSOCKET_PROTOCOL, protocol);
+    response
 }
 
 /// GET /portal/search
@@ -1397,7 +1406,7 @@ pub fn router() -> Router<Arc<App>> {
             get(|| async { html(portal_assets::IOSTEST_HTML.to_owned(), NO_STORE) }),
         )
         .route("/portal/terminal/{port}", get(terminal_page))
-        .route("/portal/term/{port}", get(terminal_socket_route))
+        .route("/portal/term/{port}", any(terminal_socket_route))
         .route("/portal/search", get(search))
         .route("/portal/proxy/{port}", get(proxy_root))
         .route(

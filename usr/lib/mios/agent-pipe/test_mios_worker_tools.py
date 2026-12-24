@@ -248,11 +248,10 @@ import unittest
 
 class TestMiosListDir(unittest.TestCase):
     def setUp(self):
-        self.script_path = os.path.abspath(os.path.join(
-            os.path.dirname(__file__), "../../../libexec/mios/mios-text-edit"
+        # mios-text-edit is compiled into miosd, so a checkout has no program at its path.
+        self.runner = os.path.abspath(os.path.join(
+            os.path.dirname(__file__), "../../../../tools/lib/miosd.sh"
         ))
-        if not os.path.exists(self.script_path):
-            self.script_path = "/usr/libexec/mios/mios-text-edit"
 
     def test_depth_1_listing(self):
         """Verify that mios-text-edit view with --depth 1 lists only immediate children."""
@@ -268,8 +267,11 @@ class TestMiosListDir(unittest.TestCase):
             with open(file2, "w") as f:
                 f.write("world")
 
-            cmd = [sys.executable, self.script_path, "view", tmpdir, "--depth", "1"]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            cmd = ["bash", self.runner, "mios-text-edit", "view", tmpdir, "--depth", "1"]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode == 127:
+                self.skipTest(res.stderr.strip())
+            self.assertEqual(res.returncode, 0, res.stderr)
 
             data = json.loads(res.stdout.strip())
             self.assertTrue(data.get("ok"))

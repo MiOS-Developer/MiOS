@@ -16,16 +16,8 @@ SCAN = ("usr/libexec/mios", "usr/lib/mios", "automation", "tools")
 SKIP_DIRS = {"__pycache__", "target", "node_modules"}
 
 PY_COPIES = {            # helper name -> the scripts that used to define their own
-    "_kb_embed": ["usr/libexec/mios/mios-knowledge-search"],
-    "_pg_rows": ["usr/libexec/mios/mios-skills", "usr/libexec/mios/mios-viking"],
-    "_admin_user_id": ["usr/libexec/mios/mios-knowledge-add",
-                       "usr/libexec/mios/mios-owui-install-computer-use",
-                       "usr/libexec/mios/mios-owui-apply-knowledge"],
-    "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-delegate", "usr/libexec/mios/mios-handoff",
-                               "usr/libexec/mios/mios-a2a-test"],
+    "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-test"],
     "load_cfg": ["usr/libexec/mios/mios-finetune", "usr/libexec/mios/mios-finetune-dataset"],
-    "get_pg_config": ["usr/libexec/mios/seed-db-config.py",
-                      "usr/libexec/mios/materialize-config-toml.py"],
     "su_port_keys": ["tools/check-runtime.py"],
     "pb_port_keys": ["tools/check-ssot.py"],
 }
@@ -45,9 +37,7 @@ IMPORT_MARK = {"usr/libexec/mios/mios-flatpak": "envelope.sh", "usr/libexec/mios
                "usr/libexec/mios/mios-flatpak-init": "mios-toml-get",
                "automation/77-composefs-verity.sh": "mios-toml-scalar.sh",
                "automation/lib/ws7-uki-fapolicyd-build.sh": "mios-toml-scalar.sh",
-               "tools/check-runtime.py": "mios_port_keys", "tools/check-ssot.py": "mios_port_keys",
-               "usr/libexec/mios/seed-db-config.py": "mios_db_login",
-               "usr/libexec/mios/materialize-config-toml.py": "mios_db_login"}
+               "tools/check-runtime.py": "mios_port_keys", "tools/check-ssot.py": "mios_port_keys"}
 
 
 def read(rel, root=ROOT):
@@ -112,7 +102,7 @@ def audit(root=ROOT):
             bad.append(f"{rel}: does not use {mark}")
     for name, holders in PY_COPIES.items():
         for rel in holders:
-            if name in ("get_pg_config", "su_port_keys", "pb_port_keys"):
+            if name in ("su_port_keys", "pb_port_keys"):
                 continue
             if "mios_agent_helpers" not in read(rel, root):
                 bad.append(f"{rel}: does not import mios_agent_helpers")
@@ -180,11 +170,11 @@ class SharedHelpersTest(unittest.TestCase):
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copy(os.path.join(ROOT, rel), dst)
             self.assertEqual(audit(d), [])
-            plant = os.path.join(d, "usr/libexec/mios/seed-db-config.py")
+            plant = os.path.join(d, "usr/libexec/mios/mios-finetune")
             with open(plant, "a") as f:
-                f.write("\ndef get_pg_config():\n    return {}\n")
-            self.assertTrue(any("seed-db-config.py" in p and "get_pg_config" in p for p in audit(d)))
-            shutil.copy(os.path.join(ROOT, "usr/libexec/mios/seed-db-config.py"), plant)
+                f.write("\ndef load_cfg():\n    return {}\n")
+            self.assertTrue(any("mios-finetune:" in p and "load_cfg" in p for p in audit(d)))
+            shutil.copy(os.path.join(ROOT, "usr/libexec/mios/mios-finetune"), plant)
             plant = os.path.join(d, "usr/libexec/mios/mios-flatpak-init")
             with open(plant, "a") as f:
                 f.write("\n_toml_get() { echo x; }\n")

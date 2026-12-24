@@ -113,6 +113,29 @@ class SsotAndSource(unittest.TestCase):
         self.assertIn(self.sg["channel"], ("newest", "stable"))
         self.assertIsInstance(self.sg["enabled"], bool)
 
+    def test_overlay_budget_has_valid_profile_and_scoped_dxvk_launch(self) -> None:
+        self.assertEqual(self.sg["wine"]["max_fps"], 30)
+        self.assertEqual(self.sg["profile"]["FrameSkip"], "2")
+        self.assertGreaterEqual(self.sg["wine"]["max_fps"], 15)
+        self.assertLessEqual(self.sg["wine"]["max_fps"], 60)
+        wine = read(os.path.join(ROOT, "src/mios-rs/miosd/src/shaderglass/wine.rs"))
+        launch = wine[wine.index("fn env("):wine.index("pub fn dxvk_filter(")]
+        self.assertIn("if cfg.wine.d3d == D3d::Dxvk", launch)
+        self.assertIn('"DXVK_CONFIG".to_owned()', launch)
+        self.assertIn('format!("dxgi.maxFrameRate = {}", cfg.wine.max_fps)', launch)
+        self.assertIn('"DXVK_FRAME_RATE".to_owned()', launch)
+        sanitize = wine[wine.index("fn sanitize_runtime("):wine.index("pub fn command(")]
+        self.assertIn('"DXVK_CONFIG"', sanitize)
+        self.assertIn('"DXVK_FRAME_RATE"', sanitize)
+        self.assertIn("cmd.env_remove(key)", sanitize)
+        sg = read(os.path.join(ROOT, "src/mios-rs/miosd/src/shaderglass.rs"))
+        self.assertIn("w.mapped && !w.hidden && w.rect.w > 0.0 && w.rect.h > 0.0", sg)
+        # A stale/hidden target must not create a new capture request or initialize Wine.
+        attach = sg[sg.index("fn attach(cfg:"):sg.index("fn pane_or_target(")]
+        self.assertLess(attach.index("can_begin_capture"), attach.index("ensure_portal_backend"))
+        queued = sg[sg.index("    fn launch(\n"):sg.index("        let class = self", sg.index("    fn launch(\n"))]
+        self.assertLess(queued.index("can_begin_capture"), queued.index("ensure_portal_backend"))
+
     def test_window_patterns_are_anchored_and_scoped(self) -> None:
         w = self.sg["window"]
         for k in ("class", "title", "tools_title"):

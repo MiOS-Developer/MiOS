@@ -107,11 +107,11 @@ class TestTier4Scenarios(E2ETestCase):
         setup_script = "/usr/libexec/mios/vfio/setup-looking-glass.py"
         self.assert_true(os.path.exists(setup_script), f"Missing {setup_script}")
 
-        with open(setup_script, "r", encoding="utf-8") as f:
-            content = f.read()
-
         # Must configure looking glass IVSHMEM
-        self.assert_in("looking-glass", content)
+        tool = [os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "setup-looking-glass.py"]
+        code, xml, stderr = self.run_cmd(tool + ["--generate"])
+        self.assert_equal(code, 0, stderr)  # without miosd: the build command
+        self.assert_in('<shmem name="looking-glass">', xml)
 
     def test_t4_scen_06_complete_cicd_gate_compliance_audit(self):
         """T4-SCEN-06: Operator runs full compliance check under 8GB memory cap."""
