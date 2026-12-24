@@ -5338,8 +5338,9 @@ end
             plugin.insert("mios_wobbly".into(), Value::Table(cfg));
             let mut table = toml::map::Map::new();
             table.insert("plugin".into(), Value::Table(plugin));
+            // hl.plugin.mios_lamp is the only Lua namespace mios-wobbly.so registers.
             out += &format!(
-                "mios_section(\"mios-wobbly\", function()\nhl.plugin.load({})\npcall(hl.config, {})\nhl.window_rule({{[\"name\"] = \"mios-wobbly\", [\"match\"] = {{[\"class\"] = \".*\"}}, [\"tag\"] = \"+{tag}\"}})\n",
+                "mios_section(\"mios-wobbly\", function()\nhl.plugin.load({})\nif hl.plugin.mios_lamp then\n pcall(hl.config, {})\nelse\n mios_plugin_missing(\"mios-wobbly\")\nend\nhl.window_rule({{[\"name\"] = \"mios-wobbly\", [\"match\"] = {{[\"class\"] = \".*\"}}, [\"tag\"] = \"+{tag}\"}})\n",
                 string(wob, "path")?,
                 lua(&Value::Table(table))?
             );
@@ -7330,10 +7331,12 @@ report("again")
                 "mios_pacing".into(),
                 Value::Table(pacing_config(p, &policy.pacing_plugin)?),
             );
+            let name = lua(&Value::String(policy.pacing_plugin.clone()))?;
             out += &format!(
-                "mios_section({}, function()\nhl.plugin.load({})\nhl.config({{[\"plugin\"] = {}}})\nhl.config({{[\"plugin\"] = {{[\"mios_pacing\"] = {{[\"max_fps\"] = mios_rate.cap_hz, [\"exclude_prefixes\"] = {}, [\"wallpaper_fps\"] = (mios_rate.wallpaper_paced and mios_rate.wallpaper_fps or 0)}}}}}})\nend)\n",
-                lua(&Value::String(policy.pacing_plugin.clone()))?,
+                "mios_section({}, function()\nhl.plugin.load({})\nif not hl.plugin.mios_pacing then mios_plugin_missing({}) return end\nhl.config({{[\"plugin\"] = {}}})\nhl.config({{[\"plugin\"] = {{[\"mios_pacing\"] = {{[\"max_fps\"] = mios_rate.cap_hz, [\"exclude_prefixes\"] = {}, [\"wallpaper_fps\"] = (mios_rate.wallpaper_paced and mios_rate.wallpaper_fps or 0)}}}}}})\nend)\n",
+                name,
                 lua(&Value::String(path.into()))?,
+                name,
                 lua(&Value::Table(statics))?,
                 lua(&Value::String(policy.exclude_prefixes.join(",")))?,
             );
@@ -9155,6 +9158,107 @@ for _, c in ipairs(execs) do print("exec " .. c) end
             assert!(!out.contains("minimal session"), "{out}");
         }
 
+        /// Runs `chunk` under a stub `hl` whose plugin table holds only `loaded`, and whose hl.config raises, as
+        /// the compositor does, for the options of a plugin outside it. Returns settings, errors and the log.
+        fn plugin_settings(chunk: &str, loaded: &str) -> String {
+            const STUB: &str = r#"
+local function auto()
+ return setmetatable({}, { __index = function(t, k) local v = auto() rawset(t, k, v) return v end, __call = function() return auto() end })
+end
+MIOS_SESSION = {}
+hl = auto()
+hl.plugin = { load = function() end }
+for name in os.getenv("LOADED"):gmatch("%S+") do hl.plugin[name] = {} end
+hl.get_monitors = function() return {} end
+local owner = { mios_wobbly = "mios_lamp" }
+hl.config = function(t)
+ for name in pairs(t.plugin or {}) do
+  if name == "mios_pacing" or name == "mios_wobbly" then
+   if not rawget(hl.plugin, owner[name] or name) then print("config error " .. name) error("unknown config key plugin:" .. name) end
+   print("set " .. name)
+  end
+ end
+end
+hl.window_rule = function(r) if r.name == "mios-wobbly" then print("rule " .. r.name) end return auto() end
+dofile(os.getenv("CHUNK"))
+for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
+"#;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("chunk.lua");
+            fs::write(&path, chunk).unwrap();
+            let (ok, out) = run_lua(
+                STUB,
+                &[
+                    ("CHUNK", path.to_str().unwrap()),
+                    ("LOADED", loaded),
+                    ("XDG_RUNTIME_DIR", dir.path().to_str().unwrap()),
+                ],
+            );
+            assert!(ok, "projection raised under the stub: {out}");
+            out
+        }
+
+        #[test]
+        fn missing_pacing_or_wobbly_plugin_is_reported_and_its_settings_skipped() {
+            let chunk = project(&real_ssot()).unwrap();
+            let missing = |name: &str| format!("enabled {name} feature unavailable");
+            let on = plugin_settings(&chunk, "mios_pacing mios_lamp");
+            assert_eq!(on.matches("set mios_pacing").count(), 2, "{on}");
+            assert_eq!(on.matches("set mios_wobbly").count(), 1, "{on}");
+            assert!(!on.contains(&missing("mios-pacing")) && !on.contains(&missing("mios-wobbly")));
+            // Each plugin is gated on its own: the other one keeps its settings.
+            for (loaded, gone, key, kept) in [
+                ("mios_lamp", "mios-pacing", "mios_pacing", "mios_wobbly"),
+                ("mios_pacing", "mios-wobbly", "mios_wobbly", "mios_pacing"),
+            ] {
+                let off = plugin_settings(&chunk, loaded);
+                assert_eq!(off.matches(&missing(gone)).count(), 1, "{off}");
+                assert!(!off.contains(&format!("set {key}")), "{off}");
+                assert!(off.contains(&format!("set {kept}")), "{off}");
+                assert!(
+                    !off.contains("config error") && !off.contains("section failed"),
+                    "{off}"
+                );
+                assert!(off.contains("rule mios-wobbly"), "{off}");
+            }
+            // Negative control: without the guards the same stub reports both config errors.
+            let unguarded = chunk
+                .replace("if not hl.plugin.mios_pacing then", "if false then")
+                .replacen(
+                    "if hl.plugin.mios_lamp then\n pcall",
+                    "if true then\n pcall",
+                    1,
+                );
+            let bad = plugin_settings(&unguarded, "");
+            for key in ["mios_pacing", "mios_wobbly"] {
+                assert!(bad.contains(&format!("config error {key}")), "{bad}");
+            }
+            assert!(bad.contains("mios-pacing section failed"), "{bad}");
+        }
+
+        #[test]
+        fn plugin_gates_name_a_namespace_the_plugin_registers() {
+            // A gate on a namespace the plugin never registers would switch its settings off for good.
+            let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../usr/share/mios/hyprland/plugins");
+            let chunk = project(&real_ssot()).unwrap();
+            for (section, source) in [
+                ("mios-pacing", "mios-pacing/main.cpp"),
+                ("mios-wobbly", "mios-wobbly/lamp.cpp"),
+            ] {
+                let body = chunk
+                    .split_once(&format!("mios_section(\"{section}\""))
+                    .unwrap()
+                    .1;
+                let gate = body.split_once("hl.plugin.load(").unwrap().1;
+                let gate = gate.split_once("hl.plugin.").unwrap().1;
+                let ns = gate.split_once(' ').unwrap().0;
+                let cpp = fs::read_to_string(plugins.join(source)).unwrap();
+                assert!(cpp.contains("HyprlandAPI::addLuaFunction("));
+                assert!(cpp.contains(&format!(", \"{ns}\", \"")), "{section}: {ns}");
+            }
+        }
+
         /// Runs a full projection under a stub `hl` that records every window rule (sorted key=value list, nested
         /// tables in braces) and every exec bind (key + command), plus any mios_section error.
         fn record_rules(data: &Value) -> String {
@@ -9352,7 +9456,10 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
             );
             // every start passes over the config once without plugins: nothing to announce on screen
             for name in ["hyprbars", "windowshade"] {
-                assert!(!out.contains(&format!("Hyprland {name} section failed")), "{out}");
+                assert!(
+                    !out.contains(&format!("Hyprland {name} section failed")),
+                    "{out}"
+                );
             }
             assert!(!out.contains("unknown window-rule field"), "{out}");
             assert!(
