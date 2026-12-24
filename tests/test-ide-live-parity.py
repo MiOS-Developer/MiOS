@@ -120,7 +120,8 @@ eval(src.slice(start, end));
 process.stdout.write(JSON.stringify(catalogHeads()));
 """
         parsed = json.loads(subprocess.check_output(
-            ["node", "-e", script, str(EXT)], text=True))
+            ["node", "-e", script, str(EXT)], text=True,
+            env={**os.environ, "MIOS_TOML": str(SSOT), "MIOS_TOML_ROOT": str(ROOT)}))
         self.assertEqual(parsed, catalog)
         self.assertGreater(len(parsed), 1)
         self.assertIn("HEADS", HOME_HTML.read_text())
@@ -369,7 +370,9 @@ const src = fs.readFileSync(process.argv[1], 'utf8');
 eval(src.slice(src.indexOf('function catalogHeads'), src.indexOf('function workspaceRoot')));
 process.stdout.write(JSON.stringify(catalogHeads()));
 """
-                heads = json.loads(subprocess.check_output(["node", "-e", script, str(ext_dir / "extension.js")], text=True))
+                heads = json.loads(subprocess.check_output(
+                    ["node", "-e", script, str(ext_dir / "extension.js")], text=True,
+                    env={**os.environ, "MIOS_TOML": str(SSOT), "MIOS_TOML_ROOT": str(ROOT)}))
                 self.assertEqual(heads, catalog)
                 # This code-server instance must actually serve the installed candidate;
                 # a separate http.server would only prove local file existence.

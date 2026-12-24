@@ -11,14 +11,13 @@ with open(sys.argv[1], 'rb') as f:
     data = tomllib.load(f)
 cfg = data['agent_cli']
 print(cfg['linux_prefix'])
-print(next(t['package'] for t in cfg['tools'] if t['name']=='jules'))
 print(data['ai']['hermes_agent_repo'])
 print(data['ai']['hermes_agent_ref'])
 print(*dict.fromkeys(p for key in ('agent_cli','agent_cli_build') for p in data['packages'][key]['pkgs']), sep='\n')
 PY
 )
-(( ${#plan[@]} > 4 ))
-packages=(gh "${plan[@]:4}")
+(( ${#plan[@]} > 3 ))
+packages=(gh "${plan[@]:3}")
 rpm -q "${packages[@]}" >/dev/null || dnf5 -y install "${packages[@]}"
 prefix=${plan[0]}
 if [[ ! -x "$prefix/npm/bin/codex" || ! -x "$prefix/native/zcode" || ! -x "$prefix/bin/vibe" ]]; then
@@ -26,9 +25,6 @@ if [[ ! -x "$prefix/npm/bin/codex" || ! -x "$prefix/native/zcode" || ! -x "$pref
 else
     # Reconcile newly configured pinned native releases even on a reusable Core.
     /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --ensure-native-releases
-fi
-if ! command -v jules >/dev/null; then
-    npm install --global --prefix /usr/local "${plan[1]}"
 fi
 venv=/usr/lib/mios/agents/.venv
 if [[ ! -x "$venv/bin/hermes" ]]; then
@@ -40,7 +36,7 @@ if [[ ! -x "$venv/bin/hermes" ]]; then
     if [[ ! -f "$source/pyproject.toml" ]]; then
         rm -rf "$source"
         git init -q "$source"
-        git -C "$source" fetch -q --depth 1 "${plan[2]}" "${plan[3]}"
+        git -C "$source" fetch -q --depth 1 "${plan[1]}" "${plan[2]}"
         git -C "$source" checkout -q FETCH_HEAD
     fi
     "$uv" pip install --python "$venv/bin/python" -e "$source"

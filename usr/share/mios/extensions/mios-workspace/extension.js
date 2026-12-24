@@ -7,10 +7,12 @@ const run = command => commands.executeCommand(command)
 function catalogHeads() {
   const names = []
   const files = [
+    process.env.MIOS_TOML,
+    process.env.MIOS_TOML_ROOT ? path.join(process.env.MIOS_TOML_ROOT, 'usr/share/mios/mios.toml') : '',
     '/usr/share/mios/mios.toml',
     '/etc/mios/mios.toml',
     path.join(process.env.HOME || '', '.config/mios/mios.toml'),
-  ]
+  ].filter(Boolean)
   for (const file of files) {
     try {
       const text = fs.readFileSync(file, 'utf8')
@@ -30,6 +32,7 @@ function catalogHeads() {
       }
       for (const match of body.matchAll(/\{\s*name = "([a-z][a-z0-9-]*)"/g))
         names.push(match[1])
+      if (names.length) break
     } catch (_) {}
   }
   return [...new Set(names)]

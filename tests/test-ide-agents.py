@@ -126,7 +126,24 @@ class Contract(Harness):
                  if c.get("tool") == "mios-gen" and c.get("args", [None])[0] == "ide-agents"]
         self.assertEqual(calls, [["ide-agents", "check", "--root", "{root}"]])
 
-    def test_the_hook_and_the_update_verb_route_to_it(self):
+    def test_devcontainer_bootstrap_uses_canonical_package_plan(self):
+        script = os.path.join(ROOT, "usr", "libexec", "mios", "mios-dev-agents")
+        with open(script, encoding="utf-8") as f:
+            text = f.read()
+        # Execute only the pure plan reader, never the host package installers.
+        plan_reader = text.split("python3 - \"$vendor\" <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        plan = subprocess.check_output(["python3", "-c", plan_reader, SSOT], text=True).splitlines()
+        data = self.data
+        self.assertEqual(plan[:3], [data["agent_cli"]["linux_prefix"],
+                                   data["ai"]["hermes_agent_repo"], data["ai"]["hermes_agent_ref"]])
+        expected = list(dict.fromkeys(p for key in ("agent_cli", "agent_cli_build")
+                                      for p in data["packages"][key]["pkgs"]))
+        self.assertEqual(plan[3:], expected)
+        self.assertIn('packages=(gh "${plan[@]:3}")', text)
+        self.assertIn('"${plan[1]}" "${plan[2]}"', text)
+        self.assertNotIn("npm install --global --prefix /usr/local", text)
+
+
         self.assertEqual(subprocess.run(["bash", "-n", HOOK]).returncode, 0)
         self.assertTrue(os.access(HOOK, os.X_OK))
         with open(HOOK, encoding="utf-8") as f:
