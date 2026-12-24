@@ -610,7 +610,19 @@ mod tests {
         ] {
             let mut doc = doc();
             set(&mut doc, "users.computer_name", name);
-            assert_eq!(render_answer_file(&doc).is_ok(), ok, "{name:?}");
+            match render_answer_file(&doc) {
+                Ok(xml) => {
+                    let row = format!("<ComputerName>{name}</ComputerName>");
+                    assert!(
+                        ok && String::from_utf8(xml).unwrap().contains(&row),
+                        "{name:?}"
+                    );
+                }
+                Err(error) => assert!(
+                    !ok && error.0.contains("computer_name"),
+                    "{name:?}: {error:?}"
+                ),
+            }
         }
     }
 

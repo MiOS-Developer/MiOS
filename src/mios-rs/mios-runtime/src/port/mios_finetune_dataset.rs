@@ -844,6 +844,7 @@ mod tests {
             (Some(runtime.clone()), runtime.clone()),
             (Some(runtime.clone()), runtime),
             (Some(missing), std::env::temp_dir()),
+            (Some("".into()), std::env::temp_dir()),
             (None, std::env::temp_dir()),
         ] {
             let path = smoke_path("micro", asked.map(Into::into)).unwrap();
