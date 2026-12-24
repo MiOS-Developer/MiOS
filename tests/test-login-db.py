@@ -21,8 +21,8 @@ if os.geteuid() == 0:  # as in CI; PostgreSQL refuses to run as root
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="login-db-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
-PROGRAM, SERVER = (
-    ROOT / "usr/libexec/mios/db/mios-login-db.py",
+LOGIN_DB, SERVER = (
+    [str(ROOT / "tools/lib/miosd.sh"), "mios-login-db.py"],
     ROOT / "usr/share/mios/postgres/login-db.sh",
 )
 ADDRESS = {"a": "127.0.0.2", "b": "127.0.0.3"}
@@ -54,9 +54,7 @@ class Machine:
         self.prepare()
 
     def prepare(self):
-        subprocess.run(
-            [sys.executable, PROGRAM, "server", self.dir, self.dir], env=self.env, check=True
-        )
+        subprocess.run([*LOGIN_DB, "server", self.dir, self.dir], env=self.env, check=True)
 
     def start(self):
         """As its service does: prepare, run, and again 1 second after it ended."""
@@ -163,6 +161,10 @@ def main():
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/fixtures/with-postgres.sh")
         return 77
+    built = subprocess.run([*LOGIN_DB, "first-account"], input="", capture_output=True, text=True)
+    if built.returncode == 127:
+        print(f"NOT RUN: {built.stderr.strip()}")
+        return 77
     import mios_toml
 
     port = str(mios_toml.derive_ports(mios_toml.base_view())["ports"]["login_db"])
@@ -171,7 +173,7 @@ def main():
         shutil.copy(one.dir / "crt", other.dir / "known" / f"{one.name}.crt")
     check("nobody else reads the key", (a.dir / "key").stat().st_mode & 0o777 == 0o600)
     vote = subprocess.run(
-        [sys.executable, PROGRAM, "vote", a.dir, a.dir], env=a.env, capture_output=True, text=True
+        [*LOGIN_DB, "vote", a.dir, a.dir], env=a.env, capture_output=True, text=True
     )
     check(
         "two machines stay in script mode: no Patroni, no vote",
@@ -189,7 +191,7 @@ def main():
         and not (b.dir / "server/data").exists(),
     )
     first = subprocess.run(
-        [sys.executable, PROGRAM, "first-account"],
+        [*LOGIN_DB, "first-account"],
         env=a.env,
         input="$6$salt$hash",
         capture_output=True,

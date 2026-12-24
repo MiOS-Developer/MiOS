@@ -422,25 +422,17 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn health(width: usize, styles: Option<[&str; 2]>) -> Vec<String> {
+    #[test]
+    fn tables_and_yaml_match_the_python() {
         let Some(Json::Dict(rows)) = facts("health") else {
             panic!("health facts")
         };
-        let rows = rows.iter().map(|(k, v)| [k.clone(), cell(v)]).collect();
-        table(
-            "MiOS System Health",
-            ["Property", "Value"],
-            rows,
-            width,
-            styles,
-        )
-        .lines()
-        .map(str::to_owned)
-        .collect()
-    }
-
-    #[test]
-    fn a_narrow_table_wraps_and_shortens_like_the_python() {
+        let heads = ["Property", "Value"];
+        let health = |width: usize, styles: Option<[&str; 2]>| -> Vec<String> {
+            let rows = rows.iter().map(|(k, v)| [k.clone(), cell(v)]).collect();
+            let table = table("MiOS System Health", heads, rows, width, styles);
+            table.lines().map(str::to_owned).collect()
+        };
         let expected = "      MiOS System Health      
 ┏━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┓
 ┃ Property    ┃ Value        ┃
@@ -465,15 +457,12 @@ mod tests {
         );
         assert!(!health(1, None).is_empty());
         // Both columns are cut to the line before the longer one gives way.
-        let rows = vec![["k".repeat(22), "v  ".repeat(20)]];
-        let table = table("", ["Property", "Value"], rows, 20, None);
-        assert_eq!(table.lines().nth(1), Some("┏━━━━━━━━━┳━━━━━━━━┓"));
+        let long = vec![["k".repeat(22), "v  ".repeat(20)]];
+        let long = table("", heads, long, 20, None);
+        assert_eq!(long.lines().nth(1), Some("┏━━━━━━━━━┳━━━━━━━━┓"));
         assert_eq!(wrap("ab   cd e", 4), ["ab", "cd e"]);
         assert_eq!(wrap("  ab c", 4), ["  ab", "c"]);
-    }
 
-    #[test]
-    fn yaml_matches_the_python() {
         let data = Json::parse(
             r#"{"ts":1797894459.848941,"big":1e20,"n":null,"b":true,"gpu":[],"m":{},
             "disk":[{"mount":"/","pct":"40%"},{"a":[1,[2,"x"]]}],"k":{"d":{"e":"unknown"}},
@@ -523,30 +512,33 @@ s:
     #[test]
     fn plugins_are_found_named_and_run() {
         let temp = tempfile::tempdir().unwrap();
-        let put = |name: &str, text: &str, mode: u32| {
-            let path = temp.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let [a, b] = ["a", "b"].map(|dir| temp.path().join(dir));
+        for dir in [&a, &b] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let files: [(PathBuf, &[u8], u32); 7] = [
+            (
+                a.join("mios-x"),
+                b"#!/bin/sh\n# Description: first \nexit $1\n",
+                0o755,
+            ),
+            (a.join(".hidden"), b"", 0o755),
+            (a.join("latin"), b"# AI-hint: caf\xe9 bar\n", 0o644),
+            (
+                a.join("doc.py"),
+                b"\"\"\"Doc line.\"\"\"\nimport sys\nsys.exit(4)\n",
+                0o644,
+            ),
+            (a.join("dead"), b"#!/bin/sh\nkill -9 $$\n", 0o755),
+            (a.join("broken"), b"#!/no/such/interpreter\n", 0o755),
+            (b.join("x.py"), b"# AI-hint: shadowed\n", 0o755),
+        ];
+        for (path, text, mode) in files {
             std::fs::write(&path, text).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        put(
-            "a/mios-x",
-            "#!/bin/sh\n# Description: first \nexit $1\n",
-            0o755,
-        );
-        put("a/.hidden", "", 0o755);
-        std::fs::write(temp.path().join("a/latin"), b"# AI-hint: caf\xe9 bar\n").unwrap();
-        put(
-            "a/doc.py",
-            "\"\"\"Doc line.\"\"\"\nimport sys\nsys.exit(4)\n",
-            0o644,
-        );
-        put("a/dead", "#!/bin/sh\nkill -9 $$\n", 0o755);
-        put("a/broken", "#!/no/such/interpreter\n", 0o755);
-        put("b/x.py", "# AI-hint: shadowed\n", 0o755);
-        std::os::unix::fs::symlink("/bin/true", temp.path().join("a/linked.py")).unwrap();
-        let found =
-            discover(&[temp.path().join("a"), temp.path().join("b"), "/none".into()]).unwrap();
+        }
+        std::os::unix::fs::symlink("/bin/true", a.join("linked.py")).unwrap();
+        let found = discover(&[a, b, "/none".into()]).unwrap();
         let seen: Vec<_> = found
             .iter()
             .map(|p| (p.name.as_str(), p.description.as_str()))

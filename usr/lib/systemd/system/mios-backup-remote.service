@@ -9,7 +9,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /usr/libexec/mios/storage/mios-backup-remote --source /var/lib/mios/backups --dest /var/lib/mios/remote-backups --verify --retention-count 7
+ExecStart=/usr/libexec/mios/storage/mios-backup-remote --source /var/lib/mios/backups --dest /var/lib/mios/remote-backups --verify --retention-count 7
 User=root
 StandardOutput=journal
 StandardError=journal

@@ -90,6 +90,19 @@ Nothing is cleaned, built, signed or rolled out. Once the gate passes, the
 normal build and release review still apply; rerun it if the revision or live
 evidence changes.
 
+### Checked rollout preflight
+
+After a signed artifact exists, emit a dry-run receipt for the existing
+provisioning workflow. The gate maps the host install type (bootc PS5, mutable
+overlay, WSL/devcontainer, optional node) to the matching build-generated
+manifest and refuses a stale digest, mixed component hashes, wrong architecture,
+missing signatures, stale health, an active game, or a two-voter quorum risk.
+It never applies an image, overlay, reboot or voter change:
+
+```sh
+just rollout-preflight --expect-revision <40-char-source-revision> --collect --manifest /path/to/build-manifest.json
+```
+
 ## Prerequisites
 
 - Podman (rootful, for bootc image builds)

@@ -1,5 +1,5 @@
 # AI-hint: Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's own API to carry it out.
-# AI-related: usr/libexec/mios/mios-owui-accounts, usr/libexec/mios/mios-owui-signin, usr/lib/mios/mios_access.py, usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_pipe/access/policy.py, usr/lib/mios/test_mios_owui_accounts.py
+# AI-related: usr/libexec/mios/mios-owui-accounts, usr/libexec/mios/mios-owui-signin, usr/lib/mios/mios_access.py, usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_pipe/access/policy.py
 # AI-functions: settings, email_for, role_for, people, plan, OpenWebUI, backup, write_people_map, read_people_map, read_header_name
 """Open WebUI's accounts are the MiOS accounts.
 

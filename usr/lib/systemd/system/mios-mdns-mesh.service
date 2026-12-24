@@ -10,7 +10,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/libexec/mios/net/mdns_mesh.py --discover --render-config --output /etc/wireguard/wg0.conf
+ExecStart=/usr/libexec/mios/net/mdns_mesh.py --discover --render-config --output /etc/wireguard/wg0.conf
 Restart=on-failure
 RestartSec=5s
 ProtectSystem=strict

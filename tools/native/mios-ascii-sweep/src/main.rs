@@ -253,7 +253,7 @@ fn fmt_counts(c: &BTreeMap<&str, usize>) -> String {
     c.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ")
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let mut apply = false;
     let mut paths: Option<Vec<String>> = None;
     for a in std::env::args().skip(1) {

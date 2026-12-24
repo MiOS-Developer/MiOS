@@ -542,6 +542,7 @@ pub fn restore(service: &Service, store: &Path, into: &Path) -> Result<Restored,
         reader.set_preserve_permissions(true);
         reader.set_preserve_mtime(true);
         // SAFETY: geteuid has no preconditions and cannot fail.
+        #[cfg(unix)]
         reader.set_preserve_ownerships(unsafe { libc::geteuid() } == 0);
         reader
             .unpack(&staging)

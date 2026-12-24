@@ -190,6 +190,18 @@ build_image_with_retry() {
     log "Image $target_tag verified successfully"
 }
 
+# Validate the requested sandbox inputs before mutating the export store.
+if [[ "${1:-}" == --coderun-sandbox ]]; then
+    [[ "$#" == 3 && -d "$2" && ! -L "$2" ]] || {
+        log "ERROR: sandbox bake expects a real source directory and tool shim"; exit 2;
+    }
+    for sandbox_input in "$2/Dockerfile" "$2/exec-init.c" "$3"; do
+        [[ -f "$sandbox_input" && ! -L "$sandbox_input" ]] || {
+            log "ERROR: sandbox bake inputs must be regular files, not symlinks"; exit 2;
+        }
+    done
+fi
+
 log "Building localhost/mios-base"
 build_image_with_retry "localhost/mios-base:latest" "/usr/share/mios/base" \
   --build-arg MIOS_BASE_IMAGE="$BASE" \
@@ -197,9 +209,17 @@ build_image_with_retry "localhost/mios-base:latest" "/usr/share/mios/base" \
   --build-arg "MIOS_AGENT_CLI_BUILD_PACKAGES=${MIOS_AGENT_CLI_BUILD_PACKAGES:?SSOT packages.agent_cli_build unresolved}" \
   --build-context mios=/
 
-if [[ "${1:-}" == "--base-only" ]]; then
-    exit 0
-fi
+case "${1:-}" in
+    --base-only)
+        exit 0 ;;
+    --coderun-sandbox)
+        sandbox_ctx="$(mktemp -d "$SCRATCH/tmp/coderun-context.XXXXXXXX")"
+        trap 'rm -rf -- "$sandbox_ctx"' EXIT
+        install -m 0644 -- "$2/Dockerfile" "$2/exec-init.c" "$sandbox_ctx/"
+        install -m 0644 -- "$3" "$sandbox_ctx/mios_tools.py"
+        build_image_with_retry "localhost/mios-coderun-sandbox:latest" "$sandbox_ctx" --pull=missing
+        exit 0 ;;
+esac
 
 log "Building localhost/mios-sys"
 build_image_with_retry "localhost/mios-sys" "/usr/share/mios/sys" \

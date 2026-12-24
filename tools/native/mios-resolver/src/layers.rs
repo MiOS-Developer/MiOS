@@ -5,7 +5,7 @@ use crate::merge::{deep_merge, normalize_mons_layer};
 use figment::providers::Serialized;
 use figment::value::{Dict, Map};
 use figment::{Figment, Metadata, Profile, Provider};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -216,6 +216,24 @@ pub fn merge_readable_layer_files<P: AsRef<Path>>(
 thread_local! {
     /// The files this resolve has parsed so far; `None` outside [`Reuse`].
     static PARSED: RefCell<Option<HashMap<PathBuf, toml::Value>>> = const { RefCell::new(None) };
+    static PARSE_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While this lives, a layer counts when it parses, even with a colour or port that `check_layer` refuses: one
+/// wrong value must not take a person's other settings away from a running service.
+pub(crate) struct ParseOnly(());
+
+impl ParseOnly {
+    pub(crate) fn start() -> Self {
+        PARSE_ONLY.set(true);
+        ParseOnly(())
+    }
+}
+
+impl Drop for ParseOnly {
+    fn drop(&mut self) {
+        PARSE_ONLY.set(false);
+    }
 }
 
 /// While this lives, a layer file is read and parsed once. The checks of one resolve read the same files
@@ -252,6 +270,11 @@ fn layer(path: &Path) -> Result<Option<toml::Value>, Unreadable> {
     if known.is_some() {
         return Ok(known);
     }
+    // Reading a pipe would wait for a writer for ever.
+    #[cfg(unix)]
+    if fs::metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) {
+        return Err(Unreadable::File(std::io::ErrorKind::InvalidInput.into()));
+    }
     let body = match fs::read_to_string(path) {
         Ok(body) => body,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -260,7 +283,11 @@ fn layer(path: &Path) -> Result<Option<toml::Value>, Unreadable> {
     // A CRLF/BOM checkout must resolve exactly like an LF one.
     let body = mios_ssot_walk::normalize_text(&body).into_owned();
     let name = path.display().to_string();
-    let checked = crate::diagnose::check_layer(&name, &body);
+    let checked = if PARSE_ONLY.get() {
+        crate::diagnose::parse_layer(&name, &body)
+    } else {
+        crate::diagnose::check_layer(&name, &body)
+    };
     let mut layer = toml::Value::Table(checked.map_err(|e| Unreadable::Layer(e.into()))?);
     normalize_mons_layer(&mut layer);
     PARSED.with_borrow_mut(|parsed| {
@@ -395,6 +422,16 @@ mod tests {
             normalize_path_str("C:\\MiOS\\usr\\share"),
             "C:/MiOS/usr/share"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_is_refused_instead_of_waited_for() {
+        let dir = tempdir().unwrap();
+        let pipe = dir.path().join("mios.toml");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(merge_layers(&[pipe], true).is_err());
     }
 
     static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());

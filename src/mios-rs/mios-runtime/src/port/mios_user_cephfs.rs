@@ -1095,14 +1095,8 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn call(state: &Path, line: &str) -> i32 {
-        let mut args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-        args.extend(["--mock".into(), format!("--state-dir={}", state.display())]);
-        main(&args)
-    }
-
     #[test]
-    fn sizes_and_hashed_uids_match_the_python() {
+    fn sizes_and_accounts_match_the_python() {
         for (size, bytes) in [
             ("1.5TiB", 1_649_267_441_664),
             ("50GB", 50_000_000_000),
@@ -1116,27 +1110,59 @@ mod tests {
         ] {
             assert_eq!(quota_bytes(size).unwrap(), bytes, "{size}");
         }
-        assert_eq!(hashed_uid("bob").unwrap(), 41861);
-        assert_eq!(hashed_uid("zero").unwrap(), 4292);
+        for (name, uid) in [("bob", 41861), ("zero", 4292)] {
+            assert_eq!(hashed_uid(name).unwrap(), uid, "{name}");
+        }
+        assert!(identity("4294968296", None, None).is_err());
+        for number in ["+0", "-0"] {
+            let account = identity(number, None, None).unwrap();
+            assert_eq!(account.0, number, "never the account getent reads it as");
+        }
     }
 
     #[test]
-    fn a_user_is_provisioned_snapshotted_replicated_and_deleted() {
+    fn a_user_is_refused_provisioned_verified_replicated_and_deleted() {
         let state = tempfile::tempdir().unwrap();
         let dir = state.path();
-        assert_eq!(call(dir, "provision tenant-a --uid 1001 --quota 50GiB"), 0);
+        let call = |line: &str, code| {
+            let mut args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            args.extend(["--mock".into(), format!("--state-dir={}", dir.display())]);
+            assert_eq!(main(&args), code, "{line}");
+        };
+        for (line, code) in [
+            ("provision root", 1),
+            ("provision tenant-a --uid 999", 1),
+            ("provision Daemon --uid 1500", 1),
+            ("provision tenant-a --uid x", 2),
+            ("provision tenant-a --uid 4294968296", 2),
+            ("--dry-run provision tenant-a --uid 1001", 0),
+        ] {
+            call(line, code);
+            for written in ["keys", "subvolumes"] {
+                let count = fs::read_dir(dir.join(written)).unwrap().count();
+                assert_eq!(count, 0, "{line} wrote {written}");
+            }
+        }
+
+        call("provision tenant-a --uid 1001 --quota 50GiB", 0);
         let key = dir.join("keys/tenant-a.key");
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&key), mode(&dir.join("keys"))), (0o600, 0o700));
         let first = fs::read(&key).unwrap();
-        assert_eq!(call(dir, "provision tenant-a --uid 1001"), 0);
+        call("provision tenant-a --uid 1001", 0);
         assert_eq!(fs::read(&key).unwrap(), first, "a good key is kept");
+        call("verify-key tenant-a", 0);
+        let mut data = read_json(&key).unwrap();
+        put(&mut data, "key_hex", text("00"));
+        save(&key, &data).unwrap();
+        call("verify-key tenant-a", 1);
+        fs::write(&key, "{}").unwrap();
+        call("verify-key tenant-a", 2);
+        call("provision tenant-a --uid 1001", 0);
+        call("verify-key tenant-a", 0);
 
-        assert_eq!(call(dir, "snapshot tenant-a --name one"), 0);
-        assert_eq!(
-            call(dir, "replicate tenant-a --snapshot two --target p9"),
-            0
-        );
+        call("snapshot tenant-a --name one", 0);
+        call("replicate tenant-a --snapshot two --target p9", 0);
         let meta = read_json(&dir.join("subvolumes/tenant-a.json")).unwrap();
         assert_eq!(rows(&meta, "snapshots"), [text("one"), text("two")]);
         let rep = &rows(&meta, "replications")[0];
@@ -1148,43 +1174,55 @@ mod tests {
         let two = read_json(&dir.join("snapshots/tenant-a/two.json")).unwrap();
         assert_eq!(two.get("parent_snapshot"), Some(&text("one")));
 
-        assert_eq!(call(dir, "delete tenant-a"), 0);
-        assert_eq!(call(dir, "delete tenant-a"), 1);
+        call("delete tenant-a", 0);
+        call("delete tenant-a", 1);
     }
 
     #[test]
-    fn refusals_write_nothing() {
+    fn from_test_user_cephfs_sh() {
         let state = tempfile::tempdir().unwrap();
         let dir = state.path();
-        assert_eq!(call(dir, "provision root"), 1);
-        assert_eq!(call(dir, "provision tenant-a --uid 999"), 1);
-        assert_eq!(call(dir, "provision Daemon --uid 1500"), 1);
-        assert!(identity("4294968296", None, None).is_err());
-        for number in ["+0", "-0"] {
-            let account = identity(number, None, None).unwrap();
-            assert_eq!(account.0, number, "never the account getent reads it as");
+        for (line, code) in [
+            ("--help", 0),
+            ("status", 0),
+            ("provision alice --uid 1001 --quota 50GiB", 0),
+            ("provision root", 1),
+            ("provision daemon_user --uid 999", 1),
+            ("verify-key alice", 0),
+            ("verify-key daemon_user", 1),
+            ("snapshot alice --name snap-alice-test-1", 0),
+            ("replicate alice", 0),
+            ("list --json", 0),
+            ("status --json", 0),
+        ] {
+            assert_eq!(call(dir, line), code, "{line}");
         }
-        assert_eq!(call(dir, "provision tenant-a --uid x"), 2);
-        assert_eq!(call(dir, "provision tenant-a --uid 4294968296"), 2);
-        assert_eq!(call(dir, "--dry-run provision tenant-a --uid 1001"), 0);
-        assert_eq!(fs::read_dir(dir.join("keys")).unwrap().count(), 0);
-        assert_eq!(fs::read_dir(dir.join("subvolumes")).unwrap().count(), 0);
+        for (user, uid) in [("root", None), ("daemon_user", Some(999))] {
+            let error = identity(user, uid, None).unwrap_err().to_string();
+            assert!(error.contains("Tenant isolation violation"), "{error}");
+        }
+        let options = Options::from([
+            ("--mock", String::new()),
+            ("--state-dir", dir.display().to_string()),
+        ]);
+        let manager = Manager::new(&options).unwrap();
+        let [alice] = &manager.list(None)[..] else {
+            panic!("only alice is provisioned")
+        };
+        assert_eq!(alice.get("user"), Some(&text("alice")));
+        assert_eq!(rows(alice, "snapshots"), [text("snap-alice-test-1")]);
+        let sent = rows(alice, "replications");
+        let targets: Vec<_> = sent.iter().map(|rep| field(rep, "target")).collect();
+        assert_eq!(targets, manager.peers());
+        assert!(!sent.is_empty());
+        assert!(sent
+            .iter()
+            .all(|rep| field(rep, "snapshot") == "snap-alice-test-1"));
     }
 
-    #[test]
-    fn a_tampered_key_fails_verification_and_is_replaced() {
-        let state = tempfile::tempdir().unwrap();
-        let dir = state.path();
-        assert_eq!(call(dir, "provision tenant-a --uid 1001"), 0);
-        assert_eq!(call(dir, "verify-key tenant-a"), 0);
-        let key = dir.join("keys/tenant-a.key");
-        let mut data = read_json(&key).unwrap();
-        put(&mut data, "key_hex", text("00"));
-        save(&key, &data).unwrap();
-        assert_eq!(call(dir, "verify-key tenant-a"), 1);
-        fs::write(&key, "{}").unwrap();
-        assert_eq!(call(dir, "verify-key tenant-a"), 2);
-        assert_eq!(call(dir, "provision tenant-a --uid 1001"), 0);
-        assert_eq!(call(dir, "verify-key tenant-a"), 0);
+    fn call(state: &Path, line: &str) -> i32 {
+        let mut args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        args.extend(["--mock".into(), format!("--state-dir={}", state.display())]);
+        main(&args)
     }
 }

@@ -22,7 +22,7 @@ fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| is_exec(&d.join(name)))).unwrap_or(false)
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env: HashMap<String, String> = std::env::vars().collect();
     let mcp_dir = env.get("MIOS_MCP_DIR").map(String::as_str).unwrap_or("/srv/ai/mcp").to_string();

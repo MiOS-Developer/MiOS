@@ -98,19 +98,24 @@ fn value_span(body: &str, section: &str, key: &str) -> Option<std::ops::Range<us
     None
 }
 
+/// One layer's text as a table, whatever its values are.
+pub fn parse_layer(name: &str, body: &str) -> Result<toml::Table, Box<ConfigDiagnostic>> {
+    body.parse().map_err(|error: toml::de::Error| {
+        Box::new(ConfigDiagnostic::Parse {
+            file: name.to_string(),
+            message: error.message().to_string(),
+            src: NamedSource::new(name, body.to_string()),
+            span: span_of(error.span().unwrap_or(0..0)),
+        })
+    })
+}
+
 /// Check `body` (the text of `name`): TOML syntax, then every scalar under
 /// `[colors]` and `[ports]`. Arrays and sub-tables under `[ports]` (category
 /// schemas, lists) and `stack_id` are structural and not port numbers.
 pub fn check_layer(name: &str, body: &str) -> Result<toml::Table, Box<ConfigDiagnostic>> {
     let source = || NamedSource::new(name, body.to_string());
-    let table: toml::Table = body.parse().map_err(|error: toml::de::Error| {
-        Box::new(ConfigDiagnostic::Parse {
-            file: name.to_string(),
-            message: error.message().to_string(),
-            src: source(),
-            span: span_of(error.span().unwrap_or(0..0)),
-        })
-    })?;
+    let table = parse_layer(name, body)?;
     let section = |name: &str| table.get(name).and_then(toml::Value::as_table);
     for (key, value) in section("colors").into_iter().flatten() {
         if !matches!(value, toml::Value::String(s) if is_hex_colour(s)) {

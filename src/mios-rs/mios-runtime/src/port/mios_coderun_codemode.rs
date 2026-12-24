@@ -42,15 +42,26 @@ fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    execute(options).unwrap_or_else(|(reason, code)| {
-        let reply = Json::Dict(vec![
-            ("ok".into(), Json::Bool(false)),
-            ("error".into(), Json::Str(reason)),
-            ("sandboxed".into(), Json::Bool(true)),
-        ]);
-        println!("{}", reply.dumps(false, true));
+    let done = support::config()
+        .map_err(|e| (format!("mios.toml unreadable -- refusing to run: {e}"), 126))
+        .and_then(|config| {
+            let env = |name: &str| env::var(name).ok();
+            execute(options, &config, env, env::home_dir().as_deref())
+        });
+    done.unwrap_or_else(|(reason, code)| {
+        println!("{}", refusal(reason));
         code
     })
+}
+
+/// The reply on stdout when no code ran.
+fn refusal(reason: String) -> String {
+    let reply = Json::Dict(vec![
+        ("ok".into(), Json::Bool(false)),
+        ("error".into(), Json::Str(reason)),
+        ("sandboxed".into(), Json::Bool(true)),
+    ]);
+    reply.dumps(false, true)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -127,18 +138,21 @@ impl Options {
     }
 }
 
-fn execute(options: Options) -> Result<i32, Refused> {
-    let config = support::config()
-        .map_err(|e| (format!("mios.toml unreadable -- refusing to run: {e}"), 126))?;
-    let podman = env::var("MIOS_PODMAN_BIN").unwrap_or_else(|_| "podman".into());
+fn execute(
+    options: Options,
+    config: &toml::Value,
+    env: impl Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Result<i32, Refused> {
+    let podman = env("MIOS_PODMAN_BIN").unwrap_or_else(|| "podman".into());
     let podman_found = on_path(&podman);
-    let required = support::at(&config, "migration.codemode_require_sandbox")
+    let required = support::at(config, "migration.codemode_require_sandbox")
         .is_none_or(|v| !["false", "0", "no", "off"].contains(&&*plain(v).trim().to_lowercase()));
     if required && !podman_found {
         let why = "sandbox unavailable; refusing to run model code";
         return Err((format!("{podman} not on PATH -- {why}"), 126));
     }
-    let setting = |key: &str| support::at(&config, &format!("code_mode.{key}"));
+    let setting = |key: &str| support::at(config, &format!("code_mode.{key}"));
     if !setting("enable").is_some_and(truthy) {
         let why = "code_mode disabled ([code_mode].enable not set)";
         return Err((why.into(), 0));
@@ -166,25 +180,25 @@ fn execute(options: Options) -> Result<i32, Refused> {
 
     let conversation = Some(options.session)
         .filter(|s| !s.is_empty())
-        .or_else(|| env::var("MIOS_CONVERSATION_ID").ok())
+        .or_else(|| env("MIOS_CONVERSATION_ID"))
         .unwrap_or_default();
     let sid = session_id(&conversation);
     // The only container a snippet can reach: the name is always this prefix and a digest.
     let container = format!("mios-coderun-sandbox-{sid}");
 
     let set = |value: Option<String>| value.filter(|v| !v.is_empty());
-    let root = set(env::var("MIOS_CODEMODE_WORKSPACE_ROOT").ok())
-        .or_else(|| set(env::var("MIOS_CODERUN_WORKSPACE_ROOT").ok()))
+    let root = set(env("MIOS_CODEMODE_WORKSPACE_ROOT"))
+        .or_else(|| set(env("MIOS_CODERUN_WORKSPACE_ROOT")))
         .or_else(|| set(setting("workspace_root").map(plain)))
-        .or_else(|| set(support::at(&config, "paths.coderun_workspace_root").map(plain)))
+        .or_else(|| set(support::at(config, "paths.coderun_workspace_root").map(plain)))
         .unwrap_or_else(|| "~/coderuns".into());
-    let root = workspace_root(&root, env::home_dir().as_deref())?;
+    let root = workspace_root(&root, home)?;
     let workdir = Path::new(&root).join(&sid);
     fs::create_dir_all(&workdir).map_err(|e| (format!("workspace mkdir failed: {e}"), 1))?;
     let (lang, interpreter, file) = language(&options.lang);
     fs::write(workdir.join(file), &code).map_err(|e| (format!("snippet write failed: {e}"), 1))?;
 
-    let session = env::var("MIOS_CODERUN_SESSION_BIN");
+    let session = env("MIOS_CODERUN_SESSION_BIN");
     let session = session.as_deref().unwrap_or("mios-coderun-session");
     if on_path(session) {
         let shared_root = format!("MIOS_CODERUN_WORKSPACE_ROOT={root}");
@@ -205,7 +219,7 @@ fn execute(options: Options) -> Result<i32, Refused> {
         return Err((format!("sandbox container {container} {why}"), 126));
     }
 
-    let init = env::var("MIOS_CODERUN_INIT").unwrap_or_else(|_| "/usr/local/bin/exec-init".into());
+    let init = env("MIOS_CODERUN_INIT").unwrap_or_else(|| "/usr/local/bin/exec-init".into());
     let source = format!("/work/{file}");
     let mut argv = vec![&*podman, "exec", "-i", &container];
     if !["", "none", "off"].contains(&&*init.to_lowercase()) {
@@ -508,14 +522,36 @@ fn error_offset(text: &str, error: &serde_json::Error) -> usize {
 mod tests {
     use super::*;
 
-    fn result(line: &str) -> String {
-        salvage(line).map_or("None".into(), |rows| {
-            expose(&Json::Dict(rows).dumps(false, false))
-        })
-    }
-
     #[test]
-    fn salvaged_results_match_the_python() {
+    fn requests_and_results_are_read_as_the_python_did() {
+        let asked = Options {
+            code: "- x".into(),
+            session: "s".into(),
+            net: true,
+            timeout: 600,
+            ..Default::default()
+        };
+        for (args, expected) in [
+            (
+                &["--code", "- x", "--time=9999", "--net", "--sess", "s"][..],
+                Some(Some(asked)),
+            ),
+            (&["--code", "--net"], None),
+            (&["--timeout", "soon"], None),
+            (&["--session", "s", "-h"], Some(None)),
+        ] {
+            let owned: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(Options::parse(&owned).ok(), expected, "{args:?}");
+        }
+
+        assert_eq!(session_id(" "), session_id("default"));
+        assert_eq!(session_id("default"), "cm-37a8eec1ce19687d");
+        let home = Some(Path::new("/home/x"));
+        assert_eq!(workspace_root("~/runs", home).unwrap(), "/home/x/runs");
+        for bad in ["runs", "/a:b", "/a\nb", "/a\rb"] {
+            assert_eq!(workspace_root(bad, home).unwrap_err().1, 2, "{bad:?}");
+        }
+
         for (line, expected) in [
             (r#"{"a": {"b": 1}}"#, r#"{"a": {"b": 1}, "b": 1}"#),
             (r#"[{"a": 1}]"#, r#"{"a": 1}"#),
@@ -532,24 +568,12 @@ mod tests {
                 r#"{"a": [18446744073709551615, "18446744073709551615"], "b": -99999999999999999999, "c": 0.30000000000000004, "d": 0, "e": null}"#,
             ),
         ] {
-            assert_eq!(result(line), expected, "{line}");
+            let result = salvage(line).map_or("None".to_owned(), |rows| {
+                expose(&Json::Dict(rows).dumps(false, false))
+            });
+            assert_eq!(result, expected, "{line}");
         }
-    }
-
-    #[test]
-    fn the_limit_holds_while_a_descendant_keeps_the_pipes() {
-        let started = Instant::now();
-        let limit = Duration::from_millis(300);
-        for script in ["sleep 5 & exit 0", "sleep 5; exit 0"] {
-            assert_eq!(run(&["sh", "-c", script], limit).unwrap(), None);
-        }
-        assert!(started.elapsed() < Duration::from_secs(4));
-        let done = run(&["sh", "-c", "echo a; echo b >&2; kill -9 $$"], limit * 10).unwrap();
-        assert_eq!(done, Some((-9, b"a\n".to_vec(), b"b\n".to_vec())));
-    }
-
-    #[test]
-    fn output_is_cut_but_the_result_line_is_whole() {
+        // The output is cut, but the result line is read whole.
         let reply = envelope("héllo\n{\"n\": 1}\n\n", "boom", 3, 2);
         assert_eq!(
             Json::Dict(reply).dumps(false, false),
@@ -558,34 +582,102 @@ mod tests {
     }
 
     #[test]
-    fn sessions_and_workspaces_are_named_as_before() {
-        assert_eq!(session_id(" "), session_id("default"));
-        assert_eq!(session_id("default"), "cm-37a8eec1ce19687d");
-        let home = Some(Path::new("/home/x"));
-        assert_eq!(workspace_root("~/runs", home).unwrap(), "/home/x/runs");
-        for bad in ["runs", "/a:b", "/a\nb", "/a\rb"] {
-            assert_eq!(workspace_root(bad, home).unwrap_err().1, 2, "{bad:?}");
+    fn the_limit_holds_while_a_descendant_keeps_the_pipes() {
+        let started = Instant::now();
+        let limit = Duration::from_millis(300);
+        for script in ["sleep 5 & exit 0", "sleep 5; exit 0"] {
+            assert_eq!(run(&["sh", "-c", script], limit).unwrap(), None, "{script}");
         }
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let done = run(&["sh", "-c", "echo a; echo b >&2; kill -9 $$"], limit * 10).unwrap();
+        assert_eq!(done, Some((-9, b"a\n".to_vec(), b"b\n".to_vec())));
     }
 
     #[test]
-    fn arguments_follow_argparse() {
-        let parse =
-            |args: &[&str]| Options::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        let options = parse(&["--code", "- x", "--time=9999", "--net", "--sess", "s"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (
-                &*options.code,
-                options.timeout,
-                options.net,
-                &*options.session
-            ),
-            ("- x", 600, true, "s")
+    fn from_test_mios_fleet_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let (session, shared) = (at("session"), at("shared"));
+        // A child writes the stub: a descriptor open here could leak into another test's fork
+        // and make the stub "text file busy".
+        let stub = r#"printf '#!/bin/sh\nprintf %%s "$MIOS_CODERUN_WORKSPACE_ROOT" > "%s"\n' "$2" > "$1"; chmod +x "$1""#;
+        let made = Command::new("sh")
+            .args(["-c", stub, "sh", &session, &shared])
+            .status();
+        assert!(made.unwrap().success());
+
+        let paths = "[paths]\ncoderun_workspace_root = \"~/custom\"\n[code_mode]\nenable = true\n";
+        let configured = format!("{paths}workspace_root = \"{}\"\n", at("config"));
+        let (coderun, codemode) = (
+            "MIOS_CODERUN_WORKSPACE_ROOT",
+            "MIOS_CODEMODE_WORKSPACE_ROOT",
         );
-        assert!(parse(&["--code", "--net"]).is_err());
-        assert!(parse(&["--timeout", "soon"]).is_err());
-        assert_eq!(parse(&["--session", "s", "-h"]), Ok(None));
+        let refused = "refusing unsandboxed run";
+        let invalid = "workspace path must be absolute";
+        // (mios.toml, environment, workspace root or None, exit status, reason)
+        for (config, vars, root, code, reason) in [
+            (paths, vec![], Some(at("home/custom")), 126, refused),
+            (&configured, vec![], Some(at("config")), 126, refused),
+            (
+                &configured,
+                vec![(coderun, at("override"))],
+                Some(at("override")),
+                126,
+                refused,
+            ),
+            (
+                &configured,
+                vec![(coderun, at("shared-root")), (codemode, at("own"))],
+                Some(at("own")),
+                126,
+                refused,
+            ),
+            (paths, vec![(coderun, "relative".into())], None, 2, invalid),
+            (paths, vec![(coderun, at("bad\npath"))], None, 2, invalid),
+            (paths, vec![(coderun, at("bad\rpath"))], None, 2, invalid),
+            (paths, vec![(coderun, at("bad:option"))], None, 2, invalid),
+        ] {
+            let _ = fs::remove_file(&shared);
+            let options = Options {
+                code: "print(1)".into(),
+                session: "proof".into(),
+                timeout: 60,
+                ..Default::default()
+            };
+            let env = |name: &str| match name {
+                // Its container inspection fails: the sandbox never runs.
+                "MIOS_PODMAN_BIN" => Some("false".into()),
+                "MIOS_CODERUN_SESSION_BIN" => Some(session.clone()),
+                _ => Some(vars.iter().find(|var| var.0 == name)?.1.clone()),
+            };
+            let home = at("home");
+            let ended = execute(
+                options,
+                &config.parse::<toml::Table>().unwrap().into(),
+                env,
+                Some(Path::new(&home)),
+            );
+            let (why, status) = ended.unwrap_err();
+            assert_eq!(status, code, "{vars:?}: {why}");
+            assert!(why.contains(reason), "{vars:?}: {why}");
+            let reply: serde_json::Value = serde_json::from_str(&refusal(why.clone())).unwrap();
+            assert_eq!(
+                reply,
+                serde_json::json!({"ok": false, "error": why, "sandboxed": true})
+            );
+            assert_eq!(fs::read_to_string(&shared).ok(), root, "{vars:?}");
+            if let Some(root) = root {
+                let snippet = Path::new(&root)
+                    .join(session_id("proof"))
+                    .join("snippet.py");
+                assert_eq!(fs::read_to_string(snippet).unwrap(), "print(1)");
+            }
+        }
+        let bad = fs::read_dir(dir.path()).unwrap().flatten();
+        assert_eq!(
+            bad.filter(|e| e.file_name().as_bytes().starts_with(b"bad"))
+                .count(),
+            0
+        );
     }
 }

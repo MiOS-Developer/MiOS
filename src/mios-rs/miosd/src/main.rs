@@ -15,6 +15,8 @@ mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod env;
+#[cfg(any(target_os = "linux", windows))]
+mod folded;
 mod summary;
 mod drift;
 mod healthcheck;
@@ -1856,14 +1858,13 @@ fn run_render_quadlets(_dirs: &[String]) -> Result<(), Box<dyn std::error::Error
 /// default, the retired literal) stops the build before the engine runs; the hash goes only to
 /// the engine's environment for the build secret, never to a log.
 fn operator_image_hash(root: &std::path::Path) -> Result<String, String> {
-    let cli = root.join("usr/libexec/mios/mios-credential");
-    let output = std::process::Command::new("python3")
-        .arg(&cli)
-        .arg("bake-hash")
+    let own = std::env::current_exe().map_err(|e| format!("mios-credential: {e}"))?;
+    let output = std::process::Command::new(own)
+        .args(["run", "mios-credential", "bake-hash"])
         .env("MIOS_VENDOR_TOML", root.join("usr/share/mios/mios.toml"))
         .stderr(std::process::Stdio::inherit())
         .output()
-        .map_err(|e| format!("{}: {e}", cli.display()))?;
+        .map_err(|e| format!("mios-credential: {e}"))?;
     if !output.status.success() {
         return Err(
             "no operator image password (D0): set your own password in mios.html; \
@@ -2131,14 +2132,19 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
+fn main() -> std::process::ExitCode {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
+        return code;
+    }
+    let args = mios_runtime::arguments();
     // Before the async runtime starts, so a small ported daemon carries no worker threads.
     #[cfg(unix)]
     if let Some(rc) = mios_runtime::dispatch(&args) {
         std::process::exit(rc);
     }
     run(args);
+    std::process::ExitCode::SUCCESS
 }
 
 #[tokio::main]
@@ -4082,9 +4088,11 @@ fn code_server_bake_args(get: SsotGet) -> Result<Vec<String>, Box<dyn std::error
 }
 
 /// What the code-server bake copies in: newer than the IDE image, it triggers a rebuild.
-const CODE_SERVER_BAKE_SOURCES: [&str; 2] = [
+const CODE_SERVER_BAKE_SOURCES: [&str; 4] = [
     "/usr/share/mios/themes/code-server-terminal.css",
     "/usr/libexec/mios/mios-vscode-custom-css",
+    "/usr/libexec/mios/mios-ide-native-preflight",
+    "/usr/share/mios/mios.toml",
 ];
 
 fn parent_dir(recipe: &str) -> Result<String, Box<dyn std::error::Error>> {

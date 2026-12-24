@@ -977,60 +977,54 @@ m = { address = "svc:ai/x" }
     /// What the Python printed for SSOT and STATUS.
     const RENDERED: &str = r##"{"_generated_by": "mios-nanokvm-render from mios.toml [nanokvm.ai_mode]; do not edit on the device", "title": "MiOS AI Mode", "port": 5000, "auth": true, "endpoints": ["https://ai.t.net/v1", "http://100.64.0.2:8700/v1", "http://100.64.0.9:8700/v1"], "vision_model": "", "chat_model": "chat", "img_keep_n": 3, "max_rounds": 20, "vision_fallback_allowed": false, "effort": "high", "effort_round_scale": {"low": 0.5, "medium": 1.0, "high": 2.5, "max": 5.0}, "theme": {"bg": "#000001", "fg": "#000002", "cursor": "#000003"}, "ui": {"design": {"bar_px": 28, "inset_px": 6, "gap_px": 8, "control_px": 16, "radius_px": 28, "panel_radius_px": 20, "panel_pad_px": 14, "hairline_px": 1, "corner_power": 2.0}, "glass": {"fill_opacity_pct": 22, "outline_opacity_pct": 14, "states": {}, "blur_px": 15, "saturate": 1, "brightness": 1, "contrast": 1, "shadow_px": 36, "inactive_opacity": 1, "hover_opacity_pct": 50, "selection_opacity_pct": 65, "surface_opacity_pct": 55}, "panel_glass": {"rounding_px": 28, "blur_size_px": 10, "blur_strength": 0.25, "blur_iterations": 2, "blur_px": 1.414214, "page_blur_px": 20, "tint_color": "#000003", "tint_pct": 7, "bevel_color": "#000002", "bevel_alpha": 1, "shadow_color": "#0A0A0A33", "shadow_spread_px": 10.08, "shadow_blur_px": 20.16, "bevel_size_px": 10, "bevel_strength": 0.12, "bevel_shadow": 0.12, "bevel_angle": 0, "specular_angle": 0, "edge_pass": 0}, "font": {"family": "monospace", "size_px": 12, "title_step_px": 4}, "motion": {"popup_ms": 200, "open": {"ms": 453, "bezier": [0, 0.1, 1, 2.5], "style": "popin", "scale_from": 0.87}}, "agent_glow": {"enabled": true, "colors": ["#000003", "#00ff00"], "width_px": 4, "period_ms": 2400, "bloom_px": 12, "paused_alpha_pct": 45}, "placement": {}, "portal_layout": {}, "layout": {"background": "desktop", "panes": ["chat", "controls"], "arrangement": "float", "split_ratio": 0.7072135785007072, "min_pane_px": 280, "snap_px": 16, "preview_interval_ms": 1000, "screenshot_quality": 60, "snap_halves": true}, "portal_glass_css": "https://portal.t.net/glass.css"}, "portal": [{"host": "mios-b", "url": "http://100.64.0.2:8700/"}, {"host": "mios-a", "url": "http://100.64.0.9:8700/"}], "terminal": {"enabled": true, "nodes": [{"host": "mios-b", "address": "100.64.0.2"}, {"host": "mios-a", "address": "100.64.0.9"}], "user": "", "port": 8100, "command": [], "identity": "", "known_hosts": "", "host_key_policy": "yes", "connect_timeout_s": 5}, "mcp_servers": [{"name": "m", "url": "https://ai.t.net/x", "auth": "portal", "note": ""}], "api_key": "k\u00e9y"}"##;
 
-    fn rendered(ssot: &str) -> Outcome<Json> {
-        render(&ssot.parse()?, &Json::parse(STATUS)?)
-    }
-
     #[test]
-    fn renders_what_the_python_rendered() {
+    fn the_config_is_rendered_and_pushed_or_refused() {
+        let status = Json::parse(STATUS).unwrap();
+        let rendered = |ssot: &str| render(&ssot.parse().unwrap(), &status);
         assert_eq!(rendered(SSOT).unwrap().dumps(false, true), RENDERED);
-    }
 
-    #[test]
-    fn no_tailnet_view_leaves_the_named_services_out() {
+        // Without a tailnet view the named services are left out.
         let config = render(&SSOT.parse().unwrap(), &Json::parse("{}").unwrap()).unwrap();
         for key in ["endpoints", "portal", "mcp_servers"] {
             assert_eq!(config.get(key), Some(&Json::List(Vec::new())), "{key}");
         }
         assert!(config.get("ui").unwrap().get("portal_glass_css").is_none());
-    }
 
-    #[test]
-    fn bad_settings_are_refused_with_the_key_named() {
-        for (from, to, named) in [
-            (
-                "\"svc:ai\", ",
-                "\"nope\", ",
-                "'nope', which is not a [ports] key",
-            ),
+        #[rustfmt::skip]
+        let refused = [
+            (r#""svc:ai", "#, r#""nope", "#, "'nope', which is not a [ports] key"),
             ("low = 0.5", "low = 0", "effort_round_scale needs exactly"),
             ("svc:portal/glass.css", "http://x", "portal_glass must be"),
             ("svc:ai/x", "http://x", "[nanokvm.ai_mode.mcp.m].address"),
-            ("[\"m\"]", "[\"ghost\"]", "names 'ghost'"),
+            (r#"["m"]"#, r#"["ghost"]"#, "names 'ghost'"),
             ("#00ff00", "nah", "'nah' is not a [colors] key"),
             ("ssh_port = 8100", "", "ssh_port is unset"),
-            (
-                "corner_power = 2",
-                "corner_power = 1",
-                "corner_power out of range",
-            ),
+            ("corner_power = 2", "corner_power = 1", "corner_power out of range"),
             ("inset_px = 6", "", "no inset_px"),
-            (
-                "ssh_port = 8100",
-                "ssh_port = \"8.5\"",
-                "not a whole number",
-            ),
+            ("ssh_port = 8100", r#"ssh_port = "8.5""#, "not a whole number"),
             ("[[0, 0.1], [1, 2.5]]", "[[0, 0.1, 1], [2.5]]", "two points"),
-            ("leaf = \"windowsIn\", ", "", "needs a leaf"),
-            (
-                "[\"tag:blade-less\", \"tag:mios-blade\"]",
-                "\"x\"",
-                "lane_tags must be a list",
-            ),
-        ] {
+            (r#"leaf = "windowsIn", "#, "", "needs a leaf"),
+            (r#"["tag:blade-less", "tag:mios-blade"]"#, r#""x""#, "lane_tags must be a list"),
+        ];
+        for (from, to, named) in refused {
             assert!(SSOT.contains(from), "{from}");
             let why = rendered(&SSOT.replace(from, to)).unwrap_err().to_string();
-            assert!(why.contains(named), "{why}");
+            assert!(why.contains(named), "{from} -> {to}: {why}");
+        }
+
+        // A push quotes the command and keeps the key out of it.
+        let ssot = SSOT.replace(
+            "[nanokvm]\n",
+            "[nanokvm]\ndevices = [\"mios-c\", \"kvm.example\"]\nssh_user = \"u\"\nconfig_path = \"/etc/a b\"\n",
+        );
+        let calls = ssh_calls(&ssot.parse().unwrap(), &status).unwrap();
+        let targets: Vec<_> = calls.iter().map(|call| call[2].as_str()).collect();
+        assert_eq!(targets, ["u@100.64.0.3", "u@kvm.example"]);
+        for call in &calls {
+            assert_eq!(call[..2], ["-o", "BatchMode=yes"]);
+            assert!(call[3].starts_with("python3 -c '\nimport json"));
+            assert!(call[3].ends_with("' '/etc/a b' && systemctl restart cua.service"));
+            assert!(!call.concat().contains("k\u{e9}y"));
         }
     }
 
@@ -1050,28 +1044,8 @@ m = { address = "svc:ai/x" }
             ("m[!z-a]", "mz", true),
             ("m[a--]", "mb", false),
         ] {
-            assert_eq!(
-                host_pattern(glob).unwrap().is_match(name),
-                hit,
-                "{glob} {name}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_push_quotes_the_command_and_keeps_the_key_out_of_it() {
-        let ssot = SSOT.replace(
-            "[nanokvm]\n",
-            "[nanokvm]\ndevices = [\"mios-c\", \"kvm.example\"]\nssh_user = \"u\"\nconfig_path = \"/etc/a b\"\n",
-        );
-        let calls = ssh_calls(&ssot.parse().unwrap(), &Json::parse(STATUS).unwrap()).unwrap();
-        let targets: Vec<_> = calls.iter().map(|call| call[2].as_str()).collect();
-        assert_eq!(targets, ["u@100.64.0.3", "u@kvm.example"]);
-        for call in &calls {
-            assert_eq!(call[..2], ["-o", "BatchMode=yes"]);
-            assert!(call[3].starts_with("python3 -c '\nimport json"));
-            assert!(call[3].ends_with("' '/etc/a b' && systemctl restart cua.service"));
-            assert!(!call.concat().contains("k\u{e9}y"));
+            let pattern = host_pattern(glob).unwrap();
+            assert_eq!(pattern.is_match(name), hit, "{glob} {name}");
         }
     }
 }

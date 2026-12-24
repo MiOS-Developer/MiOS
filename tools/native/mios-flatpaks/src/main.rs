@@ -136,14 +136,14 @@ fn run_plan(plan: Vec<Step>) -> u8 {
 }
 
 fn sudo_reexec(verb: &str, rest: &[String]) -> ExitCode {
-    let me = env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mios-flatpaks".into());
+    let me = mios_resolver::folded::own_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mios-flatpaks".into());
     let sudo = env::var("MIOS_FLATPAKS_SUDO").unwrap_or_else(|_| "sudo".into());
     let e = Command::new(sudo).arg("-E").arg(me).arg(verb).args(rest).exec();
     eprintln!("mios-flatpaks: sudo: {e}");
     ExitCode::from(127)
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let argv: Vec<String> = env::args().skip(1).collect();
     sanitize_runtime_dir();
     let cmd = argv.first().map(String::as_str).unwrap_or("list");

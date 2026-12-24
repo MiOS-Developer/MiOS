@@ -28,10 +28,13 @@ except ImportError:
         sys.stderr.write(f"Cannot import bench scoring core: {e}\n")
         sys.exit(2)
 
-MIOS_BENCH = os.path.join(_REPO, "usr", "libexec", "mios", "mios-bench")
+# mios-bench is compiled into miosd; the runner exits 127 when no build has it.
+MIOSD_SH = os.path.join(_REPO, "tools", "lib", "miosd.sh")
+MIOS_BENCH = ["bash", MIOSD_SH, "mios-bench"]
 HOOK_SCRIPT = os.path.join(_REPO, "usr", "share", "git-core", "templates", "hooks", "pre-commit.d", "10-dgm-bench.sh")
 
 _fails = 0
+_skips = 0
 
 def check(name: str, cond: bool, detail: str = ""):
     global _fails
@@ -42,6 +45,16 @@ def check(name: str, cond: bool, detail: str = ""):
     if detail:
         msg += f" -- {detail}"
     print(msg)
+
+def bench_missing(name: str) -> bool:
+    """Report a skip, with the build command, when no miosd carries mios-bench."""
+    global _skips
+    res = subprocess.run([*MIOS_BENCH, "--help"], capture_output=True, text=True)
+    if res.returncode != 127:
+        return False
+    _skips += 1
+    print(f"[SKIP] {name} -- {res.stderr.strip()}")
+    return True
 
 def _close(a: float, c: float, tol: float = 1e-6) -> bool:
     return abs(a - c) <= tol
@@ -205,6 +218,8 @@ def test_swe_and_tau_bench_evaluators():
 # ------------------------------------------------------------------------------
 def test_cli_subcommands():
     print("\n--- Test 7: CLI End-to-End (`mios-bench verify / gate`) ---")
+    if bench_missing("mios-bench CLI"):
+        return
     base_data = [
         {"task": "t1", "ok": False, "cost": 0.01, "latency_ms": 200.0, "error": False, "security_violation": False},
         {"task": "t2", "ok": True, "cost": 0.01, "latency_ms": 150.0, "error": False, "security_violation": False},
@@ -230,26 +245,26 @@ def test_cli_subcommands():
 
     try:
         # CLI Positive Control: verify command returns exit 0
-        cmd_pos = [sys.executable, MIOS_BENCH, "verify", pos_path, "--baseline", base_path, "--k", "1"]
+        cmd_pos = [*MIOS_BENCH, "verify", pos_path, "--baseline", base_path, "--k", "1"]
         res_pos = subprocess.run(cmd_pos, capture_output=True, text=True)
         check("CLI verify (positive delta) exits 0", res_pos.returncode == 0,
               f"code={res_pos.returncode}, out={res_pos.stdout}")
         check("CLI verify output confirms PASS", "[PASS]" in res_pos.stdout)
 
         # CLI Negative Control: verify command returns non-zero (exit 1)
-        cmd_neg = [sys.executable, MIOS_BENCH, "verify", neg_path, "--baseline", base_path, "--k", "1"]
+        cmd_neg = [*MIOS_BENCH, "verify", neg_path, "--baseline", base_path, "--k", "1"]
         res_neg = subprocess.run(cmd_neg, capture_output=True, text=True)
         check("CLI verify (negative delta) exits non-zero (1)", res_neg.returncode == 1,
               f"code={res_neg.returncode}")
         check("CLI verify output reports BLOCKED / FAIL", "[FAIL]" in res_neg.stdout)
 
         # CLI Gate alias: gate command behaves identically
-        cmd_gate = [sys.executable, MIOS_BENCH, "gate", pos_path, "--baseline", base_path, "--k", "1"]
+        cmd_gate = [*MIOS_BENCH, "gate", pos_path, "--baseline", base_path, "--k", "1"]
         res_gate = subprocess.run(cmd_gate, capture_output=True, text=True)
         check("CLI gate alias exits 0 on positive delta", res_gate.returncode == 0)
 
         # CLI Score with --baseline comparison
-        cmd_score_base = [sys.executable, MIOS_BENCH, "score", pos_path, "--baseline", base_path, "--k", "1"]
+        cmd_score_base = [*MIOS_BENCH, "score", pos_path, "--baseline", base_path, "--k", "1"]
         res_score = subprocess.run(cmd_score_base, capture_output=True, text=True)
         check("CLI score --baseline exits 0 on positive delta", res_score.returncode == 0)
     finally:
@@ -270,6 +285,8 @@ def to_bash_path(path: str) -> str:
 def test_pre_commit_hook():
     print("\n--- Test 8: Pre-Commit Hook Integration (`10-dgm-bench.sh`) ---")
     check("Pre-commit hook script exists", os.path.isfile(HOOK_SCRIPT))
+    if bench_missing("pre-commit hook gate"):
+        return
 
     base_data = [{"task": "t1", "ok": False, "cost": 0.01, "latency_ms": 200.0}]
     cand_pos = [{"task": "t1", "ok": True, "cost": 0.01, "latency_ms": 100.0}]
@@ -287,8 +304,7 @@ def test_pre_commit_hook():
 
     try:
         hook_env = os.environ.copy()
-        hook_env["DGM_BENCH_BIN"] = f"{to_bash_path(sys.executable)} {to_bash_path(MIOS_BENCH)}"
-        hook_env["PYTHONPATH"] = to_bash_path(_LIB) + (os.pathsep + hook_env["PYTHONPATH"] if "PYTHONPATH" in hook_env else "")
+        hook_env["DGM_BENCH_BIN"] = f"bash {to_bash_path(MIOSD_SH)} mios-bench"
 
         hook_posix = to_bash_path(HOOK_SCRIPT)
         base_posix = to_bash_path(base_path)
@@ -329,7 +345,7 @@ def main() -> int:
 
     print("\n======================================================================")
     if _fails == 0:
-        print("  ALL DGM LOOP VERIFICATION TESTS PASSED (0 failures)")
+        print(f"  ALL DGM LOOP VERIFICATION TESTS PASSED (0 failures, {_skips} skipped)")
         print("======================================================================")
         return 0
     else:

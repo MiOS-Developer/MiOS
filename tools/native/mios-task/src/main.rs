@@ -10,7 +10,7 @@ mod record;
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first() {
         Some(verb) if cli::VERBS.contains(&verb.as_str()) => cli::run(verb, &args[1..]),

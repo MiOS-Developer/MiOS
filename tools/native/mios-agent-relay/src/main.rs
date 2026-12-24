@@ -1510,7 +1510,8 @@ fn same_head_runtime(prior: &Value, request: &Value) -> bool {
     if parent != Some(pid) { return false; }
     let Ok(cmd) = fs::read(format!("/proc/{pid}/cmdline")) else { return false };
     let Ok(env) = fs::read(format!("/proc/{pid}/environ")) else { return false };
-    cmd.split(|b| *b == 0).nth(1) == Some(b"/usr/libexec/mios/mios-mcp-server".as_slice())
+    // The server's file is the first word when it runs as a program, the second under an interpreter.
+    cmd.split(|b| *b == 0).take(2).any(|word| word == b"/usr/libexec/mios/mios-mcp-server")
         && env.split(|b| *b == 0).any(|v| v == b"MIOS_AGENT_ROLE=head")
         && workspace_process_start(pid).ok() == Some(start)
 }
@@ -5140,9 +5141,13 @@ fn workspace_menu(request: &Value) -> Result<Value, Box<dyn std::error::Error>> 
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let lossy = |word: std::ffi::OsString| word.to_string_lossy().into_owned();
+    let args: Vec<String> = std::env::args_os().map(lossy).collect();
     #[cfg(target_os = "linux")]
     if let Some(status) = mios_agent_pipe::cli::dispatch(&args) { std::process::exit(status); }
+    if let Some(code) = mios_agent_relay::front::dispatch(&args) {
+        std::process::exit(code);
+    }
     if args.get(1).is_some_and(|a| a == "--status-segment") {
         status_segment::main(&args);
         return;

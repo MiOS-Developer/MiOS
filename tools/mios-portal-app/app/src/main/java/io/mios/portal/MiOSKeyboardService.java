@@ -20,6 +20,7 @@ import android.view.inputmethod.InputConnection;
 public final class MiOSKeyboardService extends InputMethodService implements MiOSKeyboardView.Listener {
 
     private MiOSKeyboardView view;
+    private final android.util.SparseBooleanArray remoteKeys = new android.util.SparseBooleanArray();
 
     @Override
     public View onCreateInputView() {
@@ -39,6 +40,25 @@ public final class MiOSKeyboardService extends InputMethodService implements MiO
             view.setTokens(MiOSThemeTokens.resolve(this, prefs.getThemeMode(), prefs.isReducedTransparency()));
             view.setSwipeEnabled(allowsSwipe(info));
         }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (BuildConfig.MIOS_TV_BROWSER && isInputViewShown() && view != null
+                && view.handleRemoteKeyDown(keyCode, event.getRepeatCount())) {
+            remoteKeys.put(keyCode, true);
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (remoteKeys.get(keyCode)) {
+            remoteKeys.delete(keyCode);
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override

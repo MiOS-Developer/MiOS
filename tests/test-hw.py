@@ -1479,15 +1479,7 @@ import unittest
 
 ppt__HERE = os.path.dirname(os.path.abspath(__file__))
 ppt__ROOT = os.path.normpath(os.path.join(ppt__HERE, ".."))
-ppt__MODULE_PATH = os.path.join(ppt__ROOT, "usr", "libexec", "mios", "hw", "powerd.py")
-
-ppt_spec = importlib.util.spec_from_file_location("powerd", ppt__MODULE_PATH)
-if ppt_spec and ppt_spec.loader:
-    powerd = importlib.util.module_from_spec(ppt_spec)
-    sys.modules[ppt_spec.name] = powerd
-    ppt_spec.loader.exec_module(powerd)
-else:
-    raise ImportError(f"Could not load powerd module from {ppt__MODULE_PATH}")
+ppt__MIOSD = os.path.join(ppt__ROOT, "tools", "lib", "miosd.sh")
 
 class ppt_TestPowerProfileTransitions(unittest.TestCase):
     """Validates AC/DC power supply telemetry, CPU EPP scaling, model switching, and CLI contracts."""
@@ -1531,69 +1523,69 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
             with open(os.path.join(power_dir, "energy_performance_preference"), "w", encoding="utf-8") as f:
                 f.write("balance_performance\n")
 
+        # The machine's own containers must never be paused by a test
+        self.stub_dir = os.path.join(self.tmp_dir, "bin")
+        os.makedirs(self.stub_dir)
+        podman = os.path.join(self.stub_dir, "podman")
+        with open(podman, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(podman, 0o755)
+
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
-    def test_initial_state_ac(self) -> None:
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=True,
+    def powerd(self, *args: str, sysfs_root: str = "") -> dict:
+        """One run of the program on the synthetic machine; the state file carries over to the next run."""
+        res = subprocess.run(
+            ["bash", ppt__MIOSD, "powerd.py", "--json", "--sysfs-root", sysfs_root or self.sysfs_root,
+             "--state-file", self.state_file, *args],
+            capture_output=True, text=True, timeout=10,
+            env={**os.environ, "PATH": self.stub_dir + os.pathsep + os.environ.get("PATH", "")},
         )
-        state = daemon.get_status()
-        self.assertEqual(state.power_source, "AC")
-        self.assertEqual(state.cpu_epp, "balance_performance")
-        self.assertEqual(state.active_model_tier, "heavy")
-        self.assertEqual(state.governor, "performance")
-        self.assertEqual(state.paused_containers, [])
-        self.assertTrue(state.ac_online)
-        self.assertEqual(state.gpu_power_state, "high")
+        if res.returncode == 127:
+            self.skipTest(res.stderr.strip())
+        self.assertEqual(res.returncode, 0, f"powerd {args} failed: {res.stderr}")
+        return json.loads(res.stdout)
+
+    def test_initial_state_ac(self) -> None:
+        state = self.powerd("--mock", "--status")
+        self.assertEqual(state["power_source"], "AC")
+        self.assertEqual(state["cpu_epp"], "balance_performance")
+        self.assertEqual(state["active_model_tier"], "heavy")
+        self.assertEqual(state["governor"], "performance")
+        self.assertEqual(state["paused_containers"], [])
+        self.assertTrue(state["ac_online"])
+        self.assertEqual(state["gpu_power_state"], "high")
 
     def test_ac_to_dc_transition(self) -> None:
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=True,
-        )
         # Apply DC transition
-        state = daemon.apply_profile("DC")
-        self.assertEqual(state.power_source, "BATTERY")
-        self.assertEqual(state.cpu_epp, "power")
-        self.assertEqual(state.governor, "powersave")
-        self.assertEqual(state.active_model_tier, "light_3b")
-        self.assertEqual(state.gpu_power_state, "low")
-        self.assertFalse(state.ac_online)
-        self.assertIn("mios-finetune", state.paused_containers)
-        self.assertIn("mios-embed-backfill", state.paused_containers)
+        state = self.powerd("--mock", "--set-state", "dc")
+        self.assertEqual(state["power_source"], "BATTERY")
+        self.assertEqual(state["cpu_epp"], "power")
+        self.assertEqual(state["governor"], "powersave")
+        self.assertEqual(state["active_model_tier"], "light_3b")
+        self.assertEqual(state["gpu_power_state"], "low")
+        self.assertFalse(state["ac_online"])
+        self.assertIn("mios-finetune", state["paused_containers"])
+        self.assertIn("mios-embed-backfill", state["paused_containers"])
 
     def test_dc_to_ac_restoration(self) -> None:
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=True,
-        )
         # Transition to DC first
-        daemon.apply_profile("DC")
-        self.assertEqual(daemon.state.power_source, "BATTERY")
+        self.assertEqual(self.powerd("--set-state", "dc")["power_source"], "BATTERY")
 
         # Transition back to AC
-        state = daemon.apply_profile("AC")
-        self.assertEqual(state.power_source, "AC")
-        self.assertEqual(state.cpu_epp, "balance_performance")
-        self.assertEqual(state.governor, "performance")
-        self.assertEqual(state.active_model_tier, "heavy")
-        self.assertEqual(state.gpu_power_state, "high")
-        self.assertTrue(state.ac_online)
-        self.assertEqual(state.paused_containers, [])
+        state = self.powerd("--set-state", "ac")
+        self.assertEqual(state["power_source"], "AC")
+        self.assertEqual(state["cpu_epp"], "balance_performance")
+        self.assertEqual(state["governor"], "performance")
+        self.assertEqual(state["active_model_tier"], "heavy")
+        self.assertEqual(state["gpu_power_state"], "high")
+        self.assertTrue(state["ac_online"])
+        self.assertEqual(state["paused_containers"], [])
 
     def test_sysfs_telemetry_reading(self) -> None:
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
         # Read initial AC telemetry
-        telemetry = daemon.read_telemetry()
+        telemetry = self.powerd("--status")
         self.assertTrue(telemetry["ac_online"])
         self.assertEqual(telemetry["power_source"], "AC")
         self.assertEqual(telemetry["battery_pct"], 85)
@@ -1607,7 +1599,7 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
         with open(os.path.join(self.bat_dir, "capacity"), "w", encoding="utf-8") as f:
             f.write("72\n")
 
-        telemetry_dc = daemon.read_telemetry()
+        telemetry_dc = self.powerd("--status")
         self.assertFalse(telemetry_dc["ac_online"])
         self.assertEqual(telemetry_dc["power_source"], "BATTERY")
         self.assertEqual(telemetry_dc["battery_pct"], 72)
@@ -1627,12 +1619,7 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
         with open(os.path.join(self.bat_dir, "capacity"), "w", encoding="utf-8") as f:
             f.write("65\n")
 
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
-        telemetry = daemon.read_telemetry()
+        telemetry = self.powerd("--status")
         # Average of 65 and 55 = 60
         self.assertEqual(telemetry["battery_pct"], 60)
 
@@ -1641,12 +1628,7 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
         empty_tmp = tempfile.mkdtemp(prefix="mios_empty_ps_")
         try:
             os.makedirs(os.path.join(empty_tmp, "sys", "class", "power_supply"), exist_ok=True)
-            daemon = powerd.PowerDaemon(
-                sysfs_root=empty_tmp,
-                state_file=os.path.join(empty_tmp, "state.json"),
-                mock=False,
-            )
-            telemetry = daemon.read_telemetry()
+            telemetry = self.powerd("--status", sysfs_root=empty_tmp)
             self.assertTrue(telemetry["ac_online"])
             self.assertEqual(telemetry["power_source"], "AC")
             self.assertEqual(telemetry["battery_pct"], 100)
@@ -1655,13 +1637,8 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
             shutil.rmtree(empty_tmp, ignore_errors=True)
 
     def test_sysfs_cpu_epp_and_governor_writing(self) -> None:
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
         # Transition to DC on synthetic sysfs
-        daemon.apply_profile("DC")
+        self.powerd("--set-state", "dc")
         for i in range(4):
             epp_file = os.path.join(self.cpu_base, f"cpu{i}", "cpufreq", "energy_performance_preference")
             with open(epp_file, "r", encoding="utf-8") as f:
@@ -1671,7 +1648,7 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
                 self.assertEqual(f.read().strip(), "powersave")
 
         # Transition to AC on synthetic sysfs
-        daemon.apply_profile("AC")
+        self.powerd("--set-state", "ac")
         for i in range(4):
             epp_file = os.path.join(self.cpu_base, f"cpu{i}", "cpufreq", "energy_performance_preference")
             with open(epp_file, "r", encoding="utf-8") as f:
@@ -1693,10 +1670,10 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
 
         for on_battery, want in ((None, "balance_performance"), (("mios-host-powersave", "power", "powersave"), "power")):
             choose("mios-host", "balance_performance", "powersave")
-            powerd.PowerDaemon(sysfs_root=self.sysfs_root, state_file=self.state_file).apply_profile("DC")
+            self.powerd("--set-state", "dc")
             if on_battery:
                 choose(*on_battery)
-            powerd.PowerDaemon(sysfs_root=self.sysfs_root, state_file=self.state_file).apply_profile("AC")  # after a restart
+            self.powerd("--set-state", "ac")  # after a restart
             got = []
             for name in ("energy_performance_preference", "scaling_governor"):
                 with open(os.path.join(cpufreq, name), "r", encoding="utf-8") as f:
@@ -1708,37 +1685,26 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(value + "\n")
         shutil.rmtree(self.ac_dir)
-        daemon = powerd.PowerDaemon(sysfs_root=self.sysfs_root, state_file=self.state_file)
-        self.assertEqual(daemon.poll_and_sync().power_source, "AC")
+        self.assertEqual(self.powerd("--status")["power_source"], "AC")
 
     def test_state_persistence_and_reloading(self) -> None:
-        daemon1 = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
-        daemon1.apply_profile("DC")
+        # On battery, so that the second run has no change of its own to make
+        with open(os.path.join(self.ac_dir, "online"), "w", encoding="utf-8") as f:
+            f.write("0\n")
+        saved = self.powerd("--set-state", "dc")
         self.assertTrue(os.path.isfile(self.state_file))
 
-        # Create new daemon instance loading state from disk
-        daemon2 = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
-        self.assertEqual(daemon2.state.power_source, "BATTERY")
-        self.assertEqual(daemon2.state.cpu_epp, "power")
-        self.assertEqual(daemon2.state.active_model_tier, "light_3b")
-        self.assertIn("mios-finetune", daemon2.state.paused_containers)
+        # A new process loads the state from disk; without it, it would make the transition again
+        state = self.powerd("--status")
+        self.assertEqual(state["last_transition_ts"], saved["last_transition_ts"])
+        self.assertEqual(state["power_source"], "BATTERY")
+        self.assertEqual(state["cpu_epp"], "power")
+        self.assertEqual(state["active_model_tier"], "light_3b")
+        self.assertIn("mios-finetune", state["paused_containers"])
 
     def test_poll_and_sync_trigger(self) -> None:
-        daemon = powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
         # Verify initial AC state
-        self.assertEqual(daemon.state.power_source, "AC")
+        self.assertEqual(self.powerd("--status")["power_source"], "AC")
 
         # Simulate AC disconnect in sysfs
         with open(os.path.join(self.ac_dir, "online"), "w", encoding="utf-8") as f:
@@ -1747,10 +1713,10 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
             f.write("Discharging\n")
 
         # Polling detects change and triggers DC downscale
-        synced_state = daemon.poll_and_sync()
-        self.assertEqual(synced_state.power_source, "BATTERY")
-        self.assertEqual(synced_state.cpu_epp, "power")
-        self.assertEqual(synced_state.active_model_tier, "light_3b")
+        synced_state = self.powerd("--status")
+        self.assertEqual(synced_state["power_source"], "BATTERY")
+        self.assertEqual(synced_state["cpu_epp"], "power")
+        self.assertEqual(synced_state["active_model_tier"], "light_3b")
 
         # Simulate AC reconnect in sysfs
         with open(os.path.join(self.ac_dir, "online"), "w", encoding="utf-8") as f:
@@ -1758,24 +1724,13 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
         with open(os.path.join(self.bat_dir, "status"), "w", encoding="utf-8") as f:
             f.write("Charging\n")
 
-        synced_state_ac = daemon.poll_and_sync()
-        self.assertEqual(synced_state_ac.power_source, "AC")
-        self.assertEqual(synced_state_ac.cpu_epp, "balance_performance")
-        self.assertEqual(synced_state_ac.active_model_tier, "heavy")
+        synced_state_ac = self.powerd("--status")
+        self.assertEqual(synced_state_ac["power_source"], "AC")
+        self.assertEqual(synced_state_ac["cpu_epp"], "balance_performance")
+        self.assertEqual(synced_state_ac["active_model_tier"], "heavy")
 
     def test_cli_status_json_contract(self) -> None:
-        cmd = [
-            sys.executable,
-            ppt__MODULE_PATH,
-            "--mock",
-            "--status",
-            "--json",
-            "--state-file",
-            self.state_file,
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-        self.assertEqual(res.returncode, 0, f"CLI execution failed: {res.stderr}")
-        data = json.loads(res.stdout)
+        data = self.powerd("--mock", "--status")
 
         # Check strict contract fields from PROJECT.md
         self.assertIn("power_source", data)
@@ -1789,38 +1744,14 @@ class ppt_TestPowerProfileTransitions(unittest.TestCase):
 
     def test_cli_set_state_transitions(self) -> None:
         # Test set-state dc
-        cmd_dc = [
-            sys.executable,
-            ppt__MODULE_PATH,
-            "--mock",
-            "--set-state",
-            "dc",
-            "--json",
-            "--state-file",
-            self.state_file,
-        ]
-        res_dc = subprocess.run(cmd_dc, capture_output=True, text=True, timeout=10)
-        self.assertEqual(res_dc.returncode, 0, f"CLI set-state dc failed: {res_dc.stderr}")
-        data_dc = json.loads(res_dc.stdout)
+        data_dc = self.powerd("--mock", "--set-state", "dc")
         self.assertEqual(data_dc["power_source"], "BATTERY")
         self.assertEqual(data_dc["cpu_epp"], "power")
         self.assertEqual(data_dc["active_model_tier"], "light_3b")
         self.assertIn("mios-finetune", data_dc["paused_containers"])
 
         # Test set-state ac
-        cmd_ac = [
-            sys.executable,
-            ppt__MODULE_PATH,
-            "--mock",
-            "--set-state",
-            "ac",
-            "--json",
-            "--state-file",
-            self.state_file,
-        ]
-        res_ac = subprocess.run(cmd_ac, capture_output=True, text=True, timeout=10)
-        self.assertEqual(res_ac.returncode, 0, f"CLI set-state ac failed: {res_ac.stderr}")
-        data_ac = json.loads(res_ac.stdout)
+        data_ac = self.powerd("--mock", "--set-state", "ac")
         self.assertEqual(data_ac["power_source"], "AC")
         self.assertEqual(data_ac["cpu_epp"], "balance_performance")
         self.assertEqual(data_ac["active_model_tier"], "heavy")

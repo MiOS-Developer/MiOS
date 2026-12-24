@@ -5,7 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-BIN_PATH="${REPO_ROOT}/usr/libexec/mios/mios-thermald"
+MIOSD="${REPO_ROOT}/tools/lib/miosd.sh"
+thermald() { "$MIOSD" mios-thermald "$@"; }
 SERVICE_PATH="${REPO_ROOT}/usr/lib/systemd/system/mios-thermald.service"
 
 VERBOSE=false
@@ -77,15 +78,16 @@ echo "sysfs: synthetic fixture (--mock requested: ${MOCK_MODE})"
 
 if [[ "$DRY_RUN" == "true" ]]; then
     echo "Dry-run verification:"
-    [[ -x "$BIN_PATH" ]] && echo "  Executable exists: $BIN_PATH"
+    [[ -x "$MIOSD" ]] && echo "  Executable exists: $MIOSD"
     [[ -f "$SERVICE_PATH" ]] && echo "  Service unit exists: $SERVICE_PATH"
     echo "Dry-run syntax and path checks passed."
     exit 0
 fi
 
-if [[ ! -x "$BIN_PATH" ]]; then
-    _fail "Binary not found or not executable: $BIN_PATH"
-    exit 1
+rc=0; "$MIOSD" mios-thermald --help >/dev/null 2>&1 || rc=$?
+if [[ "$rc" -eq 127 ]]; then
+    echo "[SKIP] mios-thermald needs miosd: cd src/mios-rs && cargo build -p miosd"
+    exit 77
 fi
 
 TMP_DIR="$(mktemp -d -t mios-thermal-test-XXXXXX)"
@@ -98,32 +100,32 @@ trap cleanup EXIT
 # Test 1: CLI and help verification
 # ---------------------------------------------------------------------------
 echo "--- Test 1: CLI and help verification ---"
-if "$BIN_PATH" --help >/dev/null 2>&1; then
+if thermald --help >/dev/null 2>&1; then
     _pass "Root CLI help (-h/--help) executes successfully"
 else
     _fail "Root CLI help failed"
 fi
 
-if "$BIN_PATH" daemon --help >/dev/null 2>&1; then
+if thermald daemon --help >/dev/null 2>&1; then
     _pass "Subcommand 'daemon --help' displays usage"
 else
     _fail "Subcommand 'daemon --help' failed"
 fi
 
-if "$BIN_PATH" status --help >/dev/null 2>&1; then
+if thermald status --help >/dev/null 2>&1; then
     _pass "Subcommand 'status --help' displays usage"
 else
     _fail "Subcommand 'status --help' failed"
 fi
 
-if "$BIN_PATH" set-policy --help >/dev/null 2>&1; then
+if thermald set-policy --help >/dev/null 2>&1; then
     _pass "Subcommand 'set-policy --help' displays usage"
 else
     _fail "Subcommand 'set-policy --help' failed"
 fi
 
 # Assert invalid subcommand returns non-zero exit code
-if ! "$BIN_PATH" invalid-cmd >/dev/null 2>&1; then
+if ! thermald invalid-cmd >/dev/null 2>&1; then
     _pass "Invalid subcommand correctly rejected with non-zero exit code"
 else
     _fail "Invalid subcommand unexpectedly returned 0"
@@ -160,7 +162,7 @@ setup_mock_sysfs() {
 echo "--- Test 2: Hardware sensor discovery and temperature reading ---"
 setup_mock_sysfs 54000 51000 "performance" 250000000
 
-status_json="$("$BIN_PATH" status --sysfs-root "$MOCK_SYSFS" --mock --json)"
+status_json="$(thermald status --sysfs-root "$MOCK_SYSFS" --mock --json)"
 if [[ "$VERBOSE" == "true" ]]; then
     echo "Status JSON:"
     echo "$status_json"
@@ -186,7 +188,7 @@ echo "82000" > "$MOCK_SYSFS/sys/class/hwmon/hwmon0/temp1_input"
 echo "80000" > "$MOCK_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/temp1_input"
 
 # Execute daemon tick
-"$BIN_PATH" daemon --once --sysfs-root "$MOCK_SYSFS" --mock
+thermald daemon --once --sysfs-root "$MOCK_SYSFS" --mock
 
 new_epp="$(cat "$MOCK_SYSFS/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")"
 new_gpu_cap_uw="$(cat "$MOCK_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/power1_cap")"
@@ -214,7 +216,7 @@ echo "62000" > "$MOCK_SYSFS/sys/class/hwmon/hwmon0/temp1_input"
 echo "60000" > "$MOCK_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/temp1_input"
 
 # Advance 11 simulated seconds (11 ticks with dt=1.0s) to satisfy the >=10s hysteresis requirement
-"$BIN_PATH" daemon --ticks 11 --dt 1.0 --sysfs-root "$MOCK_SYSFS" --mock
+thermald daemon --ticks 11 --dt 1.0 --sysfs-root "$MOCK_SYSFS" --mock
 
 recovered_epp="$(cat "$MOCK_SYSFS/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")"
 recovered_gpu_cap_uw="$(cat "$MOCK_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/power1_cap")"
@@ -241,20 +243,18 @@ mkdir -p "$CORRUPT_SYSFS/sys/class/hwmon/hwmon0"
 echo "INVALID_HEX_DATA_CORRUPT" > "$CORRUPT_SYSFS/sys/class/hwmon/hwmon0/temp1_input"
 
 # Ensure status does not crash on corrupt data
-corrupt_out="$("$BIN_PATH" status --sysfs-root "$CORRUPT_SYSFS" --mock 2>&1)" || true
-if echo "$corrupt_out" | grep -qv "Traceback"; then
+if thermald status --sysfs-root "$CORRUPT_SYSFS" --mock >/dev/null; then
     _pass "Corrupted sensor data handled gracefully without unhandled exception"
 else
-    _fail "Corrupted sensor data triggered unhandled traceback"
+    _fail "Corrupted sensor data made status fail"
 fi
 
 EMPTY_SYSFS="$TMP_DIR/empty_sysfs"
 mkdir -p "$EMPTY_SYSFS"
-empty_out="$("$BIN_PATH" status --sysfs-root "$EMPTY_SYSFS" --mock 2>&1)" || true
-if echo "$empty_out" | grep -qv "Traceback"; then
+if thermald status --sysfs-root "$EMPTY_SYSFS" --mock >/dev/null; then
     _pass "Empty sysfs structure handled gracefully with safe fallbacks"
 else
-    _fail "Empty sysfs triggered unhandled traceback"
+    _fail "Empty sysfs made status fail"
 fi
 
 # ---------------------------------------------------------------------------
@@ -277,8 +277,8 @@ else
 fi
 
 if command -v systemd-analyze >/dev/null 2>&1; then
-    # verify resolves ExecStart against the host root, so point it at the in-tree binary.
-    sed "s#^ExecStart=/usr/libexec/#ExecStart=${REPO_ROOT}/usr/libexec/#" "$SERVICE_PATH" > "$TMP_DIR/mios-thermald.service"
+    # verify resolves ExecStart against the host root, so start the tool through the in-tree wrapper.
+    sed "s#^ExecStart=/usr/libexec/mios/#ExecStart=${MIOSD} #" "$SERVICE_PATH" > "$TMP_DIR/mios-thermald.service"
     if verify_out="$(systemd-analyze verify "$TMP_DIR/mios-thermald.service" 2>&1)"; then
         _pass "systemd-analyze verify passed with 0 structural errors"
     else
@@ -305,25 +305,25 @@ echo "250000000" > "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/power1_ca
 # Phase A: Idle baseline (45°C)
 echo "45000" > "$E2E_SYSFS/sys/class/hwmon/hwmon0/temp1_input"
 echo "45000" > "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/temp1_input"
-"$BIN_PATH" daemon --once --sysfs-root "$E2E_SYSFS" --mock
+thermald daemon --once --sysfs-root "$E2E_SYSFS" --mock
 phase_a_epp="$(cat "$E2E_SYSFS/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")"
 phase_a_cap="$(cat "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/power1_cap")"
 
 # Phase B: Thermal stress ramp (84°C)
 echo "84000" > "$E2E_SYSFS/sys/class/hwmon/hwmon0/temp1_input"
 echo "84000" > "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/temp1_input"
-"$BIN_PATH" daemon --once --sysfs-root "$E2E_SYSFS" --mock
+thermald daemon --once --sysfs-root "$E2E_SYSFS" --mock
 phase_b_epp="$(cat "$E2E_SYSFS/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")"
 phase_b_cap_w=$(( $(cat "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/power1_cap") / 1000000 ))
 
 # Phase C: Cooldown to 64°C, intermediate hysteresis ticks (5 seconds elapsed)
 echo "64000" > "$E2E_SYSFS/sys/class/hwmon/hwmon0/temp1_input"
 echo "64000" > "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/temp1_input"
-"$BIN_PATH" daemon --ticks 5 --dt 1.0 --sysfs-root "$E2E_SYSFS" --mock
+thermald daemon --ticks 5 --dt 1.0 --sysfs-root "$E2E_SYSFS" --mock
 phase_c_epp="$(cat "$E2E_SYSFS/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")"
 
 # Phase D: Sustained cooling past 10 seconds (6 more seconds elapsed -> total 11s)
-"$BIN_PATH" daemon --ticks 6 --dt 1.0 --sysfs-root "$E2E_SYSFS" --mock
+thermald daemon --ticks 6 --dt 1.0 --sysfs-root "$E2E_SYSFS" --mock
 phase_d_epp="$(cat "$E2E_SYSFS/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")"
 phase_d_cap_w=$(( $(cat "$E2E_SYSFS/sys/class/drm/card0/device/hwmon/hwmon0/power1_cap") / 1000000 ))
 

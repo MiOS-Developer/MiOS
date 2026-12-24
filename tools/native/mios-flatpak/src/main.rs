@@ -183,7 +183,7 @@ fn is_root() -> bool {
 }
 
 fn sudo_reexec(args: &[String]) -> ! {
-    let me: PathBuf = env::current_exe().unwrap_or_else(|_| PathBuf::from("mios-flatpak"));
+    let me: PathBuf = mios_resolver::folded::own_path().unwrap_or_else(|_| PathBuf::from("mios-flatpak"));
     let e = Command::new("sudo").arg("-E").arg(me).args(args).exec();
     emit_json_error("sudo", &format!("exec failed: {}", e));
     std::process::exit(1)
@@ -321,7 +321,7 @@ fn v(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| a.to_string()).collect()
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let argv: Vec<String> = env::args().skip(1).collect();
     if is_root() {
         if let Ok(x) = env::var("XDG_RUNTIME_DIR") {

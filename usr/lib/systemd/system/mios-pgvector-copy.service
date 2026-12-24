@@ -11,7 +11,7 @@ ConditionPathExists=/var/lib/mios/login/key
 [Service]
 Type=oneshot
 # Root reads the dump folder and the machine's key; it connects as the machine, so it changes only its own copies.
-ExecStart=/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-copy.py store
+ExecStart=/usr/libexec/mios/db/mios-pgvector-copy.py store
 User=root
 ProtectHome=true
 PrivateTmp=true

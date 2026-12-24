@@ -38,23 +38,29 @@ fn answer(mut out: impl Write, args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer, reply};
+    use super::answer;
 
     #[test]
-    fn replies_match_the_python() {
-        let ask = |args: &[&str]| reply(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(ask(&[]), "Hello from MiOS dynamic plugin system!");
-        // Only the exact flag asks for JSON.
-        assert_eq!(ask(&["--json=1", "--help"]), ask(&[]));
-        assert_eq!(
-            ask(&["a", "--json", "é\"\t😀"]),
-            r#"{"plugin": "plugin-demo", "status": "active", "args": ["a", "--json", "\u00e9\"\t\ud83d\ude00"]}"#
-        );
-    }
-
-    #[test]
-    fn output_that_cannot_be_written_fails() {
-        assert_eq!(answer(Vec::new(), &[]), 0);
+    fn greets_or_answers_in_json() {
+        let hello = "Hello from MiOS dynamic plugin system!\n";
+        for (args, expected) in [
+            (vec![], hello),
+            // Only the exact flag asks for JSON.
+            (vec!["--json=1", "--help"], hello),
+            (
+                vec!["a", "--json", "é\"\t😀"],
+                concat!(
+                    r#"{"plugin": "plugin-demo", "status": "active", "args": ["a", "--json", "\u00e9\"\t\ud83d\ude00"]}"#,
+                    "\n"
+                ),
+            ),
+        ] {
+            let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+            let mut out = Vec::new();
+            assert_eq!(answer(&mut out, &args), 0, "{args:?}");
+            assert_eq!(String::from_utf8(out).unwrap(), expected, "{args:?}");
+        }
+        // Output that cannot be written fails.
         assert_eq!(answer(&mut [0u8; 4][..], &[]), 1);
     }
 }
