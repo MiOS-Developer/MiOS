@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tomllib
 import unittest
 
@@ -233,13 +232,15 @@ class TestNotificationsGlassUnify(unittest.TestCase):
         """Positive: mios-steam-notify-bridge handles Steam notification events.
         Negative: Non-steam or non-toast windows are not intercepted."""
         bridge_path = os.path.join(ROOT, "usr/libexec/mios/mios-steam-notify-bridge")
-        self.assertTrue(os.path.isfile(bridge_path), f"Missing {bridge_path}")
-        self.assertTrue(os.access(bridge_path, os.X_OK), f"{bridge_path} is not executable")
+        self.assertEqual(os.path.realpath(bridge_path), os.path.realpath(os.path.join(ROOT, "usr/bin/miosd")))
+        bridge = [os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-steam-notify-bridge"]
 
         # Positive test: simulate steam toast event
         test_event = "openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop"
-        cmd = [sys.executable, bridge_path, "--dry-run", "--test-event", test_event]
+        cmd = [*bridge, "--dry-run", "--test-event", test_event]
         res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode == 127:
+            self.skipTest(res.stderr.strip())
         self.assertEqual(res.returncode, 0, f"Bridge failed on positive test: {res.stderr}")
         data = json.loads(res.stdout)
         self.assertTrue(data.get("intercepted"), "Steam toast event must be intercepted")
@@ -249,7 +250,7 @@ class TestNotificationsGlassUnify(unittest.TestCase):
         # Negative test 1: non-steam window (e.g. Alacritty)
         neg_event_1 = "openwindow>>123456,1,alacritty,Terminal"
         res_neg1 = subprocess.run(
-            [sys.executable, bridge_path, "--dry-run", "--test-event", neg_event_1],
+            [*bridge, "--dry-run", "--test-event", neg_event_1],
             capture_output=True,
             text=True,
         )
@@ -260,7 +261,7 @@ class TestNotificationsGlassUnify(unittest.TestCase):
         # Negative test 2: steam regular window (not a toast)
         neg_event_2 = "openwindow>>987654,1,steam,Steam Library"
         res_neg2 = subprocess.run(
-            [sys.executable, bridge_path, "--dry-run", "--test-event", neg_event_2],
+            [*bridge, "--dry-run", "--test-event", neg_event_2],
             capture_output=True,
             text=True,
         )

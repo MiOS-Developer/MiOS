@@ -5,7 +5,7 @@ use regex::{Regex, RegexSet};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
-    io::Read,
+    io::{Read, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
@@ -91,6 +91,13 @@ fn check(args: &[String]) -> Outcome<i32> {
     let home = home.as_str();
     let cli = parse(args, home);
     let root = Path::new(&cli.root);
+    // Off an installed MiOS the checkout being checked supplies its own templates.
+    let ssot = |home: &str| Path::new(home).join("usr/share/mios/mios.toml").is_file();
+    let home = if env("MIOS_THEME_ROOT").is_empty() && !ssot(home) && ssot(&cli.root) {
+        cli.root.as_str()
+    } else {
+        home
+    };
     if root.join("usr/share/mios/mios.toml").is_file() {
         if let Some(native) = native_checker(Path::new(home)) {
             let error = Command::new(&native)
@@ -110,33 +117,59 @@ fn check(args: &[String]) -> Outcome<i32> {
         return Ok(2);
     }
 
+    audit(
+        root,
+        Path::new(home),
+        cli.ceiling,
+        strict(env),
+        || Ok(mios_resolver::resolve_merged(Some(Path::new(home)), false)?),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
+/// Whether a run that could check nothing must fail.
+fn strict(env: impl Fn(&str) -> String) -> bool {
+    let set =
+        |name| !["", "0", "false", "no", "off"].contains(&env(name).trim().to_lowercase().as_str());
+    set("CI") || set("MIOS_STRICT") || env("MIOS_DRIFT_REQUIRE_TOOLS") == "1"
+}
+
+/// Check the files below `root` against the templates `config` gives and the grandfather list in `home`.
+fn audit(
+    root: &Path,
+    home: &Path,
+    ceiling: Option<i64>,
+    strict: bool,
+    config: impl FnOnce() -> Outcome<Value>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Outcome<i32> {
     let tagger = Tagger::new()?;
     let sidecar = sidecar(root);
     let files = tagger.walk(root, &sidecar);
     if files.is_empty() {
         // An empty walk proves nothing, so a strict run must not pass on it.
-        let set = |name| {
-            !["", "0", "false", "no", "off"].contains(&env(name).trim().to_lowercase().as_str())
-        };
-        if set("CI") || set("MIOS_STRICT") || env("MIOS_DRIFT_REQUIRE_TOOLS") == "1" {
+        if strict {
             return Err(format!(
                 "no files to check in {}; template conformance cannot be enforced (strict run).",
-                cli.root
+                root.display()
             )
             .into());
         }
         // 98-drift-checks.sh reports a skip on "Warning: mios-ai-tag".
-        eprintln!(
+        writeln!(
+            err,
             "Warning: mios-ai-tag rules found no files to check in {}; skipping conformance check (interactive run).",
-            cli.root
-        );
+            root.display()
+        )?;
         return Ok(0);
     }
 
-    let merged = mios_resolver::resolve_merged(Some(Path::new(home)), false)?;
+    let merged = config()?;
     let templates = templates(&merged)?;
     let excluded = exclusions(&merged)?;
-    let listed = Path::new(home).join("usr/share/mios/templates/conformance-grandfathered.list");
+    let listed = home.join("usr/share/mios/templates/conformance-grandfathered.list");
     let listed = if listed.is_file() {
         fs::read_to_string(listed)?
     } else {
@@ -159,16 +192,16 @@ fn check(args: &[String]) -> Outcome<i32> {
             failed.push(format!("    {rel}: {problem}"));
         }
     }
-    let ceiling = cli
-        .ceiling
+    let ceiling = ceiling
         .or_else(|| at(&merged, "ai_tag.max_unconforming")?.as_integer())
         .unwrap_or(0);
-    println!(
+    writeln!(
+        out,
         "[conformance] checked={checked} unconforming={} ceiling={ceiling}",
         failed.len()
-    );
+    )?;
     if !failed.is_empty() {
-        eprintln!("Non-conforming files:\n{}", failed.join("\n"));
+        writeln!(err, "Non-conforming files:\n{}", failed.join("\n"))?;
     }
     if failed.len() as i64 > ceiling {
         return Err(format!(
@@ -715,6 +748,365 @@ required_ordered = ['[Unit]', '[Install]']
             (late.as_str(), false),
         ] {
             assert_eq!(tagger.has_hint(head), want, "{head}");
+        }
+    }
+
+    #[test]
+    fn shipped_globs_drop_vendored_and_generated_files_only() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: Value = fs::read_to_string(shipped).unwrap().parse().unwrap();
+        let set = exclusions(&shipped).unwrap();
+        for path in [
+            "usr/share/mios/x/node_modules/a/package.json",
+            "tools/native/target/debug/a.json",
+            "tools/web/dist/app.ts",
+            "src/vendor/lib/x.toml",
+            "usr/lib/__pycache__/a.json",
+        ] {
+            assert!(set.is_match(path), "{path}");
+        }
+        for path in [
+            "usr/share/mios/x.json",
+            "tools/native/mios-gen/src/a.toml",
+            "tools/targets/a.json",
+            "tools/vendorish/a.json",
+            "dist",
+        ] {
+            assert!(!set.is_match(path), "{path}");
+        }
+        assert!(exclusions(&Value::Table(Default::default()))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn globs_and_hints_read_as_in_python() {
+        let globs = "[template_exclude]\nglobs = ['target/', 'tools/*/tests/*/*']";
+        let set = exclusions(&globs.parse().unwrap()).unwrap();
+        for (path, want) in [
+            ("a/target/b.rs", true),
+            ("target/b.rs", true),
+            ("a/target", false),
+            ("a/mytarget/b.rs", false),
+            ("tools/x/y/tests/a/b.sh", true),
+            ("tools/x/tests/a.sh", false),
+        ] {
+            assert_eq!(set.is_match(path), want, "{path}");
+        }
+        for bad in ["'target/'", "[3]"] {
+            let config = format!("[template_exclude]\nglobs = {bad}");
+            assert!(exclusions(&config.parse().unwrap()).is_err(), "{bad}");
+        }
+        let nested = exclusions(&"[template_exclude]\nglobs = ['a/b/']".parse().unwrap()).unwrap();
+        assert!(!nested.is_match("a/b/c.sh"));
+        assert!(exclusions(&"template_exclude = 'x'".parse().unwrap()).is_err());
+        assert!(exclusions(&"[template_exclude]\nglobs = ['']".parse().unwrap()).is_err());
+
+        let tagger = Tagger::new().unwrap();
+        assert!(tagger.has_hint("<!-- AI-hint:  -->\n     wrapped text -->\n"));
+        assert!(tagger.has_hint("x\n// ai-hint: y"));
+        assert!(!tagger.has_hint("# AI-hint: \n# AI-related: y\n#   late"));
+        assert!(!tagger.has_hint("<!-- AI-hint: -->\ntext"));
+        assert!(!tagger.has_hint(&format!("{}# AI-hint: late", "\n".repeat(40))));
+    }
+
+    const SSOT: &str = "usr/share/mios/mios.toml";
+
+    const TOOL: &str = "usr/libexec/mios/mios-demo.py";
+
+    const SCRIPT: &str = "#!/usr/bin/env python3\n# AI-hint: demo tool.\nprint(1)\n";
+
+    fn checkout() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    fn shipped() -> Value {
+        let text = fs::read_to_string(checkout().join(SSOT)).unwrap();
+        text.parse().unwrap()
+    }
+
+    fn plant(files: &[(&str, &str, u32)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, text, mode) in files {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(*mode))
+                .unwrap();
+        }
+        dir
+    }
+
+    /// Exit code and everything printed by a run on `root`, with `config` or the tree's own file.
+    fn ran(root: &Path, config: Option<&Value>, strict: bool) -> (i32, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let own = || Ok(fs::read_to_string(root.join(SSOT))?.parse()?);
+        let load = || config.map_or_else(own, |config| Ok(config.clone()));
+        let home = checkout();
+        // With the shipped file its own ceiling must not hide a finding.
+        let ceiling = config.map(|_| 0);
+        let done = audit(root, &home, ceiling, strict, load, &mut out, &mut err);
+        out.extend(err);
+        let mut text = String::from_utf8(out).unwrap();
+        let code = done.unwrap_or_else(|error| {
+            text.push_str(&format!("FAIL: {error}\n"));
+            1
+        });
+        (code, text)
+    }
+
+    #[test]
+    fn from_test_task_1693_preserve_ai_hint_discoverability() {
+        let config =
+            "# AI-hint: x\n[templates.bash-tool]\nmatch = '^usr/libexec/mios/mios-[\\w-]+$'\n\
+                      required_markers = ['set -e']\n";
+        let row = "[aihints.p]\npath = 'usr/libexec/mios/mios-ported'\nhint = ";
+        for (registry, checked) in [
+            (String::new(), 2),
+            (format!("{row}'Ported tool'"), 3),
+            (format!("{row}''"), 2),
+        ] {
+            let script = "#!/bin/bash\n# AI-hint: fixture\nset -e\n";
+            let dir = plant(&[
+                (SSOT, &format!("{config}{registry}"), 0o644),
+                ("usr/libexec/mios/mios-script", script, 0o755),
+                ("usr/libexec/mios/mios-ported", "\x7fELF\0 compiled", 0o755),
+            ]);
+            let want = format!("[conformance] checked={checked} unconforming=0 ceiling=0\n");
+            assert_eq!(ran(dir.path(), None, true), (0, want), "{registry}");
+        }
+    }
+
+    #[test]
+    fn from_test_task_1715_replace_sourcefileloader_dynamic_import() {
+        for (name, value, want) in [
+            ("CI", "true", true),
+            ("CI", "false", false),
+            ("CI", "", false),
+            ("MIOS_STRICT", "1", true),
+            ("MIOS_STRICT", "0", false),
+            ("MIOS_DRIFT_REQUIRE_TOOLS", "1", true),
+            ("MIOS_DRIFT_REQUIRE_TOOLS", "0", false),
+        ] {
+            let env = |asked: &str| if asked == name { value } else { "" }.to_owned();
+            assert_eq!(strict(env), want, "{name}={value}");
+        }
+        let bare = "# AI-hint: ssot\n[ai_tag]\nmax_unconforming = 0\n";
+        for (files, strict, code, want) in [
+            (
+                &[][..],
+                true,
+                1,
+                "template conformance cannot be enforced (strict run)",
+            ),
+            (
+                &[],
+                false,
+                0,
+                "skipping conformance check (interactive run)",
+            ),
+            (
+                &[(SSOT, bare, 0o644)],
+                false,
+                1,
+                "FAIL: [templates] section in mios.toml is missing or empty",
+            ),
+        ] {
+            let (got, text) = ran(plant(files).path(), None, strict);
+            assert_eq!(got, code, "{text}");
+            assert!(text.contains(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn from_test_task_1909_generative_end_end_conformance() {
+        let config = shipped();
+        let kinds = config["templates"].as_table().unwrap().keys();
+        let kinds: Vec<_> = kinds.filter(|kind| *kind != "placeholders").collect();
+        assert!(kinds.len() > 20, "{kinds:?}");
+        let templates = checkout().join("usr/share/mios/templates");
+        let mut unread = Vec::new();
+        for kind in kinds {
+            let dir = plant(&[(SSOT, "# AI-hint: ssot\n", 0o644)]);
+            let new = |more: &[&str]| {
+                let args = [&[kind.as_str(), "gen-probe"], more].concat();
+                let args: Vec<String> = args.into_iter().map(String::from).collect();
+                let new = crate::port::mios_new::scaffold;
+                new(&args, &config, dir.path(), &templates, "2026-01-02").unwrap()
+            };
+            assert_eq!(new(&[]), 0, "{kind}");
+            if kind == "drift-check" {
+                // It prints its scaffold, which is a part of a script and not a file to check.
+                let out = dir.path().join("part");
+                assert_eq!(new(&["--out", out.to_str().unwrap()]), 0);
+                assert!(fs::read_to_string(out).unwrap().contains("AI-hint"));
+                continue;
+            }
+            let (code, text) = ran(dir.path(), Some(&config), true);
+            assert_eq!(code, 0, "{kind}: {text}");
+            assert!(text.contains(" unconforming=0 "), "{kind}: {text}");
+            if text.contains(" checked=1 ") {
+                unread.push(kind);
+            }
+            let made = match kind.as_str() {
+                "bash-tool" => "usr/libexec/mios/mios-gen-probe",
+                "python-tool" => "usr/libexec/mios/mios-gen-probe.py",
+                _ => continue,
+            };
+            let path = dir.path().join(made);
+            let body = fs::read_to_string(&path).unwrap();
+            let kept: Vec<_> = body.lines().filter(|l| !l.contains("AI-hint")).collect();
+            assert!(kept.len() < body.lines().count(), "{kind}");
+            fs::write(&path, kept.join("\n")).unwrap();
+            let (code, text) = ran(dir.path(), Some(&config), true);
+            assert_eq!(code, 1, "{kind}: {text}");
+            assert!(text.contains(&format!("{made}: Missing AI-hint header")));
+        }
+        // The checker does not read files of these types; it read every other scaffold.
+        assert_eq!(unread, ["pam", "typescript", "json-schema"]);
+    }
+
+    #[test]
+    fn from_test_task_1913_scope_over_broad_templates() {
+        let config = shipped();
+        let types = templates(&config).unwrap();
+        for (path, kind, want) in [
+            ("usr/share/mios/schema/x.json", "json-schema", true),
+            ("tools/a/b.ts", "typescript", true),
+            ("tools/Install.ps1", "powershell", true),
+            ("Get-Thing.ps1", "powershell", true),
+            ("usr/share/mios/mios.toml", "toml-config", true),
+            ("mios.toml", "toml-config", true),
+            ("package.json", "json-schema", false),
+            (".devloop/config.json", "json-schema", false),
+            (".devcontainer/devcontainer.json", "json-schema", false),
+            (".agents/plugins/x/plugin.json", "json-schema", false),
+            ("docs/web/tsconfig.json", "json-schema", false),
+            ("web/app/main.ts", "typescript", false),
+            (".codex/agents/x.toml", "toml-config", false),
+            ("docs/x/a.ps1", "powershell", false),
+        ] {
+            let of_kind = types.iter().find(|t| t.name == kind).unwrap();
+            assert_eq!(of_kind.pattern.is_match(path), want, "{path}");
+        }
+
+        let globs = exclusions(&config).unwrap();
+        for dir in "target dist node_modules web_dist __pycache__ .git vendor".split(' ') {
+            assert!(globs.is_match(&format!("a/{dir}/b.toml")), "{dir}");
+        }
+
+        let any = "[templates.any]\nmatch = '^src/.*[.]toml$'\n[template_exclude]\n";
+        let scoped = format!("{any}globs = {}", config["template_exclude"]["globs"]);
+        let dir = plant(&[
+            (SSOT, &scoped, 0o644),
+            ("src/vendor/lib/x.toml", "a = 1\n", 0o644),
+            ("src/vendorish/lib/x.toml", "a = 1\n", 0o644),
+        ]);
+        let (code, text) = ran(dir.path(), None, false);
+        assert_eq!(code, 1);
+        assert!(text.contains("unconforming=1 "), "{text}");
+        assert!(text.contains("src/vendorish/lib/x.toml: Missing AI-hint header"));
+
+        let refused = "[template_exclude].globs must be a list of non-empty strings";
+        for (globs, code, want) in [
+            ("globs = \"target/\"", 1, refused),
+            ("globs = [\"\"]", 1, refused),
+            ("globs = [3]", 1, refused),
+            ("", 0, " unconforming=0 "),
+        ] {
+            let dir = plant(&[
+                (SSOT, &format!("{any}{globs}"), 0o644),
+                ("src/a.toml", "# AI-hint: sample\na = 1\n", 0o644),
+            ]);
+            let (got, text) = ran(dir.path(), None, false);
+            assert_eq!(got, code, "{globs}: {text}");
+            assert!(text.contains(want), "{globs}: {text}");
+        }
+    }
+
+    #[test]
+    fn from_test_task_1919_enforce_shebang_lf_only() {
+        let config = shipped();
+        for (body, mode, want) in [
+            (SCRIPT.to_owned(), 0o755, None),
+            (SCRIPT.replace('\n', "\r\n"), 0o755, Some("LF-only")),
+            (
+                SCRIPT.split_once('\n').unwrap().1.to_owned(),
+                0o755,
+                Some("Missing first-line shebang"),
+            ),
+            (SCRIPT.to_owned(), 0o644, Some("Missing executable bit")),
+        ] {
+            let dir = plant(&[(TOOL, &body, mode)]);
+            let (code, text) = ran(dir.path(), Some(&config), true);
+            assert_eq!(code, i32::from(want.is_some()), "{text}");
+            assert!(text.contains(want.unwrap_or(" unconforming=0 ")), "{text}");
+        }
+    }
+
+    #[test]
+    fn from_test_template_conform_sparse_bound() {
+        let script = "#!/bin/bash\n# AI-hint: Conforming automation script\necho ok\n";
+        let dir = plant(&[
+            ("automation/test-script.sh", script, 0o644),
+            ("var/log/sparse_4gib.bin", "", 0o644),
+        ]);
+        let sparse = fs::File::options()
+            .write(true)
+            .open(dir.path().join("var/log/sparse_4gib.bin"));
+        sparse.unwrap().set_len(4 << 30).unwrap();
+        let small = "[templates.bash]\nmatch = '^automation/.*[.]sh$'\n";
+        let start = std::time::Instant::now();
+        let (code, text) = ran(dir.path(), Some(&small.parse().unwrap()), true);
+        let took = start.elapsed();
+        assert!(took.as_secs_f32() < 2.0, "{took:?}");
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("checked=1 "), "{text}");
+
+        let config = shipped();
+        assert_eq!(ran(dir.path(), Some(&config), true).0, 0);
+        let bad = "#!/bin/bash\necho missing header\n";
+        let dir = plant(&[("automation/unconforming.sh", bad, 0o644)]);
+        let (code, text) = ran(dir.path(), Some(&config), true);
+        assert_eq!(code, 1);
+        assert!(text.contains("automation/unconforming.sh: Missing AI-hint header"));
+    }
+
+    #[test]
+    fn from_test_conformance_golden() {
+        let config = shipped();
+        for (files, strict, code, want, absent) in [
+            (
+                &[(TOOL, SCRIPT, 0o755)][..],
+                true,
+                0,
+                " unconforming=0 ",
+                "FAIL",
+            ),
+            (
+                &[(TOOL, "#!/usr/bin/env python3\n", 0o755)],
+                true,
+                1,
+                "Missing AI-hint header",
+                "Missing exec",
+            ),
+            (&[], true, 1, "FAIL: no files to check", "[conformance]"),
+            (&[], false, 0, "Warning: mios-ai-tag", "[conformance]"),
+        ] {
+            let dir = plant(files);
+            // With git, the walk lists tracked files; an untracked one is not checked.
+            if files.is_empty() {
+                fs::write(dir.path().join("untracked.sh"), "x").unwrap();
+                let mut git = Command::new("git");
+                let made = git.args(["init", "-q"]).arg(dir.path()).status();
+                assert!(made.unwrap().success());
+            }
+            let (got, text) = ran(dir.path(), Some(&config), strict);
+            assert_eq!(got, code, "{text}");
+            assert!(text.contains(want) && !text.contains(absent), "{text}");
         }
     }
 }

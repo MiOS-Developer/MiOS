@@ -758,6 +758,24 @@ fn read_head(path: &str) -> String {
     first(&text.replace('\r', "\n"), 8192)
 }
 
+/// How many taggable files `roots` hold, and the sorted paths of those without a hint.
+fn untagged(roots: &[String]) -> Outcome<(usize, Vec<String>)> {
+    // Only whether a hint is there counts, so its length cap does not matter.
+    let tagger = Tagger::new(&toml::Value::Table(Default::default()))?;
+    let mut paths = tagger.walk(roots);
+    let skipped = ignored(&paths, &roots[0]);
+    paths.retain(|path| !skipped.contains(path));
+    let sidecars = tagger.sidecars(&roots[0]);
+    let total = paths.len();
+    let mut missing = paths;
+    missing.retain(|path| {
+        let hint = tagger.hint_for(path, &read_head(path), &roots[0], &sidecars);
+        hint.is_empty()
+    });
+    missing.sort();
+    Ok((total, missing))
+}
+
 fn coverage_main(args: &[String]) -> Outcome<i32> {
     const NAME: &str = "mios-ai-hint-coverage";
     let options = [
@@ -779,19 +797,7 @@ fn coverage_main(args: &[String]) -> Outcome<i32> {
     if roots.is_empty() {
         roots.push(".".into());
     }
-    // Only whether a hint is there counts, so its length cap does not matter.
-    let tagger = Tagger::new(&toml::Value::Table(Default::default()))?;
-    let mut paths = tagger.walk(&roots);
-    let skipped = ignored(&paths, &roots[0]);
-    paths.retain(|path| !skipped.contains(path));
-    let sidecars = tagger.sidecars(&roots[0]);
-    let total = paths.len();
-    let mut missing = paths;
-    missing.retain(|path| {
-        let hint = tagger.hint_for(path, &read_head(path), &roots[0], &sidecars);
-        hint.is_empty()
-    });
-    missing.sort();
+    let (total, missing) = untagged(&roots)?;
     let (ceiling, source) = set.map_or_else(|| ceiling(&roots), |n| (n, "--max-untagged"));
     let untagged = missing.len();
     let tagged = total - untagged;
@@ -1063,5 +1069,36 @@ permission = "interactive"
         assert_eq!(quoted("no'ne\n\u{1b}"), "\"no'ne\\n\\x1b\"");
         let value = Json::parse(r#"[null,true,{"a":"b"},2.5]"#).unwrap();
         assert_eq!(json_text(&value), "[None, True, {'a': 'b'}, 2.5]");
+    }
+
+    fn write(dir: &Path, rel: &str, body: &str) -> String {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        path.display().to_string()
+    }
+
+    #[test]
+    fn from_test_task_1693_preserve_ai_hint_discoverability() {
+        let row = |hint| format!("[aihints.p]\npath = 'usr/bin/ported'\nhint = '{hint}'\n");
+        for (registry, body, total, untagged) in [
+            (String::new(), "ELF\0", 2, 0),
+            (row("Ported tool"), "ELF\0", 3, 0),
+            (row(""), "ELF\0", 2, 0),
+            (String::new(), "#!/bin/sh\n", 3, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ssot = format!("# AI-hint: fixture\n{registry}");
+            write(dir.path(), "usr/share/mios/mios.toml", &ssot);
+            write(dir.path(), "usr/bin/script", "#!/bin/sh\n# AI-hint: x\n");
+            let ported = write(dir.path(), "usr/bin/ported", body);
+            let missing = vec![ported; untagged];
+            let root = dir.path().display().to_string();
+            assert_eq!(
+                super::untagged(&[root]).unwrap(),
+                (total, missing),
+                "{registry}{body:?}"
+            );
+        }
     }
 }

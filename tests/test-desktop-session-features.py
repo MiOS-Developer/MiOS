@@ -5,7 +5,6 @@
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
 # AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, KeyboardKeys, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
-import importlib.machinery
 import importlib.util
 import json
 import os
@@ -18,7 +17,6 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
-import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
@@ -128,19 +126,25 @@ class SteamNotifications(unittest.TestCase):
     """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""
 
     def test_the_steam_popup_is_closed_with_a_dispatch_the_compositor_accepts(self):
-        path = str(ROOT / "usr/libexec/mios/mios-steam-notify-bridge")
-        spec = importlib.util.spec_from_loader("steam_bridge", importlib.machinery.SourceFileLoader("steam_bridge", path))
-        bridge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bridge)
-        sent = []
-
-        def record(argv, **_):
-            sent.append(argv)
-            return subprocess.CompletedProcess(argv, 0, "[]", "")
-
-        with unittest.mock.patch.object(bridge.subprocess, "run", record):
-            bridge.handle_event("openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop")
-            bridge.handle_event('openwindow>>1"})os.exit(),1,steam,notificationtoasts_48_desktop')
+        with tempfile.TemporaryDirectory(prefix="mios-steam-") as temporary:
+            log = pathlib.Path(temporary, "log")
+            for name in ("hyprctl", "notify-send"):
+                program = pathlib.Path(temporary, name)
+                program.write_text(f"""#!/bin/sh
+{{ printf '%s\\0' {name} "$@"; printf '\\n'; }} >>"$STEAM_TEST_LOG"
+echo '[]'
+""")
+                program.chmod(0o755)
+            env = {**os.environ, "PATH": f"{temporary}:{os.environ['PATH']}", "STEAM_TEST_LOG": str(log)}
+            for address, refused in (("55a8e1b20", False), ('1"})os.exit()', True)):
+                event = f"openwindow>>{address},1,steam,notificationtoasts_48_desktop"
+                done = subprocess.run([ROOT / "tools/lib/miosd.sh", "mios-steam-notify-bridge", "--test-event", event],
+                                      env=env, capture_output=True, text=True, timeout=30)
+                if done.returncode == 127:
+                    self.skipTest(done.stderr.strip())
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual("not a window address" in done.stderr, refused, done.stderr)
+            sent = [line.split("\0")[:-1] for line in log.read_text().splitlines()]
         self.assertEqual([argv[2:] for argv in sent if argv[:2] == ["hyprctl", "dispatch"]],
                          [['hl.dsp.window.close({window = "address:0x55a8e1b20"})']])
         self.assertIn(["notify-send", "-a", "Steam"], [argv[:3] for argv in sent])

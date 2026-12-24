@@ -65,7 +65,13 @@ fn log(level: &str, text: impl std::fmt::Display) {
     let _ = writeln!(std::io::stderr(), "[seed-db-config] {level}: {text}");
 }
 
-fn main(_: &[String]) -> i32 {
+/// `seed-db-config.py [--sections]`: fill the tables, or only name the sections that get rows.
+fn main(args: &[String]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "--sections") {
+        let names = SECTIONS.split(' ').chain(["packages", "verbs"]);
+        let text = names.fold(String::new(), |text, name| text + name + "\n");
+        return i32::from(std::io::stdout().write_all(text.as_bytes()).is_err());
+    }
     match seed() {
         Ok(()) => 0,
         Err(error) => {
