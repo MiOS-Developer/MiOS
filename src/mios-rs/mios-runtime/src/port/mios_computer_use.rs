@@ -1037,11 +1037,23 @@ mod tests {
         for (name, body) in [
             ("mios-gen", "[ -n \"$INVENTORY\" ] && echo \"$INVENTORY\""),
             ("mios-pc-control", "echo \"windows $*\"; exit 7"),
+            // Never the one that is asked: the compositor's own is at a fixed path.
+            (
+                "hyprctl",
+                r#"[ "$3" = cursorpos ] && echo '1, 2' || echo '[{"x":0,"y":0,"width":9,"height":9,"scale":1,"transform":0}]'"#,
+            ),
         ] {
             let stub = dir.path().join(name);
             std::fs::write(&stub, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&stub, PermissionsExt::from_mode(0o755)).unwrap();
         }
+        let runtime = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(runtime.join("hypr/own_1")).unwrap();
+        let socket = runtime.join("hypr/own_1/.socket.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let runtime = ("XDG_RUNTIME_DIR", runtime.to_str().unwrap());
+        let own = ("HYPRLAND_INSTANCE_SIGNATURE", "own_1");
+        let device = ("MIOS_CU_INPUT_BACKEND", "uinput");
         let executor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         executor.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}", executor.local_addr().unwrap());
@@ -1093,6 +1105,13 @@ mod tests {
                 1,
                 "",
                 "unknown input_backend 'none'",
+            ),
+            (
+                "mouse-move 1 2",
+                &[shown, runtime, own, device],
+                1,
+                "",
+                "Hyprland pointer command unavailable",
             ),
             (
                 "screenshot /tmp/test.png",

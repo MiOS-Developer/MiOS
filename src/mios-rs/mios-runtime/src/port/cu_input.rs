@@ -647,7 +647,7 @@ mod tests {
         assert!(on("{}", (0, 0)).is_err());
     }
 
-    /// A session with a hyprctl that logs its calls and moves its cursor by `eval`.
+    /// A session with a hyprctl that logs its calls, each with its number of arguments, and moves its cursor by `eval`.
     fn session(eval: &str) -> (tempfile::TempDir, UnixListener, HyprPointer) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -657,7 +657,7 @@ mod tests {
         let script = format!(
             r#"#!/bin/sh
 cd {} || exit 1
-echo "$*" >> log
+echo "$# $*" >> log
 case $3 in
 -j) echo '[{{"x":0,"y":0,"width":100,"height":100,"scale":1.0,"transform":0}}]' ;;
 cursorpos) cat at 2>/dev/null || echo '1, 2' ;;
@@ -680,8 +680,8 @@ esac
         assert!(!log().contains("eval"));
         assert_eq!(pointer.move_to((7, 8)).unwrap(), "position_observed");
         assert!(log().contains(
-            "--instance own_1 eval hl.dispatch(hl.dsp.cursor.move({x = 7, y = 8}))\n\
-             --instance own_1 cursorpos\n"
+            "4 --instance own_1 eval hl.dispatch(hl.dsp.cursor.move({x = 7, y = 8}))\n\
+             3 --instance own_1 cursorpos\n"
         ));
         let refusal = |pointer: &HyprPointer, target| {
             let refused = pointer.move_to(target).unwrap_err();
