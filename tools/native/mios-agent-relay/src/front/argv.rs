@@ -906,6 +906,11 @@ codex|-m|x|--|--help";
             bad.put(key, row[1].clone());
             let why = launch("agy", &[], &bad, true).unwrap_err().to_string();
             assert_eq!(why, format!("{HEAD}.{want}"), "{key}");
+            // The same with a brief that can be read.
+            let mut bad = head(Path::new(&file));
+            bad.put(key, row[1].clone());
+            let why = head_brief_args("agy", &bad, &[]).unwrap_err().to_string();
+            assert_eq!(why, format!("{HEAD}.{want}"), "{key}");
         }
         let mut odd = gone.clone();
         odd.put("role", true);

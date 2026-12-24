@@ -573,6 +573,7 @@ self_start = true
         let plain = [("LC_ALL", "C"), ("LANG", "C")];
         assert_eq!(desk.context(socket, "%0", &plain), good);
         assert!(desk.context(socket, "%99", &[]).has("error"));
+        assert_eq!(desk.tmux("list-panes -a -F #{pane_id}"), "%0");
         let mode = |bits| fs::set_permissions(desk.root.path(), fs::Permissions::from_mode(bits));
         mode(0o750).unwrap();
         assert_eq!(
@@ -604,7 +605,8 @@ self_start = true
         let (here, forged) = (desk.ambient(), format!("{},999999,0", desk.socket));
         let (here, forged) = (("TMUX", here.as_str()), ("TMUX", forged.as_str()));
         let pane = ("TMUX_PANE", "%0");
-        for vars in [&[][..], &[here, ("TMUX_PANE", "%9")]] {
+        let none = [("TMUX", ""), ("TMUX_PANE", "")];
+        for vars in [&[][..], &none, &[here, ("TMUX_PANE", "%9")]] {
             let answer = desk.context(&desk.socket, "%0", vars);
             assert_eq!(answer.s("error"), INVALID, "{vars:?}");
         }
