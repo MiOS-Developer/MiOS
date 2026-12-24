@@ -19,6 +19,10 @@ const UNIT_DIRS: [&str; 3] = [
     "/run/containers/systemd",
     "/usr/share/containers/systemd",
 ];
+/// Where Python's splitlines ends a line, so an odd file protects the same images.
+const LINE_ENDS: [char; 10] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+];
 const USAGE: &str = "usage: container_gc.py [-h] [--scan] [--plan] [--prune]
                        [--threshold THRESHOLD] [--mock] [--json]
 ";
@@ -345,15 +349,30 @@ fn unit_images(dirs: &[&Path], prune: bool) -> io::Result<HashSet<String>> {
             let unit = path.extension().is_some_and(|suffix| {
                 ["container", "image", "volume", "conf"].contains(&suffix.to_str().unwrap_or(""))
             });
-            if !unit || !path.is_file() {
+            if !unit {
                 continue;
             }
-            let text = fs::read(&path)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-            for line in String::from_utf8_lossy(&text).lines() {
+            let at = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => {}
+                // A link to nothing names no image; any other failure could hide one.
+                Err(e)
+                    if !matches!(
+                        e.raw_os_error(),
+                        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+                    ) =>
+                {
+                    return Err(at(e))
+                }
+                _ => continue,
+            }
+            let text = fs::read(&path).map_err(at)?;
+            for line in String::from_utf8_lossy(&text).split(LINE_ENDS) {
                 if let Some((key, value)) = line.split_once('=') {
-                    if key.trim() == "Image" && !value.trim().is_empty() {
-                        images.insert(value.trim().to_owned());
+                    let blank = |c: char| c.is_whitespace() || c == '\u{1f}';
+                    let value = value.trim_matches(blank);
+                    if key.trim_matches(blank) == "Image" && !value.is_empty() {
+                        images.insert(value.to_owned());
                     }
                 }
             }
@@ -362,14 +381,18 @@ fn unit_images(dirs: &[&Path], prune: bool) -> io::Result<HashSet<String>> {
     Ok(images)
 }
 
-/// Whether a registry still serves this exact content, so the image can be pulled again.
-fn registry_holds(image: &Image) -> bool {
+/// Where this exact content may be pulled from; a localhost/ digest was only ever built here.
+fn sources(image: &Image) -> impl Iterator<Item = String> + '_ {
     let remote = image
         .digests
         .iter()
         .filter(|d| !d.starts_with("localhost/"));
-    remote.into_iter().any(|digest| {
-        let source = format!("docker://{digest}");
+    remote.map(|digest| format!("docker://{digest}"))
+}
+
+/// Whether a registry still serves this exact content, so the image can be pulled again.
+fn registry_holds(image: &Image) -> bool {
+    sources(image).any(|source| {
         run(
             &["skopeo", "inspect", "--raw", &source],
             Some(b""),
@@ -545,6 +568,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn only_images_nothing_uses_and_a_registry_holds_may_go() {
@@ -555,12 +579,20 @@ mod tests {
             ("idle.container", "[Container]\nImage=quay.io/a/stopped:1\n"),
             (
                 "web.container.d/10.conf",
-                "[Container]\nImage = quay.io/a/dropin:1\r\n",
+                "[Container]\rImage = quay.io/a/dropin:1\r\n",
             ),
             ("notes.txt", "Image=quay.io/a/free:1\n"),
         ] {
             fs::write(units.join(file), text).unwrap();
         }
+        for target in ["absent", "loop.container"] {
+            symlink(target, units.join("loop.container")).unwrap();
+            assert_eq!(unit_images(&[units], true).unwrap().len(), 2, "{target}");
+            fs::remove_file(units.join("loop.container")).unwrap();
+        }
+        symlink("x".repeat(300), units.join("unknown.container")).unwrap();
+        assert!(unit_images(&[units], true).is_err());
+        fs::remove_file(units.join("unknown.container")).unwrap();
         let kept = Kept {
             ids: container_image_ids(r#"[{"ImageID":"running"}]"#).unwrap(),
             names: unit_images(&[units, &units.join("absent")], true).unwrap(),
@@ -578,7 +610,7 @@ mod tests {
                 {"Id":"local","Names":["localhost/tool:latest"]},
                 {"Id":"aliased","Names":["quay.io/a/aliased:1","localhost/alias:1"]},
                 {"Id":"nodigest"},
-                {"Id":"localdigest","RepoDigests":["localhost/a@sha256:1"]},
+                {"Id":"digests","RepoDigests":["localhost/a@sha256:1","quay.io/a@sha256:2"]},
                 {"Id":"broken","Size":null},
                 {"Id":"after"}]"#,
             0.0,
@@ -600,11 +632,9 @@ mod tests {
         );
         let loose = unreferenced(&images);
         let loose: Vec<_> = loose.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(
-            loose,
-            ["free", "nodigest", "localdigest", "old", "new", "port"]
-        );
-        assert!(!images.iter().any(registry_holds));
+        assert_eq!(loose, ["free", "nodigest", "digests", "old", "new", "port"]);
+        let from: Vec<_> = images.iter().flat_map(sources).collect();
+        assert_eq!(from, ["docker://quay.io/a@sha256:2"]);
 
         for text in ["nope", "null"] {
             assert!(parse_images(text, 0.0, &kept).is_empty(), "{text}");
