@@ -1,9 +1,25 @@
-// AI-hint: Tests of themes, icons and desktop apps, as one table of cases.
+// AI-hint: Tests of themes, icons and desktop apps, one topic file each, as one table of cases.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
-use crate::support::*;
+use crate::support::table;
 
-const CASES: &[Case] = &[];
+mod apps;
+mod flatpak;
+mod mons;
+mod session;
+mod theme;
+mod ux;
+
 #[test]
 fn theme_and_apps() {
-    table(CASES);
+    table(
+        &[
+            apps::CASES,
+            flatpak::CASES,
+            mons::CASES,
+            session::CASES,
+            theme::CASES,
+            ux::CASES,
+        ]
+        .concat(),
+    );
 }
