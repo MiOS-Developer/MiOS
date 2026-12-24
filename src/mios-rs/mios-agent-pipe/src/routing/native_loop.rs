@@ -397,14 +397,20 @@ fn asks_who_we_are(question: &str) -> bool {
     py::len(question) <= 80 && WHO.is_match(question)
 }
 
+/// Whether the fact was stored. A task of its own: a client that leaves must not keep what ran out of the record.
+async fn remember(app: &Arc<App>, fact: &str, session: Option<String>) -> bool {
+    let (app, args) = (app.clone(), json!({ "fact": fact }));
+    let work = async move { dispatch_mios_verb(&app, "remember", &args, session.as_deref()).await };
+    let kept = ctx::spawn(work).await;
+    kept.is_ok_and(|done| done.is_ok_and(|result| py::truthy(&result["success"])))
+}
+
 /// The answer to "remember ..." and "who are you", which need no model.
 async fn ready_answer(app: &Arc<App>, turn: &NativeTurn) -> Option<String> {
     let question = turn.last_user_text.as_str();
     if let Some(fact) = fact_to_remember(question) {
         if app.part::<VerbCatalog>().verbs.get("remember").is_some() {
-            let args = json!({"fact": fact});
-            let kept = dispatch_mios_verb(app, "remember", &args, turn.session_id.as_deref()).await;
-            let kept = kept.is_ok_and(|result| py::truthy(&result["success"]));
+            let kept = remember(app, &fact, turn.session_id.clone()).await;
             info!("native-loop: deterministic remember (ok={kept})");
             return Some(if kept {
                 format!("Got it -- I'll remember that {fact}.")
@@ -1257,5 +1263,50 @@ mod tests {
     fn thinking_leaves_the_answer() {
         assert_eq!(without_thinking("<think>hm</think> Yes. "), "Yes.");
         assert_eq!(without_thinking("<think>only this</THINK>"), "only this");
+    }
+
+    #[tokio::test]
+    async fn a_fact_is_on_record_even_when_the_client_leaves() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("launcher.sock");
+        let broker = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let sql = move |sql: String| async move {
+            let _ = tell.send(sql);
+            axum::Json(json!([{"result": []}]))
+        };
+        let database = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", database.local_addr().unwrap());
+        let routes = axum::Router::new().route("/sql", axum::routing::post(sql));
+        tokio::spawn(async move { axum::serve(database, routes).await });
+        let env = [
+            ("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap()),
+            ("MIOS_DB_URL", url.as_str()),
+            ("MIOS_PGVECTOR_ENABLE", "false"),
+        ];
+        let toml = r#"
+            [ai]
+            hitl_arbiter_fail = "open"
+            hitl_arbiter_url = "http://127.0.0.1:1"
+            [verbs]
+            _defaults.section = "Test"
+            remember = {cmd = "keep {fact!}", permission = "read"}
+        "#;
+        let app = crate::routing::dispatch_cmd::tests::app_with_every_field(toml, &env);
+
+        let mut asked = Box::pin(remember(&app, "tea", None));
+        let mut stream = tokio::select! {
+            kept = &mut asked => panic!("the broker was not asked: {kept}"),
+            taken = broker.accept() => BufReader::new(taken.unwrap().0),
+        };
+        drop(asked);
+        stream.read_line(&mut String::new()).await.unwrap();
+        let reply = json!({"stdout": "kept", "stderr": "", "exit_code": 0}).to_string();
+        stream.write_all(reply.as_bytes()).await.unwrap();
+        drop(stream);
+        let recorded = async { while !told.recv().await.unwrap().contains("remember -> allow") {} };
+        let limit = std::time::Duration::from_secs(5);
+        tokio::time::timeout(limit, recorded).await.unwrap();
     }
 }
