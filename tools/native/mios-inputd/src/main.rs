@@ -301,9 +301,9 @@ fn run() -> Result<(), String> {
                     socket,
                     recheck: std::time::Duration::from_millis(global.controller.scan_ms.max(250)),
                     retry: std::time::Duration::from_secs(3),
+                    regrab: std::time::Duration::from_millis(1000),
                     ignore_keyboards,
                 })
-                .map_err(Into::into)
             }
         };
     }

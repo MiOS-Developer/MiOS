@@ -166,7 +166,7 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scope["validate_config"]("[ports]\ntest = 8700\n"), (True, []))
 
     async def test_crawl_failure_fallback_and_success(self):
-        good = dict(ok=True, markdown="page", url="https://example.invalid", title="Title", internal_links=1, external_links=2)
+        good = dict(success=True, engine="camoufox", markdown="page", url="https://example.invalid", title="Title", links=3)
         scope = handlers(CRAWL, ["crawl"], _crawl_cdp=AsyncMock(side_effect=RuntimeError(MARKER)), _crawl_camoufox=AsyncMock(side_effect=RuntimeError(MARKER)), _md_ok=lambda value: True, CAMOUFOX_ON=True)
         request = SimpleNamespace(url="https://example.invalid", force_camoufox=False)
         result = await scope["crawl"](request)
@@ -179,10 +179,10 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result["engine"], result["links"]), ("camoufox", 3))
         self.assertNotIn(MARKER, json.dumps(result))
         scope["_crawl_cdp"].side_effect = None
-        scope["_crawl_cdp"].return_value = good
+        scope["_crawl_cdp"].return_value = dict(good, engine="chrome-cdp")
         self.assertEqual((await scope["crawl"](request))["engine"], "chrome-cdp")
 
-    async def camoufox_crawl(self, machine, launch_error=None, page_error=None):
+    async def camoufox_crawl(self, machine, launch_error=None, page_error=None, installed=True):
         """The production crawl endpoint and Firefox path on stubbed browsers: (result, browsers opened, open at exit)."""
         opened, live = [], []
 
@@ -197,6 +197,11 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
 
             async def close(self):
                 live.remove(self.name)
+
+        def camoufox_path(download_if_missing=True):
+            self.assertFalse(download_if_missing, "a crawl must not ask the network for a build")
+            if not installed:
+                raise FileNotFoundError(MARKER)
 
         class Stealth:
             def __init__(self, **options): self.options = options
@@ -223,11 +228,11 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
                 return False
 
         generator = lambda: SimpleNamespace(generate_markdown=lambda input_html, base_url: SimpleNamespace(raw_markdown=input_html))
-        scope = handlers(CRAWL, ["crawl", "_crawl_camoufox", "_open_firefox"], AsyncExitStack=AsyncExitStack, platform=SimpleNamespace(machine=lambda: machine),
-                         _crawl_cdp=AsyncMock(side_effect=RuntimeError(MARKER)), _md_ok=bool, CAMOUFOX_ON=True)
+        scope = handlers(CRAWL, ["crawl", "_crawl_camoufox", "_open_firefox", "_page_result"], AsyncExitStack=AsyncExitStack, platform=SimpleNamespace(machine=lambda: machine),
+                         DefaultMarkdownGenerator=generator, _crawl_cdp=AsyncMock(side_effect=RuntimeError(MARKER)), _md_ok=bool, CAMOUFOX_ON=True)
         modules = {"camoufox": SimpleNamespace(), "camoufox.async_api": SimpleNamespace(AsyncCamoufox=Stealth),
-                   "playwright": SimpleNamespace(), "playwright.async_api": SimpleNamespace(async_playwright=Driver),
-                   "crawl4ai": SimpleNamespace(), "crawl4ai.markdown_generation_strategy": SimpleNamespace(DefaultMarkdownGenerator=generator)}
+                   "camoufox.pkgman": SimpleNamespace(camoufox_path=camoufox_path),
+                   "playwright": SimpleNamespace(), "playwright.async_api": SimpleNamespace(async_playwright=Driver)}
         with patch.dict(sys.modules, modules):
             result = await scope["crawl"](SimpleNamespace(url="https://example.invalid", force_camoufox=True))
         self.assertNotIn(MARKER, json.dumps(result))
@@ -239,17 +244,21 @@ class HttpErrorSafety(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((result["engine"], result["markdown"], opened, live), ("camoufox", "<p>page</p>", ["camoufox"], []))
         missing = FileNotFoundError(MARKER)
         for machine in ("aarch64", "arm64"):
-            result, opened, live = await self.camoufox_crawl(machine, launch_error=missing)
+            result, opened, live = await self.camoufox_crawl(machine, launch_error=missing, installed=False)
             self.assertTrue(result["success"])
             self.assertEqual((result["engine"], opened, live), ("playwright-firefox", ["playwright-firefox"], []))
-        # Negative controls: x86_64 never falls back, and a page failure is a failure on both.
+        # Negative controls: an installed stealth browser that fails to start is a failure, x86_64 never
+        # falls back, and a page failure is a failure on both.
+        for error in (ConnectionError(MARKER), TimeoutError(MARKER), missing):
+            result, opened, live = await self.camoufox_crawl("aarch64", launch_error=error)
+            self.assertEqual((result["success"], result["engine"], opened, live), (False, "none", [], []))
         for machine in ("x86_64", "AMD64", "riscv64"):
-            result, opened, live = await self.camoufox_crawl(machine, launch_error=missing)
+            result, opened, live = await self.camoufox_crawl(machine, launch_error=missing, installed=False)
             self.assertEqual((result["success"], result["engine"], opened, live), (False, "none", [], []))
         for machine in ("x86_64", "aarch64"):
             result, opened, live = await self.camoufox_crawl(machine, page_error=RuntimeError(MARKER))
             self.assertEqual((result["success"], opened, live), (False, ["camoufox"], []))
-        result, opened, live = await self.camoufox_crawl("aarch64", launch_error=missing, page_error=RuntimeError(MARKER))
+        result, opened, live = await self.camoufox_crawl("aarch64", installed=False, page_error=RuntimeError(MARKER))
         self.assertEqual((result["success"], opened, live), (False, ["playwright-firefox"], []))
 
     async def test_gateway_openai_errors_and_native_success(self):

@@ -1,4 +1,4 @@
-// AI-hint: `miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt and never repeats the same nudge within busy_interval_s. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].
+// AI-hint: `miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt, types a nudge only when it differs from the last one that head got, and at most once per busy_interval_s. Workspace panes with no agent in them are not counted. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].
 // AI-related: usr/share/mios/mios.toml [mcp.tmux.workspace.feed], usr/lib/systemd/user/mios-head-feed.service, usr/libexec/mios/mios-mcp-server (@mios-agent-role / @mios-workspace-worker pane options), usr/share/mios/ai/head-orchestrator.md
 //
 // Why: a head that finishes its turn sits idle with work queued, because nothing else in MiOS sends it the
@@ -30,7 +30,8 @@ pub struct Config {
     pub socket_name: String,
     pub poll: Duration,
     pub head_idle: Duration,
-    pub repeat: Duration,
+    /// Least time between two nudges; an unchanged nudge is never typed again.
+    pub spacing: Duration,
     pub stall: Duration,
     pub target_agents: u32,
     pub tasks_file: String,
@@ -202,7 +203,7 @@ impl Config {
             socket_name,
             poll: secs(d, "poll_s", ds)?,
             head_idle: secs(d, "head_interval_s", ds)?,
-            repeat: secs(d, "busy_interval_s", ds)?,
+            spacing: secs(d, "busy_interval_s", ds)?,
             stall: secs(d, "evidence_s", ds)?,
             target_agents: target as u32,
             tasks_file,
@@ -228,6 +229,7 @@ impl Config {
 pub struct Pane {
     pub id: String,
     pub role: String,
+    /// An agent runs here. Empty workspace tiles carry the worker option but no agent kind.
     pub worker: bool,
     pub path: String,
     pub task: String,
@@ -235,19 +237,19 @@ pub struct Pane {
 
 /// One row of `tmux list-panes -a -F <PANE_FORMAT>` (tab separated).
 pub const PANE_FORMAT: &str =
-    "#{pane_id}\t#{@mios-agent-role}\t#{@mios-workspace-worker}\t#{pane_current_path}\t#{@mios-workspace-task-id}\t#{pane_dead}";
+    "#{pane_id}\t#{@mios-agent-role}\t#{@mios-workspace-worker}\t#{pane_current_path}\t#{@mios-workspace-task-id}\t#{pane_dead}\t#{@mios-agent-kind}";
 
 pub fn parse_panes(out: &str) -> Vec<Pane> {
     out.lines()
         .filter_map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
-            if c.len() < 6 || c[5] == "1" || !c[0].starts_with('%') {
+            if c.len() < 7 || c[5] == "1" || !c[0].starts_with('%') {
                 return None;
             }
             Some(Pane {
                 id: c[0].to_owned(),
                 role: c[1].to_owned(),
-                worker: !c[2].is_empty() || c[1] == "worker",
+                worker: (!c[2].is_empty() || c[1] == "worker") && !c[6].is_empty(),
                 path: c[3].to_owned(),
                 task: c[4].to_owned(),
             })
@@ -426,6 +428,27 @@ impl Activity {
     }
 }
 
+/// The last nudge typed, and into which head pane.
+struct Sent {
+    pane: String,
+    text: String,
+    at: Instant,
+}
+
+/// Each nudge costs the head a turn: type it only when it says something new to this head.
+fn should_send(
+    last: Option<&Sent>,
+    pane: &str,
+    text: &str,
+    now: Instant,
+    spacing: Duration,
+) -> bool {
+    !text.is_empty()
+        && last.is_none_or(|l| {
+            l.pane != pane || (l.text != text && now.saturating_duration_since(l.at) >= spacing)
+        })
+}
+
 struct Look {
     head: Option<Pane>,
     head_ready: bool,
@@ -491,14 +514,14 @@ async fn serve(cfg: Config) -> Result<(), String> {
         return Ok(());
     }
     log(&format!(
-        "feeding the head on tmux -L {} (idle {} s, repeat {} s, stall {} s)",
+        "feeding the head on tmux -L {} (idle {} s, at most one nudge per {} s, stall {} s)",
         cfg.socket_name,
         cfg.head_idle.as_secs(),
-        cfg.repeat.as_secs(),
+        cfg.spacing.as_secs(),
         cfg.stall.as_secs()
     ));
     let mut act = Activity::default();
-    let mut last: Option<(String, Instant)> = None;
+    let mut last: Option<Sent> = None;
     loop {
         let now = Instant::now();
         match look(&cfg, &mut act, now) {
@@ -507,20 +530,16 @@ async fn serve(cfg: Config) -> Result<(), String> {
                 head_ready: true,
                 text,
             }) => {
-                let fresh = !text.is_empty()
-                    && last.as_ref().is_none_or(|(t, at)| {
-                        now.saturating_duration_since(*at)
-                            >= if *t == text {
-                                cfg.repeat
-                            } else {
-                                cfg.head_idle
-                            }
-                    });
+                let fresh = should_send(last.as_ref(), &h.id, &text, now, cfg.spacing);
                 if fresh {
                     match send(&cfg, &h.id, &text) {
                         Ok(()) => {
                             log(&format!("nudged {}: {text}", h.id));
-                            last = Some((text, now));
+                            last = Some(Sent {
+                                pane: h.id,
+                                text,
+                                at: now,
+                            });
                         }
                         Err(e) => log(&format!("send to {} failed: {e}", h.id)),
                     }
@@ -541,7 +560,7 @@ pub async fn run(cmd: &HeadFeedCommand) -> Result<(), String> {
                 "{}",
                 serde_json::json!({"enabled": cfg.enabled, "socket_name": cfg.socket_name,
                     "poll_s": cfg.poll.as_secs(), "head_idle_s": cfg.head_idle.as_secs(),
-                    "repeat_s": cfg.repeat.as_secs(), "stall_s": cfg.stall.as_secs(),
+                    "spacing_s": cfg.spacing.as_secs(), "stall_s": cfg.stall.as_secs(),
                     "target_agents": cfg.target_agents, "tasks_file": cfg.tasks_file})
             );
             Ok(())
@@ -581,14 +600,16 @@ mod tests {
     }
 
     /// One tmux list-panes row in PANE_FORMAT field order.
-    fn row(id: &str, role: &str, worker: bool, path: &str, task: &str, dead: bool) -> String {
+    fn row(id: &str, role: &str, worker: bool, task: &str, dead: bool, kind: &str) -> String {
+        let path = cfg().tasks_file;
         let fields = [
             id,
             role,
             if worker { "1" } else { "" },
-            path,
+            &path,
             task,
             if dead { "1" } else { "0" },
+            kind,
         ];
         assert_eq!(fields.len(), PANE_FORMAT.split('\t').count());
         fields.join("\t")
@@ -625,20 +646,21 @@ mod tests {
 
     #[test]
     fn panes_parse_head_and_workers_and_skip_dead() {
-        let c = cfg();
         let task = open_tasks(&task_lines(1), 1).remove(0).id;
         let out = [
-            row(&pane(1), "head", false, &c.tasks_file, "", false),
-            row(&pane(2), "", true, &c.tasks_file, &task, false),
-            row(&pane(3), "worker", false, &c.tasks_file, "", false),
-            row(&pane(4), "", true, &c.tasks_file, "", true),
+            row(&pane(1), "head", false, "", false, "cli"),
+            row(&pane(2), "", true, &task, false, "cli"),
+            row(&pane(3), "worker", false, "", false, "cli"),
+            row(&pane(4), "", true, "", true, "cli"),
+            // An empty tile: reserved for a worker, no agent in it.
+            row(&pane(5), "", true, "", false, ""),
             "malformed".into(),
         ]
         .join("\n");
         let p = parse_panes(&out);
-        assert_eq!(p.len(), 3);
+        assert_eq!(p.len(), 4);
         assert_eq!(p[0].role, "head");
-        assert!(p[1].worker && p[2].worker && !p[0].worker);
+        assert!(p[1].worker && p[2].worker && !p[0].worker && !p[3].worker);
         assert_eq!(p[1].task, task);
     }
 
@@ -734,6 +756,27 @@ mod tests {
         assert_eq!(unread_for(&st, &head), 2);
         assert_eq!(unread_for(&st, &other), 1);
         assert_eq!(unread_for("not json", &head), 0);
+    }
+
+    #[test]
+    fn a_nudge_is_typed_once_until_it_changes() {
+        let c = cfg();
+        let t0 = Instant::now();
+        let (a, b) = (&c.global_goal, &c.text.closing);
+        let send = |last: Option<&Sent>, p: usize, text: &str, after: Duration| {
+            should_send(last, &pane(p), text, t0 + after, c.spacing)
+        };
+        assert!(send(None, 1, a, Duration::ZERO));
+        assert!(!send(None, 1, "", Duration::ZERO));
+        let last = Sent {
+            pane: pane(1),
+            text: a.clone(),
+            at: t0,
+        };
+        assert!(!send(Some(&last), 1, a, c.spacing * 100));
+        assert!(!send(Some(&last), 1, b, c.spacing - c.poll));
+        assert!(send(Some(&last), 1, b, c.spacing));
+        assert!(send(Some(&last), 2, a, Duration::ZERO));
     }
 
     #[test]
