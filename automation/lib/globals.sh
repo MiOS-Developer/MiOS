@@ -2575,9 +2575,13 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 [ -n "${MIOS_DESKTOP_HYPRLAND_WINDOW_RULES+x}" ] || MIOS_DESKTOP_HYPRLAND_WINDOW_RULES='{ float = true, focus_on_activate = false, name = "mios-nested-desktop", no_follow_mouse = true, no_initial_focus = true, pin = true, tag = "+mios-nested-desktop", match = { class = "^aquamarine$", initial_title = "^aquamarine - WAYLAND-[0-9]+$" } },{ focus_on_activate = false, keep_aspect_ratio = true, name = "mios-managed-pip-aspect", no_follow_mouse = true, match = { tag = "^mios-pip-managed$" } },{ float = true, keep_aspect_ratio = true, move = "monitor_w*0.75 monitor_h*0.68", name = "mios-browser-pip", pin = true, size = "monitor_w*0.236 monitor_w*0.13275", match = { class = '"'"'^(app\.zen_browser\.zen|zen|firefox|org\.mozilla\.firefox|mios-webshell|mios-portal)$'"'"', title = "^(Picture-in-Picture)$" } },{ float = true, keep_aspect_ratio = true, move = "monitor_w*0.75 monitor_h*0.68", name = "mios-chromium-pip", pin = true, size = "monitor_w*0.236 monitor_w*0.13275", match = { class = '"'"'^(chromium|chromium-browser|Chromium-browser|org\.chromium\.Chromium|google-chrome|brave-browser|com\.brave\.Browser|microsoft-edge)$'"'"', title = "^(Picture in picture)$" } },{ center = true, float = true, name = "mios-browser-dialogs", match = { class = '"'"'^(app\.zen_browser\.zen|zen|firefox|org\.mozilla\.firefox|mios-webshell|mios-portal|org\.gnome\.Epiphany)$'"'"', title = "^(Library|About .*|Extension: .*|Page Info.*|Downloads|Print.*|Save As.*|Open File.*|Choose .*|Enter name of file.*)$" } },{ center = true, float = true, name = "mios-modal-dialogs", match = { modal = true } },{ center = true, float = true, name = "mios-file-portals", match = { class = '"'"'^(xdg-desktop-portal-gtk|xdg-desktop-portal-gnome|org\.freedesktop\.impl\.portal\..*)$'"'"' } },{ center = true, float = true, name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" } }'
 : "${MIOS_DESKTOP_HYPRLAND_WORKSPACE_COUNT:=10}"
 : "${MIOS_DESKTOP_HYPRLAND_XDPH_ALLOW_TOKEN_BY_DEFAULT:=true}"
+: "${MIOS_DESKTOP_HYPRLAND_XDPH_BINARY:=/usr/libexec/xdg-desktop-portal-hyprland}"
 : "${MIOS_DESKTOP_HYPRLAND_XDPH_CONFIG:=hypr/xdph.conf}"
 : "${MIOS_DESKTOP_HYPRLAND_XDPH_CUSTOM_PICKER_BINARY:=/usr/libexec/mios/mios-share-picker}"
+: "${MIOS_DESKTOP_HYPRLAND_XDPH_PATCH:=usr/share/mios/xdph/patches/pipewire-reconnect.patch}"
+: "${MIOS_DESKTOP_HYPRLAND_XDPH_SOURCE_REPOSITORY:=https://github.com/hyprwm/xdg-desktop-portal-hyprland.git}"
 : "${MIOS_DESKTOP_HYPRLAND_XDPH_STOCK_PICKER:=hyprland-share-picker}"
+: "${MIOS_DESKTOP_HYPRLAND_XDPH_VERSION:=1.5.0}"
 [ -n "${MIOS_DESKTOP_LAUNCHERS_MIOS_AI_AI_HINT+x}" ] || MIOS_DESKTOP_LAUNCHERS_MIOS_AI_AI_HINT='Dock/drawer entry for MiOS AI: opens the chat (Open WebUI) at http://localhost:{port}/ in the default browser.'
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_AI_CATEGORIES:=Network;Chat;Utility;}"
 : "${MIOS_DESKTOP_LAUNCHERS_MIOS_AI_GENERIC_NAME:=AI Chat}"
@@ -9783,7 +9787,7 @@ _mios_input MIOS_UKI_VERITY_UKI_BUILD MIOS_UKI_VERITY_BUILD || { return 1 2>/dev
 [ -n "${MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_EXECSTART+x}" ] || MIOS_USER_UNITS_ORG_GNOME_SHELL__SERVICE_D_20_MIOS_REMOTE_LOGIN_CONF_SERVICE_EXECSTART=',/usr/bin/gnome-shell --mode=%i $GNOME_SHELL_ARGS'
 : "${MIOS_USER_UNITS_TMUX_SPAWN__SCOPE_D_10_MIOS_OOM_CONF_SCOPE_OOMPOLICY:=continue}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_EXECSTARTPRE:=-/usr/bin/miosd shaderglass portal-config --write}"
-: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTART:=on-failure}"
+: "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTART:=always}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_SERVICE_RESTARTSEC:=2s}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_PARTOF:=mios-desktop.target}"
 : "${MIOS_USER_UNITS_XDG_DESKTOP_PORTAL_HYPRLAND_SERVICE_D_10_MIOS_CONF_UNIT_STARTLIMITINTERVALSEC:=0}"
