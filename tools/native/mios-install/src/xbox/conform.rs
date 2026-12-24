@@ -1122,7 +1122,10 @@ mod tests {
     use crate::xbox::{
         base::sha256_bytes,
         observe::Policy,
-        testing::{answer_file, fixture_spec, have, ids, live, put, set, Case, Extra, IMAGE_TOOLS},
+        testing::{
+            answer_file, build_image, fixture_spec, have, ids, item_mut, live, program, put,
+            put_json, reg_add_line, set, virtio_inf, Case, Extra, IMAGE_TOOLS,
+        },
     };
     use std::{collections::BTreeMap, fs};
 
@@ -1283,6 +1286,287 @@ net user Administrator /active:no
         assert_eq!(ids, ["deny.unknown-ts-policy-value"]);
     }
 
+    const LITERAL: &[&str] = &["deny.literal-credential"];
+    /// A setup script, and what the gate finds in it.
+    const SCRIPTS: &[(&str, &str, &[&str])] = &[
+        ("cmd", r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Search" /v SearchboxTaskbarMode /t REG_DWORD /d 1 /f"#,
+            &["off-spec:reg.preferences.search_box_mode", "deny.SearchboxTaskbarMode=1"]),
+        ("cmd", r#"reg add "HKU\MiOSDefault\Software\Microsoft\Windows\CurrentVersion\Start" /v Start_ShowDownloads /t REG_DWORD /d 1 /f"#,
+            &["deny.Start_ShowDownloads=1"]),
+        ("ps1", r"Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Start' -Name Start_ShowDocuments -Value 1 -Type DWord",
+            &["deny.Start_ShowDocuments=1"]),
+        ("cmd", r#"reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer" /v LockedStartLayout /t REG_DWORD /d 1 /f"#,
+            &["deny.LockedStartLayout"]),
+        ("cmd", r#"copy "%~dp0LayoutModification.xml" "C:\Users\Default\AppData\Local\Microsoft\Windows\Shell\""#,
+            &["deny.LockedStartLayout"]),
+        ("cmd", "curl -LO https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso", // pin-gate:allow (planted)
+            &["deny.stable-virtio"]),
+        ("cmd", r"pnputil.exe /add-driver C:\drivers\nv_dispi.inf /install", &["deny.pnputil-nvidia-inf"]),
+        ("cmd", "pnputil -a nvlddmkm.inf", &["deny.pnputil-nvidia-inf"]),
+        ("cmd", r"pnputil.exe /add-driver C:\drivers\viostor.inf /install", &[]),
+        ("cmd", "dism /online /enable-feature /featurename:Microsoft-Hyper-V-All /all", &["off-spec:features.Microsoft-Hyper-V-All"]),
+        ("cmd", r#"schtasks /create /tn "MiOS\Legacy" /ru user /rp mios /tr x.cmd /sc onlogon /f"#,
+            &["deny.known-default-password", "deny.literal-credential"]),
+        ("ps1", r#"New-LocalUser -Name "Admin" -Password "$AdminPassword""#, &[]),
+        ("ps1", "$p = ConvertTo-SecureString 'Hunter2-not-ssot' -AsPlainText -Force", LITERAL),
+        ("ps1", r#"Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name DefaultPassword -Value "Hunter2-positional-leak""#, LITERAL),
+        ("ps1", "$p = ConvertTo-SecureString -AsPlainText -Force 'Hunter2-reordered'", LITERAL),
+        ("ps1", "'Hunter2-piped' | ConvertTo-SecureString -AsPlainText -Force", LITERAL),
+        ("ps1", r#"New-LocalUser -Name "Admin" -Password:"Hunter2-colon-syntax""#, LITERAL),
+        ("ps1", r#"Set-ItemProperty -Force "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name DefaultPassword -Value "Hunter2-switch-preceding""#, LITERAL),
+        ("ps1", r#"Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" DefaultPassword "Hunter2-positional-all""#, LITERAL),
+        ("ps1", r#"$s = ConvertTo-SecureString -ErrorAction "Stop" "Hunter2-preceding-switch" -AsPlainText -Force"#, LITERAL),
+        ("ps1", "$s = ConvertTo-SecureString Hunter2Unquoted -AsPlainText -Force", LITERAL),
+        ("ps1", r#"New-LocalUser -Name "Admin" -Password Hunter2UnquotedParam"#, LITERAL),
+        ("ps1", "\"Hunter2-multiline\" `\n| ConvertTo-SecureString -AsPlainText -Force", LITERAL),
+        ("ps1", r#"("Hunter2-parenthesized") | ConvertTo-SecureString -AsPlainText -Force"#, LITERAL),
+        ("ps1", r"Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name DefaultPassword -Value 'Hunter2$With$Dollar'", LITERAL),
+        ("ps1", r#"New-LocalUser -Name "Admin" -Password "P@ssw0rd$123""#, LITERAL),
+        ("ps1", r#"Set-ItemPropertyValue -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name DefaultPassword -Value "Secret123""#, LITERAL),
+        ("ps1", r#"sp "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" DefaultPassword "Hunter2-alias-sp""#, LITERAL),
+        ("ps1", r#"New-LocalUser -Name "Admin" -Password="Hunter2-equals""#, LITERAL),
+    ];
+
+    /// The gate's command line; its exit code and report.
+    fn command(case: &Case, args: &[&str]) -> (i32, String) {
+        let spec = put_json(case.dir.path(), "xbox-spec.json", &case.doc);
+        let report = case.scratch().join("report.json");
+        let [root, spec, out] = [&case.root, &spec, &report].map(|path| path.to_str().unwrap());
+        let mut argv = vec!["--root", root, args[0], "--spec", spec, "--report", out];
+        argv.extend(&args[1..]);
+        let argv: Vec<_> = argv.into_iter().map(str::to_owned).collect();
+        (main(&argv), fs::read_to_string(report).unwrap_or_default())
+    }
+
+    #[test]
+    fn every_planted_defect_of_a_bundle_is_named_and_nothing_else() {
+        if !have(&["pwsh"]) {
+            return;
+        }
+        let case = Case::new(fixture_spec());
+        let password = case.doc["users"]["desktop"]["password"].text();
+        let test =
+            "xbox::conform::tests::every_planted_defect_of_a_bundle_is_named_and_nothing_else";
+        let spec = put_json(case.dir.path(), "xbox-spec.json", &case.doc);
+        let [root, spec, good] = [&case.root, &spec, &case.good].map(|path| path.to_str().unwrap());
+        let args = ["--root", root, "rendered", "--spec", spec, "--input", good];
+        let (code, said) = program(test, main, &args);
+        assert_eq!(code, 0, "{said}");
+        assert!(said.contains(" 0 findings -> ") && !said.contains(password));
+        let (code, report) = command(&case, &["rendered", "--input", good]);
+        assert!(!report.contains(password));
+        let report = Value::parse_json(&report).unwrap();
+        assert_eq!((code, &report["ok"]), (0, &Value::Bool(true)));
+        assert_eq!(report["schema"].text(), REPORT_SCHEMA);
+
+        let mut items = case.items.clone();
+        set(
+            item_mut(&mut items, "reg.preferences.taskbar_align"),
+            "value",
+            0,
+        );
+        let bad = case.bundle(&items);
+        let scripts = bad.join("payload/Windows/Setup/Scripts");
+        for (at, (kind, line, _)) in SCRIPTS.iter().enumerate() {
+            put(
+                &bad,
+                &format!("payload/planted-{at}.{kind}"),
+                format!("{line}\r\n"),
+            );
+        }
+        for (base, class, provider) in [
+            ("nvlddmkm", "Display", "NVIDIA"),
+            (
+                "fixture_amd_disp",
+                "Display",
+                "Advanced Micro Devices, Inc.",
+            ),
+            ("fixture_intel_disp", "Display", "Intel Corporation"),
+            ("fixture_intel_net", "Net", "Intel Corporation"),
+        ] {
+            let inf = virtio_inf(base, class, provider);
+            put(&bad, &format!("drivers/{base}/{base}.inf"), inf);
+        }
+        let windows = dict! {"build" => "26100", "branch" => "fixture_unknown_release"};
+        put_json(&bad, "build-manifest.json", &dict! {"windows" => windows});
+        let component = |id: &str| {
+            let item = item_mut(&mut items.clone(), id)["path"].to_string();
+            bad.join("payload").join(item)
+        };
+        fs::remove_file(component("components.mios-wallpaperd")).unwrap();
+        fs::write(component("components.Set-MiOSWallpaper"), "tampered").unwrap();
+        fs::remove_dir_all(bad.join("drivers/viostor")).unwrap();
+        fs::remove_file(scripts.join("qemu-ga-x86_64.msi")).unwrap();
+        let setup = scripts.join("SetupComplete.cmd");
+        let text = fs::read_to_string(&setup).unwrap();
+        let text = text.replace("net user Administrator /active:no", "rem");
+        fs::write(&setup, text).unwrap();
+
+        let (_, mut found) = case.rendered(&[&bad]);
+        for (at, (_, line, want)) in SCRIPTS.iter().enumerate() {
+            let file = format!("planted-{at}.");
+            let own = found.extract_if(.., |finding| finding.source.contains(&file));
+            assert_eq!(ids(&own.collect::<Vec<_>>()), *want, "{line}");
+        }
+        assert_eq!(
+            ids(&found),
+            [
+                "off-spec:reg.preferences.taskbar_align",
+                "missing:drivers.virtio_win.viostor",
+                "missing:guest_tools.qemu_ga",
+                "missing:components.mios-wallpaperd",
+                "off-spec:components.Set-MiOSWallpaper",
+                "start.family-mismatch",
+                "missing:users.rid500",
+                "deny.TaskbarAl=0",
+                "drivers.gpu-vendor",
+                "drivers.gpu-vendor",
+                "drivers.gpu-vendor",
+            ]
+        );
+
+        fs::remove_file(bad.join("autounattend.xml")).unwrap();
+        let (code, report) = command(&case, &["rendered", "--input", bad.to_str().unwrap()]);
+        assert!(code == 1 && report.contains("\"answer.missing\""));
+    }
+
+    #[test]
+    fn an_answer_file_must_carry_the_accounts_of_the_spec() {
+        let case = Case::new(fixture_spec());
+        let judge = |text: &str| {
+            let dir = case.scratch();
+            put(&dir, "autounattend.xml", text);
+            case.rendered(&[dir]).1
+        };
+        let user = case.items.iter().filter(|item| {
+            item["kind"].text() == "reg"
+                && item["scope"].text() == "user"
+                && !item["absent"].truthy()
+        });
+        let script: Vec<_> = user
+            .map(|item| reg_add_line(r"HKU\MiOSDefault", item))
+            .collect();
+        let answer = |password: Option<&str>, autologon| {
+            let mut doc = case.doc.clone();
+            if let Some(password) = password {
+                set(&mut doc, "users.desktop.password", password);
+            }
+            answer_file(&doc, &script.join("\r\n"), autologon)
+        };
+        const WRONG: &str = "users.password:users.desktop";
+        const KNOWN: &str = "deny.known-default-password";
+        const EMPTY: &str = "users.empty-credential";
+        for (password, autologon, want) in [
+            (None, None, &[][..]),
+            (
+                Some("mios"),
+                None,
+                &[WRONG, WRONG, KNOWN, LITERAL[0], KNOWN, LITERAL[0]],
+            ),
+            (Some(""), None, &[EMPTY, WRONG, EMPTY]),
+            (None, Some("user"), &["users.autologon"]),
+        ] {
+            let mut found = judge(&answer(password, autologon));
+            // The rest of a bundle is not here.
+            found.retain(|finding| !finding.source.is_empty() || finding.id.starts_with("users."));
+            assert_eq!(ids(&found), want, "{password:?} {autologon:?}");
+        }
+
+        let legacy = r#"
+& cmd.exe /d /c 'cmd /c reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarAl /t REG_DWORD /d 0 /f'
+& cmd.exe /d /c 'cmd /c reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Search" /v SearchboxTaskbarMode /t REG_DWORD /d 1 /f'
+& cmd.exe /d /c 'cmd /c reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Start" /v Start_ShowDownloads /t REG_DWORD /d 1 /f'
+& cmd.exe /d /c 'cmd /c reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Start" /v Start_ShowDocuments /t REG_DWORD /d 1 /f'
+& cmd.exe /d /c 'cmd /c reg add "HKU\MiOSDefault\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarAl /t REG_DWORD /d 0 /f'
+& cmd.exe /d /c 'schtasks /create /tn "MiOS\Hydrate" /ru user /rp user /tr C:\mios\h.cmd /sc onlogon /f'"#;
+        let mut doc = case.doc.clone();
+        set(&mut doc, "users.desktop.password", "user");
+        let legacy = answer_file(&doc, legacy.trim(), Some("user"))
+            .replace("SpecializeScript>", "FirstLogonScript>");
+        const LEGACY: [&str; 10] = [
+            "deny.TaskbarAl=0",
+            "deny.SearchboxTaskbarMode=1",
+            "deny.Start_ShowDownloads=1",
+            "deny.literal-credential",
+            "deny.Start_ShowDocuments=1",
+            "users.autologon",
+            "off-spec:reg.preferences.taskbar_align",
+            "missing:components.miosd",
+            "missing:drivers.virtio_win.viostor",
+            "missing:users.rid500",
+        ];
+        let found = judge(&legacy);
+        for id in LEGACY {
+            assert!(ids(&found).contains(&id), "{id}");
+        }
+        // A readable copy of the real one, when named.
+        if let Some(real) = env("MIOS_XBOX_LEGACY_ANSWERFILE") {
+            let (_, found) = case.rendered(&[real]);
+            assert!(LEGACY[..4].iter().all(|id| ids(&found).contains(id)));
+        }
+    }
+
+    #[test]
+    fn every_planted_defect_of_an_image_is_named_and_the_edition_picks_the_image() {
+        if !have(IMAGE_TOOLS) {
+            return;
+        }
+        let case = Case::new(fixture_spec());
+        let mut items = case.items.clone();
+        set(
+            item_mut(&mut items, "reg.preferences.taskbar_align"),
+            "value",
+            0,
+        );
+        set(
+            item_mut(&mut items, "features.Microsoft-Hyper-V-All"),
+            "state",
+            "enabled",
+        );
+        items.retain(|item| item["id"].text() != "drivers.virtio_win.viostor");
+        let miosd = item_mut(&mut items, "components.miosd")["path"].to_string();
+        let answer = case.good.join("autounattend.xml");
+        let gate = |items: &[Value], branch: &str, extra: Extra| {
+            let wim = build_image(&case.scratch(), &case.good, items, branch, extra);
+            let wim = wim.to_str().unwrap().to_owned();
+            let args = ["image", "--wim", &wim, "--answer", answer.to_str().unwrap()];
+            let (code, report) = command(&case, &[&args[..], &["--index", "1"]].concat());
+            let report = Value::parse_json(&report).unwrap();
+            let found = report["findings"].rows().iter();
+            let found: Vec<_> = found.map(|f| f["id"].text().to_owned()).collect();
+            (code, found, args.map(str::to_owned))
+        };
+        let extra = Extra {
+            infs: vec![("nvlddmkm", virtio_inf("nvlddmkm", "Display", "NVIDIA"))],
+            drop: vec![&miosd],
+            ..Default::default()
+        };
+        let (code, found, _) = gate(&items, "fixture_unknown_release", extra);
+        assert_eq!(code, 1);
+        assert_eq!(
+            found,
+            [
+                "off-spec:reg.preferences.taskbar_align",
+                "off-spec:features.Microsoft-Hyper-V-All",
+                "missing:drivers.virtio_win.viostor",
+                "missing:components.miosd",
+                "start.family-mismatch",
+                "deny.TaskbarAl=0",
+                "drivers.gpu-vendor",
+            ]
+        );
+
+        let (code, found, args) = gate(&case.items, &case.branch, Extra::default());
+        assert_eq!((code, found.len()), (0, 0));
+        // Without --index, the spec's edition chooses, and no image has one yet.
+        let args = args.each_ref().map(String::as_str);
+        assert_eq!(command(&case, &args), (2, String::new()));
+        let edition = ["--image-property", "WINDOWS/EDITIONID=Professional"];
+        let info = [&["wimlib-imagex", "info", args[2], "1"][..], &edition].concat();
+        assert_eq!(run(&info, None, None).unwrap().code, 0);
+        assert_eq!(command(&case, &args).0, 0);
+    }
+
     #[test]
     fn unusable_calls_are_not_a_verdict() {
         let dir = bundle(ANSWER, STAGE);
@@ -1293,6 +1577,21 @@ net user Administrator /active:no
         assert_eq!(run(&["rendered", &spec, "--input", "--report"]), 2);
         assert_eq!(run(&["rendered", "--spec", "/no/such", "--input", "/"]), 2);
         assert_eq!(run(&["rendered", &spec, "--input", "/"]), 1);
+        let raw = dict! {"windows" => dict! {"xbox" => dict! {"preferences" => dict! {"taskbar_align" => 1}}}};
+        let mut empty = fixture_spec();
+        set(&mut empty, "users.desktop.password", "");
+        for bad in [raw, empty] {
+            let bad = put_json(dir.path(), "bad.json", &bad);
+            let input = dir.path().join("in");
+            let args = [
+                "rendered",
+                "--spec",
+                bad.to_str().unwrap(),
+                "--input",
+                input.to_str().unwrap(),
+            ];
+            assert_eq!(run(&args), 2);
+        }
         assert_eq!(run(&["image", &spec, "--wim", "x", "--index", "z"]), 2);
         assert_eq!(run(&["image", &spec, "--wim", "x"]), 2);
     }

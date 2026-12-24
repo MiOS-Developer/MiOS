@@ -1155,7 +1155,10 @@ fn act(spec: &str, work_dir: Option<String>, action: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::winrm::{Error, Kind, Reply},
+        super::{
+            testing::have,
+            winrm::{Error, Kind, Reply},
+        },
         *,
     };
     use std::{cell::RefCell, net::TcpListener, os::unix::fs::symlink, rc::Rc};
@@ -1169,7 +1172,7 @@ mod tests {
   <devices>
     <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/base/disk.qcow2'/><target dev='vda' bus='virtio'/></disk>
     <controller type='sata' index='0'/><controller type='virtio-serial' index='0'/>
-    <interface type='network'><model type='e1000e'/><address type='pci' bus='0x02'/></interface>
+    <interface type='network'><source network='default'/><model type='e1000e'/><address type='pci' bus='0x02'/></interface>
     <graphics type='spice'/><sound model='ich9'/><audio id='1' type='spice'/>
     <hostdev mode='subsystem' type='pci'/><shmem name='looking-glass'/><tpm model='tpm-crb'/>
   </devices>
@@ -1198,6 +1201,7 @@ mod tests {
   <devices>
     <controller type="sata" index="0" />
     <interface type="network">
+      <source network="default" />
       <model type="e1000e" />
     </interface>
     <disk type="file" device="disk">
@@ -1366,6 +1370,13 @@ mod tests {
         };
         let text = generate_worker_xml(&parse_domain(BASE).unwrap(), &cfg).unwrap();
         assert_eq!(text, WORKER);
+        if have(&["virt-xml-validate"]) {
+            let xml = tempfile::NamedTempFile::new().unwrap();
+            fs::write(&xml, &text).unwrap();
+            let argv = ["virt-xml-validate", xml.path().to_str().unwrap(), "domain"];
+            let done = mios_runtime::support::run(&argv, None, None).unwrap();
+            assert_eq!(done.code, 0, "{}", String::from_utf8_lossy(&done.stderr));
+        }
         let plant = |from: &str, to: &str| {
             let bad = parse_domain(&text.replacen(from, to, 1)).unwrap();
             validate_worker_xml(&bad, &cfg).unwrap_err().0
@@ -1397,7 +1408,12 @@ mod tests {
         assert!(drop_overlay(&cfg, &host).is_err() && cfg.overlay().exists());
         let guest = wait_winrm(&cfg, &host).unwrap();
         assert_eq!(quiesce(&*guest, &host).unwrap(), "ok");
-        assert!(run_exchange_script(&*guest, "a b.ps1", "", &host).is_err());
+        for name in ["../x.ps1", "a b.ps1", "x.cmd", "x.ps1; rm"] {
+            assert!(
+                run_exchange_script(&*guest, name, "", &host).is_err(),
+                "{name}"
+            );
+        }
         let bad = run_exchange_script(&*guest, "c.ps1", "-Phase bad", &host);
         assert_eq!(
             bad.unwrap_err().0,
@@ -1437,6 +1453,9 @@ mod tests {
             from += at.unwrap_or_else(|| panic!("{step} not after {from} in {log}"));
         }
         assert!(!log.contains("destroy"));
+        // The volume may have no drive letter, or a NUL for one.
+        assert!(log.contains("Add-PartitionAccessPath -AssignDriveLetter"));
+        assert!(log.contains(".Trim([char]0)"));
     }
 
     #[test]
@@ -1561,9 +1580,16 @@ mod tests {
         fs::hard_link(&disk, &link).unwrap();
         refused(&me, "unsafe worker file");
         fs::remove_file(&link).unwrap();
-        symlink(&disk, &link).unwrap();
-        refused(&me, "worker access under");
-        fs::remove_file(&link).unwrap();
+        let nvram = work.join("worker-OVMF_VARS.fd");
+        for link in [&link, &nvram] {
+            symlink(&disk, link).unwrap();
+            refused(&me, "worker access under");
+            fs::remove_file(link).unwrap();
+        }
+        let detour = root.join("detour");
+        symlink(&work, &detour).unwrap();
+        assert!(grant(&root, &detour, &me, true).is_err());
+        fs::remove_file(&detour).unwrap();
         chmod(&work, 0o770);
         refused(&me, "not privately owned");
         chmod(&work, 0o700);
@@ -1576,5 +1602,48 @@ mod tests {
         let linked = dir.path().join("linked");
         symlink(&root, &linked).unwrap();
         assert!(grant(&linked, &linked.join("build/worker"), &me, true).is_err());
+        assert_eq!(fs::read(&disk).unwrap(), b"x");
+
+        /// This host's own access check, and no command.
+        struct Strict;
+        impl Host for Strict {
+            fn run(&self, argv: &[&str]) -> (i32, String) {
+                panic!("{argv:?}")
+            }
+        }
+        let mut cfg = config(dir.path());
+        cfg.work_dir = format!("{}-escape/worker", cfg.work_root.display()).into();
+        if euid() != 0 {
+            // Past the capture of the test's output.
+            let why =
+                b"UNRUN the owner changes and the escape of the worker files: they need root\n";
+            std::io::stderr().write_all(why).unwrap();
+            return qemu_access(&cfg, false).unwrap();
+        }
+        assert!(define(&cfg, &Strict).unwrap_err().0.contains("escapes"));
+        // The raw call changes this thread alone. An unprivileged user has nothing to grant.
+        let plain = std::thread::spawn(move || {
+            // SAFETY: a plain system call; -1 keeps the real and the saved id.
+            let done = unsafe { libc::syscall(libc::SYS_setresuid, -1, 1000, -1) };
+            (done, qemu_access(&cfg, false).is_ok())
+        });
+        assert_eq!(plain.join().unwrap(), (0, true));
+        chmod(dir.path(), 0o755);
+        for name in ["worker-overlay.qcow2", "worker-OVMF_VARS.fd"] {
+            fs::write(work.join(name), "x").unwrap();
+        }
+        chmod(&disk, 0o600);
+        grant(&root, &work, &other, false).unwrap();
+        let owner = |path: &Path| {
+            let entry = fs::metadata(path).unwrap();
+            (entry.uid(), entry.gid(), entry.mode() & 0o777)
+        };
+        for path in [&root, &root.join("build"), &work] {
+            assert_eq!(owner(path), (0, 4343, 0o710));
+        }
+        for path in [&disk, &link, &nvram] {
+            assert_eq!(owner(path), (4242, 4343, 0o660));
+        }
+        assert_eq!(mode(dir.path()), 0o755);
     }
 }

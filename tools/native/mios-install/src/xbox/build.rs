@@ -1239,7 +1239,7 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::super::winrm::{self, PowerShell, Reply};
     use super::*;
-    use crate::xbox::testing::{repo, set, LAYERS};
+    use crate::xbox::testing::{live, repo, set, LAYERS};
     use std::{
         cell::RefCell,
         net::{Ipv4Addr, TcpListener},
@@ -1371,6 +1371,8 @@ mod tests {
         dir: PathBuf,
         status: &'static str,
         interrupt: bool,
+        /// What the copy-out finds: a capture record and start2.bin.
+        capture: Option<(String, &'static str)>,
         state: RefCell<Option<&'static str>>,
         log: Rc<RefCell<Vec<String>>>,
     }
@@ -1380,8 +1382,19 @@ mod tests {
     impl PowerShell for Guest {
         fn run_ps(&self, script: &str) -> winrm::Result<Reply> {
             let polled = script.contains("status.json");
+            let mut log = self.1.borrow_mut();
             if script.contains("Register-ScheduledTask") {
-                self.1.borrow_mut().push("submit".into());
+                log.push("submit".into());
+            }
+            if script.contains("shutdown.exe") {
+                log.push("reboot".into());
+            }
+            let boots = log.iter().filter(|line| *line == "reboot").count();
+            if script.contains("LastBootUpTime") {
+                return Ok(Reply {
+                    std_out: format!("boot {boots}").into(),
+                    ..Default::default()
+                });
             }
             Ok(Reply {
                 std_out: if polled { self.0 } else { "5" }.into(),
@@ -1422,6 +1435,11 @@ mod tests {
                 ["env", ..] => {
                     let overlay = self.dir.join("work/build-1/worker/worker-overlay.qcow2");
                     said = format!("guestfish {} overlay={}", argv[4], overlay.exists());
+                    if let (Some((record, blob)), "--ro") = (&self.capture, argv[4]) {
+                        let out = self.dir.join("work/build-1/capture/copy-out/out");
+                        save(&out.join("capture.json"), record);
+                        save(&out.join("start2.bin"), blob);
+                    }
                 }
                 _ => panic!("unexpected command {argv:?}"),
             }
@@ -1472,6 +1490,7 @@ mod tests {
             dir: dir.path().into(),
             status,
             interrupt,
+            capture: None,
             state: RefCell::default(),
             log: Rc::default(),
         };
@@ -1501,6 +1520,60 @@ mod tests {
         let (done, log, left) = drive("{}", true);
         assert!(done.unwrap_err().is::<Interrupt>());
         assert_eq!((log.as_str(), left), (ORDER, 0));
+    }
+
+    #[test]
+    fn a_captured_layout_is_installed_and_a_bad_one_is_not() {
+        for (pins, ok) in [("[]", true), (r#"[{"desktopAppLink": "x.lnk"}]"#, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut b = small(dir.path());
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = i64::from(listener.local_addr().unwrap().port());
+            let (_, live) = live();
+            let doc = b.doc.get_mut().unwrap();
+            set(doc, "spec.probe.winrm_port", port);
+            set(doc, "users", &live["users"]);
+            set(doc, "registry", &live["registry"]);
+            for key in ["capture", "folders", "layout_family_source"] {
+                set(
+                    doc,
+                    &format!("spec.start.{key}"),
+                    &live["spec"]["start"][key],
+                );
+            }
+            set(doc, "spec.start.pins", Value::List(vec![]));
+            let script = "MiOS-Xbox-Capture.ps1";
+            save(&b.tree.join(WINDOWS_BUILD_DIR).join(script), script);
+            save(&dir.path().join("vars"), "");
+            let observed = live["registry"].rows().iter().map(|row| {
+                dict! {"key" => &row["key"], "name" => &row["name"], "value" => &row["data"]}
+            });
+            let observed = Value::List(observed.collect()).json().dumps(false, true);
+            let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            let record = format!(
+                r#"{{"schema": "mios-xbox-start-capture/1", "status": "done", "family": "br_a", "start2_sha256": "{sha}",
+                "start2_size": 3, "pinned_export": {{"pinnedList": {pins}}}, "policy_observed": {observed}}}"#
+            );
+            let host = Fake {
+                dir: dir.path().into(),
+                status: "",
+                interrupt: false,
+                capture: Some((record, "abc")),
+                state: RefCell::default(),
+                log: Rc::default(),
+            };
+            let done = stage_capture(&b, Some("br_a"), &host);
+            let family = stage_family(&b, "br_a");
+            if ok {
+                done.unwrap();
+                assert!(b.path("reports/start-capture.json").is_file());
+                assert_eq!(family.unwrap(), "br_a");
+            } else {
+                assert!(why(done).contains("captured Start grid has 1 pins"));
+                assert!(why(family).ends_with("no fallback blob"));
+                assert!(!b.tree.join("a").exists());
+            }
+        }
     }
 
     #[test]
@@ -1649,7 +1722,7 @@ mod tests {
     #[test]
     fn the_image_gate_takes_only_a_finished_iso_and_must_reject_old_media() {
         let dir = tempfile::tempdir().unwrap();
-        let b = small(dir.path());
+        let mut b = small(dir.path());
         let out = b.path("worker-out/out");
         let iso = out.join("a.iso");
         let gate = |code| move |_: &Path, _: &Path| Ok(code);
@@ -1707,6 +1780,9 @@ mod tests {
             made["windows"].repr(),
             "{'branch': None, 'build': None, 'edition': None, 'family': 'BR_A', 'ubr': None}"
         );
+        let doc = b.doc.get_mut().unwrap();
+        set(doc, "spec.gate.negative_controls", Value::List(vec![]));
+        assert!(why(stage_gate_negative(&b, &gate(1))).contains("negative_controls is empty"));
     }
 
     #[test]

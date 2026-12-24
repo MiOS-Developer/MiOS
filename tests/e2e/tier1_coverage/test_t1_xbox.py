@@ -111,13 +111,9 @@ class TestTier1Xbox(E2ETestCase):
         conform_script = "/usr/libexec/mios/win/xbox/conform.py"
         self.assert_true(os.path.exists(conform_script), f"Missing {conform_script}")
 
-        # Check existing unit test
-        conform_test = "/tests/test-mios-xbox-conform.py"
-        staged_test = "/home/mios/mios-desktop-work-1/lanes/credentials/root/tests/test-mios-xbox-conform.py"
-        self.assert_true(
-            os.path.exists(conform_test) or os.path.exists(staged_test),
-            "test-mios-xbox-conform.py missing"
-        )
+        # Its two-sided tests are in the module itself.
+        module = "/tools/native/mios-install/src/xbox/conform.rs"
+        self.assert_true(os.path.exists(module), f"Missing {module}")
 
     def test_feature_32_cold_gpu_domain_launch_contract(self):
         """Feature 32 (xb-17): Verify mios-xbox domain definition, specs, and cold launch invariants."""

@@ -193,6 +193,41 @@ pub(crate) fn have(tools: &[&str]) -> bool {
 /// What an image test needs; the gate also runs the GPU step's own PowerShell.
 pub(crate) const IMAGE_TOOLS: &[&str] = &["wimlib-imagex", "hivexregedit", "pwsh"];
 
+/// What `main` returns and prints. A test cannot see its own output, so a child runs `test`, the caller, again; there
+/// this call does not return.
+pub(crate) fn program(test: &str, main: fn(&[String]) -> i32, args: &[&str]) -> (i32, String) {
+    const CHILD: &str = "XBOX_TEST_PROGRAM";
+    if let Ok(args) = std::env::var(CHILD) {
+        let args: Vec<_> = args.lines().map(str::to_owned).collect();
+        std::process::exit(main(&args));
+    }
+    let done = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(CHILD, args.join("\n"))
+        .output()
+        .unwrap();
+    let said = [done.stdout, done.stderr].concat();
+    (
+        done.status.code().unwrap(),
+        String::from_utf8(said).unwrap(),
+    )
+}
+
+/// Fails unless PowerShell can parse the script.
+pub(crate) fn assert_parses(script: &Path) {
+    if !have(&["pwsh"]) {
+        return;
+    }
+    let parse = format!(
+        "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile({}, [ref]$null, [ref]$e); \
+         $e | ForEach-Object {{ \"$($_.Message) @$($_.Extent.StartLineNumber)\" }}; exit [int]($e.Count -gt 0)",
+        base::psq(script.display())
+    );
+    let argv = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", &parse];
+    let done = support::run(&argv, None, None).unwrap();
+    assert_eq!(done.code, 0, "{}", String::from_utf8_lossy(&done.stdout));
+}
+
 fn tool(argv: &[&str], input: Option<&[u8]>) {
     let done = support::run(argv, input, None).unwrap();
     let said = String::from_utf8_lossy(&done.stderr);
@@ -1121,20 +1156,32 @@ fn conforming_fixtures_pass_every_gate() {
     let case = Case::new(fixture_spec());
     let answer = conforming_probe(&case.items, "rs_prerelease");
     assert_eq!(answer, recorded("conforming"));
-    let judge = |(results, found): Verdict, passed: usize| {
-        assert_eq!(found, []);
-        let pass = results.iter().filter(|row| row["status"].text() == "pass");
-        assert_eq!((pass.count(), results.len()), (passed, 234));
+    let judge = |(results, found): Verdict, skipped: &[&str]| {
+        assert_eq!((found, results.len()), (vec![], 234));
+        let other = results.iter().filter(|row| row["status"].text() != "pass");
+        assert_eq!(
+            other.map(|row| row["id"].text()).collect::<Vec<_>>(),
+            skipped
+        );
     };
     judge(
         probe::evaluate(&case.items, &answer, &Value::Null).unwrap(),
-        232,
+        &["guest_tools.virtio_win_guest_tools", "guest_tools.winfsp"],
     );
     if !have(IMAGE_TOOLS) {
         return;
     }
-    judge(case.rendered(&[&case.good]), 228);
-    judge(case.image(&case.items, Extra::default()), 228);
+    // Only a running guest shows these.
+    const OFFLINE: &[&str] = &[
+        "features.Microsoft-Windows-Subsystem-Linux",
+        "features.VirtualMachinePlatform",
+        "guest_tools.looking_glass_host",
+        "guest_tools.spice_vdagent",
+        "guest_tools.virtiofs",
+        "store_hydrate.Microsoft.GamingServices",
+    ];
+    judge(case.rendered(&[&case.good]), OFFLINE);
+    judge(case.image(&case.items, Extra::default()), OFFLINE);
 
     let staged = Case::live_payload();
     let drivers = Path::new(staged.inputs["drivers_dir"].text());

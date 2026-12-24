@@ -17,7 +17,7 @@ use std::{
 pub const TOOLS: &[mios_runtime::Tool] = &[("spec_items.py", main)];
 
 /// Every item kind and the keys it must carry.
-const KINDS: &[(&str, &[&str])] = &[
+pub(super) const KINDS: &[(&str, &[&str])] = &[
     ("reg", &["scope", "path", "name", "type", "value"]),
     ("feature", &["name", "state"]),
     ("capability", &["name"]),
@@ -1118,7 +1118,8 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::testing::fixture_spec as fixture;
+    use crate::xbox::testing::{self, at_mut, fixture_spec as fixture};
+    use std::collections::BTreeSet;
 
     #[test]
     fn a_rendered_spec_becomes_items_without_its_passwords() {
@@ -1137,6 +1138,61 @@ mod tests {
             sha256_bytes(password.as_bytes())
         );
         assert_eq!(spec_deny_findings(&items), []);
+        let kinds: BTreeSet<_> = items.iter().map(|item| item["kind"].text()).collect();
+        for kind in [
+            "reg",
+            "feature",
+            "capability",
+            "driver",
+            "guest_tool",
+            "component",
+            "build_family",
+            "user",
+            "rid500",
+            "computer_name",
+            "appx",
+            "gpu_step",
+        ] {
+            assert!(kinds.contains(kind), "{kind}");
+        }
+        find("reg.preferences.taskbar_align");
+        find("reg.preferences.search_box_mode");
+        let fse = "reg.xbox.feature_overrides.xbox_fse_";
+        assert!(items.iter().any(|item| item["id"].text().starts_with(fse)));
+
+        // What a setting of the user can turn on is refused in the items too.
+        let judge = |change: &dyn Fn(&mut Value)| {
+            let mut doc = doc.clone();
+            change(&mut doc);
+            let items = items_from_spec(&doc, None).unwrap();
+            let found = [spec_deny_findings(&items), spec_credential_warnings(&items)].concat();
+            found
+                .into_iter()
+                .map(|finding| finding.id)
+                .collect::<Vec<_>>()
+        };
+        let left = |doc: &mut Value| {
+            let Value::List(rows) = at_mut(doc, "registry") else {
+                panic!()
+            };
+            let row = rows
+                .iter_mut()
+                .find(|row| row["owner"].text() == "preferences.taskbar_align");
+            set(row.unwrap(), "data", 0);
+        };
+        assert_eq!(judge(&left), ["spec-deny.TaskbarAl=0"]);
+        let nvidia = |doc: &mut Value| {
+            let Value::List(infs) = at_mut(doc, "spec.drivers.virtio_win.inf") else {
+                panic!()
+            };
+            infs.push("nvlddmkm".into());
+        };
+        assert_eq!(judge(&nvidia), ["spec.gpu-driver"]);
+        let known = |doc: &mut Value| testing::set(doc, "users.desktop.password", "mios");
+        assert_eq!(
+            judge(&known),
+            ["deny.known-default-password", "warn.weak-credential"]
+        );
     }
 
     #[test]
