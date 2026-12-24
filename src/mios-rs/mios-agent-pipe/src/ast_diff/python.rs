@@ -1054,8 +1054,12 @@ impl Parser {
             self.at = from + 1;
             match self.items(false) {
                 Ok(_) if self.at == from + 2 => from += 1,
+                Ok(_) => {
+                    let _ = self.expression();
+                    break;
+                }
                 Err(Fault::Syntax(why, line)) if why != GENERIC => return Some((why, line)),
-                _ => break,
+                Err(_) => break,
             }
         }
         if parted {
@@ -3204,6 +3208,7 @@ mod tests {
             ("'a': {\n1: 2==}", "x y"),
             ("[a, b for c]", "{**a for b}"),
             ("a[b for c]", "[a for b]"),
+            ("a b() { c\\d }", "a = 1 \\ 2"),
         ] {
             assert_eq!(fault(one), fault(other), "{one} / {other}");
         }
