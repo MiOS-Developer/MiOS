@@ -1,6 +1,6 @@
 // AI-hint: Two hygiene checks: every Rust crate has a test that asserts something or is registered as untested, and every SQL table in schema-init.sql has a declared consumer or is registered as unconsumed.
 // AI-related: src/mios-rs/mios-gate/src/port/support.rs, usr/share/mios/mios.toml, usr/share/mios/postgres/schema-init.sql
-use super::support::{at, is_tracked, ssot, text_lossy, Check};
+use super::support::{at, is_tracked, ported_source, ssot, text_lossy, Check};
 use regex::{escape, Regex};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -211,7 +211,8 @@ fn not_a_consumer(root: &Path, rel: &str, table: &str) -> Result<Option<&'static
     if !is_tracked(root, rel)? {
         return Ok(Some("is not tracked"));
     }
-    let Ok(text) = read(&root.join(rel)) else {
+    let path = root.join(rel);
+    let Some(text) = ported_source(root, &path).or_else(|| read(&path).ok()) else {
         return Ok(Some("cannot be read"));
     };
     let head = text.char_indices().nth(4096).map_or(text.len(), |(i, _)| i);
@@ -494,6 +495,37 @@ mod tests {
                 &[LIVE],
                 &[],
                 &["clean: every schema table has a consumer (tables=2 registered-unconsumed=1)"],
+            ),
+            (
+                "a consumer compiled into miosd is read in the module that names it",
+                TABLES,
+                &[LIVE, &[
+                    Link("a.py", "../usr/bin/miosd"),
+                    Write("src/mios-rs/mios-runtime/src/port/a.rs", "// a.py reads \"live\"\n"),
+                    Write("src/mios-rs/mios-runtime/src/port/b.rs", "&[(\n\"a.py\", main)];\nconst Q: &str = \"SELECT 1 FROM live\";\n"),
+                ]],
+                &[],
+                &["clean: every schema table has a consumer (tables=2 registered-unconsumed=1)"],
+            ),
+            (
+                "that module does not address the table",
+                TABLES,
+                &[LIVE, &[
+                    Link("a.py", "../usr/bin/miosd"),
+                    Write("src/mios-rs/mios-runtime/src/port/b.rs", "&[(\"a.py\", main)];\n"),
+                ]],
+                &[],
+                &["consumer manifest: a.py for live does not address the table in a SQL keyword position or as a quoted name"],
+            ),
+            (
+                "no module names it",
+                TABLES,
+                &[LIVE, &[
+                    Link("a.py", "../usr/bin/miosd"),
+                    Write("src/mios-rs/mios-runtime/src/port/b.rs", "&[(\"b.py\", main)]; \"live\"\n"),
+                ]],
+                &[],
+                &["consumer manifest: a.py for live cannot be read"],
             ),
             (
                 "names used elsewhere do not make a table live",

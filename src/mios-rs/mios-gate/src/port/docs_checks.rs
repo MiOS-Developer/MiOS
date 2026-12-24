@@ -602,6 +602,7 @@ mod tests {
                 of(first),
                 of(rest),
                 syntax("every header word, on a later line", &[("a.service", "[Unit]\n/* AI-doc: x */\n"), ("b.toml", "x = 1\r/*AI-related: x */"), ("c.py", "\r\n/*\n AI-hint: x */")], &wrong(&["a.service", "b.toml", "c.py"])),
+                syntax("units that are no service", &[("a.target", bad), ("b.timer", bad)], &wrong(&["a.target", "b.timer"])),
                 syntax("a byte that is no text", &[("a.sh", "raw:\u{ff}/* AI-hint: x */\n")], &wrong(&["a.sh"])),
                 syntax("22 findings", &planted, &(wrong(&many[..20]) + "\n... and 2 more")),
                 syntax("a deleted file", &[("b.sh", "gone:/* AI-hint: x */\n")], own),

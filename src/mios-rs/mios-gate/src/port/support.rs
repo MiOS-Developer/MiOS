@@ -214,23 +214,25 @@ pub fn tool_present(root: &Path, path: &Path) -> bool {
 }
 
 pub fn linked_to_miosd(root: &Path, path: &Path) -> bool {
-    let to_miosd = std::fs::read_link(path).is_ok_and(|to| to.ends_with("bin/miosd"));
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let Ok(row) = regex::Regex::new(&format!(
-        r#"(?:\(\s*|const \w+: &str = )"{}"\s*[,;]"#,
-        regex::escape(name)
-    )) else {
-        return false;
-    };
-    let tools = root.join("src/mios-rs/mios-runtime/src/port");
-    to_miosd
-        && std::fs::read_dir(tools).is_ok_and(|entries| {
-            entries.flatten().any(|e| {
-                std::fs::read_to_string(e.path()).is_ok_and(|source| row.is_match(&source))
-            })
-        })
+    ported_source(root, path).is_some()
+}
+
+/// The source of the tool a link to miosd stands for: the first mios-runtime module that names it.
+pub fn ported_source(root: &Path, path: &Path) -> Option<String> {
+    let target = std::fs::read_link(path).ok()?;
+    if !target.ends_with("bin/miosd") {
+        return None;
+    }
+    let name = regex::escape(path.file_name()?.to_str()?);
+    let row = format!(r#"(?:\(\s*|const \w+: &str = )"{name}"\s*[,;]"#);
+    let row = regex::Regex::new(&row).ok()?;
+    let entries = std::fs::read_dir(root.join("src/mios-rs/mios-runtime/src/port")).ok()?;
+    let mut modules: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    modules.sort();
+    let mut sources = modules
+        .iter()
+        .filter_map(|m| std::fs::read_to_string(m).ok());
+    sources.find(|source| row.is_match(source))
 }
 
 /// Whether a check's subject is there: Ok(false) when this tree never had it (skip), an error when
