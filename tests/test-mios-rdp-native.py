@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -259,6 +260,7 @@ class TestBackendSelection(unittest.TestCase):
         _exe(self.tmp, "logger", "pass\n")
         _exe(self.tmp, "tailscale", "import sys\nsys.exit(127)\n")
         _exe(self.tmp, "hostname", "print('mios-test.local')\n")
+        _exe(self.tmp, "ip", "import json\nprint(json.dumps([{'ifname':'tailscale0','addr_info':[{'scope':'global','local':'100.64.1.1'}]}]))\n")
         self.native = os.path.join(self.tmp, "native")
         self.state = os.path.join(self.tmp, "state")
         os.makedirs(self.native)
@@ -353,16 +355,16 @@ class TestBackendSelection(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "server-override")))
 
     @unittest.skipUnless(os.getuid() == 0, "backend switching requires root")
-    def test_native_start_failure_restores_compatibility_listener(self):
+    def test_native_start_failure_does_not_restore_unverified_listener(self):
         log = os.path.join(self.tmp, "systemctl.log")
         stub = f"import sys\na = sys.argv[1:]\nwith open({log!r}, 'a') as f: f.write(' '.join(a) + '\\n')\nsys.exit(1 if 'start' in a and 'mios-rdp-native.service' in a else 0)\n"
         r = self.run_rdp("xrdp", "switch", "native", systemctl=stub)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("restored the xrdp listener", r.stderr)
+        self.assertIn("old xrdp listener stays stopped", r.stderr)
         with open(os.path.join(self.state, "server-override")) as f:
-            self.assertEqual(f.read().strip(), "xrdp")
+            self.assertEqual(f.read().strip(), "native")
         with open(log) as f:
-            self.assertIn("start xrdp-sesman.service xrdp.service", f.read())
+            self.assertNotIn("start xrdp-sesman.service xrdp.service", f.read())
 
     def _user_bus_fixture(self, log, error):
         # No PAM/login or real systemd calls. The runuser stub records the
@@ -375,6 +377,18 @@ class TestBackendSelection(unittest.TestCase):
             "assert a[0] == '-u' and a[2] == '--'\n"
             "os.execvpe(a[3], a[3:], os.environ)\n"
         ))
+        binding=os.path.join(self.tmp,"binding.json")
+        with open(binding,"w") as f:
+            json.dump({"state":"listening","pid":4242,"mode":"loopback","listen":"127.0.0.1:8300","device":"","addresses":[],"ifindex":None,"authority":False},f)
+        # Only the fixture redirects the exact receipt path; invoke the real
+        # classifier with its synthetic receipt/socket rather than faking success.
+        _exe(self.tmp,"python3",(
+            "import os,sys\n"
+            f"binding={binding!r}\n"
+            "a=sys.argv[1:]\n"
+            "if '--classify' in a:a[a.index('--classify')+1]=binding\n"
+            "os.execv(sys.executable,[sys.executable]+a)\n"
+        ))
         _exe(self.tmp, "ss", (
             "import json\n"
             f"log = {log!r}\n"
@@ -383,7 +397,7 @@ class TestBackendSelection(unittest.TestCase):
             "except FileNotFoundError:\n"
             "    calls = []\n"
             "if ['--user', 'start', 'mios-rdp-native.service'] in calls:\n"
-            "    print('LISTEN 0 128 *:8300 *:* users:((\"mios-rdp-server\",pid=4242,fd=15))')\n"
+            "    print('LISTEN 0 128 127.0.0.1:8300 *:* users:((\"mios-rdp-server\",pid=4242,fd=15))')\n"
         ))
         return (
             "import json, sys\n"
@@ -403,7 +417,7 @@ class TestBackendSelection(unittest.TestCase):
         for i, error in enumerate(("Remote peer disconnected", "Transport endpoint is not connected", "Connection reset by peer")):
             with self.subTest(error=error):
                 log = os.path.join(self.tmp, f"um-transport-{i}.log")
-                r = self.run_rdp("xrdp", "switch", "native", systemctl=self._user_bus_fixture(log, error))
+                r = self.run_rdp("xrdp", "switch", "native", systemctl=self._user_bus_fixture(log, error), settings={"allow_loopback":True})
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("RDP server is now native", r.stderr)
                 with open(log) as f:
@@ -428,31 +442,31 @@ class TestBackendSelection(unittest.TestCase):
                 r = self.run_rdp("xrdp", "switch", "native", systemctl=self._user_bus_fixture(log, error))
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(error, r.stderr)
-                self.assertIn('restored the xrdp listener', r.stderr)
+                self.assertIn('old xrdp listener stays stopped', r.stderr)
                 with open(log) as f:
                     calls = [json.loads(line) for line in f]
                 self.assertFalse(any(a[:1] == ['--user'] and not any(x.startswith('--machine=') for x in a) for a in calls))
                 self.assertFalse(os.path.exists(log + '.runuser'), 'a genuine unit failure must not invoke fallback')
                 with open(os.path.join(self.state, 'server-override')) as f:
-                    self.assertEqual(f.read().strip(), 'xrdp')
+                    self.assertEqual(f.read().strip(), 'native')
 
-    def test_default_is_xrdp(self):
-        self.assertEqual(self.run_rdp(None, "backend").stdout.strip(), "xrdp")
-        self.assertEqual(self.run_rdp(None, "enabled", "xrdp").returncode, 0)
-        self.assertEqual(self.run_rdp(None, "enabled", "native").returncode, 1)
+    def test_default_is_native(self):
+        self.assertEqual(self.run_rdp(None, "backend").stdout.strip(), "native")
+        self.assertEqual(self.run_rdp(None, "enabled", "xrdp").returncode, 1)
+        self.assertEqual(self.run_rdp(None, "enabled", "native").returncode, 0)
 
     def test_native_selected(self):
         self.assertEqual(self.run_rdp("native", "enabled", "native").returncode, 0)
         self.assertEqual(self.run_rdp("native", "enabled", "xrdp").returncode, 1)
 
-    def test_negative_native_without_binary_falls_back(self):
-        self.assertEqual(self.run_rdp("native", "backend", binary=False).stdout.strip(), "xrdp")
-        self.assertEqual(self.run_rdp("native", "enabled", "xrdp", binary=False).returncode, 0)
+    def test_negative_native_without_binary_fails_closed(self):
+        self.assertEqual(self.run_rdp("native", "backend", binary=False).stdout.strip(), "native")
+        self.assertEqual(self.run_rdp("native", "enabled", "xrdp", binary=False).returncode, 1)
         self.assertEqual(self.run_rdp("native", "enabled", "native", binary=False).returncode, 1)
 
-    def test_negative_crash_loop_marker_falls_back(self):
-        self.assertEqual(self.run_rdp("native", "backend", marker=True).stdout.strip(), "xrdp")
-        self.assertEqual(self.run_rdp("native", "enabled", "xrdp", marker=True).returncode, 0)
+    def test_negative_crash_loop_marker_does_not_fall_back(self):
+        self.assertEqual(self.run_rdp("native", "backend", marker=True).stdout.strip(), "native")
+        self.assertEqual(self.run_rdp("native", "enabled", "xrdp", marker=True).returncode, 1)
 
     def test_runtime_override_both_ways(self):
         self.assertEqual(self.run_rdp("xrdp", "backend", override="native").stdout.strip(), "native")
@@ -463,9 +477,9 @@ class TestBackendSelection(unittest.TestCase):
         self.assertEqual(self.run_rdp("native", "enabled").returncode, 0)
         self.assertEqual(self.run_rdp("xrdp", "enabled").returncode, 0)
 
-    def test_invalid_server_value_is_xrdp(self):
+    def test_invalid_server_value_is_native(self):
         r = self.run_rdp("wayvnc", "backend")
-        self.assertEqual(r.stdout.strip(), "xrdp")
+        self.assertEqual(r.stdout.strip(), "native")
         self.assertIn("invalid [remote.rdp].server", r.stderr)
 
     def test_native_json(self):
@@ -478,11 +492,24 @@ class TestBackendSelection(unittest.TestCase):
         self.assertEqual((d["listen"], d["tls_source"], d["auth"], d["priv_socket"]),
                          ("[::]:8300", "priv", "priv", "/run/mios-rdp-priv.sock"))
         self.assertEqual(d.get("bind_device"), "tailscale0")
+        self.assertEqual(d.get("bind_addresses"), ["100.64.1.1"])
+        self.assertTrue(d["bind_authority"])
         self.assertEqual(d["stats_path"], out + "/stats.json")
         self.assertIn("--display-service", d["display_service"])
         self.assertEqual(os.stat(os.path.join(out, "native.json")).st_mode & 0o777, 0o600)
         for sub in ("native", "redirect", "naming"):
             self.assertIsInstance(d[sub], dict)
+
+    def test_explicit_loopback_and_lan_renderer_modes(self):
+        for flag,listen in (("allow_loopback","127.0.0.1:8300"),("allow_lan","[::]:8300")):
+            out=os.path.join(self.tmp,flag);os.makedirs(out)
+            r=self.run_rdp("native","native-config",out,settings={flag:True})
+            self.assertEqual(r.returncode,0,r.stderr)
+            with open(os.path.join(out,"native.json")) as f:v=json.load(f)
+            self.assertEqual(v["listen"],listen)
+            self.assertEqual(v["bind_device"],"")
+            self.assertEqual(v["bind_addresses"],[])
+            self.assertFalse(v["bind_authority"])
 
 
 class TestCameraLabHelper(unittest.TestCase):
@@ -767,6 +794,51 @@ class TestLive(unittest.TestCase):
         self.assertTrue(r["A6_stalled_peer"]["no_capture_before_auth"])
         self.assertTrue(r["A4_source_refused"]["logged"])
 
+
+class TestNativeTopology(unittest.TestCase):
+    def test_mirrored_authority_re_resolves_name_and_address(self):
+        R=_load(os.path.join(_ROOT,"usr/libexec/mios/mios-rdp-bind"),"mios_rdp_bind_topology")
+        c={"tailscale_cidrs":["100.64.0.0/10","fd7a:115c:a1e0::/48"],"lan_cidrs":[],"allow_tailscale":True,"allow_lan":False,"allow_wsl_host":True,"tailscale_interface":"tailscale0"}
+        def row(n,*ips):return {"ifname":n,"addr_info":[{"scope":"global","local":i} for i in ips]}
+        self.assertEqual(R.resolve(c,[row("eth2","100.125.31.103")],"mirrored",["100.125.31.103"]),{"device":"eth2","addresses":["100.125.31.103"]})
+        self.assertEqual(R.resolve(c,[row("eth3","100.125.31.103")],"mirrored",["100.125.31.103"]),{"device":"eth3","addresses":["100.125.31.103"]})
+        self.assertEqual(R.resolve(c,[row("eth3","100.125.31.104")],"mirrored",["100.125.31.104"]),{"device":"eth3","addresses":["100.125.31.104"]})
+        self.assertEqual(R.resolve(c,[row("eth3","100.125.31.104","fd7a:115c:a1e0::2")],"mirrored",["100.125.31.104","fd7a:115c:a1e0::2"]),{"device":"eth3","addresses":["100.125.31.104","fd7a:115c:a1e0::2"]})
+        for rows,host in (([row("eth2","192.168.2.17")],["100.125.31.103"]),([row("eth2","100.125.31.103"),row("eth3","100.125.31.103")],["100.125.31.103"]),([row("eth2","100.125.31.103")],[])):
+            with self.assertRaises(ValueError):R.resolve(c,rows,"mirrored",host)
+        c.update(allow_lan=True,lan_cidrs=["192.168.2.0/24"])
+        self.assertEqual(R.resolve(c,[row("eth2","100.125.31.103"),row("eth0","192.168.2.17")],"mirrored",["100.125.31.103"]),{"device":None,"addresses":["100.125.31.103","192.168.2.17"]})
+    def test_actual_listener_classifier_modes_and_stale_identity(self):
+        R=_load(os.path.join(_ROOT,"usr/libexec/mios/mios-rdp-bind"),"mios_rdp_bind_classifier")
+        pid=4242
+        def ss(endpoint,owner=pid):
+            return f'LISTEN 0 128 {endpoint} *:* users:(("mios-rdp-server",pid={owner},fd=15))'
+        r={"state":"listening","pid":pid,"mode":"restricted","listen":"[::]:8300","device":"eth2","addresses":["100.125.31.103"],"ifindex":8,"authority":True}
+        a={"device":"eth2","addresses":["100.125.31.103"]}
+        check=lambda rec,desired,sock,fresh=a,expected=pid:R.classify_listener(rec,desired,8300,sock,fresh,expected,lambda name:8)
+        self.assertEqual(check(r,"restricted",ss("*%eth2:8300")),"native-authoritative")
+        for desired,endpoint,fresh,expected in (("lan","*%eth2:8300",a,pid),("restricted","*:8300",a,pid),("restricted","*%eth3:8300",a,pid),("restricted","*%eth2:8300",{"device":"eth2","addresses":["100.125.31.103","fd7a:115c:a1e0::1"]},pid),("restricted","*%eth2:8300",a,999)):
+            with self.assertRaises(ValueError):check(r,desired,ss(endpoint),fresh,expected)
+        loop=dict(r,mode="loopback",listen="127.0.0.1:8300",device="",addresses=[],ifindex=None,authority=False)
+        self.assertEqual(check(loop,"loopback",ss("127.0.0.1:8300"),None),"native-loopback (explicit)")
+        with self.assertRaises(ValueError):check(loop,"loopback",ss("*:8300"),None)
+        lan=dict(loop,mode="lan",listen="[::]:8300")
+        self.assertEqual(check(lan,"lan",ss("*:8300"),None),"native-LAN (explicit wildcard, source CIDR policy)")
+        with self.assertRaises(ValueError):check(lan,"lan",ss("*%eth2:8300"),None)
+    def test_native_churn_fails_closed_and_rerenders(self):
+        src=pathlib.Path(os.path.join(_ROOT,"src/mios-rdp-server/crates/mios-rdp-server/src/main.rs")).read_text()
+        for token in ("SO_BINDTOIFINDEX","device_addresses(name)","addresses_match(&cfg.bind_addresses","local_address_allowed(&cfg, a.ip())","resolve_authority","authority_rx.changed()","binding_lost = true"):
+            self.assertIn(token,src)
+        rdp=pathlib.Path(_RDP).read_text()
+        self.assertIn("while ! _native_json",rdp)
+        self.assertIn("native WSL NAT unsupported; no listener",rdp)
+        self.assertIn("old xrdp listener stays stopped",rdp)
+        self.assertIn("stale-native (actual binding unverified or desired mode differs)",rdp)
+        self.assertIn("native-LAN (explicit wildcard, source CIDR policy)",pathlib.Path(os.path.join(_ROOT,"usr/libexec/mios/mios-rdp-bind")).read_text())
+        self.assertIn("_native_binding_status",rdp)
+        self.assertIn("deadline=$((SECONDS+50))",rdp)
+        priv=pathlib.Path(os.path.join(_ROOT,"src/mios-rdp-server/crates/mios-rdp-priv/src/main.rs")).read_text()
+        self.assertIn("DENY automatic fallback disabled",priv)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

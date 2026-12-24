@@ -281,6 +281,8 @@ pub struct Config {
     pub lan_cidrs: Vec<String>,
     pub allow_loopback: bool,
     pub bind_device: Option<String>,
+    pub bind_addresses: Vec<std::net::IpAddr>,
+    pub bind_authority: bool,
     pub tailscale_interface: String,
     pub tls_protocols: String,
     /// "priv" = cert/key fds from mios-rdp-priv; otherwise read cert_file/key_file directly (tests)
@@ -323,6 +325,8 @@ impl Default for Config {
             lan_cidrs: vec![],
             allow_loopback: false,
             bind_device: None,
+            bind_addresses: Vec::new(),
+            bind_authority: false,
             tailscale_interface: "tailscale0".into(),
             tls_protocols: "TLSv1.2, TLSv1.3".into(),
             tls_source: "priv".into(),

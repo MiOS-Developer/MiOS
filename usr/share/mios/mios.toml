@@ -13195,7 +13195,7 @@ small_screen_px     = 1300          # short side below this counts as a phone/ta
 small_screen_scale  = 2.0
 max_scale           = 3.0
 size_align          = 0             # 0 = exact client size. With output_scale, e.g. 8 rounds sizes down to unlock fractional scales for odd sizes like 572x1081 (the client letterboxes the few pixels)
-server              = "xrdp"        # xrdp provides interactive server-side login. The native EGFX AVC420 server requires the client to supply credentials; `sudo mios-rdp switch native|xrdp` overrides this key until reboot.
+server              = "native"       # xrdp provides interactive server-side login. The native EGFX AVC420 server requires the client to supply credentials; `sudo mios-rdp switch native|xrdp` overrides this key until reboot.
 native_binary       = "auto"        # "auto" = /usr/libexec/mios/rdp-native/mios-rdp-server (automation/71-bake-rdp-server.sh) when installed, else xrdp serves; or an absolute path
 
 [remote.rdp.native]
@@ -16027,8 +16027,8 @@ window_rules = [
   # this rule only keeps miosd placement from re-tiling it when dragged).
   { name = "mios-looking-glass", match = { class = "^(looking-glass-client)$" }, float = true, center = true },
 ]
-startup = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user set-environment \"MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY\" \"MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE\" && systemctl --user start mios-desktop.target; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && { systemctl --user reset-failed mios-shell.service 2>/dev/null; systemctl --user restart mios-desktop.target; }; fi"]
-shutdown = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi"]
+startup = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user set-environment \"MIOS_REMOTE_WAYLAND_DISPLAY=$WAYLAND_DISPLAY\" \"MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE\" && systemctl --user start mios-desktop.target && { if systemd-detect-virt 2>/dev/null | grep -qx wsl; then systemctl --user start mios-rdp-native.service; fi; }; else dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME MIOS_THEME_BRIDGE GTK_MODULES XDG_SESSION_DESKTOP XDG_SESSION_TYPE AQ_DRM_DEVICES WLR_DRM_DEVICES DRI_PRIME MIOS_DESKTOP_HARDWARE_PROFILE && { systemctl --user reset-failed mios-shell.service 2>/dev/null; systemctl --user restart mios-desktop.target; }; fi"]
+shutdown = ["if [ \"${MIOS_HEADLESS_REMOTE_SESSION:-0}\" = 1 ]; then systemctl --user unset-environment MIOS_REMOTE_WAYLAND_DISPLAY MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE; systemctl --user stop mios-vnc.service; if systemd-detect-virt 2>/dev/null | grep -qx wsl; then systemctl --user stop mios-rdp-native.service; fi; systemctl --user stop mios-desktop.target; else systemctl --user stop mios-desktop.target graphical-session.target; fi"]
 bindings = [
   { key = "SUPER + Super_L", dispatcher = "exec_cmd", args = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call search toggle", flags = { release = true } , label = "Global search" },
   { key = "SUPER + Super_R", dispatcher = "exec_cmd", args = "quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call search toggle", flags = { release = true } , label = "Global search" },
