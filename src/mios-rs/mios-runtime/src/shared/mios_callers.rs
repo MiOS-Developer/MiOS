@@ -2,7 +2,11 @@
 // AI-related: usr/lib/mios/mios_callers.py, usr/share/mios/mios.toml [security.local_callers], usr/libexec/mios/mios-pg-query
 //! A tool runs with the operator's rights, so a loopback port is no sign-in. The answer comes from the kernel, never
 //! from a header. Whoever is not allowed signs in to the Portal and uses the signed-in addresses.
-use crate::support::{at, run, Outcome};
+use crate::{
+    port::mios_pg_query,
+    shared::mios_db_login::Login,
+    support::{at, run, Outcome},
+};
 use hmac::{Hmac, Mac};
 use mios_resolver::{layers, merge, ports};
 use std::{
@@ -345,18 +349,13 @@ fn ask_portal(portal: &str, uid: u32, wait: Duration) -> Result<bool, Refusal> {
     }
 }
 
-/// Whether PostgreSQL has this person as an enabled administrator; None while it does not answer.
-fn ask_database(program: &str, uid: u32) -> Option<bool> {
+/// Whether PostgreSQL has this person as an enabled administrator; None while it does not answer. Asked by this process
+/// itself: starting a program for each request takes longer than an answer may, once several arrive together.
+fn ask_database(login: &Login, uid: u32, limit: Duration) -> Option<bool> {
     let sql = format!(
         "SELECT 1 FROM account WHERE uid = {uid} AND kind = 'user' AND enabled AND is_admin"
     );
-    let done = run(&[program, &sql], None, Some(ANSWER)).ok()?;
-    for line in String::from_utf8_lossy(&done.stderr).lines() {
-        if line.starts_with("pg") {
-            eprintln!("{line}");
-        }
-    }
-    (done.code == 0 && !done.timed_out).then_some(!done.stdout.is_empty())
+    mios_pg_query::any_row(login, &sql, limit).ok()
 }
 
 fn is_front_end(policy: &Policy, uid: u32) -> bool {
@@ -428,9 +427,8 @@ fn judge(policy: &Policy, (uid, group): Caller, own: u32, wait: Duration) -> Res
         _ if uid == OWNER_UID => Ok(true),
         Some(portal) => ask_portal(portal, uid, wait),
         None => {
-            let program = std::env::var("MIOS_PG_QUERY_BIN");
-            let shipped = "/usr/libexec/mios/mios-pg-query";
-            ask_database(program.as_deref().unwrap_or(shipped), uid).ok_or(Refusal::Database)
+            let login = mios_pg_query::login().map_err(|_| Refusal::Database)?;
+            ask_database(&login, uid, wait.max(ANSWER)).ok_or(Refusal::Database)
         }
     }
 }
@@ -560,10 +558,32 @@ impl<F: FnMut() -> bool> WhileAllowed<F> {
 mod tests {
     use super::*;
     use std::{
+        io::Write,
         net::{TcpListener, TcpStream},
-        os::unix::fs::PermissionsExt,
         sync::mpsc,
     };
+
+    /// One connection of a PostgreSQL that knows accounts 7 (an administrator) and 8, refuses 9 and is silent about others.
+    fn answer_as_postgres(mut stream: TcpStream) {
+        let mut heard = [0; 512];
+        assert_ne!(stream.read(&mut heard).unwrap(), 0);
+        stream
+            .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+            .unwrap();
+        let size = stream.read(&mut heard).unwrap();
+        let sql = String::from_utf8_lossy(&heard[..size]);
+        let answer: &[u8] = if sql.contains("uid = 7 AND kind = 'user' AND enabled AND is_admin") {
+            b"D\0\0\0\x0b\0\x01\0\0\0\x011Z\0\0\0\x05I"
+        } else if sql.contains("uid = 8 ") {
+            b"Z\0\0\0\x05I"
+        } else if sql.contains("uid = 9 ") {
+            b"D\0\0\0\x0b\0\x01\0\0\0\x011E\0\0\0\x09Mno\0\0Z\0\0\0\x05I"
+        } else {
+            b""
+        };
+        stream.write_all(answer).unwrap();
+        let _ = stream.read(&mut heard); // until the other side ends it
+    }
 
     fn point(text: &str) -> SocketAddr {
         text.parse().unwrap()
@@ -753,18 +773,40 @@ mod tests {
         assert_eq!(ask(1), Err(Refusal::Portal), "stays away");
         assert!((500..1500).contains(&began.elapsed().as_millis()));
 
-        let program = file("query", "#!/bin/sh\ncase $1 in *' 7 AND '*) echo 1;; *' 8 AND '*) ;; *' 9 AND '*) echo 1; exit 1;; *) exec sleep 9;; esac\n");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let program = program.to_str().unwrap();
-        for (case, program, uid, answer) in [
-            ("a row", program, 7, Some(true)),
-            ("no row", program, 8, Some(false)),
-            ("a failure", program, 9, None),
-            ("silence", program, 10, None),
-            ("no program", "/none", 7, None),
+        // PostgreSQL is asked over the wire: a row, none, an error, silence, nobody there.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let login = |port| Login {
+            host: "127.0.0.1".into(),
+            port,
+            user: "mios".into(),
+            password: String::new(),
+            dbname: "mios".into(),
+        };
+        let here = login(server.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                std::thread::spawn(move || answer_as_postgres(stream.unwrap()));
+            }
+        });
+        let nobody = login(1);
+        let limit = Duration::from_millis(500);
+        for (case, login, uid, answer) in [
+            ("a row", &here, 7, Some(true)),
+            ("no row", &here, 8, Some(false)),
+            ("a failure", &here, 9, None),
+            ("silence", &here, 10, None),
+            ("nobody", &nobody, 7, None),
         ] {
-            assert_eq!(ask_database(program, uid), answer, "{case}");
+            assert_eq!(ask_database(login, uid, limit), answer, "{case}");
         }
+        // Many checks at once are no reason for a refusal.
+        let ask = || ask_database(&here, 7, ANSWER);
+        std::thread::scope(|threads| {
+            let asked: Vec<_> = (0..32).map(|_| threads.spawn(ask)).collect();
+            for one in asked {
+                assert_eq!(one.join().unwrap(), Some(true));
+            }
+        });
 
         let [seal, other] = [(); 2].map(|()| Seal::new().unwrap());
         let sealed = seal.close("s.1", &["1000"]);
