@@ -266,7 +266,7 @@ QS.Scope {
     Timer { id: oskLiftLater; interval: 200; onTriggered: if (dock.keyboardOpen && root.fieldKeyboard) root.oskQuery("lift") }
     Connections {
         target: root.oskBridge
-        function onActiveChanged() { if (root.oskBridge.active && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
+        function onFieldActiveChanged() { if (root.oskBridge.fieldActive && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
     }
     Process {
         id: oskWindows
