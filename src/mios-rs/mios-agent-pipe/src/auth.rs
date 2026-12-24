@@ -387,7 +387,7 @@ fn login_text(app: &Arc<App>, token: &str) -> String {
 }
 
 /// The owner, or someone PostgreSQL gives this [tailscale.services] name.
-fn may_use(person: &Value, service: &str) -> bool {
+pub(crate) fn may_use(person: &Value, service: &str) -> bool {
     let services = person["meta"]["services"].as_array();
     person["uid"] == OWNER_UID || services.is_some_and(|names| names.iter().any(|n| n == service))
 }

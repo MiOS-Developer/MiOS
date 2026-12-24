@@ -38,6 +38,8 @@ pub struct Request {
     pub timeout: Timeout,
     pub verify_tls: bool,
     pub follow_redirects: bool,
+    /// Pass by the proxy the environment names.
+    pub direct: bool,
 }
 
 /// A transport failure. An HTTP error status is a Response, not an Error.
@@ -96,6 +98,7 @@ impl Request {
             timeout: 5.0.into(),
             verify_tls: true,
             follow_redirects: false,
+            direct: false,
         }
     }
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
@@ -125,6 +128,10 @@ impl Request {
     }
     pub fn redirects(mut self, on: bool) -> Request {
         self.follow_redirects = on;
+        self
+    }
+    pub fn direct(mut self) -> Request {
+        self.direct = true;
         self
     }
 
@@ -299,11 +306,13 @@ fn limited(body: Body, limit: Option<f64>) -> Body {
     ))
 }
 
-fn client(connect: Option<f64>) -> Result<reqwest::Client, Error> {
-    // One pool per connect limit, because reqwest fixes it on the client.
-    static CLIENTS: LazyLock<Mutex<HashMap<Option<u64>, reqwest::Client>>> =
-        LazyLock::new(Mutex::default);
-    let key = connect.map(|s| (s * 1000.0) as u64);
+/// By the connect limit in milliseconds and whether they pass by the proxy.
+type Clients = HashMap<(Option<u64>, bool), reqwest::Client>;
+
+fn client(connect: Option<f64>, direct: bool) -> Result<reqwest::Client, Error> {
+    // One pool per connect limit and proxy choice, because reqwest fixes them on the client.
+    static CLIENTS: LazyLock<Mutex<Clients>> = LazyLock::new(Mutex::default);
+    let key = (connect.map(|s| (s * 1000.0) as u64), direct);
     let mut clients = CLIENTS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(client) = clients.get(&key) {
         return Ok(client.clone());
@@ -313,6 +322,9 @@ fn client(connect: Option<f64>) -> Result<reqwest::Client, Error> {
         .http1_allow_obsolete_multiline_headers_in_responses(true);
     if let Some(seconds) = connect {
         builder = builder.connect_timeout(duration(seconds));
+    }
+    if direct {
+        builder = builder.no_proxy();
     }
     let client = builder.build().map_err(|e| Error::Other(e.to_string()))?;
     // A connection belongs to the runtime that opened it, and each test has its own.
@@ -386,7 +398,8 @@ async fn plain(request: &Request) -> Result<Response, Error> {
     };
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
         .map_err(|e| Error::Other(e.to_string()))?;
-    let mut builder = client(request.timeout.connect)?.request(method, &request.url);
+    let mut builder =
+        client(request.timeout.connect, request.direct)?.request(method, &request.url);
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
@@ -479,6 +492,9 @@ async fn by_curl(request: &Request) -> Result<Response, Error> {
     }
     if !request.verify_tls {
         command.arg("-k");
+    }
+    if request.direct {
+        command.args(["--noproxy", "*"]);
     }
     let mut child = command
         .stdin(Stdio::piped())

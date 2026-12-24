@@ -6,10 +6,11 @@ mod wire;
 
 use crate::{
     access::{authn, hitlflow, policy},
+    account_identity, agent_apps_launch,
     app::App,
     auth::{self, Scope},
     context::{promptver::PromptRegistry, tokenize::Tokenizer},
-    ctx, devices, dispatch, dock_pins,
+    ctx, devices, dispatch, dock_catalog, dock_pins,
     federation::{a2a, a2a_client, http_caps},
     host_guard,
     kernel::{
@@ -334,7 +335,7 @@ fn log_offline_posture(app: &Arc<App>) {
 type Routes = fn() -> Router<Arc<App>>;
 
 /// Every router of the server, by the module that owns it. `portal` brings `portal_config` along.
-const ROUTERS: [(&str, Routes); 23] = [
+const ROUTERS: [(&str, Routes); 26] = [
     ("documentation", documentation),
     ("ops", ops::router),
     ("dispatch", dispatch::router),
@@ -355,6 +356,9 @@ const ROUTERS: [(&str, Routes); 23] = [
     ("auth", auth::router),
     ("devices", devices::router),
     ("dock_pins", dock_pins::router),
+    ("account_identity", account_identity::router),
+    ("dock_catalog", dock_catalog::router),
+    ("agent_apps_launch", agent_apps_launch::router),
     ("chat", chat::router),
     ("clusterhealth", clusterhealth::router),
     ("audio", audio::router),
@@ -1217,7 +1221,7 @@ mod tests {
             .into_iter()
             .map(|(m, p)| (m, unnamed(&p)))
             .collect();
-        assert_eq!(python.len(), 142);
+        assert_eq!(python.len(), 145);
         let mut served: BTreeMap<(String, String), &str> = BTreeMap::new();
         let (routers, whole) = ported_routers();
         for (name, router) in routers {
