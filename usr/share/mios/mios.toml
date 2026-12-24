@@ -559,7 +559,8 @@ comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and 
 ConditionVirtualization = "!container"
 
 [units."usbguard.service.d/10-mios-vendor-config.conf".Service]
-comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
@@ -2795,6 +2796,26 @@ CREATE TABLE IF NOT EXISTS second_factor (
     since  double precision NOT NULL
 );
 GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
+-- Account identity revision: the login database versions who a person is. Desktop caches never mint this.
+ALTER TABLE account ADD COLUMN IF NOT EXISTS identity_revision bigint NOT NULL DEFAULT 1;
+DO $mios$ BEGIN
+    ALTER TABLE account ADD CONSTRAINT account_identity_revision_range
+        CHECK (identity_revision BETWEEN 1 AND 9007199254740991);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $mios$;
+CREATE OR REPLACE FUNCTION mios_bump_account_identity() RETURNS trigger AS $mios$
+BEGIN
+    IF NEW.uid IS DISTINCT FROM OLD.uid OR NEW.name IS DISTINCT FROM OLD.name
+       OR NEW.display IS DISTINCT FROM OLD.display OR NEW.enabled IS DISTINCT FROM OLD.enabled
+       OR NEW.groups IS DISTINCT FROM OLD.groups OR NEW.gid IS DISTINCT FROM OLD.gid THEN
+        NEW.identity_revision := OLD.identity_revision + 1;
+    END IF;
+    RETURN NEW;
+END;
+$mios$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS mios_account_identity_bump ON account;
+CREATE TRIGGER mios_account_identity_bump BEFORE UPDATE ON account
+    FOR EACH ROW EXECUTE PROCEDURE mios_bump_account_identity();
 '''
 
 [shared_login.settings]   # postgresql.conf
@@ -3745,6 +3766,7 @@ fields = [
   { key = "desktop.scaling.session_min", min = 0.1, max = 8 },
   { key = "desktop.scaling.session_max", min = 0.1, max = 8 },
   { key = "desktop.shaderglass.wine.driver", options = ["x11", "wayland"] },
+  { key = "desktop.shaderglass.wine.max_fps", label = "ShaderGlass overlay FPS cap", min = 15, max = 60 },
   { key = "desktop.shaderglass.launch.cycle_shortcut", label = "Next-shader key" },
   { key = "desktop.shaderglass.state.persist", label = "Keep each app's ShaderGlass profile" },
   { key = "desktop.shaderglass.state.save_timeout_ms", min = 100, max = 60000 },
@@ -7544,6 +7566,8 @@ branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 # and handed to the IDE terminal by [ide.agents] (non-credential settings only).
 # The payload under linux_prefix is read-only and image-baked, so a CLI's own
 # self-updater is turned off; updates arrive with the image or `mios agents --update`.
+# grok's GROK_AGENT_HOST_RUNTIME_DIR names that baked runtime as the copy source;
+# launch stages a writable per-user directory and points the process at it.
 tools = [
   { name = "hermes", header_glyph = "\u269A", header_ascii = "[he]", kind = "native", executable = "/usr/bin/hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", system_owned = true, mcp = false, experimental = false, launch_template = "hermes chat -q {task}", required_credentials = [] },
   { name = "vibe", header_glyph = "󱠾", header_ascii = "[vb]", package = "mistral-vibe", kind = "python", mcp = false, experimental = false, launch_template = "vibe --prompt {task} --output json", required_credentials = ["MISTRAL_API_KEY"] },
@@ -7555,9 +7579,10 @@ tools = [
   { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
   { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
   { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+  { name = "grok", header_glyph = "", header_ascii = "[gr]", kind = "native", mcp = true, experimental = false, launch_template = "grok --no-auto-update -p {task} --output-format json", required_credentials = [], env = { GROK_DISABLE_AUTOUPDATER = "1", GROK_AGENT_HOST_RUNTIME_DIR = "/usr/lib/mios/agent-cli/native/grok-2.0.25/runtime" } },
+  { name = "cursor-agent", header_glyph = "", header_ascii = "[cu]", kind = "native", mcp = true, experimental = false, launch_template = "cursor-agent -p {task} --output-format json", required_credentials = [] },
   { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
   { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
-  { name = "jules", header_glyph = "󰊤", header_ascii = "[jl]", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
   { name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
 
@@ -7569,6 +7594,388 @@ tools = [
 # upstream -dev-loop skills (/dev-loop, /goal, /verify ...) come before the MiOS repo's own and the image's.
 # `roots` are searched in order for the repo checkouts ("~" = the agent's home); an image tree needs no root.
 # A link is only ever written over a link this projection made; a user's own folder is never replaced.
+# Vendor release payloads, not the user-specific signed-in worker home. Both
+# commands retain their independent login flow; only Linux payloads are baked.
+[agent_cli.native_assets.grok]
+version = "2.0.25"
+format = "binary"
+[agent_cli.native_assets.grok.x86_64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64"
+sha256 = "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f"
+[agent_cli.native_assets.grok.aarch64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-aarch64"
+sha256 = "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e"
+
+[agent_cli.native_assets.cursor-agent]
+version = "2026.12.15-99da7c2"
+format = "tar.gz"
+[agent_cli.native_assets.cursor-agent.x86_64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz"
+sha256 = "af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343"
+[agent_cli.native_assets.cursor-agent.aarch64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz"
+sha256 = "9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c"
+
+# Optional, explicit build lane for native graphical agent applications. Not a
+# core/full profile dependency and never boot-activated. Proprietary payloads are
+# admitted only for local personal builds, never redistributed by this catalog.
+[agent_cli.desktop_apps]
+image = "localhost/mios-agent-apps"
+base_repository = "docker.io/library/debian"
+base_variant = "trixie-slim"
+# The resolver requires independently verified per-platform immutable digests.
+base_digests = { amd64 = "110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea", arm64 = "ce37a7687975666b0c8a9df65d81d466f03c8bc7296f4e1d36ecc5e4a592e0e7" }
+default_apps = ["chatgpt", "claude", "antigravity-app", "antigravity-ide", "grok-build", "grok-bot", "vibe", "copilot", "opencode", "zcode", "hermes"]
+auto_start = false
+distribution = "local-private-only"
+# Minimal native toolkit plugin required by the installed ChatGPT Qt shim.
+compatibility_packages = { chatgpt = ["qt6-wayland"] }
+
+[agent_cli.desktop_apps.apps.chatgpt]
+vendor_icon_metadata = "/usr/share/applications/chatgpt.desktop"
+vendor_icon_name = "chatgpt"
+vendor_icon_asset = "/usr/share/pixmaps/chatgpt.png"
+dock_icon = "chatgpt"
+native_aliases = ["chatgpt.desktop"]
+label = "ChatGPT (Work and Codex)"
+aliases = ["codex", "codex-cloud"]
+architectures = ["amd64", "arm64"]
+package = "chatgpt"
+format = "deb"
+entrypoint = "/usr/bin/chatgpt"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://learn.chatgpt.com/docs/linux/linux-app"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+
+[agent_cli.desktop_apps.apps.chatgpt.assets.amd64]
+filename = "chatgpt_26.1218.51550_amd64.deb"
+url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/pool/main/c/chatgpt/chatgpt_26.1218.51550_amd64.deb"
+sha256 = "cb236399f84e7c71f5507bf3c5f1bebed5e1d23e69c941ffd336899a00444201"
+version = "26.1218.51550"
+size = 540885846
+signing_fingerprint = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+index_sha256 = "1ae17e3b658913ce233d0180ddcc34cf13d5add8350b314b59fa7f354c5cc309"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.chatgpt.assets.arm64]
+filename = "chatgpt_26.1218.51550_arm64.deb"
+url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/pool/main/c/chatgpt/chatgpt_26.1218.51550_arm64.deb"
+sha256 = "b5eeb77a556ae83bc573e1a1c756df1e4a126e8d1e34ab9777688a5e2eebec26"
+version = "26.1218.51550"
+size = 526155894
+signing_fingerprint = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+index_sha256 = "3639ce86da9ae6b851b4cca3a06928fd32db1c15f5c8b5fbb2b27fc5732a1383"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.claude]
+vendor_icon_metadata = "/usr/share/applications/com.anthropic.Claude.desktop"
+vendor_icon_name = "claude-desktop"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256/apps/claude-desktop.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Claude Desktop"
+aliases = ["claude-cloud"]
+architectures = ["amd64", "arm64"]
+package = "claude-desktop"
+format = "deb"
+entrypoint = "/usr/bin/claude-desktop"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://code.claude.com/docs/en/desktop-linux"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+
+[agent_cli.desktop_apps.apps.claude.assets.amd64]
+filename = "claude-desktop_19.56994.1_amd64.deb"
+url = "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_19.56994.1_amd64.deb"
+sha256 = "6e21df9869669ed53585bf2c6d16e8b8d8f07a5eb26d259f2bd3b2490fe887b0"
+version = "19.56994.1"
+size = 186892376
+signing_fingerprint = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+index_sha256 = "d9959182f1bbb0f80a49a035b9e029bcca9b30910c0a1a5b1ea8b8a33a10a1ab"
+signature = "detached"
+
+[agent_cli.desktop_apps.apps.claude.assets.arm64]
+filename = "claude-desktop_19.56994.1_arm64.deb"
+url = "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_19.56994.1_arm64.deb"
+sha256 = "1d48503d285e4327775e5caf5b402f8f0fa7137ecf260ba12174ad8628b86427"
+version = "19.56994.1"
+size = 178151816
+signing_fingerprint = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
+index_sha256 = "925b572c85c35379e968dd4d79109e07ac3aab90656a2ad7a0668d26df2a1dd5"
+signature = "detached"
+
+[agent_cli.desktop_apps.apps.antigravity-app]
+vendor_icon_metadata = "/usr/share/applications/antigravity-app.desktop"
+vendor_icon_name = "antigravity-app"
+vendor_icon_asset = "/usr/share/icons/hicolor/512x512/apps/antigravity-app.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Antigravity App"
+aliases = []
+architectures = ["amd64", "arm64"]
+package = "antigravity-app"
+format = "deb"
+entrypoint = "/opt/Antigravity/antigravity-app"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://antigravity.google/docs/getting-started/"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+
+[agent_cli.desktop_apps.apps.antigravity-app.assets.amd64]
+filename = "antigravity-app_2.43.0_amd64.deb"
+url = "https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/pool/antigravity-app-debian/antigravity-app_2.43.0_amd64_1e0c6771fd14e8c0fbc7f490132b55e8.deb"
+sha256 = "2fff01243fde69e7b6260ca76eef9dc7456cfe0fbe584a65b49d4aa52e3138b0"
+version = "2.43.0"
+size = 204264636
+signing_fingerprint = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
+index_sha256 = "5310a8a23eba80a13f65f69a6efde7d20d4a22d4c73f7f592bfe9a6fc6450b55"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.antigravity-app.assets.arm64]
+filename = "antigravity-app_2.43.0_arm64.deb"
+url = "https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/pool/antigravity-app-debian/antigravity-app_2.43.0_arm64_d391e3decafb0a1f951c9d49bdc82da7.deb"
+sha256 = "fad1868151ce1d1f10011f4d2a09cb9aed98bef5e494ba0704139f518d41f474"
+version = "2.43.0"
+size = 188539128
+signing_fingerprint = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
+index_sha256 = "87938f04ccefc8e3258e4d0d8fa244f39efb236df8e30644513de79d0d479970"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.antigravity-ide]
+vendor_icon_metadata = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/resources/app/product.json"
+vendor_icon_name = "antigravity-ide"
+vendor_icon_asset = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/resources/app/resources/linux/code.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Antigravity IDE"
+aliases = []
+architectures = ["amd64", "arm64"]
+format = "tar"
+vendor = "https://antigravity.google/download/?os=linux"
+status = "vendor-checksum-pinned"
+version = "2.10.0"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+archive_root = "Antigravity IDE"
+debian_dependencies = ["ca-certificates", "libgtk-3-0t64", "libnss3", "libasound2t64", "libgbm1", "libsecret-1-0", "libxss1", "libxtst6", "xdg-utils"]
+entrypoint = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/antigravity-ide"
+launch_flags = ["--ozone-platform=wayland"]
+
+[agent_cli.desktop_apps.apps.antigravity-ide.assets.amd64]
+filename = "Antigravity-IDE-2.10.0-linux-x64.tar.gz"
+url = "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/linux-x64/Antigravity%20IDE.tar.gz"
+sha256 = "f95d60362a342e7a19186825b4dde57d5031eb9d1c820519a967ed2fc824d09d"
+size = 195536567
+
+[agent_cli.desktop_apps.apps.antigravity-ide.assets.arm64]
+filename = "Antigravity-IDE-2.10.0-linux-arm.tar.gz"
+url = "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/linux-arm/Antigravity%20IDE.tar.gz"
+sha256 = "78502e6ee178a341126d0836f0b7a1db8c1dbd61428ab80fdee56f48a06066a3"
+
+[agent_cli.desktop_apps.apps.grok-build]
+vendor_icon_metadata = "/usr/share/applications/cursor.desktop"
+vendor_icon_name = "co.anysphere.cursor"
+vendor_icon_asset = "/usr/share/pixmaps/co.anysphere.cursor.png"
+dock_icon = "co.anysphere.cursor"
+native_aliases = ["cursor.desktop"]
+label = "Grok Build (Cursor)"
+aliases = ["cursor", "cursor-agent", "grok"]
+architectures = ["amd64", "arm64"]
+package = "cursor"
+format = "deb"
+entrypoint = "/usr/share/cursor/cursor"
+launch_flags = ["--ozone-platform=wayland"]
+vendor = "https://docs.grok.com/build/agents-window/get-started/quickstart"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+
+[agent_cli.desktop_apps.apps.grok-build.assets.amd64]
+filename = "cursor_3.36.4-1797985397_amd64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/stable/c/cu/cursor_3.36.4_amd64.deb"
+sha256 = "d2a02b428b7b0ec73a6b3910dd07a67d884ed2a0837e8b4816ddbce8478e63b3"
+version = "3.36.4-1797985397"
+size = 193001664
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "ff87196dc31cb3d305815a68a98ff30e78df1a473136962e1313a224a79b1eaa"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.grok-build.assets.arm64]
+filename = "cursor_3.36.4-1797985398_arm64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/stable/c/cu/cursor_3.36.4_arm64.deb"
+sha256 = "183fa63bfa20d6e4bd243a35d4d5d480e15fa88f4b5d461cee34824629c8dbe2"
+version = "3.36.4-1797985398"
+size = 168030604
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "0dcaf347b28919ba2cbb696ad79b15ad489952784722af88bf868931ce393a10"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.grok-bot]
+vendor_icon_metadata = "/usr/share/applications/grok-bot.desktop"
+vendor_icon_name = "grok-bot"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256/apps/grok-bot.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Grok Bot"
+aliases = []
+architectures = ["amd64", "arm64"]
+package = "grok-bot"
+format = "deb"
+vendor = "https://docs.grok.com/grok-bot/deployment"
+status = "vendor-signed-repository-pinned"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+entrypoint = "/usr/bin/grok-bot"
+launch_flags = ["--ozone-platform=wayland"]
+
+[agent_cli.desktop_apps.apps.grok-bot.assets.amd64]
+filename = "grok-bot_1.15.0_amd64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/grok-bot/g/gr/grok-bot_1.15.0_amd64.deb"
+sha256 = "c2f55e23705321f2db01cfd198f8a09fbf454bef8b956aff9274b3fd6468812a"
+version = "1.15.0"
+size = 125775584
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "470e5b928b8dfb2fad626daa0305767de3c7add85f78eac8af97322d2609ac4f"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.grok-bot.assets.arm64]
+filename = "grok-bot_1.15.0_arm64.deb"
+url = "https://downloads.cursor.com/aptrepo/pool/grok-bot/g/gr/grok-bot_1.15.0_arm64.deb"
+sha256 = "4d478acf235226aaa9accf89bd33109063df35dc9c8bfb9df24bccf1ce3b304d"
+version = "1.15.0"
+size = 121528748
+signing_fingerprint = "380FF4BCDC34A4BD92A3565342A1772E62E492D6"
+index_sha256 = "2650b5d88576fab380d9b359790a0e4e9e3ec89736df40a0878f5c6325f632ff"
+signature = "InRelease"
+
+[agent_cli.desktop_apps.apps.vibe]
+label = "Mistral Vibe Desktop"
+aliases = []
+architectures = ["amd64"]
+package = "vibe"
+format = "deb"
+vendor = "https://docs.mistral.ai/vibe/code/desktop/linux"
+status = "quarantined-publisher-updater-provenance-pending"
+# Verified candidate bytes, not payload admission: official embedded updater
+# URI returned HTTP403; public bucket manifest alone does not establish trust.
+[agent_cli.desktop_apps.apps.vibe.quarantine.amd64]
+version = "1.14.0"
+filename = "vibe-1.14.0-amd64-linux.deb"
+candidate_sha512 = "863c7ddd23d038e650fde5de85f4f8830314299fcdd4ecc0be0f2d57ff75f7d5788545094fcd2e1fdcff0236f1005630e8dc1c3e9ffc7a7175e4265d8a6e7c15"
+size = 280263996
+candidate_url = "https://storage.googleapis.com/mistralai-ci-desktop-app/vibe-1.14.0-amd64-linux.deb"
+candidate_manifest = "https://storage.googleapis.com/mistralai-ci-desktop-app/latest-linux.yml"
+official_updater = "https://chat.mistral.ai/api/desktop/updates"
+reason = "Official embedded updater manifest unavailable; separate no-network quarantine only"
+
+[agent_cli.desktop_apps.apps.copilot]
+vendor_icon_metadata = "/usr/share/applications/GitHub Copilot.desktop"
+vendor_icon_name = "github"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256@2/apps/github.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "GitHub Copilot App"
+aliases = ["gh-agent-task"]
+architectures = ["amd64", "arm64"]
+format = "deb"
+vendor = "https://docs.github.com/en/copilot/concepts/copilot-surfaces/github-copilot-app"
+status = "vendor-checksum-pinned"
+package = "github"
+license = "Proprietary: authorized private local install only; redistribution not granted"
+license_source = "https://github.com/github/app/blob/main/License.md"
+version = "1.8.0"
+entrypoint = "/usr/bin/github"
+launch_flags = []
+
+[agent_cli.desktop_apps.apps.copilot.assets.amd64]
+filename = "GitHub-Copilot-linux-x64.deb"
+url = "https://github.com/github/app/releases/download/v1.8.0/GitHub-Copilot-linux-x64.deb"
+sha256 = "0e0730cd7a87a6c65cbc7489225fcfccc1b619b17d5b7fdbefeaa30c9ad50f6e"
+size = 479311194
+
+[agent_cli.desktop_apps.apps.copilot.assets.arm64]
+filename = "GitHub-Copilot-linux-arm64.deb"
+url = "https://github.com/github/app/releases/download/v1.8.0/GitHub-Copilot-linux-arm64.deb"
+sha256 = "348618d0e508247b65bf2c5b99ee0e30645585ae04ceb15386daa92728ef09a4"
+
+[agent_cli.desktop_apps.apps.opencode]
+vendor_icon_metadata = "/usr/share/applications/opencode-desktop.desktop"
+vendor_icon_name = "opencode"
+vendor_icon_asset = "/usr/share/icons/hicolor/256x256/apps/opencode.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "OpenCode Desktop"
+aliases = []
+architectures = ["amd64", "arm64"]
+package = "opencode"
+format = "deb"
+vendor = "https://opencode.ai/desktop"
+status = "vendor-checksum-pinned"
+version = "2.6.7"
+license = "MIT"
+license_source = "https://github.com/anomalyco/opencode"
+entrypoint = "/usr/bin/opencode"
+launch_flags = []
+
+[agent_cli.desktop_apps.apps.opencode.assets.amd64]
+filename = "opencode-desktop-linux-amd64.deb"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-linux-amd64.deb"
+sha256 = "f328f3c9c6653a03705f5e2eb962e98198183f3320816abe133cd9c8b94b0d0e"
+[agent_cli.desktop_apps.apps.opencode.assets.arm64]
+filename = "opencode-desktop-linux-arm64.deb"
+url = "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-linux-arm64.deb"
+sha256 = "cc5722fa87ee6aadd6cab9f82905b7421f2409261ece9bf587d545bb93f4ffc5"
+
+[agent_cli.desktop_apps.apps.zcode]
+label = "ZCode"
+aliases = []
+architectures = ["amd64", "arm64"]
+format = "deb"
+vendor = "https://zcode.z.ai/en/docs/install"
+status = "quarantined-publisher-checksum-and-updater-pending"
+# Direct vendor CDN documented link only; local hash is not a publisher digest.
+[agent_cli.desktop_apps.apps.zcode.quarantine.amd64]
+version = "4.2.1-11467"
+filename = "ZCode-4.2.1-linux-x64.deb"
+candidate_sha256 = "0459ab8d321affa6df302b283997637c097a343a17ff8de9bdd8d0081e5fb087"
+size = 212050492
+candidate_url = "https://cdn-zcode.z.ai/zcode/electron/releases/4.2.1/linux-x64/ZCode-4.2.1-linux-x64.deb"
+reason = "Publisher digest unavailable; embedded updater localhost8081; separate no-network quarantine only"
+
+[agent_cli.desktop_apps.apps.hermes]
+vendor_icon_metadata = "/opt/mios-agent-apps/hermes/squashfs-root/com.nousresearch.hermes-bundled.desktop"
+vendor_icon_name = "Hermes Agent"
+vendor_icon_asset = "/opt/mios-agent-apps/hermes/squashfs-root/usr/share/icons/hicolor/512x512/apps/Hermes Agent.png"
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
+label = "Hermes Desktop"
+aliases = []
+architectures = ["amd64", "arm64"]
+format = "appimage"
+vendor = "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8"
+status = "vendor-checksum-pinned"
+license = "Private local vendor install; bundled third-party redistribution not granted"
+version = "1.0.8"
+entrypoint = "/opt/mios-agent-apps/hermes/squashfs-root/AppRun"
+# Minimal package dependencies from publisher Linux instructions; no graphical DE.
+debian_dependencies = ["git", "ca-certificates", "libgtk-3-0t64", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0t64", "libdrm2", "libgbm1", "libasound2t64"]
+launch_flags = ["--ozone-platform=wayland"]
+
+[agent_cli.desktop_apps.apps.hermes.assets.amd64]
+filename = "HermesBundled-1.0.8-linux-x86_64.AppImage"
+url = "https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-x86_64.AppImage"
+size = 1015016675
+sha512 = "0f6f8b2299a1310df5f6eecbc5e2c0ed72a6895bd8aed535233bb9b92b209443c07396f0f2148685872ad56297fbf92e704fc66c07ac2d68fa5fe6da73949c54"
+
+[agent_cli.desktop_apps.apps.hermes.assets.arm64]
+filename = "HermesBundled-1.0.8-linux-arm64.AppImage"
+url = "https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-arm64.AppImage"
+size = 943587290
+sha512 = "54a8a0f8e1cad7480970115e059056ddd1fa68d99bd3a07e92aaaa981e09cefd29f2bb7ca917cc8bdfb0943b2830e9cb9f0d774621d8b94bb0345e35ae3dd09e"
+
+[agent_cli.desktop_apps.non_native]
+aider = "First-party browser interface; Python 3.12 and unresolved security/dependency admission required"
+gemini = "CLI transition to Antigravity; no independent native Gemini Desktop"
+agy = "Antigravity CLI; use explicit antigravity-app or antigravity-ide"
+
 [agent_cli.skills]
 enabled = true
 roots = ["${MIOS_WORKSPACE_ROOT}", "~", "~/wt/mios-workspaces"]
@@ -7678,6 +8085,8 @@ local = { opencode = "--opencode-stdin" }
 aider = { method = "uv-tool", package_key = "aider_package" }
 agy = { method = "script", url_key = "antigravity_linux_installer" }
 hermes = { method = "image" }
+grok = { method = "image" }
+cursor-agent = { method = "image" }
 vibe = { method = "uv-tool", package_key = "vibe_package" }
 zcode = { method = "image" }
 
@@ -7693,7 +8102,8 @@ copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
 zcode = [".zcode/"]
 agy = [".gemini/antigravity-cli/"]
-jules = [".config/jules/"]
+grok = [".grok/"]
+cursor-agent = [".cursor/"]
 gh-agent-task = [".config/gh/"]
 
 # Extensions code-server installs from its Open VSX gallery on first start and refreshes to their
@@ -7716,9 +8126,10 @@ terminal_only = [
   { agent = "codex-cloud", reason = "the codex row's extension and CLI serve it" },
   { agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor's own editors only" },
   { agent = "zcode", reason = "no Open VSX extension" },
+  { agent = "grok", reason = "vendor native Terminal UI; available in the IDE terminal" },
+  { agent = "cursor-agent", reason = "vendor native legacy CLI; available in the IDE terminal" },
   { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
   { agent = "aider", reason = "no Open VSX extension" },
-  { agent = "jules", reason = "no Open VSX extension" },
   { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
   { agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },
   { agent = "vibe", reason = "no Open VSX extension" },
@@ -7924,7 +8335,7 @@ relay_id_prefix = "head-"            # registers as head-<short hostname>
 # Claude head = Fable (most capable tier, 1M context by default), effort high, with
 # Remote Control on (interactive only; headless -p lanes cannot carry it) (operator, Dec 17).
 launch_args = { claude = ["--model", "fable", "--effort", "high", "--remote-control"] }
-prompt_args = { agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+prompt_args = { grok = ["{prompt}"], cursor-agent = ["{prompt}"], agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
@@ -16090,6 +16501,7 @@ wineboot = "/usr/bin/wineboot"
 prefix = "mios/shaderglass/prefix" # under $XDG_DATA_HOME, per user (created headless on first attach; never in git)
 driver = "x11"                     # x11 (XWayland: ShaderGlass' Win32 menus and popups) | wayland (winewayland.drv, to evaluate)
 d3d = "dxvk"                       # dxvk (Fedora wine-dxvk, through alternatives) | wined3d (WINEDLLOVERRIDES d3d11,dxgi=b)
+max_fps = 30                       # DXVK presentation ceiling for ShaderGlass Wine children only (15..60); does not change display mode or game FPS
 gpu = "compositor"                 # compositor (DXVK_FILTER_DEVICE_NAME = the vendor of the compositor's first AQ_DRM_DEVICES card, read at run time: no PRIME copy per frame) | any (DXVK's choice)
 debug = "-all"                     # WINEDEBUG
 dll_overrides = "mscoree,mshtml=;winedbg.exe=d"  # no Mono/Gecko installer prompt when the prefix is created; no winedbg crash dialog over the desktop (a crashed pane exits and is relaunched or closed)
@@ -16110,7 +16522,7 @@ PixelSize = "1"
 DPIScaling = "0"
 AspectRatio = "1"
 OutputScale = "Free"
-FrameSkip = "0"
+FrameSkip = "2"                    # upstream mnemonic 2 = every other 60Hz logical shader step (nominal 30); valid 1 = no skip
 Clone = "1"
 Transparent = "0"
 CaptureCursor = "0"
@@ -17504,6 +17916,71 @@ members     = [
   "mios-whisper"
 ]
 doc = """Consolidated AI pod."""
+
+# Minimal Fedora service families. Members stay distinct units or Quadlets.
+# Gate: tests/test-service-families.py (usr/lib/mios/service_families.py).
+[services.families.identity]
+members = ["mios-login-db.container", "mios-account-sync.service", "mios-people.service"]
+isolation = "login-db-quadlet-and-host-account-units"
+auth = "shared-login"
+privilege = "login-db-host-network"
+source = "oci-and-rpm"
+
+[services.families.dns]
+members = ["mios-adguard.container"]
+isolation = "dedicated-quadlet"
+auth = "local-dns"
+privilege = "cap-net-bind-service"
+source = "oci"
+
+[services.families.mesh]
+members = ["mios-headscale.container"]
+isolation = "dedicated-quadlet"
+auth = "mesh-membership"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.storage]
+members = ["mios-radosgw.container"]
+isolation = "dedicated-quadlet"
+auth = "ceph-credentials"
+privilege = "rostered-root"
+source = "oci"
+
+[services.families.cluster]
+members = ["mios-k3s.container"]
+isolation = "dedicated-quadlet-or-host-k3s"
+auth = "cluster-token"
+privilege = "rostered-root"
+source = "oci-and-rpm"
+
+[services.families.remote-desktop]
+members = ["mios-guacamole.container", "mios-guacd.container"]
+isolation = "paired-quadlets"
+auth = "portal-guacamole"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.datastore]
+members = ["mios-pgvector.container"]
+isolation = "dedicated-quadlet"
+auth = "database-roles"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.inference]
+members = ["mios-llm-light.container"]
+isolation = "dedicated-quadlet"
+auth = "local-endpoint"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.forge]
+members = ["mios-forge.container", "mios-forgejo-runner.container"]
+isolation = "forge-and-runner-stay-separate"
+auth = "forgejo"
+privilege = "rostered-root"
+source = "oci"
 
 [services.adguard]
 user = "mios-adguard"
@@ -20206,7 +20683,7 @@ fps        = false
 # network: status   -- online / offline and each network device with its state
 #          settings -- opens [desktop.topbar.commands].network
 # power:   profile  -- the MiOS power profiles ([desktop.topbar] power_profiles); a click selects one
-#          settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
+#          settings -- Settings, Display, Sound, Network, Bluetooth, Power, Account ([desktop.topbar.commands])
 #          session  -- Lock, Log out
 #          power    -- Suspend, Restart, Shut down
 [desktop.topbar.popups.sound.modules.output]
@@ -20243,6 +20720,7 @@ settings       = "/usr/libexec/mios/mios-configurator-launch"
 sound          = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center sound"
 network        = "nm-connection-editor"
 display        = "/usr/bin/mios-displays gui"
+bluetooth      = "/usr/libexec/mios/mios-bluetooth settings"
 power_settings = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center power"
 account        = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users"
 lock           = "hyprlock"
@@ -22031,6 +22509,15 @@ required_tools    = ["podman", "git", "just"]
 # there: list only files the build needs that no image target declares.
 required_files    = []
 min_disk_free_gb  = 20           # working space for one image build, not the install
+
+# INSTALL/rollout receipt: maps install type to the build-generated manifest and
+# refuses activation. Read by tools/check-rollout-preflight.py. Never deploys.
+[preflight.rollout]
+health_max_age_s = 300
+required_voters  = 2
+expected_arch    = "x86_64"
+# Current Full candidate is not a signed release; never promote it from this gate.
+unverified_full_revisions = ["a458cabcadec4a934ca60e36bb69ef517ae76f11"]
 
 # ----------------------------------------------------------------------------
 # [network.retry] -- transient-error retry schedules (seconds). Used by
@@ -25611,7 +26098,7 @@ unit            = "mios-ide.service"
 image           = "localhost/mios-ide:latest"
 containerfile   = "/usr/share/mios/ide/Containerfile"
 workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
-open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_CODE_WORKSPACE}"
 # The host's deployed root, read-only beside the checkouts. [workspace].primary is the operator's
 # own checkout, so it can be edited; `mios sync` sends its changes upstream as a pull request.
 system_root     = "/workspaces/system"       # a folder of [workspace].root
@@ -29062,6 +29549,8 @@ unit = [
     "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
+    "tests/test-osk-focused-fallback.py",
+    "tests/test-osk-qa-matrix.py",
     "tests/test-mios-mon-shared-probe.py",
     "tests/test-mios-vm-bindings.py",
     "tests/powershell/run-pester.sh",
@@ -29081,6 +29570,9 @@ unit = [
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
+    "tests/test-ide-live-parity.py",
+    "tests/test-grok-native-clis.py",
+    "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
@@ -29130,6 +29622,7 @@ unit = [
     "tests/test-thp-compaction.py",
     "tests/test-pstore-crash.py",
     "tests/test-usbguard-sec.py",
+    "tests/test-controller-accounts.py",
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
@@ -29418,6 +29911,12 @@ unit = [
     "tests/test-xbox-r3-regression.py",
     "tests/test-docklamp-adversarial.py",
     "tests/test-dock-pins-sync.py",
+    "tests/test-jules-retired.py",
+    "tests/test-account-identity.py",
+    "tests/test-dock-catalog.py",
+    "tests/test-agent-apps-launcher.py",
+    "tests/test-dock-app-inventory.py",
+    "tests/test-service-families.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
     "tests/test-mios-xbox-build.py",
@@ -29563,6 +30062,7 @@ unit = [
     "tests/test-named-palette.py",
     "tests/test-ps5-inventory.py",
     "tests/test-ps5-kernel-modules.py",
+    "tests/test-rollout-preflight.py",
     "tests/test-registry-config.sh",
     "tests/test-task-1018-keymap-projected-surface-vim.py",
     "tests/test-task-1019-hyprland-quickshell-second-session.py",
@@ -31988,6 +32488,19 @@ hover_scale = 1.15                # a hovered dock icon grows by this much; the 
 hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
+
+# Expanded grid inventory. Folders come from categories and package roles, never a hardcoded app list.
+# User-installed apps stay loose. Consumer: usr/lib/mios/desktop_inventory.py.
+[desktop.dock.app_inventory]
+groups = [
+  { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
+  { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
+  { id = "graphics", name = "Capture & Graphics", categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], package_roles = ["shaderglass"] },
+  { id = "media", name = "Media", categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], package_roles = [] },
+  { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
+  { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
+  { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
 [desktop.dock.model_provision]
