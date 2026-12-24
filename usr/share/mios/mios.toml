@@ -29750,13 +29750,14 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # (desktop-file-utils) builds.
 # mios-ssh-ca's integration test signs real certificates with ssh-keygen (openssh).
 # The shared login is tested against real PostgreSQL servers (postgresql-server).
+# test-ps5-verify-image builds a real zstd newc stage-1 initramfs (cpio, zstd).
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
             "systemd-ukify", "systemd-boot-unsigned", "sbsigntools", "lua", "edk2-ovmf",
             "quickshell", "qt6-qtdeclarative-devel", "python3-gobject",
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
-            "openssh", "postgresql-server"]
+            "openssh", "postgresql-server", "cpio", "zstd"]
 
 [ci.fedora.repo_excludepkgs]
 # Per-repository package exclusions, keyed by the repo id the [ci.fedora].repos
@@ -29830,8 +29831,18 @@ unit = [
     "tests/test_mios_worker_remote_control.py",
     "tests/test_wsl_mirrored_net.py",
     "tools/mios-owui-migration/test_plan.py",
+    "tools/mios-owui-migration/test_sqlite_inventory.py",
     "tools/patches/portal/test_phone_mode.py",
     "tools/patches/portal/test_private_output_apply.py",
+    "tests/test-hyprglass-surface-decorations.py",
+    "tests/test-hyprland-touch-routing.py",
+    "tests/test-mios-wsl-sshd-ports.py",
+    "tests/test-ps5-verify-image.py",
+    "tests/test-theme-render-import.py",
+    "tests/test-opencode-gateway-readiness.py",
+    "tests/test-portal-default-browser.py",
+    "tests/test-wayvnc-build-cache.py",
+    "tests/test-task-3558-renovate-actually-runs-never.py",
     "tests/test-wait-live-program-trust.sh",
     "tests/test-grok-native-clis.py",
     "tests/test-grok-native-ancestry.py",
