@@ -345,255 +345,202 @@ mod tests {
 
     use super::*;
     use sha2::Digest;
-    use std::path::{Path, PathBuf};
-
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-
-    fn tree(source: &str) -> toml::Value {
-        source.parse().expect("synthetic TOML fixture parses")
-    }
-
-    fn resolved(entries: &[(&str, &str)]) -> HashMap<String, String> {
-        entries
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn python_palette_defaults_and_typed_config_overrides_are_preserved() {
-        let defaults = colors(&MiosConfig::default()).expect("Python palette defaults resolve");
-        assert_eq!(
-            defaults.first(),
-            Some(&("bg".to_string(), "#282262".to_string()))
-        );
-        assert_eq!(
-            defaults.last(),
-            Some(&("ansi_15_bright_white".to_string(), "#FFFFFF".to_string()))
-        );
-
-        let mut config = MiosConfig::default();
-        config
-            .raw
-            .insert("colors".to_string(), tree("accent = '#123ABC'\n"));
-        let overridden = colors(&config).expect("typed palette override resolves");
-        assert_eq!(overridden[2], ("accent".to_string(), "#123ABC".to_string()));
-        assert_eq!(overridden[0], ("bg".to_string(), "#282262".to_string()));
-    }
-
-    #[test]
-    fn current_ssot_colors_render_every_color_surface_without_unresolved_tokens() {
-        let root = repo_root();
-        let merged: toml::Value = std::fs::read_to_string(root.join("usr/share/mios/mios.toml"))
-            .expect("read committed source SSOT")
-            .parse()
-            .expect("committed source SSOT parses");
-        let mut config = MiosConfig::default();
-        config.raw.insert(
-            "colors".to_string(),
-            merged.get("colors").expect("[colors] exists").clone(),
-        );
-        let color_tokens = colors(&config).expect("typed color section resolves");
-        let resolved: HashMap<String, String> = color_tokens.iter().cloned().collect();
-        for (template_path, python_sha256) in [
-            (
-                "usr/share/mios/theme/templates/btop-mios.theme.tmpl",
-                "e2c72fd8bf1d9f35b68a10b56abe7e7c116c26d323e25a1cc59378f6e1014ce5",
-            ),
-            (
-                "usr/share/mios/theme/templates/oh-my-posh.omp.json.tmpl",
-                "559cc5a4c819b23ff90c863735844bf0710f79b3a06c347813894b06fd0e2d15",
-            ),
-            (
-                "usr/share/mios/theme/templates/quickshell-Theme.qml.tmpl",
-                "81e84543ed0649fff0fe7d72316472d554febabab65eb4a1b2764b26b8f92b3c",
-            ),
-            (
-                "usr/share/mios/theme/templates/fastfetch-config.jsonc.tmpl",
-                "b03fcd5c8ba7f9fa6f42ab1d8c2b2b68e5b736b4162e442c2def2de935de1c42",
-            ),
-            (
-                "usr/share/mios/theme/templates/mios-app-shell.css.tmpl",
-                "5dd2af945195af1eb79736b53bde4e905597781d1bd56813ac66b9c0e9a1bf88",
-            ),
-            (
-                "usr/share/mios/theme/templates/mios-colors.sh.tmpl",
-                "bc5491acc5af2003e4eef4998c5ee4fefd50e792560649f5b2730289839a859c",
-            ),
-        ] {
-            let template =
-                std::fs::read_to_string(root.join(template_path)).expect("read committed template");
-            let rendered = derive_template(&template, &resolved, &merged, LiteralStyle::Conf)
-                .unwrap_or_else(|error| panic!("{template_path}: {error}"));
-            let rust_sha256 = format!("{:x}", sha2::Sha256::digest(rendered.as_bytes()));
-            assert_eq!(rust_sha256, python_sha256, "Python golden: {template_path}");
-            assert!(
-                next_sentinel(&rendered, 0).is_none(),
-                "{template_path} retains an unresolved @MIOS token"
-            );
-        }
-    }
+    use std::path::Path;
 
     #[test]
     fn settings_surfaces_btop_and_gitconfig_byte_match_committed_artifacts() {
-        let root = repo_root();
-        let merged: toml::Value = std::fs::read_to_string(root.join("usr/share/mios/mios.toml"))
-            .expect("read committed source SSOT")
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).expect(path);
+        let template = |name: &str| read(&format!("usr/share/mios/theme/templates/{name}"));
+        let merged: toml::Value = read("usr/share/mios/mios.toml")
             .parse()
             .expect("committed source SSOT parses");
-        for (section, template, artifact) in [
+        for (section, name, artifact) in [
             ("btop", "btop.conf.tmpl", "etc/btop/btop.conf"),
             ("gitconfig", "gitconfig.tmpl", "etc/skel/.gitconfig"),
         ] {
             let tokens = settings_tokens(&merged, Some(section)).expect("settings tokens");
-            let text = std::fs::read_to_string(
-                root.join("usr/share/mios/theme/templates").join(template),
-            )
-            .expect("read template");
-            let rendered = render_text(&text, &tokens, &merged, LiteralStyle::Conf)
-                .unwrap_or_else(|error| panic!("{template}: {error}"));
-            let committed = std::fs::read_to_string(root.join(artifact)).expect("read artifact");
-            assert_eq!(rendered, committed, "{artifact} drifted from {template}");
+            let rendered = render_text(&template(name), &tokens, &merged, LiteralStyle::Conf)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(rendered, read(artifact), "{artifact} drifted from {name}");
         }
+
+        let mut config = MiosConfig::default();
+        let palette = merged.get("colors").expect("[colors] exists").clone();
+        config.raw.insert("colors".to_string(), palette);
+        let resolved: HashMap<String, String> = colors(&config)
+            .expect("typed color section resolves")
+            .into_iter()
+            .collect();
+        // Every color surface is rendered before the hashes are compared, so one stale row hides no other.
+        let mut stale = Vec::new();
+        for (name, want) in [
+            (
+                "btop-mios.theme.tmpl",
+                "e2c72fd8bf1d9f35b68a10b56abe7e7c116c26d323e25a1cc59378f6e1014ce5",
+            ),
+            (
+                "oh-my-posh.omp.json.tmpl",
+                "559cc5a4c819b23ff90c863735844bf0710f79b3a06c347813894b06fd0e2d15",
+            ),
+            (
+                "quickshell-Theme.qml.tmpl",
+                "81e84543ed0649fff0fe7d72316472d554febabab65eb4a1b2764b26b8f92b3c",
+            ),
+            (
+                "fastfetch-config.jsonc.tmpl",
+                "b03fcd5c8ba7f9fa6f42ab1d8c2b2b68e5b736b4162e442c2def2de935de1c42",
+            ),
+            (
+                "mios-app-shell.css.tmpl",
+                "5dd2af945195af1eb79736b53bde4e905597781d1bd56813ac66b9c0e9a1bf88",
+            ),
+            (
+                "mios-colors.sh.tmpl",
+                "bc5491acc5af2003e4eef4998c5ee4fefd50e792560649f5b2730289839a859c",
+            ),
+        ] {
+            let rendered = derive_template(&template(name), &resolved, &merged, LiteralStyle::Conf)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(
+                next_sentinel(&rendered, 0).is_none(),
+                "{name} retains an unresolved @MIOS token"
+            );
+            let got = format!("{:x}", sha2::Sha256::digest(rendered.as_bytes()));
+            if got != want {
+                stale.push(format!("{name}: got {got}, want {want}"));
+            }
+        }
+        assert!(
+            stale.is_empty(),
+            "color surfaces differ from the recorded hashes: {stale:#?}"
+        );
     }
 
     #[test]
-    fn settings_tokens_skip_nested_and_inject_identity() {
-        let merged = tree(
-            "[identity]\nusername = 'ada'\n[demo]\nflag = true\nn = 3\nf = 2.0\nlist = [1]\n[demo.sub]\nx = 1\n",
-        );
-        let tokens = settings_tokens(&merged, Some("demo")).expect("tokens");
-        assert_eq!(tokens["identity_username"], "ada");
-        assert_eq!(tokens["demo_flag"], "True");
-        assert_eq!(tokens["demo_n"], "3");
-        assert_eq!(tokens["demo_f"], "2.0");
-        assert!(!tokens.contains_key("demo_list"));
-        assert!(!tokens.contains_key("demo_sub"));
-        let bare = settings_tokens(&merged, None).expect("tokens");
-        assert!(!bare.contains_key("demo_flag"));
-    }
+    fn tokens_resolve_render_and_report_their_source_span() {
+        use TemplateErrorKind::{NonScalarToken, UnknownToken, UnresolvedReference};
+        let tree = |source: &str| -> toml::Value { source.parse().expect("fixture parses") };
+        let pair = |(key, value): (&str, &str)| (key.to_string(), value.to_string());
 
-    #[test]
-    fn synthetic_tokens_match_python_scalar_path_style_and_hex_semantics() {
-        let merged = tree(
-            "[identity]\nfull_name = 'Ada Lovelace'\n\
-             [theme.shell]\nenabled = true\ngap = 4\n\
-             [theme.shell.palette]\ncolors = ['red', 'blue']\n",
+        let defaults = colors(&MiosConfig::default()).expect("palette defaults resolve");
+        let mut config = MiosConfig::default();
+        let accent = tree("accent = '#123ABC'\n");
+        config.raw.insert("colors".to_string(), accent);
+        let overridden = colors(&config).expect("typed palette override resolves");
+        for (label, got, want) in [
+            ("first default", defaults.first(), ("bg", "#282262")),
+            (
+                "last default",
+                defaults.last(),
+                ("ansi_15_bright_white", "#FFFFFF"),
+            ),
+            ("overridden", overridden.get(2), ("accent", "#123ABC")),
+            ("beside the override", overridden.first(), ("bg", "#282262")),
+        ] {
+            assert_eq!(got, Some(&pair(want)), "palette: {label}");
+        }
+
+        let demo = tree("[identity]\nusername = 'ada'\n[demo]\nflag = true\nn = 3\nf = 2.0\nlist = [1]\n[demo.sub]\nx = 1\n");
+        for (section, token, want) in [
+            (Some("demo"), "identity_username", Some("ada")),
+            (Some("demo"), "demo_flag", Some("True")),
+            (Some("demo"), "demo_n", Some("3")),
+            (Some("demo"), "demo_f", Some("2.0")),
+            (Some("demo"), "demo_list", None),
+            (Some("demo"), "demo_sub", None),
+            (None, "demo_flag", None),
+        ] {
+            let tokens = settings_tokens(&demo, section).expect("tokens");
+            let got = tokens.get(token).map(String::as_str);
+            assert_eq!(got, want, "settings token {token} of {section:?}");
+        }
+
+        let map = token_map(
+            &[
+                ("accent", "#123abc"),
+                ("ansi_4_blue", "#123ABC"),
+                ("black", "#000000"),
+                ("white", "#FFFFFF"),
+            ]
+            .map(pair),
         );
-        let resolved = resolved(&[("accent", "#123ABC"), ("ansi_4_blue", "#123ABC")]);
-        let template = concat!(
-            "@MIOS:accent@|@MIOS:accent.hex@|",
-            "@MIOS:theme.shell.enabled@|@MIOS:theme.shell.gap@|",
-            "@MIOS:identity_full_name@"
-        );
-        assert_eq!(
-            render_text(template, &resolved, &merged, LiteralStyle::Conf)
-                .expect("conf-style render"),
-            "#123ABC|123ABC|True|4|Ada Lovelace"
-        );
-        assert_eq!(
-            render_text(
-                "@MIOS:theme.shell.enabled@",
-                &resolved,
-                &merged,
-                LiteralStyle::Js
-            )
-            .expect("JS-style render"),
-            "true"
-        );
-        assert!(matches!(
-            render_text(
+        for (hex, want) in [
+            ("#123ABC", Some("accent")),
+            ("#000000", None),
+            ("#FFFFFF", None),
+        ] {
+            assert_eq!(map.get(hex).map(String::as_str), want, "reverse map {hex}");
+        }
+
+        let shell = "[identity]\nfull_name = 'Ada Lovelace'\n\
+                     [theme.shell]\nenabled = true\ngap = 4\n\
+                     [theme.shell.palette]\ncolors = ['red', 'blue']\n";
+        let accent = "[colors]\naccent = '#123ABC'\n";
+        let blue = &[("accent", "#123ABC"), ("ansi_4_blue", "#123ABC")][..];
+        let (conf, js) = (LiteralStyle::Conf, LiteralStyle::Js);
+        for (source, resolved, style, template, want) in [
+            (
+                shell,
+                blue,
+                conf,
+                "@MIOS:accent@|@MIOS:accent.hex@|@MIOS:theme.shell.enabled@|@MIOS:theme.shell.gap@|@MIOS:identity_full_name@",
+                Ok("#123ABC|123ABC|True|4|Ada Lovelace"),
+            ),
+            (shell, blue, js, "@MIOS:theme.shell.enabled@", Ok("true")),
+            (
+                shell,
+                blue,
+                conf,
                 "@MIOS:theme.shell.palette@",
-                &resolved,
-                &merged,
-                LiteralStyle::Conf
-            )
-            .unwrap_err()
-            .kind,
-            TemplateErrorKind::NonScalarToken
-        ));
-        assert!(matches!(
-            render_text(
+                Err((NonScalarToken, 0..26, "theme.shell.palette")),
+            ),
+            (
+                shell,
+                blue,
+                conf,
                 "@MIOS:theme.shell.palette.colors@",
-                &resolved,
-                &merged,
-                LiteralStyle::Conf
-            )
-            .unwrap_err()
-            .kind,
-            TemplateErrorKind::NonScalarToken
-        ));
-    }
-
-    #[test]
-    fn unknown_tokens_keep_their_source_span_and_malformed_sentinels_are_literal() {
-        let merged = tree("[colors]\naccent = '#123ABC'\n");
-        let error = render_text(
-            "λ @MIOS:unknown.token@",
-            &HashMap::new(),
-            &merged,
-            LiteralStyle::Conf,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, TemplateErrorKind::UnknownToken);
-        assert_eq!(error.span, "λ ".len().."λ @MIOS:unknown.token@".len());
-        assert_eq!(error.token, "unknown.token");
-        assert_eq!(
-            render_text(
+                Err((NonScalarToken, 0..33, "theme.shell.palette.colors")),
+            ),
+            // The span counts bytes: λ takes two.
+            (
+                accent,
+                &[],
+                conf,
+                "λ @MIOS:unknown.token@",
+                Err((UnknownToken, 3..23, "unknown.token")),
+            ),
+            (
+                accent,
+                &[],
+                conf,
                 "@MIOS:UPPER@ @MIOS:bad token@",
-                &HashMap::new(),
-                &merged,
-                LiteralStyle::Conf
-            )
-            .expect("non-matching sentinels remain unchanged"),
-            "@MIOS:UPPER@ @MIOS:bad token@"
-        );
-    }
-
-    #[test]
-    fn token_reverse_map_prefers_semantic_names_and_excludes_black_and_white() {
-        let tokens = vec![
-            ("accent".to_string(), "#123abc".to_string()),
-            ("ansi_4_blue".to_string(), "#123ABC".to_string()),
-            ("black".to_string(), "#000000".to_string()),
-            ("white".to_string(), "#FFFFFF".to_string()),
-        ];
-        let map = token_map(&tokens);
-        assert_eq!(map.get("#123ABC"), Some(&"accent".to_string()));
-        assert!(!map.contains_key("#000000"));
-        assert!(!map.contains_key("#FFFFFF"));
-    }
-
-    #[test]
-    fn unresolved_cross_references_fail_with_the_token_span() {
-        let merged = tree("[service]\nurl = '${MIOS_NOT_DECLARED}:8080'\n");
-        let error = render_text(
-            "@MIOS:service.url@",
-            &HashMap::new(),
-            &merged,
-            LiteralStyle::Conf,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, TemplateErrorKind::UnresolvedReference);
-        assert_eq!(error.span, 0.."@MIOS:service.url@".len());
-    }
-
-    #[test]
-    fn arbitrary_string_values_expand_resolved_mios_references() {
-        let merged = tree(
-            "[versions]\nfedora = 'fixture'\n\
-             [network]\nbind_all = '0.0.0.0'\n\
-             [service]\nendpoint = 'http://${MIOS_NETWORK_BIND_ALL}:8090'\n",
-        );
-        let rendered = render_text(
-            "@MIOS:service.endpoint@",
-            &HashMap::new(),
-            &merged,
-            LiteralStyle::Conf,
-        )
-        .expect("declared cross-reference expands");
-        assert_eq!(rendered, "http://0.0.0.0:8090");
+                Ok("@MIOS:UPPER@ @MIOS:bad token@"),
+            ),
+            (
+                "[service]\nurl = '${MIOS_NOT_DECLARED}:8080'\n",
+                &[],
+                conf,
+                "@MIOS:service.url@",
+                Err((UnresolvedReference, 0..18, "service.url")),
+            ),
+            (
+                "[versions]\nfedora = 'fixture'\n\
+                 [network]\nbind_all = '0.0.0.0'\n\
+                 [service]\nendpoint = 'http://${MIOS_NETWORK_BIND_ALL}:8090'\n",
+                &[],
+                conf,
+                "@MIOS:service.endpoint@",
+                Ok("http://0.0.0.0:8090"),
+            ),
+        ] {
+            let resolved = resolved.iter().copied().map(pair).collect();
+            let got = render_text(template, &resolved, &tree(source), style);
+            let got = got.map_err(|error| (error.kind, error.span, error.token));
+            let want = want
+                .map(str::to_string)
+                .map_err(|(kind, span, token)| (kind, span, token.to_string()));
+            assert_eq!(got, want, "render {template} ({style:?})");
+        }
     }
 }

@@ -358,7 +358,7 @@ fn render_roles(out: &str, only: &str, dry_run: bool) -> Outcome<i32> {
             println!("[dry-run] {name}: {size} chars");
         } else {
             let path = Path::new(out).join(format!("{name}.md"));
-            fs::write(&path, prompt + "\n")
+            crate::support::write_changed(&path, &(prompt + "\n"))
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             println!("rendered role: {name} ({size} chars) -> {out}/{name}.md");
         }

@@ -111,7 +111,13 @@ fn summary(surfaces: &[(String, Vec<String>)], apply: bool, out: &mut String) ->
             }
             _ => dest_of(rests),
         };
-        out.push_str(&format!("  {:<w$}  {:<12}  {}\n", name, label(apply, c), note, w = width));
+        out.push_str(&format!(
+            "  {:<w$}  {:<12}  {}\n",
+            name,
+            label(apply, c),
+            note,
+            w = width
+        ));
     }
     let verb = if apply { "changed" } else { "would change" };
     out.push_str(&format!(
@@ -133,7 +139,9 @@ pub fn rc_for(engine_rc: i32, refused: usize) -> i32 {
 }
 
 fn root() -> PathBuf {
-    std::env::var_os("MIOS_THEME_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("MIOS_THEME_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn engine_path() -> PathBuf {
@@ -144,7 +152,10 @@ fn engine_path() -> PathBuf {
 
 fn run_engine(eng: &Path, verb: &str, names: &[String]) -> (i32, String) {
     if !eng.is_file() {
-        eprintln!("[miosd dotfiles] projection engine not found: {}", eng.display());
+        eprintln!(
+            "[miosd dotfiles] projection engine not found: {}",
+            eng.display()
+        );
         return (127, String::new());
     }
     match Command::new(eng)
@@ -204,10 +215,14 @@ fn dry(status: bool, names: &[String]) -> i32 {
     let mut out = String::new();
     let refused;
     if status {
-        let (skipped, applies): (Vec<_>, Vec<_>) =
-            surfaces.into_iter().partition(|(_, r)| classify(r) == Class::Skip);
+        let (skipped, applies): (Vec<_>, Vec<_>) = surfaces
+            .into_iter()
+            .partition(|(_, r)| classify(r) == Class::Skip);
         out.push_str("MiOS dotfiles -- SSOT projection status (linux)\n\n");
-        out.push_str(&format!("Applicable on this platform ({}):\n", applies.len()));
+        out.push_str(&format!(
+            "Applicable on this platform ({}):\n",
+            applies.len()
+        ));
         refused = if applies.is_empty() {
             out.push_str("  (none)\n");
             0
@@ -215,11 +230,19 @@ fn dry(status: bool, names: &[String]) -> i32 {
             summary(&applies, false, &mut out).1
         };
         if !skipped.is_empty() {
-            out.push_str(&format!("\nNot applicable here ({} -- other-OS/system surfaces):\n", skipped.len()));
+            out.push_str(&format!(
+                "\nNot applicable here ({} -- other-OS/system surfaces):\n",
+                skipped.len()
+            ));
             let w = skipped.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
             for (n, r) in &skipped {
                 let j = r.join(" ");
-                out.push_str(&format!("  {:<w$}  {}\n", n, j.split(" -- ").next().unwrap_or(""), w = w));
+                out.push_str(&format!(
+                    "  {:<w$}  {}\n",
+                    n,
+                    j.split(" -- ").next().unwrap_or(""),
+                    w = w
+                ));
             }
         }
         out.push_str("\nRun `mios dotfiles diff` to preview, `mios dotfiles sync` to apply.\n");
@@ -265,25 +288,36 @@ fn bridge_only() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn classify_and_parse() {
-        let raw = "[mios-dotfiles-render] diff a: up-to-date (/h/a)\n[mios-dotfiles-render] diff b: WOULD-write /h/b [x]\n[mios-dotfiles-render] diff c: skipping -- win\n";
-        let s = parse_surfaces(raw);
-        assert_eq!(s.len(), 3);
-        assert_eq!(classify(&s[0].1), Class::Ok);
-        assert_eq!(classify(&s[1].1), Class::Change);
-        assert_eq!(classify(&s[2].1), Class::Skip);
-        assert_eq!(classify(&["REFUSED x".into()]), Class::Refuse);
-        assert_eq!(rc_for(3, 0), 3);
-        assert_eq!(rc_for(0, 1), 1);
-    }
 
     #[test]
-    fn from_test_task_2034_repoint_three_runtime_call() {
+    fn engine_reports_are_run_parsed_classified_and_summed_up() {
+        let raw = "[mios-dotfiles-render] diff a: up-to-date (/h/a)\n[mios-dotfiles-render] diff b: WOULD-write /h/b [x]\n[mios-dotfiles-render] diff c: skipping -- win\n";
+        let parsed = parse_surfaces(raw);
+        assert_eq!(parsed.len(), 3, "surfaces parsed");
+        for (label, rests, class) in [
+            ("up-to-date", &parsed[0].1, Class::Ok),
+            ("WOULD-write", &parsed[1].1, Class::Change),
+            ("skipping", &parsed[2].1, Class::Skip),
+            ("REFUSED", &vec!["REFUSED x".into()], Class::Refuse),
+        ] {
+            assert_eq!(classify(rests), class, "{label}");
+        }
+        for (engine_rc, refused, rc) in [(3, 0, 3), (0, 1, 1)] {
+            assert_eq!(
+                rc_for(engine_rc, refused),
+                rc,
+                "engine {engine_rc}, refused {refused}"
+            );
+        }
+
         // echo repeats its arguments, so a surface name can carry what the engine would report.
         let said = "\n[mios-dotfiles-render] diff a: up-to-date (/h/a)\n[mios-dotfiles-render] diff b: skipping -- win";
         let (rc, raw) = run_engine(Path::new("/bin/echo"), "diff", &[said.into()]);
-        assert_eq!((rc, raw), (0, format!("diff {said}\n")), "the engine runs as a program");
+        assert_eq!(
+            (rc, raw),
+            (0, format!("diff {said}\n")),
+            "the engine runs as a program"
+        );
         let mut out = String::new();
         let (_, refused) = summary(&parse_surfaces(said), false, &mut out);
         assert_eq!(rc_for(rc, refused), 0, "diff");
