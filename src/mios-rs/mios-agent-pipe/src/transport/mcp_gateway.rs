@@ -197,7 +197,15 @@ fn registry_paths(app: &App) -> Vec<PathBuf> {
 /// a setting anyway, and a mere number elsewhere, so that it is no more a list, a path or an address than it is there.
 /// A null byte for half a surrogate pair: no command, folder or header takes one.
 fn servers_of(text: &str) -> Vec<(String, Value)> {
-    const TEXTS: [&str; 6] = ["id", "server_label", "label", "command", "env", "headers"];
+    const TEXTS: [&str; 7] = [
+        "id",
+        "server_label",
+        "label",
+        "transport",
+        "command",
+        "env",
+        "headers",
+    ];
     let read = |number: fn(&str) -> Value| py::loads_with(text, '\0', number).unwrap_or_default();
     let (mut numbers, mut texts) = (read(|_| json!(1)), read(|word| json!(word)));
     let mut servers = Vec::new();

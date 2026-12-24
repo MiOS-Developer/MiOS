@@ -177,12 +177,13 @@ fn read_files(tiers: &TierDirs) -> Value {
 /// The table at a dotted path, {} when there is none.
 pub fn section(data: &Value, name: &str) -> Value {
     dotted_get(data, name)
-        .filter(|found| found.is_object())
+        .filter(|found| as_table(found).is_some())
         .cloned()
         .unwrap_or_else(|| json!({}))
 }
 
-/// The `[name]` table of the settings in use, with `$VAR` and `${VAR}` in its text replaced from the environment.
+/// The `[name]` table of the settings in use, with `$VAR` and `${VAR}` in its text replaced from the environment. A date
+/// or a nan is its text, as `str` gives it.
 pub fn toml_section(app: &App, name: &str) -> Value {
     let mut table = section(&loaded(app).sections, name);
     expand(app, &mut table);
@@ -191,6 +192,10 @@ pub fn toml_section(app: &App, name: &str) -> Value {
 
 fn expand(app: &App, value: &mut Value) {
     static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"\$([A-Za-z0-9_]+|\{[^}]*\})"));
+    if let Some(text) = literal(value) {
+        *value = text.into();
+        return;
+    }
     match value {
         Value::String(text) if text.contains('$') => {
             *text = VARIABLE
@@ -1890,6 +1895,12 @@ mod tests {
         );
         let t = toml_section(&app, "t");
         assert_eq!(t["url"], "h/h/${NONE}");
+        let mut dated =
+            parse_toml("d = 2026-01-02\nh = { n = nan, t = [07:32:00, -inf] }").unwrap();
+        assert_eq!(section(&dated, "d"), json!({}));
+        expand(&app, &mut dated);
+        let texts = json!({"d": "2026-01-02", "h": {"n": "nan", "t": ["07:32:00", "-inf"]}});
+        assert_eq!(dated, texts);
         assert_eq!(cfg_num(&app, &t, "A", "a", 5), 7);
         assert_eq!(cfg_num(&app, &t, "BAD", "a", 5), 0);
         assert_eq!(cfg_num(&app, &t, "NONE", "b", 5), 5);
