@@ -166,7 +166,7 @@ pub(super) async fn web(
     )));
     let rows = loads_lenient(&text).map_or(Value::Null, |said| said["results"].clone());
     for row in rows.as_array().into_iter().flatten().take(6) {
-        let said = |key: &str| py::str_or_empty(&row[key]).trim().to_owned();
+        let said = |key: &str| py::strip(&py::str_or_empty(&row[key])).to_owned();
         if said("url").starts_with("http") {
             found.sources.push((said("title"), said("url")));
         }

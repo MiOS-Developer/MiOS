@@ -115,7 +115,7 @@ fn urlsplit(url: &str) -> Option<UrlParts> {
 
 /// An http or https URL with a host and no blanks in it.
 fn is_valid_http_url(url: &str) -> bool {
-    let url = url.trim();
+    let url = py::strip(url);
     !url.contains(|c: char| c.is_whitespace() || c < ' ')
         && urlsplit(url).is_some_and(|parts| {
             matches!(parts.scheme.as_str(), "http" | "https") && !parts.host.is_empty()
@@ -139,21 +139,24 @@ fn clean_web_text(text: &str) -> String {
     static STEPS: LazyLock<[(Regex, &str); 7]> = LazyLock::new(|| {
         [
             (re(r"!\[[^\]]*\]\([^)]*\)"), ""),
-            (re(r"\[\s*\]\([^)]*\)"), ""),
-            (re(r"(?m)^\s*[\*\-+]\s*\[[^\]]*\]\([^)]*\)\s*$"), ""),
+            (re(r"\[[\s\x1C-\x1F]*\]\([^)]*\)"), ""),
+            (
+                re(r"(?m)^[\s\x1C-\x1F]*[\*\-+][\s\x1C-\x1F]*\[[^\]]*\]\([^)]*\)[\s\x1C-\x1F]*$"),
+                "",
+            ),
             (
                 re(r"\[([^\]]+)\]\((?:https?|ftp|mailto|javascript)[^)]*\)"),
                 "$1",
             ),
             (re(r"\(data:[^)]*\)"), ""),
-            (re(r"(?m)^\s*[\*\-+]\s*[)\]\s]*$"), ""),
+            (re(r"(?m)^[\s\x1C-\x1F]*[\*\-+][)\]\s\x1C-\x1F]*$"), ""),
             (re(r"\n{3,}"), "\n\n"),
         ]
     });
     let cleaned = STEPS.iter().fold(text.to_owned(), |text, (find, put)| {
         find.replace_all(&text, *put).into_owned()
     });
-    cleaned.trim().to_owned()
+    py::strip(&cleaned).to_owned()
 }
 
 /// Page text without the lines that are mostly links: menus, headers and footers.
@@ -164,17 +167,14 @@ fn strip_nav_chrome(text: &str) -> String {
     static WORD: LazyLock<Regex> = LazyLock::new(|| re("[A-Za-z]{2,}"));
     static BLANKS: LazyLock<Regex> = LazyLock::new(|| re(r"\n{3,}"));
     let is_menu = |line: &str| {
-        let line = line.trim();
+        let line = py::strip(line);
         let links: Vec<usize> = LINK.find_iter(line).map(|m| py::len(m.as_str())).collect();
         links.len() >= 2
             && links.iter().sum::<usize>() as f64 >= 0.6 * py::len(line) as f64
             && WORD.find_iter(&LINK.replace_all(line, " ")).count() <= 6
     };
     let kept: Vec<&str> = LINE_END.split(text).filter(|line| !is_menu(line)).collect();
-    BLANKS
-        .replace_all(&kept.join("\n"), "\n\n")
-        .trim()
-        .to_owned()
+    py::strip(&BLANKS.replace_all(&kept.join("\n"), "\n\n")).to_owned()
 }
 
 /// A configured word list, trimmed and in lower case; empty when it is not a list.
@@ -344,12 +344,12 @@ fn rank_article_links(
             .into_iter()
             .filter_map(Value::as_str)
             .find(|url| !url.is_empty())?;
-        Some((String::new(), url.trim().to_owned()))
+        Some((String::new(), py::strip(url).to_owned()))
     });
     let written = LINK
         .captures_iter(text)
         .map_while(Result::ok)
-        .map(|found| (found[1].trim().to_owned(), found[2].to_owned()));
+        .map(|found| (py::strip(&found[1]).to_owned(), found[2].to_owned()));
     let candidates: Vec<(String, String)> = listed.chain(written).collect();
     rank_links(app, &candidates, page_url, anchor)
 }
@@ -432,11 +432,8 @@ async fn run_tool(app: &App, name: &str, args: &[&str], limit: f64) -> Option<Va
     let output = work.await.ok()?;
     group.0 = None;
     let output = output.ok()?;
-    // Repairing is for damaged output only.
-    match serde_json::from_slice(&output.stdout) {
-        Ok(object @ Value::Object(_)) => Some(object),
-        _ => loads_lenient(&String::from_utf8_lossy(&output.stdout)),
-    }
+    // Sound output too: a field that a service nests, as in {"data": {"markdown": ...}}, is lifted to the top.
+    loads_lenient(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// The page readers of one research run.
@@ -457,8 +454,7 @@ impl Reader<'_> {
         let Some(document) = run_tool(self.app, "mios-web-extract", &args, limit).await else {
             return String::new();
         };
-        let text = document["content"].as_str().unwrap_or_default().trim();
-        let text = text.to_owned();
+        let text = py::strip(document["content"].as_str().unwrap_or_default()).to_owned();
         locked(&self.documents).insert(url.to_owned(), document);
         text
     }
@@ -495,7 +491,7 @@ impl Reader<'_> {
         .await
         {
             Some(page) if py::truthy(&page["success"]) => (
-                page["markdown"].as_str().unwrap_or_default().trim().into(),
+                py::strip(page["markdown"].as_str().unwrap_or_default()).into(),
                 page["links"].as_array().cloned().unwrap_or_default(),
             ),
             _ => Default::default(),
@@ -619,7 +615,7 @@ async fn judge(app: &Arc<App>, limits: &Settings, question: &str, gathered: &str
         better_query: String::new(),
         scrape_url: String::new(),
     };
-    if gathered.trim().is_empty() {
+    if py::strip(gathered).is_empty() {
         return settled(false);
     }
     let (endpoint, model) = (&limits.judge_endpoint, &limits.judge_model);
@@ -732,7 +728,7 @@ pub fn web_research_enrich<'a>(
 ) -> BoxFuture<'a, String> {
     Box::pin(async move {
         let limits = app.part::<Settings>();
-        if !limits.web_research_enabled || query.trim().is_empty() {
+        if !limits.web_research_enabled || py::strip(query).is_empty() {
             return String::new();
         }
         let given = refined.as_deref().unwrap_or(&Value::Null);
@@ -760,9 +756,9 @@ pub fn web_research_enrich<'a>(
             return String::new();
         }
 
-        let mut search_q = query.trim().to_owned();
+        let mut search_q = py::strip(query).to_owned();
         let env = get_client_env();
-        let place = py::str_or_empty(&env["location"]).trim().to_owned();
+        let place = py::strip(&py::str_or_empty(&env["location"])).to_owned();
         if !place.is_empty() {
             let lower = search_q.to_lowercase();
             let town = place.split(',').next().unwrap_or_default();
@@ -900,7 +896,9 @@ pub fn web_research_enrich<'a>(
                         record(app, std::slice::from_ref(row));
                     }
                     let title = field(row, "title");
-                    let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(url);
+                    let title = Some(py::strip(&title))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or(url);
                     let label = if deeply {
                         "reading the page deeply"
                     } else {
@@ -947,7 +945,7 @@ pub fn web_research_enrich<'a>(
             if verdict.answerable {
                 break;
             }
-            let source = verdict.scrape_url.trim();
+            let source = py::strip(&verdict.scrape_url);
             let mut scraped = false;
             if is_valid_http_url(source) && seen.insert(source.to_owned()) {
                 step("📖", "reading the best source", py::head(source, 60));
@@ -962,7 +960,7 @@ pub fn web_research_enrich<'a>(
                     scraped = true;
                 }
             }
-            let better = verdict.better_query.trim();
+            let better = py::strip(&verdict.better_query);
             if !better.is_empty() && better != search_q && shares_anchor(app, better, &anchor) {
                 search_q = better.to_owned();
             } else if !scraped {
@@ -994,7 +992,7 @@ pub fn web_research_enrich<'a>(
                 let text = clean_web_text(&pages.text(row));
                 let title = field(row, "title");
                 let text = py::head(&text, count(limits.web_research_block_chars));
-                (!text.is_empty()).then(|| format!("[{n}] {} ({url})\n{text}", title.trim()))
+                (!text.is_empty()).then(|| format!("[{n}] {} ({url})\n{text}", py::strip(&title)))
             })
             .collect();
         if blocks.is_empty() {
@@ -1072,7 +1070,7 @@ pub fn src_record(app: &Arc<App>, items: &Value) {
 fn record(app: &Arc<App>, items: &[Value]) {
     let either = |item: &Value, keys: [&str; 2]| {
         let found = keys.iter().map(|key| &item[*key]).find(|v| py::truthy(v));
-        found.map(py::str).unwrap_or_default().trim().to_owned()
+        py::strip(&found.map(py::str).unwrap_or_default()).to_owned()
     };
     let sources: Vec<SourceRef> = items
         .iter()
@@ -1150,7 +1148,7 @@ pub fn filter_relevant_sources(
     question: &str,
 ) -> Vec<SourceRef> {
     const PLAIN_HOSTS: [&str; 6] = ["www", "docs", "blog", "support", "help", "reddit"];
-    let asked = !question.trim().is_empty();
+    let asked = !py::strip(question).is_empty();
     let topic = anchor_tokens(app, if asked { question } else { answer });
     if topic.is_empty() {
         // A question without content words matches nothing; an answer without them cannot judge.
@@ -1225,6 +1223,7 @@ case "$name $last" in
     {"url": "http:///broken/storm", "title": "storm"}, {"url": "https://cats.test/a", "title": "Cats"}]}';;
   "mios-web-extract https://slow.test/a") exec sleep 30;;
   "mios-crawl https://slow.test/b") sleep 30 & echo $! > "$dir/helper"; wait;;
+  "mios-crawl https://nest.test/a") printf '{"success": true, "data": {"markdown": "\\u001c %s\\u001f"}}' "$prose";;
   "mios-web-extract https://news.test/world/the-big-storm-of-2026") echo "{\"content\": \"STORY $prose\"}";;
   mios-web-extract*) echo '{"content": "thin"}';;
   "mios-crawl https://news.test/") printf %s "{\"success\": true, \"markdown\":
@@ -1475,8 +1474,24 @@ esac
     }
 
     #[tokio::test]
+    async fn a_nested_page_text_is_found_and_loses_its_control_characters() {
+        let tools = tools(&[]);
+        let limits = tools.app.part::<Settings>();
+        let reader = Reader {
+            app: &tools.app,
+            limits: &limits,
+            documents: Mutex::default(),
+            crawl_budget: AtomicI64::new(1),
+        };
+        let page = reader.fetch("https://nest.test/a").await;
+        assert_eq!(page.engine, "deep-crawl");
+        assert!(page.text.starts_with("Real") && page.text.ends_with("page."));
+        assert_eq!(clean_web_text("a\n\u{1f}* [b](c)\u{1c}\nd"), "a\n\nd");
+    }
+
+    #[tokio::test]
     async fn a_reader_given_up_takes_its_own_helper_with_it() {
-        let slow = tools(&[("MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "0.5")]);
+        let slow = tools(&[("MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "2")]);
         let limits = slow.app.part::<Settings>();
         let reader = Reader {
             app: &slow.app,
