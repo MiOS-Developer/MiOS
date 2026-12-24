@@ -90,7 +90,7 @@ impl Part for Postgres {
 
 /// PostgreSQL stores no NUL. One in a tool's argument or a fetched page would lose the row, with the taint it records,
 /// and stop every other statement for `BACKOFF`: the firewall would then see no taint.
-fn without_nul(value: &mut Value) {
+pub fn without_nul(value: &mut Value) {
     match value {
         Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
         Value::Array(items) => items.iter_mut().for_each(without_nul),

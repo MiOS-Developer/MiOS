@@ -7,6 +7,7 @@ use crate::{
     routing::{portal_home, portal_person::Forward},
 };
 use axum::{body::HttpBody, http::StatusCode, middleware::from_fn, response::IntoResponse};
+use futures_util::FutureExt;
 use mios_runtime::shared::mios_callers::{Refusal, Seal};
 use std::{
     future::Future,
@@ -55,7 +56,7 @@ pub(super) async fn until_lost(still: Still, hold: Hold) {
 /// A body that stops when the permission of its request does.
 struct Held {
     body: Body,
-    lost: Option<ctx::Owned<()>>,
+    lost: Option<ctx::Lost>,
     /// End as if complete; else the reader sees a broken connection.
     quietly: bool,
 }
@@ -99,11 +100,19 @@ async fn while_held(
     refusal: impl FnOnce() -> Response,
     quietly: bool,
 ) -> Response {
-    let mut lost = ctx::spawn_owned(until_lost(still, hold));
+    let lost = ctx::spawn_owned(until_lost(still, hold)).map(|_| ());
+    let mut lost = lost.boxed().shared();
+    let ends = lost.clone();
+    let work = ctx::scope(async move {
+        ctx::hold_to(&ends);
+        drop(ends);
+        work.await
+    });
     let response = tokio::select! {
+        // First, because work that `ctx::spawn_held` ends at the same moment answers with a failure of its own.
         biased;
-        response = work => response,
         _ = &mut lost => return refusal(),
+        response = work => response,
     };
     if response.status() != StatusCode::SWITCHING_PROTOCOLS {
         return response.map(|body| {
@@ -627,12 +636,13 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     };
     let without = conn.headers.get_all(mios_callers::WITHOUT);
     let without = without.iter().next_back().map(latin1);
-    let work = ctx::scope(async move {
+    // `while_held` gives it a context of its own.
+    let work = async move {
         if let Some(without) = without {
             ctx::set(Without(without));
         }
         next.run(Request::from_parts(conn, body)).await
-    });
+    };
     let mut response =
         while_held(work, (still, hold), cut, || refused(Refusal::Account), true).await;
     let whose = caller.0.to_string();

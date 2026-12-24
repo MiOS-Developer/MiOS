@@ -1,6 +1,7 @@
 // AI-hint: Per-request values that follow a request into the tasks it starts, with the copy-on-spawn rule of Python's contextvars.
 // AI-related: src/mios-rs/mios-agent-pipe/src/app.rs, usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py
 //! Each variable is its own type: `#[derive(Clone)] struct Depth(u32);`, then `ctx::set(Depth(1))`, `ctx::get::<Depth>()`.
+use futures_util::future::{select_all, BoxFuture, Shared, WeakShared};
 use std::{
     any::{Any, TypeId},
     cell::RefCell,
@@ -177,6 +178,41 @@ impl Drop for EndsWithClient {
     }
 }
 
+/// Resolves once a request has lost its permission.
+pub type Lost = Shared<BoxFuture<'static, ()>>;
+
+/// The permissions this request is held to. Weak, so that a background task it leaves behind does not keep asking.
+#[derive(Clone, Default)]
+struct HeldTo(Vec<WeakShared<BoxFuture<'static, ()>>>);
+
+/// Everything `spawn_held` starts in this context ends with `lost`, on top of what already ends it.
+pub fn hold_to(lost: &Lost) {
+    let mut held = get::<HeldTo>().unwrap_or_default();
+    held.0.extend(lost.downgrade());
+    set(held);
+}
+
+/// Work that a caller who hangs up must not stop, but the loss of the caller's permission does: then it is None.
+/// A plain `spawn` would go on with the rights of someone who no longer has them.
+pub fn spawn_held<F>(work: F) -> tokio::task::JoinHandle<Option<F::Output>>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let held = get::<HeldTo>().unwrap_or_default().0;
+    let held: Vec<Lost> = held.iter().filter_map(WeakShared::upgrade).collect();
+    spawn(async move {
+        if held.is_empty() {
+            return Some(work.await);
+        }
+        tokio::select! {
+            biased;
+            _ = select_all(held) => None,
+            done = work => Some(done),
+        }
+    })
+}
+
 pub type TextStream = Pin<Box<dyn futures_util::Stream<Item = String> + Send>>;
 
 /// Where a producer hands over its next piece of text.
@@ -292,6 +328,57 @@ mod tests {
             drop(gate.acquire().await.unwrap());
         }
         assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 200);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::async_yields_async)] // the task is what the request leaves behind
+    async fn held_work_outlives_its_caller_but_not_the_permission() {
+        use futures_util::FutureExt;
+        // Work that begins, waits for `go`, and only then acts. Its request holds two permissions.
+        let request = |lost: [tokio::sync::oneshot::Receiver<()>; 2]| {
+            let (go, wait) = tokio::sync::oneshot::channel::<()>();
+            let acted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let act = acted.clone();
+            let task = scope(async move {
+                let lost = lost.map(|lost| lost.map(|_| ()).boxed().shared());
+                lost.iter().for_each(hold_to);
+                // The request ends here, and with it the only other holders of `lost`.
+                spawn_held(async move {
+                    let _ = wait.await;
+                    act.store(true, std::sync::atomic::Ordering::SeqCst);
+                })
+            });
+            (task, go, acted)
+        };
+        let acted = |flag: &Arc<std::sync::atomic::AtomicBool>| {
+            flag.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        for which in [0, 1] {
+            let (mut ends, lost) = {
+                let ((a, x), (b, y)) = (
+                    tokio::sync::oneshot::channel(),
+                    tokio::sync::oneshot::channel(),
+                );
+                (vec![a, b], [x, y])
+            };
+            let (task, go, flag) = request(lost);
+            let task = task.await;
+            tokio::task::yield_now().await;
+            ends.remove(which).send(()).unwrap();
+            drop(go); // the work could go on now
+            assert_eq!(task.await.unwrap(), None);
+            assert!(!acted(&flag), "nothing runs after the permission is gone");
+        }
+        let ((_a, x), (_b, y)) = (
+            tokio::sync::oneshot::channel(),
+            tokio::sync::oneshot::channel(),
+        );
+        let (task, go, flag) = request([x, y]);
+        let task = task.await;
+        go.send(()).unwrap();
+        assert_eq!(task.await.unwrap(), Some(()));
+        assert!(acted(&flag));
+        assert_eq!(spawn_held(async { 1 }).await.unwrap(), Some(1));
     }
 
     #[tokio::test]

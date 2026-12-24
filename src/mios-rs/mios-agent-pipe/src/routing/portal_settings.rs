@@ -2,10 +2,10 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_settings.py, src/mios-rs/mios-agent-pipe/src/routing/portal_config.rs
 use std::{
     collections::BTreeSet,
+    io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use axum::{
@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
@@ -164,7 +165,7 @@ pub fn about_response(app: &Arc<App>, headers: &HeaderMap) -> Response {
     let accepts_gzip = headers
         .get(ACCEPT_ENCODING)
         .is_some_and(|value| String::from_utf8_lossy(value.as_bytes()).contains("gzip"));
-    let packed = accepts_gzip.then(|| gzip(&["-5"], &body)).flatten();
+    let packed = accepts_gzip.then(|| gzip(&body, 5).ok()).flatten();
     let encoded = packed.is_some();
     let headers = [
         (CONTENT_TYPE, "application/json"),
@@ -180,12 +181,16 @@ pub fn about_response(app: &Arc<App>, headers: &HeaderMap) -> Response {
     response
 }
 
-/// `gzip` with these flags over `bytes`; None when it fails. This crate has no compression library of its own.
-pub(super) fn gzip(flags: &[&str], bytes: &[u8]) -> Option<Vec<u8>> {
-    let argv = [&["gzip", "-c"], flags].concat();
-    let done =
-        mios_runtime::support::run(&argv, Some(bytes), Some(Duration::from_secs(30))).ok()?;
-    (done.code == 0 && !done.timed_out).then_some(done.stdout)
+pub(super) fn gzip(bytes: &[u8], level: u32) -> std::io::Result<Vec<u8>> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::new(level));
+    packed.write_all(bytes)?;
+    packed.finish()
+}
+
+pub(super) fn gunzip(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut plain = Vec::new();
+    MultiGzDecoder::new(bytes).read_to_end(&mut plain)?;
+    Ok(plain)
 }
 
 #[cfg(test)]
@@ -219,6 +224,20 @@ mod tests {
                           default_password = \"shipped-secret\"\n[remote]\n  'x' = 1\n  hook_token = 'planted'\n\
                           password = \"\"\n[security.secret_keys]\nkeys = [\"MIOS_HOOK_TOKEN\"]\n\
                           paths = [\"identity.default_password\"]\n";
+
+    #[test]
+    fn every_member_is_unpacked_and_a_damaged_page_is_refused() {
+        // gzip.compress(b"page", 9, mtime=0)
+        let page = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x2b\x48\x4c\x4f\x05\x00\x20\xb6\x0a\x14\x04\x00\x00\x00";
+        assert_eq!(gunzip(page).unwrap(), b"page");
+        assert_eq!(
+            gunzip(&[&page[..], &page[..]].concat()).unwrap(),
+            b"pagepage"
+        );
+        assert!(gunzip(&page[..page.len() - 1]).is_err());
+        assert!(gunzip(&[&page[..], b"junk"].concat()).is_err());
+        assert!(gunzip(b"plain").is_err());
+    }
 
     #[test]
     fn the_page_learns_what_the_person_changed_and_no_secret() {
@@ -262,7 +281,7 @@ mod tests {
         assert_eq!(packed.headers()[CONTENT_ENCODING], "gzip");
         assert_eq!(packed.headers()[CACHE_CONTROL], "no-store");
         let packed = read(packed).await;
-        assert_eq!(gzip(&["-d"], &packed).unwrap(), plain);
+        assert_eq!(gunzip(&packed).unwrap(), plain);
         // A tier that does not parse gives no answer rather than a wrong one.
         std::fs::write(dir.path().join("vendor.toml"), "= =").unwrap();
         let broken = about_response(&app, &headers);

@@ -295,15 +295,16 @@ pub fn maybe_run_pending_approval<'a>(
                 let (app, id) = (app.clone(), pending["id"].clone());
                 let (name, session) = (tool.clone(), session.to_string());
                 // A task of its own: a client that leaves must not stop the approved action halfway, nor leave the
-                // proposal open to run again.
-                let run = ctx::spawn(async move {
+                // proposal open to run again. One who may no longer ask does stop it.
+                let run = ctx::spawn_held(async move {
                     let result = dispatch_mios_verb(&app, &name, &args, Some(&session)).await;
                     mark_pending_decided(&app, &id, "approved").await;
                     result
                 });
                 let result = run
                     .await
-                    .unwrap_or_else(|why| Err(why.to_string()))
+                    .unwrap_or_else(|why| Some(Err(why.to_string())))
+                    .unwrap_or_else(|| Err("the sign-in ended".into()))
                     .unwrap_or_else(|why| json!({"success": false, "stderr": why}));
                 let mut output = py::str_or_empty(&result["output"]);
                 if output.is_empty() {

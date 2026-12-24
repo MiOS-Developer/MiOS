@@ -221,7 +221,12 @@ impl Http {
                     id: Some(answered),
                     outcome,
                 }) if answered == id => outcome,
-                _ => Err(RpcError::new(PARSE_ERROR, "Failed to parse JSON response")),
+                // Not the answer: this request waits on until its time is over, and the server is told so.
+                Some(other) => {
+                    self.take(other);
+                    std::future::pending().await
+                }
+                None => Err(RpcError::new(PARSE_ERROR, "Failed to parse JSON response")),
             };
         }
         if kind.starts_with("text/event-stream") {
@@ -293,12 +298,7 @@ impl Http {
         }
         match Message::parse(event.data.as_bytes()) {
             Some(Message::Reply { outcome, .. }) if own => return Some(outcome),
-            Some(message) => {
-                if let Some(answer) = self.peer.heard(message) {
-                    let http = self.clone();
-                    ctx::spawn(async move { http.tell(answer).await });
-                }
-            }
+            Some(message) => self.take(message),
             None if own => {
                 let why = "Failed to parse SSE message";
                 return Some(Err(RpcError::new(PARSE_ERROR, why)));
@@ -306,6 +306,14 @@ impl Http {
             None => crate::warning!("mcp: a server sent an event that is not a JSON-RPC message"),
         }
         None
+    }
+
+    /// Takes in a message that answers no request of this side, and replies if it asks for that.
+    fn take(self: &Arc<Self>, message: Message) {
+        if let Some(answer) = self.peer.heard(message) {
+            let http = self.clone();
+            ctx::spawn(async move { http.tell(answer).await });
+        }
     }
 
     async fn open_stream(&self, last_id: &str) -> Result<http::Response, http::Error> {

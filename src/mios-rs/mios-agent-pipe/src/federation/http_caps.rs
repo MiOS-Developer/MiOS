@@ -707,11 +707,12 @@ async fn skills_show(State(app): Here, Query(query): Params) -> Response {
     }
 }
 
-/// Work with effects and a record of its own: it finishes even when the client leaves, which drops the handler.
+/// Work with effects and a record of its own: it finishes even when the client leaves, which drops the handler, but
+/// not when the client's permission ends.
 async fn to_the_end<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Option<T> {
-    ctx::spawn(work).await.ok()
+    ctx::spawn_held(work).await.ok().flatten()
 }
 
 async fn skills_run(State(app): Here, body: Bytes) -> Response {
@@ -759,10 +760,8 @@ async fn dci_deliberate(State(app): Here, body: Bytes) -> Response {
     };
     // A limit that is no number leaves the configured one in force.
     let rounds = body.get("r_max").and_then(py::int).map(|n| n.clamp(1, 5));
-    let session = session_field(&body);
-    let run = async move {
-        dci::run_dci_flow(&app, &user_text, &envelope, session.as_deref(), rounds).await
-    };
+    let session = body.get("session_id").cloned().unwrap_or_default();
+    let run = async move { dci::run_dci_flow(&app, &user_text, &envelope, &session, rounds).await };
     match to_the_end(run).await {
         Some(Ok(result)) => Json(result).into_response(),
         Some(Err(why)) => {

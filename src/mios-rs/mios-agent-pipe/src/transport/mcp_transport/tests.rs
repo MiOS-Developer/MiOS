@@ -235,12 +235,22 @@ async fn a_child_gets_its_own_settings_but_none_of_the_servers_secrets() {
     assert_eq!(got.get("OTHER_API_KEY"), None);
     client.close().await;
 
-    let client = McpClient::stdio("python3", &json!([1]), &env, None);
-    let said = client.initialize(&app).await;
-    assert_eq!(
-        said["error"]["message"],
-        "the server's args must be a list of strings"
-    );
+    for args in [json!([1]), json!(5)] {
+        let client = McpClient::stdio("python3", &args, &env, None);
+        let said = client.initialize(&app).await;
+        assert_eq!(
+            said["error"]["message"],
+            "the server's args must be a list of strings"
+        );
+    }
+    for (args, read) in [
+        (json!("a é"), &["a", " ", "é"][..]),
+        (json!({"-k": 1, "l": 2}), &["-k", "l"]),
+        (json!(""), &[]),
+    ] {
+        let launch = Launch::plan(&app, "x", &args, &env).unwrap_or_else(|_| panic!("{args}"));
+        assert_eq!(launch.args, read);
+    }
 }
 
 fn shell(script: &str) -> Launch {
@@ -276,6 +286,16 @@ fn runs(pid: i32) -> bool {
     })
 }
 
+/// A killed grandchild is gone a moment after the signal, not with it.
+async fn ended(pid: i32) {
+    let gone = async {
+        while runs(pid) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(2), gone).await.unwrap();
+}
+
 #[tokio::test]
 async fn ending_a_session_ends_the_whole_process_group() {
     let dir = tempfile::tempdir().unwrap();
@@ -289,7 +309,7 @@ async fn ending_a_session_ends_the_whole_process_group() {
     let pid = wait_for_pid(&file).await;
     assert!(runs(pid));
     session.end().await;
-    assert!(!runs(pid));
+    ended(pid).await;
 
     std::fs::remove_file(&file).unwrap();
     let session = Session::stdio(shell(&stubborn), None).unwrap();
@@ -317,6 +337,47 @@ async fn a_command_that_cannot_start_is_reported() {
         format!("{missing}'/nowhere/server'")
     );
     assert_eq!(why("sh", Some("/nowhere")), format!("{missing}'/nowhere'"));
+    // Not blamed on the command: the byte may stand in a setting.
+    let mut launch = shell("");
+    launch.env.insert("A".into(), "x\0y".into());
+    let said = Session::stdio(launch, None).err().unwrap().message;
+    assert_eq!(said, "embedded null byte");
+    assert_eq!(why("/a\0b", None), said);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = file.path().to_str().unwrap();
+    assert_eq!(
+        why("sh", Some(file)),
+        format!("[Errno 20] Not a directory: '{file}'")
+    );
+    // The superuser may enter every folder, so this shows only for others.
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(
+            why("sh", Some("/root")),
+            "[Errno 13] Permission denied: '/root'"
+        );
+    }
+}
+
+#[tokio::test]
+async fn settings_python_cannot_send_are_refused_before_a_server_starts() {
+    let app = App::for_test("", &[("TOKEN", "sécret")]);
+    let client = McpClient::stdio("sh", &json!([]), &json!({"A=B": "x"}), None);
+    assert_eq!(
+        client.initialize(&app).await["error"]["message"],
+        "illegal environment variable name"
+    );
+    let (web, at) = web("modern").await;
+    for (headers, transport) in [
+        (json!({"X-A": "${TOKEN}"}), "http"),
+        (json!({"X-A": "${TOKEN}"}), "sse"),
+    ] {
+        let client = McpClient::http(&at, &headers, transport);
+        assert_eq!(
+            client.initialize(&app).await["error"]["message"],
+            "the header \"X-A\" holds text that is not ASCII"
+        );
+    }
+    assert!(web.sent().is_empty());
 }
 
 #[test]
@@ -632,8 +693,8 @@ async fn a_failed_http_call_leaves_the_connection_usable() {
     let (_, at) = web("modern").await;
     let app = app();
     let client = McpClient::http(&format!("{at}/mcp"), &json!({}), "http");
-    for name in ["gone", "dies", "other"] {
-        let reply = client.call_tool(&app, name, &json!({}), 5.0).await;
+    for (name, limit) in [("gone", 5.0), ("dies", 5.0), ("other", 0.3)] {
+        let reply = client.call_tool(&app, name, &json!({}), limit).await;
         assert!(unknown_effect(&reply), "{name}: {reply}");
     }
     // Its stream broke off after an id, and was taken up again from there.
@@ -641,6 +702,28 @@ async fn a_failed_http_call_leaves_the_connection_usable() {
         let reply = client.call_tool(&app, name, &json!({}), 5.0).await;
         assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
     }
+}
+
+#[tokio::test]
+async fn a_reply_to_another_request_leaves_the_call_waiting() {
+    let (web, at) = web("legacy").await;
+    let app = app();
+    let client = McpClient::http(&format!("{at}/mcp"), &json!({}), "http");
+    let asked = Instant::now();
+    let reply = client.call_tool(&app, "other", &json!({}), 0.5).await;
+    assert!(unknown_effect(&reply), "{reply}");
+    assert!(asked.elapsed() >= Duration::from_millis(500));
+    timeout(Duration::from_secs(5), async {
+        let told = |row: &Seen| {
+            row.3["method"] == "notifications/cancelled"
+                && row.3["params"]["reason"] == "timed out after 0.5s"
+        };
+        while !web.sent().iter().any(told) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the server is told that nobody waits any more");
 }
 
 #[tokio::test]
@@ -836,6 +919,11 @@ fn messages_are_told_apart_as_in_python() {
         (r#""id":1.0,"result":{}"#.into(), "none"),
         (r#""id":1,"method":"m","result":{}"#.into(), "request"),
         (r#""id":true,"method":"m"}"#.replace('}', ""), "notice"),
+        (
+            r#""id":1,"result":{"a":[NaN,-Infinity]}"#.into(),
+            "Some(1) result",
+        ),
+        (r#""id":1,"result":{"a":-NaN}"#.into(), "none"),
     ] {
         let text = format!(r#"{{"jsonrpc":"2.0",{rest}}}"#);
         assert_eq!(kind(&text), expected, "{text}");
