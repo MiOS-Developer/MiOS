@@ -983,6 +983,18 @@ def write_atomic(path, text, *, mode=None, gid=None):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
+def write_changed(path, text):
+    """Replace text only when it differs, so a refresh that changes nothing is no recorded change of a settings file
+    ([security.config_watch]) and no reader meets a half-written one. True when it wrote."""
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            if fh.read() == text:
+                return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    write_atomic(path, text)
+    return True
+
 def golden_diff(path, rendered):
     """None when path holds exactly rendered, else one line naming the file and its first differing line."""
     try:

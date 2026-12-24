@@ -154,6 +154,14 @@ class UsbGuardAccounts(unittest.TestCase):
             "MIOS_HOST_TOML": str(base / "missing-host.toml"),
             "MIOS_USER_TOML": str(base / "missing-user.toml"),
         }
+        ipc.mkdir()
+        shipped = ipc / ":mios-keys"
+        shipped.write_text("Devices=list,listen\n", encoding="utf-8")
+        shipped.chmod(0o644)   # as git and the image deliver it: the daemon refuses to start on it
+        with mock.patch.dict(os.environ, {**env, "MIOS_VENDOR_TOML": str(base / "missing.toml")}, clear=False):
+            with self.assertRaises(Exception):   # no owner to name
+                self.guard.install_owner_ipc()
+        self.assertEqual(stat.S_IMODE(shipped.stat().st_mode), 0o600)
         with mock.patch.dict(os.environ, env, clear=False):
             self.assertEqual(self.guard.install_owner_ipc(), 0)
         owner = (ipc / "owneracct").read_text(encoding="utf-8")
@@ -169,12 +177,22 @@ class UsbGuardAccounts(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((ipc / "root").stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((ipc / ":wheel").stat().st_mode), 0o600)
         dropin = _read(USBGUARD_DROPIN)
-        self.assertIn("ExecStartPre=/usr/libexec/mios/mios-usbguard --install-owner-ipc", dropin)
+        self.assertIn("ExecStartPre=-/usr/libexec/mios/mios-usbguard --install-owner-ipc", dropin)
 
-    def test_approvals_file_is_not_world_readable(self):
-        source = _read(USBGUARD)
-        self.assertIn("mode=0o640", source)
-        self.assertNotIn('write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o644)', source)
+    def test_approvals_are_for_root_and_the_login_the_other_machines_read_them_with(self):
+        sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+        import mios_fleet_peers
+        import mios_toml
+        answers = {"usbguard": "", "tailscale": '{"Self": {"DNSName": "a.b."}, "Peer": {}}', "ssh-keygen": "signature"}
+        account = mock.Mock(pw_gid=4321)
+        with mock.patch.object(self.guard, "APPROVALS", "/nonexistent/list.json"), \
+                mock.patch.object(self.guard, "_run", lambda *command, text="": answers[command[0]]), \
+                mock.patch.object(self.guard.pwd, "getpwnam", return_value=account) as named, \
+                mock.patch.object(mios_fleet_peers, "load_policy", return_value={}), \
+                mock.patch.object(mios_toml, "write_atomic") as written:
+            self.assertEqual(self.guard.sync_peers(), 0)
+        named.assert_called_once_with(mios_toml.base_view()["identity"]["username"])
+        self.assertEqual(written.call_args.kwargs, {"mode": 0o640, "gid": 4321})
 
     def test_people_are_not_granted_usbguard_ipc(self):
         conf = _read(DAEMON_CONF)
