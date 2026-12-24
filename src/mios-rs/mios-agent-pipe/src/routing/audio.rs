@@ -4,7 +4,8 @@ use crate::{
     app::App,
     http,
     kernel::config::{env_str, toml_section},
-    py, warning,
+    py::{self, strip},
+    warning,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -15,7 +16,7 @@ use axum::{
     Json,
 };
 use regex::bytes::Regex;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 
 /// POST /v1/audio/speech and POST /v1/audio/transcriptions.
@@ -56,9 +57,10 @@ fn default_voice(app: &App) -> String {
     if !voice.trim().is_empty() {
         return voice.trim().to_owned();
     }
-    py::str_or_empty(&toml_section(app, "services")["piper"]["voice"])
-        .trim()
-        .to_owned()
+    strip(&py::str_or_empty(
+        &toml_section(app, "services")["piper"]["voice"],
+    ))
+    .to_owned()
 }
 
 fn bad_request(message: &str) -> Response {
@@ -96,7 +98,7 @@ async fn speech(State(app): State<Arc<App>>, body: Body) -> Response {
         );
     };
     let parsed = to_bytes(body, usize::MAX).await.ok();
-    let Some(body) = parsed.and_then(|body| serde_json::from_slice::<Value>(&body).ok()) else {
+    let Some(body) = parsed.and_then(|body| py::loads_bytes(&body).ok()) else {
         return bad_request("invalid JSON body");
     };
     if py::truthy(&body) && !body.is_object() {
@@ -106,17 +108,18 @@ async fn speech(State(app): State<Arc<App>>, body: Body) -> Response {
     if text.is_empty() {
         text = py::str_or_empty(&body["text"]);
     }
-    if text.trim().is_empty() {
+    let text = strip(&text);
+    if text.is_empty() {
         return bad_request("'input' text is required");
     }
     // Clients send generic voice names ("alloy") when none is configured; a Piper voice id has a locale tag.
     let asked = py::str_or_empty(&body["voice"]);
     let voice = if asked.contains(['-', '_']) {
-        asked.trim().to_owned()
+        strip(&asked).to_owned()
     } else {
         default_voice(&app)
     };
-    let mut payload = json!({"text": text.trim()});
+    let mut payload = json!({"text": text});
     if !voice.is_empty() {
         payload["voice"] = voice.into();
     }
@@ -167,7 +170,7 @@ async fn transcriptions(State(app): State<Arc<App>>, headers: HeaderMap, body: B
     let field = |name: &str| fields.iter().rev().find(|field| field.name == name);
     let plain = |name: &str| {
         let field = field(name).filter(|field| field.file.is_none());
-        field.map_or(String::new(), |field| text(field.data).trim().to_owned())
+        field.map_or(String::new(), |field| strip(&text(field.data)).to_owned())
     };
     let Some((sound, (file_name, file_type))) =
         field("file").and_then(|field| Some((field.data, field.file.as_ref()?)))
@@ -214,7 +217,7 @@ async fn transcriptions(State(app): State<Arc<App>>, headers: HeaderMap, body: B
     };
     match reply.await {
         Ok(Ok(parsed)) => {
-            let text = py::str_or_empty(&parsed["text"]).trim().to_owned();
+            let text = strip(&py::str_or_empty(&parsed["text"])).to_owned();
             if plain("response_format").to_lowercase() == "text" {
                 return text.into_response();
             }
@@ -453,7 +456,10 @@ mod tests {
         };
         let at = axum::Router::new()
             .route("/synthesize", sound("speak", "RIFFdata"))
-            .route("/inference", sound("hear", r#"{"text": " hello "}"#));
+            .route(
+                "/inference",
+                sound("hear", "\u{feff}{\"text\": \"\\u001c hello \"}"),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(listener, at).await });
@@ -487,7 +493,7 @@ mod tests {
             (
                 format!(
                     "--B\r\n{FILE}SOUND\r\n--B\r\n{} de \r\n--B\r\n{}TEXT\r\n--B--\r\n",
-                    part("name=\"language\""),
+                    part("name=\"language\"").replace("\r\n\r\n", "\r\n\r\n\u{1f}"),
                     part("name=\"response_format\"")
                 ),
                 "text/plain; charset=utf-8",
@@ -603,7 +609,7 @@ mod tests {
                 r#"{"text":"hi","voice":"en_US-x"}"#,
             ),
             (
-                r#"{"text": "hi", "voice": "de_DE-y"}"#,
+                "\u{feff}{\"text\": \"\\u001chi\\u001f\", \"voice\": \"de_DE-y\"}",
                 r#"{"text":"hi","voice":"de_DE-y"}"#,
             ),
         ] {

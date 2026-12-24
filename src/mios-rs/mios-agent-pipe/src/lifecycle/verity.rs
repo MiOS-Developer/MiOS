@@ -24,7 +24,7 @@ use crate::{
     warning,
 };
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
 use futures_util::{future::BoxFuture, StreamExt};
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -1086,6 +1086,19 @@ async fn day_in_zone(app: &Arc<App>, instant: DateTime<Utc>, zone: &str) -> Opti
     iso_date(String::from_utf8_lossy(&done.ok()?.ok()?.stdout).trim())
 }
 
+/// The day at the start of `text` when it is written as an ISO week, such as "2026-W45-1" or "2026W45", and how many
+/// characters say it. Without a day it is the Monday, and nothing may follow.
+fn week_date(text: &str) -> Option<(NaiveDate, usize)> {
+    static WEEK: LazyLock<Regex> = LazyLock::new(|| {
+        regex(r"^([0-9]{4})(?:-W([0-9]{2})(?:-([1-7])|$)|W([0-9]{2})(?:([1-7])|$))")
+    });
+    let found = WEEK.captures(text)?;
+    let part = |n: usize| found.get(n)?.as_str().parse::<u32>().ok();
+    let day = Weekday::try_from(part(3).or(part(5)).unwrap_or(1) as u8 - 1).ok()?;
+    let day = NaiveDate::from_isoywd_opt(part(1)? as i32, part(2).or(part(4))?, day)?;
+    Some((day, found[0].len()))
+}
+
 /// The calendar day an article came out, for a reader in `timezone`. A date alone, or a time without an
 /// offset, keeps its own day.
 async fn publication_day(app: &Arc<App>, published: &str, timezone: &str) -> Option<NaiveDate> {
@@ -1098,11 +1111,13 @@ async fn publication_day(app: &Arc<App>, published: &str, timezone: &str) -> Opt
     let date = py::head(published, 8);
     let (day, width) = if date.bytes().filter(u8::is_ascii_digit).count() == 8 {
         (NaiveDate::parse_from_str(date, "%Y%m%d").ok()?, 8)
+    } else if let Some(found) = week_date(published) {
+        found
     } else {
         (iso_date(py::head(published, 10))?, 10)
     };
     match py::len(published) {
-        8 | 10 => return Some(day),
+        7 | 8 | 10 => return Some(day),
         9 => return None,
         _ => {}
     }
@@ -1150,7 +1165,7 @@ async fn news_article_evidence(
         return Err("not-article");
     }
     let text = py::str_or_empty(&document["article_text"]);
-    let text = text.trim();
+    let text = py::strip(&text);
     if py::len(text) < search.min_chars {
         return Err("insufficient-article-prose");
     }
@@ -1182,7 +1197,7 @@ async fn news_article_evidence(
     if published > current {
         return Err("future-publication-date");
     }
-    let url = py::str_or_empty(&result["url"]).trim().to_owned();
+    let url = py::strip(&py::str_or_empty(&result["url"])).to_owned();
     if !url
         .split_once(':')
         .is_some_and(|(scheme, _)| ["http", "https"].contains(&&*scheme.to_ascii_lowercase()))
@@ -1195,7 +1210,7 @@ async fn news_article_evidence(
         .map_or_else(|| url.clone(), py::str);
     let events = document["event_dates"].as_array().cloned();
     Ok(json!({
-        "title": title.trim(),
+        "title": py::strip(&title),
         "url": url,
         "published_date": published_date,
         "published_at": published_at,
@@ -1629,6 +1644,13 @@ mod tests {
             ("2026-11-02T2330+09", new_york.clone(), "2026-11-02"),
             ("2026-11-02T10Z", new_york.clone(), "2026-11-02"),
             ("20261102", new_york.clone(), "2026-11-02"),
+            ("2026-W45-1", new_york.clone(), "2026-11-02"),
+            ("2026W451", new_york.clone(), "2026-11-02"),
+            ("2026W45", new_york.clone(), "2026-11-02"),
+            ("2026-W45-1T09:00", new_york.clone(), "2026-11-02"),
+            ("2026-W45-8", new_york.clone(), undated),
+            ("2026-W54-1", new_york.clone(), undated),
+            ("2026-W45T09", new_york.clone(), undated),
             ("20261302", new_york.clone(), undated),
             ("20261102Z", new_york.clone(), undated),
             ("20261103T001500Z", new_york.clone(), "2026-11-02"),

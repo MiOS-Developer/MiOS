@@ -8,7 +8,7 @@ use crate::{
     http, info,
     kernel::config::{cfg_num, env_set, env_str, toml_section, Config},
     kernel::httpclient,
-    py,
+    py::{self, strip},
     routing::{
         jsonsalvage::loads_lenient,
         lanes_resolver::{inference_headers, pick_inference_backend},
@@ -448,7 +448,7 @@ async fn ask(
         return Ok(None);
     }
     let content = content.as_str().ok_or("the content is not text")?;
-    Ok(Said::parse(who, content.trim(), allowed))
+    Ok(Said::parse(who, strip(content), allowed))
 }
 
 /// One persona's act on the workspace, with `persona` and `family` added.
@@ -895,7 +895,9 @@ mod tests {
         };
         let said = json!(stage.said[who]);
         // Python reads the NaN that an engine writes for a missing number.
-        format!(r#"{{"choices": [{{"message": {{"content": {said}}}, "logprobs": NaN}}]}}"#)
+        let reply =
+            format!(r#"{{"choices": [{{"message": {{"content": {said}}}, "logprobs": NaN}}]}}"#);
+        format!("\u{feff}{reply}")
     }
 
     async fn stage(more: &[(&'static str, &'static str)], dci: &str) -> (Arc<App>, Arc<Stage>) {

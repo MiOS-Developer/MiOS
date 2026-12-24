@@ -99,6 +99,13 @@ async fn fetch(request: http::Request) -> Result<(u16, Vec<u8>), http::Error> {
     Ok((reply.status, reply.bytes().await?))
 }
 
+/// A card as JSON. The digits of a whole number beyond 64 bits stay, as text: they may be an id.
+fn read_card(body: &[u8]) -> Option<Value> {
+    let mut kept = py::Kept::numbers(body).ok()?;
+    let card = kept.value.take();
+    Some(kept.plain(card))
+}
+
 /// The peer's agent card, from the first of the known paths that serves one.
 async fn fetch_card(
     app: &Arc<App>,
@@ -117,7 +124,7 @@ async fn fetch_card(
         let request = http::get(&at).headers(headers.clone()).timeout(timeout_s);
         last = match fetch(request).await {
             Err(why) => format!("http error at {at}: {why}"),
-            Ok((200, body)) => match a2a::parse_json(&body) {
+            Ok((200, body)) => match read_card(&body) {
                 Some(Value::Object(mut card)) => {
                     if let Some(error) = card.get("error").filter(|error| py::truthy(error)) {
                         return Err(error.clone());
@@ -278,16 +285,43 @@ async fn tailnet_candidates(app: &App, own_port: u16) -> Vec<String> {
     urls
 }
 
-/// The peers of every registry file, without this node itself.
-async fn load_peers(app: &App, own_port: u16) -> Vec<Value> {
+/// `type(value).__name__`
+fn type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+/// The peers of every registry file, without this node itself. A missing file or one that is not JSON is passed over;
+/// one of the wrong shape is an error in the Python's words, and no peer is read at all.
+async fn load_peers(app: &App, own_port: u16) -> Result<Vec<Value>, String> {
     let mut by_id = Map::new();
     for path in &app.part::<Settings>().a2a_peer_registry_paths {
-        let Ok(text) = tokio::fs::read_to_string(path).await else {
+        let Ok(raw) = tokio::fs::read(path).await else {
             continue;
         };
-        let Ok(file) = py::loads(&text) else {
+        let text = py::utf8(&raw).map_err(|why| format!("UnicodeDecodeError: {why}"))?;
+        let Ok(file) = py::loads(text) else {
             continue;
         };
+        if py::truthy(&file) && !file.is_object() {
+            let kind = type_name(&file);
+            return Err(format!(
+                "AttributeError: '{kind}' object has no attribute 'get'"
+            ));
+        }
+        // The Python also walks a text or a table, and finds no peer in it.
+        let listed = &file["peers"];
+        if py::truthy(listed) && (listed.is_number() || listed.is_boolean()) {
+            let kind = type_name(listed);
+            return Err(format!("TypeError: '{kind}' object is not iterable"));
+        }
         for peer in file["peers"].as_array().into_iter().flatten() {
             let id = peer_id(peer);
             if id.is_empty() {
@@ -304,7 +338,7 @@ async fn load_peers(app: &App, own_port: u16) -> Vec<Value> {
             by_id.insert(id, peer.clone());
         }
     }
-    by_id.into_iter().map(|(_, peer)| peer).collect()
+    Ok(by_id.into_iter().map(|(_, peer)| peer).collect())
 }
 
 fn peer_id(cfg: &Value) -> String {
@@ -484,19 +518,23 @@ async fn autodiscover_peers(app: &Arc<App>, own_port: u16, known: &HashSet<Strin
     found.into_iter().flatten().collect()
 }
 
-/// Reads the peer registry and probes every peer in it; also run again when membership is reloaded.
-pub fn a2a_client_startup<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
+/// Reads the peer registry and probes every peer in it; also run again when membership is reloaded. On Err a registry
+/// file has the wrong shape and no peer was probed.
+pub fn a2a_client_startup<'a>(app: &'a Arc<App>) -> BoxFuture<'a, Result<(), String>> {
     Box::pin(async move {
         if switched_on(app, "MIOS_A2A_CLIENT_DISABLED") {
             info!("a2a client: disabled by env (MIOS_A2A_CLIENT_DISABLED)");
-            return;
+            return Ok(());
         }
         // Without its own port this node could not tell itself from a peer.
         let own_port = match config::agent_pipe_port(app) {
             Ok(port) => port,
-            Err(why) => return warning!("a2a client: no peers: {why}"),
+            Err(why) => {
+                warning!("a2a client: no peers: {why}");
+                return Ok(());
+            }
         };
-        let mut peers = load_peers(app, own_port).await;
+        let mut peers = load_peers(app, own_port).await?;
         let known = peers
             .iter()
             .map(|peer| {
@@ -512,18 +550,21 @@ pub fn a2a_client_startup<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
         peers.extend(found);
         if peers.is_empty() {
             info!("a2a client: registry empty + no tailnet peers discovered");
-            return;
+            return Ok(());
         }
         info!(
             "a2a client: probing {} peer(s) ({listed} registry + {discovered} discovered)",
             peers.len()
         );
         join_all(peers.iter().map(|peer| probe_peer(app, peer))).await;
+        Ok(())
     })
 }
 
 struct Reply {
     value: Value,
+    /// What the marks in `value` stand for, when a peer sent it.
+    kept: Option<py::Kept>,
     /// The peer could not take this payload's shape: the same request as text may work.
     refused_shape: bool,
 }
@@ -579,6 +620,7 @@ async fn post_message(
         .timeout(SEND_TIMEOUT_S);
     let failed = |error: String| Reply {
         value: json!({"error": error, "peer_id": peer_id}),
+        kept: None,
         refused_shape: false,
     };
     let (status, body) = match fetch(request).await {
@@ -592,11 +634,12 @@ async fn post_message(
             ..failed(format!("status {status}: {}", py::head(&said, 200)))
         };
     }
-    let reply = match a2a::parse_json(&body) {
-        Some(reply) if reply.is_object() => reply,
-        Some(_) => return failed("non-object response".into()),
-        None => return failed("non-JSON response".into()),
+    let kept = match py::Kept::numbers(&body) {
+        Ok(kept) if kept.value.is_object() => kept,
+        Ok(_) => return failed("non-object response".into()),
+        Err(_) => return failed("non-JSON response".into()),
     };
+    let reply = &kept.value;
     let error = &reply["error"];
     if py::truthy(error) {
         return Reply {
@@ -606,6 +649,7 @@ async fn post_message(
                 "peer_id": peer_id,
             }),
             refused_shape: pn::should_fallback(error.get("code"), None),
+            kept: Some(kept),
         };
     }
     let result = &reply["result"];
@@ -621,13 +665,11 @@ async fn post_message(
     Reply {
         refused_shape: mark.is_some_and(|mark| py::truthy(&mark)) && py::truthy(&value["error"]),
         value,
+        kept: Some(kept),
     }
 }
 
-/// The peer's task or message object, or `{"error": ...}`.
-///
-/// A peer that negotiated semantic frames gets one. If it refuses the shape after all, the same
-/// request goes out once more as text, and the peer stays on text until its next probe.
+/// The peer's task or message object, or `{"error": ...}`. A whole number beyond 64 bits is the text of its digits.
 pub fn a2a_send_message_to_peer<'a>(
     app: &'a Arc<App>,
     peer_id: &'a str,
@@ -635,14 +677,34 @@ pub fn a2a_send_message_to_peer<'a>(
     context_id: Option<&'a str>,
 ) -> BoxFuture<'a, Value> {
     Box::pin(async move {
+        match send_to_peer(app, peer_id, text, context_id).await {
+            (value, Some(kept)) => kept.plain(value),
+            (value, None) => value,
+        }
+    })
+}
+
+/// `a2a_send_message_to_peer`, with what puts the numbers back in the text of the value.
+///
+/// A peer that negotiated semantic frames gets one. If it refuses the shape after all, the same
+/// request goes out once more as text, and the peer stays on text until its next probe.
+pub(super) fn send_to_peer<'a>(
+    app: &'a Arc<App>,
+    peer_id: &'a str,
+    text: &'a str,
+    context_id: Option<&'a str>,
+) -> BoxFuture<'a, (Value, Option<py::Kept>)> {
+    Box::pin(async move {
         let peers = app.part::<A2aPeers>();
         let peer = peers.lock().peers.get(peer_id).cloned();
         let Some(peer) = peer.filter(py::truthy) else {
-            return json!({"error": format!("unknown A2A peer: {peer_id}")});
+            let why = format!("unknown A2A peer: {peer_id}");
+            return (json!({"error": why}), None);
         };
         if peer["status"] != "ready" {
             let status = py::str(&peer["status"]);
-            return json!({"error": format!("peer {peer_id} not ready ({status})")});
+            let why = format!("peer {peer_id} not ready ({status})");
+            return (json!({"error": why}), None);
         }
         let url = py::str_or_empty(&peer["url"]);
         let url = format!("{}/a2a", url.trim_end_matches('/'));
@@ -655,7 +717,9 @@ pub fn a2a_send_message_to_peer<'a>(
         };
         let mut reply = send(text, frame.as_ref()).await;
         if frame.is_some() && reply.refused_shape {
-            let reason = py::str(&reply.value["error"]);
+            let error = &reply.value["error"];
+            let kept = reply.kept.as_ref();
+            let reason = kept.map_or_else(|| py::str(error), |kept| kept.str(error));
             let reason = py::head(&reason, 200);
             warning!(
                 "a2a client: {peer_id} rejected the semantic frame ({reason}) -- falling back to text"
@@ -670,7 +734,7 @@ pub fn a2a_send_message_to_peer<'a>(
         }
         app.part::<PeerReputation>()
             .record(peer_id, !reply.failed());
-        reply.value
+        (reply.value, reply.kept)
     })
 }
 
@@ -835,7 +899,7 @@ mod tests {
     async fn startup_probes_every_listed_peer_and_registers_the_ready_ones() {
         let (at, seen) = network().await;
         let (app, _dir) = node(&registry(&at), &[("KEY", "v")]);
-        a2a_client_startup(&app).await;
+        a2a_client_startup(&app).await.unwrap();
         let held = app.part::<A2aPeers>();
         let table = held.lock();
         let ids: Vec<&String> = table.peers.keys().collect();
@@ -936,7 +1000,7 @@ mod tests {
     async fn a_refused_frame_is_sent_again_as_text_and_failures_count_against_the_peer() {
         let (at, seen) = network().await;
         let (app, _dir) = node(&registry(&at), &[]);
-        a2a_client_startup(&app).await;
+        a2a_client_startup(&app).await.unwrap();
         seen.lock().unwrap().clear();
         let send = |peer, text, context| a2a_send_message_to_peer(&app, peer, text, context);
         assert_eq!(
@@ -1043,7 +1107,7 @@ mod tests {
             ("MIOS_PASSPORT_KEY_DIR", "/nonexistent"),
         ];
         let (app, _dir) = node(&registry(&at), &env);
-        a2a_client_startup(&app).await;
+        a2a_client_startup(&app).await.unwrap();
         seen.lock().unwrap().clear();
         a2a_send_message_to_peer(&app, "one", " hi there ", Some("ctx")).await;
         let sent = std::mem::take(&mut *seen.lock().unwrap());
@@ -1104,10 +1168,10 @@ mod tests {
     async fn nothing_is_probed_when_switched_off_or_without_an_own_port() {
         let (at, seen) = network().await;
         let (app, _dir) = node(&registry(&at), &[("MIOS_A2A_CLIENT_DISABLED", " Yes ")]);
-        a2a_client_startup(&app).await;
+        a2a_client_startup(&app).await.unwrap();
         assert!(app.part::<A2aPeers>().lock().peers.is_empty());
         let app = App::for_test("", &[]);
-        a2a_client_startup(&app).await;
+        a2a_client_startup(&app).await.unwrap();
         assert!(app.part::<A2aPeers>().lock().peers.is_empty());
         assert!(seen.lock().unwrap().is_empty());
     }
@@ -1153,6 +1217,32 @@ mod tests {
             ),
             (false, "b", true)
         );
+    }
+
+    #[tokio::test]
+    async fn a_registry_file_of_the_wrong_shape_is_named() {
+        for (file, why) in [
+            (
+                "[{}]",
+                Some("AttributeError: 'list' object has no attribute 'get'"),
+            ),
+            (
+                "true",
+                Some("AttributeError: 'bool' object has no attribute 'get'"),
+            ),
+            (
+                "{\"peers\": 5}",
+                Some("TypeError: 'int' object is not iterable"),
+            ),
+            ("{\"peers\": \"ab\"}", None),
+            ("[]", None),
+            ("{\"peers\": 0}", None),
+            ("nope", None),
+        ] {
+            let (app, _dir) = node(&[file.into()], &[]);
+            let outcome = a2a_client_startup(&app).await;
+            assert_eq!(outcome.err().as_deref(), why, "{file}");
+        }
     }
 
     #[test]

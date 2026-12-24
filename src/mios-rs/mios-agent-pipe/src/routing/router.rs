@@ -4,7 +4,11 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::{app::App, kernel::config::Config, py};
+use crate::{
+    app::App,
+    kernel::config::Config,
+    py::{self, strip},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -55,7 +59,7 @@ pub fn route(app: &Arc<App>, refined: Option<&Value>) -> RouteDecision {
     let get = |key: &str| refined.and_then(|plan| plan.get(key));
     let on = |key: &str| get(key).is_some_and(py::truthy);
     let intent = get("intent").map_or_else(String::new, py::str_or_empty);
-    let intent = intent.trim().to_lowercase();
+    let intent = strip(&intent).to_lowercase();
     let deep = on("deep");
     let to = |mode: Mode, broad: bool, reason: &str| RouteDecision {
         mode,
@@ -77,7 +81,7 @@ pub fn route(app: &Arc<App>, refined: Option<&Value>) -> RouteDecision {
             RouteDecision {
                 tool: tool
                     .and_then(get)
-                    .map_or_else(String::new, |tool| py::str(tool).trim().to_owned()),
+                    .map_or_else(String::new, |tool| strip(&py::str(tool)).to_owned()),
                 deterministic: on("_deterministic"),
                 ..to(Mode::Dispatch, false, "single verb dispatch")
             }
@@ -139,7 +143,7 @@ mod tests {
                 "broad swarm fan-out",
             ),
             (
-                json!({"intent": "dag"}),
+                json!({"intent": "\u{1c}DAG\u{1f}"}),
                 "dag",
                 "dag",
                 "",

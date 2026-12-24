@@ -138,6 +138,9 @@ impl Request {
 
     /// Send it and wait for the status and headers; the body is read from the Response.
     pub async fn send(mut self) -> Result<Response, Error> {
+        if let Some(url) = respelled(&self.url) {
+            self.url = url;
+        }
         // As in httpx, a login in the address replaces the caller's own credential.
         let login = |url: reqwest::Url| !url.username().is_empty() || url.password().is_some();
         if reqwest::Url::parse(&self.url).is_ok_and(login) {
@@ -326,6 +329,8 @@ fn client(connect: Option<f64>, direct: bool) -> Result<reqwest::Client, Error> 
     }
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        // It knows only one of the two forms: see `Inflate`.
+        .deflate(false)
         .http1_allow_obsolete_multiline_headers_in_responses(true);
     if let Some(seconds) = connect {
         builder = builder.connect_timeout(duration(seconds));
@@ -376,6 +381,31 @@ fn sendable(value: &str) -> bool {
     value.is_ascii() && value.trim_matches([' ', '\t', '\x0b', '\x0c']) == value
 }
 
+/// The URL as this client can use it, where httpx takes more: a port is whatever Python's int() reads, and the
+/// WebSocket schemes mean plain HTTP.
+fn respelled(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let plain = match scheme.to_ascii_lowercase().as_str() {
+        "ws" => "http",
+        "wss" => "https",
+        _ => scheme,
+    };
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let host = authority.rfind('@').map_or(0, |at| at + 1);
+    let colon = authority.rfind(':').filter(|at| {
+        let after_host = authority[host..].rfind(']').map_or(host, |end| host + end);
+        *at >= after_host && !authority[at + 1..].bytes().all(|b| b.is_ascii_digit())
+    });
+    let number = colon.and_then(|at| {
+        let port = crate::py::int(&Value::from(&authority[at + 1..]))?;
+        Some((at, u16::try_from(port).ok()?))
+    });
+    match number {
+        Some((at, port)) => Some(format!("{plain}://{}:{port}{tail}", &authority[..at])),
+        None => (plain != scheme).then(|| format!("{plain}://{rest}")),
+    }
+}
+
 /// Whether httpx would send to this URL. The URL parser here is a browser's: it repairs `http:/host` and
 /// `http:host`, ends the host at a backslash, decodes `%` in it, drops line breaks and turns full-width digits or
 /// `127.0.0.1.` into an address, so it would reach a host that the Python refuses to name.
@@ -397,6 +427,55 @@ fn requestable(url: &str) -> bool {
         && !authority.contains('\\')
 }
 
+/// A `deflate` body. Servers send it with or without the zlib frame; as in httpx, what fails as the first at its start is
+/// read as the second.
+#[derive(Default)]
+struct Inflate {
+    state: Option<flate2::Decompress>,
+    ended: bool,
+}
+
+impl Inflate {
+    fn next(&mut self, piece: &[u8]) -> Result<Vec<u8>, Error> {
+        if self.ended || piece.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.state.is_none() {
+            let mut framed = flate2::Decompress::new(true);
+            if let Ok((out, ended)) = inflate(&mut framed, piece) {
+                (self.state, self.ended) = (Some(framed), ended);
+                return Ok(out);
+            }
+        }
+        let state = self
+            .state
+            .get_or_insert_with(|| flate2::Decompress::new(false));
+        let (out, ended) = inflate(state, piece).map_err(|e| Error::Other(e.to_string()))?;
+        self.ended = ended;
+        Ok(out)
+    }
+}
+
+/// All that `piece` gives, and whether the data ends in it.
+fn inflate(
+    state: &mut flate2::Decompress,
+    mut piece: &[u8],
+) -> Result<(Vec<u8>, bool), flate2::DecompressError> {
+    let mut out = Vec::new();
+    loop {
+        out.reserve(16 << 10);
+        let (read, written) = (state.total_in(), out.len());
+        let status = state.decompress_vec(piece, &mut out, flate2::FlushDecompress::None)?;
+        let read = (state.total_in() - read) as usize;
+        piece = &piece[read..];
+        match status {
+            flate2::Status::StreamEnd => return Ok((out, true)),
+            _ if read == 0 && out.len() == written => return Ok((out, false)),
+            _ => {}
+        }
+    }
+}
+
 async fn plain(request: &Request) -> Result<Response, Error> {
     let classify = |e: reqwest::Error| {
         // Error texts are stored and shown, and a URL can hold an address or a secret.
@@ -415,6 +494,10 @@ async fn plain(request: &Request) -> Result<Response, Error> {
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
+    let chosen = |(name, _): &(String, String)| name.eq_ignore_ascii_case("accept-encoding");
+    if !request.headers.iter().any(chosen) {
+        builder = builder.header("Accept-Encoding", "gzip, deflate");
+    }
     if !request.body.is_empty() {
         builder = builder.body(request.body.clone());
     }
@@ -424,18 +507,26 @@ async fn plain(request: &Request) -> Result<Response, Error> {
         .map_err(classify)?;
     let raw = response.headers().iter();
     let raw = raw.map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()));
+    let mut headers = header_texts(raw.collect());
+    let status = response.status().as_u16();
+    let pieces = response
+        .bytes_stream()
+        .map(move |piece| piece.map(|b| b.to_vec()).map_err(classify));
+    let deflated = |(name, value): &(String, String)| {
+        name == "content-encoding" && value.trim().eq_ignore_ascii_case("deflate")
+    };
+    let body: Body = if headers.iter().any(deflated) {
+        headers.retain(|(name, _)| !["content-encoding", "content-length"].contains(&&**name));
+        let mut inflate = Inflate::default();
+        Box::pin(pieces.map(move |piece| inflate.next(&piece?)))
+    } else {
+        Box::pin(pieces)
+    };
     Ok(Response {
-        status: response.status().as_u16(),
-        headers: header_texts(raw.collect()),
+        status,
+        headers,
         url: request.url.clone(),
-        body: limited(
-            Box::pin(
-                response
-                    .bytes_stream()
-                    .map(move |piece| piece.map(|b| b.to_vec()).map_err(classify)),
-            ),
-            request.timeout.read,
-        ),
+        body: limited(body, request.timeout.read),
     })
 }
 
@@ -637,6 +728,45 @@ mod tests {
         let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         at
+    }
+
+    #[test]
+    fn a_url_that_only_httpx_takes_is_respelled() {
+        for (url, read) in [
+            ("http://h:+9101/x", Some("http://h:9101/x")),
+            ("http://h:9101 /x", Some("http://h:9101/x")),
+            ("http://u:p@[::1]: 80?a:b", Some("http://u:p@[::1]:80?a:b")),
+            ("WS://h/x", Some("http://h/x")),
+            ("wss://h:443", Some("https://h:443")),
+            ("http://u:+1@h/x", None),
+            ("http://[::1]/x", None),
+            ("http://h:9101/a:b", None),
+            ("http://h:-1/x", None),
+            ("http://h:+70000/x", None),
+            ("http://h:x", None),
+            ("ftp://h", None),
+        ] {
+            assert_eq!(respelled(url).as_deref(), read, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_deflate_body_is_read_with_and_without_its_frame() {
+        use flate2::{write, Compression};
+        let text = "peer ".repeat(20_000);
+        let mut framed = write::ZlibEncoder::new(Vec::new(), Compression::default());
+        let mut bare = write::DeflateEncoder::new(Vec::new(), Compression::default());
+        framed.write_all(text.as_bytes()).unwrap();
+        bare.write_all(text.as_bytes()).unwrap();
+        for sent in [framed.finish().unwrap(), bare.finish().unwrap()] {
+            for size in [7, sent.len()] {
+                let mut inflate = Inflate::default();
+                let pieces = sent.chunks(size).map(|piece| inflate.next(piece).unwrap());
+                assert!(pieces.flatten().eq(text.bytes()));
+                assert_eq!(inflate.next(b"more").unwrap(), b"");
+            }
+        }
+        assert!(Inflate::default().next(b"\xff\xff").is_err());
     }
 
     #[tokio::test]

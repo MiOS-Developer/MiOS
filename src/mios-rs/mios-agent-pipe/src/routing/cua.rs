@@ -15,7 +15,7 @@ use crate::{
         config::{cfg_num, dispatch_num, env_set, env_str, toml_section, Config},
         httpclient::DEFAULT_TIMEOUT,
     },
-    py,
+    py::{self, strip},
 };
 use axum::{
     body::Bytes, extract::State, http::StatusCode, response::IntoResponse, response::Response,
@@ -130,18 +130,26 @@ async fn computer_use(State(app): State<Arc<App>>, body: Bytes) -> Response {
         }))
         .into_response();
     }
-    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let body: Value = py::loads_bytes(&body).unwrap_or(Value::Null);
     let goal = py::str_or_empty(&body["goal"]);
-    let goal = goal.trim();
+    let goal = strip(&goal);
     if goal.is_empty() {
         let refusal = json!({"object": "mios.computer_use", "error": "missing 'goal'"});
         return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
     }
-    let session_id = py::str_or_empty(&body["session_id"]);
-    let session_id = Some(session_id.as_str()).filter(|id| !id.is_empty());
+    let session_id = Some(&body["session_id"]).filter(|id| id.is_string() || py::truthy(id));
+    let session_id = session_id.map(py::str);
     let mut answer = json!({"object": "mios.computer_use"});
     let platform = py::str_or_empty(&body["platform"]);
-    match drive(&app, goal, &platform, &body["max_steps"], session_id).await {
+    match drive(
+        &app,
+        goal,
+        &platform,
+        &body["max_steps"],
+        session_id.as_deref(),
+    )
+    .await
+    {
         Ok(Trace {
             status,
             steps,
@@ -234,7 +242,7 @@ struct Look {
 
 impl Look {
     fn differs(&self, other: &Look) -> bool {
-        self.mark.trim() != other.mark.trim()
+        strip(&self.mark) != strip(&other.mark)
     }
 }
 
@@ -335,13 +343,13 @@ async fn ask(app: &Arc<App>, system: &str, user_text: &str, image: Option<&str>)
     let answer = async {
         let reply = post(app, request).await.ok()?;
         let status = reply.status;
-        let text = reply.text().await.ok()?;
-        if vision_backend_failed(status, &text) {
+        let body = reply.bytes().await.ok()?;
+        if vision_backend_failed(status, &String::from_utf8_lossy(&body)) {
             return None;
         }
-        let reply: Value = serde_json::from_str(&text).ok()?;
+        let reply = py::loads_bytes(&body).ok()?;
         let said = py::str_or_empty(&reply["choices"][0]["message"]["content"]);
-        serde_json::from_str(said.get(said.find('{')?..=said.rfind('}')?)?).ok()
+        py::loads(said.get(said.find('{')?..=said.rfind('}')?)?).ok()
     };
     answer.await.unwrap_or_else(|| json!({}))
 }
@@ -441,7 +449,7 @@ async fn click(
         let result = dispatch_mios_verb_inner(app, list, &json!({}), session).await?;
         let listed = result["output"]
             .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|text| py::loads(text).ok())
             .unwrap_or(Value::Null);
         let rows = [&listed, &listed["elements"], &listed["data"]]
             .into_iter()
@@ -487,7 +495,7 @@ async fn drive(
     max_steps: &Value,
     session: Option<&str>,
 ) -> Result<Trace, String> {
-    let platform = if platform.trim().eq_ignore_ascii_case("linux") {
+    let platform = if strip(platform).eq_ignore_ascii_case("linux") {
         "linux"
     } else {
         "windows"
@@ -516,11 +524,21 @@ async fn drive(
     let mut record = |action: &str, verb: Option<&str>, ok: bool, changed: bool| {
         steps.push(json!({"action": action, "verb": verb, "ok": ok, "changed": changed}));
     };
-    let action_of = |plan: &Value| py::str_or_empty(&plan["action"]).trim().to_lowercase();
+    let action_of = |plan: &Value| strip(&py::str_or_empty(&plan["action"])).to_lowercase();
     let args_of = |plan: &Value| match &plan["args"] {
         Value::Object(args) => Ok(args.clone()),
         args if !py::truthy(args) => Ok(Map::new()),
-        _ => Err("the model's args are not an object".to_owned()),
+        // `dict(args)` also takes a list of [name, value] pairs.
+        args => {
+            let pair = |row: &Value| match row.as_array()?.as_slice() {
+                [Value::String(name), value] => Some((name.clone(), value.clone())),
+                _ => None,
+            };
+            let pairs = args
+                .as_array()
+                .and_then(|rows| rows.iter().map(pair).collect());
+            pairs.ok_or_else(|| "the model's args are not an object".to_owned())
+        }
     };
     let (mut step, mut stalls) = (0, 0);
     let status = loop {
@@ -607,6 +625,7 @@ mod tests {
         plans: Mutex<VecDeque<Value>>,
         verdicts: Mutex<VecDeque<Value>>,
         calls: Mutex<Vec<(String, Value)>>,
+        sessions: Mutex<Vec<Option<String>>>,
         asked: Mutex<Vec<http::Request>>,
     }
     impl Part for Desk {
@@ -628,10 +647,14 @@ mod tests {
             app: &Arc<App>,
             tool: &str,
             args: &Value,
-            _session: Option<&str>,
+            session: Option<&str>,
         ) -> Result<Value, String> {
             let desk = app.part::<Desk>();
             desk.calls.lock().unwrap().push((tool.into(), args.clone()));
+            desk.sessions
+                .lock()
+                .unwrap()
+                .push(session.map(str::to_owned));
             let mut tools = desk.tools.lock().unwrap();
             let found = tools.iter_mut().find(|row| row.0 == tool);
             let answer = found.map_or(json!({"success": true}), |row| next(&mut row.1));
@@ -649,10 +672,15 @@ mod tests {
             desk.asked.lock().unwrap().push(request);
             let answers = if verify { &desk.verdicts } else { &desk.plans };
             let answer = next(&mut answers.lock().unwrap());
-            let content = format!("Sure: {answer} ok");
-            Ok(http::Response::local(
+            let said = answer
+                .as_str()
+                .map_or_else(|| answer.to_string(), str::to_owned);
+            let content = format!("Sure: {said} ok");
+            let reply = json!({"choices": [{"message": {"content": content}}]});
+            Ok(http::Response::from_parts(
                 answer["status"].as_u64().unwrap_or(200) as u16,
-                &json!({"choices": [{"message": {"content": content}}]}),
+                Vec::new(),
+                format!("\u{feff}{reply}").into_bytes(),
             ))
         }
         pub fn vision_backend_failed(status: u16, _text: &str) -> bool {
@@ -867,6 +895,28 @@ mod tests {
         assert!(asked[0]
             .headers
             .contains(&("authorization".into(), "Bearer secret".into())));
+    }
+
+    #[tokio::test]
+    async fn requests_and_plans_are_read_as_python_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let shots = [1, 2].map(|mark| png(&dir, mark, 10, 10));
+        let app = app(
+            json!({"linux_desktop_screenshot": shots}),
+            json!([{"action": "\u{1c}type", "args": [["text", "hi"]]}]),
+            json!(["{\"done\": true, \"sure\": NaN}"]),
+        );
+        let body = "\u{feff}{\"goal\": \"\\u001cg\\u001f\", \"platform\": \"linux\\u001f\", \"session_id\": \"\"}";
+        let (_, answer) = ask_route(&app, body).await;
+        assert_eq!(
+            (&answer["goal"], &answer["status"]),
+            (&json!("g"), &json!("goal_reached"))
+        );
+        let typed = ("linux_desktop_type_text".into(), json!({"text": "hi"}));
+        assert_eq!(calls(&app)[1], typed);
+        let sessions = app.part::<Desk>().sessions.lock().unwrap().clone();
+        assert_eq!(sessions[1].as_deref(), Some(""));
+        assert_eq!(ask_route(&app, r#"{"goal": "\u001c"}"#).await.0, 400);
     }
 
     #[tokio::test]

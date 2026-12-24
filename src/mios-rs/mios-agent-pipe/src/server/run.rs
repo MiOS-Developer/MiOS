@@ -280,7 +280,11 @@ async fn start(app: &Arc<App>) -> Result<Vec<ctx::Owned<()>>, String> {
         });
     }
     spawn!(|app| daemons::selfimprove_loop(&app).await);
-    spawn!(|app| a2a_client::a2a_client_startup(&app).await);
+    spawn!(
+        |app| if let Err(why) = a2a_client::a2a_client_startup(&app).await {
+            crate::warning!("a2a client: no peers: {why}");
+        }
+    );
     app.part::<McpClientPool>().startup(app).await;
     Ok(tasks)
 }
@@ -799,8 +803,10 @@ async fn answer(
     }
     let mut request = request.map(Body::new);
     // Before any gate, so that none sees another path than the routes do.
-    if let Some(uri) = respelled(request.uri()) {
-        scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri));
+    match respelled(request.uri()) {
+        Ok(None) => {}
+        Ok(Some(uri)) => scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri)),
+        Err(_) => return refused("Invalid HTTP request received."),
     }
     if websocket {
         scope.scheme = "ws".into();
@@ -1090,10 +1096,10 @@ mod tests {
             ),
         ] {
             let uri: Uri = sent.parse().unwrap();
-            assert_eq!(respelled(&uri).unwrap(), seen, "{sent}");
+            assert_eq!(respelled(&uri).unwrap().unwrap(), seen, "{sent}");
         }
         for kept in ["/login?a=%6c", "*", "/"] {
-            assert_eq!(respelled(&kept.parse().unwrap()), None, "{kept}");
+            assert_eq!(respelled(&kept.parse().unwrap()).unwrap(), None, "{kept}");
         }
     }
 
@@ -1465,7 +1471,7 @@ mod tests {
         ] {
             let get = || {
                 let mut request = request("GET", path);
-                if let Some(plain) = respelled(request.uri()) {
+                if let Some(plain) = respelled(request.uri()).unwrap() {
                     *request.uri_mut() = plain;
                 }
                 request

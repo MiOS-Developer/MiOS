@@ -406,6 +406,20 @@ struct Invocation<'a> {
     session: Option<&'a str>,
 }
 
+/// What the record of a run is signed over: the text that is stored, so without its secrets and NULs.
+fn signed_fields(
+    app: &App,
+    skill: &Value,
+    params: &Map<String, Value>,
+    session: Option<&str>,
+) -> Value {
+    let mut fields = json!({"started_at": "time::now()", "skill": skill, "params": params});
+    if let Some(session) = session.filter(|session| !session.is_empty()) {
+        fields["session"] = session.into();
+    }
+    pg::redacted(app, "skill_invocation", &fields)
+}
+
 impl<'a> Invocation<'a> {
     async fn open(
         app: &Arc<App>,
@@ -413,18 +427,13 @@ impl<'a> Invocation<'a> {
         params: &Map<String, Value>,
         session: Option<&'a str>,
     ) -> Self {
-        let mut signed = json!({"started_at": "time::now()", "skill": skill, "params": params});
-        let link = session.filter(|session| !session.is_empty());
-        if let Some(session) = link {
-            signed["session"] = session.into();
-        }
-        let signed = pg::redacted(app, "skill_invocation", &signed);
+        let signed = signed_fields(app, skill, params, session);
         let params_text = py::dumps(&signed["params"]);
         let mut sql = format!(
             "CREATE skill_invocation SET started_at = time::now(), skill = {}, params = {params_text}",
             py::str(skill)
         );
-        if let Some(session) = link {
+        if let Some(session) = signed["session"].as_str() {
             sql += &format!(", session = {session}");
         }
         let passport = passport_sign(app, "skill_invocation", &signed).map(|p| py::dumps(&p));
@@ -765,6 +774,20 @@ mod tests {
         let step = json!({"args": {"t": "$True $item"}, "expand_from": "l", "bind_as": true});
         let unfilled = json!(expand(&[step], params).unwrap());
         assert_eq!(unfilled[0]["args"], json!({"t": "$True $item"}));
+    }
+
+    #[test]
+    fn a_run_is_signed_over_the_text_that_is_stored() {
+        let app = App::for_test("", &[]);
+        let params = json!({"p": "a\0b"});
+        let params = params.as_object().unwrap();
+        assert_eq!(
+            signed_fields(&app, &json!(7), params, Some("s\0")),
+            json!({"started_at": "time::now()", "skill": 7, "params": {"p": "a\u{fffd}b"}, "session": "s\u{fffd}"})
+        );
+        assert!(signed_fields(&app, &json!(7), params, Some(""))
+            .get("session")
+            .is_none());
     }
 
     #[test]
