@@ -6,6 +6,7 @@ use crate::{
     kernel::config::{
         self, cfg_num, dispatch_num, env_set, env_str, is_on, toml_section, Config, Setting,
     },
+    memory::pg,
     py,
     routing::codemode,
 };
@@ -737,6 +738,14 @@ impl Part for Settings {
             r.problems.borrow_mut().push(error.to_string());
             String::new()
         });
+        // Without the variable the files name the database's port, and where they contradict each other none is found.
+        if app.test_toml().is_none() && env_str(app, "MIOS_PORTS_PGVECTOR", "").is_empty() {
+            if let Err(error) = pg::dsn(app) {
+                r.problems
+                    .borrow_mut()
+                    .push(format!("no sign-in to the database: {error}"));
+            }
+        }
         let cpus = online_cpus();
         let high_privilege = with_added(
             HIGH_PRIVILEGE_CURATED,
@@ -1889,6 +1898,49 @@ mod tests {
         assert!(refused.contains("MIOS_WEB_CONCURRENCY") && refused.contains("CHILD_TOOL_FLOOR"));
         assert!(!refused.contains("s3cret") && !refused.contains("MIOS_ASK_TO_RUN_TTL"));
         assert!(App::for_test("", &[]).part::<Settings>().check().is_err());
+    }
+
+    /// Runs only in the processes the next test starts: which files a process reads is decided by its environment.
+    #[test]
+    #[ignore = "started by files_that_contradict_each_other_keep_the_server_from_starting"]
+    fn check_this_process() {
+        let checked = App::from_process().part::<Settings>().check();
+        println!("checked: {}", checked.err().unwrap_or_default());
+    }
+
+    #[test]
+    fn files_that_contradict_each_other_keep_the_server_from_starting() {
+        let root = tempfile::tempdir().unwrap();
+        let checked = |host: &str, port: &str| {
+            for (folder, text) in [
+                ("usr/share/mios", "[ports]\npgvector = 8600\n"),
+                ("etc/mios", host),
+            ] {
+                let folder = root.path().join(folder);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("mios.toml"), text).unwrap();
+            }
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "--nocapture"])
+                .arg("server::settings::tests::check_this_process")
+                .env_clear()
+                .env("HOME", root.path())
+                .env("MIOS_TOML_ROOT", root.path())
+                .env("MIOS_PORTS_PGVECTOR", port)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+            String::from_utf8(done.stdout).unwrap()
+        };
+        let twins = "[verbs.a-b]\ndesc = 'one'\n[verbs.a_b]\ndesc = 'two'\n";
+        let refused = checked(twins, "");
+        assert!(
+            refused.contains("collision") && refused.contains("verbs.a-b.desc"),
+            "{refused}"
+        );
+        // Neither one of them, nor both with the port in the environment.
+        assert!(!checked("[verbs.a-b]\ndesc = 'one'\n", "").contains("sign-in"));
+        assert!(!checked(twins, "8600").contains("sign-in"));
     }
 
     #[test]

@@ -69,8 +69,13 @@ impl Heads {
                 self.ready.push(0);
                 self.through = u64::MAX;
             } else if let Some(end) = end_of_head(&self.held, from) {
-                self.through = rest_after(&self.held[..end]);
-                self.ready.extend(encoded(&self.held[..end]));
+                let (head, rest) = self.held.split_at(end);
+                self.through = rest_after(head);
+                if is_chunked(head) && breaks_chunks(rest) {
+                    // The Python refuses what comes along with the head, the HTTP library only what a handler reads.
+                    self.ready.push(0);
+                }
+                self.ready.extend(encoded(head));
                 self.held.drain(..end);
                 from = 0;
             } else if self.held.len() > HEAD_BYTES {
@@ -111,14 +116,75 @@ fn encoded(head: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The names and values of a head, or of the lines behind the last chunk.
+fn fields(lines: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    lines.split(|b| *b == b'\n').map(|line| {
+        let colon = line.iter().position(|b| *b == b':');
+        let (name, value) = line.split_at(colon.unwrap_or(0));
+        (name, value.get(1..).unwrap_or_default())
+    })
+}
+
+fn is_chunked(head: &[u8]) -> bool {
+    fields(head).skip(1).any(|(name, value)| {
+        name.eq_ignore_ascii_case(b"transfer-encoding")
+            && value.trim_ascii().eq_ignore_ascii_case(b"chunked")
+    })
+}
+
+/// Whether these first bytes of a chunked body are wrong already, however it goes on.
+fn breaks_chunks(mut rest: &[u8]) -> bool {
+    loop {
+        let Some(end) = rest.windows(2).position(|two| two == b"\r\n") else {
+            return false;
+        };
+        let (line, after) = (&rest[..end], &rest[end + 2..]);
+        let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+        let (size, more) = line.split_at(digits);
+        let plain = match more {
+            [b';', extension @ ..] => !extension.contains(&b'\n'),
+            _ => more.iter().all(|b| matches!(b, b' ' | b'\t')),
+        };
+        let size = std::str::from_utf8(size).ok().filter(|_| digits <= 20);
+        let size = size.and_then(|size| u128::from_str_radix(size, 16).ok());
+        let Some(size) = size.filter(|_| plain) else {
+            return true;
+        };
+        if size == 0 {
+            return breaks_trailer(after);
+        }
+        let behind = usize::try_from(size)
+            .ok()
+            .and_then(|size| after.get(size..));
+        match behind {
+            Some([b'\r', b'\n', next @ ..]) => rest = next,
+            None | Some([] | [b'\r']) => return false,
+            Some(_) => return true,
+        }
+    }
+}
+
+/// Whether the headers behind the last chunk are whole and one of them is none.
+fn breaks_trailer(lines: &[u8]) -> bool {
+    if matches!(lines, [b'\n', ..] | [b'\r', b'\n', ..]) {
+        return false;
+    }
+    let Some(end) = end_of_head(lines, 0) else {
+        return false;
+    };
+    let whole = lines[..end].trim_ascii_end();
+    whole.split(|b| *b == b'\n').enumerate().any(|(n, line)| {
+        let folded = n > 0 && matches!(line, [b' ' | b'\t', ..]);
+        !folded && fields(line).any(|(name, _)| HeaderName::from_bytes(name).is_err())
+    })
+}
+
 /// The length of the body behind a head; u64::MAX when only the HTTP library can tell where the next head begins.
 fn rest_after(head: &[u8]) -> u64 {
     let mut length = None;
-    for line in head.split(|b| *b == b'\n').skip(1) {
-        let colon = line.iter().position(|b| *b == b':').unwrap_or(0);
-        let name = &line[..colon];
+    for (name, value) in fields(head).skip(1) {
         if name.eq_ignore_ascii_case(b"content-length") {
-            let digits = std::str::from_utf8(&line[colon + 1..]).unwrap_or("").trim();
+            let digits = std::str::from_utf8(value).unwrap_or("").trim();
             let plain = length.is_none() && digits.bytes().all(|b| b.is_ascii_digit());
             length = Some(digits.parse().ok().filter(|_| plain).unwrap_or(u64::MAX));
         } else if name.eq_ignore_ascii_case(b"transfer-encoding")
@@ -402,6 +468,42 @@ mod tests {
                 let got = read(sent.as_bytes(), step);
                 assert_eq!(String::from_utf8_lossy(&got), seen, "in steps of {step}");
             }
+        }
+    }
+
+    #[test]
+    fn a_body_that_comes_broken_with_its_head_spoils_it() {
+        let head = "POST / HTTP/1.1\r\nTransfer-Encoding: Chunked \r\n\r\n";
+        for (body, broken) in [
+            ("", false),
+            ("z", false),
+            ("zz\r\n", true),
+            ("\r\n", true),
+            ("-1\r\n", true),
+            (" 3\r\nabc\r\n0\r\n\r\n", true),
+            ("3 \t\r\nabc\r\n0\r\n\r\n", false),
+            ("3;x=\"a;b\"\r\nabc\r\n0\r\n\r\n", false),
+            ("3;x\nabc\r\n0\r\n\r\n", true),
+            ("3\nabc\r\n0\r\n\r\n", true),
+            ("3\r\nab", false),
+            ("3\r\nabc\r", false),
+            ("3\r\nabcX\r\n", true),
+            ("3\r\nabc\n0\r\n\r\n", true),
+            ("3\r\nabc\r\nzz\r\n", true),
+            ("00000000000000000003\r\nabc\r\n0\r\n\r\n", false),
+            ("000000000000000000003\r\nabc\r\n0\r\n\r\n", true),
+            ("FFFFFFFFFFFFFFFFFFFF\r\n", false),
+            ("0\r\nA: b\r\n c\r\n\r\n", false),
+            ("0\r\nbad trailer\r\n\r\n", true),
+            ("0\r\nbad trailer\r\n", false),
+            ("0\r\n\r\nzz\r\n", false),
+        ] {
+            let sent = format!("{head}{body}");
+            let seen = read(sent.as_bytes(), 1 << 16);
+            let spoiled = if broken { "\0" } else { "" };
+            assert_eq!(seen, format!("{spoiled}{sent}").as_bytes(), "{body:?}");
+            // What follows later is for whoever reads the body.
+            assert_eq!(read(sent.as_bytes(), head.len()), sent.as_bytes());
         }
     }
 
