@@ -584,8 +584,39 @@ async def proxy_search(request: Request, *, verify: Any = _PROBE_VERIFY_TLS) -> 
     return await proxy_http(request, sp, "search", {sp: {"port": sp, "local": f"http://127.0.0.1:{sp}/"}}, verify=verify)
 
 
+_GUAC_SIZE = re.compile(r"(?:^|(?<=;))4\.size,[^;]*;")
+_GUAC_FIRST_PICTURE = re.compile(r"(?:^|;)3\.img,\d+\.\d+,\d+\.\d+,1\.0,")
+
+
+class GuacSizeHold:
+    """Keep the browser's size requests from guacd until the desktop has drawn its first picture.
+
+    guacd 1.6.0 uses its VNC connection in the size handler without checking that it exists yet, so a size sent while
+    it still waits for the sign-in ends the connection's process (SIGSEGV). The last held size is sent afterwards."""
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.held = ""
+
+    def from_browser(self, message: Any) -> Any:
+        if self.ready or not isinstance(message, str):
+            return message
+        sizes = _GUAC_SIZE.findall(message)
+        if not sizes:
+            return message
+        self.held = sizes[-1]
+        return _GUAC_SIZE.sub("", message)
+
+    def from_desktop(self, message: Any) -> str:
+        """The size to send now: set once, with the message that carries the first picture."""
+        if self.ready or not isinstance(message, str) or not _GUAC_FIRST_PICTURE.search(message):
+            return ""
+        self.ready = True
+        return self.held
+
+
 async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
-                    trace_desktop: bool = False) -> None:
+                    trace_desktop: bool = False, size_hold: GuacSizeHold | None = None) -> None:
     """Bridge frames and optionally log the close direction, without payloads."""
 
     started = time.monotonic()
@@ -647,6 +678,8 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                 d = m.get("bytes")
                 if d is None and m.get("text") is not None:
                     d = m["text"].encode("utf-8") if encode_text else m["text"]
+                if d is not None and size_hold is not None:
+                    d = size_hold.from_browser(d) or None
                 if d is not None:
                     start_write(0)
                     try:
@@ -676,6 +709,8 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                     note_close("browser-write", type(exc).__name__)
                     break
                 finish_write(1, len(msg))
+                if size_hold is not None and (size := size_hold.from_desktop(msg)):
+                    await upstream.send(size)
             code = getattr(upstream, "close_code", None)
             note_close("desktop", code if isinstance(code, int) else None)
         except Exception as exc:
@@ -744,7 +779,8 @@ async def proxy_ws(
         except Exception:
             pass
         return
-    await bridge_ws(ws, upstream, trace_desktop=norm_path == "/guacamole/websocket-tunnel")
+    guac = norm_path == "/guacamole/websocket-tunnel"
+    await bridge_ws(ws, upstream, trace_desktop=guac, size_hold=GuacSizeHold() if guac else None)
 
 
 def render_v1_chat_html(fg: str, bg: str, cursor: str, model: str, glass: str = "") -> str:

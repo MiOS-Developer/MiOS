@@ -49,5 +49,69 @@ class BackpressureTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(payload, str(args))
 
 
+class SizeHoldTests(unittest.IsolatedAsyncioTestCase):
+    """guacd 1.6.0 dies (SIGSEGV) on a size that arrives before its VNC connection exists."""
+
+    PICTURE = "4.size,1.0,4.1280,3.800;3.img,1.3,2.14,1.0,9.image/png,1.0,1.0;"
+
+    async def bridge(self, browser_messages, hold):
+        """What guacd receives, in order: the browser's messages first, then the first picture, then one more size."""
+        got, picture, last = [], asyncio.Event(), asyncio.Event()
+        test = self
+
+        class Desktop:
+            close_code = 1000
+
+            async def send(self, message):
+                got.append(message)
+
+            async def __aiter__(self):
+                await picture.wait()
+                yield test.PICTURE
+                last.set()
+                await asyncio.sleep(0.02)
+
+            async def close(self):
+                pass
+
+        class Browser:
+            queue = [{"type": "websocket.receive", "text": m} for m in browser_messages]
+
+            async def receive(self):
+                if self.queue:
+                    return self.queue.pop(0)
+                if not picture.is_set():
+                    picture.set()
+                    await last.wait()
+                    await asyncio.sleep(0.01)
+                    return {"type": "websocket.receive", "text": "4.size,3.700,4.1500;"}
+                return {"type": "websocket.disconnect", "code": 1000}
+
+            async def send_text(self, message):
+                pass
+
+            async def close(self):
+                pass
+
+        await asyncio.wait_for(portal_proxy.bridge_ws(Browser(), Desktop(), size_hold=hold), timeout=2)
+        return got
+
+    async def test_sizes_wait_for_the_first_picture_and_only_the_last_is_sent(self):
+        got = await self.bridge(
+            ["4.size,3.735,4.1599;", "3.nop;4.size,4.1599,3.735;3.nop;", "4.blob,1.0,4.QUJD;"],
+            portal_proxy.GuacSizeHold())
+        self.assertEqual(got, ["3.nop;3.nop;", "4.blob,1.0,4.QUJD;", "4.size,4.1599,3.735;", "4.size,3.700,4.1500;"])
+
+    async def test_other_tunnels_are_untouched(self):
+        got = await self.bridge(["4.size,3.735,4.1599;"], None)
+        self.assertEqual(got, ["4.size,3.735,4.1599;", "4.size,3.700,4.1500;"])
+
+    def test_a_cursor_picture_is_not_the_desktop(self):
+        hold = portal_proxy.GuacSizeHold()
+        hold.from_browser("4.size,3.735,4.1599;")
+        self.assertEqual(hold.from_desktop("3.img,1.1,2.14,2.-1,9.image/png,1.0,1.0;"), "")
+        self.assertEqual(hold.from_desktop(self.PICTURE), "4.size,3.735,4.1599;")
+
+
 if __name__ == "__main__":
     unittest.main()
