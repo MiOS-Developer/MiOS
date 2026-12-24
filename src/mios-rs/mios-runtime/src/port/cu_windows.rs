@@ -528,7 +528,24 @@ pub fn print_windows(windows: &[Json]) -> Outcome<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    use std::{
+        os::unix::{fs::PermissionsExt, net::UnixListener},
+        sync::{Arc, Mutex},
+    };
+
+    /// What an executor may say to /windows without being the session that was asked for. TARGET is
+    /// a whole identity.
+    const NOT_READY: [&str; 9] = [
+        r#"{"windows":[],"local":true}"#,
+        r#"{"windows":[],"local":"true","execution_target":{"id":"partial"}}"#,
+        r#"{"ok":false,"windows":[],TARGET}"#,
+        r#"{"success":false,"windows":[],TARGET}"#,
+        r#"{"error":"unavailable","windows":[],TARGET}"#,
+        r#"{"error":"unavailable"}"#,
+        r#"{"windows":{},TARGET}"#,
+        r#"{"ok":"true","windows":[],TARGET}"#,
+        r#"[]"#,
+    ];
 
     /// Runs one public function in the process `desktop` starts, where the environment is a desktop.
     #[test]
@@ -539,6 +556,10 @@ mod tests {
         let words: Vec<String> = call.split(' ').map(str::to_owned).collect();
         let json = words.iter().any(|w| w == "--json");
         let done = match words[0].as_str() {
+            "inventory" => (0..2).try_fold(0, |_, _| {
+                let rows = invocation_inventory()?;
+                print(&list(&rows, "sessions").len().to_string())
+            }),
             "window-list" => invocation_window_list(json, words.iter().any(|w| w == "--local")),
             "session-select" => select_session(words.get(1).map_or("", String::as_str)),
             _ => requested_session_launch(&words[1], &words[2..]),
@@ -551,6 +572,8 @@ mod tests {
     struct Desktop {
         dir: tempfile::TempDir,
         endpoint: String,
+        /// The paths asked of the executor.
+        asked: Arc<Mutex<Vec<String>>>,
         _sockets: Vec<UnixListener>,
     }
 
@@ -560,12 +583,21 @@ mod tests {
             let root = dir.path().canonicalize().unwrap();
             let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
             let endpoint = format!("http://{}", server.server_addr());
-            let target = r#""execution_target":{"id":"r","platform":"windows","session_id":"9","backend":"win32"}"#;
+            let target = r#""execution_target":{"id":"r","platform":"windows","session_id":"9","backend":"win32","extra":"dropped"}"#;
+            let asked = Arc::new(Mutex::new(vec![]));
+            let log = asked.clone();
             std::thread::spawn(move || {
                 for mut request in server.incoming_requests() {
                     let mut body = String::new();
                     request.as_reader().read_to_string(&mut body).unwrap();
+                    log.lock().unwrap().push(request.url().to_owned());
+                    let refusal = request.url().strip_suffix("/windows").and_then(|path| {
+                        let at: usize = path.trim_start_matches('/').parse().ok()?;
+                        Some(NOT_READY[at].replace("TARGET", target))
+                    });
                     let text = match request.url() {
+                        _ if refusal.is_some() => refusal.unwrap(),
+                        "/bare/windows" => format!(r#"{{"windows":[],{target}}}"#),
                         "/weak/windows" => {
                             format!(r#"{{"windows":[],{target},"capabilities":{{"launch":true}}}}"#)
                         }
@@ -574,7 +606,7 @@ mod tests {
                             "x".repeat(REPLY_LIMIT)
                         ),
                         "/windows" => format!(
-                            r#"{{"ok":true,"windows":[{{"hwnd":7,"title":"Edit","pid":null}}],{target},"capabilities":{{"launch":true,"target_precondition":true}}}}"#
+                            r#"{{"ok":true,"local":true,"windows":[{{"hwnd":7,"title":"Edit","pid":null}}],{target},"capabilities":{{"launch":true,"target_precondition":true}}}}"#
                         ),
                         "/launch" if body.contains(r#""app": "moved""#) => {
                             format!(
@@ -587,6 +619,12 @@ mod tests {
                         }
                         "/launch" if body.contains(r#""app": "refused""#) => {
                             format!(r#"{{"dispatched":true,"launched":false,{target}}}"#)
+                        }
+                        "/launch" if body.contains(r#""app": "received""#) => {
+                            format!(r#"{{"received":true,{target}}}"#)
+                        }
+                        "/launch" if body.contains(r#""app": "said""#) => {
+                            format!(r#"{{"launched":"true",{target}}}"#)
                         }
                         _ => format!(
                             r#"{{"dispatched":false,"launched":true,{target},"seen":{}}}"#,
@@ -616,12 +654,12 @@ mod tests {
             for (name, script) in [
                 (
                     "mios-gen",
-                    "[ \"$*\" = 'app-preflight --sessions' ] && cat \"${0%/*}/inventory\"",
+                    "cd \"${0%/*}\"; [ \"$*\" = 'app-preflight --sessions' ] && cat inventory && if [ -f next ]; then mv next inventory; fi",
                 ),
                 ("mios-pc-control", "echo \"windows $*\"; exit 3"),
                 (
                     "hyprctl",
-                    r#"[ -d "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE" ] && [ "$HYPRLAND_INSTANCE_SIGNATURE $*" != "$CU_BROKEN -j clients" ] && printf '[{"address":"0x%s","pid":5,"title":"é","at":[1,2],"size":[3,4],"mapped":true},3]' "$HYPRLAND_INSTANCE_SIGNATURE""#,
+                    r#"[ -d "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE" ] && [ "$HYPRLAND_INSTANCE_SIGNATURE $*" != "$CU_BROKEN -j clients" ] && if [ -n "$CU_EMPTY" ]; then echo '[]'; exit; fi && printf '[{"address":"0x%s","pid":5,"title":"é","class":"org.example.Recorder","at":[1,2],"size":[3,4],"mapped":true},3]' "$HYPRLAND_INSTANCE_SIGNATURE""#,
                 ),
             ] {
                 let path = root.join(name);
@@ -631,8 +669,14 @@ mod tests {
             Desktop {
                 dir,
                 endpoint,
+                asked,
                 _sockets: sockets,
             }
+        }
+
+        /// The paths asked of the executor since the last time.
+        fn asked(&self) -> String {
+            std::mem::take(&mut *self.asked.lock().unwrap()).join(" ")
         }
 
         fn run(&self, call: &str, vars: &[(&str, &str)]) -> (i32, String, String) {
@@ -686,8 +730,40 @@ mod tests {
         let other_proxy = ("HTTPS_PROXY", "http://127.0.0.1:9");
         assert_eq!(desk.run("window-list", &[PC, other_proxy]), remote);
 
+        // No windows is an answer; a query that failed is not.
+        let none = (0, HEAD.to_owned(), String::new());
+        assert_eq!(desk.run("window-list", &[("CU_EMPTY", "1")]), none);
+
+        // The default is the operator's own session, and every ready one is listed with its target.
+        let id = |row: &Json| {
+            let target = session_target(row).unwrap();
+            format!(
+                "{} {}",
+                text(&target, "platform"),
+                text(&target, "session_id")
+            )
+        };
+        for (vars, target, local) in [
+            (&[][..], "linux main", true),
+            (&nested, "linux inner", true),
+            (&[PC], "windows 9", false),
+        ] {
+            let (code, stdout, _) = desk.run("window-list --json", vars);
+            let shown = Json::parse(&stdout).unwrap();
+            assert_eq!((code, &*id(&shown)), (0, target));
+            assert_eq!(is_true(&shown, "local"), local, "{target}");
+            assert!(shown
+                .get("execution_target")
+                .unwrap()
+                .get("extra")
+                .is_none());
+            let sessions = list(shown.get("session_inventory").unwrap(), "sessions");
+            let ids: Vec<_> = sessions.iter().map(id).collect();
+            assert_eq!(ids, ["linux main", "linux inner"]);
+        }
+
         let (code, stdout, _) = desk.run("window-list --json", &[("CU_BROKEN", "inner")]);
-        let window = r#"{"id": "0xmain", "pid": 5, "title": "\u00e9", "class": "", "mapped": true, "x": 1, "y": 2, "w": 3, "h": 4}"#;
+        let window = r#"{"id": "0xmain", "pid": 5, "title": "\u00e9", "class": "org.example.Recorder", "mapped": true, "x": 1, "y": 2, "w": 3, "h": 4}"#;
         let target = |name| {
             format!(
                 r#"{{"id": "ROOT/hypr/{name}/.socket.sock", "platform": "linux", "session_id": "{name}", "backend": "hyprland"}}"#
@@ -710,6 +786,9 @@ mod tests {
         let missing = "Requested registered desktop session is unavailable or ambiguous";
         refused(&[("MIOS_EXECUTION_SESSION", "off")], missing);
         refused(&[("MIOS_EXECUTION_SESSION", "unknown")], missing);
+        let offline = ("MIOS_CU_EXECUTOR_ENDPOINT", "http://127.0.0.1:9");
+        refused(&[offline], missing);
+        assert_eq!(desk.asked(), "/windows"); // Only "unknown" had to look at the one that answers.
         refused(
             &[("MIOS_EXECUTION_SESSION", "linux")],
             "Requested desktop session is ambiguous",
@@ -727,6 +806,12 @@ mod tests {
 
         let path = desk.dir.path().join("inventory");
         let inventory = std::fs::read_to_string(&path).unwrap();
+        for (at, said) in NOT_READY.iter().enumerate() {
+            let endpoint = format!("{}/{at}", desk.endpoint);
+            std::fs::write(&path, inventory.replace(&desk.endpoint, &endpoint)).unwrap();
+            let expected = (1, String::new(), missing.to_owned());
+            assert_eq!(desk.run("window-list", &[PC]), expected, "{said}");
+        }
         std::fs::write(path, inventory.replace("nested", "operator")).unwrap();
         refused(&[], none);
 
@@ -736,6 +821,10 @@ mod tests {
         let windows = (3, "windows window-list --json\n".into(), String::new());
         assert_eq!(desk.run("window-list --json", &wsl), windows);
         assert_eq!(desk.run("window-list --local", &wsl).2, none);
+        // The registry is read again for every use.
+        std::fs::write(desk.dir.path().join("next"), empty).unwrap();
+        std::fs::write(desk.dir.path().join("inventory"), inventory).unwrap();
+        assert_eq!(desk.run("inventory", &[]).1, "2\n0\n");
         std::fs::write(desk.dir.path().join("inventory"), r#"{"sessions":[]}"#).unwrap();
         refused(
             &[],
@@ -791,9 +880,25 @@ mod tests {
         let vars = [PC, ("MIOS_LAUNCH_POSITION", "left")];
         let launched = (0, format!("{sent}\n"), String::new());
         assert_eq!(desk.run("launch app", &vars), launched);
+        assert_eq!(desk.asked(), "/windows /launch");
         let (code, stdout, _) = desk.run("launch queued", &[PC]);
         assert!(code == 0 && stdout.contains(r#""confirmed": false"#));
+        assert!(stdout.contains(r#""dispatched": true"#));
+        assert_eq!(desk.asked(), "/windows /launch");
+        let elsewhere = [("MIOS_EXECUTION_SESSION", "unknown")];
+        let missing = "Requested registered desktop session is unavailable or ambiguous";
+        let refused = (1, String::new(), missing.to_owned());
+        assert_eq!(desk.run("launch app", &elsewhere), refused);
+        assert_eq!(desk.asked(), "/windows");
         for (call, reason) in [
+            (
+                "launch received",
+                "Registered launch did not confirm the selected execution session",
+            ),
+            (
+                "launch said",
+                "Registered executor returned a negative verdict",
+            ),
             (
                 "launch moved",
                 "Registered launch did not confirm the selected execution session",
@@ -808,6 +913,14 @@ mod tests {
             ),
         ] {
             assert_eq!(desk.run(call, &[PC]), (1, String::new(), reason.into()));
+            // One attempt, never a second one.
+            let extra = call == "launch app extra";
+            let asked = if extra {
+                "/windows"
+            } else {
+                "/windows /launch"
+            };
+            assert_eq!(desk.asked(), asked, "{call}");
         }
         let path = desk.dir.path().join("inventory");
         let inventory = std::fs::read_to_string(&path).unwrap();
@@ -817,14 +930,16 @@ mod tests {
                 "Registered executor does not support session-bound application launch",
             ),
             (
-                "large",
-                "Requested registered desktop session is unavailable or ambiguous",
+                "bare",
+                "Registered executor does not support session-bound application launch",
             ),
+            ("large", missing),
         ] {
             let endpoint = format!("{}/{kind}", desk.endpoint);
             std::fs::write(&path, inventory.replace(&desk.endpoint, &endpoint)).unwrap();
             let refused = (1, String::new(), reason.into());
             assert_eq!(desk.run("launch app", &[PC]), refused);
+            assert_eq!(desk.asked(), format!("/{kind}/windows"));
         }
     }
 

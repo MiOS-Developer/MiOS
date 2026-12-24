@@ -42,19 +42,32 @@ fn input_backend() -> String {
 
 /// Perform one of `cu_base::INPUT_ACTIONS` and print its receipt.
 pub fn do_input(action: &str, args: &[String]) -> Outcome<i32> {
-    let backend = input_backend();
-    if !["portal", "uinput"].contains(&backend.as_str()) {
+    let receipt = perform(action, args, &input_backend(), HyprPointer::open)?;
+    println!("{}", receipt.dumps(false, true));
+    Ok(0)
+}
+
+fn perform(
+    action: &str,
+    args: &[String],
+    backend: &str,
+    session: impl Fn() -> Outcome<Option<HyprPointer>>,
+) -> Outcome<Json> {
+    if !["portal", "uinput"].contains(&backend) {
         return Err(format!("unknown input_backend '{backend}' (auto|portal|uinput)").into());
     }
     let portal = (backend == "portal").then(InputPortal::open);
+    // The compositor moves the pointer itself, so that needs no device.
+    let own = if portal.is_none() && action == "mouse-move" {
+        session()?
+    } else {
+        None
+    };
     let (backend, position) = if let Some(Ok(portal)) = &portal {
         portal.dispatch(action, args)?;
         ("portal", None)
-    } else if portal.is_none() && action == "mouse-move" && env(HYPRLAND).is_some() {
-        (
-            "hyprland",
-            Some(HyprPointer::open()?.move_to(target(args)?)?),
-        )
+    } else if let Some(pointer) = own {
+        ("hyprland", Some(pointer.move_to(target(args)?)?))
     } else {
         let mut device = Uinput::open(Path::new("/dev/uinput")).map_err(|e| match &portal {
             Some(Err(why)) => {
@@ -62,7 +75,7 @@ pub fn do_input(action: &str, args: &[String]) -> Outcome<i32> {
             }
             _ => format!("input backend 'uinput' init failed: {e}"),
         })?;
-        ("uinput", device.dispatch(action, args)?)
+        ("uinput", device.dispatch(action, args, session)?)
     };
     let mut receipt = vec![
         ("ok".into(), Json::Bool(true)),
@@ -70,8 +83,7 @@ pub fn do_input(action: &str, args: &[String]) -> Outcome<i32> {
         ("backend".into(), Json::Str(backend.into())),
     ];
     receipt.extend(position.map(|p| ("pointer_position".into(), Json::Str(p.into()))));
-    println!("{}", Json::Dict(receipt).dumps(false, true));
-    Ok(0)
+    Ok(Json::Dict(receipt))
 }
 
 /// A decimal of at most eight digits, so that it is safe in a compositor command.
@@ -140,10 +152,13 @@ struct HyprPointer {
 }
 
 impl HyprPointer {
-    fn open() -> Outcome<Self> {
-        let signature = env(HYPRLAND).unwrap_or_default();
+    /// None outside a Hyprland session.
+    fn open() -> Outcome<Option<Self>> {
+        let Some(signature) = env(HYPRLAND) else {
+            return Ok(None);
+        };
         let runtime = PathBuf::from(env("XDG_RUNTIME_DIR").unwrap_or_default());
-        Self::bind("/usr/bin/hyprctl".into(), signature, &runtime)
+        Self::bind("/usr/bin/hyprctl".into(), signature, &runtime).map(Some)
     }
 
     fn bind(hyprctl: PathBuf, signature: String, runtime: &Path) -> Outcome<Self> {
@@ -324,15 +339,21 @@ impl Uinput {
         self.emit(&events)
     }
 
-    /// Perform an action; how the pointer position was confirmed, where it can be.
-    fn dispatch(&mut self, action: &str, args: &[String]) -> Outcome<Option<&'static str>> {
+    /// Perform an action; how the pointer position was confirmed, where it can be. `session` opens
+    /// the compositor that moves the pointer, if one runs.
+    fn dispatch(
+        &mut self,
+        action: &str,
+        args: &[String],
+        session: impl FnOnce() -> Outcome<Option<HyprPointer>>,
+    ) -> Outcome<Option<&'static str>> {
         match action {
             "mouse-move" | "click" | "double-click" => {
                 if args.len() < 2 {
                     return Err("Pointer action requires x and y".into());
                 }
-                let position = if env(HYPRLAND).is_some() {
-                    Some(HyprPointer::open()?.move_to(target(args)?)?)
+                let position = if let Some(pointer) = session()? {
+                    Some(pointer.move_to(target(args)?)?)
                 } else {
                     let (x, y) = target(args)?;
                     let (x, y) = (x.try_into()?, y.try_into()?);
@@ -484,13 +505,21 @@ mod tests {
 
     /// The events an action writes, as type:code:value.
     fn events(action: &str, args: &[&str]) -> Result<String, String> {
+        session_events(action, args, None).0
+    }
+
+    /// What an action in a compositor's session gave, then the events it wrote either way.
+    fn session_events(
+        action: &str,
+        args: &[&str],
+        session: Option<HyprPointer>,
+    ) -> (Result<String, String>, String) {
         let mut file = tempfile::tempfile().unwrap();
         let mut device = Uinput {
             _node: None,
             device: file.try_clone().unwrap(),
         };
-        let done = device.dispatch(action, &owned(args));
-        done.map_err(|e| e.to_string())?;
+        let done = device.dispatch(action, &owned(args), || Ok(session));
         let mut bytes = Vec::new();
         file.rewind().unwrap();
         file.read_to_end(&mut bytes).unwrap();
@@ -503,7 +532,11 @@ mod tests {
             let value = i32::from_ne_bytes(row[at + 4..].try_into().unwrap());
             format!("{}:{}:{value}", half(at), half(at + 2))
         };
-        Ok(rows.iter().map(show).collect::<Vec<_>>().join(" "))
+        let written = rows.iter().map(show).collect::<Vec<_>>().join(" ");
+        (
+            done.map(|_| written.clone()).map_err(|e| e.to_string()),
+            written,
+        )
     }
 
     #[test]
@@ -600,6 +633,12 @@ mod tests {
         assert!(on(turned, (-1, 1595)).unwrap());
         assert!(!on(turned, (-1, 1596)).unwrap());
         assert!(!on(turned, (0, 100)).unwrap());
+        let moved = r#"{"x":20,"y":0,"width":3840,"height":2160,"scale":2.5,"transform":0}"#;
+        for (target, shown) in [((10, 100), false), ((20, 0), true), ((1555, 863), true)] {
+            let both = turned.replace("}]", &format!("}},{moved}]"));
+            assert_eq!(on(&both, target).unwrap(), shown, "{target:?}");
+        }
+        assert!(!on(&format!("[{moved}]"), (1556, 400)).unwrap());
         for change in [r#""disabled":true"#, r#""mirrorOf":"DP-1""#, r#""scale":0"#] {
             // The last value of a repeated key counts.
             let changed = turned.replace("}]", &format!(",{change}}}]"));
@@ -668,9 +707,73 @@ esac
             let (_dir, _socket, pointer) = session(eval);
             assert_eq!(refusal(&pointer, (7, 8)), wanted, "{eval}");
         }
-        let (_dir, _socket, mut pointer) = session("echo ok");
+    }
+
+    /// The absolute axes are never written: they know nothing of the compositor's layout.
+    #[test]
+    fn a_click_follows_a_confirmed_move_and_nothing_else() {
+        let click = "1:272:1 0:0:0 1:272:0 0:0:0";
+        let ask = "--instance own_1 -j monitors\n";
+        let read = "--instance own_1 cursorpos\n";
+        let outside = "Pointer position outside the active Hyprland outputs";
+        let unseen = "Requested Hyprland pointer position not observed";
+        for (action, args, eval, wanted, calls) in [
+            ("mouse-move", ["1", "2"], "", Ok(""), 2),
+            ("click", ["1", "2"], "", Ok(click), 2),
+            (
+                "click",
+                ["7", "8"],
+                "echo '7, 8' > at; echo ok",
+                Ok(click),
+                4,
+            ),
+            ("click", ["100", "40"], "", Err(outside), 1),
+            (
+                "click",
+                ["1+1", "40"],
+                "",
+                Err("Invalid pointer position"),
+                0,
+            ),
+            ("double-click", ["7", "8"], "echo ok", Err(unseen), 4),
+        ] {
+            let (dir, _socket, pointer) = session(eval);
+            let (done, written) = session_events(action, &args, Some(pointer));
+            let wanted = wanted.map(str::to_owned).map_err(str::to_owned);
+            assert_eq!(done, wanted, "{action} {args:?}");
+            assert_eq!(written, wanted.unwrap_or_default(), "{action} {args:?}");
+            let log = std::fs::read_to_string(dir.path().join("log")).unwrap_or_default();
+            assert_eq!(log.matches("eval").count(), usize::from(calls == 4));
+            assert_eq!(log.contains(ask), calls > 0);
+            assert_eq!(log.contains(read), calls > 1);
+            assert!(calls == 4 || log.lines().count() == calls, "{log}");
+        }
+
+        let (dir, _socket, pointer) = session("echo ok");
+        std::fs::write(dir.path().join("at"), "invalid").unwrap();
+        let (done, written) = session_events("click", &["7", "8"], Some(pointer));
+        assert_eq!(done.unwrap_err(), "Hyprland cursor read-back unavailable");
+        assert_eq!(written, "");
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert!(!log.contains("eval"));
+
+        // A move alone needs no virtual device: the receipt names the compositor.
+        let (_dir, _socket, pointer) = session("echo '7, 8' > at; echo ok");
+        let pointer = std::cell::Cell::new(Some(pointer));
+        let args = owned(&["7", "8"]);
+        let receipt = perform("mouse-move", &args, "uinput", || Ok(pointer.take())).unwrap();
+        assert_eq!(
+            receipt.dumps(false, true),
+            r#"{"ok": true, "action": "mouse-move", "backend": "hyprland", "pointer_position": "position_observed"}"#
+        );
+
+        // A session that was replaced is not even asked.
+        let (dir, _socket, mut pointer) = session("echo ok");
         pointer.identity.1 += 1;
-        assert_eq!(refusal(&pointer, (7, 8)), "Hyprland session changed");
+        let (done, written) = session_events("click", &["7", "8"], Some(pointer));
+        assert_eq!(done.unwrap_err(), "Hyprland session changed");
+        assert_eq!(written, "");
+        assert!(!dir.path().join("log").exists());
     }
 
     #[test]

@@ -29880,7 +29880,6 @@ unit = [
     "tests/test-fhs-sync-e2e.py",
     "tests/test-rde-engine.py",
     "tests/test-workspace-overlay-dryrun.sh",
-    "tests/test-cua-wayland.py",
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",

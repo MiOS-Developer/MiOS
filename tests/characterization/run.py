@@ -17,6 +17,8 @@ def load_cases():
 def run_case(case, root=ROOT):
     with tempfile.TemporaryDirectory(prefix="mios-char-") as home:
         env = {"PATH": "/usr/bin:/bin", "HOME": home, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        # Where tools/lib/miosd.sh finds a build outside this checkout.
+        env.update((k, os.environ[k]) for k in ("MIOS_NATIVE_BIN_DIR", "MIOS_MIOSD_BIN") if k in os.environ)
         path = case["argv"][0]
         # A link to miosd has no program behind it in a source checkout.
         start = (["tools/lib/miosd.sh", os.path.basename(path)] if os.path.islink(os.path.join(root, path))
