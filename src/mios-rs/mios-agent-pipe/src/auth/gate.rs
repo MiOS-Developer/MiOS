@@ -601,7 +601,7 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let scope = scope.unwrap_or_default();
     let (cut, opens) = (scope.cut.clone(), seal.clone());
     if websocket && scope.server.is_none() {
-        return refused(401); // the unix socket serves requests only
+        return refused(Refusal::Account); // the unix socket serves requests only
     }
     let decide = blocking(move || {
         let caller = caller_of(&scope);
