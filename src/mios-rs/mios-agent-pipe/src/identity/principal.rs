@@ -274,7 +274,10 @@ fn read_private(agent: &str, path: Option<&Path>) -> Option<SigningKey> {
             Some(key)
         }
         Err(e) => {
-            warning!("passport: failed to load private key: {e}");
+            warning!(
+                "passport: failed to load private key: {}: {e}",
+                path.display()
+            );
             None
         }
     }
@@ -320,7 +323,10 @@ pub fn passport_load_public(app: &Arc<App>, agent: &str) -> Option<VerifyingKey>
             Some(key)
         }
         Err(e) => {
-            warning!("passport: pub key load failed for {agent}: {e}");
+            warning!(
+                "passport: pub key load failed for {agent}: {}: {e}",
+                path.display()
+            );
             None
         }
     }

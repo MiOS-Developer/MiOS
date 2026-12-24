@@ -86,7 +86,7 @@ pub(super) fn quote_cookie(value: &str) -> String {
 }
 
 /// Undoes percent-encoding, in a form also "+" for a space.
-pub(super) fn unquote(text: &str, form: bool) -> String {
+pub(crate) fn unquote(text: &str, form: bool) -> String {
     let (mut bytes, mut rest) = (Vec::new(), text.as_bytes());
     while let [first, after @ ..] = rest {
         rest = after;
@@ -105,7 +105,7 @@ pub(super) fn unquote(text: &str, form: bool) -> String {
 }
 
 /// `urllib.parse.quote`, for the characters that need it.
-pub(super) fn quote(text: &str, safe: &str) -> String {
+pub(crate) fn quote(text: &str, safe: &str) -> String {
     text.bytes().fold(String::new(), |mut quoted, byte| {
         let c = byte as char;
         if c.is_ascii_alphanumeric() || "_.-~".contains(c) || safe.contains(c) {
@@ -158,25 +158,6 @@ pub(super) fn is_websocket(headers: &HeaderMap) -> bool {
 /// The path without percent-encoding. In the gates only refusals go by it.
 pub(super) fn decoded_path(conn: &Parts) -> String {
     unquote(conn.uri.path(), false)
-}
-
-/// Lets the routes match the path without its percent-encoding, once every gate has passed the request. A path the gates
-/// know by name stays as it was sent and so finds no route: they did not recognise it.
-pub async fn route_decoded_path(mut request: Request) -> Request {
-    let sent = request.uri();
-    if !sent.path().contains('%') {
-        return request;
-    }
-    let path = unquote(sent.path(), false);
-    if path.starts_with("/portal/") || SIGN_IN_PATHS.contains(&path.as_str()) {
-        return request;
-    }
-    let query = sent.query().map(|query| format!("?{query}"));
-    let target = quote(&path, "/:@!$&'()*+,;=") + &query.unwrap_or_default();
-    if let Ok(uri) = target.parse() {
-        *request.uri_mut() = uri;
-    }
-    request
 }
 
 // ---- answers -----------------------------------------------------------------------------------

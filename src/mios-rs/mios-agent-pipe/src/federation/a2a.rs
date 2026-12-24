@@ -812,10 +812,10 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
 
 /// Whether `Value` holds every number of this JSON text as it stands. A whole number beyond 64 bits
 /// becomes the nearest float and `-0` becomes `-0.0`, so different payloads would get one digest.
-fn numbers_kept(text: &str) -> bool {
+fn numbers_kept(text: &[u8]) -> bool {
     static PIECES: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).ok());
-    let Some(pieces) = &*PIECES else {
+    let (Some(pieces), Ok(text)) = (&*PIECES, std::str::from_utf8(text)) else {
         return false;
     };
     pieces
@@ -830,7 +830,7 @@ fn numbers_kept(text: &str) -> bool {
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
     let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
-    let read = text.and_then(|text| Some((serde_json::from_str(&text).ok()?, numbers_kept(&text))));
+    let read = text.and_then(|text| Some((py::loads(&text).ok()?, numbers_kept(text.as_bytes()))));
     let Some((body, exact)): Option<(Value, bool)> = read else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
@@ -1064,7 +1064,7 @@ mod tests {
             (json!(1.8446744073709552e19), "18446744073709551616", false),
             (json!(u64::MAX), "18446744073709551615", true),
             (
-                json!(-9.223372036854775808e18),
+                json!(-9.223372036854776e18),
                 "-9223372036854775809",
                 false,
             ),
@@ -1094,7 +1094,7 @@ mod tests {
                 four().flat_map(u32::to_be_bytes).collect(),
                 marked.clone().into_bytes(),
             ] {
-                assert_eq!(py::json_text(&sent).unwrap(), text, "{sent:x?}");
+                assert_eq!(parse_json(&sent), Some(json!({"é": "😀"})), "{sent:x?}");
             }
         }
         for damaged in [
@@ -1102,7 +1102,7 @@ mod tests {
             b"\xff\xfe\x00\xd8",
             b"\0\0\0{\0\x11\0\0",
         ] {
-            assert!(py::json_text(damaged).is_err(), "{damaged:x?}");
+            assert_eq!(parse_json(damaged), None, "{damaged:x?}");
         }
     }
 

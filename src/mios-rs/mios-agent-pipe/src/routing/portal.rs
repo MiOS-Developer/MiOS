@@ -19,7 +19,7 @@ use axum::{
     http::{
         header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE},
         request::Parts,
-        HeaderMap, StatusCode,
+        StatusCode,
     },
     response::{IntoResponse, Response},
     routing::{get, on, post, MethodFilter},
@@ -632,7 +632,7 @@ async fn asset<B: Into<Body> + Send + 'static>(
 // ---- status ------------------------------------------------------------------------------------
 
 /// `{cpu, host, load, mem_used_pct, mem_total_gb, uptime_s}`, each only when it can be read.
-pub fn host_stats(app: &Arc<App>) -> Value {
+pub fn host_stats() -> Value {
     let read = |path: &str| std::fs::read_to_string(path).ok();
     let mut out = Map::new();
     // SAFETY: sysconf only reads its argument.
@@ -817,7 +817,7 @@ async fn stats(State(app): State<Arc<App>>, request: Parts) -> Response {
                "url": url, "embeddable": embeddable, "embed_url": embed_url})
     }))
     .await;
-    let body = json!({"host": host_stats(app), "services": rows, "ts": py::now() as i64});
+    let body = json!({"host": host_stats(), "services": rows, "ts": py::now() as i64});
     answer(StatusCode::OK, body)
 }
 
@@ -1244,7 +1244,7 @@ async fn terminal_socket_route(
                 }
                 match connect.await {
                     Ok(upstream) => {
-                        portal_proxy::bridge_ws(&app, browser, upstream, true, false).await;
+                        portal_proxy::bridge_ws(browser, upstream, true, false).await;
                     }
                     Err(why) => {
                         crate::warning!(
@@ -1289,17 +1289,20 @@ async fn proxy_root(
 /// /portal/proxy/{port}/{path}, HTTP and websocket.
 async fn proxy(app: Arc<App>, port: String, path: String, request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
+    // No part of a route is empty or has a line break.
+    let found = !port.is_empty() && !path.contains('\n');
     let port = whole_number(&port, "path", "port");
     let services = app.part::<PortalServices>();
     if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
         return match port {
-            Ok(port) if websocket_authed(&app, &parts) => {
-                portal_proxy::proxy_ws(&app, upgrade, &parts, port, &path, &services.0)
+            Ok(port) if found && websocket_authed(&app, &parts) => {
+                portal_proxy::proxy_ws(upgrade, &parts, port, &path, &services.0)
             }
             _ => StatusCode::FORBIDDEN.into_response(),
         };
     }
     match port {
+        _ if !found => answer(StatusCode::NOT_FOUND, json!({"detail": "Not Found"})),
         Err(refused) => *refused,
         Ok(_) if !portal_authed(&app, &parts) => login_needed(),
         Ok(port) => {

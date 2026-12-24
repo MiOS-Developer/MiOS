@@ -27,6 +27,7 @@ use crate::{
         portal::{self, Portal, PortalServices},
         portal_app, portal_glass, portal_home,
         portal_person::{self, PeerGuard},
+        portal_proxy::{quote, unquote},
         refine,
         routing::RoutingDomains,
         swarm, toolsearch,
@@ -45,7 +46,7 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version},
-    middleware::{from_fn, from_fn_with_state, map_request, map_response, Next},
+    middleware::{from_fn, from_fn_with_state, Next},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -75,8 +76,10 @@ use tokio::{
 use tower::{service_fn, ServiceExt};
 use wire::{Io, Stream, Wire};
 
-/// The longest request head.
-const HEAD_BYTES: usize = 16 * 1024;
+/// The longest request head: the cookies of every service on this host come along.
+const HEAD_BYTES: usize = 64 * 1024;
+/// More headers than any client sends. The parser reserves room for all of them.
+const HEADERS: usize = 1024;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -161,9 +164,9 @@ async fn run(app: &Arc<App>, inherited: Vec<OwnedFd>, person: bool) -> Result<()
     );
     let inner = application(app, routes(), |router| gates(app, router));
     let router = if person {
-        portal_person::person_gate(app, inner)
+        portal_person::person_gate(inner)
     } else {
-        auth::tailnet_sign_in(app, auth::local_callers(app, inner))
+        auth::tailnet_sign_in(app, auth::local_callers(inner))
     };
     let mut options = Options::of(app);
     options.guard = person.then(|| portal_person::guard_protocol(app));
@@ -382,7 +385,6 @@ fn documentation() -> Router<Arc<App>> {
 fn gates(app: &Arc<App>, router: Router) -> Router {
     router
         .layer(from_fn_with_state(app.clone(), auth::usage_completeness_mw))
-        .layer(map_request(auth::route_decoded_path))
         .layer(from_fn_with_state(app.clone(), auth::inbound_auth_mw))
         .layer(from_fn_with_state(app.clone(), auth::peercred_auth_mw))
         .layer(from_fn_with_state(app.clone(), host_guard::host_guard_mw))
@@ -418,8 +420,7 @@ fn application(
     // axum writes Allow outside the layers of the router that refuses, so this needs one around it.
     let http = Router::new()
         .fallback_service(http)
-        .layer(map_response(tidy_allow))
-        .layer(map_request(refuse_head));
+        .layer(from_fn(head_rules));
     let http = gates(http);
     Router::new().fallback_service(service_fn(move |request: Request| {
         let router = if is_websocket(request.headers()) {
@@ -486,15 +487,14 @@ async fn http_routes_only(request: Request, next: Next) -> Response {
 
 /// HEAD is no part of GET, except for the documentation and what is passed on to another service. Under a method no route
 /// has, the router refuses it and names every method of the path.
-async fn refuse_head(mut request: Request) -> Request {
+async fn head_rules(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let served = is_proxied(path)
-        || matches!(path, "/openapi.json" | "/redoc")
-        || path.starts_with("/docs");
+    let served =
+        is_proxied(path) || matches!(path, "/openapi.json" | "/redoc") || path.starts_with("/docs");
     if request.method() == Method::HEAD && !served {
         *request.method_mut() = Method::TRACE;
     }
-    request
+    tidy_allow(next.run(request).await, served)
 }
 
 /// Tells the handlers who asks, as the gates found it: a proxy may have named the caller.
@@ -521,8 +521,8 @@ fn method_not_allowed() -> Response {
     response
 }
 
-/// axum writes "GET,HEAD" for every GET route; HEAD is refused on these, so it is not offered.
-async fn tidy_allow(mut response: Response) -> Response {
+/// axum writes "GET,HEAD" for every GET route; where HEAD is refused it is not offered.
+fn tidy_allow(mut response: Response, head: bool) -> Response {
     if response.extensions().get::<OwnRefusal>().is_none() {
         return response;
     }
@@ -534,7 +534,7 @@ async fn tidy_allow(mut response: Response) -> Response {
             methods
                 .split(',')
                 .map(str::trim)
-                .filter(|method| *method != "HEAD")
+                .filter(|method| head || *method != "HEAD")
                 .collect::<Vec<_>>()
                 .join(", ")
         })
@@ -752,8 +752,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(KEEP_ALIVE)
             .max_header_size(HEAD_BYTES)
-            // Past the size, their number is no limit: a header takes four bytes at least.
-            .max_headers(HEAD_BYTES / 4)
+            .max_headers(HEADERS)
             .serve_connection(hyper_util::rt::TokioIo::new(io), service)
             .with_upgrades());
         let mut stopping = false;
@@ -782,6 +781,21 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     let _ = gone.await;
 }
 
+/// The address with its path as routes and gates read it: percent-encoding undone once, so that "%2F" separates and a
+/// byte that is no UTF-8 becomes U+FFFD. A whole URL, which only a proxy is asked for, is a path that nothing serves.
+/// None when nothing changes.
+fn plain_path(uri: &Uri) -> Option<Uri> {
+    if uri.authority().is_some() {
+        return format!("/{uri}").parse().ok();
+    }
+    let path = quote(&unquote(uri.path()), "/:@!$&'()*+,;=");
+    if !uri.path().contains('%') || path == uri.path() {
+        return None;
+    }
+    let query = uri.query().map(|query| format!("?{query}"));
+    format!("{path}{}", query.unwrap_or_default()).parse().ok()
+}
+
 async fn answer(
     serving: &Arc<Serving>,
     mut scope: Scope,
@@ -793,11 +807,11 @@ async fn answer(
         (StatusCode::BAD_REQUEST, close, why).into_response()
     };
     let mut hosts = request.headers().get_all(header::HOST).iter();
-    if hosts.next().is_none() && request.version() == Version::HTTP_11 || hosts.next().is_some() {
-        return refused("Invalid HTTP request received.");
-    }
-    // Only plain characters may stand in a request line.
-    if !request.uri().to_string().is_ascii() {
+    let target = request.uri().path_and_query();
+    if hosts.next().is_none() && request.version() == Version::HTTP_11
+        || hosts.next().is_some()
+        || target.is_some_and(|target| !target.as_str().is_ascii())
+    {
         return refused("Invalid HTTP request received.");
     }
     let websocket = is_websocket(request.headers());
@@ -805,8 +819,8 @@ async fn answer(
         return refused("Failed to open a WebSocket connection.");
     }
     let mut request = request.map(Body::new);
-    if let Some(uri) = plain_uri(request.uri()) {
-        *request.uri_mut() = uri;
+    if let Some(uri) = plain_path(request.uri()) {
+        scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri));
     }
     if websocket {
         scope.scheme = "ws".into();
@@ -834,48 +848,14 @@ async fn answer(
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
-    } else if websocket && response.status() == StatusCode::FORBIDDEN {
-        // A refused websocket ends its connection.
-        let headers = [
-            (header::CONTENT_TYPE, "text/plain"),
-            (header::CONNECTION, "close"),
-        ];
-        return (headers, response).into_response();
+    } else if websocket {
+        let headers = response.headers_mut();
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        headers
+            .entry(header::CONTENT_TYPE)
+            .or_insert(HeaderValue::from_static("text/plain"));
     }
     response
-}
-
-/// The address the gates and routes see where it is not the one sent: an escaped letter, digit or `-._~:@` of the path
-/// is that character, and a whole URL is a path that nothing serves. An escaped `/`, `?`, `#` or `%` stays escaped.
-fn plain_uri(uri: &Uri) -> Option<Uri> {
-    if uri.authority().is_some() {
-        return format!("/{uri}").parse().ok();
-    }
-    let path = uri.path();
-    if !path.contains('%') {
-        return None;
-    }
-    let mut pieces = path.split('%');
-    let mut plain = pieces.next()?.to_owned();
-    for piece in pieces {
-        let escaped = piece
-            .get(..2)
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped.map(char::from) {
-            Some(c) if c.is_ascii_alphanumeric() || "-._~:@".contains(c) => {
-                plain.push(c);
-                plain.push_str(&piece[2..]);
-            }
-            _ => {
-                plain.push('%');
-                plain.push_str(piece);
-            }
-        }
-    }
-    if let Some(query) = uri.query() {
-        plain = format!("{plain}?{query}");
-    }
-    plain.parse().ok()
 }
 
 #[cfg(test)]
@@ -1078,6 +1058,8 @@ mod tests {
         }
         let (_, headers, _) = ask(&router, request("HEAD", "/portal/dock-pins")).await;
         assert_eq!(headers["allow"], "GET, PUT");
+        let (_, headers, _) = ask(&router, request("PUT", "/openapi.json")).await;
+        assert_eq!(headers["allow"], "GET, HEAD");
         let (_, headers, text) = ask(&router, request("GET", "/openapi.json")).await;
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(
@@ -1090,19 +1072,21 @@ mod tests {
     fn the_gates_and_routes_see_a_plain_path() {
         for (sent, seen) in [
             ("/%6cogin?a=%6c", "/login?a=%6c"),
-            ("/v1/%61gents%2F", "/v1/agents%2F"),
-            ("/%2541%3f%%4", "/%2541%3f%%4"),
-            ("/a%2e%2E/%+1/%é", "/a../%+1/%é"),
+            ("/v1/%61gents%2F", "/v1/agents/"),
+            ("/%2541%3f%%4", "/%2541%3F%25%254"),
+            ("/a%2e%2E/%+1/%ff", "/a../%25+1/%EF%BF%BD"),
+            ("/a%2e%2E/%+1/%é", "/a../%25+1/%25%C3%A9"),
+            ("/v1/trace/%ff%fe", "/v1/trace/%EF%BF%BD%EF%BF%BD"),
             (
                 "http://127.0.0.1:1/health?x=1",
                 "/http://127.0.0.1:1/health?x=1",
             ),
         ] {
             let uri: Uri = sent.parse().unwrap();
-            assert_eq!(plain_uri(&uri).unwrap(), seen, "{sent}");
+            assert_eq!(plain_path(&uri).unwrap(), seen, "{sent}");
         }
         for kept in ["/login?a=%6c", "*", "/"] {
-            assert_eq!(plain_uri(&kept.parse().unwrap()), None, "{kept}");
+            assert_eq!(plain_path(&kept.parse().unwrap()), None, "{kept}");
         }
     }
 
@@ -1458,31 +1442,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_encoded_path_finds_its_route_only_past_the_gates() {
+    async fn an_encoded_path_is_the_plain_one_for_gates_and_routes() {
         let app = App::for_test(
             "[security]\napi_require_auth = true\nallowlist_hosts = [\"localhost\"]\n[ports]\nagent_pipe = 1\npgvector = 2",
             &[],
         );
         let gated = application(&app, stub_routes(), |router| gates(&app, router));
-        let open = application(&app, stub_routes(), |router| {
-            router.layer(map_request(auth::route_decoded_path))
-        });
+        let open = application(&app, stub_routes(), |router| router);
         for (path, behind_gates, without) in [
-            ("/v1%2fmodels", 401, 200),
-            ("/%76%31/model%73?a=%41", 401, 200),
+            ("/v1%2fmodels", 200, 200),
+            ("/%76%31/model%73?a=%41", 200, 200),
+            ("/%761%2fnothing", 401, 404),
             ("/healt%68", 200, 200),
             ("/healt%68/", 307, 307),
             ("/healt%2568", 404, 404),
-            // The gates know these by name, so they must be written out.
-            ("/portal/dock-pin%73", 404, 404),
-            ("/sw.j%73", 404, 404),
         ] {
-            assert_eq!(
-                ask(&gated, request("GET", path)).await.0,
-                behind_gates,
-                "{path}"
-            );
-            assert_eq!(ask(&open, request("GET", path)).await.0, without, "{path}");
+            let get = || {
+                let mut request = request("GET", path);
+                if let Some(plain) = plain_path(request.uri()) {
+                    *request.uri_mut() = plain;
+                }
+                request
+            };
+            assert_eq!(ask(&gated, get()).await.0, behind_gates, "{path}");
+            assert_eq!(ask(&open, get()).await.0, without, "{path}");
         }
     }
 
@@ -1523,6 +1506,10 @@ mod tests {
         };
         let size = |body: axum::body::Bytes| async move { body.len().to_string() };
         let router = Router::new()
+            .route(
+                "/at/{*path}",
+                get(|uri: Uri| async move { uri.to_string() }),
+            )
             .route("/who", get(who))
             .route("/size", post(size))
             .route(
@@ -1545,6 +1532,14 @@ mod tests {
         let body = |answer: String| answer.split_once("\r\n\r\n").unwrap().1.to_owned();
 
         let tcp = || TcpStream::connect(running.address);
+        for (path, seen) in [
+            ("/at%2Fa%20%e9/%252e?%2F", "/at/a%20%EF%BF%BD/%252e?%2F"),
+            ("/at/a`b?q=\"c\"<%0a", "/at/a%60b?q=%22c%22%3C%0a"),
+            ("/at/\u{e9}", "Invalid HTTP request received."),
+        ] {
+            let answer = exchange(tcp().await.unwrap(), &ask(path)).await;
+            assert_eq!(body(answer), seen);
+        }
         let seen: Value =
             serde_json::from_str(&body(exchange(tcp().await.unwrap(), &ask("/who")).await))
                 .unwrap();
@@ -1579,13 +1574,21 @@ mod tests {
             .await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
-        for (target, status) in [("http://x/who", "404"), ("x:80", "404"), ("/who?é", "400")] {
+        // A refusal of the request line reaches no handler; a whole address names no route.
+        for (target, status) in [("/who?a=\u{e9}", 400), ("http://x/who", 404)] {
             let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
             assert!(
                 answer.starts_with(&format!("HTTP/1.1 {status} ")),
-                "{target}: {answer}"
+                "{answer}"
             );
         }
+        let many = format!(
+            "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}Cookie: {}\r\n\r\n",
+            "X-Many: 1\r\n".repeat(150),
+            "x".repeat(20_000)
+        );
+        let answer = exchange(tcp().await.unwrap(), &many).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         let many: String = (0..400).map(|i| format!("X-{i}: a\r\n")).collect();
         let many = format!("GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{many}\r\n");
         assert!(exchange(tcp().await.unwrap(), &many)
@@ -1646,10 +1649,7 @@ mod tests {
         let answer = exchange(stream, &text).await;
         assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
-        assert!(
-            answer.contains("content-type: text/plain\r\n"),
-            "{answer}"
-        );
+        assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
         running.stop().await;
     }
 
@@ -1832,6 +1832,110 @@ mod tests {
         assert!(bytes.ends_with(&[0x88, 2, 0x03, 0xf3]), "{bytes:?}");
         assert!(began.elapsed() >= 4 * every);
         running.stop().await;
+    }
+
+    /// Asks the model "worker", then "writer" for the answer; the worker replies once it may.
+    #[tokio::test]
+    async fn a_swarm_ends_with_its_client_only_when_told_to() {
+        use crate::routing::{
+            agentreg::AgentRegistry,
+            swarm::{respond_agent_dag, SwarmTurn},
+        };
+        struct Ended(Arc<AtomicBool>);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        for (cancel, asks) in [("0", &["worker", "writer"][..]), ("1", &["worker"][..])] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let go = Arc::new(tokio::sync::Semaphore::new(0));
+            let model = {
+                let (asked, go) = (asked.clone(), go.clone());
+                move |axum::Json(body): axum::Json<Value>| async move {
+                    let name = body["model"].as_str().unwrap().to_owned();
+                    asked.lock().unwrap().push(name.clone());
+                    if name == "worker" {
+                        go.acquire().await.unwrap().forget();
+                    }
+                    axum::Json(json!({"choices": [{"index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "It is 40 m long."}}]}))
+                }
+            };
+            let models = Router::new().route("/v1/chat/completions", post(model));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, models).await });
+
+            let app = App::for_test(
+                "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
+                 open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
+                 [run_template]\nenable = false\n",
+                &[
+                    ("MIOS_POLISH_ENDPOINT", &url),
+                    ("MIOS_POLISH_MODEL", "writer"),
+                    ("MIOS_POLISH_ENABLE", "true"),
+                    ("MIOS_VERITY_ENABLE", "0"),
+                    ("MIOS_SKILLS_EPISODIC_ENABLED", "false"),
+                    ("MIOS_REQUEST_CANCEL_ENABLE", cancel),
+                ],
+            );
+            let helper = json!({"endpoint": url, "model": "worker", "lane": "gpu"});
+            app.part::<AgentRegistry>().insert("helper", helper);
+            let paths = Options::of(&app).ends_with_client;
+            let ended = Arc::new(AtomicBool::new(false));
+            let turn = {
+                let ended = ended.clone();
+                move || async move {
+                    let _ended = Ended(ended);
+                    let dag = json!({"summary": "s", "nodes": [
+                        {"id": "t1", "agent": "helper", "prompt": "Measure it", "title": "length"}]});
+                    let turn = SwarmTurn {
+                        streaming: false,
+                        chat_id: "c".into(),
+                        model: "m".into(),
+                        session_id: None,
+                        last_user_text: "How long?".into(),
+                        persona_system: String::new(),
+                        chat_template_kwargs: None,
+                    };
+                    respond_agent_dag(&app, dag, Some(json!({"web": false})), turn).await
+                }
+            };
+            let router = Router::new().route("/v1/chat/completions", post(turn));
+            let running = Running::new(router, |options| options.ends_with_client = paths).await;
+            let until = |done: Box<dyn Fn() -> bool>| async move {
+                timeout(Duration::from_secs(10), async {
+                    while !done() {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+            };
+
+            let mut client = TcpStream::connect(running.address).await.unwrap();
+            let sent =
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n";
+            client.write_all(sent).await.unwrap();
+            let begun = asked.clone();
+            until(Box::new(move || !begun.lock().unwrap().is_empty()))
+                .await
+                .unwrap();
+            drop(client);
+            if cancel == "1" {
+                let ended = ended.clone();
+                until(Box::new(move || ended.load(Ordering::SeqCst)))
+                    .await
+                    .unwrap();
+            } else {
+                sleep(Duration::from_millis(300)).await;
+                assert!(!ended.load(Ordering::SeqCst));
+            }
+            go.add_permits(1);
+            // Waits for every turn that is still at work.
+            running.stop().await;
+            assert_eq!(*asked.lock().unwrap(), asks, "cancel {cancel}");
+        }
     }
 
     #[test]
