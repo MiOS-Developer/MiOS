@@ -5,10 +5,19 @@ use crate::support::*;
 mod login;
 mod settings_rows;
 mod storage;
-mod upkeep;
 mod tools;
+mod upkeep;
 
 #[test]
 fn database_and_storage() {
-    table(&[login::CASES, settings_rows::CASES, storage::CASES, upkeep::CASES, tools::CASES].concat());
+    table(
+        &[
+            login::CASES,
+            settings_rows::CASES,
+            storage::CASES,
+            upkeep::CASES,
+            tools::CASES,
+        ]
+        .concat(),
+    );
 }
