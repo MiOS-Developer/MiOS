@@ -1685,7 +1685,10 @@ mod tests {
 
     fn a_checkout_that_could_lose_work_is_not_touched() {
         let repo = repo();
-        let kept = |status| assert_eq!(repo.sync(&repo.old), (status, repo.old.clone()));
+        let kept = |status| {
+            assert_eq!(repo.sync(&repo.old), (status, repo.old.clone()));
+            assert_eq!(at(&repo.worker, "rev-parse HEAD"), repo.old, "{status}");
+        };
         repo.write("é b", "mine");
         kept("untracked-conflict");
         assert_eq!(repo.read("é b"), "mine");
@@ -1726,7 +1729,10 @@ mod tests {
         let published = at(&repo.main, "rev-parse HEAD");
         at(&repo.main, "revert --no-edit HEAD");
         at(&repo.main, "update-ref refs/remotes/origin/main HEAD");
-        let kept = || assert_eq!(repo.sync(&repo.old), ("unpublished", repo.old.clone()));
+        let kept = || {
+            assert_eq!(repo.sync(&repo.old), ("unpublished", repo.old.clone()));
+            assert_eq!(at(&repo.worker, "rev-parse HEAD"), repo.old);
+        };
         kept();
         at(
             &repo.main,

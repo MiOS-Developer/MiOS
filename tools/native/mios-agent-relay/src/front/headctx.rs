@@ -797,6 +797,10 @@ mod tests {
             (startup_message_id(&launch, "g", true), hashed),
             (generation_head_id("h", "A-1!b23456789"), "h-a1b23456"),
             (generation_head_id("h", "--"), "h"),
+            (
+                generation_head_id("head-mios-4ae60", "abcdef0123456789"),
+                "head-mios-4ae60-abcdef01",
+            ),
             (generation_head_id("h", "9876543210fedcba"), "h-98765432"),
         ] {
             assert_eq!(got, want);
