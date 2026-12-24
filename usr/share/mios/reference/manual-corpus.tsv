@@ -3697,6 +3697,7 @@ etc/xdg/hypr/hypridle.conf			1	15	5ec3aeba2d30	STAY	local-scoped		0				0
 etc/xdg/hypr/hypridle.conf			4	59	be83c5ca164e	STAY	ai-header		0				0
 etc/xdg/hypr/hyprlock.conf			2	35	93ffa8beec37	STAY	ai-header		0				0
 etc/xdg/xdg-desktop-portal/portals.conf			2	40	161462f29515	STAY	ai-header		0				0
+etc/xdg/xdg-desktop-portal/portals.conf			21	166	1bfea030154c	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/xdg-desktop-portal.md	mios-src:1bfea030154c	166	0
 etc/xdg/xdg-desktop-portal/portals.conf	4	20	17	115	b57058e53661	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/xdg-desktop-portal.md	mios-src:b57058e53661	115	1
 image-versions.yml	11	17	7	49	5f8fdaba2d57	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/root.md	mios-src:5f8fdaba2d57	49	1
 install-mios-agents.sh			3	26	167eacff6280	STAY	ai-header		0				0
@@ -22287,6 +22288,10 @@ tests/test-xbox-r3-regression.py			6	100	ed8a1daf32ad	MIGRATE	narrative-history	
 tests/test-xbox-r3-regression.py			1	8	f1c2b9270aab	STAY	local-scoped		0				0
 tests/test-xbox-r3-regression.py			3	7	fd9893aa9db8	DROP	banner		0				0
 tests/test-xbox-r3-regression.py			1	11	ffcee6030ad0	STAY	local-scoped		0				0
+tests/test-xdg-filechooser-routing.py			1	9	3a6c1cf037ee	STAY	local-scoped		0				0
+tests/test-xdg-filechooser-routing.py			2	18	5787699e302e	STAY	local-scoped		0				0
+tests/test-xdg-filechooser-routing.py			3	42	93109f909391	STAY	ai-header		0				0
+tests/test-xdg-filechooser-routing.py			2	23	b1b2ec3b082f	STAY	local-scoped		0				0
 tests/test-xdp-fastpath.py			1	9	566b9b1277bb	STAY	local-scoped		0				0
 tests/test-xdp-fastpath.py			3	20	e9a27708ac05	STAY	ai-header		0				0
 tests/test-zen-layout-projection.py			1	2	0164f06c0d6c	STAY	inline-scoped		0				0
