@@ -16559,6 +16559,7 @@ direct_scanout = 1
 kb_layout = "us"
 follow_mouse = 1
 follow_mouse_dwell_ms = 250 # stationary pointer before focus; zero restores immediate hover
+follow_mouse_dwell_deadband_px = 2.0 # logical pixels around a fixed anchor, not accumulated motion
 sensitivity = 0
 [desktop.hyprland.config.input.touchpad]
 natural_scroll = true
