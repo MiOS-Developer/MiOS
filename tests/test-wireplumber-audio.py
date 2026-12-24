@@ -34,5 +34,12 @@ class TestWirePlumberManager(unittest.TestCase):
         self.assertIn("Virtual-Agent-Speaker", conf)
         self.assertIn("audio.rate = 48000", conf)
 
+    def test_render_dualsense_capture_config(self):
+        conf = self.mgr.render_dualsense_capture_config()
+        self.assertIn('"node.exclusive" = false', conf)
+        self.assertIn('"api.alsa.use-ucm" = true', conf)
+        self.assertIn("hsp_hs", conf)
+        self.assertTrue(self.mgr.dualsense_conf_path.startswith("/etc/wireplumber/"))
+
 if __name__ == "__main__":
     unittest.main()

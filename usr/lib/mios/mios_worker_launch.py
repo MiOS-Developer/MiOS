@@ -720,9 +720,16 @@ def _ledger(api, directory=None):
 def _ambient(api):
     pane = os.environ.get("TMUX_PANE", "")
     ambient = os.environ.get("TMUX", "").rsplit(",", 2)
-    if len(ambient) != 3 or not PANE.fullmatch(pane):
-        raise Blocked("visible_workspace_required")
-    ui = api["_human_tmux_context"](ambient[0], pane)
+    if not os.environ.get("TMUX") and not pane:
+        recover = api.get("_native_ancestry_head_context")
+        ui = recover() if callable(recover) else None
+        if not ui:
+            raise Blocked("visible_workspace_required")
+        pane = ui["pane"]
+    else:
+        if len(ambient) != 3 or not PANE.fullmatch(pane):
+            raise Blocked("visible_workspace_required")
+        ui = api["_human_tmux_context"](ambient[0], pane)
     if not ui or ui["pane"] != pane:
         raise Blocked("visible_workspace_required")
     pid = _tmux(ui, "display-message", "-p", "-t", pane, "#{pane_pid}")
