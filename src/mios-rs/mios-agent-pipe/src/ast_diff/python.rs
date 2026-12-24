@@ -808,7 +808,8 @@ impl Parser {
         let near = ["line continuation", "indentation"];
         let broken = broken
             .filter(|(why, _)| reached == T::Broken || !near.iter().any(|text| why.contains(text)));
-        let open = unclosed.filter(|(_, at)| reached == T::Broken || self.line(last) > *at);
+        let open =
+            unclosed.filter(|(_, at)| reached == T::Broken || self.line(self.furthest.get()) > *at);
         match broken.or(open) {
             Some((why, line)) => Fault::Syntax(why, line),
             None => Fault::Syntax(why, line),
@@ -1487,10 +1488,11 @@ impl Parser {
         }
         let mut kids = vec![first];
         while self.eat("=") {
-            if let Some(target) = kids.last_mut() {
-                self.set_context(target, "Store")?;
-            }
-            kids.push(self.value()?);
+            // Python reads the value before it refuses the target, and may find a bracket left open there.
+            let target = kids.last_mut().map(|t| self.set_context(t, "Store"));
+            let value = self.value();
+            target.transpose()?;
+            kids.push(value?);
         }
         node(if kids.len() > 1 { "Assign" } else { "Expr" }, kids)
     }
@@ -2415,6 +2417,8 @@ mod tests {
             ("a, b: int", "(c, d): int"),
             ("f(a b)", "[1 2, 3]"),
             ("if x\n  y", "while z\n"),
+            ("a = [", "a*b = ["),
+            ("def f(\n a: b,", "x f(\n a: b,"),
         ] {
             assert_eq!(fault(one), fault(other), "{one} / {other}");
         }
@@ -2429,6 +2433,7 @@ mod tests {
             ("'''a", "'''a\n\n"),
             ("if a = 1: b", "if a.b = 1: b"),
             ("0x", "0b"),
+            ("a*b = [1]", "a = ["),
             ("\u{20ac}", "\u{a3}"),
         ] {
             assert_ne!(fault(one), fault(other), "{one} / {other}");

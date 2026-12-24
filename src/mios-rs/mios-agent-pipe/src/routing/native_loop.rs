@@ -74,7 +74,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 /// The `[dispatch]` limits of lanes that think along; the mesh council keeps the same ones.
 pub struct CouncilLimits {
@@ -801,7 +801,7 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
         || turn
             .explicit_route
             .unwrap_or(!turn.target_agents.is_empty());
-    let (answered, when_answered) = oneshot::channel();
+    let (main, main_ended) = watch::channel(None);
     let reviews = ctx::spawn_owned(council::reviews(
         app.clone(),
         council::Question {
@@ -817,7 +817,7 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
             caller_template: turn.chat_template_kwargs.clone(),
             on_event: live.map(|live| live.send.clone()),
         },
-        when_answered,
+        main_ended,
     ));
     let mut spoken = false;
     let mut said = match live {
@@ -837,14 +837,17 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
         }
         _ => ask(messages.clone(), turn.tool_choice.clone()).await?,
     };
-    let _ = answered.send(());
-    // A failed lane has no use for the notes, and waiting for them would only delay the next one.
-    let mut notes = if said.failed {
-        drop(reviews);
-        Vec::new()
+    let ended = if said.failed {
+        council::Main::Failed
     } else {
-        reviews.await.unwrap_or_default()
+        council::Main::Answered
     };
+    let _ = main.send(Some(ended));
+    let mut notes = reviews.await.unwrap_or_default();
+    if said.failed {
+        // The next lane starts without them.
+        notes.clear();
+    }
     // Nobody asked for a council: the answer stays, and only what it lacks is added below.
     let others: Vec<String> = if explicit {
         Vec::new()
