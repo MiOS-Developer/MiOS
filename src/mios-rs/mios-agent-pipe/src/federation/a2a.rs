@@ -810,27 +810,34 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     reply.await.map(Json).into_response()
 }
 
-/// Whether `Value` holds every number of this JSON text as it stands. A whole number beyond 64 bits
-/// becomes the nearest float and `-0` becomes `-0.0`, so different payloads would get one digest.
-fn numbers_kept(text: &[u8]) -> bool {
+/// Whether `Value` holds everything in this JSON text as it stands. A whole number beyond 64 bits becomes the nearest
+/// float, `-0` becomes `-0.0`, NaN and infinities become null and a lone surrogate U+FFFD, so different payloads would
+/// get one digest.
+fn kept_exact(text: &str) -> bool {
     static PIECES: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).ok());
-    let (Some(pieces), Ok(text)) = (&*PIECES, std::str::from_utf8(text)) else {
+        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|[NI]"#).ok());
+    let Some(pieces) = &*PIECES else {
         return false;
     };
     pieces
         .find_iter(text)
         .map(|piece| piece.as_str())
-        .all(|piece| {
-            piece.contains(['"', '.', 'e', 'E'])
-                || piece != "-0" && (piece.parse::<i64>().is_ok() || piece.parse::<u64>().is_ok())
+        .all(|piece| match piece {
+            "N" | "I" | "-0" => false,
+            piece if piece.starts_with('"') => {
+                !piece.contains("\\u") || serde_json::from_str::<String>(piece).is_ok()
+            }
+            piece if piece.contains(['.', 'e', 'E']) => {
+                piece.parse::<f64>().is_ok_and(f64::is_finite)
+            }
+            piece => piece.parse::<i64>().is_ok() || piece.parse::<u64>().is_ok(),
         })
 }
 
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
     let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
-    let read = text.and_then(|text| Some((py::loads(&text).ok()?, numbers_kept(text.as_bytes()))));
+    let read = text.and_then(|text| Some((py::loads(&text).ok()?, kept_exact(&text))));
     let Some((body, exact)): Option<(Value, bool)> = read else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
@@ -841,7 +848,7 @@ async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let (table, fields) = (py::str_or_empty(&body["table"]), &body["fields"]);
     let payload = (!table.is_empty() && fields.is_object()).then_some((table.as_str(), fields));
     let (ok, reason) = match principal::passport_verify(&app, envelope, payload) {
-        (true, _) if !exact => (false, "verify_error:a whole number is out of range".into()),
+        (true, _) if !exact => (false, "verify_error:a value cannot be read exactly".into()),
         verdict => verdict,
     };
     Json(json!({
@@ -1056,7 +1063,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_signature_covers_the_numbers_as_they_were_sent() {
+    async fn a_signature_covers_the_values_as_they_were_sent() {
         let (_dir, app) = principal::tests::keyed_app();
         for (signed, sent, ok) in [
             (json!(1.8446744073709552e19), "1.8446744073709552e19", true),
@@ -1067,6 +1074,12 @@ mod tests {
             (json!(-0.0), "-0.0", true),
             (json!(-0.0), "-0", false),
             (json!("\"-0"), r#""\"-0""#, true),
+            (json!(null), "NaN", false),
+            (json!(null), "-Infinity", false),
+            (json!(null), "1e400", false),
+            (json!("\u{fffd}"), r#""\ud800""#, false),
+            (json!("\u{fffd}"), r#""\ufffd""#, true),
+            (json!("NaN \u{1f600}"), r#""NaN \ud83d\ude00""#, true),
         ] {
             let envelope = principal::passport_sign(&app, "t", &json!({"a": signed})).unwrap();
             let body = format!(r#"{{"envelope":{envelope},"table":"t","fields":{{"a":{sent}}}}}"#);
