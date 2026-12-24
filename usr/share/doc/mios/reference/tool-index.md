@@ -57,6 +57,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-bench` | MiOS agentic-capability benchmark harness CLI. `score` (OFFLINE, pure): reads a trial-results JSON, prints the CLASSic rollup + pass@k / pass^k (tau-bench) via the tested mios_bench core. `run`... |
 | `usr/libexec/mios/mios-blade` | The `mios blade` verb -- the day-2 face of the blade archetype (WS-BLADE). Writes the HOST tier (/etc/mios/role.conf) and re-runs role-apply, which detects the change and activates the new role... |
 | `usr/libexec/mios/mios-blade-enroll` | Declarative SSOT blade pre-enrollment registry and TPM EK fingerprint parser (task_473, task_2706). |
+| `usr/libexec/mios/mios-bluetooth` | Bluetooth radio status and enable/disable for MiOS Hyprland. Uses the kernel rfkill device when it exists; a host without a radio is reported unsupported and is never treated as having Bluetooth.... |
 | `usr/libexec/mios/mios-boot-chain-verify` | Measures each boot trust boundary on the running host (Secure Boot, UKI, composefs mode, commit signature, fs-verity digest); --enforce fails on a required boundary that does not hold (task_3245). |
 | `usr/libexec/mios/mios-boot-checks` | The start-up health checks, run by greenboot-healthcheck.service. greenboot reboots on a failed required check so the boot loader can fall back to the previous image, so it runs only when there is... |
 | `usr/libexec/mios/mios-bound-images-firstboot` | First-boot bound-image provisioner. Resolve the layered fleet and pull only missing images; publish completion only when every configured image is available. Incomplete runs leave the next boot or... |
@@ -333,7 +334,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 303 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 304 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
