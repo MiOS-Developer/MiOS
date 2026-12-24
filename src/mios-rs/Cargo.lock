@@ -2333,6 +2333,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "fancy-regex 0.14.0",
+ "flate2",
  "futures-util",
  "hmac 0.12.1",
  "hyper",
