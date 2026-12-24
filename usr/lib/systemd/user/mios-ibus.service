@@ -1,19 +1,23 @@
 [Unit]
-Description=MiOS input methods (upstream generic IBus session)
+Description=MiOS input methods (IBus for Hyprland)
 Documentation=man:ibus-daemon(1)
 PartOf=mios-desktop.target
 After=graphical-session.target dbus.socket
 Requisite=graphical-session.target
 ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland
 ConditionFileIsExecutable=/usr/bin/ibus-daemon
-ConditionPathExists=/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service
 
 [Service]
-Type=oneshot
+Type=exec
+Slice=session.slice
 ExecCondition=/usr/bin/bash -c 'state=$$(/usr/bin/systemctl --user show -p ActiveState --value gnome-session-initialized.target) || exit 1; [[ $$state == inactive || $$state == failed ]]'
-ExecStart=/usr/bin/systemctl --user --job-mode=fail start org.freedesktop.IBus.session.generic.service
-RemainAfterExit=yes
+ExecCondition=/usr/bin/bash -c 'owner=$$(/usr/bin/gdbus call --session --timeout 3 --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus) || exit 1; [[ $$owner == "(false,)" ]]'
+ExecStart=/usr/bin/ibus-daemon --panel disable --xim
+ExecStartPost=/usr/bin/gdbus wait --session --timeout 10 org.freedesktop.IBus
+ExecStartPost=/usr/bin/bash -c 'owner=$$(/usr/bin/gdbus call --session --timeout 3 --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID org.freedesktop.IBus) || exit 1; [[ $$owner == "(uint32 $$MAINPID,)" ]]'
+Restart=on-abnormal
 TimeoutStartSec=20
+TimeoutStopSec=5
 
 [Install]
 WantedBy=mios-desktop.target
