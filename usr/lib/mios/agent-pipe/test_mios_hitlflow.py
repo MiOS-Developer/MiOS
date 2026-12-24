@@ -3,7 +3,9 @@
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 
 import asyncio
+import contextvars
 import json
+from datetime import datetime, timezone, timedelta
 
 import mios_secset
 import mios_hitlflow as M
@@ -92,6 +94,34 @@ class _FakeClient:
 class _FakeHttpx:
     AsyncClient = _FakeClient
 
+def test_an_approval_releases_exactly_that_action():
+    store = []
+
+    async def _read(_sql, *, pg_sql, pg_params):
+        assert "\x00" not in str(pg_params["ah"]), "PostgreSQL refuses a NUL"
+        return [{"result": [r for r in store if r["status"] == "approved"
+                            and r["action_hash"] == pg_params["ah"]
+                            and r["session_id"] == pg_params["sid"]]}]
+
+    var = contextvars.ContextVar("approved", default="")
+    M.configure(hitl_enable=True, hitl_mode="gate", hitl_scope={"rm"}, db_read=_read, pg_primary=True,
+                pg_mirror=lambda _table, row: store.append(row), db_create=lambda *a, **k: "",
+                emit_session_event=lambda *a: None, hitl_approved_var=var)
+
+    def blocked(args, session="s1"):
+        return asyncio.run(M._hitl_gate("rm", args, session)) is not None
+
+    assert blocked({"path": "/x"}) and "\x00" not in store[0]["action_hash"]
+    assert blocked({"path": "/x"}), "still waiting"
+    store[0]["status"] = "approved"
+    assert not blocked({"path": "/x"}), "the approved action must run"
+    assert blocked({"path": "/y"}) and blocked({"path": "/x"}, "s2"), "nothing else may"
+    store.clear()
+    var.set(M._pending_hash("rm", {"path": "/x"}))
+    assert not blocked({"path": "/x"}) and blocked({"path": "/y"}), "an in-chat yes releases only its action"
+    var.set("")
+    print("ok: an approval releases exactly that action")
+
 def test_classify_approval_reply():
     orig_httpx = M.httpx
     M.httpx = _FakeHttpx
@@ -167,10 +197,43 @@ def test_hitl_approve_logic():
     assert body.get("success") is False and "pg down" in body.get("error", ""), body
     print("ok: hitl_approve_logic approve/deny/invalid-id/db-error")
 
+def test_hitl_pending_postgres_timestamp_preserves_exact_action():
+    ts = datetime(2026, 12, 23, 21, 0, 12, 345678,
+                  tzinfo=timezone(timedelta(hours=-5)))
+    args = {"target": "fixture", "nested": {"name": "test", "count": 1, "values": [True, None]}}
+    digest = M._pending_hash("fixture_action", args)
+    row = {"id": 42, "tool": "fixture_action", "args": args,
+           "action_hash": digest, "status": "pending", "ts": ts}
+    legacy = {**row, "id": 43, "ts": "2026-12-24T02:00:12Z"}
+    no_time = {**row, "id": 44, "ts": None}
+
+    def not_a_read(*_a, **_k):
+        raise AssertionError("a pending-list read must never sign or update an approval")
+
+    M.configure(hitl_enable=True, hitl_mode="gate", hitl_scope={"fixture_action"},
+                db_read=_aret([{"result": [row, legacy, no_time]}]),
+                passport_sign=not_a_read, db_update=not_a_read)
+    resp = asyncio.run(M.hitl_pending())
+    assert resp.status_code == 200
+    body = _json_body(resp)
+    assert body["enabled"] is True and body["mode"] == "gate"
+    assert body["scope"] == ["fixture_action"] and body["count"] == 3
+    assert body["pending"] == [{**row, "ts": ts.isoformat()}, legacy, no_time]
+    assert row["ts"] is ts, "do not mutate the DB row"
+    assert body["pending"][0]["args"] == args
+    assert body["pending"][0]["action_hash"] == digest
+
+    M.configure(db_read=_aret([{"result": []}]))
+    empty = _json_body(asyncio.run(M.hitl_pending()))
+    assert empty["pending"] == [] and empty["count"] == 0
+    print("ok: pending GET timestamp serialization preserves exact action and read-only semantics")
+
 if __name__ == "__main__":
     test_action_hash()
     test_pending_hash()
     test_hitl_gate_namekeyed()
+    test_an_approval_releases_exactly_that_action()
     test_classify_approval_reply()
     test_hitl_approve_logic()
+    test_hitl_pending_postgres_timestamp_preserves_exact_action()
     print("\nALL mios_hitlflow TESTS PASSED")

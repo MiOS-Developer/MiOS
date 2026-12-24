@@ -7,7 +7,6 @@ Wants=network-online.target mios-k3s-cluster-config.service
 # The container uses the same data folder and port. Without After=, systemd starts this
 # while the container is still stopping.
 After=network-online.target mios-k3s.service mios-k3s-cluster-config.service
-Conflicts=mios-k3s.service
 # [k3s.cluster].role = "agent" runs k3s-agent.service instead.
 ConditionMemory=>=8G
 ConditionPathExists=!/etc/rancher/k3s/mios-agent-role
@@ -30,6 +29,15 @@ TasksMax=infinity
 TimeoutStartSec=0
 Restart=always
 RestartSec=5s
+# An etcd voter must win CPU and disk against the desktop and installs: a 2.9 s fdatasync
+# stall on a swapping PS5 leader (Dec 22) nearly cost the cluster its leader.
+CPUWeight=1000
+IOWeight=1000
+# One k3s per host: skip while the container copy (mios-k3s.service) is up or starting.
+# Not Conflicts=: a mios-system pod restart (podman auto-update) queues mios-k3s.service,
+# and Conflicts= stops this unit in that transaction even when mios-k3s is then skipped
+# by a condition (Dec 21: the PS5 voter stopped that way and the cluster lost quorum).
+ExecCondition=/bin/sh -c 'case "$$(systemctl show -P ActiveState mios-k3s.service)" in inactive|failed) exit 0;; *) exit 1;; esac'
 ExecStartPre=-/sbin/modprobe br_netfilter
 ExecStartPre=-/sbin/modprobe overlay
 ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config

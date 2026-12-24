@@ -8,8 +8,13 @@ Item {
     property QtObject theme: Theme {}
     property bool loginOnly: false
     activeFocusOnTab: loginOnly
-    property int cursorRow: 2
-    property int cursorCol: 1
+    // The highlight starts on the first letter (q) every time the keyboard opens: a highlight left on Enter made the
+    // first Cross press submit the field (PS5, Dec 22).
+    readonly property int homeRow: 2
+    property int cursorRow: homeRow
+    property int cursorCol: 0
+    // A controller drives the highlight without keyboard focus (the text field keeps it): navigate()/activateFocused().
+    property bool navActive: false
     signal character(string value, string xkbKey)
     signal special(string xkbKey, string fallbackChar)
     signal backspace()
@@ -44,20 +49,25 @@ Item {
     readonly property var focusedButton: {
         void(symbolsActive)
         void(compact)
-        if (!activeFocus) return null
+        if (!activeFocus && !navActive) return null
         const btns = rowButtons(cursorRow)
         if (btns.length === 0) return null
         const c = Math.max(0, Math.min(cursorCol, btns.length - 1))
         return btns[c]
     }
+    function home() {
+        cursorRow = homeRow
+        cursorCol = 0
+    }
     function enterFocus(fromBottom) {
         const rows = visibleRows()
         if (rows.length === 0) return
-        cursorRow = fromBottom ? rows.length - 1 : Math.min(2, rows.length - 1)
+        cursorRow = fromBottom ? rows.length - 1 : Math.min(homeRow, rows.length - 1)
         const btns = rows[cursorRow]
         cursorCol = Math.max(0, Math.min(cursorCol, btns.length - 1))
         keyboardRoot.forceActiveFocus()
     }
+    onNavActiveChanged: if (navActive) home()
     function moveHorizontal(delta) {
         const btns = rowButtons(cursorRow)
         if (btns.length === 0) return
@@ -84,6 +94,21 @@ Item {
         }
         cursorRow = nextRowIdx
         cursorCol = bestIdx
+    }
+
+    // Controller navigation without focus: the edges hold (nothing leaves the keyboard), Left/Right wrap in a row.
+    function navigate(dir) {
+        const rows = visibleRows()
+        if (rows.length === 0) return
+        if (cursorRow >= rows.length) cursorRow = rows.length - 1
+        if (dir === "left") moveHorizontal(-1)
+        else if (dir === "right") moveHorizontal(1)
+        else if (dir === "up" && cursorRow > 0) moveVertical(-1)
+        else if (dir === "down" && cursorRow < rows.length - 1) moveVertical(1)
+    }
+    function activateFocused() {
+        const b = focusedButton
+        if (b) b.clicked()
     }
 
     Keys.onPressed: event => {
@@ -122,6 +147,9 @@ Item {
     property bool symbolsActive: false
 
     readonly property bool isUpper: shiftActive || capsActive
+    // Shifted labels on the number row and punctuation keys. The symbol layer shows them unshifted, so a key never
+    // repeats a symbol that layer already shows.
+    readonly property bool shiftLabels: shiftActive && !symbolsActive
     // Keep ten letters across a phone. The wide layout also includes Tab,
     // brackets, punctuation and both sets of modifiers.
     readonly property bool compact: width < 15 * theme.appIcon + 14 * Glass.inset
@@ -146,7 +174,8 @@ Item {
         readonly property real availHeight: keyboardRoot.height - 2 * Glass.inset
         readonly property real rowHeight: Math.max(1, (availHeight - 5 * spacing) / 6)
 
-        // Row 0: Phosh-styled terminal/navigation header bar
+        // Row 0: terminal/navigation header. Every key appears once on a layout (Kabu, Dec 22: repeated Alt, Super, Ctrl,
+        // Tab, Shift, Backspace, - and / took critical space): the modifiers live only here.
         Row {
             width: parent.width
             height: layoutCol.rowHeight
@@ -157,9 +186,6 @@ Item {
             KeyButton { visible: !keyboardRoot.loginOnly; text: "Ctrl"; key: "Control_L"; flex: 1.4; isModifier: true; active: keyboardRoot.ctrlActive; onClicked: keyboardRoot.ctrlActive = !keyboardRoot.ctrlActive }
             KeyButton { visible: !keyboardRoot.loginOnly; text: "Alt"; key: "Alt_L"; flex: 1.14; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
             KeyButton { visible: !keyboardRoot.loginOnly; text: "Super"; key: "Super_L"; flex: 1.65; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
-            KeyButton { text: "|"; key: "bar"; visible: !keyboardRoot.compact; flex: 0.8; onClicked: keyboardRoot.character("|", "bar") }
-            KeyButton { text: "/"; key: "slash"; visible: !keyboardRoot.compact; flex: 0.8; onClicked: keyboardRoot.character("/", "slash") }
-            KeyButton { text: "-"; key: "minus"; visible: !keyboardRoot.compact; flex: 0.8; onClicked: keyboardRoot.character("-", "minus") }
             KeyButton { text: "←"; key: "Left"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Left", "") }
             KeyButton { text: "↑"; key: "Up"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Up", "") }
             KeyButton { text: "↓"; key: "Down"; flex: 0.9; isModifier: true; onClicked: keyboardRoot.special("Down", "") }
@@ -173,19 +199,7 @@ Item {
             spacing: keyboardRoot.gap
 
             Repeater {
-                model: keyboardRoot.symbolsActive ? [
-                    {t: "[", s: "{", k: "bracketleft"},
-                    {t: "]", s: "}", k: "bracketright"},
-                    {t: "{", s: "[", k: "braceleft"},
-                    {t: "}", s: "]", k: "braceright"},
-                    {t: "#", s: "#", k: "numbersign"},
-                    {t: "%", s: "%", k: "percent"},
-                    {t: "^", s: "^", k: "asciicircum"},
-                    {t: "*", s: "*", k: "asterisk"},
-                    {t: "+", s: "+", k: "plus"},
-                    {t: "=", s: "=", k: "equal"},
-                    {t: "\\", s: "|", k: "backslash"}
-                ] : [
+                model: [
                     {t: "`", s: "~", k: "grave"},
                     {t: "1", s: "!", k: "1"},
                     {t: "2", s: "@", k: "2"},
@@ -201,8 +215,8 @@ Item {
                     {t: "=", s: "+", k: "equal"}
                 ]
                 delegate: KeyButton {
-                    visible: !keyboardRoot.compact || keyboardRoot.symbolsActive || /^[0-9]$/.test(modelData.t)
-                    text: keyboardRoot.shiftActive ? modelData.s : modelData.t
+                    visible: !keyboardRoot.compact || /^[0-9]$/.test(modelData.t)
+                    text: keyboardRoot.shiftLabels ? modelData.s : modelData.t
                     key: modelData.k
                     flex: 1.0
                     onClicked: keyboardRoot.character(text, modelData.k)
@@ -223,11 +237,9 @@ Item {
             height: layoutCol.rowHeight
             spacing: keyboardRoot.gap
 
-            KeyButton { visible: !keyboardRoot.compact; text: "⇥"; key: "Tab"; flex: 1.2; isModifier: true; onClicked: keyboardRoot.special("Tab", "\t") }
-
             Repeater {
                 model: keyboardRoot.symbolsActive
-                    ? ["~", "`", "@", "$", "_", "&", "-", "+", "(", ")"]
+                    ? ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"]
                     : ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
                 delegate: KeyButton {
                     text: keyboardRoot.symbolsActive ? modelData : (keyboardRoot.isUpper ? modelData.toUpperCase() : modelData)
@@ -239,17 +251,24 @@ Item {
 
             KeyButton {
                 visible: !keyboardRoot.compact
-                text: keyboardRoot.symbolsActive ? "<" : (keyboardRoot.shiftActive ? "{" : "[")
+                text: keyboardRoot.shiftLabels ? "{" : "["
                 key: "bracketleft"
                 flex: 1.0
                 onClicked: keyboardRoot.character(text, "bracketleft")
             }
             KeyButton {
                 visible: !keyboardRoot.compact
-                text: keyboardRoot.symbolsActive ? ">" : (keyboardRoot.shiftActive ? "}" : "]")
+                text: keyboardRoot.shiftLabels ? "}" : "]"
                 key: "bracketright"
                 flex: 1.0
                 onClicked: keyboardRoot.character(text, "bracketright")
+            }
+            KeyButton {
+                visible: !keyboardRoot.compact
+                text: keyboardRoot.shiftLabels ? "|" : "\\"
+                key: keyboardRoot.shiftLabels ? "bar" : "backslash"
+                flex: 1.0
+                onClicked: keyboardRoot.character(text, keyboardRoot.shiftLabels ? "bar" : "backslash")
             }
         }
 
@@ -268,8 +287,10 @@ Item {
             }
 
             Repeater {
+                // Symbol layer: only what this layout shows nowhere else unshifted. Wide keeps ; ' [ ] \\ , . / - = `
+                // on their own keys; compact keeps / | - , . on its bottom row.
                 model: keyboardRoot.symbolsActive
-                    ? ["*", "/", "=", "%", "\"", "'", ":", ";", "!", "?"]
+                    ? (keyboardRoot.compact ? ["`", "~", "_", "=", "+", "[", "]", "{", "}"] : ["~", "_", "+", "{", "}", "|"])
                     : ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
                 delegate: KeyButton {
                     text: keyboardRoot.symbolsActive ? modelData : (keyboardRoot.isUpper ? modelData.toUpperCase() : modelData)
@@ -280,15 +301,15 @@ Item {
             }
 
             KeyButton {
-                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
-                text: keyboardRoot.shiftActive ? ":" : ";"
+                visible: !keyboardRoot.compact
+                text: keyboardRoot.shiftLabels ? ":" : ";"
                 key: "semicolon"
                 flex: 0.9
                 onClicked: keyboardRoot.character(text, "semicolon")
             }
             KeyButton {
-                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
-                text: keyboardRoot.shiftActive ? "\"" : "'"
+                visible: !keyboardRoot.compact
+                text: keyboardRoot.shiftLabels ? "\"" : "'"
                 key: "apostrophe"
                 flex: 0.9
                 onClicked: keyboardRoot.character(text, "apostrophe")
@@ -320,7 +341,7 @@ Item {
 
             Repeater {
                 model: keyboardRoot.symbolsActive
-                    ? ["\\", "|", "[", "]", "{", "}", "<", ">", ",", "."]
+                    ? (keyboardRoot.compact ? ["\\", ";", ":", "'", "\"", "<", ">", "?"] : [":", "\"", "<", ">", "?"])
                     : ["z", "x", "c", "v", "b", "n", "m"]
                 delegate: KeyButton {
                     text: keyboardRoot.symbolsActive ? modelData : (keyboardRoot.isUpper ? modelData.toUpperCase() : modelData)
@@ -331,34 +352,27 @@ Item {
             }
 
             KeyButton {
-                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
-                text: keyboardRoot.shiftActive ? "<" : ","
+                visible: !keyboardRoot.compact
+                text: keyboardRoot.shiftLabels ? "<" : ","
                 key: "comma"
                 flex: 1.0
                 onClicked: keyboardRoot.character(text, "comma")
             }
             KeyButton {
-                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
-                text: keyboardRoot.shiftActive ? ">" : "."
+                visible: !keyboardRoot.compact
+                text: keyboardRoot.shiftLabels ? ">" : "."
                 key: "period"
                 flex: 1.0
                 onClicked: keyboardRoot.character(text, "period")
             }
             KeyButton {
-                visible: !keyboardRoot.symbolsActive && !keyboardRoot.compact
-                text: keyboardRoot.shiftActive ? "?" : "/"
+                visible: !keyboardRoot.compact
+                text: keyboardRoot.shiftLabels ? "?" : "/"
                 key: "slash"
                 flex: 1.0
                 onClicked: keyboardRoot.character(text, "slash")
             }
 
-            KeyButton {
-                visible: !keyboardRoot.compact
-                text: "⇧"; key: "Shift_R"; flex: 1.6; isModifier: true
-                active: keyboardRoot.shiftActive
-                accentColor: theme.accent
-                onClicked: keyboardRoot.shiftActive = !keyboardRoot.shiftActive
-            }
             KeyButton {
                 visible: keyboardRoot.compact
                 text: "⌫"; key: "BackSpace"; flex: 1.6; isModifier: true
@@ -382,10 +396,6 @@ Item {
                 onClicked: keyboardRoot.symbolsActive = !keyboardRoot.symbolsActive
             }
 
-            KeyButton { visible: !keyboardRoot.loginOnly && !keyboardRoot.compact; text: "Ctrl"; key: "Control_L"; flex: 1.0; isModifier: true; active: keyboardRoot.ctrlActive; onClicked: keyboardRoot.ctrlActive = !keyboardRoot.ctrlActive }
-            KeyButton { visible: !keyboardRoot.loginOnly && !keyboardRoot.compact; text: "Super"; key: "Super_L"; flex: 1.0; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
-            KeyButton { visible: !keyboardRoot.loginOnly && !keyboardRoot.compact; text: "Alt"; key: "Alt_L"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
-
             KeyButton { visible: keyboardRoot.compact; text: "/"; key: "slash"; onClicked: keyboardRoot.character("/", "slash") }
             KeyButton { visible: keyboardRoot.compact; text: "|"; key: "bar"; onClicked: keyboardRoot.character("|", "bar") }
             KeyButton { visible: keyboardRoot.compact; text: "-"; key: "minus"; onClicked: keyboardRoot.character("-", "minus") }
@@ -396,9 +406,6 @@ Item {
                 onClicked: keyboardRoot.character(" ", "space")
             }
 
-            KeyButton { visible: !keyboardRoot.loginOnly && !keyboardRoot.compact; text: "Alt"; key: "Alt_R"; flex: 1.0; isModifier: true; active: keyboardRoot.altActive; onClicked: keyboardRoot.altActive = !keyboardRoot.altActive }
-            KeyButton { visible: !keyboardRoot.loginOnly && !keyboardRoot.compact; text: "Super"; key: "Super_R"; flex: 1.0; isModifier: true; active: keyboardRoot.superActive; onClicked: keyboardRoot.superActive = !keyboardRoot.superActive }
-            KeyButton { visible: !keyboardRoot.compact; text: "⌫"; key: "BackSpace"; flex: 1.2; isModifier: true; onClicked: keyboardRoot.backspace() }
             KeyButton { visible: keyboardRoot.compact; text: ","; key: "comma"; onClicked: keyboardRoot.character(",", "comma") }
             KeyButton { visible: keyboardRoot.compact; text: "."; key: "period"; onClicked: keyboardRoot.character(".", "period") }
             KeyButton { visible: keyboardRoot.compact; text: "⏎"; key: "Return"; flex: 1.6; isModifier: true; onClicked: keyboardRoot.enterRequested() }
@@ -415,7 +422,7 @@ Item {
         property bool active: false
         property color accentColor: theme.accent
         property int heldCount: 0
-        readonly property bool keyFocused: keyboardRoot.activeFocus && keyboardRoot.focusedButton === btn
+        readonly property bool keyFocused: (keyboardRoot.activeFocus || keyboardRoot.navActive) && keyboardRoot.focusedButton === btn
         signal clicked()
 
         readonly property real baseWidth: {
@@ -554,7 +561,10 @@ Item {
         contacts = ({})
         touchCount = 0
     }
-    onVisibleChanged: if (!visible && touchCount) releaseContacts()
+    onVisibleChanged: {
+        if (!visible && touchCount) releaseContacts()
+        if (visible) home()
+    }
     onEnabledChanged: if (!enabled && touchCount) releaseContacts()
     MultiPointTouchArea {
         id: touches

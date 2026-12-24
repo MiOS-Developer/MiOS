@@ -213,6 +213,20 @@ class AndroidPortalThemes(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(gen["main"](["--out", str(res_dir), "--check"]), 0)
 
+    def test_launcher_and_browser_first_paint_defer_heavy_work(self):
+        launcher = (ROOT / "tools/mios-portal-app/app/src/main/java/io/mios/portal/HomeLauncherActivity.java").read_text(encoding="utf-8")
+        create = launcher[launcher.index("protected void onCreate("):launcher.index("protected void onResume(")]
+        self.assertNotIn("rebuildDockPinnedApps();", create)
+        self.assertNotIn("new LauncherPortalPanel", create)
+        self.assertNotIn("scheduleBackdropCapture(", create)
+        self.assertIn("attachPortalPanel();", launcher)
+        self.assertIn("android.intent.category.HOME", (ROOT / "tools/mios-portal-app/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8"))
+        main = (ROOT / "tools/mios-portal-app/app/src/main/java/io/mios/portal/MainActivity.java").read_text(encoding="utf-8")
+        cold = main[main.index("protected void onCreate("):main.index("protected void onResume(")]
+        self.assertNotIn("scheduleBackdropCapture(", cold)
+        self.assertIn("if (!firstFrameDrawn || !resumed", main)
+        self.assertIn("Choreographer.getInstance().postFrameCallback", main)
+
 
 if __name__ == "__main__":
     unittest.main()
