@@ -15,8 +15,6 @@ FILES = [
     "usr/bin/mios-winapp",
     "usr/libexec/mios/mios-dev-agents",
     "usr/lib/mios/agent-pipe/test_mios_conductor.py",
-    "usr/lib/mios/agent-pipe/test_mios_agent_selector.py",
-    "usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py",
     "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
 ]
 

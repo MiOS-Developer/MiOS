@@ -1247,6 +1247,9 @@ mod tests {
             assert_eq!(message.contains(&sent), at == 2);
             assert!(!message.contains("hunter2"));
         }
+        // The command carries the script and nothing else.
+        let script = STANDARD.encode(utf16("$x"));
+        assert!(seen[1].contains(&format!("-EncodedCommand {script}<")));
         assert!(seen[6].contains("signal/terminate") && seen[7].contains("transfer/Delete"));
     }
 

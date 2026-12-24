@@ -83,7 +83,7 @@ class NativeGolden(unittest.TestCase):
         b.mkdir()
         dump = ('#!/bin/sh\nprintf "ARGV"; for a in "$0" "$@"; do printf "[%s]" "$a"; done; echo\n'
                 'echo "ENV http=$MIOS_MCP_HTTP ep=$MIOS_AI_ENDPOINT port=$MIOS_PORTS_MCP cwd=$(pwd | sed s,^.*/,,)"\n')
-        for n in ("podman", "py", "tool"):
+        for n in ("podman", "tool"):
             f = b / n
             f.write_text(dump.replace('"$0"', '"%s"' % n))
             f.chmod(0o755)
@@ -97,7 +97,7 @@ class NativeGolden(unittest.TestCase):
 
     def env(self, **kw):
         e = {"PATH": f"{self.t / 'bin'}:/usr/bin:/bin", "MIOS_AI_ENDPOINT": "http://x/v1", "MIOS_PORTS_MCP": "8765",
-             "MIOS_MCP_LOG_DIR": str(self.t / "log"), "MIOS_MCP_PYTHON": str(self.t / "bin/py"),
+             "MIOS_MCP_LOG_DIR": str(self.t / "log"),
              "MIOS_NATIVE_BIN_DIR": str(self.bin.parent)}
         e.update(kw)
         return e
@@ -124,8 +124,12 @@ class NativeGolden(unittest.TestCase):
         self.assertIn("[localhost/mios-coderun-sandbox:latest][tool][a b]", sh.stdout)
 
     def test_builtin_relay_identical(self):
-        sh, _ = self.same([])
-        self.assertIn("[/usr/libexec/mios/mios-mcp-server][--http]", sh.stdout)
+        # plan.rs checks the native launcher's side: its path to the server is fixed. Here a stand-in takes that path.
+        runner = self.t / "runner"
+        runner.write_text(RUNNER.read_text().replace("/usr/libexec/mios/mios-mcp-server", str(self.t / "bin/tool")).replace(
+            '$(dirname "${BASH_SOURCE[0]}")', str(RUNNER.parent)))
+        sh = subprocess.run(["bash", str(runner)], env=self.env(), capture_output=True, text=True)
+        self.assertEqual((sh.returncode, sh.stdout.splitlines()[0]), (0, "ARGV[tool][--http]"), sh.stderr)
         self.assertIn("http=1", sh.stdout)
 
     def test_traversal_and_sensitive_blocked_same_code_message(self):
@@ -134,11 +138,6 @@ class NativeGolden(unittest.TestCase):
             self.assertEqual(ru.returncode, 1)
             self.assertIn('"error": "security: directory traversal blocked by MCP gatekeeper"', ru.stderr)
             self.assertEqual(ru.stderr.splitlines()[-1], sh.stderr.splitlines()[-1])
-
-    def test_missing_interpreter_exit_1(self):
-        sh, ru = self.same([], MIOS_MCP_PYTHON=str(self.t / "nope"))
-        self.assertEqual(ru.returncode, 1)
-        self.assertIn("MCP SDK interpreter missing", ru.stderr)
 
     def test_unset_endpoint_named_error_exit_1(self):
         e = self.env()

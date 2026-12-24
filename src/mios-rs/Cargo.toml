@@ -9,6 +9,7 @@ members = [
     "mios-node",
     "mios-gate",
     "mios-probe",
+    "mios-tests",
 ]
 resolver = "2"
 

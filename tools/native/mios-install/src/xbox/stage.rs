@@ -469,13 +469,16 @@ fn parse_cursor_inf(text: &str) -> Outcome<CursorInf> {
     Ok(inf)
 }
 
-fn open_zip(path: &Path) -> Outcome<ZipArchive<File>> {
+pub(super) fn open_zip(path: &Path) -> Outcome<ZipArchive<File>> {
     let file = File::open(path).map_err(at(path))?;
     ZipArchive::new(file).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
 /// One member's bytes, or None when the archive has no such member.
-fn member(zip: &mut ZipArchive<impl Read + Seek>, name: &str) -> Outcome<Option<Vec<u8>>> {
+pub(super) fn member(
+    zip: &mut ZipArchive<impl Read + Seek>,
+    name: &str,
+) -> Outcome<Option<Vec<u8>>> {
     let Some(index) = zip.index_for_name(name) else {
         return Ok(None);
     };
@@ -924,25 +927,17 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::xbox::{
+        testing::{self, at_mut, cursor_inputs, live, put, put_zip, read_utf, repo, set, Case},
+        xml,
+    };
     use tempfile::{tempdir, TempDir};
-    use zip::write::SimpleFileOptions;
 
     fn save(dir: &TempDir, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
-        let path = dir.path().join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, data).unwrap();
-        path
+        put(dir.path(), rel, data)
     }
     fn zipped(dir: &TempDir, rel: &str, rows: &[(&str, &str)]) -> Value {
-        let path = save(dir, rel, "");
-        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
-        for (name, data) in rows {
-            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(data.as_bytes()).unwrap();
-        }
-        zip.finish().unwrap();
-        input(&path)
+        input(&put_zip(dir.path(), rel, rows))
     }
     fn input(path: &Path) -> Value {
         dict! {"path" => path.to_str().unwrap(), "sha256" => sha256_file(path).unwrap().to_uppercase()}
@@ -1073,6 +1068,11 @@ mod tests {
             why(stage_extras(&doc, &dirs("gone"), out.path(), root)),
             "build input fod_dir: the capability FOD set is not fetched/verified (inputs.json)"
         );
+        let undriven = dict! {"fod_dir" => root.join("fod").to_str().unwrap()};
+        assert_eq!(
+            why(stage_extras(&doc, &undriven, out.path(), root)),
+            "build input drivers_dir: the verified virtio driver tree is not staged (inputs.json)"
+        );
         fs::write(&exe, "swapped").unwrap();
         assert!(why(stage_components(x, out.path(), root, &native))
             .ends_with("svc.exe does not match the native build manifest"));
@@ -1116,6 +1116,14 @@ mod tests {
             ))),
             "build input shell.fastfetch: unsafe archive member 'p/../../q'"
         );
+        for name in ["../ff.exe", "C:/ff.exe"] {
+            let unsafe_name = why(stage(zipped(&dir, "d", &[(name, "x")])));
+            assert!(unsafe_name.ends_with(&format!("unsafe archive member '{name}'")));
+        }
+        assert_eq!(
+            why(stage(Value::Null)),
+            "build input shell.fastfetch: not fetched/verified (inputs.json)"
+        );
         // A link, in an archive that claims to come from DOS.
         let path = dir.path().join("a");
         let mut data = fs::read(&path).unwrap();
@@ -1132,20 +1140,11 @@ mod tests {
         assert!(why(stage(stale)).ends_with("(changed since the fetch)"));
     }
 
-    /// The value at a dotted path of `doc`, to be changed.
-    fn at_mut<'a>(doc: &'a mut Value, path: &str) -> &'a mut Value {
-        path.split('.').fold(doc, |node, key| match node {
-            Value::List(rows) => &mut rows[key.parse::<usize>().unwrap()],
-            node => node.as_dict_mut().unwrap().get_mut(key).unwrap(),
-        })
-    }
-
     #[test]
     fn identity_files_are_checked_against_the_spec() {
         const MARK: &str = "usr/share/mios/portal/icon-512.png";
         let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
-        let mark = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mark = fs::read(mark.join(MARK)).unwrap();
+        let mark = fs::read(repo().join(MARK)).unwrap();
         save(&dir, MARK, &mark);
         let cursor = zipped(
             &dir,
@@ -1191,6 +1190,12 @@ mod tests {
         for (path, bad, want) in [
             ("font.archive_sha256", "0", "font.zip is absent or changed since the spec was rendered"),
             ("font.files.0.sha256", "0", "font f.otf: sha256 differs from the rendered spec"),
+            ("theme.background.color", "#000001", "theme background: the rendered image differs from the spec's sha256"),
+            ("theme", "", "xbox-spec.json has no identity.theme.background (render it with render_spec.py)"),
+            ("oem_logo", "", "xbox-spec.json has no identity.oem_logo (render it with render_spec.py)"),
+            ("oem_logo.background", "#000001", "OEM logo: the rendered image differs from the spec's sha256"),
+            ("oem_logo.source", "gone.png", "gone.png is absent or changed since the spec was rendered"),
+            ("font.archive", "gone.zip", "gone.zip is absent or changed since the spec was rendered"),
             ("theme.background.sha256", "0", "theme background: the rendered image differs from the spec's sha256"),
             ("oem_logo.source_sha256", "0", "usr/share/mios/portal/icon-512.png is absent or changed since the spec was rendered"),
             ("oem_logo.sha256", "0", "OEM logo: the rendered image differs from the spec's sha256"),
@@ -1262,5 +1267,532 @@ mod tests {
             parse(&args("--spec --out")).unwrap_err(),
             "argument --spec: expected one argument"
         );
+    }
+
+    #[test]
+    fn the_live_payload_holds_what_setup_reads() {
+        let (merged, doc) = live();
+        let case = Case::live_payload();
+        let x = &doc["spec"];
+        let dest = win_rel(x["components"]["dest_dir"].text());
+        let read = |rel: &str| fs::read_to_string(case.good.join(rel)).unwrap();
+        let json = |rel: &str| Value::parse_json(&read(rel)).unwrap();
+
+        // The zone Setup applies is the one the image build bakes; it reads it from the guest spec.
+        let zone = doc["region"]["timezone"].text();
+        let answer = read("autounattend.xml");
+        assert!(!answer.contains("FirstLogonCommands"));
+        assert!(answer.contains("<PreventDeviceEncryption>true</PreventDeviceEncryption>"));
+        let zones: Vec<_> = answer.split("<TimeZone>").skip(1).collect();
+        assert!(zones.len() == 1 && zones[0].starts_with(&format!("{zone}</TimeZone>")));
+        let guest = json(&format!("{STATE_DIR}/xbox-spec.json"));
+        assert_eq!(guest["region"]["timezone"].text(), zone);
+
+        let scripts = fs::read_dir(case.good.join("Windows/Setup/Scripts")).unwrap();
+        let mut scripts: Vec<_> = scripts.map(|e| e.unwrap().file_name()).collect();
+        scripts.sort();
+        assert_eq!(scripts, ["SetupComplete.cmd", SETUP_SCRIPT]);
+        let hook = read("Windows/Setup/Scripts/SetupComplete.cmd");
+        assert!(hook.contains(SETUP_SCRIPT) && hook.contains("> COM1 2>nul"));
+
+        let ssh = |key: &str| win_rel(doc["ssh"][key].text());
+        let settings =
+            dict! {"port" => &merged["ports"]["ssh"], "windows" => &merged["ssh"]["windows"]};
+        assert_eq!(json(&ssh("settings_path")), settings);
+        let key = &merged["auth"]["existing_ssh_key"];
+        assert_eq!(read(&ssh("authorized_keys_path")), format!("{key}\n"));
+
+        // The relay is run per request: shipped, but no task.
+        let ship = x["components"]["ship"].rows().iter();
+        let relay = ship
+            .clone()
+            .find(|c| c["name"].text() == "mios-agent-relay");
+        assert_eq!(relay.unwrap()["invocation"].text(), "per-request");
+        assert!(x["tasks"].get("MiOS-AgentRelay").is_none());
+
+        let virtio = &x["drivers"]["virtio_win"];
+        let mut files = vec![
+            "mios-agent-relay.exe".to_owned(),
+            "fod/OpenSSH-Server-Package~31bf3856ad364e35~amd64~~.cab".into(),
+            format!("fod/{}", x["features"]["fod_metadata"]),
+            "installers/virtio-win-gt-x64.msi".into(),
+            "installers/spice-vdagent-x64.msi".into(),
+        ];
+        files.extend(virtio["inf"].rows().iter().map(|inf| {
+            let (os, arch) = (&virtio["os_dir"], &virtio["arch"]);
+            format!("drivers/{inf}/{os}/{arch}/{inf}.inf")
+        }));
+        let summary = json(&format!("{STATE_DIR}/payload.json"));
+        let rows = summary["components"].rows().iter();
+        let rows = rows.chain(
+            summary["installers"]
+                .as_dict()
+                .unwrap()
+                .items()
+                .map(|row| &row.1),
+        );
+        let staged: Vec<_> = rows.map(|row| row["path"].text()).collect();
+        for file in files {
+            let path = format!("{dest}/{file}");
+            assert!(staged.contains(&&*path), "{path} is not in the summary");
+            assert!(case.good.join(&path).is_file(), "{path}");
+        }
+
+        let bytes = |path: PathBuf| fs::read(path).unwrap();
+        let shipped = |name: &str| bytes(case.good.join(&dest).join(name));
+        assert_eq!(shipped("MiOS-Daemon.exe"), shipped("MiosServiceTool.exe"));
+        let config = read(&format!("{dest}/MiOS-Daemon.cfg"));
+        let wanted = format!("{}\\miosd.exe\r\ndaemon ", x["components"]["dest_dir"]);
+        assert!(config.starts_with(&wanted), "{config}");
+        assert_eq!(
+            bytes(case.good.join("Windows/Web/MiOS/living-wallpaper.html")),
+            bytes(repo().join("usr/share/mios/branding/living-wallpaper.html"))
+        );
+    }
+
+    #[test]
+    fn a_cursor_archive_must_be_the_one_the_spec_describes() {
+        let case = Case::live_payload();
+        let archive = &case.inputs["identity"]["cursor_archive"];
+        let cursor = &case.doc["identity"]["cursor"];
+        let edited = |key: &str, value: Value| {
+            let mut doc = case.doc.clone();
+            set(&mut doc, &format!("identity.cursor.{key}"), value);
+            cursor_inputs(&case.scratch(), &doc)["cursor_archive"].clone()
+        };
+        let without = |file: &str| {
+            let mut zip = open_zip(Path::new(archive["path"].text())).unwrap();
+            let names: Vec<_> = zip.file_names().map(str::to_owned).collect();
+            let kept = names.into_iter().filter(|name| !name.ends_with(file));
+            let rows = kept.map(|name| {
+                let data = member(&mut zip, &name).unwrap().unwrap();
+                (name, data)
+            });
+            let path = put_zip(&case.scratch(), "c.zip", &rows.collect::<Vec<_>>());
+            let mut row = archive.clone();
+            set(&mut row, "sha256", sha256_file(&path).unwrap());
+            set(&mut row, "path", path.to_str().unwrap());
+            row
+        };
+        let with = |key: &str, value: &str| {
+            let mut row = archive.clone();
+            set(&mut row, key, value);
+            row
+        };
+        let files = cursor["scheme_files"].rows();
+        let turned: Vec<_> = files.iter().rev().cloned().collect();
+        let mut roles = cursor["roles"].clone();
+        let swap: Vec<_> = roles.as_dict().unwrap().items().cloned().collect();
+        let other = swap.iter().find(|role| role.1 != swap[0].1).unwrap();
+        set(&mut roles, &swap[0].0, &other.1);
+        set(&mut roles, &other.0, &swap[0].1);
+        for (archive, want) in [
+            (Value::Null, "not fetched"),
+            (
+                with("sha256", ""),
+                "sha256 differs from the one fetch.py recorded",
+            ),
+            (
+                with("asset", "Other-Windows.zip"),
+                "'Other-Windows.zip' is not the spec's",
+            ),
+            (
+                edited("scheme_name", "X".into()),
+                "[theme.cursor_windows]: SCHEME_NAME 'X'",
+            ),
+            (
+                edited("install_dir", r"Cursors\X".into()),
+                r"CUR_DIR 'Cursors\\X'",
+            ),
+            (
+                edited("scheme_files", turned.into()),
+                ": the scheme file order",
+            ),
+            (edited("roles", roles), ": the role map"),
+            (without(files.last().unwrap().text()), "is missing from"),
+            (without("install.inf"), "install.inf"),
+        ] {
+            let inputs = dict! {"identity" => dict! {"cursor_archive" => archive}};
+            let error = why(stage_identity(
+                &case.doc,
+                &inputs,
+                &case.scratch(),
+                &case.root,
+            ));
+            assert!(error.contains(want), "{want}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_staged_file_never_leaves_the_payload_or_the_tree() {
+        let case = Case::live_payload();
+        let dir = case.scratch();
+        let font = &case.doc["identity"]["font"];
+        let archive = font["archive"].text();
+        let victims = [
+            put(
+                &dir,
+                &format!("outside/{}", font["files"].rows()[0]["file"]),
+                "kept",
+            ),
+            put(&dir, "outside.json", "kept"),
+        ];
+        let linked = dir.join("nested/linked");
+        fs::create_dir_all(linked.join("Windows")).unwrap();
+        fs::create_dir(dir.join("nested/tree")).unwrap();
+        let link = dir.join("nested/tree").join(archive);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        for (from, to) in [
+            (vendored_member(&case.root, archive).unwrap(), link),
+            (dir.join("outside"), linked.join("Windows/Fonts")),
+            (dir.join("outside"), linked.join("tool-link")),
+        ] {
+            std::os::unix::fs::symlink(from, to).unwrap();
+        }
+        let mut stolen = case.doc["shell"]["files"].clone();
+        let index = stolen
+            .rows()
+            .iter()
+            .position(|f| f["name"].text() == "omp_config");
+        let index = index.unwrap().to_string();
+        set(at_mut(&mut stolen, &index), "source", "../../outside.json");
+        set(at_mut(&mut stolen, &index), "sha256", sha256_bytes(b"kept"));
+        for (part, path, value, out, tree, want) in [
+            (
+                "identity",
+                "font.dest_dir",
+                "../../outside".into(),
+                "out",
+                "",
+                "path contains traversal",
+            ),
+            (
+                "identity",
+                "font.dest_dir",
+                "Windows/Fonts".into(),
+                "linked",
+                "",
+                "path resolves outside",
+            ),
+            (
+                "identity",
+                "font.archive",
+                archive.into(),
+                "out",
+                "tree",
+                "path resolves outside",
+            ),
+            (
+                "shell",
+                "files.0.path",
+                "../../outside.json".into(),
+                "out",
+                "",
+                "path contains traversal",
+            ),
+            (
+                "shell",
+                "files",
+                stolen,
+                "out",
+                "tree",
+                "shell file omp_config: ",
+            ),
+            (
+                "shell",
+                "tools.oh_my_posh.path",
+                "tool-link/omp.exe".into(),
+                "linked",
+                "",
+                "path resolves outside",
+            ),
+        ] {
+            let mut doc = case.doc.clone();
+            *at_mut(&mut doc, &format!("{part}.{path}")) = value;
+            let root = match tree {
+                "" => case.root.clone(),
+                tree => dir.join("nested").join(tree),
+            };
+            let stage = if part == "shell" {
+                stage_shell
+            } else {
+                stage_identity
+            };
+            let error = why(stage(
+                &doc,
+                &case.inputs,
+                &dir.join("nested").join(out),
+                &root,
+            ));
+            assert!(error.contains(want), "{path}: {error}");
+        }
+        for victim in &victims {
+            assert_eq!(fs::read(victim).unwrap(), b"kept");
+        }
+        assert_eq!(fs::read_dir(dir.join("outside")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_shipped_payload_holds_and_records_every_file() {
+        let case = Case::live_payload();
+        let (idn, shell) = (&case.doc["identity"], &case.doc["shell"]);
+        let text = |rel: &str| read_utf(&case.good.join(rel));
+        let record = Value::parse_json(&text("ProgramData/MiOS/payload.json")).unwrap();
+        let names = |rows: &Value, key: &str, prefix: &str| -> Vec<String> {
+            let name = |row: &Value| match key {
+                "" => format!("{prefix}{row}"),
+                key => format!("{prefix}{}", row[key]),
+            };
+            rows.rows().iter().map(name).collect()
+        };
+        let mut identity = names(&idn["cursor"]["scheme_files"], "", "cursor:");
+        identity.extend(names(&idn["font"]["files"], "file", "font:"));
+        identity.extend(["theme:background".into(), "oem:logo".into()]);
+        let mut programs = names(&shell["files"], "name", "shell:");
+        let info = [
+            "oh_my_posh",
+            "fastfetch/fastfetch.exe",
+            "fastfetch/presets/examples/1.jsonc",
+        ];
+        programs.extend(info.map(|name| format!("shell:{name}")));
+        for (part, want) in [("identity", identity), ("shell", programs)] {
+            let rows = record[part].rows();
+            assert_eq!(names(&record[part], "name", ""), want);
+            for row in rows {
+                let sha = sha256_file(&case.good.join(row["path"].text())).unwrap();
+                assert_eq!(row["sha256"].text(), sha, "{}", row["name"]);
+            }
+        }
+        for tool in ["oh_my_posh", "fastfetch"] {
+            let path = &shell["tools"][tool]["path"];
+            assert!(record["shell"]
+                .rows()
+                .iter()
+                .any(|row| row["path"] == *path));
+        }
+        let archive = &case.inputs["identity"]["cursor_archive"];
+        let cursor = record["sources"]["cursor"].as_dict().unwrap();
+        let keys = [
+            "asset",
+            "version",
+            "tag",
+            "url",
+            "sha256",
+            "integrity",
+            "anchor",
+        ];
+        assert_eq!(cursor.len(), keys.len());
+        for key in keys {
+            assert!(
+                archive[key].truthy() && cursor.get(key) == Some(&archive[key]),
+                "{key}"
+            );
+        }
+
+        let registry = text("ProgramData/MiOS/xbox-registry.reg");
+        let logo = idn["oem_logo"]["live"].text().replace('\\', r"\\");
+        let mut lines = vec![
+            format!("@=\"{}\"", idn["cursor"]["scheme_name"]),
+            format!("\"Logo\"=\"{logo}\""),
+        ];
+        let fonts = idn["font"]["files"].rows().iter();
+        lines.extend(
+            fonts.map(|font| format!("\"{}\"=\"{}\"", font["registry_name"], font["file"])),
+        );
+        for want in lines {
+            assert!(registry.lines().any(|line| line == want), "{want}");
+        }
+        assert!(!registry.contains("\"\"="));
+
+        let answer = text("autounattend.xml");
+        let answer: String = answer.lines().map(str::trim).collect();
+        let theme = &idn["theme"];
+        // The schema fixes this order.
+        let want = format!(
+            "<Themes><DesktopBackground>{}</DesktopBackground><ThemeName>{}</ThemeName>\
+             <UWPAppsUseLightTheme>{}</UWPAppsUseLightTheme><WindowColor>{}</WindowColor></Themes>",
+            theme["background"]["unattend"],
+            theme["name"],
+            theme["uwp_apps_use_light_theme"].truthy(),
+            theme["window_color"]
+        );
+        let pass = answer
+            .split("<settings pass=\"oobeSystem\"")
+            .nth(1)
+            .unwrap();
+        assert!(pass.contains(&want), "{pass}");
+        assert_eq!(answer.matches("<Themes>").count(), 1);
+    }
+
+    #[test]
+    fn the_portal_and_its_home_are_staged_from_an_unchanged_pack() {
+        let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
+        let (_, doc) = live();
+        let pack = testing::portal_pack(dir.path());
+        let stage = |pack: &Path| {
+            let inputs = dict! {"portal_pack_dir" => pack.to_str().unwrap()};
+            stage_portal_home(&doc, &inputs, out.path(), &repo())
+        };
+        assert_eq!(
+            named(&out, &stage(&pack).unwrap()),
+            [
+                "portal:browser/application.ini Program Files/MiOS/Portal/browser/application.ini",
+                "portal:browser/chrome/icons/default/main-window.ico Program Files/MiOS/Portal/browser/chrome/icons/default/main-window.ico",
+                "portal:firefox.exe Program Files/MiOS/Portal/firefox.exe",
+                "portal-home:register Program Files/MiOS/windows/Register-MiOSPortalHome.ps1",
+                "portal-home:launcher Program Files/MiOS/PortalHome/mios-portal-home.cs",
+                "portal-home:config ProgramData/MiOS/portal-home.json",
+            ]
+        );
+        let config = fs::read_to_string(out.path().join("ProgramData/MiOS/portal-home.json"));
+        let config = Value::parse_json(&config.unwrap()).unwrap();
+        assert_eq!(config["aumid"], doc["portal_home"]["aumid"]);
+        assert_eq!(config["language"], doc["region"]["ui_language"]);
+        let refused = why(stage(&dir.path().join("absent")));
+        let named = refused.contains("portal_home.pack_dir");
+        assert!(
+            named && refused.contains("mios-portal-winpack build"),
+            "{refused}"
+        );
+        put(&pack, "app/firefox.exe", "tampered");
+        assert!(why(stage(&pack)).contains("firefox.exe differs"));
+    }
+
+    #[test]
+    fn the_live_payload_carries_the_settings_and_one_credential_file() {
+        let case = Case::live_payload();
+        let (doc, users) = (&case.doc, &case.doc["users"]);
+        let scripts = case.good.join("Windows/Setup/Scripts");
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+
+        let answer = case.good.join("autounattend.xml");
+        assert_eq!(
+            fs::metadata(&answer).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let answer = xml::parse(&fs::read(&answer).unwrap()).unwrap();
+        let ns = |path: &str| {
+            let tags = path.split('/');
+            let tags = tags.map(|tag| format!("{{urn:schemas-microsoft-com:unattend}}{tag}"));
+            tags.collect::<Vec<_>>().join("/")
+        };
+        let found = |path: &str| answer.findtext(&format!(".//{}", ns(path))).unwrap();
+        let home = doc["spec"]["xbox"]["start_on_startup"].truthy().to_string();
+        for (path, want) in [
+            ("AutoLogon/Username", users["desktop"]["name"].text()),
+            ("AutoLogon/LogonCount", "9999999"),
+            (
+                "AutoLogon/Password/Value",
+                users["desktop"]["password"].text(),
+            ),
+            (
+                "AdministratorPassword/Value",
+                users["builtin_administrator"]["password"].text(),
+            ),
+            ("ComputerName", users["computer_name"].text()),
+            ("TimeZone", doc["region"]["timezone"].text()),
+            ("StartupToGamingHome", &home),
+        ] {
+            assert_eq!(found(path), want, "{path}");
+        }
+        for (role, group) in [
+            ("desktop", users["desktop"]["groups"].rows()[0].text()),
+            ("admin", "Administrators"),
+        ] {
+            let name = users[role]["name"].text();
+            let tag = ns("LocalAccount");
+            let account = answer.iter_tag(&tag).find_map(|account| {
+                let named = account.findtext(&ns("Name")) == Some(name);
+                named.then(|| account.findtext(&ns("Group")).unwrap())
+            });
+            assert_eq!(account, Some(group), "{role}");
+        }
+
+        let mut files = vec![case.good.clone()];
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if path.ends_with("autounattend.xml") {
+                continue;
+            }
+            let data = fs::read(&path).unwrap();
+            for role in ["desktop", "builtin_administrator"] {
+                let secret = users[role]["password"].text();
+                let wide: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                for secret in [secret.as_bytes(), &wide] {
+                    let holds = data.windows(secret.len()).any(|part| part == secret);
+                    assert!(!holds, "{} holds a credential", path.display());
+                }
+            }
+        }
+
+        let units = fs::read(case.good.join("ProgramData/MiOS/xbox-registry.reg")).unwrap();
+        let units = units.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        let registry = String::from_utf16(&units.collect::<Vec<_>>()).unwrap();
+        assert!(registry.starts_with("\u{feff}Windows Registry Editor Version 5.00"));
+        for want in [
+            "\"TaskbarAl\"=dword:00000001",
+            "\"SearchboxTaskbarMode\"=dword:00000000",
+            r"[HKEY_LOCAL_MACHINE\MiOS_DEFU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]",
+        ] {
+            assert!(registry.contains(want), "{want}");
+        }
+        assert!(!registry.contains("\"TaskbarAl\"=dword:00000000"));
+
+        let setup = read(&scripts.join(SETUP_SCRIPT));
+        let complete = read(&scripts.join("SetupComplete.cmd"));
+        assert!(complete.contains(SETUP_SCRIPT));
+        for want in [
+            "virtio-win-gt-x64.msi",
+            "spice-vdagent-x64.msi",
+            "Invoke-MiOSMsi",
+            "qemu-ga-x86_64.msi",
+            "winfsp-9.9.99999.msi",
+            "VirtioFsSvc",
+            "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+            "mios-looking-glass-idd.ps1",
+            "mios-gpu-driver.ps1",
+            "-Register",
+            "Enable-PSRemoting",
+            "MiOS-WinRM-HTTP",
+            "-RemoteAddress 'LocalSubnet'",
+            "Assert-MiOSSigned",
+            "Assert-MiOSSha256",
+            "S-1-5-32-555",
+            "Add-WindowsCapability",
+            // What the first sign-in once did is SYSTEM's work.
+            "Disable-LocalUser",
+            "AutoLogonCount",
+            "MiOS-StoreHydrate",
+            "MiOS-Verify",
+            // Each guest tool runs behind its device gate; the display driver is the one Looking Glass server.
+            "\nInvoke-MiOSGuestStep 'looking_glass_idd' 'ivshmem' {",
+            "\nInvoke-MiOSGuestStep 'qemu_ga' 'virtio_serial' {",
+        ] {
+            assert!(setup.contains(want), "{want}");
+        }
+        for never in [
+            "AllowUnencrypted -Value $true",
+            "looking-glass-host-setup.exe",
+            "virtio-win-guest-tools.exe",
+        ] {
+            assert!(!setup.contains(never), "{never}");
+        }
+        let password = Regex::new(r"(?i)-Password\s").unwrap();
+        for text in [&setup, &complete] {
+            assert!(!text.contains("TaskbarAl") && !password.is_match(text));
+        }
+
+        let summary = read(&case.good.join("ProgramData/MiOS/payload.json"));
+        let summary = Value::parse_json(&summary).unwrap();
+        let staged = summary["components"].rows();
+        let find = |name: &str| staged.iter().find(|row| row["name"].text() == name);
+        for shipped in doc["spec"]["components"]["ship"].rows() {
+            assert!(find(shipped["name"].text()).is_some(), "{}", shipped.repr());
+        }
+        let gpu = &find("mios-gpu-driver").unwrap()["task"];
+        assert_eq!(gpu, &doc["spec"]["gpu"]["task_name"]);
     }
 }

@@ -775,8 +775,6 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_a2a_principal.py` | Stdlib unit tests for mios_a2a_principal (signed A2A delegation principal helpers). |
 | `usr/lib/mios/agent-pipe/test_mios_aci.py` | Stdlib unit tests for mios_aci.normalize_output (ACI truncation and labeling). |
 | `usr/lib/mios/agent-pipe/test_mios_agent_call.py` | Offline unit tests for mios_agent_call (request assembly and response normalization). |
-| `usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py` | The agent relay keeps its state in a writable directory. |
-| `usr/lib/mios/agent-pipe/test_mios_agent_selector.py` | Selector routing checks using stand-in executables; no agent is started. |
 | `usr/lib/mios/agent-pipe/test_mios_agent_tui.py` | Exercise the actual unified MiOS Monitor at compact, portrait and desktop sizes, including selection, resize and refresh failures. |
 | `usr/lib/mios/agent-pipe/test_mios_agentreg.py` | Stdlib unit tests for mios_agentreg (R3 agent and node registry builders). |
 | `usr/lib/mios/agent-pipe/test_mios_allowlist.py` | Offline regression test for the Agent Pipe security host allowlist parser and SSOT wiring. |

@@ -34,8 +34,8 @@ pub fn project_agent_clients(home: Option<&Path>) -> Res<()> {
         &cli,
         &named("MIOS_AI_ENDPOINT", "MIOS_AI_ENDPOINT")?,
         &named("MIOS_AI_GATEWAY_MODEL", "MIOS_AI_AGENT_MODEL")?,
-        "/usr/libexec/mios/mios-gen",
-        "/usr/bin/mios-ai-config",
+        &native_helper("/usr/libexec/mios/mios-gen"),
+        &native_helper(AI_CONFIG),
     )?;
     // Skills are an aid; never block the agent's launch.
     if let Err(error) = project_agent_skills(&home, cli.get("skills"), &exports) {
@@ -49,8 +49,8 @@ fn project_clients(
     cli: &Json,
     endpoint: &str,
     model: &str,
-    generator: &str,
-    ai_config: &str,
+    generator: &Path,
+    ai_config: &Path,
 ) -> Res<()> {
     let interaction = || {
         let mut cmd = Command::new(generator);
@@ -138,7 +138,7 @@ fn project_clients(
         10,
         "Native local OpenCode projection failed",
     )?;
-    let projected = parse(Path::new(ai_config), &projected)?;
+    let projected = parse(ai_config, &projected)?;
     save(&path, prior.as_deref(), &dump(&projected)?)?;
 
     let path = home.join(".codex/config.toml");
@@ -526,7 +526,7 @@ pub fn project_agent_wrappers(cfg: Option<&Json>) -> Res<()> {
     wrap(&cfg, Path::new("/usr/bin"), Path::new("/usr/local"))
 }
 
-fn wrap(cfg: &Json, bin: &Path, local: &Path) -> Res<()> {
+pub(super) fn wrap(cfg: &Json, bin: &Path, local: &Path) -> Res<()> {
     let prefix = Path::new(text_at(cfg, "linux_prefix")?);
     for row in cfg.list("tools") {
         if row.s("kind") == "cloud" || row.is_true("system_owned") {
@@ -577,9 +577,19 @@ fn drop_shadowing_cli(row: &Json, local: &Path) -> Res<()> {
 mod tests {
     use super::*;
 
-    fn put(path: &Path, text: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fn put(path: impl AsRef<Path>, text: &str) {
+        fs::create_dir_all(path.as_ref().parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+    fn link(to: impl AsRef<Path>, path: PathBuf) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(to, path).unwrap();
+    }
+    fn read(path: impl AsRef<Path>) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+    fn mode(path: impl AsRef<Path>) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
     /// Written by a child, so no other test's fork can hold it open for writing.
     fn script(path: &Path, body: &str) -> String {
@@ -607,40 +617,81 @@ mod tests {
             &cli,
             "http://127.0.0.1:1/v1",
             "m",
-            generator,
-            ai_config,
+            Path::new(generator),
+            Path::new(ai_config),
         )
-    }
-
-    fn read(path: PathBuf) -> String {
-        fs::read_to_string(path).unwrap()
     }
 
     // The expected files are what the Python wrote for the same home.
     #[test]
-    fn client_files_match_and_a_second_launch_changes_nothing() {
-        let base = tempfile::tempdir().unwrap();
-        let (base, home) = (base.path(), base.path().join("home"));
-        let echo = script(&base.join("echo"), "cat");
+    fn client_files_match_and_what_does_not_hold_is_left_unwritten() {
+        let shown = r#"{ "a": [ 18446744073709551615, -123456789012345678901234567890, NaN, -Infinity, Infinity, 0, -0.0, 9223372036854775807, 123456789.12345679, 1e+22 ], "s": "\\\"NaN 99999999999999999999" }"#;
+        for (text, want) in [
+            (
+                r#"{"a":[18446744073709551615,-123456789012345678901234567890,NaN,-Infinity,1e999,-0,-0.0,9223372036854775807,123456789.123456789,1E22],"s":"\\\"NaN 99999999999999999999"}"#,
+                Some(shown),
+            ),
+            ("{99999999999999999999:1}", None),
+            ("{NaN : 1}", None),
+            ("[-NaN]", None),
+            ("[0099999999999999999999]", None),
+            ("[99999999999999999999.]", None),
+        ] {
+            let got = parse(Path::new("f"), text).map(|data| dump(&data).unwrap());
+            let got = got.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+            assert_eq!(got.ok().as_deref(), want, "{text}");
+        }
+        for (text, body, want) in [
+            (
+                "a = 1\n[m.x]\nold = [\n1,\n]\n\n\n[m.x.env]\nA = 1\n[m.xy]\nkept = 1\n[m.x.q]\nz = 1",
+                "[m.x]\nnew = 1\n",
+                "a = 1\n[m.x]\nnew = 1\n\n\n[m.xy]\nkept = 1\n",
+            ),
+            ("[m.x]", "[m.x]\nn = 1\n", "[m.x]\n\n[m.x]\nn = 1\n"),
+        ] {
+            assert_eq!(owned_table(text, "m.x", body).unwrap(), want, "{text}");
+        }
+
+        let top = tempfile::tempdir().unwrap();
+        let top = top.path();
+        let echo = script(&top.join("echo"), "cat");
+        let home = top.join("first/home");
+        let claude = home.join(".claude.json");
         put(
-            &home.join(".claude.json"),
+            &claude,
             r#"{"z":1.0,"history":["cut \ud83d","ok \ud83d\ude00 \\ud83d","\u007f é"],"mcpServers":{"o":{"command":"x"}},"f":1e20}"#,
         );
-        fs::set_permissions(home.join(".claude.json"), fs::Permissions::from_mode(0o600)).unwrap();
-        put(&home.join(".gemini/settings.json"), "  \n");
-        fs::create_dir(home.join(".cursor")).unwrap();
-        symlink("mcp.json", home.join(".cursor/mcp.json")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o600)).unwrap();
+        put(home.join(".gemini/settings.json"), "  \n");
+        link("mcp.json", home.join(".cursor/mcp.json"));
         put(
-            &home.join(".config/opencode/opencode.json"),
-            r#"{"mcp":{"mios-control":{"old":1},"u":{"type":"local"}},"provider":{"p":{}}}"#,
-        );
-        put(
-            &home.join(".codex/config.toml"),
+            home.join(".codex/config.toml"),
             "model_provider = \"openai\"\r\nbase_url = \"http://127.0.0.1:1/v1\"\r\nmodel = \"kept\"\r\n",
         );
-        run(base, "true", &echo).unwrap();
+        script(
+            &top.join("newer/prefix/npm/bin/opencode"),
+            "echo opencode v2.5.1",
+        );
+        for (base, before, after) in [
+            (
+                "first",
+                r#"{"mcp":{"mios-control":{"old":1},"u":{"type":"local"}},"provider":{"p":{}}}"#,
+                r#"{"mcp":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"enabled":true,"type":"local"},"u":{"type":"local"}},"provider":{"p":{}}}"#,
+            ),
+            (
+                "newer",
+                r#"{"mcp":{"mios-control":{"old":1},"u":{"type":"local"}}}"#,
+                r#"{"mcp":{"servers":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"type":"local"}},"u":{"type":"local"}}}"#,
+            ),
+        ] {
+            let path = top.join(base).join("home/.config/opencode/opencode.json");
+            put(&path, before);
+            run(&top.join(base), "true", &echo).unwrap();
+            let got = strict_json(&read(path)).unwrap();
+            assert_eq!(got, strict_json(after).unwrap(), "{base}");
+        }
         assert_eq!(
-            read(home.join(".claude.json")),
+            read(&claude),
             r#"{
   "env": {
     "OPENAI_API_BASE": "http://127.0.0.1:1/v1",
@@ -668,131 +719,58 @@ mod tests {
 }
 "#
         );
-        let mode = fs::metadata(home.join(".claude.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(
-            strict_json(&read(home.join(".config/opencode/opencode.json"))).unwrap(),
-            strict_json(r#"{"mcp":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"enabled":true,"type":"local"},"u":{"type":"local"}},"provider":{"p":{}}}"#).unwrap()
-        );
+        assert_eq!(mode(&claude), 0o600);
         assert!(read(home.join(".codex/config.toml"))
             .starts_with("model = \"kept\"\n\n[mcp_servers.mios-control]\n"));
+        let written = || {
+            [
+                ".claude.json",
+                ".config/opencode/opencode.json",
+                ".codex/config.toml",
+                ".zcode/cli/config.json",
+                ".copilot/mcp-config.json",
+            ]
+            .map(|f| (f, fs::metadata(home.join(f)).unwrap().modified().unwrap()))
+        };
+        let first = written();
+        run(&top.join("first"), "true", &echo).unwrap();
+        assert_eq!(first, written(), "a second launch changes nothing");
 
-        let files = [
-            ".claude.json",
-            ".config/opencode/opencode.json",
-            ".codex/config.toml",
-            ".zcode/cli/config.json",
-            ".copilot/mcp-config.json",
-        ];
-        let first = files.map(|f| fs::metadata(home.join(f)).unwrap().modified().unwrap());
-        run(base, "true", &echo).unwrap();
-        assert_eq!(
-            first,
-            files.map(|f| fs::metadata(home.join(f)).unwrap().modified().unwrap())
-        );
-    }
-
-    #[test]
-    fn a_clients_numbers_are_kept_to_the_last_digit() {
-        let path = Path::new("f");
-        let text = r#"{"a":[18446744073709551615,-123456789012345678901234567890,NaN,-Infinity,1e999,-0,-0.0,9223372036854775807,123456789.123456789,1E22],"s":"\\\"NaN 99999999999999999999"}"#;
-        let shown: String = dump(&parse(path, text).unwrap()).unwrap();
-        assert_eq!(
-            shown.split_whitespace().collect::<Vec<_>>().join(" "),
-            r#"{ "a": [ 18446744073709551615, -123456789012345678901234567890, NaN, -Infinity, Infinity, 0, -0.0, 9223372036854775807, 123456789.12345679, 1e+22 ], "s": "\\\"NaN 99999999999999999999" }"#
-        );
-        for bad in [
-            "{99999999999999999999:1}",
-            "{NaN : 1}",
-            "[-NaN]",
-            "[0099999999999999999999]",
-            "[99999999999999999999.]",
-        ] {
-            assert!(parse(path, bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_newer_client_gets_its_own_server_table() {
-        let base = tempfile::tempdir().unwrap();
-        let (base, path) = (
-            base.path(),
-            base.path().join("home/.config/opencode/opencode.json"),
-        );
-        let echo = script(&base.join("echo"), "cat");
-        script(
-            &base.join("prefix/npm/bin/opencode"),
-            "echo opencode v2.5.1",
-        );
-        put(
-            &path,
-            r#"{"mcp":{"mios-control":{"old":1},"u":{"type":"local"}}}"#,
-        );
-        run(base, "true", &echo).unwrap();
-        assert_eq!(
-            strict_json(&read(path)).unwrap(),
-            strict_json(r#"{"mcp":{"servers":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"type":"local"}},"u":{"type":"local"}}}"#).unwrap()
-        );
-    }
-
-    #[test]
-    fn a_file_or_projection_that_does_not_hold_stops_the_launch_unwritten() {
-        let base = tempfile::tempdir().unwrap();
-        let (base, claude) = (base.path(), base.path().join("home/.claude.json"));
-        let echo = script(&base.join("echo"), "cat");
+        let base = top.join("refused");
+        let claude = base.join("home/.claude.json");
         for text in [r#"{"mcpServers":null}"#, "[]", r#"{"a":"#] {
             put(&claude, text);
-            let error = run(base, "true", &echo).unwrap_err().to_string();
-            assert!(error.starts_with(&claude.display().to_string()), "{error}");
-            assert_eq!(read(claude.clone()), text);
+            let error = run(&base, "true", &echo).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&claude.display().to_string()),
+                "{text}: {error}"
+            );
+            assert_eq!(read(&claude), text);
         }
         fs::remove_file(&claude).unwrap();
-        let broken = script(&base.join("broken"), "echo ' no '>&2; exit 3");
-        assert_eq!(
-            run(base, &broken, &echo),
-            fail("Native client interaction projection failed: no")
-        );
-        assert!(!claude.exists());
-        assert_eq!(
-            run(base, "true", &broken),
-            fail("Native local OpenCode projection failed: no")
-        );
-        assert!(!base.join("home/.config").exists());
-    }
-
-    #[test]
-    fn a_helper_that_is_missing_or_leaves_its_output_open_is_named() {
+        let broken = script(&top.join("broken"), "echo ' no '>&2; exit 3");
+        for (generator, ai_config, what, unwritten) in [
+            (&*broken, &echo, "client interaction", ".claude.json"),
+            ("true", &broken, "local OpenCode", ".config"),
+        ] {
+            let want = fail(format!("Native {what} projection failed: no"));
+            assert_eq!(run(&base, generator, ai_config), want);
+            assert!(!base.join("home").join(unwritten).exists(), "{what}");
+        }
         let error = checked(Command::new("/nx/gen"), None, 1, "x").unwrap_err();
         assert!(error.to_string().starts_with("/nx/gen: "), "{error}");
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 6 & exit 0"]);
+        let mut open = Command::new("sh");
+        open.args(["-c", "sleep 6 & exit 0"]);
         assert_eq!(
-            checked(cmd, None, 0, "x"),
+            checked(open, None, 0, "x"),
             Err(Fail::Timeout("sh timed out".into()))
         );
     }
 
     #[test]
-    fn an_owned_table_is_refreshed_in_place_and_its_subtables_dropped() {
-        let text =
-            "a = 1\n[m.x]\nold = [\n1,\n]\n\n\n[m.x.env]\nA = 1\n[m.xy]\nkept = 1\n[m.x.q]\nz = 1";
-        assert_eq!(
-            owned_table(text, "m.x", "[m.x]\nnew = 1\n").unwrap(),
-            "a = 1\n[m.x]\nnew = 1\n\n\n[m.xy]\nkept = 1\n"
-        );
-        assert_eq!(
-            owned_table("[m.x]", "m.x", "[m.x]\nn = 1\n").unwrap(),
-            "[m.x]\n\n[m.x]\nn = 1\n"
-        );
-    }
-
-    #[test]
-    fn skills_link_everywhere_and_the_users_own_stay() {
-        let base = tempfile::tempdir().unwrap();
-        let base = base.path().canonicalize().unwrap();
+    fn skills_and_wrappers_replace_only_our_own() {
+        let top = tempfile::tempdir().unwrap();
+        let base = top.path().canonicalize().unwrap();
         let home = base.join("home");
         let (ours, own, image) = (
             base.join("ws/-dev-loop/skills"),
@@ -806,17 +784,15 @@ mod tests {
             own.join("pipeline"),
             image.join("head"),
         ] {
-            put(&skill.join("SKILL.md"), "x");
+            put(skill.join("SKILL.md"), "x");
         }
         fs::create_dir_all(ours.join("not-a-skill")).unwrap();
-        fs::create_dir_all(home.join(".claude/skills/verify")).unwrap();
-        fs::create_dir_all(home.join(".vibe")).unwrap();
-        symlink(&image, home.join(".vibe/skills")).unwrap();
-        let agents = home.join(".agents/skills");
-        fs::create_dir_all(&agents).unwrap();
-        symlink(&base, agents.join("foreign")).unwrap();
+        let (agents, claude) = (home.join(".agents/skills"), home.join(".claude/skills"));
+        fs::create_dir_all(claude.join("verify")).unwrap();
+        link(&image, home.join(".vibe/skills"));
+        link(&base, agents.join("foreign"));
         // Ours although neither the skill nor the checkout exists any more.
-        symlink(home.join("-dev-loop/skills/old"), agents.join("old")).unwrap();
+        link(home.join("-dev-loop/skills/old"), agents.join("old"));
         let tree = |repo: &str, path: &str| obj! { "repo" => repo, "path" => path };
         let mut cfg = obj! {
             "roots" => arr!["${MIOS_WORKSPACE_ROOT}", "~"],
@@ -829,26 +805,28 @@ mod tests {
             base.join("ws").display().to_string(),
         )]);
         let names = |dir: &Path| {
-            let rows = fs::read_dir(dir)
-                .unwrap()
-                .map(|row| row.unwrap().file_name().into_string().unwrap());
-            rows.collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(" ")
+            let rows = fs::read_dir(dir).unwrap();
+            let mut names: Vec<_> = rows
+                .map(|row| row.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names.join(" ")
         };
         project_agent_skills(&home, Some(&cfg), &exports).unwrap();
-        assert_eq!(names(&agents), "dev-loop foreign head pipeline verify");
-        assert_eq!(
-            agents.join("dev-loop").read_link().unwrap(),
-            ours.join("dev-loop")
-        );
-        assert_eq!(
-            names(&home.join(".claude/skills")),
-            "dev-loop head pipeline verify"
-        );
-        assert!(!home.join(".claude/skills/verify").is_symlink());
-        assert_eq!(names(&image), "head");
+        for (dir, want) in [
+            (&agents, "dev-loop foreign head pipeline verify"),
+            (&claude, "dev-loop head pipeline verify"),
+            (&image, "head"),
+        ] {
+            assert_eq!(names(dir), want, "{}", dir.display());
+        }
+        for dir in [&agents, &claude] {
+            for (name, tree) in [("dev-loop", &ours), ("pipeline", &own)] {
+                let chosen = dir.join(name).read_link().unwrap();
+                assert_eq!(chosen, tree.join(name));
+            }
+        }
+        assert!(!claude.join("verify").is_symlink());
         fs::remove_dir_all(ours.join("verify")).unwrap();
         project_agent_skills(&home, Some(&cfg), &exports).unwrap();
         assert_eq!(names(&agents), "dev-loop foreign head pipeline");
@@ -860,28 +838,20 @@ mod tests {
         let other = base.join("other");
         project_agent_skills(&other, Some(&cfg), &exports).unwrap();
         assert!(!other.exists());
-    }
 
-    #[test]
-    fn wrappers_replace_only_what_an_older_install_left() {
-        let base = tempfile::tempdir().unwrap();
-        let (bin, local) = (base.path().join("bin"), base.path().join("local"));
-        script(&base.path().join("prefix/npm/bin/tool"), "");
-        script(&base.path().join("prefix/native/owned"), "");
-        put(&local.join("lib/node_modules/@v/tool/tool.js"), "");
-        fs::create_dir_all(local.join("bin")).unwrap();
-        symlink(
-            "../lib/node_modules/@v/tool/tool.js",
-            local.join("bin/tool"),
-        )
-        .unwrap();
-        symlink("/usr/bin/true", local.join("bin/other")).unwrap();
-        put(&bin.join("tool"), "old");
+        let (bin, local, prefix) = (base.join("bin"), base.join("local"), base.join("prefix"));
+        script(&prefix.join("npm/bin/tool"), "");
+        script(&prefix.join("native/owned"), "");
+        let payload = "lib/node_modules/@v/tool/tool.js";
+        put(local.join(payload), "");
+        link(Path::new("..").join(payload), local.join("bin/tool"));
+        link("/usr/bin/true", local.join("bin/other"));
+        put(bin.join("tool"), "old");
         let row = |name: &str, kind: &str| obj! { "name" => name, "kind" => kind, "package" => "@v/tool" };
         let mut owned = row("owned", "native");
         owned.put("system_owned", true);
         let cfg = obj! {
-            "linux_prefix" => base.path().join("prefix").display().to_string(),
+            "linux_prefix" => prefix.display().to_string(),
             "tools" => arr![row("tool", "npm"), row("missing", "python"), row("tool", "cloud"), owned],
         };
         wrap(&cfg, &bin, &local).unwrap();
@@ -889,12 +859,10 @@ mod tests {
             read(bin.join("tool")),
             "#!/bin/sh\n# AI-hint: Global SSOT agent entry; caller-owned native MCP configuration.\nexec /usr/libexec/mios/mios-mcp-server --launch-agent tool \"$@\"\n"
         );
-        assert_eq!(
-            fs::metadata(bin.join("tool")).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(fs::read_dir(&bin).unwrap().count(), 1);
+        assert_eq!(mode(bin.join("tool")), 0o755);
+        assert_eq!(names(&bin), "tool");
         drop_shadowing_cli(&row("other", "npm"), &local).unwrap();
         assert!(!local.join("bin/tool").is_symlink() && local.join("bin/other").is_symlink());
+        assert!(local.join(payload).is_file());
     }
 }

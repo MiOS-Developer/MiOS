@@ -10,7 +10,7 @@ use super::{
     cu_screen::capture,
     cu_windows::{
         invocation_inventory, invocation_window_list, print_windows, requested_session_launch,
-        session_target,
+        select_session, session_target,
     },
 };
 use crate::support::{float_repr, quiet_pipe, run, Json, Outcome};
@@ -224,9 +224,9 @@ fn screen_observe(dir: Option<&str>, format: &str, strict: bool) -> Outcome<Json
     if !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         let picture = if ppm {
             let (width, height) = screen_size();
-            let mut picture = format!("P6\n{width} {height}\n255\n").into_bytes();
-            let pixels = usize::try_from(width * height * 3)?;
-            picture.resize(picture.len() + pixels, 0);
+            let head = format!("P6\n{width} {height}\n255\n");
+            let mut picture = vec![0; head.len() + usize::try_from(width * height * 3)?];
+            picture[..head.len()].copy_from_slice(head.as_bytes());
             picture
         } else {
             b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x07\x80\0\0\x048\x08\x02\0\0\0\x12\x34\x56\x78\0\0\0\0IEND\xaeB`\x82"
@@ -627,6 +627,7 @@ fn dispatch(call: &Call) -> Outcome<i32> {
                 .ok_or("Session launch requires an application name")?;
             return requested_session_launch(name, rest);
         }
+        "session-select" => return select_session(words.first().unwrap_or(&"")),
         "screen_observe" | "screen-observe" => return Ok(show(&handle_observe(&words)?, as_json)),
         "mouse_action" | "mouse-action" => return Ok(show(&handle_mouse(&words)?, as_json)),
         "keyboard_action" | "keyboard-action" => {
@@ -735,6 +736,16 @@ mod tests {
         assert_eq!(at(1000.0, 1000.0, 7, &rows), (1707, 960));
         assert_eq!(at(0.5, 2.5, 0, &rows), (1, 2));
         assert_eq!(at(500.0, 500.0, 0, &[]), (960, 540));
+        let Json::List(two) = Json::parse(
+            r#"[{"id":0,"width":1920,"height":1080,"x":0,"y":0,"scale":1.0,"focused":false},
+                {"id":1,"width":2560,"height":1440,"x":1920,"y":0,"scale":1.25,"focused":true}]"#,
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(at(500.0, 500.0, 1, &two), (2944, 576));
+        assert_eq!(at(0.0, 0.0, 0, &two), (0, 0));
+        assert_eq!(at(1000.0, 1000.0, 0, &two), (1920, 1080));
         let Json::List(rows) = Json::parse(r#"[{"width":7},{"focused":1,"width":100}]"#).unwrap()
         else {
             unreachable!()
@@ -752,8 +763,21 @@ mod tests {
             "Coordinates out of bounds: (-5.0, 10.0). Expected range [0, 1000]."
         );
         assert!(error(&["move", "1e-7", "inf"]).contains("(1e-07, inf)"));
+        for (x, y) in [
+            ("-100", "1500"),
+            ("1001", "500"),
+            ("500", "-1"),
+            ("-50", "-50"),
+            ("1500", "2000"),
+        ] {
+            let said = error(&["click", "--x", x, "--y", y]);
+            let wanted =
+                format!("Coordinates out of bounds: ({x}.0, {y}.0). Expected range [0, 1000].");
+            assert_eq!(said, wanted);
+        }
         let half = "Both x and y must be provided for spatial mouse actions.";
         assert_eq!(error(&["move", "--x", "5"]), half);
+        assert_eq!(error(&["click", "--x", "500"]), half);
         assert_eq!(error(&["move", "1", "zz", "5", "6"]), half);
         assert!(error(&["move", "--x", "nan", "--y", "1"]).contains("out of bounds"));
         assert!(handle_mouse(&["move", "-d", "x"]).is_err());
@@ -767,6 +791,10 @@ mod tests {
             r#"{"status": "ok", "action": "type", "text": "h\u00e9", "key": null, "combo": null, "keys": null, "protocol": "wlr-virtual-keyboard-v1"}"#
         );
         assert_eq!(
+            line(&["combo", "--combo", "Ctrl+Shift+T"]),
+            r#"{"status": "ok", "action": "combo", "text": null, "key": null, "combo": "Ctrl+Shift+T", "keys": null, "protocol": "wlr-virtual-keyboard-v1"}"#
+        );
+        assert_eq!(
             line(&["--action", "x", "--keys", " a, b,,"]),
             r#"{"status": "ok", "action": "x", "text": null, "key": null, "combo": null, "keys": ["a", "b"], "protocol": "wlr-virtual-keyboard-v1"}"#
         );
@@ -777,7 +805,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("none");
         let refused = handle_observe(&["-t", missing.to_str().unwrap()]).unwrap_err();
-        assert!(refused.to_string().contains("does not exist"));
+        let refused = refused.to_string();
+        assert!(refused.starts_with("Tmpfs perception directory '"));
+        assert!(refused.contains("' does not exist"));
         assert!(!missing.exists());
         let ppm = dir.path().join("capture.ppm");
         std::fs::write(&ppm, "P6\n12 34\n255\n").unwrap();
@@ -883,5 +913,219 @@ mod tests {
             .filter_map(|tool| tool.get("function")?.get("name")?.as_str())
             .collect();
         assert_eq!(names, ["screen_observe", "mouse_action", "keyboard_action"]);
+        for tool in &tools {
+            assert_eq!(tool.get("type").and_then(Json::as_str), Some("function"));
+            let function = tool.get("function").unwrap();
+            assert!(function.get("description").and_then(Json::as_str).is_some());
+            assert_eq!(function.get("strict"), Some(&Json::Bool(true)));
+            let kind = function.get("parameters").unwrap().get("type");
+            assert_eq!(kind.and_then(Json::as_str), Some("object"));
+        }
+    }
+
+    /// Not a test of its own: `tool` runs it in a process with its own environment.
+    #[test]
+    fn child() {
+        if let Some(call) = env("CU_TOOL_CALL") {
+            let words: Vec<String> = call.split(' ').map(str::to_owned).collect();
+            std::process::exit(main(&words));
+        }
+    }
+
+    /// The whole command with only the stubs in `dir` on PATH: its status, output and error.
+    fn tool(dir: &Path, call: &str, vars: &[(&str, &str)]) -> (i32, String, String) {
+        let vendor =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "port::mios_computer_use::tests::child",
+                "--exact",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", dir)
+            .env("HOME", dir)
+            .env("MIOS_VENDOR_TOML", vendor)
+            .env("CU_TOOL_CALL", call)
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        let said = text(done.stdout).replacen("\nrunning 1 test\n", "", 1);
+        (done.status.code().unwrap(), said, text(done.stderr))
+    }
+
+    #[test]
+    fn the_tools_answer_on_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let say = |call: &str, vars: &[(&str, &str)]| {
+            let (code, said, error) = tool(dir.path(), call, vars);
+            assert_eq!((code, &*error), (0, ""), "{call}");
+            Json::parse(&said).unwrap()
+        };
+        let Json::List(tools) = say("--openai-tools", &[]) else {
+            panic!("not a list");
+        };
+        assert_eq!(tools.len(), 3);
+        assert_eq!(
+            say("mouse_action click --x 500 --y 500", &[]).dumps(false, true),
+            r#"{"status": "ok", "action": "click", "normalized_x": 500.0, "normalized_y": 500.0, "physical_x": 960, "physical_y": 540, "button": "left", "protocol": "wlr-virtual-pointer-unstable-v1"}"#
+        );
+
+        // The best of three new captures: one slow start on a busy machine is not the tool's.
+        let capture = |_| {
+            let ram = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir());
+            let ram = ram.unwrap();
+            let seen = say(
+                &format!("screen_observe --tmpfs-dir {}", ram.path().display()),
+                &[],
+            );
+            let Some(Json::Float(latency)) = seen.get("latency_ms").cloned() else {
+                panic!("{seen:?}");
+            };
+            let picture = std::fs::read(seen.get("image_path").unwrap().as_str().unwrap());
+            (latency, picture.unwrap(), seen)
+        };
+        let captures = (0..3).map(capture);
+        let (latency, picture, seen) = captures.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        let field = |key| seen.get(key).unwrap();
+        assert_eq!(field("status").as_str(), Some("ok"));
+        assert_eq!(field("format").as_str(), Some("ppm"));
+        assert!(matches!(
+            (field("width"), field("height")),
+            (Json::Int(1..), Json::Int(1..))
+        ));
+        assert!(latency < 50.0, "{seen:?}");
+        assert!(picture.starts_with(b"P6\n"));
+
+        for (state, port, lane, asleep) in [
+            ("AI_EXCLUSIVE", ":8520/", "heavy", false),
+            ("VM_ATTACHED", ":8500/", "light", true),
+            ("DRAINING_SLEEP", ":8500/", "light", true),
+            ("SLEEP", ":8500/", "light", true),
+        ] {
+            let found = say("ground-lane", &[("MIOS_ARBITER_STATE", state)]);
+            let text = |key| found.get(key).and_then(Json::as_str).unwrap();
+            assert!(text("endpoint").contains(port), "{state}: {found:?}");
+            assert!(text("lane").contains(lane), "{state}: {found:?}");
+            assert!(asleep || text("model").contains("Qwen2.5-VL"), "{found:?}");
+            let arbiter = found.get("arbiter").unwrap();
+            assert_eq!(arbiter.get("state").and_then(Json::as_str), Some(state));
+            assert_eq!(arbiter.get("sleep_mode"), Some(&Json::Bool(asleep)));
+        }
+
+        for (call, reason) in [
+            (
+                "mouse_action click --x -100 --y 1500",
+                "Expected range [0, 1000]",
+            ),
+            (
+                "screen_observe --tmpfs-dir /nonexistent/ram",
+                "' does not exist",
+            ),
+        ] {
+            let (code, said, error) = tool(dir.path(), call, &[]);
+            assert_eq!((code, &*said), (1, ""), "{call}");
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn input_reaches_only_the_desktop_it_was_meant_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("mios-gen", "[ -n \"$INVENTORY\" ] && echo \"$INVENTORY\""),
+            ("mios-pc-control", "echo \"windows $*\"; exit 7"),
+            // Never the one that is asked: the compositor's own is at a fixed path.
+            (
+                "hyprctl",
+                r#"[ "$3" = cursorpos ] && echo '1, 2' || echo '[{"x":0,"y":0,"width":9,"height":9,"scale":1,"transform":0}]'"#,
+            ),
+        ] {
+            let stub = dir.path().join(name);
+            std::fs::write(&stub, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&stub, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let runtime = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(runtime.join("hypr/own_1")).unwrap();
+        let socket = runtime.join("hypr/own_1/.socket.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let runtime = ("XDG_RUNTIME_DIR", runtime.to_str().unwrap());
+        let own = ("HYPRLAND_INSTANCE_SIGNATURE", "own_1");
+        let device = ("MIOS_CU_INPUT_BACKEND", "uinput");
+        let executor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        executor.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}", executor.local_addr().unwrap());
+        let endpoint = ("MIOS_CU_EXECUTOR_ENDPOINT", endpoint.as_str());
+        let linux = r#"{"ok":true,"registered_endpoints":[],"sessions":[{"available":true,"execution_target":{"id":"/s","platform":"linux","session_id":"operator","backend":"hyprland"}}]}"#;
+        let empty = r#"{"ok":true,"registered_endpoints":[],"sessions":[]}"#;
+        let wsl = ("WSL_DISTRO_NAME", "d");
+        let shown = ("WAYLAND_DISPLAY", "wayland-0");
+        // A backend that does not exist: its error says that the local desktop got the input.
+        let local = ("MIOS_CU_INPUT_BACKEND", "none");
+        let bound = [
+            ("MIOS_EXECUTION_SESSION", "operator"),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "operator"),
+        ];
+        let no_local = "No local Wayland input backend; refusing executor fallback";
+        for (call, vars, code, said, reason) in [
+            (
+                "type fixture",
+                &[wsl, ("INVENTORY", linux)][..],
+                1,
+                "",
+                "refusing Windows fallback",
+            ),
+            (
+                "type fixture",
+                &[wsl],
+                1,
+                "",
+                "Desktop discovery unavailable",
+            ),
+            (
+                "type fixture",
+                &[wsl, ("INVENTORY", empty)],
+                7,
+                "windows type fixture\n",
+                "",
+            ),
+            ("type fixture --local-session", &[wsl], 1, "", no_local),
+            (
+                "type fixture --local-session",
+                &[wsl, endpoint],
+                1,
+                "",
+                no_local,
+            ),
+            (
+                "type fixture",
+                &[wsl, shown, endpoint, local, bound[0], bound[1]],
+                1,
+                "",
+                "unknown input_backend 'none'",
+            ),
+            (
+                "mouse-move 1 2",
+                &[shown, runtime, own, device],
+                1,
+                "",
+                "Hyprland pointer command unavailable",
+            ),
+            (
+                "screenshot /tmp/test.png",
+                &[wsl, shown],
+                7,
+                "windows screenshot /tmp/test.png\n",
+                "",
+            ),
+        ] {
+            let got = tool(dir.path(), call, vars);
+            assert_eq!((got.0, &*got.1), (code, said), "{call} {vars:?}: {}", got.2);
+            assert!(got.2.contains(reason), "{call} {vars:?}: {}", got.2);
+        }
+        let called = executor.accept().map_err(|e| e.kind());
+        assert_eq!(called.err(), Some(std::io::ErrorKind::WouldBlock));
     }
 }

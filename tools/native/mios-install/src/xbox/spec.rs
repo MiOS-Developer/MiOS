@@ -871,32 +871,16 @@ fn act(args: Args) -> Outcome<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::testing;
     use std::sync::Arc;
 
-    fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-    /// The repository's own SSOT with the fixture identity, then `extra` on top.
-    fn ssot(extra: &str) -> Value {
-        let dir = tempfile::tempdir().unwrap();
-        let top = dir.path().join("top.toml");
-        fs::write(&top, extra).unwrap();
-        let layers = [
-            root().join("usr/share/mios/mios.toml"),
-            root().join("tests/fixtures/mios-xbox/fixture-identity.toml"),
-            top,
-        ];
-        base::load_merged(Some(&layers)).unwrap()
-    }
     fn rendered(merged: &Value, trace: &Trace) -> Outcome<Value> {
-        let home = tempfile::tempdir()?;
-        let layers = ["a.toml".into()];
-        render(merged, &layers, &root(), home.path(), Some(trace))
+        testing::render(merged, Some(trace))
     }
 
     #[test]
     fn the_repository_ssot_renders() {
-        let merged = ssot(
+        let merged = testing::merged(
             r#"
             [windows.xbox.registry_map."vm.name"]
             hive = "SOFTWARE"
@@ -913,8 +897,10 @@ mod tests {
             unused_ref = "identity.hostname"
             vm.name = "box"
             winrm.enable = true
+            preferences.task_view_button = 0
             [windows.xbox.xbox]
             enable = true
+            auto_hdr = 0
             override_key = 'O'
             override_hive = "SYSTEM"
             override_state = 2
@@ -928,7 +914,7 @@ mod tests {
         assert!(read("preferences.taskbar_align") && read("winrm.port_ref"));
         assert!(!read("unused") && !read("unused_ref"));
         assert_eq!(spec["spec"], merged["windows"]["xbox"]);
-        assert_eq!(spec["layers"].repr(), "['a.toml']");
+        assert_eq!(spec["layers"], testing::LAYERS.to_vec().into());
         assert_eq!(
             spec["feature_overrides"].rows()[0].repr(),
             "{'name': 'a_first', 'id': 9, 'enabled': True, 'group': ''}"
@@ -940,6 +926,18 @@ mod tests {
             "name" => "EnabledState", "type" => "REG_DWORD", "data" => 2},
         ] {
             assert!(spec["registry"].rows().contains(&row), "{}", row.repr());
+        }
+        for (name, field) in [
+            ("ShowTaskViewButton", Value::Null),
+            ("DirectXUserGlobalSettings", "AutoHDREnable".into()),
+        ] {
+            let rows = spec["registry"].rows().iter();
+            let rows: Vec<_> = rows.filter(|row| row["name"].text() == name).collect();
+            assert_eq!(rows.len(), 1, "{name}");
+            assert_eq!(
+                (&rows[0]["data"], &rows[0]["kv_field"]),
+                (&Value::Int(0), &field)
+            );
         }
 
         // Only `users` holds a password, and the image's copy holds none.
@@ -961,6 +959,13 @@ mod tests {
     fn a_bad_setting_is_named() {
         for (extra, named, why) in [
             ("preferences.taskbar_align = true", "preferences.taskbar_align", "must be an integer"),
+            ("shell.execution_policy = 'Bypass'", "shell.execution_policy", "never a machine-wide Bypass"),
+            ("users.desktop.password_ref = 'identity.gone'", "users.desktop.password_ref", "missing key identity.gone"),
+            (
+                "[locale]\ntimezone = 'Mars/Olympus_Mons'",
+                "settings.region.timezone_map.Mars/Olympus_Mons",
+                "no Windows timezone id",
+            ),
             ("shell.font_ref = 'no.such'", "shell.font_ref", "references missing key no.such"),
             ("drivers.gpu = 'x'", "drivers.gpu", "must be one of"),
             ("vm.worker.gpu_passthrough = true", "vm.worker.gpu_passthrough", "never holds a GPU"),
@@ -968,10 +973,26 @@ mod tests {
             ("start.folders = ['Nope']", "start.folders[0]", "'Nope' is not in start.folders_universe"),
             ("start.folders = ['Settings', 'Settings']", "start.folders", "duplicate folder"),
             ("xbox.feature_overrides.q = { id = 0, enabled = true }", "xbox.feature_overrides.q.id", "positive"),
+            ("xbox.feature_overrides.q = { id = 59765208, enabled = true }", "xbox.feature_overrides.xbox_full_screen_experience_59765208.id", "duplicate feature id 59765208"),
+            ("provision.first_logon_commands = true", "provision.first_logon_commands", "must be false"),
+            ("provision.network_category = 'Public'", "provision.network_category", "must be one of"),
+            ("ssh.install = 'online'", "ssh.install", "must be"),
+            ("services.MiOS-FhsSync.component = 'not-shipped'", "services.MiOS-FhsSync.component", "must name a components.ship entry"),
+            ("tasks.MiOS-OsControl.run_as = 'admin'", "tasks.MiOS-OsControl.run_as", "must be one of"),
+            (
+                "tasks.MiOS-AgentRelay = { component = 'mios-agent-relay', run_as = 'system', trigger = 'startup' }",
+                "tasks.MiOS-AgentRelay.component",
+                "per-request",
+            ),
+            (
+                "services.MiOS-AgentRelay = { component = 'mios-agent-relay', host = 'self', args = '', display = 'x' }",
+                "services.MiOS-AgentRelay.component",
+                "per-request",
+            ),
             ("debloat = { enable = true, profile = 'q' }", "debloat.profiles.q", "missing"),
             ("devices.q.pci = ['1af4:1110']", "devices.q.pci", "'1af4:1110' is not \"VVVV:DDDD\""),
             ("guest_tools.winfsp.required_device = 'q'", "guest_tools.winfsp.required_device", "'q' is not a"),
-            ("guest_tools.looking_glass_host.install = true", "guest_tools.looking_glass_host.install", "false"),
+            ("guest_tools.looking_glass_host.install = true", "guest_tools.looking_glass_host.install", "one Looking Glass server per IVSHMEM device"),
             (
                 "registry_map.'vm.name' = { hive = 'SAM', key = 'a', name = 'b', type = 'REG_SZ' }",
                 "vm.name",
@@ -983,17 +1004,212 @@ mod tests {
                 "Q is not a TerminalServer.admx policy",
             ),
             (
+                "registry_map.'settings.rdp.allow_location'.name = 'fDisableLocation'",
+                "registry_map.settings.rdp.allow_location",
+                "writes fDisableLocationRedir, not fDisableLocation",
+            ),
+            (
+                "registry_map.'settings.rdp.allow_camera'.name = 'fDisableCam'",
+                "registry_map.settings.rdp.allow_camera",
+                "writes fDisableCameraRedir, not fDisableCam",
+            ),
+            (
+                "settings.rdp.allow_camera = 2",
+                "registry_map.settings.rdp.allow_camera",
+                "the policy's values are 1 (Enabled) and 0 (Disabled)",
+            ),
+            (
                 "registry_map.'vm.name' = { hive = 'SYSTEM', key = 'a', name = 'b', type = 'REG_SZ' }
                  registry_map.'vm.pool' = { hive = 'SYSTEM', key = 'A', name = 'B', type = 'REG_SZ' }",
                 "vm.pool",
                 "already owned by windows.xbox.vm.name",
             ),
         ] {
-            let merged = ssot(&format!("[windows.xbox]\n{extra}"));
+            let merged = testing::merged(&format!("[windows.xbox]\n{extra}"));
             let error = rendered(&merged, &Trace::default()).unwrap_err();
             let error = error.downcast::<SpecError>().unwrap();
             assert_eq!(error.key, full(named));
             assert!(error.why.contains(why), "{error}");
+        }
+        let (mut merged, clipboard) = (testing::live().0, "settings.rdp.allow_clipboard");
+        let map = testing::at_mut(&mut merged, "windows.xbox.registry_map");
+        let row = map.as_dict_mut().unwrap().get_mut(clipboard).unwrap();
+        row.as_dict_mut().unwrap().remove("policy");
+        let error = rendered(&merged, &Trace::default()).unwrap_err();
+        let error = error.downcast::<SpecError>().unwrap();
+        assert_eq!(error.key, full(&format!("registry_map.{clipboard}")));
+        assert!(error
+            .why
+            .contains("without naming its TerminalServer.admx policy"));
+    }
+
+    /// The feature ids the first MiOS-Xbox image had: the operator decided that all of them stay on.
+    const SHIPPED: &str = "\
+        35262205 35620393 35620394 38664959 38679741 39258685 40268500 40729001 40950262 41040327 41118774 \
+        41355275 41356296 41863571 42105254 42106010 42250125 42550315 42589465 42592269 42941381 43693406 \
+        44950080 45596742 45624564 45690266 45703317 46107637 47123936 47205210 47370305 47448915 47622034 \
+        48064775 48433719 48546544 48655351 49059846 49221331 49256040 49381526 49402389 49615568 49793372 \
+        49820095 50564196 50730971 50902630 52580392 53343270 53397005 54792954 55120633 55305888 55324166 \
+        55345819 55390938 55495322 55844454 55994763 56784836 57048216 57048218 57048226 57048231 57048237 \
+        57118881 57156807 57259990 57645315 57703775 57739723 57741219 57882334 57900749 57941090 58182453 \
+        58324036 58381341 58383338 58423575 58527096 58536988 58680439 58778013 58938944 58978959 58988972 \
+        58989002 58989021 58989070 59100632 59162732 59193521 59203365 59213523 59265307 59270880 59275076 \
+        59339532 59359094 59673297 59765208 59800000 59982341 60063638 60124892 60233104 60786016";
+
+    /// What is wrong with the feature list and the research settings, each named by its key.
+    fn catalogue_problems(merged: &Value) -> Vec<String> {
+        let x = &merged["windows"]["xbox"];
+        let sources = &x["research"]["sources"];
+        let sourced = |row: &Value| {
+            let mut names = row["sources"].rows().iter();
+            names.all(|name| sources.get(name.text()).is_some())
+        };
+        let mut wrong = Vec::new();
+        let mut on = HashSet::new();
+        for (key, feature) in feature_overrides(x) {
+            let id = feature["id"].to_string();
+            let stem = key.strip_suffix(&format!("_{id}")).unwrap_or_default();
+            let vague = ["shell_2026", "bundle_", "base_rollout"];
+            let sure = ["dictionary", "community", "unverified"];
+            for (ok, what) in [
+                (
+                    !stem.is_empty() && !vague.iter().any(|v| stem.starts_with(v)),
+                    "name",
+                ),
+                (!feature["desc"].text().trim().is_empty(), "desc"),
+                (feature["group"].truthy(), "group"),
+                (feature["enabled"].as_bool().is_some(), "enabled"),
+                (sure.contains(&feature["confidence"].text()), "confidence"),
+                (feature["sources"].truthy() && sourced(feature), "sources"),
+            ] {
+                if !ok {
+                    wrong.push(format!("{key}: {what}"));
+                }
+            }
+            if feature["enabled"] == Value::Bool(true) {
+                on.insert(id);
+            }
+        }
+        let off = SHIPPED.split(' ').filter(|id| !on.contains(*id));
+        wrong.extend(off.map(|id| format!("{id} is off or gone")));
+        let settings = x["research"]["settings"].as_dict().unwrap();
+        for (key, row) in settings.items() {
+            let fields = ["enabled", "method", "target", "desc", "sources"];
+            if fields.iter().any(|field| row.get(field).is_none()) || !sourced(row) {
+                wrong.push(format!("settings.{key}"));
+            }
+        }
+        wrong
+    }
+
+    #[test]
+    fn the_feature_catalogue_is_whole_and_sourced() {
+        let (merged, _) = testing::live();
+        assert_eq!(SHIPPED.split(' ').count(), 109);
+        assert_eq!(catalogue_problems(&merged), Vec::<String>::new());
+        let of = |id: i64| {
+            let rows = feature_overrides(&merged["windows"]["xbox"]).into_iter();
+            let mut rows = rows.filter(|row| row.1["id"].as_int() == Some(id));
+            rows.next().unwrap()
+        };
+        assert_eq!(of(42550315).1["name"].text(), "RunInPlaceUpgrade");
+        assert_eq!(of(55305888).1["name"].text(), "KnowYourPC_W11FAQList");
+        // Low latency profile on; taskbar position is the spec's own; Auto SR needs an NPU, which no VM has.
+        let on = [60716524, 59213768, 49579327].map(|id| of(id).1["enabled"].truthy());
+        assert_eq!(on, [true, false, false]);
+        let rows = feature_overrides(&merged["windows"]["xbox"]).into_iter();
+        let added = rows.filter(|row| row.1["group"].text() == "research_2026");
+        assert!(added.count() >= 20);
+
+        let table = "windows.xbox.xbox.feature_overrides";
+        let key = |id| format!("{table}.{}", of(id).0);
+        let gone = Value::Null;
+        for (path, value, want) in [
+            (key(58989070), gone, "58989070 is off or gone"),
+            (
+                format!("{}.enabled", key(59765208)),
+                false.into(),
+                "59765208 is off or gone",
+            ),
+            (
+                format!("{}.desc", key(42592269)),
+                " ".into(),
+                "taskbar_end_task_42592269: desc",
+            ),
+            (
+                format!("{}.sources", key(42592269)),
+                vec!["nowhere"].into(),
+                "taskbar_end_task_42592269: sources",
+            ),
+            (
+                format!("{table}.shell_2026_47205210"),
+                of(47205210).1.clone(),
+                "shell_2026_47205210: name",
+            ),
+        ] {
+            let mut bad = merged.clone();
+            testing::set(&mut bad, &path, value);
+            assert!(catalogue_problems(&bad).iter().any(|p| p == want), "{want}");
+        }
+    }
+
+    #[test]
+    fn a_standard_desktop_user_signs_in_and_never_an_administrator() {
+        let (merged, doc) = testing::live();
+        let users = &doc["users"];
+        let desktop = &users["desktop"];
+        assert_eq!(desktop["name"].text(), "mios-fixture");
+        assert_eq!(desktop["logon_count"], Value::Int(9_999_999));
+        for flag in ["autologon", "autologon_persistent", "one_off"] {
+            assert_eq!(desktop[flag], Value::Bool(true), "{flag}");
+        }
+        assert!(["Users", "Administrators"].contains(&desktop["groups"].rows()[0].text()));
+        assert_eq!(users["admin"]["groups"].rows()[0].text(), "Administrators");
+        let service = users["service_account"]["name"].text();
+        assert_ne!(service.to_lowercase(), "mios-fixture");
+        let builtin = &users["builtin_administrator"];
+        assert_eq!(builtin["disable_at"].text(), "finalize");
+
+        // Its passwords are this build's own: no layer supplies one, and the next build has others.
+        let mut bare = merged;
+        let identity = testing::at_mut(&mut bare, "identity")
+            .as_dict_mut()
+            .unwrap();
+        for key in ["default_password", "admin_password"] {
+            identity.remove(key);
+        }
+        let again = [0; 2].map(|_| testing::render(&bare, None).unwrap());
+        for role in ["desktop", "builtin_administrator"] {
+            let [a, b] = [0, 1].map(|at| again[at]["users"][role]["password"].text());
+            assert!(!a.is_empty() && !b.is_empty() && a != b, "{role}");
+        }
+
+        // Once a layer supplies the password, a refusal never repeats it.
+        const NAMED: &str =
+            "[windows.xbox.users.desktop]\npassword_ref = 'identity.default_password'\n";
+        let named = |extra: &str| testing::merged(&format!("{NAMED}{extra}"));
+        let mut empty = named("");
+        testing::render(&empty, None).unwrap();
+        testing::set(&mut empty, "identity.default_password", "");
+        for (merged, why) in [
+            (
+                named("name_ref = 'autounattend.service.svc_user'"),
+                "resolves to the service account",
+            ),
+            (
+                named("autologon_persistent = false"),
+                "autologon_persistent",
+            ),
+            (
+                named("[autounattend]\nautologon_user = 'mios-sudo'"),
+                "identity/autounattend",
+            ),
+            (named("[identity]\nusername = 'Administrator'"), "RID 500"),
+            (empty, "identity.default_password"),
+        ] {
+            let error = testing::render(&merged, None).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+            assert!(!error.contains("Fixture-Only-Pw-7x!"));
         }
     }
 
@@ -1014,9 +1230,138 @@ mod tests {
             ("--check --pack a", "go with --portal-home-config"),
             ("--portal-home-config a", "needs --pack"),
             ("--write-oem-logo --layers a", "image inputs"),
+            ("--check-fixture . --layers a", "vendor SSOT"),
+            ("--check-fixture . --with-fragment a", "vendor SSOT"),
             ("--check --bogus", "unrecognized"),
         ] {
             assert!(parse(line).unwrap_err().contains(why), "{line}");
         }
+    }
+
+    #[test]
+    fn the_shipped_settings_render_as_meant() {
+        let (merged, doc) = testing::live();
+        let (x, rows) = (&doc["spec"], doc["registry"].rows());
+        let data = |name: &str| {
+            let found: Vec<_> = rows
+                .iter()
+                .filter(|row| row["name"].text() == name)
+                .collect();
+            assert_eq!(found.len(), 1, "{name}");
+            found[0]["data"].clone()
+        };
+        let folders = ["PersonalFolder", "Network", "FileExplorer", "Settings"];
+        for (key, want) in [
+            ("preferences.taskbar_align", Value::Int(1)),
+            ("start.folders", folders.to_vec().into()),
+            ("start.taskbar_pins", Value::List(vec![])),
+            ("drivers.gpu", "detect".into()),
+            ("vm.name", "mios-xbox".into()),
+            ("vm.worker.name", "mios-xbox-worker".into()),
+            ("vm.worker.gpu_passthrough", false.into()),
+            (
+                "drivers.looking_glass_idd.required_device",
+                "ivshmem".into(),
+            ),
+        ] {
+            assert_eq!(x.at(key), Some(&want), "{key}");
+        }
+        assert_eq!(data("TaskbarAl"), Value::Int(1));
+        assert_eq!(data("SearchboxTaskbarMode"), Value::Int(0));
+        assert_eq!(data("ConfigureStartPins").text(), r#"{"pinnedList":[]}"#);
+        let of = |folder: &str| data(&format!("AllowPinnedFolder{folder}"));
+        for folder in x["start"]["folders_universe"].rows() {
+            let shown = folders.contains(&folder.text());
+            assert_eq!(of(folder.text()), Value::Int(shown.into()), "{folder}");
+        }
+        assert_eq!(
+            [of("Downloads"), of("Documents")],
+            [Value::Int(0), Value::Int(0)]
+        );
+
+        for (path, target) in base::walk_refs(x, "", None) {
+            if !base::CREDENTIAL_REFS.contains(&path.as_str()) {
+                assert_eq!(doc["resolved"].get(&path), merged.at(&target), "{path}");
+            }
+        }
+        // The image bakes no password: each account has one made for this render.
+        let users = &doc["users"];
+        let (desktop, admin) = (&users["desktop"], &users["builtin_administrator"]);
+        assert_eq!(desktop["name"], merged["identity"]["username"]);
+        assert_eq!(desktop["one_off"], Value::Bool(true));
+        assert_eq!(admin["disable_at"].text(), "finalize");
+        assert_ne!(desktop["password"], admin["password"]);
+        for account in [desktop, admin] {
+            let password = account["password"].text();
+            assert_ne!(account["password"], merged["identity"]["default_password"]);
+            assert_eq!(password.len(), 24);
+            for kind in [char::is_uppercase, char::is_lowercase, char::is_numeric] {
+                assert!(password.contains(kind));
+            }
+        }
+
+        let features = doc["feature_overrides"].rows();
+        for id in [58989070, 59765208] {
+            assert!(
+                features.iter().any(|row| row["id"] == Value::Int(id)),
+                "{id}"
+            );
+        }
+        let written = rows
+            .iter()
+            .filter(|row| row["name"].text() == "EnabledState");
+        let written: HashSet<_> = written
+            .map(|row| row["key"].text().rsplit('\\').next().unwrap().to_owned())
+            .collect();
+        let on = features.iter().filter(|row| row["enabled"].truthy());
+        assert_eq!(written, on.map(|row| row["id"].to_string()).collect());
+
+        let text = x.json().dumps(false, true);
+        let pin = Regex::new(r#""(build|version|[a-z_]*_version)": "\d"#).unwrap();
+        assert!(!text.contains("stable-virtio") && !pin.is_match(&text));
+        let devices = &x["devices"];
+        for device in ["virtio", "virtio_serial", "viofs", "ivshmem"] {
+            assert!(devices[device].as_dict().is_some(), "{device}");
+        }
+        assert!(devices["ivshmem"]["pci"]
+            .rows()
+            .contains(&"1AF4:1110".into()));
+        for (name, tool) in x["guest_tools"].as_dict().unwrap().items() {
+            assert_eq!(tool.get("version"), None, "{name}");
+            let device = &devices[tool["required_device"].text()];
+            assert!(device.as_dict().is_some(), "{name}");
+        }
+        assert!(x["provision"]["mirror_task"].text().starts_with("MiOS\\"));
+    }
+
+    #[test]
+    fn a_missing_or_blank_setting_is_named() {
+        let (merged, _) = testing::live();
+        let refused = |merged: Value, key: &str| {
+            let error = testing::render(&merged, None).unwrap_err();
+            assert_eq!(error.downcast::<SpecError>().unwrap().key, key);
+        };
+        for (table, key) in [
+            ("preferences", "taskbar_align"),
+            ("guest_tools.qemu_ga", "required_device"),
+        ] {
+            let (mut merged, table) = (merged.clone(), full(table));
+            let rows = testing::at_mut(&mut merged, &table).as_dict_mut();
+            rows.unwrap().remove(key).unwrap();
+            refused(merged, &format!("{table}.{key}"));
+        }
+        let mut bare = merged.clone();
+        let record = &merged["windows"]["xbox"]["devices"]["record"];
+        testing::set(&mut bare, &full("devices"), dict! {"record" => record});
+        refused(bare, &full("devices"));
+        // A layer that names a password again must supply one.
+        let mut blank = merged.clone();
+        let (key, setting) = (
+            "identity.default_password",
+            full("users.desktop.password_ref"),
+        );
+        testing::set(&mut blank, &setting, key);
+        testing::set(&mut blank, key, "");
+        refused(blank, key);
     }
 }

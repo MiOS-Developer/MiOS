@@ -365,7 +365,7 @@ class TestDevcontainerIsTheImage(unittest.TestCase):
                     "rustup-init -y", "cargo install just", "curl -fsSL https://x -o x",
                     "git clone https://x", "flatpak install -y x",
                     "bash automation/55-native-build.sh",
-                    "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --install"):
+                    "/usr/libexec/mios/mios-mcp-server --agent-cli --install"):
             with self.subTest(run):
                 out = self.v(self.GOOD.replace("install -d -m 0755 /workspaces", run))
                 self.assertTrue(any("RUN installs" in e for e in out), (run, out))

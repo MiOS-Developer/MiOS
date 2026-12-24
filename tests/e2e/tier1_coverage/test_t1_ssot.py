@@ -74,11 +74,9 @@ class TestTier1SSOT(E2ETestCase):
             self.assert_true(sec is not None, f"Required merged section missing: {name}")
 
     def test_feature_01_render_spec_check(self):
-        """Feature 1: Verify /usr/libexec/mios/win/xbox/render_spec.py --check exits 0."""
-        script = "/usr/libexec/mios/win/xbox/render_spec.py"
-        self.assert_true(os.path.isfile(script), f"render_spec.py missing at {script}")
-
-        code, stdout, stderr = self.run_cmd(["python3", script, "--check"])
+        """Feature 1: Verify render_spec.py --check exits 0."""
+        tool = ["env", f"MIOS_ROOT={REPO_ROOT}", os.path.join(REPO_ROOT, "tools/lib/native.sh"), "mios-install", "run"]
+        code, stdout, stderr = self.run_cmd(tool + ["render_spec.py", "--check"])
         self.assert_equal(code, 0, f"render_spec.py --check failed with code {code}:\n{stderr}")
 
     def test_feature_01_manual_ch89_integrity(self):

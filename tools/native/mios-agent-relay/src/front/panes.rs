@@ -778,31 +778,21 @@ mod tests {
             let _ = self.desktop.tmux(&["kill-server"]);
         }
     }
+    impl Rig {
+        fn tmux(&self, line: &str) -> String {
+            let args: Vec<_> = line.split(' ').collect();
+            self.desktop.tmux(&args).unwrap()
+        }
+    }
     fn rig() -> Rig {
         let directory = tempfile::tempdir().unwrap();
         let socket = directory.path().join("s").display().to_string();
         let shell = "exec env -i PATH=/usr/bin:/bin PS1=ready /bin/bash --noprofile --norc";
         let new = |name: &str, format: &str| {
-            tmux(
-                &socket,
-                &[
-                    "-f",
-                    "/dev/null",
-                    "new-session",
-                    "-d",
-                    "-s",
-                    name,
-                    "-x",
-                    "120",
-                    "-y",
-                    "40",
-                    "-P",
-                    "-F",
-                    format,
-                    shell,
-                ],
-            )
-            .unwrap()
+            let start = "-f /dev/null new-session -d -x 120 -y 40 -P";
+            let mut args: Vec<_> = start.split(' ').collect();
+            args.extend(["-s", name, "-F", format, shell]);
+            tmux(&socket, &args).unwrap()
         };
         let head = new("mios", "#{window_id} #{pane_id}");
         let (window, head) = head.split_once(' ').unwrap();
@@ -827,138 +817,165 @@ mod tests {
             env: vec![],
             slots: Mutex::new(BTreeMap::from([(3, held)])),
         };
-        desktop
-            .mark(head, "@mios-workspace-window", window)
-            .unwrap();
-        desktop.mark(head, "@mios-workspace-head", head).unwrap();
-        desktop
-            .tmux(&[
-                "set-option",
-                "-t",
-                &storage,
-                "@mios-workspace-storage-for",
-                head,
-            ])
-            .unwrap();
-        for (key, value) in [
-            ("@mios-mcp-owner", "own"),
-            ("@mios-workspace-worker", head),
-            ("@mcp_slot", "5"),
-            ("@mcp_owner", "agent"),
-            ("@mcp_pane", worker),
+        let rig = Rig { directory, desktop };
+        rig.tmux(&format!(
+            "set-option -t {storage} @mios-workspace-storage-for {head}"
+        ));
+        for (pane, key, value) in [
+            (head, "@mios-workspace-window", window),
+            (head, "@mios-workspace-head", head),
+            (worker, "@mios-mcp-owner", "own"),
+            (worker, "@mios-workspace-worker", head),
+            (worker, "@mcp_slot", "5"),
+            (worker, "@mcp_owner", "agent"),
+            (worker, "@mcp_pane", worker),
         ] {
-            desktop.mark(worker, key, value).unwrap();
+            rig.desktop.mark(pane, key, value).unwrap();
         }
-        Rig { directory, desktop }
+        rig
     }
 
     #[test]
     fn workspace_ordinals_fill_the_first_gap() {
         let rows = "%1|%0|1\n%2|%0|3\n%3|%9|2\n%4|%0|x\n%5|%0|12345678901\nbare";
-        assert_eq!(next_workspace_slot(rows, "%0", false), 2);
-        assert_eq!(next_workspace_slot("", "%0", true), 2);
-        assert_eq!(next_workspace_slot("", "%0", false), 1);
+        let full: Vec<_> = (1..151).map(|n| format!("%{}|%0|{n}", n + 200)).collect();
+        for (rows, reserved, slot) in [
+            (rows, false, 2),
+            ("", true, 2),
+            ("", false, 1),
+            ("%9|%0|1\n%10|%2|2", true, 2),
+            (&full.join("\n"), true, 151),
+        ] {
+            let found = next_workspace_slot(rows, "%0", reserved);
+            assert_eq!(found, slot, "{rows:?} {reserved}");
+        }
     }
 
     #[test]
-    fn a_parked_worker_is_driven_and_any_changed_mark_refuses_it() {
+    fn a_worker_is_driven_reused_and_retired_only_with_its_marks() {
         let rig = rig();
         let desktop = &rig.desktop;
-        let worker = desktop.held(3).unwrap().pane;
+        let held = desktop.held(3).unwrap();
+        let worker = &held.pane;
+        let mark = |key: &str, value: &str| desktop.mark(worker, key, value).unwrap();
+        let restore = || lock(&desktop.slots).insert(3, held.clone());
+
         let witness = desktop.verify_parked(3).unwrap();
         assert_eq!(witness.s("pane"), worker);
-        let call = |name: &str, args: Json| desktop.call_parked(name, 3, &args, &witness, None);
-
-        let done = call(
-            "execute-command",
-            obj! { "command" => "printf 'a\\r\\nb\\n\\n'; echo é >&2; exit 7" },
-        )
-        .unwrap();
-        let data = done.get("structuredContent").unwrap();
-        assert_eq!(data.s("output"), "a\nb\n\né");
-        assert_eq!(
-            (data.int("exitCode"), data.is_true("timedOut")),
-            (Some(7), false)
-        );
-        assert_eq!(done.list("content")[0].s("text"), data.dumps(false, true));
-
-        let late = call(
-            "execute-command",
-            obj! { "command" => "echo part; sleep 1", "timeoutSeconds" => 0.4 },
-        )
-        .unwrap();
-        let late = late.get("structuredContent").unwrap();
-        assert_eq!((late.s("output"), late.int("exitCode")), ("part", Some(-1)));
-        assert!(late.is_true("timedOut"));
-
-        // A wait longer than the clock can hold still waits, up to the caller's limit.
-        let endless = obj! { "command" => "sleep 0.3; echo end", "timeoutSeconds" => 1e30 };
-        let endless = desktop
-            .call_parked(
-                "execute-command",
-                3,
-                &endless,
-                &witness,
+        for (args, limit, output, code, timed_out) in [
+            (
+                obj! { "command" => "printf 'a\\r\\nb\\n\\n'; echo é >&2; exit 7" },
+                None,
+                "a\nb\n\né",
+                7,
+                false,
+            ),
+            (
+                obj! { "command" => "echo part; sleep 1", "timeoutSeconds" => 0.4 },
+                None,
+                "part",
+                -1,
+                true,
+            ),
+            // A wait longer than the clock can hold still waits, up to the caller's limit.
+            (
+                obj! { "command" => "sleep 0.3; echo end", "timeoutSeconds" => 1e30 },
                 Some(Duration::from_secs(20)),
-            )
-            .unwrap();
-        assert!(endless.dumps(false, true).contains(r#""output": "end""#));
-        let worded = obj! { "command" => "echo five", "timeoutSeconds" => " 5 " };
-        assert!(call("execute-command", worded).is_ok());
-        assert_eq!(
-            call("capture-pane", obj! { "lines" => arr![1] })
-                .unwrap_err()
-                .to_string(),
-            "lines must be an integer"
-        );
-
+                "end",
+                0,
+                false,
+            ),
+            (
+                obj! { "command" => "echo five", "timeoutSeconds" => " 5 " },
+                None,
+                "five",
+                0,
+                false,
+            ),
+        ] {
+            let done = desktop.call_parked("execute-command", 3, &args, &witness, limit);
+            let done = done.unwrap();
+            let data = done.get("structuredContent").unwrap();
+            assert_eq!(
+                (
+                    data.s("output"),
+                    data.int("exitCode"),
+                    data.is_true("timedOut")
+                ),
+                (output, Some(code), timed_out),
+                "{args:?}"
+            );
+            let text = done.list("content")[0].s("text");
+            assert_eq!(text, data.dumps(false, true), "{args:?}");
+        }
+        let call = |name: &str, args: Json| desktop.call_parked(name, 3, &args, &witness, None);
         let state = call("pane-state", obj! {}).unwrap();
         let state = state.get("structuredContent").unwrap();
         assert!(state.is_true("isAlive") && state.int("width") == Some(120));
-        assert_eq!(
-            call(
+        for (name, args, expected) in [
+            (
+                "capture-pane",
+                obj! { "lines" => arr![1] },
+                Err("lines must be an integer"),
+            ),
+            (
                 "send-keys",
-                obj! { "keys" => "Not-A-Flag", "enter" => false }
-            )
-            .unwrap()
-            .dumps(false, true),
-            r#"{"content": [{"type": "text", "text": "{\"slot\": 3, \"created\": false}"}], "structuredContent": {"slot": 3, "created": false}, "isError": false}"#
-        );
-        assert_eq!(
-            call("run-in-repl", obj! {}).unwrap_err().to_string(),
-            "unsupported parked overflow tmux operation: run-in-repl"
-        );
-
+                obj! { "keys" => "Not-A-Flag", "enter" => false },
+                Ok(
+                    r#"{"content": [{"type": "text", "text": "{\"slot\": 3, \"created\": false}"}], "structuredContent": {"slot": 3, "created": false}, "isError": false}"#,
+                ),
+            ),
+            (
+                "run-in-repl",
+                obj! {},
+                Err("unsupported parked overflow tmux operation: run-in-repl"),
+            ),
+        ] {
+            let answer = call(name, args).map(|done| done.dumps(false, true));
+            let answer = answer.map_err(|error| error.to_string());
+            assert_eq!(
+                answer.as_deref().map_err(String::as_str),
+                expected,
+                "{name}"
+            );
+        }
         let unproven = desktop.call_parked("send-keys", 3, &obj! { "keys" => "x" }, &obj! {}, None);
         assert!(unproven.is_err());
-        let refused = || desktop.verify_parked(3).unwrap_err().to_string();
-        let expected = "worker moved outside its managed workspace";
-        desktop.mark(&worker, "@mios-mcp-owner", "other").unwrap();
-        assert_eq!(refused(), expected);
-        desktop.mark(&worker, "@mios-mcp-owner", "own").unwrap();
-        let extra = desktop
-            .tmux(&[
-                "split-window",
-                "-d",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-t",
-                &worker,
-                "sleep 60",
-            ])
-            .unwrap();
-        assert_eq!(refused(), expected);
-        desktop.tmux(&["kill-pane", "-t", &extra]).unwrap();
+
+        // Any changed mark refuses the worker.
+        let refused = |changed: &str| {
+            let error = desktop.verify_parked(3).unwrap_err().to_string();
+            let expected = "worker moved outside its managed workspace";
+            assert_eq!(error, expected, "{changed}");
+        };
+        mark("@mios-mcp-owner", "other");
+        refused("owner");
+        mark("@mios-mcp-owner", "own");
+        let extra = rig.tmux(&format!(
+            "split-window -d -P -F #{{pane_id}} -t {worker} sleep 60"
+        ));
+        refused("second pane");
+        rig.tmux(&format!("kill-pane -t {extra}"));
         desktop.verify_parked(3).unwrap();
         lock(&desktop.slots).get_mut(&3).unwrap().start = Some(1);
-        assert_eq!(refused(), expected);
-    }
+        refused("start time");
+        restore();
+        let head = desktop.ui.s("pane");
+        let storage = format!("mios-workspace-{}", &head[1..]);
+        let store = format!("set-option -t {storage} @mios-workspace-storage-for");
+        rig.tmux(&format!("{store} %999"));
+        refused("storage session");
+        rig.tmux(&format!("{store} {head}"));
+        // A second pane keeps the storage session alive while the worker is away.
+        let keeper = format!("new-window -d -P -F #{{pane_id}} -t {storage}: sleep 60");
+        let keeper = rig.tmux(&keeper);
+        rig.tmux("new-session -d -s foreign sleep 60");
+        rig.tmux(&format!("break-pane -d -s {worker} -t =foreign:"));
+        refused("foreign session");
+        rig.tmux(&format!("break-pane -d -s {worker} -t ={storage}:"));
+        rig.tmux(&format!("kill-pane -t {keeper}"));
+        desktop.verify_parked(3).unwrap();
 
-    #[test]
-    fn a_held_slot_is_reused_only_with_its_witness() {
-        let rig = rig();
-        let desktop = &rig.desktop;
         assert_eq!(desktop.allocate(3).unwrap(), 5);
         let lock_file = rig
             .directory
@@ -970,14 +987,8 @@ mod tests {
             .mark(desktop.ui.s("pane"), "@mcp_slot", "5")
             .unwrap();
         assert_eq!(desktop.allocate(3).unwrap(), 1);
-        let worker = desktop.held(3).unwrap();
-        assert_eq!(
-            (
-                worker.upstream,
-                desktop.show(&worker.pane, "#{@mcp_slot}").unwrap().as_str()
-            ),
-            (1, "1")
-        );
+        assert_eq!(desktop.held(3).unwrap().upstream, 1);
+        assert_eq!(desktop.show(worker, "#{@mcp_slot}").unwrap(), "1");
 
         lock(&desktop.slots).get_mut(&3).unwrap().tty = "/dev/pts/none".into();
         assert_eq!(
@@ -988,31 +999,19 @@ mod tests {
         std::os::unix::fs::symlink("elsewhere", &lock_file).unwrap();
         assert!(desktop.allocate(3).is_err());
         assert!(!rig.directory.path().join("elsewhere").exists());
-    }
+        fs::remove_file(&lock_file).unwrap();
 
-    #[test]
-    fn retiring_forgets_a_foreign_pane_and_kills_an_owned_one() {
-        let rig = rig();
-        let desktop = &rig.desktop;
-        let held = desktop.held(3).unwrap();
-        let alive = || {
-            desktop
-                .tmux(&["list-panes", "-a", "-F", "#{pane_id}"])
-                .unwrap()
-                .contains(&held.pane)
-        };
+        // Retiring forgets a foreign pane and kills an owned one.
+        restore();
+        let alive = || rig.tmux("list-panes -a -F #{pane_id}").contains(worker);
         // Without a workspace head there is no layout to refit.
-        desktop
-            .mark(&held.pane, "@mios-workspace-worker", "")
-            .unwrap();
-        desktop
-            .mark(&held.pane, "@mios-mcp-owner", "other")
-            .unwrap();
+        mark("@mios-workspace-worker", "");
+        mark("@mios-mcp-owner", "other");
         desktop.retire(None).unwrap();
         assert!(alive() && desktop.held(3).is_none());
 
-        desktop.mark(&held.pane, "@mios-mcp-owner", "own").unwrap();
-        lock(&desktop.slots).insert(3, held.clone());
+        mark("@mios-mcp-owner", "own");
+        restore();
         desktop.retire(Some(3)).unwrap();
         assert!(!alive() && desktop.held(3).is_none());
     }

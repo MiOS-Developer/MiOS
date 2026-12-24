@@ -23,7 +23,7 @@ while IFS= read -r -p 'MiOS> ' _mios_prompt; do
     fi
     [[ -n "$_mios_prompt" ]] || continue
     # One argument: metacharacters and pasted multiline text are never eval'd.
-    if ! /usr/lib/mios/mcp/.venv/bin/python3 /usr/bin/mios --tools "$_mios_prompt"; then
+    if ! /usr/bin/mios --tools "$_mios_prompt"; then
         printf 'MiOS AI request failed; the session is still available.\n' >&2
     fi
 done

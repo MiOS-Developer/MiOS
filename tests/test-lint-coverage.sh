@@ -46,7 +46,7 @@ REQUIRED_FILES=(
     "tools/ci-suites.py"
     "automation/cicd/02-distill-agent-weights.py"
     "tests/test-theme-merge.py"
-    "usr/bin/mios"
+    "usr/libexec/mios/mios-computer-use"
 )
 
 missing_files=()

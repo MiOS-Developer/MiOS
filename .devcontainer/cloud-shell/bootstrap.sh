@@ -645,7 +645,7 @@ codex() {
         start)
             select_runtime; select_config; up
             "$RT" exec -u "$(dc_user)" "$(container_name)" bash -lc \
-                "bash $(need workspace root)/$(need workspace primary)/.devcontainer/mios-agent-pipe-dev start && /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --project-agent-clients"
+                "bash $(need workspace root)/$(need workspace primary)/.devcontainer/mios-agent-pipe-dev start && /usr/libexec/mios/mios-mcp-server --project-agent-clients"
             codex check ;;
         check)
             select_runtime; select_config

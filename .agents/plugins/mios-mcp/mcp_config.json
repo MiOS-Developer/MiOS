@@ -1,10 +1,8 @@
 {
   "mcpServers": {
     "mios-control": {
-      "command": "/usr/lib/mios/mcp/.venv/bin/python3",
-      "args": [
-        "/usr/libexec/mios/mios-mcp-server"
-      ]
+      "command": "/usr/libexec/mios/mios-mcp-server",
+      "args": []
     }
   }
 }
