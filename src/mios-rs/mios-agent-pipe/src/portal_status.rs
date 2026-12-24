@@ -5,7 +5,7 @@ use crate::{
     kernel::config::{self, TierDirs},
     portal_spec::{self, opt, pattern, safe_rel, text, StatusConfig, SPEC_SCHEMA},
     py,
-    routing::{portal::portal_authed, portal_assets::read_portal_asset},
+    routing::{portal::portal_authed, portal_assets::read_portal_asset, vision::splitlines},
     scheduler::blades::local_blade_name,
 };
 use axum::{
@@ -272,7 +272,8 @@ fn read_stamped(
     Ok((raw, mtime_ns(&info)))
 }
 
-fn parse(raw: &[u8]) -> Option<Value> {
+/// JSON a program or a file gave; a byte order mark before it is no error.
+pub(crate) fn parse(raw: &[u8]) -> Option<Value> {
     serde_json::from_slice(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw)).ok()
 }
 
@@ -705,7 +706,9 @@ fn git_head(root: &Path) -> (Option<String>, Option<String>) {
         .find(|sha| HEX.is_match(sha));
     let sha = loose.or_else(|| {
         let packed = read_text(&common.join("packed-refs"), 1 << 24)?;
-        let mut lines = packed.lines().filter_map(|line| line.split_once(' '));
+        let mut lines = splitlines(&packed)
+            .into_iter()
+            .filter_map(|line| line.split_once(' '));
         lines
             .find(|(sha, of)| of.trim() == name && HEX.is_match(sha))
             .map(|(sha, _)| sha.to_owned())
@@ -717,7 +720,10 @@ fn os_version() -> Option<String> {
     let release = ["/etc/os-release", "/usr/lib/os-release"]
         .iter()
         .find_map(|path| read_text(Path::new(path), SMALL))?;
-    let rows: HashMap<&str, &str> = release.lines().filter_map(|l| l.split_once('=')).collect();
+    let rows: HashMap<&str, &str> = splitlines(&release)
+        .into_iter()
+        .filter_map(|l| l.split_once('='))
+        .collect();
     let value = ["PRETTY_NAME", "VERSION_ID"]
         .iter()
         .find_map(|key| rows.get(key).filter(|value| !value.is_empty()))?;
@@ -866,12 +872,13 @@ fn cells(line: &str) -> Vec<String> {
 }
 
 fn goal_doc(raw: &[u8], rel: &str) -> Value {
-    static ROW: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\|\s*[A-Z]{1,4}-[0-9]{1,4}\s*\|"));
+    static ROW: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\|\s*[A-Z]{1,4}-\d{1,4}\s*\|"));
     let document = String::from_utf8_lossy(raw);
-    let title = document.lines().find_map(|line| line.strip_prefix("# "));
+    let lines = splitlines(&document);
+    let title = lines.iter().find_map(|line| line.strip_prefix("# "));
     let title = title.map(|title| text(&title.into(), 160));
-    let conditions: Vec<Value> = document
-        .lines()
+    let conditions: Vec<Value> = lines
+        .into_iter()
         .filter(|line| ROW.is_match(line))
         .filter_map(|line| match cells(line).as_slice() {
             [id, condition, ..] if !condition.is_empty() => {
@@ -1039,7 +1046,7 @@ fn task_tool(app: &App, held: &mut Held, cfg: &StatusConfig, stamps: (Stamp, Sta
     }
     let ask = |args: &[&str]| {
         let limit = Duration::from_secs(cfg.request_timeout_s);
-        parse(output(&key.0, args, limit)?.as_bytes())
+        serde_json::from_str::<Value>(&output(&key.0, args, limit)?).ok()
     };
     let limit = cfg.task_rows.to_string();
     let next = ask(&["next", "--json", "--limit", &limit, "--root", root]).unwrap_or_default();
@@ -1154,7 +1161,7 @@ fn services(app: &App, doc: &Value, cfg: &StatusConfig) -> Seen<Vec<Value>> {
     let printed = which(app, "systemctl").and_then(|program| output(&program, &args, limit));
     let answers: Vec<&str> = printed
         .iter()
-        .flat_map(|text| text.lines())
+        .flat_map(|text| splitlines(text))
         .map(str::trim)
         .collect();
     // Without a bus (a container) it is one answer for each unit, or nothing at all.

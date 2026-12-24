@@ -101,7 +101,7 @@ async fn ask(
             ..auth::Scope::default()
         });
     for (name, value) in headers {
-        request = request.header(*name, *value);
+        request = request.header(*name, value.as_bytes());
     }
     let request = request.body(Body::empty()).unwrap();
     let reply = router()
@@ -325,6 +325,11 @@ async fn facts_name_the_person_and_the_address_that_asked() {
         json!({"host": "portal.example.org", "scheme": "https"})
     );
     assert_eq!(body["proxy_ports"], json!([8300]));
+    // A host that is no ASCII is still the one that was asked, its bytes read as Latin-1.
+    let foreign = [("x-forwarded-host", "\u{e9}.org")];
+    let (_, _, body) = ask(&app, "GET", "/portal/home.json", true, &foreign).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["request"]["host"], "\u{c3}\u{a9}.org");
     let (status, _, body) = ask(&app, "GET", "/portal/home/desktops?host=nope", true, &[]).await;
     assert_eq!(
         (status, body.as_str()),

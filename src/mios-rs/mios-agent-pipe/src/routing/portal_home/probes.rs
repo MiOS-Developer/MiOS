@@ -17,7 +17,13 @@ use super::{
     blocking, entries, name, on, pattern, rows, str_map, str_of, strs, text, text_or_null,
     MAX_LIST, MAX_OUT, MAX_TEXT,
 };
-use crate::{app::App, http, kernel::config::Config, portal_status, py, routing::portal};
+use crate::{
+    app::App,
+    http,
+    kernel::config::Config,
+    portal_status, py,
+    routing::{portal, vision::splitlines},
+};
 
 const MAX_SNAPSHOT: u64 = 1 << 20;
 const UNIT_PROPERTIES: [&str; 10] = [
@@ -97,7 +103,10 @@ fn parse_tailnet(raw: &[u8]) -> Option<Value> {
                     "online": on(&p["Online"]), "address": address.map_or("", String::as_str)}),
         )
     };
-    let doc: Value = serde_json::from_slice(raw).ok().filter(Value::is_object)?;
+    let doc: Value = serde_json::from_str(&String::from_utf8_lossy(raw)).ok()?;
+    if !doc.is_object() {
+        return None;
+    }
     let peers: Vec<_> = entries(&doc["Peer"])
         .take(MAX_LIST)
         .filter_map(|(_, p)| node(p))
@@ -241,8 +250,9 @@ async fn http_probe(
         match (answer, url.strip_prefix("https://")) {
             (Ok((status, body)), _) => {
                 let mut out = json!({"ok": status < 500, "ms": ms, "status": status});
-                if let Some(served) = served(&body).filter(|_| models && status < 400) {
-                    out["models"] = served.into();
+                let list = (models && status < 400).then(|| served(&body)).flatten();
+                if let Some(list) = list {
+                    out["models"] = list.into();
                 }
                 return out;
             }
@@ -254,7 +264,7 @@ async fn http_probe(
 
 /// The model names of a /v1/models answer; None when it is not one.
 fn served(body: &[u8]) -> Option<Vec<String>> {
-    let doc: Value = serde_json::from_slice(body).ok()?;
+    let doc = portal_status::parse(body)?;
     if py::truthy(&doc) && !doc.is_object() {
         return None;
     }
@@ -275,8 +285,8 @@ fn parse_units(raw: &str) -> Map<String, Value> {
         LazyLock::new(|| pattern(r"(?m)^Condition([A-Za-z]+=\S.*)$"));
     let mut out = Map::new();
     for block in raw.split("\n\n") {
-        let kv: HashMap<_, _> = block
-            .lines()
+        let kv: HashMap<_, _> = splitlines(block)
+            .into_iter()
             .filter_map(|line| line.split_once('='))
             .collect();
         let get = |key: &str| kv.get(key).copied().unwrap_or("");
@@ -459,7 +469,7 @@ fn volumes() -> Vec<Value> {
 
 /// `ip -j -s address` as the interfaces a person knows: no loopback, no container ends; global addresses only.
 fn parse_interfaces(raw: &[u8]) -> Option<Vec<Value>> {
-    let doc: Value = serde_json::from_slice(raw).ok()?;
+    let doc = portal_status::parse(raw)?;
     let known = rows(&doc).iter().filter_map(|i| {
         let name = text(&i["ifname"], 32);
         if name.is_empty() || i["link_type"] == "loopback" || name.starts_with("veth") {
@@ -591,7 +601,7 @@ fn parse_sessions(
     stale_after_s: i64,
     notes: &Map<String, Value>,
 ) -> Value {
-    let Ok(doc) = serde_json::from_slice::<Value>(raw) else {
+    let Some(doc) = portal_status::parse(raw) else {
         return no_sessions("corrupt", "snapshot unreadable");
     };
     if !doc["nodes"].is_array() {
@@ -742,8 +752,8 @@ pub(super) async fn collect(app: &Arc<App>, merged: &Value, ssot: &Value, timeou
         ];
         let (code, said) = run(&argv, timeout).await;
         let said = String::from_utf8_lossy(&said);
-        let units = said
-            .lines()
+        let units = splitlines(&said)
+            .into_iter()
             .filter_map(|line| line.split_whitespace().next());
         let units: Vec<_> = units
             .take(MAX_LIST)
@@ -783,7 +793,7 @@ pub(super) async fn collect(app: &Arc<App>, merged: &Value, ssot: &Value, timeou
         let pinned = blocking(move || portal_status::ssot(&app)).await;
         read_sessions(pinned, timeout).await
     };
-    let (mesh, units, failed, network, (host, volumes), people, sessions, podman, lanes, apps) = tokio::join!(
+    let (mesh, units, failed, network, (host, volumes), people, sessions, podman, mut lanes, apps) = tokio::join!(
         mesh,
         units,
         failed,
@@ -796,6 +806,12 @@ pub(super) async fn collect(app: &Arc<App>, merged: &Value, ssot: &Value, timeou
         all(apps, false, true),
     );
     let (tailnet, portals, services) = mesh;
+    // A lane that is also shown as an app is judged by its page.
+    for (key, answer) in &mut lanes {
+        if let Some(page) = apps.get(key) {
+            answer.clone_from(page);
+        }
+    }
     json!({
         "host": host, "tailnet": tailnet, "portals": portals, "services": services, "units": units,
         "failed_units": failed, "volumes": volumes, "network": network, "containers": containers(&podman),
