@@ -56,7 +56,7 @@ Singleton {
     // and XDG OnlyShowIn/NotShowIn. The UI never promotes arbitrary category strings into system apps.
     property var desktopInventory: ({})
     property Process inventoryReader: Process {
-        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_INVENTORY") || "/usr/libexec/mios/mios-dock-app-inventory"]
+        command: [Quickshell.env("MIOS_DOCK_INVENTORY") || "/usr/libexec/mios/mios-dock-app-inventory"]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {
@@ -121,7 +121,7 @@ Singleton {
     // Actual raster assets only from the bounded local verifier, never from a raw catalog URL.
     property var iconAssets: ({agent:{},services:{}})
     property Process iconReader: Process {
-        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_ICON_ASSETS") || "/usr/libexec/mios/mios-dock-icon-assets"]
+        command: [Quickshell.env("MIOS_DOCK_ICON_ASSETS") || "/usr/libexec/mios/mios-dock-icon-assets"]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {

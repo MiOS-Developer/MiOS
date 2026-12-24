@@ -357,6 +357,31 @@ const SUPPORT: &[Case] = &[
         assert!(unit_values(unit, "Service", "After").is_empty());
         Ok(())
     }),
+    (
+        "a stand-in program and a copied tree take the place of the real ones",
+        || {
+            let dir = tree(&["tools/lib/miosd.sh", "tools/lib/native.sh"]);
+            let bin = dir.path().join("bin");
+            stand_in(&bin, "mios-stand-in", "#!/bin/sh\nls tools/lib\n");
+            assert!(installed("sh") && !installed("mios-stand-in"));
+            let seen = run("sh")
+                .args(["-c", "mios-stand-in"])
+                .path_first(&bin)
+                .dir(dir.path());
+            assert_eq!(seen.ok()?, "miosd.sh\nnative.sh\n");
+            Ok(())
+        },
+    ),
+    ("a program that is not built is named", || {
+        let nowhere = "/nonexistent";
+        native("mios-none").refused("mios-none is not built")?;
+        let lost = miosd("mios-none")
+            .env("MIOS_MIOSD_BIN", nowhere)
+            .env("MIOS_NATIVE_BIN_DIR", nowhere);
+        lost.refused("mios-none needs miosd")?;
+        assert!(skip("no tool").unwrap_err().is::<Skipped>());
+        Ok(())
+    }),
 ];
 #[test]
 fn support() {
