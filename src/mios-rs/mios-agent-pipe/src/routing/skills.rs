@@ -765,7 +765,8 @@ mod tests {
         assert!(text.contains("session: s:1\n") && text.contains("# Outcome\nresult\n"));
         // A directory that cannot be used is only logged.
         let file = files[0].path();
-        for bad in ["", file.to_str().unwrap()] {
+        // An empty variable would count as unset, which is the machine's own directory; a quoted one is an empty name.
+        for bad in ["\"\"", file.to_str().unwrap()] {
             let bad = app(&[("MIOS_SKILLS_EPISODIC_DIR", bad)]);
             write_skill_md_fire(&bad, "stray", "a", &[], None);
         }

@@ -113,6 +113,7 @@ struct Shown {
     skills: Value,
     passport: Value,
     passport_on: bool,
+    verify_on_read: bool,
     launcher_sock: String,
     db_url: String,
 }
@@ -233,8 +234,8 @@ impl Part for Shown {
                 "algo": env_str(app, "MIOS_PASSPORT_ALGO", "ed25519"),
                 "agent_name": env_str(app, "MIOS_PASSPORT_AGENT_NAME", "agent-pipe"),
                 "key_dir": env_str(app, "MIOS_PASSPORT_KEY_DIR", "/var/lib/mios/agent-passports"),
-                "verify_on_read": is_yes(&word_of(app, "MIOS_PASSPORT_VERIFY_ON_READ")),
             }),
+            verify_on_read: is_yes(&word_of(app, "MIOS_PASSPORT_VERIFY_ON_READ")),
             passport_on: env_on("MIOS_PASSPORT_ENABLE"),
             launcher_sock: env_str(
                 app,
@@ -722,6 +723,7 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
         "passport": with(&shown.passport, json!({
             "private_key_present": passport_load_priv(&app).is_some(),
             "kid": shown.passport_on.then(|| passport_kid(&app)),
+            "verify_on_read": shown.verify_on_read,
         })),
         "refine": {
             "enabled": config.refine_enabled,
@@ -942,7 +944,7 @@ mod tests {
             (&shown.skills["enabled"], &shown.skills["min_length"]),
             (&json!(false), &json!(5))
         );
-        assert_eq!(shown.passport["verify_on_read"], true);
+        assert!(shown.verify_on_read);
         let caps = ["cpu", "gpu-1", "gpu-2", "igpu"].map(|lane| lane_cap(&set, lane, 5));
         assert_eq!(caps, [1, 6, 9, 4]);
     }
@@ -993,6 +995,8 @@ mod tests {
         }
 
         let health: Value = ask("/health").await;
+        let passport = health["passport"].as_object().unwrap();
+        assert_eq!(passport.keys().next_back().unwrap(), "verify_on_read");
         assert_eq!(
             (&health["status"], &health["port"]),
             (&json!("ok"), &json!(8700))

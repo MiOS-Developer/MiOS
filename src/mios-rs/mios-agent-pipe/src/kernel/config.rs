@@ -887,9 +887,16 @@ impl TierDirs {
             .env()
             .get("MIOS_HOST_TOML")
             .map_or_else(|| under("etc/mios/mios.toml"), PathBuf::from);
+        let home = || match app.env().get("HOME") {
+            Some(home) => Some(home.clone()),
+            None => own_home(),
+        };
         let user = env("MIOS_USER_TOML").unwrap_or_else(|| {
             env("XDG_CONFIG_HOME")
-                .unwrap_or_else(|| env("HOME").unwrap_or_else(|| "/".into()).join(".config"))
+                .unwrap_or_else(|| {
+                    let home = home().filter(|home| !home.is_empty());
+                    PathBuf::from(home.unwrap_or_else(|| "/".into())).join(".config")
+                })
                 .join("mios/mios.toml")
         });
         TierDirs {
@@ -923,6 +930,22 @@ impl TierDirs {
         paths.extend(self.own());
         paths
     }
+}
+
+/// The home of the account this process runs as, for a process without HOME.
+fn own_home() -> Option<String> {
+    let accounts = std::fs::read("/etc/passwd").ok()?;
+    // SAFETY: getuid has no arguments and cannot fail.
+    home_of(&String::from_utf8_lossy(&accounts), unsafe {
+        libc::getuid()
+    })
+}
+
+fn home_of(accounts: &str, uid: u32) -> Option<String> {
+    let uid = uid.to_string();
+    let mut accounts = accounts.lines().map(|line| line.split(':'));
+    let mut own = accounts.find(|fields| fields.clone().nth(2) == Some(&uid))?;
+    own.nth(5).map(str::to_owned)
 }
 
 /// The `*.toml` files of a drop-in folder by name; a hidden file is never a layer.
@@ -1763,6 +1786,16 @@ mod tests {
     use super::*;
 
     const PORTS: &str = "[ports]\nagent_pipe = 8640\nhermes = 9\nstack_id = 1\nmcp = 8650\n";
+
+    #[test]
+    fn a_process_without_home_uses_the_home_of_its_account() {
+        let accounts =
+            "root:x:0:0:root:/root:/bin/sh\nbad\nmios-ai:x:990:990::/var/lib/mios:/bin/sh\n";
+        assert_eq!(home_of(accounts, 990).unwrap(), "/var/lib/mios");
+        assert_eq!(home_of(accounts, 99), None);
+        let user = |env: &[(&str, &str)]| TierDirs::of(&App::for_test("", env)).user;
+        assert_eq!(user(&[("HOME", "")]), Path::new("/.config/mios/mios.toml"));
+    }
 
     #[test]
     fn values_come_from_the_environment_then_the_file_then_the_default() {

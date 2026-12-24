@@ -60,12 +60,6 @@ fn rows(answer: Option<Value>) -> Vec<Value> {
     lists.next().unwrap_or_default()
 }
 
-/// PostgreSQL never took the NUL of an `action_hash`, so the by-name gate keeps no proposals there and none can be
-/// approved. Storing them would let a stored approval release the call for good, which is the owner's decision.
-fn not_stored(app: &App, action_hash: &str) -> bool {
-    app.part::<Config>().pg_primary && action_hash.contains('\0')
-}
-
 /// Whether this action was approved out of band; false when the store cannot answer.
 pub fn hitl_is_approved<'a>(
     app: &'a Arc<App>,
@@ -73,9 +67,6 @@ pub fn hitl_is_approved<'a>(
     action_hash: &'a str,
 ) -> BoxFuture<'a, bool> {
     Box::pin(async move {
-        if not_stored(app, action_hash) {
-            return false;
-        }
         let hash = py::dumps(&action_hash.into());
         let mut sql = format!(
             "SELECT id FROM pending_action WHERE action_hash = {hash} AND status = 'approved'"
@@ -120,9 +111,6 @@ pub fn hitl_record_pending(
         }
         db_fire_post(app, sql);
     }
-    if action_hash.contains('\0') {
-        return; // see `not_stored`
-    }
     row["session_id"] = session_id.into();
     pg_mirror(app, "pending_action", &row, None);
 }
@@ -140,7 +128,8 @@ pub fn hitl_gate<'a>(
             return None;
         }
         let mode = &settings.hitl_mode;
-        let hash = action_hash(tool, args);
+        // Python looks up `action_hash` here, which PostgreSQL refuses, so there no approval ever counts.
+        let hash = pending_hash(tool, args);
         let approved = mode == "gate" && hitl_is_approved(app, session_id, &hash).await;
         let verdict = hitl::decide(Gates {
             in_name_scope: true,
@@ -383,7 +372,10 @@ async fn hitl_approve() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::policy::stub::{self, Seen};
+    use crate::{
+        access::policy::stub::{self, Seen},
+        memory::pg::testing::Database,
+    };
     use std::task::Poll;
 
     /// An App whose database and planner are one stub: `row` is every pending_action, `decision` the model's.
@@ -449,10 +441,10 @@ mod tests {
         assert_eq!(
             held,
             json!({"success": false, "tool": "v", "args": {"a": 1}, "output": "",
-                "stderr": "hitl_pending: 'v' awaiting human approval (ref 1e19bd5cf91a); approve \
+                "stderr": "hitl_pending: 'v' awaiting human approval (ref e74b1cebd107); approve \
                            via POST /v1/hitl/approve",
                 "exit_code": -1, "latency_ms": 0, "hitl_pending": true,
-                "action_ref": "1e19bd5cf91a"})
+                "action_ref": "e74b1cebd107"})
         );
         stub::sent(&asked, &["CREATE pending_action", ", session = s1;"]).await;
         stub::sent(&asked, &["hitl_request", "hitl gate: v -> block"]).await;
@@ -469,6 +461,46 @@ mod tests {
 
         assert_eq!(hitl_gate(&blocked, "v", &args, Some("s1")).await, None);
         stub::sent(&seen, &["status = 'approved' AND session = s1 LIMIT 1;"]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn an_approval_in_postgres_releases_that_call_only() {
+        let database = Database::with_schema("hitl_gate").await;
+        let app = database.app("[hitl]\nmode = \"gate\"\nverbs = \"v,w\"", &[]);
+        let call = |tool: &'static str, args: Value, session: &'static str| {
+            let app = app.clone();
+            async move {
+                let result = dispatch_mios_verb(&app, tool, &args, Some(session)).await;
+                let result = result.unwrap();
+                // Behind the gate the call only fails because there is no such verb.
+                let held = result["hitl_pending"] == true;
+                let stderr = result["stderr"].as_str().unwrap();
+                assert!(held || stderr.starts_with("unknown verb"), "{result}");
+                held
+            }
+        };
+        let count = "SELECT count(*) FROM pending_action";
+        assert!(call("v", json!({"a": 1}), "s1").await);
+        database.until(count, 1).await;
+        assert!(call("v", json!({"a": 1}), "s1").await);
+        database.until(count, 2).await;
+
+        let pending = read_recent_pending(&app, "s1").await.unwrap();
+        assert_eq!(
+            (&pending["tool"], &pending["args"], &pending["action_hash"]),
+            (
+                &json!("v"),
+                &json!({"a": 1}),
+                &json!(pending_hash("v", &json!({"a": 1})))
+            )
+        );
+        mark_pending_decided(&app, &pending["id"], "approved").await;
+        assert!(!call("v", json!({"a": 1}), "s1").await);
+        assert!(call("w", json!({"a": 1}), "s1").await);
+        assert!(call("v", json!({"a": 2}), "s1").await);
+        assert!(call("v", json!({"a": 1}), "s2").await);
+        database.until(count, 5).await;
     }
 
     #[tokio::test]

@@ -94,6 +94,9 @@ const FACET_INTRO: &str = "\
     NEVER refuse it and never reply that you 'will not provide an answer' or only describe how to find \
     one. ONLY the operator's sub-task at the end is authoritative:\n";
 
+/// The plan's list of the read-only verbs the pipeline ran for it.
+const READ_STEPS: &str = "_readtool_steps";
+
 /// The keyword arguments of `respond_agent_dag`. Python's `request` is not here: when the client leaves, `server::run`
 /// drops the response future, which stops the running nodes, or lets it finish when `request_cancel_enable` is off.
 pub struct SwarmTurn {
@@ -365,28 +368,47 @@ impl Run {
         let grounded = join_all(agents.iter().map(|at| {
             ctx::scope(async move {
                 let node = &run.dag["nodes"][*at];
-                (*at, run.ground_facet(node, state, acts, emit).await)
+                let (node, read) = run.ground_facet(node, state, acts, emit).await;
+                (*at, node, read)
             })
         }))
         .await;
-        for (at, node) in grounded {
-            if let Some(node) = node {
+        // The nodes' copies of the plan list the reads of every task, once the plan has such a list.
+        if let Some(steps) = self
+            .refined
+            .as_mut()
+            .and_then(|plan| plan.get_mut(READ_STEPS)?.as_array_mut())
+        {
+            // Tasks read at the same time: the first read of each, then the second of each.
+            let most = grounded.iter().map(|(_, _, read)| read.len()).max();
+            for at in 0..most.unwrap_or(0) {
+                steps.extend(
+                    grounded
+                        .iter()
+                        .filter_map(|(_, _, read)| read.get(at).cloned()),
+                );
+            }
+        }
+        let plan = self.refined.clone().unwrap_or_default();
+        for (at, node, _) in grounded {
+            if let Some(mut node) = node {
+                node["_refined"] = plan.clone();
                 self.dag["nodes"][at] = node;
             }
         }
     }
 
-    /// The node with its own research, or None when there was nothing to add.
+    /// The node with its own research, or None when there was nothing to add, and the reads this took.
     async fn ground_facet(
         &self,
         node: &Value,
         state: &str,
         acts: bool,
         emit: Option<Emit<'_>>,
-    ) -> Option<Value> {
+    ) -> (Option<Value>, Vec<Value>) {
         let query = either(node, "title", "prompt");
         if query.is_empty() {
-            return None;
+            return (None, Vec::new());
         }
         if let Some(emit) = emit {
             emit(json!({"emoji": "🔎", "label": py::head(&query, 60), "detail": ""}));
@@ -397,6 +419,7 @@ impl Run {
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
         plan["refined_text"] = query.as_str().into();
+        let known = rows(&plan, READ_STEPS).len();
         let local = py::truthy(&node["local_state"]);
         let inventory = self.asks(&["local_state", "inventory_filter"]);
         let found = if local {
@@ -433,7 +456,6 @@ impl Run {
             )
             .into();
             node["_base_query"] = query.as_str().into();
-            node["_refined"] = self.refined.clone().unwrap_or_default();
             node["_grounding"] = grounding.into();
             node
         });
@@ -442,7 +464,7 @@ impl Run {
                 "emoji": "✅", "label": "got the facts", "detail": py::head(&query, 52),
             }));
         }
-        node
+        (node, rows(&plan, READ_STEPS)[known..].to_vec())
     }
 
     async fn ground_shared(&mut self, agents: &[usize], emit: Option<Emit<'_>>) {
