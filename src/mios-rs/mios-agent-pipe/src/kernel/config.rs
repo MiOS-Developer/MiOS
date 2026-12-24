@@ -2176,6 +2176,9 @@ mod tests {
     #[test]
     #[ignore = "started by a_database_that_accepts_and_says_nothing_holds_only_the_start"]
     fn ask_a_silent_database() {
+        if std::env::var_os("MIOS_TEST_SILENT").is_none() {
+            return;
+        }
         let app = App::from_process();
         let ask = || {
             let begun = Instant::now();
@@ -2205,6 +2208,7 @@ mod tests {
             .env("MIOS_TOML_ROOT", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("home"))
             .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
+            .env("MIOS_TEST_SILENT", "1")
             .env(
                 "MIOS_PORTS_PGVECTOR",
                 silent.local_addr().unwrap().port().to_string(),
