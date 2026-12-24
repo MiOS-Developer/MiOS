@@ -33,9 +33,14 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
-/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
+/// What `strip` and `split` take for white space: Rust leaves out the control characters 0x1c to 0x1f.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `text.strip()`
 pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    text.trim_matches(is_space)
 }
 
 /// `repr(value)`
@@ -193,6 +198,33 @@ pub fn float(value: &Value) -> Option<f64> {
     }
 }
 
+/// `pattern` as `re.IGNORECASE` reads it: beyond Rust's `(?i)`, an i is also the Turkish `İ` and `ı`, in a range too.
+pub fn ignore_case(pattern: &str) -> String {
+    let mut out = String::from("(?i)");
+    let (mut escaped, mut class) = (false, false);
+    let mut before = ['\0'; 2];
+    for c in pattern.chars() {
+        let letter = !escaped && matches!(c, 'i' | 'I');
+        if letter && before != ['(', '?'] {
+            out.push_str(if class { "iİı" } else { "[iİı]" });
+        } else {
+            out.push(c);
+        }
+        if class && matches!((before, c), (['a', '-'], 'z') | (['A', '-'], 'Z')) {
+            out.push_str("İı");
+        }
+        match c {
+            _ if escaped => {}
+            '[' => class = true,
+            ']' => class = false,
+            _ => {}
+        }
+        escaped = !escaped && c == '\\';
+        before = [before[1], c];
+    }
+    out
+}
+
 /// `text[:n]`, counted in characters.
 pub fn head(text: &str, n: usize) -> &str {
     text.char_indices()
@@ -215,7 +247,10 @@ pub fn len(text: &str) -> usize {
 
 /// `" ".join(text.split())`
 pub fn squeeze(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn ordered(value: &Value) -> Json {
@@ -495,6 +530,23 @@ mod tests {
         }
         assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
         assert_eq!(strip("\u{200b}"), "\u{200b}");
+        assert_eq!(squeeze("\u{1c} a\u{1c}b \u{1f} c"), "a b c");
+    }
+
+    #[test]
+    fn a_pattern_without_case_reads_the_turkish_i() {
+        for (pattern, text, matches) in [
+            (r"^in\b", "\u{131}n Oslo", true),
+            (r"^in\b", "\u{130}N Oslo", true),
+            (r"^[a-z]+$", "\u{130}\u{131}", true),
+            (r"^[^i]$", "\u{131}", false),
+            (r"^\[i$", "[\u{130}", true),
+            (r"^(?i:an)$", "AN", true),
+            (r"^on\b", "\u{131}n", false),
+        ] {
+            let read = regex::Regex::new(&ignore_case(pattern)).unwrap();
+            assert_eq!(read.is_match(text), matches, "{pattern} {text}");
+        }
     }
 
     #[test]

@@ -213,9 +213,12 @@ impl Index {
     }
 
     fn scores(&self, user_text: &str, text: &str, words: &BTreeSet<String>) -> Vec<f64> {
-        static UNIT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b[\w-]+\.service\b"));
+        static UNIT: LazyLock<Regex> =
+            LazyLock::new(|| regex(&py::ignore_case(r"\b[\w-]+\.service\b")));
         static FILE: LazyLock<Regex> = LazyLock::new(|| {
-            regex(r"(?i)\b[\w-]+\.(?:toml|ya?ml|json|py|rs|txt|md|log|cfg|conf|ini)\b")
+            regex(&py::ignore_case(
+                r"\b[\w-]+\.(?:toml|ya?ml|json|py|rs|txt|md|log|cfg|conf|ini)\b",
+            ))
         });
         let mut scores: Vec<f64> = self
             .domains

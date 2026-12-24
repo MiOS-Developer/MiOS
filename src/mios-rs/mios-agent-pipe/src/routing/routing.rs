@@ -162,12 +162,12 @@ impl Part for Matcher {
         };
         let action = &phrases.compound_action_alt;
         let connective = &phrases.compound_connective_alt;
-        let quoted = compile(format!(
-            r#"(?i)^\s*(?:\w+\s+){{0,2}}?(?:{action})\b[\s:.\-]*["'‘’“”](.+?)["'‘’“”]"#
-        ));
-        let into = compile(format!(
-            r"(?i)^\s*(?:{action})\b[\s:.\-]+(.+?)\s+\b(?:into|in)\b\s+\S"
-        ));
+        let quoted = compile(py::ignore_case(&format!(
+            r#"^\s*(?:[\p{{L}}\p{{N}}_]+\s+){{0,2}}?(?:{action})\b[\s:.\-]*["'‘’“”](.+?)["'‘’“”]"#
+        )));
+        let into = compile(py::ignore_case(&format!(
+            r"^\s*(?:{action})\b[\s:.\-]+(.+?)\s+\b(?:into|in)\b\s+\S"
+        )));
         let normal = |list: &[String]| {
             longest_first(
                 list.iter()
@@ -223,7 +223,8 @@ pub fn deterministic_action_route(app: &Arc<App>, user_text: &str) -> Option<Val
 
 /// The app or address a plain "open X" names.
 fn launch_target(app: &App, matcher: &Matcher, text: &str) -> Option<String> {
-    static LOCATION: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\s+(?:on|in)\s+\S"));
+    static LOCATION: LazyLock<Regex> =
+        LazyLock::new(|| regex(&py::ignore_case(r"\s+(?:on|in)\s+\S")));
     static ADDRESS: LazyLock<Regex> = LazyLock::new(|| regex(r"^[A-Za-z][A-Za-z0-9+.-]*://\S+$"));
     if py::len(text) > 80 {
         return None;
@@ -484,6 +485,7 @@ note = "not a domain"
             "open file:///etc/passwd",
             "open JavaScript:alert(1)",
             "open x https://example.com",
+            "कृपया type 'hello'",
         ] {
             assert_eq!(deterministic_action_route(&app, text), None, "{text}");
         }

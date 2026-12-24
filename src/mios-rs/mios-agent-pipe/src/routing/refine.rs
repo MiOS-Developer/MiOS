@@ -829,8 +829,7 @@ async fn whole(
             py::head(&text, 200)
         )));
     }
-    serde_json::from_slice(&body)
-        .map_err(|_| Failure::Final("the backend's reply is not JSON".into()))
+    py::loads_bytes(&body).map_err(|_| Failure::Final("the backend's reply is not JSON".into()))
 }
 
 /// The JSON object in an answer that may have thinking or a code fence around it.
@@ -866,19 +865,17 @@ impl Part for Patterns {
             let list: Vec<_> = list.iter().map(|phrase| regex::escape(phrase)).collect();
             Some(list.join("|")).filter(|joined| !joined.is_empty())
         };
+        let compile = |pattern: String| Regex::new(&py::ignore_case(&pattern)).ok();
         let browser = Some(&phrases.browser_action_alt).filter(|alt| !alt.is_empty());
         let web = any(&phrases.web_search_triggers).zip(any(&phrases.web_search_contexts));
         let remember = any(&phrases.remember_triggers);
         Patterns {
-            browser: browser.and_then(|alt| Regex::new(&format!(r"(?i)\b(?:{alt})\b")).ok()),
+            browser: browser.and_then(|alt| compile(format!(r"\b(?:{alt})\b"))),
             web_search: web.and_then(|(what, about)| {
-                Regex::new(&format!(r"(?i)\b(?:{what})\b.{{0,40}}\b(?:{about})\b")).ok()
+                compile(format!(r"\b(?:{what})\b.{{0,40}}\b(?:{about})\b"))
             }),
             remember: remember.and_then(|alt| {
-                Regex::new(&format!(
-                    r"(?i)^\s*(?:please\s+)?(?:{alt})(?:\s+that)?\s+(.+)"
-                ))
-                .ok()
+                compile(format!(r"^\s*(?:please\s+)?(?:{alt})(?:\s+that)?\s+(.+)"))
             }),
         }
     }
@@ -1038,7 +1035,8 @@ async fn correct(app: &Arc<App>, mut plan: Value, user_text: &str, action: Optio
     }
     if plan["intent"] == "dispatch" && !fastpath {
         let args = plan["args"].as_object().into_iter().flat_map(Map::values);
-        let wordy = |text: &str| text.split_whitespace().count() as i64 > limits.arg_max_words;
+        let words = |text: &str| py::squeeze(text).split_whitespace().count() as i64;
+        let wordy = |text: &str| words(text) > limits.arg_max_words;
         if args.filter_map(Value::as_str).any(wordy) {
             crate::info!("refine: dispatch promoted to agent (arg value contained a multi-word semantic phrase)");
             plan["intent"] = "agent".into();
@@ -1116,24 +1114,23 @@ fn drop_vendor_identity(plan: &mut Value, user_text: &str) {
 
 /// The finished web-search plan for a short weather question that names its place, else None.
 pub fn deterministic_located_weather_route(user_text: &str) -> Option<Value> {
-    // The Turkish i and its capital are letters of a place too.
     static LOCATED: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
-        fancy_regex::Regex::new(concat!(
-            r"(?i)(?:",
+        fancy_regex::Regex::new(&py::ignore_case(concat!(
+            r"(?:",
             r"\b(?:weather|forecast)(?:\s+(?:like|right\s+now|today|tonight|tomorrow|this\s+week|for\s+today|for\s+tomorrow))*",
             r"\s+(?:in|for|at|around)\s+",
-            r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-zİı][A-Za-zİı .'-]{1,40})",
-            r"|^\s*([A-Za-zİı][A-Za-zİı.'-]{2,30})(?:'s)?\s+(?:weather|forecast)(?:\s+(?:today|tonight|tomorrow|now))?\s*\??\s*$",
+            r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-z][A-Za-z .'-]{1,40})",
+            r"|^\s*([A-Za-z][A-Za-z.'-]{2,30})(?:'s)?\s+(?:weather|forecast)(?:\s+(?:today|tonight|tomorrow|now))?\s*\??\s*$",
             r")"
-        ))
+        )))
         .unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
     });
     static ABOUT_WEATHER: LazyLock<Regex> = LazyLock::new(|| {
-        regex(concat!(
-            r"(?i)\b(?:explain|describe|define|how\s+(?:do|does|did|to)|why\s+(?:do|does|did|is|are)|",
+        regex(&py::ignore_case(concat!(
+            r"\b(?:explain|describe|define|how\s+(?:do|does|did|to)|why\s+(?:do|does|did|is|are)|",
             r"models?|patterns?|phenomena|theory|science|python|bash|script|code|api|widget|compare)\b",
             r"|\b(?:and|then)\b|[;\n]"
-        ))
+        )))
     });
     let text = user_text.trim();
     if text.is_empty() || py::len(text) > 120 || ABOUT_WEATHER.is_match(text) {
@@ -1342,6 +1339,7 @@ hermes = 8720
         let chat = json!({"intent": "chat", "refined_text": "r", "reply": "Hi!", "web": false});
         let mut leak = chat.clone();
         leak["reply"] = "I was made by IBM".into();
+        let odd_space = json!({"intent": "dispatch", "args": {"x": "a\u{1c}b c d"}});
         let wordy = json!({"intent": "dispatch", "tool": "open_app",
             "args": {"name": "the highest reviewed game"}});
         // The fields to look at; null means absent or null.
@@ -1378,6 +1376,7 @@ hermes = 8720
                 chat,
                 json!({"intent": "dispatch", "tool": "remember", "args": {"fact": "Tom is a cat"}}),
             ),
+            ("play the best", odd_space, json!({"intent": "agent"})),
             (
                 "play the best",
                 wordy,
@@ -1454,6 +1453,12 @@ hermes = 8720
         }
         let answer = "<think>a {b}</think>\n```json\n{\"intent\": \"chat\"}\n```";
         let app = Lane::says(answer).app(&[]).await;
+        let plan = refine_intent(&app, "hello", &[], None, None).await.unwrap();
+        assert_eq!(plan["intent"], "chat");
+        // The rest of the reply does not spoil the plan.
+        let reply = "\u{feff}{\"choices\": [{\"message\": {\"content\": \"{\\\"intent\\\": \\\"chat\\\"}\"}}], \
+                     \"usage\": NaN, \"note\": \"\\ud83d\"}";
+        let app = Lane::new(200, vec![Some(reply.into())]).app(&[]).await;
         let plan = refine_intent(&app, "hello", &[], None, None).await.unwrap();
         assert_eq!(plan["intent"], "chat");
         let lane = Lane::says("{}");

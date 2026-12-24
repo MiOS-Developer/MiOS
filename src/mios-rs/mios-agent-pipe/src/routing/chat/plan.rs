@@ -62,7 +62,7 @@ macro_rules! patterns {
 patterns! {
     DASH = r"[\u2010-\u2015]";
     NEWS = r"\b(?:news|headlines?|breaking|trending|latest|today)\b";
-    SERVICE_UNIT = r"(?i)\b([\w@.-]+\.service)\b";
+    SERVICE_UNIT = &py::ignore_case(r"\b([\w@.-]+\.service)\b");
     SERVICE = r"\bservices?\b";
     LIST_WINDOWS = r"\b(?:list|show|enumerate)\b.*\bwindows?\b|\bopen\s+windows?\b|\b(?:which|what)\s+windows?\b";
     ASKS_HOW = r"^(?:can|could|does|do|is|will|would|what\s+is|what\s+does|how\s+does|how\s+to|explain)\b";
