@@ -13766,7 +13766,8 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 enabled = true
 palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
 # width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
-bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+bloom_px = 0                             # broad soft outer shadow; 0 = 6 x width_px
+shadow_alpha_pct = 28                     # translucent maximum; no solid rim (bounded to 35)
 paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
 
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
@@ -16146,7 +16147,7 @@ edge_pass = 1.0
 edge_pass_width = 8
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
-exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
+exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # native glow is already premultiplied; do not glass its alpha mask. Screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
 live_resample = true
 # Live re-sample rate (plugin:hyprglass:{layers,windows}:live_resample_fps): a pane only re-samples and re-blurs
 # what is behind it when that content commits (a video, the wallpaper); the rate is the glass rate G of
@@ -29020,7 +29021,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 390
+max_tracked_mb    = 392
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
