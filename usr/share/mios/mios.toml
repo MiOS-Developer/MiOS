@@ -559,8 +559,8 @@ comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and 
 ConditionVirtualization = "!container"
 
 [units."usbguard.service.d/10-mios-vendor-config.conf".Service]
-comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
-ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account; if that fails the daemon still starts, because without it every USB device is allowed.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStartPre = "-/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
 [units."ttyd_uds.service.d/10-mios-hidden-tab.conf".Service]
@@ -2983,8 +2983,8 @@ nav = [
   { id = "logs",      label = "Logs",                  group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
   { id = "accounts",  label = "Accounts",              group = "System", cockpit = "/users" },
   { id = "updates",   label = "Updates",               group = "System", cockpit = "/updates" },
-  { id = "terminals", label = "Terminal",              group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
-  { id = "files",     label = "Files & Forge",         group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+  { id = "terminals", label = "Terminal",              group = "Tools", icon = "utilities-terminal", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+  { id = "files",     label = "Files & Forge",         group = "Tools", icon = "folder-remote-symbolic", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
   { id = "desktops",  label = "Remote desktops",       group = "Tools", services = ["guacamole_web"] },
   { id = "apps",      label = "Apps",                  group = "Tools" },
   { id = "models",    label = "AI models",             group = "Tools", services = ["hermes_dashboard"] },
@@ -3941,6 +3941,9 @@ fields = [
   { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
   { key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
   { key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
+  { key = "desktop.dock.app_inventory.enabled", label = "Group bundled apps into folders in the dock" },
+  { key = "desktop.dock.app_inventory.preview_columns", label = "App glyphs per row on a folder", min = 2, max = 3 },
+  { key = "desktop.dock.app_inventory.inventory_interval_ms", label = "Read the installed apps again every (ms)", min = 10000 },
   { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
   { key = "desktop.dock.previews.height_px", min = 32 },
   { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
@@ -3957,6 +3960,7 @@ fields = [
   { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
   { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
   { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+  { key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
   { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
   { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
   { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -7511,7 +7515,7 @@ endpoints = [
   { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
   { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
-  { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 
 # One mandatory management catalog for Windows hosts and every Linux image.
@@ -9140,7 +9144,7 @@ context_stale_ms = 1000                # transport failure never invents termina
                                        # reverts after this long (a failed ownership transaction reverts at once)
 capture_hold_ms = 500                 # THE hold threshold: North tap/hold, L3+R3 release, and every nav [tap, hold] pair
 guide_button = "BTN_MODE"
-guide_double_press_ms = 300          # two clean Guide taps within this window are one double tap; a single tap waits this long
+guide_double_press_ms = 300          # a second clean Guide press within this window after the first release makes a double tap (its release may come later); a single tap waits this long
 # Guide (Kabu, 2026-12-22): one tap opens the dock (the nav profiles' BTN_MODE, quickshell:drawer-toggle on the desktop
 # and in the room), a double tap turns 3D mode (the Hypr3D room) on or off, from every graphical context including a
 # captured app. A captured app still gets the single tap; L3+R3 releases it to reach the dock.
@@ -13994,7 +13998,8 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 enabled = true
 palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
 # width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
-bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+bloom_px = 0                             # broad soft outer shadow; 0 = 6 x width_px
+shadow_alpha_pct = 28                     # translucent maximum; no solid rim (bounded to 35)
 paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
 
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
@@ -15309,6 +15314,8 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
+    "python3-rpm", # read-only desktop package provenance for the native dock
+    "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
     "man-db",
@@ -16374,7 +16381,7 @@ edge_pass = 1.0
 edge_pass_width = 8
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
-exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
+exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # native glow is already premultiplied; do not glass its alpha mask. Screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
 live_resample = true
 # Live re-sample rate (plugin:hyprglass:{layers,windows}:live_resample_fps): a pane only re-samples and re-blurs
 # what is behind it when that content commits (a video, the wallpaper); the rate is the glass rate G of
@@ -19598,10 +19605,10 @@ wait_secs   = 60
 # package dir, tests excluded). One plane per module; tests/test-task-1007-fold-agent-pipe-modules.py
 # fails on a module with no plane or two. "runtime" holds cross-cutting
 # policy, audit, config and observability.
-routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_grammar", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
+routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
 dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "council", "mios_council_diversity", "mios_dag_exec", "mios_batch", "mios_sched", "mios_priority_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_drain_handler", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "reactive_loop", "mios_worker_tools", "mios_subagent_sandbox"]
 memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "context_compactor", "mios_ctxpack", "mios_kv_compact", "mios_kvfork", "mios_kvgc", "mios_shm_kv", "mios_cold_evict", "mios_evict", "mios_temporal_decay", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
-tools = ["mios_mcp", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
+tools = ["mios_mcp", "mios_mcp_manifest", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
 transport = ["server", "sse_streamer", "mios_sse", "mios_httpx", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_delegation", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "multimodal_ws", "mios_surface", "mios_pipe"]
 runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "overlay_workspace", "pss_regulator", "run_tests"]
 
@@ -21099,6 +21106,21 @@ window_controls = [
   { label = "Minimize", icon = "\u2013", action = "hyprctl dispatch '(hl.plugin.mios_lamp and hl.plugin.mios_lamp.minimize({window = \"address:{address}\"}) or hl.dsp.window.move({workspace = \"special:minimized\", window = \"address:{address}\", follow = false}))'" },
   { label = "Float",    icon = "\u25A1", action = "hyprctl dispatch 'hl.dsp.window.float({action = \"toggle\", window = \"address:{address}\"})'" },
 ]
+
+# A phone shows a remote desktop edge to edge, with its own clock, signal, battery and camera cutout drawn over the top
+# of the picture. On such an output the status island becomes a header like the Portal's: one glass panel from the top
+# edge down past the phone's status line, with the island's row below it (PanelWindow.qml headerOn, Mobile.statusInset).
+# No remote protocol carries the phone's cutout, so its size comes from the output's shape: every phone with a cutout is
+# at least min_aspect tall, and its status line is about height_per_width of the screen's width (62 of 402 points).
+[desktop.mobile.status_area]
+enabled             = true
+applies_to          = ["remote"]             # which outputs: "local" and/or "remote"
+min_aspect          = 2.0                    # upright and at least this height / width = a whole phone screen with a cutout
+keyboard_max_aspect = 1.6                    # shorter than this after a whole screen = the phone's keyboard is open; the cutout is still there
+height_per_width    = 0.155                  # height of the phone's status line as a share of the output's width
+row_px              = 44                     # height of the island's row in the header (shell px): one touch target
+start_per_width     = 0.13                   # the row starts here (share of the width): the Portal viewer's menu button is left of it
+hide                = ["clock", "network"]   # island items the phone's status line already shows
 
 # Cheaper glass for windows on remote outputs (the RDP display): rendered and captured up to [remote.rdp].target_hz
 # while HDMI keeps its refresh, so it must cost less GPU per frame. mios-gen defines hyprglass preset `preset` as a copy of
@@ -30192,6 +30214,7 @@ unit = [
     "tests/test-hypr3d-crt.py",
     "tests/test-hypr3d-controller.py",
     "tests/test-hypr3d-dock-capture.py",
+    "tests/test-capture-glow.py",
     "tests/test-gui-shell-unify.py",
     "tests/test-hypr3d-room-input.py",
     "tests/test-hypr3d-room-input-live.py",
@@ -32761,9 +32784,15 @@ hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
-# Expanded grid inventory. Folders come from categories and package roles, never a hardcoded app list.
-# User-installed apps stay loose. Consumer: usr/lib/mios/desktop_inventory.py.
+# Expanded grid only. Folders come from categories and package roles, never a hardcoded app list; the order below is
+# category priority as well as folder order. User-installed apps and optional sidecar apps stay loose.
+# Consumers: usr/lib/mios/desktop_inventory.py, usr/libexec/mios/mios-dock-app-inventory, quickshell DockConfig.qml.
 [desktop.dock.app_inventory]
+enabled = true                    # group the bundled apps into folders; false: one flat grid
+folder_icon = "folder-symbolic"
+back_icon = "go-previous-symbolic"
+preview_columns = 2               # app glyphs per row on a folder tile (2 or 3)
+inventory_interval_ms = 60000     # how often the dock reads the installed apps again (at least 10000)
 groups = [
   { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
   { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
@@ -32772,6 +32801,7 @@ groups = [
   { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
   { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
   { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+  { id = "mesh-services", name = "Mesh Services", categories = [], package_roles = [], mesh_services = true },
 ]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
@@ -32824,8 +32854,9 @@ close_timeout_ms = 5000           # migrate: wait this long for the source app t
 relaunch_timeout_ms = 15000       # migrate: the app must map in the target session within this long, else the move is reported failed
 stateless_apps = []               # window classes that migrate by relaunch even though they are not containerized (Flatpak / podman apps always do)
 waypipe_hosts = []                # remote hosts offered as waypipe targets (only when waypipe is installed)
-mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH; false also refuses apps other machines send
+mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH (a Windows machine opens it on the desktop of the MiOS guest it hosts, over [ports].ssh_wsl with the mesh SSH identity); false also refuses apps other machines send
 mesh_timeout_ms = 10000           # how long the other machine may take to answer, beyond relaunch_timeout_ms for the app's window
+mesh_probe_s = 60                 # while the dock is open, ask the other machines this often whether a desktop is running there; one without a desktop keeps its button for the Portal but is offered no apps
 
 # AI-hint: Nested MiOS desktop sessions (mios-gen nested-session): own compositor, runtime, HUD, Tmux-OS namespace and input
 # namespace, launched as a parent PiP/window, a whole attached output (second local user), the parent's remote display

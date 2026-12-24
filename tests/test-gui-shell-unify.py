@@ -347,7 +347,7 @@ def glass_layer_errors(s: str, code: str, opener: int, direct: bool, body: int =
 
 def search_glass_errors(s: str) -> list[str]:
     """Search's body is the one shared GlassSurface with its defaults: the GlassSurface filling the window, no
-    radius/outline/opacity of its own, its fill the shared Glass.fill, nothing hard-coded, nothing assigned later (by
+    radius except the canonical search capsule, no outline/opacity of its own, shared Glass.fill, nothing hard-coded, nothing assigned later (by
     script, Binding, state, transition or animation), no tint layer of its own on it or beside it in the window, and
     GlassSurface itself the shared component, not a local one."""
     code = qml_code(s)
@@ -368,11 +368,12 @@ def search_glass_errors(s: str) -> list[str]:
     ident = next((expr for name, expr, _ in own if name == "id"), "")
     for name, expr, _ in own:
         prop = name.split(".")[0]
-        if prop in GLASS_OWNED:
+        capsule = "Glass.capsule(width, Math.min(height, searchWindow.theme.searchRowHeight + 2 * Glass.panelPad))"
+        if prop in GLASS_OWNED and not (prop == "radius" and expr == capsule):
             problems.append(f"Search.qml overrides the shared glass {name}: {expr}")
         if prop == "color" and expr != "Glass.fill":
             problems.append(f"Search.qml replaces the shared Glass.fill with {expr}")
-        if prop in GLASS_OWNED + ("color",) and HARD_CODED.search(expr):
+        if prop in GLASS_OWNED + ("color",) and HARD_CODED.search(expr) and not (prop == "radius" and expr == capsule):
             problems.append(f"Search.qml hard-codes a glass colour/opacity: {name}: {expr}")
     # Glass.fill is GlassSurface's default, but the body states it: test-shell-hud-contract reads a surface's colour
     # from its first 700 characters, where an unstated fill leaves the Column's TextInput colour to be read instead.
@@ -846,7 +847,7 @@ class TestGuiShellUnify(unittest.TestCase):
                 mutated = source.replace(anchor, replacement, 1)
                 self.assertNotEqual(mutated, source)
                 self.assertEqual(search_glass_errors(mutated), [])
-        self.assertIn("radius: Glass.inner(box.radius, Glass.panelPad)", source)
+        self.assertIn("radius: Math.min(Glass.inner(box.radius, Glass.panelPad), Glass.capsule(width,height))", source)
 
     def test_regression_glass_surface_defaults_are_the_shared_rule(self):
         """The defaults Search relies on: a GlassSurface whose default fill or radius drifts is caught."""

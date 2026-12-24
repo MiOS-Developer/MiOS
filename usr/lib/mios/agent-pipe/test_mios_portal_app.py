@@ -140,6 +140,13 @@ class TestProxyBase(unittest.TestCase):
         self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220))
         self.assertIn('<base href="/portal/proxy/8220/x/">', rewrite('<head><base href="/portal/proxy/8220/x/"></head>', 8220, "/"))
 
+    def test_guacamole_decodes_with_plain_images_and_other_apps_are_untouched(self):
+        """Guacamole 1.6.0 freezes for good when one ImageDecoder picture never arrives; the switch must run first."""
+        page = portal_proxy._rewrite_html(self.INDEX, 8220, "/guacamole/")
+        self.assertIn("window.ImageDecoder=undefined", page)
+        self.assertEqual(page.index("<script"), page.index(portal_proxy._GUAC_PLAIN_IMAGES))
+        self.assertNotIn("ImageDecoder", portal_proxy._rewrite_html(self.INDEX, 8080, "/app/"))
+
     def test_a_path_cannot_break_out_of_the_base_attribute(self):
         out = portal_proxy._rewrite_html("<head></head>", 8220, '/"><script>alert(1)</script>/x')
         self.assertNotIn("<script>", out)
@@ -315,6 +322,9 @@ class TestOwnerOnly(unittest.TestCase):
                          {"dns_name": "a;b.tail1.ts.net", "tags": ["tag:mios-blade"]}]}
         self.assertEqual(portal_home.portal_origins(ssot, net),
                          ["https://mios-b550.tail1.ts.net", "https://mios-ps5.tail1.ts.net", "https://portal.tail1.ts.net"])
+        # The shared name counts also on a machine that does not serve it itself: another one does (b550, Dec 2026).
+        ssot["services"]["items"]["portal"]["enabled"] = False
+        self.assertIn("https://portal.tail1.ts.net", portal_home.portal_origins(ssot, net))
         for suffix in ("", "ts.net", "tail1.example.com", "*.ts.net"):
             self.assertEqual(portal_home.portal_origins(ssot, {**net, "suffix": suffix}), [], suffix)
 
@@ -379,12 +389,13 @@ class TestPageScript(unittest.TestCase):
             "console.log(JSON.stringify([fit(393,852,3,1920,1080),fit(852,393,3,1920,1080),fit(393,852,3,0,0)]))"
         )
         for (w, h), r in zip(((393, 852), (852, 393), (393, 852)), got):
-            self.assertLessEqual(r["width"] * r["scale"], w + 1e-6)
-            self.assertLessEqual(r["height"] * r["scale"], h + 1e-6)
+            # It covers the whole canvas: rounding may cut a sliver off one side, never leave a bar.
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
             self.assertAlmostEqual(r["left"], (w - r["width"] * r["scale"]) / 2)
             self.assertAlmostEqual(r["top"], (h - r["height"] * r["scale"]) / 2)
             self.assertTrue(
-                abs(r["width"] * r["scale"] - w) < 1.5 or abs(r["height"] * r["scale"] - h) < 1.5
+                r["width"] * r["scale"] - w < 2.5 and r["height"] * r["scale"] - h < 2.5
             )
         self.assertLessEqual(got[0]["pixels"][1], 1080)
         self.assertEqual(
@@ -441,6 +452,7 @@ class TestPageScript(unittest.TestCase):
             "ok": {**base, "drawn": True},
             "connecting": {**base},
             "sign-in": {**base, "found": False, "login": True},
+            "prompt": {**base, "found": True, "asks": True, "ms": 10**9},
             "tunnel": {**base, "state": "TUNNEL_ERROR"},
             "nopage": {**base, "loaded": False, "found": False, "ms": 25000},
             "noclient": {**base, "found": False, "ms": 25000},
@@ -455,6 +467,7 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(
             (got["connecting"]["stage"], got["connecting"]["fail"]), ("first-frame", False)
         )
+        self.assertEqual(got["prompt"], {"stage": "prompt", "fail": False, "text": ""})
         want = {
             "sign-in": "sign-in",
             "tunnel": "tunnel",
@@ -645,7 +658,7 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
-    def test_fixed_frame_fill_is_explicit_and_does_not_claim_resize(self):
+    def test_a_phone_fills_a_fixed_frame_by_default_and_does_not_claim_resize(self):
         ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
         try:
             page = ctx.new_page()
@@ -655,13 +668,13 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertEqual(page.locator("body").get_attribute("data-display-aspect"),"letterboxed")
             self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
             frame=page.frame_locator("#stream").locator("body")
-            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
-            page.tap("#handle");page.tap("#morebtn");page.tap("#layout")
             self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
             self.assertGreater(frame.evaluate("()=>window.guacProps.scale"),0.5)
+            page.tap("#handle");page.tap("#morebtn");page.tap("#layout")
+            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
             self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
             page.tap("#morebtn");page.tap("#layout")
-            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
+            self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
         finally:
             ctx.close()
 

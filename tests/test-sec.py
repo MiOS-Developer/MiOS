@@ -3696,29 +3696,40 @@ class TestOwuiCredentialDiagnostics(unittest.TestCase):
         from pathlib import Path
         marker = "DEVLOOP-PLANTED-PRIVATE"
         email = marker + "@example.invalid"
-        with tempfile.TemporaryDirectory(prefix="mios-owui-privacy-") as temporary:
-            database = Path(temporary) / "webui.db"
-            receipt = Path(temporary) / (marker + "-credentials")
-            with sqlite3.connect(database) as connection:
-                connection.executescript("CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER);"
-                                         "CREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);")
-            output = io.StringIO()
-            with patch.object(self.admin, "DB", database), patch.object(self.admin, "PASSWORD_OUT", receipt), \
-                 patch.object(self.admin, "_read_mios_toml_identity", return_value=(marker, email, email)), \
-                 patch.object(self.admin, "_password_tier", return_value=(0, False)), \
-                 patch.object(self.admin, "_read_password", return_value=marker), \
-                 patch.object(self.admin, "_bcrypt_hash", return_value="fixture-hash"), contextlib.redirect_stderr(output):
-                self.assertEqual(self.admin.main(), 0)
-                self.assertEqual(self.admin.main(), 0)
-            self.assertNotIn(marker, output.getvalue())
-            self.assertIn("admin user created", output.getvalue())
-            self.assertIn("reconciled OWUI admin", output.getvalue())
-            with sqlite3.connect(database) as connection:
-                self.assertEqual(connection.execute("SELECT COUNT(*) FROM user").fetchone()[0], 1)
-                self.assertEqual(connection.execute("SELECT password, active FROM auth").fetchone(), ("fixture-hash", 1))
-            self.assertNotIn("password: " + marker, receipt.read_text())
-            if os.name != "nt":
-                self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+        # Up to 0.14.0 auth.active switches an account off; 0.14.3 archives the user instead.
+        for in_user, in_auth, switched_off, on in (
+                ("", ", active INTEGER", "UPDATE auth SET active = 0", "active"),
+                (", archived_at INTEGER, archived_by TEXT", "", "UPDATE user SET archived_at = 1, archived_by = 'x'",
+                 "archived_at IS NULL AND archived_by IS NULL")):
+            with self.subTest(switched_off=switched_off):
+                with tempfile.TemporaryDirectory(prefix="mios-owui-privacy-") as temporary:
+                    database = Path(temporary) / "webui.db"
+                    receipt = Path(temporary) / (marker + "-credentials")
+                    with sqlite3.connect(database) as connection:
+                        connection.executescript(f"CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER{in_user});"
+                                                 f"CREATE TABLE auth(id TEXT, email TEXT, password TEXT{in_auth});")
+                    output = io.StringIO()
+                    with patch.object(self.admin, "DB", database), patch.object(self.admin, "PASSWORD_OUT", receipt), \
+                         patch.object(self.admin, "_read_mios_toml_identity", return_value=(marker, email, email)), \
+                         patch.object(self.admin, "_password_tier", return_value=(0, False)), \
+                         patch.object(self.admin, "_read_password", return_value=marker), \
+                         patch.object(self.admin, "_bcrypt_hash", return_value="fixture-hash"), contextlib.redirect_stderr(output):
+                        self.assertEqual(self.admin.main(), 0)
+                        for before in (switched_off, "DELETE FROM auth"):
+                            with sqlite3.connect(database) as connection:
+                                connection.execute(before)
+                            self.assertEqual(self.admin.main(), 0, before)
+                            with sqlite3.connect(database) as connection:
+                                self.assertEqual(connection.execute(f"SELECT password, {on} FROM user JOIN auth USING(id)").fetchall(),
+                                                 [("fixture-hash", 1)], before)
+                    self.assertNotIn(marker, output.getvalue())
+                    self.assertIn("admin user created", output.getvalue())
+                    self.assertIn("reconciled OWUI admin", output.getvalue())
+                    with sqlite3.connect(database) as connection:
+                        self.assertEqual(connection.execute("SELECT COUNT(*) FROM user").fetchone()[0], 1)
+                    self.assertNotIn("password: " + marker, receipt.read_text())
+                    if os.name != "nt":
+                        self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
 
     def test_failed_hash_and_key_export_do_not_log_exception_payloads(self):
         import contextlib

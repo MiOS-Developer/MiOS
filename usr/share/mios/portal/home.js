@@ -1432,7 +1432,7 @@ background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--
 .mh-toast.open{opacity:1}
 /* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
    padding is the safe area, which app.ts also tells the frame. */
-.mh-over{position:fixed;inset:0;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over{position:fixed;inset:0 0 auto;height:var(--mh-viewport);box-sizing:border-box;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
 .mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
 .mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
@@ -4391,6 +4391,9 @@ function openPeerDesktop(src        , link        )       {
     '<iframe title="' + esc(name) + ' desktop" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>';
   const frame = layer.querySelector("iframe")                     ;
   const close = layer.querySelector("button")                     ;
+  const viewport = q("meta[name=viewport]");
+  const normal = viewport?.getAttribute("content") || "";
+  viewport?.setAttribute("content", normal + ", maximum-scale=1");
   let asked = 0;
   const wait = window.setTimeout(() => {
     const p = layer.querySelector("p");
@@ -4398,13 +4401,14 @@ function openPeerDesktop(src        , link        )       {
   }, DESK_WAIT_MS);
   const fit = ()       => {
     const vv = window.visualViewport;
-    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < window.innerHeight) {
+    const pad = getComputedStyle(layer);
+    const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
+    layer.removeAttribute("style");
+    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < layer.offsetHeight - areas - 1) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
-      layer.style.bottom = "auto";
-    } else layer.removeAttribute("style");
+    }
     if (!layer.hasAttribute("data-ready")) return;
-    const pad = getComputedStyle(layer);
     frame.contentWindow?.postMessage({ mios: "insets", top: parseFloat(pad.paddingTop), right: parseFloat(pad.paddingRight),
       bottom: layer.style.height ? 0 : parseFloat(pad.paddingBottom), left: parseFloat(pad.paddingLeft) }, origin);
   };
@@ -4426,6 +4430,7 @@ function openPeerDesktop(src        , link        )       {
     window.visualViewport?.removeEventListener("resize", fit);
     window.visualViewport?.removeEventListener("scroll", fit);
     layer.remove();
+    viewport?.setAttribute("content", normal);
     if (shell) shell.inert = false;
     if (back && (window.history.state                                 )?.miosDesk) window.history.back();
     opener?.focus();

@@ -19,7 +19,7 @@ def toml_int(key):
 
 def projections_max():
     s = open(os.path.join(ROOT, "usr/share/mios/mios.toml")).read()
-    m = re.search(r"\[legibility\.file_budget\.domains\.projections\][^\n]*\n(?:#[^\n]*\n)*max_files = (\d+)", s)
+    m = re.search(r"\[legibility\.file_budget\.domains\.projections\][^\n]*\n(?:(?!\[)[^\n]*\n)*?max_files = (\d+)", s)
     return int(m.group(1))
 
 

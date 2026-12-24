@@ -27,7 +27,7 @@ class NohcGenerated(unittest.TestCase):
         d = tomllib.loads(TOML.read_text())
         pats = d["security"]["nohc_allowlist"]["exempt_patterns"]
         for k in d["security"]["nohc_allowlist"]["loopback_port_keys"]:
-            self.assertIn(":%d" % d["ports"][k], pats)
+            self.assertIn(":%d(?![0-9])" % d["ports"][k], pats)
 
     def test_moving_a_port_regenerates(self):
         self.toml.write_text(self.toml.read_text().replace(
@@ -36,11 +36,11 @@ class NohcGenerated(unittest.TestCase):
         self.assertEqual(run("write", self.toml).returncode, 0)
         self.assertEqual(run("check", self.toml).returncode, 0)
         pats = tomllib.loads(self.toml.read_text())["security"]["nohc_allowlist"]["exempt_patterns"]
-        self.assertIn(":9333", pats)
-        self.assertNotIn(":9222", pats)
+        self.assertIn(":9333(?![0-9])", pats)
+        self.assertNotIn(":9222(?![0-9])", pats)
 
     def test_hand_edit_is_drift(self):
-        self.toml.write_text(self.toml.read_text().replace('    ":9222",\n', '', 1))
+        self.toml.write_text(self.toml.read_text().replace('    ":9222(?![0-9])",\n', '', 1))
         self.assertEqual(run("check", self.toml).returncode, 1)
 
     def test_unknown_key_rejected(self):
