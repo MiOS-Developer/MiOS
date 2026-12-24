@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
@@ -46,7 +47,8 @@ class TestPluginLoader(unittest.TestCase):
 
     def test_plugin_loader_import_and_discovery(self):
         from cli.plugin_loader import PluginLoader
-        loader = PluginLoader([str(self.plugins)])
+        with mock.patch.dict(os.environ, {"MIOS_DRIFT_ROOT": "", "MIOS_ROOT": self.env["MIOS_ROOT"]}):
+            loader = PluginLoader()
         plugins = loader.discover_plugins()
         info = plugins["plugin-demo"]
         self.assertEqual(info.name, "plugin-demo")

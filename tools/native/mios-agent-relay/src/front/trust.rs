@@ -1048,12 +1048,15 @@ mod tests {
             given(mine).unwrap();
         }
         if which("tmux").is_some() {
-            let unnamed = row.clone().with(&obj! { "head_worktree" => "" });
-            let run = |args: &str| {
-                let args = format!("-f /dev/null {args}");
-                tmux_try(row.s("socket"), &args.split(' ').collect::<Vec<_>>()).unwrap()
-            };
             for (place, expected) in [(&head, "trusted"), (&worker, "folder_trust_unowned")] {
+                // A socket each: a server that is still ending refuses a new session.
+                let socket = format!("{root}/{expected}");
+                let unnamed = obj! { "head_worktree" => "", "socket" => &socket };
+                let unnamed = row.clone().with(&unnamed);
+                let run = |args: &str| {
+                    let args = format!("-f /dev/null {args}");
+                    tmux_try(&socket, &args.split(' ').collect::<Vec<_>>()).unwrap()
+                };
                 assert_eq!(run(&format!("new-session -d -c {place} sleep 60")).code, 0);
                 let found = check(&unnamed, &head, true, &worker);
                 run("kill-server");
@@ -1180,6 +1183,7 @@ mod tests {
             assert_eq!(known(agent), blocked(unverified), "{agent}");
         }
         assert_eq!(known("vibe"), blocked(unsupported));
+        assert_eq!(known("opencode"), Ok(()));
 
         let agy = format!(r#"{{"trustedWorkspaces":["{wt}"],"theme":"d\u00e9"}}"#);
         let codex = format!(r#"projects."{wt}".trust_level="trusted""#);
