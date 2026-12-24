@@ -403,7 +403,6 @@ is generated, its generator is here.
 | `tools/test_ci-suites.py` | Registry rejection and bounded producer controls for the shared CI workflow helpers. |
 | `tools/test_configurator_security.py` | The Portal's status and goals card: runs the served /portal/status.js and the Portal's own mount in node against hostile labels, old payloads and failed answers. The settings page has its own tests. |
 | `tools/test_conformance_golden.py` | Golden CLI fixture and template conformance test runner against committed independent golden.snap without auto-regeneration. |
-| `tools/test_dedup_helpers.py` | Guards task_3479 (WS-DEDUP): each helper the dead-code audit found copied between libexec/tool scripts is defined once and every former copy-holder imports or sources it. |
 | `tools/test_drift-checks.py` | Sibling test for tools/drift-checks.py; asserts each extracted check is importable, dispatchable and agrees with the shell gate. |
 | `tools/test_generate-gate-index.py` | Sibling test for tools/generate-gate-index.py; proves a row never carries a description belonging to another check. |
 | `tools/test_generator_check_agrees_with_write.py` | Asserts a generator's --check mode compares what its write mode produces; the pairs are read from the gate's own projection-evidence emitter, not listed here. |
@@ -423,7 +422,7 @@ is generated, its generator is here.
 | `tools/verb-template-check.py` | Validates verb command templates against declared verb arguments and synonyms at build time. |
 | `tools/verify-images.py` | Verifies the built deployment artifacts against the SSOT format matrix; an empty or partial build tree is a failure that names the formats that produced nothing. |
 
-<!-- derived from the AI-hint headers of 76 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 75 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -967,7 +966,6 @@ is generated, its generator is here.
 | `usr/lib/mios/mios_db_ssot_export.py` | Pure DB-to-TOML projection contract for WS-VECTOR V5 (task_225) -- config_kv rows are the SSOT, mios.toml is a stamped, deterministic, drift-checkable generated export. |
 | `usr/lib/mios/mios_env.py` | Shared environment helper for stripping empty MIOS_* environment variables. |
 | `usr/lib/mios/mios_fleet_peers.py` | Shared declarative MiOS peer eligibility for AI lane discovery; never grants access or proves human ownership. |
-| `usr/lib/mios/mios_kb_common.py` | The ONE implementation of helpers the knowledge/skills/A2A/finetune libexec tools each used to copy: embed call, PG row fetch, OWUI admin user id, A2A artifact text, finetune config (WS-DEDUP... |
 | `usr/lib/mios/mios_mcp_federation.py` | Caller-owned MCP federation. An [mcp.servers.<id>] declared ONLY in the caller's own SSOT tier (~/.config/mios/mios.toml + its mios.d/) runs as the caller and is re-exported by the per-user MiOS MCP... |
 | `usr/lib/mios/mios_mcp_wire.py` | Pure MCP 2026-07-28 wire helpers for mios-mcp-server: structured tool output, Server Cards, local registry, elicitation gate. |
 | `usr/lib/mios/mios_oscontrol_client.py` | Shared layered SSOT endpoint and fail-closed HTTP verdict contract for Windows OS-control clients. |
@@ -991,7 +989,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_people.py` | Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted,... |
 | `usr/lib/mios/test_mios_userdb_render.py` | Tests that mios-userdb-render makes the people of the login database resolve through nss-systemd: records written only when [accounts].apply names "userdb", never the owner, a local name, a service... |
 
-<!-- derived from the AI-hint headers of 559 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 558 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs

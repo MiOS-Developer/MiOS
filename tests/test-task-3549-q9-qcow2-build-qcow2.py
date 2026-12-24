@@ -50,7 +50,7 @@ class Qcow2Vm(unittest.TestCase):
 
     def test_negative_missing_vm_fails(self):
         with self.assertRaises(ValueError):
-            vm_shape(SSOT, "raw")
+            vm_shape(SSOT, "oci")
 
     def test_negative_small_memory_or_gen1_fails(self):
         for key, val in (("memory", "1GB"), ("generation", 1)):

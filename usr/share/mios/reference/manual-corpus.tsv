@@ -31925,9 +31925,6 @@ tools/test_conformance_golden.py			1	5	ae56749c92d9	DROP	generated-artifact		0		
 tools/test_conformance_golden.py			2	19	b216ad74f212	DROP	generated-artifact		0				0
 tools/test_conformance_golden.py			1	4	eb1bb3e47b59	DROP	generated-artifact		0				0
 tools/test_conformance_golden.py			1	6	ec2f637946cd	DROP	generated-artifact		0				0
-tools/test_dedup_helpers.py			1	11	4992dc482b61	DROP	generated-artifact		0				0
-tools/test_dedup_helpers.py			1	11	7e2cd23f37a7	DROP	generated-artifact		0				0
-tools/test_dedup_helpers.py			3	33	86108edc561c	DROP	generated-artifact		0				0
 tools/test_drift-checks.py			3	33	052b79e3854d	DROP	generated-artifact		0				0
 tools/test_drift-checks.py			1	13	1527bfc2b17c	DROP	generated-artifact		0				0
 tools/test_drift-checks.py			1	10	24b17c120906	DROP	generated-artifact		0				0
@@ -38747,7 +38744,6 @@ usr/lib/mios/log.sh			1	3	41d0ac77c4c3	STAY	inline-scoped		0				0
 usr/lib/mios/log.sh			3	13	af0602c9f3e8	STAY	ai-header		0				0
 usr/lib/mios/log.sh			1	5	c06a4bbb9c70	STAY	inline-scoped		0				0
 usr/lib/mios/log.sh			1	2	dd88ffb5372b	STAY	inline-scoped		0				0
-usr/lib/mios/mios-envelope.sh			3	25	3ac28b7cd577	STAY	ai-header		0				0
 usr/lib/mios/mios_access.py			2	33	00895c2e6327	STAY	midsize-why		0				0
 usr/lib/mios/mios_access.py			1	12	1bbbd49c0d25	STAY	inline-scoped		0				0
 usr/lib/mios/mios_access.py			1	15	25c69559b1b8	STAY	local-scoped		0				0
@@ -39094,16 +39090,6 @@ usr/lib/mios/mios_fleet_peers.py			4	38	8cc530564795	MIGRATE	midsize-narrative		
 usr/lib/mios/mios_fleet_peers.py			1	18	bb1027bd47a0	STAY	local-scoped		0				0
 usr/lib/mios/mios_fleet_peers.py			3	36	e9e81ee45c27	STAY	midsize-why		0				0
 usr/lib/mios/mios_fleet_peers.py			3	24	fee178e66b4d	STAY	ai-header		0				0
-usr/lib/mios/mios_kb_common.py			1	9	09932ee8cfb2	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			1	8	2b046cfbb927	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			1	9	3704f29648c0	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			2	37	4922d4b87bbb	STAY	ai-header		0				0
-usr/lib/mios/mios_kb_common.py			2	18	6a5b03b3d92c	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			4	33	a1cf696c4ca2	MIGRATE	midsize-narrative		0				0
-usr/lib/mios/mios_kb_common.py			1	9	b93d8526f63c	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			4	30	c57c77c161d1	MIGRATE	midsize-narrative		0				0
-usr/lib/mios/mios_kb_common.py			1	2	f56ee1e18c22	STAY	inline-scoped		0				0
-usr/lib/mios/mios_kb_common.py			1	2	f56ee1e18c22	STAY	inline-scoped		0				0
 usr/lib/mios/mios_mcp_federation.py			2	23	0e481ef95435	STAY	local-scoped		0				0
 usr/lib/mios/mios_mcp_federation.py			2	23	202a78d5cac5	STAY	local-scoped		0				0
 usr/lib/mios/mios_mcp_federation.py			2	24	22a7fa8e8b2a	STAY	local-scoped		0				0
@@ -39286,7 +39272,6 @@ usr/lib/mios/mios_toml.py			1	6	257a4e420b6c	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			5	55	266136aa390d	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			2	24	28379c0a4760	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	13	2a86c52852ab	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			2	21	3206ebcb95c4	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			5	54	37b048bb5e86	MIGRATE	midsize-narrative		0				0
 usr/lib/mios/mios_toml.py			1	11	390c3348ee95	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			2	21	3b80044c7dde	STAY	local-scoped		0				0
