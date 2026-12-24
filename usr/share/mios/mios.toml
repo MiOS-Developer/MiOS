@@ -7947,7 +7947,6 @@ sha512 = "54a8a0f8e1cad7480970115e059056ddd1fa68d99bd3a07e92aaaa981e09cefd29f2bb
 aider = "First-party browser interface; Python 3.12 and unresolved security/dependency admission required"
 gemini = "CLI transition to Antigravity; no independent native Gemini Desktop"
 agy = "Antigravity CLI; use explicit antigravity-app or antigravity-ide"
-jules = "Retiring cloud-only product; no native desktop payload"
 
 [agent_cli.skills]
 enabled = true
