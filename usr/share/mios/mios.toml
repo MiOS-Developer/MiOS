@@ -16549,7 +16549,7 @@ confirm_seconds = 15               # "Keep these settings?" countdown before the
 scales = [1, 1.25, 1.5, 1.75, 2]   # scale presets the UI offers; the CLI accepts any valid scale
 transforms = ["Normal", "90", "180", "270", "Flipped", "Flipped 90", "Flipped 180", "Flipped 270"]
 window_width_px = 760              # app window size (logical px)
-window_height_px = 620
+window_height_px = 700
 canvas_height_px = 220             # arrangement canvas height
 snap_px = 64                       # dragged outputs snap to a neighbour edge within this many logical px
 fill_opacity_pct = 88              # window pane opacity over the glass (readability of the form)
@@ -29872,6 +29872,7 @@ unit = [
     "tests/test-role-apply-precedence.sh",
     "tests/test-placement-failover.sh",
     "tests/test-hyprland-direct-scanout.sh",
+    "tests/test-monitor-profile-geometry.sh",
     "tests/test-dnf5-pipeline.sh",
     "tests/test-theme-merge.py",
     "tests/test-theme-live-render.py",
