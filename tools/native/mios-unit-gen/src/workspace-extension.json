@@ -15,7 +15,7 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": false
+      "supported": true
     }
   },
   "contributes": {
@@ -38,7 +38,7 @@
       "properties": {
         "mios.startInTerminal": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Open the maximized MiOS terminal on workspace startup."
         }
       }
