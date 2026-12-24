@@ -137,6 +137,9 @@ impl Session {
             command.current_dir(cwd);
         }
         let mut process = command.spawn().map_err(|why| {
+            if why.raw_os_error().is_none() {
+                return RpcError::fatal("embedded null byte");
+            }
             // "/." asks whether it can be entered, not only whether it is there.
             let closed =
                 |cwd: &&str| cwd.is_empty() || std::fs::metadata(format!("{cwd}/.")).is_err();
