@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/oscontrol_evidence.py, src/mios-rs/mios-agent-pipe/src/routing/oscontrol.rs, src/mios-rs/mios-runtime/src/shared/mios_oscontrol_client.rs
 use crate::{
     app::App,
-    kernel::config::{merged, section},
+    kernel::config::{effective, merged, section},
     py,
 };
 use futures_util::future::BoxFuture;
@@ -115,7 +115,7 @@ fn usable(url: &str) -> Result<bool, String> {
 /// Read from the configuration on every call; an entry with an unsafe URL is left out.
 pub fn load_oscontrol_endpoints(app: &Arc<App>) -> BoxFuture<'_, Vec<Endpoint>> {
     Box::pin(async move {
-        registered(&merged(app)).unwrap_or_else(|_| {
+        registered(&effective(app)).unwrap_or_else(|_| {
             crate::warning!("registered desktop discovery failed");
             Vec::new()
         })

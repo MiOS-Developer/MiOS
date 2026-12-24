@@ -986,7 +986,7 @@ async fn act(
         ..PolishOptions::default()
     };
     let polished = polish_response(app, &request, Some(&mut refined), options)
-        .await
+        .await?
         .map_or_else(String::new, |text| strip_think_tags(&text));
     if polished.trim().is_empty() {
         return Ok(block);

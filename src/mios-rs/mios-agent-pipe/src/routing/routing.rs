@@ -59,7 +59,7 @@ fn texts(value: &Value) -> Result<Vec<String>, String> {
 }
 
 fn configured_domains(app: &App) -> Result<(Map<String, Value>, bool), String> {
-    let routing = config::section(&config::merged(app), "routing");
+    let routing = config::section(&config::effective(app), "routing");
     let enabled = matches!(
         py::str(&routing["router_enable"]).to_lowercase().as_str(),
         "true" | "1" | "yes" | "on"
@@ -97,7 +97,7 @@ fn overlay(domains: &mut Map<String, Value>, rows: &[Value]) {
 /// The `[routing]` phrase list `key`: lowercased, without duplicates, longest first; empty when it cannot be read.
 /// Takes a plain App so that a `Part::build` can call it.
 pub fn load_routing_phrases(app: &App, key: &str) -> Vec<String> {
-    match texts(&config::section(&config::merged(app), "routing")[key]) {
+    match texts(&config::section(&config::effective(app), "routing")[key]) {
         Ok(phrases) => longest_first(phrases.iter().map(|p| p.to_lowercase().trim().to_owned())),
         Err(why) => {
             crate::warning!("routing phrases load failed ({key}): {why}");

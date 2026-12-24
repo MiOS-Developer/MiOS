@@ -64,7 +64,7 @@ fn fresh(app: &Arc<App>) {
     let files = app.part::<Files>();
     let mut seen = files.0.lock().unwrap_or_else(PoisonError::into_inner);
     if *seen != now {
-        config::reload(app);
+        config::reload_files(app);
         *seen = now;
     }
 }

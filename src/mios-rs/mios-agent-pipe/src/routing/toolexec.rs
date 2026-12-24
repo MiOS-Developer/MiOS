@@ -528,7 +528,7 @@ impl Round<'_> {
                 label: None,
             };
         }
-        let mut tasks: Vec<Value> = args["tasks"]
+        let tasks: Vec<Value> = args["tasks"]
             .as_array()
             .into_iter()
             .flatten()
@@ -536,11 +536,6 @@ impl Round<'_> {
             .collect();
         self.announce(&format!("🛰️ dispatch_to_nodes ({})", tasks.len()), args);
         enrich::enter_dispatch_hop();
-        if tasks.is_empty() {
-            tasks = plan_swarm(self.app, &orch.last_user_text, &[]).await;
-        }
-        let live = live_agent_names(self.app).await;
-        let dag = agent_dag_from_tasks(self.app, &tasks, Some(&live), true);
         let turn = SwarmTurn {
             streaming: false,
             chat_id: orch.chat_id.clone(),
@@ -550,7 +545,16 @@ impl Round<'_> {
             persona_system: orch.persona_system.clone(),
             chat_template_kwargs: None,
         };
-        let answer = match respond_agent_dag(self.app, dag, orch.refined.clone(), turn).await {
+        let run = async {
+            let tasks = match tasks.is_empty() {
+                true => plan_swarm(self.app, &orch.last_user_text, &[]).await?,
+                false => tasks,
+            };
+            let live = live_agent_names(self.app).await;
+            let dag = agent_dag_from_tasks(self.app, &tasks, Some(&live), true);
+            respond_agent_dag(self.app, dag, orch.refined.clone(), turn).await
+        };
+        let answer = match run.await {
             Ok(response) => completion_text(response).await,
             Err(why) => format!("(dispatch_to_nodes failed: {})", py::head(&why, 160)),
         };

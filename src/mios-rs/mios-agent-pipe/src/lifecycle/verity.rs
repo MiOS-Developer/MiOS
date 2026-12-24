@@ -700,13 +700,14 @@ fn polish_deadline(config: &Config) -> Duration {
 // ---- polish ----------------------------------------------------------------------------------
 
 /// The polished answer, or None when polishing is off, not worth it, or failed: keep the raw text then.
-/// Adds `_verity_steps` to `refined`.
+/// Adds `_verity_steps` to `refined`. Err when the prompt cannot be built or the shared
+/// inference pool is unavailable.
 pub fn polish_response<'a>(
     app: &'a Arc<App>,
     raw_text: &'a str,
     refined: Option<&'a mut Value>,
     options: PolishOptions<'a>,
-) -> BoxFuture<'a, Option<String>> {
+) -> BoxFuture<'a, Result<Option<String>, String>> {
     Box::pin(async move {
         let mut none = Value::Null;
         let refined = refined.unwrap_or(&mut none);
@@ -718,7 +719,7 @@ pub fn polish_response<'a>(
         // Biased: a limit inside the polish that runs out at the same moment must not report an error first.
         tokio::select! {
             biased;
-            () = tokio::time::sleep(limit) => None,
+            () = tokio::time::sleep(limit) => Ok(None),
             answer = polish(app, raw_text, refined, options) => answer,
         }
     })
@@ -775,15 +776,15 @@ async fn polish(
     raw_text: &str,
     refined: &mut Value,
     options: PolishOptions<'_>,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     if py::truthy(&refined["news"]) {
         if let Some(answer) = refined.get("_news_answer") {
-            return Some(answer).filter(|a| !a.is_null()).map(py::str);
+            return Ok(Some(answer).filter(|a| !a.is_null()).map(py::str));
         }
     }
     let config = app.part::<Config>();
     if !config.polish_enabled || raw_text.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let intended = py::str_or_empty(&refined["intended_outcome"]);
     let user_q = match options.original_user_text.trim() {
@@ -794,15 +795,9 @@ async fn polish(
     let a_tool_failed = tool_history.iter().any(|row| row["success"] == false);
     if intended.is_empty() && py::len(raw_text) < 200 && !a_tool_failed {
         info!("polish: skipped (no intended_outcome + raw<200 chars + no failed tools)");
-        return None;
+        return Ok(None);
     }
-    let grounding = match grounding::env_grounding(app).await {
-        Ok(text) => text,
-        Err(why) => {
-            warning!("polish: no grounding text: {why}");
-            return None;
-        }
-    };
+    let grounding = grounding::env_grounding(app).await?;
     let mut system = format!("{POLISH_SYSTEM}\n{grounding}");
     if !intended.is_empty() {
         system.push_str(&format!("\nIntended outcome: {intended}\n"));
@@ -828,7 +823,7 @@ async fn polish(
         ],
         &checked,
     );
-    let (endpoint, model) = match pick_inference_backend(
+    let (endpoint, model) = pick_inference_backend(
         app,
         &config.polish_endpoint,
         &config.polish_model,
@@ -836,14 +831,7 @@ async fn polish(
         &["MIOS_POLISH_MODEL"],
         false,
     )
-    .await
-    {
-        Ok(picked) => picked,
-        Err(why) => {
-            warning!("polish: no backend: {why}");
-            return None;
-        }
-    };
+    .await?;
     let (url, payload) = polish_post(
         &endpoint,
         &model,
@@ -905,14 +893,14 @@ async fn polish(
         Err((why, code)) => {
             warning!("polish: {why} after {took:.1}s");
             failed(code).await;
-            return None;
+            return Ok(None);
         }
     };
     info!("polish: {took:.1}s");
     let message = &reply["choices"][0]["message"];
     let Some(polished) = reply_text(&message["content"]) else {
         warning!("polish: the reply is not text");
-        return None;
+        return Ok(None);
     };
     let polished = polished.trim().to_owned();
     if polished.is_empty()
@@ -920,7 +908,7 @@ async fn polish(
         || unfinished_tool_text(app, &polished, &[])
     {
         failed("unfinished_synthesis").await;
-        return None;
+        return Ok(None);
     }
     let sources = py::str_or_empty(&refined["_web_sources"]);
     let evidence = [raw_text, &sources, &checked].join("\n");
@@ -949,7 +937,7 @@ async fn polish(
     .await;
     store_knowledge(app, &user_q, &polished, options.session_id, &tool_history);
     skills::write_skill_md_fire(app, &user_q, &polished, &tool_history, options.session_id);
-    Some(polished)
+    Ok(Some(polished))
 }
 
 /// Append `note` and `block` as fenced JSON, which clients read.
@@ -1956,7 +1944,9 @@ mod tests {
             agent_tools: Some(&[]),
             ..PolishOptions::default()
         };
-        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone()).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone())
+            .await
+            .unwrap();
         assert_eq!(answer.as_deref(), Some("Costs $184."));
         assert_eq!(refined["_verity_steps"].as_array().unwrap().len(), 2);
         let prompt = py::str(&asked.lock().unwrap()[1]["messages"][1]["content"]);
@@ -1969,14 +1959,18 @@ mod tests {
              Raw answer from sub-agent:\ndraft"
         ));
         let mut refined = json!({"intended_outcome": "a price"});
-        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone()).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone())
+            .await
+            .unwrap();
         assert_eq!(
             answer.as_deref(),
             Some("Which one do you mean?\n\n```json\n{\"mios_clarification\": {\"question\": \"Which day?\"}}\n```")
         );
         // Queries given as an object: its names are searched.
         let mut refined = json!({"intended_outcome": "a price", "hint_tools": ["web_search"]});
-        let answer = polish_response(&app, "draft", Some(&mut refined), options).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options)
+            .await
+            .unwrap();
         assert_eq!(answer.as_deref(), Some("Costs $184."));
         assert_eq!(refined["_verity_steps"][0]["detail"], "fare price");
         assert_eq!(refined["_verity_steps"].as_array().unwrap().len(), 1);
@@ -1988,7 +1982,12 @@ mod tests {
         let app = polishing(&url, &[]);
         let run = |raw: &'static str, mut refined: Value| {
             let app = app.clone();
-            async move { polish_response(&app, raw, Some(&mut refined), PolishOptions::default()).await }
+            async move {
+                let options = PolishOptions::default();
+                polish_response(&app, raw, Some(&mut refined), options)
+                    .await
+                    .unwrap()
+            }
         };
         let news = json!({"news": true, "_news_answer": "checked"});
         assert_eq!(run("invented", news).await.as_deref(), Some("checked"));
@@ -1999,7 +1998,7 @@ mod tests {
         let mut refined = json!({"intended_outcome": "x"});
         assert_eq!(
             polish_response(&off, "raw", Some(&mut refined), PolishOptions::default()).await,
-            None
+            Ok(None)
         );
     }
 
@@ -2017,7 +2016,9 @@ mod tests {
         for hints in [json!([]), json!([]), json!(["web_search"])] {
             let mut refined = json!({"intended_outcome": "x", "hint_tools": hints});
             let options = PolishOptions::default();
-            let answer = polish_response(&app, "raw", Some(&mut refined), options).await;
+            let answer = polish_response(&app, "raw", Some(&mut refined), options)
+                .await
+                .unwrap();
             let expect = (hints != json!([])).then_some("Done.");
             assert_eq!(answer.as_deref(), expect);
             assert_eq!(refined.get("_verity_steps"), None);
@@ -2041,7 +2042,9 @@ mod tests {
                 on_delta: Some(sink),
                 ..PolishOptions::default()
             };
-            polish_response(&app, "raw", Some(&mut refined), options).await
+            polish_response(&app, "raw", Some(&mut refined), options)
+                .await
+                .unwrap()
         };
         assert_eq!(run(sink.clone()).await.as_deref(), Some("Done."));
         let done = events.lock().unwrap().last().cloned();

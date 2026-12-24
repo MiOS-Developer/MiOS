@@ -1,7 +1,10 @@
 // AI-hint: Per-request values that follow a request into the tasks it starts, with the copy-on-spawn rule of Python's contextvars.
 // AI-related: src/mios-rs/mios-agent-pipe/src/app.rs, usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py
 //! Each variable is its own type: `#[derive(Clone)] struct Depth(u32);`, then `ctx::set(Depth(1))`, `ctx::get::<Depth>()`.
-use futures_util::future::{select_all, BoxFuture, Shared, WeakShared};
+use futures_util::{
+    future::{select_all, BoxFuture, Shared, WeakShared},
+    StreamExt,
+};
 use std::{
     any::{Any, TypeId},
     cell::RefCell,
@@ -260,13 +263,51 @@ where
     ))
 }
 
+/// `stream` for a producer that can fail: its error is the last item.
+pub fn try_stream<F, W>(
+    produce: F,
+) -> futures_util::stream::BoxStream<'static, Result<String, String>>
+where
+    F: FnOnce(Yield) -> W,
+    W: Future<Output = Result<(), String>> + Send + 'static,
+{
+    let (failed, failure) = tokio::sync::oneshot::channel();
+    let texts = stream(|out| {
+        let work = produce(out);
+        async move {
+            if let Err(why) = work.await {
+                let _ = failed.send(why);
+            }
+        }
+    });
+    let end = futures_util::stream::once(failure).filter_map(|end| async { end.ok().map(Err) });
+    texts.map(Ok).chain(end).boxed()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt;
 
     #[derive(Clone, Debug, PartialEq)]
     struct Hop(u8);
+
+    #[tokio::test]
+    async fn a_producers_error_ends_the_stream() {
+        for (end, more) in [
+            (Ok(()), None),
+            (Err("no".to_owned()), Some(Err("no".into()))),
+        ] {
+            let sent = try_stream(|out| async move {
+                out.send("a").await;
+                end
+            });
+            let items: Vec<_> = sent.collect().await;
+            assert_eq!(
+                items,
+                [vec![Ok("a".to_owned())], Vec::from_iter(more)].concat()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn children_copy_and_do_not_leak_back() {

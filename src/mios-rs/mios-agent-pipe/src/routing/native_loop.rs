@@ -996,9 +996,10 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
             chat_template_kwargs: caller_template.filter(|_| on_delta.is_some()),
             on_delta,
         };
-        let polished = polish_response(app, &raw, plan.0.as_mut(), options).await;
-        if let Some(polished) = polished.filter(|text| !text.is_empty()) {
-            answer = polished;
+        match polish_response(app, &raw, plan.0.as_mut(), options).await {
+            Ok(Some(polished)) if !polished.is_empty() => answer = polished,
+            Ok(_) => {}
+            Err(why) => warning!("native-loop: polish skipped: {why}"),
         }
     }
     if !whole(&answer) {
