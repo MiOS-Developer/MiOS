@@ -49,7 +49,7 @@ const DOC: &str = r#"mios-credential -- fail-closed credential reads from the la
                                       [services.forge].ready_timeout_s; --bootstrap also creates
                                       [services.forge].initial_repo; --no-restart preserves active
                                       sessions and reports pending activation (also safe in ExecStartPre)
-  mios-credential sign-in check|render [--root DIR] [--check] [--sources DIR]
+  mios-credential sign-in check|render [--root DIR] [--check] [--sources DIR] [--store DIR]
                                       build the PAM second factor of [security.sign_in]
                                       (the substack mios-second-factor, the listed services, the
                                       root-only TOTP files); `check` only reads the settings.
@@ -322,10 +322,11 @@ fn apply(args: &[&str]) -> Res<i32> {
 }
 
 const SIGN_IN_USAGE: &str = r#"mios-credential sign-in check                       are the settings of [security.sign_in] buildable?
-mios-credential sign-in render [--root DIR] [--check] [--sources DIR]
+mios-credential sign-in render [--root DIR] [--check] [--sources DIR] [--store DIR]
                                         build the stacks under DIR (default /). --check writes nothing and
                                         exits 1 when something would change. --sources: where package PAM
-                                        files are read from when DIR has none (a build root).
+                                        files are read from when DIR has none (a build root). --store:
+                                        the code secrets when they are not this machine's own.
 Switching a machine to mode "on" is the owner's step: keep an SSH session open, render, test a sign-in."#;
 
 fn sign_in(args: &[&str]) -> Res<i32> {
@@ -335,6 +336,7 @@ fn sign_in(args: &[&str]) -> Res<i32> {
         _ => return misuse(SIGN_IN_USAGE),
     };
     let (mut root, mut sources, mut check) = (Path::new("/"), None, false);
+    let mut store = Path::new(second::STORE_DIR);
     while !rest.is_empty() {
         rest = match rest {
             ["--check", rest @ ..] => {
@@ -347,6 +349,10 @@ fn sign_in(args: &[&str]) -> Res<i32> {
             }
             ["--sources", dir, rest @ ..] => {
                 sources = (!dir.is_empty()).then(|| Path::new(*dir));
+                rest
+            }
+            ["--store", dir, rest @ ..] if !dir.is_empty() => {
+                store = Path::new(*dir);
                 rest
             }
             _ => return misuse(SIGN_IN_USAGE),
@@ -371,7 +377,6 @@ fn sign_in(args: &[&str]) -> Res<i32> {
         if !check && host && unsafe { libc::geteuid() } != 0 {
             return refused("rendering the machine's own stacks needs root".into(), 4);
         }
-        let store = Path::new(second::STORE_DIR);
         let log = |text: &str| {
             let _ = writeln!(std::io::stderr(), "[mios-credential sign-in] {text}");
         };
@@ -453,6 +458,7 @@ mod tests {
             (2, "show"),
             (2, "sign-in"),
             (2, "sign-in render --root"),
+            (2, "sign-in render --store"),
             (3, "sign-in check"),
             (2, "show forge"),
             (2, "show code_server --x"),

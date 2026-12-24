@@ -2562,8 +2562,11 @@ mod tests {
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKlWSQGnbmPnMDIKG8EA7cvnJlua+hNjaYRscmuYUj5W";
 
     /// Every program the watch may start. $D is the machine's folder.
-    const FAKES: [(&str, &str); 13] = [
-        ("usbguard", "log; [ -e $D/down ] && exit 1; cat $D/devices"),
+    const FAKES: [(&str, &str); 14] = [
+        (
+            "usbguard",
+            r#"log; [ -e $D/down ] && exit 1; case "$1" in list-rules) cat $D/rules ;; append-rule) echo "$2" >> $D/rules ;; watch) exec sleep 3600 ;; *) cat $D/devices ;; esac"#,
+        ),
         (
             "loginctl",
             r#"log; case "$1" in list-sessions) for f in $D/sessions/*; do echo "${f##*/} 1000 user"; done ;; show-session) cat "$D/sessions/$2" ;; esac"#,
@@ -2572,7 +2575,7 @@ mod tests {
         ("wall", r#"set -- "$(cat)"; log"#),
         (
             "getent",
-            r#"[ "$1 $3" = "passwd user" ] && echo "user:x:$(id -u):0::/:/bin/sh""#,
+            r#"case "$*" in passwd|"passwd -- user") cat $D/$1 ;; "group -- "*) cat $D/group ;; *) exit 2 ;; esac"#,
         ),
         (
             "fido2-token",
@@ -2581,6 +2584,10 @@ mod tests {
         (
             "fido2-assert",
             r#"read c; read r; read a; case "$*" in -G*) [ ! -e $D/clone ] && printf "$c\n$r\nDATA\nSIG $c\n" ;; *) read s; [ "$s" = "SIG $c" ] ;; esac"#,
+        ),
+        (
+            "fido2-cred",
+            r#"log; case "$1" in -M) cat ;; *) read made; [ -n "$made" ] && printf 'Y3JlZGVudGlhbA==\n-----BEGIN PUBLIC KEY-----\na2V5\n-----END PUBLIC KEY-----\n' ;; esac"#,
         ),
         (
             "runuser",
@@ -2644,11 +2651,16 @@ mod tests {
             let known = fleet.join("known_hosts");
             let all = fs::read_to_string(&known).unwrap_or_default();
             fs::write(&known, format!("{all}[{}]:8100 {key}", address(name))).unwrap();
+            // SAFETY: neither has preconditions.
+            let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
             for (file, content) in [
                 ("proc/cmdline", "quiet"),
                 ("proc/sys/kernel/random/boot_id", "boot-1\n"),
                 ("proc/uptime", "1 1"),
                 ("log", ""),
+                ("rules", ""),
+                ("passwd", &format!("user:x:{uid}:{gid}::/:/bin/sh\n")),
+                ("group", &format!("user:x:{gid}:\n")),
                 ("sessions/3", "Class=user\nService=login\nSeat=seat0\nUser=0\nType=tty\n"),
                 ("sessions/4", "Class=user\nService=greetd\nSeat=seat0\nUser=77\nType=wayland\n"),
                 ("sessions/5", "Class=user\nService=mios-remote-login\nSeat=\nUser=77\nType=tty\nLockedHint=yes\n"),
@@ -2692,6 +2704,17 @@ mod tests {
                     fs::write(self.dir.join(flag), "").unwrap();
                 }
             }
+        }
+
+        fn noted(&self, text: &str) -> bool {
+            self.watch.notes.iter().any(|note| note.contains(text))
+        }
+
+        /// Off, and started again.
+        fn reboot(&mut self, name: &str, keys: &str) {
+            fs::write(self.dir.join("proc/sys/kernel/random/boot_id"), "boot-2").unwrap();
+            self.now = 20.0;
+            self.start(name, keys);
         }
 
         fn count(&self, line: &str) -> usize {
@@ -2741,14 +2764,15 @@ mod tests {
         }
     }
 
+    fn shipped(path: &str) -> String {
+        let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        fs::read_to_string(Path::new(repo).join(path)).unwrap()
+    }
+
     /// The shipped settings with `keys` over [security.keys].
     fn config(dir: &Path, keys: &str) -> Value {
         static SHIPPED: LazyLock<Value> = LazyLock::new(|| {
-            let shipped = concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../usr/share/mios/mios.toml"
-            );
-            let shipped: toml::Table = fs::read_to_string(shipped).unwrap().parse().unwrap();
+            let shipped: toml::Table = shipped("usr/share/mios/mios.toml").parse().unwrap();
             let kept = shipped.into_iter().filter(|(name, _)| name == "security");
             Value::Table(kept.collect())
         });
@@ -2782,8 +2806,81 @@ mod tests {
     }
 
     #[test]
-    fn odd_settings_rules_and_devices_are_refused() {
+    fn odd_settings_rules_and_devices_are_refused_and_every_failure_is_said() {
+        // The service runs in a process of its own: signals and settings files are the whole process's.
+        if let Ok(dir) = std::env::var("MIOS_TEST_ROOT") {
+            UNDER.set((dir.clone(), format!("{dir}/bin")));
+            let args = std::env::var("MIOS_TEST_ARGS").unwrap();
+            let args: Vec<String> = args.split(' ').map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
         let dir = Path::new("/x");
+        let vendor = config(dir, "");
+        let vendor = vendor["security"]["keys"].as_table().unwrap().clone();
+        let expected = r#"
+            mode = "off"
+            presence = ["fido2", "stick"]
+            machines = []
+            witness = true
+            removal_grace_min = 15
+            mesh_absence_h = 48
+            warn_before_min = [1440, 720, 360, 60, 10]
+            boot_grace_min = 30
+            postpone_h = 24
+            exchange_interval_s = 60
+            max_record_age_s = 600
+            screen_types = ["wayland", "x11", "mir"]
+            screen_services = ["greetd", "mios-remote-login"]
+            usb_rules_file = "/etc/mios/keys/usb-rules.toml"
+        "#;
+        let plain = vendor.clone().into_iter().filter(|(_, v)| !v.is_table());
+        assert_eq!(
+            plain.collect::<toml::Table>(),
+            expected.parse::<toml::Table>().unwrap()
+        );
+        // Every login reads the settings: the presence credential is there, a USB rule never.
+        let all: toml::Table = shipped("usr/share/mios/mios.toml").parse().unwrap();
+        let empty = "credential_id = \"\"\npublic_key = \"\"";
+        assert_eq!(
+            all["security"]["keys"]["fido2"],
+            Value::Table(empty.parse().unwrap())
+        );
+        assert!(!vendor.contains_key("stick"));
+        // The service ships off, as root, hardened; its group may only list and listen; the NanoKVM stays allowed.
+        assert_eq!(
+            all["units"]["mios-keys.service"]["enable"].as_bool(),
+            Some(false)
+        );
+        let lines = |path: &str| -> Vec<String> {
+            let text = shipped(path);
+            let kept = text.lines().map(str::trim).filter(|line| !line.is_empty());
+            kept.filter(|line| !line.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let preset = lines("usr/lib/systemd/system-preset/90-mios.preset");
+        assert!(preset.contains(&"disable mios-keys.service".into()));
+        assert!(!preset.contains(&"enable mios-keys.service".into()));
+        let unit = lines("usr/lib/systemd/system/mios-keys.service");
+        for row in [
+            "ExecStart=/usr/libexec/mios/mios-keys watch",
+            "ProtectSystem=full",
+            "PrivateTmp=yes",
+            "NoNewPrivileges=yes",
+            "ProtectKernelModules=yes",
+            "RestrictRealtime=yes",
+        ] {
+            assert!(unit.contains(&row.into()), "{row}");
+        }
+        assert!(!unit.iter().any(|row| row.starts_with("User=")));
+        assert_eq!(
+            lines("etc/usbguard/IPCAccessControl.d/:mios-keys"),
+            ["Devices=list,listen"]
+        );
+        assert!(lines("etc/usbguard/rules.conf").contains(&"allow id 3346:1009".into()));
+        let shell = shipped("usr/share/mios/quickshell/Config.qml");
+        assert_eq!(shell.matches("\"KeyWarning.qml\"").count(), 1);
+
         let shipped = settings(&config(dir, ""), Some(rules()), false).unwrap();
         assert_eq!(
             (shipped.mode.as_str(), shipped.warn_from()),
@@ -2819,6 +2916,10 @@ mod tests {
                 "stick = { usb_rule = 'allow id 0781:5581' }",
                 Default::default(),
             ),
+            (
+                "fido2 = { usb_rule = 'allow id 1050:0407', credential_id = \"YQ==\", public_key = \"YQ==\" }",
+                Default::default(),
+            ),
         ] {
             // Refused, and the owner is told which setting it is.
             let why = settings(&config(dir, keys), Some(usb_rules), false).err();
@@ -2827,6 +2928,9 @@ mod tests {
                 why.as_ref().is_some_and(|why| why.contains(name)),
                 "{keys}: {why:?}"
             );
+            if keys.contains("usb_rule =") {
+                assert!(why.unwrap().contains("/etc/mios/keys/usb-rules.toml"));
+            }
         }
         assert!(settings(&Value::Table(toml::Table::new()), Some(rules()), false).is_err());
 
@@ -2881,10 +2985,292 @@ mod tests {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
             assert_eq!(main(&args), code, "{args:?}");
         }
+        keys_are_enrolled_for_the_owner_alone();
+        the_service_says_when_it_is_not_running();
+    }
+
+    fn keys_are_enrolled_for_the_owner_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let node = Node::new(folder.path(), "mios-a", 2100.0, "");
+        // The owner's group counts only when no other account is in it.
+        for (passwd, group, private) in [
+            ("user:x:1000:50::/:/bin/sh\n", "g:x:50:\n", Some(50)),
+            ("user:x:1000:50::/:/bin/sh\n", "g:x:50:user\n", Some(50)),
+            ("user:x:1000:50::/:/bin/sh\n", "g:x:50:guest\n", None),
+            (
+                "user:x:1000:50::/:/bin/sh\nother:x:1002:50::/:/bin/sh\n",
+                "g:x:50:\n",
+                None,
+            ),
+            ("user:x:1000:50::/:/bin/sh\n", "", None),
+            ("", "g:x:50:\n", None),
+        ] {
+            fs::write(node.dir.join("passwd"), passwd).unwrap();
+            fs::write(node.dir.join("group"), group).unwrap();
+            assert_eq!(private_group("user"), private, "{passwd}{group}");
+        }
+
+        // SAFETY: getegid has no preconditions.
+        let gid = unsafe { libc::getegid() };
+        let (rules_file, settings_file) = (
+            node.dir.join("etc/mios/keys/usb-rules.toml"),
+            node.dir.join("mios.d/60-mios-keys.toml"),
+        );
+        let private = format!("user:x:1000:{gid}::/:/bin/sh\n");
+        let shared = format!("{private}other:x:1001:{gid}::/:/bin/sh\n");
+        fs::write(node.dir.join("group"), format!("user:x:{gid}:\n")).unwrap();
+        let enrol = |kind: usize, keys: &str, passwd: &str| {
+            fs::write(node.dir.join("passwd"), passwd).unwrap();
+            let mut s = settings(&config(&node.dir, keys), None, true)?;
+            s.host_d = node.dir.join("mios.d");
+            let args = Enrol {
+                kind: Some(kind),
+                device: Some("5"),
+                wait: 0,
+                copy: None,
+            };
+            enrol_key(s, kind, &args)
+        };
+        let only = |device: &str| {
+            let hub = "1: allow id 1d6b:0002 serial \"\" hash \"H=\" with-interface 09:00:00";
+            fs::write(node.dir.join("devices"), format!("{hub}\n5: {device}\n")).unwrap();
+        };
+        let nothing = "fido2 = { credential_id = \"\", public_key = \"\" }";
+
+        // The NanoKVM and a stick without a serial number are never keys.
+        for (device, why) in [
+            (STICK.replace("0781:5581", NANOKVM), "never a key"),
+            (STICK.replace("\"4C53\\\"01\"", "\"\""), "no serial number"),
+        ] {
+            only(&device);
+            assert!(enrol(1, nothing, &private).unwrap_err().contains(why));
+            assert_eq!(node.count("append-rule"), 0);
+        }
+        assert!(!rules_file.exists() && !settings_file.exists());
+
+        // The stick: one exact rule, for the owner's own group only, and never in the settings.
+        only(STICK);
+        for (passwd, mode) in [(&private, 0o640), (&shared, 0o600)] {
+            assert_eq!(enrol(1, nothing, passwd), Ok(()));
+            assert_eq!(read_usb_rules(&rules_file).unwrap()[1], STICK_RULE);
+            let info = fs::metadata(&rules_file).unwrap();
+            assert_eq!((info.mode() & 0o777, info.gid()), (mode, gid));
+        }
+        assert_eq!(node.count(&format!("usbguard append-rule {STICK_RULE}")), 1);
+        assert!(!settings_file.exists());
+
+        // The FIDO2 key: a credential that answers without a touch, in the settings; its rule is not.
+        only(FIDO);
+        assert_eq!(enrol(0, nothing, &private), Ok(()));
+        assert_eq!(node.count("fido2-cred -M -c 2 /dev/hidraw7 es256"), 1);
+        assert_eq!(read_usb_rules(&rules_file), Ok(rules()));
+        let public = || -> Value {
+            let text = fs::read_to_string(&settings_file).unwrap();
+            assert!(!text.contains("usb_rule") && !text.contains("4C53"));
+            Value::Table(text.parse().unwrap())
+        };
+        let enrolled = format!(
+            "[fido2]\ncredential_id = {:?}\npublic_key = {:?}",
+            credential().credential_id,
+            credential().public_key
+        );
+        assert_eq!(
+            public()["security"]["keys"],
+            Value::Table(enrolled.parse().unwrap())
+        );
+
+        // Rules an older enrol left in the host tier: the watch refuses them there, and enrol moves them.
+        let old_stick = format!("stick = {{ usb_rule = '{STICK_RULE}' }}");
+        let old = format!(
+            "fido2 = {{ usb_rule = '{FIDO_RULE}', credential_id = \"YQ==\", public_key = \"YQ==\" }}\n{old_stick}"
+        );
+        for (keys, moved) in [
+            (&old, rules()),
+            (&old_stick, [String::new(), STICK_RULE.into()]),
+        ] {
+            fs::write(&settings_file, format!("[security.keys]\n{keys}\n")).unwrap();
+            fs::remove_file(&rules_file).unwrap();
+            assert!(settings(&config(&node.dir, keys), None, false).is_err());
+            only(STICK);
+            assert_eq!(enrol(1, keys, &private), Ok(()));
+            assert_eq!(read_usb_rules(&rules_file), Ok(moved));
+            public();
+        }
+        // An empty rule, once the vendor's default, names no device.
+        let read = settings(
+            &config(&node.dir, "stick = { usb_rule = \"\" }"),
+            None,
+            false,
+        );
+        assert_eq!(read.unwrap().rules[1], STICK_RULE);
+    }
+
+    fn the_service_says_when_it_is_not_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let node = Node::new(folder.path(), "mios-a", 5000.0, "");
+        node.plug("");
+        let path = |file: &str| node.dir.join(file);
+        let put = |file: &str, content: &str| {
+            // At once: the service may be reading it.
+            fs::create_dir_all(path(file).parent().unwrap()).unwrap();
+            fs::write(path("new"), content).unwrap();
+            fs::set_permissions(path("new"), Permissions::from_mode(0o640)).unwrap();
+            fs::rename(path("new"), path(file)).unwrap();
+        };
+        let vendor = toml::to_string(&config(&node.dir, "mode = \"on\"")).unwrap();
+        put("vendor.toml", &vendor);
+        let rules = format!("[stick]\nusb_rule = '{STICK_RULE}'\n");
+        put("etc/mios/keys/usb-rules.toml", &rules);
+        let child = |args: &str| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            let name = "odd_settings_rules_and_devices_are_refused_and_every_failure_is_said";
+            command
+                .args(["--exact", "--nocapture"])
+                .arg(format!("port::mios_keys::tests::{name}"))
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap())
+                .env("MIOS_TEST_ROOT", &node.dir)
+                .env("MIOS_VENDOR_TOML", path("vendor.toml"))
+                .env("MIOS_VENDOR_TOML_D", path("none"))
+                .env("MIOS_HOST_TOML", path("host.toml"))
+                .env("MIOS_HOST_TOML_D", path("none"))
+                .env("MIOS_TEST_ARGS", args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            command
+        };
+        // Waits for the thing itself, however slow the machine is.
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !done() {
+                assert!(begun.elapsed() < Duration::from_secs(120), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let status = || {
+            let read = fs::read_to_string(path("run/mios-keys/status.json"));
+            read.ok().and_then(|text| Json::parse(&text).ok())
+        };
+        let running =
+            |wanted: bool| move |status: &Json| status.get("running") == Some(&Json::Bool(wanted));
+        let socket = path("run/mios-keys/control.sock");
+        // Asked over the socket, it wakes, whether it can still answer or not.
+        let wake = || {
+            if let Ok(mut conn) = UnixStream::connect(&socket) {
+                conn.write_all(b"{}").unwrap();
+                let _ = conn.read_to_end(&mut Vec::new());
+            }
+        };
+
+        let broken = "[security.keys]\nmode = \"whenever\"\n";
+        for (host, breaks, code, reason) in [
+            (broken, "", 0, "mode must be"),
+            ("[security.keys\nmode = \"on\"\n", "", 0, "do not parse"),
+            ("", "settings", 0, "mode must be"),
+            ("", "clock", 1, "it stopped after an error"),
+        ] {
+            put("host.toml", host);
+            put("proc/uptime", "5000.00 1.00\n");
+            let _ = fs::remove_file(path("run/mios-keys/status.json"));
+            let mut service = child("watch").spawn().unwrap();
+            if host.is_empty() {
+                until("runs", &|| status().is_some_and(|s| running(true)(&s)));
+                assert!(socket.exists());
+            }
+            match breaks {
+                "settings" => {
+                    // Nobody answers a cancel now, so the socket goes: one left waiting there would wake the loop
+                    // for ever.
+                    put("host.toml", broken);
+                    put("proc/uptime", "6000.00 1.00\n");
+                    wake();
+                    until("the socket is closed", &|| !socket.exists());
+                }
+                "clock" => {
+                    fs::remove_file(path("proc/uptime")).unwrap();
+                    wake();
+                    until("ended", &|| {
+                        fs::read_to_string(path("run/motd.d/50-mios-keys"))
+                            .is_ok_and(|motd| motd.contains("after an error"))
+                    });
+                }
+                _ => {}
+            }
+            until(reason, &|| status().is_some_and(|s| running(false)(&s)));
+            let said = status().unwrap();
+            let message = string(&said, "message");
+            assert!(
+                message.contains("Key watch is not running") && message.contains(reason),
+                "{message}"
+            );
+            let motd = fs::read_to_string(path("run/motd.d/50-mios-keys")).unwrap();
+            assert!(motd.contains("not running"), "{motd}");
+            if code == 0 {
+                // SAFETY: the child is ours and not yet waited for.
+                unsafe { libc::kill(service.id() as i32, libc::SIGTERM) };
+            }
+            assert_eq!(service.wait().unwrap().code(), Some(code), "{reason}");
+            assert_eq!(node.count("systemctl") + node.count("lock-session"), 0);
+        }
+
+        // The owner's login sees BitLocker although it may not read the keys' rules.
+        fs::create_dir_all(path("proc/sys/fs/binfmt_misc/WSLInterop")).unwrap();
+        fs::set_permissions(
+            path("etc/mios/keys/usb-rules.toml"),
+            Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        put("host.toml", "");
+        put(
+            "run/mios-keys/status.json",
+            "{\"running\": true, \"mode\": \"on\"}",
+        );
+        let done = child("status --bitlocker").output().unwrap();
+        let said = String::from_utf8(done.stdout).unwrap();
+        assert!(said.contains("BitLocker: unknown ('')"), "{said}");
     }
 
     #[test]
     fn the_watch_locks_and_powers_off_only_as_the_rules_say() {
+        std::thread::scope(|scope| {
+            for part in [
+                one_machine_follows_the_table,
+                screens_only_are_locked_or_ended,
+                the_count_survives_and_warns_first,
+                the_mesh_loses_its_key,
+                odd_records_stop_no_removal,
+                machines_answer_each_other,
+            ] {
+                scope.spawn(part);
+            }
+        });
+    }
+
+    // Machines on the mesh, which take only signed and fresh records of each other.
+    const KEYS: &str = "mode = \"on\"\nmachines = [\"mios-a\", \"mios-b\", \"mios-c\", \"vm\"]\nmesh_absence_h = 3\nwarn_before_min = [60, 10]\nexchange_interval_s = 300\nmax_record_age_s = 900\npostpone_h = 2\n";
+    const ON: &str = "mode = \"on\"";
+
+    fn machines(fleet: &Path) -> [Node; 3] {
+        ["mios-a", "mios-b", "mios-c"].map(|name| {
+            let peers: Vec<Json> = ["mios-a", "mios-b", "mios-c", "vm"]
+                .iter()
+                .filter(|peer| **peer != name)
+                .map(|name| peer(name, "9"))
+                .collect();
+            let peers = peers
+                .into_iter()
+                .enumerate()
+                .map(|(i, peer)| (i.to_string(), peer))
+                .collect();
+            let status = dict([("Self", peer(name, "9")), ("Peer", Json::Dict(peers))]);
+            let node = Node::new(fleet, name, 2100.0, KEYS);
+            fs::write(node.dir.join("tailscale.json"), status.dumps(false, true)).unwrap();
+            node.plug("");
+            node
+        })
+    }
+
+    fn one_machine_follows_the_table() {
         type Case<'a> = (
             &'a str,
             &'a str,
@@ -2893,7 +3279,6 @@ mod tests {
             &'a [(f64, &'a str)],
             [usize; 4],
         );
-        const ON: &str = "mode = \"on\"";
         // name, settings, kernel command line, uptime, (seconds, keys plugged in at their end),
         // [lock-session, lock-sessions, terminate-session, poweroff]
         let cases: &[Case] = &[
@@ -2946,6 +3331,23 @@ mod tests {
                 "",
                 2100.0,
                 &[(5.0, "stick"), (5.0, ""), (1000.0, "")],
+                [0, 0, 0, 0],
+            ),
+            (
+                "dry run of 48 hours",
+                "mode = \"dry-run\"",
+                "",
+                2100.0,
+                &[(5.0, ""), (176_400.0, ""), (600.0, "")],
+                [0, 0, 0, 0],
+            ),
+            // The silent question cannot be asked: not counted, and no crash.
+            (
+                "no fido2 tool",
+                ON,
+                "",
+                2100.0,
+                &[(5.0, "fido2 toolless"), (5.0, ""), (1000.0, "")],
                 [0, 0, 0, 0],
             ),
             (
@@ -3046,6 +3448,9 @@ mod tests {
             fs::write(node.dir.join("proc/cmdline"), cmdline).unwrap();
             for (seconds, plugged) in *steps {
                 node.plug(plugged);
+                if plugged.contains("toolless") {
+                    fs::remove_file(node.dir.join("bin/fido2-assert")).unwrap();
+                }
                 if *plugged == "no session" {
                     fs::write(
                         node.dir.join("bin/loginctl"),
@@ -3081,7 +3486,177 @@ mod tests {
                 *name != "usbguard down",
                 "{name}"
             );
+            // Hours pass here in milliseconds of the wall clock: only the boot clock counts.
+            let noted = match *name {
+                "dry run" => &[
+                    "would lock every screen now",
+                    "would power off now (key removed",
+                ][..],
+                "dry run of 48 hours" => &["would power off now (48-hour rule"],
+                "copied usb identity" => &["does not answer with its presence credential"],
+                _ => &[],
+            };
+            for note in noted {
+                assert!(node.noted(note), "{name}: {:?}", node.watch.notes);
+            }
+            let message = string(&status, "message");
+            assert_eq!(
+                message.contains("Key watch is not running"),
+                *name == "usbguard down",
+                "{name}"
+            );
+            assert!(*name != "dry run of 48 hours" || message.starts_with("No trusted key seen"));
+            match *name {
+                // Counted from the answer it gave when it was asked again.
+                "busy once" => assert_eq!(node.watch.count, 10.0),
+                "clock goes back" => assert_eq!(node.watch.count, 5.0),
+                _ => {}
+            }
+            // Only what the watch may start: it never changes USB rules, and only ever powers off.
+            for line in fs::read_to_string(node.dir.join("log")).unwrap().lines() {
+                let allowed = [
+                    "usbguard list-devices",
+                    "loginctl ",
+                    "systemctl poweroff",
+                    "wall ",
+                ];
+                assert!(
+                    allowed.iter().any(|it| line.starts_with(it)),
+                    "{name}: {line}"
+                );
+            }
         }
+        // A program that does not end in time is not a crash either.
+        let node = Node::new(&folder.path().join("slow"), "mios-a", 2100.0, ON);
+        assert_eq!(run(&["usbguard", "watch"], "", 0), None);
+        drop(node);
+    }
+
+    fn screens_only_are_locked_or_ended() {
+        // Every kind of session: only an open screen is asked to lock, and ended when it does not. The program names,
+        // user and type are logind's; greetd's autologin does not name its type.
+        let folder = tempfile::tempdir().unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let mut node = Node::new(&folder.path().join("sessions"), "mios-a", 2100.0, ON);
+        let locker = |node: &Node, pid: u32, cgroup: &str, environ: &str| {
+            let proc = node.dir.join(format!("proc/{pid}"));
+            fs::create_dir(&proc).unwrap();
+            for (file, content) in [
+                ("comm", "hyprlock\n"),
+                ("cgroup", cgroup),
+                ("environ", environ),
+            ] {
+                fs::write(proc.join(file), content).unwrap();
+            }
+        };
+        for (sid, class, service, locked, seat, kind) in [
+            ("2", "user", "greetd", "yes", "seat0", "wayland"),
+            ("3", "user", "login", "no", "seat0", "tty"),
+            ("4", "user", "greetd", "no", "seat0", "wayland"),
+            ("5", "user", "cockpit", "no", "", "web"),
+            ("6", "user", "mios-remote-login", "no", "", "tty"),
+            ("7", "user", "mios-remote-login", "no", "", "tty"),
+            ("8", "user", "mios-remote-login", "no", "", "tty"),
+            ("9", "user", "sshd", "no", "", "tty"),
+            ("c1", "greeter", "greetd", "no", "seat0", "wayland"),
+            ("10", "user", "greetd", "no", "seat0", "tty"),
+        ] {
+            let user = if class == "user" { me } else { 980 };
+            let session = format!(
+                "Class={class}\nService={service}\nLockedHint={locked}\nSeat={seat}\nUser={user}\nType={kind}\n"
+            );
+            fs::write(node.dir.join("sessions").join(sid), session).unwrap();
+        }
+        // Remote desktop 6 is locked already, which says nothing about the same login's desktop on the seat.
+        let scope = format!("0::/user.slice/user-{me}.slice/session-6.scope\n");
+        locker(&node, 60, &scope, "");
+        let asked = |node: &Node, what: &str| {
+            let log = fs::read_to_string(node.dir.join("log")).unwrap();
+            let lines = log.lines().filter_map(|line| line.strip_prefix(what));
+            BTreeSet::from_iter(lines.map(str::to_owned))
+        };
+        let set = |sids: &[&str]| BTreeSet::from_iter(sids.iter().map(|sid| sid.to_string()));
+        for keys in ["stick fido2", "fido2", ""] {
+            assert_eq!(asked(&node, "loginctl lock-session "), set(&[]));
+            node.plug(keys);
+            advance(&mut [&mut node], 5.0, 5.0);
+        }
+        assert_eq!(
+            asked(&node, "loginctl lock-session "),
+            set(&["4", "7", "8", "10"])
+        );
+        // The desktop on the seat and remote desktop 8 lock now.
+        locker(&node, 61, "", "");
+        locker(&node, 62, "", "HOME=/home/user\0XDG_SESSION_ID=8\0");
+        advance(&mut [&mut node], 30.0, 5.0);
+        assert_eq!(asked(&node, "loginctl terminate-session "), set(&["7"]));
+        advance(&mut [&mut node], 840.0, 60.0);
+        assert_eq!(asked(&node, "loginctl terminate-session "), set(&["7"]));
+        assert_eq!(node.offs(), 0);
+        advance(&mut [&mut node], 60.0, 60.0);
+        assert_eq!(node.offs(), 1);
+
+        // A session logind cannot describe might be the desktop: every session is asked to lock, and one it can
+        // describe that did not lock is still ended.
+        let mut node = Node::new(&folder.path().join("undescribed"), "mios-a", 2100.0, ON);
+        fs::remove_file(node.dir.join("sessions/4")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent", node.dir.join("sessions/4")).unwrap();
+        let remote =
+            "Class=user\nService=mios-remote-login\nLockedHint=no\nSeat=\nUser=77\nType=tty\n";
+        fs::write(node.dir.join("sessions/7"), remote).unwrap();
+        for (keys, seconds) in [("stick", 5.0), ("", 5.0), ("", 30.0)] {
+            node.plug(keys);
+            advance(&mut [&mut node], seconds, 5.0);
+        }
+        assert_eq!(node.count("loginctl lock-sessions"), 1);
+        assert_eq!(asked(&node, "loginctl terminate-session "), set(&["7"]));
+    }
+
+    fn the_count_survives_and_warns_first() {
+        // The count goes on after a restart, with the time in between, and after a reboot without it.
+        let folder = tempfile::tempdir().unwrap();
+        let mut node = Node::new(&folder.path().join("restart"), "mios-a", 2100.0, "");
+        node.plug("");
+        advance(&mut [&mut node], 3600.0, 600.0);
+        node.watch.save(node.now).unwrap();
+        node.now += 120.0;
+        node.start("mios-a", "");
+        assert_eq!(node.watch.count, 3720.0);
+        node.watch.save(node.now).unwrap();
+        node.reboot("mios-a", "");
+        assert_eq!(node.watch.count, 3720.0);
+        for saved in ["{\"count\": \"NaN\"", "{\"count\": \"NaN\"}", ""] {
+            fs::write(at(STATE), saved).unwrap();
+            node.start("mios-a", "");
+            assert_eq!(node.watch.count, 0.0, "{saved}");
+        }
+
+        // A lone machine warns at every step and powers off after 48 hours, not before.
+        let mut node = Node::new(&folder.path().join("lone"), "mios-a", 2100.0, ON);
+        node.plug("");
+        for (seconds, step, warnings, offs) in [
+            (172_800.0 - 1500.0, 5710.0, 4, 0),
+            (1500.0 - 60.0, 60.0, 5, 0),
+            (720.0, 60.0, 5, 1),
+        ] {
+            advance(&mut [&mut node], seconds, step);
+            assert_eq!(
+                (node.count("no trusted key seen for"), node.offs()),
+                (warnings, offs)
+            );
+        }
+        // A removal shutdown late in the count gives the next start no postpone.
+        let mut node = Node::new(&folder.path().join("late"), "mios-a", 2100.0, ON);
+        for (keys, seconds) in [("stick", 5.0), ("", 5.0), ("", 169_200.0)] {
+            node.plug(keys);
+            advance(&mut [&mut node], seconds, seconds);
+        }
+        assert_eq!(node.offs(), 1);
+        let count = node.watch.count;
+        node.reboot("mios-a", ON);
+        assert_eq!(node.watch.count, count);
+
         // A running lock screen counts only for its own session, or for its login's seat when it names none.
         // SAFETY: geteuid has no preconditions.
         let uid = unsafe { libc::geteuid() };
@@ -3123,10 +3698,14 @@ mod tests {
         advance(&mut [&mut node], 177_000.0, 88_500.0);
         advance(&mut [&mut node], 600.0, 600.0);
         assert_eq!(node.offs(), 1);
-        fs::write(node.dir.join("proc/sys/kernel/random/boot_id"), "boot-2").unwrap();
-        node.now = 20.0;
-        node.start("mios-a", ON);
+        node.reboot("mios-a", ON);
         assert_eq!(node.watch.count, 24.0 * 3600.0);
+        assert!(node.noted("no shutdown for 24 h"));
+        advance(&mut [&mut node], 85_500.0, 8550.0);
+        assert_eq!(node.offs(), 1);
+        // Then the rule holds again, with its last warning first.
+        advance(&mut [&mut node], 1800.0, 60.0);
+        assert_eq!(node.offs(), 2);
         // A restart past the removal deadline leaves time for a cancel first.
         node.watch.removal = Some(30.0);
         node.watch.save(20.0).unwrap();
@@ -3134,28 +3713,113 @@ mod tests {
         node.start("mios-a", ON);
         assert_eq!(node.watch.removal, Some(5180.0));
         assert_eq!(node.count("the key watch is running again"), 1);
+        advance(&mut [&mut node], 175.0, 25.0);
+        assert_eq!(node.offs(), 2);
+        advance(&mut [&mut node], 5.0, 5.0);
+        assert_eq!(node.offs(), 3);
+        // A postpone means postpone_h from now, and never less than was left.
+        const SHORT: &str =
+            "mode = \"on\"\nmesh_absence_h = 3\nwarn_before_min = [60, 10]\npostpone_h = 2\n";
+        let mut node = Node::new(&folder.path().join("postpone"), "mios-a", 2100.0, SHORT);
+        node.plug("");
+        for (seconds, count) in [(1800.0, 1800.0), (3600.0, 3600.0)] {
+            advance(&mut [&mut node], seconds, 600.0);
+            let postpone = dict([("postpone", Json::Bool(true))]);
+            node.watch.request(&postpone, "user", node.now).unwrap();
+            assert_eq!(node.watch.count, count);
+        }
+    }
 
-        // Machines on the mesh, which take only signed and fresh records of each other.
-        const KEYS: &str = "mode = \"on\"\nmachines = [\"mios-a\", \"mios-b\", \"mios-c\", \"vm\"]\nmesh_absence_h = 3\nwarn_before_min = [60, 10]\nexchange_interval_s = 300\nmax_record_age_s = 900\npostpone_h = 2\n";
+    fn the_mesh_loses_its_key() {
+        // The key is in a machine that goes off: it counts as not seen, and the others say where it was.
+        let folder = tempfile::tempdir().unwrap();
+        let [mut a, mut b, mut c] = machines(folder.path());
+        b.plug("stick");
+        advance(&mut [&mut a, &mut b, &mut c], 3600.0, 300.0);
+        fs::write(b.dir.join("off"), "").unwrap();
+        advance(&mut [&mut a, &mut c], 3600.0, 300.0);
+        assert!((a.watch.count - 3600.0).abs() <= 300.0, "{}", a.watch.count);
+        let last_on = a.watch.last_on();
+        assert!(
+            last_on.contains("(last on mios-b, which has not answered since"),
+            "{last_on}"
+        );
+        advance(&mut [&mut a, &mut c], 10_800.0, 300.0);
+        assert_eq!([a.offs(), b.offs(), c.offs()], [1, 0, 1]);
+        // What the others can read names no USB device and no password; the presence credential is not a secret.
+        let record =
+            fs::read_to_string(a.dir.join("var/lib/mios/key-presence/record.json")).unwrap();
+        for secret in ["4C53", "SSS=", "FFF=", "password"] {
+            assert!(!record.contains(secret), "{secret}");
+        }
+        assert!(record.contains(&credential().credential_id));
+
+        // A machine that hears nobody powers off alone.
+        let folder = tempfile::tempdir().unwrap();
+        let [mut a, mut b, mut c] = machines(folder.path());
+        b.plug("stick");
+        fs::remove_file(a.dir.join("tailscale.json")).unwrap();
+        advance(&mut [&mut a, &mut b, &mut c], 11_700.0, 300.0);
+        assert_eq!([a.offs(), b.offs(), c.offs()], [1, 0, 0]);
+        assert!(c.watch.count <= 300.0, "{}", c.watch.count);
+
+        // With no key anywhere every machine powers off at the limit, not before.
+        let folder = tempfile::tempdir().unwrap();
+        let [mut a, mut b, mut c] = machines(folder.path());
+        for (seconds, step, offs) in [(10_200.0, 600.0, 0), (480.0, 480.0, 0), (900.0, 300.0, 1)] {
+            advance(&mut [&mut a, &mut b, &mut c], seconds, step);
+            assert_eq!([a.offs(), b.offs(), c.offs()], [offs; 3]);
+        }
+    }
+
+    fn odd_records_stop_no_removal() {
+        // Neither an old cancel nor one its machine did not sign stops a removal; a record from before its machine
+        // last started is not read with the new clock.
+        let folder = tempfile::tempdir().unwrap();
+        let [mut a, mut b, mut c] = machines(folder.path());
+        c.here();
+        c.watch.request(&dict([]), "user", c.now).unwrap();
+        advance(&mut [&mut a, &mut b, &mut c], 300.0, 300.0);
+        assert_eq!(a.watch.applied.len(), 1);
+        for keys in ["stick", ""] {
+            a.plug(keys);
+            advance(&mut [&mut a, &mut b, &mut c], 5.0, 5.0);
+        }
+        let record = b.dir.join("var/lib/mios/key-presence/record.json");
+        let real = fs::read_to_string(&record).unwrap();
+        let cancel = dict([
+            ("id", text("1111111111111111")),
+            ("kind", text("cancel")),
+            ("target", text("*")),
+            ("by", text("x")),
+        ]);
+        fs::write(c.dir.join("off"), "").unwrap();
+        plant(&record, &real, "events", Json::List(vec![cancel]), &c);
+        let before = a.watch.count;
+        advance(&mut [&mut a], 600.0, 300.0);
+        assert!(a
+            .watch
+            .refused
+            .iter()
+            .any(|why| why.starts_with("mios-b: not signed")));
+        fs::write(&record, real).unwrap();
+        fs::write(b.dir.join("proc/sys/kernel/random/boot_id"), "boot-2\n").unwrap();
+        fs::write(b.dir.join("proc/uptime"), "5.00 0.00\n").unwrap();
+        advance(&mut [&mut a], 360.0, 180.0);
+        let old = "mios-b: written before the machine last started";
+        assert!(
+            a.watch.refused.iter().any(|why| why.starts_with(old)),
+            "{:?}",
+            a.watch.refused
+        );
+        assert!(a.watch.count > before);
+        assert_eq!(a.offs(), 1);
+    }
+
+    fn machines_answer_each_other() {
         let folder = tempfile::tempdir().unwrap();
         let fleet = folder.path();
-        let [mut a, mut b, mut c] = ["mios-a", "mios-b", "mios-c"].map(|name| {
-            let peers: Vec<Json> = ["mios-a", "mios-b", "mios-c", "vm"]
-                .iter()
-                .filter(|peer| **peer != name)
-                .map(|name| peer(name, "9"))
-                .collect();
-            let peers = peers
-                .into_iter()
-                .enumerate()
-                .map(|(i, peer)| (i.to_string(), peer))
-                .collect();
-            let status = dict([("Self", peer(name, "9")), ("Peer", Json::Dict(peers))]);
-            let node = Node::new(fleet, name, 2100.0, KEYS);
-            fs::write(node.dir.join("tailscale.json"), status.dumps(false, true)).unwrap();
-            node.plug("");
-            node
-        });
+        let [mut a, mut b, mut c] = machines(fleet);
         // A record the Python program wrote is taken.
         let vm = fleet.join(address("vm"));
         fs::create_dir_all(vm.join("var/lib/mios/key-presence")).unwrap();
@@ -3197,7 +3861,14 @@ mod tests {
         assert!(!rules_file.exists() && !settings_file.exists());
         assert_eq!(copy("2100.00 1.00\n"), Ok(()));
         assert_eq!(read_usb_rules(&rules_file), Ok(rules()));
-        assert_eq!(fs::metadata(&rules_file).unwrap().mode() & 0o777, 0o600);
+        // For root the fake owner is root, who never gets a group's rights.
+        // SAFETY: geteuid has no preconditions.
+        let private = if unsafe { libc::geteuid() } == 0 {
+            0o600
+        } else {
+            0o640
+        };
+        assert_eq!(fs::metadata(&rules_file).unwrap().mode() & 0o777, private);
         let public = fs::read_to_string(&settings_file).unwrap();
         assert!(
             public.contains("Y3JlZGVudGlhbC1vZi10aGUtb3duZXI=") && !public.contains("usb_rule")
@@ -3222,7 +3893,6 @@ mod tests {
         // Whatever is planted as mios-b's record, the count of mios-a goes on.
         let path = b.dir.join("var/lib/mios/key-presence/record.json");
         let real = fs::read_to_string(&path).unwrap();
-        let payload = Json::parse(string(&Json::parse(&real).unwrap(), "payload")).unwrap();
         let now = b.now;
         let events = Json::List(vec![
             dict([
@@ -3260,25 +3930,7 @@ mod tests {
             ("count", Json::Int(-5), &b, "not a number"),
             ("events", events, &b, "too many events"),
         ] {
-            let Json::Dict(mut rows) = payload.clone() else {
-                panic!()
-            };
-            rows.push((key.into(), value));
-            let forged = Json::Dict(rows).dumps(false, true);
-            signer.here();
-            let host_key = signer.watch.s.host_key.clone();
-            let signature = ask(
-                &["ssh-keygen", "-Y", "sign", "-f", &host_key, "-n", NAMESPACE],
-                &forged,
-                9,
-            )
-            .unwrap();
-            fs::write(
-                &path,
-                dict([("payload", text(forged)), ("signature", text(signature))])
-                    .dumps(false, true),
-            )
-            .unwrap();
+            plant(&path, &real, key, value, signer);
             a.here();
             let refused = peer_record(&a.watch.s, "mios-b", &address("mios-b"))
                 .unwrap_err()
@@ -3345,25 +3997,64 @@ mod tests {
                 .watch
                 .message(c.now)
                 .ends_with("Windows sees a trusted key (not counted)."));
+            if !heard {
+                let alone = "this machine cannot see a key itself and hears no other machine";
+                assert!(c.watch.holds(c.now).contains(&alone.into()));
+                assert!(c.watch.message(c.now).contains("Would power off"));
+            }
         }
         make_folder(&at(RUN_DIR)).unwrap();
         let sock = UnixListener::bind(at(SOCKET)).unwrap();
-        let ask_it = |c: &mut Node| {
+        // Only root and the owner may cancel, by the uid the kernel gives. As root the client takes each uid on its own
+        // thread; an ordinary login can only play itself.
+        let ask_it = |c: &mut Node, uid: u32| {
             let under = UNDER.with_borrow(Clone::clone);
             let client = std::thread::spawn(move || {
                 UNDER.set(under);
+                // SAFETY: the raw call changes this thread alone, which ends here.
+                unsafe { libc::syscall(libc::SYS_setresuid, uid, uid, uid) };
                 cmd_cancel(None, false)
             });
             serve(&sock, &mut c.watch, c.now).unwrap();
             client.join().unwrap()
         };
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } != 0 {
-            c.watch.s.owner = None;
-            assert_eq!((ask_it(&mut c), c.count("shutdown.exe /a")), (1, 0));
-            c.watch.s.owner = Some(unsafe { libc::geteuid() });
+        let mut fleet_folder = c.dir.clone();
+        while fleet_folder.starts_with(fleet) {
+            fs::set_permissions(&fleet_folder, Permissions::from_mode(0o755)).unwrap();
+            fleet_folder.pop();
         }
-        assert_eq!((ask_it(&mut c), c.count("shutdown.exe /a")), (0, 1));
+        fs::set_permissions(at(SOCKET), Permissions::from_mode(0o666)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        let owner = if me == 0 { 65534 } else { me };
+        c.watch.s.owner = Some(owner + 1);
+        assert_eq!((ask_it(&mut c, owner), c.count("shutdown.exe /a")), (1, 0));
+        c.watch.s.owner = Some(owner);
+        assert_eq!((ask_it(&mut c, owner), c.count("shutdown.exe /a")), (0, 1));
+        // Not again at once: the cancel gave the next one postpone_h.
+        fs::write(a.dir.join("proc/uptime"), format!("{} 0\n", a.now)).unwrap();
+        advance(&mut [&mut a, &mut c], 600.0, 300.0);
+        assert_eq!(c.offs(), 1);
+        if me == 0 {
+            c.watch.windows_scheduled = Some(true);
+            assert_eq!((ask_it(&mut c, 0), c.count("shutdown.exe /a")), (0, 2));
+        }
+    }
+
+    /// `real` with one value changed, signed by `signer`.
+    fn plant(record: &Path, real: &str, key: &str, value: Json, signer: &Node) {
+        let payload = Json::parse(string(&Json::parse(real).unwrap(), "payload")).unwrap();
+        let Json::Dict(mut rows) = payload else {
+            panic!()
+        };
+        rows.push((key.into(), value));
+        let forged = Json::Dict(rows).dumps(false, true);
+        signer.here();
+        let host_key = &signer.watch.s.host_key;
+        let sign = ["ssh-keygen", "-Y", "sign", "-f", host_key, "-n", NAMESPACE];
+        let signature = ask(&sign, &forged, 9).unwrap();
+        let envelope = dict([("payload", text(forged)), ("signature", text(signature))]);
+        fs::write(record, envelope.dumps(false, true)).unwrap();
     }
 
     fn peer(name: &str, user: &str) -> Json {

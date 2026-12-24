@@ -21,7 +21,7 @@ import time
 from urllib.parse import unquote
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-HELPER = ROOT / "usr/libexec/mios/mios-osk-focus.py"
+HELPER = ["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-osk-focus.py"]
 LIVE_RUNTIME = pathlib.Path("/run/user") / str(os.getuid())
 
 
@@ -335,7 +335,7 @@ class NestedSession:
         return self._private_probe("grab", app_name, "1" if password else "0")
 
     def start_helper(self):
-        proc = self.launch(["python3", str(HELPER)])
+        proc = self.launch(HELPER)
         time.sleep(0.4)
         return proc
 

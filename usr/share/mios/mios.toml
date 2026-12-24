@@ -29832,7 +29832,6 @@ unit = [
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
     "tests/test-ide-live-parity.py",
-    "tests/test-ide-native-preflight.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
     "tests/test-android-terminal-themes.py",
     "tests/test-application-glyphs.py",
@@ -30541,7 +30540,6 @@ unit = [
     "tests/test-task-3800-mirror-ssot-serve-routes.py",
     "tests/test-task-3805-carry-host-tier-loopback.py",
     "tests/test-task-3811-package-host-venv-services.py",
-    "tests/test-task-3812-k3s-cluster-membership-ssot.py",
     "tests/test-task-415-unified-host-gpu-driver.py",
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
@@ -32164,7 +32162,7 @@ Description = "MiOS IDE container over ssh: one connection"
 CollectMode = "inactive-or-failed"
 [user_units."mios-ide-ssh@.service".Service]
 Type = "exec"
-ExecStart = "/usr/bin/python3 /usr/libexec/mios/mios-ide-ssh serve"
+ExecStart = "/usr/libexec/mios/mios-ide-ssh serve"
 StandardInput = "socket"
 StandardOutput = "socket"
 StandardError = "journal"

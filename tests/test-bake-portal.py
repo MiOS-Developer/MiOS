@@ -338,7 +338,7 @@ class TestBakePortal(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as out:
             out.write(plan)
         return subprocess.run(
-            [sys.executable, "-I", self.f.tool, "verify-image-context",
+            [*self.f.tool, "verify-image-context",
              "--run", run or self.f.run_dir, "--phase-list", path],
             env=self.f.env(), capture_output=True, text=True, timeout=180)
 
