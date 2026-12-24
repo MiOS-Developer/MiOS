@@ -74,18 +74,8 @@ RUN python3 -m venv /opt/crawl4ai-venv \
          fastapi \
          "uvicorn[standard]" \
          pydantic \
-         playwright
-# The same fetch as crawl4ai/Containerfile: aarch64 alone may lack a stealth build and then needs Playwright Firefox.
-RUN PATH="/opt/crawl4ai-venv/bin:$PATH"; if out="$(python -m camoufox fetch 2>&1)"; then printf '%s\n' "$out"; else rc=$?; printf '%s\n' "$out" >&2; \
-        [ "$(uname -m)" = aarch64 ] || exit "$rc"; \
-        case "$(printf '%s' "$out" | tr -s '[:space:]' ' ' | sed 's/Error: \(Architecture [^ ]* is not supported for lin\)/\1/g')" in \
-            *"Error:"*|*" for url"*|*"Max retries"*|*"timed out"*) exit "$rc" ;; \
-            *"No matching release found"*|*"is not supported for lin"*|*"'s releases. Run"*|*"not found in cache"*) \
-                echo "WARN: no aarch64 stealth build; the crawl fallback is Playwright Firefox" >&2 ;; \
-            *) exit "$rc" ;; \
-        esac; \
-    fi
-RUN [ "$(uname -m)" != aarch64 ] || /opt/crawl4ai-venv/bin/playwright install firefox
+         playwright \
+    && /opt/crawl4ai-venv/bin/python3 -m camoufox fetch
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 RUN t="$(curl -fsSL -o /dev/null -w '%{url_effective}' --retry 5 --connect-timeout 20 https://github.com/mendableai/firecrawl/releases/latest | sed 's#.*/tag/##')" \

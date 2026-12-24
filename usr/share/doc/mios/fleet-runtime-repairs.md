@@ -38,7 +38,7 @@ Build limits: CPUQuota=200%, MemoryMax=2G, sequential make -j1, GCC 16.2.1, exac
 | /home/user/.cache/mios-fleet-desktop-build/mios-appmenu/mios-appmenu.so | 1360b12b63740714d86d54aafe7e32043bb95663b8019601e394c4f511092703 |
 | /home/user/.cache/mios-fleet-desktop-build/mios-wobbly/mios-wobbly.so | 727c1e4d8c68e07b7f3fac5386e359ea3b3f188ae3ac6dff654a75197f14c66e |
 
-Koffi 2.9.0 original x86_64 binary SHA-256: 4730b4b7f07e0cc55105e7caa7d35f667da895cb12a47ff5434321b409327b39. Prepared: fb36dd973735edc2259c2ea44f865facf3382904d7230675aa0b914d19c76696. Only byte 516 changes from 7 to 6 (GNU_STACK flags). The arm64 binary of the same package, SHA-256 e903ede9b2e0c555183708a73cfc5e8b0279227daa6af138a604b962aa2b2031, already has GNU_STACK flags 6 and is checked, not changed. Fetched npm package SHA-256: 4c8aa219b93a7594d9b6aa48dcd767f5035bb6f0b048331ebefe3fb6bff48869. Final-stage FFI checks exercise strlen and a registered qsort callback using the [Koffi callback API](https://koffi.dev/callbacks).
+Koffi 2.9.0 original x86_64 binary SHA-256: 4730b4b7f07e0cc55105e7caa7d35f667da895cb12a47ff5434321b409327b39. Prepared: fb36dd973735edc2259c2ea44f865facf3382904d7230675aa0b914d19c76696. Only byte 516 changes from 7 to 6 (GNU_STACK flags). Fetched npm package SHA-256: 4c8aa219b93a7594d9b6aa48dcd767f5035bb6f0b048331ebefe3fb6bff48869. Final-stage FFI checks exercise strlen and a registered qsort callback using the [Koffi callback API](https://koffi.dev/callbacks).
 
 ## Checks
 
