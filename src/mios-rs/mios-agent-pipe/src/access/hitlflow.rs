@@ -128,9 +128,10 @@ pub fn hitl_gate<'a>(
             return None;
         }
         let mode = &settings.hitl_mode;
-        // Python looks up `action_hash` here, which PostgreSQL refuses, so there no approval ever counts.
         let hash = pending_hash(tool, args);
-        let approved = mode == "gate" && hitl_is_approved(app, session_id, &hash).await;
+        let in_chat = ctx::get::<HitlApproved>().is_some_and(|approved| approved.0 == hash);
+        let approved =
+            mode == "gate" && (in_chat || hitl_is_approved(app, session_id, &hash).await);
         let verdict = hitl::decide(Gates {
             in_name_scope: true,
             hitl_enable: settings.hitl_enable,
@@ -449,6 +450,16 @@ mod tests {
         stub::sent(&asked, &["CREATE pending_action", ", session = s1;"]).await;
         stub::sent(&asked, &["hitl_request", "hitl gate: v -> block"]).await;
         assert_eq!(hitl_gate(&unapproved, "other", &args, None).await, None);
+        // A yes in the chat releases the action it was given for, and no other.
+        ctx::scope(async {
+            ctx::set(HitlApproved(pending_hash("v", &args)));
+            assert_eq!(hitl_gate(&unapproved, "v", &args, Some("s1")).await, None);
+            let other = json!({"a": 2});
+            assert!(hitl_gate(&unapproved, "v", &other, Some("s1"))
+                .await
+                .is_some());
+        })
+        .await;
         // A database that is down is no approval either.
         let env = [
             ("MIOS_PG_BACKEND", "none"),

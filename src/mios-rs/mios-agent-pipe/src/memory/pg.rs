@@ -145,7 +145,7 @@ impl Postgres {
 /// JSON is cleaned inside its strings: a mark in place of a value and the quote behind it would make the database
 /// refuse the row.
 fn clean_text(text: &str) -> String {
-    if text.starts_with(['{', '[']) {
+    if text.trim_start().starts_with(['{', '[']) {
         if let Ok(mut value) = serde_json::from_str(text) {
             return match clean_json(&mut value) {
                 true => py::dumps(&value),
@@ -1496,6 +1496,7 @@ mod tests {
         );
         assert_eq!(json(r#"{"a":1,"b":"é"}"#), r#"{"a":1,"b":"é"}"#);
         assert_eq!(json("[1] pass=x"), "[1] pass=[REDACTED_SECRET]");
+        assert_eq!(json(" [\"pass=x\"]"), r#"["pass=[REDACTED_SECRET]"]"#);
         // Switched off without a list counts as unreadable.
         assert_eq!(clean("[security.redact]\nenable = false", "event"), marked);
     }
