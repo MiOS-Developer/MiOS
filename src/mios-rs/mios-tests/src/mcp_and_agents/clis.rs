@@ -24,13 +24,20 @@ fn is_there(path: &str) -> bool {
     repo().join(path).exists()
 }
 
-/// A Markdown file that names and describes itself in its front matter.
-fn described(path: &str) -> Check {
+/// A Markdown file that carries this name and a description in its front matter.
+fn described(name: &str, path: &str) -> Check {
     let head = text(path)
         .strip_prefix("---")
         .and_then(|rest| rest.split_once("\n---"));
     let (head, _) = head.ok_or_else(|| format!("{path}: no front matter"))?;
-    has(head, &["\nname:", "\ndescription:"]).map_err(|e| format!("{path}: {e}").into())
+    let named = head.lines().any(|line| {
+        line.strip_prefix("name: ")
+            .is_some_and(|given| given.trim_matches('"') == name)
+    });
+    if !named || !head.contains("\ndescription:") {
+        return Err(format!("{path}: no name or description").into());
+    }
+    Ok(())
 }
 
 /// What is wrong with the agent bridge's Quadlet in these settings.
@@ -118,7 +125,7 @@ const CASES: &[Case] = &[
                     agent["system_prompt"].as_str().unwrap().len() > 20,
                     "{name}"
                 );
-                described(&format!(".agents/agents/{name}.md"))?;
+                described(name, &format!(".agents/agents/{name}.md"))?;
                 has(
                     text(&format!(".claude/agents/{name}.md")),
                     &[&format!("name: \"{name}\"")],
@@ -143,9 +150,9 @@ const CASES: &[Case] = &[
         "commands, skills and the plugin have one owner each",
         || {
             for name in ["dev-loop", "pipeline", "artifacting", "agents"] {
-                described(&format!(".agents/skills/{name}/SKILL.md"))?;
+                described(name, &format!(".agents/skills/{name}/SKILL.md"))?;
             }
-            described(".github/agents/mios-workspace.agent.md")?;
+            described("mios-workspace", ".github/agents/mios-workspace.agent.md")?;
             for name in ["dev-loop", "pipeline", "agents"] {
                 let command: toml::Table =
                     text(&format!("commands/antigravity/{name}.toml")).parse()?;

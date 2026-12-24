@@ -228,7 +228,12 @@ fn serve(
     match replies.get(number - 1).or(replies.last()) {
         Some(Stream(text)) => send("200 OK", events, text.len(), text),
         Some(Cut(text)) => send("200 OK", events, 9999, text),
-        Some(Silent) => from.read_to_end(&mut vec![]).map(|_| ()),
+        Some(Silent) => {
+            let began = Instant::now();
+            from.read_to_end(&mut vec![])?;
+            asked.lock().unwrap()[number - 1]["waited"] = json!(began.elapsed().as_secs_f64());
+            Ok(())
+        }
         Some(Down) | None => {
             let error =
                 json!({"error": {"message": "fixture unavailable", "type": "server_error"}});
@@ -453,20 +458,25 @@ const CHAT: &[Case] = &[
         Ok(())
     }),
     ("the time limits reach the request", || {
-        for (timeout, connect, env, limits) in [
-            (1.5, 2.0, &[][..], (2.0, 3.5)),
+        // The last row leaves the number of repeats to the shipped settings.
+        for (host, env, limits) in [
             (
-                12.5,
-                2.0,
+                "max_retries=0\ntimeout_s=1.5\nconnect_timeout_s=2.0",
+                &[][..],
+                (2.0, 3.5),
+            ),
+            (
+                "max_retries=0\ntimeout_s=12.5\nconnect_timeout_s=2.0",
                 &[
                     ("MIOS_AI_CLI_TIMEOUT_S", "0.5"),
                     ("MIOS_AI_CLI_CONNECT_TIMEOUT_S", "0.25"),
                 ],
                 (0.25, 0.75),
             ),
+            ("timeout_s=0.5\nconnect_timeout_s=0.5", &[], (0.5, 1.0)),
         ] {
             let mut chat = Chat::offline();
-            chat.write("host/mios.toml", &format!("[ai.cli]\nmax_retries=0\ntimeout_s={timeout:?}\nconnect_timeout_s={connect:?}\n"));
+            chat.write("host/mios.toml", &format!("[ai.cli]\n{host}\n"));
             let seen = chat.at("curl-args");
             let script = format!(
                 "#!/bin/sh\necho \"$@\" > '{}'\nPATH=${{PATH#*:}} exec curl \"$@\"\n",
@@ -488,18 +498,21 @@ const CHAT: &[Case] = &[
                 .next()
                 .unwrap();
             assert_eq!(limit.parse::<f64>()?, limits.0);
+            fs::remove_dir_all(chat.at("state"))?;
             let began = Instant::now();
             let talk = chat.ask(&[Silent], env)?;
             let spent = began.elapsed().as_secs_f64();
             assert_eq!(
-                (talk.code, talk.asked.len()),
-                (1, 1),
+                (talk.code, talk.asked.len(), chat.saved()),
+                (1, 1, vec![]),
                 "a timeout is not repeated"
             );
             has(&talk.err, &["APITimeoutError"])?;
+            // A busy machine starts the command late, so the gateway's own clock sets the upper bound.
+            let waited = talk.asked[0]["waited"].as_f64().unwrap();
             assert!(
-                spent >= limits.1 && spent < limits.1 + 8.0,
-                "{spent} for {limits:?}"
+                spent >= limits.1 && waited < limits.1 + 8.0,
+                "{spent}, {waited} for {limits:?}"
             );
         }
         Ok(())
@@ -598,14 +611,11 @@ const CHAT: &[Case] = &[
                     .ask(&[answer("Yes.")], &[("MIOS_AI_ENDPOINT", &endpoint), env])?;
                 assert_eq!(talk.code, 0, "{}", talk.err);
                 let body = &talk.asked[0]["body"];
-                let system = body["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|row| row["role"] == "system");
-                assert_eq!(system.is_some(), prompted, "{endpoint} {env:?}");
-                if let Some(system) = system {
-                    has(system["content"].as_str().unwrap(), &["LOCAL_PROMPT"])?;
+                let messages = body["messages"].as_array().unwrap();
+                let system = messages.iter().position(|row| row["role"] == "system");
+                assert_eq!(system, prompted.then_some(0), "{endpoint} {env:?}");
+                if prompted {
+                    has(messages[0]["content"].as_str().unwrap(), &["LOCAL_PROMPT"])?;
                 }
                 if env.0 == "MIOS_USER_LOCATION" {
                     assert_eq!(body["metadata"]["variables"]["USER_LOCATION"], env.1);
@@ -643,7 +653,7 @@ const CHAT: &[Case] = &[
                 ),
                 (
                     &[
-                        ("MIOS_AI_MODEL", "base"),
+                        ("MIOS_AI_MODEL", "base-override"),
                         ("MIOS_AI_GATEWAY_MODEL", "Gateway Override"),
                     ],
                     [vendor[0], "Gateway Override", vendor[2]],

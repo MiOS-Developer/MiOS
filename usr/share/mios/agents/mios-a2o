@@ -189,7 +189,7 @@ _a2o_stream(){  # \$1 = transition detail -> best-effort JSONL append to the fro
     tail -n 200 "\$sp" > "\$sp.tmp" 2>/dev/null && mv "\$sp.tmp" "\$sp" 2>/dev/null || true
   fi
 }
-echo "\$ start [$eng]" > "$STATUS/$name.running"
+echo "\$(date -Is) start [$eng]" > "$STATUS/$name.running"
 _a2o_stream start
 PROMPT="\$(cat "$PROMPTS/$name.txt")"
 set -o pipefail
@@ -220,7 +220,7 @@ cmd_a2a_dispatch(){
     "$name" "$eng" "$work" "$model" "$effort" "$PROMPTS/$name.txt" "$(date +%s)" > "$STATUS/$name.resume"
   echo "$eng" > "$STATUS/$name.engine"
   : > "$LOGS/$name.log"
-  echo "$ start [$eng:a2a]" > "$STATUS/$name.running"
+  echo "$(date -Is) start [$eng:a2a]" > "$STATUS/$name.running"
 
   local a2a_url="${MIOS_A2O_A2A_URL:-http://127.0.0.1:${MIOS_PORT_A2O_A2A:-8643}/a2a}"
   local p_content; p_content="$(cat "$PROMPTS/$name.txt")"
@@ -312,7 +312,7 @@ cmd_repl(){ local eng="${1:-$ENGINE_DEFAULT}" name="${2:-repl-$eng}" work="${3:-
   ensure_server; tmux kill-window -t "$SESSION:$name" 2>/dev/null || true
   tmux new-window -t "$SESSION" -n "$name" -c "$work" "$(engine_bin "$eng")"
   echo "Interactive $eng in $SESSION:$name — attach: tmux attach -t $SESSION"; }
-cmd_attach(){ echo "tmux attach -t $SESSION"; echo " wsl -d podman-MiOS-DEV"; }
+cmd_attach(){ echo "tmux attach -t $SESSION"; echo "(from Windows) wsl -d podman-MiOS-DEV -- env TERM=xterm-256color tmux attach -t $SESSION"; }
 cmd_list(){ tmux list-windows -t "$SESSION" 2>/dev/null || echo "War room not running"; }
 cmd_kill(){ local a="${1:?usage: kill <name>|--all}"
   if [ "$a" = --all ]; then tmux kill-session -t "$SESSION" 2>/dev/null; echo "War room killed"
@@ -337,7 +337,7 @@ cmd_selftest(){  # engine-free proof that dispatch->window->log->status->capture
   ensure_server; local name="selftest"
   : > "$LOGS/$name.log"; rm -f "$STATUS/$name.status" "$STATUS/$name.running"; echo "Selftest" > "$STATUS/$name.engine"
   cat > "$RUND/$name.sh" <<RUNNER
-echo "\$ start [selftest]" > "$STATUS/$name.running"
+echo "\$(date -Is) start [selftest]" > "$STATUS/$name.running"
 { echo "A2O_SELFTEST: window live in session '$SESSION' on \$(hostname)"; sleep 1; echo "A2O_SELFTEST_OK: dispatch->window->log->capture verified"; } 2>&1 | tee -a "$LOGS/$name.log"
 rc=\${PIPESTATUS[0]}; rm -f "$STATUS/$name.running"; echo "\$rc" > "$STATUS/$name.status"
 echo "=== [mios-a2o] selftest finished rc=\$rc ===" | tee -a "$LOGS/$name.log"
@@ -490,9 +490,9 @@ case "$sub" in
     echo "  lane <a|b> <name>                    dispatch to a sub-agent role; prompt on stdin"
     echo "  dispatch <name> [engine] [workdir] [model] [effort]   run a task in its own window"
     echo "  resume                               resume in-flight checkpointed tasks across restart"
-    echo "  follow [name] ["
+    echo "  follow [name] [--engine agy|claude]  live-tail a lane (default: newest)"
     echo "  status [name] | tail <name> [n] | capture <name> [n] | send <name> <keys...>"
-    echo "  repl [engine] [name] [workdir] | attach | list | kill <name>|"
+    echo "  repl [engine] [name] [workdir] | attach | list | kill <name>|--all | doctor | selftest"
     echo "Roles: orchestrator=$ORCH_ENGINE:$ORCH_MODEL  laneA=$LANE_A_ENGINE:$LANE_A_MODEL  laneB=$LANE_B_ENGINE:$LANE_B_MODEL"
     echo "Env: MIOS_A2O_{ORCH,LANE_A,LANE_B}_{ENGINE,MODEL,EFFORT} MIOS_A2O_AUTO=1 MIOS_A2O_*_EFFORT_FLAG MIOS_A2O_ORCH_BRIEF";;
   *) die "Unknown command: $sub";;

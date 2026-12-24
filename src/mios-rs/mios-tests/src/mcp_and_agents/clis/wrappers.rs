@@ -230,7 +230,11 @@ const CASES: &[Case] = &[
             assert!(!literal_defaults(&planted).is_empty());
             let copy = dir.path().join("planted/automation/cicd/runner.sh");
             write(&copy, &planted);
-            assert!(resolves(&copy, &["task"], "mios-agent-agy", &|_, _, _| Ok(())).is_err());
+            let caught = resolves(&copy, &["task"], "mios-agent-agy", &|_, _, _| Ok(()));
+            has(
+                &caught.unwrap_err().to_string(),
+                &["was accepted, expected: MIOS_AI_MODEL is unset"],
+            )?;
 
             let bin = dir.path().join("bin");
             stand_in(&bin, "agy", RECORDER);
@@ -359,7 +363,7 @@ const CASES: &[Case] = &[
                     false,
                     "claude",
                     "3",
-                    "1",
+                    "3",
                     vec!["claude got", "fallback engine 'claude' failed rc=3"],
                 ),
                 (
@@ -391,11 +395,7 @@ const CASES: &[Case] = &[
                     |name: &str| fs::read_to_string(home.path().join(".mios-a2o").join(name));
                 let log = read("logs/job.log")?;
                 has(&log, &want)?;
-                assert_eq!(
-                    read("status/job.status")?.trim(),
-                    if exit == "3" { "3" } else { status },
-                    "{log}"
-                );
+                assert_eq!(read("status/job.status")?.trim(), status, "{log}");
                 assert_eq!(
                     log.contains("retrying"),
                     !answers && fallback == "claude",
