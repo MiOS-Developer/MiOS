@@ -359,6 +359,26 @@ class TestPageScript(unittest.TestCase):
         self.assertEqual(got[2], {"w": 393, "h": 852})  # a pinch keeps the last size
         self.assertEqual(got[3], {"w": 393, "h": 852})
 
+    def test_ios_visible_rect_tracks_keyboard_pan_and_not_pinch(self):
+        got = _node(
+            "console.log(JSON.stringify(["
+            "canvasOrigin(393,852,{w:393,h:500},{scale:1,offsetLeft:0,offsetTop:90},0,0),"
+            "canvasOrigin(393,852,{w:393,h:500},{scale:2,offsetLeft:50,offsetTop:300},0,90),"
+            "canvasOrigin(393,852,{w:393,h:852},{scale:1,offsetLeft:0,offsetTop:90},0,90),"
+            "canvasOrigin(852,393,{w:800,h:350},{scale:1,offsetLeft:500,offsetTop:-2},0,0)]))"
+        )
+        self.assertEqual(got, [{"x":0,"y":90},{"x":0,"y":90},{"x":0,"y":0},{"x":52,"y":0}])
+
+    def test_installed_phone_immersive_default_only(self):
+        got = _node(
+            "console.log(JSON.stringify(["
+            "standaloneMode({navigator:{standalone:true},matchMedia:()=>({matches:false})}),"
+            "standaloneMode({navigator:{},matchMedia:()=>({matches:true})}),"
+            "standaloneMode({navigator:{},matchMedia:()=>({matches:false})}),"
+            "immersiveDefault(true,true),immersiveDefault(true,false),immersiveDefault(false,true)]))"
+        )
+        self.assertEqual(got,[True,True,False,True,False,False])
+
     def test_each_failure_stage_says_what_failed(self):
         base = {
             "loaded": True,
@@ -398,6 +418,36 @@ class TestPageScript(unittest.TestCase):
             self.assertEqual((got[name]["stage"], got[name]["fail"]), (stage, True), name)
             self.assertGreater(len(got[name]["text"]), 15, name)
 
+    def test_adaptive_display_capability_stays_false_without_runtime_proof(self):
+        cfg = {**portal_app.app_config({}), "adaptive_display": True}
+        page = portal_app.desktop_html("/guac", cfg, {"bg":"#000000"}, "Desktop")
+        self.assertIn('"adaptiveDisplay": false', page)
+        self.assertNotIn('"adaptiveDisplay": true', page)
+
+    def test_actual_frame_aspect_and_explicit_native_guac_fill(self):
+        got = _node("""
+          var fixed=displayLayout(393,852,1280,720),
+              portrait=displayLayout(393,852,1179,2556),
+              landscape=displayLayout(852,393,2556,1179),
+              props={autoFit:true,minScale:fixed.fit,maxScale:3,scale:fixed.fit};
+          var filled=setGuacLayout(props,fixed,true),fillScale=props.scale;
+          var reset=setGuacLayout(props,fixed,false);
+          props.autoFit=false;props.minScale=NaN;
+          var refused=setGuacLayout(props,fixed,true);
+          console.log(JSON.stringify({fixed:fixed,portrait:portrait,landscape:landscape,
+            filled:filled,fillScale:fillScale,reset:reset,refused:refused,autoFit:props.autoFit,
+            invalid:displayLayout(0,393,1280,720),unknown:setGuacLayout({},fixed,true)}));
+        """)
+        self.assertFalse(got["fixed"]["matched"])
+        self.assertTrue(got["portrait"]["matched"])
+        self.assertTrue(got["landscape"]["matched"])
+        self.assertGreater(got["fixed"]["fill"],got["fixed"]["fit"])
+        self.assertAlmostEqual(got["fillScale"],852/720)
+        self.assertTrue(got["filled"] and got["reset"] and got["autoFit"])
+        self.assertFalse(got["refused"])
+        self.assertIsNone(got["invalid"])
+        self.assertFalse(got["unknown"])
+
     def test_keysyms(self):
         self.assertEqual(
             _node(
@@ -410,20 +460,24 @@ class TestPageScript(unittest.TestCase):
 # The stub Guacamole the real page frames: an angular-shaped scope whose client draws (or fails) as the query says.
 _STUB = """<!DOCTYPE html><html><body style="margin:0"><div class="main" id="m" style="width:100%;height:100vh"></div>
 <script>
-var q=new URLSearchParams((location.hash.split("?")[1])||""),how=q.get("how")||"draw",w=0;
+var q=new URLSearchParams((location.hash.split("?")[1])||""),how=q.get("how")||"draw",w=0,h=0;
+window.resizes=[];window.addEventListener("resize",function(){window.resizes.push([innerWidth,innerHeight]);});
 window.taps=[];
 document.addEventListener("pointerdown",function(e){taps.push([e.clientX,e.clientY,innerWidth,innerHeight]);});
 if(how==="login"){document.body.innerHTML='<div class="login-ui"><div class="login-fields"><input type="password"></div></div>';}
 else{
   var layer=document.createElement("canvas");layer.width=layer.height=0;
-  var display={getWidth:function(){return w;},getHeight:function(){return w?720:0;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
+  var display={getWidth:function(){return w;},getHeight:function(){return h;},getDefaultLayer:function(){return {getCanvas:function(){return layer;}};}};
+  window.remoteFrame=function(width,height){w=width;h=height;layer.width=w;layer.height=h;
+    var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,w,h);};
   window.keys=[];
   var client={client:{sendKeyEvent:function(p,k){keys.push([p,k]);},getDisplay:function(){return display;}},
-              clientState:{connectionState:"CONNECTING"},clientProperties:{}};
+              clientState:{connectionState:"CONNECTING"},clientProperties:{autoFit:true,minScale:0.1,maxScale:3,scale:0.1}};
+  window.guacProps=client.clientProperties;
   var scope={client:client,$parent:null,$applyAsync:function(){}};
   window.angular={element:function(){return {scope:function(){return scope;}};}};
   setTimeout(function(){
-    if(how==="draw"||how==="sized"){w=1280;layer.width=1280;layer.height=720;client.clientState.connectionState="CONNECTED";}
+    if(how==="draw"||how==="sized"){w=1280;h=720;layer.width=1280;layer.height=720;client.clientState.connectionState="CONNECTED";}
     // "sized": Guacamole knows the size but nothing is painted yet (a transparent layer), which is not a picture
     if(how==="draw"){var x=layer.getContext("2d");x.fillStyle="#000";x.fillRect(0,0,1280,720);x.fillStyle="#2a6";x.fillRect(100,100,200,80);}
     if(how==="tunnel")client.clientState.connectionState="TUNNEL_ERROR";
@@ -540,6 +594,105 @@ class TestPhoneBrowser(unittest.TestCase):
             x, y, iw, ih = taps[0]
             self.assertAlmostEqual(x / iw, 0.5, delta=0.02)
             self.assertAlmostEqual(y / ih, 0.5, delta=0.02)
+        finally:
+            ctx.close()
+
+    def test_fixed_frame_fill_is_explicit_and_does_not_claim_resize(self):
+        ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
+        try:
+            page = ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            self.assertEqual(page.locator("body").get_attribute("data-display-aspect"),"letterboxed")
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            frame=page.frame_locator("#stream").locator("body")
+            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
+            page.tap("#handle");page.tap("#morebtn");page.tap("#layout")
+            self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
+            self.assertGreater(frame.evaluate("()=>window.guacProps.scale"),0.5)
+            self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
+            page.tap("#morebtn");page.tap("#layout")
+            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
+        finally:
+            ctx.close()
+
+    def test_home_screen_fullscreen_starts_without_keys_and_refits_real_frame(self):
+        ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
+        try:
+            page = ctx.new_page()
+            page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/wide.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            self.assertFalse(page.is_visible(".mios-osk"))
+            self.assertTrue(page.is_visible("#handle"))
+            page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height > 660")
+            page.tap("#handle");page.tap("#morebtn")
+            self.assertEqual(page.inner_text("#full"),"Exit full screen")
+            page.tap("#full")
+            self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            self.assertFalse(page.evaluate("document.querySelector('#more').classList.contains('open')"))
+            page.tap("#morebtn");page.tap("#full")
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            self.assertFalse(page.is_visible(".mios-osk"))
+            # Real framebuffer replacement, without a viewport resize.
+            frame=page.frame_locator("#stream").locator("body")
+            n=frame.evaluate("()=>window.resizes.length")
+            frame.evaluate("()=>window.remoteFrame(720,1280)")
+            page.wait_for_function("n=>document.querySelector('#stream').contentWindow.resizes.length>n",arg=n)
+            page.evaluate("""() => {
+                Object.defineProperties(visualViewport,{height:{configurable:true,value:475},offsetTop:{configurable:true,value:80}});
+                visualViewport.dispatchEvent(new Event('scroll'));
+            }""")
+            page.wait_for_function("Math.abs(document.querySelector('#stream').getBoundingClientRect().top-80)<1.5")
+            self.assertAlmostEqual(page.locator("#stream").bounding_box()["height"],475,delta=2)
+            handle=page.locator("#handle").bounding_box()
+            self.assertGreaterEqual(handle["y"],79)
+            self.assertLessEqual(handle["y"]+handle["height"],555)
+            page.evaluate("""() => {
+                Object.defineProperties(visualViewport,{height:{configurable:true,value:664},offsetTop:{configurable:true,value:0}});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height>660")
+            # Cramped landscape/keyboard height: More must remain a scrollable
+            # visible menu, not extend under the keyboard.
+            page.evaluate("""() => {
+                Object.defineProperties(visualViewport,{height:{configurable:true,value:140},offsetTop:{configurable:true,value:80}});
+                visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("document.documentElement.style.getPropertyValue('--mios-view-y')==='80px'")
+            page.tap("#handle");page.tap("#morebtn")
+            menu=page.locator("#more").bounding_box()
+            self.assertGreaterEqual(menu["y"],79)
+            self.assertLessEqual(menu["y"]+menu["height"],222)
+            self.assertEqual(page.locator("#more").evaluate("e=>getComputedStyle(e).overflowY"),"auto")
+        finally:
+            ctx.close()
+
+    def test_browser_fullscreen_rejection_and_escape_follow_actual_state(self):
+        ctx=self.browser.new_context(viewport={"width":1100,"height":700})
+        try:
+            page=ctx.new_page()
+            page.add_init_script("""() => {
+                Object.defineProperty(document,'fullscreenEnabled',{value:true});
+                Object.defineProperty(document,'fullscreenElement',{get:()=>window.demoFull||null});
+                Element.prototype.requestFullscreen=()=>Promise.reject(new Error('Denied'));
+                document.exitFullscreen=()=>Promise.reject(new Error('Denied'));
+            }""")
+            page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/draw.html")
+            page.wait_for_function("document.body.dataset.stage==='ok'")
+            page.locator("#handle").click()
+            page.locator("#full").click()
+            page.wait_for_function("document.querySelector('#full').textContent==='Full screen'")
+            self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            page.evaluate("""() => {window.demoFull=document.documentElement;document.dispatchEvent(new Event('fullscreenchange'));}""")
+            page.wait_for_function("document.body.hasAttribute('data-immersive')")
+            page.locator("#handle").click();page.locator("#full").click()
+            self.assertTrue(page.evaluate("document.body.hasAttribute('data-immersive')"))
+            page.evaluate("""() => {window.demoFull=null;document.dispatchEvent(new Event('fullscreenchange'));}""")
+            page.wait_for_function("!document.body.hasAttribute('data-immersive')")
+            self.assertEqual(page.locator("#full").inner_text(),"Full screen")
         finally:
             ctx.close()
 

@@ -4,11 +4,11 @@
 
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
-import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
+import { desktopOptions, filterDelivery, ideTiles, PORTAL_DESKTOP } from "./desktops.ts";
 import { DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
-import { dockContext, dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
+import { dockContext, dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopLaunch, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
 import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
 import type { HostLive } from "./mesh.ts";
@@ -45,7 +45,7 @@ interface HomeState {
 
 const RENDERERS: Record<string, (v: View, s: Sample[]) => string> = {
   overview: renderOverview, services: renderServices, storage: renderStorage, network: renderNetwork, logs: renderTracing, accounts: renderAccounts,
-  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: renderDesktops,
+  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: (v) => renderDesktops(v),
 };
 const FOCUSABLE = "a[href],button,summary,select,input,[tabindex]";
 const RECENT_MAX = 8;
@@ -327,8 +327,10 @@ function renderPage(s: HomeState): void {
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = new Set(Array.from(slot.querySelectorAll("details[open]"), (d) => d.getAttribute("data-desktop-host") ?? d.getAttribute("data-destination")));
+  const desktopExpanded = new Set(Array.from(slot.querySelectorAll("details[data-desktop-other][open]"),
+    (d) => d.closest("[data-desktop-slot]")?.getAttribute("data-desktop-slot")));
   const focusedDestination = document.activeElement?.closest<HTMLElement>("summary")?.parentElement?.dataset.destination;
-  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
+  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : id === "desktops" ? renderDesktops(s.view, s.place.host) : fn(s.view, s.samples));
   if (id === "overview") {
     fillConfig(s);
     slot.querySelectorAll<HTMLDetailsElement>("details[data-destination]").forEach((d) => {
@@ -342,8 +344,8 @@ function renderPage(s: HomeState): void {
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
-    slot.querySelectorAll("details[data-desktop-host]").forEach((d) => {
-      if (open.has(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
+    slot.querySelectorAll<HTMLElement>("[data-desktop-host] [data-desktop-slot]").forEach((d) => {
+      if (desktopExpanded.has(d.getAttribute("data-desktop-slot"))) d.dataset.desktopExpanded = "1";
     });
     loadOpenDesktops(s);
   }
@@ -407,8 +409,18 @@ function selfLive(s: HomeState): void {
 }
 
 function loadOpenDesktops(s: HomeState): void {
-  renderDelivery(s);
-  document.querySelectorAll(".mh-page:not([hidden]) details[data-desktop-host][open]").forEach((d) => void loadDesktops(s, d.getAttribute("data-desktop-host") || ""));
+  const cards = Array.from(document.querySelectorAll(".mh-page:not([hidden]) [data-desktop-host] [data-desktop-slot]"));
+  void (async () => {
+    for (const slot of cards) {
+      if (!slot.isConnected) return;
+      await loadDesktops(s, slot.getAttribute("data-desktop-slot") || "");
+    }
+  })();
+}
+
+/** Whether the selected page may frame a peer. Remote desktop launches are never peer dashboards. */
+export function peerUsesFrame(host: HostRow, page: string): boolean {
+  return host.online && !(host.kind === "mios" && page === "desktops");
 }
 
 /** Another machine: its own Portal in a frame, signed in there; or the reason it cannot be shown. */
@@ -418,7 +430,9 @@ function showPeer(s: HomeState): void {
   if (!peer || !box) return;
   const host = peer.host;
   const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
-  const src = !host || !host.online ? ""
+  // A remote desktop launch is not a peer dashboard: the chosen machine's authorized
+  // viewer must navigate the top-level page, never live inside another Portal frame.
+  const src = !host || !peerUsesFrame(host, s.place.page) ? ""
     : host.kind === "device" ? deviceFrameHref(host.portal, window.location, s.view.suffix)
     : host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
   const title = q("[data-peer-title]");
@@ -428,7 +442,11 @@ function showPeer(s: HomeState): void {
   paint(q("[data-peer-state]"), why);
   box.hidden = Boolean(why);
   q('.mh-page[data-page="@peer"]')?.toggleAttribute("data-framed", !why);
-  if (why) { loadOpenDesktops(s); return; }
+  if (why) {
+    if (s.place.page === "desktops" && host?.kind === "mios") box.querySelector("iframe")?.remove();
+    loadOpenDesktops(s);
+    return;
+  }
   let f = box.querySelector("iframe");
   if (!f) {
     f = document.createElement("iframe");
@@ -778,7 +796,17 @@ function paintDesktops(s: HomeState, host: string): void {
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts, s.view.join);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  // Overview's expanded diagnostics keep their existing layout. Remote desktops is a dedicated launch surface.
+  const launch = !!slot.closest("[data-desktop-host]");
+  if (launch && facts.host.toLowerCase() !== host.toLowerCase()) {
+    slot.innerHTML = renderState("error", "Desktop inventory does not match this machine.");
+    return;
+  }
+  const expanded = slot.dataset.desktopExpanded === "1" || !!slot.querySelector("details[data-desktop-other][open]");
+  delete slot.dataset.desktopExpanded;
+  slot.innerHTML = launch ? renderDesktopLaunch(dv.options, dv.state, dv.detail, ideTiles(facts)) :
+    renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  if (expanded) slot.querySelector("details[data-desktop-other]")?.setAttribute("open", "");
 }
 
 /** Puts text on the clipboard; false where the browser refuses. */
@@ -819,12 +847,22 @@ async function fetchDesktops(s: HomeState, host: string): Promise<boolean> {
 async function loadDesktops(s: HomeState, host: string): Promise<void> {
   if (s.pending[host]) return;
   if (await fetchDesktops(s, host)) {
-    renderDelivery(s);
     paintDesktops(s, host);
     return;
   }
   const slot = desktopSlot(host);
-  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Close this card and open it again to try once more.");
+  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Return to this page to try once more.");
+}
+
+/** Same-origin installed PWA navigation: never use a new browsing context or cross-origin parent. */
+export function desktopNavigation(win: Window, href: string): boolean {
+  if (!PORTAL_DESKTOP.test(href)) return false;
+  try {
+    const top = win.top;
+    if (!top || top.location.origin !== win.location.origin) return false;
+    top.location.assign(href);
+    return true;
+  } catch (_e) { return false; }
 }
 
 function confirmed(el: Element): boolean {
@@ -884,6 +922,11 @@ function wire(s: HomeState): void {
     if (name === "term-embed" && act) { e.preventDefault(); embedTerminal(act.getAttribute("data-src") || "", act.getAttribute("data-title") || "Terminal"); return; }
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
+    if (name === "desktop-launch" && act) {
+      e.preventDefault();
+      if (!desktopNavigation(window, act.getAttribute("href") || "")) toast("Open this Portal directly to start the desktop.");
+      return;
+    }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");

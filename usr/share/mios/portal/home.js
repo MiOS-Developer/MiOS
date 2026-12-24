@@ -2058,28 +2058,26 @@ function renderTerminals(view      )         {
     renderSection("Sessions on all machines", nodes, "tmux-os sessions the global selector lists on each machine; attach from that machine's web terminal or SSH.");
 }
 
-function desktopHost(h         , open         )         {
-  return '<details class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '"' + (open ? " open" : "") + ">" +
-    "<summary><h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
-    '<div class="mh-meta"><span>' + esc(h.dns || h.address || "") + "</span></div></summary>" +
-    '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">' + (open ? "Loading sessions..." : "Open to list its sessions.") + "</p></div></details>";
+function desktopHost(h         )         {
+  return '<div class="mh-card mh-hostcard' + (h.online ? "" : " off") + '" data-desktop-host="' + esc(h.name) + '">' +
+    "<h3>" + dot(h.online ? "ok" : "muted") + '<span class="mh-t">' + esc(h.label) + "</span>" + badge(h.kind === "windows" ? "Windows" : h.kind === "device" ? "NanoKVM" : h.self ? "this machine" : "MiOS") + "</h3>" +
+    (h.online ? '<div data-desktop-slot="' + esc(h.name) + '"><p class="mh-empty" data-state="loading">Loading desktop...</p></div>' :
+      '<p class="mh-empty" data-state="off">Offline</p>') + "</div>";
 }
 
-function renderDesktops(view      )         {
+function renderDesktops(view      , selected = "")         {
   if (!view.ready) return renderState("loading", "Loading desktops...");
   const d = view.desktops;
+  const hosts = selected ? d.hosts.filter((h) => h.name === findHost(view, selected)?.name) : d.hosts;
   const sys = d.systems.length || d.nested.length
     ? '<div class="mh-grid">' + d.systems.map((s) => '<div class="mh-card' + (s.ready ? "" : " off") + '"><h3>' + dot(s.ready ? "ok" : "muted") + '<span class="mh-t">' + esc(s.label) + "</span></h3>" +
         '<div class="mh-meta">' + (s.remote ? badge("remote") : badge("local")) + (s.operator ? badge("operator") : "") + "</div>" + (s.error ? '<div class="mh-warning">' + esc(s.error) + "</div>" : "") + "</div>").join("") +
       d.nested.map((n) => '<div class="mh-card"><h3>' + dot("ok") + '<span class="mh-t">' + esc(n.seat) + "</span>" + badge(n.user) + "</h3>" + kv("Target", n.target) + kv("Sessions", n.sessions.map((s) => s.name).join(", ")) + "</div>").join("") + "</div>"
     : renderState("empty", "No desktop session is listed on this machine.");
   const note = d.remote_sessions ? "" : '<div class="mh-banner info">The [remote.sessions] catalogue is not on this host: Windows hosts still offer their live console stream and RDP options.</div>';
-  return note + renderSection("Open a desktop", '<div class="mh-actions" data-delivery></div><div class="mh-grid wide">' + d.hosts.map((h) => desktopHost(h, h.self)).join("") + "</div>",
-    "Each opens in its default app (Remote Desktop, Moonlight, Steam) or in the browser. The other machine asks for the password.") +
-    renderSection("Sessions on this machine", sys) +
-    (view.join ? renderSection("Join from another device", renderJoin(view.join),
-      "Every phone, tablet and computer opens the Portal by this one address, whichever machine serves it.") : "") +
-    placed(view, "desktops", "Desktop gateway");
+  return note + renderSection("Open a desktop", '<div class="mh-grid wide">' + hosts.map(desktopHost).join("") + "</div>",
+    "Open your desktop in the browser. Other machines may ask you to sign in on their own Portal.") +
+    '<details><summary>Session details</summary>' + renderSection("Sessions on this machine", sys) + placed(view, "desktops", "Desktop gateway") + "</details>";
 }
 
 function renderJoin(join        )         {
@@ -2105,6 +2103,32 @@ function renderDesktopOptions(options                 , state        , detail   
       (o.note ? '<div class="mh-kv">' + esc(o.note) + "</div>" : "") + (o.warning ? '<div class="mh-warning">' + esc(o.warning) + "</div>" : "") +
       '<div class="mh-actions">' + acts + "</div>" + renderAddresses(o.addresses) + "</div>";
   }).join("");
+}
+
+function renderDesktopLaunch(options                 , state        , detail        , ide           )         {
+  if (state !== "ok") return '<p class="mh-empty">' + esc(detail || state) + "</p>";
+  if (options.length && options.every((o) => o.id.startsWith("nanokvm:"))) return renderDesktopOptions(options, state, detail);
+  const primary = options.filter((o) => !o.warning && (o.id === "mios:guacamole-browser" || o.id === "windows:guacamole-browser"))
+    .flatMap((o) => o.actions.filter((a) => a.kind === "browser" &&
+      (/^\/portal\/desktop\?c=[A-Za-z0-9%._~-]{1,1600}$/.test(a.href) ||
+       (a.label === "Open on host Portal" && /^https:\/\/[^\s/#]+\/#\/@[A-Za-z0-9-]+\/desktops$/.test(a.href)))));
+  const chosen = primary.length === 1 ? primary[0] : null;
+  const candidates = new Set(primary);
+  const seen = new Set        ();
+  const other = options.map((o) => ({ ...o, isDefault: false, addresses: [],
+    actions: o.actions.filter((a) => {
+      if (candidates.has(a)) return false;
+      const key = JSON.stringify([o.id, a.kind, a.href, a.file, a.filename]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }) })).filter((o) => o.actions.length > 0);
+  const local = !!chosen && chosen.href.startsWith("/");
+  const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="launch">Open on host Portal') + "</a></div>" :
+      '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
+  const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
+  return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");
 }
 
 function renderAddresses(addresses                  , codes = true)         {
@@ -2143,12 +2167,13 @@ function renderPeer(view      , place       , frame        )         {
   if (!h.online) return renderState("off", h.label + " is off.", "It is switched off or out of reach. Its pages come back when it does.", back);
   if (h.kind === "device" && frame) return "";
   if (h.kind === "windows" || h.kind === "device") {
-    return place.page === "desktops" ? '<div class="mh-actions" data-delivery></div>' + desktopHost(h, true)
+    return place.page === "desktops" ? desktopHost(h)
       : renderState("off", label + " is not available on " + h.label + ".", h.kind === "device" ? "It is a NanoKVM, without a MiOS Portal of its own."
         : "It runs Windows, without a MiOS Portal of its own.", anchor(routeHref(h.name, "desktops"), "Remote desktops", "mh-btn primary") + back);
   }
   const ways = anchor(h.terminal, "Terminal", "mh-btn") + anchor(h.ssh, "SSH", "mh-btn");
   if (h.portalUp === false) return renderState("off", "The Portal on " + h.label + " does not answer.", "The machine is on. Sign in to it another way, or wait until its Portal is back.", ways + back);
+  if (place.page === "desktops") return desktopHost(h);
   if (frame) return "";
   return renderState("empty", h.label + " opens in its own tab.", "Its pages can be shown here when both Portals are opened by their tailnet name over https.",
     anchor(h.portal ? h.portal + routeHref("", place.page) : "", "Open " + label, "mh-btn primary") + ways);
@@ -3556,7 +3581,7 @@ function mountSettings(box             , store               , say              
 // ---- app.ts
 const RENDERERS                                                   = {
   overview: renderOverview, services: renderServices, storage: renderStorage, network: renderNetwork, logs: renderTracing, accounts: renderAccounts,
-  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: renderDesktops,
+  updates: renderUpdates, files: renderFiles, models: renderModels, apps: renderApps, terminals: renderTerminals, desktops: (v) => renderDesktops(v),
 };
 const FOCUSABLE = "a[href],button,summary,select,input,[tabindex]";
 const RECENT_MAX = 8;
@@ -3821,8 +3846,10 @@ function renderPage(s           )       {
   const fn = RENDERERS[id];
   if (!slot || !(fn || all)) return;
   const open = new Set(Array.from(slot.querySelectorAll("details[open]"), (d) => d.getAttribute("data-desktop-host") ?? d.getAttribute("data-destination")));
+  const desktopExpanded = new Set(Array.from(slot.querySelectorAll("details[data-desktop-other][open]"),
+    (d) => d.closest("[data-desktop-slot]")?.getAttribute("data-desktop-slot")));
   const focusedDestination = document.activeElement?.closest             ("summary")?.parentElement?.dataset.destination;
-  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : fn(s.view, s.samples));
+  paint(slot, id === "overview" ? overviewHtml(s, all) : all ? renderMachines(s.view, id) : id === "desktops" ? renderDesktops(s.view, s.place.host) : fn(s.view, s.samples));
   if (id === "overview") {
     fillConfig(s);
     slot.querySelectorAll                    ("details[data-destination]").forEach((d) => {
@@ -3836,8 +3863,8 @@ function renderPage(s           )       {
   if (id === "models") fillSwarm(s);
   if (id === "apps") { fillServices(s); fillAppSearch(); }
   if (id === "desktops") {
-    slot.querySelectorAll("details[data-desktop-host]").forEach((d) => {
-      if (open.has(d.getAttribute("data-desktop-host"))) d.setAttribute("open", "");
+    slot.querySelectorAll             ("[data-desktop-host] [data-desktop-slot]").forEach((d) => {
+      if (desktopExpanded.has(d.getAttribute("data-desktop-slot"))) d.dataset.desktopExpanded = "1";
     });
     loadOpenDesktops(s);
   }
@@ -3896,8 +3923,17 @@ function selfLive(s           )       {
 }
 
 function loadOpenDesktops(s           )       {
-  renderDelivery(s);
-  document.querySelectorAll(".mh-page:not([hidden]) details[data-desktop-host][open]").forEach((d) => void loadDesktops(s, d.getAttribute("data-desktop-host") || ""));
+  const cards = Array.from(document.querySelectorAll(".mh-page:not([hidden]) [data-desktop-host] [data-desktop-slot]"));
+  void (async () => {
+    for (const slot of cards) {
+      if (!slot.isConnected) return;
+      await loadDesktops(s, slot.getAttribute("data-desktop-slot") || "");
+    }
+  })();
+}
+
+function peerUsesFrame(host         , page        )          {
+  return host.online && !(host.kind === "mios" && page === "desktops");
 }
 
 function showPeer(s           )       {
@@ -3906,7 +3942,7 @@ function showPeer(s           )       {
   if (!peer || !box) return;
   const host = peer.host;
   const label = (s.view.nav.find((n) => n.id === s.place.page) || { label: "" }).label;
-  const src = !host || !host.online ? ""
+  const src = !host || !peerUsesFrame(host, s.place.page) ? ""
     : host.kind === "device" ? deviceFrameHref(host.portal, window.location, s.view.suffix)
     : host.portalUp !== false && host.kind === "mios" ? frameHref(host.portal, s.place.page, window.location, s.view.suffix) : "";
   const title = q("[data-peer-title]");
@@ -3916,7 +3952,11 @@ function showPeer(s           )       {
   paint(q("[data-peer-state]"), why);
   box.hidden = Boolean(why);
   q('.mh-page[data-page="@peer"]')?.toggleAttribute("data-framed", !why);
-  if (why) { loadOpenDesktops(s); return; }
+  if (why) {
+    if (s.place.page === "desktops" && host?.kind === "mios") box.querySelector("iframe")?.remove();
+    loadOpenDesktops(s);
+    return;
+  }
   let f = box.querySelector("iframe");
   if (!f) {
     f = document.createElement("iframe");
@@ -4255,7 +4295,16 @@ function paintDesktops(s           , host        )       {
   const facts = s.desktops[host];
   if (!slot || !facts) return;
   const dv = desktopOptions(facts, s.view.join);
-  slot.innerHTML = renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  const launch = !!slot.closest("[data-desktop-host]");
+  if (launch && facts.host.toLowerCase() !== host.toLowerCase()) {
+    slot.innerHTML = renderState("error", "Desktop inventory does not match this machine.");
+    return;
+  }
+  const expanded = slot.dataset.desktopExpanded === "1" || !!slot.querySelector("details[data-desktop-other][open]");
+  delete slot.dataset.desktopExpanded;
+  slot.innerHTML = launch ? renderDesktopLaunch(dv.options, dv.state, dv.detail, ideTiles(facts)) :
+    renderIdeTiles(ideTiles(facts)) + renderDesktopOptions(filterDelivery(dv, s.delivery), dv.state, dv.detail);
+  if (expanded) slot.querySelector("details[data-desktop-other]")?.setAttribute("open", "");
 }
 
 function copyText(text        )          {
@@ -4294,12 +4343,21 @@ async function fetchDesktops(s           , host        )                   {
 async function loadDesktops(s           , host        )                {
   if (s.pending[host]) return;
   if (await fetchDesktops(s, host)) {
-    renderDelivery(s);
     paintDesktops(s, host);
     return;
   }
   const slot = desktopSlot(host);
-  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Close this card and open it again to try once more.");
+  if (slot) slot.innerHTML = renderState("error", "The desktop sessions could not be listed.", "Return to this page to try once more.");
+}
+
+function desktopNavigation(win        , href        )          {
+  if (!PORTAL_DESKTOP.test(href)) return false;
+  try {
+    const top = win.top;
+    if (!top || top.location.origin !== win.location.origin) return false;
+    top.location.assign(href);
+    return true;
+  } catch (_e) { return false; }
 }
 
 function confirmed(el         )          {
@@ -4359,6 +4417,11 @@ function wire(s           )       {
     if (name === "term-embed" && act) { e.preventDefault(); embedTerminal(act.getAttribute("data-src") || "", act.getAttribute("data-title") || "Terminal"); return; }
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
+    if (name === "desktop-launch" && act) {
+      e.preventDefault();
+      if (!desktopNavigation(window, act.getAttribute("href") || "")) toast("Open this Portal directly to start the desktop.");
+      return;
+    }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
     if (name === "delivery") {
       s.delivery = store("delivery", value || "both");
