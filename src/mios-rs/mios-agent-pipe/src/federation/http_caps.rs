@@ -759,10 +759,8 @@ async fn dci_deliberate(State(app): Here, body: Bytes) -> Response {
     };
     // A limit that is no number leaves the configured one in force.
     let rounds = body.get("r_max").and_then(py::int).map(|n| n.clamp(1, 5));
-    let session = session_field(&body);
-    let run = async move {
-        dci::run_dci_flow(&app, &user_text, &envelope, session.as_deref(), rounds).await
-    };
+    let session = body.get("session_id").cloned().unwrap_or_default();
+    let run = async move { dci::run_dci_flow(&app, &user_text, &envelope, &session, rounds).await };
     match to_the_end(run).await {
         Some(Ok(result)) => Json(result).into_response(),
         Some(Err(why)) => {

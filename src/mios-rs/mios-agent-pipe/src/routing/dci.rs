@@ -485,12 +485,12 @@ fn event_sql(app: &Arc<App>, row: &Value) -> String {
 
 /// Rounds of the four personas until one recommends. `r_max` None uses the configured limit.
 /// Gives `{decision, rounds, dissents, converged, rounds_used, workspace}`; an error when no lane could be chosen, or
-/// the envelope or a reply is malformed.
+/// the envelope or a reply is malformed. The events keep `session_id` as it was given.
 pub fn run_dci_flow<'a>(
     app: &'a Arc<App>,
     user_text: &'a str,
     envelope: &'a Value,
-    session_id: Option<&'a str>,
+    session_id: &'a Value,
     r_max: Option<i64>,
 ) -> BoxFuture<'a, Result<Value, String>> {
     Box::pin(async move {
@@ -622,7 +622,7 @@ async fn deliberate_consequential(
         return Ok(());
     }
     let rounds = Some(dci.deliberate_r_max);
-    let result = run_dci_flow(app, user_text, envelope, session_id, rounds).await?;
+    let result = run_dci_flow(app, user_text, envelope, &json!(session), rounds).await?;
     let packet = packet_from_flow(&result, session).to_dict();
     let row = json!({
         "session_id": session,
@@ -670,7 +670,7 @@ async fn critic_flow(
     if !dci.flow_enabled || !said.dissents(dci) {
         return Ok(());
     }
-    let result = run_dci_flow(app, user_text, envelope, session_id, Some(2)).await?;
+    let result = run_dci_flow(app, user_text, envelope, &json!(session_id), Some(2)).await?;
     let dissents = result["dissents"].as_array().map_or(0, Vec::len);
     let Some(session) = session_id.filter(|id| dissents > 0 && !id.is_empty()) else {
         return Ok(());
@@ -956,7 +956,7 @@ mod tests {
     #[tokio::test]
     async fn a_flow_without_a_recommendation_forces_one_and_keeps_the_dissent() {
         let (app, stage) = stage(&[], "").await;
-        let result = run_dci_flow(&app, "Decide X", &envelope(), Some("s1"), Some(1))
+        let result = run_dci_flow(&app, "Decide X", &envelope(), &json!(5), Some(1))
             .await
             .unwrap();
         assert_eq!(
@@ -968,13 +968,16 @@ mod tests {
             sha(&stage.asked.lock().unwrap().join("\n")),
             "abf767e64050d788cfc81cc269dad51dca2f4df62123e814d3af5f4afad4a103"
         );
+        // The events keep the session as it was given.
+        let [frame, challenge, dissent] =
+            [FRAME, CHALLENGE, DISSENT].map(|row| row.replace(r#""s1""#, "5"));
         assert_rows(
             &stage,
             &[
-                FRAME,
-                CHALLENGE,
+                &frame,
+                &challenge,
                 r#"summary = "r1/integrator/synthesize (0.50)""#,
-                DISSENT,
+                &dissent,
             ],
         )
         .await;
@@ -983,7 +986,7 @@ mod tests {
     #[tokio::test]
     async fn an_undecided_flow_falls_back_to_its_last_synthesis() {
         let (app, _) = stage(&[("final", r#"{"act": "bridge"}"#)], "").await;
-        let result = run_dci_flow(&app, "Decide X", &json!({}), None, Some(1))
+        let result = run_dci_flow(&app, "Decide X", &json!({}), &Value::Null, Some(1))
             .await
             .unwrap();
         assert_eq!(result["converged"], false);
@@ -1002,14 +1005,14 @@ mod tests {
             flow_trigger_conf: 1.01,
             ..Dci::build(&app)
         });
-        let result = run_dci_flow(&app, "Decide X", &json!({}), None, None)
+        let result = run_dci_flow(&app, "Decide X", &json!({}), &Value::Null, None)
             .await
             .unwrap();
         assert_eq!(result["rounds_used"], 1);
         assert_eq!(result["dissents"], json!([]));
         assert_eq!(stage.asked.lock().unwrap().len(), 8);
         let broken = json!({"tool_result": {"output": 7}});
-        assert!(run_dci_flow(&app, "Decide X", &broken, None, None)
+        assert!(run_dci_flow(&app, "Decide X", &broken, &Value::Null, None)
             .await
             .is_err());
     }
@@ -1076,7 +1079,7 @@ mod tests {
         let env = [("MIOS_AGENT_PIPE_DCI_ENDPOINT", "http://127.0.0.1:1")];
         let app = App::for_test("", &env);
         assert_eq!(dci_critic_pass(&app, "hello", &json!({}), None).await, None);
-        let result = run_dci_flow(&app, "hello", &json!({}), None, None)
+        let result = run_dci_flow(&app, "hello", &json!({}), &Value::Null, None)
             .await
             .unwrap();
         assert_eq!(
