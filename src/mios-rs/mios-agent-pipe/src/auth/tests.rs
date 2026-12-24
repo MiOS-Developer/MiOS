@@ -752,6 +752,20 @@ fn password_hashes_are_those_of_libcrypt() {
     }
 }
 
+#[test]
+fn a_password_longer_than_libcrypt_takes_is_refused() {
+    let longest = "x".repeat(511);
+    for stored in [
+        "$6$rounds=1000$saltsalt$nC35Rjw1qm7lwdxVgg3IU9qZMEaqucKnRYCtC7UyfTbgqAQUZjWQxjc2xeWwMzOTjOEqyGG.T4MAGPm1ptmEK/",
+        "$y$j75$abcdefghijkl$REQwwRA6SGe0c9mRxJ04oeF8efftkaTsRyVhyuq93TD",
+    ] {
+        assert!(crypt_accepts(&longest, stored), "{stored}");
+    }
+    // The sha512-crypt algorithm's own hash of 512 bytes, which libcrypt neither makes nor accepts.
+    let over = "$6$rounds=1000$saltsalt$MsNDYUaAELwHnAHUP8TmEfNQQ8wN2fAx9doijoIjoGVzVzpSiJVQfGNCTbtfK5iBZc9MVcGSPvkWPCu0Rw0S4.";
+    assert!(!crypt_accepts(&"x".repeat(512), over));
+}
+
 #[tokio::test]
 async fn a_copied_session_works_on_no_other_device() {
     let pipe = Pipe::new("");
