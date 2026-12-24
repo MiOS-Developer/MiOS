@@ -434,12 +434,9 @@ impl<'a> FromSql<'a> for Cell {
             Type::FLOAT4 => f32::from_sql(kind, raw)?.to_string().parse::<f64>()?.into(),
             Type::FLOAT8 => f64::from_sql(kind, raw)?.into(),
             Type::NUMERIC => numeric(raw).ok_or("a numeric that cannot be read")?,
-            // Numbers and nesting have no limit there but do here: such a value stays text, or its row would make the
-            // whole statement fail, and the database count as down, for as long as it exists.
-            Type::JSON | Type::JSONB => Value::from_sql(kind, raw).or_else(|_| {
-                let text = raw.get(usize::from(*kind == Type::JSONB)..);
-                std::str::from_utf8(text.unwrap_or_default()).map(Value::from)
-            })?,
+            Type::JSON | Type::JSONB => {
+                Value::from_sql(kind, raw).or_else(|_| odd_json(kind, raw))?
+            }
             Type::UUID => uuid(raw).into(),
             Type::DATE => chrono::NaiveDate::from_sql(kind, raw)?.to_string().into(),
             Type::TIME => chrono::NaiveTime::from_sql(kind, raw)?
@@ -488,6 +485,13 @@ impl<'a> FromSql<'a> for Cell {
     fn accepts(_: &Type) -> bool {
         true
     }
+}
+
+/// JSON that serde_json refuses: nested deeply, or a number beyond a double. As `py::loads_ids` reads it, else its text.
+fn odd_json(kind: &Type, raw: &[u8]) -> Result<Value, std::str::Utf8Error> {
+    // jsonb has a version in front.
+    let text = std::str::from_utf8(&raw[usize::from(*kind == Type::JSONB).min(raw.len())..])?;
+    Ok(py::loads_ids(text).unwrap_or_else(|_| text.into()))
 }
 
 /// `str(datetime)`
@@ -561,14 +565,16 @@ async fn run(client: &Client, sql: &str, params: &[Param]) -> Result<Vec<Value>,
         .map_err(|e| reason(&e))?;
     let row = |row: &tokio_postgres::Row| {
         let cells = row.columns().iter().enumerate().map(|(at, column)| {
-            let cell: Cell = row.try_get(at).map_err(|e| reason(&e))?;
-            Ok((column.name().to_owned(), cell.0))
+            // The database did its part: one odd value must not hide the rest, or count as its failure.
+            let cell = row.try_get(at).unwrap_or_else(|e| {
+                crate::warning!("a value from the database is left out: {}", reason(&e));
+                Cell(Value::Null)
+            });
+            (column.name().to_owned(), cell.0)
         });
-        cells
-            .collect::<Result<Map<_, _>, String>>()
-            .map(Value::Object)
+        Value::Object(cells.collect())
     };
-    rows.iter().map(row).collect()
+    Ok(rows.iter().map(row).collect())
 }
 
 /// One statement on a connection the caller holds: its rows, empty when it returns none.
@@ -1433,19 +1439,6 @@ mod tests {
     }
 
     #[test]
-    fn json_beyond_the_limits_of_this_program_stays_text() {
-        let read = |kind, text: &str| Cell::from_sql(&kind, text.as_bytes()).map(|cell| cell.0);
-        assert_eq!(read(Type::JSONB, "\u{1}[1.5]").unwrap(), json!([1.5]));
-        let number = "9".repeat(400);
-        let nested = "[".repeat(200) + &"]".repeat(200);
-        for text in [number, nested] {
-            let stored = format!("\u{1}{text}");
-            assert_eq!(read(Type::JSONB, &stored).unwrap(), json!(text));
-            assert_eq!(read(Type::JSON, &text).unwrap(), json!(text));
-        }
-    }
-
-    #[test]
     fn placeholders_and_values_must_fit() {
         let (sql, values) = bind(
             "%(b)s 5 %% 3 %(a)s %(b)s",
@@ -1599,6 +1592,21 @@ mod tests {
         assert!(query_blocking(&app, "SELECT 1").is_err());
         assert!(recall(&app, &[0.1], Recall::default()).await.is_empty());
         assert!(!insert(&app, "event", &json!({"kind": "x"}), None).await);
+    }
+
+    #[test]
+    fn json_beyond_serde_is_read_all_the_same() {
+        let jsonb = |text: &str| {
+            let raw = [b"\x01", text.as_bytes()].concat();
+            Cell::from_sql(&Type::JSONB, &raw).unwrap().0
+        };
+        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+        assert_eq!(py::dumps(&jsonb(&deep)), deep);
+        let huge = format!(r#"{{"a": 1{}, "b": 2}}"#, "0".repeat(400));
+        let digits = format!("1{}", "0".repeat(400));
+        assert_eq!(jsonb(&huge), json!({"a": digits, "b": 2}));
+        let deeper = "[".repeat(400) + &"]".repeat(400);
+        assert_eq!(jsonb(&deeper), json!(deeper));
     }
 
     #[tokio::test]

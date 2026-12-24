@@ -107,7 +107,7 @@ type Reply = Result<Value, Failure>;
 /// The first of these parameters that is set, as trimmed text.
 pub(super) fn param(params: &Value, keys: &[&str]) -> String {
     let set = keys.iter().map(|key| &params[*key]).find(|v| py::truthy(v));
-    set.map_or_else(String::new, |v| py::str(v).trim().to_owned())
+    set.map_or_else(String::new, |v| py::strip(&py::str(v)).to_owned())
 }
 
 /// `int(params.get(key) or default)`, and `default` for what is no number.

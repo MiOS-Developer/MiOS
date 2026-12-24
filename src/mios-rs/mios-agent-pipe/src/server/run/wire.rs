@@ -352,4 +352,31 @@ mod tests {
             assert!(wire.sent == Sent::Closed);
         }
     }
+
+    #[tokio::test]
+    async fn bare_quotes_pass_in_an_address_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (_cut, cut) = watch::channel(false);
+        let mut io = Io {
+            wire: Arc::new(Wire::new(Stream::Unix(server))),
+            cut,
+            heads: Heads::default(),
+            _open: oneshot::channel().0,
+        };
+        client.write_all(b"GET /a?b=\"<").await.unwrap();
+        client
+            .write_all(b"c> HTTP/1.1\r\nx: \"\r\n\r\nGET /\"")
+            .await
+            .unwrap();
+        drop(client);
+        // A small buffer: what does not fit comes with the next read.
+        let mut got = vec![0; 11];
+        io.read_exact(&mut got).await.unwrap();
+        io.read_to_end(&mut got).await.unwrap();
+        assert_eq!(
+            String::from_utf8(got).unwrap(),
+            "GET /a?b=%22%3Cc%3E HTTP/1.1\r\nx: \"\r\n\r\nGET /\""
+        );
+    }
 }

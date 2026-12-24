@@ -136,8 +136,11 @@ fn rest_after(head: &[u8]) -> u64 {
 // ---- the parsed head -------------------------------------------------------------------------
 
 /// The address with its path decoded once, as the Python's gates and routes see it, and only what must be encoded again;
-/// None when that changes nothing.
+/// None when that changes nothing. A whole URL, which only a proxy is asked for, is a path that nothing serves.
 pub(super) fn respelled(uri: &Uri) -> Option<Uri> {
+    if uri.authority().is_some() {
+        return format!("/{uri}").parse().ok();
+    }
     if !uri.path().contains('%') {
         return None;
     }

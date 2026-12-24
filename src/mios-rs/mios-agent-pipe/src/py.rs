@@ -34,6 +34,11 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
+/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
 /// `repr(value)`
 pub fn repr(value: &Value) -> String {
     match value {
@@ -225,11 +230,6 @@ pub fn len(text: &str) -> usize {
     text.chars().count()
 }
 
-/// `text.strip()`: Python also takes the separators U+001C to U+001F for white space.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
-}
-
 /// `" ".join(text.split())`
 pub fn squeeze(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -402,11 +402,27 @@ pub fn loads_ids(text: &str) -> Result<Value, String> {
     loads(&(quoted + &text[done..]))
 }
 
-/// A TOML value as JSON; dates become their text.
+/// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
+pub fn whole_zeros(json: &str) -> Cow<'_, str> {
+    static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
+    });
+    if !json.contains("-0") {
+        return json.into();
+    }
+    MINUS_ZERO.replace_all(json, |found: &regex::Captures| {
+        // A space instead of the sign, so that what follows keeps its place in an error.
+        if &found[0] == "-0" { "0 " } else { &found[0] }.to_owned()
+    })
+}
+
+/// A TOML value as JSON; dates become their text, and so do inf and nan, which JSON has not and `float` reads again.
 pub fn from_toml(value: &toml::Value) -> Value {
     match value {
         toml::Value::String(s) => Value::String(s.clone()),
         toml::Value::Integer(i) => Value::from(*i),
+        toml::Value::Float(f) if f.is_nan() => "nan".into(),
+        toml::Value::Float(f) if f.is_infinite() => f.to_string().into(),
         toml::Value::Float(f) => Value::from(*f),
         toml::Value::Boolean(b) => Value::Bool(*b),
         toml::Value::Datetime(d) => Value::String(d.to_string()),
@@ -556,6 +572,30 @@ mod tests {
         }
         assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
         assert_eq!(strip("\u{200b}"), "\u{200b}");
+    }
+
+    #[test]
+    fn only_a_whole_minus_zero_loses_its_sign() {
+        for (sent, read) in [
+            ("[-0,-0]", "[0 ,0 ]"),
+            ("-0", "0 "),
+            (
+                r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", -0]}"#,
+                r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", 0 ]}"#,
+            ),
+        ] {
+            assert_eq!(whole_zeros(sent), read);
+        }
+        let table = toml::from_str("a = inf\nb = -inf\nc = nan").unwrap();
+        let table = from_toml(&table);
+        assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));
+        assert_eq!(float(&table["b"]), Some(f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn strip_takes_what_python_calls_space() {
+        assert_eq!(strip("\u{1c}\u{a0} a\u{0} b\t\u{85}\u{1f}"), "a\u{0} b");
+        assert_eq!(strip("\u{200b}a\u{7f}"), "\u{200b}a\u{7f}");
     }
 
     #[test]

@@ -155,7 +155,7 @@ pub(super) fn is_websocket(headers: &HeaderMap) -> bool {
     has("connection", "upgrade") && has("upgrade", "websocket")
 }
 
-/// The path without percent-encoding.
+/// The path without percent-encoding. In the gates only refusals go by it.
 pub(super) fn decoded_path(conn: &Parts) -> String {
     unquote(conn.uri.path(), false)
 }

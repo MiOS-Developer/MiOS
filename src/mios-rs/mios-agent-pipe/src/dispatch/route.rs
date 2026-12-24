@@ -125,7 +125,7 @@ async fn json_body(conn: &Parts, body: axum::body::Body) -> Result<Value, Respon
     let value = if text.is_empty() {
         Value::Null
     } else if is_json {
-        serde_json::from_str(text).map_err(|why| {
+        serde_json::from_str(&py::whole_zeros(text)).map_err(|why| {
             let lines = text
                 .split_inclusive('\n')
                 .take(why.line().saturating_sub(1));

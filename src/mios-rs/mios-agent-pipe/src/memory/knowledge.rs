@@ -549,7 +549,7 @@ const SIMILAR_APP: &str = "SELECT short_name, app_id, source, label, launch_hint
 /// The app a phrase names, as `{source, phrase, app}`: the person's preference, then an alias, then a similar app name.
 pub fn kg_lookup<'a>(app: &'a Arc<App>, phrase: &'a str) -> BoxFuture<'a, Option<Value>> {
     Box::pin(async move {
-        let wanted = phrase.trim().to_lowercase();
+        let wanted = py::strip(phrase).to_lowercase();
         if wanted.is_empty() {
             return None;
         }

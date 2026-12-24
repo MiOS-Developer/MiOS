@@ -265,14 +265,6 @@ fn fail_mode(app: &App) -> bool {
     app.part::<Settings>().catalog_fail_mode == "fail"
 }
 
-/// `MIOS_DB_AUTHORITATIVE`, else `[ai].db_authoritative`: whether the config database wins over mios.toml.
-fn db_authoritative(app: &App) -> bool {
-    match app.env().get("MIOS_DB_AUTHORITATIVE") {
-        Some(text) => matches!(text.to_lowercase().as_str(), "true" | "1" | "yes"),
-        None => py::truthy(&config::merged(app)["ai"]["db_authoritative"]),
-    }
-}
-
 /// The language whose translations the database rows use.
 fn language(app: &App) -> String {
     let locale = config::env_set(app, "MIOS_LOCALE_LANGUAGE")
@@ -550,7 +542,7 @@ pub fn load_verb_catalog(app: &App) -> Result<Value, String> {
     }
     let db = app.part::<CatalogDb>();
     let language = language(app);
-    if !db_authoritative(app) {
+    if !config::db_authoritative(app) {
         // A test's App must not reach a database that happens to run on this machine.
         if app.test_toml().is_none() && !db.unreachable.load(Ordering::Relaxed) {
             let (dsn, toml) = (pg::dsn(app), catalog.clone());
