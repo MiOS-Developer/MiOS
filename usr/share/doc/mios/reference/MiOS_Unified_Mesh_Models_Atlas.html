@@ -1324,7 +1324,8 @@ window.MIOS_SSOT = {
         "mios-ttyd-powershell",
         "mios-gdm-remote",
         "mios-selkies",
-        "mios-llm-igpu"
+        "mios-llm-igpu",
+        "mios-keys"
       ]
     },
     "k3s": {
@@ -1352,6 +1353,7 @@ window.MIOS_SSOT = {
         ],
         "unlisted_storage": "ssd",
         "servers": 3,
+        "etcd_member_dir": "/var/lib/rancher/k3s/server/db/etcd/member",
         "storage": {}
       },
       "manifests": {
@@ -1598,6 +1600,17 @@ window.MIOS_SSOT = {
               "/portal/device",
               "/portal/devices",
               "/portal/desktop",
+              "/portal/home/wallpaper",
+              "/portal/second-factor",
+              "post:/portal/second-factor",
+              "/portal/second-step",
+              "post:/portal/second-step",
+              "/portal/approvals",
+              "post:/portal/approvals/answer",
+              "post:/portal/approvals/open",
+              "post:/portal/approvals/wait",
+              "post:/portal/approvals/connected",
+              "post:/portal/sign-in/second-factor",
               "ws:/v1/events/ws",
               "ws:/portal/term/0",
               "ws:/portal/proxy/0/0"
@@ -1621,6 +1634,11 @@ window.MIOS_SSOT = {
             "enabled": false,
             "proto": "tcp",
             "upstream": "forge_ssh"
+          },
+          "ide_ssh": {
+            "enabled": false,
+            "proto": "tcp",
+            "upstream": "ide_ssh"
           },
           "code_server": {
             "enabled": true,
@@ -1878,6 +1896,7 @@ window.MIOS_SSOT = {
       "open_webui_tailnet": 8240,
       "code_server": 8900,
       "devpod_agent": 8910,
+      "ide_ssh": 8920,
       "k3s_api": 8450,
       "guacamole_web": 8220,
       "ceph_dashboard": 8460,
@@ -2112,9 +2131,10 @@ window.MIOS_SSOT = {
           "stride": 10,
           "members": [
             "code_server",
-            "devpod_agent"
+            "devpod_agent",
+            "ide_ssh"
           ],
-          "doc": "Developer surfaces served to a browser."
+          "doc": "Developer surfaces: the IDE in a browser, the DevPod agent, and ssh into the IDE container for an editor app ([ide.ssh])."
         },
         "sidecar": {
           "base": 8560,
@@ -2498,7 +2518,7 @@ window.MIOS_SSOT = {
         "dock_fullscreen_reveal": true,
         "drawer_full_pane": true,
         "drawer_pane_margin_px": 48,
-        "drawer_fill_opacity_pct": 55,
+        "drawer_fill_opacity_pct": 75,
         "glass_states": {
           "focused_pct": 22,
           "tiled_pct": 22,

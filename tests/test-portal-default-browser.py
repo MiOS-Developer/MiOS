@@ -107,6 +107,18 @@ class TestPortalDefaultBrowser(unittest.TestCase):
         self.assertTrue(self.log.exists(), "explicit URL was dropped rather than forwarded")
         self.assertEqual(self.log.read_bytes().split(b"\0")[-2], b"https://portal.example.invalid/")
 
+    def test_desktops_opens_that_machines_page(self):
+        result = self.launch("--desktops", "mios-ps5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_bytes().split(b"\0")[-2],
+                         b"https://portal.example.invalid/#/@mios-ps5/desktops")
+
+    def test_desktops_refuses_anything_but_a_machine_name(self):
+        for bad in ((), ("",), ("-x",), ("a/b",), ("a b",), ("a#b",)):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.launch("--desktops", *bad).returncode, 2)
+                self.assertFalse(self.log.exists())
+
     def test_no_runtime_never_redispatches_to_itself(self):
         self.env["MIOS_PORTAL_BIN"] += ".missing"
         self.fake("xdg-mime", "#!/bin/sh\nprintf 'mios-portal.desktop\\n'\n")

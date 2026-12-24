@@ -22,6 +22,7 @@
     "GET /portal/app/webresearch -> _page",
     "GET /portal/app/webresearch/render -> _render",
     "GET /portal/app/webresearch/stream -> _stream",
+    "GET /portal/approvals -> desktop_list",
     "GET /portal/authorize -> oauth_authorize",
     "GET /portal/classic -> portal_classic",
     "GET /portal/config -> get_portal_config",
@@ -48,6 +49,8 @@
     "GET /portal/proxy/{port} -> portal_proxy_root",
     "GET /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "GET /portal/search -> portal_search_proxy",
+    "GET /portal/second-factor -> second_factor_page",
+    "GET /portal/second-step -> portal_second_step",
     "GET /portal/service/{port} -> portal_service_detail",
     "GET /portal/session -> portal_session",
     "GET /portal/stats -> portal_stats",
@@ -107,6 +110,10 @@
     "POST /a2a/peers/reload -> a2a_peers_reload",
     "POST /dci/deliberate -> dci_deliberate",
     "POST /passport/verify -> passport_verify",
+    "POST /portal/approvals/answer -> desktop_answer",
+    "POST /portal/approvals/connected -> pam_connected",
+    "POST /portal/approvals/open -> pam_open",
+    "POST /portal/approvals/wait -> pam_wait",
     "POST /portal/authorize -> oauth_authorize",
     "POST /portal/config -> post_portal_config",
     "POST /portal/device -> ask",
@@ -114,6 +121,9 @@
     "POST /portal/login -> portal_login",
     "POST /portal/proxy/{port}/{path:path} -> portal_proxy_http_route",
     "POST /portal/register -> oauth_register",
+    "POST /portal/second-factor -> second_factor_page",
+    "POST /portal/second-step -> portal_second_step",
+    "POST /portal/sign-in/second-factor -> second_factor_sync",
     "POST /portal/token -> oauth_token",
     "POST /skills/run -> skills_run",
     "POST /v1/a2a/dispatch -> a2a_dispatch",
@@ -813,10 +823,12 @@
     "_a2a_task_record",
     "_a2a_text_from_message",
     "_a2a_verify_principal",
+    "_account_identity",
     "_aci_normalize",
     "_action_domain_verbs",
     "_action_hash",
     "_admit",
+    "_agent_apps_launch",
     "_agent_binding",
     "_agent_card_signature",
     "_agent_contract",
@@ -947,6 +959,7 @@
     "_dispatch_priority",
     "_dispatch_sandbox_profile",
     "_dispatch_toml",
+    "_dock_catalog",
     "_dock_pins",
     "_drift_baseline",
     "_drift_live_window",
@@ -1536,7 +1549,7 @@
     "websockets"
   ],
   "counts": {
-    "routes": 137,
-    "provided": 1395
+    "routes": 147,
+    "provided": 1398
   }
 }

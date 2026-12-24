@@ -6,9 +6,10 @@ MiOS OCI Container Image Storage LRU Garbage Collection & Deduplication Daemon.
 
 Maintains container graph storage integrity:
 1. Podman Graph Inspection: Evaluates image layers, manifests, and active container bindings.
-2. LRU Eviction Ordering: Sorts unreferenced dangling images by last access timestamp.
-3. Automated Threshold Pruning: Prunes oldest unused images when storage exceeds high watermark (default 85%).
-4. Invariant Protection: Bound production and base OS images are pinned and exempt from pruning.
+2. LRU Eviction Ordering: Sorts unreferenced images by age, oldest first.
+3. Automated Threshold Pruning: Prunes unused images when storage exceeds high watermark (default 85%).
+4. Invariant Protection: Never removed are MiOS images, images a container (running or stopped) uses, images
+   a container unit names, and images whose exact content no registry can give back. Any doubt keeps the image.
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+# A stopped service's image has no container, only its unit's Image= line.
+UNIT_DIRS = ("/etc/containers/systemd", "/run/containers/systemd", "/usr/share/containers/systemd")
+
+
 @dataclass
 class ContainerImageMeta:
     image_id: str
@@ -34,6 +39,7 @@ class ContainerImageMeta:
     last_used: float
     is_pinned: bool = False
     in_use: bool = False
+    digests: List[str] = field(default_factory=list)
 
 @dataclass
 class PrunePlan:
@@ -115,6 +121,11 @@ class ContainerGCManager:
                 ),
             ]
 
+        used = self.container_image_ids()
+        if used is None:
+            return []
+        units = self.unit_images()
+
         # Real podman image listing
         images: List[ContainerImageMeta] = []
         try:
@@ -130,6 +141,7 @@ class ContainerGCManager:
                 names = item.get("Names") or ["<none>"]
                 repo = names[0].split(":")[0] if ":" in names[0] else names[0]
                 tag = names[0].split(":")[1] if ":" in names[0] else "latest"
+                kept = any(name in units or name.startswith("localhost/") for name in names)
                 size = round(float(item.get("Size", 0)) / (1024 * 1024), 2)
                 created = float(item.get("Created", time.time()))
                 images.append(
@@ -141,13 +153,51 @@ class ContainerGCManager:
                         created_at=created,
                         last_used=created,
                         is_pinned=("mios" in repo),
-                        in_use=False,
+                        in_use=(kept or img_id in used),
+                        digests=item.get("RepoDigests") or [],
                     )
                 )
         except Exception:
             pass
 
         return images
+
+    @staticmethod
+    def container_image_ids() -> Optional[set]:
+        """Image IDs of every container, stopped and external ones included; None when podman cannot say."""
+        try:
+            res = subprocess.run(["podman", "ps", "--all", "--external", "--no-trunc", "--format", "json"],
+                                 capture_output=True, text=True, check=True)
+            return {row["ImageID"] for row in json.loads(res.stdout) or []}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return None
+
+    @staticmethod
+    def unit_images(dirs: Tuple[str, ...] = UNIT_DIRS) -> set:
+        """Every image named by an installed container, image or volume unit or its drop-ins."""
+        images = set()
+        for root in dirs:
+            for path in Path(root).rglob("*"):
+                if path.suffix in (".container", ".image", ".volume", ".conf") and path.is_file():
+                    for line in path.read_text(errors="replace").splitlines():
+                        key, _, value = line.partition("=")
+                        if key.strip() == "Image" and value.strip():
+                            images.add(value.strip())
+        return images
+
+    @staticmethod
+    def registry_holds(img: ContainerImageMeta) -> bool:
+        """True when a registry still serves this exact content, so the image can be pulled again."""
+        for digest in img.digests:
+            if digest.startswith("localhost/"):
+                continue
+            try:
+                subprocess.run(["skopeo", "inspect", "--raw", f"docker://{digest}"],
+                               stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=60)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                continue
+        return False
 
     def plan_prune(self, images: Optional[List[ContainerImageMeta]] = None) -> PrunePlan:
         """Calculates LRU eviction candidate plan if storage usage exceeds threshold."""
@@ -184,9 +234,10 @@ class ContainerGCManager:
             if self.mock:
                 pruned_count += 1
                 pruned_mb += img.size_mb
-            else:
+            elif self.registry_holds(img):
                 try:
-                    subprocess.run(["podman", "rmi", "-f", img.image_id], check=True, capture_output=True)
+                    # Without --force podman itself refuses an image a container has started using since.
+                    subprocess.run(["podman", "rmi", img.image_id], check=True, capture_output=True)
                     pruned_count += 1
                     pruned_mb += img.size_mb
                 except Exception:

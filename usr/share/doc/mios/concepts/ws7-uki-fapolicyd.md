@@ -57,14 +57,14 @@ the network and from your hands. The bootc image lifecycle (build → deploy →
 
 | File | Role | Default posture |
 |---|---|---|
-| `usr/lib/fapolicyd/mios-ws7-permissive.conf` | fapolicyd config drop-in, `permissive = 1` | observe; not applied unless gated on |
-| `usr/lib/fapolicyd/rules.d/80-mios-agent-codegen.rules` | exec carve-out for the sandboxed agent codegen | inert until enforce |
-| `usr/lib/fapolicyd/rules.d/90-mios-deny.rules` | deny-by-default block (evaluated last) | inert until enforce |
+| `miosd harden` (`automation/51-hardening.sh`) | writes `permissive = 1` or `0` into the image's `fapolicyd.conf` and removes the package's own rule files, which stop fapolicyd from starting beside `fapolicyd.rules` | observe |
+| `usr/lib/fapolicyd/rules.d/80-mios-agent-codegen.rules` | exec carve-out for the sandboxed agent codegen | not installed: the policy in force is `etc/fapolicyd/fapolicyd.rules` |
+| `usr/lib/fapolicyd/rules.d/90-mios-deny.rules` | deny-by-default block (evaluated last) | not installed: the policy in force is `etc/fapolicyd/fapolicyd.rules` |
 | `usr/lib/bootc/kargs.d/32-mios-ws7-uki.toml` | boot posture kargs | only `fapolicyd.permissive=1` active; enforce/lockdown/verity.require **commented** |
-| `automation/lib/ws7-uki-fapolicyd-build.sh` | gated build step (observe install + verity UKI build) | no-op unless SSOT flags true; **not** a numbered pipeline step, so `build.sh` never auto-runs it |
-| `usr/share/mios/mios.toml` (shared_edits) | SSOT flags `[security.fapolicyd_observe].enable`, `[uki].verity_uki_build` | both `false` |
+| `automation/lib/ws7-uki-fapolicyd-build.sh` | gated build step (verity UKI build) | no-op unless SSOT flags true; **not** a numbered pipeline step, so `build.sh` never auto-runs it |
+| `usr/share/mios/mios.toml` (shared_edits) | SSOT flags `[security.fapolicyd_observe].enable`, `[uki].verity_uki_build` | observe `true`, UKI `false` |
 
-### SSOT knobs (mios.toml, both default `false`)
+### SSOT knobs (mios.toml)
 
 Like everything operator-tunable in MiOS, these flow from the single
 `mios.toml` source of truth (three-layer override: `~/.config/mios/` <
@@ -72,7 +72,7 @@ Like everything operator-tunable in MiOS, these flow from the single
 
 ```toml
 [security.fapolicyd_observe]
-enable = false   # install the permissive/observe drop-in + codegen carve-out
+enable = true    # record what the allow-list would refuse; false blocks
 
 [uki]
 verity_uki_build = false   # build the verity-rooted UKI artifact (ukify)
@@ -111,10 +111,8 @@ so `bootc rollback` is a one-command recovery. (This is exactly why MiOS is
 shaped as an immutable bootc image: the prior deployment stays staged, so the
 worst case is one command back to a booting box.)
 
-1. **Enable observe.** Set `[security.fapolicyd_observe].enable = true` in
-   `/etc/mios/mios.toml`, run the gated build step (or wire it on per the
-   shared_edit below), rebuild + deploy. fapolicyd now LOGS would-be denials
-   and blocks nothing.
+1. **Observe.** This is the default (`[security.fapolicyd_observe].enable = true`):
+   fapolicyd LOGS would-be denials and blocks nothing.
 
 2. **Collect the would-deny log.** Run the box through a full week of real
    workloads (every service start, every agent turn, every coderun dry-run).
@@ -144,7 +142,7 @@ worst case is one command back to a booting box.)
 5. **Flip enforce — last, and only after 2–4 pass clean.** Uncomment the
    relevant kargs in `32-mios-ws7-uki.toml` (`fapolicyd.permissive=0`, and only
    if the signed UKI booted, `lockdown=confidentiality` / `rootflags=verity.require`),
-   set `etc/fapolicyd/fapolicyd.conf` `permissive = 0`, rebuild, deploy.
+   set `[security.fapolicyd_observe].enable = false`, rebuild, deploy.
    **Boot-test immediately.** If the box does not come up, `bootc rollback`
    from the bootloader to the prior (permissive) deployment.
 

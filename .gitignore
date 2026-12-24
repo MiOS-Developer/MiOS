@@ -121,6 +121,8 @@ $Recycle.Bin\**
 !/.devcontainer/booted/devcontainer.json
 
 !/.gitignore
+!/.githooks/
+!/.githooks/**
 !/usr/share/mios/keybindings/
 !/usr/share/mios/keybindings/**
 !/etc/tmux.conf
@@ -576,6 +578,16 @@ etc/sysctl.d/*
 !/usr/share/cockpit/branding/mios/**
 !/usr/share/wireplumber/
 !/usr/share/wireplumber/**
+!/usr/share/alsa/
+/usr/share/alsa/*
+!/usr/share/alsa/ucm2/
+/usr/share/alsa/ucm2/*
+!/usr/share/alsa/ucm2/USB-Audio/
+/usr/share/alsa/ucm2/USB-Audio/*
+!/usr/share/alsa/ucm2/USB-Audio/Sony/
+/usr/share/alsa/ucm2/USB-Audio/Sony/*
+!/usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5.conf
+!/usr/share/alsa/ucm2/USB-Audio/Sony/DualSense-PS5-HiFi.conf
 !/usr/share/wayland-sessions/
 !/usr/share/wayland-sessions/hyprland.desktop
 !/usr/share/wayland-sessions/mios-desktop-dgpu.desktop
@@ -1146,6 +1158,21 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/systemd/user/mios-inputd.service
 !/tests/test-mios-inputd.py
 !/tests/test-keybind-collisions.py
+# ADR-0033: the sign-in second factor (off by default, [security.sign_in])
+!/tests/test-sign-in-pam.py
+!/tests/fixtures/pam/pam-converse.c
+!/tests/fixtures/pam/pam_mios_test_key.c
+!/tests/fixtures/pam/pam_mios_test_unix.c
+!/usr/lib/mios/mios_sign_in.py
+!/usr/lib/mios/pam/pam_mios_approve.c
+!/usr/lib/mios/agent-pipe/mios_pipe/approvals.py
+!/usr/lib/pam.d/mios-second-factor
+!/usr/lib/systemd/system/mios-sign-in.socket
+!/usr/lib/systemd/system/mios-sign-in-helper.socket
+!/usr/lib/systemd/system/mios-sign-in-helper@.service
+!/usr/libexec/mios/mios-sign-in-helper
+!/usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+!/usr/share/mios/quickshell/ApprovalPrompt.qml
 !/src/mios-rs/mios-gate/src/keybinds.rs
 !/usr/share/mios/keybinds/
 !/usr/share/mios/keybinds/chord-vectors.json
@@ -1354,6 +1381,18 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py
 !/usr/share/doc/mios/fleet-runtime-repairs.md
 !/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py
+# Guacamole relay backpressure regressions and reference-only portal viewer patches.
+!/usr/lib/mios/agent-pipe/test_mios_guac_backpressure.py
+!/usr/lib/mios/agent-pipe/test_mios_guac_relay_loopback.py
+!/usr/lib/mios/agent-pipe/test_mios_guac_mobile_fill.py
+!/usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py
+!/tools/patches/portal/b550-installed-ios-frame-20261208.patch
+!/tools/patches/portal/b550-installed-mobile-fill-20261208.patch
+!/tools/patches/portal/x570-installed-ios-frame-20261208.patch
+!/tools/patches/portal/phone_mode.py
+!/tools/patches/portal/private_output_apply.py
+!/tools/patches/portal/test_phone_mode.py
+!/tools/patches/portal/test_private_output_apply.py
 
 !/usr/share/mios/node/
 !/usr/share/mios/node/Containerfile
@@ -1540,3 +1579,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/containers/systemd/mios.network
 /usr/share/containers/systemd/users/mios-ide.container
 /usr/share/containers/systemd/users/mios-sunshine.container
+
+# Read-only Open WebUI consolidation planner and SQLite inventory (counts only).
+!/tools/mios-owui-migration/
+!/tools/mios-owui-migration/*.py

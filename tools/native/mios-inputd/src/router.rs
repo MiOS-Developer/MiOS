@@ -362,6 +362,8 @@ pub struct Router {
     /// Guide + a toggle-chord button: the system-layer action waits for the release, so Guide+L3+R3 fires neither.
     guide_thumb: Option<u16>,
     guide_thumb_cancel: bool,
+    /// The held Guide drove a controller-touchpad gesture (guide_used): its release replays nothing to a captured app.
+    guide_gesture: bool,
     #[cfg(test)]
     pub(crate) mutant_room_forward: bool,
 }
@@ -421,6 +423,7 @@ impl Router {
             shell_cursor: None,
             guide_thumb: None,
             guide_thumb_cancel: false,
+            guide_gesture: false,
             #[cfg(test)]
             mutant_room_forward: false,
         }
@@ -1402,6 +1405,7 @@ impl Router {
             self.guide_single = None;
         }
         if e.kind == EV_KEY && e.code == guide && e.value == 1 && !self.pressed.contains(&guide) {
+            self.guide_gesture = false;
             self.guide_clean = self.pressed.is_empty().then_some((now, 0.0));
         } else if (e.kind == EV_KEY && e.code != guide && e.value != 0) || self.guide_motion(e) {
             self.guide_clean = None;
@@ -1659,7 +1663,7 @@ impl Router {
                             };
                             self.finish_guide_single(single, now, &mut o);
                         }
-                    } else {
+                    } else if !std::mem::take(&mut self.guide_gesture) {
                         self.finish_guide_single(GuideSingle::Raw(guide), now, &mut o);
                     }
                     return o;
@@ -2283,6 +2287,17 @@ impl Router {
         !self.shell_overlay
             && !self.legacy_console()
             && self.button(&self.global.controller.guide_button)
+    }
+    /// Guide is physically held on this pad.
+    pub fn guide_held(&self) -> bool {
+        self.button(&self.global.controller.guide_button)
+    }
+    /// The held Guide drove a gesture outside this router (the controller touchpad's Guide gestures, touchpad.rs): its
+    /// release is then neither a Guide tap nor the second tap of a double tap, and a captured app is not handed it.
+    pub fn guide_used(&mut self) {
+        self.guide_tap = None;
+        self.guide_clean = None;
+        self.guide_gesture = true;
     }
     /// The Guide system layer is live: Guide held, a compositor runs, and no captured app owns Guide (unless the SSOT
     /// sets captured_system_layer). Its actions come from [controller.system_layer], keyed by button or LS_*/RS_*.
@@ -5979,6 +5994,64 @@ mod guide_dock_contract {
                 "{context}: no delayed first menu"
             );
         }
+    }
+    #[test]
+    fn a_guide_press_used_for_a_touchpad_gesture_is_never_a_tap_or_half_a_double() {
+        // Kabu 2026-12-22: Guide held + the controller's touchpad drives the 3- and 4-finger gestures (touchpad.rs).
+        // That Guide press must not also open the dock, finish a double tap or reach a captured app.
+        for context in ["desktop-2d", "terminal", "desktop-3d", "app-capture"] {
+            let run = |used: bool| {
+                let mut r = router(context);
+                r.global.controller.captured_system_layer = false;
+                r.global.controller.guide_double_press_action = "mios:hyprland-3d-toggle".into();
+                let mut out = tap(&mut r, GUIDE, 100);
+                out.extend(key(&mut r, GUIDE, 1, 180));
+                assert!(r.guide_held(), "{context}");
+                if used {
+                    r.guide_used();
+                }
+                out.extend(key(&mut r, GUIDE, 0, 210));
+                assert!(!r.guide_held(), "{context}");
+                out.extend(wait(&mut r, 600));
+                out
+            };
+            let mut lone = router(context);
+            lone.global.controller.captured_system_layer = false;
+            lone.global.controller.guide_double_press_action = "mios:hyprland-3d-toggle".into();
+            let mut alone = tap(&mut lone, GUIDE, 100);
+            alone.extend(wait(&mut lone, 600));
+            let used = run(true);
+            assert_eq!(used.actions, alone.actions, "{context}: only the first tap's own action");
+            // A Guide press also gives a captured app the axes' rest frame; only Guide itself must not be replayed.
+            let guide_keys = |o: &Output| -> Vec<Event> {
+                o.app.iter().filter(|e| e.kind == EV_KEY && e.code == GUIDE).copied().collect()
+            };
+            assert_eq!(guide_keys(&used), guide_keys(&alone), "{context}: a captured app gets only the first tap");
+            // Control: the same two presses without the gesture are a double tap.
+            let double = run(false);
+            assert_eq!(double.actions, ["mios:hyprland-3d-toggle"], "{context}");
+        }
+        // A gesture on a lone Guide press: nothing at all, and the next press is a fresh tap again.
+        let mut desk = router("desktop-2d");
+        let mut out = key(&mut desk, GUIDE, 1, 100);
+        desk.guide_used();
+        out.extend(key(&mut desk, GUIDE, 0, 130));
+        out.extend(wait(&mut desk, 600));
+        assert!(out.actions.is_empty(), "{:?}", out.actions);
+        assert!(!out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "{:?}", out.app);
+        let mut next = tap(&mut desk, GUIDE, 2000);
+        next.extend(wait(&mut desk, 600));
+        assert_eq!(next.actions, ["quickshell:drawer-toggle"]);
+        let mut raw = router("app-capture");
+        raw.global.controller.captured_system_layer = false;
+        let mut out = key(&mut raw, GUIDE, 1, 100);
+        raw.guide_used();
+        out.extend(key(&mut raw, GUIDE, 0, 130));
+        out.extend(wait(&mut raw, 600));
+        assert!(!out.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "{:?}", out.app);
+        let mut next = tap(&mut raw, GUIDE, 2000);
+        next.extend(wait(&mut raw, 600));
+        assert!(next.app.iter().any(|e| e.kind == EV_KEY && e.code == GUIDE), "the next lone tap reaches the app again");
     }
     #[test]
     fn one_guide_tap_preserves_its_delayed_nav_action_and_raw_pulse() {

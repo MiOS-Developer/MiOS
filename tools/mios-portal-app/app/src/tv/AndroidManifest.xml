@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Optional TV browser only; stock launcher remains untouched; MiOS IME is opt-in. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" tools:node="remove" />
+    <application android:banner="@drawable/mios_portal_tv_banner">
+        <activity android:name=".HomeLauncherActivity" tools:node="remove" />
+        <activity-alias
+            android:name=".PortalBrowserLauncher"
+            android:exported="true"
+            android:icon="@drawable/mios_portal_browser_icon"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity"
+            tools:node="replace">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>
