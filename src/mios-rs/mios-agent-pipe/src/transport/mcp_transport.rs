@@ -153,6 +153,12 @@ impl McpClient {
         let session = match &self.target {
             Target::Http { url, headers, sse } => {
                 let headers = mcp_render_headers(app, headers);
+                let odd =
+                    |(name, value): &&(String, String)| !(name.is_ascii() && value.is_ascii());
+                if let Some((name, _)) = headers.iter().find(odd) {
+                    let why = format!("the header {name:?} holds text that is not ASCII");
+                    return Err(RpcError::fatal(why));
+                }
                 if *sse {
                     Session::sse(url, headers).await?
                 } else {
@@ -317,7 +323,15 @@ impl Message {
     }
 
     fn parse(text: &[u8]) -> Option<Message> {
-        serde_json::from_slice(text).ok().and_then(Message::read)
+        // Servers may send the numbers Python's JSON has. No field used here takes one, so null does for them.
+        const NUMBERS: [(&str, &str); 4] = [
+            ("NaN", "null"),
+            ("Infinity", "null"),
+            ("-Infinity", "null"),
+            ("-0", "0"),
+        ];
+        let text = py::reworded(std::str::from_utf8(text).ok()?, &NUMBERS);
+        serde_json::from_str(&text).ok().and_then(Message::read)
     }
 }
 
@@ -440,7 +454,7 @@ impl Peer {
 }
 
 enum Link {
-    Stdio(Child),
+    Stdio(Box<Child>),
     Http {
         http: Arc<Http>,
         /// Reads what the server sends of its own accord, on a connection with a session id.

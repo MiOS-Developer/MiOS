@@ -114,6 +114,25 @@ fn refusal(name: &str, error: &str, failures: &[&str]) -> Value {
     json!({"success": false, "skill": name, "error": error, "steps": [], "failures": failures})
 }
 
+/// The answer for a run that stops at a step nobody can run; one without a verb is refused for that.
+fn malformed(
+    name: &str,
+    mut results: Vec<Value>,
+    mut failures: Vec<String>,
+    idx: usize,
+    verb: &str,
+    why: &str,
+) -> Value {
+    failures.push(if verb.is_empty() {
+        format!("step {idx}: missing or invalid verb")
+    } else {
+        format!("step {idx} ({verb}): {why}")
+    });
+    results.push(json!({"step": idx, "verb": verb, "success": false, "error": "malformed_step"}));
+    json!({"success": false, "skill": name, "error": "malformed_step",
+        "steps": results, "failures": failures, "aborted": true})
+}
+
 /// `value[key][:n]` of a tool's result, "" when it is missing.
 fn clip(result: &Value, key: &str, n: usize) -> String {
     let text = result.get(key).map(py::str).unwrap_or_default();
@@ -131,7 +150,7 @@ async fn run<'a>(
         let why = "skills disabled via MIOS_SKILLS_ENABLE";
         return refusal(name, "skills_disabled", &[why]);
     }
-    if name.trim().is_empty() {
+    if py::strip(name).is_empty() {
         return refusal(name, "not_found", &[]);
     }
     let empty = Map::new();
@@ -158,7 +177,14 @@ async fn run<'a>(
     }
     let try_each = py::str(&body["mode"]).to_lowercase() == "try-each";
     let run = Invocation::open(app, &row["id"], params, session_id).await;
-    let steps = expand(steps, params);
+    let steps = match expand(steps, params) {
+        Ok(steps) => steps,
+        Err((idx, why)) => {
+            let verb = steps[idx]["verb"].as_str().map_or("", py::strip);
+            run.close(app, false).await;
+            return malformed(name, Vec::new(), Vec::new(), idx, verb, why);
+        }
+    };
     if steps.is_empty() {
         run.close(app, false).await;
         return refusal(name, "empty_body", &["no executable steps"]);
@@ -166,31 +192,17 @@ async fn run<'a>(
 
     let (mut results, mut failures): (Vec<Value>, Vec<String>) = Default::default();
     for (idx, step) in steps.iter().enumerate() {
-        let verb = step
-            .get("verb")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
+        let verb = step.get("verb").and_then(Value::as_str);
+        let verb = verb.map_or("", py::strip);
         let no_args = json!({});
         let args = match step.get("args") {
             None | Some(Value::Null) => &no_args,
             Some(args) => args,
         };
-        let malformed = if verb.is_empty() {
-            Some(format!("step {idx}: missing or invalid verb"))
-        } else if !args.is_object() {
-            Some(format!("step {idx} ({verb}): args must be a mapping"))
-        } else {
-            None
-        };
-        if let Some(why) = malformed {
-            failures.push(why);
-            results.push(
-                json!({"step": idx, "verb": verb, "success": false, "error": "malformed_step"}),
-            );
+        if verb.is_empty() || !args.is_object() {
             run.close(app, false).await;
-            return json!({"success": false, "skill": name, "error": "malformed_step",
-                "steps": results, "failures": failures, "aborted": true});
+            let why = "args must be a mapping";
+            return malformed(name, results, failures, idx, verb, why);
         }
         let rendered = if step.get("_expanded_from").is_some_and(py::truthy) {
             args.clone()
@@ -304,19 +316,39 @@ async fn run<'a>(
 }
 
 /// The steps to run: one with `expand_from` becomes one per item of that list parameter, its arguments already filled in.
-fn expand(steps: &[Value], params: &Map<String, Value>) -> Vec<Map<String, Value>> {
+/// A list or an object where a parameter's name belongs is refused with the step's place, before any step runs.
+fn expand(
+    steps: &[Value],
+    params: &Map<String, Value>,
+) -> Result<Vec<Map<String, Value>>, (usize, &'static str)> {
+    let nested = |value: &Value| value.is_array() || value.is_object();
     let mut out = Vec::new();
-    for step in steps.iter().filter_map(Value::as_object) {
+    for (idx, step) in steps.iter().enumerate() {
+        let Some(step) = step.as_object() else {
+            continue;
+        };
         let Some(from) = step.get("expand_from").filter(|from| py::truthy(from)) else {
             out.push(step.clone());
             continue;
         };
-        let bind = step.get("bind_as").filter(|name| py::truthy(name));
-        let bind = bind.map_or_else(|| "item".into(), py::str);
+        if nested(from) {
+            return Err((idx, "expand_from must name a parameter"));
+        }
         let items = from.as_str().and_then(|from| params.get(from)?.as_array());
-        for item in items.into_iter().flatten() {
+        let Some(items) = items.filter(|items| !items.is_empty()) else {
+            continue;
+        };
+        let bind = match step.get("bind_as").filter(|name| py::truthy(name)) {
+            Some(name) if nested(name) => return Err((idx, "bind_as must be a name")),
+            // `true` or a number is a name that no `$name` can spell.
+            Some(name) => name.as_str(),
+            None => Some("item"),
+        };
+        for item in items {
             let mut bound = params.clone();
-            bound.insert(bind.clone(), item.clone());
+            if let Some(bind) = bind {
+                bound.insert(bind.to_owned(), item.clone());
+            }
             let args = step.get("args").unwrap_or(&Value::Null);
             let mut step = step.clone();
             step.remove("expand_from");
@@ -326,7 +358,7 @@ fn expand(steps: &[Value], params: &Map<String, Value>) -> Vec<Map<String, Value
             out.push(step);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The arguments with every `$name` replaced by that parameter; an unknown or null one stays as written.
@@ -381,15 +413,19 @@ impl<'a> Invocation<'a> {
         params: &Map<String, Value>,
         session: Option<&'a str>,
     ) -> Self {
-        let params_text = py::dumps(&json!(params));
         let mut signed = json!({"started_at": "time::now()", "skill": skill, "params": params});
+        let link = session.filter(|session| !session.is_empty());
+        if let Some(session) = link {
+            signed["session"] = session.into();
+        }
+        let signed = pg::redacted(app, "skill_invocation", &signed);
+        let params_text = py::dumps(&signed["params"]);
         let mut sql = format!(
             "CREATE skill_invocation SET started_at = time::now(), skill = {}, params = {params_text}",
             py::str(skill)
         );
-        if let Some(session) = session.filter(|session| !session.is_empty()) {
+        if let Some(session) = link {
             sql += &format!(", session = {session}");
-            signed["session"] = session.into();
         }
         let passport = passport_sign(app, "skill_invocation", &signed).map(|p| py::dumps(&p));
         if let Some(passport) = &passport {
@@ -650,6 +686,10 @@ pub fn write_skill_md_fire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        identity::principal::{passport_verify, tests::keyed_app},
+        memory::pg::testing::Database,
+    };
     use axum::{extract::State, routing::post};
     use std::sync::Mutex;
 
@@ -702,11 +742,29 @@ mod tests {
             json!({"verb": "none", "expand_from": "n"}),
             json!("junk"),
         ];
-        let steps = json!(expand(&steps, params.as_object().unwrap()));
+        let params = params.as_object().unwrap();
+        let steps = json!(expand(&steps, params).unwrap());
         assert_eq!(steps.as_array().unwrap().len(), 2);
         assert_eq!(steps[0]["args"], json!({"t": "a it"}));
         assert_eq!(steps[1]["args"], json!({"t": "{'b': None} it"}));
         assert_eq!(steps[0].get("bind_as"), None);
+
+        let each = |from: Value, bind: Value| {
+            let args = json!({"t": "$True $item"});
+            let step = json!({"verb": "v", "args": args, "expand_from": from, "bind_as": bind});
+            expand(&[json!("junk"), step], params).map(|steps| steps.len())
+        };
+        assert_eq!(each(json!("l"), json!(null)), Ok(2));
+        for from in [json!(["l"]), json!({"l": 1})] {
+            let refused = Err((1, "expand_from must name a parameter"));
+            assert_eq!(each(from, json!(null)), refused);
+        }
+        let refused = Err((1, "bind_as must be a name"));
+        assert_eq!(each(json!("l"), json!(["x"])), refused);
+        assert_eq!(each(json!("none"), json!(["x"])), Ok(0));
+        let step = json!({"args": {"t": "$True $item"}, "expand_from": "l", "bind_as": true});
+        let unfilled = json!(expand(&[step], params).unwrap());
+        assert_eq!(unfilled[0]["args"], json!({"t": "$True $item"}));
     }
 
     #[test]
@@ -823,6 +881,9 @@ mod tests {
                 "bad-steps" => json!([skill(json!({"steps": "text"}))]),
                 "junk-steps" => json!([skill(json!({"steps": ["bad", 123]}))]),
                 "no-verb" => json!([skill(json!({"steps": [{"args": {}}]}))]),
+                "separator-verb" => json!([skill(json!({"steps": [{"verb": "\u{1f} "}]}))]),
+                "list-from" => json!([skill(json!({"steps": [
+                    {"verb": "noop", "expand_from": ["l"]}, {"verb": "second"}]}))]),
                 "bad-args" => json!([skill(json!({"steps": [{"verb": "noop", "args": "text"}]}))]),
                 _ => json!([]),
             }
@@ -835,6 +896,28 @@ mod tests {
         };
         seen.lock().unwrap().push(sql);
         axum::Json(json!([{"status": "OK"}, {"status": "OK", "result": result}]))
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_run_with_a_secret_is_signed_as_it_is_stored() {
+        let database = Database::with_schema("skill_run").await;
+        let (keys, _) = keyed_app();
+        let app = database.app(
+            "[security.redact]\ntables = ['skill_invocation']",
+            &[("MIOS_PASSPORT_KEY_DIR", keys.path().to_str().unwrap())],
+        );
+        let params = json!({"cmd": "psql password=x", "n": 1});
+        let skill = json!("skill:1");
+        Invocation::open(&app, &skill, params.as_object().unwrap(), Some("s1")).await;
+        let rows = database.rows("SELECT params, passport FROM skill_invocation");
+        let row = rows.await.remove(0);
+        assert_eq!(row["params"]["cmd"], "psql password=[REDACTED_SECRET]");
+        let stored = json!({"started_at": "time::now()", "skill": skill, "params": row["params"],
+                            "session": "s1"});
+        let signed = Some(("skill_invocation", &stored));
+        let checked = passport_verify(&app, &row["passport"], signed);
+        assert_eq!(checked, (true, "ok".into()));
     }
 
     #[tokio::test]
@@ -947,6 +1030,8 @@ mod tests {
             ("bad-steps", "malformed_body"),
             ("junk-steps", "empty_body"),
             ("no-verb", "malformed_step"),
+            ("separator-verb", "malformed_step"),
+            ("list-from", "malformed_step"),
             ("bad-args", "malformed_step"),
         ] {
             let got = run(&app, name, &none, None, &tool).await;

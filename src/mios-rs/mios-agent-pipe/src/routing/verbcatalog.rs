@@ -1061,6 +1061,28 @@ args = ["message"]
     }
 
     #[test]
+    fn every_shipped_protection_mark_reaches_the_catalog() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let mut table: toml::Table = text.parse().unwrap();
+        table.retain(|name, _| name == "verbs");
+        let (catalog, read) = toml_catalog(&App::for_test(&table.to_string(), &[]));
+        read.unwrap();
+        let declared = py::from_toml(&table["verbs"]);
+        for mark in POLICY_FIELDS {
+            let marked = |rows: &Row| -> Row {
+                rows.iter()
+                    .filter(|(_, row)| py::truthy(&row[mark]))
+                    .map(|(name, row)| (name.clone(), row[mark].clone()))
+                    .collect()
+            };
+            let wanted = marked(declared.as_object().unwrap());
+            assert!(wanted.len() > 5, "{mark}");
+            assert_eq!(marked(&catalog), wanted, "{mark}");
+        }
+    }
+
+    #[test]
     fn a_failed_database_is_not_asked_again() {
         let app = App::for_test("", &[]);
         let db = app.part::<CatalogDb>();

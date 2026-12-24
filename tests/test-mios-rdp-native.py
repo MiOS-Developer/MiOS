@@ -1,9 +1,6 @@
 #!/usr/bin/python3 -I
 # AI-hint: Tests for the native RDP server path (rdp-native-design.md 13): the display service of usr/libexec/mios/mios-rdp-rfb-bridge (--display-service JSON-lines protocol against a stateful fake Hyprland: attach creates the headless output with the [desktop.scaling] scale, layout follows DISP resizes/rotations, device_rule maps uinput devices to the remote output only, pace/refresh never touch HDMI-A-1, detach hands the cursor back and lingers/removes the output; negatives: bad device names, layout before attach, mirror refuses resizes), mios-rdp's backend selection (enabled xrdp|native truth table: [remote.rdp].server, missing native binary, crash-loop fallback marker, runtime override; legacy `enabled` unchanged) and native.json (priv TLS/auth, [::]:[ports].rdp, stats path, sub-tables), the SSOT == code defaults rule for [remote.rdp.native|redirect|naming] (mios-rdp-server --print-defaults), and opt-in live end-to-end checks with a private server on 127.0.0.1:18301 + FreeRDP in Xvfb + HEADLESS-MIOS-SCALETEST (MIOS_RDP_NATIVE_LIVE=1; harness in tests/fixtures/mios-rdp/; the camera lab helper camlab.sh refuses every runtime but a live nested one, with a planted-guard negative control): G1 AVC420 negotiated and acked / no-EGFX client gets bitmaps and no H.264, G6 colour bars dE2000, A1/A3/A4/A6 auth and TLS, D1 resize. MIOS_RDP_BRIDGE / MIOS_RDP / MIOS_RDP_SERVER_BIN point the suite at other copies.
 # AI-related: usr/libexec/mios/mios-rdp, usr/libexec/mios/mios-rdp-rfb-bridge, src/mios-rdp-server/, usr/share/mios/mios.toml [remote.rdp], tests/fixtures/mios-rdp/
-import asyncio
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -11,98 +8,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
 sys.dont_write_bytecode = True
 _ROOT = os.environ.get("MIOS_RDP_TEST_ROOT") or os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-_BRIDGE = os.environ.get("MIOS_RDP_BRIDGE") or os.path.join(_ROOT, "usr", "libexec", "mios", "mios-rdp-rfb-bridge")
 _RDP = os.environ.get("MIOS_RDP") or os.path.join(_ROOT, "usr", "libexec", "mios", "mios-rdp")
 _SERVER = os.environ.get("MIOS_RDP_SERVER_BIN") or os.path.join(_ROOT, "usr", "libexec", "mios", "rdp-native", "mios-rdp-server")
 _SSOT = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
 _FIX = os.path.join(_ROOT, "tests", "fixtures", "mios-rdp")
 
-
-def _load(path, name):
-    loader = importlib.machinery.SourceFileLoader(name, path)
-    spec = importlib.util.spec_from_loader(name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-B = _load(_BRIDGE, "mios_rdp_bridge_native_test")
-VOUT = "HEADLESS-MIOS-RDP"
-
-
-class FakeHypr:
-    """Stateful Hyprland stand-in: hl.monitor rules, headless create/remove, hl.device rules, cursor."""
-
-    RULE = re.compile(r'hl\.monitor\(\{output = "([^"]+)", mode = "(\d+)x(\d+)(?:@([\d.]+))?", '
-                      r'position = "(-?\d+)x(-?\d+)", scale = ([\d.]+), transform = (\d+)\}\)')
-    DEV = re.compile(r'hl\.device\(\{name = "([^"]+)", output = "([^"]+)"\}\)')
-
-    def __init__(self):
-        self.mons = [{"name": "HDMI-A-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
-                      "transform": 0, "refreshRate": 144.0, "disabled": False}]
-        self.rules = {}
-        self.devices = {}
-        self.evals = []
-        self.env = dict(os.environ)
-        self.cursor = (900, 500)
-        self.warps = []
-        self.socket2_path = "/nonexistent/.socket2.sock"
-
-    def resolve(self):
-        return True
-
-    def socket2(self):
-        return self.socket2_path
-
-    def monitors(self):
-        return [dict(m) for m in self.mons]
-
-    def monitor(self, name):
-        return next((dict(m) for m in self.mons if m["name"] == name), None)
-
-    def cursorpos(self):
-        return self.cursor
-
-    def warp_local(self, x, y, mon):
-        self.warps.append((x, y, mon))
-        self.cursor = (x, y)
-        return True
-
-    def _apply(self, name):
-        r = self.rules.get(name)
-        m = next((m for m in self.mons if m["name"] == name), None)
-        if r and m:
-            m.update(r)
-
-    def eval(self, lua):
-        self.evals.append(lua)
-        mm = self.RULE.fullmatch(lua)
-        if mm:
-            n = mm.group(1)
-            self.rules[n] = {"width": int(mm.group(2)), "height": int(mm.group(3)), "x": int(mm.group(5)),
-                             "y": int(mm.group(6)), "scale": float(mm.group(7)), "transform": int(mm.group(8)),
-                             "refreshRate": float(mm.group(4) or 60.0)}
-            self._apply(n)
-        dm = self.DEV.fullmatch(lua)
-        if dm:
-            self.devices[dm.group(1)] = dm.group(2)
-        return True
-
-    def ctl(self, *a):
-        if a[:3] == ("output", "create", "headless"):
-            self.mons.append({"name": a[3], "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
-                              "transform": 0, "refreshRate": 60.0, "disabled": False})
-            self._apply(a[3])
-            return "ok"
-        if a[:2] == ("output", "remove"):
-            self.mons = [m for m in self.mons if m["name"] != a[2]]
-            return "ok"
-        return ""
+sys.path.append(_FIX)
+from fakehypr import VOUT, Desktop, DisplayService, bridge_cmd, exe as _exe, need_bridge, until  # noqa: E402
 
 
 FAKE_POLICY = r"""
@@ -114,33 +32,31 @@ print(json.dumps({"version": 1, "scale": s, "source": "fallback-handheld"}))
 """
 
 
-def _exe(d, name, body):
-    p = os.path.join(d, name)
-    with open(p, "w") as f:
-        f.write(f"#!{sys.executable} -I\n" + body)
-    os.chmod(p, 0o755)
-    return p
-
-
 class _DS(unittest.TestCase):
+    """`--display-service` as mios-rdp-server runs it, against a stateful fake Hyprland."""
+
+    MODE = "virtual"
+
+    @classmethod
+    def setUpClass(cls):
+        need_bridge()
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="mios-rdp-ds-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.cfg = {"mode": "virtual", "virtual_output": VOUT, "virtual_attach": "below-center",
+        self.cfg = {"mode": self.MODE, "virtual_output": VOUT, "virtual_attach": "below-center",
                     "virtual_workspace": "remote", "virtual_initial_mode": "1280x720", "linger_seconds": 0,
                     "target_hz": 90, "min_hz": 30, "refresh_pacing": "adaptive", "output_scale": True,
                     "virtual_scale": "auto", "runtime_dir": self.tmp, "hints_dir": self.tmp,
                     "primary_output": "HDMI-A-1", "reapply_delay_seconds": 0.01,
                     "display_scale_cmd": _exe(self.tmp, "mios-gen", FAKE_POLICY)}
-        self.ds = B.DisplayService(dict(self.cfg))
-        self.hypr = FakeHypr()
-        self.ds.hypr = self.hypr
-        self.loop = asyncio.new_event_loop()
-        self.addCleanup(self.loop.close)
+        self.hypr = Desktop(self.tmp)
+        self.addCleanup(self.hypr.close)
+        self.ds = DisplayService(self.cfg, self.hypr.env)
+        self.addCleanup(self.ds.stop)
 
     def call(self, op, **kw):
-        kw["op"] = op
-        return self.loop.run_until_complete(self.ds.handle(kw))
+        return self.ds.call(op, **kw)
 
     def hdmi(self):
         return self.hypr.monitor("HDMI-A-1")
@@ -191,7 +107,7 @@ class TestDisplayService(_DS):
         self.assertEqual(hz[-1], 30)
         self.assertEqual(self.hypr.monitor(VOUT)["refreshRate"], 30.0)
         self.assertEqual(self.hdmi()["refreshRate"], 144.0)
-        self.ds.pacer.changed = float("-inf")
+        time.sleep(4.1)  # the pacer keeps two changes at least 4 s apart
         self.assertEqual(self.call("pace", fps=88.0)["hz"], 90)
 
     def test_refresh_is_clamped_to_min_and_target(self):
@@ -201,39 +117,45 @@ class TestDisplayService(_DS):
 
     def test_detach_hands_cursor_back_and_removes_output(self):
         self.call("attach", width=1100, height=2080)
-        self.hypr.cursor = (900, 1500)  # the remote client left it on the phone output
+        self.hypr.set(cursor=[900, 1500])  # the remote client left it on the phone output
         self.call("detach")
-        self.loop.run_until_complete(asyncio.sleep(0.2))
-        self.assertEqual(self.hypr.warps, [(900, 500, "HDMI-A-1")])
-        self.assertIsNone(self.hypr.monitor(VOUT))
+        until(lambda: self.hypr.monitor(VOUT) is None)
+        self.assertEqual(self.hypr.warps, [[900, 500, "HDMI-A-1"]])
 
     def test_negative_detach_without_remote_cursor_does_not_warp(self):
         self.call("attach", width=1100, height=2080)
         self.call("detach")  # cursor still on HDMI-A-1
-        self.loop.run_until_complete(asyncio.sleep(0.2))
+        until(lambda: self.hypr.monitor(VOUT) is None)  # the cursor comes first, so it was decided by now
         self.assertEqual(self.hypr.warps, [])
 
+    def test_unknown_op(self):
+        self.assertFalse(self.call("format_disk")["ok"])
+
+
+class TestDisplayServiceMirror(_DS):
+    MODE = "mirror"
+
     def test_mirror_refuses_resize(self):
-        self.ds.mode = "mirror"
         r = self.call("attach", width=800, height=600)
         self.assertEqual((r["output"], r["width"], r["height"]), ("HDMI-A-1", 1920, 1080))
         r = self.call("layout", width=640, height=480)
         self.assertEqual((r["width"], r["height"]), (1920, 1080))
         self.assertFalse(any("hl.monitor" in e for e in self.hypr.evals))
 
-    def test_unknown_op(self):
-        self.assertFalse(self.call("format_disk")["ok"])
-
 
 class TestDisplayServiceProcess(unittest.TestCase):
     """The real `--display-service` process: hello over stdin/stdout, quit on EOF (no Hyprland needed)."""
+
+    @classmethod
+    def setUpClass(cls):
+        need_bridge()
 
     def test_hello_and_eof(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "c.json")
             with open(cfg, "w") as f:
                 json.dump({"mode": "virtual", "virtual_output": VOUT, "runtime_dir": d}, f)
-            p = subprocess.run([sys.executable, "-I", _BRIDGE, "--display-service", "--config", cfg],
+            p = subprocess.run([*bridge_cmd(), "--display-service", "--config", cfg],
                                input='{"id": 7, "op": "hello"}\n', capture_output=True, text=True, timeout=20)
             line = json.loads(p.stdout.splitlines()[0])
             self.assertEqual((line["id"], line["ok"], line["output"]), (7, True, VOUT))
@@ -662,7 +584,6 @@ class TestSsotDefaults(unittest.TestCase):
         self.assertTrue(len(pkgs) >= 5, pkgs)
 
     def test_restart_mode_direct_waits_for_burst_limit(self):
-        import time
         unit = "mios-test-rdp-rmd-burst.service"
         subprocess.run(["systemctl", "--user", "stop", unit], stderr=subprocess.DEVNULL)
         subprocess.run(["systemctl", "--user", "reset-failed", unit], stderr=subprocess.DEVNULL)

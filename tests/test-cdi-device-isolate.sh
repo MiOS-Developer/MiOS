@@ -5,7 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-CDI_GEN="$REPO_ROOT/usr/libexec/mios/mios-cdi-gen"
+MIOSD="$REPO_ROOT/tools/lib/miosd.sh"
 
 VERBOSE=0
 DRY_RUN=0
@@ -87,10 +87,15 @@ echo "=== MiOS Rootless Container GPU Device Isolation & cgroup v2 eBPF Test Sui
 # Test 1: Binary and Dependencies Pre-flight Verification
 # -----------------------------------------------------------------------------
 echo "--- Test 1: Pre-flight Verification of CDI Tooling ---"
-if [[ -f "$CDI_GEN" && -x "$CDI_GEN" ]]; then
-    _pass "CDI generator executable found: $CDI_GEN"
+cdi_exit=0
+cdi_error=$("$MIOSD" mios-cdi-gen --help 2>&1 >/dev/null) || cdi_exit=$?
+if [[ "$cdi_exit" -eq 0 ]]; then
+    _pass "CDI generator runs: mios-cdi-gen"
+elif [[ "$cdi_exit" -eq 127 ]]; then
+    echo "  [SKIP] $cdi_error" >&2
+    exit 77
 else
-    _fail "CDI generator missing or not executable: $CDI_GEN"
+    _fail "CDI generator failed (exit $cdi_exit): $cdi_error"
 fi
 
 if command -v python3 >/dev/null 2>&1; then
@@ -119,7 +124,6 @@ from typing import Dict, List, Tuple
 verbose = os.environ.get("VERBOSE", "0") == "1"
 dry_run = os.environ.get("DRY_RUN", "0") == "1"
 repo_root = os.environ.get("REPO_ROOT", "/workspaces/MiOS")
-cdi_gen_path = os.path.join(repo_root, "usr", "libexec", "mios", "mios-cdi-gen")
 
 def log(msg: str):
     if verbose:
@@ -137,18 +141,11 @@ with fixture_module.Hardware() as hardware:
     hardware.nvidia(address="0000:02:00.0", minor=1)
     hardware.dri(index=128)
     hardware.dri(index=129)
-    cdi_gen = hardware.module
-    mock_cdi_out = str(hardware.output)
-    os.makedirs(mock_cdi_out)
     log("Executing hardware-backed discovery against the private kernel fixture...")
-    nv_devices = cdi_gen.find_nvidia_devices()
-    nv_spec = cdi_gen.build_nvidia_cdi_spec(nv_devices)
-    amd_devices = cdi_gen.find_dri_devices("0x1002")
-    amd_spec = cdi_gen.build_amd_cdi_spec(amd_devices)
-    with open(os.path.join(mock_cdi_out, "nvidia.yaml"), "w") as output:
-        json.dump(nv_spec, output, indent=2)
-    with open(os.path.join(mock_cdi_out, "amd.json"), "w") as output:
-        json.dump(amd_spec, output, indent=2)
+    status, result = hardware.cli("--vendor", "all")
+    assert status == 0 and result["generated"] == ["nvidia", "amd"], result
+    nv_spec = json.loads((hardware.output / "nvidia.yaml").read_text())
+    amd_spec = json.loads((hardware.output / "amd.json").read_text())
 
     # -------------------------------------------------------------------------
     # Subtest 2.2: Assert CDI JSON Explicit Device Isolation & Absence of Leakage

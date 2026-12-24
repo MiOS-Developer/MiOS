@@ -238,19 +238,37 @@ mod tests {
 
     const THEME: &str = r##"{"bg":"#282262","fg":"#E7DFD3","accent":"#1A407F","cursor":"#F35C15","success":"#3E7765","warning":"#F35C15","error":"#DC271B","muted":"#948E8E","subtle":"#b7c9d7"}"##;
 
-    fn attempt(theme: &str) -> (tempfile::TempDir, Outcome<()>) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("theme.json");
-        fs::write(&path, theme).unwrap();
-        let done = generate(&path, &dir.path().join("icons"), &mut Vec::new());
-        (dir, done)
-    }
-
     #[test]
-    fn files_and_links_are_the_ones_python_wrote() {
-        let (dir, done) = attempt(THEME);
-        done.unwrap();
-        let base = dir.path().join("icons");
+    fn generate_writes_the_icon_theme_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let theme = dir.path().join("theme.json");
+        let base = dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        let attempt = |palette: &str, base: &Path| {
+            fs::write(&theme, palette).unwrap();
+            let mut log = Vec::new();
+            generate(&theme, base, &mut log).map(|()| log)
+        };
+        for (palette, base, want) in [
+            ("[1]", base.as_path(), "is not a JSON object"),
+            ("{bad", &base, "cannot load resolved palette"),
+            (
+                &THEME.replace("#DC271B", "#DC27é1"),
+                &base,
+                "icon colors: error",
+            ),
+            (
+                &THEME.replace("\"#E7DFD3\"", "3").replace("#b7c9d7", "red"),
+                &base,
+                "icon colors: fg, subtle",
+            ),
+            (THEME, Path::new(""), "MIOS_ICON_DIR is empty"),
+        ] {
+            let error = attempt(palette, base).unwrap_err().to_string();
+            assert!(error.contains(want), "{want}: {error}");
+            assert!(!base.exists(), "{want}");
+        }
+
+        let log = attempt(THEME, &base).unwrap();
         let mut all = Sha256::new();
         all.update(fs::read(base.join("index.theme")).unwrap());
         for (category, name, _) in ICONS {
@@ -260,55 +278,18 @@ mod tests {
             format!("{:x}", all.finalize()),
             "7a831560c2c9089354c0ba3e7e83be4c8e126ecd3d3f7270192d857f59c3f1b4"
         );
-        let link = |name: &str| fs::read_link(base.join("apps/scalable").join(name)).unwrap();
-        assert_eq!(
-            link("utilities-terminal.svg"),
-            Path::new("mios-monitor.svg")
-        );
-        assert_eq!(link("drive-harddisk.svg"), Path::new("crystaldiskinfo.svg"));
-    }
-
-    #[test]
-    fn a_bad_palette_is_refused_before_anything_is_written() {
-        for (theme, want) in [
-            ("[1]", "is not a JSON object"),
-            ("{bad", "cannot load resolved palette"),
-            (&THEME.replace("#DC271B", "#DC27é1"), "icon colors: error"),
-            (
-                &THEME.replace("\"#E7DFD3\"", "3").replace("#b7c9d7", "red"),
-                "icon colors: fg, subtle",
-            ),
+        for (alias, target) in [
+            ("utilities-terminal.svg", "mios-monitor.svg"),
+            ("drive-harddisk.svg", "crystaldiskinfo.svg"),
         ] {
-            let (dir, done) = attempt(theme);
-            let error = done.unwrap_err().to_string();
-            assert!(error.contains(want), "{error}");
-            assert!(!dir.path().join("icons").exists());
+            let link = fs::read_link(base.join("apps/scalable").join(alias)).unwrap();
+            assert_eq!(link, Path::new(target), "{alias}");
         }
-    }
-
-    #[test]
-    fn an_empty_icon_directory_is_refused() {
-        let (dir, _) = attempt(THEME);
-        let theme = dir.path().join("theme.json");
-        assert!(generate(&theme, Path::new(""), &mut Vec::new()).is_err());
-    }
-
-    #[test]
-    fn printed_paths_keep_their_bytes() {
-        let (dir, _) = attempt(THEME);
-        let base = dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
-        let mut log = Vec::new();
-        generate(&dir.path().join("theme.json"), &base, &mut log).unwrap();
+        // Printed paths keep their bytes.
         let lines: Vec<_> = log.split(|byte| *byte == b'\n').collect();
         assert_eq!(lines.len(), ICONS.len() + 3);
         assert!(lines[0].ends_with(b"/bad\xff/apps/scalable/mios-monitor.svg"));
-        assert!(lines[ICONS.len()].ends_with(
-            b" 13 SVG icons in "
-                .iter()
-                .chain(base.as_os_str().as_bytes())
-                .copied()
-                .collect::<Vec<_>>()
-                .as_slice()
-        ));
+        let last = [b" 13 SVG icons in ", base.as_os_str().as_bytes()].concat();
+        assert!(lines[ICONS.len()].ends_with(&last));
     }
 }

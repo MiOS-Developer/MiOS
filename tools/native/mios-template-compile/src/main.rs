@@ -368,7 +368,7 @@ pub fn execute(cli: &Cli) -> (i32, Option<String>, Option<String>) {
     }
 }
 
-fn main() {
+pub fn main() {
     let cli = Cli::parse();
     let (code, stdout, stderr) = execute(&cli);
     if let Some(out) = stdout {

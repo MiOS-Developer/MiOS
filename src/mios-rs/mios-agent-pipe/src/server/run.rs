@@ -1,14 +1,16 @@
 // AI-hint: Starts, serves and stops agent-pipe: start-up checks, every route behind its gates, the background tasks, systemd's sockets, websocket keep-alive and the bounded drain on stop.
 // AI-related: usr/lib/mios/agent-pipe/server.py, usr/lib/systemd/system/mios-agent-pipe.service, usr/lib/systemd/system/mios-agent-pipe.socket, usr/lib/systemd/system/mios-portal-person@.service, src/mios-rs/mios-agent-pipe/src/auth.rs
+mod head;
 mod sockets;
 mod wire;
 
 use crate::{
     access::{authn, hitlflow, policy},
+    account_identity, agent_apps_launch,
     app::App,
     auth::{self, Scope},
     context::{promptver::PromptRegistry, tokenize::Tokenizer},
-    ctx, devices, dispatch, dock_pins,
+    ctx, devices, dispatch, dock_catalog, dock_pins,
     federation::{a2a, a2a_client, http_caps},
     host_guard,
     kernel::{
@@ -27,7 +29,6 @@ use crate::{
         portal::{self, Portal, PortalServices},
         portal_app, portal_glass, portal_home,
         portal_person::{self, PeerGuard},
-        portal_proxy::{quote, unquote},
         refine,
         routing::RoutingDomains,
         swarm, toolsearch,
@@ -45,14 +46,14 @@ use crate::{
 use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version},
     middleware::{from_fn, from_fn_with_state, Next},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::FutureExt;
+use head::{is_plainly_framed, refuse_handshake, respelled, Heads};
 use regex::Regex;
 use serde_json::json;
 use sockets::{is_unix, listen, systemd_sockets, Listener};
@@ -80,6 +81,8 @@ use wire::{Io, Stream, Wire};
 const HEAD_BYTES: usize = 64 * 1024;
 /// More headers than any client sends. The parser reserves room for all of them.
 const HEADERS: usize = 1024;
+/// The stack of each thread, as large as the main one's usual limit. Only what is used takes memory.
+const THREAD_STACK: usize = 8 << 20;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -112,6 +115,8 @@ fn process() -> Result<i32, String> {
     prepare(&app)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Parsers descend once per nested bracket; an overflow here would end the whole server.
+        .thread_stack_size(THREAD_STACK)
         .build()
         .map_err(|e| format!("cannot start: {e}"))?;
     let served = runtime.block_on(run(&app, inherited.listeners, person));
@@ -139,6 +144,7 @@ fn prepare(app: &Arc<App>) -> Result<(), String> {
     app.part::<AgentCatalog>();
     app.part::<AllowlistHosts>();
     app.part::<PortalServices>();
+    app.part::<portal_status::Script>();
     Ok(())
 }
 
@@ -329,7 +335,7 @@ fn log_offline_posture(app: &Arc<App>) {
 type Routes = fn() -> Router<Arc<App>>;
 
 /// Every router of the server, by the module that owns it. `portal` brings `portal_config` along.
-const ROUTERS: [(&str, Routes); 23] = [
+const ROUTERS: [(&str, Routes); 26] = [
     ("documentation", documentation),
     ("ops", ops::router),
     ("dispatch", dispatch::router),
@@ -350,6 +356,9 @@ const ROUTERS: [(&str, Routes); 23] = [
     ("auth", auth::router),
     ("devices", devices::router),
     ("dock_pins", dock_pins::router),
+    ("account_identity", account_identity::router),
+    ("dock_catalog", dock_catalog::router),
+    ("agent_apps_launch", agent_apps_launch::router),
     ("chat", chat::router),
     ("clusterhealth", clusterhealth::router),
     ("audio", audio::router),
@@ -443,21 +452,6 @@ pub(crate) fn is_websocket(headers: &HeaderMap) -> bool {
         && last(header::CONNECTION)
             .split(',')
             .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-}
-
-/// A websocket passes no HTTP gate, so what only looks like one must not reach a handler that answers plain requests.
-fn is_handshake<B>(request: &hyper::Request<B>) -> bool {
-    let only = |name: &str| {
-        let mut values = request.headers().get_all(name).iter();
-        values.next().filter(|_| values.next().is_none())
-    };
-    request.method() == Method::GET
-        && request.version() == Version::HTTP_11
-        && only("upgrade").is_some()
-        && only("sec-websocket-version").is_some_and(|version| version == "13")
-        && only("sec-websocket-key")
-            .and_then(|key| STANDARD.decode(key).ok())
-            .is_some_and(|key| key.len() == 16)
 }
 
 /// `/portal/proxy/PORT/PATH`, the one path that is an HTTP route of every method and a websocket.
@@ -596,7 +590,8 @@ async fn not_found(known: Router, request: Request) -> Response {
         .filter(|query| !query.is_empty())
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let location = format!("{}{other}{query}", ops::base_url(&parts));
+    let place = format!("{}{other}{query}", ops::base_url(&parts));
+    let location = crate::auth::quote(&place, ":/%#?=@[]!$&'()*+,;");
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -733,6 +728,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     let io = Io {
         wire: wire.clone(),
         cut: is_cut,
+        heads: Heads::default(),
         _open: open,
     };
     // `Io` has the only receiver but this one, which ends with this task: right after `Io` itself.
@@ -765,30 +761,15 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     if !wire.is_websocket() {
         return;
     }
-    let code = tokio::select! {
+    let (code, reason) = tokio::select! {
         _ = &mut gone => return,
-        _ = is_cut.wait_for(|cut| *cut) => 1008u16,
-        _ = halted.wait_for(|stop| *stop) => 1012,
-        () = wire.silent(serving.options.ping) => 1011,
+        _ = is_cut.wait_for(|cut| *cut) => (1008u16, ""),
+        _ = halted.wait_for(|stop| *stop) => (1012, ""),
+        () = wire.silent(serving.options.ping) => (1011, "keepalive ping timeout"),
     };
-    wire.close(code).await;
+    wire.close(code, reason).await;
     // The handler sees its connection end and finishes.
     let _ = gone.await;
-}
-
-/// The address with its path as routes and gates read it: percent-encoding undone once, so that "%2F" separates and a
-/// byte that is no UTF-8 becomes U+FFFD. A whole URL, which only a proxy is asked for, is a path that nothing serves.
-/// None when nothing changes.
-fn plain_path(uri: &Uri) -> Option<Uri> {
-    if uri.authority().is_some() {
-        return format!("/{uri}").parse().ok();
-    }
-    let path = quote(&unquote(uri.path()), "/:@!$&'()*+,;=");
-    if !uri.path().contains('%') || path == uri.path() {
-        return None;
-    }
-    let query = uri.query().map(|query| format!("?{query}"));
-    format!("{path}{}", query.unwrap_or_default()).parse().ok()
 }
 
 async fn answer(
@@ -802,26 +783,23 @@ async fn answer(
         (StatusCode::BAD_REQUEST, close, why).into_response()
     };
     let mut hosts = request.headers().get_all(header::HOST).iter();
-    let target = request.uri().path_and_query();
     if hosts.next().is_none() && request.version() == Version::HTTP_11
         || hosts.next().is_some()
-        || target.is_some_and(|target| !target.as_str().is_ascii())
+        || !is_plainly_framed(request.headers())
     {
         return refused("Invalid HTTP request received.");
     }
+    let (path, query) = (request.uri().path(), request.uri().query());
+    if !path.is_ascii() || !query.unwrap_or_default().is_ascii() {
+        return refused("Invalid HTTP request received.");
+    }
     let websocket = is_websocket(request.headers());
-    if websocket && !is_handshake(&request) {
-        let mut response = refused("Failed to open a WebSocket connection.");
-        let headers = request.headers();
-        if headers.get_all(header::UPGRADE).iter().nth(1).is_some() {
-            *response.status_mut() = StatusCode::UPGRADE_REQUIRED;
-            let websocket = HeaderValue::from_static("websocket");
-            response.headers_mut().insert(header::UPGRADE, websocket);
-        }
-        return response;
+    if let Some(refusal) = websocket.then(|| refuse_handshake(&request)).flatten() {
+        return refusal;
     }
     let mut request = request.map(Body::new);
-    if let Some(uri) = plain_path(request.uri()) {
+    // Before any gate, so that none sees another path than the routes do.
+    if let Some(uri) = respelled(request.uri()) {
         scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri));
     }
     if websocket {
@@ -873,6 +851,7 @@ async fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::Uri;
     use axum::{
         extract::{ws, WebSocketUpgrade},
         routing::{any, post, put},
@@ -1002,6 +981,22 @@ mod tests {
                 "",
             ),
             (
+                "GET",
+                "/health/?q=a|%20^",
+                307,
+                "location",
+                "https://localhost/health?q=a%7C%20%5E",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?",
+                307,
+                "location",
+                "https://localhost/health",
+                "",
+            ),
+            (
                 "POST",
                 "/v1/dispatch/?",
                 307,
@@ -1081,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gates_and_routes_see_a_plain_path() {
+    fn the_gates_and_routes_see_a_respelled() {
         for (sent, seen) in [
             ("/%6cogin?a=%6c", "/login?a=%6c"),
             ("/v1/%61gents%2F", "/v1/agents/"),
@@ -1095,10 +1090,10 @@ mod tests {
             ),
         ] {
             let uri: Uri = sent.parse().unwrap();
-            assert_eq!(plain_path(&uri).unwrap(), seen, "{sent}");
+            assert_eq!(respelled(&uri).unwrap(), seen, "{sent}");
         }
         for kept in ["/login?a=%6c", "*", "/"] {
-            assert_eq!(plain_path(&kept.parse().unwrap()), None, "{kept}");
+            assert_eq!(respelled(&kept.parse().unwrap()), None, "{kept}");
         }
     }
 
@@ -1230,7 +1225,7 @@ mod tests {
             .into_iter()
             .map(|(m, p)| (m, unnamed(&p)))
             .collect();
-        assert_eq!(python.len(), 142);
+        assert_eq!(python.len(), 145);
         let mut served: BTreeMap<(String, String), &str> = BTreeMap::new();
         let (routers, whole) = ported_routers();
         for (name, router) in routers {
@@ -1470,7 +1465,7 @@ mod tests {
         ] {
             let get = || {
                 let mut request = request("GET", path);
-                if let Some(plain) = plain_path(request.uri()) {
+                if let Some(plain) = respelled(request.uri()) {
                     *request.uri_mut() = plain;
                 }
                 request
@@ -1519,7 +1514,12 @@ mod tests {
         let router = Router::new()
             .route(
                 "/at/{*path}",
-                get(|uri: Uri| async move { uri.to_string() }),
+                get(|request: Request| async move {
+                    let sent = request.extensions().get::<Scope>();
+                    let sent = sent.and_then(|scope| scope.sent_uri.as_ref());
+                    let sent = sent.map(|uri| format!(" sent {uri}"));
+                    format!("{}{}", request.uri(), sent.unwrap_or_default())
+                }),
             )
             .route("/who", get(who))
             .route("/size", post(size))
@@ -1544,7 +1544,10 @@ mod tests {
 
         let tcp = || TcpStream::connect(running.address);
         for (path, seen) in [
-            ("/at%2Fa%20%e9/%252e?%2F", "/at/a%20%EF%BF%BD/%252e?%2F"),
+            (
+                "/at%2Fa%20%e9/%252e?%2F",
+                "/at/a%20%EF%BF%BD/%252e?%2F sent /at%2Fa%20%e9/%252e?%2F",
+            ),
             ("/at/a`b?q=\"c\"<%0a", "/at/a%60b?q=%22c%22%3C%0a"),
             ("/at/\u{e9}", "Invalid HTTP request received."),
         ] {
@@ -1586,8 +1589,28 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
         // A refusal of the request line reaches no handler; a whole address names no route.
-        for (target, status) in [("/who?a=\u{e9}", 400), ("http://x/who", 404)] {
+        for (target, status) in [
+            ("/who?a=\u{e9}", 400),
+            ("http://x/who", 404),
+            ("/who?a={\"b\":\"<c>\"}", 200),
+            ("/%77ho", 200),
+            ("/who#", 404),
+        ] {
             let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{answer}"
+            );
+        }
+        for (before, headers, status) in [
+            ("\r\n", "", 400),
+            ("", "Transfer-Encoding: gzip, chunked\r\n", 400),
+            ("", "Transfer-Encoding: Chunked\r\n", 200),
+        ] {
+            let text = format!(
+                "{before}GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n0\r\n\r\n"
+            );
+            let answer = exchange(tcp().await.unwrap(), &text).await;
             assert!(
                 answer.starts_with(&format!("HTTP/1.1 {status} ")),
                 "{answer}"
@@ -1675,13 +1698,14 @@ mod tests {
         stream.read_exact(&mut answer).await.unwrap();
         assert_eq!(&answer, b"HTTP/1.1 101");
         drop(stream);
-        // One that is refused is told so, and its connection ends.
+        // A whole one to a path without a websocket: refused as the Python's websocket library does.
+        let text = format!("GET /health HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
         let stream = TcpStream::connect(running.address).await.unwrap();
-        let text = format!("GET /v1/models HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
         let answer = exchange(stream, &text).await;
-        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
-        assert!(answer.contains("connection: close\r\n"), "{answer}");
-        assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        for header in ["connection: close", "content-type: text/plain"] {
+            assert!(answer.lines().any(|line| line == header), "{answer}");
+        }
         running.stop().await;
     }
 
@@ -1862,7 +1886,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(bytes.ends_with(&[0x88, 2, 0x03, 0xf3]), "{bytes:?}");
+        let end = b"\x88\x18\x03\xf3keepalive ping timeout";
+        assert!(bytes.ends_with(end), "{bytes:?}");
         assert!(began.elapsed() >= 4 * every);
         running.stop().await;
     }

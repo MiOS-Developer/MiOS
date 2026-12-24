@@ -1,5 +1,6 @@
 // AI-hint: One accepted connection's socket: lets the server put its own ping and close frames between those of a websocket handler, and end the connection from outside.
 // AI-related: src/mios-rs/mios-agent-pipe/src/server/run.rs, src/mios-rs/mios-agent-pipe/src/auth.rs
+use super::head::Heads;
 use futures_util::FutureExt;
 use std::{
     convert::Infallible,
@@ -55,10 +56,6 @@ struct State {
     /// A control frame of the server's own that must go out before anything else.
     control: Vec<u8>,
     heard: Instant,
-    /// Reading is still in the connection's first request line.
-    first_line: bool,
-    /// What `quoted` made longer than the reader had room for.
-    unread: Vec<u8>,
 }
 
 /// The accepted socket, shared by the HTTP side that reads and writes it and the task that keeps a websocket alive.
@@ -76,8 +73,6 @@ impl Wire {
                 header: Vec::new(),
                 control: Vec::new(),
                 heard: Instant::now(),
-                first_line: true,
-                unread: Vec::new(),
             }),
         }
     }
@@ -139,10 +134,13 @@ impl Wire {
         }
     }
 
-    pub(super) async fn close(&self, code: u16) {
-        let [high, low] = code.to_be_bytes();
+    /// `reason` is at most 123 bytes long.
+    pub(super) async fn close(&self, code: u16, reason: &str) {
+        let mut frame = vec![0x88, 2 + reason.len() as u8];
+        frame.extend(code.to_be_bytes());
+        frame.extend(reason.as_bytes());
         // A browser that takes nothing more cannot be told why.
-        let _ = timeout(Duration::from_secs(1), self.control(&[0x88, 2, high, low])).await;
+        let _ = timeout(Duration::from_secs(1), self.control(&frame)).await;
         self.shut(Shutdown::Both);
     }
 
@@ -177,27 +175,6 @@ impl Wire {
 }
 
 impl State {
-    /// The Python parser took these four characters bare in an address, as some command lines send them; hyper takes
-    /// them only percent-encoded. Only the first line of a connection is certain to be an address and not a body, whose
-    /// length must not change, so a later request must encode them itself.
-    fn quoted(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let end = bytes.iter().position(|b| *b == b'\n');
-        let (line, rest) = bytes.split_at(end.unwrap_or(bytes.len()));
-        self.first_line = end.is_none();
-        let bare = |b: &u8| matches!(b, b'"' | b'<' | b'>' | b'`');
-        line.iter().any(bare).then(|| {
-            let mut out = Vec::with_capacity(bytes.len() + 64);
-            for b in line {
-                match bare(b) {
-                    true => out.extend(format!("%{b:02X}").bytes()),
-                    false => out.push(*b),
-                }
-            }
-            out.extend(rest);
-            out
-        })
-    }
-
     /// Follows the frames the handler sends, to know where another may go in between.
     fn track(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
@@ -252,6 +229,7 @@ fn payload_length(header: &[u8]) -> Option<u64> {
 pub(super) struct Io {
     pub(super) wire: Arc<Wire>,
     pub(super) cut: watch::Receiver<bool>,
+    pub(super) heads: Heads,
     /// Tells the connection's task that nobody holds this any more.
     pub(super) _open: oneshot::Sender<Infallible>,
 }
@@ -262,37 +240,35 @@ impl AsyncRead for Io {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let mut piece = [0; 4096];
         loop {
-            if *self.cut.borrow() {
+            if *this.cut.borrow() {
                 return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
             }
-            {
-                let unread = &mut self.wire.state().unread;
-                if !unread.is_empty() {
-                    let fits = unread.len().min(buf.remaining());
-                    buf.put_slice(&unread[..fits]);
-                    unread.drain(..fits);
-                    return Poll::Ready(Ok(()));
-                }
+            if this.heads.give(buf) {
+                return Poll::Ready(Ok(()));
             }
-            ready!(either!(&self.wire.stream, s => s.poll_read_ready(cx)))?;
-            let space = buf.initialize_unfilled();
-            match either!(&self.wire.stream, s => s.try_read(space)) {
+            ready!(either!(&this.wire.stream, s => s.poll_read_ready(cx)))?;
+            let through = this.heads.through().min(buf.remaining());
+            let room = match through {
+                0 => &mut piece[..],
+                _ => buf.initialize_unfilled_to(through),
+            };
+            match either!(&this.wire.stream, s => s.try_read(room)) {
                 Ok(n) => {
-                    let mut state = self.wire.state();
-                    state.heard = Instant::now();
-                    let changed = if state.first_line {
-                        state.quoted(&space[..n])
-                    } else {
-                        None
-                    };
-                    match changed {
-                        Some(mut text) if n > 0 => {
-                            state.unread = text.split_off(text.len().min(space.len()));
-                            buf.put_slice(&text);
-                        }
-                        _ => buf.advance(n),
+                    this.wire.state().heard = Instant::now();
+                    if through > 0 {
+                        buf.advance(n);
+                        this.heads.passed(n);
+                        return Poll::Ready(Ok(()));
                     }
+                    if n > 0 {
+                        this.heads.take(&piece[..n]);
+                        continue;
+                    }
+                    this.heads.end();
+                    this.heads.give(buf);
                     return Poll::Ready(Ok(()));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -362,8 +338,6 @@ mod tests {
                 header: Vec::new(),
                 control: Vec::new(),
                 heard: Instant::now(),
-                first_line: false,
-                unread: Vec::new(),
             };
             let mut wire = wire;
             let mut at = 0;
@@ -383,24 +357,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bare_quotes_pass_in_the_first_line_only() {
+    async fn bare_quotes_pass_in_an_address_only() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (mut client, server) = UnixStream::pair().unwrap();
         let (_cut, cut) = watch::channel(false);
         let mut io = Io {
             wire: Arc::new(Wire::new(Stream::Unix(server))),
             cut,
+            heads: Heads::default(),
             _open: oneshot::channel().0,
         };
         client.write_all(b"GET /a?b=\"<").await.unwrap();
-        // A small buffer: what no longer fits comes with the next read.
-        let mut got = vec![0; 11];
-        io.read_exact(&mut got).await.unwrap();
         client
             .write_all(b"c> HTTP/1.1\r\nx: \"\r\n\r\nGET /\"")
             .await
             .unwrap();
         drop(client);
+        // A small buffer: what does not fit comes with the next read.
+        let mut got = vec![0; 11];
+        io.read_exact(&mut got).await.unwrap();
         io.read_to_end(&mut got).await.unwrap();
         assert_eq!(
             String::from_utf8(got).unwrap(),

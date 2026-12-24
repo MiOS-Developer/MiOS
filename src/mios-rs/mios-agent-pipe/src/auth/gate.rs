@@ -7,7 +7,8 @@ use crate::{
     routing::{portal_home, portal_person::Forward},
 };
 use axum::{body::HttpBody, http::StatusCode, middleware::from_fn, response::IntoResponse};
-use mios_runtime::shared::mios_callers::Seal;
+use futures_util::FutureExt;
+use mios_runtime::shared::mios_callers::{Refusal, Seal};
 use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr},
@@ -55,7 +56,7 @@ pub(super) async fn until_lost(still: Still, hold: Hold) {
 /// A body that stops when the permission of its request does.
 struct Held {
     body: Body,
-    lost: Option<ctx::Owned<()>>,
+    lost: Option<ctx::Lost>,
     /// End as if complete; else the reader sees a broken connection.
     quietly: bool,
 }
@@ -99,11 +100,19 @@ async fn while_held(
     refusal: impl FnOnce() -> Response,
     quietly: bool,
 ) -> Response {
-    let mut lost = ctx::spawn_owned(until_lost(still, hold));
+    let lost = ctx::spawn_owned(until_lost(still, hold)).map(|_| ());
+    let mut lost = lost.boxed().shared();
+    let ends = lost.clone();
+    let work = ctx::scope(async move {
+        ctx::hold_to(&ends);
+        drop(ends);
+        work.await
+    });
     let response = tokio::select! {
+        // First, because work that `ctx::spawn_held` ends at the same moment answers with a failure of its own.
         biased;
-        response = work => response,
         _ = &mut lost => return refusal(),
+        response = work => response,
     };
     if response.status() != StatusCode::SWITCHING_PROTOCOLS {
         return response.map(|body| {
@@ -554,7 +563,7 @@ async fn proof(app: &Arc<App>, conn: &Parts, own: bool) -> Option<(Value, Still)
 
 /// `LocalCallers`, the layer between `tailnet_sign_in` and the routes: only an account of this machine that may use the
 /// MiOS tools gets through, and an MCP session stays with its account. Requests `tailnet_sign_in` admitted, /portal/session
-/// and `dock_pins::PATH` pass unchecked. Decisions and refusals are `mios_callers::admit` and `refusal`.
+/// and `dock_pins::DESKTOP_PATHS` pass unchecked. Decisions and refusals are `mios_callers::admit` and `refusal`.
 pub fn local_callers(inner: Router) -> Router {
     let seal = Seal::new().map(Arc::new);
     if let Err(why) = &seal {
@@ -576,24 +585,26 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let (mut conn, body) = request.into_parts();
     let scope = conn.extensions.get::<Scope>().cloned();
     if scope.as_ref().is_some_and(|scope| scope.tailnet)
-        || ["/portal/session", dock_pins::PATH].contains(&conn.uri.path())
+        || conn.uri.path() == "/portal/session"
+        || dock_pins::DESKTOP_PATHS.contains(&conn.uri.path())
     {
         return next.run(Request::from_parts(conn, body)).await;
     }
     let websocket = is_websocket(&conn.headers);
-    let refused = move |status: u16| {
+    let refused = move |why: Refusal| {
+        let status = why.status();
         let kind = (header::CONTENT_TYPE, "application/json");
         let ask = (header::WWW_AUTHENTICATE, "Bearer");
         let headers = [kind, ask];
         let headers = &headers[..1 + usize::from(status == 401)];
         match websocket {
             true => closed(),
-            false => respond(status, headers, mios_callers::refusal(status)),
+            false => respond(status, headers, why.body()),
         }
     };
-    // The gates that ask what a program of this machine may do see no websocket.
-    if websocket && scope.as_ref().is_some_and(|scope| scope.is_unix_socket) {
-        return refused(403);
+    let on_unix = |scope: &Scope| scope.is_unix_socket || scope.server.is_none();
+    if websocket && scope.as_ref().is_none_or(on_unix) {
+        return refused(Refusal::Account); // the unix socket serves requests only
     }
     const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
     let sealed = header_text(&conn.headers, SESSION.as_str());
@@ -602,13 +613,16 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let decide = blocking(move || {
         let caller = caller_of(&scope);
         let admitted = mios_callers::admit(&opens, caller, sealed.as_deref())?;
-        caller.map(|caller| (caller, admitted)).ok_or(401)
+        caller
+            .map(|caller| (caller, admitted))
+            .ok_or(Refusal::Account)
     });
-    let decided = tokio::time::timeout(mios_callers::ANSWER * 2, decide).await;
+    let patience = blocking(mios_callers::patience).await;
+    let decided = tokio::time::timeout(patience.unwrap_or(mios_callers::ANSWER * 2), decide).await;
     let (caller, session) = match decided.ok().flatten() {
         Some(Ok(admitted)) => admitted,
-        Some(Err(status)) => return refused(status),
-        None => return refused(503),
+        Some(Err(why)) => return refused(why),
+        None => return refused(Refusal::Database),
     };
     if let Some(session) = session.and_then(|session| HeaderValue::try_from(session).ok()) {
         conn.headers.insert(SESSION, session);
@@ -624,13 +638,15 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     };
     let without = conn.headers.get_all(mios_callers::WITHOUT);
     let without = without.iter().next_back().map(latin1);
-    let work = ctx::scope(async move {
+    // `while_held` gives it a context of its own.
+    let work = async move {
         if let Some(without) = without {
             ctx::set(Without(without));
         }
         next.run(Request::from_parts(conn, body)).await
-    });
-    let mut response = while_held(work, (still, hold), cut, || refused(401), true).await;
+    };
+    let mut response =
+        while_held(work, (still, hold), cut, || refused(Refusal::Account), true).await;
     let whose = caller.0.to_string();
     for (name, value) in response.headers_mut().iter_mut() {
         if *name == SESSION {

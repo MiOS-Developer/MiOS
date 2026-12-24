@@ -33,6 +33,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
@@ -594,11 +595,14 @@ class TestMilestoneM5SandboxLicensing(unittest.TestCase):
         self.assertIn("0660", udev_content)
         self.assertIn("kvm", udev_content)
 
-        lg_script = find_file(["usr/libexec/mios/vfio/setup-looking-glass.py", "usr/libexec/mios/display/looking_glass.py"])
-        self.assertIsNotNone(lg_script, "Looking Glass script must exist")
-        with open(lg_script, "r", encoding="utf-8") as f:
-            lg_content = f.read()
-
+        miosd = find_file(["tools/lib/miosd.sh"])
+        self.assertIsNotNone(miosd, "the source launcher must exist")
+        lg = subprocess.run([os.path.abspath(miosd), "setup-looking-glass.py", "--generate"],
+                            text=True, capture_output=True, timeout=30)
+        if lg.returncode == 127:
+            self.skipTest(lg.stderr.strip())
+        self.assertEqual(lg.returncode, 0, lg.stderr)
+        lg_content = lg.stdout
         self.assertIn("looking-glass", lg_content)
 
         xml_path = find_file(["usr/libexec/mios/Xbox-Final-NoAutoSelect.xml", "usr/libexec/mios/Xbox-AutoEnroll.xml"])

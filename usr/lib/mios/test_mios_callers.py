@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP, the desktop control server and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The kernel lookup and the three servers are the real ones.
-# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py
+# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The kernel lookup and the two servers are the real ones.
+# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/agent-pipe/server.py
 # AI-functions: load, serve, TestOwner, TestWhoIsAllowed, TestServers
 """WHEN a program of this machine calls a tool server THE SYSTEM SHALL serve it only if its account may use the tools."""
 import http.client
@@ -352,53 +352,24 @@ class TestServers(unittest.TestCase):
             load("mios-mcp-server")._serve_http(mock.Mock(streamable_http_app=lambda **_: app), 1)
         return started
 
-    def desktop_server(self):
-        started = {}
-        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
-            load("mios-computer-use-server").main()
-        return started
-
     def port(self, started):
         return serve(self, started["app"], **{k: v for k, v in started["kwargs"].items() if k not in ("host", "port")})
 
+    def refuses_everything(self, name, port):
+        for path in ("/mcp", "/health", "/a2a", "/input/click"):
+            for method in METHODS:
+                for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
+                    self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
+
     def test_the_mcp_servers_refuse_an_account_that_is_not_allowed(self):
-        ports = {"control": self.port(self.mcp_server()), "desktop": self.port(self.desktop_server())}
+        port = self.port(self.mcp_server())
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        for name, port in ports.items():
-            self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, f"{name}: an allowed account")
+        self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, "an allowed account")
         stranger(self)
-        for name, port in ports.items():
-            for path in ("/mcp", "/health", "/a2a", "/input/click"):
-                for method in METHODS:
-                    for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
-                        self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
+        self.refuses_everything("control", port)
 
-    def test_no_web_page_operates_the_desktop(self):
+    def test_no_web_page_operates_the_windows_desktop(self):
         """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
-        done, started = [], {}
-        server = load("mios-computer-use-server")
-
-        async def run(*args):
-            done.append(args)
-            return {"ok": True}
-        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
-            server.main()
-        server._call_tool = server._run_json = run
-        port = self.port(started)
-        call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "cu.type", "arguments": {}}})
-        requests = [("POST", "/input/type", '{"text": "x"}'), ("POST", "/window/focus", "{}"), ("POST", "/mcp", call),
-                    ("GET", "/windows", None)]
-        for label, headers in {"another site": {"Origin": "https://evil.example"}, "a sandboxed frame": {"Origin": "null"},
-                               "a name that points here": {"Host": f"evil.example:{port}", "Origin": f"http://evil.example:{port}"},
-                               "the same without an Origin": {"Host": f"evil.example:{port}"},
-                               "a broken address": {"Origin": "http://[x"}}.items():
-            for method, path, body in requests:         # text/plain: a browser sends that without asking first
-                self.assertEqual(ask(port, method, path, body, Content_Type="text/plain", **headers)[0], 403, (label, path))
-        self.assertEqual(done, [])
-        for headers in ({}, {"Host": f"localhost:{port}"}, {"Origin": "http://localhost:8200"}):
-            for method, path, body in requests:
-                self.assertEqual(ask(port, method, path, body, **headers)[0], 200, (headers, path))
-        self.assertEqual(len(done), 12)
         loop = (ROOT / "usr/share/mios/windows/mios-oscontrol-server.ps1").read_text(encoding="utf-8-sig").split("while ($listener.IsListening)")[1]
         first = loop[:loop.index("elseif")]     # every request of the Windows desktop server asks this before anything else
         self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")

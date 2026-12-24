@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Automated benchmark and unit test suite for Three-Stage Acoustic Wake-Word Engine (task_523 / task_524).
-# AI-related: usr/libexec/mios/audio/wakeword.py, usr/lib/systemd/user/mios-wakeword.service, usr/share/mios/mios.toml
+# AI-related: src/mios-rs/mios-runtime/src/port/wakeword.rs, tools/lib/miosd.sh, usr/lib/systemd/user/mios-wakeword.service, usr/share/mios/mios.toml
 """
 Automated Acoustic Noise Rejection, VAD Accuracy, and Wake-Word Trigger Benchmark Suite.
 
@@ -11,174 +11,240 @@ Verifies:
 4. Stage 1 (RNNoise Suppressor) noise reduction and spectral estimation.
 5. Stage 2 (Silero VAD) speech presence probability and hangover smoothing.
 6. Stage 3 (OpenWakeWord Detector) acoustic phoneme sequence matching.
-7. Downstream streaming STT session signal callback execution.
+7. Events reported for the downstream STT session.
 8. CLI flags: --status, --json, --process-pcm, --threshold, --mock, --daemon.
 9. Systemd user service unit configuration.
 """
 
 from __future__ import annotations
 
-import importlib.util
-import io
+import functools
 import json
+import math
 import os
+import random
 import struct
+import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import wave
-from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-_TARGET_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "audio", "wakeword.py")
 
-# Dynamically import wakeword module
-spec = importlib.util.spec_from_file_location("wakeword", _TARGET_PATH)
-if spec and spec.loader:
-    wakeword = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = wakeword
-    spec.loader.exec_module(wakeword)
-else:
-    raise ImportError(f"Could not load wakeword module from {_TARGET_PATH}")
+SAMPLE_RATE = 16000
+FRAME_SIZE = 480  # 30 ms
+SILENT_FRAME = [0.0001] * FRAME_SIZE
+
+
+def run_tool(tool: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    """Run a tool that is compiled into miosd; skip the test when no build has it."""
+    done = subprocess.run([os.path.join(_ROOT, "tools", "lib", "miosd.sh"), tool, *args],
+                          capture_output=True, text=True, timeout=60, env={**os.environ, **(env or {})})
+    if done.returncode == 127:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
+
+
+def tool_json(tool: str, *args: str, env: dict | None = None) -> dict:
+    """The --json report of a run that must succeed."""
+    done = run_tool(tool, *args, "--json", env=env)
+    if done.returncode != 0:
+        raise AssertionError(f"{tool} {args} exited {done.returncode}: {done.stdout}{done.stderr}")
+    return json.loads(done.stdout)
+
+
+def pcm(samples: list[float]) -> bytes:
+    return struct.pack(f"<{len(samples)}h", *[int(max(-1.0, min(1.0, s)) * 32767.0) for s in samples])
+
+
+def process(samples: list[float], *args: str) -> dict:
+    """The tool's report on these samples; pipeline_status describes the last whole frame."""
+    with tempfile.NamedTemporaryFile(prefix="mios-wake-test-", suffix=".pcm") as fh:
+        fh.write(pcm(samples))
+        fh.flush()
+        return tool_json("wakeword.py", "--process-pcm", fh.name, *args)
+
+
+def middle_frame(samples: list[float]) -> list[float]:
+    mid = len(samples) // 2
+    return samples[mid:mid + FRAME_SIZE]
+
+
+@functools.lru_cache(maxsize=None)
+def synthesize_test_audio(
+    audio_type: str,
+    duration_sec: float = 1.5,
+    snr_noise_level: float = 0.02,
+    sample_rate: int = SAMPLE_RATE,
+) -> list[float]:
+    """
+    Generate synthetic test audio signals:
+    - 'wake_phrase': Phonetic signature for 'Hey MiOS' (/heɪ/ -> /m/ -> /aɪ/ -> /ɒs/) with harmonic formants.
+    - 'negative_speech': General non-wake human conversational speech.
+    - 'ambient_noise': Stationary background microphone hiss & fan noise.
+    - 'silence': Near zero ambient baseline.
+    """
+    total_samples = int(duration_sec * sample_rate)
+    samples = [0.0] * total_samples
+
+    rng = random.Random(42)
+
+    for i in range(total_samples):
+        noise = (rng.random() * 2.0 - 1.0) * snr_noise_level
+        samples[i] = noise
+
+    if audio_type == "silence":
+        return [s * 0.05 for s in samples]
+
+    if audio_type == "ambient_noise":
+        for i in range(total_samples):
+            t = i / float(sample_rate)
+            hum = 0.04 * math.sin(2.0 * math.pi * 120.0 * t) + 0.02 * math.sin(2.0 * math.pi * 60.0 * t)
+            samples[i] += hum
+        return samples
+
+    if audio_type == "negative_speech":
+        for i in range(total_samples):
+            t = i / float(sample_rate)
+            envelope = math.sin(math.pi * (i / float(total_samples))) ** 2
+            pitch_harmonics = (
+                math.sin(2.0 * math.pi * 130.0 * t) +
+                0.7 * math.sin(2.0 * math.pi * 260.0 * t) +
+                0.5 * math.sin(2.0 * math.pi * 390.0 * t) +
+                0.8 * math.sin(2.0 * math.pi * 800.0 * t) +
+                0.6 * math.sin(2.0 * math.pi * 1200.0 * t)
+            )
+            samples[i] += pitch_harmonics * 0.25 * envelope
+        return samples
+
+    if audio_type == "wake_phrase":
+        dur = max(0.5, duration_sec)
+        for i in range(total_samples):
+            t = i / float(sample_rate)
+            t_rel = t / dur
+            val = 0.0
+
+            if t_rel < 0.25:
+                # 'Hey'
+                env = math.sin(math.pi * (t_rel / 0.25))
+                val = (
+                    0.5 * math.sin(2.0 * math.pi * 160.0 * t) +
+                    0.8 * math.sin(2.0 * math.pi * 550.0 * t) +
+                    0.9 * math.sin(2.0 * math.pi * 2000.0 * t)
+                ) * env * 0.35
+            elif t_rel < 0.45:
+                # 'M'
+                env = math.sin(math.pi * ((t_rel - 0.25) / 0.20))
+                val = (
+                    0.6 * math.sin(2.0 * math.pi * 150.0 * t) +
+                    0.9 * math.sin(2.0 * math.pi * 250.0 * t)
+                ) * env * 0.30
+            elif t_rel < 0.75:
+                # 'y' /aɪ/
+                p = (t_rel - 0.45) / 0.30
+                env = math.sin(math.pi * p)
+                f1 = 750.0 - 300.0 * p
+                f2 = 1200.0 + 900.0 * p
+                val = (
+                    0.5 * math.sin(2.0 * math.pi * 155.0 * t) +
+                    0.8 * math.sin(2.0 * math.pi * f1 * t) +
+                    0.9 * math.sin(2.0 * math.pi * f2 * t)
+                ) * env * 0.35
+            else:
+                # 'OS' /ɒs/
+                p = (t_rel - 0.75) / 0.25
+                env = math.sin(math.pi * p)
+                sibilance = (rng.random() * 2.0 - 1.0) * 0.7 + 0.3 * math.sin(2.0 * math.pi * 6000.0 * t)
+                val = (
+                    0.4 * math.sin(2.0 * math.pi * 600.0 * t) +
+                    0.8 * sibilance
+                ) * env * 0.35
+
+            samples[i] += val
+
+        return samples
+
+    return samples
 
 class TestRNNoiseSuppressor(unittest.TestCase):
-    """Unit tests for Stage 1: RNNoise Denoiser."""
-
-    def setUp(self):
-        self.denoiser = wakeword.RNNoiseSuppressor(num_bands=24)
+    """Stage 1: RNNoise Denoiser."""
 
     def test_noise_suppression_on_ambient_noise(self):
         """Verify RNNoise reduces energy of stationary background noise."""
-        noise_samples = wakeword.synthesize_test_audio("ambient_noise", duration_sec=0.3, snr_noise_level=0.08)
-        frame_size = wakeword.FRAME_SIZE
-        num_frames = len(noise_samples) // frame_size
-
-        total_db = 0.0
-        for i in range(num_frames):
-            frame = noise_samples[i * frame_size:(i + 1) * frame_size]
-            denoised, db = self.denoiser.process_frame(frame)
-            total_db += db
-            self.assertEqual(len(denoised), len(frame))
-
-        avg_db = total_db / float(max(1, num_frames))
-        self.assertGreater(avg_db, 1.0, "RNNoise should achieve positive noise attenuation dB")
+        noise = synthesize_test_audio("ambient_noise", duration_sec=0.3, snr_noise_level=0.08)
+        num_frames = len(noise) // FRAME_SIZE
+        # Each report gives its last frame's reduction, so end one at every frame.
+        total_db = sum(process(noise[:(i + 1) * FRAME_SIZE])["pipeline_status"]["denoise_db"]
+                       for i in range(num_frames))
+        self.assertGreater(total_db / num_frames, 1.0, "RNNoise should achieve positive noise attenuation dB")
 
     def test_denoiser_preserves_speech_formants(self):
         """Verify speech frames pass through without excessive suppression."""
-        speech_samples = wakeword.synthesize_test_audio("negative_speech", duration_sec=0.4)
-        mid = len(speech_samples) // 2
-        frame = speech_samples[mid:mid + wakeword.FRAME_SIZE]
-        denoised, _ = self.denoiser.process_frame(frame)
-        self.assertEqual(len(denoised), len(frame))
-        raw_energy = sum(x * x for x in frame)
-        denoised_energy = sum(x * x for x in denoised)
-        self.assertGreater(denoised_energy, raw_energy * 0.1, "Speech energy must be retained")
+        frame = middle_frame(synthesize_test_audio("negative_speech", duration_sec=0.4))
+        status = process(frame)["pipeline_status"]
+        self.assertEqual(status["processed_frames"], 1)
+        # 10 dB is a tenth of the energy.
+        self.assertLess(status["denoise_db"], 10.0, "Speech energy must be retained")
 
-    def test_denoiser_reset(self):
-        """Verify denoiser state reset."""
-        noise_frame = [0.05] * wakeword.FRAME_SIZE
-        self.denoiser.process_frame(noise_frame)
-        self.assertGreater(self.denoiser.total_frames_processed, 0)
-        self.denoiser.reset()
-        self.assertEqual(self.denoiser.total_frames_processed, 0)
-        self.assertEqual(self.denoiser.total_noise_suppressed_db, 0.0)
+    def test_every_run_starts_fresh(self):
+        """Verify no frame count or noise estimate outlives a run."""
+        noise_frame = [0.05] * FRAME_SIZE
+        first = process(noise_frame)
+        self.assertGreater(first["total_frames"], 0)
+        idle = tool_json("wakeword.py", "--status")
+        self.assertEqual(idle["processed_frames"], 0)
+        self.assertEqual(idle["denoise_db"], 0.0)
+        again = process(noise_frame)
+        self.assertEqual(again["total_frames"], first["total_frames"])
+        self.assertEqual(again["pipeline_status"]["denoise_db"], first["pipeline_status"]["denoise_db"])
 
 class TestSileroVAD(unittest.TestCase):
-    """Unit tests for Stage 2: Silero VAD Voice Activity Detector."""
-
-    def setUp(self):
-        self.vad = wakeword.SileroVAD(threshold=0.50, hangover_frames=3)
+    """Stage 2: Silero VAD Voice Activity Detector."""
 
     def test_silence_detection(self):
         """Verify silence produces very low speech probability."""
-        silence_frame = [0.0001] * wakeword.FRAME_SIZE
-        is_active, prob = self.vad.is_speech_active(silence_frame)
-        self.assertFalse(is_active)
-        self.assertLess(prob, 0.20)
+        status = process(SILENT_FRAME)["pipeline_status"]
+        self.assertFalse(status["vad_active"])
+        self.assertLess(status["vad_probability"], 0.20)
 
     def test_ambient_noise_rejection(self):
         """Verify stationary white/fan noise does not trigger false speech activation."""
-        noise_samples = wakeword.synthesize_test_audio("ambient_noise", duration_sec=0.2, snr_noise_level=0.03)
-        frame = noise_samples[:wakeword.FRAME_SIZE]
-        is_active, prob = self.vad.is_speech_active(frame)
-        self.assertFalse(is_active)
-        self.assertLess(prob, 0.50)
+        noise = synthesize_test_audio("ambient_noise", duration_sec=0.2, snr_noise_level=0.03)
+        status = process(noise[:FRAME_SIZE])["pipeline_status"]
+        self.assertFalse(status["vad_active"])
+        self.assertLess(status["vad_probability"], 0.50)
 
     def test_speech_detection_activation(self):
         """Verify speech harmonic formants trigger positive VAD activation."""
-        speech_samples = wakeword.synthesize_test_audio("negative_speech", duration_sec=0.5)
-        num_frames = len(speech_samples) // wakeword.FRAME_SIZE
-        active_frames = 0
-        for i in range(num_frames):
-            frame = speech_samples[i * wakeword.FRAME_SIZE:(i + 1) * wakeword.FRAME_SIZE]
-            is_active, prob = self.vad.is_speech_active(frame)
-            if is_active:
-                active_frames += 1
-        self.assertGreater(active_frames, 0, "Silero VAD must detect speech activity")
+        speech = synthesize_test_audio("negative_speech", duration_sec=0.5)
+        status = process(speech[:len(speech) // 2])["pipeline_status"]
+        self.assertTrue(status["vad_active"], "Silero VAD must detect speech activity")
 
     def test_vad_hangover_smoothing(self):
         """Verify hangover frames prevent premature deactivation during brief dips."""
-        speech_samples = wakeword.synthesize_test_audio("negative_speech", duration_sec=0.5)
-        mid = len(speech_samples) // 2
-        speech_frame = speech_samples[mid:mid + wakeword.FRAME_SIZE]
+        speech_frame = middle_frame(synthesize_test_audio("negative_speech", duration_sec=0.5))
+        status = process(speech_frame)["pipeline_status"]
+        self.assertTrue(status["vad_active"], f"Speech frame must be active (prob={status['vad_probability']})")
 
-        is_active, prob = self.vad.is_speech_active(speech_frame)
-        self.assertTrue(is_active, f"Speech frame must be active (prob={prob:.3f})")
-
-        # Immediate silent frame after speech
-        silent_frame = [0.0001] * wakeword.FRAME_SIZE
-        is_active_post, _ = self.vad.is_speech_active(silent_frame)
-        self.assertTrue(is_active_post, "Hangover must hold speech state active across brief gap")
+        status = process(speech_frame + SILENT_FRAME)["pipeline_status"]
+        self.assertLess(status["vad_probability"], 0.20)
+        self.assertTrue(status["vad_active"], "Hangover must hold speech state active across brief gap")
 
 class TestOpenWakeWordDetector(unittest.TestCase):
-    """Unit tests for Stage 3: OpenWakeWord Phrase Detector."""
-
-    def setUp(self):
-        self.detector = wakeword.OpenWakeWordDetector(target_phrase="Hey MiOS", threshold=0.60)
-
-    def test_mel_feature_extraction(self):
-        """Verify Log-Mel energy extraction yields 32 bins per frame."""
-        frame = [0.01] * wakeword.FRAME_SIZE
-        mels = wakeword.extract_log_mel_energies(frame)
-        self.assertEqual(len(mels), wakeword.NUM_MEL_BINS)
-        for m in mels:
-            self.assertGreaterEqual(m, 0.0)
+    """Stage 3: OpenWakeWord Phrase Detector."""
 
     def test_wake_phrase_detection(self):
         """Verify target phrase 'Hey MiOS' triggers positive classification."""
-        wake_samples = wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.5)
-        frame_size = wakeword.FRAME_SIZE
-        num_frames = len(wake_samples) // frame_size
-
-        detected = False
-        max_conf = 0.0
-        for i in range(num_frames):
-            frame = wake_samples[i * frame_size:(i + 1) * frame_size]
-            det, conf = self.detector.process_frame(frame)
-            if det:
-                detected = True
-            if conf > max_conf:
-                max_conf = conf
-
-        self.assertTrue(detected, f"Wake-phrase must be detected (max_conf={max_conf:.3f})")
-        self.assertGreaterEqual(max_conf, 0.60)
+        report = process(synthesize_test_audio("wake_phrase", duration_sec=1.5), "--threshold", "0.60")
+        self.assertTrue(report["wakeword_detected"], "Wake-phrase must be detected")
+        self.assertGreaterEqual(max(d["confidence"] for d in report["detections"]), 0.60)
 
     def test_negative_speech_rejection(self):
         """Verify general speech is rejected and does not trigger wake activation."""
-        neg_samples = wakeword.synthesize_test_audio("negative_speech", duration_sec=1.5)
-        frame_size = wakeword.FRAME_SIZE
-        num_frames = len(neg_samples) // frame_size
-
-        detected = False
-        for i in range(num_frames):
-            frame = neg_samples[i * frame_size:(i + 1) * frame_size]
-            det, _ = self.detector.process_frame(frame)
-            if det:
-                detected = True
-
-        self.assertFalse(detected, "Negative speech must not trigger wake word activation")
+        report = process(synthesize_test_audio("negative_speech", duration_sec=1.5), "--threshold", "0.60")
+        self.assertFalse(report["wakeword_detected"], "Negative speech must not trigger wake word activation")
 
 class TestAcousticWakePipelineBenchmark(unittest.TestCase):
     """Benchmark test suite validating >98% accuracy, <0.5% FPR, and low CPU overhead."""
@@ -194,21 +260,9 @@ class TestAcousticWakePipelineBenchmark(unittest.TestCase):
         for trial in range(total_trials):
             noise_lvl = 0.01 + (trial % 5) * 0.006
             dur = 1.3 + (trial % 5) * 0.05
-            wake_samples = wakeword.synthesize_test_audio("wake_phrase", duration_sec=dur, snr_noise_level=noise_lvl)
+            wake_samples = synthesize_test_audio("wake_phrase", duration_sec=dur, snr_noise_level=noise_lvl)
 
-            pipeline = wakeword.AcousticWakePipeline(threshold=0.55)
-            frame_size = wakeword.FRAME_SIZE
-            num_frames = len(wake_samples) // frame_size
-
-            detected = False
-            for i in range(num_frames):
-                frame = wake_samples[i * frame_size:(i + 1) * frame_size]
-                is_wake, _ = pipeline.process_chunk(frame)
-                if is_wake:
-                    detected = True
-                    break
-
-            if detected:
+            if process(wake_samples, "--threshold", "0.55")["wakeword_detected"]:
                 successful_detections += 1
 
         tpr = (successful_detections / float(total_trials)) * 100.0
@@ -230,18 +284,10 @@ class TestAcousticWakePipelineBenchmark(unittest.TestCase):
             else:
                 audio_type = "silence"
 
-            neg_samples = wakeword.synthesize_test_audio(audio_type, duration_sec=1.2, snr_noise_level=0.03)
+            neg_samples = synthesize_test_audio(audio_type, duration_sec=1.2, snr_noise_level=0.03)
 
-            pipeline = wakeword.AcousticWakePipeline(threshold=0.60)
-            frame_size = wakeword.FRAME_SIZE
-            num_frames = len(neg_samples) // frame_size
-
-            for i in range(num_frames):
-                frame = neg_samples[i * frame_size:(i + 1) * frame_size]
-                is_wake, _ = pipeline.process_chunk(frame)
-                if is_wake:
-                    false_positives += 1
-                    break
+            if process(neg_samples, "--threshold", "0.60")["wakeword_detected"]:
+                false_positives += 1
 
         fpr = (false_positives / float(total_negative_trials)) * 100.0
         self.assertLessEqual(fpr, 0.50, f"False Positive Rate {fpr:.2f}% must be <= 0.5%")
@@ -251,106 +297,61 @@ class TestAcousticWakePipelineBenchmark(unittest.TestCase):
         SLA Benchmark: Assert <0.1% CPU idle overhead during ambient/silent listening.
         Verifies early VAD gating prevents heavy Stage 3 classifier evaluation.
         """
-        pipeline = wakeword.AcousticWakePipeline()
-        num_frames = 100
-        silent_frame = [0.001] * wakeword.FRAME_SIZE
+        report = process([0.001] * FRAME_SIZE * 100)
+        status = report["pipeline_status"]
+        cpu_used = status["cpu_usage_pct"] / 100.0 * report["duration_sec"]
 
-        t0_cpu = time.process_time()
-        t0_wall = time.perf_counter()
-
-        for _ in range(num_frames):
-            pipeline.process_chunk(silent_frame)
-
-        cpu_used = time.process_time() - t0_cpu
-        wall_used = time.perf_counter() - t0_wall
-        audio_duration = num_frames * (wakeword.FRAME_MS / 1000.0)
-
-        cpu_overhead_pct = (cpu_used / max(1e-5, audio_duration)) * 100.0
-
+        self.assertEqual(report["total_frames"], 100)
         self.assertLess(cpu_used, 0.15, "Processing 100 frames must consume minimal CPU time")
-        self.assertFalse(pipeline.get_status().vad_active, "VAD must remain inactive on silence")
+        self.assertFalse(status["vad_active"], "VAD must remain inactive on silence")
 
-    def test_downstream_stt_callback_trigger(self):
-        """Verify downstream STT callback receives event payload on wake-word activation."""
-        events_received = []
+    def test_downstream_stt_event(self):
+        """Verify each wake-word activation is reported as an event for downstream STT."""
+        report = process(synthesize_test_audio("wake_phrase", duration_sec=1.5), "--threshold", "0.55")
+        events_received = report["detections"]
 
-        def stt_callback(evt: dict):
-            events_received.append(evt)
-
-        pipeline = wakeword.AcousticWakePipeline(
-            threshold=0.55,
-            on_wake_callback=stt_callback,
-        )
-
-        wake_samples = wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.5)
-        frame_size = wakeword.FRAME_SIZE
-        num_frames = len(wake_samples) // frame_size
-
-        for i in range(num_frames):
-            frame = wake_samples[i * frame_size:(i + 1) * frame_size]
-            pipeline.process_chunk(frame)
-
-        self.assertGreater(len(events_received), 0, "Downstream STT callback must be invoked")
+        self.assertGreater(len(events_received), 0, "Downstream STT must receive an event")
         first_evt = events_received[0]
         self.assertEqual(first_evt["event"], "wakeword_detected")
         self.assertEqual(first_evt["model"], "Hey MiOS")
         self.assertIn("confidence", first_evt)
         self.assertIn("timestamp", first_evt)
         self.assertIn("frame_index", first_evt)
-        self.assertEqual(pipeline.get_status().state, "triggered")
+        self.assertEqual(report["pipeline_status"]["state"], "triggered")
 
 class TestCLIAndServiceIntegration(unittest.TestCase):
     """Tests for CLI arguments, mock mode, file processing, and systemd service unit."""
 
     def test_cli_mock_status_json(self):
         """Verify --mock --status --json returns structured dictionary."""
-        test_args = ["wakeword.py", "--mock", "--status", "--json"]
-        with patch.object(sys, "argv", test_args):
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
-                ret = wakeword.main()
-                self.assertEqual(ret, 0)
-                output = mock_out.getvalue().strip()
-                data = json.loads(output)
-                self.assertEqual(data["state"], "listening")
-                self.assertFalse(data["vad_active"])
-                self.assertFalse(data["wakeword_detected"])
-                self.assertIn("cpu_usage_pct", data)
-                self.assertTrue(data["mock"])
+        data = tool_json("wakeword.py", "--mock", "--status")
+        self.assertEqual(data["state"], "listening")
+        self.assertFalse(data["vad_active"])
+        self.assertFalse(data["wakeword_detected"])
+        self.assertIn("cpu_usage_pct", data)
+        self.assertTrue(data["mock"])
 
     def test_cli_process_pcm_file(self):
         """Verify --process-pcm processes audio file and outputs JSON."""
         with tempfile.TemporaryDirectory(prefix="mios-wake-test-") as tmpdir:
             wav_path = os.path.join(tmpdir, "test_wake.wav")
-            samples = wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.5)
+            samples = synthesize_test_audio("wake_phrase", duration_sec=1.5)
 
             # Write WAV file
             with wave.open(wav_path, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
-                wf.setframerate(wakeword.SAMPLE_RATE)
-                int_samples = [int(max(-1.0, min(1.0, s)) * 32767.0) for s in samples]
-                raw_bytes = struct.pack(f"<{len(int_samples)}h", *int_samples)
-                wf.writeframes(raw_bytes)
+                wf.setframerate(SAMPLE_RATE)
+                wf.writeframes(pcm(samples))
 
-            test_args = ["wakeword.py", "--process-pcm", wav_path, "--threshold", "0.55", "--json"]
-            with patch.object(sys, "argv", test_args):
-                with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
-                    ret = wakeword.main()
-                    self.assertEqual(ret, 0)
-                    data = json.loads(mock_out.getvalue())
-                    self.assertTrue(data["wakeword_detected"])
-                    self.assertGreater(data["detection_count"], 0)
-                    self.assertIn("pipeline_status", data)
+            data = tool_json("wakeword.py", "--process-pcm", wav_path, "--threshold", "0.55")
+            self.assertTrue(data["wakeword_detected"])
+            self.assertGreater(data["detection_count"], 0)
+            self.assertIn("pipeline_status", data)
 
     def test_cli_daemon_mock_loop(self):
         """Verify --daemon --mock executes cleanly."""
-        test_args = ["wakeword.py", "--daemon", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
-                ret = wakeword.main()
-                self.assertEqual(ret, 0)
-                data = json.loads(mock_out.getvalue())
-                self.assertIn("processed_frames", data)
+        self.assertIn("processed_frames", tool_json("wakeword.py", "--daemon", "--mock"))
 
     def test_systemd_user_service_unit_file(self):
         """Verify usr/lib/systemd/user/mios-wakeword.service conforms to systemd standards."""

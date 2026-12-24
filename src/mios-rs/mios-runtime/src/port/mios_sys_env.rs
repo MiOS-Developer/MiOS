@@ -302,67 +302,63 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const ROW: &str = r#"{"env": {"a": 1}, "apps": {"x": ["1", "2", "3"], "y": []}, "host": "h", "source": "mios-sys-env", "indexed_at": "t"}"#;
-
-    fn head() -> Rows {
-        dict([("ok", Json::Bool(true)), ("source", text_value("db"))])
-    }
-
     #[test]
-    fn a_stored_row_is_sampled_unless_full() {
-        let row = stored(&format!("{ROW}\n")).unwrap();
-        assert_eq!(
-            Json::Dict(merge(head(), row.clone(), Some(2))).dumps(false, true),
-            r#"{"ok": true, "source": "mios-sys-env", "env": {"a": 1}, "apps": {"x": ["1", "2"], "y": []}, "host": "h", "indexed_at": "t", "app_counts": {"x": 3, "y": 0}, "apps_note": "sampled 2/category (full totals in app_counts); call app_search or mios_apps to resolve a specific app, or `mios-sys-env get --full` for the complete inventory"}"#
-        );
-        assert_eq!(
-            Json::Dict(merge(head(), row, None)).dumps(false, true),
-            r#"{"ok": true, "source": "mios-sys-env", "env": {"a": 1}, "apps": {"x": ["1", "2", "3"], "y": []}, "host": "h", "indexed_at": "t"}"#
-        );
-    }
-
-    #[test]
-    fn an_unusable_row_counts_as_not_stored() {
-        for output in ["", "\n", "{}\n", "[1]\n", "{nope\n"] {
-            assert_eq!(stored(output), None, "{output:?}");
+    fn a_snapshot_is_stored_read_back_and_sampled_unless_full() {
+        let stored_row = r#"{"env": {"a": 1}, "apps": {"x": ["1", "2", "3"], "y": []}, "host": "h", "source": "mios-sys-env", "indexed_at": "t"}"#;
+        let row = stored(&format!("{stored_row}\n")).unwrap();
+        for (sample, shown) in [
+            (
+                Some(2),
+                r#"{"ok": true, "source": "mios-sys-env", "env": {"a": 1}, "apps": {"x": ["1", "2"], "y": []}, "host": "h", "indexed_at": "t", "app_counts": {"x": 3, "y": 0}, "apps_note": "sampled 2/category (full totals in app_counts); call app_search or mios_apps to resolve a specific app, or `mios-sys-env get --full` for the complete inventory"}"#,
+            ),
+            (
+                None,
+                r#"{"ok": true, "source": "mios-sys-env", "env": {"a": 1}, "apps": {"x": ["1", "2", "3"], "y": []}, "host": "h", "indexed_at": "t"}"#,
+            ),
+        ] {
+            let head = dict([("ok", Json::Bool(true)), ("source", text_value("db"))]);
+            let merged = Json::Dict(merge(head, row.clone(), sample));
+            assert_eq!(merged.dumps(false, true), shown, "{sample:?}");
         }
-    }
-
-    #[test]
-    fn a_quote_cannot_end_the_sql_literal() {
-        let row = dict([("host", text_value("h'\u{e9}1"))]);
+        for unusable in ["", "\n", "{}\n", "[1]\n", "{nope\n"] {
+            assert_eq!(stored(unusable), None, "{unusable:?}");
+        }
+        // A quote in the data must not end the SQL literal.
         assert_eq!(
-            upsert("sys_env", row),
+            upsert("sys_env", dict([("host", text_value("h'\u{e9}1"))])),
             r#"INSERT INTO sys_env (id, data, ts) VALUES ('current', '{"host": "h''\u00e91"}'::jsonb, now()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, ts = EXCLUDED.ts;"#
         );
     }
 
     #[test]
-    fn a_slow_or_undecodable_command_is_an_error() {
-        let limit = Duration::from_millis(600);
-        let slow = output(&["sleep", "9"], limit).unwrap_err();
-        assert_eq!(slow.to_string(), "timed out after 1s");
-        assert!(output(&["printf", "\\377"], Duration::from_secs(5)).is_err());
-    }
-
-    #[test]
-    fn the_limit_holds_while_a_grandchild_keeps_the_pipes() {
-        let limit = Duration::from_millis(300);
-        for script in ["sleep 5; echo late", "sleep 5 & echo early"] {
-            let started = Instant::now();
-            assert!(output(&["sh", "-c", script], limit).is_err(), "{script}");
-            assert!(started.elapsed() < Duration::from_secs(3), "{script}");
-        }
-    }
-
-    #[test]
-    fn a_large_output_and_an_endless_limit_are_fine() {
-        let argv = [
-            "sh",
-            "-c",
-            "head -c 300000 /dev/zero | tee /dev/stderr; exit 3",
+    fn a_command_ends_within_its_limit_and_prints_text() {
+        // The last two leave a grandchild that keeps the pipes open.
+        let refused: [(&[&str], u64, &str); 4] = [
+            (&["sleep", "9"], 600, "timed out after 1s"),
+            (
+                &["printf", "\\377"],
+                5000,
+                "invalid utf-8 sequence of 1 bytes from index 0",
+            ),
+            (
+                &["sh", "-c", "sleep 5; echo late"],
+                300,
+                "timed out after 0s",
+            ),
+            (
+                &["sh", "-c", "sleep 5 & echo early"],
+                300,
+                "timed out after 0s",
+            ),
         ];
-        let (code, stdout, stderr) = output(&argv, Duration::MAX).unwrap();
+        for (argv, limit, why) in refused {
+            let started = Instant::now();
+            let error = output(argv, Duration::from_millis(limit)).unwrap_err();
+            assert_eq!(error.to_string(), why, "{argv:?}");
+            assert!(started.elapsed() < Duration::from_secs(3), "{argv:?}");
+        }
+        let large = "head -c 300000 /dev/zero | tee /dev/stderr; exit 3";
+        let (code, stdout, stderr) = output(&["sh", "-c", large], Duration::MAX).unwrap();
         assert_eq!((code, stdout.len(), stderr.len()), (3, 300000, 300000));
     }
 }

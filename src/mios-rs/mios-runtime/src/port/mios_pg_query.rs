@@ -386,7 +386,7 @@ fn add_row(body: &[u8], rows: &mut Vec<u8>) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{net::TcpListener, thread::JoinHandle};
+    use std::net::TcpListener;
 
     // HELLO, TWO and the bytes of its transaction are what the Python tool and a real server exchanged.
     const READY: &[u8] = b"R\0\0\0\x08\0\0\0\0S\0\0\0\x17in_hot_standby\0off\0Z\0\0\0\x05I";
@@ -395,16 +395,21 @@ mod tests {
         {"sql": "INSERT INTO t VALUES($1,$2::jsonb,$3) RETURNING k,n", "params": ["a", {"z": 1}, 3]},
         {"sql": "SELECT count(*) FROM t"}]}"#;
 
-    /// A server that says `answer` and ends its side, and what the client sent it.
-    fn server(answer: Vec<u8>) -> (Login, JoinHandle<Vec<u8>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let login = Login {
-            host: "127.0.0.1".into(),
-            port: listener.local_addr().unwrap().port(),
+    fn login(host: &str, port: u16) -> Login {
+        Login {
+            host: host.into(),
+            port,
             user: "mios".into(),
             password: "s3cret".into(),
             dbname: "mios".into(),
-        };
+        }
+    }
+
+    /// What `work` makes of a server that says `answer` and ends its side, and what that server heard.
+    fn talk<T>(answer: &[&[u8]], work: impl FnOnce(Option<Session>) -> T) -> (T, Vec<u8>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let login = login("127.0.0.1", listener.local_addr().unwrap().port());
+        let answer = answer.concat();
         let heard = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.write_all(&answer).unwrap();
@@ -413,186 +418,164 @@ mod tests {
             stream.read_to_end(&mut heard).unwrap();
             heard
         });
-        (login, heard)
-    }
-
-    fn all(text: &str, answer: &[u8]) -> (Outcome<bool>, Vec<u8>, Vec<u8>) {
-        let (login, heard) = server([READY, answer].concat());
-        let (statements, atomic) = envelope(text).unwrap();
-        let mut session = Session::open(&login, Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        let mut rows = Vec::new();
-        let done = session.all(&statements, atomic, &mut rows);
-        drop(session);
-        (done, rows, heard.join().unwrap())
+        let done = work(Session::open(&login, Duration::from_secs(5)).unwrap());
+        (done, heard.join().unwrap())
     }
 
     #[test]
-    fn a_transaction_sends_and_prints_what_python_did() {
-        let (done, rows, heard) = all(
-            TWO,
-            b"C\0\0\0\nBEGIN\0Z\0\0\0\x05T1\0\0\0\x042\0\0\0\x04D\0\0\0\x10\0\x02\0\0\0\x01a\0\0\0\x013C\0\0\0\x0fINSERT 0 1\0Z\0\0\0\x05T1\0\0\0\x042\0\0\0\x04D\0\0\0\x0b\0\x01\0\0\0\x012C\0\0\0\rSELECT 1\0Z\0\0\0\x05TC\0\0\0\x0bCOMMIT\0Z\0\0\0\x05I",
-        );
-        assert!(done.unwrap());
-        assert_eq!(String::from_utf8(rows).unwrap(), "a\t3\n2\n");
-        let sent = b"Q\0\0\0\nBEGIN\0P\0\0\0;\0INSERT INTO t VALUES($1,$2::jsonb,$3) RETURNING k,n\0\0\0B\0\0\0$\0\0\0\x01\0\0\0\x03\0\0\0\x01a\0\0\0\x08{\"z\": 1}\0\0\0\x013\0\0E\0\0\0\t\0\0\0\0\0S\0\0\0\x04P\0\0\0\x1e\0SELECT count(*) FROM t\0\0\0B\0\0\0\x0e\0\0\0\x01\0\0\0\0\0\0E\0\0\0\t\0\0\0\0\0S\0\0\0\x04Q\0\0\0\x0bCOMMIT\0";
-        assert_eq!(
-            heard.escape_ascii().to_string(),
-            [HELLO, sent].concat().escape_ascii().to_string()
-        );
-    }
-
-    #[test]
-    fn a_failed_statement_or_commit_leaves_no_rows() {
-        let begun = b"C\0\0\0\nBEGIN\0Z\0\0\0\x05T";
-        let row = b"D\0\0\0\x0b\0\x01\0\0\0\x017Z\0\0\0\x05T";
-        let error = b"E\0\0\0\x10SERROR\0Mno\0\0Z\0\0\0\x05E";
-        let end = b"Z\0\0\0\x05I";
-        for (answer, last) in [
-            ([begun, &row[..], error, end].concat(), &b"ROLLBACK\0"[..]),
-            ([begun, &row[..], row, error].concat(), b"COMMIT\0"),
+    fn sessions_exchange_what_the_python_did() {
+        let begun: &[u8] = b"C\0\0\0\nBEGIN\0Z\0\0\0\x05T";
+        let row: &[u8] = b"D\0\0\0\x0b\0\x01\0\0\0\x017Z\0\0\0\x05T";
+        let error: &[u8] = b"E\0\0\0\x10SERROR\0Mno\0\0Z\0\0\0\x05E";
+        let end: &[u8] = b"Z\0\0\0\x05I";
+        let done: &[u8] = b"1\0\0\0\x042\0\0\0\x04D\0\0\0\x10\0\x02\0\0\0\x01a\0\0\0\x013C\0\0\0\x0fINSERT 0 1\0Z\0\0\0\x05T1\0\0\0\x042\0\0\0\x04D\0\0\0\x0b\0\x01\0\0\0\x012C\0\0\0\rSELECT 1\0Z\0\0\0\x05TC\0\0\0\x0bCOMMIT\0Z\0\0\0\x05I";
+        let first: &[u8] = b"Q\0\0\0\nBEGIN\0P\0\0\0;\0INSERT INTO t VALUES($1,$2::jsonb,$3) RETURNING k,n\0\0\0B\0\0\0$\0\0\0\x01\0\0\0\x03\0\0\0\x01a\0\0\0\x08{\"z\": 1}\0\0\0\x013\0\0E\0\0\0\t\0\0\0\0\0S\0\0\0\x04";
+        let second: &[u8] = b"P\0\0\0\x1e\0SELECT count(*) FROM t\0\0\0B\0\0\0\x0e\0\0\0\x01\0\0\0\0\0\0E\0\0\0\t\0\0\0\0\0S\0\0\0\x04";
+        let commit: &[u8] = b"Q\0\0\0\x0bCOMMIT\0";
+        let rollback: &[u8] = b"Q\0\0\0\rROLLBACK\0";
+        let closed = "pg: connection closed by server";
+        let (statements, atomic) = envelope(TWO).unwrap();
+        for (label, answer, result, lines, sent) in [
+            (
+                "committed",
+                [begun, done].concat(),
+                "true",
+                "a\t3\n2\n",
+                [first, second, commit].concat(),
+            ),
+            (
+                "failed statement",
+                [begun, row, error, end].concat(),
+                "false",
+                "",
+                [first, second, rollback].concat(),
+            ),
+            (
+                "failed commit",
+                [begun, row, row, error].concat(),
+                "false",
+                "",
+                [first, second, commit].concat(),
+            ),
+            ("closed early", begun.to_vec(), closed, "", first.to_vec()),
         ] {
-            let (done, rows, heard) = all(TWO, &answer);
-            assert_eq!((done.unwrap(), rows), (false, Vec::new()));
-            assert!(heard.ends_with(last), "{}", heard.escape_ascii());
+            let mut rows = Vec::new();
+            let (done, heard) = talk(&[READY, answer.as_slice()], |session| {
+                session.unwrap().all(&statements, atomic, &mut rows)
+            });
+            let done = done.map_or_else(|error| error.to_string(), |good| good.to_string());
+            assert_eq!(done, result, "{label}");
+            assert_eq!(String::from_utf8(rows).unwrap(), lines, "{label}");
+            assert_eq!(
+                heard.escape_ascii().to_string(),
+                [HELLO, sent.as_slice()].concat().escape_ascii().to_string(),
+                "{label}"
+            );
         }
-        let (done, ..) = all(TWO, begun);
-        assert!(done.unwrap_err().to_string().contains("connection closed"));
-    }
 
-    #[test]
-    fn a_password_is_never_sent() {
-        let (login, heard) = server(b"R\0\0\0\x08\0\0\0\x03".to_vec());
-        assert!(Session::open(&login, Duration::from_secs(5))
-            .unwrap()
-            .is_none());
-        assert_eq!(heard.join().unwrap(), HELLO);
-    }
+        // A server that asks for a password hears nothing more.
+        let (refused, heard) = talk(&[b"R\0\0\0\x08\0\0\0\x03"], |session| session.is_none());
+        assert!(refused);
+        assert_eq!(heard, HELLO);
 
-    #[test]
-    fn a_silent_server_runs_into_the_time_limit() {
+        // The owner is a bound value, and a server that refuses it does not stop the query.
+        let refused: &[u8] = b"E\0\0\0\x10SERROR\0Mno\0\0Z\0\0\0\x05I";
+        let ((), heard) = talk(&[READY, refused], |session| {
+            let mut session = session.unwrap();
+            session.limit_to(None).unwrap();
+            session.limit_to(Some("a'; --".into())).unwrap();
+            assert!(session.limit_to(Some("b".into())).is_err());
+        });
+        let sent: &[u8] = b"P\0\0\0(\0SELECT set_config($1, $2, false)\0\0\0B\0\0\0+\0\0\0\x01\0\0\0\x02\0\0\0\x0fmios.owner_user\0\0\0\x06a'; --\0\0E";
+        assert!(
+            heard.starts_with(&[HELLO, sent].concat()),
+            "{}",
+            heard.escape_ascii()
+        );
+
+        // A socket that nobody accepts on runs into the time limit.
         let folder = tempfile::tempdir().unwrap();
         let _held = std::os::unix::net::UnixListener::bind(folder.path().join(".s.PGSQL.8600"));
-        let login = Login {
-            host: folder.path().to_str().unwrap().into(),
-            port: 8600,
-            user: "mios".into(),
-            password: String::new(),
-            dbname: "mios".into(),
-        };
+        let login = login(folder.path().to_str().unwrap(), 8600);
         let error = Session::open(&login, Duration::from_millis(50)).err();
         assert_eq!(error.unwrap().to_string(), "timed out");
     }
 
     #[test]
-    fn rows_are_lines_with_null_empty() {
-        let mut rows = Vec::new();
-        add_row(
-            b"\0\x03\0\0\0\x02\xff7\xff\xff\xff\xff\0\0\0\x01x",
-            &mut rows,
-        )
-        .unwrap();
-        add_row(b"\0\0", &mut rows).unwrap();
-        assert_eq!(String::from_utf8(rows).unwrap(), "\u{fffd}7\t\tx\n\n");
-        assert!(add_row(b"\0\x01\0\0\0\x09x", &mut Vec::new()).is_none());
-    }
-
-    #[test]
-    fn values_become_the_text_python_sends() {
-        let text = r#"{"sql": "S", "params": [null, true, 5, 1.5, 1e20, "x'; --", [1, 2.5, "é"]]}"#;
-        let (statements, atomic) = envelope(text).unwrap();
-        let sent: Vec<_> = statements[0].1.iter().map(Option::as_deref).collect();
-        let list = r#"[1, 2.5, "\u00e9"]"#;
-        assert_eq!(
-            sent,
-            [None]
-                .into_iter()
-                .chain(["true", "5", "1.5", "1e+20", "x'; --", list].map(Some))
-                .collect::<Vec<_>>()
-        );
-        assert!(!atomic);
+    fn envelopes_rows_and_owners_are_read_exactly() {
+        let cases: [(&str, &str, &[Option<&str>]); 2] = [
+            (
+                r#"{"sql": "S", "params": [null, true, 5, 1.5, 1e20, "x'; --", [1, 2.5, "é"]]}"#,
+                "S",
+                &[
+                    None,
+                    Some("true"),
+                    Some("5"),
+                    Some("1.5"),
+                    Some("1e+20"),
+                    Some("x'; --"),
+                    Some(r#"[1, 2.5, "\u00e9"]"#),
+                ],
+            ),
+            // Integers beyond 64 bits keep their digits.
+            (
+                r#"{"sql": "S 99999999999999999999", "params": [18446744073709551615, -9223372036854775809,
+                -9223372036854775808, -0, "\" 99999999999999999999", {"99999999999999999999": [99999999999999999999, 1e30]}]}"#,
+                "S 99999999999999999999",
+                &[
+                    Some("18446744073709551615"),
+                    Some("-9223372036854775809"),
+                    Some("-9223372036854775808"),
+                    Some("0"),
+                    Some("\" 99999999999999999999"),
+                    Some(r#"{"99999999999999999999": [99999999999999999999, 1e+30]}"#),
+                ],
+            ),
+        ];
+        for (text, sql, params) in cases {
+            let (statements, atomic) = envelope(text).unwrap();
+            let sent: Vec<_> = statements[0].1.iter().map(Option::as_deref).collect();
+            assert_eq!(statements[0].0, sql, "{text}");
+            assert_eq!(sent, params, "{text}");
+            assert!(!atomic, "{text}");
+        }
         for bad in [
             "[]",
             "{}",
             "nope",
             r#"{"statements": [{"params": []}]}"#,
             r#"{"sql": "S", "params": 1}"#,
+            r#"{"sql": "S", "params": [099999999999999999999]}"#,
+            r#"{"sql": "S", "params": [99999999999999999999.]}"#,
+            r#"{"sql": "S", "params": ["99999999999999999999]}"#,
         ] {
             assert!(envelope(bad).is_err(), "{bad}");
         }
         assert!(length(1 << 31).is_err());
-    }
 
-    #[test]
-    fn integers_beyond_64_bits_keep_their_digits() {
-        let text = r#"{"sql": "S 99999999999999999999", "params": [18446744073709551615, -9223372036854775809,
-            -9223372036854775808, -0, "\" 99999999999999999999", {"99999999999999999999": [99999999999999999999, 1e30]}]}"#;
-        let (statements, _) = envelope(text).unwrap();
-        let (sql, params) = &statements[0];
-        assert_eq!(sql, "S 99999999999999999999");
-        let sent: Vec<_> = params.iter().flatten().map(String::as_str).collect();
-        assert_eq!(
-            sent,
-            [
-                "18446744073709551615",
-                "-9223372036854775809",
-                "-9223372036854775808",
-                "0",
-                "\" 99999999999999999999",
-                r#"{"99999999999999999999": [99999999999999999999, 1e+30]}"#,
-            ]
-        );
-        for bad in [
-            "099999999999999999999",
-            "99999999999999999999.",
-            "\"99999999999999999999",
+        let mut rows = Vec::new();
+        let row = b"\0\x03\0\0\0\x02\xff7\xff\xff\xff\xff\0\0\0\x01x";
+        add_row(row, &mut rows).unwrap();
+        add_row(b"\0\0", &mut rows).unwrap();
+        assert_eq!(String::from_utf8(rows).unwrap(), "\u{fffd}7\t\tx\n\n");
+        assert!(add_row(b"\0\x01\0\0\0\x09x", &mut Vec::new()).is_none());
+
+        for (named, on, owner, scope) in [
+            ("anna", "0", "bob", None),
+            ("anna", " Yes ", "bob", Some("anna")),
+            ("", "1", " bob ", Some("bob")),
+            (" ", "1", "bob", None),
         ] {
-            let text = format!(r#"{{"sql": "S", "params": [{bad}]}}"#);
-            assert!(envelope(&text).is_err(), "{bad}");
+            let env = |name: &str| {
+                let value = if name == "MIOS_PG_RLS_OWNER" {
+                    owner
+                } else {
+                    on
+                };
+                Some(value.to_owned())
+            };
+            let seen = owner_scope(named, env);
+            assert_eq!(seen.as_deref(), scope, "{named:?} {on:?} {owner:?}");
         }
-    }
-
-    #[test]
-    fn the_owner_is_bound_and_a_refusal_does_not_stop_the_query() {
-        let refused = b"E\0\0\0\x10SERROR\0Mno\0\0Z\0\0\0\x05I";
-        let (login, heard) = server([READY, refused].concat());
-        let mut session = Session::open(&login, Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
-        session.limit_to(None).unwrap();
-        session.limit_to(Some("a'; --".into())).unwrap();
-        assert!(session.limit_to(Some("b".into())).is_err());
-        drop(session);
-        let heard = heard.join().unwrap();
-        let sent = b"P\0\0\0(\0SELECT set_config($1, $2, false)\0\0\0B\0\0\0+\0\0\0\x01\0\0\0\x02\0\0\0\x0fmios.owner_user\0\0\0\x06a'; --\0\0E";
-        assert!(
-            heard.starts_with(&[HELLO, sent].concat()),
-            "{}",
-            heard.escape_ascii()
-        );
-    }
-
-    #[test]
-    fn an_owner_counts_only_while_the_limit_is_on() {
-        let env = |on: &'static str, owner: &'static str| {
-            move |name: &str| {
-                Some(
-                    if name == "MIOS_PG_RLS_OWNER" {
-                        owner
-                    } else {
-                        on
-                    }
-                    .to_owned(),
-                )
-            }
-        };
-        assert_eq!(owner_scope("anna", env("0", "bob")), None);
-        assert_eq!(
-            owner_scope("anna", env(" Yes ", "bob")).as_deref(),
-            Some("anna")
-        );
-        assert_eq!(owner_scope("", env("1", " bob ")).as_deref(), Some("bob"));
-        assert_eq!(owner_scope(" ", env("1", "bob")), None);
     }
 }

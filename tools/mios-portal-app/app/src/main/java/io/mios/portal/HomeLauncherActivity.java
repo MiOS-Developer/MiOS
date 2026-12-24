@@ -426,8 +426,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
         applyThemeAndGlass();
         setupInsets();
         registerBackHandler();
-        rebuildDockPinnedApps();
-        // Give Android the first HOME frame before package / connectivity binder calls or glass capture.
+        // Give Android the first HOME frame before dock rebuild, Portal panel attach, package scan or glass capture.
         root.getViewTreeObserver().addOnDrawListener(new android.view.ViewTreeObserver.OnDrawListener() {
             @Override public void onDraw() {
                 if (firstFrameDrawn) return;
@@ -459,6 +458,8 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     }
 
     private void activateLauncher() {
+        attachPortalPanel();
+        rebuildDockPinnedApps();
         registerLauncherCallback();
         registerDynamicReceivers();
         if (catalogRefreshPending) reloadCatalogAndViews();
@@ -861,14 +862,19 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         root.addView(mainColumn, matchParent());
-        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this, this::openUrlInPortal,
-                () -> backdropView.isLive());
-        root.addView(portalPanel, matchParent());
         root.addView(buildDrawerOverlay(), matchParent());
         root.addView(buildQuickOverlay(), matchParent());
         root.addView(buildActionOverlay(), matchParent());
 
         setContentView(root);
+    }
+
+    /** Attach the lazy Portal panel after the first HOME frame so Pixel pre-attach stays under the start timeout. */
+    private void attachPortalPanel() {
+        if (portalPanel != null || root == null) return;
+        portalPanel = new LauncherPortalPanel(this, prefs, tokens, root, this, this::openUrlInPortal,
+                () -> backdropView.isLive());
+        root.addView(portalPanel, matchParent());
     }
 
     private FrameLayout buildHeaderPill() {
@@ -2911,7 +2917,7 @@ public class HomeLauncherActivity extends Activity implements MiOSGlassLayerDraw
     boolean hasDuplicateClockViewsForTest() { return containsClockOrBatteryText(mainColumn); }
     boolean isDrawerVisibleForTest() { return drawerOverlay.getVisibility() == View.VISIBLE; }
     boolean isQuickControlVisibleForTest() { return quickOverlay.getVisibility() == View.VISIBLE; }
-    boolean isLauncherPortalOpenForTest() { return portalPanel.isOpen(); }
+    boolean isLauncherPortalOpenForTest() { return portalPanel != null && portalPanel.isOpen(); }
     ViewGroup getLauncherPortalPanelForTest() { return portalPanel; }
     void openLauncherPortalForTest() { launchPortalBrowser(); }
     void openDrawerForTest() { showDrawer(); }

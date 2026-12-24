@@ -701,6 +701,9 @@ synchronous_mode_strict = true
 synchronous_node_count = 1
 failsafe_mode = false
 use_pg_rewind = false
+[identity]
+username = "o'neil"
+fullname = ""
 "#;
     // Captured from the Python program with this view.
     const PATRONI: &str = r#"{"scope":"login","namespace":"/mios/","name":"a","restapi":{"listen":"100.64.0.1:8660","connect_address":"a:8660","certfile":"/login/crt","keyfile":"/login/key","cafile":"/login/machines","verify_client":"required"},"ctl":{"certfile":"/login/crt","keyfile":"/login/key","cacert":"/login/machines"},"etcd3":{"hosts":["a:8670","b:8670","c:8670"],"protocol":"https","cacert":"/login/machines","cert":"/login/crt","key":"/login/key"},"bootstrap":{"method":"mios_never","mios_never":{"command":"false","no_params":true},"dcs":{"ttl":30,"loop_wait":10,"retry_timeout":10,"synchronous_mode":true,"synchronous_mode_strict":true,"synchronous_node_count":1,"failsafe_mode":false,"postgresql":{"use_pg_rewind":false,"use_slots":true}}},"postgresql":{"listen":"127.0.0.1:8610","connect_address":"a:8610","data_dir":"/login/server/data","custom_conf":"/login/postgresql.conf","pgpass":"/login/server/pgpass","use_unix_socket":true,"use_unix_socket_repl":true,"parameters":{"unix_socket_directories":"/login/server"},"authentication":{"superuser":{"username":"postgres"},"replication":{"username":"a","sslmode":"verify-full","sslcert":"/login/crt","sslkey":"/login/key","sslrootcert":"/login/machines"}}},"watchdog":{"mode":"off","device":"/nonexistent"},"tags":{"nofailover":true}}"#;
@@ -722,33 +725,51 @@ use_pg_rewind = false
         Json::parse(text).unwrap().compact(false, true)
     }
 
+    /// What `firewall` said, and the rules it changed in the running firewall and for good. firewalld
+    /// knows the `ipset`, or not.
+    fn opened(view: &Value, ipset: bool) -> (String, [Vec<String>; 2]) {
+        let changed = RefCell::new([Vec::new(), Vec::new()]);
+        let said = firewall(view, |args| {
+            let last = args[args.len() - 1];
+            if last.contains("-rich-rule=") {
+                let scope = usize::from(args[0] == "--permanent");
+                changed.borrow_mut()[scope].push(last.to_owned());
+            }
+            let printed = match last {
+                "--list-rich-rules" => format!("{OLD}\n{OTHER}\n"),
+                _ => "tailnet\n".to_owned(),
+            };
+            Ok((ipset || !last.starts_with("--info-ipset="), printed))
+        });
+        (said.unwrap(), changed.into_inner())
+    }
+
     #[test]
-    fn a_voter_gets_the_files_python_wrote() {
+    fn settings_votes_and_firewall_rules_follow_mios_toml() {
         let three = view("", "");
-        assert_eq!(
-            compact(&patroni(&three, INSIDE, "/nonexistent").unwrap()),
-            PATRONI
-        );
-        assert_eq!(
-            compact(&vote_settings(&three, INSIDE).unwrap().unwrap()),
-            VOTE
-        );
-        assert_eq!(
-            hosts(&three).unwrap(),
-            "127.0.0.1 localhost\n::1 localhost\n100.64.0.1 a\nfd7a::3 c\n100.64.0.2 b\n"
-        );
-    }
-
-    #[test]
-    fn a_copy_takes_over_by_itself_only_when_asked_and_a_watchdog_is_used() {
-        let automatic =
-            patroni(&view("\"command\"", "\"automatic\""), INSIDE, "/dev/null").unwrap();
-        assert!(automatic.contains("\"nofailover\": false"));
-        assert!(automatic.contains("\"mode\": \"automatic\""));
-    }
-
-    #[test]
-    fn a_patroni_yml_that_could_lose_a_save_is_refused() {
+        let yml = |view: &Value, watchdog: &str| patroni(view, INSIDE, watchdog);
+        for (what, made, expected) in [
+            ("patroni.yml", compact(&yml(&three, "/nonexistent").unwrap()), PATRONI),
+            ("vote.yml", compact(&vote_settings(&three, INSIDE).unwrap().unwrap()), VOTE),
+            (
+                "hosts",
+                hosts(&three).unwrap(),
+                "127.0.0.1 localhost\n::1 localhost\n100.64.0.1 a\nfd7a::3 c\n100.64.0.2 b\n",
+            ),
+            (
+                "the owner's account",
+                first_account(&three, "$2b$'x' \n").unwrap(),
+                "INSERT INTO account (name, display, uid, is_admin, os_targets, password_hash) VALUES \
+                 ('o''neil', 'o''neil', 1000, true, 'both', '$2b$''x''');",
+            ),
+        ] {
+            assert_eq!(made, expected, "{what}");
+        }
+        let automatic = yml(&view("\"command\"", "\"automatic\""), "/dev/null").unwrap();
+        for line in ["\"nofailover\": false", "\"mode\": \"automatic\""] {
+            assert!(automatic.contains(line), "{line}: {automatic}");
+        }
+        // Each of these could lose a save, or is no takeover.
         for (old, new, named) in [
             (
                 "failsafe_mode = false",
@@ -758,123 +779,74 @@ use_pg_rewind = false
             ("synchronous_node_count = 1", "", "synchronous_node_count"),
             ("\"command\"", "\"never\"", "takeover"),
         ] {
-            let error = patroni(&view(old, new), INSIDE, WATCHDOG)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains(named), "{error}");
+            let error = yml(&view(old, new), WATCHDOG).unwrap_err().to_string();
+            assert!(error.contains(named), "{named}: {error}");
         }
-    }
 
-    #[test]
-    fn only_three_machines_that_all_hold_the_database_vote() {
+        let all = "\"a\", \"b\", \"c\", \"d\"";
         for (old, new) in [
             ("use_patroni = true", "use_patroni = false"),
-            ("\"a\", \"b\", \"c\", \"d\"", "\"a\", \"b\""),
-            ("\"a\", \"b\", \"c\", \"d\"", "\"a\", \"b\", \"d\", \"c\""),
+            (all, "\"a\", \"b\""),
+            (all, "\"a\", \"b\", \"d\", \"c\""),
         ] {
             assert!(voters(&view(old, new)).is_empty(), "{new}");
         }
         let fourth = view("machine = \"a\"", "machine = \"d\"");
         assert_eq!(vote_settings(&fourth, INSIDE).unwrap(), None);
-    }
 
-    /// What `firewall` said, and the rules it changed in the running firewall and for good.
-    fn opened(view: &Value) -> (String, Vec<String>, Vec<String>) {
-        let (now, always) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let said = firewall(view, |args| {
-            let last = args[args.len() - 1];
-            if last.contains("-rich-rule=") {
-                let to = if args[0] == "--permanent" {
-                    &always
-                } else {
-                    &now
-                };
-                to.borrow_mut().push(last.to_owned());
-            }
-            let zone = "tailnet\n".to_owned();
-            Ok((
+        let ports = [8610, 8660, 8670, 8680];
+        let ipset = [("ipv4", "ipset=\"cluster\"")];
+        let machines = [
+            ("ipv4", "address=\"100.64.0.1\""),
+            ("ipv4", "address=\"100.64.0.2\""),
+            ("ipv6", "address=\"fd7a::3\""),
+        ];
+        for (case, cluster, known, ports, sources) in [
+            (
+                "the ipset holds every machine",
+                all,
                 true,
-                if last == "--list-rich-rules" {
-                    format!("{OLD}\n{OTHER}\n")
-                } else {
-                    zone
-                },
-            ))
-        });
-        (said.unwrap(), now.into_inner(), always.into_inner())
-    }
-
-    #[test]
-    fn the_ports_open_to_the_ipset_only_when_it_holds_every_machine() {
-        let add = |family: &str, source: &str, port: u16| {
-            format!("--add-rich-rule=rule family=\"{family}\" source {source} port port=\"{port}\" protocol=\"tcp\" accept")
-        };
-        let mut expected = vec![format!("--remove-rich-rule={OLD}")];
-        expected
-            .extend([8610, 8660, 8670, 8680].map(|port| add("ipv4", "ipset=\"cluster\"", port)));
-        let (said, now, always) = opened(&view("", ""));
-        assert_eq!((&now, &always), (&expected, &expected));
+                &ports[..],
+                &ipset[..],
+            ),
+            (
+                "c is not in the cluster",
+                "\"a\", \"b\"",
+                true,
+                &ports[..1],
+                &machines,
+            ),
+            ("nobody is in the cluster", "", true, &ports[..1], &machines),
+            ("firewalld has no such ipset", all, false, &ports, &machines),
+        ] {
+            let mut expected = vec![format!("--remove-rich-rule={OLD}")];
+            for (family, source) in sources {
+                expected.extend(ports.iter().map(|port| {
+                    format!("--add-rich-rule=rule family=\"{family}\" source {source} port port=\"{port}\" protocol=\"tcp\" accept")
+                }));
+            }
+            let (_, changed) = opened(&view(all, cluster), known);
+            assert_eq!(changed, [expected.clone(), expected], "{case}");
+        }
         assert_eq!(
-            said,
+            opened(&three, true).0,
             "The login database's ports 8610, 8660, 8670, 8680 are open in zone tailnet to ipset=\"cluster\"."
         );
-
-        expected.truncate(1);
-        expected.push(add("ipv4", "address=\"100.64.0.1\"", 8610));
-        expected.push(add("ipv4", "address=\"100.64.0.2\"", 8610));
-        expected.push(add("ipv6", "address=\"fd7a::3\"", 8610));
-        let (_, now, always) = opened(&view("\"c\", \"d\"", ""));
-        assert_eq!((&now, &always), (&expected, &expected));
-    }
-
-    #[test]
-    fn without_firewalld_nothing_is_changed() {
-        let said = firewall(&view("", ""), |args| {
+        // Without firewalld nothing else is asked.
+        let said = firewall(&three, |args| {
             assert_eq!(args, ["--state"]);
             Err(io::ErrorKind::NotFound.into())
         });
         assert!(said.unwrap().starts_with("firewalld does not run here"));
     }
 
+    /// Starts itself again as the program, which takes its paths from the environment.
     #[test]
-    fn the_owner_is_quoted_for_sql() {
-        let view = "identity = { username = \"o'neil\", fullname = \"\" }"
-            .parse::<toml::Table>()
-            .unwrap();
-        assert_eq!(
-            first_account(&view.into(), "$2b$'x' \n").unwrap(),
-            "INSERT INTO account (name, display, uid, is_admin, os_targets, password_hash) VALUES \
-             ('o''neil', 'o''neil', 1000, true, 'both', '$2b$''x''');"
-        );
-    }
-
-    /// Runs only in the process `start` makes, because the program takes its paths from the environment.
-    #[test]
-    #[ignore = "started by the tests below"]
-    fn become_the_program() {
-        let line = std::env::var("MIOS_TEST_ARGS").unwrap();
-        let args: Vec<String> = line.split('\t').map(str::to_owned).collect();
-        std::process::exit(main(&args));
-    }
-
-    /// The exit status of the program with `root`'s mios.toml, and `root` as its only PATH.
-    fn start(root: &Path, args: &str) -> Option<i32> {
-        let mut program = Command::new(std::env::current_exe().unwrap());
-        program
-            .args(["--ignored", "--exact", "--nocapture"])
-            .arg("port::mios_login_db::tests::become_the_program")
-            .env_clear()
-            .envs([("PATH", root), ("HOME", root), ("MIOS_TOML_ROOT", root)])
-            .env("MIOS_TEST_ARGS", args);
-        program.output().unwrap().status.code()
-    }
-
-    fn mode(path: &Path) -> u32 {
-        path.metadata().unwrap().permissions().mode() & 0o7777
-    }
-
-    #[test]
-    fn the_folder_holds_what_the_containers_read() {
+    fn commands_fill_the_folder_the_containers_read() {
+        if let Ok(line) = std::env::var("MIOS_TEST_ARGS") {
+            let args: Vec<String> = line.split('\t').map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
         let root = tempfile::tempdir().unwrap();
         let (root, login) = (root.path(), root.path().join("login"));
         let config = root.join("usr/share/mios");
@@ -885,78 +857,66 @@ use_pg_rewind = false
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         let toml = VIEW.replace(
             "takeover",
-            "connections = [\"one\", \"two\"]\ntables = \"tables\"\nadditions = \"more\\n\"\ntakeover",
+            "connections = [\"one\", \"two\"]\ntables = \"tables\"\nadditions = \"more\\n\"\n\
+             certificate_days = 7\ntakeover",
         ) + &format!("[services.pgvector]\nuid = {uid}\ngid = {gid}\n");
         let configure = |text: &str| fs::write(config.join("mios.toml"), text).unwrap();
         for (name, text) in [
-            ("crt", "own\r\n"),
-            ("key", "secret"),
-            ("known/c.crt", "c\n"),
-            ("known/b.crt", "b\n"),
-            ("known/b.pem", "no\n"),
+            // Writes its arguments to the key and the certificate beside it.
+            (
+                "openssl",
+                "#!/bin/sh\necho \"$*\" > \"${0%/*}/key\"\necho \"$*\" > \"${0%/*}/crt\"\n",
+            ),
+            ("login/crt", "own\r\n"),
+            ("login/key", "secret"),
+            ("login/known/c.crt", "c\n"),
+            ("login/known/b.crt", "b\n"),
+            ("login/known/b.pem", "no\n"),
         ] {
-            fs::write(login.join(name), text).unwrap();
+            fs::write(root.join(name), text).unwrap();
         }
+        set_mode(&root.join("openssl"), 0o755).unwrap();
+        // The exit status of the program with this mios.toml, and `root` as its only PATH.
+        let run = |command: &str, folder: &Path, last: &str| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("port::mios_login_db::tests::commands_fill_the_folder_the_containers_read")
+                .env_clear()
+                .envs([("PATH", root), ("HOME", root), ("MIOS_TOML_ROOT", root)])
+                .env(
+                    "MIOS_TEST_ARGS",
+                    format!("{command}\t{}\t{last}", folder.display()),
+                )
+                .output()
+                .unwrap()
+                .status
+                .code()
+        };
         let read = |name: &str| fs::read_to_string(login.join(name)).unwrap();
-        let run = |command: &str| start(root, &format!("{command}\t{}\t/x", login.display()));
 
         configure(&toml);
-        assert_eq!((run("server"), run("vote")), (Some(0), Some(0)));
-        assert_eq!(
-            (mode(&login.join("server")), mode(&login.join("vote"))),
-            (0o700, 0o700)
-        );
-        if is_root() {
-            assert_eq!(mode(&login.join("key")), 0o640);
+        // The second certificate is not made: the folder has one.
+        for (command, folder, last) in [
+            ("server", login.as_path(), "/x"),
+            ("vote", &login, "/x"),
+            ("certificate", root, "a"),
+            ("certificate", root, "b"),
+        ] {
+            assert_eq!(run(command, folder, last), Some(0), "{command} {last}");
         }
-        assert_eq!(read("machines"), "own\nb\nc\n");
-        assert_eq!(
-            (read("tables.sql"), read("pg_hba.conf")),
-            ("tables".into(), "one\ntwo\n".into())
-        );
-        assert_eq!(
-            read("postgresql.conf"),
-            "listen_addresses = '127.0.0.1'\nport = '8610'\nunix_socket_directories = '/x/server'\n\
-             hba_file = '/x/pg_hba.conf'\nssl_cert_file = '/x/crt'\nssl_key_file = '/x/key'\nssl_ca_file = '/x/machines'\n"
-        );
-        let others = read("others");
-        assert!(others.starts_with("host=c ") && others.lines().count() == 2);
-        assert!(others.lines().all(|line| line.ends_with(" sslkey=/x/key")));
-        let sql = read("machines.sql");
-        assert!(sql.starts_with("SELECT NOT pg_is_in_recovery() AS writes \\gset\n\\if :writes\n"));
-        assert!(sql.contains(
-            "SELECT 'CREATE ROLE \"c\" LOGIN REPLICATION IN ROLE portal' WHERE to_regrole('\"c\"') IS NULL \\gexec\n"
-        ));
-        assert!(sql.ends_with("\\gexec\nmore\n\\endif\n"));
-        assert!(read("patroni.yml").contains("\"nofailover\": true"));
-        assert!(read("vote.yml").contains("\"data-dir\": \"/x/vote\""));
-
-        configure(&toml.replace("use_patroni = true", "use_patroni = false"));
-        assert_eq!((run("server"), run("vote")), (Some(0), Some(1)));
-        assert!(!login.join("patroni.yml").exists() && !login.join("vote.yml").exists());
-    }
-
-    #[test]
-    fn a_certificate_is_made_once_and_only_its_owner_reads_the_key() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path();
-        let config = root.join("usr/share/mios");
-        fs::create_dir_all(&config).unwrap();
-        fs::write(
-            config.join("mios.toml"),
-            "[shared_login]\ncertificate_days = 7\n",
-        )
-        .unwrap();
-        // Writes its arguments to the key and the certificate.
-        let openssl = root.join("openssl");
-        fs::write(
-            &openssl,
-            "#!/bin/sh\necho \"$*\" > \"${0%/*}/key\"\necho \"$*\" > \"${0%/*}/crt\"\n",
-        )
-        .unwrap();
-        set_mode(&openssl, 0o755).unwrap();
-        let make = |name: &str| start(root, &format!("certificate\t{}\t{name}", root.display()));
-        assert_eq!((make("a"), make("b")), (Some(0), Some(0)));
+        let modes = [
+            ("login/server", 0o700),
+            ("login/vote", 0o700),
+            ("key", 0o600),
+            ("crt", 0o644),
+        ];
+        for (name, mode) in modes
+            .into_iter()
+            .chain(is_root().then_some(("login/key", 0o640)))
+        {
+            let found = root.join(name).metadata().unwrap().permissions().mode() & 0o7777;
+            assert_eq!(found, mode, "{name}: {found:o}");
+        }
         let asked = fs::read_to_string(root.join("crt")).unwrap();
         for part in [
             "-days 7 ",
@@ -964,11 +924,41 @@ use_pg_rewind = false
             "subjectAltName=DNS:a ",
             "critical,CA:FALSE ",
         ] {
-            assert!(asked.contains(part), "{asked}");
+            assert!(asked.contains(part), "{part}: {asked}");
         }
-        assert_eq!(
-            (mode(&root.join("key")), mode(&root.join("crt"))),
-            (0o600, 0o644)
-        );
+        for (name, text) in [
+            ("machines", "own\nb\nc\n"),
+            ("tables.sql", "tables"),
+            ("pg_hba.conf", "one\ntwo\n"),
+            (
+                "postgresql.conf",
+                "listen_addresses = '127.0.0.1'\nport = '8610'\nunix_socket_directories = '/x/server'\n\
+                 hba_file = '/x/pg_hba.conf'\nssl_cert_file = '/x/crt'\nssl_key_file = '/x/key'\nssl_ca_file = '/x/machines'\n",
+            ),
+        ] {
+            assert_eq!(read(name), text, "{name}");
+        }
+        for (name, part) in [
+            (
+                "machines.sql",
+                "SELECT 'CREATE ROLE \"c\" LOGIN REPLICATION IN ROLE portal' WHERE to_regrole('\"c\"') IS NULL \\gexec\n",
+            ),
+            ("patroni.yml", "\"nofailover\": true"),
+            ("vote.yml", "\"data-dir\": \"/x/vote\""),
+        ] {
+            assert!(read(name).contains(part), "{name}: {part}");
+        }
+        let sql = read("machines.sql");
+        assert!(sql.starts_with("SELECT NOT pg_is_in_recovery() AS writes \\gset\n\\if :writes\n"));
+        assert!(sql.ends_with("\\gexec\nmore\n\\endif\n"));
+        let others = read("others");
+        assert!(others.starts_with("host=c ") && others.lines().count() == 2);
+        assert!(others.lines().all(|line| line.ends_with(" sslkey=/x/key")));
+
+        // Without a vote, both files go.
+        configure(&toml.replace("use_patroni = true", "use_patroni = false"));
+        assert_eq!(run("server", &login, "/x"), Some(0));
+        assert_eq!(run("vote", &login, "/x"), Some(1));
+        assert!(!login.join("patroni.yml").exists() && !login.join("vote.yml").exists());
     }
 }

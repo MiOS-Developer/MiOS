@@ -2,11 +2,12 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/oscontrol_evidence.py, src/mios-rs/mios-agent-pipe/src/routing/oscontrol.rs, src/mios-rs/mios-runtime/src/shared/mios_oscontrol_client.rs
 use crate::{
     app::App,
-    kernel::config::{merged, section},
+    kernel::config::{effective, merged, section},
     py,
 };
 use futures_util::future::BoxFuture;
-use mios_runtime::shared::mios_oscontrol_client as client;
+use mios_runtime::{shared::mios_oscontrol_client as client, support::Json};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
@@ -114,7 +115,7 @@ fn usable(url: &str) -> Result<bool, String> {
 /// Read from the configuration on every call; an entry with an unsafe URL is left out.
 pub fn load_oscontrol_endpoints(app: &Arc<App>) -> BoxFuture<'_, Vec<Endpoint>> {
     Box::pin(async move {
-        registered(&merged(app)).unwrap_or_else(|_| {
+        registered(&effective(app)).unwrap_or_else(|_| {
             crate::warning!("registered desktop discovery failed");
             Vec::new()
         })
@@ -206,7 +207,8 @@ pub(super) async fn interop_request(
     timeout_s: f64,
     required: Option<&'static str>,
 ) -> Result<Value, String> {
-    let body = body.map(py::json);
+    let body = body.map(Json::deserialize).transpose();
+    let body = body.map_err(|e| e.to_string())?;
     let timeout = Duration::from_secs_f64(timeout_s);
     let call = move || client::request_json(&url, method, body.as_ref(), timeout, required);
     let reply = tokio::task::spawn_blocking(call).await;

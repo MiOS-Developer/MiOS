@@ -209,6 +209,12 @@ fn interval_to_cron(every: &str) -> String {
 
 /// The first eight hex digits of MD5: rules already on disk carry names made from it.
 fn md5_head(data: &[u8]) -> String {
+    let digest = md5(data);
+    digest[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// MD5, for names and places the Python derived from it; it protects nothing.
+pub fn md5(data: &[u8]) -> [u8; 16] {
     const TURNS: [[u32; 4]; 4] = [
         [7, 12, 17, 22],
         [5, 9, 14, 20],
@@ -246,7 +252,11 @@ fn md5_head(data: &[u8]) -> String {
             *total = total.wrapping_add(part);
         }
     }
-    format!("{:08x}", state[0].swap_bytes())
+    let mut digest = [0; 16];
+    for (part, word) in digest.chunks_mut(4).zip(state) {
+        part.copy_from_slice(&word.to_le_bytes());
+    }
+    digest
 }
 
 /// Python's str() of a TOML value; None is `missing`.
@@ -846,13 +856,9 @@ fn screen_at(setup: &[u8], wanted: u8) -> Option<(u32, u16, u16, u32)> {
 mod tests {
     use super::*;
 
-    fn args(given: &[&str]) -> Vec<String> {
-        given.iter().map(|arg| arg.to_string()).collect()
-    }
-
-    // Names and cron lines the Python printed for the prompt "x".
     #[test]
-    fn intervals_become_the_same_cron_lines_and_names() {
+    fn intervals_arguments_and_cookies_are_read() {
+        // Names and cron lines the Python printed for the prompt "x".
         for (every, cron, name) in [
             ("5h", "0 */5 * * *", "60d9f115"),
             ("weekly", "0 9 * * 1", "edde8ac5"),
@@ -864,18 +870,67 @@ mod tests {
             ("24 hours", "0 * * * *", "5f61b17b"),
         ] {
             assert_eq!(interval_to_cron(every), cron, "{every}");
-            assert_eq!(md5_head(format!("x|{cron}").as_bytes()), name);
+            assert_eq!(md5_head(format!("x|{cron}").as_bytes()), name, "{every}");
         }
         // `md5sum` of 55, 56 and 64 bytes: the padding's block boundaries.
         for (size, head) in [(55, "ef1772b6"), (56, "3b0c8ac7"), (64, "014842d4")] {
-            assert_eq!(md5_head(&b"a".repeat(size)), head);
+            assert_eq!(md5_head(&b"a".repeat(size)), head, "{size} bytes");
+        }
+
+        let options = [("--prompt", true), ("--json", false)];
+        let read = |line: &str| {
+            let args: Vec<_> = line.split('|').map(str::to_owned).collect();
+            parse("t [-h]", &options, 1, &args)
+        };
+        for (line, prompt, json, words) in [
+            (
+                "--prom|- check the news|--json|word",
+                Some("- check the news"),
+                Some(""),
+                vec!["word"],
+            ),
+            ("--prompt=-x", Some("-x"), None, vec![]),
+            ("--|-x", None, None, vec!["-x"]),
+        ] {
+            let given = read(line).unwrap();
+            let named = (given.get("--prompt"), given.get("--json"));
+            assert_eq!(named, (prompt, json), "{line}");
+            assert_eq!(given.words, words, "{line}");
+        }
+        for wrong in ["--prompt", "--prompt|-x", "a|b", "-z"] {
+            assert_eq!(read(wrong).err(), Some(2), "{wrong}");
+        }
+
+        for ssot in ["", "[ai]", "[ai]\nvision_grounding_enable = false"] {
+            let off = (false, "vision_grounding_enable is false".into());
+            let table = toml::Value::Table(ssot.parse().unwrap());
+            assert_eq!(judge("open?", &table), off, "{ssot}");
+        }
+
+        let mut file = Vec::new();
+        for (family, host, number, data) in [(256u16, "h", "1", "one"), (0xffff, "", "2", "two")] {
+            file.extend(family.to_be_bytes());
+            for text in [host, number, "MIT-MAGIC-COOKIE-1", data] {
+                file.extend((text.len() as u16).to_be_bytes());
+                file.extend(text.as_bytes());
+            }
+        }
+        for (label, file, host, display, expected) in [
+            ("same host", &file[..], "h", "1", "one"),
+            ("any host", &file[..], "other", "2", "two"),
+            ("wrong host", &file[..], "other", "1", ""),
+            ("cut short", &file[..9], "h", "1", ""),
+        ] {
+            let found = cookie(file, host.as_bytes(), display);
+            assert_eq!(found, expected.as_bytes(), "{label}");
         }
     }
 
     #[test]
-    fn rules_are_added_replaced_listed_and_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, prompts) = (dir.path().join("rules.toml"), dir.path().join("prompts"));
+    fn rules_cursors_and_vision_replies_are_handled() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let (path, prompts) = (dir.join("rules.toml"), dir.join("prompts"));
         assert_eq!(
             list(&path).unwrap(),
             "{\n  \"count\": 0,\n  \"rules\": []\n}"
@@ -885,16 +940,16 @@ mod tests {
             "[[rule]]\nname=5\ncron=\"a\"\nx=1\ngate=\"  g\\\"\\t \"\ndo=true\n",
         )
         .unwrap();
-        let every = Some("every 30 Minutes");
         let prompt = "a \"q\" é\nb\\c";
-        let added = add(&path, &prompts, prompt, every, None).unwrap();
-        assert_eq!(added, add(&path, &prompts, prompt, every, None).unwrap());
-        assert_eq!(
-            added,
-            r#"{"scheduled": true, "name": "sched-ab19902a", "cron": "*/30 * * * *", "every": "every 30 Minutes", "prompt": "a \"q\" \u00e9\nb\\c", "delivery": "discord"}"#
-        );
-        let stored = fs::read_to_string(prompts.join("sched-ab19902a.txt")).unwrap();
-        assert_eq!(stored, prompt);
+        for turn in ["added", "replaced"] {
+            assert_eq!(
+                add(&path, &prompts, prompt, Some("every 30 Minutes"), None).unwrap(),
+                r#"{"scheduled": true, "name": "sched-ab19902a", "cron": "*/30 * * * *", "every": "every 30 Minutes", "prompt": "a \"q\" \u00e9\nb\\c", "delivery": "discord"}"#,
+                "{turn}"
+            );
+        }
+        let stored = prompts.join("sched-ab19902a.txt");
+        assert_eq!(fs::read_to_string(&stored).unwrap(), prompt);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             format!(
@@ -907,54 +962,53 @@ mod tests {
             remove(&path, &prompts, "sched-ab19902a").unwrap(),
             r#"{"removed": 1, "name": "sched-ab19902a"}"#
         );
-        assert!(!prompts.join("sched-ab19902a.txt").exists());
-    }
-
-    #[test]
-    fn a_broken_rules_file_is_refused_and_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rules.toml");
+        assert!(!stored.exists());
         for broken in ["bad [", "rule=\"ab\"", "rule=[1]"] {
             fs::write(&path, broken).unwrap();
-            assert!(add(&path, dir.path(), "x", None, None).is_err());
-            assert!(remove(&path, dir.path(), "x").is_err());
+            assert!(add(&path, &prompts, "x", None, None).is_err(), "{broken}");
+            assert!(remove(&path, &prompts, "x").is_err(), "{broken}");
             assert_eq!(fs::read_to_string(&path).unwrap(), broken);
         }
-    }
 
-    #[test]
-    fn arguments_follow_argparse() {
-        let options = [("--prompt", true), ("--json", false)];
-        let read = |given: &[&str]| parse("t [-h]", &options, 1, &args(given));
-        let given = read(&["--prom", "- check the news", "--json", "word"]).unwrap();
-        assert_eq!(given.get("--prompt"), Some("- check the news"));
-        assert_eq!((given.get("--json"), given.words.len()), (Some(""), 1));
-        assert_eq!(read(&["--prompt=-x"]).unwrap().get("--prompt"), Some("-x"));
-        assert_eq!(read(&["--", "-x"]).unwrap().words, ["-x"]);
-        for wrong in [&["--prompt"][..], &["--prompt", "-x"], &["a", "b"], &["-z"]] {
-            assert_eq!(read(wrong).err(), Some(2), "{wrong:?}");
+        let mut file = b"Xcur".to_vec();
+        file.extend(words(&[16, 0x10000, 2]));
+        file.extend(words(&[0xfffd0002, 16, 40, 0xfffd0002, 32, 80]));
+        for pixel in [7, 9] {
+            file.extend(words(&[36, 0xfffd0002, 0, 1, 1, 1, 1, 0, 0, pixel]));
         }
-    }
-
-    #[test]
-    fn vision_stays_off_unless_the_ssot_turns_it_on() {
-        for ssot in ["", "[ai]", "[ai]\nvision_grounding_enable = false"] {
-            let ssot = toml::Value::Table(ssot.parse().unwrap());
-            let off = (false, "vision_grounding_enable is false".into());
-            assert_eq!(judge("open?", &ssot), off);
+        fs::create_dir_all(dir.join("base/cursors")).unwrap();
+        fs::create_dir_all(dir.join("child")).unwrap();
+        fs::write(dir.join("base/cursors/left_ptr"), &file).unwrap();
+        let index = "[Icon Theme]\nInherits = child,gone;base\n";
+        fs::write(dir.join("child/index.theme"), index).unwrap();
+        let paths = [dir.join("none"), dir.to_path_buf()];
+        let themed = |name| theme_file(&paths, "child", name, 0);
+        assert_eq!(themed("left_ptr").as_ref(), Some(&file));
+        assert_eq!(themed("absent"), None);
+        for (want, pixel) in [(20, 7), (30, 9)] {
+            let argb = cursor_image(&file, want).map(|image| image.argb);
+            assert_eq!(argb, Some(words(&[pixel])), "size {want}");
         }
-    }
+        assert_eq!(cursor_image(&file[..100], 32), None);
 
-    #[test]
-    fn the_vision_reply_decides() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1", server.server_addr());
-        let replies = [
-            (200, r#"sure: {\"ok\": true, \"reasoning\": \"seen\"}"#),
-            (200, r#"{\"ok\": 0}"#),
-            (200, "no idea"),
-            (500, ""),
+        let refused = format!("vision endpoint {endpoint} unreachable: HTTP Error 500");
+        let cases = [
+            (
+                200,
+                r#"sure: {\"ok\": true, \"reasoning\": \"seen\"}"#,
+                Ok((true, "seen")),
+            ),
+            (200, r#"{\"ok\": 0}"#, Ok((false, ""))),
+            (
+                200,
+                "no idea",
+                Err("could not parse JSON from model reply:\nno idea"),
+            ),
+            (500, "", Err(refused.as_str())),
         ];
+        let replies = cases.map(|case| (case.0, case.1));
         let worker = std::thread::spawn(move || {
             for (status, content) in replies {
                 let mut request = server.recv().unwrap();
@@ -966,60 +1020,13 @@ mod tests {
                 request.respond(reply).unwrap();
             }
         });
-        let answer = || ask(&endpoint, "m", "open?", "QUJD").map_err(|error| error.to_string());
-        assert_eq!(answer(), Ok((true, "seen".into())));
-        assert_eq!(answer(), Ok((false, String::new())));
-        assert_eq!(
-            answer(),
-            Err("could not parse JSON from model reply:\nno idea".into())
-        );
-        assert!(answer()
-            .unwrap_err()
-            .ends_with("unreachable: HTTP Error 500"));
+        for (status, content, expected) in cases {
+            let answer = ask(&endpoint, "m", "open?", "QUJD").map_err(|error| error.to_string());
+            let expected = expected
+                .map(|(ok, why)| (ok, why.to_owned()))
+                .map_err(str::to_owned);
+            assert_eq!(answer, expected, "{status} {content}");
+        }
         worker.join().unwrap();
-    }
-
-    #[test]
-    fn cursors_come_from_inherited_themes_at_the_nearest_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = [dir.path().join("none"), dir.path().to_path_buf()];
-        let mut file = b"Xcur".to_vec();
-        file.extend(words(&[16, 0x10000, 2]));
-        file.extend(words(&[0xfffd0002, 16, 40, 0xfffd0002, 32, 80]));
-        for pixel in [7, 9] {
-            file.extend(words(&[36, 0xfffd0002, 0, 1, 1, 1, 1, 0, 0, pixel]));
-        }
-        fs::create_dir_all(dir.path().join("base/cursors")).unwrap();
-        fs::create_dir_all(dir.path().join("child")).unwrap();
-        fs::write(dir.path().join("base/cursors/left_ptr"), &file).unwrap();
-        let index = "[Icon Theme]\nInherits = child,gone;base\n";
-        fs::write(dir.path().join("child/index.theme"), index).unwrap();
-        assert_eq!(
-            theme_file(&paths, "child", "left_ptr", 0),
-            Some(file.clone())
-        );
-        assert_eq!(theme_file(&paths, "child", "absent", 0), None);
-        let pixel = |want| cursor_image(&file, want).map(|image| image.argb);
-        assert_eq!(
-            (pixel(20), pixel(30)),
-            (Some(words(&[7])), Some(words(&[9])))
-        );
-        assert_eq!(cursor_image(&file[..100], 32), None);
-    }
-
-    #[test]
-    fn the_cookie_must_match_host_and_display() {
-        let mut file = Vec::new();
-        for (family, host, number, data) in [(256u16, "h", "1", "one"), (0xffff, "", "2", "two")] {
-            file.extend(family.to_be_bytes());
-            for text in [host, number, "MIT-MAGIC-COOKIE-1", data] {
-                file.extend((text.len() as u16).to_be_bytes());
-                file.extend(text.as_bytes());
-            }
-        }
-        assert_eq!(cookie(&file, b"h", "1"), b"one");
-        assert_eq!(cookie(&file, b"other", "2"), b"two");
-        assert_eq!(cookie(&file, b"other", "1"), b"");
-        assert_eq!(cookie(&file[..9], b"h", "1"), b"");
     }
 }

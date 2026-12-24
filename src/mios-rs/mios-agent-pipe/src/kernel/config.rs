@@ -5,15 +5,23 @@ use crate::{
     errors::MiosConfigError,
     py,
 };
+use mios_runtime::shared::mios_credentials;
 use mios_runtime::shared::mios_db_config;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
     io::Write,
+    num::IntErrorKind,
+    ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{
+        mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError},
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+    },
+    time::{Duration, Instant},
 };
 
 fn regex(pattern: &str) -> Regex {
@@ -64,21 +72,72 @@ struct Loaded {
     merged: Arc<Value>,
     /// Where `toml_section` looks: the database alone, so that a setting removed there is gone.
     sections: Arc<Value>,
+    /// When the database, which decides, last gave no answer; None also while a thread asks it again.
+    unanswered: Option<Instant>,
 }
 
-/// Read once and kept until `reload`: mios.toml takes a while to parse.
-struct Merged(Mutex<Option<Loaded>>);
+/// How long a start or a reload waits for the database, and the files stand in for one that was silent before it is
+/// asked again.
+const ANSWER_LIMIT: Duration = Duration::from_secs(5);
+const ASK_AGAIN: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct Merged {
+    /// Read once and kept until `reload`: mios.toml takes a while to parse.
+    loaded: Mutex<Option<Loaded>>,
+    /// The question a silent database still has to answer, so that there is never more than one.
+    asking: Mutex<Option<Receiver<Option<Value>>>>,
+}
 
 impl Part for Merged {
     fn build(app: &App) -> Self {
-        Merged(Mutex::new(app.test_toml().cloned().map(Loaded::only)))
+        Merged {
+            loaded: Mutex::new(app.test_toml().cloned().map(Loaded::only)),
+            asking: Mutex::default(),
+        }
     }
 }
 
 impl Merged {
     fn held(&self) -> MutexGuard<'_, Option<Loaded>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.loaded.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The settings `ask` finds in the database, None when it finds none within the limit. The database module
+    /// limits only the connecting: a server that falls silent after it would hold us.
+    fn database(
+        &self,
+        limit: Duration,
+        ask: impl FnOnce() -> Option<Value> + Send + 'static,
+    ) -> Option<Value> {
+        let mut asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        // An answer that came meanwhile may be older than the last `clear_cache`.
+        let silent = |answer: &Receiver<_>| matches!(answer.try_recv(), Err(TryRecvError::Empty));
+        let answer = asking.take().filter(silent).unwrap_or_else(|| {
+            let (done, answer) = channel();
+            std::thread::spawn(move || done.send(ask()));
+            answer
+        });
+        match answer.recv_timeout(limit) {
+            Ok(settings) => settings,
+            Err(RecvTimeoutError::Timeout) => {
+                *asking = Some(answer);
+                None
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
+    }
+}
+
+fn read_database() -> Option<Value> {
+    Some(from_toml(&*mios_db_config::load_db_config()?))
+}
+
+/// What applies after the layers of `data` are merged: the settings only root decides, and the derived ports.
+fn finish(mut data: Value, tiers: &TierDirs, database: Option<&Value>) -> Arc<Value> {
+    keep_fixed(&mut data, tiers, database);
+    derive_ports(&mut data);
+    Arc::new(data)
 }
 
 impl Loaded {
@@ -88,34 +147,43 @@ impl Loaded {
             merged: files.clone(),
             sections: files.clone(),
             files,
+            unanswered: None,
         }
     }
 
-    fn read(app: &App) -> Loaded {
+    /// Reads files and may wait for the database.
+    fn read(app: &App, part: &Merged) -> Loaded {
         let tiers = TierDirs::of(app);
         let raw = read_files(&tiers);
-        let database = decides(app, &raw)
-            .then(mios_db_config::load_db_config)
-            .flatten();
-        Loaded::of(&tiers, raw, database.map(|data| py::from_toml(&data)))
+        if !decides(app, &raw) {
+            return Loaded::of(&tiers, raw, None);
+        }
+        let database = part.database(ANSWER_LIMIT, read_database);
+        let unanswered = database.is_none().then(Instant::now);
+        Loaded {
+            unanswered,
+            ..Loaded::of(&tiers, raw, database)
+        }
     }
 
     /// Without an answer of the database the files stand in for it.
     fn of(tiers: &TierDirs, raw: Value, database: Option<Value>) -> Loaded {
-        let finish = |mut data: Value, database: Option<&Value>| {
-            keep_fixed(&mut data, tiers, database);
-            derive_ports(&mut data);
-            data
-        };
         let Some(database) = database else {
-            return Loaded::only(finish(raw, None));
+            let files = finish(raw, tiers, None);
+            return Loaded {
+                merged: files.clone(),
+                sections: files.clone(),
+                files,
+                unanswered: None,
+            };
         };
         let mut merged = raw.clone();
         deep_merge(&mut merged, database.clone());
         Loaded {
-            files: Arc::new(finish(raw, None)),
-            merged: Arc::new(finish(merged, Some(&database))),
-            sections: Arc::new(finish(database.clone(), Some(&database))),
+            files: finish(raw, tiers, None),
+            merged: finish(merged, tiers, Some(&database)),
+            sections: finish(database.clone(), tiers, Some(&database)),
+            unanswered: None,
         }
     }
 }
@@ -133,10 +201,37 @@ pub fn db_authoritative(app: &App) -> bool {
     decides(app, &files(app))
 }
 
+/// Only the first call waits, which the server makes before it serves.
 fn loaded(app: &App) -> Loaded {
     let part = app.part::<Merged>();
     let mut held = part.held();
-    held.get_or_insert_with(|| Loaded::read(app)).clone()
+    let now = held.get_or_insert_with(|| Loaded::read(app, &part));
+    if now.unanswered.is_some_and(|at| at.elapsed() >= ASK_AGAIN) {
+        now.unanswered = None;
+        let (part, tiers, files) = (part.clone(), TierDirs::of(app), now.files.clone());
+        std::thread::spawn(move || ask_again(&part, &tiers, &files, read_database));
+    }
+    now.clone()
+}
+
+/// A database that starts late is found: `toml_section` takes its settings, and `merged` stays as it is until `reload`.
+fn ask_again(
+    part: &Merged,
+    tiers: &TierDirs,
+    files: &Arc<Value>,
+    ask: impl FnOnce() -> Option<Value> + Send + 'static,
+) {
+    let database = part.database(ANSWER_LIMIT, ask);
+    let sections = database.map(|data| finish(data.clone(), tiers, Some(&data)));
+    let mut held = part.held();
+    // Settings that were read anew meanwhile have their own answer.
+    let Some(now) = held.as_mut().filter(|now| Arc::ptr_eq(&now.files, files)) else {
+        return;
+    };
+    match sections {
+        Some(sections) => now.sections = sections,
+        None => now.unanswered = Some(Instant::now()),
+    }
 }
 
 /// `mios_toml.load_merged()`: every layer, highest first, and the database over them when it decides.
@@ -144,31 +239,94 @@ pub fn merged(app: &App) -> Arc<Value> {
     loaded(app).merged
 }
 
+/// `mios_db_config.load_merged()`: the settings of the database when it decides and answers, else those of the files.
+pub fn effective(app: &App) -> Arc<Value> {
+    loaded(app).sections
+}
+
 /// The layers of mios.toml alone, whether or not the database decides.
 pub fn files(app: &App) -> Arc<Value> {
     loaded(app).files
 }
 
-/// `clear_cache()` and `load_merged()`. Reads and parses files: not for the async threads.
+/// Read the files and the database again. May wait for the database: not for the async threads.
 pub fn reload(app: &App) -> Arc<Value> {
+    if app.test_toml().is_none() {
+        mios_db_config::clear_cache();
+    }
+    reload_files(app)
+}
+
+/// Read the files again; what the database last answered stays. May wait for one that never answered: not for the async
+/// threads.
+pub fn reload_files(app: &App) -> Arc<Value> {
     if app.test_toml().is_some() {
         return merged(app);
     }
-    if db_authoritative(app) {
-        mios_db_config::clear_cache();
-    }
-    let fresh = Loaded::read(app);
-    *app.part::<Merged>().held() = Some(fresh.clone());
+    let part = app.part::<Merged>();
+    let fresh = Loaded::read(app, &part);
+    *part.held() = Some(fresh.clone());
     fresh.merged
 }
 
 fn read_files(tiers: &TierDirs) -> Value {
-    match mios_runtime::support::config() {
-        Ok(table) => py::from_toml(&table),
-        // A broken overlay must not stop the service. The error may quote a line of the file, so it stays unsaid.
-        Err(_) => {
-            crate::warning!("a settings file cannot be read or parsed and is left out");
-            merge_layers(tiers.layer_paths())
+    let paths = tiers.layer_paths();
+    if !paths.iter().any(|path| read_otherwise(path)) {
+        match mios_runtime::support::config() {
+            Ok(table) => return from_toml(&table),
+            // A broken overlay must not stop the service. The error may quote a line of the file, so it stays unsaid.
+            Err(_) => {
+                crate::warning!("a settings file cannot be read or parsed and is left out");
+            }
+        }
+    }
+    let mut data = merge_layers(paths);
+    apply_named_palette(&mut data);
+    data
+}
+
+/// True for a file that `parse_toml` reads and mios-resolver refuses, or the other way round.
+fn read_otherwise(path: &Path) -> bool {
+    // Parsing takes a while, so only a file that may hold such a value is parsed here.
+    static SUSPECT: LazyLock<Regex> = LazyLock::new(|| {
+        regex(r"^\x{feff}|\b0000-|:60\b|\b[0-9][0-9_]{18}|\b0[xob][0-9A-Fa-f_]{16}")
+    });
+    std::fs::read_to_string(path).is_ok_and(|text| {
+        let plain = text.trim_start_matches('\u{feff}');
+        SUSPECT.is_match(&text)
+            && toml::from_str::<toml::Table>(plain).is_ok() != parse_toml(&text).is_some()
+    })
+}
+
+/// `[theme].palette_name` lays the palette it names over `[colors]`, and its `dark` and `light` tables over those of
+/// `[theme.palette]`. A name without a palette changes nothing.
+fn apply_named_palette(data: &mut Value) {
+    let name = match data["theme"]["palette_name"].as_str() {
+        None | Some("" | "mios") => return,
+        Some(name) => name,
+    };
+    let Some(chosen) = data["theme"]["palettes"][name].as_object().cloned() else {
+        return;
+    };
+    let mut lay = |path: &[&str], over: &mut dyn Iterator<Item = (&String, &Value)>| {
+        let mut node = Some(&mut *data);
+        for part in path {
+            node = node.and_then(Value::as_object_mut).map(|table| {
+                let empty = || json!({});
+                table.entry(*part).or_insert_with(empty)
+            });
+        }
+        if let Some(table) = node.and_then(Value::as_object_mut) {
+            table.extend(over.map(|(key, value)| (key.clone(), value.clone())));
+        }
+    };
+    let mut colors = chosen
+        .iter()
+        .filter(|(key, value)| value.is_string() && *key != "label");
+    lay(&["colors"], &mut colors);
+    for variant in ["dark", "light"] {
+        if let Some(over) = chosen.get(variant).and_then(Value::as_object) {
+            lay(&["theme", "palette", variant], &mut over.iter());
         }
     }
 }
@@ -183,7 +341,7 @@ pub fn section(data: &Value, name: &str) -> Value {
 
 /// The `[name]` table of the settings in use, with `$VAR` and `${VAR}` in its text replaced from the environment.
 pub fn toml_section(app: &App, name: &str) -> Value {
-    let mut table = section(&loaded(app).sections, name);
+    let mut table = section(&effective(app), name);
     expand(app, &mut table);
     table
 }
@@ -801,7 +959,7 @@ impl Part for Config {
             ) || memory
                 .get("kv_slot_persist")
                 .is_none_or(|value| is_on(&py::str(value))),
-            dispatch: section(&merged(app), "dispatch"),
+            dispatch: section(&effective(app), "dispatch"),
             stack_model,
             micro_model,
             light_lane,
@@ -976,9 +1134,141 @@ pub fn read_layer(path: &Path) -> Result<Option<Value>, SaveError> {
     Ok(Some(layer))
 }
 
-fn parse_toml(text: &str) -> Option<Value> {
-    let table: toml::Table = toml::from_str(text).ok()?;
-    Some(py::from_toml(&toml::Value::Table(table)))
+/// A configuration's text; None when it is no TOML.
+pub fn parse_toml(text: &str) -> Option<Value> {
+    Some(from_toml(&read_toml(text)?))
+}
+
+/// `parse_toml` for a text somebody sent: None as well when its tables and lists are nested past any real setting. The
+/// parser limits brackets and dotted keys, but not their product, and every reader of the saved file descends that far.
+pub fn parse_posted(text: &str) -> Option<Value> {
+    const DEEPEST: usize = 128;
+    /// Enough for the deepest text the parser accepts.
+    const STACK: usize = 256 << 20;
+    fn shallow(value: &toml::Value, left: usize) -> bool {
+        let inner = |value| left > 0 && shallow(value, left - 1);
+        match value {
+            toml::Value::Array(rows) => rows.iter().all(inner),
+            toml::Value::Table(rows) => rows.values().all(inner),
+            _ => true,
+        }
+    }
+    std::thread::scope(|scope| {
+        let parse = || {
+            let table = read_toml(text)?;
+            shallow(&table, DEEPEST).then(|| from_toml(&table))
+        };
+        let parser = std::thread::Builder::new().stack_size(STACK);
+        parser.spawn_scoped(scope, parse).ok()?.join().ok()?
+    })
+}
+
+/// What Python's tomllib reads. It refuses a byte order mark, the year 0 and the second 60, and it takes a whole number
+/// of any size: one beyond 64 bits becomes the nearest that fits.
+fn read_toml(text: &str) -> Option<toml::Value> {
+    fn real_dates(value: &toml::Value) -> bool {
+        match value {
+            toml::Value::Datetime(at) => {
+                at.date.is_none_or(|date| date.year > 0)
+                    && at.time.is_none_or(|time| time.second < 60)
+            }
+            toml::Value::Array(rows) => rows.iter().all(real_dates),
+            toml::Value::Table(rows) => rows.values().all(real_dates),
+            _ => true,
+        }
+    }
+    if text.starts_with('\u{feff}') {
+        return None;
+    }
+    let mut text = Cow::Borrowed(text);
+    let mut left = HUGE_NUMBERS;
+    let table = loop {
+        match toml::from_str::<toml::Table>(&text) {
+            Ok(table) => break toml::Value::Table(table),
+            Err(why) => {
+                left = left.checked_sub(1)?;
+                let (at, nearest) = huge_number(&text, why.span()?.start)?;
+                text.to_mut().replace_range(at, &nearest.to_string());
+            }
+        }
+    };
+    real_dates(&table).then_some(table)
+}
+
+/// More than any real file has. Each of them costs one more parse.
+const HUGE_NUMBERS: usize = 32;
+
+/// Where the whole number around `at` stands that 64 bits cannot hold, and the nearest one they can.
+fn huge_number(text: &str, at: usize) -> Option<(Range<usize>, i64)> {
+    static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+        let digits = |first: &str, next: &str| format!("{first}(?:_?{next})*");
+        let (dec, hex) = (
+            digits("[1-9]", "[0-9]"),
+            digits("[0-9A-Fa-f]", "[0-9A-Fa-f]"),
+        );
+        let (oct, bin) = (digits("[0-7]", "[0-7]"), digits("[01]", "[01]"));
+        regex(&format!("^(?:[+-]?{dec}|0x{hex}|0o{oct}|0b{bin})$"))
+    });
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-');
+    let (before, after) = text.split_at_checked(at)?;
+    let start = before.trim_end_matches(part).len();
+    let end = text.len() - after.trim_start_matches(part).len();
+    if !WHOLE.is_match(&text[start..end]) {
+        return None;
+    }
+    let literal = text[start..end].replace('_', "");
+    let (digits, radix) = match literal.get(..2) {
+        Some("0x") => (&literal[2..], 16),
+        Some("0o") => (&literal[2..], 8),
+        Some("0b") => (&literal[2..], 2),
+        _ => (literal.as_str(), 10),
+    };
+    // Python converts no decimal number of more digits.
+    if radix == 10 && digits.trim_start_matches(['+', '-']).len() > 4300 {
+        return None;
+    }
+    let nearest = match i64::from_str_radix(digits, radix).err()?.kind() {
+        IntErrorKind::PosOverflow => i64::MAX,
+        IntErrorKind::NegOverflow => i64::MIN,
+        _ => return None,
+    };
+    Some((start..end, nearest))
+}
+
+/// The one key of the object that stands for a TOML value JSON has no form for: a date or time, an infinity or nan.
+/// It holds the value's own text, so a save writes it back as it was.
+const LITERAL: &str = "$toml";
+
+fn from_toml(value: &toml::Value) -> Value {
+    match value {
+        toml::Value::Datetime(at) => json!({ LITERAL: at.to_string() }),
+        toml::Value::Float(number) if !number.is_finite() => {
+            json!({ LITERAL: number.to_string().to_lowercase() })
+        }
+        toml::Value::Array(rows) => rows.iter().map(from_toml).collect(),
+        toml::Value::Table(rows) => {
+            let rows = rows.iter();
+            Value::Object(
+                rows.map(|(key, value)| (key.clone(), from_toml(value)))
+                    .collect(),
+            )
+        }
+        plain => py::from_toml(plain),
+    }
+}
+
+/// The text of such a value. A posted table may hold the same key: only a text that is one plain value counts, because
+/// it is written as it stands.
+fn literal(value: &Value) -> Option<&str> {
+    let rows = value.as_object().filter(|rows| rows.len() == 1)?;
+    let text = rows.get(LITERAL)?.as_str()?;
+    let date = |at: toml::value::Datetime| at.to_string() == text;
+    (matches!(text, "inf" | "-inf" | "nan") || text.parse().is_ok_and(date)).then_some(text)
+}
+
+/// The rows of a TOML table; None for every other value.
+pub fn as_table(value: &Value) -> Option<&Map<String, Value>> {
+    value.as_object().filter(|_| literal(value).is_none())
 }
 
 /// The layers in `paths` that can be read, merged.
@@ -994,8 +1284,9 @@ pub fn merge_layers(paths: Vec<PathBuf>) -> Value {
 
 /// Lay `src` over `dst`; an empty string never replaces a value below it.
 pub fn deep_merge(dst: &mut Value, src: Value) {
+    let tables = as_table(dst).is_some() && as_table(&src).is_some();
     match (dst, src) {
-        (Value::Object(dst), Value::Object(src)) => {
+        (Value::Object(dst), Value::Object(src)) if tables => {
             for (key, value) in src {
                 match dst.get_mut(&key) {
                     Some(below) => deep_merge(below, value),
@@ -1221,8 +1512,11 @@ fn quote(text: &str) -> String {
 
 /// A value in TOML's inline syntax.
 pub fn toml_inline(value: &Value) -> String {
+    if let Some(text) = literal(value) {
+        return text.to_owned();
+    }
     match value {
-        Value::Null => "nan".into(), // JSON has no other way to hold a TOML float that is no number
+        Value::Null => "nan".into(), // a number the configuration cannot hold
         Value::Bool(on) => on.to_string(),
         Value::Number(_) => py::repr(value),
         Value::String(text) => quote(text),
@@ -1244,18 +1538,22 @@ pub fn toml_inline(value: &Value) -> String {
 pub fn to_toml(data: &Value) -> String {
     fn write(data: &Value, prefix: &str) -> String {
         let sorted: BTreeMap<&String, &Value> = data.as_object().into_iter().flatten().collect();
-        let of_tables = |value: &Value| value.get(0).is_some_and(Value::is_object);
+        let is_table = |value: &Value| as_table(value).is_some();
+        let of_tables = |value: &Value| {
+            let rows = value.as_array().filter(|rows| !rows.is_empty());
+            rows.is_some_and(|rows| rows.iter().all(is_table))
+        };
         let name = |key: &str| match prefix {
             "" => quote_key(key),
             prefix => format!("{prefix}.{}", quote_key(key)),
         };
         let mut lines = Vec::new();
         for (key, value) in &sorted {
-            if !value.is_object() && !value.is_null() && !of_tables(value) {
+            if !is_table(value) && !value.is_null() && !of_tables(value) {
                 lines.push(format!("{} = {}", quote_key(key), toml_inline(value)));
             }
         }
-        for (key, value) in sorted.iter().filter(|(_, value)| value.is_object()) {
+        for (key, value) in sorted.iter().filter(|(_, value)| is_table(value)) {
             let name = name(key);
             lines.push(format!("\n[{name}]"));
             lines.push(write(value, &name));
@@ -1291,7 +1589,7 @@ pub fn validate_config(app: &App, toml_text: &str, live: Option<&Value>) -> Vec<
         crate::warning!("Configuration TOML parse failed");
         return vec!["Invalid TOML syntax".into()];
     };
-    let filled = |data: &Value, name: &str| data[name].as_object().is_some_and(|t| !t.is_empty());
+    let filled = |data: &Value, name: &str| as_table(&data[name]).is_some_and(|t| !t.is_empty());
     let mut errors = Vec::new();
     for name in ["identity", "ports"] {
         if live.is_some_and(|live| filled(live, name)) && !filled(&parsed, name) {
@@ -1306,7 +1604,7 @@ pub fn validate_config(app: &App, toml_text: &str, live: Option<&Value>) -> Vec<
         errors.push("[identity].mios_user must be a non-empty string.".into());
     }
     for (key, value) in parsed["ports"].as_object().into_iter().flatten() {
-        if key == "stack_id" || value.is_object() || value.is_array() {
+        if key == "stack_id" || as_table(value).is_some() || value.is_array() {
             continue;
         }
         match value.as_i64() {
@@ -1351,6 +1649,8 @@ pub fn config_field_errors(toml_text: &str, live: Option<&Value>) -> Vec<Value> 
             Value::Number(number) if number.is_f64() => Some("number"),
             Value::Number(_) => Some("integer"),
             Value::String(_) => Some("string"),
+            // An infinity or nan; a date has no kind.
+            value if literal(value)?.ends_with(['f', 'n']) => Some("number"),
             _ => None,
         }
     }
@@ -1361,7 +1661,7 @@ pub fn config_field_errors(toml_text: &str, live: Option<&Value>) -> Vec<Value> 
                 prefix => format!("{prefix}.{key}"),
             };
             let old = live.and_then(|live| live.as_object()?.get(key));
-            if value.is_object() {
+            if as_table(value).is_some() {
                 walk(value, old, &path, wrong);
                 continue;
             }
@@ -1626,11 +1926,17 @@ fn take_operator_tier(
 
 /// `mios_credentials.inbox_submit()`: queue the keys for the root helper, proved by the Portal's login.
 fn inbox_submit(
-    _base: &Value,
-    _updates: &BTreeMap<String, Value>,
-    _proof: &str,
+    base: &Value,
+    updates: &BTreeMap<String, Value>,
+    proof: &str,
 ) -> Result<String, String> {
-    Err("the credential inbox is not ported yet".into())
+    let toml = |value: &Value| toml::Value::try_from(value).map_err(|e| e.to_string());
+    let paths = toml(&json!({ "paths": section(base, "paths") }))?;
+    let updates = updates
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), toml(value)?)))
+        .collect::<Result<_, String>>()?;
+    mios_credentials::inbox_submit(&paths, &updates, proof).map_err(|e| e.to_string())
 }
 
 // ---- saving a person's settings -------------------------------------------------------------------
@@ -1680,7 +1986,7 @@ fn difference(new: &Value, base: &Value) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, value) in new.as_object().into_iter().flatten() {
         match base.get(key) {
-            Some(below) if value.is_object() && below.is_object() => {
+            Some(below) if as_table(value).is_some() && as_table(below).is_some() => {
                 let inner = difference(value, below);
                 if !inner.is_empty() {
                     out.insert(key.clone(), inner.into());
@@ -1706,8 +2012,9 @@ fn only_saved_here(
     for (key, value) in delta {
         let used = live.and_then(|live| live.as_object()?.get(&key));
         let mine = own.and_then(|own| own.as_object()?.get(&key));
+        let table = as_table(&value).is_some();
         match value {
-            Value::Object(inner) if used.is_some_and(Value::is_object) => {
+            Value::Object(inner) if table && used.and_then(as_table).is_some() => {
                 let inner = only_saved_here(inner, used, mine);
                 if !inner.is_empty() {
                     out.insert(key, inner.into());
@@ -1823,6 +2130,140 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_database_is_asked_once_and_given_up() {
+        let part = Merged::default();
+        let (speak, words) = channel::<Value>();
+        let limit = Duration::from_millis(50);
+        assert_eq!(part.database(limit, move || words.recv().ok()), None);
+        // The first question is still open, so this one is not asked.
+        assert_eq!(part.database(limit, || Some(json!("second"))), None);
+        speak.send(json!("late")).unwrap();
+        let late = std::iter::repeat_with(|| part.database(limit, || Some(json!("new"))))
+            .find(Option::is_some)
+            .flatten();
+        assert!(late == Some(json!("late")) || late == Some(json!("new")));
+        assert_eq!(part.database(limit, || None), None);
+    }
+
+    #[test]
+    fn a_database_that_starts_late_gives_the_sections() {
+        let app = App::for_test("[ai]\nmodel = 'file'", &[("MIOS_TOML_ROOT", "/nowhere")]);
+        let (part, tiers) = (app.part::<Merged>(), TierDirs::of(&app));
+        let data = files(&app);
+        ask_again(&part, &tiers, &data, || None);
+        assert!(part.held().as_ref().unwrap().unanswered.is_some());
+        let stored = || Some(json!({"ai": {"model": "stored"}}));
+        // An answer to files that are no longer in use changes nothing.
+        ask_again(&part, &tiers, &Arc::new(json!({})), stored);
+        assert_eq!(toml_section(&app, "ai")["model"], "file");
+        ask_again(&part, &tiers, &data, stored);
+        assert_eq!(toml_section(&app, "ai")["model"], "stored");
+        assert_eq!(merged(&app)["ai"]["model"], "file");
+    }
+
+    /// Runs only in the process the next test starts, because the database login comes from the environment.
+    #[test]
+    #[ignore = "started by a_database_that_accepts_and_says_nothing_holds_only_the_start"]
+    fn ask_a_silent_database() {
+        let app = App::from_process();
+        let ask = || {
+            let begun = Instant::now();
+            assert_eq!(toml_section(&app, "ai")["model"], "file");
+            begun.elapsed()
+        };
+        assert!(ask() > Duration::from_secs(1));
+        for _ in 0..2 {
+            std::thread::sleep(ASK_AGAIN);
+            assert!(ask() < ASK_AGAIN / 4);
+        }
+    }
+
+    #[test]
+    fn a_database_that_accepts_and_says_nothing_holds_only_the_start() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let vendor = root.path().join("usr/share/mios");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let shipped = "[ai]\nmodel = 'file'\ndb_authoritative = true\n";
+        std::fs::write(vendor.join("mios.toml"), shipped).unwrap();
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg("kernel::config::tests::ask_a_silent_database")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("MIOS_TOML_ROOT", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("home"))
+            .env("MIOS_PGVECTOR_HOST", "127.0.0.1")
+            .env(
+                "MIOS_PORTS_PGVECTOR",
+                silent.local_addr().unwrap().port().to_string(),
+            )
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    /// The expected values are what Python's tomllib reads, with a number beyond 64 bits brought to the nearest.
+    #[test]
+    fn a_settings_file_is_read_as_tomllib_reads_it() {
+        for (text, read) in [
+            (
+                "9223372036854775807000 = 1\na = 99999999999999999999 # n\nb = [-1_0000_0000_0000_0000_0000, 7]\n[t]\n\
+                 c = { d = 0xFFFF_FFFF_FFFF_FFFF, e = 0b1, f = 'x 99999999999999999999' }",
+                json!({"9223372036854775807000": 1, "a": i64::MAX, "b": [i64::MIN, 7],
+                    "t": {"c": {"d": i64::MAX, "e": 1, "f": "x 99999999999999999999"}}}),
+            ),
+            (
+                "a = 0001-01-01\nb = 23:59:59\nc = ':60'",
+                json!({"a": {LITERAL: "0001-01-01"}, "b": {LITERAL: "23:59:59"}, "c": ":60"}),
+            ),
+        ] {
+            assert_eq!(parse_toml(text), Some(read), "{text}");
+        }
+        for text in [
+            "\u{feff}a = 1",
+            "a = 0000-01-01",
+            "[t]\na = [{b = 0000-01-01T00:00:00Z}]",
+            "a = 23:59:60",
+            "a = 2020-01-01T23:59:60Z",
+            "a = 099999999999999999999",
+            "a = 99999999999999999999x",
+            "a = 9999999999__9999999999",
+            "a = 99999999999999999999_",
+            "a = 1 99999999999999999999",
+            &format!("a = {}", "9".repeat(4301)),
+            &"a = 1\n".repeat(2),
+        ] {
+            assert_eq!(parse_toml(text), None, "{text}");
+            assert_eq!(parse_posted(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_the_resolver_reads_otherwise_is_read_here() {
+        let place = install("huge = 99999999999999999999\n[theme]\npalette_name = 'night'\n");
+        let tiers = TierDirs::of(&place.app);
+        assert!(read_otherwise(&tiers.user) && !read_otherwise(&tiers.vendor));
+        std::fs::create_dir_all(&tiers.host_d).unwrap();
+        let marked = tiers.host_d.join("marked.toml");
+        std::fs::write(&marked, "\u{feff}[mons]\nzoom = 9\n").unwrap();
+        assert!(read_otherwise(&marked));
+        std::fs::write(
+            tiers.host_d.join("palette.toml"),
+            "[colors]\nbg = '#000000'\nfg = '#ffffff'\n[theme.palettes.night]\nlabel = 'Night'\nbg = '#111111'\n\
+             [theme.palettes.night.dark]\naccent = '#222222'\n",
+        )
+        .unwrap();
+        let data = read_files(&tiers);
+        assert_eq!(data["huge"], i64::MAX);
+        assert_ne!(data["mons"]["zoom"], 9);
+        assert_eq!(data["colors"], json!({"bg": "#111111", "fg": "#ffffff"}));
+        assert_eq!(data["theme"]["palette"]["dark"]["accent"], "#222222");
+        assert_eq!(data["theme"]["palette"].get("light"), None);
+    }
+
+    #[test]
     fn a_port_resolves_or_names_the_setting() {
         let env = [
             ("MIOS_PORTS_AGENT_PIPE", "${MIOS_X}"),
@@ -1895,6 +2336,8 @@ mod tests {
             ])
         );
         assert_eq!(validate_config(&app, "", Some(&live)).len(), 2);
+        let date = "identity = 2024-01-01\n[ports]\na = 1"; // no section either
+        assert_eq!(validate_config(&app, date, Some(&live)).len(), 1);
         assert_eq!(
             validate_config(&app, "a = [", None),
             ["Invalid TOML syntax"]
@@ -1917,6 +2360,69 @@ mod tests {
         let text = "a = \"q\\\"\\\\\\n\\u0007\"\nf = 1e+16\n\n[t]\nl = [[1, 2.5], [{ \"b c\" = true }]]\n\n[t.u]\n\n\n[[r]]\nn = 1\n\n[[r]]\n";
         let data = parse_toml(text).unwrap();
         assert_eq!(to_toml(&data), text);
+    }
+
+    #[test]
+    fn a_text_nested_past_any_setting_is_refused() {
+        let keys = ["a"; 70].join(".");
+        let nested = |tables: usize| {
+            format!(
+                "{}b = 1{}",
+                format!("{keys} = {{").repeat(tables),
+                "}".repeat(tables)
+            )
+        };
+        assert_eq!(parse_posted(&nested(100)), None);
+        assert_eq!(parse_posted(&nested(2)), None);
+        assert_eq!(parse_posted(&nested(1)), parse_toml(&nested(1)));
+        assert!(parse_posted(&nested(1)).is_some());
+    }
+
+    #[test]
+    fn what_json_cannot_hold_is_saved_as_it_was() {
+        let text =
+            "at = 2024-01-02T03:04:05Z\nday = 2024-01-02\nlist = [1.0, inf, nan]\nlow = -inf\n\
+                    mixed = [{ a = 1 }, 1]\n\n[t]\ntimes = [03:04:05]";
+        let place = install(text);
+        assert_eq!(to_toml(&parse_toml(text).unwrap()), text);
+        let mut posted = redact_secrets(&place.in_use());
+        posted["zoom"] = 2.into();
+        assert_eq!(place.save(&posted), Ok(()));
+        assert_eq!(
+            place.own().trim_end(),
+            text.replace("\n\n[t]", "\nzoom = 2\n\n[t]")
+        );
+        // A table that only looks like such a value stays a table.
+        let forged = "[x]\n\"$toml\" = \"1\\n[serve.web]\\nenabled = true\"";
+        assert_eq!(to_toml(&parse_toml(forged).unwrap()).trim_start(), forged);
+        // Such a value and a table replace each other whole.
+        let mut data = parse_toml("a = 2024-01-02\nb = { x = 1 }").unwrap();
+        deep_merge(&mut data, parse_toml("a = { x = 1 }\nb = inf").unwrap());
+        assert_eq!(to_toml(&data), "b = inf\n\n[a]\nx = 1");
+        let live = parse_toml("n = 1\nf = 1.5\nd = 1").unwrap();
+        let wrong = config_field_errors("n = inf\nf = nan\nd = 2024-01-02", Some(&live));
+        assert_eq!(
+            wrong,
+            [json!({"field": "n", "line": 1, "message": "must be a integer, not a number"})]
+        );
+    }
+
+    #[test]
+    fn a_typed_password_goes_to_the_inbox_and_nowhere_else() {
+        let place = install("");
+        let inbox = place.folder.path().join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        let base = json!({"paths": {"run_credential_inbox_dir": inbox}});
+        let updates = BTreeMap::from([
+            ("portal.password".to_owned(), json!("a \"b\"")),
+            ("serve.web.enabled".to_owned(), json!(true)),
+        ]);
+        assert!(inbox_submit(&base, &updates, "").is_err());
+        let name = inbox_submit(&base, &updates, "login").unwrap();
+        let queued = std::fs::read_to_string(inbox.join(name)).unwrap();
+        let rows = "portal.password = \"a \\\"b\\\"\"\nserve.web.enabled = true\n";
+        assert!(queued.starts_with(rows), "{queued}");
+        assert_eq!(queued.lines().count(), 3);
     }
 
     const VENDOR: &str = r#"

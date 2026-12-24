@@ -299,94 +299,93 @@ mod tests {
         parse(&line, 20000)
     }
 
-    /// Crawl against a service that answers `status` and `body`; returns the request body too.
-    fn served(line: &[&str], status: u16, body: &str) -> (String, i32, String) {
+    #[test]
+    fn command_lines_and_reader_answers_are_understood() {
+        let no_url = "the following arguments are required: url";
+        for query in ["-5", "-1.5", "-.5", "-site:x some words", "-"] {
+            assert_eq!(args(&[query]).unwrap().unwrap().url, query);
+        }
+        assert_eq!(args(&[]).err().as_deref(), Some(no_url));
+        for (line, expected) in [
+            ("-x", no_url),
+            ("--5", no_url),
+            ("-5.", no_url),
+            ("-1.2.3", no_url),
+            ("a --bogus b", "unrecognized arguments: --bogus b"),
+            (
+                "a --max-chars",
+                "argument --max-chars: expected one argument",
+            ),
+            (
+                "--json=1 a",
+                "argument --json: ignored explicit argument '1'",
+            ),
+        ] {
+            let words: Vec<_> = line.split(' ').collect();
+            assert_eq!(args(&words).err().as_deref(), Some(expected), "{line}");
+        }
+        for (text, expected) in [
+            ("plain é", "plain é"),
+            (r#"{"text":"","markdown":"m","content":"c"}"#, "m"),
+            (
+                r#"{"results":[{"text":"a"},{"content":"b"}],"text":"t"}"#,
+                "a\n\nb",
+            ),
+            (r#"{"results":[{}],"text":"t"}"#, "t"),
+            (r#"{"results":["a","b"],"text":"t"}"#, "t"),
+            (r#"{"other":1}"#, r#"{"other":1}"#),
+        ] {
+            assert_eq!(page_text(text.to_owned()), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_fetched_through_the_crawl_service() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let service = format!("http://{}", server.server_addr());
-        let reply = tiny_http::Response::from_string(body).with_status_code(status);
-        let worker = std::thread::spawn(move || {
-            let mut request = server.recv().unwrap();
-            let mut asked = String::new();
-            request.as_reader().read_to_string(&mut asked).unwrap();
-            request.respond(reply).unwrap();
-            asked
-        });
-        let (page, code) = crawl(&service, &args(line).unwrap().unwrap());
-        (page.dumps(false, false), code, worker.join().unwrap())
-    }
-
-    #[test]
-    fn a_page_is_clipped_by_characters() {
-        let reply = r#"{"success":true,"engine":"chrome-cdp","url":"http://h/ok?r","title":"Tïtle","markdown":"abc€def","links":3}"#;
-        let (page, code, asked) = served(&[" http://h/ok ", "--max=4", "--cam"], 200, reply);
-        assert_eq!(asked, r#"{"url": "http://h/ok", "force_camoufox": true}"#);
-        assert_eq!(code, 0);
-        assert_eq!(
-            page,
-            r#"{"success": true, "engine": "chrome-cdp", "url": "http://h/ok?r", "title": "Tïtle", "markdown": "abc€\n\n[...truncated...]", "links": 3}"#
-        );
-    }
-
-    #[test]
-    fn a_failed_crawl_says_so() {
-        let reply = r#"{"success":false,"engine":"none","title":null,"markdown":null,"error":""}"#;
-        let (page, code, _) = served(&["http://h/fail"], 200, reply);
-        assert_eq!(code, 1);
-        assert_eq!(
-            page,
-            r#"{"success": false, "engine": "none", "url": "http://h/fail", "title": "", "markdown": "", "links": 0, "error": "page returned no extractable content"}"#
-        );
-    }
-
-    #[test]
-    fn a_query_is_refused_before_any_request() {
+        for (label, line, asked, reply, code, page) in [
+            (
+                "clipped by characters",
+                &[" http://h/ok ", "--max=4", "--cam"][..],
+                r#"{"url": "http://h/ok", "force_camoufox": true}"#,
+                r#"{"success":true,"engine":"chrome-cdp","url":"http://h/ok?r","title":"Tïtle","markdown":"abc€def","links":3}"#,
+                0,
+                r#"{"success": true, "engine": "chrome-cdp", "url": "http://h/ok?r", "title": "Tïtle", "markdown": "abc€\n\n[...truncated...]", "links": 3}"#,
+            ),
+            (
+                "failed crawl",
+                &["http://h/fail"][..],
+                r#"{"url": "http://h/fail"}"#,
+                r#"{"success":false,"engine":"none","title":null,"markdown":null,"error":""}"#,
+                1,
+                r#"{"success": false, "engine": "none", "url": "http://h/fail", "title": "", "markdown": "", "links": 0, "error": "page returned no extractable content"}"#,
+            ),
+        ] {
+            let (body, (found, status)) = std::thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let mut request = server.recv().unwrap();
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let reply = tiny_http::Response::from_string(reply);
+                    request.respond(reply).unwrap();
+                    body
+                });
+                let done = crawl(&service, &args(line).unwrap().unwrap());
+                (worker.join().unwrap(), done)
+            });
+            assert_eq!(body, asked, "{label}");
+            assert_eq!(
+                (found.dumps(false, false).as_str(), status),
+                (page, code),
+                "{label}"
+            );
+        }
+        // A query is refused before any request.
         let (page, code) = crawl("", &args(&["é query"]).unwrap().unwrap());
         assert_eq!(code, 64);
         assert_eq!(
             page.dumps(false, true),
             r#"{"success": false, "engine": "none", "url": "\u00e9 query", "markdown": "", "error": "crawl needs an absolute http(s) URL, not a query (use web_search to find a URL first)"}"#
-        );
-    }
-
-    #[test]
-    fn the_reader_answers_in_json_or_text() {
-        let read = |text: &str| page_text(text.to_owned());
-        assert_eq!(read("plain é"), "plain é");
-        assert_eq!(read(r#"{"text":"","markdown":"m","content":"c"}"#), "m");
-        assert_eq!(
-            read(r#"{"results":[{"text":"a"},{"content":"b"}],"text":"t"}"#),
-            "a\n\nb"
-        );
-        assert_eq!(read(r#"{"results":[{}],"text":"t"}"#), "t");
-        assert_eq!(read(r#"{"results":["a","b"],"text":"t"}"#), "t");
-        assert_eq!(read(r#"{"other":1}"#), r#"{"other":1}"#);
-    }
-
-    #[test]
-    fn a_dash_can_start_a_query() {
-        for query in ["-5", "-1.5", "-.5", "-site:x some words"] {
-            assert_eq!(args(&[query]).unwrap().unwrap().url, query);
-        }
-        for option in ["-x", "--5", "-5.", "-", "-1.2.3"] {
-            assert_eq!(args(&[option]).is_ok(), option == "-", "{option}");
-        }
-    }
-
-    #[test]
-    fn bad_command_lines_are_refused() {
-        let error = |line: &[&str]| args(line).err().unwrap_or_default();
-        assert_eq!(error(&[]), "the following arguments are required: url");
-        assert_eq!(
-            error(&["a", "--bogus", "b"]),
-            "unrecognized arguments: --bogus b"
-        );
-        assert_eq!(
-            error(&["a", "--max-chars"]),
-            "argument --max-chars: expected one argument"
-        );
-        assert_eq!(
-            error(&["--json=1", "a"]),
-            "argument --json: ignored explicit argument '1'"
         );
     }
 }

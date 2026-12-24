@@ -6,8 +6,14 @@ use sha2::{Digest, Sha256, Sha512};
 
 const ALPHABET: &[u8; 64] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
+/// crypt(3) refuses a longer password, whatever the hash.
+const PASSWORD_MAX_BYTES: usize = 511;
+
 /// Whether the stored hash is the one of this password.
 pub(super) fn crypt_accepts(password: &str, stored: &str) -> bool {
+    if password.len() > PASSWORD_MAX_BYTES {
+        return false; // anybody may send one, and the work grows with the square of its length
+    }
     let password = password.as_bytes();
     let made = match stored.get(..3) {
         Some("$6$") => sha512_crypt(password, stored),

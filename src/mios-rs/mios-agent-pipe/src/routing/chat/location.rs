@@ -20,11 +20,11 @@ use std::{
 };
 
 fn fancy(pattern: &str) -> Fancy {
-    Fancy::new(&format!("(?i){pattern}")).unwrap_or_else(|e| unreachable!("{e}"))
+    Fancy::new(&py::ignore_case(pattern)).unwrap_or_else(|e| unreachable!("{e}"))
 }
 
 fn plain(pattern: &str) -> Regex {
-    Regex::new(&format!("(?i){pattern}")).unwrap_or_else(|e| unreachable!("{e}"))
+    Regex::new(&py::ignore_case(pattern)).unwrap_or_else(|e| unreachable!("{e}"))
 }
 
 /// The ways a request names its place itself.
@@ -35,7 +35,7 @@ static NAMED_PLACE: LazyLock<[Fancy; 4]> = LazyLock::new(|| {
             r"\b(?:weather|forecast|restaurants?|things\s+to\s+do|directions\s+to)",
             r"(?:\s+(?:like|right\s+now|today|tonight|tomorrow|this\s+week|for\s+today|for\s+tomorrow))*\s+",
             r"(?:in|for|at|around|near|to)\s+",
-            r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-zİı][A-Za-zİı .'-]{1,40})",
+            r"(?!me\b|here\b|my\b|the\b|this\b|today\b|tomorrow\b|now\b|home\b|local\b)([A-Za-z][A-Za-z .'-]{1,40})",
         )),
         // in Oslo, what is
         fancy(concat!(
@@ -43,7 +43,7 @@ static NAMED_PLACE: LazyLock<[Fancy; 4]> = LazyLock::new(|| {
             r"(?!me\b|here\b|my\b|the\b|this\b|a\b|an\b|our\b|your\b|today\b|tomorrow\b|tonight\b|now\b|",
             r"home\b|local\b|current\b|general\b|example\b|fact\b|short\b|brief\b|real\b|truth\b|",
             r"essence\b|practice\b|theory\b|particular\b|addition\b|case\b|order\b)",
-            r"([A-Za-zİı][A-Za-zİı .'-]{1,40}?)(?:,|\s+(?:what|whats|what's|how|is|are|check|tell|show|get|give|weather|forecast)\b)",
+            r"([A-Za-z][A-Za-z .'-]{1,40}?)(?:,|\s+(?:what|whats|what's|how|is|are|check|tell|show|get|give|weather|forecast)\b)",
         )),
         // weather Oslo
         fancy(concat!(
@@ -59,7 +59,7 @@ static NAMED_PLACE: LazyLock<[Fancy; 4]> = LazyLock::new(|| {
             r"may\b|might\b|must\b|do\b|does\b|did\b|has\b|have\b|had\b|looks?\b|looking\b|seems?\b|feels?\b|",
             r"getting\b|going\b|doing\b|being\b|expected\b|supposed\b|this\b|that\b|next\b|like\b|",
             r"and\b|or\b|etc\b|please\b|thanks?\b|works?\b)",
-            r"([A-Za-zİı][a-zA-Zİı.'-]{2,30})\b",
+            r"([A-Za-z][a-zA-Z.'-]{2,30})\b",
         )),
         // Oslo weather
         fancy(concat!(
@@ -80,7 +80,7 @@ static NAMED_PLACE: LazyLock<[Fancy; 4]> = LazyLock::new(|| {
             r"wind\b|storm\b|sky\b|air\b|season(?:al)?\b|spring\b|summer\b|fall\b|autumn\b|winter\b|",
             r"morning\b|afternoon\b|evening\b|night\b|day\b|week\b|month\b|year\b|",
             r"in\b|on\b|at\b|for\b|to\b|of\b|from\b|with\b|about\b|around\b|near\b|by\b|and\b|or\b|but\b|if\b|as\b)",
-            r"([A-Za-zİı][a-zA-Zİı.'-]{2,30})(?:'s)?\s+(?:weather|forecast)\b",
+            r"([A-Za-z][a-zA-Z.'-]{2,30})(?:'s)?\s+(?:weather|forecast)\b",
         )),
     ]
 });
@@ -116,8 +116,9 @@ static WHAT_IS_WEATHER: LazyLock<Fancy> = LazyLock::new(|| {
     ))
 });
 static CLAUSE_END: LazyLock<Regex> = LazyLock::new(|| plain(r"[,;]+|\b(?:and|also|plus|then)\b"));
-static WORD: LazyLock<Regex> = LazyLock::new(|| plain(r"[a-z0-9]+"));
-static THOUGHT: LazyLock<Regex> = LazyLock::new(|| plain(r"(?s)<think>.*?</think>\s*"));
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("[a-z0-9]+").unwrap_or_else(|e| unreachable!("{e}")));
+static THOUGHT: LazyLock<Regex> = LazyLock::new(|| plain(r"<think>(?s:.*?)</think>\s*"));
 
 /// Whether the turn needs the person's place while none is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -309,6 +310,7 @@ mod tests {
             "tokyo weather today",
             "weather tokyo",
             "weather İstanbul",
+            "weather ın Ankara",
             "in Tokyo, what's the weather?",
             "how do weather models work?",
             "write a python script to fetch local weather",

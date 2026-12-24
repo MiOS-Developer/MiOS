@@ -673,26 +673,7 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> Outcome<()> {
 mod tests {
     use super::*;
 
-    const PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAyHzvocVU1JlIixZ/0i/7eg+c0av1wGRpaeWqgBSZm7E=\n-----END PUBLIC KEY-----\n";
     const HASH: &str = "sha256:fa701f5d9f3bccdd25b06a51c32e8cdc3727e1e0b9c1192e95efe393b7226230";
-
-    fn passports(dir: &Path) -> Passports {
-        Passports {
-            enabled: true,
-            algo: "ed25519".into(),
-            key_dir: dir.into(),
-            agents: vec!["one".into(), "Bad!".into()],
-            pg_query: "/bin/false".into(),
-        }
-    }
-
-    /// An envelope the Python program signed with the key above.
-    fn issued() -> Json {
-        Json::parse(&format!(
-            r#"{{"agent":"hermes","ts":"2026-12-21T23:09:04Z","nonce":"4W4vW4cairvUOVEBeaubwg==","op_hash":"{HASH}","alg":"ed25519","kid":"hermes-v2","sig":"7q7xs1H6jwRHKalR3T9EV1Rb3sYEnc1r4g7pc11CaUWvooT7xSxLrh2H3edTZxFBzYUDOG+PDcdjLhLVOP/CBA=="}}"#
-        ))
-        .unwrap()
-    }
 
     fn with(envelope: &Json, name: &str, value: &str) -> Json {
         let Json::Dict(mut fields) = envelope.clone() else {
@@ -727,42 +708,49 @@ mod tests {
             assert!(op_hash("t", bad).is_err(), "{bad}");
         }
         let number = op_hash("t", r#"{"a":1}"#).unwrap();
-        assert_ne!(number, op_hash("t", r#"{"a":"1"}"#).unwrap());
-        assert_ne!(number, op_hash("t", r#"{"a":"n1"}"#).unwrap());
-    }
-
-    #[test]
-    fn a_python_envelope_verifies_and_every_change_to_it_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = passports(dir.path());
-        let good = issued();
-        assert_eq!(store.verify(&good, None).unwrap().0, 3);
-        fs::create_dir(dir.path().join("hermes")).unwrap();
-        fs::write(dir.path().join("hermes/public.key"), PEM).unwrap();
-        assert_eq!(store.verify(&good, Some(HASH)).unwrap(), (0, "ok".into()));
-        let sig = good.get("sig").and_then(Json::as_str).unwrap();
-        let wrapped = with(&good, "sig", &format!("{}\n{}\n", &sig[..64], &sig[64..]));
-        assert_eq!(store.verify(&wrapped, None).unwrap().0, 0);
-        for (name, value, reason) in [
-            ("ts", "2026-12-21T23:09:05Z", "invalid_signature"),
-            ("sig", "AAAA", "invalid_signature"),
-            ("alg", "rsa", "unsupported_alg:rsa"),
-            ("nonce", "", "envelope_missing_field"),
-        ] {
-            let verdict = store.verify(&with(&good, name, value), None).unwrap();
-            assert_eq!(verdict, (2, reason.into()));
+        for text in [r#"{"a":"1"}"#, r#"{"a":"n1"}"#] {
+            assert_ne!(number, op_hash("t", text).unwrap(), "{text}");
         }
-        let other = store.verify(&good, Some("sha256:0")).unwrap();
-        assert!(other.0 == 2 && other.1.starts_with("op_hash_mismatch:got_"));
-        assert!(store.verify(&with(&good, "agent", "../x"), None).is_err());
-        fs::write(dir.path().join("hermes/public.key"), "junk").unwrap();
-        assert!(store.verify(&good, None).is_err());
     }
 
     #[test]
-    fn provisioning_keeps_keys_and_rotation_replaces_them() {
+    fn envelopes_verify_until_they_or_the_key_change() {
         let dir = tempfile::tempdir().unwrap();
-        let store = passports(dir.path());
+        let store = Passports {
+            enabled: true,
+            algo: "ed25519".into(),
+            key_dir: dir.path().into(),
+            agents: vec!["one".into(), "Bad!".into()],
+            pg_query: "/bin/false".into(),
+        };
+        // An envelope and its public key, both from the Python program.
+        let sig = "7q7xs1H6jwRHKalR3T9EV1Rb3sYEnc1r4g7pc11CaUWvooT7xSxLrh2H3edTZxFBzYUDOG+PDcdjLhLVOP/CBA==";
+        let good = Json::parse(&format!(
+            r#"{{"agent":"hermes","ts":"2026-12-21T23:09:04Z","nonce":"4W4vW4cairvUOVEBeaubwg==","op_hash":"{HASH}","alg":"ed25519","kid":"hermes-v2","sig":"{sig}"}}"#
+        ))
+        .unwrap();
+        assert_eq!(store.verify(&good, None).unwrap().0, 3);
+        let public = dir.path().join("hermes/public.key");
+        fs::create_dir(dir.path().join("hermes")).unwrap();
+        fs::write(&public, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAyHzvocVU1JlIixZ/0i/7eg+c0av1wGRpaeWqgBSZm7E=\n-----END PUBLIC KEY-----\n").unwrap();
+        let wrapped = format!("{}\n{}\n", &sig[..64], &sig[64..]);
+        let mismatch = format!("op_hash_mismatch:got_{HASH}_want_sha256:0");
+        for (name, value, expected, code, reason) in [
+            ("sig", sig, Some(HASH), 0, "ok"),
+            ("sig", &wrapped, None, 0, "ok"),
+            ("sig", "AAAA", None, 2, "invalid_signature"),
+            ("ts", "2026-12-21T23:09:05Z", None, 2, "invalid_signature"),
+            ("alg", "rsa", None, 2, "unsupported_alg:rsa"),
+            ("nonce", "", None, 2, "envelope_missing_field"),
+            ("op_hash", HASH, Some("sha256:0"), 2, &mismatch),
+        ] {
+            let verdict = store.verify(&with(&good, name, value), expected).unwrap();
+            assert_eq!(verdict, (code, reason.into()), "{name}={value}");
+        }
+        assert!(store.verify(&with(&good, "agent", "../x"), None).is_err());
+        fs::write(&public, "junk").unwrap();
+        assert!(store.verify(&good, None).is_err());
+
         let file = |name: &str| dir.path().join("one").join(name);
         let mode = |name| fs::metadata(file(name)).unwrap().permissions().mode() & 0o777;
         assert_eq!(store.provision("", false), 0);

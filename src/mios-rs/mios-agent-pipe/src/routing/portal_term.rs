@@ -9,7 +9,7 @@
 use crate::{
     app::{App, Part},
     auth, ctx, py,
-    routing::{portal, portal_person},
+    routing::{portal, portal_person, portal_proxy},
 };
 use axum::{
     body::Bytes,
@@ -42,6 +42,8 @@ const MIOS_FRAME: u8 = b'9';
 const TTYD_INIT: u8 = b'{';
 /// Close code of a connection that another reattach took over.
 const REPLACED: u16 = 4000;
+/// How often ttyd is pinged, and how long it has to answer.
+const TTYD_PING: (Duration, Duration) = (Duration::from_secs(20), Duration::from_secs(20));
 
 /// [portal.terminal], validated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,7 +341,12 @@ impl Terminals {
         // ttyd answers by closing, which ends `pump`; one that does not answer in time is dropped.
         let mut ended = session.ended.subscribe();
         let close = async {
-            session.to_upstream(tungstenite::Message::Close(None)).await;
+            let normal = tungstenite::protocol::CloseFrame {
+                code: tungstenite::protocol::frame::coding::CloseCode::Normal,
+                reason: "".into(),
+            };
+            let bye = tungstenite::Message::Close(Some(normal));
+            session.to_upstream(bye).await;
             let _ = ended.wait_for(|ended| *ended).await;
         };
         let _ = timeout(session.heartbeat(), close).await;
@@ -385,29 +392,26 @@ impl Terminals {
     }
 }
 
-/// The next frame. None when the connection ended, or stayed silent for the ping interval and then for the ping's own
-/// time limit.
+/// The next frame, or why it is none. None when the connection ended, or stayed silent for the ping interval and then
+/// for the ping's own time limit.
 async fn next_frame<S, M, E>(
     from: &mut S,
-    s: &Settings,
+    (every, limit): (Duration, Duration),
     ping: impl Future<Output = bool>,
-) -> Option<M>
+) -> Option<Result<M, E>>
 where
     S: Stream<Item = Result<M, E>> + Unpin,
 {
-    if let Ok(got) = timeout(Duration::from_secs(s.ws_ping_interval_s), from.next()).await {
-        return got?.ok();
+    if let Ok(got) = timeout(every, from.next()).await {
+        return got;
     }
     let answer = async {
         if !ping.await {
             return None;
         }
-        from.next().await?.ok()
+        from.next().await
     };
-    timeout(Duration::from_secs(s.ws_ping_timeout_s), answer)
-        .await
-        .ok()
-        .flatten()
+    timeout(limit, answer).await.ok().flatten()
 }
 
 async fn pump(session: Arc<Session>, mut from: SplitStream<Upstream>, registry: Arc<Terminals>) {
@@ -416,14 +420,14 @@ async fn pump(session: Arc<Session>, mut from: SplitStream<Upstream>, registry: 
     loop {
         let ping = session.to_upstream(Frame::Ping(Bytes::new()));
         let frame = tokio::select! {
-            frame = next_frame(&mut from, &session.settings, ping) => frame,
+            frame = next_frame(&mut from, TTYD_PING, ping) => frame,
             _ = ended.wait_for(|ended| *ended) => None,
         };
         match frame {
-            Some(Frame::Binary(data)) => session.show(data).await,
-            Some(Frame::Text(text)) => session.show(text.into()).await,
-            Some(_) => {}
-            None => break,
+            Some(Ok(Frame::Binary(data))) => session.show(data).await,
+            Some(Ok(Frame::Text(text))) => session.show(text.into()).await,
+            Some(Ok(_)) => {}
+            Some(Err(_)) | None => break,
         }
     }
     session.ended.send_replace(true);
@@ -431,20 +435,26 @@ async fn pump(session: Arc<Session>, mut from: SplitStream<Upstream>, registry: 
     held(&session.reaper).take();
 }
 
+/// Passes the browser's frames on until it leaves. Some: it broke the protocol or a limit, and is told so with this code.
 async fn from_browser(
     from: &mut SplitStream<WebSocket>,
     session: &Session,
     id: u64,
     resumed: bool,
-) {
+) -> Option<u16> {
+    let s = &session.settings;
+    let beat = (
+        Duration::from_secs(s.ws_ping_interval_s),
+        Duration::from_secs(s.ws_ping_timeout_s),
+    );
     loop {
         let ping = session.send_to(id, Message::Ping(Bytes::new()));
-        let data = match next_frame(from, &session.settings, ping).await {
-            Some(Message::Binary(data)) => data,
-            Some(Message::Text(text)) => text.into(),
+        let data = match next_frame(from, beat, ping).await? {
+            Ok(Message::Binary(data)) => data,
+            Ok(Message::Text(text)) => text.into(),
             // After a close frame the next read answers it and then finds the end.
-            Some(_) => continue,
-            None => return,
+            Ok(_) => continue,
+            Err(why) => return portal_proxy::browser_fault(&why),
         };
         match data.first() {
             None | Some(&MIOS_FRAME) => continue,
@@ -455,7 +465,7 @@ async fn from_browser(
             .to_upstream(tungstenite::Message::Binary(data))
             .await
         {
-            return;
+            return None;
         }
     }
 }
@@ -528,11 +538,11 @@ pub fn serve<'a>(
             session.deliver(&mut old, close(REPLACED)).await;
         }
         let mut ended = session.ended.subscribe();
-        tokio::select! {
-            _ = from_browser(&mut from, &session, id, resumed) => {}
-            _ = beat(&session, id) => {}
-            _ = ended.wait_for(|ended| *ended) => {}
-        }
+        let refused = tokio::select! {
+            refused = from_browser(&mut from, &session, id, resumed) => refused,
+            _ = beat(&session, id) => None,
+            _ = ended.wait_for(|ended| *ended) => None,
+        };
         let mut screen = session.screen.lock().await;
         let mine = screen.client.as_ref().is_none_or(|(have, _)| *have == id);
         let browser = if mine { screen.client.take() } else { None };
@@ -549,14 +559,24 @@ pub fn serve<'a>(
         }
         let since = Instant::now();
         *held(&session.parked_at) = Some(since);
-        if session.token.is_empty() {
-            drop(screen);
-            return registry.end(&session).await;
+        let resumable = !session.token.is_empty();
+        if resumable {
+            // Still under the lock, so that the reaper of the last one to leave is the one that stays.
+            registry.park(&session, since);
         }
-        // Still under the lock, so that the reaper of the last one to leave is the one that stays.
-        registry.park(&session, since);
         drop(screen);
-        registry.trim(&session).await;
+        let tell = async {
+            if let (Some(code), Some((_, to))) = (refused, browser) {
+                say_goodbye(to, from, vec![close(code)], session.heartbeat()).await;
+            }
+        };
+        let leave = async {
+            match resumable {
+                true => registry.trim(&session).await,
+                false => registry.end(&session).await,
+            }
+        };
+        tokio::join!(tell, leave);
     })
 }
 
@@ -960,6 +980,31 @@ mod tests {
         drop(portal.page("owner", "").await);
         until(|| portal.closed(0)).await;
         assert!(!portal.closed(1));
+    }
+
+    /// The terminal itself is parked, or ended when nobody can come back to it.
+    #[tokio::test]
+    async fn a_page_that_breaks_the_protocol_is_told_so() {
+        use tokio::io::AsyncWriteExt;
+        let portal = Portal::start(|_| {}).await;
+        // Not masked; a text that is not UTF-8.
+        for (bytes, code) in [
+            (&b"\x82\x010"[..], 1002),
+            (&b"\x81\x82\0\0\0\0\xff\xfe"[..], 1007),
+        ] {
+            let (mut page, hello) = portal.page("owner", "").await;
+            page.get_mut().write_all(bytes).await.unwrap();
+            match next(&mut page).await {
+                Frame::Close(Some(why)) => assert_eq!(u16::from(why.code), code),
+                other => panic!("{other:?}"),
+            }
+            let token = hello["session"].as_str().unwrap();
+            assert_eq!(portal.page("owner", token).await.1["resumed"], true);
+        }
+        let mut page = portal.open("resume=").await;
+        data(&mut page).await;
+        page.get_mut().write_all(b"\x82\x010").await.unwrap();
+        until(|| portal.closed(2)).await;
     }
 
     #[tokio::test]

@@ -2157,12 +2157,12 @@ test_template_conformance_generative() {
         scratch="$(mktemp -d)"
         [[ -n "$scratch" && "$scratch" != "/" && "$scratch" != "$ROOT" ]] || die "refusing unsafe scratch root: $scratch"
         mkdir -p "$scratch/usr/libexec/mios" "$scratch/usr/lib/mios" "$scratch/usr/share/mios"
-        cp "${ROOT}/usr/libexec/mios/"{mios-ai-tag,check-template-conformance} "$scratch/usr/libexec/mios/"
+        cp -a "${ROOT}/usr/libexec/mios/"{mios-ai-tag,check-template-conformance} "$scratch/usr/libexec/mios/"
         cp "${ROOT}/usr/lib/mios/mios_toml.py" "$scratch/usr/lib/mios/"
         cp "${ROOT}/usr/share/mios/mios.toml" "$scratch/usr/share/mios/"
         ln -s "${ROOT}/usr/share/mios/templates" "$scratch/usr/share/mios/templates"
         MIOS_TEMPLATES_DIR="${ROOT}/usr/share/mios/templates" MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$scratch" \
-            python3 "${ROOT}/usr/libexec/mios/mios-new" "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
+            "${ROOT}/tools/lib/miosd.sh" mios-new "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
         CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
             bash "$gate" check_template_conformance >/dev/null 2>&1 || { log "gate RED on clean scaffold: $t"; bad=1; }
         if [[ "$t" = bash-tool && -f "$scratch/usr/libexec/mios/mios-gen-probe" ]]; then
@@ -2878,54 +2878,42 @@ test_bake_ref_parity() {
 test_db_seed_coverage() {
     log "Testing check_db_seed_coverage"
     local toml_file="${ROOT}/usr/share/mios/mios.toml"
-    local seed_script="${ROOT}/usr/libexec/mios/seed-db-config.py"
     local orig_val
-    local orig_seed
     local probe
-    local anchor
     # Assembled, never a literal: a static scan of this file must not match it.
     probe="unseeded_$(printf 'bogus')_probe_section"
-    anchor="'$(printf 'database')',"
     orig_val="$(cat "$toml_file"; printf X)"
-    orig_seed="$(cat "$seed_script"; printf X)"
 
     _dbseed_restore() {
         printf '%s' "${orig_val%X}" > "$toml_file"
-        printf '%s' "${orig_seed%X}" > "$seed_script"
-    }
-    _dbseed_gate() {
-        MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" \
-            MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" \
-            check_db_seed_coverage >/dev/null 2>&1
     }
 
     # Baseline first: a plant proves nothing against an already-red check.
-    if ! _dbseed_gate; then
-        _dbseed_restore
+    if ! _neg_gate check_db_seed_coverage; then
         die "test_db_seed_coverage: check_db_seed_coverage is red on the CLEAN tree; no plant below can prove anything"
     fi
 
     # Direction 1: a section in the SSOT that the seeder never reaches.
     printf '\n[%s]\nKey = "value"\n' "$probe" >> "$toml_file"
-    if _dbseed_gate; then
+    if _neg_gate check_db_seed_coverage; then
         _dbseed_restore
         die "Check_db_seed_coverage passed despite unseeded section in mios.toml"
     fi
-    printf '%s' "${orig_val%X}" > "$toml_file"
+    _dbseed_restore
+    grep -qF "Section '${probe}' is not handled" <<<"$_NEG_GATE_OUT" || die "check_db_seed_coverage failed without naming the unseeded section"
 
-    # Direction 2: an allowlist name the SSOT does not carry.
-    sed -i "s|${anchor}|${anchor} '${probe}',|" "$seed_script"
-    if ! grep -q "${probe}" "$seed_script"; then
-        _dbseed_restore
+    # Direction 2: a section the seeder lists that the SSOT no longer has.
+    sed -i 's/^\[langx\]$//' "$toml_file"
+    if [[ "$(cat "$toml_file"; printf X)" == "$orig_val" ]]; then
         die "test_db_seed_coverage: stale-entry plant did not apply; the arm would have proven nothing"
     fi
-    if _dbseed_gate; then
+    if _neg_gate check_db_seed_coverage; then
         _dbseed_restore
-        die "Check_db_seed_coverage passed despite an allowlist entry naming a section mios.toml no longer has"
+        die "Check_db_seed_coverage passed despite the seeder listing a section mios.toml no longer has"
     fi
-
     _dbseed_restore
-    _dbseed_gate || die "Check_db_seed_coverage failed after restoration"
+    grep -qF "Section 'langx' is listed in seed-db-config.py" <<<"$_NEG_GATE_OUT" || die "check_db_seed_coverage failed without naming the stale entry"
+    _neg_gate check_db_seed_coverage || die "Check_db_seed_coverage failed after restoration"
     log "Test_db_seed_coverage negative test passed"
 }
 
@@ -5322,7 +5310,7 @@ test_llms_txt() {
 
 test_manual_ledger() {
     log "Testing check_manual_ledger"
-    python3 "${ROOT}/usr/libexec/mios/mios-manual" --root "$ROOT" ledger --write >/dev/null 2>&1
+    bash "${ROOT}/tools/lib/miosd.sh" mios-manual --root "$ROOT" ledger --write >/dev/null 2>&1
     local tsv="${ROOT}/usr/share/mios/reference/manual-corpus.tsv"
     local backup; backup="$(mktemp)"
     cp "$tsv" "$backup"
@@ -5419,15 +5407,21 @@ test_redact_coverage() {
 
 test_daemon_governor() {
     log "Testing check_daemon_governor"
-    local d="${ROOT}/usr/libexec/mios/mios-daemon"
-    local backup; backup="$(mktemp)"
-    cp "$d" "$backup"
-    # An autonomous loop that never consults the host-pressure gate.
-    printf '\n\ndef negative_test_loop() -> None:\n    while not _stop_event.is_set():\n        time.sleep(1)\n' >> "$d"
-    _neg_gate check_daemon_governor && die "check_daemon_governor passed despite an ungated autonomous loop"
-    cp "$backup" "$d"
-    _neg_gate check_daemon_governor || { rm -f "$backup"; die "check_daemon_governor failed after restoration"; }
-    rm -f "$backup"
+    # A [daemon] knob that no program reads. That every autonomous task consults the host-pressure
+    # gate is held by mios_daemon's test every_autonomous_task_is_put_off_under_host_pressure.
+    local toml="${ROOT}/usr/share/mios/mios.toml" knob backup
+    knob="negative_$(printf 'dead')_knob"
+    backup="$(mktemp)"
+    _neg_gate check_daemon_governor || die "check_daemon_governor is red before the probe"
+    cp -p "$toml" "$backup"
+    sed -i "s/^\[daemon\]\$/&\n${knob} = 1/" "$toml"
+    if _neg_gate check_daemon_governor; then
+        cp -p "$backup" "$toml"; rm -f "$backup"
+        die "check_daemon_governor passed despite a [daemon] knob nothing consumes"
+    fi
+    cp -p "$backup" "$toml"; rm -f "$backup"
+    grep -qF "never consumed: [daemon].${knob}" <<<"$_NEG_GATE_OUT" || die "check_daemon_governor failed without naming the dead knob"
+    _neg_gate check_daemon_governor || die "check_daemon_governor failed after restoration"
     log "check_daemon_governor negative test passed"
 }
 
@@ -5519,29 +5513,19 @@ test_doc_port_scheme() {
     rm -f "$backup"
     _neg_gate check_doc_port_scheme || die "check_doc_port_scheme failed after doc restoration"
 
-    # task_946 (LAW5-01): planted retired port in a live code file must fail and name file + port
-    local code_file="${ROOT}/usr/libexec/mios/mios-cron-director"
-    local code_bak; code_bak="$(mktemp)"
-    cp "$code_file" "$code_bak"
-    local code_probe_port; code_probe_port="$(printf '%s%s' 86 40)"
-    printf '\n# Planted retired port for negative testing\nLEGACY_PORT = %s\n' "$code_probe_port" >> "$code_file"
-    if _neg_gate check_doc_port_scheme; then
-        cp -f "$code_bak" "$code_file"
-        rm -f "$code_bak"
-        die "check_doc_port_scheme passed despite a retired port in code file"
-    fi
-    if ! echo "$_NEG_GATE_OUT" | grep -q "$code_probe_port"; then
-        cp -f "$code_bak" "$code_file"
-        rm -f "$code_bak"
-        die "check_doc_port_scheme failure output did not name planted port $code_probe_port"
-    fi
-    if ! echo "$_NEG_GATE_OUT" | grep -q "usr/libexec/mios/mios-cron-director"; then
-        cp -f "$code_bak" "$code_file"
-        rm -f "$code_bak"
-        die "check_doc_port_scheme failure output did not name code file usr/libexec/mios/mios-cron-director"
-    fi
-    cp -f "$code_bak" "$code_file"
-    rm -f "$code_bak"
+    # A retired port in a code file must fail and name file + port.
+    local code_rel code_probe_port; code_probe_port="$(printf '%s%s' 86 40)"
+    for code_rel in usr/libexec/mios/negprobe-retired-port.sh src/mios-rs/mios-runtime/src/port/negprobe_retired_port.rs; do
+        printf '// probe\nLEGACY_PORT=%s\n' "$code_probe_port" > "${ROOT}/${code_rel}"
+        if _neg_gate check_doc_port_scheme; then
+            rm -f "${ROOT}/${code_rel}"
+            die "check_doc_port_scheme passed despite a retired port in code file ${code_rel}"
+        fi
+        rm -f "${ROOT}/${code_rel}"
+        if ! grep -q "retired port ${code_probe_port} in code file ${code_rel}" <<<"$_NEG_GATE_OUT"; then
+            die "check_doc_port_scheme failure output did not name planted port $code_probe_port and its file ${code_rel}"
+        fi
+    done
     _neg_gate check_doc_port_scheme || die "check_doc_port_scheme failed after code restoration"
 
     log "check_doc_port_scheme negative test passed"
@@ -6936,15 +6920,20 @@ test_portal_product() {
 }
 
 test_template_conformance_fail_closed() {
-    log "Testing check-template-conformance fails closed without mios-ai-tag"
-    local tool="${ROOT}/usr/libexec/mios/check-template-conformance" scratch
+    log "Testing check-template-conformance fails closed when it finds no file to check"
+    local tool="${ROOT}/tools/lib/miosd.sh" scratch v rc out
     scratch="$(mktemp -d)"; mkdir -p "${scratch}/usr/libexec/mios"
-    local v; for v in MIOS_STRICT=1 CI=true MIOS_DRIFT_REQUIRE_TOOLS=1; do
-        env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS "$v" python3 "$tool" --root "$scratch" >/dev/null 2>&1 \
-            && { rm -rf "$scratch"; die "check-template-conformance passed with no tagger under $v"; }
+    for v in MIOS_STRICT=1 CI=true MIOS_DRIFT_REQUIRE_TOOLS=1 none; do
+        rc=0
+        out="$(env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS "${v/none/_=}" "$tool" check-template-conformance --root "$scratch" 2>&1)" || rc=$?
+        case "$v:$rc" in
+            *:127) rm -rf "$scratch"; die "check-template-conformance needs miosd to be tested: ${out}" ;;
+            none:0) ;;
+            none:*) rm -rf "$scratch"; die "check-template-conformance did not degrade open on an interactive run: ${out}" ;;
+            *:0) rm -rf "$scratch"; die "check-template-conformance passed with no file to check under $v" ;;
+            *) grep -q "no files to check" <<<"$out" || { rm -rf "$scratch"; die "check-template-conformance failed for another reason under $v: ${out}"; } ;;
+        esac
     done
-    env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS python3 "$tool" --root "$scratch" >/dev/null 2>&1 \
-        || { rm -rf "$scratch"; die "check-template-conformance did not degrade open on an interactive run"; }
     rm -rf "$scratch"
     log "check-template-conformance fail-closed negative test passed"
 }
@@ -6955,7 +6944,7 @@ test_template_conformance_fail_closed() {
 _neg_scratch_copy() {  # <scratch> <rel>... ; a directory is copied whole
     local s="$1" rel; shift
     for rel in "$@"; do
-        [[ -e "${ROOT}/${rel}" ]] || return 1
+        [[ -e "${ROOT}/${rel}" || -L "${ROOT}/${rel}" ]] || return 1
         mkdir -p "${s}/$(dirname "$rel")"
         cp -a "${ROOT}/${rel}" "${s}/${rel}" || return 1
     done
@@ -7833,82 +7822,101 @@ test_hummingbird() (
     log "check_hummingbird negative test passed"
 )
 
+# The tools under test are compiled into miosd, so a fault goes into what surrounds one: a stand-in
+# miosd that runs the real program and then breaks the outcome as the fault would.
+_neg_faulty_miosd() {  # <file> <tool> <shell run after the tool; $rc is its status, $err its messages>
+    local real="$NEG_REAL_MIOSD"
+    cat > "$1" <<SH
+#!/usr/bin/env bash
+sql() { psql -qX -v ON_ERROR_STOP=1 -h "\$MIOS_PGVECTOR_HOST" -U mios -d mios -c "\$1" >&2; }
+[[ "\${1:-}:\${2:-}" == "run:$2" ]] || exec "$real" "\$@"
+err="\$(mktemp)"; rc=0
+"$real" "\$@" 2>"\$err" || rc=\$?
+cat "\$err" >&2
+$3
+rm -f "\$err"; exit "\$rc"
+SH
+    chmod +x "$1"
+}
+
+_neg_faulty_gate() {  # <scratch> <check> <tool> <fault> <what the fault is>
+    _neg_faulty_miosd "${1}/faulty-miosd" "$3" "$4"
+    MIOS_MIOSD_BIN="${1}/faulty-miosd" _neg_scratch_gate "$1" "$2" && die "$2 passed with $3 $5"
+    return 0
+}
+
 test_drift_projection() (
     log "Testing check_drift_projection"
-    local s miosd; s="$(mktemp -d)"
+    local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
-    miosd="$(native_bin miosd)" || die "check_drift_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
-    export MIOS_MIOSD_BIN="$miosd"
-    local mat="usr/libexec/mios/materialize-config-toml.py" seed="usr/libexec/mios/seed-db-config.py"
-    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios tools/drift-checks.py tools/mios_tracked.py \
+    NEG_REAL_MIOSD="$(native_bin miosd)" || die "check_drift_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
+    export MIOS_MIOSD_BIN="$NEG_REAL_MIOSD" MIOS_DRIFT_REQUIRE_TOOLS=1
+    local mat="materialize-config-toml.py" seed="seed-db-config.py" c="check_drift_projection"
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/share/mios/postgres usr/lib/mios tools/drift-checks.py tools/mios_tracked.py tools/lib/miosd.sh \
         || die "check_drift_projection: a source it reads is missing from the tree"
-    _neg_scratch_gate "$s" check_drift_projection \
+    _neg_scratch_gate "$s" "$c" \
         || die "check_drift_projection is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
-    # (1) The materializer drops every verb's cmd on the way back out of the DB.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)row\["sig"\] = row\["sig"\] or ""$/\1row["sig"] = row["sig"] or ""; row["cmd"] = None/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping verb cmd"
+    # (1) Every verb's cmd is lost on the way through the database.
+    _neg_faulty_gate "$s" "$c" "$seed" 'sql "UPDATE verb SET cmd = NULL"' "dropping verb cmd"
     grep -qE "^Drift in verb '[^']+' field 'cmd':" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming the lost cmd field: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (2) The materializer drops routing-domain descriptions.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = descs\[domain\]$/\1dom_dict.pop("desc", None)/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping domain descriptions"
+    # (2) Routing-domain descriptions are lost.
+    _neg_faulty_gate "$s" "$c" "$seed" 'sql "UPDATE domain_verb SET description = NULL"' "dropping domain descriptions"
     grep -qF "Drift in routing.domains:" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming routing.domains: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (3) The seeder stops writing each verb as written, so the fields the verb table has
-    #     no column for never reach the database: the artifact is no longer identical.
-    _neg_scratch_sed "$s" "$seed" 's/^def verb_kv_rows\(data: dict\) -> list:$/&\n    return []/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${seed} losing the verb fields that have no column"
+    # (3) Each verb as written does not reach the database, so the fields the verb table has
+    #     no column for are gone: the artifact is no longer identical.
+    _neg_faulty_gate "$s" "$c" "$seed" "sql \"DELETE FROM config_kv WHERE scope = 'verbs' AND key <> '_defaults'\"" "losing the verb fields that have no column"
     grep -qE "^Drift in materialized artifact at verbs\.[^:]+: SSOT [a-z]+ -> artifact absent$" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming a lost verb field: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${seed}" "${s}/${seed}"
-    # (4) The artifact is overwritten in place instead of renamed into place.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)os\.replace\(tmp, path\)$/\1open(path, "wb").write(data)/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} writing the artifact in place"
+    # (4) The artifact is overwritten in place, or renamed into place with a file left over.
+    _neg_faulty_gate "$s" "$c" "$mat" '[[ "${3:-}" != --output ]] || : > "$(dirname "$4")/left.tmp"' "leaving a file behind"
     grep -qF "Atomic replace left a temporary file beside the artifact" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the file left over: ${_NEG_GATE_OUT}"
+    cat > "${s}/inplace-miosd" <<SH
+#!/usr/bin/env bash
+[[ "\${1:-}:\${2:-}:\${3:-}" == "run:$mat:--output" ]] || exec "$NEG_REAL_MIOSD" "\$@"
+copy="\$(mktemp -d)"; cp -p "\$4" "\$copy/mios.toml"; rc=0
+"$NEG_REAL_MIOSD" run "$mat" --output "\$copy/mios.toml" || rc=\$?
+[[ "\$rc" != 0 ]] || cat "\$copy/mios.toml" > "\$4"
+rm -rf "\$copy"; exit "\$rc"
+SH
+    chmod +x "${s}/inplace-miosd"
+    MIOS_MIOSD_BIN="${s}/inplace-miosd" _neg_scratch_gate "$s" "$c" && die "check_drift_projection passed with ${mat} writing the artifact in place"
+    grep -qF "The artifact was overwritten in place" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming the non-atomic replace: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
     # (5) --check no longer goes red when the artifact and the database differ.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)if diffs:$/\1if False:/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} --check blind to drift"
+    _neg_faulty_gate "$s" "$c" "$mat" '! grep -q "differs from the database" "$err" || rc=0' "--check blind to drift"
     grep -qF -- "--check passed an artifact that differs from the database at" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming the blind --check: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (6) A table that cannot be read is skipped instead of aborting the replace.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)if strict:$/\1if False:/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} replacing the artifact around an unreadable table"
+    # (6) A table that cannot be read does not make --output fail.
+    _neg_faulty_gate "$s" "$c" "$mat" '[[ "${3:-}" != --output ]] || rc=0' "reporting success around an unreadable table"
     grep -qF -- "--output reported success with the database fail injected" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_projection went red without naming the tolerated database failure: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    _neg_scratch_gate "$s" check_drift_projection || die "check_drift_projection failed after restoring the copy: ${_NEG_GATE_OUT}"
+    _neg_scratch_gate "$s" "$c" || die "check_drift_projection failed after the faults: ${_NEG_GATE_OUT}"
     log "check_drift_projection negative test passed"
 )
 
 test_drift_build_catalog() (
     log "Testing check_drift_build_catalog"
-    local s miosd; s="$(mktemp -d)"
+    local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
-    miosd="$(native_bin miosd)" || die "check_drift_build_catalog needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
-    export MIOS_MIOSD_BIN="$miosd"
-    local mat="usr/libexec/mios/materialize-build-ctx.py"
-    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios automation tools/drift-checks.py tools/mios_tracked.py \
+    NEG_REAL_MIOSD="$(native_bin miosd)" || die "check_drift_build_catalog needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
+    export MIOS_MIOSD_BIN="$NEG_REAL_MIOSD" MIOS_DRIFT_REQUIRE_TOOLS=1
+    local seed="seed-db-config.py" c="check_drift_build_catalog"
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/share/mios/postgres usr/lib/mios automation tools/drift-checks.py tools/mios_tracked.py tools/lib/miosd.sh \
         || die "check_drift_build_catalog: a source it reads is missing from the tree"
-    _neg_scratch_gate "$s" check_drift_build_catalog \
+    _neg_scratch_gate "$s" "$c" \
         || die "check_drift_build_catalog is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
-    # (1) The materializer loses the last package of every set.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)package_sets_out\.append\(p_dict\)$/\1p_dict["pkgs"] = p_dict["pkgs"][:-1]; package_sets_out.append(p_dict)/'
-    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with ${mat} truncating package sets"
+    # (1) The last package of every set is lost.
+    _neg_faulty_gate "$s" "$c" "$seed" 'sql "UPDATE package_set SET pkgs = pkgs - -1"' "truncating package sets"
     grep -qE "^Drift in package set '[^']+':" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_build_catalog went red without naming a package set: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (2) The materializer loses the build-phase ordering edges.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)phases_out\.append\(p_dict\)$/\1p_dict["deps"] = []; phases_out.append(p_dict)/'
-    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with ${mat} dropping phase deps"
+    # (2) The build-phase ordering edges are lost.
+    _neg_faulty_gate "$s" "$c" "$seed" "sql \"UPDATE build_phase SET deps = '[]'\"" "dropping phase deps"
     grep -qE "^Drift in build phase script '[^']+':" <<<"$_NEG_GATE_OUT" \
         || die "check_drift_build_catalog went red without naming a build phase: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    _neg_scratch_gate "$s" check_drift_build_catalog || die "check_drift_build_catalog failed after restoring the copy: ${_NEG_GATE_OUT}"
+    _neg_scratch_gate "$s" "$c" || die "check_drift_build_catalog failed after the faults: ${_NEG_GATE_OUT}"
     log "check_drift_build_catalog negative test passed"
 )
 

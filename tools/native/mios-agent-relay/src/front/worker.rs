@@ -1,0 +1,711 @@
+// AI-hint: The native worker tools: their rows and the call that admits, reports, stops or adopts a worker.
+// AI-related: usr/lib/mios/mios_worker_launch.py
+use super::{adopt, common::*, fleet, headctx, ledger, mail, names::*, trust};
+use crate::obj;
+use mios_runtime::support::Json;
+use std::{cell::Cell, path::Path};
+
+const RUN_ID: (&str, &str) = ("run_id", "Run ID from fleet_workflow.");
+const GENERATION: (&str, &str) = ("generation", "Witnessed head generation.");
+const LEASE: (&str, &str) = ("head_token", "Private head lease.");
+
+fn string(description: &str) -> Json {
+    obj! { "type" => "string", "description" => description }
+}
+fn whole(least: i64) -> Json {
+    obj! { "type" => "integer", "minimum" => least }
+}
+fn kind(name: &str) -> Json {
+    obj! { "type" => name }
+}
+fn one_of(values: &[&str]) -> Json {
+    obj! { "type" => "string", "enum" => values }
+}
+fn noted(mut schema: Json, description: &str) -> Json {
+    schema.put("description", description);
+    schema
+}
+fn object(properties: Json, required: &[&str]) -> Json {
+    obj! { "type" => "object", "properties" => properties, "required" => required, "additionalProperties" => false }
+}
+
+/// Launch evidence as an MCP structured output, never task completion.
+fn receipt_schema() -> Json {
+    let mut fields = obj! {};
+    for name in ledger::PUBLIC_FIELDS {
+        fields.put(name, kind("string"));
+    }
+    object(
+        fields.with(&obj! {
+            "state" => noted(one_of(ledger::RECEIPT_STATES), "viewing: an adopted lane's read-only viewer tile is open."),
+            "adopted" => noted(kind("boolean"), "External lane adopted as a read-only viewer tile."),
+            "viewer" => kind("boolean"),
+            "counted" => noted(kind("boolean"), "Counts toward worker capacity and the concurrent-worker target."),
+            "lane_state" => noted(one_of(&["running", "finished"]), "Kernel evidence for the adopted lane PID; not task completion."),
+            "lane_pid" => whole(1),
+            "provider_auth" => string("Provider evidence, independent of pane admission and process start."),
+            "relay_status" => noted(one_of(&["not_requested", "outcome_unknown", "queued", "received"]), "Mailbox delivery only; not task acceptance or completion."),
+            "exit_code" => noted(kind("integer"), "Process exit, not task review."),
+            "cli_pid" => whole(1),
+            "duplicate" => noted(kind("boolean"), "Existing receipt returned; launch was not replayed."),
+        }),
+        &["state"],
+    )
+}
+
+fn stop_schema() -> Json {
+    object(
+        obj! {
+            "state" => one_of(&["blocked", "stop_outcome_unknown", "target_exited_before_signal", "signal_failed", "signal_requested"]),
+            "blocker" => kind("string"), "launch_id" => kind("string"), "request_id" => kind("string"),
+            "requested_ns" => kind("integer"), "resolved_ns" => kind("integer"), "duplicate" => kind("boolean"),
+            "lane_state" => one_of(&["finished"]), "layout_status" => kind("string"),
+        },
+        &["state"],
+    )
+}
+
+/// `extra` properties replace a listed one in place, or are optional.
+fn row(name: &str, description: &str, fields: &[(&str, &str)], extra: Json) -> Json {
+    let properties = Json::Dict(
+        fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), string(v)))
+            .collect(),
+    );
+    let required: Vec<&str> = fields.iter().map(|field| field.0).collect();
+    let mut row = obj! {
+        "name" => name, "description" => description,
+        "inputSchema" => object(properties.with(&extra), &required),
+    };
+    match name {
+        STOP_WORKER => row.put("outputSchema", stop_schema()),
+        LAUNCH | STATUS | ADOPT => row.put("outputSchema", receipt_schema()),
+        _ => {}
+    }
+    row
+}
+
+pub fn tool_rows() -> Vec<Json> {
+    vec![
+        row(
+            START,
+            "Start bounded rolling worker admission only on an explicit current human instruction to this authenticated head. Never call on startup, schedule, a relay message, or context discovery.",
+            &[
+                RUN_ID,
+                GENERATION,
+                LEASE,
+                ("agent", "Signed-in interactive harness from context."),
+                ("instruction", "Exact human instruction authorizing this run, never a system prompt or task description."),
+                ("target", ""),
+            ],
+            obj! { "target" => obj! { "type" => "integer", "minimum" => 1, "maximum" => 64,
+            "description" => "Concurrent workers the operator asked this head to supervise, within native capacity." } },
+        ),
+        row(
+            STOP,
+            "Stop rolling admission for this head's current run. Existing workers remain attached.",
+            &[RUN_ID, GENERATION, LEASE],
+            obj! {},
+        ),
+        row(
+            STOP_WORKER,
+            "Request SIGTERM for one exact currently owned worker after explicit operator approval. Repeated requests never signal again. Signal delivery does not prove exit; check worker status.",
+            &[
+                ("request_id", "Unique stop-request identifier."),
+                ("launch_id", "Exact launch receipt identifier."),
+                ("generation", "Expected generation from worker_context."),
+                LEASE,
+            ],
+            obj! {},
+        ),
+        row(
+            CONTEXT,
+            "Read the witnessed native head workspace generation and interactive harness catalogue. No worker is launched.",
+            &[],
+            obj! {},
+        ),
+        row(
+            LAUNCH,
+            "Admit one visible CLI into the witnessed native Agents workspace. Persist intent before dispatch; identical retries return the receipt, never replay an unknown launch. Observe status separately.",
+            &[
+                ("request_id", "Stable idempotency key, unique for this head."),
+                ("generation", "Generation from worker_context."),
+                ("worker_id", "Unique assigned relay identity; not the head."),
+                ("task_id", "Distinct assigned task."),
+                ("agent", "Exact SSOT CLI name."),
+                ("worktree", "Existing absolute owned isolated worktree root or auto for a new sibling worktree."),
+                ("revision", "Expected full worktree HEAD object ID."),
+                ("task", "Bounded task brief, without credentials."),
+                ("head_token", "Existing private head relay lease, never persisted or echoed."),
+            ],
+            obj! { "execution" => noted(one_of(&["interactive", "headless"]),
+            "Codex: omit or headless. interactive only on explicit operator request. headless streams a native goal in the visible worker pane.") },
+        ),
+        row(
+            STATUS,
+            "Read a durable launch receipt from this head. Admission, relay queueing and process exit are not task completion.",
+            &[("launch_id", "Launch receipt ID.")],
+            obj! {},
+        ),
+        row(
+            SELF,
+            "Read current_task_id for the head-approved assignment. task_id is immutable launch identity. No credentials.",
+            &[],
+            obj! {},
+        ),
+        row(
+            ADOPT,
+            "Head only. Adopt one running external lane as a read-only viewer tile in the Agents area. \
+             The PID owner and kernel cwd, the worktree root and the log owner are verified, never trusted. \
+             The lane is never signalled and never counts toward worker capacity. Repeating a lane_id returns \
+             its receipt. Status reports lane_state finished once the PID exits; then release the tile with mios_tmux_worker_stop.",
+            &[
+                ("lane_id", "Lane identifier: letters, digits, '_', '.', '-'."),
+                ("worktree", "Absolute owned Git worktree root that is the lane process's current directory."),
+                ("pid", "Decimal PID of the running lane process, owned by this account."),
+                ("log_path", "Absolute path of the lane transcript or log: an owned regular file."),
+                ("harness", "Harness kind (catalogued CLI name)."),
+                ("model", "Model label shown on the tile."),
+                ("caption", "Short task caption shown on the tile."),
+            ],
+            obj! {},
+        ),
+    ]
+}
+
+/// Never fails: a refusal is {"state": "blocked", "blocker": CODE}.
+pub fn call(name: &str, args: &Json) -> Json {
+    let blocker = match answer(name, args) {
+        Ok(data) => return data,
+        Err(Fail::Blocked(code)) => code,
+        // The diagnostics of a failed command stay out of the answer.
+        Err(_) => "worker_context_unverified".into(),
+    };
+    obj! { "state" => "blocked", "blocker" => blocker }
+}
+
+fn witnessed() -> bool {
+    verified_workspace().as_deref() == Some("workspace_head")
+}
+
+fn answer(name: &str, args: &Json) -> Res<Json> {
+    if name == SELF {
+        if args.truthy() {
+            return blocked("invalid_worker_context_arguments");
+        }
+        return match headctx::find_worker()? {
+            Some((_, row)) => Ok(ledger::public(&row)),
+            None => blocked("worker_context_unavailable"),
+        };
+    }
+    if name == ADOPT {
+        if headctx::find_worker()?.is_some() {
+            return blocked("not_workspace_head");
+        }
+        if !witnessed() {
+            return blocked("verified_head_required");
+        }
+    }
+    let ctx = headctx::head_context([LAUNCH, START, ADOPT].contains(&name))?;
+    let mut args = args.clone();
+    if [START, STOP, LAUNCH, STOP_WORKER].contains(&name) && witnessed() {
+        let key = ["head_id", "generation", "socket", "head_pane"].map(|k| ctx.s(k).to_owned());
+        let token = lock(&mail::HEAD_LEASES).get(&key.into()).cloned();
+        let token = token.filter(|held| {
+            !held.is_empty()
+                && args
+                    .get("head_token")
+                    .is_none_or(|v| v.as_str() == Some(held))
+        });
+        let Some(token) = token else {
+            return blocked("head_registration_required");
+        };
+        args.put("head_token", token);
+    }
+    match name {
+        ADOPT => adopt::adopt(&ctx, &args),
+        START | STOP => fleet::fleet_control(&ctx, name, &args),
+        CONTEXT => context(&ctx, &args),
+        STOP_WORKER => adopt::stop_worker(&ctx, &args),
+        STATUS => {
+            if args.rows().len() != 1 || !args.has("launch_id") {
+                return blocked("invalid_status_arguments");
+            }
+            let store = headctx::ledger(None)?;
+            match store.get(args.s("launch_id"))? {
+                Some(row) if headctx::matches_head(&row, &ctx) => {
+                    if row.is_true("adopted") {
+                        adopt::adopted_status(&store, &row)
+                    } else {
+                        Ok(ledger::public(&row))
+                    }
+                }
+                _ => blocked("receipt_not_in_workspace"),
+            }
+        }
+        LAUNCH => launch(&ctx, &args),
+        _ => blocked("unknown_worker_tool"),
+    }
+}
+
+/// The CLI rows. A table without them is broken configuration, not an empty catalogue.
+fn tools(cli: &Json) -> Res<&[Json]> {
+    match cli.get("tools") {
+        Some(Json::List(rows)) => Ok(rows),
+        _ => fail("[agent_cli].tools is not a list"),
+    }
+}
+
+fn context(ctx: &Json, args: &Json) -> Res<Json> {
+    if args.truthy() {
+        return blocked("invalid_context_arguments");
+    }
+    let templates = ledger::worker_prompt_templates(&*headctx::settings()?)?;
+    let mut eligible = Vec::new();
+    for row in tools(&agent_cli_config()?)? {
+        let usable =
+            ledger::interactive_args(row, &templates).and_then(|_| headctx::native_executable(row));
+        match usable {
+            Ok(_) => eligible.push(row.s("name").to_owned()),
+            Err(Fail::Blocked(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    eligible.sort();
+    let revision = match ctx.s("head_worktree") {
+        "" => None,
+        path => match ledger::worktree_identity(path) {
+            Ok((revision, _)) => Some(revision),
+            Err(Fail::Blocked(_)) => None,
+            Err(error) => return Err(error),
+        },
+    };
+    let mut result = obj! {
+        "generation" => ctx.get("generation"), "head_id" => ctx.get("head_id"), "visible" => ctx.get("visible"),
+        "eligible_harnesses" => eligible, "head_worktree" => ctx.get("head_worktree"),
+        "head_revision" => revision, "auto_worktree" => true,
+    };
+    if !ctx.s("worktree_blocker").is_empty() {
+        result.put("worktree_blocker", ctx.s("worktree_blocker"));
+    }
+    // This pane is already proven to be the head's, so an unwitnessed session lacks its head-only tools.
+    result.put("witnessed", witnessed());
+    if !witnessed() {
+        result.put("missing_tools", HEAD_ONLY_TOOLS);
+        result.put(
+            "hint",
+            "This MCP session did not witness the head at startup, so mios_agent_next and \
+             mios_agent_plan are absent and the relay lease is not held for you; restart \
+             the head from its owned Git worktree root.",
+        );
+    }
+    if let Some(workflow) = fleet::fleet_workflow(ctx, None)? {
+        result.put("fleet_workflow", workflow);
+    }
+    Ok(result)
+}
+
+fn launch(ctx: &Json, args: &Json) -> Res<Json> {
+    ledger::validate_shape(args)?;
+    // The pane witness is not a relay identity: the head's lease must hold too.
+    fleet::fleet_lease(ctx, args.s("head_token"))?;
+    let store = headctx::ledger(None)?;
+    if let Some(prior) = store.retry(ctx.s("head_id"), args)? {
+        if !headctx::matches_head(&prior, ctx) {
+            return blocked("receipt_not_in_workspace");
+        }
+        return Ok(ledger::public(&prior).with(&obj! { "duplicate" => true }));
+    }
+    if !ctx.get("visible").is_some_and(Json::truthy) {
+        return blocked("workspace_not_visible");
+    }
+    let cfg = headctx::settings()?;
+    let cli = agent_cli_config()?;
+    let catalog = tools(&cli)?;
+    let templates = ledger::worker_prompt_templates(&cfg)?;
+    let fleet = fleet::fleet_workflow(ctx, Some(args))?;
+    let home = account_home().to_string_lossy().into_owned();
+    let mut asked = args.clone();
+    if args.s("worktree") == "auto" {
+        let made = trust::ensure_worker_worktree(
+            ctx.s("head_worktree"),
+            args.s("worker_id"),
+            args.s("revision"),
+            &cfg,
+            &home,
+        )?;
+        asked.put("worktree", made);
+    }
+    let bound = |table: &str, key: &str| {
+        let value = need(&cfg, table)?.int(key);
+        value.ok_or_else(|| Fail::Other(format!("[{table}].{key} is not an integer")))
+    };
+    let mut payload = ledger::validate_request(
+        &asked,
+        ctx,
+        catalog,
+        &templates,
+        bound("mcp.agents", "max_message_bytes")?,
+        &home,
+        &headctx::provider_preflight,
+    )?;
+    let tool = catalog.iter().find(|r| r.s("name") == payload.s("agent"));
+    headctx::native_executable(tool.ok_or("harness left the catalogue")?)?;
+    // A retry repeats the caller's own words, so "auto" is fingerprinted, not the worktree made for it.
+    let mut words = args.clone();
+    words.take("head_token");
+    payload.put("request_fingerprint", ledger::digest(&words));
+    if fleet.is_some() {
+        fleet::fleet_workflow(ctx, Some(args))?;
+    }
+    let split = |row: &Json| {
+        let slots = bound("mcp.tmux", "max_slots")?;
+        let slots = adopt::worker_slot_budget(&store, ctx, slots)?;
+        adopt::split_tile(ctx, &store, row, slots)
+    };
+    ledger::admit(&store, &payload, &|row| match &fleet {
+        None => split(row),
+        Some(plan) => {
+            let splitting = Cell::new(false);
+            let result = claim_and_split(ctx, plan, row, &|| {
+                splitting.set(true);
+                split(row)
+            });
+            match result {
+                // A tile may exist once splitting began, and a silent command may have acted: outcome unknown.
+                Err(Fail::Other(_)) if !splitting.get() => claim_failed(),
+                Err(Fail::Blocked(_)) => claim_failed(),
+                result => result,
+            }
+        }
+    })
+}
+
+fn claim_failed() -> Res<Json> {
+    Ok(obj! { "managed" => false, "blocker" => "fleet_claim_failed" })
+}
+
+/// Whether the listing shows the claim. A row without an ID makes the rows after it untrusted.
+fn claimed(listed: &Json, task: &str, worker: &str) -> bool {
+    matches!(listed, Json::List(rows) if rows
+        .iter()
+        .map_while(|row| Some((row.get("id")?.as_str(), row)))
+        .any(|(id, row)| id == Some(task) && row.s("owner") == worker))
+}
+
+/// Claim the task, read the claim back, and open the tile while the run is still authorized.
+fn claim_and_split(
+    ctx: &Json,
+    plan: &Json,
+    row: &Json,
+    split: &dyn Fn() -> Res<Json>,
+) -> Res<Json> {
+    let tasks = fleet::fleet_dir().join("tasks.json");
+    let (task, worker) = (row.s("task_id"), row.s("worker_id"));
+    let authorized = |path: &Path| {
+        let (manifest, checksum) = fleet::fleet_document(path)?;
+        let run = fleet::fleet_authorized(ctx, &checksum, Some(row.s("agent")))?;
+        let current = fleet::fleet_revision(ctx, run.s("baseline"))? == row.s("revision");
+        Ok::<_, Fail>((manifest, run, current))
+    };
+    let root = fleet::fleet_registry(ctx)?;
+    fleet::fleet_locked(|| {
+        if !authorized(&tasks)?.2 {
+            return blocked("fleet_revision_changed");
+        }
+        fleet::fleet_task(&root, &["claim", task, worker, "--exact"])
+    })?;
+    let listed = fleet::fleet_task(&root, &["next", "--json", "--limit", "5000"])?;
+    if !claimed(&strict_json(&listed)?, task, worker) {
+        return claim_failed();
+    }
+    fleet::fleet_locked(|| {
+        let (manifest, run, current) = authorized(&tasks)?;
+        if manifest.s("run_id") != plan.s("run_id") || run.s("node") != plan.s("node") || !current {
+            return claim_failed();
+        }
+        split()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rows_are_the_python_rows() {
+        let rows = tool_rows();
+        let names: Vec<_> = rows.iter().map(|row| row.s("name")).collect();
+        assert!(names.len() == TOOL_NAMES.len() && names.iter().all(|n| TOOL_NAMES.contains(n)));
+        // sha256 of json.dumps(tool_rows(), separators=(",", ":")) from the Python launcher.
+        let text = Json::List(rows).compact(false, true);
+        assert_eq!(text.len(), 11807, "{text}");
+        assert_eq!(
+            <sha2::Sha256 as sha2::Digest>::digest(&text)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            "f96a9e720b6ae5a19cfc2e1375d5170f841d03e1db51722b83a1e25b48a01719"
+        );
+    }
+
+    #[test]
+    fn broken_tables_and_listings_are_refused() {
+        assert_eq!(tools(&obj! { "tools" => [1, 2] }).map(<[_]>::len), Ok(2));
+        for table in [obj! {}, obj! { "tools" => "codex" }] {
+            assert!(matches!(tools(&table), Err(Fail::Other(_))));
+        }
+        let mine = obj! { "id" => "t1", "owner" => "w1" };
+        let row = |change: Json| mine.clone().with(&change);
+        assert!(claimed(
+            &crate::arr![obj! { "id" => "t0" }, mine, 5],
+            "t1",
+            "w1"
+        ));
+        for listed in [
+            crate::arr![],
+            obj! {},
+            crate::arr![row(obj! { "owner" => "w2" })],
+            crate::arr![row(obj! { "id" => "t2" })],
+            crate::arr![obj! { "owner" => "w1" }, mine],
+            crate::arr![5, mine],
+        ] {
+            assert!(!claimed(&listed, "t1", "w1"), "{listed:?}");
+        }
+    }
+
+    const LEASED: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The calls of one head session: (witnessed and leased, tool, arguments, what the relay does).
+    fn steps(revision: &str) -> Vec<(bool, &'static str, Json, &'static str)> {
+        let ask = obj! {
+            "request_id" => "r1", "generation" => "g1", "worker_id" => "w1", "task_id" => "t1",
+            "agent" => "codex", "worktree" => "auto", "revision" => revision, "task" => "Say hello",
+        };
+        let other = |n: &str| {
+            let ids = obj! { "request_id" => format!("r{n}"), "worker_id" => format!("w{n}") };
+            ask.clone().with(&ids)
+        };
+        vec![
+            (false, SELF, obj! {}, ""),
+            (false, SELF, obj! { "x" => 1 }, ""),
+            (false, ADOPT, obj! {}, ""),
+            (false, CONTEXT, obj! {}, ""),
+            (false, LAUNCH, ask.clone(), ""),
+            (true, CONTEXT, obj! { "x" => 1 }, ""),
+            (true, CONTEXT, obj! {}, ""),
+            (true, ADOPT, obj! {}, ""),
+            (true, "mios_nothing", obj! {}, ""),
+            (
+                true,
+                LAUNCH,
+                ask.clone().with(&obj! { "head_token" => "wrong" }),
+                "",
+            ),
+            (true, LAUNCH, ask.clone(), ""),
+            (true, LAUNCH, ask.clone(), ""),
+            (
+                true,
+                LAUNCH,
+                ask.clone().with(&obj! { "task" => "Changed" }),
+                "",
+            ),
+            (true, LAUNCH, other("2"), "hide"),
+            (true, LAUNCH, other("3"), "break"),
+            (
+                true,
+                LAUNCH,
+                other("4").with(&obj! { "agent" => "nobody" }),
+                "",
+            ),
+            (true, LAUNCH, other("5"), "expire"),
+            (true, STATUS, obj! {}, ""),
+            (true, STATUS, obj! { "launch_id" => "x" }, ""),
+            (true, STATUS, obj! { "launch_id" => "0".repeat(64) }, ""),
+            (true, STATUS, obj! { "launch_id" => "R3" }, ""),
+            (true, STOP_WORKER, obj! {}, ""),
+            (true, STATUS, obj! { "launch_id" => "R3" }, "moved"),
+            (true, LAUNCH, other("3"), "moved"),
+        ]
+    }
+
+    /// Runs inside the pane that `a_head_session_answers_as_the_python_did` opens.
+    #[test]
+    #[ignore = "needs the pane the next test makes"]
+    fn drive() {
+        let dir = std::path::PathBuf::from(env("WORKER_FIXTURE").unwrap());
+        let revision = std::fs::read_to_string(dir.join("revision")).unwrap();
+        let mut answers: Vec<Json> = Vec::new();
+        for (leased, name, mut args, relay) in steps(&revision) {
+            set_verified_workspace(leased.then(|| "workspace_head".into()));
+            if leased {
+                let head = answers[3].s("head_id").to_owned();
+                let key = (
+                    head,
+                    "g1".into(),
+                    dir.join("mux").to_string_lossy().into_owned(),
+                    "%0".into(),
+                );
+                lock(&mail::HEAD_LEASES).insert(key, LEASED.into());
+            }
+            if args.s("launch_id") == "R3" {
+                args = obj! { "launch_id" => answers[14].s("launch_id") };
+            }
+            if relay == "moved" {
+                // The receipt now names another head's pane.
+                let id = answers[14].s("launch_id");
+                let path = dir.join(format!("state/worker-launches/{id}.json"));
+                let row = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(
+                    path,
+                    row.replace(r#""head_pane":"%0""#, r#""head_pane":"%9""#),
+                )
+                .unwrap();
+            }
+            std::fs::write(dir.join("mode"), relay).unwrap();
+            answers.push(call(name, &args));
+        }
+        std::fs::write(
+            dir.join("answers.part"),
+            Json::List(answers).dumps(false, true),
+        )
+        .unwrap();
+        std::fs::rename(dir.join("answers.part"), dir.join("answers")).unwrap();
+    }
+
+    #[test]
+    fn a_head_session_answers_as_the_python_did() {
+        if which("tmux").is_none() || which("git").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mios-worker-{}", token_hex(6).unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let here = dir.to_string_lossy().into_owned();
+        let script = r#"set -e; chmod 700 .; mkdir bin head state cli cli/npm cli/npm/bin
+git init -q -b main head
+GIT_AUTHOR_DATE='@0 +0000' GIT_COMMITTER_DATE='@0 +0000' git -C head -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+git -C head rev-parse HEAD | tr -d '\n' > revision
+cat > bin/relay <<'S'
+#!/bin/sh
+cd "$WORKER_FIXTURE"; ask=$(cat); mode=$(cat mode)
+case "$1$ask" in
+  --state*) [ "$mode" != expire ] || { echo '{"ok":false,"error":"expired"}'; exit 1; }
+    id=$(printf %s "$ask" | sed 's/.*"agent_id": *"\([^"]*\)".*/\1/'); result="{\"agent_id\":\"$id\",\"messages\":[]}" ;;
+  *launch-context*) result='{"managed":true,"head":"%0","window":"@0","generation":"g1","visible":true}' ;;
+  *launch-worker*) [ "$mode" != break ] || { echo '{"ok":false,"error":"broken"}'; exit 1; }
+    result='{"managed":true,"pane":"%5"}' ;;
+  *) result='{"managed":true}'; [ "$mode" != hide ] || result='{"managed":false}' ;;
+esac
+printf '{"ok":true,"result":%s}\n' "$result"
+S
+printf '#!/bin/sh\necho "me:x:0:0::%s:/bin/sh"\n' "$PWD" > bin/getent
+printf '#!/bin/sh\n' > cli/npm/bin/codex; chmod 755 bin/* cli/npm/bin/codex
+cat > mios.toml <<S
+[mcp.agents]
+binary = "$PWD/bin/relay"
+[agent_cli]
+linux_prefix = "$PWD/cli"
+[mcp.tmux.workspace.worktrees]
+root = "$PWD/trees"
+S
+tmux -f /dev/null -S "$PWD/mux" new-session -d -x 80 -y 24 -c "$PWD/head" "$RUN; sleep 60"
+tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p -t %0 @mios-agent-role head \; wait-for -S tagged
+"#;
+        let exe = std::env::current_exe().unwrap();
+        let run = format!(
+            "tmux -S {here}/mux wait-for tagged; {} --ignored --exact front::worker::tests::drive >{here}/log 2>&1",
+            exe.display()
+        );
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script]).current_dir(&dir).env_clear();
+        let path = format!("{here}/bin:{}", std::env::var("PATH").unwrap());
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        for (key, value) in [
+            ("RUN", run.as_str()),
+            ("PATH", &path),
+            ("HOME", &here),
+            ("WORKER_FIXTURE", &here),
+            ("XDG_CONFIG_HOME", &here),
+            ("XDG_STATE_HOME", &here),
+            ("MIOS_AGENT_RELAY_STATE", &format!("{here}/state")),
+            ("MIOS_VENDOR_TOML", vendor),
+            ("MIOS_HOST_TOML", ""),
+            ("MIOS_USER_TOML", &format!("{here}/mios.toml")),
+        ] {
+            cmd.env(key, value);
+        }
+        let made = capture(cmd, None, std::time::Duration::from_secs(20)).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while made.code == 0 && !dir.join("answers").exists() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let answers = std::fs::read_to_string(dir.join("answers"));
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        let mut kept = String::new();
+        for entry in std::fs::read_dir(dir.join("state/worker-launches"))
+            .into_iter()
+            .flatten()
+        {
+            kept += &std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
+        }
+        let _ = tmux(&format!("{here}/mux"), &["kill-server"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let answers = answers.unwrap_or_else(|_| panic!("{}{log}", text(&made.stderr)));
+        assert!(!kept.is_empty() && !kept.contains(LEASED));
+        let Ok(Json::List(answers)) = strict_json(&answers) else {
+            panic!("{log}");
+        };
+        // The Python launcher's own answers to these calls on this fixture.
+        let brief = |a: &Json| match (a.s("state"), a.s("blocker")) {
+            ("blocked", code) if !a.has("launch_id") => code.to_owned(),
+            (state, code) => format!("{state} {code} {}", a.is_true("duplicate")),
+        };
+        assert_eq!(
+            answers.iter().map(brief).collect::<Vec<_>>(),
+            [
+                "worker_context_unavailable",
+                "invalid_worker_context_arguments",
+                "verified_head_required",
+                "  false",
+                "invalid_launch_arguments",
+                "invalid_context_arguments",
+                "  false",
+                "invalid_adopt_arguments",
+                "unknown_worker_tool",
+                "head_registration_required",
+                "admitted  false",
+                "admitted  true",
+                "request_id_conflict",
+                "blocked workspace_not_visible false",
+                "outcome_unknown post_dispatch_outcome_unknown false",
+                "harness_not_catalogued",
+                "head_relay_auth_required",
+                "invalid_status_arguments",
+                "invalid_launch_id",
+                "receipt_not_in_workspace",
+                "outcome_unknown post_dispatch_outcome_unknown false",
+                "invalid_worker_stop_arguments",
+                "receipt_not_in_workspace",
+                "receipt_not_in_workspace",
+            ]
+        );
+        assert_eq!(
+            answers[6].rows()[3..]
+                .iter()
+                .map(|row| row.1.dumps(false, true))
+                .collect::<Vec<_>>(),
+            [
+                r#"["codex"]"#.to_owned(),
+                format!("\"{here}/head\""),
+                r#""b48aabd96c3cda99d45c42de387a381d0a92991e""#.into(),
+                "true".into(),
+                "true".into(),
+            ]
+        );
+        assert!(!answers[3].is_true("witnessed") && answers[3].list("missing_tools").len() == 2);
+    }
+}

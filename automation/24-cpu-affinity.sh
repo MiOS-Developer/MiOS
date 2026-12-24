@@ -188,8 +188,7 @@ fi
 mios_log "Step 4: Verifying mios-core-sched utility permissions"
 
 CORE_SCHED_BIN="${TARGET_ROOT}/usr/libexec/mios/mios-core-sched"
-if [ -f "${CORE_SCHED_BIN}" ]; then
-    chmod 0755 "${CORE_SCHED_BIN}"
+if [ -x "${CORE_SCHED_BIN}" ]; then
     mios_ok "Verified executable permissions on ${CORE_SCHED_BIN}"
 fi
 

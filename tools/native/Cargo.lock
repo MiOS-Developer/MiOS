@@ -161,6 +161,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "ascii"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1202,6 +1211,17 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
+]
 
 [[package]]
 name = "derive_more"
@@ -2802,9 +2822,9 @@ dependencies = [
 
 [[package]]
 name = "log"
-version = "0.4.33"
+version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lru"
@@ -2867,12 +2887,31 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "md4"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da5ac363534dce5fabf69949225e174fbf111a498bf0ff794c8ea1fba9f3dda"
+dependencies = [
+ "digest 0.10.7",
 ]
 
 [[package]]
@@ -2996,6 +3035,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "fancy-regex 0.14.0",
+ "flate2",
  "futures-util",
  "hmac 0.12.1",
  "hyper",
@@ -3029,12 +3069,17 @@ dependencies = [
  "libc",
  "mios-agent-pipe",
  "mios-resolver",
+ "mios-runtime",
  "mios-service-core",
+ "regex",
  "serde_json",
  "sha2 0.10.9",
  "signal-hook",
  "tempfile",
+ "tiny_http",
  "toml",
+ "toml_edit 0.20.2",
+ "ureq",
 ]
 
 [[package]]
@@ -3167,8 +3212,8 @@ version = "0.3.0"
 name = "mios-fanctl"
 version = "0.3.0"
 dependencies = [
- "crossterm 0.28.1",
- "ratatui 0.29.0",
+ "crossterm 0.29.0",
+ "ratatui 0.30.2",
  "serde",
  "serde_json",
  "toml",
@@ -3178,12 +3223,16 @@ dependencies = [
 name = "mios-flatpak"
 version = "0.3.0"
 dependencies = [
+ "mios-resolver",
  "toml",
 ]
 
 [[package]]
 name = "mios-flatpaks"
 version = "0.3.0"
+dependencies = [
+ "mios-resolver",
+]
 
 [[package]]
 name = "mios-gen"
@@ -3192,9 +3241,13 @@ dependencies = [
  "clap",
  "flate2",
  "miette",
+ "mios-ai-config",
+ "mios-bake-plan",
  "mios-inputd",
+ "mios-render-quadlets",
  "mios-resolver",
  "mios-service-core",
+ "mios-template-compile",
  "mios-unit-gen",
  "regex",
  "rustix 1.1.4",
@@ -3253,21 +3306,37 @@ dependencies = [
 name = "mios-install"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "fancy-regex 0.14.0",
+ "flate2",
+ "hmac 0.12.1",
  "libc",
+ "md-5 0.10.6",
+ "md4",
  "mios-resolver",
+ "mios-runtime",
+ "quick-xml 0.37.5",
+ "rc4",
+ "regex",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "toml",
  "xattr",
+ "zip",
 ]
 
 [[package]]
 name = "mios-launch"
 version = "0.3.0"
 dependencies = [
+ "mios-resolver",
  "mios-service-core",
+ "mios-wallpaperd",
  "serde_json",
  "windows-sys 0.61.2",
 ]
@@ -3297,7 +3366,7 @@ dependencies = [
 name = "mios-oscap-gate"
 version = "0.3.0"
 dependencies = [
- "quick-xml",
+ "quick-xml 0.41.0",
 ]
 
 [[package]]
@@ -3340,8 +3409,10 @@ dependencies = [
  "miette",
  "mios-ssot-walk",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shlex 2.0.1",
  "tempfile",
  "thiserror 1.0.69",
@@ -3355,6 +3426,7 @@ dependencies = [
  "base64 0.22.1",
  "bcrypt",
  "chrono",
+ "ed25519-dalek",
  "hmac 0.12.1",
  "libc",
  "mios-resolver",
@@ -3369,6 +3441,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "tungstenite 0.26.2",
  "ureq",
+ "zbus",
 ]
 
 [[package]]
@@ -4173,7 +4246,7 @@ dependencies = [
  "bytes",
  "fallible-iterator",
  "hmac 0.13.0",
- "md-5",
+ "md-5 0.11.0",
  "memchr",
  "rand 0.10.5",
  "sha2 0.11.3",
@@ -4403,6 +4476,15 @@ name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
+name = "quick-xml"
+version = "0.37.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quick-xml"
@@ -4681,6 +4763,15 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rc4"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f1256e23efe6097f27aa82d6ca6889361c001586ae0f6917cbad072f05eb275"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]
@@ -5532,6 +5623,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+ "xattr",
 ]
 
 [[package]]
@@ -6484,7 +6586,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
@@ -7211,6 +7313,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap 2.14.0",
+ "memchr",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7221,6 +7338,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

@@ -487,13 +487,13 @@ pub(super) fn parse_json(bytes: &[u8]) -> Option<Value> {
     py::loads_bytes(bytes).ok()
 }
 
-/// Work that goes on when the caller hangs up, so that a task does not stay in the working state.
+/// Work that goes on when the caller hangs up, so that a task does not stay in the working state. It ends with the
+/// caller's permission.
 async fn to_the_end<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, StatusCode> {
-    ctx::spawn(work)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    let done = ctx::spawn_held(work).await.ok().flatten();
+    done.ok_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Whether the request carries a credential, whatever `[security].api_require_auth` says.
@@ -810,27 +810,34 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     reply.await.map(Json).into_response()
 }
 
-/// Whether `Value` holds every number of this JSON text as it stands. A whole number beyond 64 bits
-/// becomes the nearest float and `-0` becomes `-0.0`, so different payloads would get one digest.
-fn numbers_kept(text: &[u8]) -> bool {
+/// Whether `Value` holds everything in this JSON text as it stands. A whole number beyond 64 bits becomes the nearest
+/// float, NaN and infinities become null and a lone surrogate U+FFFD, so different payloads would get one digest.
+fn kept_exact(text: &str) -> bool {
     static PIECES: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).ok());
-    let (Some(pieces), Ok(text)) = (&*PIECES, std::str::from_utf8(text)) else {
+        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|[NI]"#).ok());
+    let Some(pieces) = &*PIECES else {
         return false;
     };
     pieces
         .find_iter(text)
         .map(|piece| piece.as_str())
-        .all(|piece| {
-            piece.contains(['"', '.', 'e', 'E'])
-                || piece != "-0" && (piece.parse::<i64>().is_ok() || piece.parse::<u64>().is_ok())
+        .all(|piece| match piece {
+            "N" | "I" => false,
+            piece if piece.starts_with('"') => {
+                !piece.contains("\\u") || serde_json::from_str::<String>(piece).is_ok()
+            }
+            piece if piece.contains(['.', 'e', 'E']) => {
+                piece.parse::<f64>().is_ok_and(f64::is_finite)
+            }
+            piece => piece.parse::<i64>().is_ok() || piece.parse::<u64>().is_ok(),
         })
 }
 
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
     let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
-    let read = text.and_then(|text| Some((py::loads(&text).ok()?, numbers_kept(text.as_bytes()))));
+    let read =
+        text.and_then(|text| Some((py::loads(&py::whole_zeros(&text)).ok()?, kept_exact(&text))));
     let Some((body, exact)): Option<(Value, bool)> = read else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
@@ -841,7 +848,7 @@ async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let (table, fields) = (py::str_or_empty(&body["table"]), &body["fields"]);
     let payload = (!table.is_empty() && fields.is_object()).then_some((table.as_str(), fields));
     let (ok, reason) = match principal::passport_verify(&app, envelope, payload) {
-        (true, _) if !exact => (false, "verify_error:a whole number is out of range".into()),
+        (true, _) if !exact => (false, "verify_error:a value cannot be read exactly".into()),
         verdict => verdict,
     };
     Json(json!({
@@ -1024,7 +1031,7 @@ mod tests {
             ("/v1/a2a/dispatch", "x", 400, r#"{"error":"invalid json"}"#),
             (
                 "/v1/a2a/dispatch",
-                r#"{"message":{"parts":[{}]}}"#,
+                r#"{"message":{"parts":[{},{"text":"\u001c"}]}}"#,
                 400,
                 r#"{"error":"missing 'text' or 'message'"}"#,
             ),
@@ -1056,21 +1063,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_signature_covers_the_numbers_as_they_were_sent() {
+    async fn a_signature_covers_the_values_as_they_were_sent() {
         let (_dir, app) = principal::tests::keyed_app();
         for (signed, sent, ok) in [
             (json!(1.8446744073709552e19), "1.8446744073709552e19", true),
             (json!(1.8446744073709552e19), "18446744073709551615", false),
             (json!(1.8446744073709552e19), "18446744073709551616", false),
             (json!(u64::MAX), "18446744073709551615", true),
-            (
-                json!(-9.223372036854776e18),
-                "-9223372036854775809",
-                false,
-            ),
+            (json!(-9.223372036854776e18), "-9223372036854775809", false),
             (json!(-0.0), "-0.0", true),
             (json!(-0.0), "-0", false),
+            (json!(0), "-0", true),
+            (json!([u64::MAX, -0.0]), "[18446744073709551615, -0]", false),
+            (json!([u64::MAX, 0]), "[18446744073709551615, -0]", true),
             (json!("\"-0"), r#""\"-0""#, true),
+            (json!(null), "NaN", false),
+            (json!(null), "-Infinity", false),
+            (json!(null), "1e400", false),
+            (json!("\u{fffd}"), r#""\ud800""#, false),
+            (json!("\u{fffd}"), r#""\ufffd""#, true),
+            (json!("NaN \u{1f600}"), r#""NaN \ud83d\ude00""#, true),
         ] {
             let envelope = principal::passport_sign(&app, "t", &json!({"a": signed})).unwrap();
             let body = format!(r#"{{"envelope":{envelope},"table":"t","fields":{{"a":{sent}}}}}"#);
@@ -1464,16 +1476,19 @@ mod tests {
     fn revocation_follows_the_key_that_signed() {
         let (app, dir) = with_key(&[]);
         let (own, peer) = (dir.path().join("agent-pipe"), dir.path().join("peer"));
-        std::fs::create_dir(&peer).unwrap();
-        for file in ["private.key", "public.key"] {
-            std::fs::copy(own.join(file), peer.join(file)).unwrap();
-        }
         let key_dir = dir.path().to_str().unwrap();
-        let env = [
-            ("MIOS_PASSPORT_KEY_DIR", key_dir),
-            ("MIOS_PASSPORT_AGENT_NAME", "peer"),
-        ];
-        let sender = App::for_test("", &env);
+        let [sender, five] = ["peer", "5"].map(|name| {
+            let theirs = dir.path().join(name);
+            std::fs::create_dir(&theirs).unwrap();
+            for file in ["private.key", "public.key"] {
+                std::fs::copy(own.join(file), theirs.join(file)).unwrap();
+            }
+            let env = [
+                ("MIOS_PASSPORT_KEY_DIR", key_dir),
+                ("MIOS_PASSPORT_AGENT_NAME", name),
+            ];
+            App::for_test("", &env)
+        });
         let check = |signed: &Value| {
             let message =
                 json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
@@ -1493,15 +1508,21 @@ mod tests {
         }
 
         // Properly signed by the peer, but naming another agent, or none.
-        let borrowed = |agent: Value| {
+        let claiming = |signer, agent: Value| {
             let mut claims = from_peer["claims"].clone();
             claims["agent"] = agent;
-            let passport = principal::passport_sign(&sender, "a2a_delegation", &claims);
+            let passport = principal::passport_sign(signer, "a2a_delegation", &claims);
             json!({"claims": claims, "passport": passport})
         };
-        let (other, nobody) = (borrowed(json!("agent-pipe")), borrowed(json!(null)));
+        let other = claiming(&sender, json!("agent-pipe"));
+        let nobody = claiming(&sender, json!(null));
         assert_eq!(check(&other), refused("agent_mismatch"));
         assert_eq!(check(&nobody), refused("agent_mismatch"));
+        assert_eq!(
+            check(&claiming(&five, json!(5))),
+            ok,
+            "names compare as text"
+        );
 
         // The key id on file decides, whatever the envelope says.
         revoke("peer-v1");
@@ -1532,6 +1553,12 @@ mod tests {
         assert_eq!(
             get(&app, "/passport/public-key?agent=nobody").await,
             (404, r#"{"error":"no public key for nobody"}"#.to_owned())
+        );
+        assert_eq!(
+            get(&app, "/passport/public-key?agent=%1Cagent-pipe+")
+                .await
+                .0,
+            200
         );
     }
 

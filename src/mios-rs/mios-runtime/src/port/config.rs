@@ -109,92 +109,69 @@ fn take(
 mod tests {
     use super::*;
 
-    fn parse(text: &str) -> Value {
-        Value::Table(text.parse().unwrap())
-    }
-
     #[test]
-    fn shipped_ssot_reads_as_python_read_it() {
-        let path = concat!(
+    fn ports_and_secret_keys_are_read_or_refused() {
+        let parse = |text: &str| Value::Table(text.parse().unwrap());
+        let shipped = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
         );
-        let data = parse(&std::fs::read_to_string(path).unwrap());
-        let ports = typed_ports(&data).unwrap();
+        let shipped = parse(&std::fs::read_to_string(shipped).unwrap());
+        let ports = typed_ports(&shipped).unwrap();
         assert_eq!(
             i64::from(ports["pgvector"]),
-            at(&data, "ports.pgvector").unwrap().as_integer().unwrap()
+            at(&shipped, "ports.pgvector")
+                .unwrap()
+                .as_integer()
+                .unwrap()
         );
         for own in ["stack_id", "categories", "unbound", "internal_pairs"] {
             assert!(!ports.contains_key(own), "{own} is not a port");
         }
-        assert!(!secret_key_names(&data).unwrap().is_empty());
-    }
+        assert!(!secret_key_names(&shipped).unwrap().is_empty());
 
-    #[test]
-    fn accepts_what_python_accepted() {
-        for absent in ["", "ports={}"] {
-            assert!(typed_ports(&parse(absent)).unwrap().is_empty());
+        let every_key = "[ports]\nstack_id=0\npgvector=8600\nz=0\nm=65535\nunbound=['a']\nstale_fallbacks=[1,'a']\n\
+                         [ports.categories.x]\na=1\n[ports.internal_pairs]\na='b'";
+        for (text, want) in [
+            (every_key, &[("m", 65535), ("pgvector", 8600), ("z", 0)][..]),
+            ("", &[]),
+            ("ports={}", &[]),
+            ("ports={stack_id='3'}", &[]),
+        ] {
+            let want: BTreeMap<_, _> = want.iter().map(|&(k, v)| (k.to_owned(), v)).collect();
+            assert_eq!(typed_ports(&parse(text)).unwrap(), want, "{text}");
         }
-        assert!(typed_ports(&parse("ports={stack_id='3'}"))
-            .unwrap()
-            .is_empty());
-        let ports = typed_ports(&parse(
-            "[ports]\nstack_id=0\npgvector=8600\nz=0\nm=65535\nunbound=['a']\nstale_fallbacks=[1,'a']\n\
-             [ports.categories.x]\na=1\n[ports.internal_pairs]\na='b'",
-        ));
-        let want = [("m", 65535), ("pgvector", 8600), ("z", 0)];
-        assert_eq!(ports.unwrap(), want.map(|(k, v)| (k.to_owned(), v)).into());
-        for absent in ["", "security=1", "security={secret_keys={a=1}}"] {
-            assert!(secret_key_names(&parse(absent)).unwrap().is_empty());
+        for (text, want) in [
+            (
+                "security={secret_keys={keys=['B','A'],n=1}}",
+                &["B", "A"][..],
+            ),
+            ("", &[]),
+            ("security=1", &[]),
+            ("security={secret_keys={a=1}}", &[]),
+        ] {
+            assert_eq!(secret_key_names(&parse(text)).unwrap(), want, "{text}");
         }
-        let keys = parse("security={secret_keys={keys=['B','A'],n=1}}");
-        assert_eq!(secret_key_names(&keys).unwrap(), ["B", "A"]);
-    }
 
-    #[test]
-    fn refuses_what_python_refused() {
-        assert!(typed_ports(&parse("ports=5")).is_err());
-        assert!(typed_ports(&parse("[ports]\npgvector=8600")).is_err());
+        let refused = |text: &str, named: &str| {
+            let error = typed_ports(&parse(text)).unwrap_err().to_string();
+            assert!(error.contains(named), "{text}: {error}");
+        };
+        refused("ports=5", "[ports]");
+        refused("[ports]\npgvector=8600", "[ports].stack_id");
         for bad in ["-1", "2.5", "'x'", "'-1'", "[]"] {
-            assert!(typed_ports(&parse(&format!("[ports]\nstack_id={bad}"))).is_err());
+            refused(&format!("[ports]\nstack_id={bad}"), "[ports].stack_id");
         }
-        for bad in [
-            "p='1'",
-            "p=70000",
-            "p=-1",
-            "p=true",
-            "p=1.0",
-            "p={a=1}",
-            "unbound='a'",
-            "unbound=[1]",
-            "unbound=[1979-05-27]",
-            "internal_pairs={a=1979-05-27}",
-            "internal_pairs={a=1}",
-            "categories={a=1}",
-            "stale_fallbacks={}",
-        ] {
-            let error = typed_ports(&parse(&format!("[ports]\nstack_id=0\n{bad}")));
-            let key = bad.split('=').next().unwrap();
-            assert!(
-                error
-                    .unwrap_err()
-                    .to_string()
-                    .contains(&format!("[ports].{key}")),
-                "{bad}"
-            );
+        let values = "p='1' p=70000 p=-1 p=true p=1.0 p={a=1} unbound='a' unbound=[1] unbound=[1979-05-27] \
+                      internal_pairs={a=1979-05-27} internal_pairs={a=1} categories={a=1} stale_fallbacks={}";
+        for bad in values.split(' ') {
+            let (key, _) = bad.split_once('=').unwrap();
+            let text = format!("[ports]\nstack_id=0\n{bad}");
+            refused(&text, &format!("[ports].{key}"));
         }
-        for bad in [
-            "3",
-            "{keys='x'}",
-            "{keys=[1]}",
-            "{keys={}}",
-            "{keys=[1979-05-27]}",
-        ] {
-            assert!(
-                secret_key_names(&parse(&format!("security={{secret_keys={bad}}}"))).is_err(),
-                "{bad}"
-            );
+        for bad in "3 {keys='x'} {keys=[1]} {keys={}} {keys=[1979-05-27]}".split(' ') {
+            let data = parse(&format!("security={{secret_keys={bad}}}"));
+            assert!(secret_key_names(&data).is_err(), "{bad}");
         }
     }
 }

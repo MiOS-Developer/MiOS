@@ -429,40 +429,28 @@ mod tests {
         build_argv(template, &params, &["x"], windows).unwrap()
     }
 
+    /// A value the shell would run if it ever read it.
+    const HOSTILE: &str = "a'; id $(id)";
+
     #[test]
-    fn templates_split_as_shlex_splits_them() {
+    fn recipes_become_commands_or_are_refused() {
+        // Split as Python's shlex splits it.
         let template = r#"printf %s\n a"b \" \n"c a\ b "" ''q w''{x} (y);k z#c"#;
-        assert_eq!(
-            display(&build(template, "{x} 2", true)),
-            r#"printf %sn 'ab " \nc' 'a b' '' q 'w{x} 2' '(' y ');' k z"#
-        );
+        let shown = r#"printf %sn 'ab " \nc' 'a b' '' q 'w{x} 2' '(' y ');' k z"#;
+        assert_eq!(display(&build(template, "{x} 2", true)), shown);
         assert_eq!(lex("echo 'x"), None);
-    }
+        let plain = build("echo -n {x}", HOSTILE, false);
+        assert_eq!(plain, ["echo", "-n", HOSTILE]);
 
-    #[test]
-    fn a_value_is_never_shell_text() {
-        let value = "a'; id $(id)";
-        assert_eq!(build("echo -n {x}", value, false), ["echo", "-n", value]);
-        let argv = build("printf '%s|' {x} {x} | tr a-z A-Z; exit 3", value, false);
-        let (code, stdout, _) = capture(&argv, Duration::from_secs(10)).unwrap();
-        assert_eq!((code, stdout.as_str()), (3, "A'; ID $(ID)|A'; ID $(ID)|"));
-    }
+        let undeclared = "template contains undeclared placeholder(s): b,b";
+        for (template, why) in [
+            ("echo {a} {b} {b}", undeclared),
+            ("echo {a}", "missing required arg(s): a"),
+        ] {
+            let built = build_argv(template, &HashMap::new(), &["a"], false);
+            assert_eq!(built, Err(why.to_owned()), "{template}");
+        }
 
-    #[test]
-    fn placeholders_must_be_declared_and_given() {
-        let none = HashMap::new();
-        assert_eq!(
-            build_argv("echo {a} {b} {b}", &none, &["a"], false),
-            Err("template contains undeclared placeholder(s): b,b".into())
-        );
-        assert_eq!(
-            build_argv("echo {a}", &none, &["a"], false),
-            Err("missing required arg(s): a".into())
-        );
-    }
-
-    #[test]
-    fn refusals_run_nothing() {
         let recipes: Table = r#"
             [off]
             permission = "Write"
@@ -472,30 +460,73 @@ mod tests {
         "#
         .parse()
         .unwrap();
-        let refused = |name: &str, os: &str| run(&recipes, name.into(), &[], false, os);
-        assert_eq!(refused("off", "linux").unwrap_err().0, 4);
-        assert_eq!(refused("far_away", "linux").unwrap_err().0, 5);
-        assert_eq!(refused("far-away", "permission").unwrap_err().0, 5);
-        assert_eq!(refused("other", "linux").unwrap_err().0, 2);
+        for (name, os, code) in [
+            ("off", "linux", 4),
+            ("far_away", "linux", 5),
+            ("far-away", "permission", 5),
+            ("other", "linux", 2),
+        ] {
+            let refused = run(&recipes, name.into(), &[], false, os).unwrap_err();
+            assert_eq!(refused.0, code, "{name} on {os}: {}", refused.1);
+        }
     }
 
     #[test]
-    fn the_limit_covers_a_pipe_held_by_a_grandchild() {
-        let argv = build("echo hi; sleep 5 &", "", false);
-        let start = Instant::now();
-        let done = capture(&argv, Duration::from_millis(500)).unwrap();
-        assert_eq!(done, (124, "hi\n".into(), "\n<timeout>".into()));
-        assert!(start.elapsed() < Duration::from_secs(4));
-    }
-
-    #[test]
-    fn output_is_text_and_failures_name_the_program() {
-        let shell = |script: &str| ["sh", "-c", script].map(String::from);
+    fn commands_are_captured_as_text_within_their_limit() {
+        let shouted = build("printf '%s|' {x} {x} | tr a-z A-Z; exit 3", HOSTILE, false);
+        let killed = ["sh", "-c", r"printf 'a\r\nb\rc\n'; kill -9 $$"].map(String::from);
+        let slack = Duration::from_millis(3500);
+        // The sleep holds the pipe open after its shell has ended.
+        let held = build("echo hi; sleep 5 &", "", false);
+        for (argv, ms, code, stdout, stderr) in [
+            (&shouted[..], 10_000, 3, "A'; ID $(ID)|A'; ID $(ID)|", ""),
+            (&held[..], 500, 124, "hi\n", "\n<timeout>"),
+            (&killed[..], 10_000, -9, "a\nb\nc\n", ""),
+        ] {
+            let (start, limit) = (Instant::now(), Duration::from_millis(ms));
+            let done = capture(argv, limit).unwrap();
+            assert_eq!(done, (code, stdout.into(), stderr.into()), "{argv:?}");
+            assert!(start.elapsed() < limit + slack, "{argv:?}");
+        }
         let limit = Duration::from_secs(10);
-        let done = capture(&shell(r"printf 'a\r\nb\rc\n'; kill -9 $$"), limit).unwrap();
-        assert_eq!(done, (-9, "a\nb\nc\n".into(), String::new()));
         let error = capture(&["no-such-program-x".into()], limit).unwrap_err();
         assert!(error.to_string().starts_with("no-such-program-x: "));
         assert!(capture(&[], limit).is_err());
+    }
+
+    #[test]
+    fn from_test_mios_fleet_runtime() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let ssot: Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        let spec = ssot["recipes"]["service-status"].as_table().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("injected");
+        // Bash takes an exported function before the program on PATH.
+        let stub = "BASH_FUNC_systemctl%%=() { printf '<%s>' \"$@\"; echo; [ \"$1 $2\" != 'is-active mios-inactive' ]; }";
+        for unit in [
+            "mios-agent-pipe".to_owned(),
+            "mios-agent-pipe.service".into(),
+            "mios-inactive".into(),
+            format!("mios-agent-pipe; touch {}", sentinel.display()),
+            "literal unit with spaces".into(),
+        ] {
+            let params = HashMap::from([("service", unit.clone())]);
+            let recipe = template(spec, "linux").unwrap();
+            let argv = build_argv(recipe, &params, &names(spec, "args"), false).unwrap();
+            let argv = [vec!["env".into(), stub.into()], argv].concat();
+            let (code, stdout, stderr) = capture(&argv, Duration::from_secs(10)).unwrap();
+            assert_eq!((code, stderr.as_str()), (0, ""), "{unit}");
+            let calls: Vec<&str> = stdout.lines().collect();
+            assert_eq!(calls.len(), 2, "{unit}: {stdout}");
+            assert_eq!(calls[0], format!("<is-active><{unit}>"));
+            assert!(
+                calls[1].starts_with(&format!("<show><{unit}><")),
+                "{stdout}"
+            );
+            assert!(!sentinel.exists(), "{unit}");
+        }
     }
 }
