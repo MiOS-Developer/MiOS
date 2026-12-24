@@ -52,7 +52,19 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
 }
 
 fn object(text: &str) -> Option<Map<String, Value>> {
-    serde_json::from_str(&py::whole_zeros(text)).ok()
+    parsed(text)?.as_object_mut().map(std::mem::take)
+}
+
+/// A whole number too large for a `Value` becomes the text of its digits: rounded, it would name another window or file.
+fn parsed(text: &str) -> Option<Value> {
+    static LONG: LazyLock<Regex> = LazyLock::new(|| regex("[0-9]{20}"));
+    let zeros = &py::whole_zeros(text);
+    if LONG.is_match(zeros) {
+        return py::loads_ids(zeros).ok();
+    }
+    serde_json::from_str(zeros)
+        .ok()
+        .or_else(|| py::loads(text).ok())
 }
 
 /// `text` with its brackets closed: the lists first, then the objects.
@@ -136,13 +148,13 @@ fn fields(base: &str) -> Map<String, Value> {
     });
     let mut found = Map::new();
     for (_, [key, list]) in LISTS.captures_iter(base).map(|c| c.extract()) {
-        if let Ok(list) = serde_json::from_str(list) {
+        if let Some(list) = parsed(list) {
             found.insert(key.to_owned(), list);
         }
     }
     for (_, [key, scalar]) in SCALARS.captures_iter(base).map(|c| c.extract()) {
         if !found.contains_key(key) {
-            if let Ok(scalar) = serde_json::from_str(scalar) {
+            if let Some(scalar) = parsed(scalar) {
                 found.insert(key.to_owned(), scalar);
             }
         }
@@ -253,10 +265,28 @@ mod tests {
     }
 
     #[test]
+    fn a_number_beyond_64_bits_keeps_its_digits() {
+        let plan = r#"{"args": {"title": 12345678901234567890123}, "ids": [98765432109876543210], "n": 7,}"#;
+        assert_eq!(
+            loads_lenient(plan),
+            Some(
+                serde_json::json!({"args": {"title": "12345678901234567890123"}, "ids": ["98765432109876543210"],
+                                   "n": 7, "title": "12345678901234567890123"})
+            )
+        );
+    }
+
+    #[test]
     fn a_value_json_cannot_hold_becomes_null() {
         assert_eq!(
             loads_lenient(r#"{"a": NaN, "b": 1}"#),
             Some(serde_json::json!({"a": null, "b": 1}))
+        );
+        // The words inside a text are not repaired when the document reads as it is.
+        let reply = r#"{"stdout": "NaN None True // x", "x": NaN, "y": -Infinity}"#;
+        assert_eq!(
+            loads_lenient(reply),
+            Some(serde_json::json!({"stdout": "NaN None True // x", "x": null, "y": null}))
         );
     }
 }

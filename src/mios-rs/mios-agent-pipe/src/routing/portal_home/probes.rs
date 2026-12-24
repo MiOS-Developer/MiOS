@@ -109,6 +109,13 @@ fn parse_tailnet(raw: &[u8]) -> Option<Value> {
     Some(json!({"suffix": suffix, "self": node(&doc["Self"]), "peers": peers}))
 }
 
+/// This machine's view of the tailnet, or null while `tailscale` does not give one.
+pub(crate) async fn tailnet(timeout: f64) -> Value {
+    let (code, said) = run(&["tailscale", "status", "--json"], timeout).await;
+    let said = (code == 0).then_some(said);
+    said.and_then(|said| parse_tailnet(&said)).into()
+}
+
 /// Whether [nanokvm].devices names this host: a KVM device, never a MiOS node.
 pub(super) fn is_device(host: &Value, ssot: &Value) -> bool {
     let named = str_of(&host["name"]).to_lowercase();
@@ -696,11 +703,7 @@ pub(super) async fn collect(app: &Arc<App>, merged: &Value, ssot: &Value, timeou
     };
     // The tailnet, then whether each other machine's sign-in page answers; no session goes with the question.
     let mesh = async {
-        let (code, said) = run(&["tailscale", "status", "--json"], timeout).await;
-        let tailnet: Value = (code == 0)
-            .then_some(said)
-            .and_then(|said| parse_tailnet(&said))
-            .into();
+        let tailnet = tailnet(timeout).await;
         let urls = |targets: Map<String, Value>| {
             targets
                 .into_iter()

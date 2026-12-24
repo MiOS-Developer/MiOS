@@ -282,12 +282,14 @@ async fn a_secret_in_a_payload_costs_neither_the_row_nor_the_chain() {
         (2, "plain"),
         (3, "MIOS_DB_PASS=\"x\", and more"),
         (4, r#"{"note": "one\ntoken=x"}"#),
+        (5, "MIOS_X_KEY = y,api_key='q w'"), // takes two passes
+        (6, "a\0b"),
     ] {
         db_write(&app, "event", &event(note), options);
         database.until("SELECT count(*) FROM event", count).await;
     }
     emit_session_event(&app, event("password=hunter22"), Some("chat-1"));
-    database.until("SELECT count(*) FROM event", 5).await;
+    database.until("SELECT count(*) FROM event", 7).await;
     let rows = database.rows("SELECT summary, payload FROM event ORDER BY id LIMIT 1");
     let clean = "password=[REDACTED_SECRET]";
     assert_eq!(
@@ -302,7 +304,7 @@ async fn a_secret_in_a_payload_costs_neither_the_row_nor_the_chain() {
     let reply: Value = serde_json::from_slice(&reply.unwrap()).unwrap();
     assert_eq!(
         (&reply["ok"], &reply["checked"]),
-        (&json!(true), &json!(5)),
+        (&json!(true), &json!(7)),
         "{reply}"
     );
 }

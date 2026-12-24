@@ -198,9 +198,9 @@ fn registry_paths(app: &App) -> Vec<PathBuf> {
 fn load_registry(app: &App, paths: &[PathBuf]) -> Vec<Value> {
     let mut by_id = Map::new();
     for path in paths {
-        let registry: Value = std::fs::read(path)
+        let registry = std::fs::read_to_string(path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|text| py::loads(&text).ok())
             .unwrap_or_default();
         for server in registry["servers"].as_array().into_iter().flatten() {
             let id = py::str_or_empty(&setting(server, "id", server["server_label"].clone()));
@@ -482,6 +482,16 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
             return failed("unsupported-transport", json!(error));
         }
     }
+    let table = if transport == "stdio" {
+        "env"
+    } else {
+        "headers"
+    };
+    // Python fails on these too: without them the server would be reached without its credentials.
+    if py::truthy(&cfg[table]) && !cfg[table].is_object() {
+        let error = json!(format!("'{table}' must be an object"));
+        return failed("config-error", error);
+    }
     let Some(client) = connection(app, cfg, &sid, &transport) else {
         return failed(
             "transport-scope-changed",
@@ -665,9 +675,7 @@ async fn tools_route(State(app): State<Arc<App>>) -> Json<Value> {
 /// Body `{"tool": "mcp.<server>.<tool>", "args": {...}}`; `name` and `arguments` are read as well.
 async fn dispatch_route(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let refused = |error: &str| (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
-    // Some clients begin a JSON text with a byte order mark.
-    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body);
-    let Ok(body) = serde_json::from_slice::<Value>(body) else {
+    let Some(body) = py::loads_unchanged(&body) else {
         return refused("invalid json").into_response();
     };
     if !body.is_object() {
@@ -759,7 +767,7 @@ mod tests {
             file(
                 "vendor.json",
                 r#"{"servers": [{"id": "a", "url": "http://v"},
-                    {"server_label": " b ", "url": "http://b"}, 7, {"url": "x"}]}"#,
+                    {"server_label": " b ", "url": "http://b", "note": NaN}, 7, {"url": "x"}]}"#,
             ),
             file("broken.json", "{"),
             dir.path().join("absent.json"),
@@ -860,6 +868,12 @@ mod tests {
         ];
         assert_eq!(register(&app, &cfg, "s", "http", &old, tools.clone()), None);
         assert!(mcp_client_tool(&app, "mcp.s.gone").is_some());
+        // A limit that is not a list allows nothing, whatever it says about a tool.
+        let odd = json!({"allowed_tools": {"t": false}});
+        assert_eq!(
+            register(&app, &odd, "s", "http", &new, tools.clone()),
+            Some(0)
+        );
         assert_eq!(register(&app, &cfg, "s", "http", &new, tools), Some(1));
         let keys: Vec<_> = mcp_client_tools(&app).into_iter().map(|t| t.0).collect();
         assert_eq!(keys, ["mcp.other.t", "mcp.s.t"]);
@@ -915,6 +929,25 @@ mod tests {
         assert_eq!(py::dumps(&body), CLIENTS);
     }
     const CLIENTS: &str = r#"{"object": "mios.mcp.clients", "servers": [{"id": "off", "url": "http://127.0.0.1:1", "status": "disabled", "protocolVersion": null, "tools_count": 0, "label": "off", "transport": "http"}, {"id": "nourl", "url": null, "status": "config-error", "protocolVersion": null, "tools_count": 0, "label": "nourl", "transport": "http", "error": "missing url"}, {"id": "nocmd", "url": null, "status": "config-error", "protocolVersion": null, "tools_count": 0, "label": "L", "transport": "stdio", "error": "missing 'command' for stdio transport"}, {"id": "odd", "url": null, "status": "unsupported-transport", "protocolVersion": null, "tools_count": 0, "label": "odd", "transport": "ws", "error": "unsupported transport 'ws' (http/sse/stdio only)"}], "tools_total": 0}"#;
+
+    #[tokio::test]
+    async fn a_server_is_not_used_without_the_credentials_meant_for_it() {
+        let app = App::for_test("", &[]);
+        for cfg in [
+            json!({"id": "h", "url": "http://127.0.0.1:1", "headers": ["Authorization: x"]}),
+            json!({"id": "e", "transport": "stdio", "command": "sh", "env": "TOKEN=x"}),
+        ] {
+            probe_server(&app, &cfg).await;
+        }
+        let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
+        for (at, name) in ["headers", "env"].iter().enumerate() {
+            let server = &body["servers"][at];
+            assert_eq!(server["status"], "config-error");
+            assert_eq!(server["error"], format!("'{name}' must be an object"));
+        }
+        let clients = app.part::<McpClients>();
+        assert!(clients.held().http.is_empty() && clients.held().stdio.is_empty());
+    }
 
     #[tokio::test]
     async fn the_routes_refuse_what_they_cannot_forward() {

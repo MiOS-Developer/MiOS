@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py, src/mios-rs/mios-agent-pipe/src/shared_login.rs, usr/share/mios/quickshell/DockLamp.qml, usr/share/mios/mios.toml [shared_login].additions
 //! No name, password or token is part of a request: the connection's own Linux account decides whose pins these are, and
 //! the login database checks again, in every statement, that it has this person with this user number.
-use crate::{app::App, auth, py, shared_login};
+use crate::{account_identity, agent_apps_launch, app::App, auth, dock_catalog, py, shared_login};
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -21,19 +21,32 @@ use std::{
 };
 
 pub const PATH: &str = "/portal/dock-pins";
+/// What the desktop asks for the person who runs it; `person` checks each of these requests itself.
+pub const DESKTOP_PATHS: [&str; 4] = [
+    PATH,
+    account_identity::PATH,
+    dock_catalog::PATH,
+    agent_apps_launch::PATH,
+];
 const MAX_PINS: usize = 64;
 const MAX_ID: usize = 128;
 /// As in the table.
 const MAX_BYTES: usize = 8385;
 const MAX_BODY: usize = 65536;
 /// The largest number the desktop's JavaScript has exactly.
-const MAX_REVISION: i64 = (1 << 53) - 1;
+pub(crate) const MAX_REVISION: i64 = (1 << 53) - 1;
 
+/// The account with the number and the name the kernel gave; every statement checks both again.
 macro_rules! identity {
     () => {
         "uid = %(uid)s AND name = %(name)s AND kind = 'user' AND enabled"
     };
 }
+pub(crate) use identity;
+
+/// The status, and what a 200 (or a 409) brings; `Err` says what was wrong with the request or the stored row.
+pub(crate) type Outcome = Result<(u16, Option<Value>), String>;
+
 const READ: &str = concat!(
     "SELECT COALESCE(p.revision, 0) AS revision, p.pins ",
     "FROM account a LEFT JOIN desktop_dock_pins p ON a.name = p.account_name WHERE a.",
@@ -54,7 +67,7 @@ const UPDATE: &str = concat!(
 
 /// The name of a desktop entry without ".desktop". Some have spaces; none is a path. U+FFFD stands for text that was
 /// none, as `py::loads` reads a lone surrogate.
-fn is_app_id(id: &str) -> bool {
+pub(crate) fn is_app_id(id: &str) -> bool {
     static PRINTABLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?: |[^\p{C}\p{Z}])+$")
             .unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
@@ -108,22 +121,24 @@ fn snapshot(row: &Value) -> Result<Value, String> {
     }
 }
 
-/// The status and the pins; it never falls back to another database.
-async fn read(app: &Arc<App>, who: &(u32, String)) -> Result<(u16, Option<Value>), String> {
-    let rows = shared_login::ask(app, READ, Some(&user_key(who)?)).await;
-    Ok(match rows.as_deref() {
+/// The person's row, or the status that says why there is none; it never falls back to another database.
+pub(crate) async fn row_of(app: &Arc<App>, sql: &str, who: &(u32, String)) -> Outcome {
+    let rows = shared_login::ask(app, sql, Some(&user_key(who)?)).await;
+    Ok(match rows.map(|rows| rows.into_iter().next()) {
         None => (503, None),
-        Some([]) => (403, None),
-        Some([row, ..]) => (200, Some(snapshot(row)?)),
+        Some(None) => (403, None),
+        Some(row) => (200, row),
     })
 }
 
+/// The status and the pins.
+async fn read(app: &Arc<App>, who: &(u32, String)) -> Outcome {
+    let (status, row) = row_of(app, READ, who).await?;
+    Ok((status, row.map(|row| snapshot(&row)).transpose()?))
+}
+
 /// A client that saw version N can write only N+1. A write nobody confirmed is never repeated.
-async fn write(
-    app: &Arc<App>,
-    who: &(u32, String),
-    asked: &Value,
-) -> Result<(u16, Option<Value>), String> {
+async fn write(app: &Arc<App>, who: &(u32, String), asked: &Value) -> Outcome {
     let field = |name: &str| asked.get(name).ok_or(format!("'{name}'"));
     let (revision, pins) = (field("revision")?, field("pins")?);
     let revision = revision.as_i64().filter(|n| (0..MAX_REVISION).contains(n));
@@ -183,7 +198,7 @@ fn refuse(status: u16, why: &str) -> Response {
 }
 
 /// The person behind a request, or the refusal.
-async fn person(app: &Arc<App>, parts: &Parts) -> Result<(u32, String), Response> {
+pub(crate) async fn person(app: &Arc<App>, parts: &Parts) -> Result<(u32, String), Response> {
     let scope = auth::scope(parts);
     if scope.tailnet {
         return Err(refuse(404, "this machine only"));
@@ -197,7 +212,7 @@ async fn person(app: &Arc<App>, parts: &Parts) -> Result<(u32, String), Response
     found.ok_or_else(|| refuse(403, "no person of this machine"))
 }
 
-fn answer(outcome: Result<(u16, Option<Value>), String>) -> Response {
+pub(crate) fn answer(outcome: Outcome) -> Response {
     match outcome {
         Err(why) => refuse(400, &why),
         Ok((status, Some(content))) => reply(status, content),
@@ -429,22 +444,34 @@ mod tests {
                 "no person of this machine",
             ),
         ] {
-            let request = Request::builder().uri(PATH).method(method).extension(scope);
-            let request = request.header("x-uid", "2000").body(Body::empty()).unwrap();
-            let answer = router()
-                .with_state(app.clone())
-                .oneshot(request)
-                .await
-                .unwrap();
-            assert_eq!(answer.status(), status);
-            assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
-            let body = axum::body::to_bytes(answer.into_body(), 9999)
-                .await
-                .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Value>(&body).unwrap(),
-                json!({ "error": why })
-            );
+            let all = router()
+                .merge(account_identity::router())
+                .merge(dock_catalog::router())
+                .merge(agent_apps_launch::router());
+            // The gate for this machine's accounts leaves the answer to these pages.
+            let all = auth::local_callers(all.with_state(app.clone()));
+            let paths = if method == Method::GET {
+                &DESKTOP_PATHS[..]
+            } else {
+                &[PATH]
+            };
+            for path in paths {
+                let request = Request::builder()
+                    .uri(*path)
+                    .method(&method)
+                    .extension(scope.clone());
+                let request = request.header("x-uid", "2000").body(Body::empty()).unwrap();
+                let answer = all.clone().oneshot(request).await.unwrap();
+                assert_eq!(answer.status(), status);
+                assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
+                let body = axum::body::to_bytes(answer.into_body(), 9999)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({ "error": why })
+                );
+            }
         }
         assert!(server.asked.lock().unwrap().is_empty());
     }

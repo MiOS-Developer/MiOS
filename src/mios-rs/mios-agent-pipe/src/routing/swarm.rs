@@ -9,8 +9,7 @@ pub use plan::{plan_swarm, swarm_system};
 use crate::{
     app::App,
     context::tokenize::usage_estimate,
-    ctx::{self, TextStream},
-    db,
+    ctx, db,
     dbwrite::{db_create, db_fire_post, Create},
     kernel::config::{cfg_num, Config},
     lifecycle::verity::{polish_response, PolishOptions},
@@ -38,6 +37,7 @@ use crate::{
 use axum::response::{IntoResponse, Response};
 use futures_util::{
     future::{join_all, BoxFuture},
+    stream::BoxStream,
     StreamExt,
 };
 use serde_json::{json, Value};
@@ -597,7 +597,11 @@ impl Run {
     }
 
     /// The one answer of all the findings, with the audit block about the run.
-    async fn synthesise(&mut self, result: Value, on_delta: Option<EventSink>) -> Answer {
+    async fn synthesise(
+        &mut self,
+        result: Value,
+        on_delta: Option<EventSink>,
+    ) -> Result<Answer, String> {
         let result = self.replan(result).await;
         self.keep_research();
         let app = self.app.clone();
@@ -690,7 +694,7 @@ impl Run {
                 };
                 let input = synthesis_input(research, &merged);
                 polish_response(&app, &input, self.refined.as_mut(), options)
-                    .await
+                    .await?
                     .map(|answer| strip_think_tags(&answer).trim().to_owned())
                     .unwrap_or_default()
             }
@@ -721,11 +725,11 @@ impl Run {
             || routed_domain().as_deref() == Some("web");
         let nothing = research.is_empty() && merged.is_empty();
         let empty = (nothing && (web || is_punt(&main))) || (web && research.trim().is_empty());
-        Answer {
+        Ok(Answer {
             envelope,
             main,
             empty,
-        }
+        })
     }
 
     /// The tool loop's answer to the same question, or None when it has none.
@@ -773,7 +777,7 @@ impl Run {
         (main, refs)
     }
 
-    async fn complete(mut self) -> Response {
+    async fn complete(mut self) -> Result<Response, String> {
         self.ground(None).await;
         let result = execute_dag_bounded(
             &self.app,
@@ -782,13 +786,13 @@ impl Run {
             self.settings.swarm_deepen_enabled,
         )
         .await;
-        let answer = self.synthesise(result, None).await;
+        let answer = self.synthesise(result, None).await?;
         let mut main = answer.main;
         if answer.empty && self.settings.dag_empty_native_fallback {
             main = self.native_fallback().await.unwrap_or(main);
         }
         let (main, refs) = self.cite(main);
-        axum::Json(json!({
+        Ok(axum::Json(json!({
             "id": self.turn.chat_id, "object": "chat.completion", "created": py::now() as i64,
             "model": self.turn.model,
             "choices": [{
@@ -802,11 +806,11 @@ impl Run {
             "usage": usage_estimate(&self.app, &self.turn.last_user_text, &main),
             "mios_sources": sources_metadata(&refs),
         }))
-        .into_response()
+        .into_response())
     }
 
-    fn stream(mut self) -> TextStream {
-        ctx::stream(move |out| async move {
+    fn stream(mut self) -> BoxStream<'static, Result<String, String>> {
+        ctx::try_stream(move |out| async move {
             let app = self.app.clone();
             let turn = self.turn.clone();
             let (chat_id, model) = (turn.chat_id.as_str(), turn.model.as_str());
@@ -900,11 +904,12 @@ impl Run {
                     Some(Drained::Done(Err(why))) => match why.try_into_panic() {
                         // A failed synthesis must break the stream, not end it as if complete.
                         Ok(panic) => std::panic::resume_unwind(panic),
-                        Err(_) => return,
+                        Err(_) => return Ok(()),
                     },
-                    None => return,
+                    None => return Ok(()),
                 }
             };
+            let answer = answer?;
             if active && !ended {
                 let parts = EventParts {
                     error: Some("synthesis_unavailable"),
@@ -945,6 +950,7 @@ impl Run {
             };
             out.send(sse::sse_chunk(last, chat_id, model)).await;
             out.send(sse::sse_done()).await;
+            Ok(())
         })
     }
 }
@@ -1017,9 +1023,9 @@ pub fn respond_agent_dag<'a>(
             refined,
         };
         Ok(if streaming {
-            sse::sse_response(run.stream().map(Ok).boxed())
+            sse::sse_response(run.stream())
         } else {
-            run.complete().await
+            run.complete().await?
         })
     })
 }

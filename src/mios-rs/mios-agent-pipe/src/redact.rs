@@ -1,6 +1,8 @@
 // AI-hint: Replaces API keys, e-mail addresses, passwords and other secrets in text with [REDACTED...] marks.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/redact.py, src/mios-rs/mios-agent-pipe/src/memory/pg.rs
+use crate::py;
 use regex::Regex;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 /// Applied in this order, each to what the ones before it left.
@@ -77,9 +79,78 @@ fn named_values(text: &str) -> Option<String> {
     (kept > 0).then(|| out + &text[kept..])
 }
 
+/// Clean every text inside a JSON value, but not the names in it, and tell whether that changed anything. A text that
+/// holds a JSON object or array is cleaned inside: a mark in place of a value and the quote behind it would leave text
+/// that the database refuses as JSON.
+pub fn redact_value(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let clean = clean_text(text);
+            let changed = clean != *text;
+            *text = clean;
+            changed
+        }
+        Value::Array(rows) => rows
+            .iter_mut()
+            .fold(false, |changed, row| redact_value(row) | changed),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |changed, field| redact_value(field) | changed),
+        _ => false,
+    }
+}
+
+fn clean_text(text: &str) -> String {
+    if text.trim_start().starts_with(['{', '[']) {
+        if let Ok(mut value) = py::loads(text) {
+            return match redact_value(&mut value) {
+                true => py::dumps(&value),
+                false => text.to_owned(),
+            };
+        }
+    }
+    redact(text).0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{redact, redact_value};
+    use serde_json::json;
+
+    #[test]
+    fn json_stays_json_and_clean_text_stays_as_it_is() {
+        for same in [
+            json!(r#"{"b": 1,  "a": [2]}"#),
+            json!("[0.1,0.25]"),
+            json!("{not json"),
+            json!(""),
+            json!({"password=x": [1, null, true, "plain"]}),
+            json!(r#"{"password": "x", "é": "token=[REDACTED_SECRET]"}"#),
+        ] {
+            let mut value = same.clone();
+            assert!(!redact_value(&mut value));
+            assert_eq!(value, same);
+        }
+        for (mut value, clean) in [
+            (
+                json!(r#" {"é pass=y": ["é pass=x", 1e-7, "{\"k\": \"token=z\"}"]}"#),
+                json!(
+                    r#"{"\u00e9 pass=y": ["\u00e9 pass=[REDACTED_SECRET]", 1e-07, "{\"k\": \"token=[REDACTED_SECRET]\"}"]}"#
+                ),
+            ),
+            (
+                json!({"n": [1, "a@example.com", {"x": "say \"token: hunter2\""}]}),
+                json!({"n": [1, "[REDACTED_EMAIL]", {"x": "say \"token:[REDACTED_SECRET]"}]}),
+            ),
+            (
+                json!("[note] password=x"),
+                json!("[note] password=[REDACTED_SECRET]"),
+            ),
+        ] {
+            assert!(redact_value(&mut value));
+            assert_eq!(value, clean);
+        }
+    }
 
     #[test]
     fn secrets_become_the_marks_python_writes() {
