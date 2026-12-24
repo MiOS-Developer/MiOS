@@ -425,9 +425,18 @@ fn report(table: &str, enabled: bool, found: Value) -> Value {
 mod tests {
     use super::*;
 
-    fn seeded(toml: &str) -> Arc<App> {
-        let app = App::for_test(toml, &[]);
-        seed(&app.part::<Chains>().event, Some(vec![]));
+    type Stamp = fn(&Arc<App>, Value) -> Value;
+    type Verify = fn(&[Value]) -> Value;
+    type Env<'a> = &'a [(&'a str, &'a str)];
+    const EVENTS: (Stamp, Verify) = (stamp, verify_chain);
+    const SESSIONS: (Stamp, Verify) = (stamp_session, verify_session_chain);
+
+    /// An app whose two chains were seeded with the newest row of the table.
+    fn seeded(toml: &str, env: Env, newest: Option<Vec<Value>>) -> Arc<App> {
+        let app = App::for_test(toml, env);
+        let chains = app.part::<Chains>();
+        seed(&chains.event, newest.clone());
+        seed(&chains.session, newest);
         app
     }
 
@@ -439,47 +448,206 @@ mod tests {
             json!({"source": "swarm", "kind": "node_done", "summary": null, "payload": text}),
             json!({"source": "agentpipe", "kind": "synthesis", "summary": "done é",
                    "payload": {"nested": {"b": 2, "a": 1e-7}}}),
+            json!({"source": "swarm", "kind": "node_done", "payload": [1, 2, {"k": "v"}]}),
         ]
     }
 
+    fn sessions() -> Vec<Value> {
+        let row = |id: &str, kind: &str, meta| json!({"id": id, "kind": kind, "owui_chat_id": "chat1", "meta": meta});
+        vec![
+            row(
+                "session:1",
+                "llm_io",
+                json!({"prompt": "p1", "completion": "c1"}),
+            ),
+            row(
+                "session:2",
+                "tool_io",
+                json!({"tool": "t1", "args": {}, "output": "o1"}),
+            ),
+            row(
+                "session:3",
+                "llm_io",
+                json!({"prompt": "p2", "completion": "c2"}),
+            ),
+        ]
+    }
+
+    fn report_of(ok: bool, checked: usize, broken: Option<i64>) -> Value {
+        json!({"ok": ok, "checked": checked, "first_broken_seq": broken})
+    }
+
     #[test]
-    fn hashes_equal_those_already_in_the_database() {
-        let app = seeded("");
-        let rows: Vec<Value> = events().into_iter().map(|e| stamp(&app, e)).collect();
-        let hashes: Vec<&str> = rows
-            .iter()
-            .filter_map(|r| r["chain_hash"].as_str())
-            .collect();
-        assert_eq!(
-            hashes,
-            [
+    fn rows_are_linked_and_every_change_is_found() {
+        let event = |payload| json!({"source": "s", "kind": "k", "payload": payload});
+        let nested = json!({"b": 2, "a": 1, "nested": [3, {"z": 9}]});
+        let nested_hash = "965fe94f3a107bc7b6e3b77927357d578652e666a279753fcb29299ae95f30e6";
+        let ab = "ab".repeat(32);
+        // Each number changes when read or written carelessly.
+        let digits =
+            r#"{"score":0.24225444595267198,"id":18446744073709551615,"tie":1341093126255369.25}"#;
+        let digits = serde_json::from_str(digits).unwrap();
+        // The newest row found, the rows then stamped and their hashes in the database.
+        #[rustfmt::skip]
+        let chains: [(&str, _, _, _, &[&str]); 8] = [
+            ("events", EVENTS, vec![], events(), &[
                 "12017e8195423e1785d3a698de3d856fc3fd453c7741906b6451f36e48123dfe",
                 "3744b07a7d187fd723c671d48a8fe5386b3324c3de4539b454c693fae448aeb8",
                 "80f1510debe38a0dd708adfebad2dcbcc6e519c920f9616699013c9edfb8a76d",
                 "2a96e7ac90fc54f7eb7941edbbf1df016c68f11ad0753b1fa35461ce1fd78898",
-            ]
-        );
-        assert_eq!(
-            (&rows[2]["chain_seq"], rows[2]["prev_hash"].as_str()),
-            (&json!(3), Some(hashes[1]))
-        );
+                "58a69730b380b5d5e5064846b44ab0849357765071c4073ec640f9fbd6d7e5ac"]),
+            ("a payload as JSON text", EVENTS, vec![json!({})], vec![event(nested.to_string().into())], &[nested_hash]),
+            ("the same payload parsed", EVENTS, vec![json!({"chain_seq": 0, "chain_hash": ""})], vec![event(nested)], &[nested_hash]),
+            ("a payload of free text", EVENTS, vec![], vec![event("hello world".into())],
+                &["72f8f23ef66bc2017a24c2cf110c84711a6365e95a17199c7faf4f4af6d69a70"]),
+            ("numbers with every digit", EVENTS, vec![], vec![event(digits)],
+                &["412e94ed5e92b727730c8bc2bb03dd282387c473130c5ce3cc13bde1ce2dab4e"]),
+            ("events after others", EVENTS, vec![json!({"chain_seq": 4, "chain_hash": ab})],
+                vec![json!({"source": "x", "kind": "k", "severity": "info", "summary": "s", "payload": {"a": 1}, "id": 7})],
+                &["cd8c0b6e7621c2e588ab0de1b868394f903432ada4f7cd2ff862ad0d76f58f1d"]),
+            ("sessions", SESSIONS, vec![], sessions(), &[
+                "1522394aa199cfa34aabfe5165a3136b702fd89394fa146c07b3c73bf1056c83",
+                "941e2f0829a29855f130b7c49637715e688d5cac72cce9683232f7e46f12e53a",
+                "91955ebd6e7e71755df088d260378f4d0e6b91d77699683f63b903cc78df256d"]),
+            ("sessions after others", SESSIONS, vec![json!({"chain_seq": 41, "chain_hash": ab})],
+                sessions()[..1].to_vec(), &["c96633cece0fe47f524b3dbdaed195c4277688481bd81610226bbef00aa9aedf"]),
+        ];
+        for (case, (stamp, verify), newest, rows, hashes) in chains {
+            let head = newest.first().cloned().unwrap_or_default();
+            let mut seq = head["chain_seq"].as_i64().unwrap_or(0);
+            let start = head["chain_hash"].as_str().filter(|hash| !hash.is_empty());
+            let mut previous = start.unwrap_or(&GENESIS).to_owned();
+            let app = seeded("", &[], Some(newest));
+            let mut stamped = Vec::new();
+            assert_eq!(rows.len(), hashes.len(), "{case}");
+            for (row, hash) in rows.into_iter().zip(hashes) {
+                seq += 1;
+                // The columns come last, in this order.
+                let columns = json!({"chain_seq": seq, "prev_hash": previous, "chain_hash": hash});
+                let mut expected = row.clone();
+                let columns = columns.as_object().unwrap().clone();
+                expected.as_object_mut().unwrap().extend(columns);
+                let row = stamp(&app, row);
+                assert_eq!(row.to_string(), expected.to_string(), "{case}");
+                // Stamping again changes neither the row nor, as the next one shows, the chain.
+                assert_eq!(stamp(&app, row.clone()), row, "{case}, again");
+                stamped.push(row);
+                previous = (*hash).to_owned();
+            }
+            let whole = match start {
+                None => report_of(true, hashes.len(), None),
+                // Without the rows before it the first link is broken.
+                Some(_) => report_of(false, 0, Some(seq)),
+            };
+            assert_eq!(verify(&stamped), whole, "{case}");
+        }
 
-        let chains = app.part::<Chains>();
-        seed(
-            &chains.session,
-            Some(vec![
-                json!({"chain_seq": 41, "chain_hash": "ab".repeat(32)}),
-            ]),
+        type Edit = fn(&mut Vec<Value>);
+        #[rustfmt::skip]
+        let edits: [(&str, _, Edit, Value); 9] = [
+            ("the payload parsed, as the database gives it", EVENTS, |rows| {
+                rows[2]["payload"] = serde_json::from_str(rows[2]["payload"].as_str().unwrap()).unwrap();
+            }, report_of(true, 5, None)),
+            ("no rows", EVENTS, Vec::clear, report_of(true, 0, None)),
+            ("first payload", EVENTS, |rows| rows[0]["payload"] = "A PLAIN STRING PAYLOAD".into(), report_of(false, 0, Some(1))),
+            ("second payload", EVENTS, |rows| rows[1]["payload"] = 43.into(), report_of(false, 1, Some(2))),
+            ("hash", EVENTS, |rows| rows[2]["chain_hash"] = "0".repeat(64).into(), report_of(false, 2, Some(3))),
+            ("link", EVENTS, |rows| rows[3]["prev_hash"] = "0".repeat(64).into(), report_of(false, 3, Some(4))),
+            ("deleted row", EVENTS, |rows| _ = rows.remove(1), report_of(false, 1, Some(3))),
+            ("no sessions", SESSIONS, Vec::clear, report_of(true, 0, None)),
+            ("session meta", SESSIONS, |rows| rows[1]["meta"]["output"] = "altered output".into(), report_of(false, 1, Some(2))),
+        ];
+        for (case, (stamp, verify), edit, expected) in edits {
+            let app = seeded("", &[], Some(vec![]));
+            let rows = if case.contains("session") {
+                sessions()
+            } else {
+                events()
+            };
+            let mut rows: Vec<Value> = rows.into_iter().map(|row| stamp(&app, row)).collect();
+            edit(&mut rows);
+            assert_eq!(verify(&rows), expected, "{case}");
+        }
+
+        // A NUL is hashed as it is stored, also with redaction off for the table.
+        for toml in ["", "[security.redact]\ntables = ['verb']"] {
+            let app = seeded(toml, &[], Some(vec![]));
+            let sent = json!({"kind": "k", "payload": {"a\0": "\0", "b": ["x\0"]}});
+            let row = stamp(&app, pg::redacted(&app, "event", &sent));
+            let stored = json!({"a\u{fffd}": "\u{fffd}", "b": ["x\u{fffd}"]});
+            assert_eq!(row["payload"], stored, "{toml}");
+            assert_eq!(verify_chain(&[row]), report_of(true, 1, None), "{toml}");
+        }
+
+        // Whether rows are chained: the switch is on and the newest row could be read.
+        let off = "[audit]\nchain_enable = false";
+        let switch = "MIOS_AUDIT_CHAIN_ENABLE";
+        #[rustfmt::skip]
+        let switches: [(&str, Env, bool, bool); 7] = [
+            ("", &[], true, true),
+            ("", &[], false, true),
+            (off, &[], true, false),
+            (off, &[(switch, " Yes ")], true, true),
+            ("", &[(switch, "0")], true, false),
+            // Unlike most switches this one does not take "on".
+            ("", &[(switch, "on")], true, false),
+            (off, &[(switch, "")], true, false),
+        ];
+        for (toml, env, read, enabled) in switches {
+            let app = seeded(toml, env, read.then(Vec::new));
+            assert_eq!(app.part::<Chains>().enabled, enabled, "{toml} {env:?}");
+            for (stamp, _) in [EVENTS, SESSIONS] {
+                let row = json!({"id": "i", "source": "s", "kind": "k"});
+                let stamped = stamp(&app, row.clone());
+                let unchanged = stamped == row;
+                assert_eq!(unchanged, !(read && enabled), "{toml} {env:?} {read}");
+            }
+        }
+    }
+
+    #[test]
+    fn json_is_read_as_the_database_and_python_have_it() {
+        #[rustfmt::skip]
+        let texts = [
+            ("[-0, -0.0, 1e2, 1.5E+3, 12e-1, 1e+20, 0e9]", Some("[0,0.0,100,1500,1.2,100000000000000000000,0]")),
+            (r#" {"b":1 , "a":"\u00e9\"\\","b":[2]} "#, Some(r#"{"a":"é\"\\","b":[2]}"#)),
+            ("[[], {}, [[null,true]]]", Some("[[],{},[[null,true]]]")),
+            ("", None), ("[1,]", None), ("{\"a\"}", None), ("[1", None), ("1 2", None),
+            ("01", None), ("{1:2}", None), ("\"\\\"", None), ("]", None), ("[1}", None),
+        ];
+        for (text, read) in texts {
+            assert_eq!(canonical_json(text).as_deref(), read, "{text}");
+        }
+        for (column, read) in [
+            ("null", Value::Null),
+            (r#""{\"a\":1}""#, json!("{\"a\":1}")),
+        ] {
+            let mut row = json!({"payload": column});
+            EVENT.read(&mut row);
+            assert_eq!(row, json!({"payload": read}), "{column}");
+        }
+
+        // A row the other server wrote verifies however deep or large it is.
+        let (deep, up) = ("[".repeat(200), "]".repeat(200));
+        let huge = format!("1{}", "0".repeat(400));
+        let payload = format!(
+            r#"{{"b": [123456789012345678901234567890, -9223372036854775809, {{}}], "a": {deep}{up}, "z": {huge}, "f": 1.50}}"#
         );
-        let session = stamp_session(
-            &app,
-            json!({"id": "session:1", "kind": "llm_io", "owui_chat_id": "chat1",
-                   "meta": {"prompt": "p1", "completion": "c1"}}),
-        );
-        assert_eq!(session["chain_seq"], 42);
+        for (payload, expected) in [
+            (payload.clone(), report_of(true, 1, None)),
+            (
+                payload.replace("1.50", "1.51"),
+                report_of(false, 0, Some(1)),
+            ),
+        ] {
+            let mut row = json!({"chain_seq": 1, "source": "s", "kind": "k", "payload": payload,
+                "chain_hash": "7b956a3c43483d9a11d59b5d56178b727575dd466ff046121028b1852d5a99c8"});
+            EVENT.read(&mut row);
+            assert_eq!(EVENT.verify(&[row]), expected);
+        }
         assert_eq!(
-            session["chain_hash"],
-            "c96633cece0fe47f524b3dbdaed195c4277688481bd81610226bbef00aa9aedf"
+            report("session", true, verify_session_chain(&[])).to_string(),
+            r#"{"object":"mios.audit.session.chain","enabled":true,"ok":true,"checked":0,"first_broken_seq":null}"#
         );
     }
 
@@ -503,139 +671,6 @@ mod tests {
         assert_eq!(
             stored,
             [json!({"summary": "a\u{fffd}b", "payload": payload})]
-        );
-    }
-
-    #[test]
-    fn a_row_with_a_nul_is_chained_as_it_is_stored() {
-        // Also with redaction off for the table.
-        for toml in ["", "[security.redact]\ntables = ['verb']"] {
-            let app = seeded(toml);
-            let sent = json!({"kind": "k", "payload": {"a\0": "\0", "b": ["x\0"]}});
-            let row = stamp(&app, pg::redacted(&app, "event", &sent));
-            let stored = json!({"a\u{fffd}": "\u{fffd}", "b": ["x\u{fffd}"]});
-            assert_eq!(row["payload"], stored);
-            assert_eq!(verify_chain(&[row])["ok"], true);
-        }
-    }
-
-    #[test]
-    fn edits_and_deletions_are_found() {
-        let app = seeded("");
-        let rows: Vec<Value> = events().into_iter().map(|e| stamp(&app, e)).collect();
-        let ok = json!({"ok": true, "checked": 4, "first_broken_seq": null});
-        assert_eq!(verify_chain(&rows), ok);
-
-        // The database gives the parsed payload back.
-        let mut read_back = rows.clone();
-        read_back[2]["payload"] =
-            serde_json::from_str(rows[2]["payload"].as_str().unwrap()).unwrap();
-        assert_eq!(verify_chain(&read_back), ok);
-
-        let mut edited = rows.clone();
-        edited[1]["payload"] = json!(43);
-        assert_eq!(
-            verify_chain(&edited),
-            json!({"ok": false, "checked": 1, "first_broken_seq": 2})
-        );
-        let mut rehashed = rows.clone();
-        rehashed[2]["chain_hash"] = json!("0".repeat(64));
-        assert_eq!(verify_chain(&rehashed)["first_broken_seq"], 3);
-        let mut relinked = rows.clone();
-        relinked[3]["prev_hash"] = json!("0".repeat(64));
-        assert_eq!(verify_chain(&relinked)["first_broken_seq"], 4);
-        let mut deleted = rows;
-        deleted.remove(1);
-        assert_eq!(verify_chain(&deleted)["first_broken_seq"], 3);
-    }
-
-    #[test]
-    fn numbers_keep_every_digit() {
-        // As the database gives it back; each number changes when read or written carelessly.
-        let row = r#"{"source":"s","kind":"k","payload":{"score":0.24225444595267198,"id":18446744073709551615,"tie":1341093126255369.25}}"#;
-        let app = seeded("");
-        assert_eq!(
-            stamp(&app, serde_json::from_str(row).unwrap())["chain_hash"],
-            "412e94ed5e92b727730c8bc2bb03dd282387c473130c5ce3cc13bde1ce2dab4e"
-        );
-    }
-
-    #[test]
-    fn a_row_the_other_server_wrote_verifies_however_deep_or_large() {
-        let (deep, up) = ("[".repeat(200), "]".repeat(200));
-        let huge = format!("1{}", "0".repeat(400));
-        let payload = format!(
-            r#"{{"b": [123456789012345678901234567890, -9223372036854775809, {{}}], "a": {deep}{up}, "z": {huge}, "f": 1.50}}"#
-        );
-        let mut row = json!({"chain_seq": 1, "source": "s", "kind": "k", "payload": payload,
-            "chain_hash": "7b956a3c43483d9a11d59b5d56178b727575dd466ff046121028b1852d5a99c8"});
-        EVENT.read(&mut row);
-        assert_eq!(EVENT.verify(&[row.clone()])["ok"], true);
-        row["payload"] = payload.replace("1.50", "1.51").into();
-        assert_eq!(EVENT.verify(&[row])["first_broken_seq"], 1);
-    }
-
-    #[test]
-    fn json_is_read_as_the_database_and_python_have_it() {
-        for (text, read) in [
-            (
-                "[-0, -0.0, 1e2, 1.5E+3, 12e-1, 1e+20, 0e9]",
-                "[0,0.0,100,1500,1.2,100000000000000000000,0]",
-            ),
-            (
-                r#" {"b":1 , "a":"\u00e9\"\\","b":[2]} "#,
-                r#"{"a":"é\"\\","b":[2]}"#,
-            ),
-            ("[[], {}, [[null,true]]]", "[[],{},[[null,true]]]"),
-        ] {
-            assert_eq!(canonical_json(text).as_deref(), Some(read));
-        }
-        for broken in [
-            "", "[1,]", "{\"a\"}", "[1", "1 2", "01", "{1:2}", "\"\\\"", "]", "[1}",
-        ] {
-            assert_eq!(canonical_json(broken), None, "{broken}");
-        }
-        let mut rows = [
-            json!({"payload": "null"}),
-            json!({"payload": r#""{\"a\":1}""#}),
-        ];
-        rows.iter_mut().for_each(|row| EVENT.read(row));
-        assert_eq!(
-            rows,
-            [json!({"payload": null}), json!({"payload": "{\"a\":1}"})]
-        );
-    }
-
-    #[test]
-    fn a_row_is_stamped_once_and_only_on_a_running_chain() {
-        let row = || json!({"source": "s", "kind": "k"});
-        let app = seeded("");
-        let first = stamp(&app, row());
-        assert_eq!(stamp(&app, first.clone()), first);
-        let next = stamp(&app, row());
-        assert_eq!(
-            (&next["chain_seq"], &next["prev_hash"]),
-            (&json!(2), &first["chain_hash"])
-        );
-
-        let unseeded = App::for_test("", &[]);
-        seed(&unseeded.part::<Chains>().event, None);
-        assert_eq!(stamp(&unseeded, row()), row());
-        let off = seeded("[audit]\nchain_enable = false");
-        assert_eq!(stamp(&off, row()), row());
-        // Unlike most switches this one does not take "on".
-        assert!(
-            !App::for_test("", &[("MIOS_AUDIT_CHAIN_ENABLE", "on")])
-                .part::<Chains>()
-                .enabled
-        );
-    }
-
-    #[test]
-    fn the_report_names_the_table() {
-        assert_eq!(
-            report("session", true, verify_session_chain(&[])).to_string(),
-            r#"{"object":"mios.audit.session.chain","enabled":true,"ok":true,"checked":0,"first_broken_seq":null}"#
         );
     }
 }

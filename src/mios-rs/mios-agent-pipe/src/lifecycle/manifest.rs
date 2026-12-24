@@ -323,51 +323,104 @@ label = "a configurator button"
         load_verbs_from_toml(&App::for_test("", &[]), file.path().to_str().unwrap())
     }
 
+    /// The entry of a verb "v" with `[verbs.v]` as given, as the Python printed it.
+    fn entry(spec: Value) -> String {
+        let made = project_verb_catalog(&json!({ "v": spec }));
+        py::dumps(&made["data"][0])
+    }
+
     #[test]
-    fn the_verb_catalog_projects_as_in_python() {
-        assert_eq!(
-            py::dumps(&project_verb_catalog(&load(VERBS).unwrap())),
-            PROJECTED
-        );
-        assert_eq!(load("[other]\na = 1").unwrap(), json!({}));
+    fn the_tools_manifest_is_projected_and_compared_as_in_python() {
+        let absent = load_verbs_from_toml(&App::for_test("", &[]), "/no/such.toml");
+        assert!(absent.unwrap_err().starts_with("/no/such.toml: "));
         let broken = load("[auth]\npassword = \"hunter2").unwrap_err();
         assert!(
             broken.contains("line 2") && !broken.contains("hunter2"),
             "{broken}"
         );
-        assert!(load_verbs_from_toml(&App::for_test("", &[]), "/no/such.toml").is_err());
-        // An empty spec gets the defaults, one that is not a table is left out.
-        let odd = project_verb_catalog(&json!({"none": null, "bad": "text"}));
-        assert_eq!(
-            (&odd["count"], &odd["data"][0]["name"]),
-            (&json!(1), &json!("none"))
-        );
-        assert_eq!(project_verb_catalog(&Value::Null)["count"], 0);
-    }
+        for (toml, count, manifest) in [
+            (VERBS, 2, Some(PROJECTED)),
+            ("[other]\na = 1", 0, None),
+            ("[verbs.a]\nlabel = 'x'\n[verbs.b]\nlabel = 'y'", 0, None),
+        ] {
+            let verbs = load(toml).unwrap();
+            assert_eq!(verbs.as_object().unwrap().len(), count, "{toml}");
+            if let Some(manifest) = manifest {
+                assert_eq!(py::dumps(&project_verb_catalog(&verbs)), manifest);
+            }
+        }
+        // A spec that is not a table is left out.
+        for (catalog, names) in [
+            (
+                json!({"good": {"section": "Misc"}, "bad": "text"}),
+                json!(["good"]),
+            ),
+            (json!({}), json!([])),
+            (Value::Null, json!([])),
+        ] {
+            let made = project_verb_catalog(&catalog);
+            let data = made["data"].as_array().unwrap();
+            let found: Value = data.iter().map(|e| e["name"].clone()).collect();
+            assert_eq!(
+                (&made["count"], &found),
+                (&json!(data.len()), &names),
+                "{catalog}"
+            );
+        }
+        let plain = r#"{"name": "v", "model_name": "", "section": "Misc", "sig": "", "description": "", "tier": "common", "permission": "read", "hidden": false}"#;
+        let with = |more: &str| plain.replace('}', more);
+        #[rustfmt::skip]
+        let cases = [
+            (Value::Null, plain.to_owned()),
+            (json!({"section": "Misc"}), plain.to_owned()),
+            (json!({"parallel_limit": 0}), plain.to_owned()),
+            (json!({"parallel_limit": "lots"}), plain.to_owned()),
+            (json!({"parallel_limit": 1}), with(r#", "parallel_limit": 1}"#)),
+            (json!({"conflict_group": "   "}), plain.to_owned()),
+            (json!({"model_name": "  Padded  "}), plain.replace(r#""model_name": """#, r#""model_name": "Padded""#)),
+            (json!({"section": "Win", "desc": "launch", "tier": "core", "permission": "write", "model_name": "launch_windows_app", "conflict_group": "desktop_ui"}),
+             r#"{"name": "v", "model_name": "launch_windows_app", "section": "Win", "sig": "", "description": "launch", "tier": "core", "permission": "write", "hidden": false, "conflict_group": "desktop_ui"}"#.into()),
+        ];
+        for (spec, expected) in cases {
+            assert_eq!(entry(spec.clone()), expected, "{spec}");
+        }
 
-    #[test]
-    fn differences_are_named_and_the_header_is_not_compared() {
         let made = |catalog: Value| project_verb_catalog(&catalog);
-        let ours = made(json!({"a": {}, "b": {}, "c": {"parallel_limit": 2}}));
-        let mut theirs = made(json!({"b": {}, "c": {"parallel_limit": 5}, "d": {}}));
-        theirs["registry_kind"] = json!("other");
-        assert_eq!(
-            diff_manifest(&ours, &theirs),
-            [
-                "+ verb 'a' in SSOT but not in committed manifest",
-                "- verb 'd' in committed manifest but not in SSOT",
-                "~ verb 'c' changed (regenerate the manifest)",
-                "committed manifest registry_kind != 'verb-catalog'",
-            ]
+        let but = |mut manifest: Value, changes: Value| {
+            let changes = changes.as_object().unwrap().clone();
+            manifest.as_object_mut().unwrap().extend(changes);
+            manifest
+        };
+        let other = json!({"registry_kind": "hermes-build-tools"});
+        let header = json!({"count": 999, "source": "somewhere/else", "version": "v9"});
+        let (v, changed) = (
+            json!({"v": {}}),
+            "~ verb 'v' changed (regenerate the manifest)",
         );
-        let mut same = ours.clone();
-        same["count"] = json!(999);
-        same["version"] = json!("v9");
-        assert!(diff_manifest(&ours, &same).is_empty());
-        assert_eq!(
-            diff_manifest(&ours, &Value::Null),
-            ["committed manifest missing or unparseable"]
-        );
+        let wrong_kind = "committed manifest registry_kind != 'verb-catalog'";
+        let missing = "committed manifest missing or unparseable";
+        #[rustfmt::skip]
+        let cases = [
+            ("same", v.clone(), made(v.clone()), vec![]),
+            ("header only", v.clone(), but(made(v.clone()), header), vec![]),
+            ("other order", json!({"a": {}, "b": {}}), made(json!({"b": {}, "a": {}})), vec![]),
+            ("every kind", json!({"a": {}, "b": {}, "c": {"parallel_limit": 2}}),
+             but(made(json!({"b": {}, "c": {"parallel_limit": 5}, "d": {}})), other.clone()),
+             vec!["+ verb 'a' in SSOT but not in committed manifest", "- verb 'd' in committed manifest but not in SSOT", "~ verb 'c' changed (regenerate the manifest)", wrong_kind]),
+            ("added", json!({"v": {}, "w": {}}), made(v.clone()), vec!["+ verb 'w' in SSOT but not in committed manifest"]),
+            ("removed", v.clone(), made(json!({"v": {}, "w": {}})), vec!["- verb 'w' in committed manifest but not in SSOT"]),
+            ("permission", v.clone(), made(json!({"v": {"permission": "admin"}})), vec![changed]),
+            ("group", json!({"v": {"conflict_group": "g1"}}), made(json!({"v": {"conflict_group": "g2"}})), vec![changed]),
+            ("new group", v.clone(), made(json!({"v": {"conflict_group": "new"}})), vec![changed]),
+            ("limit", json!({"v": {"parallel_limit": 2}}), made(json!({"v": {"parallel_limit": 5}})), vec![changed]),
+            ("other registry", v.clone(), but(made(v.clone()), other), vec![wrong_kind]),
+            ("empty", v.clone(), json!({}), vec!["+ verb 'v' in SSOT but not in committed manifest", wrong_kind]),
+            ("none", v.clone(), Value::Null, vec![missing]),
+            ("text", v, json!("garbage"), vec![missing]),
+        ];
+        for (label, ours, committed, expected) in cases {
+            assert_eq!(diff_manifest(&made(ours), &committed), expected, "{label}");
+        }
     }
 
     fn card() -> Value {
@@ -393,32 +446,42 @@ label = "a configurator button"
     const SERVED: &str = r#"{"$schema": "https://github.com/agntcy/oasf/blob/main/schema/v0.7.0/agent.json", "oasf_version": "0.7.0", "id": "agent.mios.local-mios", "name": "MiOS", "description": "d", "version": "1.2.3", "vendor": "MiOS", "homepage": "https://x", "license": "MIT", "protocols": [{"name": "A2A", "version": "1.0", "endpoints": {"agent_card": "http://h:1/.well-known/agent-card.json", "task_rpc": "http://h:1/a2a", "context": "http://h:1/a2a/contexts/{contextId}", "peers": "http://h:1/v1/a2a/peers", "skills": "http://h:1/v1/a2a/skills", "dispatch": "http://h:1/v1/a2a/dispatch"}}, {"name": "MCP", "version": "2025-06-18", "transport": "streamable-http", "endpoints": {"server": "http://127.0.0.1:2/", "clients": "http://h:1/v1/mcp/clients", "tools": "http://h:1/v1/mcp/tools", "dispatch": "http://h:1/v1/mcp/dispatch"}}, {"name": "OpenAI", "version": "v1", "endpoints": {"chat_completions": "http://h:1/v1/chat/completions", "verbs": "http://h:1/v1/verbs", "tool_search": "http://h:1/v1/tool-search"}}], "capabilities": {"streaming": true, "tool_use": true, "shared_context": true, "federated_discovery": true, "agent_to_agent_delegation": true, "push_notifications": false}, "features": [{"name": "s1", "display_name": "S1", "description": null, "category": "t", "tags": ["t"], "input_modes": ["text"], "output_modes": []}, {"name": null, "display_name": null, "description": null, "category": "general", "tags": [], "input_modes": [], "output_modes": []}], "resources": [{"name": "b", "kind": "tool", "section": "X", "description": "db", "permission": "read"}], "x-mios": {"source": "agent-pipe SSOT (mios.toml [agents.*] + [verbs.*])", "verb_catalog_size": 3, "agents_in_registry": 3}}"#;
 
     #[test]
-    fn the_agent_manifest_is_served_as_in_python() {
-        assert_eq!(
-            py::dumps(&build(&[], &card(), json!("garbage")).unwrap()),
-            SERVED
-        );
+    fn the_agent_manifest_is_served_as_in_python_or_refused() {
+        let served = build(&[], &card(), json!("garbage")).unwrap();
+        assert_eq!(py::dumps(&served), SERVED);
         let cfg = json!({"vendor": "Other", "license": "Apache-2.0", "agent_id": "", "oasf_version": 1.5});
         let made = build(&[("MIOS_AGNTCY_LICENSE", "\"GPL\"")], &card(), cfg).unwrap();
-        assert_eq!(made["vendor"], "Other");
-        assert_eq!(made["license"], "GPL");
-        assert_eq!(made["id"], "agent.mios.local-mios");
-        assert_eq!(made["oasf_version"], "1.5");
-    }
-
-    #[test]
-    fn a_card_with_wrong_types_is_refused() {
-        for (at, wrong) in [
-            ("/name", json!(5)),
-            ("/provider/url", json!([])),
-            ("/capabilities/streaming", json!(2)),
-            ("/capabilities/streaming", json!(null)),
-            ("/capabilities", json!("x")),
-            ("/skills/0", json!("x")),
+        for (key, value) in [
+            ("vendor", "Other"),
+            ("license", "GPL"),
+            ("id", "agent.mios.local-mios"),
+            ("oasf_version", "1.5"),
+        ] {
+            assert_eq!(made[key], value, "{key}");
+        }
+        for (at, wrong, why) in [
+            ("/name", json!(5), "agent card: name is not text"),
+            ("/provider/url", json!([]), "agent card: url is not text"),
+            (
+                "/capabilities/streaming",
+                json!(2),
+                "agent card: streaming is not a boolean",
+            ),
+            (
+                "/capabilities/streaming",
+                json!(null),
+                "agent card: streaming is not a boolean",
+            ),
+            ("/capabilities", json!("x"), "capabilities is not a table"),
+            (
+                "/skills/0",
+                json!("x"),
+                "agent card: a skill is not a table",
+            ),
         ] {
             let mut card = card();
             *card.pointer_mut(at).unwrap() = wrong;
-            assert!(build(&[], &card, json!({})).is_err(), "{at}");
+            assert_eq!(build(&[], &card, json!({})), Err(why.into()), "{at}");
         }
     }
 }

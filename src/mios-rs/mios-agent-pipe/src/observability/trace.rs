@@ -187,81 +187,118 @@ impl Tracer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tracer(env: &[(&str, &str)]) -> std::sync::Arc<Tracer> {
-        App::for_test("", env).part()
-    }
-
-    fn record(tracer: &Tracer, trace: &str, name: &str, parent: &str) {
-        let mut span = tracer.start_span(name, trace, parent, Map::new());
-        span.finish("ok", "");
-        tracer.record(&span);
-    }
+    use std::{collections::HashSet, time::Duration};
 
     #[test]
-    fn the_first_finish_counts() {
-        let tracer = tracer(&[]);
-        let attrs = Map::from_iter([("k".to_owned(), json!("v"))]);
-        let mut span = tracer.start_span("route", "t1", "p", attrs);
-        assert_eq!(
-            (span.status.as_str(), span.stored().span_id.len()),
-            ("open", 8)
-        );
-        span.finish("error", "Timeout");
-        let first = span.stored();
-        std::thread::sleep(std::time::Duration::from_millis(3));
-        span.finish("ok", "");
-        assert_eq!(span.stored(), first);
-        assert_eq!(
-            (
-                first.status.as_str(),
-                first.error.as_str(),
-                &first.attrs["k"]
-            ),
-            ("error", "Timeout", &json!("v"))
-        );
-        assert_eq!(new_trace_id().len(), 16);
+    fn a_span_is_timed_until_its_first_finish() {
+        let tracer: std::sync::Arc<Tracer> = App::for_test("", &[]).part();
+        let span = || tracer.start_span("root", "t1", "", Map::from_iter([("k".into(), json!(1))]));
+        let traces: HashSet<String> = (0..200).map(|_| new_trace_id()).collect();
+        let spans: HashSet<String> = (0..200).map(|_| span().span_id).collect();
+        for (ids, len) in [(traces, 16), (spans, 8)] {
+            assert_eq!(ids.len(), 200);
+            assert!(ids.iter().all(|id| id.len() == len), "{len}");
+        }
+        for (status, error) in [("ok", ""), ("error", "Timeout")] {
+            let mut span = span();
+            assert_eq!((&*span.status, &*span.error), ("open", ""));
+            std::thread::sleep(Duration::from_millis(3));
+            span.finish(status, error);
+            let first = span.stored();
+            assert!(first.duration_ms >= 3.0, "{}", first.duration_ms);
+            std::thread::sleep(Duration::from_millis(3));
+            span.finish("again", "Boom");
+            assert_eq!(span.stored(), first, "{status}");
+
+            span.span_id = "s1".into();
+            span.ts = 1000.12345;
+            span.ended = Some(span.started + Duration::from_nanos(12_345_600));
+            let stored = format!(
+                r#"{{"trace_id":"t1","span_id":"s1","parent_id":"","name":"root","status":"{status}","error":"{error}","ts":1000.123,"duration_ms":12.346,"attrs":{{"k":1}}}}"#
+            );
+            assert_eq!(json!(span.stored()).to_string(), stored);
+        }
     }
 
     #[test]
     fn the_buffer_keeps_the_latest_traces_and_their_first_spans() {
-        let tracer = tracer(&[
-            ("MIOS_TRACE_MAX_TRACES", "2"),
-            ("MIOS_TRACE_MAX_SPANS_PER_TRACE", "2"),
-        ]);
-        record(&tracer, "A", "dispatch", "r");
-        record(&tracer, "B", "request", "");
-        record(&tracer, "A", "request", "");
-        record(&tracer, "A", "late", "r");
-        record(&tracer, "C", "dispatch", "r");
-        record(&tracer, "", "untraced", "");
-        assert!(tracer.get_trace("B").is_empty());
-        let names: Vec<String> = tracer.get_trace("A").into_iter().map(|s| s.name).collect();
-        assert_eq!(names, ["dispatch", "request"]);
-        assert_eq!(
-            tracer.recent(5),
-            [
-                json!({"trace_id": "C", "spans": 1, "seen": 1, "root": ""}),
-                json!({"trace_id": "A", "spans": 2, "seen": 3, "root": "request"}),
+        let limits = |traces, spans| {
+            vec![
+                ("MIOS_TRACE_MAX_TRACES", traces),
+                ("MIOS_TRACE_MAX_SPANS_PER_TRACE", spans),
             ]
-        );
-        assert_eq!(tracer.recent(0).len(), 1);
-        assert_eq!(
-            tracer.stats(),
-            json!({"enabled": true, "traces": 2, "spans": 3, "max_traces": 2, "max_spans_per_trace": 2})
-        );
-    }
-
-    #[test]
-    fn limits_and_the_switch_come_from_the_environment() {
-        let off = tracer(&[
-            ("MIOS_TRACE_ENABLE", " Off "),
-            ("MIOS_TRACE_MAX_TRACES", "-4"),
-        ]);
-        record(&off, "A", "request", "");
-        assert_eq!(
-            off.stats(),
-            json!({"enabled": false, "traces": 0, "spans": 0, "max_traces": 1, "max_spans_per_trace": 128})
-        );
+        };
+        let off = |word| vec![("MIOS_TRACE_ENABLE", word), ("MIOS_TRACE_MAX_TRACES", "-4")];
+        let ten: Vec<String> = (0..10).map(|n| format!("capt n{n}")).collect();
+        let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+        type Limits = (bool, usize, usize);
+        type Kept<'a> = (&'a str, usize, &'a str, &'a [&'a str]);
+        // The spans recorded, as "trace name parent"; then the traces kept, newest first: id,
+        // spans seen, name of the root and the spans held, as "name parent".
+        #[rustfmt::skip]
+        let cases: [(&str, _, Limits, &[&str], &[Kept]); 10] = [
+            ("the least recently used goes first", limits("2", "2"), (true, 2, 2),
+                &["A dispatch r", "B request", "A request", "A late r", "C dispatch r", " untraced"],
+                &[("C", 1, "", &["dispatch r"]), ("A", 3, "request", &["dispatch r", "request"])]),
+            ("a trace is used again", limits("2", "8"), (true, 2, 8),
+                &["A request", "B request", "A dispatch r", "C request"],
+                &[("C", 1, "request", &["request"]), ("A", 2, "request", &["request", "dispatch r"])]),
+            ("five traces", limits("3", "8"), (true, 3, 8),
+                &["tr0 request", "tr1 request", "tr2 request", "tr3 request", "tr4 request"],
+                &[("tr4", 1, "request", &["request"]), ("tr3", 1, "request", &["request"]), ("tr2", 1, "request", &["request"])]),
+            ("ten spans", limits("8", "3"), (true, 8, 3), &ten, &[("capt", 10, "n0", &["n0", "n1", "n2"])]),
+            ("the defaults", vec![], (true, 256, 128),
+                &["z request", "z dispatch r"], &[("z", 2, "request", &["request", "dispatch r"])]),
+            ("blank limits", limits("", ""), (true, 256, 128), &[], &[]),
+            ("off", off(" Off "), (false, 1, 128), &["A request"], &[]),
+            ("0", off("0"), (false, 1, 128), &["A request"], &[]),
+            ("blank", off(" "), (false, 1, 128), &["A request"], &[]),
+            ("on", off("on"), (true, 1, 128), &["A request"], &[("A", 1, "request", &["request"])]),
+        ];
+        for (case, env, (enabled, max_traces, max_spans), recorded, kept) in cases {
+            let tracer: std::sync::Arc<Tracer> = App::for_test("", &env).part();
+            let mut ids = HashSet::from(["nope"]);
+            for span in recorded {
+                let mut parts = span.split(' ');
+                let mut next = || parts.next().unwrap_or("");
+                let (trace, name, parent) = (next(), next(), next());
+                ids.insert(trace);
+                let mut span = tracer.start_span(name, trace, parent, Map::new());
+                span.finish("ok", "");
+                tracer.record(&span);
+            }
+            let recent: Vec<Value> = kept
+                .iter()
+                .map(|(id, seen, root, spans)| {
+                    json!({"trace_id": id, "spans": spans.len(), "seen": seen, "root": root})
+                })
+                .collect();
+            for n in [0, 1, 2, 5] {
+                let newest = &recent[..n.max(1).min(recent.len())];
+                assert_eq!(tracer.recent(n), newest, "{case}: {n}");
+            }
+            for id in ids {
+                let held = kept
+                    .iter()
+                    .find(|row| row.0 == id)
+                    .map_or(&[][..], |row| row.3);
+                let spans = tracer.get_trace(id).into_iter();
+                let spans: Vec<String> = spans
+                    .map(|span| {
+                        format!("{} {}", span.name, span.parent_id)
+                            .trim_end()
+                            .to_owned()
+                    })
+                    .collect();
+                assert_eq!(spans, held, "{case}: {id}");
+            }
+            let spans: usize = kept.iter().map(|row| row.3.len()).sum();
+            assert_eq!(
+                tracer.stats(),
+                json!({"enabled": enabled, "traces": kept.len(), "spans": spans,
+                       "max_traces": max_traces, "max_spans_per_trace": max_spans}),
+                "{case}"
+            );
+        }
     }
 }

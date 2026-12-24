@@ -136,12 +136,13 @@ mod tests {
     }
 
     #[test]
-    fn search_pages_and_script_walls_are_told_from_content() {
+    fn pages_are_told_from_walls_and_their_text_is_taken_out() {
         for url in [
             "https://search.brave.com/search?q=weather+Toronto",
             "https://html.duckduckgo.com/html/?q=weather+Toronto",
             "https://lite.duckduckgo.com/lite/?q=weather+Toronto",
             "HTTPS://duckduckgo.com/?ia=web&q=x",
+            "https://www.google.com/search?q=weather+Toronto",
             "https://www.google.co.uk/search?q=weather+Toronto",
         ] {
             assert!(is_serp_url(url), "{url}");
@@ -156,28 +157,22 @@ mod tests {
         }
         assert!(is_thin_js_block("<p>Just a Moment...</p>"));
         assert!(!is_thin_js_block("a page about JavaScript"));
-    }
-
-    #[test]
-    fn page_text_comes_from_the_first_filled_field() {
         for (res, want) in [
             (json!({"success": false, "output": "x"}), ""),
             (json!({"output": "", "content": " body "}), "body"),
             (json!({"result": 5}), "5"),
             (json!(null), ""),
             (json!(" plain "), "plain"),
+            (
+                json!({"output": r#"{"content": "", "markdown": "T x"}"#}),
+                "T x",
+            ),
+            (
+                json!({"output": r#"{"status": 200}"#}),
+                r#"{"status": 200}"#,
+            ),
         ] {
             assert_eq!(extract_fetch_text(&res), want, "{res}");
-        }
-    }
-
-    #[test]
-    fn page_text_is_read_out_of_a_json_output() {
-        for (output, want) in [
-            (r#"{"content": "", "markdown": "T x"}"#, "T x"),
-            (r#"{"status": 200}"#, r#"{"status": 200}"#),
-        ] {
-            assert_eq!(extract_fetch_text(&json!({"output": output})), want);
         }
     }
 }

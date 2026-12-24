@@ -776,192 +776,202 @@ pub fn sync_to_pg<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::pg::testing::Database;
 
-    /// The texts are what the Python printed for the same tree.
-    fn check((docs, stats): Retrieved, expected_docs: &str, expected_stats: &str) {
-        assert_eq!(py::dumps(&docs.into()), expected_docs);
-        assert_eq!(py::dumps(&stats), expected_stats);
+    /// The answers for the documents of the trees below, `@` for the score, as the Python printed them.
+    #[rustfmt::skip]
+    const DOCS: [(&str, &str); 11] = [
+        ("sched", r#"{"id": "sched", "path": "alpha/deep/sched.md", "summary": "kernel scheduler knobs", "node": "alpha/deep", "score": @}"#),
+        ("7", r#"{"id": 7, "summary": "kernel notes", "score": @, "node": "alpha/deep"}"#),
+        ("cups", r#"{"id": "cups", "summary": "printer queues", "node": "zeta", "score": @}"#),
+        ("d", r#"{"id": "d", "summary": "alpha doc", "node": "b", "score": @}"#),
+        ("doc1", r#"{"id": "doc1", "summary": "Target content", "node": "root", "score": @}"#),
+        ("x", r#"{"id": "x", "summary": "needle", "node": "one", "score": @}"#),
+        ("server", r#"{"id": "server", "summary": "HTTP gateway server for agent requests", "node": "pipe", "score": @}"#),
+        ("council", r#"{"id": "council", "summary": "DCI deliberation and council", "node": "pipe", "score": @}"#),
+        ("cuda", r#"{"id": "cuda", "summary": "CUDA graph capture replay", "node": "ai", "score": @}"#),
+        ("rocm", r#"{"id": "rocm", "summary": "ROCm paged attention", "node": "ai", "score": @}"#),
+        ("network-7", r#"{"id": "network-7", "summary": "wireguard tunnels handshake failure checklist", "node": "network", "score": @}"#),
+    ];
+
+    fn doc(id: &str, score: &str) -> String {
+        if let Some((_, text)) = DOCS.iter().find(|(known, _)| *known == id) {
+            return text.replace('@', score);
+        }
+        let (area, i) = id.split_once('-').unwrap();
+        format!(
+            r#"{{"id": "{id}", "summary": "reference note {i} for topic {area}", "node": "{area}", "score": {score}}}"#
+        )
     }
 
-    fn search(rag: &ManifestRag, query: &str, qvec: Option<&[f64]>) -> Retrieved {
-        let (candidates, _, stats) = rag.select(query, qvec);
-        finish(stats, rag.rank(query, &candidates, qvec))
+    /// Compares whole texts. `docs` is `id=score ...`; `stats` the numbers, without those of the walk when
+    /// the search was flat; `more` the statistics only some searches have.
+    fn check(label: &str, got: Retrieved, docs: &str, stats: &str, more: &str) {
+        let docs: Vec<_> = docs
+            .split_whitespace()
+            .map(|d| d.split_once('=').unwrap())
+            .map(|(id, score)| doc(id, score))
+            .collect();
+        assert_eq!(
+            py::dumps(&got.0.into()),
+            format!("[{}]", docs.join(", ")),
+            "{label}"
+        );
+        assert_eq!(py::dumps(&got.1), stats_text(stats, more), "{label}");
     }
 
-    fn disk_tree() -> (tempfile::TempDir, ManifestRag) {
+    fn stats_text(stats: &str, more: &str) -> String {
+        let n: Vec<_> = stats.split(' ').collect();
+        let (start, end) = (&n[..3], &n[n.len() - 2..]);
+        let middle = match n[3..n.len() - 2] {
+            [visited, pruned, fallback, disclosed, scored] => format!(
+                r#""mode": "hierarchical", "nodes_visited": {visited}, "branches_pruned": {pruned}, "fallback_expansions": {fallback}, "disclosed_tokens": {disclosed}, "leaves_scored": {scored}"#
+            ),
+            [visited, scored, disclosed] => format!(
+                r#""mode": "flat", "nodes_visited": {visited}, "leaves_scored": {scored}, "disclosed_tokens": {disclosed}"#
+            ),
+            _ => panic!("{stats}"),
+        };
+        format!(
+            r#"{{"nodes_total": {}, "leaves_total": {}, "flat_tokens": {}, {middle}, {more}"returned": {}, "token_savings": {}}}"#,
+            start[0], start[1], start[2], end[0], end[1]
+        )
+    }
+
+    /// Path and manifest of each node, the root first.
+    type Manifests = Vec<(&'static str, Value)>;
+
+    fn tree(manifests: Manifests) -> ManifestRag {
+        let node = |(path, data): (&str, Value)| {
+            ManifestNode::from_manifest(path, data.as_object().unwrap()).unwrap()
+        };
+        ManifestRag::new(manifests.into_iter().map(node).collect(), Tuning::default())
+    }
+
+    #[rustfmt::skip]
+    const AREAS: [(&str, &str); 6] = [
+        ("storage", "ceph block volumes snapshots and filesystem quotas"),
+        ("network", "firewall routing dns and wireguard tunnels"),
+        ("inference", "model lanes gpu scheduling and token streaming"),
+        ("identity", "accounts passkeys login sessions and roles"),
+        ("desktop", "compositor windows panels and input devices"),
+        ("build", "image bake pipeline packages and container layers"),
+    ];
+
+    /// A root over the areas, each with so many documents.
+    fn areas(leaves: usize) -> Manifests {
+        let names = AREAS.map(|(area, _)| area);
+        let mut all = vec![(
+            ".",
+            json!({"summary": "MiOS documentation", "children": names}),
+        )];
+        all.extend(AREAS.map(|(area, summary)| {
+            let leaf = |i| json!({"id": format!("{area}-{i}"), "summary": format!("reference note {i} for topic {area}")});
+            let leaves: Vec<_> = (0..leaves).map(leaf).collect();
+            (area, json!({"summary": summary, "leaf_docs": leaves}))
+        }));
+        all
+    }
+
+    fn on_disk(files: &[(&str, &str)]) -> (tempfile::TempDir, ManifestRag) {
         let dir = tempfile::tempdir().unwrap();
-        for (path, text) in [
-            (
-                ".",
-                r#"{"summary": "top", "children": ["zeta", "alpha", "../outside", "/abs", "gone"]}"#,
-            ),
-            (
-                "alpha",
-                r#"{"summary": "kernel tuning", "children": ["deep", "../zeta/./x/.."], "emb": [1, 0]}"#,
-            ),
-            (
-                "alpha/deep",
-                r#"{"summary": "kernel scheduler", "leaf_docs": [
-                    {"id": "sched", "path": "alpha/deep/sched.md", "summary": "kernel scheduler knobs", "emb": "[0.6, 0.8]"},
-                    {"id": 7, "summary": "kernel notes", "score": "old"}, "no"]}"#,
-            ),
-            (
-                "zeta",
-                r#"{"summary": "printing", "emb": [0, 1], "leaf_docs": [{"id": "cups", "summary": "printer queues", "emb": [0, 2]}]}"#,
-            ),
-            ("broken", "{not json"),
-            ("number", r#"{"children": 5}"#),
-            ("list", "[]"),
-        ] {
+        for (path, text) in files {
             std::fs::create_dir_all(dir.path().join(path)).unwrap();
             std::fs::write(dir.path().join(path).join("manifest.json"), text).unwrap();
         }
+        // A link to a directory is not followed.
         std::os::unix::fs::symlink(dir.path().join("zeta"), dir.path().join("link")).unwrap();
         let rag = load_manifest_tree(dir.path());
         (dir, rag)
     }
 
-    #[test]
-    fn a_tree_loads_from_disk_and_stays_inside_it() {
-        let (_dir, rag) = disk_tree();
-        let nodes: Vec<_> = rag
-            .nodes
-            .iter()
-            .map(|node| (node.path.as_str(), node.children.join(" ")))
-            .collect();
-        let expected = [
-            (".", "zeta alpha gone"),
-            ("alpha/deep", ""),
-            ("alpha", "alpha/deep zeta"),
-            ("zeta", ""),
-        ];
-        assert_eq!(
-            nodes,
-            expected.map(|(path, children)| (path, children.to_string()))
-        );
-        let parents: Vec<_> = rag
-            .reachable()
-            .iter()
-            .map(|(n, p)| (n.path.as_str(), *p))
-            .collect();
-        assert_eq!(
-            parents,
-            [
-                (".", None),
-                ("zeta", Some(".")),
-                ("alpha", Some(".")),
-                ("alpha/deep", Some("alpha"))
-            ]
-        );
-    }
+    #[rustfmt::skip]
+    const DISK: [(&str, &str); 7] = [
+        (".", r#"{"summary": "top", "children": ["zeta", "alpha", "../outside", "/abs", "gone"]}"#),
+        ("alpha", r#"{"summary": "kernel tuning", "children": ["deep", "../zeta/./x/.."], "emb": [1, 0]}"#),
+        (
+            "alpha/deep",
+            r#"{"summary": "kernel scheduler", "leaf_docs": [
+                {"id": "sched", "path": "alpha/deep/sched.md", "summary": "kernel scheduler knobs", "emb": "[0.6, 0.8]"},
+                {"id": 7, "summary": "kernel notes", "score": "old"}, "no"]}"#,
+        ),
+        ("zeta", r#"{"summary": "printing", "emb": [0, 1], "leaf_docs": [{"id": "cups", "summary": "printer queues", "emb": [0, 2]}]}"#),
+        ("broken", "{not json"),
+        ("number", r#"{"children": 5}"#),
+        ("list", "[]"),
+    ];
 
+    /// Python writes and reads NaN.
+    #[rustfmt::skip]
+    const ROOTLESS: [(&str, &str); 1] = [
+        ("one", r#"{"summary": "s", "leaf_docs": [{"id": "x", "summary": "needle", "emb": [NaN, 1]}]}"#),
+    ];
+
+    /// Trees from disk, from memory and from stored rows: their nodes with their children, each reachable
+    /// node with its parent (`-` for none), and the nodes a walk visits.
     #[test]
-    fn a_tree_without_a_root_manifest_gets_a_root() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("one")).unwrap();
-        // Python writes and reads NaN.
-        let text =
-            r#"{"summary": "s", "leaf_docs": [{"id": "x", "summary": "needle", "emb": [NaN, 1]}]}"#;
-        std::fs::write(dir.path().join("one/manifest.json"), text).unwrap();
-        let rag = load_manifest_tree(dir.path());
-        assert_eq!(rag.nodes[0].children, ["one"]);
-        assert_eq!(search(&rag, "needle", None).0[0]["id"], "x");
+    fn trees_are_built_and_walked_within_their_bounds() {
+        let (_disk, disk) = on_disk(&DISK);
+        let (dir, rootless) = on_disk(&ROOTLESS);
         let absent = load_manifest_tree(&dir.path().join("absent"));
-        assert!(search(&absent, "q", None).0.is_empty());
-    }
-
-    #[test]
-    fn searches_answer_as_the_python_did() {
-        let (_dir, mut rag) = disk_tree();
-        let stats = |visited, pruned, fallback, disclosed, scored, returned, savings| {
-            format!(
-                r#"{{"nodes_total": 4, "leaves_total": 3, "flat_tokens": 13, "mode": "hierarchical", "nodes_visited": {visited}, "branches_pruned": {pruned}, "fallback_expansions": {fallback}, "disclosed_tokens": {disclosed}, "leaves_scored": {scored}, "returned": {returned}, "token_savings": {savings}}}"#
-            )
-        };
-        check(
-            search(&rag, "kernel scheduler", None),
-            r#"[{"id": "sched", "path": "alpha/deep/sched.md", "summary": "kernel scheduler knobs", "node": "alpha/deep", "score": 1.0}, {"id": 7, "summary": "kernel notes", "score": 0.5, "node": "alpha/deep"}]"#,
-            &stats(3, 3, 0, 22, 2, 2, "-0.6923"),
-        );
-        let qvec = [1.0, 0.2];
-        check(
-            rag.flat_retrieve("kernel scheduler", Some(&qvec)),
-            r#"[{"id": "sched", "path": "alpha/deep/sched.md", "summary": "kernel scheduler knobs", "node": "alpha/deep", "score": 0.745241}, {"id": 7, "summary": "kernel notes", "score": 0.5, "node": "alpha/deep"}, {"id": "cups", "summary": "printer queues", "node": "zeta", "score": 0.196116}]"#,
-            r#"{"nodes_total": 4, "leaves_total": 3, "flat_tokens": 13, "mode": "flat", "nodes_visited": 4, "leaves_scored": 3, "disclosed_tokens": 13, "returned": 3, "token_savings": 0.0}"#,
-        );
-        // Nothing matches: every branch is opened and every document kept.
-        check(
-            search(&rag, "zzz", None),
-            r#"[{"id": "cups", "summary": "printer queues", "node": "zeta", "score": 0.0}, {"id": "sched", "path": "alpha/deep/sched.md", "summary": "kernel scheduler knobs", "node": "alpha/deep", "score": 0.0}, {"id": 7, "summary": "kernel notes", "score": 0.0, "node": "alpha/deep"}]"#,
-            &stats(4, 0, 2, 26, 3, 3, "-1.0"),
-        );
-        rag.tuning.min_score = 0.9;
-        check(
-            search(&rag, "kernel", Some(&qvec)),
-            r#"[{"id": 7, "summary": "kernel notes", "score": 1.0, "node": "alpha/deep"}]"#,
-            &stats(3, 3, 0, 22, 2, 1, "-0.6923"),
-        );
-    }
-
-    #[test]
-    fn a_learned_vector_is_shared_by_the_clones_and_used() {
-        let (_dir, rag) = disk_tree();
-        let clone = rag.clone();
-        rag.learned()
-            .insert(("alpha/deep".into(), "7".into()), vec![1.0, 0.2]);
-        let (docs, _) = search(&clone, "kernel scheduler", Some(&[1.0, 0.2]));
-        assert_eq!(
-            (&docs[0]["id"], &docs[0]["score"]),
-            (&json!(7), &json!(1.0))
-        );
-    }
-
-    #[test]
-    fn stored_rows_make_the_tree_and_the_tuning_bounds_the_walk() {
         let row = |path: &str, parent: Option<&str>, summary: &str, emb: Option<&str>| json!({"path": path, "parent_path": parent, "summary": summary, "emb": emb});
-        let tuning = |beam_width, max_depth| Tuning {
-            beam_width,
-            max_depth,
-            branch_ratio: 0.0,
-            ..Tuning::default()
-        };
         let rows = [
             row("b", Some("."), "gpu", None),
             row("a", Some("."), "gpu snapshots", Some("[0.5,0.25]")),
             row("a/x", Some("a"), "gpu", None),
             row(".", None, "top", None),
         ];
-        let visited = |tuning| {
-            let rag = ManifestRag::from_rows(&rows, tuning).unwrap();
-            let visited = rag.select("gpu snapshots", None).1;
-            visited.join(" ")
+        let from_rows = |rows: &[Value]| ManifestRag::from_rows(rows, Tuning::default());
+        let stored = from_rows(&rows).unwrap();
+        assert_eq!(stored.node("a").unwrap().emb, Some(vec![0.5, 0.25]));
+        let looped = tree(vec![
+            ("a", json!({"children": ["../b"]})),
+            ("b", json!({"children": ["../a"]})),
+        ]);
+        let tuned = |rag: &ManifestRag, beam_width, max_depth| {
+            let mut rag = rag.clone();
+            rag.tuning = Tuning {
+                beam_width,
+                max_depth,
+                branch_ratio: 0.0,
+                ..Tuning::default()
+            };
+            rag
         };
-        assert_eq!(visited(tuning(3, 6)), ". a a/x b");
-        assert_eq!(visited(tuning(1, 6)), ". a a/x");
-        assert_eq!(visited(tuning(3, 1)), ".");
-        let rag = ManifestRag::from_rows(&rows, Tuning::default()).unwrap();
-        assert_eq!(rag.node("a").unwrap().emb, Some(vec![0.5, 0.25]));
-
-        // Several roots get a common one; a cycle has none, and one below a root ends the walk.
-        let rag = ManifestRag::from_rows(&rows[..3], Tuning::default()).unwrap();
-        assert_eq!(
-            (rag.nodes[0].path.as_str(), rag.nodes[0].children.join(" ")),
-            ("", "a b".into())
-        );
+        let stored_nodes = ".[a b] a[a/x] a/x[] b[]";
+        let stored_parents = ".<- a<. b<. a/x<a";
+        #[rustfmt::skip]
+        let cases = [
+            ("disk", disk, ".[zeta alpha gone] alpha/deep[] alpha[alpha/deep zeta] zeta[]", ".<- zeta<. alpha<. alpha/deep<alpha", ". zeta alpha alpha/deep"),
+            ("no root manifest", rootless, ".[one] one[]", ".<- one<.", ". one"),
+            ("no directory", absent, ".[]", ".<-", "."),
+            ("rows", tuned(&stored, 3, 6), stored_nodes, stored_parents, ". a a/x b"),
+            ("beam", tuned(&stored, 1, 6), stored_nodes, stored_parents, ". a a/x"),
+            ("depth", tuned(&stored, 3, 1), stored_nodes, stored_parents, "."),
+            ("several roots", from_rows(&rows[..3]).unwrap(), "[a b] a[a/x] a/x[] b[]", "<- a< b< a/x<a", " a a/x b"),
+            ("cycle", tuned(&looped, 3, 50), "a[b] b[a]", "a<- b<a", "a b"),
+        ];
+        for (label, rag, nodes, parents, visited) in cases {
+            let made = rag.nodes.iter();
+            let made: Vec<_> = made
+                .map(|n| format!("{}[{}]", n.path, n.children.join(" ")))
+                .collect();
+            assert_eq!(made.join(" "), nodes, "{label}");
+            let made = rag.reachable().into_iter();
+            let made: Vec<_> = made
+                .map(|(n, parent)| format!("{}<{}", n.path, parent.unwrap_or("-")))
+                .collect();
+            assert_eq!(made.join(" "), parents, "{label}");
+            assert_eq!(
+                rag.select("gpu snapshots", None).1.join(" "),
+                visited,
+                "{label}"
+            );
+        }
         let cycle = [row("a", Some("b"), "", None), row("b", Some("a"), "", None)];
-        assert!(ManifestRag::from_rows(&cycle, Tuning::default()).is_none());
-        assert!(ManifestRag::from_rows(&[], Tuning::default()).is_none());
-        let looped = |path: &str, child: &str| ManifestNode {
-            path: path.into(),
-            children: vec![child.into()],
-            ..ManifestNode::default()
-        };
-        let rag = ManifestRag::new(vec![looped("a", "b"), looped("b", "a")], tuning(3, 50));
-        assert_eq!(rag.select("x", None).1, ["a", "b"]);
-    }
+        assert!(from_rows(&cycle).is_none());
+        assert!(from_rows(&[]).is_none());
 
-    #[test]
-    fn numbers_and_tokens_read_as_in_python() {
         assert_eq!(
             vector_literal(&[1.0, 0.1, 1e-7, -2.5e20, 1e16]),
             "[1.0,0.1,1e-07,-2.5e+20,1e+16]"
@@ -970,21 +980,250 @@ mod tests {
             ["", "abcd", "abcde", "éééé"].map(estimate_tokens),
             [0, 1, 2, 1]
         );
-        assert_eq!(
-            as_vector(&json!(["1.5", true, 2])),
-            Some(vec![1.5, 1.0, 2.0])
-        );
-        for bad in [
-            json!([]),
-            json!("[]"),
-            json!("x"),
-            json!([null]),
-            json!({}),
-            json!("\"[1]\""),
+        for (value, vector) in [
+            (json!(["1.5", true, 2]), Some(vec![1.5, 1.0, 2.0])),
+            (json!([]), None),
+            (json!("[]"), None),
+            (json!("x"), None),
+            (json!([null]), None),
+            (json!({}), None),
+            (json!("\"[1]\""), None),
         ] {
-            assert_eq!(as_vector(&bad), None, "{bad}");
+            assert_eq!(as_vector(&value), vector, "{value}");
         }
         assert_eq!(cosine(&[1.0], &[1.0, 2.0]), None);
         assert_eq!(cosine(&[0.0], &[1.0]), None);
+    }
+
+    /// Every expected text is what the Python printed for the same tree.
+    #[tokio::test]
+    async fn searches_answer_as_the_python_did() {
+        let usual = Tuning::default;
+        let top = |top_k| Tuning { top_k, ..usual() };
+        let (_dir, disk) = on_disk(&DISK);
+        let strict = Tuning {
+            min_score: 0.9,
+            ..usual()
+        };
+        let mut learned = disk.clone();
+        learned.leaf_vecs = Arc::default();
+        let twin = learned.clone();
+        let vector = vec![1.0, 0.2];
+        learned
+            .learned()
+            .insert(("alpha/deep".into(), "7".into()), vector);
+
+        let mut twenty = areas(20);
+        twenty[2].1["leaf_docs"][7]["summary"] =
+            json!("wireguard tunnels handshake failure checklist");
+        let twenty = tree(twenty);
+        // All documents share one direction, so only the summaries of the nodes tell them apart.
+        let mut collapsed = areas(4);
+        for (at, (_, node)) in collapsed[1..].iter_mut().enumerate() {
+            node["emb"] = (0..6).map(|i| f64::from(i == at)).collect();
+            for leaf in node["leaf_docs"].as_array_mut().unwrap() {
+                leaf["emb"] = json!([1, 1, 1, 1, 1, 1]);
+            }
+        }
+        let collapsed = tree(collapsed);
+        let mut narrow = areas(1);
+        narrow[1].1["summary"] = json!("gpu snapshots");
+        let narrow = tree(narrow);
+        #[rustfmt::skip]
+        let looped = tree(vec![
+            ("a", json!({"summary": "alpha", "children": ["../b"]})),
+            ("b", json!({"summary": "alpha", "children": ["../a"], "leaf_docs": [{"id": "d", "summary": "alpha doc"}]})),
+        ]);
+        #[rustfmt::skip]
+        let single = tree(vec![
+            ("root", json!({"summary": "Root dir", "leaf_docs": [{"id": "doc1", "summary": "Target content"}]})),
+        ]);
+        #[rustfmt::skip]
+        let small = tree(vec![
+            (".", json!({"summary": "MiOS agent runtime modules", "children": ["pipe", "ai"]})),
+            ("pipe", json!({"summary": "OpenAI-compatible agent gateway, orchestration, routing", "leaf_docs": [
+                {"id": "server", "summary": "HTTP gateway server for agent requests"},
+                {"id": "council", "summary": "DCI deliberation and council"}]})),
+            ("ai", json!({"summary": "AI inference adapters, CUDA and ROCm backends", "leaf_docs": [
+                {"id": "cuda", "summary": "CUDA graph capture replay"},
+                {"id": "rocm", "summary": "ROCm paged attention"}]})),
+        ]);
+        let (dir, rootless) = on_disk(&ROOTLESS);
+        let absent = load_manifest_tree(&dir.path().join("absent"));
+        let near = Some(&[1.0, 0.2][..]);
+        let identity = Some(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0][..]);
+        let handshake = "wireguard tunnels handshake failure";
+        let every = "storage-0=0.0 storage-1=0.0 network-0=0.0 network-1=0.0 inference-0=0.0 inference-1=0.0 identity-0=0.0 identity-1=0.0 desktop-0=0.0 desktop-1=0.0 build-0=0.0 build-1=0.0";
+        let hidden = "storage-0=0.408248 storage-1=0.408248 storage-2=0.408248 storage-3=0.408248";
+        #[rustfmt::skip]
+        let cases = [
+            // Eight statistics: a flat search, ten: a walk.
+            ("words", &disk, usual(), "kernel scheduler", None, "sched=1.0 7=0.5", "4 3 13 3 3 0 22 2 2 -0.6923"),
+            ("flat vector", &disk, usual(), "kernel scheduler", near, "sched=0.745241 7=0.5 cups=0.196116", "4 3 13 4 3 13 3 0.0"),
+            ("no match opens every branch", &disk, usual(), "zzz", None, "cups=0.0 sched=0.0 7=0.0", "4 3 13 4 0 2 26 3 3 -1.0"),
+            ("lowest score", &disk, strict, "kernel", near, "7=1.0", "4 3 13 3 3 0 22 2 1 -0.6923"),
+            ("a clone's learned vector", &twin, usual(), "kernel scheduler", near, "7=1.0 sched=0.745241", "4 3 13 3 3 0 22 2 2 -0.6923"),
+            ("no root manifest", &rootless, usual(), "needle", None, "x=1.0", "2 1 2 2 0 1 3 1 1 -0.5"),
+            ("no directory", &absent, usual(), "q", None, "", "1 0 0 1 0 0 0 0 0 0.0"),
+            ("20 per area", &twenty, usual(), handshake, None, "network-7=1.0", "7 120 1083 2 5 0 254 20 1 0.7655"),
+            ("20 per area, flat", &twenty, usual(), handshake, None, "network-7=1.0", "7 120 1083 7 120 1083 1 0.0"),
+            ("collapsed", &collapsed, top(4), "who may sign in", identity, "identity-0=0.408248 identity-1=0.408248 identity-2=0.408248 identity-3=0.408248", "7 24 212 2 5 0 107 4 4 0.4953"),
+            ("collapsed, flat", &collapsed, top(4), "who may sign in", identity, hidden, "7 24 212 7 24 212 4 0.0"),
+            ("unknown word", &tree(areas(2)), top(50), "zzz_no_such_term", None, every, "7 12 106 7 0 1 177 12 12 -0.6698"),
+            ("beam of one", &narrow, Tuning { beam_width: 1, branch_ratio: 0.0, ..usual() }, "gpu scheduling snapshots", None, "storage-0=0.0", "7 6 53 2 5 0 71 1 1 -0.3396"),
+            ("depth of one", &tree(areas(1)), Tuning { max_depth: 1, ..usual() }, "gpu", None, "", "7 6 53 1 5 0 71 0 0 -0.3396"),
+            ("cycle", &looped, Tuning { max_depth: 50, ..usual() }, "alpha", None, "d=1.0", "2 1 3 2 0 0 7 1 1 -1.3333"),
+            ("root only", &single, usual(), "Target", None, "doc1=1.0", "1 1 4 1 0 0 4 1 1 0.0"),
+            ("deliberation", &small, usual(), "DCI deliberation council", None, "council=1.0", "3 4 29 3 0 1 55 4 1 -0.8966"),
+            ("nothing relevant", &small, usual(), "xyz_unknown_topic_zzz", None, "server=0.0 council=0.0 cuda=0.0 rocm=0.0", "3 4 29 3 0 1 55 4 4 -0.8966"),
+            ("two at most", &small, top(2), "gateway inference CUDA", None, "cuda=0.333333 server=0.333333", "3 4 29 3 0 0 55 4 2 -0.8966"),
+        ];
+        for (label, rag, tuning, query, qvec, docs, stats) in cases {
+            let mut rag = rag.clone();
+            rag.tuning = tuning;
+            let got = if stats.split(' ').count() == 8 {
+                rag.flat_retrieve(query, qvec)
+            } else {
+                let (candidates, _, stats) = rag.select(query, qvec);
+                finish(stats, rag.rank(query, &candidates, qvec))
+            };
+            check(label, got, docs, stats, "");
+        }
+
+        // Only the documents the walk reaches are embedded, each once. The database is away.
+        let (url, sent) = embedder().await;
+        let app = App::for_test(
+            "",
+            &[
+                ("MIOS_VERB_EMBED_URL", &url),
+                ("MIOS_PGVECTOR_HOST", "127.0.0.1"),
+                ("MIOS_PORTS_PGVECTOR", "1"),
+            ],
+        );
+        let five = tree(areas(5));
+        let query = "topic desktop compositor windows";
+        let walked = "7 30 265 2 5 0 116 5 5 0.5623";
+        let all = "desktop-0=1.0 desktop-1=1.0 desktop-2=1.0 desktop-3=1.0 desktop-4=1.0";
+        let none = "storage-0=0.0 storage-1=0.0 storage-2=0.0 storage-3=0.0 storage-4=0.0";
+        let note = |i| format!("search_document: reference note {i} for topic desktop");
+        let asked = format!("search_query: {query}");
+        #[rustfmt::skip]
+        let cases = [
+            ("two embeds", query, false, 2, "desktop-0=1.0 desktop-1=1.0 desktop-2=0.5 desktop-3=0.5 desktop-4=0.5", walked, r#""leaf_embeds": 2, "vector": true, "#, vec![asked.clone(), note(0), note(1)]),
+            ("the other three", query, false, 64, all, walked, r#""leaf_embeds": 3, "vector": true, "#, vec![asked.clone(), note(2), note(3), note(4)]),
+            ("all known", query, false, 64, all, walked, r#""leaf_embeds": 0, "vector": true, "#, vec![asked]),
+            ("flat without a vector", "compositor", true, 64, none, "7 30 265 7 30 265 5 0.0", "", vec!["search_query: compositor".into()]),
+        ];
+        for (label, query, flat, most, docs, stats, more, texts) in cases {
+            let got = aretrieve(&app, &five, query, flat, most).await;
+            check(label, got, docs, stats, more);
+            assert_eq!(std::mem::take(&mut *sent.lock().unwrap()), texts, "{label}");
+        }
+        assert_eq!(pg_retrieve(&app, "q", usual()).await, None);
+        assert_eq!(sync_to_pg(&app, &five, 2000, None).await, None);
+        assert_eq!(*sent.lock().unwrap(), [""; 0]);
+    }
+
+    /// An embedding lane counting each area's name in a text, no vector when it names none; and the texts it got.
+    async fn embedder() -> (String, Arc<Mutex<Vec<String>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let reply = move |axum::Json(body): axum::Json<Value>| async move {
+            let text = body["input"].as_str().unwrap().to_owned();
+            let words: Vec<_> = text.split([' ', '-']).collect();
+            let mut vec = AREAS
+                .map(|(area, _)| words.iter().filter(|w| **w == area).count())
+                .to_vec();
+            if vec.iter().all(|n| *n == 0) {
+                vec.clear();
+            } else {
+                // As long as the vectors the tables hold.
+                vec.resize(768, 0);
+            }
+            seen.lock().unwrap().push(text);
+            axum::Json(json!({"data": [{"embedding": vec}]}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
+        let router = axum::Router::new().route("/v1/embeddings", axum::routing::post(reply));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (url, sent)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_tree_is_kept_and_searched_in_postgres() {
+        let database = Database::with_schema("manifest").await;
+        let (url, _) = embedder().await;
+        let app = database.app("", &[("MIOS_VERB_EMBED_URL", &url)]);
+        let top = |top_k| Tuning {
+            top_k,
+            ..Tuning::default()
+        };
+        assert_eq!(pg_retrieve(&app, "q", top(5)).await, None);
+
+        let mut four = areas(4);
+        for (area, node) in &mut four[1..] {
+            node["summary"] = format!("{} {area}", node["summary"].as_str().unwrap()).into();
+        }
+        let mut fewer = four.clone();
+        fewer.pop();
+        fewer[0].1["children"].as_array_mut().unwrap().pop();
+        fewer[1].1["leaf_docs"].as_array_mut().unwrap().pop();
+        let stored = "SELECT (SELECT count(*) FROM manifest_node) AS nodes, (SELECT count(*) FROM manifest_leaf) AS leaves,
+            (SELECT parent_path FROM manifest_node WHERE path = 'build') AS parent,
+            (SELECT emb_version FROM manifest_leaf WHERE doc_id = 'build-0' AND emb IS NOT NULL) AS version";
+        let kept = |nodes, leaves, parent: Value, version: Value| json!([{"nodes": nodes, "leaves": leaves, "parent": parent, "version": version}]);
+        let build = kept(7, 24, json!("."), json!("v1"));
+        let gone = kept(6, 19, Value::Null, Value::Null);
+        // The numbers are nodes, documents, embedded, not embedded; a row's stored vector stays with its text.
+        #[rustfmt::skip]
+        let steps = [
+            ("first", four.clone(), 2000, Some("v1"), [7, 24, 30, 1], build.clone()),
+            ("again", four, 2000, None, [7, 24, 0, 1], build),
+            ("shrunk", fewer, 0, None, [6, 19, 0, 1], gone),
+            ("two embeds", areas(1), 2, None, [7, 6, 0, 13], kept(7, 6, json!("."), Value::Null)),
+            ("nine embeds", areas(1), 9, None, [7, 6, 2, 11], kept(7, 6, json!("."), Value::Null)),
+        ];
+        for (label, manifests, most, version, [nodes, leaves, embedded, pending], kept) in steps {
+            if label == "two embeds" {
+                let clear = "DELETE FROM manifest_node";
+                database.client.batch_execute(clear).await.unwrap();
+            }
+            assert_eq!(
+                sync_to_pg(&app, &tree(manifests), most, version).await,
+                Some(
+                    json!({"nodes": nodes, "leaves": leaves, "embedded": embedded, "pending_embeds": pending})
+                ),
+                "{label}"
+            );
+            assert_eq!(Value::from(database.rows(stored).await), kept, "{label}");
+            if label != "again" {
+                continue;
+            }
+            // The four documents of the area are equally near; any three may come.
+            let (docs, stats) = pg_retrieve(&app, "storage quotas", top(3)).await.unwrap();
+            for found in &docs {
+                let id = found["id"].as_str().unwrap();
+                assert!(id.starts_with("storage-"), "{id}");
+                assert_eq!(py::dumps(found), doc(id, "1.0"));
+            }
+            assert_eq!(
+                py::dumps(&stats),
+                stats_text(
+                    "7 24 212 2 5 0 118 4 3 0.4434",
+                    r#""vector": true, "source": "postgres", "#
+                )
+            );
+            check(
+                "by words",
+                pg_retrieve(&app, "firewall routing note 2", top(5))
+                    .await
+                    .unwrap(),
+                "network-2=0.5 network-0=0.25 network-1=0.25 network-3=0.25",
+                "7 24 212 2 5 0 118 4 4 0.4434",
+                r#""vector": false, "source": "postgres", "#,
+            );
+        }
     }
 }
