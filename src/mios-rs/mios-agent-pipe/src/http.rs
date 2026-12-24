@@ -136,6 +136,10 @@ impl Request {
         if !requestable(&self.url) {
             return Err(Error::Other("Invalid URL".into()));
         }
+        // Say that there is no body: some servers refuse a POST without a length.
+        if self.body.is_empty() && matches!(self.method.as_str(), "POST" | "PUT" | "PATCH") {
+            self.headers.push(("Content-Length".into(), "0".into()));
+        }
         for _ in 0..=20 {
             let scheme = self.url.get(..8).unwrap_or_default();
             let response = if scheme.eq_ignore_ascii_case("https://") {
@@ -232,12 +236,16 @@ impl Response {
             (self.body, Vec::<u8>::new(), false),
             |(mut body, mut held, mut done)| async move {
                 loop {
-                    if let Some(at) = held.iter().position(|b| *b == b'\n') {
-                        let rest = held.split_off(at + 1);
-                        held.pop();
-                        if held.last() == Some(&b'\r') {
-                            held.pop();
-                        }
+                    // A line ends with \n, \r\n or \r. After a \r at the very end, the \n may still be on its way.
+                    let end = held.iter().position(|b| matches!(b, b'\n' | b'\r'));
+                    if let Some(at) = end.filter(|at| done || held[*at..] != *b"\r") {
+                        let ending = if held[at..].starts_with(b"\r\n") {
+                            2
+                        } else {
+                            1
+                        };
+                        let rest = held.split_off(at + ending);
+                        held.truncate(at);
                         let line = String::from_utf8_lossy(&held).into_owned();
                         return Some((Ok(line), (body, rest, done)));
                     }
@@ -655,6 +663,34 @@ mod tests {
         assert!(get(spelled).send().await.is_ok());
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn a_line_ends_with_either_break_or_both() {
+        let lines = |pieces: &[&str]| {
+            let pieces: Vec<_> = pieces.iter().map(|p| Ok(p.as_bytes().to_vec())).collect();
+            let mut reply = Response::from_parts(200, Vec::new(), Vec::new());
+            reply.body = Box::pin(futures_util::stream::iter(pieces));
+            reply.lines().map(Result::unwrap).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines(&["a\r\rb\r", "\nc\r", "d\n\r\ne"]).await,
+            ["a", "", "b", "c", "d", "", "e"]
+        );
+        assert_eq!(lines(&["a\r"]).await, ["a"]);
+    }
+
+    #[tokio::test]
+    async fn a_post_without_a_body_says_so() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let sent = tokio::spawn(Request::new("POST", url).timeout(0.5).send());
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut head = vec![0; 1024];
+        let n = peer.read(&mut head).await.unwrap();
+        let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+        assert_eq!(head.matches("content-length: 0\r\n").count(), 1, "{head}");
+        let _ = sent.await;
     }
 
     #[tokio::test]

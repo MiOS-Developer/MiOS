@@ -230,8 +230,6 @@ fn engine_root(ep: &str) -> &str {
 
 async fn post(url: &str) -> bool {
     let request = http::Request::new("POST", url)
-        // Not sent by itself for an empty body, and some servers refuse a POST without it.
-        .header("Content-Length", "0")
         .timeout(30.0)
         .redirects(true);
     // The request alone would allow the time once to connect and once more to answer.
@@ -351,6 +349,11 @@ pub(crate) mod tests {
                     head.push(stream.read_u8().await.unwrap());
                 }
                 let line = String::from_utf8(head).unwrap();
+                let length = line
+                    .to_ascii_lowercase()
+                    .matches("content-length: 0\r\n")
+                    .count();
+                assert!(length == 1 || line.starts_with("GET"), "{line}");
                 let words: Vec<_> = line.split(' ').take(2).collect();
                 seen.lock().unwrap().push(words.join(" "));
                 let answer = format!(
