@@ -70,7 +70,7 @@ fn results(answer: &Value) -> Vec<Value> {
         Some(objects(rows))
     }
     fn parsed(text: &Value) -> Option<Vec<Value>> {
-        let value: Value = serde_json::from_str(text.as_str()?).ok()?;
+        let value = py::loads(text.as_str()?).ok()?;
         match &value {
             Value::Array(rows) => Some(objects(rows)),
             _ => listed(&value),
@@ -110,7 +110,7 @@ fn frames(answer: Result<Value, String>) -> Vec<String> {
 fn webresearch(app: &Arc<App>, query: String) -> ctx::TextStream {
     let app = app.clone();
     ctx::stream(move |out| async move {
-        let query = query.trim();
+        let query = py::strip(&query);
         if query.is_empty() {
             out.send(failure("empty query")).await;
             out.send(sse("done", "")).await;
@@ -224,6 +224,10 @@ mod tests {
                 1,
             ),
             (json!({"output": "[{}, 1]"}), 1),
+            (
+                json!({"output": r#"[{"title": "\ud83d", "score": NaN}]"#}),
+                1,
+            ),
             (json!("garbage"), 0),
         ] {
             assert_eq!(results(&answer).len(), n, "{answer}");
@@ -252,7 +256,7 @@ mod tests {
             page.contains(r#"stream?q=a &quot;b&quot;" sse-swap="result""#),
             "{page}"
         );
-        let (kind, frames) = ask("/portal/app/webresearch/stream?q=+").await;
+        let (kind, frames) = ask("/portal/app/webresearch/stream?q=+%1F%1C").await;
         assert_eq!(kind, "text/event-stream; charset=utf-8");
         assert_eq!(
             frames,
