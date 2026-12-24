@@ -21,6 +21,8 @@ BeforeAll {
     function Get-Stage([string]$Stage) {
         $script:Ast['MiOS-Xbox.Provision.ps1'].Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$Stage -eq '$Stage'" -and $n.Clauses[0].Item2.Statements.Count -gt 1 }.GetNewClosure(), $true).Extent.Text
     }
+    # The Verify stage has no block of its own: it is the rest of the script.
+    function Get-Verify { ($script:Text['MiOS-Xbox.Provision.ps1'] -split '# Verify \(SYSTEM\)', 2)[1] }
     # Asserts that each text is in $In after the one before it.
     function Assert-Order([string]$In, [string[]]$Parts) {
         $at = 0
@@ -58,15 +60,14 @@ Describe 'MiOS-Xbox.Provision.ps1' {
     }
 
     It 'repairs AutoLogon and the user values before it records them' {
-        $verify = ($script:Text['MiOS-Xbox.Provision.ps1'] -split '# Verify \(SYSTEM\)', 2)[1]
+        $verify = Get-Verify
         Assert-Order $verify @("[string](Get-Prop `$w0 'DefaultUserName') -eq `$deskName", "Remove-ItemProperty -Path `$wlPath -Name 'AutoLogonCount'", '$autologon = [ordered]', 'user_defaults = $userDefaults')
         Assert-Order $verify @('Set-MiOSUserValue $uroot $it', 'user_defaults = $userDefaults')
         $verify.Contains('persisted_at = $persistedAt') | Should -Be $true
     }
 
     It 'records the listeners and cached answer files' {
-        $text = $script:Text['MiOS-Xbox.Provision.ps1']
-        Assert-Order $text @("`$names += 'sshd', 'TermService', 'WinRM'", "@('rdp', ", "@('winrm', ", "@('ssh', ", 'Get-NetTCPConnection -State Listen', "'Panther\unattend.xml'", 'listening = $listen; answer_file_cache = @($answerCache)')
+        Assert-Order (Get-Verify) @("`$names += 'sshd', 'TermService', 'WinRM'", "@('rdp', ", "@('winrm', ", "@('ssh', ", 'Get-NetTCPConnection -State Listen', "'Panther\unattend.xml'", 'listening = $listen; answer_file_cache = @($answerCache)')
     }
 
     It 'checks a queued installer before it runs it again' {
@@ -187,7 +188,7 @@ Describe 'New-MiOSXboxImage.ps1' {
     It 'sets the time zone of the spec before it loads a registry hive' {
         $text = $script:Text['New-MiOSXboxImage.ps1']
         $text -match '\$tz\s*=\s*\[string\]\(Need \$doc\.region\.timezone\b' | Should -Be $true
-        Assert-Order $text @('Mount-WindowsImage', '"/Image:$mount" "/Set-TimeZone:$tz"', 'reg.exe load')
+        Assert-Order $text @('Mount-WindowsImage', 'dism.exe /English "/Image:$mount" "/Set-TimeZone:$tz"', 'reg.exe load')
         $text.IndexOf('reg.exe load') | Should -Be $text.IndexOf('reg.exe load', $text.IndexOf('"/Set-TimeZone:$tz"'))
     }
 

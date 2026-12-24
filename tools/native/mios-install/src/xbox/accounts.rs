@@ -661,6 +661,11 @@ mod tests {
             ask().unwrap_err().to_string(),
             "windows.xbox.ssh.authorized_keys_key: no operator SSH public key (auth.existing_ssh_key is empty and windows.xbox.ssh.authorized_keys_files matches nothing): sshd would accept nobody"
         );
+        let mut private = merged.clone();
+        let begin = "-----BEGIN OPENSSH PRIVATE KEY-----";
+        set(&mut private, &["auth", "existing_ssh_key"], begin);
+        let refused = ssh_inputs(&private, &x, &resolved, home.path()).unwrap_err();
+        assert!(refused.to_string().ends_with("not an SSH public key"));
         let write = |name: &str, bytes: &[u8]| std::fs::write(ssh.join(name), bytes).unwrap();
         write(
             "b.pub",

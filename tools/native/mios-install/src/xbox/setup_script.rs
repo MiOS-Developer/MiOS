@@ -1284,6 +1284,7 @@ mod tests {
             ("winrm", true.into(), "winrm: not a table in xbox-spec.json"),
             ("users/admin/groups", "Administrators".into(), "windows.xbox.users.admin.groups: not a list in xbox-spec.json"),
             ("spec/services", "".into(), "windows.xbox.services: not a table in xbox-spec.json"),
+            ("ssh", Value::Null, "xbox-spec.json ssh: no operator public key (render it with render_spec.py)"),
             ("ssh/authorized_keys", Value::Null, "xbox-spec.json ssh: no operator public key (render it with render_spec.py)"),
         ] {
             let (mut doc, inputs, root) = fixture();

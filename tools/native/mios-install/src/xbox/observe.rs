@@ -1009,8 +1009,8 @@ mod tests {
         let silent = |line: &str, source: &str| {
             let mut obs = Observations::default();
             parse_script(line, source, &mut obs);
-            let mut ids = obs.findings.iter().map(|f| f.id.as_str());
-            ids.any(|id| id == "deny.false-ok-step")
+            let ids = obs.findings.iter().map(|f| f.id.as_str());
+            ids.filter(|id| *id == "deny.false-ok-step").count()
         };
         for (line, bad) in [
             ("Set-Service -Name sshd -StartupType Automatic -ErrorAction SilentlyContinue", true),
@@ -1028,11 +1028,18 @@ mod tests {
             ("try { Start-Service -Name 'MSDTC' } catch { Write-MiOSLog 'x' }", false),
             ("Set-Service -Name 'x' -StartupType Automatic -ErrorAction Stop", false),
         ] {
-            assert_eq!(silent(line, stage), bad, "{line}");
+            assert_eq!(silent(line, stage), usize::from(bad), "{line}");
         }
         let line = "Start-Service -Name sshd -EA 0";
-        assert!(!silent(line, "Program Files/MiOS/Set-MiOSWallpaper.ps1"));
-        assert!(silent(line, &format!("install.wim:/{stage}")));
+        for (source, count) in [
+            ("Program Files/MiOS/Set-MiOSWallpaper.ps1", 0),
+            (
+                "install.wim:/Windows/Setup/Scripts/mios-xbox-firstlogon.ps1",
+                1,
+            ),
+        ] {
+            assert_eq!(silent(line, source), count, "{source}");
+        }
     }
 
     #[test]
