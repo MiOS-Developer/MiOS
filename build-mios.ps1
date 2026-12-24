@@ -8469,6 +8469,10 @@ $miosRepo = $MiosRepoDir
     # only on a kernel without it. With firewalld active, podman0 joins the
     # trusted zone, as netavark does on stock Fedora, so firewalld's forward
     # chain does not reject container traffic.
+    # Existing WSL2 installations may retain firewall_driver = "none". The
+    # Portal producer validates configured repositories inside its isolated
+    # network; repair approved bridge egress before retrying, not by sharing
+    # host networking or changing repository verification.
     $confDropIn = "/etc/containers/containers.conf.d/mios-wsl2.conf"
     $netavarkScript = @"
 set -u

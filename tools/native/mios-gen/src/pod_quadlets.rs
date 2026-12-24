@@ -1925,6 +1925,34 @@ mod tests {
     }
 
     #[test]
+    fn k3s_boot_waits_for_cluster_config_not_webtools_images() {
+        let doc: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
+        let exports = mios_resolver::emit::build_exports_map(&doc, 0);
+        let render = |name| {
+            render_nested_quadlet(
+                name,
+                &doc["containers"][name],
+                "container",
+                &load_privileged_root(&doc),
+                &load_grandfathered_credentials(&doc),
+                &load_secret_keys(&doc),
+                &load_placeholders(&doc),
+                &exports,
+                &load_sidecars(&doc),
+            )
+            .unwrap()
+        };
+        let k3s = render("mios-k3s");
+        assert!(!k3s.contains("mios-webtools-firstboot.service"));
+        assert!(k3s.contains("After=network-online.target mios-k3s-cluster-config.service\n"));
+        assert!(k3s.contains("Wants=network-online.target mios-k3s-cluster-config.service\n"));
+        assert!(k3s.contains("ExecStartPre=/usr/libexec/mios/mios-k3s-cluster-config\n"));
+        assert!(render("mios-webtools-crawl4ai").contains("After=mios-webtools-firstboot.service\n"));
+    }
+
+    #[test]
     fn ports_reach_exec_environment_health_and_publish_from_layered_ssot() {
         let source = include_str!("../../../../usr/share/mios/mios.toml");
         let mut doc: toml::Value = source.parse().unwrap();

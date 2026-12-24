@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any, AsyncGenerator, Optional
 
 import httpx
@@ -406,7 +407,12 @@ async def hitl_pending() -> JSONResponse:
                    "pending_action WHERE status = 'pending' ORDER BY ts DESC LIMIT 100")
         for st in (resp or []):
             if isinstance(st, dict) and isinstance(st.get("result"), list):
-                rows = st["result"]
+                # PostgreSQL supplies a native datetime; JSONResponse cannot
+                # serialize it. Convert only the display timestamp, leaving
+                # the exact action id, args and hash unmodified.
+                rows = [{**row, "ts": row["ts"].isoformat()}
+                        if isinstance(row, dict) and isinstance(row.get("ts"), datetime)
+                        else row for row in st["result"]]
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"object": "mios.hitl.pending", "error": str(e),
                              "pending": []})

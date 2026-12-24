@@ -106,7 +106,7 @@ terminal, and `terminal_only` records why:
 
 - `copilot` has no extension on Open VSX. The marketplace that carries it licenses
   it to the vendor's own editors only, so code-server cannot use it.
-- `agy`, `zcode`, `aider` and `jules` have no extension on Open VSX.
+- `agy`, `zcode` and `aider` have no extension on Open VSX.
 - `gh-agent-task` is a command of the system `gh` CLI.
 - `claude-cloud` and `codex-cloud` are served by the extension and CLI of their base
   row.
@@ -143,7 +143,6 @@ which the IDE service mounts as its user volume:
 | `copilot` | `~/.copilot/` |
 | `opencode` | `~/.config/opencode/`, `~/.local/share/opencode/` |
 | `zcode` | `~/.zcode/` |
-| `jules` | `~/.config/jules/` |
 | `gh-agent-task` | `~/.config/gh/` |
 
 ## Install steps
@@ -151,6 +150,6 @@ which the IDE service mounts as its user volume:
 1. Build the image. tmpfiles creates `/var/lib/mios/agent-cli` on the host at boot.
 2. Wire the hook into the IDE entrypoint, and add the `Volume=` line to the IDE service.
 3. Start the IDE. The first start fills the prefix in the background, and the image payload serves until it finishes.
-4. **Operator:** in the IDE terminal, sign in once per host to each vendor row you use. Run its own login command (for example `claude`, `codex login`, `gemini`, `copilot`, `gh auth login`, `jules login`, `opencode auth login`). The credentials land in the paths above and persist with the IDE home.
+4. **Operator:** in the IDE terminal, sign in once per host to each vendor row you use. Run its own login command (for example `claude`, `codex login`, `gemini`, `copilot`, `gh auth login`, `opencode auth login`). The credentials land in the paths above and persist with the IDE home.
 5. **Operator:** sign in to each editor extension that asks, in the extension's own view.
 6. Later, run `mios agents --update` and approve it to take the newest releases.

@@ -277,6 +277,33 @@ class TestCodeServerBake(unittest.TestCase):
         r = self.bake("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_remote_fonts_use_same_origin_static_assets_and_verify_bytes(self):
+        tool = _load_tool()
+        from unittest.mock import patch
+        faces = []
+        for weight in (400, 700):
+            path = os.path.join(self.tmp, f"face-{weight}.otf")
+            Path(path).write_bytes(b"OTTO" + bytes(str(weight), "ascii"))
+            faces.append((path, weight))
+        with patch.object(tool, "WEB_FONT_FACES", faces):
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            html = _read(self.html)
+            self.assertNotIn("data:font", html)
+            self.assertEqual(html.count("as=\"font\""), 2)
+            for source, weight in faces:
+                data = Path(source).read_bytes()
+                name = f"mios-geist-mono-nerd-{weight}-{hashlib.sha256(data).hexdigest()}.otf"
+                self.assertIn(tool.WEB_FONT_URL + name, html)
+                self.assertEqual(Path(self.tmp, name).read_bytes(), data)
+                self.assertIn(f"font-weight:{weight}", html)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            os.unlink(os.path.join(self.tmp, name))
+            self.assertTrue(any("static font missing" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            Path(self.tmp, name).write_bytes(b"tampered")
+            self.assertTrue(any("static font missing or differs" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+
     def test_value_is_the_flag_not_a_literal(self):
         self.assertEqual(self.bake(sb="3", pm="2").returncode, 0)
         js = _read(self.js)

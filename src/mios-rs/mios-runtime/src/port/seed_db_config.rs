@@ -25,8 +25,8 @@ const SECTIONS: &str = "\
     cli_contract cockpit code_mode colors compliance computer_use consensus containers converge \
     cost council daemon dashboard database dci debt deploy deployment desktop determinism \
     devcontainer dispatch docs dotfiles drift drift_monitor edge editions enhanced_session env \
-    env_alias_guard eval field finetune firewall flatpak frontier fs_watcher gateway generation \
-    generator git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware \
+    env_alias_guard eval field finetune firewall flatpak frontier fs_watcher gaming gateway \
+    generation generator git_pre_commit gitconfig gossip gpu graphics greenboot guacamole hardware \
     headscale hermes hitl host hostshim hwcaps ide identity image images install install_phases \
     k3s kargs keybindings keymap knowledge lanes langx laws layers legibility llamacpp locale \
     logging lsfs management_mesh materialize mcp memory messages meta metal migration mios \
