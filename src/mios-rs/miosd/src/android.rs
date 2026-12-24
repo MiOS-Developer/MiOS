@@ -116,6 +116,7 @@ pub struct Config {
     pub hosts: Vec<String>,
     pub vm_app: String,
     pub timeout: Duration,
+    pub operation_timeout: Duration,
     pub install_timeout: Duration,
     pub log_max_lines: usize,
     pub output_max_chars: usize,
@@ -154,6 +155,7 @@ impl Config {
                 .ok_or_else(|| bad("vm_app"))?
                 .into(),
             timeout: Duration::from_secs(positive("timeout_s")?.into()),
+            operation_timeout: Duration::from_secs(positive("operation_timeout_s")?.into()),
             install_timeout: Duration::from_secs(positive("install_timeout_s")?.into()),
             log_max_lines: positive("log_max_lines")? as usize,
             output_max_chars: positive("output_max_chars")? as usize,
@@ -174,6 +176,13 @@ pub struct Endpoint {
     pub name: String,
     pub service: String,
     pub endpoint: String,
+}
+
+impl Endpoint {
+    /// Whether `serial` is this service's announced name, under which adb lists a phone it connected to by itself.
+    fn is_name(&self, serial: &str) -> bool {
+        serial.trim_end_matches('.') == format!("{}.{}", self.name, self.service)
+    }
 }
 
 /// `adb devices -l`: "SERIAL<pad>STATE key:value ...". A state may hold spaces ("no permissions (...)").
@@ -487,6 +496,8 @@ impl Output {
 pub struct Adb<'a> {
     config: &'a Config,
     wanted: Option<String>,
+    /// When the whole operation has to be over: its callers wait for no more than a minute.
+    deadline: Instant,
 }
 
 impl<'a> Adb<'a> {
@@ -498,12 +509,28 @@ impl<'a> Adb<'a> {
         Adb {
             config,
             wanted: wanted.map(str::to_owned),
+            deadline: Instant::now() + config.operation_timeout,
         }
     }
 
+    fn call(&self, args: &[&str]) -> Outcome<Output> {
+        let end = Instant::now() + self.config.timeout;
+        self.call_until(args, end.min(self.deadline))
+    }
+
     /// One adb call. Arguments go to it as given, never through a host shell.
-    fn call(&self, args: &[&str], timeout: Duration) -> Outcome<Output> {
-        let deadline = Instant::now() + timeout;
+    fn call_until(&self, args: &[&str], deadline: Instant) -> Outcome<Output> {
+        let began = Instant::now();
+        let op = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"");
+        if began >= deadline {
+            return fail(
+                EXIT_TIMEOUT,
+                format!(
+                    "no time was left for adb {op}: the whole operation may take {} s; {WAKE}",
+                    self.config.operation_timeout.as_secs()
+                ),
+            );
+        }
         let binary = &self.config.binary;
         let mut child = Command::new(binary)
             .args(args)
@@ -551,9 +578,8 @@ impl<'a> Adb<'a> {
                 fail(
                     EXIT_TIMEOUT,
                     format!(
-                        "adb {} gave no answer in {} s; {WAKE}",
-                        args.first().unwrap_or(&""),
-                        timeout.as_secs()
+                        "adb {op} gave no answer in {:.0} s; {WAKE}",
+                        began.elapsed().as_secs_f32()
                     ),
                 )
             },
@@ -562,7 +588,7 @@ impl<'a> Adb<'a> {
     }
 
     fn list(&self) -> Outcome<Vec<Device>> {
-        let out = self.call(&["devices", "-l"], self.config.timeout)?;
+        let out = self.call(&["devices", "-l"])?;
         if out.code != 0 {
             return fail(EXIT_FAILED, format!("adb devices: {}", out.complaint()));
         }
@@ -571,7 +597,7 @@ impl<'a> Adb<'a> {
 
     /// Discovery is a convenience: an adb built without it, or a network that hides it, means none.
     fn discover(&self) -> Vec<Endpoint> {
-        match self.call(&["mdns", "services"], self.config.timeout) {
+        match self.call(&["mdns", "services"]) {
             Ok(out) if out.code == 0 => parse_mdns(&out.text()),
             Ok(out) => {
                 eprintln!("[miosd] android: no discovery: {}", out.complaint());
@@ -584,8 +610,8 @@ impl<'a> Adb<'a> {
         }
     }
 
-    /// The serial adb knows the phone by. `wanted` may be that serial, the phone's address without a
-    /// port, or its hardware serial: a wireless port changes, so a setting can name the phone without it.
+    /// The serial adb knows the phone by. `wanted` may be that serial, the phone's address with or without
+    /// its port, or its hardware serial: a wireless port changes, so a setting can name the phone without it.
     fn select(&self) -> Outcome<String> {
         let devices = self.list()?;
         let Some(wanted) = &self.wanted else {
@@ -602,6 +628,10 @@ impl<'a> Adb<'a> {
                 || found
                     .iter()
                     .any(|e| e.name.starts_with(&prefix) && e.endpoint == d.serial)
+                || found.iter().any(|e| {
+                    e.is_name(&d.serial)
+                        && (host_of(&e.endpoint) == wanted || e.endpoint == *wanted)
+                })
         };
         let mut same: Vec<&Device> = devices.iter().filter(theirs).collect();
         same.sort_by_key(|d| d.state != "device");
@@ -624,7 +654,7 @@ impl<'a> Adb<'a> {
             let found = self.discover();
             let named = |d: &Device| {
                 found.iter().any(|e| {
-                    d.serial == format!("{}.{}", e.name, e.service)
+                    e.is_name(&d.serial)
                         && devices
                             .iter()
                             .any(|o| o.state == "device" && o.serial == e.endpoint)
@@ -657,9 +687,15 @@ impl<'a> Adb<'a> {
         }
     }
 
+    /// A call to one phone. Losing the phone since it was listed gives the same codes as finding it lost.
+    fn phone(&self, serial: &str, args: &[&str]) -> Outcome<Output> {
+        let out = self.call(&[&["-s", serial], args].concat())?;
+        lost(serial, &out).map_or(Ok(out), Err)
+    }
+
     /// A command line for the phone's shell; the caller has quoted it. Fails when it fails.
     fn remote(&self, serial: &str, command: &str) -> Outcome<Output> {
-        let out = self.call(&["-s", serial, "shell", command], self.config.timeout)?;
+        let out = self.phone(serial, &["shell", command])?;
         if out.code != 0 {
             return fail(
                 EXIT_FAILED,
@@ -708,8 +744,22 @@ impl<'a> Adb<'a> {
             );
         }
         let mut failures = Vec::new();
-        for target in &targets {
-            match self.connect_one(target) {
+        // All at once: one silent address must not use up the time of the phone that answers.
+        let results: Vec<Outcome<Device>> = std::thread::scope(|scope| {
+            let running: Vec<_> = targets
+                .iter()
+                .map(|t| scope.spawn(|| self.connect_one(t)))
+                .collect();
+            running
+                .into_iter()
+                .map(|r| {
+                    r.join()
+                        .unwrap_or_else(|_| fail(EXIT_FAILED, "connecting stopped unexpectedly"))
+                })
+                .collect()
+        });
+        for result in results {
+            match result {
                 Ok(device) if connected.contains(&device) => {}
                 Ok(device) => connected.push(device),
                 Err(e) if e.code == EXIT_NO_ADB => return Err(e),
@@ -757,7 +807,7 @@ impl<'a> Adb<'a> {
     }
 
     fn connect_one(&self, target: &str) -> Outcome<Device> {
-        let out = self.call(&["connect", target], self.config.timeout)?;
+        let out = self.call(&["connect", target])?;
         // adb connect ends with 0 also when it failed; only its words tell.
         let said = format!("{}\n{}", out.text(), String::from_utf8_lossy(&out.stderr));
         let serial = said.lines().find_map(|l| {
@@ -795,19 +845,20 @@ impl<'a> Adb<'a> {
         })?;
         replaceable(&path)?;
         let serial = self.select()?;
-        let png = self
-            .call(
-                &["-s", &serial, "exec-out", "screencap -p 2>/dev/null"],
-                self.config.timeout,
-            )?
-            .stdout;
+        let out = self.phone(&serial, &["exec-out", "screencap -p 2>/dev/null"])?;
+        let png = &out.stdout;
         if !png.starts_with(PNG_SIGNATURE) {
+            let said = if out.stderr.trim_ascii().is_empty() {
+                &png[..png.len().min(200)]
+            } else {
+                &out.stderr
+            };
             return fail(
                 EXIT_FAILED,
                 format!(
                     "the phone sent no PNG but {} bytes: {}",
                     png.len(),
-                    first_line(&String::from_utf8_lossy(&png[..png.len().min(200)]))
+                    first_line(&String::from_utf8_lossy(said))
                 ),
             );
         }
@@ -817,7 +868,7 @@ impl<'a> Adb<'a> {
                 "the screenshot is cut short; nothing was saved",
             );
         }
-        save(&path, &png).map_err(|e| Failure {
+        save(&path, png).map_err(|e| Failure {
             code: EXIT_FAILED,
             message: format!("{}: {e}", path.display()),
         })?;
@@ -930,10 +981,13 @@ impl<'a> Adb<'a> {
             return Err(unusable("the path is not valid UTF-8".into()));
         };
         let serial = self.select()?;
-        let out = self.call(
+        let out = self.call_until(
             &["-s", &serial, "install", "-r", file],
-            self.config.install_timeout,
+            Instant::now() + self.config.install_timeout,
         )?;
+        if let Some(e) = lost(&serial, &out) {
+            return Err(e);
+        }
         if out.code != 0 || !out.text().lines().any(|l| l.trim() == "Success") {
             return fail(EXIT_FAILED, format!("not installed: {}", out.complaint()));
         }
@@ -950,10 +1004,7 @@ impl<'a> Adb<'a> {
         let serial = self.select()?;
         let mut command = format!("logcat -d -v time -t {lines}");
         if let Some(p) = package {
-            let out = self.call(
-                &["-s", &serial, "shell", &format!("pidof -s {p}")],
-                self.config.timeout,
-            )?;
+            let out = self.phone(&serial, &["shell", &format!("pidof -s {p}")])?;
             let pid: u32 = match out.text().trim().parse() {
                 Ok(pid) => pid,
                 Err(_) => return fail(EXIT_FAILED, format!("{p} is not running on the phone")),
@@ -961,11 +1012,17 @@ impl<'a> Adb<'a> {
             command.push_str(&format!(" --pid={pid}"));
         }
         let text = self.remote(&serial, &command)?.text();
-        let kept: Vec<&str> = text.lines().rev().take(lines).collect();
-        let (kept, left_out) = within(&kept, self.config.output_max_chars, |l| {
-            l.chars().count() + 1
+        let room = self.config.output_max_chars;
+        let newest = text.lines().rev().take(lines);
+        let newest: Vec<String> = newest.map(|l| shorten(l, room / 2)).collect();
+        let mut used = 0;
+        let fits = newest.iter().take_while(|l| {
+            used += l.chars().count() + 1;
+            used <= room
         });
-        let mut out: Vec<String> = kept.iter().rev().map(|l| (*l).to_owned()).collect();
+        let mut out: Vec<String> = fits.cloned().collect();
+        let left_out = newest.len() - out.len();
+        out.reverse();
         if left_out > 0 {
             out.insert(0, format!("({left_out} older lines left out)"));
         }
@@ -982,11 +1039,13 @@ impl<'a> Adb<'a> {
                     .any(|v| v.to_lowercase().contains(&f))
             });
         }
-        let size = |e: &Element| json!(e).to_string().chars().count() + 1;
-        let (kept, left_out) = within(&elements, self.config.output_max_chars, size);
+        let (kept, left_out, shortened) = fitting(elements, self.config.output_max_chars);
         let mut out = json!({ "serial": serial, "elements": kept });
         if left_out > 0 {
             out["left_out"] = json!(left_out);
+        }
+        if left_out > 0 || shortened {
+            out["hint"] = json!("too long to show in full: long texts end in ... and left_out counts missing elements; use filter to see fewer elements with more of their text");
         }
         Ok(out)
     }
@@ -1022,17 +1081,56 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
-/// The leading items whose sizes fit in `max`, and how many were left out.
-fn within<T>(items: &[T], max: usize, size: impl Fn(&T) -> usize) -> (&[T], usize) {
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+/// The elements that fit in `max` characters, how many do not, and whether texts were shortened. One
+/// long text takes a share of the room, so the buttons around it stay in the list.
+fn fitting(mut elements: Vec<Element>, max: usize) -> (Vec<Element>, usize, bool) {
+    let size = |e: &Element| json!(e).to_string().chars().count() + 1;
+    let mut shortened = false;
+    if elements.iter().map(size).sum::<usize>() > max {
+        let share = max / (2 * elements.len().clamp(1, 10));
+        for value in elements.iter_mut().flat_map(|e| [&mut e.text, &mut e.desc]) {
+            let short = shorten(value, share);
+            shortened |= short != *value;
+            *value = short;
+        }
+    }
+    let all = elements.len();
     let mut used = 0;
-    let fits = items
-        .iter()
-        .take_while(|i| {
-            used += size(i);
-            used <= max
-        })
-        .count();
-    (&items[..fits], items.len() - fits)
+    elements.retain(|e| {
+        let fits = used + size(e) <= max;
+        used += if fits { size(e) } else { 0 };
+        fits
+    });
+    let left_out = all - elements.len();
+    (elements, left_out, shortened)
+}
+
+/// The failure when adb itself says that the phone went away or stopped trusting this computer.
+fn lost(serial: &str, out: &Output) -> Option<Failure> {
+    if out.code == 0 {
+        return None;
+    }
+    let gone = format!("device '{serial}' not found");
+    String::from_utf8_lossy(&out.stderr).lines().find_map(|l| {
+        let said = l.strip_prefix("error: ").or(l.strip_prefix("adb: "))?;
+        let state = if said.contains("device unauthorized") {
+            "unauthorized"
+        } else if said.contains("device offline") {
+            "offline"
+        } else if said.contains(&gone) || said.contains("no devices/emulators found") {
+            return fail::<()>(EXIT_NO_DEVICE, format!("phone {serial} went away: {WAKE}")).err();
+        } else {
+            return None;
+        };
+        in_state(serial, state).err()
+    })
 }
 
 fn serials(devices: &[Device]) -> String {
@@ -1062,9 +1160,12 @@ fn announced(found: &[Endpoint], wanted: impl Fn(&Endpoint) -> bool) -> Vec<Stri
 }
 
 fn usable(device: &Device) -> Outcome<String> {
-    let serial = &device.serial;
-    match device.state.as_str() {
-        "device" => Ok(serial.clone()),
+    in_state(&device.serial, &device.state)
+}
+
+fn in_state(serial: &str, state: &str) -> Outcome<String> {
+    match state {
+        "device" => Ok(serial.to_owned()),
         "unauthorized" => fail(
             EXIT_UNAUTHORIZED,
             format!("{serial} is unauthorized: {AUTHORIZE}"),
@@ -1157,10 +1258,7 @@ fn answer(adb: &Adb, command: &AndroidCommand) -> Outcome<(String, i32)> {
         AndroidCommand::Shell { args } => {
             let serial = adb.select()?;
             let command: Vec<String> = args.iter().map(|a| remote_quote(a)).collect();
-            let out = adb.call(
-                &["-s", &serial, "shell", &command.join(" ")],
-                adb.config.timeout,
-            )?;
+            let out = adb.phone(&serial, &["shell", &command.join(" ")])?;
             eprint!("{}", String::from_utf8_lossy(&out.stderr));
             return Ok((out.text(), out.code));
         }
@@ -1198,8 +1296,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    const PIXEL: &str = "192.168.2.170:44185    device product:cheetah model:Pixel_7_Pro device:cheetah transport_id:1\n";
-    const MDNS: &str = "List of discovered mdns services\nadb-2B071FDH300EDZ-f1pX5L\t_adb-tls-connect._tcp\t192.168.2.170:44185\nadb-2B071FDH300EDZ-f1pX5L\t_adb._tcp\t192.168.2.170:5555\n";
+    const ATTACHED: &str = "192.0.2.17:40001    device product:example model:Example_Phone device:example transport_id:1\n";
+    const MDNS: &str = "List of discovered mdns services\nadb-0A1B2C3D4E5F6G-aBcD12\t_adb-tls-connect._tcp\t192.0.2.17:40001\nadb-0A1B2C3D4E5F6G-aBcD12\t_adb._tcp\t192.0.2.17:5555\n";
     const SCREEN: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="" resource-id="" class="android.widget.FrameLayout" content-desc="" clickable="false" bounds="[0,0][1440,3120]"><node text="Save &amp; close &gt; &#128512;" resource-id="com.x:id/save" class="android.widget.Button" content-desc="" clickable="true" bounds="[100,200][300,400]" /><node text="Twice" resource-id="" class="android.widget.TextView" content-desc="" clickable="false" bounds="[0,0][10,10]" /><node text="Twice" resource-id="" class="android.widget.TextView" content-desc="" clickable="false" bounds="[0,20][10,40]" /><node text="hidden" resource-id="" class="android.view.View" content-desc="a > b" clickable="true" bounds="[5,5][5,5]" /><node text="" resource-id="" class="android.view.View" content-desc="a > b" clickable="true" bounds="[-10,0][20,8]" /></node></hierarchy>"#;
 
     /// A stand-in adb. It appends each call to `calls` as one JSON-free line of [bracketed] arguments
@@ -1216,7 +1314,7 @@ mod tests {
             };
             phone.answer("devices", devices);
             phone.answer("mdns", MDNS);
-            phone.answer("connect", "connected to 192.168.2.170:44185\n");
+            phone.answer("connect", "connected to 192.0.2.17:40001\n");
             phone.answer("install", "Performing Streamed Install\nSuccess\n");
             phone.program(
                 "adb",
@@ -1287,6 +1385,7 @@ esac"#,
                 hosts: Vec::new(),
                 vm_app: "com.example.vm".into(),
                 timeout: Duration::from_secs(20),
+                operation_timeout: Duration::from_secs(60),
                 install_timeout: Duration::from_secs(20),
                 log_max_lines: 5,
                 output_max_chars: 5000,
@@ -1319,6 +1418,8 @@ esac"#,
         let c = Config::from_ssot(&doc).unwrap();
         assert_eq!((c.binary.as_str(), c.serial.as_str()), ("adb", ""));
         assert!(c.hosts.is_empty());
+        // agent-pipe and the MCP server each wait 60 s for a tool.
+        assert!(c.timeout < c.operation_timeout && c.operation_timeout < Duration::from_secs(60));
         // Negative control: no silent default for a missing or zero limit.
         doc["android"]["adb"]["timeout_s"] = toml::Value::Integer(0);
         assert!(Config::from_ssot(&doc).unwrap_err().contains("timeout_s"));
@@ -1353,13 +1454,13 @@ esac"#,
 
     #[test]
     fn device_and_discovery_lists_parse() {
-        let text = format!("* daemon started successfully\nList of devices attached\n{PIXEL}2B071FDH300EDZ       unauthorized usb:1-2 transport_id:4\nX1   no permissions (missing udev rules? user is in the plugdev group); see [http://x] usb:3-1\n\n");
+        let text = format!("* daemon started successfully\nList of devices attached\n{ATTACHED}0A1B2C3D4E5F6G       unauthorized usb:1-2 transport_id:4\nX1   no permissions (missing udev rules? user is in the plugdev group); see [http://x] usb:3-1\n\n");
         let d = parse_devices(&text);
         assert_eq!(d.len(), 3);
-        assert_eq!(d[0].serial, "192.168.2.170:44185");
+        assert_eq!(d[0].serial, "192.0.2.17:40001");
         assert_eq!(
             (d[0].state.as_str(), d[0].model.as_str()),
-            ("device", "Pixel 7 Pro")
+            ("device", "Example Phone")
         );
         assert_eq!(d[0].transport, "wireless");
         assert_eq!(
@@ -1369,23 +1470,23 @@ esac"#,
         assert!(d[2].state.starts_with("no permissions"));
         let m = parse_mdns(MDNS);
         assert_eq!(m.len(), 2);
-        assert_eq!(m[0].endpoint, "192.168.2.170:44185");
+        assert_eq!(m[0].endpoint, "192.0.2.17:40001");
         // The plain endpoint is skipped where the host also offers the encrypted one.
-        assert_eq!(announced(&m, |_| true), ["192.168.2.170:44185"]);
+        assert_eq!(announced(&m, |_| true), ["192.0.2.17:40001"]);
     }
 
     #[test]
     fn devices_reports_the_phone_and_what_to_do() {
-        let phone = Phone::new(&format!("{PIXEL}ABC\toffline\n"));
+        let phone = Phone::new(&format!("{ATTACHED}ABC\toffline\n"));
         let (text, _) = phone.run(None, &["devices"]).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["devices"][0]["model"], "Pixel 7 Pro");
+        assert_eq!(v["devices"][0]["model"], "Example Phone");
         assert!(v["devices"][0].get("to_do").is_none());
         assert!(v["devices"][1]["to_do"]
             .as_str()
             .unwrap()
             .contains("unlock"));
-        assert_eq!(v["wireless"][0]["endpoint"], "192.168.2.170:44185");
+        assert_eq!(v["wireless"][0]["endpoint"], "192.0.2.17:40001");
     }
 
     #[test]
@@ -1411,12 +1512,12 @@ esac"#,
 
     #[test]
     fn a_serial_picks_the_phone() {
-        let phone = Phone::new(&format!("A\tdevice\n{PIXEL}B\toffline\n"));
+        let phone = Phone::new(&format!("A\tdevice\n{ATTACHED}B\toffline\n"));
         // By adb serial, by address without the changing port, and by hardware serial.
         for (name, serial) in [
             ("A", "A"),
-            ("192.168.2.170", "192.168.2.170:44185"),
-            ("2B071FDH300EDZ", "192.168.2.170:44185"),
+            ("192.0.2.17", "192.0.2.17:40001"),
+            ("0A1B2C3D4E5F6G", "192.0.2.17:40001"),
         ] {
             phone.run(Some(name), &["key", "home"]).unwrap();
             let calls = phone.read("calls");
@@ -1437,13 +1538,159 @@ esac"#,
     }
 
     #[test]
+    fn an_address_picks_a_phone_listed_by_its_announced_name() {
+        let name = "adb-0A1B2C3D4E5F6G-aBcD12._adb-tls-connect._tcp";
+        for listed in [name.to_owned(), format!("{name}.")] {
+            let phone = Phone::new(&format!("A\tdevice\n{listed}\tdevice\n"));
+            for wanted in ["192.0.2.17", "192.0.2.17:40001", "0A1B2C3D4E5F6G"] {
+                let config = phone.config();
+                let found = Adb::new(&config, Some(wanted)).select();
+                assert_eq!(found.unwrap(), listed, "{wanted}");
+            }
+            // Negative control: another address, a stale port, and no announcement to go by.
+            for wanted in ["192.0.2.1", "192.0.2.17:40002"] {
+                let e = phone.run(Some(wanted), &["key", "home"]);
+                assert_eq!(code(e), EXIT_NO_DEVICE, "{wanted}");
+            }
+            phone.answer("mdns", "");
+            let e = phone.run(Some("192.0.2.17"), &["key", "home"]);
+            assert_eq!(code(e), EXIT_NO_DEVICE);
+        }
+    }
+
+    #[test]
+    fn a_phone_lost_after_the_list_keeps_its_exit_code() {
+        let phone = Phone::new("A\tdevice\n");
+        let apk = phone.dir.path().join("x.apk");
+        fs::write(&apk, b"PK\x03\x04rest").unwrap();
+        let png = phone.dir.path().join("x.png");
+        let ops = [
+            &["ui"][..],
+            &["shell", "--", "ls"],
+            &["key", "home"],
+            &["logs", "--package", "com.x.app"],
+            &["install", apk.to_str().unwrap()],
+            &["screenshot", png.to_str().unwrap()],
+        ];
+        for (said, want) in [
+            ("error: device unauthorized.", EXIT_UNAUTHORIZED),
+            ("adb: device offline", EXIT_OFFLINE),
+            ("error: device 'A' not found", EXIT_NO_DEVICE),
+        ] {
+            phone.program(
+                "adb",
+                &format!(
+                    r#"[ "$1" = devices ] && exec cat "$D/devices"; echo "{said}" >&2; exit 1"#
+                ),
+            );
+            for args in ops {
+                let e = phone.run(None, args).unwrap_err();
+                assert_eq!(e.code, want, "{args:?}: {}", e.message);
+                assert!(e.message.contains("unlock the phone"), "{}", e.message);
+            }
+        }
+        // Negative control: another complaint, and a program on the phone that only fails.
+        phone.program(
+            "adb",
+            r#"[ "$1" = devices ] && exec cat "$D/devices"; echo "error: closed" >&2; exit 1"#,
+        );
+        assert_eq!(code(phone.run(None, &["ui"])), EXIT_FAILED);
+        assert_eq!(phone.run(None, &["shell", "--", "ls"]).unwrap().1, 1);
+        // A screenshot passes adb's own words on.
+        let e = phone.run(None, ops[5]).unwrap_err();
+        assert!(e.message.contains("error: closed"), "{}", e.message);
+    }
+
+    #[test]
+    fn silent_addresses_do_not_hold_up_the_phone_that_answers() {
+        let phone = Phone::new(ATTACHED);
+        phone.program(
+            "adb",
+            r#"[ "$1" = connect ] || exec cat "$D/$1"
+case $2 in 192.0.2.17:*) cat "$D/connect" ;; *) exec sleep 30 ;; esac"#,
+        );
+        let mut config = phone.config();
+        config.timeout = Duration::from_secs(2);
+        phone.answer("devices", "");
+        config.hosts = (1..5).map(|n| format!("192.0.2.{n}:5555")).collect();
+        let began = Instant::now();
+        assert_eq!(
+            Adb::new(&config, None).connect(None).unwrap_err().code,
+            EXIT_TIMEOUT
+        );
+        phone.answer("devices", ATTACHED);
+        config.hosts.push("192.0.2.17:40001".into());
+        let v = Adb::new(&config, None).connect(None).unwrap();
+        assert_eq!(v["connected"][0]["serial"], "192.0.2.17:40001");
+        // One after another, the two rounds take 16 s.
+        assert!(began.elapsed() < Duration::from_secs(10));
+        // The limit of the whole operation also cuts a single call short.
+        config.timeout = Duration::from_secs(20);
+        config.operation_timeout = Duration::from_millis(500);
+        let began = Instant::now();
+        let adb = Adb::new(&config, None);
+        assert_eq!(
+            adb.call(&["connect", "192.0.2.1"]).err().unwrap().code,
+            EXIT_TIMEOUT
+        );
+        let e = adb.call(&["devices"]).err().unwrap();
+        assert!(e.message.contains("no time was left"), "{}", e.message);
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_long_text_does_not_hide_the_buttons() {
+        let phone = Phone::new("A\tdevice\n");
+        let node = |text: &str, y: u32| {
+            format!(
+                r#"<node text="{text}" resource-id="" class="a.B" content-desc="" clickable="true" bounds="[0,{y}][100,{}]" />"#,
+                y + 10
+            )
+        };
+        let long = "terms \u{e9} ".repeat(800);
+        let page = |nodes: &str| format!("<hierarchy>{nodes}</hierarchy>");
+        phone.screen(&page(
+            &(node(&long, 0) + &node("Accept", 20) + &node("Cancel", 40)),
+        ));
+        let (text, _) = phone.run(None, &["ui"]).unwrap();
+        assert!(text.chars().count() < 6000);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let e = v["elements"].as_array().unwrap();
+        assert_eq!(e.len(), 3);
+        assert!(e[0]["text"].as_str().unwrap().ends_with("..."));
+        assert_eq!(
+            (&e[1]["text"], &e[2]["text"]),
+            (&json!("Accept"), &json!("Cancel"))
+        );
+        assert!(v["hint"].as_str().unwrap().contains("filter"));
+        // A filter finds what the shortened list no longer shows, and an ordinary screen has no hint.
+        phone.screen(&page(
+            &(node(&format!("{long}end"), 0) + &node("Accept", 20)),
+        ));
+        let (text, _) = phone.run(None, &["ui", "--filter", "end"]).unwrap();
+        assert_eq!(text.matches("\"class\"").count(), 1);
+        phone.screen(&page(&node("Accept", 20)));
+        assert!(!phone.run(None, &["ui"]).unwrap().0.contains("hint"));
+        // An element that does not fit even so is skipped and counted, not the ones after it.
+        let wide = format!(
+            r#"<node text="" resource-id="{long}" class="a.B" content-desc="" clickable="true" bounds="[0,0][9,9]" />"#
+        );
+        phone.screen(&page(&(wide + &node("Accept", 20))));
+        let v = Adb::new(&phone.config(), None).ui(None).unwrap();
+        assert_eq!(
+            (&v["elements"][0]["text"], &v["left_out"]),
+            (&json!("Accept"), &json!(1))
+        );
+    }
+
+    #[test]
     fn one_phone_listed_twice_is_one_phone() {
-        let twice = format!("{PIXEL}adb-2B071FDH300EDZ-f1pX5L._adb-tls-connect._tcp\tdevice\n");
+        let twice = format!("{ATTACHED}adb-0A1B2C3D4E5F6G-aBcD12._adb-tls-connect._tcp\tdevice\n");
         let phone = Phone::new(&twice);
         phone.run(None, &["key", "3"]).unwrap();
         assert!(phone
             .read("calls")
-            .contains("[-s][192.168.2.170:44185][shell][input keyevent 3]"));
+            .contains("[-s][192.0.2.17:40001][shell][input keyevent 3]"));
         // Negative control: without the announcement they may be two phones.
         phone.answer("mdns", "");
         assert_eq!(code(phone.run(None, &["key", "3"])), EXIT_SEVERAL_DEVICES);
@@ -1658,21 +1905,18 @@ esac"#,
 
     #[test]
     fn connect_uses_the_announced_port_and_reads_the_answer() {
-        let phone = Phone::new(PIXEL);
+        let phone = Phone::new(ATTACHED);
         // Nothing named, an address without its port, and an exact endpoint.
         for args in [
             &["connect"][..],
-            &["connect", "192.168.2.170"],
-            &["connect", "192.168.2.170:44185"],
+            &["connect", "192.0.2.17"],
+            &["connect", "192.0.2.17:40001"],
         ] {
             phone.answer("calls", "");
             let (text, _) = phone.run(None, args).unwrap();
-            assert!(text.contains("Pixel 7 Pro"));
+            assert!(text.contains("Example Phone"));
             let calls = phone.read("calls");
-            assert!(
-                calls.contains("[connect][192.168.2.170:44185]\n"),
-                "{calls}"
-            );
+            assert!(calls.contains("[connect][192.0.2.17:40001]\n"), "{calls}");
             assert!(
                 !calls.contains("pair") && !calls.contains(":5555"),
                 "{calls}"
@@ -1680,7 +1924,7 @@ esac"#,
         }
         // adb ends with 0 in all of these.
         phone.answer("devices", "");
-        phone.answer("connect", "failed to authenticate to 192.168.2.170:44185\n");
+        phone.answer("connect", "failed to authenticate to 192.0.2.17:40001\n");
         assert_eq!(code(phone.run(None, &["connect"])), EXIT_UNAUTHORIZED);
         phone.answer(
             "connect",
@@ -1690,8 +1934,8 @@ esac"#,
             code(phone.run(None, &["connect", "10.0.0.9:1"])),
             EXIT_NO_DEVICE
         );
-        phone.answer("connect", "already connected to 192.168.2.170:44185\n");
-        phone.answer("devices", "192.168.2.170:44185\toffline\n");
+        phone.answer("connect", "already connected to 192.0.2.17:40001\n");
+        phone.answer("devices", "192.0.2.17:40001\toffline\n");
         assert_eq!(code(phone.run(None, &["connect"])), EXIT_OFFLINE);
         phone.answer("mdns", "");
         phone.answer("calls", "");
@@ -1702,8 +1946,8 @@ esac"#,
         );
         // The hosts setting is used where discovery finds nothing.
         let mut config = phone.config();
-        config.hosts = vec!["192.168.2.170:44185".into()];
-        phone.answer("devices", PIXEL);
+        config.hosts = vec!["192.0.2.17:40001".into()];
+        phone.answer("devices", ATTACHED);
         Adb::new(&config, None).connect(None).unwrap();
         assert_eq!(code(phone.run(None, &["connect", "--", "-x"])), EXIT_FAILED);
     }
@@ -1713,7 +1957,7 @@ esac"#,
     #[test]
     fn connect_and_open_lift_the_memory_limit_of_the_vm_app_only() {
         const LIFTED: &str = "am[memory-limiter][ignore][10174]\n";
-        let phone = Phone::new(PIXEL);
+        let phone = Phone::new(ATTACHED);
         phone.on_phone("cmd", PACKAGES);
         phone.run(None, &["connect"]).unwrap();
         assert!(phone.read("phone.log").ends_with(LIFTED));
@@ -1736,9 +1980,9 @@ esac"#,
 
     #[test]
     fn a_plugged_in_phone_counts_as_connected() {
-        let phone = Phone::new("2B071FDH300EDZ\tdevice usb:1-2\n");
+        let phone = Phone::new("0A1B2C3D4E5F6G\tdevice usb:1-2\n");
         phone.on_phone("cmd", PACKAGES);
-        phone.answer("connect", "cannot connect to 192.168.2.170:44185: refused\n");
+        phone.answer("connect", "cannot connect to 192.0.2.17:40001: refused\n");
         for mdns in [MDNS, ""] {
             phone.answer("mdns", mdns);
             phone.answer("phone.log", "");
@@ -1748,13 +1992,13 @@ esac"#,
             assert!(phone.read("phone.log").contains("memory-limiter"));
         }
         // An address that was asked for by name is still reported as unreachable.
-        let asked = phone.run(None, &["connect", "192.168.2.170:44185"]);
+        let asked = phone.run(None, &["connect", "192.0.2.17:40001"]);
         assert_eq!(code(asked), EXIT_NO_DEVICE);
     }
 
     #[test]
     fn a_phone_without_the_vm_app_or_the_limiter_still_connects() {
-        let phone = Phone::new(PIXEL);
+        let phone = Phone::new(ATTACHED);
         phone.on_phone("cmd", "echo package:com.example.vm.extra uid:10009");
         phone.run(None, &["connect"]).unwrap();
         assert!(!phone.read("phone.log").contains("am["));
@@ -1796,6 +2040,9 @@ esac"#,
         config.output_max_chars = 12;
         let text = Adb::new(&config, None).logs(None, None).unwrap();
         assert_eq!(text, "(3 older lines left out)\nline7\nline8");
+        phone.on_phone("logcat", "echo old; printf '%09000d\\n' 7");
+        let (text, _) = phone.run(None, &["logs"]).unwrap();
+        assert!(text.starts_with("old\n000") && text.ends_with("..."));
         assert_eq!(
             code(phone.run(None, &["logs", "--package", "com.x.app"])),
             EXIT_FAILED,

@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5812,
-  "total_metadata_entries": 4420,
-  "total_hints": 4414,
-  "total_functions_indexed": 3597,
-  "total_related_links": 9875,
+  "total_files_scanned": 5813,
+  "total_metadata_entries": 4421,
+  "total_hints": 4415,
+  "total_functions_indexed": 3605,
+  "total_related_links": 9876,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5843,6 +5843,29 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/android.rs",
+      "hint": "`miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs and never changes a phone setting. Exit codes are the EXIT_* constants.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-launcher-daemon",
+        "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"
+      ],
+      "functions": [
+        "run",
+        "Config",
+        "Adb",
+        "parse_devices",
+        "parse_mdns",
+        "remote_quote",
+        "input_text_command",
+        "parse_ui",
+        "find_element"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/appmenu.rs",
       "hint": "miosd appmenu: follows Hyprland focus and exports the focused app's real menus (GTK org.gtk.Menus, dbusmenu AppMenu registrar) to $XDG_RUNTIME_DIR/mios/appmenu.json for the top-bar pills.",
       "related": [
@@ -6565,7 +6588,7 @@
     },
     {
       "path": "src/mios-rs/miosd/src/head_feed.rs",
-      "hint": "`miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt, types a nudge only when it differs from the last one that head got, and at most once per busy_interval_s. Workspace panes with no agent in them are not counted. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].",
+      "hint": "`miosd head-feed serve|once|show`: keeps the MiOS AI workspace head fed. Every [mcp.tmux.workspace.dispatch].poll_s it reads the head pane and the agent panes on the workspace tmux server; when the head has sat idle at an empty prompt for head_interval_s it types ONE short nudge naming the agent count against target, unread relay mail for the head, stalled agent panes (no output for evidence_s) and the next open tasks from the head's tasks.jsonl. It never types over text in the prompt and never repeats the same nudge within busy_interval_s. Settings: [mcp.tmux.workspace.feed] + [mcp.tmux.workspace.dispatch].",
       "related": [
         "usr/share/mios/mios.toml [mcp.tmux.workspace.feed]",
         "usr/lib/systemd/user/mios-head-feed.service",
@@ -29633,15 +29656,12 @@
       "related": [
         "/usr/share/mios/mios.toml",
         "/usr/share/mios/webtools/firecrawl.Containerfile",
-        "/usr/share/mios/crawl4ai/Containerfile",
-        "/usr/share/mios/sys/Containerfile",
         "/usr/libexec/mios/mios-os-recipe"
       ],
       "functions": [
         "TestRuntimeSsot",
         "TestServiceStatus",
         "TestFirecrawlRepair",
-        "TestStealthBrowserFetch",
         "TestCodemodePaths"
       ],
       "doc": null,

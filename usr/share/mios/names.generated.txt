@@ -18988,6 +18988,7 @@ android.adb.binary  MIOS_ANDROID_ADB_BINARY
 android.adb.serial  MIOS_ANDROID_ADB_SERIAL
 android.adb.hosts  MIOS_ANDROID_ADB_HOSTS
 android.adb.timeout_s  MIOS_ANDROID_ADB_TIMEOUT_S
+android.adb.operation_timeout_s  MIOS_ANDROID_ADB_OPERATION_TIMEOUT_S
 android.adb.install_timeout_s  MIOS_ANDROID_ADB_INSTALL_TIMEOUT_S
 android.adb.log_max_lines  MIOS_ANDROID_ADB_LOG_MAX_LINES
 android.adb.output_max_chars  MIOS_ANDROID_ADB_OUTPUT_MAX_CHARS

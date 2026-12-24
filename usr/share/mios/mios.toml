@@ -4020,6 +4020,7 @@ fields = [
   { key = "android.adb.hosts", label = "Android phone addresses", text = "Empty: every phone that announces wireless debugging on this network and already trusts this computer." },
   { key = "android.adb.vm_app", label = "Phone app that runs a virtual machine", text = "Android stalls a big virtual machine once its app leaves the screen. MiOS lifts that app's memory limit each time it connects. Empty: leave the limit alone." },
   { key = "android.adb.timeout_s", label = "Longest wait for the phone (seconds)", min = 1 },
+  { key = "android.adb.operation_timeout_s", label = "Longest wait for a whole phone action (seconds)", text = "Except an app install. Agents stop waiting after 60.", min = 1, max = 59 },
   { key = "android.adb.install_timeout_s", label = "Longest wait for an app install on the phone (seconds)", min = 1 },
   { key = "android.adb.log_max_lines", label = "Most phone log lines per call", min = 1 },
   { key = "android.adb.output_max_chars", label = "Longest screen list or log from the phone (characters)", min = 1, max = 6000 },
@@ -37555,6 +37556,7 @@ serial            = ""         # the phone to use when several are attached: har
 hosts             = []         # addresses to connect to; empty = every phone that announces wireless debugging on this network
 vm_app            = "com.android.virtualization.terminal" # app hosting a VM on the phone: connect and open lift its memory limit, else the VM hangs when it leaves the screen; "" = leave it
 timeout_s         = 15         # longest wait for one adb call
+operation_timeout_s = 50       # longest wait for a whole operation except an install; the tool's callers give up after 60
 install_timeout_s = 600        # longest wait for one app install
 log_max_lines     = 200        # most log lines one call returns
 output_max_chars  = 5500       # longest element list or log; a tool result is cut at 6000 characters
