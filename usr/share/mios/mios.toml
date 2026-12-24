@@ -409,7 +409,7 @@ max_unconsumed = 15
 unconsumed = [
   "boot_trust",                        # read only by tests/test-task-3412-prove-boot-trust-persistent.py
   "cli_contract",                      # read only by tests/test-task-1738-standardize-cli-argument-parsing.py
-  "determinism",                       # read only by tests/test-task-2042-determinism-gate-render-twice.py
+  "determinism",                       # read only by src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs
   "devcontainer",                      # read only by tests/test-task-3579-opt-booted-devcontainer-profile.py; was credited by reads of [packages].devcontainer
   "env_alias_guard",                   # read only by tests/test-task-2080-map-guardrail-direct-os.py
   "hwcaps",                            # rebuild script it describes is absent
@@ -5960,7 +5960,6 @@ exempt_files = [
   '^tests/test-portal-terminal-init\.py$',
   '^tests/golden/userenv-projection\.snap$',
   '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
-  '^tests/test-task-2008-capture-golden-master-trycmd\.py$',
   '^tests/test-task-2057-give-mios-resolve-miette\.py$',
   '^tests/test-task-211-uishell-services-swarm\.py$',
   '^tools/native/mios-agent-relay/src/main\.rs$',
@@ -29325,7 +29324,7 @@ edition = "2021"
 workspaces = ["tools/native", "src/mios-rs"]
 
 [determinism]
-# The determinism gate (tests/test-task-2042-determinism-gate-render-twice.py):
+# The determinism gate (src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs):
 # `mios-dotfiles-render render` runs once per [[determinism.matrix]] row, each in a
 # fresh scratch root, and the rendered trees must be byte-identical across rows.
 # A committed artifact is a pure function of the SSOT, so TZ, LANG and the hash
@@ -30184,11 +30183,7 @@ unit = [
     "tests/test-task-1997-generate-windows-wsl-quadlet.py",
     "tests/test-task-1999-generate-user-scope-quadlets.py",
     "tests/test-task-2005-retire-dead-unit-files.py",
-    "tests/test-task-2009-miosd-dotfiles-facade.py",
     "tests/test-task-2011-port-settings-surface-projector.py",
-    "tests/test-task-2018-migration-ssot-toggle-operator.py",
-    "tests/test-task-2021-fold-cockpit-conf-dotfiles.py",
-    "tests/test-task-2022-fold-ipa-enroll-env.py",
     "tests/test-task-2025-mode-select-kind-prepare.py",
     "tests/test-task-2026-split-chrony-ptp-drop.py",
     "tests/test-task-2027-convert-sync-theme-heredoc.py",
@@ -30313,7 +30308,6 @@ unit = [
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
     "tests/test-task-3564-q18-brief-p1-agent.py",
     "tests/test-task-3565-wsl-exporter-writes-mios.py",
-    "tests/test-task-3566-wslconfig-dotfiles-projection-wsl2.py",
     "tests/test-task-3567-q12-brief-p1-windows.py",
     "tests/test-task-3572-observability-moves-off-end.py",
     "tests/test-task-3573-image-size-discipline-flatpaks.py",

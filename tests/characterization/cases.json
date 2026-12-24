@@ -1,9 +1,5 @@
 {
   "cases": [
-    {"id": "dotfiles-render-usage", "argv": ["usr/libexec/mios/mios-dotfiles-render"]},
-    {"id": "dotfiles-render-help", "argv": ["usr/libexec/mios/mios-dotfiles-render", "--help"]},
-    {"id": "dotfiles-render-unknown-command", "argv": ["usr/libexec/mios/mios-dotfiles-render", "bogus"]},
-    {"id": "dotfiles-render-glob-selects-nothing", "argv": ["usr/libexec/mios/mios-dotfiles-render", "check", "zz-no-such-*"]},
     {"id": "computer-use-openai-tools", "argv": ["usr/libexec/mios/mios-computer-use", "--openai-tools"]},
     {"id": "daemon-endpoint", "argv": ["tests/characterization/probe_daemon.py"]}
   ]

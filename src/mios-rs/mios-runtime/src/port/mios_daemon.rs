@@ -3294,4 +3294,27 @@ mod tests {
         }
         assert_eq!(names.len(), TASKS.len());
     }
+
+    #[test]
+    fn from_characterization_probe_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        // A walk with no excludes leaves nothing out.
+        let top = dir.path().join("top");
+        fs::create_dir(&top).unwrap();
+        for name in ["a.md", "x.pyc"] {
+            fs::write(top.join(name), "").unwrap();
+        }
+        let mut walk = Walk {
+            label: "lab",
+            max_depth: 0,
+            excludes: vec![],
+            summary: 8,
+            room: 100,
+            rows: vec![],
+        };
+        walk.visit(top.to_str().unwrap(), 0);
+        let mut names: Vec<_> = walk.rows.iter().filter_map(|row| row[2].clone()).collect();
+        names.sort();
+        assert_eq!(names, ["a.md", "x.pyc"], "no excludes");
+    }
 }
