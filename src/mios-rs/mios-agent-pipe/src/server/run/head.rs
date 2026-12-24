@@ -4,7 +4,9 @@ use super::HEAD_BYTES;
 use crate::auth::{quote, unquote};
 use axum::{
     http::{
-        header, uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
+        header,
+        uri::{InvalidUri, PathAndQuery},
+        HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
     },
     response::{IntoResponse, Response},
 };
@@ -203,20 +205,21 @@ fn rest_after(head: &[u8]) -> u64 {
 
 /// The address with its path decoded once, as the Python's gates and routes see it, and only what must be encoded again;
 /// None when that changes nothing. A whole URL, which only a proxy is asked for, is a path that nothing serves.
-pub(super) fn respelled(uri: &Uri) -> Option<Uri> {
+/// An error when this spelling is longer than an address can be: the encoded one must not pass in its place.
+pub(super) fn respelled(uri: &Uri) -> Result<Option<Uri>, InvalidUri> {
     if uri.authority().is_some() {
-        return format!("/{uri}").parse().ok();
+        return format!("/{uri}").parse().map(Some);
     }
     if !uri.path().contains('%') {
-        return None;
+        return Ok(None);
     }
     let path = quote(&unquote(uri.path(), false), "/:@!$&'()*+,;=[]");
     let whole = match uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path,
     };
-    let plain = PathAndQuery::try_from(whole).ok().map(Uri::from);
-    plain.filter(|plain| plain != uri)
+    let plain = Uri::from(PathAndQuery::try_from(whole)?);
+    Ok(Some(plain).filter(|plain| plain != uri))
 }
 
 /// Whether the body is framed in a way the Python knows: by its length, or in chunks and nothing else.
@@ -517,9 +520,13 @@ mod tests {
             ("/%ff/%C3%A9%20;=", "/%EF%BF%BD/%C3%A9%20;="),
             ("/%2Fevil/x", "//evil/x"),
         ] {
-            assert_eq!(respelled(&path.parse().unwrap()).unwrap(), seen);
+            assert_eq!(respelled(&path.parse().unwrap()).unwrap().unwrap(), seen);
         }
-        assert_eq!(respelled(&"/v1/tools?a=%2F".parse().unwrap()), None);
+        let kept = respelled(&"/v1/tools?a=%2F".parse().unwrap());
+        assert_eq!(kept.unwrap(), None);
+        // Each of these bytes becomes nine.
+        let long = format!("/%6cogin/{}", "%e9".repeat(9000));
+        assert!(respelled(&long.parse().unwrap()).is_err());
     }
 
     #[tokio::test]

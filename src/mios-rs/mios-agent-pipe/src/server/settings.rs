@@ -4,7 +4,8 @@ use crate::{
     app::{App, Part},
     db,
     kernel::config::{
-        self, cfg_num, dispatch_num, env_set, env_str, is_on, toml_section, Config, Setting,
+        self, cfg_num, dispatch_num, effective_env, env_set, env_str, is_on, toml_section, Config,
+        Setting,
     },
     memory::pg,
     py,
@@ -738,8 +739,8 @@ impl Part for Settings {
             r.problems.borrow_mut().push(error.to_string());
             String::new()
         });
-        // Without the variable the files name the database's port, and where they contradict each other none is found.
-        if app.test_toml().is_none() && env_str(app, "MIOS_PORTS_PGVECTOR", "").is_empty() {
+        // Without a port in the variable the files name it, and where they contradict each other none is found.
+        if app.test_toml().is_none() && effective_env(app, "MIOS_PORTS_PGVECTOR").is_empty() {
             if let Err(error) = pg::dsn(app) {
                 r.problems
                     .borrow_mut()
@@ -1941,6 +1942,10 @@ mod tests {
         // Neither one of them, nor both with the port in the environment.
         assert!(!checked("[verbs.a-b]\ndesc = 'one'\n", "").contains("sign-in"));
         assert!(!checked(twins, "8600").contains("sign-in"));
+        // A blank or unexpanded variable names no port, and hides the one in the files from the sign-in.
+        for port in [" ", "${X}"] {
+            assert!(checked("", port).contains("sign-in"), "{port:?}");
+        }
     }
 
     #[test]

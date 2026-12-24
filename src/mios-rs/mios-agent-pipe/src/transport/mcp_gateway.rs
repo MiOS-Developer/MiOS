@@ -193,20 +193,44 @@ fn registry_paths(app: &App) -> Vec<PathBuf> {
     paths
 }
 
+/// The servers of one registry file, by id. What a `Value` cannot hold, such as NaN, is its `str` where Python makes text of
+/// a setting anyway, and a mere number elsewhere, so that it is no more a list, a path or an address than it is there.
+/// A null byte for half a surrogate pair: no command, folder or header takes one.
+fn servers_of(text: &str) -> Vec<(String, Value)> {
+    const TEXTS: [&str; 7] = [
+        "id",
+        "server_label",
+        "label",
+        "transport",
+        "command",
+        "env",
+        "headers",
+    ];
+    let read = |number: fn(&str) -> Value| py::loads_with(text, '\0', number).unwrap_or_default();
+    let (mut numbers, mut texts) = (read(|_| json!(1)), read(|word| json!(word)));
+    let mut servers = Vec::new();
+    let rows = numbers.get_mut("servers").and_then(Value::as_array_mut);
+    for (at, server) in rows.into_iter().flatten().enumerate() {
+        for (name, value) in server.as_object_mut().into_iter().flatten() {
+            if TEXTS.contains(&name.as_str()) {
+                *value = texts["servers"][at][name].take();
+            }
+        }
+        let id = py::str_or_empty(&setting(server, "id", server["server_label"].clone()));
+        if server.is_object() && !strip(&id).is_empty() {
+            servers.push((strip(&id).to_owned(), server.take()));
+        }
+    }
+    servers
+}
+
 /// Vendor < host < user < mios.toml. A later entry replaces the earlier one with its id whole, so an operator can
 /// disable a server with `enabled: false`. Reads files: not for the async threads.
 fn load_registry(app: &App, paths: &[PathBuf]) -> Vec<Value> {
     let mut by_id = Map::new();
     for path in paths {
-        let registry = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| py::loads(&text).ok())
-            .unwrap_or_default();
-        for server in registry["servers"].as_array().into_iter().flatten() {
-            let id = py::str_or_empty(&setting(server, "id", server["server_label"].clone()));
-            if server.is_object() && !strip(&id).is_empty() {
-                by_id.insert(strip(&id).to_owned(), server.clone());
-            }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            by_id.extend(servers_of(&text));
         }
     }
     let servers = match config::toml_section(app, "mcp").get_mut("servers") {
@@ -313,6 +337,16 @@ fn tool_entry(cfg: &Value, sid: &str, transport: &str, tool: &Value) -> (String,
     info["taint"] = setting(cfg, "taint", json!(""));
     info["examples"] = setting(cfg, "examples", json!([]));
     (format!("mcp.{sid}.{name}"), info)
+}
+
+/// Whether Python can make a set of `allowed`. Where it cannot, it registers no tool at all.
+fn names_tools(allowed: &Value) -> bool {
+    match allowed {
+        Value::Array(names) => !names.iter().any(|name| name.is_array() || name.is_object()),
+        Value::Bool(true) => false,
+        Value::Number(_) => !py::truthy(allowed),
+        _ => true,
+    }
 }
 
 /// Puts a server's tools in place of its former ones; None when a newer probe owns the server by now.
@@ -459,6 +493,9 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
         update(&status, [("status", json!(state)), ("error", error)]);
     };
     match transport.as_str() {
+        _ if py::truthy(&cfg["transport"]) && !cfg["transport"].is_string() => {
+            return failed("config-error", json!("'transport' must be text"));
+        }
         "stdio" if strip(&py::str_or_empty(&cfg["command"])).is_empty() => {
             return failed(
                 "config-error",
@@ -482,15 +519,23 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
             return failed("unsupported-transport", json!(error));
         }
     }
+    // Python fails on these too, mostly without saying so: the server would be reached without its credentials, or run in
+    // another folder.
     let table = if transport == "stdio" {
         "env"
     } else {
         "headers"
     };
-    // Python fails on these too: without them the server would be reached without its credentials.
     if py::truthy(&cfg[table]) && !cfg[table].is_object() {
         let error = json!(format!("'{table}' must be an object"));
         return failed("config-error", error);
+    }
+    if transport != "stdio" && !server_url(cfg).is_string() {
+        return failed("config-error", json!("'url' must be text"));
+    }
+    if transport == "stdio" && !(cfg["cwd"].is_null() || cfg["cwd"].is_string()) {
+        let error = json!({"code": -32000, "message": "'cwd' must be text"});
+        return failed("init-failed", error);
     }
     let Some(client) = connection(app, cfg, &sid, &transport) else {
         return failed(
@@ -530,6 +575,10 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
             json!("MCP tool inventory invalid, incomplete or exceeds discovery limits"),
         );
     };
+    if !names_tools(&cfg["allowed_tools"]) {
+        let error = json!("'allowed_tools' must be a list of names");
+        return failed("config-error", error);
+    }
     let Some(count) = register(app, cfg, &sid, &transport, &status, tools) else {
         return;
     };
@@ -675,7 +724,10 @@ async fn tools_route(State(app): State<Arc<App>>) -> Json<Value> {
 /// Body `{"tool": "mcp.<server>.<tool>", "args": {...}}`; `name` and `arguments` are read as well.
 async fn dispatch_route(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let refused = |error: &str| (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
-    let Some(body) = py::loads_unchanged(&body) else {
+    // What a `Value` cannot hold is read in two ways, and shows by the difference.
+    let read =
+        |lone, number: fn(&str) -> Value| py::loads_with(&py::json_text(&body)?, lone, number);
+    let (Ok(body), Ok(other)) = (read('\0', |word| json!(word)), read(' ', |_| json!(0))) else {
         return refused("invalid json").into_response();
     };
     if !body.is_object() {
@@ -686,8 +738,13 @@ async fn dispatch_route(State(app): State<Arc<App>>, body: Bytes) -> Response {
     if tool.is_empty() {
         return refused("missing 'tool'").into_response();
     }
-    let args = body.get("args").or_else(|| body.get("arguments"));
-    let args = args.cloned().unwrap_or_else(|| json!({}));
+    let args = |body: &Value| match body.get("args").or_else(|| body.get("arguments")) {
+        Some(args) => args.clone(),
+        None => json!({}),
+    };
+    // Arguments that would not arrive as they were sent count as none, which no tool's schema admits.
+    let args = Some(args(&body)).filter(|sent| *sent == args(&other));
+    let args = args.unwrap_or_default();
     Json(mcp_call_tool(&app, tool, &args, false).await).into_response()
 }
 
@@ -782,6 +839,42 @@ mod tests {
             py::dumps(&Value::Array(load_registry(&app, &paths))),
             expected
         );
+    }
+
+    #[test]
+    fn a_registry_keeps_what_json_has_no_value_for() {
+        let read = |fields: &str| {
+            let text = format!(r#"{{"servers": [5, {{{fields}}}]}}"#);
+            servers_of(&text).pop().unwrap_or_default()
+        };
+        let (id, server) = read(
+            r#""id": NaN, "label": 123456789012345678901234567890, "allowed_tools": NaN, "cwd": -Infinity, "enabled": NaN,
+            "headers": {"A": NaN, "B": -Infinity, "C": 123456789012345678901234567890, "D": 18446744073709551615, "E": -0,
+            "F": 1e999, "G": 1e16}, "env": {"V": "\ud800"}, "args": [NaN], "url": NaN"#,
+        );
+        assert_eq!(id, "nan");
+        let sent =
+            ["A", "B", "C", "D", "E", "F", "G"].map(|name| py::str(&server["headers"][name]));
+        let (big, unsigned) = ("123456789012345678901234567890", "18446744073709551615");
+        assert_eq!(sent, ["nan", "-inf", big, unsigned, "0", "inf", "1e+16"]);
+        assert_eq!(server["label"], big);
+        assert_eq!(server["env"]["V"], "\0");
+        for name in ["allowed_tools", "cwd", "url"] {
+            assert!(server[name].is_number(), "{name}");
+        }
+        assert!(server["args"][0].is_number() && enabled(&server));
+        assert!(!names_tools(&server["allowed_tools"]));
+        for (allowed, usable) in [
+            (json!([["echo"]]), false),
+            (json!(true), false),
+            (json!([null, 5, "echo"]), true),
+            (json!("echo"), true),
+            (json!(0), true),
+            (json!(null), true),
+        ] {
+            assert_eq!(names_tools(&allowed), usable, "{allowed}");
+        }
+        assert!(servers_of("[1]").is_empty() && servers_of(r#"{"servers": 5}"#).is_empty());
     }
 
     /// `list_inventory` over fixed pages, the first for no cursor and the rest for "opaque".
@@ -945,6 +1038,30 @@ mod tests {
             assert_eq!(server["status"], "config-error");
             assert_eq!(server["error"], format!("'{name}' must be an object"));
         }
+        for (cfg, status, error) in [
+            (
+                json!({"url": 5}),
+                "config-error",
+                json!("'url' must be text"),
+            ),
+            (
+                json!({"url": "http://127.0.0.1:1", "transport": ["http"]}),
+                "config-error",
+                json!("'transport' must be text"),
+            ),
+            (
+                json!({"transport": "stdio", "command": "true", "cwd": false}),
+                "init-failed",
+                json!({"code": -32000, "message": "'cwd' must be text"}),
+            ),
+        ] {
+            let mut cfg = cfg;
+            cfg["id"] = json!("odd");
+            probe_server(&app, &cfg).await;
+            let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
+            assert_eq!(body["servers"][2]["status"], status);
+            assert_eq!(body["servers"][2]["error"], error);
+        }
         let clients = app.part::<McpClients>();
         assert!(clients.held().http.is_empty() && clients.held().stdio.is_empty());
     }
@@ -966,6 +1083,7 @@ mod tests {
             (r#"{"tool": " "}"#, 400, "missing 'tool'"),
             ("\u{feff}{\"tool\": \"\\u001c \"}", 400, "missing 'tool'"),
             (r#"{"tool": "mcp.x.y"}"#, 200, "unknown MCP tool: mcp.x.y"),
+            (r#"{"tool": NaN}"#, 200, "unknown MCP tool: nan"),
             (
                 r#"{"name": " mcp.s.t "}"#,
                 200,
@@ -1045,6 +1163,25 @@ mod tests {
         let reply = mcp_call_tool(&app, key, &args, true).await;
         assert_eq!(reply["content"][0]["text"], "ok", "{reply}");
         assert_eq!(*seen.lock().unwrap(), [json!({"q": "select 1"})]);
+
+        // Arguments that cannot be passed on as sent are refused; such a number elsewhere in the body does no harm.
+        for (args, elsewhere, arrives) in [
+            (r#"{"q": "a", "n": 18446744073709551616}"#, "1", false),
+            (r#"{"q": "a", "x": NaN}"#, "1", false),
+            (r#"{"q": "\ud800"}"#, "1", false),
+            (
+                r#"{"q": "a", "n": 18446744073709551615}"#,
+                "[NaN, 18446744073709551616]",
+                true,
+            ),
+        ] {
+            seen.lock().unwrap().clear();
+            let body = format!(r#"{{"tool": "{key}", "args": {args}, "note": {elsewhere}}}"#);
+            let (status, reply) = ask(&app, "POST", "/v1/mcp/dispatch", &body).await;
+            assert_eq!(status, 200);
+            assert_eq!(reply["code"] == -32602, !arrives, "{reply}");
+            assert_eq!(seen.lock().unwrap().len(), usize::from(arrives));
+        }
 
         // The same settings use the open connection again; another credential may not.
         let mut cfg =
