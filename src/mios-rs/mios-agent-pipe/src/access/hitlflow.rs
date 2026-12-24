@@ -351,14 +351,36 @@ pub fn router() -> Router<Arc<App>> {
         .route("/v1/hitl/approve", post(hitl_approve))
 }
 
+/// `isoformat` of a time that a row holds in UTC, in a zone so many seconds east; None when it is no such time.
+fn isoformat(ts: &str, zone: i64) -> Option<String> {
+    let at = chrono::DateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S%.f%:z").ok()?;
+    let zoned = chrono::TimeDelta::try_seconds(zone)?;
+    let at = at.naive_utc().checked_add_signed(zoned)?;
+    let time = at.format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
+    let time = time.trim_end_matches(".000000");
+    let (sign, zone) = (if zone < 0 { '-' } else { '+' }, zone.abs());
+    let (hours, minutes, seconds) = (zone / 3600, zone / 60 % 60, zone % 60);
+    let mut text = format!("{time}{sign}{hours:02}:{minutes:02}");
+    if seconds > 0 {
+        text += &format!(":{seconds:02}");
+    }
+    Some(text)
+}
+
 async fn hitl_pending(State(app): State<Arc<App>>) -> Json<Value> {
-    let sql = "SELECT id, tool, args, action_hash, status, ts FROM pending_action \
-               WHERE status = 'pending' ORDER BY ts DESC LIMIT 100";
-    let mut pending = rows(db::read(&app, &format!("{sql};"), Some(sql), &Value::Null).await);
-    for row in &mut pending {
-        // `isoformat` of a time, where a row holds its `str`.
+    let sql = |more: &str| {
+        format!(
+            "SELECT id, tool, args, action_hash, status, ts{more} FROM pending_action \
+             WHERE status = 'pending' ORDER BY ts DESC LIMIT 100"
+        )
+    };
+    // The driver gives every time in UTC; Python's gives it in the time zone of the database.
+    let zoned = sql(", extract(timezone FROM ts)::int AS zone");
+    let mut pending = rows(db::read(&app, &(sql("") + ";"), Some(&zoned), &Value::Null).await);
+    for row in pending.iter_mut().filter_map(Value::as_object_mut) {
+        let zone = row.shift_remove("zone").and_then(|zone| zone.as_i64());
         if let Some(Value::String(ts)) = row.get_mut("ts") {
-            *ts = ts.replacen(' ', "T", 1);
+            *ts = isoformat(ts, zone.unwrap_or(0)).unwrap_or_else(|| ts.replacen(' ', "T", 1));
         }
     }
     let settings = app.part::<Settings>();
@@ -413,6 +435,35 @@ mod tests {
     async fn said(reply: Response) -> Value {
         let body = axum::body::to_bytes(reply.into_body(), 1 << 20).await;
         serde_json::from_slice(&body.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn times_are_told_in_the_zone_of_the_database() {
+        for (ts, zone, told) in [
+            (
+                "2026-07-02 03:04:05.5+00:00",
+                19800,
+                "2026-07-02T08:34:05.500000+05:30",
+            ),
+            (
+                "1950-01-02 03:04:05+00:00",
+                -12600,
+                "1950-01-01T23:34:05-03:30",
+            ),
+            (
+                "1950-01-02 03:04:05+00:00",
+                -2670,
+                "1950-01-02T02:19:35-00:44:30",
+            ),
+            (
+                "2026-01-02 03:04:05.12+00:00",
+                0,
+                "2026-01-02T03:04:05.120000+00:00",
+            ),
+        ] {
+            assert_eq!(isoformat(ts, zone).as_deref(), Some(told), "{ts}");
+        }
+        assert_eq!(isoformat("soon", 0), None);
     }
 
     #[test]

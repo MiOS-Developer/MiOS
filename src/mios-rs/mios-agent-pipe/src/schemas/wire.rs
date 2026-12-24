@@ -73,7 +73,7 @@ impl LoraLoadRequest {
 }
 
 /// application/json or application/*+json
-fn declared_json(headers: &HeaderMap) -> bool {
+pub fn declared_json(headers: &HeaderMap) -> bool {
     let kind = headers.get(header::CONTENT_TYPE);
     let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
     let kind = kind.split(';').next().unwrap_or_default();
@@ -84,7 +84,7 @@ fn declared_json(headers: &HeaderMap) -> bool {
 
 /// The reason and character position in "reason: line 1 column 2 (char 1)"; None when the text was not JSON for
 /// another reason, such as its encoding.
-fn syntax_error(why: &str) -> Option<(&str, usize)> {
+pub fn syntax_error(why: &str) -> Option<(&str, usize)> {
     let (why, place) = why.rsplit_once(": line ")?;
     let (_, at) = place.strip_suffix(')')?.rsplit_once("(char ")?;
     Some((why, at.parse().ok()?))
