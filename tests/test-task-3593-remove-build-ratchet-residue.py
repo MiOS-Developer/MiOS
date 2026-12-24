@@ -5,8 +5,6 @@ automation/NN-*.sh scripts, and every reader names that key."""
 import os
 import re
 import subprocess
-import sys
-import tempfile
 import tomllib
 import unittest
 
@@ -47,8 +45,7 @@ class Residue(unittest.TestCase):
         self.assertIn("max_automation_phases", adr)
 
     def test_gate_and_config_read_the_new_key(self):
-        for rel in ("src/mios-rs/mios-gate/src/phases.rs", "src/mios-rs/mios-config/src/lib.rs",
-                    "tools/drift-checks.py"):
+        for rel in ("src/mios-rs/mios-gate/src/phases.rs", "src/mios-rs/mios-config/src/lib.rs"):
             self.assertIn("max_automation_phases",
                           open(os.path.join(ROOT, rel), encoding="utf-8").read(), rel)
         self.assertNotIn("BuildRatchet", open(os.path.join(
@@ -60,17 +57,6 @@ class Negatives(unittest.TestCase):
         ssot = tomllib.loads("[build.ratchet]\n%s = 80\n" % OLD)
         self.assertEqual([OLD], residue(ssot))
         self.assertEqual([], residue(load_ssot()))
-
-    def test_drift_check_refuses_a_scratch_ssot_without_the_key(self):
-        with tempfile.TemporaryDirectory() as d:
-            os.makedirs(os.path.join(d, "usr/share/mios"))
-            with open(os.path.join(d, "usr/share/mios/mios.toml"), "w") as fh:
-                fh.write("[legibility]\nmax_tracked_files = 1\n[build.ratchet]\n%s = 80\n" % OLD)
-            r = subprocess.run([sys.executable, os.path.join(ROOT, "tools/drift-checks.py"),
-                                "legibility-ratchet"], capture_output=True, text=True,
-                               env=dict(os.environ, MIOS_DRIFT_ROOT=d))
-        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
-        self.assertIn("[legibility].max_automation_phases must be a nonnegative integer", r.stdout)
 
 
 if __name__ == "__main__":

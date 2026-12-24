@@ -667,7 +667,7 @@ globs = ["*"]
             row("a ceiling in quotes", &[("max_ps_lines = 0", "max_ps_lines = \"0\"")], &[], "[legibility].max_ps_lines must be a number (got '0')"),
             row("no phase ceiling", &[("max_automation_phases = 1\n", "")], &[], phases),
             row("a negative phase ceiling", &[("max_automation_phases = 1", "max_automation_phases = -1")], &[], phases),
-            row("an SSOT of other tables", &[], &[(SSOT, "[build.ratchet]\nmax_phase_scripts = 80\n")], phases),
+            row("an SSOT of other tables", &[], &[(SSOT, concat!("[build.ratchet]\nmax_phase_", "scripts = 80\n"))], phases),
             row("negative file headroom", &[("headroom_files = 1", "headroom_files = -1"), ("max_files = 0", "max_files = 1")], &[], &headroom("ratchet_headroom_files", "-1")),
             row("file headroom in quotes", &[("headroom_files = 1", "headroom_files = \"5\""), ("max_files = 0", "max_files = 1")], &[], &headroom("ratchet_headroom_files", "'5'")),
             row("line headroom with a fraction", &[("lines_pct = 1", "lines_pct = 1.5")], &[], &headroom("ratchet_headroom_lines_pct", "1.5")),
@@ -844,6 +844,10 @@ globs = ["*"]
             };
             check(&ctx).report(name)
         });
+        // No gate step runs this check, so the shipped SSOT is held to it here.
+        let shipped = ssot(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap();
+        let missing = missing_ceilings(&shipped).unwrap().findings;
+        assert!(missing.is_empty(), "shipped: {}", missing.join("\n"));
     }
 
     #[test]

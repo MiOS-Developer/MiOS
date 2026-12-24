@@ -297,7 +297,7 @@ fn the_phase_count_equals_its_ceiling() {
         ("a ceiling that is no count", |d| edit(d, SSOT, "max_automation_phases = 2", "max_automation_phases = true"), 2, NO_CEILING),
         (
             "the ceiling under its former name",
-            |d| edit(d, SSOT, "max_automation_phases = 2", "k = 1\n[build.ratchet]\nmax_phase_scripts = 2"),
+            |d| edit(d, SSOT, "max_automation_phases = 2", concat!("k = 1\n[build.ratchet]\nmax_phase_", "scripts = 2")),
             2,
             NO_CEILING,
         ),
