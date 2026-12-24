@@ -1,17 +1,11 @@
 // AI-hint: Turns MCP tools into strict OpenAI function tools, checks MCP call arguments, and maps a caller's own namespace and custom tools to flat functions and back.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_schema.py, src/mios-rs/mios-agent-pipe/src/transport/mcp_gateway.rs, src/mios-rs/mios-agent-pipe/src/routing/vision.rs
+use super::grammar_check::{self, Grammar, Limits, Verdict};
 use crate::{
     app::{App, Part},
-    http,
-    kernel::config::toml_section,
-    py,
+    http, py,
 };
-use futures_util::{Stream, StreamExt};
-use llguidance::{
-    api::TopLevelGrammar,
-    toktrie::{ApproximateTokEnv, InferenceCapabilities, TokEnv, TokRxInfo, TokTrie},
-    Matcher, ParserFactory,
-};
+use futures_util::{future::BoxFuture, Stream, StreamExt};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,6 +14,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
 };
+use tokio::task::JoinError;
 
 /// A strict OpenAI parameter schema: an object at the root, every property required, and the
 /// ones that were optional nullable instead.
@@ -190,7 +185,10 @@ fn satisfies(schema: &Value, value: &Value) -> Option<bool> {
 }
 
 /// Runs `work` on a thread of its own with that much stack; None also when it panics.
-fn on_stack<T: Send>(stack: usize, work: impl FnOnce() -> Option<T> + Send) -> Option<T> {
+pub(super) fn on_stack<T: Send>(
+    stack: usize,
+    work: impl FnOnce() -> Option<T> + Send,
+) -> Option<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(stack)
@@ -205,7 +203,7 @@ fn on_stack<T: Send>(stack: usize, work: impl FnOnce() -> Option<T> + Send) -> O
 const NESTING: usize = 128;
 /// Stack the validator needs for one level of schema nesting.
 const LEVEL_STACK: usize = 8 << 10;
-const LEAST_STACK: usize = 16 << 20;
+pub(super) const LEAST_STACK: usize = 16 << 20;
 const MOST_STACK: usize = 1 << 30;
 
 fn depth(value: &Value) -> usize {
@@ -585,19 +583,12 @@ struct Declared {
     grammar: Option<Grammar>,
 }
 
-impl Declared {
-    fn accepts(&self, input: &str) -> bool {
-        self.grammar
-            .as_ref()
-            .is_none_or(|grammar| grammar.accepts(input))
-    }
-}
-
 #[derive(Default)]
 struct Catalog {
     tools: Vec<Declared>,
     by_alias: HashMap<String, usize>,
     by_identity: HashMap<(Option<String>, String), usize>,
+    limits: Limits,
 }
 
 /// One request's tools under flat engine names, and the way back to the caller's names.
@@ -608,10 +599,57 @@ pub struct ClientToolProjection {
 }
 
 impl ClientToolProjection {
-    /// May be slow for a large request, so call it in `spawn_blocking`.
-    pub fn new(app: &Arc<App>, body: &Value) -> Result<Self, ClientToolSchemaError> {
-        let mut limits = GrammarLimits::of(app);
-        let mut catalog = Catalog::default();
+    /// The outer Err means that the work broke down, not that the request is at fault.
+    pub fn project<'a>(
+        app: &'a Arc<App>,
+        body: &'a Value,
+    ) -> BoxFuture<'a, Result<Result<Self, ClientToolSchemaError>, JoinError>> {
+        Box::pin(async move {
+            let (owner, whole) = (app.clone(), body.clone());
+            // May be slow for a large request.
+            let made = tokio::task::spawn_blocking(move || Self::unchecked(&owner, whole)).await?;
+            let (projection, grammars) = match made {
+                Ok(made) => made,
+                Err(why) => return Ok(Err(why)),
+            };
+            let limits = projection.catalog.limits;
+            let why = match grammar_check::check(grammars, limits).await {
+                Verdict::Ok => {
+                    let owner = app.clone();
+                    let logged = move || {
+                        projection.log_inventory(&owner);
+                        Ok(projection)
+                    };
+                    return tokio::task::spawn_blocking(logged).await;
+                }
+                Verdict::Grammar => {
+                    "custom grammar is invalid, unsupported or exceeds parser limits"
+                }
+                Verdict::Input => "history custom input does not satisfy its declared format",
+            };
+            Ok(refuse(why))
+        })
+    }
+
+    fn log_inventory(&self, app: &App) {
+        let auto = "auto".into();
+        let choice = self.body.get("tool_choice").unwrap_or(&auto);
+        let logged = app.part::<LoggedInventories>();
+        if let Some(record) = logged.record(&self.catalog.tools, choice) {
+            crate::info!("Client tool projection inventory: {record}");
+        }
+    }
+
+    /// The projection, and the request's grammars with the history's inputs, still to be checked.
+    fn unchecked(
+        app: &App,
+        mut body: Value,
+    ) -> Result<(Self, Vec<Grammar>), ClientToolSchemaError> {
+        let mut catalog = Catalog {
+            limits: Limits::of(app),
+            ..Default::default()
+        };
+        let mut bytes_left = catalog.limits.bytes;
         let mut groups = HashSet::new();
         let mut flat = Vec::new();
         let Some(tools) = body["tools"].as_array().filter(|t| !t.is_empty()) else {
@@ -622,9 +660,9 @@ impl ClientToolProjection {
                 return refuse("each tool must be an object");
             }
             if tool["type"] != "namespace" {
-                flat.push(
-                    catalog.declare(tool, None, &mut limits, || format!("tools[{index}].type"))?,
-                );
+                flat.push(catalog.declare(tool, None, &mut bytes_left, || {
+                    format!("tools[{index}].type")
+                })?);
                 continue;
             }
             let Some(namespace) = tool["name"].as_str().filter(|name| {
@@ -642,39 +680,44 @@ impl ClientToolProjection {
                 flat.push(catalog.declare(
                     child,
                     Some((namespace, &context)),
-                    &mut limits,
+                    &mut bytes_left,
                     || format!("tools[{index}].tools[{at}].type"),
                 )?);
             }
         }
-        let mut body = body.clone();
         body["tools"] = flat.into();
         if let Some(choice) = body.get_mut("tool_choice") {
             *choice = catalog.choice(choice)?;
         }
+        let mut inputs = HashMap::new();
         match body.get_mut("messages") {
             Some(Value::Array(messages)) => {
                 for message in messages {
-                    catalog.rename_history(message)?;
+                    catalog.rename_history(message, &mut inputs)?;
                 }
             }
             Some(other) if py::truthy(other) => return refuse("messages must contain objects"),
             _ => {}
         }
-        let auto = "auto".into();
-        let choice = body.get("tool_choice").unwrap_or(&auto);
-        if let Some(record) = app
-            .part::<LoggedInventories>()
-            .record(&catalog.tools, choice)
-        {
-            crate::info!("Client tool projection inventory: {record}");
-        }
-        Ok(Self { body, catalog })
+        let grammars = catalog.tools.iter().filter_map(|tool| {
+            Some(Grammar {
+                inputs: inputs.remove(&tool.alias).unwrap_or_default(),
+                ..tool.grammar.clone()?
+            })
+        });
+        let grammars = grammars.collect();
+        Ok((Self { body, catalog }, grammars))
     }
 
-    /// A whole chat completion with the caller's tool names. May be slow when a custom tool
-    /// declares a grammar, so call it in `spawn_blocking`.
-    pub fn restore_completion(&self, response: &Value) -> Result<Value, ClientToolResponseError> {
+    /// A whole chat completion with the caller's tool names.
+    pub fn restore_completion<'a>(
+        &'a self,
+        response: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, ClientToolResponseError>> {
+        Box::pin(self.restore_all(response))
+    }
+
+    async fn restore_all(&self, response: &Value) -> Result<Value, ClientToolResponseError> {
         let mut result = response.clone();
         let Some(choices) = result
             .get_mut("choices")
@@ -695,16 +738,16 @@ impl ClientToolProjection {
             let Some(calls) = calls.as_array() else {
                 return bad_reply("engine returned malformed tool calls");
             };
-            let calls = calls
-                .iter()
-                .map(|call| self.catalog.restore_call(call))
-                .collect::<Result<Vec<_>, _>>()?;
-            if calls.iter().any(|call| call["type"] == "custom")
+            let mut restored = Vec::with_capacity(calls.len());
+            for call in calls {
+                restored.push(self.catalog.restore_call(call).await?);
+            }
+            if restored.iter().any(|call| call["type"] == "custom")
                 && choice["finish_reason"] != "tool_calls"
             {
                 return bad_reply("engine did not acknowledge completion of its custom tool call");
             }
-            choice["message"]["tool_calls"] = calls.into();
+            choice["message"]["tool_calls"] = restored.into();
         }
         Ok(result)
     }
@@ -742,7 +785,7 @@ impl Catalog {
         &mut self,
         tool: &Value,
         space: Option<(&str, &str)>,
-        limits: &mut GrammarLimits,
+        bytes_left: &mut u64,
         at: impl FnOnce() -> String,
     ) -> Result<Value, ClientToolSchemaError> {
         let Some(kind) = Kind::of(&tool["type"]) else {
@@ -804,7 +847,7 @@ impl Catalog {
         let mut grammar = None;
         if kind == Kind::Custom {
             let format = &definition["format"];
-            grammar = custom_grammar(format, limits)?;
+            grammar = custom_grammar(format, bytes_left)?;
             if py::truthy(format) {
                 description += "\nThe input must satisfy this custom format: ";
                 description += &py::dumps_utf8(format);
@@ -928,8 +971,13 @@ impl Catalog {
         Ok(json!({"type": "function", "function": {"name": tool.alias}}))
     }
 
-    /// Puts the engine's names on the tool calls of an earlier message.
-    fn rename_history(&self, message: &mut Value) -> Result<(), ClientToolSchemaError> {
+    /// Puts the engine's names on the tool calls of an earlier message. `inputs` collects by alias what grammars
+    /// must still accept.
+    fn rename_history(
+        &self,
+        message: &mut Value,
+        inputs: &mut HashMap<String, Vec<String>>,
+    ) -> Result<(), ClientToolSchemaError> {
         let Some(message) = message.as_object_mut() else {
             return refuse("messages must contain objects");
         };
@@ -962,10 +1010,13 @@ impl Catalog {
                 payload.insert("name".into(), tool.alias.as_str().into());
                 continue;
             }
-            let input = payload.get("input").and_then(Value::as_str);
-            let Some(input) = input.filter(|input| tool.accepts(input)) else {
+            let Some(input) = payload.get("input").and_then(Value::as_str) else {
                 return refuse("history custom input does not satisfy its declared format");
             };
+            if tool.grammar.is_some() {
+                let held = inputs.entry(tool.alias.clone()).or_default();
+                held.push(input.to_string());
+            }
             let arguments = py::dumps_utf8(&json!({"input": input}));
             call.shift_remove("custom");
             call.insert("type".into(), "function".into());
@@ -982,7 +1033,7 @@ impl Catalog {
     }
 
     /// The caller's version of a complete call the engine made.
-    fn restore_call(&self, call: &Value) -> Result<Value, ClientToolResponseError> {
+    async fn restore_call(&self, call: &Value) -> Result<Value, ClientToolResponseError> {
         let function = &call["function"];
         let tool = function["name"].as_str().and_then(|name| self.named(name));
         let (Some(tool), Some(fields)) = (
@@ -994,7 +1045,7 @@ impl Catalog {
         let mut result = fields.clone();
         result.shift_remove("namespace");
         if tool.kind == Kind::Custom {
-            let input = custom_input(tool, &function["arguments"])?;
+            let input = self.custom_input(tool, &function["arguments"]).await?;
             result.shift_remove("function");
             result.insert("type".into(), "custom".into());
             result.insert("custom".into(), json!({"name": tool.name, "input": input}));
@@ -1006,6 +1057,33 @@ impl Catalog {
             result.insert("namespace".into(), namespace.as_str().into());
         }
         Ok(result.into())
+    }
+
+    /// What the engine wrote for a custom tool, if the tool's format allows it.
+    async fn custom_input(
+        &self,
+        tool: &Declared,
+        arguments: &Value,
+    ) -> Result<String, ClientToolResponseError> {
+        let wrong = || bad_reply("engine custom input does not satisfy its declared format");
+        let parsed = arguments
+            .as_str()
+            // A JSON array would also deserialize into the struct.
+            .filter(|text| text.trim_start().starts_with('{'))
+            .and_then(|text| serde_json::from_str::<CustomArguments>(text).ok());
+        let Some(CustomArguments { input }) = parsed else {
+            return wrong();
+        };
+        if let Some(grammar) = &tool.grammar {
+            let grammar = Grammar {
+                inputs: vec![input.clone()],
+                ..grammar.clone()
+            };
+            if grammar_check::check(vec![grammar], self.limits).await != Verdict::Ok {
+                return wrong();
+            }
+        }
+        Ok(input)
     }
 }
 
@@ -1022,92 +1100,10 @@ fn engine_alias(namespace: Option<&str>, name: &str) -> String {
     format!("mios_tool_{stem}_{}", py::head(&digest, 32))
 }
 
-/// What the custom grammars of one request may cost.
-struct GrammarLimits {
-    /// UTF-8 bytes their definitions may still take together.
-    bytes_left: usize,
-    /// Work the engine may put into one grammar's lexer: building it, then matching all inputs.
-    lexer_fuel: u64,
-}
-
-impl GrammarLimits {
-    fn of(app: &App) -> Self {
-        let table = toml_section(app, "agent_pipe");
-        // Only a positive integer counts; anything else leaves the default.
-        let limit = |key: &str, default| table[key].as_u64().filter(|n| *n > 0).unwrap_or(default);
-        Self {
-            bytes_left: usize::try_from(limit("client_grammar_max_bytes", 16384))
-                .unwrap_or(usize::MAX),
-            lexer_fuel: limit("client_grammar_lexer_fuel", 20000),
-        }
-    }
-}
-
-/// A compiled lark or regex grammar, waiting at its start.
-struct Grammar {
-    matcher: Matcher,
-    stack: usize,
-}
-
-impl Grammar {
-    /// None when the definition is invalid or exceeds the parser's limits.
-    fn new(syntax: &str, definition: &str, lexer_fuel: u64) -> Option<Self> {
-        // The crate recurses along chains of definitions and through the groups of each.
-        let group = |c: &char| matches!(c, '(' | '[');
-        let levels: usize = definition
-            .split(':')
-            .map(|part| 1 + part.chars().filter(group).take(GROUP_NESTING).count())
-            .sum();
-        let stack = levels
-            .saturating_mul(GRAMMAR_LEVEL_STACK)
-            .saturating_add(LEAST_STACK);
-        if stack > MOST_STACK {
-            return None;
-        }
-        let grammar = match syntax {
-            "regex" => TopLevelGrammar::from_regex(definition),
-            // Text starting with a brace is the crate's own JSON form of a grammar.
-            _ => TopLevelGrammar::from_lark_or_grammar_list(definition).ok()?,
-        };
-        let matcher = on_stack(stack, || {
-            // One token per byte, so acceptance does not depend on any model's vocabulary.
-            let mut tokens: Vec<Vec<u8>> = (0..=u8::MAX).map(|byte| vec![byte]).collect();
-            tokens.push(b"\xff<eos>".to_vec());
-            let trie = TokTrie::from(&TokRxInfo::new(257, 256), &tokens);
-            let tokens: TokEnv = Arc::new(ApproximateTokEnv::new(trie));
-            let mut factory =
-                ParserFactory::new(&tokens, InferenceCapabilities::default(), &[]).ok()?;
-            let limits = factory.quiet().limits_mut();
-            limits.verbose_errors = false;
-            limits.initial_lexer_fuel = lexer_fuel;
-            limits.step_lexer_fuel = lexer_fuel;
-            let matcher = Matcher::new(factory.create_parser(grammar));
-            (!matcher.is_error()).then_some(matcher)
-        })?;
-        Some(Self { matcher, stack })
-    }
-
-    fn accepts(&self, input: &str) -> bool {
-        on_stack(self.stack, || {
-            // The copy starts over but shares the lexer, whose limits then cover all inputs together.
-            let mut matcher = self.matcher.clone();
-            let input: Vec<u32> = input.bytes().map(u32::from).collect();
-            matcher.consume_tokens(&input).ok()?;
-            matcher.is_accepting().ok()
-        })
-        .unwrap_or(false)
-    }
-}
-
-/// The crate refuses lark groups nested deeper than this.
-const GROUP_NESTING: usize = 30;
-/// Stack the crate needs for one definition or group; an unoptimised build uses up to half.
-const GRAMMAR_LEVEL_STACK: usize = 32 << 10;
-
-/// The grammar a custom tool's format declares; None for plain text.
+/// The grammar a custom tool's format declares, not yet compiled; None for plain text.
 fn custom_grammar(
     format: &Value,
-    limits: &mut GrammarLimits,
+    bytes_left: &mut u64,
 ) -> Result<Option<Grammar>, ClientToolSchemaError> {
     let fields = match format {
         Value::Null => return Ok(None),
@@ -1134,14 +1130,15 @@ fn custom_grammar(
     {
         return refuse("custom grammar requires a supported syntax and nonempty definition");
     }
-    let Some(left) = limits.bytes_left.checked_sub(definition.len()) else {
+    let Some(left) = bytes_left.checked_sub(definition.len() as u64) else {
         return refuse("custom grammars exceed the size limit");
     };
-    limits.bytes_left = left;
-    match Grammar::new(syntax, definition, limits.lexer_fuel) {
-        None => refuse("custom grammar is invalid, unsupported or exceeds parser limits"),
-        grammar => Ok(grammar),
-    }
+    *bytes_left = left;
+    Ok(Some(Grammar {
+        syntax: syntax.into(),
+        definition: definition.into(),
+        inputs: Vec::new(),
+    }))
 }
 
 /// `not text.strip()`, which also strips the ASCII separators.
@@ -1237,18 +1234,6 @@ struct CustomArguments {
     input: String,
 }
 
-fn custom_input(tool: &Declared, arguments: &Value) -> Result<String, ClientToolResponseError> {
-    let parsed = arguments
-        .as_str()
-        // A JSON array would also deserialize into the struct.
-        .filter(|text| text.trim_start().starts_with('{'))
-        .and_then(|text| serde_json::from_str::<CustomArguments>(text).ok());
-    match parsed {
-        Some(arguments) if tool.accepts(&arguments.input) => Ok(arguments.input),
-        _ => bad_reply("engine custom input does not satisfy its declared format"),
-    }
-}
-
 /// A choice's or call's `index`: 0 when absent.
 type Index = Option<i64>;
 
@@ -1312,11 +1297,11 @@ fn text(value: Option<&Value>) -> Result<&str, ClientToolStreamError> {
 
 impl StreamedCalls {
     /// Function deltas pass through once their name is known; custom input waits until it is whole.
-    fn restore_chunk(&mut self, mut chunk: Value) -> Result<Value, ClientToolStreamError> {
+    async fn restore_chunk(&mut self, mut chunk: Value) -> Result<Value, ClientToolStreamError> {
         match chunk.get_mut("choices") {
             Some(Value::Array(choices)) => {
                 for choice in choices {
-                    self.restore_choice(choice)?;
+                    self.restore_choice(choice).await?;
                 }
             }
             Some(other) if py::truthy(other) => return malformed(),
@@ -1325,7 +1310,7 @@ impl StreamedCalls {
         Ok(chunk)
     }
 
-    fn restore_choice(&mut self, choice: &mut Value) -> Result<(), ClientToolStreamError> {
+    async fn restore_choice(&mut self, choice: &mut Value) -> Result<(), ClientToolStreamError> {
         let Some(choice) = choice.as_object_mut() else {
             return malformed();
         };
@@ -1338,7 +1323,7 @@ impl StreamedCalls {
         let mut delta = fields(choice.get("delta"))?;
         let mut ready = Vec::new();
         for call in rows(delta.get("tool_calls"))? {
-            ready.extend(self.add(at, call)?);
+            ready.extend(self.add(at, call).await?);
         }
         if let Some(why) = finish {
             self.finished.insert(at);
@@ -1353,7 +1338,7 @@ impl StreamedCalls {
                     return bad_reply("engine did not complete its custom tool call");
                 }
                 let call = Value::Object(std::mem::take(&mut state.pending));
-                ready.push(self.catalog.restore_call(&call)?);
+                ready.push(self.catalog.restore_call(&call).await?);
                 state.sent = true;
             }
         }
@@ -1367,7 +1352,11 @@ impl StreamedCalls {
     }
 
     /// Takes in one call fragment; gives back what can be sent on now.
-    fn add(&mut self, choice: Index, call: &Value) -> Result<Option<Value>, ClientToolStreamError> {
+    async fn add(
+        &mut self,
+        choice: Index,
+        call: &Value,
+    ) -> Result<Option<Value>, ClientToolStreamError> {
         let Some(parts) = call.as_object() else {
             return malformed();
         };
@@ -1414,7 +1403,7 @@ impl StreamedCalls {
         }
         let call = Value::Object(std::mem::take(&mut state.pending));
         state.sent = true;
-        Ok(Some(self.catalog.restore_call(&call)?))
+        Ok(Some(self.catalog.restore_call(&call).await?))
     }
 
     fn validate_end(&self) -> Result<(), ClientToolStreamError> {
@@ -1490,18 +1479,7 @@ impl Events {
         if chunk.get("error").is_some() {
             return bad_reply("engine returned a stream error");
         }
-        let tools = &self.calls.catalog.tools;
-        let mut chunk = if tools.iter().any(|tool| tool.grammar.is_some()) {
-            let mut calls = std::mem::take(&mut self.calls);
-            let work = move || (calls.restore_chunk(chunk), calls);
-            let (chunk, calls) = tokio::task::spawn_blocking(work)
-                .await
-                .map_err(|why| ClientToolStreamError::Upstream(why.to_string()))?;
-            self.calls = calls;
-            chunk?
-        } else {
-            self.calls.restore_chunk(chunk)?
-        };
+        let mut chunk = self.calls.restore_chunk(chunk).await?;
         chunk["model"] = self.model.as_str().into();
         Ok(Some(format!("data: {}\n\n", py::dumps(&chunk))))
     }
@@ -1529,12 +1507,21 @@ mod tests {
                 "function": {"name": "find.it", "arguments": "{}"}}]}]})
     }
 
-    fn project(body: &Value) -> Result<ClientToolProjection, ClientToolSchemaError> {
-        ClientToolProjection::new(&App::for_test("", &[]), body)
+    async fn project_with(
+        toml: &str,
+        body: &Value,
+    ) -> Result<ClientToolProjection, ClientToolSchemaError> {
+        ClientToolProjection::project(&App::for_test(toml, &[]), body)
+            .await
+            .unwrap()
     }
 
-    fn refusal(body: &Value) -> ClientToolSchemaError {
-        project(body).err().unwrap()
+    async fn project(body: &Value) -> Result<ClientToolProjection, ClientToolSchemaError> {
+        project_with("", body).await
+    }
+
+    async fn refusal(body: &Value) -> ClientToolSchemaError {
+        project(body).await.err().unwrap()
     }
 
     #[test]
@@ -1673,10 +1660,10 @@ mod tests {
         assert!(fits(json!({"dependencies": {"a": ["b"]}}), json!({"a": 1})));
     }
 
-    #[test]
-    fn a_request_is_projected_as_the_python_projects_it() {
+    #[tokio::test]
+    async fn a_request_is_projected_as_the_python_projects_it() {
         let original = request();
-        let projection = project(&original).unwrap();
+        let projection = project(&original).await.unwrap();
         assert_eq!(
             py::dumps_utf8(&projection.body),
             r#"{"tools": [{"type": "function", "function": {"strict": false, "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}, "name": "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a", "description": "Caller tool {\"namespace\": \"alpha\", \"name\": \"find.it\"}\nalpha: ctx\nfind.it"}}, {"type": "function", "function": {"name": "mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0", "description": "Caller tool {\"namespace\": null, \"name\": \"mcp__x__edit\"}\nEdit é\nThe input must satisfy this custom format: {\"type\": \"text\"}", "strict": true, "parameters": {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": false}}}], "tool_choice": {"type": "allowed_tools", "allowed_tools": {"mode": "required", "tools": [{"type": "function", "function": {"name": "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a"}}]}}, "messages": [{"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0", "arguments": "{\"input\": \"雪 \\\"q\\\"\\n\"}"}}, {"id": "d", "type": "function", "function": {"name": "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a", "arguments": "{}"}}]}]}"#
@@ -1685,15 +1672,17 @@ mod tests {
         let reply =
             json!({"choices": [{"message": {"tool_calls": calls}, "finish_reason": "tool_calls"}]});
         assert_eq!(
-            projection.restore_completion(&reply).unwrap()["choices"][0]["message"]["tool_calls"],
+            projection.restore_completion(&reply).await.unwrap()["choices"][0]["message"]
+                ["tool_calls"],
             original["messages"][0]["tool_calls"]
         );
     }
 
-    #[test]
-    fn requests_that_would_lose_meaning_are_refused() {
+    #[tokio::test]
+    async fn requests_that_would_lose_meaning_are_refused() {
         let error = refusal(&json!({"tools": [{"type": "namespace", "name": "n",
-            "tools": [{"type": "code_interpreter", "secret": "private"}]}]}));
+            "tools": [{"type": "code_interpreter", "secret": "private"}]}]}))
+        .await;
         assert_eq!(error.param, "tools[0].tools[0].type");
         assert_eq!(
             error.message,
@@ -1701,64 +1690,68 @@ mod tests {
         );
         assert!(
             refusal(&json!({"tools": [{"type": "private\nheader", "name": "x"}]}))
+                .await
                 .message
                 .contains("'<invalid>'")
         );
-        let with = |path: &str, value: Value| {
+        let with = async |path: &str, value: Value| {
             let mut body = request();
             *body.pointer_mut(path).unwrap() = value;
-            refusal(&body).message
+            refusal(&body).await.message
         };
         let tool = "/tools/0/tools/0";
         assert_eq!(
-            with(&format!("{tool}/name"), json!("bad name")),
+            with(&format!("{tool}/name"), json!("bad name")).await,
             "tool names must be valid OpenAI identifiers"
         );
         assert_eq!(
-            with(&format!("{tool}/parameters/required"), json!(["zz"])),
+            with(&format!("{tool}/parameters/required"), json!(["zz"])).await,
             "JSON Schema required must name declared properties"
         );
         assert_eq!(
             with(
                 "/tool_choice",
                 json!({"type": "function", "name": "find.it"})
-            ),
+            )
+            .await,
             "tool must identify its declared namespace"
         );
         assert_eq!(
             with(
                 "/tool_choice",
                 json!({"type": "function", "name": "mcp__x__edit"})
-            ),
+            )
+            .await,
             "tool_choice type does not match its declaration"
         );
         assert_eq!(
-            with("/messages/0/tool_calls/1/namespace", json!("beta")),
+            with("/messages/0/tool_calls/1/namespace", json!("beta")).await,
             "unknown namespace or tool"
         );
         let grammar =
             |syntax: &str| json!({"type": "grammar", "syntax": syntax, "definition": "["});
         assert_eq!(
-            with("/tools/1/custom/format", grammar("other")),
+            with("/tools/1/custom/format", grammar("other")).await,
             "custom grammar requires a supported syntax and nonempty definition"
         );
         assert_eq!(
-            with("/tools/1/custom/format", grammar("regex")),
+            with("/tools/1/custom/format", grammar("regex")).await,
             "custom grammar is invalid, unsupported or exceeds parser limits"
         );
     }
 
-    #[test]
-    fn replies_outside_the_declared_tools_are_refused() {
-        let projection = project(&request()).unwrap();
-        let restore = |name: &str, arguments: &str, finish: &str| {
+    #[tokio::test]
+    async fn replies_outside_the_declared_tools_are_refused() {
+        let projection = project(&request()).await.unwrap();
+        let restore = async |name: &str, arguments: &str, finish: &str| {
             projection
                 .restore_completion(&json!({"choices": [{"finish_reason": finish, "message":
                     {"tool_calls": [{"id": "i", "function": {"name": name, "arguments": arguments}}]}}]}))
+                .await
                 .map_err(|why| why.0)
         };
         assert_eq!(
-            restore("unknown", "{}", "tool_calls").unwrap_err(),
+            restore("unknown", "{}", "tool_calls").await.unwrap_err(),
             "engine returned an undeclared function"
         );
         for wrapper in [
@@ -1770,17 +1763,20 @@ mod tests {
             r#"{"input":"#,
         ] {
             assert_eq!(
-                restore(EDIT, wrapper, "tool_calls").unwrap_err(),
+                restore(EDIT, wrapper, "tool_calls").await.unwrap_err(),
                 "engine custom input does not satisfy its declared format"
             );
         }
         assert_eq!(
-            restore(EDIT, r#"{"input":"v"}"#, "length").unwrap_err(),
+            restore(EDIT, r#"{"input":"v"}"#, "length")
+                .await
+                .unwrap_err(),
             "engine did not acknowledge completion of its custom tool call"
         );
         assert_eq!(
             projection
                 .restore_completion(&json!({"choices": [{"message": {"content": " "}}]}))
+                .await
                 .unwrap_err()
                 .0,
             "engine returned no assistant output"
@@ -1794,96 +1790,40 @@ mod tests {
         body
     }
 
-    const FUEL: u64 = 20000;
     const LINES: &str = "start: line+ X\nline: /[é雪]+/ \"\\n\"\nX: \"x\"i";
 
-    #[test]
-    fn custom_input_must_match_its_grammar() {
-        let accepts = |syntax: &str, definition: &str, input: &str| {
-            Grammar::new(syntax, definition, FUEL).map(|grammar| grammar.accepts(input))
-        };
-        for (syntax, definition, input, expected) in [
-            ("lark", LINES, "é\n雪\nX", Some(true)),
-            ("lark", LINES, "é\n雪\n", Some(false)),
-            ("regex", r"(?:a/|é)\d{2}", "a/12", Some(true)),
-            ("regex", r"(?:a/|é)\d{2}", "a/123", Some(false)),
-            (
-                "lark",
-                r#"{"grammars":[{"lark_grammar":"start: \"a\""}]}"#,
-                "a",
-                Some(true),
-            ),
-            ("regex", "[", "", None),
-            ("regex", r"(a)\1", "", None),
-            ("lark", "start: missing", "", None),
-            ("lark", "{", "", None),
-        ] {
-            assert_eq!(
-                accepts(syntax, definition, input),
-                expected,
-                "{definition} {input}"
-            );
-        }
-
+    #[tokio::test]
+    async fn custom_input_must_match_its_grammar() {
         let mut body = grammar_request("lark", LINES);
         let input = "/messages/0/tool_calls/0/custom/input";
         assert_eq!(
-            refusal(&body).message,
+            refusal(&body).await.message,
             "history custom input does not satisfy its declared format"
         );
         *body.pointer_mut(input).unwrap() = "é\nx".into();
-        let projection = project(&body).unwrap();
-        let restore = |input: &str| {
+        let projection = project(&body).await.unwrap();
+        let restore = async |input: &str| {
             let arguments = json!({ "input": input }).to_string();
             projection
                 .restore_completion(
                     &json!({"choices": [{"finish_reason": "tool_calls", "message":
                 {"tool_calls": [{"function": {"name": EDIT, "arguments": arguments}}]}}]}),
                 )
+                .await
                 .map(|reply| reply["choices"][0]["message"]["tool_calls"][0]["custom"].clone())
         };
         assert_eq!(
-            restore("雪\nx").unwrap(),
+            restore("雪\nx").await.unwrap(),
             json!({"name": "mcp__x__edit", "input": "雪\nx"})
         );
         assert_eq!(
-            restore("雪\n").unwrap_err().0,
+            restore("雪\n").await.unwrap_err().0,
             "engine custom input does not satisfy its declared format"
         );
     }
 
-    #[test]
-    fn a_hostile_grammar_cannot_take_the_process_down() {
-        // Each terminal nests in the one before it; the crate follows them recursively. This one
-        // exceeds the default limits, but an operator may raise them.
-        let chain: String = (0..5000)
-            .map(|n| format!("T{n}: \"a\" | T{}\n", n + 1))
-            .collect();
-        let chain = Grammar::new(
-            "lark",
-            &format!("start: T0\n{chain}T5000: \"b\""),
-            1_000_000,
-        )
-        .unwrap();
-        assert!(chain.accepts("b") && !chain.accepts("ab"));
-
-        let nested = |depth| format!("start: {}\"a\"{}", "(".repeat(depth), ")".repeat(depth));
-        assert!(Grammar::new("lark", &nested(20), FUEL).is_some());
-        assert!(Grammar::new("lark", &nested(60), FUEL).is_none());
-
-        let mut broken = Grammar::new("regex", "a", FUEL).unwrap();
-        let mut copy = broken.matcher.clone();
-        assert!(broken.accepts("a"));
-        // Panics inside the crate, which leaves the shared lexer unusable.
-        assert!(copy.test_trigger_lexer_error().is_err());
-        assert!(!broken.accepts("a"));
-        broken.matcher = copy;
-        assert!(!broken.accepts("a"));
-        assert_eq!(on_stack(LEAST_STACK, || -> Option<()> { panic!() }), None);
-    }
-
-    #[test]
-    fn custom_grammars_are_bounded_per_request() {
+    #[tokio::test]
+    async fn custom_grammars_are_bounded_per_request() {
         let regex = |definitions: &[&str]| {
             let tools = definitions.iter().enumerate().map(|(n, definition)| {
                 json!({"type": "custom", "name": format!("t{n}"),
@@ -1891,8 +1831,9 @@ mod tests {
             });
             json!({ "tools": tools.collect::<Vec<_>>() })
         };
-        let answer = |toml: &str, definitions: &[&str]| {
-            ClientToolProjection::new(&App::for_test(toml, &[]), &regex(definitions))
+        let answer = async |toml: &str, definitions: &[&str]| {
+            project_with(toml, &regex(definitions))
+                .await
                 .err()
                 .map(|why| why.message)
         };
@@ -1901,28 +1842,19 @@ mod tests {
             Some("custom grammar is invalid, unsupported or exceeds parser limits".to_string());
 
         let bytes = "[agent_pipe]\nclient_grammar_max_bytes = 6";
-        assert_eq!(answer(bytes, &["é", "雪", "a"]), None);
-        assert_eq!(answer(bytes, &["é", "雪", "ab"]), too_large);
+        assert_eq!(answer(bytes, &["é", "雪", "a"]).await, None);
+        assert_eq!(answer(bytes, &["é", "雪", "ab"]).await, too_large);
         let half = "a".repeat(8192);
         for unset in ["0", "-1", "true", "\"6\"", "6.0"] {
             let unset = format!("[agent_pipe]\nclient_grammar_max_bytes = {unset}");
-            assert_eq!(answer(&unset, &[&half, &half]), None);
-            assert_eq!(answer(&unset, &[&half, &half, "a"]), too_large);
+            assert_eq!(answer(&unset, &[&half, &half]).await, None);
+            assert_eq!(answer(&unset, &[&half, &half, "a"]).await, too_large);
         }
 
-        let fuel = "[agent_pipe]\nclient_grammar_lexer_fuel = 5000";
-        assert_eq!(answer(fuel, &[r"\w{1,2000}"]), too_costly);
-        assert_eq!(answer("", &[r"\w{1,2000}"]), None);
-        for hostile in [r"\w*".repeat(5461), "a?".repeat(8192)] {
-            assert_eq!(answer("", &[&hostile]), too_costly);
+        for (key, definition) in [("lexer_fuel = 5000", r"\w{1,2000}"), ("memory_mb = 1", "a")] {
+            let limit = format!("[agent_pipe]\nclient_grammar_{key}");
+            assert_eq!(answer(&limit, &[definition]).await, too_costly, "{key}");
         }
-
-        let list: Vec<String> = (0..1800).map(|n| format!("w{:x}", n * 7919)).collect();
-        let list = list.join("|");
-        assert!(list.len() > 11000);
-        assert_eq!(answer("", &[&list]), None);
-        let list = Grammar::new("regex", &list, FUEL).unwrap();
-        assert!(list.accepts("w0") && list.accepts("wd96189") && !list.accepts("wd9618"));
     }
 
     async fn restored(
@@ -1936,6 +1868,7 @@ mod tests {
         lines: Vec<Result<String, http::Error>>,
     ) -> Vec<Result<Value, ClientToolStreamError>> {
         project(body)
+            .await
             .unwrap()
             .restore_sse(Box::pin(futures_util::stream::iter(lines)), "mé".into())
             .map(|frame| {
@@ -2089,10 +2022,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_catalog_is_logged_once_and_within_bounds() {
+    #[tokio::test]
+    async fn a_catalog_is_logged_once_and_within_bounds() {
         let logged = LoggedInventories::default();
-        let projection = project(&request()).unwrap();
+        let projection = project(&request()).await.unwrap();
         let choice = &projection.body["tool_choice"];
         assert_eq!(
             logged.record(&projection.catalog.tools, choice).unwrap(),
@@ -2104,6 +2037,7 @@ mod tests {
             .collect();
         let large = project(&json!({"tools": [
             {"type": "namespace", "name": "n".repeat(200), "tools": verbs}]}))
+        .await
         .unwrap();
         let record = logged.record(&large.catalog.tools, &json!("auto")).unwrap();
         let record: Value = serde_json::from_str(&record).unwrap();

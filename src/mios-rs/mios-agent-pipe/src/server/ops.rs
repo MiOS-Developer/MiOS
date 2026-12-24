@@ -8,7 +8,7 @@ use crate::{
     events::AgentEventHub,
     federation::{a2a, a2a_client::A2aPeers},
     http,
-    kernel::config::{cfg_bool, cfg_num, env_str, is_on, toml_section, Config},
+    kernel::config::{cfg_bool, cfg_num, env_str, toml_section, Config},
     manifest_rag::{self, ManifestRag, Tuning},
     observability::{drift_monitor, session_events},
     psi::{self, PsiSampler},
@@ -27,7 +27,7 @@ use axum::{
         ws::{rejection::WebSocketUpgradeRejection, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, Path, Query, Request, State,
     },
-    http::{header, request::Parts, uri::Authority, HeaderMap, Method, StatusCode},
+    http::{header, request::Parts, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -153,13 +153,15 @@ async fn ceph_json(app: &App, args: &[&str]) -> Result<Option<Value>, String> {
     if !done.status.success() {
         return Ok(None);
     }
-    let answer: Value = serde_json::from_str(&String::from_utf8_lossy(&done.stdout))
+    let answer = py::loads(&String::from_utf8_lossy(&done.stdout))
         .map_err(|e| format!("ceph did not print JSON: {e}"))?;
     Ok(Some(answer).filter(|answer| !answer.is_null()))
 }
 
 fn cephfs_enabled(app: &App) -> bool {
-    is_on(&env_str(app, "MIOS_STORAGE_CEPHFS_ENABLE", "false"))
+    // Untrimmed, unlike `is_on`: the sandbox reads it the same way.
+    let set = env_str(app, "MIOS_STORAGE_CEPHFS_ENABLE", "false").to_lowercase();
+    matches!(set.as_str(), "1" | "true" | "yes" | "on")
 }
 
 async fn cephfs_users(State(app): State<Arc<App>>) -> Response {
@@ -261,6 +263,10 @@ async fn lora_load(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
     }
     if wanted.lora_name.is_empty() || wanted.lora_path.is_empty() {
         return refuse(400, "lora_name and lora_path are required");
+    }
+    if wanted.is_altered(&body) {
+        crate::error!("Failed to load LoRA adapter on heavy backend: its name is no valid text");
+        return refuse(500, "Failed to load LoRA adapter");
     }
     let request = http::post(
         format!(
@@ -544,19 +550,13 @@ fn drift_alert(report: &Value) -> Value {
 // Agent directory
 
 /// `str(request.base_url).rstrip("/")`
-fn base_url(conn: &Parts) -> String {
+pub(super) fn base_url(conn: &Parts) -> String {
     let scope = auth::scope(conn);
     let named = conn
         .headers
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
-        .filter(|host| {
-            !host.contains('@')
-                && !(host.starts_with('[') && host.contains('%'))
-                && host
-                    .parse::<Authority>()
-                    .is_ok_and(|a| a.host() == *host || a.port_u16().is_some())
-        })
+        .filter(|host| super::run::is_host(host))
         .map(str::to_owned);
     let host = named.or_else(|| {
         let server = scope.server?;
@@ -1345,7 +1345,7 @@ mod tests {
             base(Some("blade.lan:8640"), server, "https"),
             "https://blade.lan:8640"
         );
-        for bad in ["x:", "x:99999", "x:http", "[fe80::1%eth0]:1"] {
+        for bad in ["x:", "x:99999", "x:http", "[fe80::1%25eth0]:1"] {
             assert_eq!(base(Some(bad), server, "https"), "https://[::1]", "{bad}");
         }
         assert_eq!(

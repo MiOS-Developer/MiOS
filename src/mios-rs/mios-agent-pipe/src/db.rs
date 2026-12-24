@@ -6,6 +6,7 @@ use crate::{
     http,
     kernel::config::{effective_env, env_str, ssot_port, Config},
     memory::pg,
+    py,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::BoxFuture;
@@ -75,11 +76,24 @@ fn pg_primary(app: &App) -> bool {
     app.part::<Config>().pg_primary
 }
 
-/// MIOS_DB_URL, else this machine's `[ports].pgvector`.
+/// MIOS_DB_URL, else this machine's `[ports].pgvector`. A port variable that is not a number is refused, unless the
+/// other one gives a port: the configured port may not be the one that was meant.
 pub fn resolve_db_url(app: &App) -> Result<String, MiosConfigError> {
     let url = effective_env(app, "MIOS_DB_URL");
     if !url.is_empty() {
         return Ok(url);
+    }
+    let number = |name| py::int(&Value::String(effective_env(app, name)));
+    if !effective_env(app, "MIOS_PORTS_PGVECTOR").is_empty()
+        && number("MIOS_PORTS_PGVECTOR").is_none()
+        && !number("MIOS_PORT_PGVECTOR").is_some_and(|port| (1..=65535).contains(&port))
+    {
+        return Err(MiosConfigError::new(
+            "MIOS_PORTS_PGVECTOR is not a number",
+            "ports",
+            "pgvector",
+            "give MIOS_PORTS_PGVECTOR a TCP port, or unset it to use [ports].pgvector",
+        ));
     }
     ssot_port(app, "pgvector", "MIOS_PORTS_PGVECTOR", "MIOS_PORT_PGVECTOR")
         .map(|port| format!("http://localhost:{port}"))
@@ -233,5 +247,9 @@ mod tests {
             "http://h"
         );
         assert!(url("", &[]).is_err());
+        let text = ("MIOS_PORTS_PGVECTOR", "abc");
+        assert!(url(toml, &[text]).is_err());
+        let other = ("MIOS_PORT_PGVECTOR", "7");
+        assert_eq!(url(toml, &[text, other]).unwrap(), "http://localhost:7");
     }
 }

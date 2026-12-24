@@ -1187,6 +1187,37 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_plan_lists_the_tools_that_ran_for_a_node_when_it_lists_the_shared_ones() {
+        for (shared, listed) in [(true, 2), (false, 0)] {
+            let app = App::for_test(
+                "[ports]\nagent_pipe = 1\nllm_light = 2\npgvector = 3\n\
+                 [verbs.mios_apps]\nsection = \"x\"\npermission = \"read\"\ndesc = \"Apps\"\n",
+                &[],
+            );
+            let mut run = Run {
+                settings: app.part::<Settings>(),
+                app,
+                turn: Arc::new(SwarmTurn {
+                    streaming: false,
+                    chat_id: String::new(),
+                    model: String::new(),
+                    session_id: None,
+                    last_user_text: String::new(),
+                    persona_system: String::new(),
+                    chat_template_kwargs: None,
+                }),
+                dag: json!({"nodes": [
+                    {"id": "a", "agent": "x", "prompt": "Look", "local_state": true}]}),
+                refined: Some(json!({"local_state": shared, "state_scope": "inventory"})),
+            };
+            run.ground(None).await;
+            let node = &run.dag["nodes"][0];
+            assert_eq!(rows(&node["_refined"], READ_STEPS).len(), listed, "{node}");
+            assert_eq!(Some(&node["_refined"]), run.refined.as_ref());
+        }
+    }
+
     #[test]
     fn the_audit_block_lists_every_node_without_its_output() {
         let result = json!({

@@ -37,14 +37,15 @@ fn round2(value: f64) -> f64 {
 
 // ---- settings ---------------------------------------------------------------------------------
 
-/// `[psi].<key>` as text: its MIOS_PSI_* variable, else the layered mios.toml. There is no
+/// `[psi].<key>` as text: its MIOS_PSI_* variable, else mios.toml, also where the
+/// configuration database decides. There is no
 /// fallback: a sampler with invented thresholds is worse than none.
 fn setting(app: &App, key: &str) -> Result<String, String> {
     let name = format!("MIOS_PSI_{}", key.to_uppercase());
     if let Some(text) = app.env().get(&name).filter(|text| !text.is_empty()) {
         return Ok(text.clone());
     }
-    match &config::merged(app)["psi"][key] {
+    match &config::files(app)["psi"][key] {
         Value::Null => Err(format!("[psi].{key} is not set in mios.toml")),
         Value::Bool(on) => Ok(on.to_string()),
         value => Ok(py::str(value)),

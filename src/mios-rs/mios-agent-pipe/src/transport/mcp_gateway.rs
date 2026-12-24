@@ -539,7 +539,7 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
 pub fn mcp_client_startup(app: &Arc<App>) -> BoxFuture<'_, ()> {
     Box::pin(async move {
         let switch = app.env().get("MIOS_MCP_CLIENT_DISABLED");
-        let switch = switch.map(|text| strip(&text).to_lowercase());
+        let switch = switch.map(|text| strip(text).to_lowercase());
         if matches!(switch.as_deref(), Some("1" | "true" | "yes")) {
             crate::info!("mcp client: disabled by env (MIOS_MCP_CLIENT_DISABLED)");
             return;

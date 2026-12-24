@@ -222,7 +222,10 @@ impl Forward {
     async fn http(&self, request: Request) -> Response {
         let (parts, body) = request.into_parts();
         let headers = forward_headers(&parts.headers, &auth::scope(&parts).scheme);
-        let Ok((reply, driver)) = self.ask(&parts.uri, parts.method, headers, body).await else {
+        let Ok((reply, driver)) = self
+            .ask(sent_uri(&parts), parts.method.clone(), headers, body)
+            .await
+        else {
             return unavailable(&parts.headers, &self.what);
         };
         let (mut head, body) = reply.into_parts();
@@ -255,7 +258,7 @@ impl Forward {
         }
         upgrade_headers(&mut headers);
         let opened = timeout(WEBSOCKET_LIMIT, async {
-            let ask = self.ask(&parts.uri, Method::GET, headers, Body::empty());
+            let ask = self.ask(sent_uri(&parts), Method::GET, headers, Body::empty());
             let (mut reply, _driver) = ask.await?;
             if reply.status() != StatusCode::SWITCHING_PROTOCOLS {
                 return Err(format!("the service answered {}", reply.status()));
@@ -314,6 +317,12 @@ pub(super) fn latin1(value: &HeaderValue) -> String {
 
 /// The request's headers without those of its connection, the Portal's login (cookie and bearer: the service never
 /// sees the token) and any X-Forwarded-* the browser sent.
+/// The address as the browser sent it: the service decodes it itself.
+fn sent_uri(parts: &axum::http::request::Parts) -> &Uri {
+    let sent = auth::scope(parts).sent_uri.as_ref();
+    sent.unwrap_or(&parts.uri)
+}
+
 fn forward_headers(asked: &HeaderMap, scheme: &str) -> HeaderMap {
     let host_cookie = format!("__Host-{}", portal::PORTAL_COOKIE);
     let mut headers = HeaderMap::new();
@@ -533,7 +542,7 @@ pub fn doors(app: &Arc<App>) -> HashMap<u16, Forward> {
 /// Python's PersonGate, the outermost layer of a person's Portal: refuses TCP (`auth::Scope::server` is set, or the
 /// request has no `Scope`), answers /portal/session and signs every other request in as this process's own account by
 /// setting `tailnet`, `signed_in` and `username` in its `Scope`.
-pub fn person_gate(app: &Arc<App>, inner: Router) -> Router {
+pub fn person_gate(inner: Router) -> Router {
     let Some(name) = own_name() else {
         crate::error!(
             "a person's Portal needs a login for its own account; every request is refused"
@@ -827,7 +836,7 @@ mod tests {
                 format!("{:?} {} {}", scope.username, scope.tailnet, scope.signed_in)
             }),
         );
-        let gate = person_gate(&person_app(), inner);
+        let gate = person_gate(inner);
         let ask = |path: &str, scope: Option<auth::Scope>| {
             let mut request = Request::get(path).body(Body::empty()).unwrap();
             scope.map(|scope| request.extensions_mut().insert(scope));
@@ -917,7 +926,7 @@ mod tests {
         let (at, serving) = portal(dir.path()).await;
         let mut upload = crate::http::Request::new("PUT", format!("http://{at}/echo?a=%20b&c"));
         upload = upload.header("cookie", "mios_portal=SECRET");
-        upload.body = vec![7; 3 << 20];
+        upload.body = vec![7; 3 << 20].into();
         let reply = upload.send().await.unwrap();
         assert_eq!((reply.status, reply.header("x-theirs")), (418, Some("1")));
         assert_eq!(reply.header("te"), None);

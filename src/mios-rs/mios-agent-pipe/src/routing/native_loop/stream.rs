@@ -78,19 +78,10 @@ impl Frames {
         self.out.send(frame).await;
     }
 
-    /// A piece of thinking or a status line.
     async fn step(&self, value: &Value) {
-        let (app, chat_id, model) = (&self.app, &self.chat_id, &self.model);
-        let frame = if py::truthy(&value["reasoning"]) {
-            sse_reasoning(app, &py::str(&value["reasoning"]), chat_id, model, false)
-        } else if py::truthy(&value["label"]) {
-            let emoji = value["emoji"].as_str().unwrap_or("·");
-            let label = py::str(&value["label"]);
-            sse_status(app, chat_id, model, emoji, &label, false, None)
-        } else {
-            return;
-        };
-        self.out.send(frame).await;
+        if let Some(frame) = step_frame(&self.app, value, &self.chat_id, &self.model) {
+            self.out.send(frame).await;
+        }
     }
 
     async fn keepalive(&self) {
@@ -102,6 +93,28 @@ impl Frames {
         self.out.send(frame).await;
         self.out.send(sse_done()).await;
     }
+}
+
+/// A piece of thinking or a status line, and None for anything else.
+fn step_frame(app: &Arc<App>, value: &Value, chat_id: &str, model: &str) -> Option<String> {
+    if py::truthy(&value["reasoning"]) {
+        let text = py::str(&value["reasoning"]);
+        return Some(sse_reasoning(app, &text, chat_id, model, false));
+    }
+    if !py::truthy(&value["label"]) {
+        return None;
+    }
+    let emoji = value["emoji"].as_str().unwrap_or("·");
+    let (label, detail) = (py::str(&value["label"]), py::str_or_empty(&value["detail"]));
+    Some(sse_status(
+        app,
+        chat_id,
+        model,
+        emoji,
+        &label,
+        false,
+        Some(&detail),
+    ))
 }
 
 fn failure(message: &str) -> Value {
@@ -328,6 +341,39 @@ pub(super) fn local_state(app: &Arc<App>, turn: NativeTurn) -> TextStream {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_status_line_tells_its_detail() {
+        let app = App::for_test("", &[]);
+        let shown = |step: Value| {
+            let frame = step_frame(&app, &step, "c", "m")?;
+            let frame: Value = serde_json::from_str(frame.strip_prefix("data: ")?).ok()?;
+            Some((
+                frame["choices"][0]["delta"]["reasoning_content"].clone(),
+                frame["mios_status"].clone(),
+            ))
+        };
+        assert_eq!(
+            shown(json!({"label": "checking dated article evidence", "detail": "3 sources"})),
+            Some((
+                json!("checking dated article evidence · 3 sources\n"),
+                json!({"emoji": "·", "label": "checking dated article evidence · 3 sources", "done": false,
+                    "detail": "3 sources"})
+            ))
+        );
+        assert_eq!(
+            shown(json!({"emoji": "🔎", "label": "web", "detail": null})),
+            Some((
+                json!("🔎 web\n"),
+                json!({"emoji": "🔎", "label": "web", "done": false})
+            ))
+        );
+        assert_eq!(
+            shown(json!({"reasoning": "hm", "label": "x"})),
+            Some((json!("hm"), Value::Null))
+        );
+        assert_eq!(shown(json!({"detail": "x"})), None);
+    }
+
     #[tokio::test]
     async fn progress_keeps_its_order_when_the_reader_empties_the_queue_in_between() {
         let (live, mut events, late) = queue();
@@ -337,6 +383,9 @@ mod tests {
         // The reader has not looked at the second list yet.
         (live.progress)(json!("reflecting"));
         assert!(events.try_recv().is_err());
-        assert_eq!(*late.lock().unwrap(), [json!("output"), json!("reflecting")]);
+        assert_eq!(
+            *late.lock().unwrap(),
+            [json!("output"), json!("reflecting")]
+        );
     }
 }
