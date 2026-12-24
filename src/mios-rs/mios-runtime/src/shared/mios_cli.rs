@@ -14,25 +14,12 @@ pub const TOOLS: &[crate::Tool] = &[];
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, fs, process::Command};
 
-    /// What a tool named `demo` prints, seen from a child process, and whether it answered.
-    fn demo(args: &str, version_file: &std::path::Path) -> (String, bool) {
-        let done = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "shared::mios_cli::tests::child", "--nocapture"])
-            .env("MIOS_CLI_TEST_ARGS", args)
-            .env("MIOS_VERSION_FILE", version_file)
-            .output()
-            .unwrap();
-        assert!(done.status.success());
-        let text = String::from_utf8(done.stdout).unwrap();
-        let (_, text) = text.split_once("<<<\n").unwrap();
-        let (text, answer) = text.split_once(">>>").unwrap();
-        (text.into(), answer.starts_with("Some(0)"))
-    }
-
+    /// Starts itself again with MIOS_CLI_TEST_ARGS set to see what a tool named `demo` prints.
     #[test]
-    fn child() {
-        if let Ok(args) = std::env::var("MIOS_CLI_TEST_ARGS") {
+    fn help_and_version_match_the_python_scaffold() {
+        if let Ok(args) = env::var("MIOS_CLI_TEST_ARGS") {
             let args: Vec<_> = args.split_whitespace().map(String::from).collect();
             let doc = match args[0].as_str() {
                 "undocumented" => " \n",
@@ -41,33 +28,39 @@ mod tests {
             println!("<<<");
             let answer = standard_flags("demo", doc, &args);
             println!(">>>{answer:?}");
+            return;
         }
-    }
-
-    #[test]
-    fn answers_match_the_python_scaffold() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("VERSION");
-        std::fs::write(&file, "\n 1.2.3 \nsecond\n").unwrap();
+        fs::write(dir.path().join("VERSION"), "\n 1.2.3 \nsecond\n").unwrap();
+        fs::write(dir.path().join("empty"), " \n").unwrap();
+        let demo = |args: &str, version_file: &str| {
+            let done = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("shared::mios_cli::tests::help_and_version_match_the_python_scaffold")
+                .env("MIOS_CLI_TEST_ARGS", args)
+                .env("MIOS_VERSION_FILE", dir.path().join(version_file))
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args}");
+            let text = String::from_utf8(done.stdout).unwrap();
+            let (_, text) = text.split_once("<<<\n").unwrap();
+            let (text, answer) = text.split_once(">>>").unwrap();
+            (text.to_owned(), answer.starts_with("Some(0)"))
+        };
+        // Without a usable file the version is this machine's own.
+        let (own, answered) = demo("--version", "missing");
+        assert!(answered && own.len() > "demo \n".len(), "{own}");
         let usage = "usage: demo [--help] [--version] [args...]\n\nDoes a thing.\n\nMore.\n";
-        assert_eq!(
-            demo("--help --version", &file),
-            ("demo 1.2.3\n".into(), true)
-        );
-        assert_eq!(demo("x --help", &file), (usage.into(), true));
         let bare = "usage: demo [--help] [--version] [args...]\n\ndemo -- MiOS tool\n";
-        assert_eq!(demo("undocumented --help", &file), (bare.into(), true));
-        assert_eq!(demo("-- --help --version", &file), (String::new(), false));
-        assert_eq!(demo("--helpful --versions", &file), (String::new(), false));
-    }
-
-    #[test]
-    fn an_empty_or_missing_version_file_falls_through_to_the_next() {
-        let dir = tempfile::tempdir().unwrap();
-        let empty = dir.path().join("empty");
-        std::fs::write(&empty, " \n").unwrap();
-        let (from_missing, answered) = demo("--version", &dir.path().join("missing"));
-        assert!(answered && from_missing.len() > "demo \n".len());
-        assert_eq!(demo("--version", &empty), (from_missing, true));
+        for (args, version_file, text, answered) in [
+            ("--version", "empty", own.as_str(), true),
+            ("--help --version", "VERSION", "demo 1.2.3\n", true),
+            ("x --help", "VERSION", usage, true),
+            ("undocumented --help", "VERSION", bare, true),
+            ("-- --help --version", "VERSION", "", false),
+            ("--helpful --versions", "VERSION", "", false),
+        ] {
+            assert_eq!(demo(args, version_file), (text.into(), answered), "{args}");
+        }
     }
 }

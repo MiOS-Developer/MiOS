@@ -1,11 +1,12 @@
-// AI-hint: Port literal and container ports checks for miosd drift runner.
-// AI-related: mios.toml [ports] [docs].retired_ports [docs].retired_code_exemptions, usr/share/containers/systemd, usr/lib/mios/agent-pipe, usr/libexec/mios, usr/bin
+// AI-hint: Fails when a Quadlet hand-copies a [ports] value or when execution-path code or a systemd unit still names a retired or lane port.
+// AI-related: mios.toml [ports] [docs].retired_ports [docs].bare_port_lane_keys [docs].bare_port_extra_banned [docs].retired_code_exemptions, usr/share/containers/systemd, usr/lib/mios/agent-pipe, usr/libexec/mios, usr/bin, usr/lib/systemd/system
 
 use super::audit;
 use super::{Check, DriftCtx, Verdict};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub struct ContainerPortsCheck;
@@ -34,6 +35,72 @@ impl Check for BarePortLiteralsCheck {
     }
 }
 
+/// Build output, agent scratch and tool caches: never part of the shipped tree.
+const SKIP_DIRS: [&str; 14] = [
+    ".git",
+    ".worktrees",
+    ".devloop",
+    ".agents",
+    ".work",
+    ".artifacts",
+    ".cargo",
+    ".rustup",
+    ".venv",
+    ".tmp.driveupload",
+    "__pycache__",
+    "node_modules",
+    "target",
+    "vendored",
+];
+
+/// Root-relative files below `under`, sorted. Unlike `audit::files` a symlink to
+/// a file is a subject too (systemd and exec both follow it), and a nested git
+/// repository is not.
+fn sources(root: &Path, under: &str) -> Result<Vec<String>, String> {
+    fn visit(root: &Path, at: &str, out: &mut Vec<String>) -> Result<(), String> {
+        for entry in std::fs::read_dir(root.join(at)).map_err(|e| format!("{at}: {e}"))? {
+            let entry = entry.map_err(|e| format!("{at}: {e}"))?;
+            // A lossy name could not be opened again and would pass as absent.
+            let name = entry.file_name().into_string().map_err(|name| {
+                format!("{at}/{name:?}: name is not UTF-8, so it was not scanned")
+            })?;
+            let path = format!("{at}/{name}");
+            let kind = entry.file_type().map_err(|e| format!("{path}: {e}"))?;
+            if kind.is_dir() {
+                if !SKIP_DIRS.contains(&name.as_str()) && !entry.path().join(".git").exists() {
+                    visit(root, &path, out)?;
+                }
+            } else if kind.is_file() || (kind.is_symlink() && !entry.path().is_dir()) {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    visit(root, under, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Invalid UTF-8 is dropped, not replaced, so a stray byte cannot split a port.
+fn decode(bytes: &[u8]) -> String {
+    bytes.utf8_chunks().map(|chunk| chunk.valid()).collect()
+}
+
+/// Every Unicode line boundary ends a line, so a literal behind a lone CR or a
+/// form feed is not swallowed by a comment before it.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split("\r\n")
+        .flat_map(|part| {
+            part.split([
+                '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}',
+                '\u{2029}',
+            ])
+        })
+        .enumerate()
+        .map(|(index, line)| (index + 1, line))
+}
+
 const QUADLET_DIRS: [&str; 2] = ["usr/share/containers/systemd", "etc/containers/systemd"];
 
 /// Every active line of every `.container` Quadlet is searched for each SSOT
@@ -54,10 +121,9 @@ fn container_ports(ctx: &DriftCtx) -> audit::Audit {
             "SSOT [ports] declares no integer port, so no Quadlet literal can be recognised".into(),
         );
     }
-    // Container-side listening ports. The legacy check hard-coded (8080, 3002),
-    // the SearXNG and firecrawl upstream internals; SSOT now names that class
-    // `*_internal`. They may appear as the container side of a mapping or in an
-    // in-container `X=N`, never as a bare host-side `PublishPort=N`.
+    // `*_internal` names a container-side listening port. It may appear as the
+    // container side of a mapping or in an in-container `X=N`, never as a bare
+    // host-side `PublishPort=N`.
     let internal: BTreeSet<i64> = ports
         .iter()
         .filter(|(name, _)| name.ends_with("_internal"))
@@ -65,12 +131,12 @@ fn container_ports(ctx: &DriftCtx) -> audit::Audit {
         .collect();
     let mut patterns = Vec::with_capacity(ports.len());
     for (name, port) in &ports {
-        // MIOS_PORTS_<KEY> is the canonical [ports] env name; the legacy regex
-        // knew only the older MIOS_PORT_ prefix (still used by guacamole), so it
-        // flagged every SSOT-wired fallback in the tree.
+        // MIOS_PORTS_<KEY> is the canonical [ports] env name; MIOS_PORT_ is the
+        // older spelling some units still use.
         let fallback = Regex::new(&format!(r"\$\{{MIOS_PORTS?_[A-Z0-9_]+:-{port}\}}"))
             .map_err(|e| e.to_string())?;
-        let literal = Regex::new(&format!(r"\b{port}\b")).map_err(|e| e.to_string())?;
+        // ASCII boundaries: a combining mark or joiner after the digits hides nothing.
+        let literal = Regex::new(&format!(r"(?-u:\b){port}(?-u:\b)")).map_err(|e| e.to_string())?;
         patterns.push((*name, *port, fallback, literal));
     }
     let mut subjects = 0;
@@ -79,16 +145,23 @@ fn container_ports(ctx: &DriftCtx) -> audit::Audit {
         if !ctx.root.join(dir).is_dir() {
             continue;
         }
-        for path in audit::files(&ctx.root, dir)? {
+        for path in sources(&ctx.root, dir)? {
             if !path.ends_with(".container") {
                 continue;
             }
             subjects += 1;
-            let text = audit::read(&ctx.root, &path)?;
-            for (index, line) in text.lines().enumerate() {
+            let bytes = match std::fs::read(ctx.root.join(&path)) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    errors.push(format!(
+                        "{path}: unreadable, so its ports were never compared: {e}"
+                    ));
+                    continue;
+                }
+            };
+            for (number, line) in lines(&decode(&bytes)) {
                 // systemd unit syntax: only a whole line starting with # or ; is a
-                // comment. The legacy `#.*` strip also cut active values at a
-                // mid-line # (URL fragments, `$#`), hiding literals that execute.
+                // comment; a mid-line # (URL fragment, `$#`) is part of the value.
                 let active = line.trim();
                 if active.is_empty() || active.starts_with('#') || active.starts_with(';') {
                     continue;
@@ -105,8 +178,7 @@ fn container_ports(ctx: &DriftCtx) -> audit::Audit {
                         continue;
                     }
                     errors.push(format!(
-                        "{path}:{}: manual port literal {port} for [ports].{name}; write ${{MIOS_PORTS_{}:-{port}}} so the SSOT value reaches the unit: {active}",
-                        index + 1,
+                        "{path}:{number}: manual port literal {port} for [ports].{name}; write ${{MIOS_PORTS_{}:-{port}}} so the SSOT value reaches the unit: {active}",
                         name.to_uppercase()
                     ));
                 }
@@ -120,31 +192,73 @@ fn container_ports(ctx: &DriftCtx) -> audit::Audit {
     )
 }
 
-const EXECUTION_PATHS: [&str; 3] = ["usr/lib/mios/agent-pipe", "usr/libexec/mios", "usr/bin"];
-/// Legacy corpus floor: fewer subjects means the root is not a MiOS tree, so a
-/// clean result would certify nothing. No SSOT key carries it yet.
+const EXECUTION_PATHS: [&str; 4] = [
+    "usr/lib/mios/agent-pipe",
+    "usr/libexec/mios",
+    "usr/bin",
+    "usr/lib/systemd/system",
+];
+const CODE_EXTENSIONS: [&str; 3] = [".py", ".sh", ".ps1"];
+const UNIT_EXTENSIONS: [&str; 6] = [
+    ".service",
+    ".socket",
+    ".timer",
+    ".path",
+    ".conf",
+    ".container",
+];
+/// The directives that can bind, dial or hand on a port.
+const UNIT_DIRECTIVES: [&str; 5] = [
+    "ListenStream=",
+    "ExecStart=",
+    "Environment=",
+    "ExecStartPre=",
+    "ExecStartPost=",
+];
+/// Fewer subjects means the root is not a MiOS tree, so a clean result would
+/// certify nothing.
 const MIN_EXECUTION_PATH_FILES: usize = 100;
 
-/// Retired local-lane ports (Law 5) must not survive in execution-path code.
-/// The roster is the SSOT registry `[docs].retired_ports` and the exemptions are
-/// the itemised `[docs].retired_code_exemptions` paths (exact match), replacing
-/// the legacy hard-coded six ports and eleven basenames. Docstrings, comments
-/// and echo/usage text are prose, not execution, and stay exempt as before.
+fn port_number(value: &toml::Value, key: &str) -> Result<String, String> {
+    value
+        .as_integer()
+        .filter(|port| *port > 0)
+        .map(|port| port.to_string())
+        .ok_or_else(|| format!("SSOT {key} holds a non-port entry"))
+}
+
+/// The numbers no execution path may spell out: the retired registry, the extra
+/// numbers without a [ports] home, and the current value of each lane key, so a
+/// moved lane moves its ban.
+fn banned_ports(config: &toml::Value) -> Result<Vec<String>, String> {
+    let mut banned = BTreeSet::new();
+    for key in ["docs.retired_ports", "docs.bare_port_extra_banned"] {
+        let entries = audit::at(config, key)?
+            .as_array()
+            .ok_or_else(|| format!("SSOT {key} must be an array"))?;
+        for entry in entries {
+            banned.insert(port_number(entry, key)?);
+        }
+    }
+    let ports = audit::at(config, "ports")?;
+    for lane in audit::strings(config, "docs.bare_port_lane_keys")? {
+        let value = ports.get(&lane).ok_or_else(|| {
+            format!("SSOT docs.bare_port_lane_keys names {lane}, which [ports] does not declare")
+        })?;
+        banned.insert(port_number(value, &format!("ports.{lane}"))?);
+    }
+    Ok(banned.into_iter().collect())
+}
+
+/// Retired local-lane ports (Law 5) must not survive in execution-path code or
+/// systemd units. Exemptions are the itemised `[docs].retired_code_exemptions`
+/// paths (exact match). Docstrings, comments and echo/usage text are prose, not
+/// execution, and stay exempt.
 fn bare_port_literals(ctx: &DriftCtx) -> audit::Audit {
     let config = audit::ssot(ctx)?;
-    let retired = audit::at(&config, "docs.retired_ports")?
-        .as_array()
-        .ok_or("SSOT docs.retired_ports must be an array")?
-        .iter()
-        .map(|port| {
-            port.as_integer()
-                .filter(|port| *port > 0)
-                .map(|port| port.to_string())
-                .ok_or("SSOT docs.retired_ports contains a non-port entry")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let retired = banned_ports(&config)?;
     if retired.is_empty() {
-        return Err("SSOT docs.retired_ports is empty, so no retired port can be detected".into());
+        return Err("SSOT names no retired or lane port, so none can be detected".into());
     }
     let exempt: BTreeSet<String> = audit::strings(&config, "docs.retired_code_exemptions")?
         .into_iter()
@@ -163,11 +277,19 @@ fn bare_port_literals(ctx: &DriftCtx) -> audit::Audit {
     }
     let mut subjects = Vec::new();
     for dir in EXECUTION_PATHS {
-        for path in audit::files(&ctx.root, dir)? {
+        for path in sources(&ctx.root, dir)? {
             let name = path.rsplit('/').next().unwrap_or_default();
-            // Anchored: the legacy `"test_" in name` also skipped e.g. latest_x.py.
-            let source = [".py", ".sh", ".ps1"].iter().any(|ext| name.ends_with(ext));
-            if source && !name.starts_with("test_") && !exempt.contains(&path) {
+            let source = CODE_EXTENSIONS
+                .iter()
+                .chain(&UNIT_EXTENSIONS)
+                .any(|ext| name.ends_with(ext));
+            // A dangling link points at a path of the installed system; where the
+            // target is in this tree it is scanned under its own name.
+            if source
+                && !name.starts_with("test_")
+                && !exempt.contains(&path)
+                && ctx.root.join(&path).exists()
+            {
                 subjects.push(path);
             }
         }
@@ -185,10 +307,23 @@ fn bare_port_literals(ctx: &DriftCtx) -> audit::Audit {
         .filter(|p| p.ends_with(".py"))
         .collect();
     let mut parsed = python_constants(python, &ctx.root, &python_subjects)?.into_iter();
+    let fallback = Regex::new(r"\$\{[A-Za-z0-9_]+:-[0-9]+\}").map_err(|e| e.to_string())?;
     let mut errors = BTreeSet::new();
     for path in &subjects {
         let bytes = std::fs::read(ctx.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-        let text = String::from_utf8_lossy(&bytes);
+        let text = decode(&bytes);
+        if UNIT_EXTENSIONS.iter().any(|ext| path.ends_with(ext)) {
+            for (number, line) in lines(&text) {
+                let line = line.trim();
+                if !UNIT_DIRECTIVES.iter().any(|d| line.starts_with(d)) {
+                    continue;
+                }
+                for port in retired_in(&fallback.replace_all(line, ""), &retired) {
+                    errors.insert(format!("{path}:{number}: retired port {port} in unit directive; write ${{MIOS_PORTS_<KEY>:-N}} with its [ports] successor key instead"));
+                }
+            }
+            continue;
+        }
         let constants = if path.ends_with(".py") {
             parsed
                 .next()
@@ -206,20 +341,20 @@ fn bare_port_literals(ctx: &DriftCtx) -> audit::Audit {
             }
             continue;
         }
-        // Shell/PowerShell, or Python that does not parse (legacy text fallback).
+        // Shell/PowerShell, or Python that does not parse.
         let prose: &[&str] = if path.ends_with(".py") {
             &["#", "'''", "\"\"\""]
         } else {
             &["#", "//", "Write-Host", "echo", "help", "usage"]
         };
-        for (index, line) in text.lines().enumerate() {
+        for (number, line) in lines(&text) {
             if prose.iter().any(|prefix| line.trim().starts_with(prefix)) {
                 continue;
             }
             // Only # opens a comment here; splitting on // too hid http://host:PORT.
             let code = line.split('#').next().unwrap_or_default();
             for port in retired_in(code, &retired) {
-                errors.insert(format!("{path}:{}: retired port {port} in code; read its [ports] successor key instead", index + 1));
+                errors.insert(format!("{path}:{number}: retired port {port} in code; read its [ports] successor key instead"));
             }
         }
     }
@@ -256,7 +391,7 @@ fn retired_in<'a>(text: &str, retired: &'a [String]) -> Vec<&'a str> {
 
 #[derive(serde::Deserialize)]
 struct PythonConstants {
-    /// None when the file does not parse; the caller then text-scans it.
+    /// None when the file has no readable syntax tree; the caller then text-scans it.
     constants: Option<Vec<(usize, String)>>,
 }
 
@@ -265,13 +400,13 @@ struct PythonConstants {
 /// Python only parses; which ports count, and the verdict, stay in Rust.
 fn python_constants(
     python: &str,
-    root: &std::path::Path,
+    root: &Path,
     paths: &[&str],
 ) -> Result<Vec<PythonConstants>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let parser = "import ast,json,sys\nout=[]\nfor p in sys.stdin.buffer.read().decode().split('\\0'):\n    try:\n        t=ast.parse(open(p,'rb').read().decode('utf-8','ignore'),p)\n    except (SyntaxError,ValueError):\n        out.append({'constants':None});continue\n    d={id(n.body[0].value) for n in ast.walk(t) if isinstance(n,(ast.Module,ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and n.body and isinstance(n.body[0],ast.Expr) and isinstance(n.body[0].value,ast.Constant) and isinstance(n.body[0].value.value,str)}\n    out.append({'constants':[[n.lineno,str(n.value)] for n in ast.walk(t) if isinstance(n,ast.Constant) and id(n) not in d and any(c.isdigit() for c in str(n.value))]})\nprint(json.dumps(out))\n";
+    let parser = "import ast,json,sys\nout=[]\nfor p in sys.stdin.buffer.read().decode().split('\\0'):\n    try:\n        t=ast.parse(open(p,'rb').read().decode('utf-8','ignore'),p)\n        d={id(n.body[0].value) for n in ast.walk(t) if isinstance(n,(ast.Module,ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and n.body and isinstance(n.body[0],ast.Expr) and isinstance(n.body[0].value,ast.Constant) and isinstance(n.body[0].value.value,str)}\n        c=[[n.lineno,str(n.value)] for n in ast.walk(t) if isinstance(n,ast.Constant) and id(n) not in d]\n    except OSError:\n        raise\n    except Exception:\n        out.append({'constants':None});continue\n    out.append({'constants':[[l,v.encode('utf-8','replace').decode()] for l,v in c if any(x.isdigit() for x in v)]})\nprint(json.dumps(out))\n";
     let request = paths
         .iter()
         .map(|path| root.join(path).to_string_lossy().into_owned())
@@ -317,7 +452,6 @@ fn python_constants(
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::Path;
 
     fn write(root: &Path, path: &str, text: &str) -> Result<(), Box<dyn std::error::Error>> {
         let path = root.join(path);
@@ -366,7 +500,7 @@ mod tests {
         Ok(())
     }
 
-    const DOCS: &str = "[docs]\nretired_ports = [11434, 3030]\nretired_code_exemptions = [\"usr/libexec/mios/Cleanup.ps1\"]\n[drift.lint]\npython = 'python3'\n";
+    const DOCS: &str = "[ports]\nigpu = 11436\n[docs]\nretired_ports = [11434, 3030]\nbare_port_lane_keys = ['igpu']\nbare_port_extra_banned = [11451]\nretired_code_exemptions = [\"usr/libexec/mios/Cleanup.ps1\"]\n[drift.lint]\npython = 'python3'\n";
 
     fn corpus(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         write(root, "usr/share/mios/mios.toml", DOCS)?;
@@ -395,6 +529,11 @@ mod tests {
         )?;
         write(
             root,
+            "usr/lib/systemd/system/mios-lane.service",
+            "[Unit]\nDescription=was :11434\n[Service]\n# ExecStart=x :3030\nEnvironment=HINTS=${MIOS_PORTS_IGPU:-11436}\nExecStart=/usr/bin/lane 86400\n",
+        )?;
+        write(
+            root,
             "usr/libexec/mios/notes.sh",
             "echo 'was :3030'\n# :11434\n",
         )?;
@@ -409,7 +548,7 @@ mod tests {
         let ctx = DriftCtx::new(root.into(), false);
         corpus(root)?;
         let pass = bare_port_literals(&ctx)?;
-        assert!(pass.contains("2 retired port(s): 102 subject"), "{pass}");
+        assert!(pass.contains("4 retired port(s): 103 subject"), "{pass}");
         write(
             root,
             "usr/share/mios/mios.toml",
@@ -451,15 +590,159 @@ mod tests {
             .is_err_and(|e| e.contains("usr/bin: execution-path root is absent")));
         fs::create_dir_all(root.join("usr/bin"))?;
         assert!(
-            bare_port_literals(&ctx).is_err_and(|e| e.contains("only 2 execution-path file(s)"))
+            bare_port_literals(&ctx).is_err_and(|e| e.contains("only 3 execution-path file(s)"))
         );
+        Ok(())
+    }
+
+    /// One planted file per case; each must be the only finding.
+    fn planted(path: &str, text: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
         corpus(root)?;
-        write(
-            root,
-            "usr/share/mios/mios.toml",
-            &DOCS.replace("[11434, 3030]", "[]"),
-        )?;
-        assert!(bare_port_literals(&ctx).is_err_and(|e| e.contains("retired_ports is empty")));
+        write(root, path, "")?;
+        fs::write(root.join(path), text)?;
+        Ok(bare_port_literals(&DriftCtx::new(root.into(), false))
+            .err()
+            .unwrap_or_default())
+    }
+
+    #[test]
+    fn units_lane_ports_and_odd_encodings_are_scanned() -> Result<(), Box<dyn std::error::Error>> {
+        // Python refuses to print an integer this long, so the text is scanned.
+        let huge = format!("A = 0x{}\nB = 11434\n", "f".repeat(9000)).into_bytes();
+        for (path, text, finding) in [
+            (
+                "usr/lib/systemd/system/a.socket",
+                &b"[Socket]\nListenStream=127.0.0.1:11434\n"[..],
+                "a.socket:2: retired port 11434 in unit directive",
+            ),
+            (
+                "usr/lib/systemd/system/a.service.d/10.conf",
+                b"Environment=A=${MIOS_PORTS_IGPU:-11436} B=http://h:11436/\n",
+                "10.conf:1: retired port 11436 in unit directive",
+            ),
+            (
+                "usr/libexec/mios/lane.sh",
+                b"curl http://h:11436/v1\n",
+                "lane.sh:1: retired port 11436 in code",
+            ),
+            (
+                "usr/libexec/mios/extra.py",
+                b"PORT = 11451\n",
+                "extra.py:1: retired port 11451 in constant",
+            ),
+            // A lone surrogate is legal in a Python string but not in JSON.
+            (
+                "usr/libexec/mios/surrogate.py",
+                b"R = '[\\ud800-\\udfff]{1,3}'\nB = '\\ud800 11434'\n",
+                "surrogate.py:2: retired port 11434 in constant",
+            ),
+            (
+                "usr/libexec/mios/huge.py",
+                &huge,
+                "huge.py:2: retired port 11434 in code",
+            ),
+            (
+                "usr/libexec/mios/venv/cr.sh",
+                b"# note\rPORT=114\xff34\n",
+                "cr.sh:2: retired port 11434 in code",
+            ),
+        ] {
+            let errors = planted(path, text)?;
+            assert!(errors.contains(finding), "{path}: {errors}");
+            assert_eq!(errors.lines().count(), 2, "{errors}");
+        }
+        assert_eq!(planted("usr/bin/vendored/x.sh", b"PORT=11434\n")?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn the_ban_follows_the_lane_and_a_broken_registry_fails(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let ctx = DriftCtx::new(root.into(), false);
+        corpus(root)?;
+        write(root, "usr/bin/lane.sh", "curl http://h:12999/v1\n")?;
+        assert!(bare_port_literals(&ctx).is_ok());
+        let toml = "usr/share/mios/mios.toml";
+        write(root, toml, &DOCS.replace("igpu = 11436", "igpu = 12999"))?;
+        assert!(bare_port_literals(&ctx)
+            .is_err_and(|e| e.contains("usr/bin/lane.sh:1: retired port 12999")));
+        for (from, to, finding) in [
+            ("['igpu']", "['no_such_lane']", "names no_such_lane"),
+            (
+                "bare_port_lane_keys",
+                "other",
+                "bare_port_lane_keys is missing",
+            ),
+            (
+                "bare_port_extra_banned",
+                "other",
+                "bare_port_extra_banned is missing",
+            ),
+            ("[11434, 3030]", "['x']", "retired_ports holds a non-port"),
+        ] {
+            write(root, toml, &DOCS.replace(from, to))?;
+            let error = bare_port_literals(&ctx).err().unwrap_or_default();
+            assert!(error.contains(finding), "{error}");
+        }
+        let empty = DOCS
+            .replace("[11434, 3030]", "[]")
+            .replace("['igpu']", "[]")
+            .replace("[11451]", "[]");
+        write(root, toml, &empty)?;
+        assert!(bare_port_literals(&ctx).is_err_and(|e| e.contains("names no retired")));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_sources_are_scanned() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let ctx = DriftCtx::new(root.into(), false);
+        corpus(root)?;
+        write(root, "usr/share/lane", "PORT=11434\n")?;
+        symlink("/nonexistent/lane.sh", root.join("usr/bin/dangling.sh"))?;
+        assert!(bare_port_literals(&ctx).is_ok());
+        symlink("../share/lane", root.join("usr/bin/linked.sh"))?;
+        assert!(bare_port_literals(&ctx)
+            .is_err_and(|e| e.contains("usr/bin/linked.sh:1: retired port 11434")));
+
+        write(root, "usr/share/mios/mios.toml", PORTS)?;
+        write(root, "usr/share/forge", "PublishPort=8400:80\n\u{e9}\n")?;
+        let units = root.join("etc/containers/systemd");
+        fs::create_dir_all(&units)?;
+        symlink("../../../usr/share/forge", units.join("forge.container"))?;
+        symlink("/nonexistent", units.join("gone.container"))?;
+        fs::write(units.join("latin.container"), b"# \xe9\nPublishPort=8600\n")?;
+        fs::write(units.join("joiner.container"), "PublishPort=8600\u{200d}\n")?;
+        let errors = container_ports(&ctx).err().unwrap_or_default();
+        for finding in [
+            "forge.container:1: manual port literal 8400",
+            "gone.container: unreadable",
+            "latin.container:2: manual port literal 8600",
+            "joiner.container:1: manual port literal 8600",
+        ] {
+            assert!(errors.contains(finding), "{finding}: {errors}");
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_source_with_an_undecodable_name_fails() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        corpus(root)?;
+        let name = std::ffi::OsStr::from_bytes(b"lane\xff.sh");
+        fs::write(root.join("usr/bin").join(name), "PORT=11434\n")?;
+        assert!(bare_port_literals(&DriftCtx::new(root.into(), false))
+            .is_err_and(|e| e.contains("name is not UTF-8")));
         Ok(())
     }
 
@@ -482,7 +765,7 @@ mod tests {
         let ctx = DriftCtx::new(root.into(), false);
         let verdict = BarePortLiteralsCheck.run(&ctx);
         assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 retired port(s): 102 subject")),
+            matches!(verdict, Verdict::Pass(ref t) if t.contains("4 retired port(s): 103 subject")),
             "{verdict:?}"
         );
         write(

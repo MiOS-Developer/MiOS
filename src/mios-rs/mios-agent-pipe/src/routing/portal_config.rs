@@ -163,11 +163,10 @@ fn save(app: &Arc<App>, headers: &HeaderMap, body: &[u8]) -> Result<(), Box<Resp
         let why = r#"Invalid JSON envelope: expected {"toml": "<text>"}"#;
         return refuse(StatusCode::BAD_REQUEST, why);
     };
-    let Ok(posted) = toml::from_str::<toml::Table>(&text) else {
+    let Some(posted) = config::parse_posted(&text) else {
         crate::warning!("Invalid TOML posted to /portal/config");
         return refuse(StatusCode::BAD_REQUEST, "Invalid TOML syntax");
     };
-    let posted = py::from_toml(&toml::Value::Table(posted));
 
     let saving = app.part::<Saving>();
     let _one_at_a_time = saving.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -257,7 +256,9 @@ async fn config_status(State(app): State<Arc<App>>, request: Parts) -> Response 
             .map_or_else(String::new, py::str);
         let version = py::str_or_empty(&config::section(&merged, "meta")["mios_version"]);
         let tables = merged.as_object().into_iter().flatten();
-        let sections = tables.filter(|(_, value)| value.is_object()).count();
+        let sections = tables
+            .filter(|(_, value)| config::as_table(value).is_some())
+            .count();
         let own = TierDirs::of(app).user;
         let (state, exit, summary) = theme_check(app);
         json!({"user": user, "version": version, "sections": sections,

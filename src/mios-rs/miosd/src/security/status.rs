@@ -169,8 +169,10 @@ fn attestation() -> Found {
 fn isolation_state(doc: &toml::Value) -> Result<Found, String> {
     let want = isolation::parse(doc)?;
     let Some(have) = isolation::loaded()? else {
-        return Ok(match want.mode {
-            isolation::Mode::Off => (State::Off, "switched off".into()),
+        return Ok(match (want.mode, isolation::impossible()) {
+            (isolation::Mode::Off, _) => (State::Off, "switched off".into()),
+            (isolation::Mode::Observe, Some(why)) => (State::Off, why.into()),
+            (isolation::Mode::Enforce, Some(why)) => (State::Problem, why.into()),
             _ => (
                 State::Problem,
                 "switched on, but the kernel holds no rules".into(),
@@ -213,6 +215,13 @@ fn config_watch_state(doc: &toml::Value) -> Result<Found, String> {
     if !on {
         return Ok((State::Off, "switched off".into()));
     }
+    // The same test as mios-config-watch.service; the kernel refuses audit rules from inside one.
+    if tool("systemd-detect-virt", &["--container"], "").is_ok() {
+        return Ok((
+            State::Off,
+            "not possible here: only the machine that hosts this system can watch files".into(),
+        ));
+    }
     let (held, silenced) = config_watch::loaded()?;
     if held == 0 || silenced {
         return Ok((
@@ -245,8 +254,11 @@ fn gpu_state(doc: &toml::Value) -> Result<Found, String> {
             continue;
         }
         let (outcome, detail) = gpu_wipe::driver_note(&driver);
-        if outcome != gpu_wipe::Outcome::DriverClears {
-            state = State::Problem;
+        match outcome {
+            gpu_wipe::Outcome::DriverClears => {}
+            gpu_wipe::Outcome::HostOwns if state != State::Problem => state = State::Off,
+            gpu_wipe::Outcome::HostOwns => {}
+            _ => state = State::Problem,
         }
         parts.push(format!("{node}: {detail}"));
     }
@@ -257,12 +269,46 @@ fn active(unit: &str) -> bool {
     tool("systemctl", &["is-active", unit], "").is_ok()
 }
 
+/// Someone switched the unit off on purpose, as MiOS does for these on WSL.
+fn masked(unit: &str) -> bool {
+    tool(
+        "systemctl",
+        &["show", "--value", "-p", "LoadState", unit],
+        "",
+    )
+    .is_ok_and(|s| s.trim() == "masked")
+}
+
+fn judge_down(down: &[(&str, bool)]) -> Found {
+    let names = |want: bool| {
+        let v: Vec<_> = down
+            .iter()
+            .filter(|(_, m)| *m == want)
+            .map(|(u, _)| *u)
+            .collect();
+        v.join(", ")
+    };
+    let (stopped, masked) = (names(false), names(true));
+    match (stopped.is_empty(), masked.is_empty()) {
+        (true, _) => (
+            State::Off,
+            format!("switched off on this machine (masked): {masked}"),
+        ),
+        (false, true) => (State::Problem, format!("not running: {stopped}")),
+        (false, false) => (
+            State::Problem,
+            format!("not running: {stopped}; masked: {masked}"),
+        ),
+    }
+}
+
 fn services(doc: &toml::Value) -> Result<Found, String> {
     let units = strings(table(doc, "security")?, "security", "enable_units")?;
-    let down: Vec<&str> = units
+    let down: Vec<(&str, bool)> = units
         .iter()
         .map(String::as_str)
         .filter(|u| !active(u))
+        .map(|u| (u, masked(u)))
         .collect();
     Ok(if down.is_empty() {
         let note = match super::program_list::observing() {
@@ -271,7 +317,7 @@ fn services(doc: &toml::Value) -> Result<Found, String> {
         };
         (State::On, format!("{} running{note}", units.join(", ")))
     } else {
-        (State::Problem, format!("not running: {}", down.join(", ")))
+        judge_down(&down)
     })
 }
 
@@ -343,6 +389,15 @@ mod tests {
         );
         assert_eq!(policy_type(&p, "ghcr.io/mios-other/x"), "reject");
         assert_eq!(policy_type(&Json::Null, "x"), "none");
+    }
+
+    #[test]
+    fn a_masked_service_is_off_and_a_stopped_one_is_a_problem() {
+        assert_eq!(judge_down(&[("a", true), ("b", true)]).0, State::Off);
+        assert_eq!(judge_down(&[("a", false)]).0, State::Problem);
+        let (state, detail) = judge_down(&[("a", true), ("b", false)]);
+        assert_eq!(state, State::Problem);
+        assert_eq!(detail, "not running: b; masked: a");
     }
 
     #[test]

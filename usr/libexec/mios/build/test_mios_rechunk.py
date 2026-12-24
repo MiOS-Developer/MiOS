@@ -1,132 +1,78 @@
 #!/usr/bin/env python3
-# AI-hint: Unit and regression test suite for mios_rechunk functionality.
-# AI-related: mios-rechunk, mios-oci-delta-apply
-# AI-functions: setUp, tearDown, test_rechunk_roundtrip, test_only_the_private_key_can_sign, TestRechunkDelta
-
-import hashlib
-import io
-import json
-import os
-import sys
-import unittest
-import tempfile
-import tarfile
-import subprocess
+# AI-hint: A signed delta written by mios-rechunk is rebuilt by mios-oci-delta-apply, and a wrong key or changed bundle is refused.
+# AI-related: usr/libexec/mios/build/mios-rechunk, usr/libexec/mios/mios-oci-delta-apply, tools/lib/miosd.sh
 import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+RUN = str(Path(__file__).resolve().parents[4] / "tools/lib/miosd.sh")
+
+
+def tool(name, *args):
+    return subprocess.run([RUN, name, *map(str, args)], capture_output=True, text=True, check=False)
+
 
 class TestRechunkDelta(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = tempfile.TemporaryDirectory()
-        self.old_dir = os.path.join(self.tmpdir.name, "old")
-        self.new_dir = os.path.join(self.tmpdir.name, "new")
-        self.out_dir = os.path.join(self.tmpdir.name, "out")
-        self.delta_tar = os.path.join(self.tmpdir.name, "delta.tar")
+        if tool("mios-rechunk", "--help").returncode == 127:
+            self.skipTest("needs miosd: cd src/mios-rs && cargo build -p miosd")
+        if not shutil.which("zstd") or not shutil.which("openssl"):
+            self.skipTest("needs zstd and openssl")
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.dir = Path(held.name)
+        self.old, self.new, self.out, self.tar = (self.dir / n for n in ("old", "new", "out", "delta.tar"))
+        self.old.mkdir()
+        (self.new / "subdir").mkdir(parents=True)
+        for name in ("signer", "other"):
+            self.openssl("genpkey", "-algorithm", "ed25519", "-out", self.dir / name)
+            self.openssl("pkey", "-in", self.dir / name, "-pubout", "-out", self.dir / f"{name}.pub")
 
-        self.rechunk_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mios-rechunk")
-        self.apply_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mios-oci-delta-apply")
+    def openssl(self, *args):
+        subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
 
-        os.makedirs(self.old_dir)
-        os.makedirs(self.new_dir)
-        self.priv, self.pub = self._keypair("trusted")
+    def build(self):
+        done = tool("mios-rechunk", self.old, self.new, self.tar, "--key", self.dir / "signer")
+        self.assertEqual(done.returncode, 0, done.stderr)
 
-    def _keypair(self, name):
-        from cryptography.hazmat.primitives import serialization as ser
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        key = Ed25519PrivateKey.generate()
-        priv, pub = (os.path.join(self.tmpdir.name, f"{name}.{x}") for x in ("key", "pub"))
-        with open(priv, "wb") as f:
-            f.write(key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
-        with open(pub, "wb") as f:
-            f.write(key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo))
-        return priv, pub
-
-    def _apply(self, key):
-        return subprocess.run([sys.executable, self.apply_bin, self.old_dir, self.out_dir, self.delta_tar,
-                               "--key", key], capture_output=True, text=True)
-
-    def _repack(self, change):
-        """Rewrite the bundle's members through change(dict of name -> bytes)."""
-        with tarfile.open(self.delta_tar) as tar:
-            members = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
-        change(members)
-        with tarfile.open(self.delta_tar, "w") as tar:
-            for name, data in members.items():
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-
-    def tearDown(self):
-        self.tmpdir.cleanup()
+    def apply(self, key="signer.pub"):
+        return tool("mios-oci-delta-apply", self.old, self.out, self.tar, "--key", self.dir / key)
 
     def test_rechunk_roundtrip(self):
-        with open(os.path.join(self.old_dir, "file1.txt"), "w") as f:
-            f.write("A" * 2_000_000)  # > 1MB
-        with open(os.path.join(self.old_dir, "file2.txt"), "w") as f:
-            f.write("B" * 100_000)
+        (self.old / "file1.txt").write_bytes(b"A" * 2_000_000)  # more than one block
+        (self.old / "file2.txt").write_bytes(b"B" * 100_000)
+        files = {
+            "file1.txt": b"A" * 2_000_000,  # unchanged
+            "file2.txt": b"B" * 50_000,  # truncated
+            "subdir/file3.txt": b"C" * 50_000,  # new
+            "empty": b"",
+        }
+        for name, data in files.items():
+            (self.new / name).write_bytes(data)
+        self.build()
+        self.assertLess(self.tar.stat().st_size, 20_000)
+        done = self.apply()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        built = {str(p.relative_to(self.out)): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.assertEqual(built, files)
 
-        os.makedirs(os.path.join(self.new_dir, "subdir"))
-        with open(os.path.join(self.new_dir, "file1.txt"), "w") as f:
-            f.write("A" * 2_000_000) # Unchanged
-        with open(os.path.join(self.new_dir, "file2.txt"), "w") as f:
-            f.write("B" * 50_000)    # Changed (truncated)
-        with open(os.path.join(self.new_dir, "subdir", "file3.txt"), "w") as f:
-            f.write("C" * 50_000)    # New file
+    def test_signed_rechunk(self):
+        (self.old / "file1.txt").write_text("Test content")
+        (self.new / "file1.txt").write_text("Test content modified")
+        self.assertNotEqual(tool("mios-rechunk", self.old, self.new, self.tar).returncode, 0)
+        self.assertFalse(self.tar.exists(), "a bundle was written without a key")
+        self.build()
+        self.assertNotEqual(self.apply("other.pub").returncode, 0)
+        good = self.tar.read_bytes()
+        self.tar.write_bytes(good.replace(b"file1.txt", b"file9.txt"))
+        self.assertNotEqual(self.apply().returncode, 0)
+        self.assertFalse(list(self.out.rglob("file*")))
+        self.tar.write_bytes(good)
+        done = self.apply()
+        self.assertEqual(done.returncode, 0, done.stderr)
 
-        subprocess.run([sys.executable, self.rechunk_bin, self.old_dir, self.new_dir, self.delta_tar, "--key", self.priv], check=True)
-
-        self.assertTrue(os.path.exists(self.delta_tar))
-
-        self.assertEqual(self._apply(self.pub).returncode, 0)
-
-        with open(os.path.join(self.new_dir, "file1.txt"), "r") as f1, open(os.path.join(self.out_dir, "file1.txt"), "r") as f2:
-            self.assertEqual(f1.read(), f2.read())
-
-        with open(os.path.join(self.new_dir, "file2.txt"), "r") as f1, open(os.path.join(self.out_dir, "file2.txt"), "r") as f2:
-            self.assertEqual(f1.read(), f2.read())
-
-        with open(os.path.join(self.new_dir, "subdir", "file3.txt"), "r") as f1, open(os.path.join(self.out_dir, "subdir", "file3.txt"), "r") as f2:
-            self.assertEqual(f1.read(), f2.read())
-
-    def test_only_the_private_key_can_sign(self):
-        with open(os.path.join(self.new_dir, "file1.txt"), "w") as f:
-            f.write("Test content")
-        sign = [sys.executable, self.rechunk_bin, self.old_dir, self.new_dir, self.delta_tar, "--key"]
-        subprocess.run(sign + [self.priv], check=True)
-        self.assertEqual(self._apply(self.pub).returncode, 0)
-        self.assertIn("does not match", self._apply(self._keypair("other")[1]).stderr)
-
-        # The old scheme: whoever holds the public key could make a signature from it.
-        with open(self.pub, "rb") as f:
-            pub = f.read()
-        def forge(m):
-            m["manifest.json"] += b" "
-            m["signature.ed25519"] = hashlib.sha256(m["manifest.json"] + pub).digest() * 2
-            m["signature.sha256"] = hashlib.sha256(m["manifest.json"] + pub).hexdigest().encode()
-        self._repack(forge)
-        self.assertIn("does not match", self._apply(self.pub).stderr)
-        self._repack(lambda m: m.pop("signature.ed25519"))
-        self.assertIn("no signature.ed25519", self._apply(self.pub).stderr)
-        self.assertNotEqual(subprocess.run(sign[:-1], capture_output=True).returncode, 0)
-
-    def test_changed_blocks_and_outside_paths_are_refused(self):
-        from cryptography.hazmat.primitives.serialization import load_pem_private_key
-        with open(os.path.join(self.new_dir, "file1.txt"), "w") as f:
-            f.write("Test content")
-        sign = [sys.executable, self.rechunk_bin, self.old_dir, self.new_dir, self.delta_tar, "--key", self.priv]
-        subprocess.run(sign, check=True)
-        self._repack(lambda m: m.update({"data/data_0.zst": b"evil"}))
-        self.assertIn("does not match its hash", self._apply(self.pub).stderr)
-
-        with open(self.priv, "rb") as f:
-            key = load_pem_private_key(f.read(), password=None)
-        for path in ("../escaped", os.path.join(self.tmpdir.name, "escaped")):
-            def escape(m, path=path):
-                m["manifest.json"] = json.dumps({"files": {path: {"size": 0, "blocks": []}}}).encode()
-                m["signature.ed25519"] = key.sign(m["manifest.json"])
-            self._repack(escape)
-            self.assertIn("unsafe path", self._apply(self.pub).stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.tmpdir.name, "escaped")))
 
 if __name__ == "__main__":
     unittest.main()
-

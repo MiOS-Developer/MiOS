@@ -969,7 +969,7 @@ pub fn run(root: &Path, bootstrap: Option<&Path>, cs_root: Option<&Path>) -> Rep
     rep
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let (mut root, mut bootstrap, mut cs_root) = (
         PathBuf::from("."),
         std::env::var_os("MIOS_BOOTSTRAP_ROOT").map(PathBuf::from),

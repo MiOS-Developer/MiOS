@@ -376,6 +376,12 @@ fn advertise(cfg: &Value) -> Outcome<()> {
 /// Candidate URLs from one avahi browse, or from the last one while it is younger than
 /// [a2a].mdns_refresh_sec. They are unverified: discovery probes each for a card.
 fn browse(cfg: &Value) -> Vec<String> {
+    let cache = env_or("MIOS_A2A_MDNS_CACHE", "/run/mios/a2a-mdns-candidates.json");
+    browse_with(cfg, &cache)
+}
+
+/// `browse`, with the last answer kept in the file `cache`.
+fn browse_with(cfg: &Value, cache: &str) -> Vec<String> {
     if !flag(cfg, "mdns_discovery").unwrap_or(false) {
         return Vec::new();
     }
@@ -384,9 +390,8 @@ fn browse(cfg: &Value) -> Vec<String> {
         say("  mdns browse: [a2a].mdns_service_type empty -- skipping");
         return Vec::new();
     }
-    let cache = env_or("MIOS_A2A_MDNS_CACHE", "/run/mios/a2a-mdns-candidates.json");
     let floor = text(cfg, "a2a.mdns_refresh_sec").parse().unwrap_or(0);
-    if let Some(urls) = cached(&cache, &kind, floor) {
+    if let Some(urls) = cached(cache, &kind, floor) {
         say(&format!(
             "  mdns browse: {} cached candidate(s) reused (< {floor}s since last live browse)",
             urls.len()
@@ -425,7 +430,7 @@ fn browse(cfg: &Value) -> Vec<String> {
             Json::List(urls.iter().cloned().map(Json::Str).collect()),
         ),
     ]);
-    let _ = replace(&cache, &kept.dumps(false, true));
+    let _ = replace(cache, &kept.dumps(false, true));
     say(&format!(
         "  mdns browse: {} candidate(s) resolved for {kind}",
         urls.len()
@@ -496,9 +501,9 @@ fn reload(cfg: &Value) {
 mod tests {
     use super::*;
 
-    /// Counts and ends printed by Python's ipaddress.
     #[test]
-    fn a_sweep_covers_the_hosts_python_lists() {
+    fn candidates_are_read_from_networks_records_and_status() {
+        // Counts and ends printed by Python's ipaddress.
         for (cidr, count, first, last) in [
             ("10.0.0.77/29", 6, "10.0.0.73", "10.0.0.78"),
             ("10.0.0.4/31", 2, "10.0.0.4", "10.0.0.5"),
@@ -519,10 +524,7 @@ mod tests {
             assert_eq!(sweep(bad), None, "{bad}");
         }
         assert_eq!(sweep("::/0").unwrap().len(), MAX_SWEEP);
-    }
 
-    #[test]
-    fn avahi_records_become_urls_only_when_address_and_port_are_valid() {
         for (line, url) in [
             (
                 "=;eth0;IPv4;A\\0322;_t;local;b.local;10.0.0.7;8700;\"proto=a2a\"",
@@ -541,30 +543,29 @@ mod tests {
         ] {
             assert_eq!(resolved(line).as_deref(), url, "{line}");
         }
-    }
 
-    #[test]
-    fn only_online_tailnet_peers_are_candidates() {
         let status = r#"{"Peer":{"a":{"Online":true,"TailscaleIPs":["100.64.0.1","fd7a::1"]},
             "b":{"Online":false,"TailscaleIPs":["100.64.0.2"]},"c":{"Online":true,"TailscaleIPs":null}}}"#;
         let status = Json::parse(status).unwrap();
         assert_eq!(online_peers(&status, "87"), ["http://100.64.0.1:87"]);
         assert!(online_peers(&Json::Null, "87").is_empty());
-    }
 
-    #[test]
-    fn slugs_match_python() {
-        assert_eq!(
-            slug("MiOS Blädé #2 -- a really long peer name that is cut!"),
-            "mios-blädé--2----a-really-long-peer-name"
-        );
-        assert_eq!(slug("--"), "peer");
-        assert_eq!(slug(&plain(&Json::Bool(true))), "true");
+        // Slugs match Python's.
+        for (name, expected) in [
+            (
+                "MiOS Blädé #2 -- a really long peer name that is cut!",
+                "mios-blädé--2----a-really-long-peer-name",
+            ),
+            ("--", "peer"),
+            (plain(&Json::Bool(true)).as_str(), "true"),
+        ] {
+            assert_eq!(slug(name), expected, "{name}");
+        }
         assert_eq!(plain(&Json::Null), "None");
     }
 
     #[test]
-    fn a_node_is_live_only_with_a_card_and_order_is_kept() {
+    fn nodes_are_live_only_with_a_card_and_the_browse_cache_expires() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let live = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -582,20 +583,38 @@ mod tests {
         let cards = probe_all(&[format!("{live}/bad"), format!("{live}/")]);
         worker.join().unwrap();
         assert_eq!(cards, [None, Some(Json::parse(r#"{"name":"n"}"#).unwrap())]);
-    }
 
-    #[test]
-    fn the_browse_cache_serves_its_own_type_within_the_floor() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("run/c.json");
         let path = path.to_str().unwrap();
-        assert_eq!(cached(path, "_t", 300), None);
+        assert_eq!(cached(path, "_t", 300), None, "no cache yet");
         replace(path, r#"{"type": "_t", "urls": ["http://1.2.3.4:5", 7]}"#).unwrap();
-        assert_eq!(
-            cached(path, "_t", 300),
-            Some(vec!["http://1.2.3.4:5".into()])
-        );
-        assert_eq!(cached(path, "_other", 300), None);
-        assert_eq!(cached(path, "_t", 0), None);
+        for (kind, floor, urls) in [
+            ("_t", 300, Some(vec!["http://1.2.3.4:5".to_owned()])),
+            ("_other", 300, None),
+            ("_t", 0, None),
+        ] {
+            assert_eq!(cached(path, kind, floor), urls, "{kind} {floor}");
+        }
+    }
+
+    #[test]
+    fn from_test_task_1715_replace_sourcefileloader_dynamic_import() {
+        // A fresh cached answer makes a browse that should not have run visible.
+        let folder = tempfile::tempdir().unwrap();
+        let cache = folder.path().join("c.json").display().to_string();
+        replace(&cache, r#"{"type": "_t", "urls": ["http://1.2.3.4:5"]}"#).unwrap();
+        let on = "mdns_discovery = true";
+        let kept = "mdns_service_type = '_t'\nmdns_refresh_sec = 300";
+        for (config, want) in [
+            (String::new(), &[][..]),
+            (format!("[a2a]\n{kept}"), &[]),
+            (format!("[a2a]\nmdns_discovery = false\n{kept}"), &[]),
+            (format!("[a2a]\n{on}\nmdns_refresh_sec = 300"), &[]),
+            (format!("[a2a]\n{on}\n{kept}"), &["http://1.2.3.4:5"]),
+        ] {
+            let got = browse_with(&config.parse().unwrap(), &cache);
+            assert_eq!(got, want, "{config}");
+        }
     }
 }

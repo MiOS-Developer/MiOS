@@ -325,18 +325,19 @@ schema_version: 28
 mod tests {
     use super::*;
 
-    fn ip() -> String {
-        "100.64.0.7".into()
-    }
-
     #[test]
-    fn host_layer_wins_and_live_values_are_added() {
+    fn the_first_config_comes_from_the_layers_and_an_existing_one_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, body: &str| {
             let path = dir.path().join(name);
             std::fs::write(&path, body).unwrap();
             path.display().to_string()
         };
+        let config = |body: &str| Value::Table(body.parse().unwrap());
+        let ip = || "100.64.0.7".to_owned();
+        let admin = dir.path().join("initial-admin-password");
+
+        // The host layer wins, an empty value does not, and the live Tailscale values are added.
         let vendor = file(
             "vendor.toml",
             "[adguard]\nupstreams = [\"https://a/q\"]\nblocklists = [\"https://b/l\"]\nadmin_password_bcrypt = \"$2b$10$x\"\n[ports]\nadguard_ui = 1\n[ports.categories.edge]\nbase = 8050\nmembers = [\"adguard_ui\"]\n",
@@ -346,8 +347,8 @@ mod tests {
             "[adguard]\ncache_min_ttl = 5\nadmin_password_bcrypt = \"\"\n",
         );
         let broken = file("broken.toml", "[adguard\n");
-        let config = load(&[&vendor, &host, &broken, "/nonexistent"]);
-        let yaml = render(&config, dir.path(), None, ip, || " .t.ts.net. ".into()).unwrap();
+        let layers = load(&[&vendor, &host, &broken, "/nonexistent"]);
+        let yaml = render(&layers, dir.path(), None, ip, || " .t.ts.net. ".into()).unwrap();
         // Captured from the Python program with the same layers and Tailscale answers.
         for part in [
             "  address: 0.0.0.0:8050\n  session_ttl: 720h\nusers:\n  - name: admin\n    password: $2b$10$x\nauth_attempts: 5\n",
@@ -356,46 +357,38 @@ mod tests {
         ] {
             assert!(yaml.contains(part), "missing {part} in {yaml}");
         }
-        assert!(!dir.path().join("initial-admin-password").exists());
-    }
+        assert!(!admin.exists());
 
-    #[test]
-    fn a_generated_password_matches_its_hash_and_stays_private() {
-        let dir = tempfile::tempdir().unwrap();
-        let unset = "[adguard]\nadmin_password_bcrypt = false\n"
-            .parse()
-            .unwrap();
-        let block = users(&Value::Table(unset), dir.path(), None);
-        let path = dir.path().join("initial-admin-password");
-        let note = std::fs::read_to_string(&path).unwrap();
-        let password = note
-            .trim_end()
-            .rsplit_once("\nuser: admin\npassword: ")
-            .unwrap()
-            .1;
+        for (body, error) in [
+            (
+                "[ports]\nadguard_dns = \"dns\"\n",
+                "ports.adguard_dns is not a whole number",
+            ),
+            ("adguard = 3\n", "[adguard] is not a table"),
+        ] {
+            let refused = render(&config(body), dir.path(), None, ip, ip).unwrap_err();
+            assert_eq!(refused.to_string(), error, "{body}");
+        }
+        let ttl = config("[adguard]\ncache_min_ttl = 60.9\n");
+        assert_eq!(number(&ttl, "adguard.cache_min_ttl", 1).unwrap(), 60);
+
+        // A generated password matches its hash and stays private.
+        let unset = config("[adguard]\nadmin_password_bcrypt = false\n");
+        let block = users(&unset, dir.path(), None);
+        let note = std::fs::read_to_string(&admin).unwrap();
+        let login = note.trim_end().rsplit_once("\nuser: admin\npassword: ");
+        let password = login.unwrap().1;
         assert_eq!(password.len(), 20);
         assert!(!block.contains(password));
         assert!(bcrypt::verify(password, block.rsplit_once(' ').unwrap().1).unwrap());
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let mode = admin.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         // Nowhere to save it: the UI is left without a login, as documented in the warning.
         let gone = dir.path().join("gone");
         assert_eq!(users(&load(&[]), &gone, None), "users: []");
-    }
 
-    #[test]
-    fn a_bad_port_is_refused_and_an_existing_config_is_kept() {
-        let config = "[ports]\nadguard_dns = \"dns\"\n".parse().unwrap();
-        let config = Value::Table(config);
-        let dir = tempfile::tempdir().unwrap();
-        assert!(render(&config, dir.path(), None, ip, ip).is_err());
-        let flat = Value::Table("adguard = 3\n".parse().unwrap());
-        assert!(render(&flat, dir.path(), None, ip, ip).is_err());
-        let ttl = "[adguard]\ncache_min_ttl = 60.9\n".parse().unwrap();
-        let ttl = number(&Value::Table(ttl), "adguard.cache_min_ttl", 1);
-        assert_eq!(ttl.unwrap(), 60);
-        let path = dir.path().join("AdGuardHome.yaml");
-        std::fs::write(&path, "mine").unwrap();
+        let kept = file("AdGuardHome.yaml", "mine");
         generate(dir.path()).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "mine");
     }
 }

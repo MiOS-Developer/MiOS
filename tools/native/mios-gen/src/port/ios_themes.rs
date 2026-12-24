@@ -1,0 +1,2007 @@
+// AI-hint: Generates the iOS MiOS Portal's Swift theme tokens, Asset Catalog colorsets and AppIcon from mios.toml.
+// AI-related: usr/share/mios/mios.toml, tools/mios-portal-ios/, usr/share/mios/portal/icon-512.png, tools/native/mios-resolver/src/layers.rs
+use super::support::{at, current, root};
+use crate::pyfmt::dumps;
+use clap::Parser;
+use flate2::{read::ZlibDecoder, Crc};
+use regex::Regex;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use toml::Value;
+
+pub const TOOLS: &[super::Tool] = &[("render-ios-portal-themes.py", main)];
+
+/// The generic address is the default; the operator's own is an opt-in preset in Settings.
+const DEFAULT_PORTAL_URL: &str = "https://mios.your-tailnet.ts.net/";
+const TAILNET_PRESET_PORTAL_URL: &str = "https://portal.taildd86d0.ts.net/";
+
+const CATALOG: &str = "Resources/Assets.xcassets";
+const TOKENS: &str = "Sources/MiOSPortalCore/Generated/MiOSThemeTokensGenerated.swift";
+
+/// The Hyprglass plugin's own defaults, for keys the SSOT leaves out.
+const GLASS_GLOBAL: &[(&str, f64)] = &[
+    ("blur_strength", 2.0),
+    ("blur_iterations", 3.0),
+    ("fresnel_strength", 0.6),
+    ("specular_strength", 0.8),
+    ("bevel_size", 6.0),
+    ("bevel_angle", 315.0),
+    ("refraction_flow", 0.6),
+    ("refraction_spread", 0.85),
+    ("lens_distortion", 0.8),
+    ("edge_thickness", 0.12),
+    ("glass_opacity", 1.0),
+];
+const GLASS_DARK: &[(&str, f64)] = &[
+    ("brightness", 0.82),
+    ("contrast", 0.90),
+    ("saturation", 0.80),
+    ("adaptive_dim", 0.40),
+];
+const GLASS_LIGHT: &[(&str, f64)] = &[
+    ("brightness", 1.12),
+    ("contrast", 0.92),
+    ("saturation", 0.85),
+    ("adaptive_dim", 0.0),
+];
+/// The plugin's built-in preset named "glass".
+const GLASS_PRESET: &[(&str, f64)] = &[
+    ("blur_strength", 1.0),
+    ("blur_iterations", 2.0),
+    ("fresnel_strength", 0.4),
+    ("specular_strength", 0.8),
+];
+
+/// Swift name, the SSOT keys to try in order, and the value when none is a whole number >= 0.
+type Count = (&'static str, &'static [&'static str], i64);
+
+const RADIUS: Count = (
+    "cornerRadiusPt",
+    &[
+        "desktop.hyprland.config.decoration.rounding",
+        "theme.portal_style.radius_px",
+    ],
+    20,
+);
+const INSET: Count = (
+    "insetPt",
+    &["theme.shell.inset_px", "theme.portal_style.inset_px"],
+    6,
+);
+const FILL: Count = (
+    "fillPct",
+    &[
+        "theme.shell.glass_states.focused_pct",
+        "theme.shell.fill_opacity_pct",
+    ],
+    22,
+);
+const OUTLINE: Count = ("outlinePct", &["theme.shell.outline_opacity_pct"], 14);
+
+#[rustfmt::skip]
+const POINTS: &[Count] = &[
+    INSET,
+    ("edgeMarginPt", &["theme.shell.edge_margin_px"], 8),
+    ("focusWidthPt", &["theme.portal_style.focus_px"], 2),
+    ("touchTargetPt", &["theme.portal_style.touch_px"], 44),
+    ("fieldHeightPt", &["theme.portal_style.field_px"], 40),
+    ("controlHeightPt", &["theme.portal_style.control_px"], 38),
+    ("rowHeightPt", &["theme.portal_style.row_px"], 36),
+    ("compactHeightPt", &["theme.portal_style.compact_px"], 30),
+    ("heroSizePt", &["theme.portal_style.hero_px"], 48),
+    ("shadowYPt", &["theme.portal_style.shadow_y_px"], 14),
+    ("shadowBlurPt", &["theme.portal_style.shadow_blur_px"], 36),
+    ("gapPt", &["theme.portal_style.gap_px"], 16),
+    ("dockHeightPt", &["theme.shell.dock_height_px"], 56),
+    ("topHeightPt", &["theme.shell.top_height_px"], 28),
+    ("topWidthPt", &["theme.shell.top_width_px"], 640),
+    ("appIconSizePt", &["theme.shell.app_icon_px"], 32),
+    ("appTileSizePt", &["theme.shell.app_tile_px"], 88),
+    ("drawerPaneMarginPt", &["theme.shell.drawer_pane_margin_px"], 48),
+    ("panelPinnedGapPt", &["desktop.portal.gecko.layout.panel_pinned_gap_px"], 2),
+    ("panelMinHeightPt", &["desktop.portal.gecko.layout.panel_min_height_px"], 224),
+    ("agentGlowBloomPt", &["nanokvm.ai_mode.agent_glow.bloom_px"], 0),
+];
+
+const COUNTS: &[Count] = &[
+    (
+        "agentGlowPausedAlphaPct",
+        &["nanokvm.ai_mode.agent_glow.paused_alpha_pct"],
+        45,
+    ),
+    ("motionMs", &["theme.portal_style.motion_ms"], 200),
+    (
+        "panelTransitionMs",
+        &["desktop.portal.gecko.layout.panel_transition_ms"],
+        220,
+    ),
+    (
+        "backdropFadePct",
+        &["theme.portal_style.backdrop_fade_pct"],
+        64,
+    ),
+    (
+        "drawerFillPct",
+        &["theme.shell.drawer_fill_opacity_pct"],
+        55,
+    ),
+    ("shellScrimPct", &["theme.shell.scrim_opacity_pct"], 60),
+];
+
+const FONTS: &[(&str, &str, f64)] = &[
+    ("fsXsPt", "theme.portal_style.fs_xs_px", 12.0),
+    ("fsSmPt", "theme.portal_style.fs_sm_px", 12.5),
+    ("fsMdPt", "theme.portal_style.fs_md_px", 14.0),
+    ("fsBasePt", "theme.portal_style.fs_base_px", 15.0),
+    ("fsLgPt", "theme.portal_style.fs_lg_px", 16.0),
+    ("fsBrandPt", "theme.portal_style.fs_brand_px", 18.0),
+    ("fsH1Pt", "theme.portal_style.fs_h1_px", 26.0),
+];
+
+const COLOR_TYPE: &str = r##"// Generated by tools/render-ios-portal-themes.py from usr/share/mios/mios.toml. Do not edit by hand.
+import Foundation
+
+public struct MiOSColorRGBA: Equatable, Sendable {
+    public let argb: UInt32
+
+    public init(argb: UInt32) {
+        self.argb = argb
+    }
+
+    public var alpha: Double { Double((argb >> 24) & 0xFF) / 255.0 }
+    public var red: Double { Double((argb >> 16) & 0xFF) / 255.0 }
+    public var green: Double { Double((argb >> 8) & 0xFF) / 255.0 }
+    public var blue: Double { Double(argb & 0xFF) / 255.0 }
+
+    public var hexString: String {
+        let a = (argb >> 24) & 0xFF
+        if a == 0xFF {
+            return String(format: "#%06X", argb & 0x00FF_FFFF)
+        }
+        return String(format: "#%08X", argb)
+    }
+}
+"##;
+
+fn finite(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Float(f) if f.is_finite() => Some(*f),
+        _ => None,
+    }
+}
+
+fn count(data: &Value, (_, paths, default): Count) -> i64 {
+    paths
+        .iter()
+        .filter_map(|p| at(data, p)?.as_integer())
+        .find(|v| *v >= 0)
+        .unwrap_or(default)
+}
+
+fn number(data: &Value, path: &str, default: f64) -> f64 {
+    finite(at(data, path))
+        .filter(|v| *v >= 0.0)
+        .unwrap_or(default)
+}
+
+/// Python's `round(v, 4)`.
+fn round4(v: f64) -> f64 {
+    format!("{v:.4}").parse().unwrap_or(v)
+}
+
+/// At most four decimals and at least one, as a Swift Double literal.
+fn double(v: f64) -> String {
+    let fixed = format!("{v:.4}");
+    match fixed.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0.0".into(),
+        s if s.contains('.') => s.into(),
+        s => format!("{s}.0"),
+    }
+}
+
+/// `#RRGGBB` as opaque ARGB; every colour here is ARGB.
+fn hex(value: &Value) -> Option<u32> {
+    let digits = value.as_str()?.strip_prefix('#')?;
+    let valid = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    valid.then_some(0xFF00_0000 | u32::from_str_radix(digits, 16).ok()?)
+}
+
+fn byte(v: f64) -> u32 {
+    v.round_ties_even().clamp(0.0, 255.0) as u32
+}
+
+fn with_alpha(color: u32, alpha: f64) -> u32 {
+    byte(alpha * 255.0) << 24 | color & 0x00FF_FFFF
+}
+
+/// CSS `color-mix(in srgb, a pct%, b)`.
+fn mix(a: u32, b: u32, pct: f64) -> u32 {
+    let t = (pct / 100.0).clamp(0.0, 1.0);
+    [16, 8, 0].iter().fold(0xFF, |out, shift| {
+        let channel = |c: u32| f64::from(c >> shift & 0xFF);
+        out << 8 | byte(channel(a) * t + channel(b) * (1.0 - t))
+    })
+}
+
+/// White text reads better on this colour than black text.
+fn is_dark(color: u32) -> bool {
+    let linear = |shift: u32| {
+        let c = f64::from(color >> shift & 0xFF) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) < 0.179
+}
+
+struct Palette(BTreeMap<String, u32>);
+
+impl Palette {
+    fn resolve(data: &Value, mode: &str) -> Result<Self, String> {
+        let empty = toml::Table::new();
+        let base = at(data, "colors")
+            .and_then(Value::as_table)
+            .unwrap_or(&empty);
+        let variant = at(data, &format!("theme.palette.{mode}"))
+            .and_then(Value::as_table)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| format!("missing [theme.palette.{mode}]"))?;
+        let mut merged: BTreeMap<_, _> = base
+            .iter()
+            .filter_map(|(key, value)| {
+                let reference = value.as_str().and_then(|v| v.strip_prefix("colors."));
+                Some((
+                    key.clone(),
+                    hex(reference.map_or(Some(value), |r| base.get(r))?)?,
+                ))
+            })
+            .collect();
+        for (key, value) in variant {
+            let reference = value.as_str().and_then(|v| v.strip_prefix("colors."));
+            let color = reference
+                .map_or(Some(value), |r| base.get(r))
+                .and_then(hex)
+                .ok_or_else(|| format!("{mode} theme needs a valid #RRGGBB value for {key}"))?;
+            merged.insert(key.clone(), color);
+        }
+        for key in [
+            "bg", "fg", "canvas", "accent", "cursor", "success", "warning", "error", "info",
+            "muted", "subtle", "silver",
+        ] {
+            if !merged.contains_key(key) {
+                return Err(format!("{mode} theme missing required #RRGGBB color {key}"));
+            }
+        }
+        if merged["bg"] == merged["fg"] {
+            return Err(format!(
+                "{mode} theme has identical foreground and background"
+            ));
+        }
+        Ok(Self(merged))
+    }
+
+    fn get(&self, key: &str, default: u32) -> u32 {
+        self.0.get(key).copied().unwrap_or(default)
+    }
+}
+
+/// The Hyprglass settings of one mode, resolved as the desktop plugin resolves them.
+struct Glass<'a> {
+    data: &'a Value,
+    mode: &'a str,
+    chain: Vec<&'a Value>,
+    builtin: bool,
+}
+
+impl<'a> Glass<'a> {
+    fn new(data: &'a Value, mode: &'a str) -> Self {
+        let mut name = at(data, "desktop.hyprland.hyprglass.config.default_preset")
+            .and_then(Value::as_str)
+            .or(Some("mios"));
+        let mut chain = Vec::new();
+        let mut builtin = false;
+        while let Some(preset) = name.filter(|_| chain.len() < 8) {
+            let found = at(data, "desktop.hyprland.hyprglass.presets")
+                .and_then(|p| p.get(preset))
+                .filter(|p| p.is_table());
+            let Some(table) = found else {
+                builtin = preset == "glass";
+                break;
+            };
+            chain.push(table);
+            name = table.get("inherits").and_then(Value::as_str);
+        }
+        Self {
+            data,
+            mode,
+            chain,
+            builtin,
+        }
+    }
+
+    fn num(&self, key: &str) -> f64 {
+        let own = |table: &Value| {
+            finite(table.get(self.mode).and_then(|t| t.get(key))).or_else(|| finite(table.get(key)))
+        };
+        let listed =
+            |list: &[(&str, f64)]| list.iter().find(|(name, _)| *name == key).map(|(_, v)| *v);
+        let toned = if self.mode == "dark" {
+            GLASS_DARK
+        } else {
+            GLASS_LIGHT
+        };
+        let value = self
+            .chain
+            .iter()
+            .find_map(|preset| own(preset))
+            .or_else(|| listed(GLASS_PRESET).filter(|_| self.builtin))
+            .or_else(|| at(self.data, "desktop.hyprland.hyprglass.config").and_then(own))
+            .or_else(|| listed(toned))
+            .or_else(|| listed(GLASS_GLOBAL))
+            .unwrap_or(0.0);
+        round4(value)
+    }
+
+    /// The MiOS edge pass: `edge_pass` or `edge_pass_width`.
+    fn edge(&self, key: &str, max: f64) -> f64 {
+        let path = format!("desktop.hyprland.hyprglass.config.{key}");
+        round4(finite(at(self.data, &path)).unwrap_or(0.0).clamp(0.0, max))
+    }
+
+    /// Colour and alpha of a light role (tint, bevel, fresnel), from the first preset that names it.
+    fn role(&self, palette: &Palette, role: &str, fallback: &str, alpha: f64) -> (u32, f64) {
+        let (name, alpha) = self
+            .chain
+            .iter()
+            .find_map(|preset| {
+                let look = preset.get(self.mode)?;
+                let name = look.get(format!("palette_{role}"))?.as_str()?;
+                Some((
+                    name,
+                    finite(look.get(format!("{role}_alpha"))).unwrap_or(alpha),
+                ))
+            })
+            .unwrap_or((fallback, alpha));
+        let color = palette.get(name, palette.get(fallback, 0));
+        (color, round4(alpha.clamp(0.0, 1.0)))
+    }
+
+    /// Swift name and value of each optic, in declaration order.
+    fn optics(&self, palette: &Palette) -> Vec<(&'static str, f64)> {
+        let decoration = |key: &str, default| {
+            let path = format!("desktop.hyprland.config.decoration.{key}");
+            number(self.data, &path, default)
+        };
+        let iterations = self.num("blur_iterations").clamp(1.0, 5.0);
+        let frost = 4.0 * self.num("blur_strength").max(0.0) * iterations.powf(0.5);
+        let inactive = decoration("inactive_opacity", 0.93).clamp(0.0, 1.0);
+        let mut out = vec![
+            ("edgePass", self.edge("edge_pass", 4.0)),
+            ("edgePassWidthPt", self.edge("edge_pass_width", 256.0)),
+            ("bevelSizePt", self.num("bevel_size")),
+            ("bevelAngleDeg", self.num("bevel_angle")),
+            ("specularAngleDeg", self.num("specular_angle")),
+            ("chromaticAberration", self.num("chromatic_aberration")),
+            ("refractionStrength", self.num("refraction_strength")),
+            ("refractionFlow", self.num("refraction_flow")),
+            ("refractionSpread", self.num("refraction_spread")),
+            ("lensDistortion", self.num("lens_distortion")),
+            ("edgeThickness", self.num("edge_thickness")),
+            ("bevelStrength", self.num("bevel_strength")),
+            ("bevelShadow", self.num("bevel_shadow")),
+            ("fresnelStrength", self.num("fresnel_strength")),
+            ("specularStrength", self.num("specular_strength")),
+            ("glassOpacity", self.num("glass_opacity")),
+            ("blurNoise", decoration("blur.noise", 0.01)),
+            ("blurVibrancy", decoration("blur.vibrancy", 0.25)),
+            (
+                "blurVibrancyDarkness",
+                decoration("blur.vibrancy_darkness", 0.08),
+            ),
+            ("blurContrast", decoration("blur.contrast", 1.08)),
+            ("blurBrightness", decoration("blur.brightness", 0.88)),
+            ("inactiveOpacity", inactive),
+            (
+                "dimStrength",
+                decoration("dim_strength", 0.05).clamp(0.0, 1.0),
+            ),
+            ("frostSigmaPt", frost),
+        ];
+        out.extend([
+            ("saturation", self.num("saturation")),
+            ("brightness", self.num("brightness")),
+            ("contrast", self.num("contrast")),
+            ("adaptiveDim", self.num("adaptive_dim")),
+            ("tintAlpha", self.role(palette, "tint", "bg", 0.0).1),
+        ]);
+        out
+    }
+}
+
+/// Swift name and value of each theme colour, in declaration order.
+fn colors(palette: &Palette, glass: &Glass) -> Vec<(&'static str, u32)> {
+    const WHITE: u32 = 0xFFFF_FFFF;
+    let data = glass.data;
+    let dark = glass.mode == "dark";
+    let named = |key| palette.get(key, 0);
+    let (bg, fg, panel, accent) = (named("bg"), named("fg"), named("accent"), named("cursor"));
+    let (info, subtle) = (named("info"), named("subtle"));
+    let ok2 = palette.get("ansi_10_bright_green", named("success"));
+
+    let style = |key: &str, default| {
+        let path = format!("theme.portal_style.{key}");
+        let value = at(data, &path).and_then(Value::as_integer);
+        value.filter(|v| *v >= 0).unwrap_or(default) as f64
+    };
+    let shell_or = |paths, default| count(data, ("", paths, default)) as f64;
+    let fill = count(data, FILL) as f64 / 100.0;
+    let outline = count(data, OUTLINE) as f64 / 100.0;
+    let hover = shell_or(
+        &[
+            "theme.portal_style.hover_mix_pct",
+            "theme.shell.hover_opacity_pct",
+        ],
+        9,
+    ) / 100.0;
+    let scrim = shell_or(
+        &[
+            "theme.portal_style.scrim_mix_pct",
+            "theme.shell.scrim_opacity_pct",
+        ],
+        62,
+    ) / 100.0;
+    let active = style("active_mix_pct", 26) / 100.0;
+    let backdrop = style("backdrop_panel_mix_pct", 30) / 100.0;
+
+    let (tint_color, tint_alpha) = glass.role(palette, "tint", "bg", 0.0);
+    let (bevel_color, bevel_role) = glass.role(palette, "bevel", "fg", 1.0);
+    let (fresnel_color, fresnel_role) = glass.role(palette, "fresnel", "subtle", 1.0);
+    let edge = glass.edge("edge_pass", 4.0);
+    let specular = glass.num("specular_strength") * edge;
+    let bevel = bevel_role * glass.num("bevel_strength") * edge;
+    let shadow = glass.num("bevel_shadow") * edge;
+    let fresnel = fresnel_role * glass.num("fresnel_strength") * edge;
+    let chroma = glass.num("chromatic_aberration");
+
+    let page = if dark { bg } else { mix(bg, WHITE, 55.0) };
+    let surface = if dark { panel } else { mix(page, WHITE, 35.0) };
+    let primary_bg = mix(
+        palette.get("primary_surface", ok2),
+        fg,
+        style("primary_mix_pct", 84),
+    );
+    let bevel_color = if dark { bevel_color } else { WHITE };
+    let glow_keys = at(data, "nanokvm.ai_mode.agent_glow.palette")
+        .and_then(Value::as_array)
+        .filter(|keys| keys.len() >= 3);
+    let agent_glow = |i: usize, key, default| {
+        let key = glow_keys.map_or(key, |keys| keys[i].as_str().unwrap_or_default());
+        palette.get(key, default)
+    };
+    let by_mode = |in_dark: u32, in_light: u32| if dark { in_dark } else { in_light };
+
+    vec![
+        ("pageBg", page),
+        ("systemBarBg", by_mode(page, mix(page, surface, 40.0))),
+        ("surfaceTint", surface),
+        (
+            "surfaceSolid",
+            mix(surface, page, style("solid_mix_pct", 34)),
+        ),
+        (
+            "surfaceRaised",
+            by_mode(
+                with_alpha(mix(page, surface, 55.0), (fill + 0.04).max(0.22)),
+                with_alpha(surface, (fill + 0.08).max(0.24)),
+            ),
+        ),
+        ("textPrimary", fg),
+        ("textSecondary", mix(fg, page, style("dim_mix_pct", 74))),
+        (
+            "link",
+            by_mode(
+                mix(accent, fg, style("link_mix_pct", 62)),
+                mix(info, fg, 62.0),
+            ),
+        ),
+        ("accent", accent),
+        ("panel", panel),
+        ("primaryBg", primary_bg),
+        (
+            "primaryFg",
+            if is_dark(primary_bg) {
+                0xFFED_E8DF
+            } else {
+                0xFF36_3450
+            },
+        ),
+        (
+            "ok",
+            by_mode(
+                ok2,
+                mix(named("success"), fg, style("light_ok_mix_pct", 82)),
+            ),
+        ),
+        (
+            "warn",
+            mix(
+                named("warning"),
+                fg,
+                if dark {
+                    style("warn_mix_pct", 74)
+                } else {
+                    style("light_warn_mix_pct", 58)
+                },
+            ),
+        ),
+        (
+            "error",
+            mix(
+                named("error"),
+                fg,
+                if dark {
+                    style("bad_mix_pct", 50)
+                } else {
+                    style("light_bad_mix_pct", 78)
+                },
+            ),
+        ),
+        ("info", by_mode(mix(info, fg, 48.0), info)),
+        ("subtle", subtle),
+        ("silver", named("silver")),
+        (
+            "glassFill",
+            with_alpha(surface, if dark { fill } else { fill.max(0.32) }),
+        ),
+        (
+            "glassTint",
+            by_mode(
+                with_alpha(tint_color, tint_alpha),
+                with_alpha(WHITE, tint_alpha.max(0.10)),
+            ),
+        ),
+        (
+            "glassOutline",
+            with_alpha(fg, if dark { outline } else { outline.max(0.14) }),
+        ),
+        ("glassHover", with_alpha(fg, hover)),
+        ("glassActive", with_alpha(by_mode(fg, panel), active)),
+        (
+            "glassScrim",
+            by_mode(with_alpha(page, scrim), with_alpha(fg, scrim.min(0.62))),
+        ),
+        (
+            "glassSpecular",
+            with_alpha(
+                bevel_color,
+                (if dark { specular } else { specular * 0.72 }).clamp(0.0, 0.55),
+            ),
+        ),
+        (
+            "glassBevelLight",
+            with_alpha(
+                bevel_color,
+                if dark {
+                    bevel.clamp(0.0, 0.55)
+                } else {
+                    (bevel * 1.4).clamp(0.0, 0.65)
+                },
+            ),
+        ),
+        (
+            "glassBevelShadow",
+            by_mode(
+                with_alpha(bg, shadow.clamp(0.0, 0.45)),
+                with_alpha(fg, (shadow * 0.85).clamp(0.0, 0.35)),
+            ),
+        ),
+        (
+            "glassFresnel",
+            by_mode(
+                with_alpha(fresnel_color, fresnel.clamp(0.0, 0.55)),
+                with_alpha(panel, (fresnel * 0.9).clamp(0.0, 0.50)),
+            ),
+        ),
+        (
+            "glassChromaTop",
+            with_alpha(
+                palette.get("ansi_6_cyan", by_mode(subtle, info)),
+                chroma * if dark { 0.34 } else { 0.28 },
+            ),
+        ),
+        (
+            "glassChromaBottom",
+            with_alpha(accent, chroma * if dark { 0.24 } else { 0.22 }),
+        ),
+        (
+            "glassElevationShadow",
+            by_mode(
+                with_alpha(0x0A_0A0A, style("shade_mix_pct", 60) / 100.0),
+                with_alpha(fg, style("light_shade_mix_pct", 16) / 100.0),
+            ),
+        ),
+        (
+            "backdropGlowAccent",
+            with_alpha(
+                accent,
+                if dark {
+                    style("glow_mix_pct", 13)
+                } else {
+                    style("light_glow_mix_pct", 14)
+                } / 100.0,
+            ),
+        ),
+        (
+            "backdropGlowPanel",
+            with_alpha(panel, if dark { backdrop } else { backdrop * 0.55 }),
+        ),
+        (
+            "backdropGlowOk",
+            with_alpha(ok2, backdrop * if dark { 0.72 } else { 0.45 }),
+        ),
+        (
+            "backdropGlowWarm",
+            with_alpha(accent, backdrop * if dark { 0.65 } else { 0.45 }),
+        ),
+        ("agentGlow0", agent_glow(0, "cursor", accent)),
+        ("agentGlow1", agent_glow(1, "ansi_12_bright_blue", info)),
+        ("agentGlow2", agent_glow(2, "accent", panel)),
+    ]
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Boolean(b) => *b,
+        Value::Integer(i) => *i != 0,
+        Value::Float(f) => *f != 0.0,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Table(t) => !t.is_empty(),
+        Value::Datetime(_) => true,
+    }
+}
+
+/// A [desktop.portal.gecko] name as a Swift string literal.
+fn brand(data: &Value, key: &str) -> Result<String, String> {
+    let unprintable = Regex::new(r"[[\p{C}\p{Z}]--\x20]").map_err(|e| e.to_string())?;
+    at(data, "desktop.portal.gecko")
+        .and_then(|t| t.get(key)?.as_str())
+        .filter(|name| !name.trim().is_empty() && !unprintable.is_match(name))
+        .map(|name| {
+            format!(
+                "\"{}\"",
+                name.trim().replace('\\', "\\\\").replace('"', "\\\"")
+            )
+        })
+        .ok_or_else(|| format!("missing or invalid [desktop.portal.gecko].{key}"))
+}
+
+type Colors = Vec<(&'static str, u32)>;
+
+fn swift_tokens(
+    data: &Value,
+    themes: &[(&str, Palette, Glass, Colors)],
+    icon_bg: u32,
+) -> Result<String, String> {
+    let name = brand(data, "name")?;
+    let short_name = brand(data, "short_name")?;
+    let mut out = format!(
+        "{COLOR_TYPE}
+public enum MiOSBrandGenerated {{
+    public static let appName = {name}
+    public static let appShortName = {short_name}
+    public static let defaultPortalURL = \"{DEFAULT_PORTAL_URL}\"
+    public static let portalPresetURLs: [String] = [
+        \"{DEFAULT_PORTAL_URL}\",
+        \"{TAILNET_PRESET_PORTAL_URL}\"
+    ]
+}}
+
+public struct MiOSThemePaletteGenerated: Equatable, Sendable {{
+"
+    );
+    for (key, _) in themes.iter().take(1).flat_map(|(_, _, _, colors)| colors) {
+        out += &format!("    public let {key}: MiOSColorRGBA\n");
+    }
+    out += "    public let iconBg: MiOSColorRGBA\n";
+    for (mode, _, _, colors) in themes {
+        out += &format!("\n    public static let {mode} = MiOSThemePaletteGenerated(\n");
+        for (key, argb) in colors {
+            out += &format!("        {key}: MiOSColorRGBA(argb: 0x{argb:08X}),\n");
+        }
+        out += &format!("        iconBg: MiOSColorRGBA(argb: 0x{icon_bg:08X})\n    )\n");
+    }
+
+    out += "}\n\npublic struct MiOSGlassOpticsGenerated: Equatable, Sendable {\n    public let isDarkTheme: Bool\n";
+    for (key, _) in themes.iter().take(1).flat_map(|(_, p, g, _)| g.optics(p)) {
+        out += &format!("    public let {key}: Double\n");
+    }
+    out += "    public let fillPct: Int\n    public let outlinePct: Int\n";
+    let (fill, outline) = (count(data, FILL), count(data, OUTLINE));
+    for (mode, palette, glass, _) in themes {
+        out += &format!(
+            "\n    public static let {mode} = MiOSGlassOpticsGenerated(\n        isDarkTheme: {},\n",
+            *mode == "dark"
+        );
+        for (key, value) in glass.optics(palette) {
+            out += &format!("        {key}: {},\n", double(value));
+        }
+        out += &format!("        fillPct: {fill},\n        outlinePct: {outline}\n    )\n");
+    }
+
+    out += "}\n\npublic enum MiOSLayoutTokensGenerated {\n";
+    let mut token = |key: &str, kind: &str, value: String| {
+        out += &format!("    public static let {key}: {kind} = {value}\n");
+    };
+    let points = |c: Count| double(count(data, c) as f64);
+    let small = (count(data, RADIUS) - count(data, INSET)).max(0);
+    let portal: Count = ("portalRadiusPt", &["theme.portal_style.radius_px"], 20);
+    let power = number(data, "theme.shell.corner_power", 2.0).max(2.0);
+    token(RADIUS.0, "Double", points(RADIUS));
+    token("cornerRadiusSmPt", "Double", double(small as f64));
+    token(portal.0, "Double", points(portal));
+    token("cornerPower", "Double", double(power));
+    for point in POINTS {
+        token(point.0, "Double", points(*point));
+    }
+    let glow = at(data, "nanokvm.ai_mode.agent_glow.enabled").is_none_or(truthy);
+    token("agentGlowEnabled", "Bool", glow.to_string());
+    for whole in COUNTS {
+        token(whole.0, "Int", count(data, *whole).to_string());
+    }
+    for (key, path, default) in FONTS {
+        token(key, "Double", double(number(data, path, *default)));
+    }
+    out += "}\n";
+    Ok(out)
+}
+
+fn json_file(value: &serde_json::Value) -> Vec<u8> {
+    (dumps(value) + "\n").into_bytes()
+}
+
+fn colorset(light: u32, dark: u32) -> Vec<u8> {
+    let color = |argb: u32| {
+        let part = |shift: u32| format!("{:.6}", f64::from(argb >> shift & 0xFF) / 255.0);
+        json!({
+            "color-space": "srgb",
+            "components": {"alpha": part(24), "blue": part(0), "green": part(8), "red": part(16)},
+        })
+    };
+    json_file(&json!({
+        "colors": [
+            {"color": color(light), "idiom": "universal"},
+            {
+                "appearances": [{"appearance": "luminosity", "value": "dark"}],
+                "color": color(dark),
+                "idiom": "universal",
+            },
+        ],
+        "info": {"author": "mios-ssot", "version": 1},
+    }))
+}
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// A PNG's chunks other than IDAT (type and data), and its inflated scanlines; None if damaged.
+fn png_parts(bytes: &[u8]) -> Option<(Vec<&[u8]>, Vec<u8>)> {
+    let mut rest = bytes.strip_prefix(PNG_SIGNATURE)?;
+    let (mut chunks, mut packed) = (Vec::new(), Vec::new());
+    while !rest.is_empty() {
+        let (length, after) = rest.split_first_chunk::<4>()?;
+        let (chunk, after) = after.split_at_checked(u32::from_be_bytes(*length) as usize + 4)?;
+        let (sum, after) = after.split_first_chunk::<4>()?;
+        let mut crc = Crc::new();
+        crc.update(chunk);
+        if crc.sum().to_be_bytes() != *sum {
+            return None;
+        }
+        match chunk.strip_prefix(b"IDAT") {
+            Some(data) => packed.extend_from_slice(data),
+            None => chunks.push(chunk),
+        }
+        rest = after;
+    }
+    let mut scanlines = Vec::new();
+    ZlibDecoder::new(&packed[..])
+        .read_to_end(&mut scanlines)
+        .ok()?;
+    Some((chunks, scanlines))
+}
+
+/// What PNG filter `kind` subtracts from a byte, from its left, upper and upper-left neighbours.
+fn predict(kind: u8, left: u8, up: u8, corner: u8) -> u8 {
+    let (a, b, c) = (i16::from(left), i16::from(up), i16::from(corner));
+    let estimate = a + b - c;
+    match kind {
+        1 => left,
+        2 => up,
+        3 => ((a + b) / 2) as u8,
+        4 if (estimate - a).abs() <= (estimate - b).abs().min((estimate - c).abs()) => left,
+        4 if (estimate - b).abs() <= (estimate - c).abs() => up,
+        4 => corner,
+        _ => 0,
+    }
+}
+
+/// The RGBA pixels and width of a non-interlaced PNG of up to 8 bits a channel.
+fn decode_png(bytes: &[u8]) -> Option<(Vec<[u8; 4]>, usize)> {
+    let (chunks, scanlines) = png_parts(bytes)?;
+    let (width, header) = chunks
+        .first()?
+        .strip_prefix(b"IHDR")?
+        .split_first_chunk::<4>()?;
+    let (height, format) = header.split_first_chunk::<4>()?;
+    let width = u32::from_be_bytes(*width) as usize;
+    let chunk = |kind: &[u8]| chunks.iter().find_map(|c| c.strip_prefix(kind));
+    let (depth, channels) = match *format {
+        [8, 2, 0, 0, 0] => (8, 3),
+        [8, 4, 0, 0, 0] => (8, 2),
+        [8, 6, 0, 0, 0] => (8, 4),
+        [depth @ (1 | 2 | 4 | 8), 0 | 3, 0, 0, 0] => (usize::from(depth), 1),
+        _ => return None,
+    };
+    let palette = chunk(b"PLTE").map(|p| p.as_chunks::<3>().0);
+    let alphas = chunk(b"tRNS");
+    let indexed = format[1] == 3;
+    let stride = (width * channels * depth).div_ceil(8);
+    let complete = scanlines.len() == (stride + 1) * u32::from_be_bytes(*height) as usize;
+    if width == 0
+        || scanlines.is_empty()
+        || !complete
+        || indexed != palette.is_some() && channels == 1
+        || alphas.is_some() && !indexed
+    {
+        return None;
+    }
+    let step = channels * depth / 8;
+    let mut above = vec![0; stride];
+    let mut pixels = Vec::new();
+    for line in scanlines.chunks_exact(stride + 1) {
+        let mut row = line[1..].to_vec();
+        for i in 0..stride {
+            let (left, corner) = match i.checked_sub(step.max(1)) {
+                Some(at) => (row[at], above[at]),
+                None => (0, 0),
+            };
+            row[i] = row[i].wrapping_add(predict(line[0], left, above[i], corner));
+        }
+        match channels {
+            4 => pixels.extend_from_slice(row.as_chunks().0),
+            3 => pixels.extend(row.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 255])),
+            2 => pixels.extend(row.as_chunks().0.iter().map(|&[l, a]| [l, l, l, a])),
+            _ => pixels.extend((0..width).map(|x| {
+                let most = (1u16 << depth) - 1;
+                let shift = 8 - depth - x * depth % 8;
+                let sample = u16::from(row[x * depth / 8]) >> shift & most;
+                let Some(palette) = palette else {
+                    let l = (sample * 255 / most) as u8;
+                    return [l, l, l, 255];
+                };
+                let entry = usize::from(sample);
+                let [r, g, b] = palette.get(entry).copied().unwrap_or_default();
+                let alpha = alphas.and_then(|a| a.get(entry)).copied().unwrap_or(255);
+                [r, g, b, alpha]
+            })),
+        }
+        above = row;
+    }
+    Some((pixels, width))
+}
+
+/// zlib-ng's level 9 with the Z_FILTERED strategy and memory level 9, which is what Pillow asks of
+/// it for a PNG. The committed icon was packed so, and another compressor's bytes would be drift.
+/// Follows deflate_slow, longest_match_slow and trees.c of zlib-ng (zlib licence), over the whole
+/// input instead of a sliding window.
+struct Deflate<'a> {
+    data: &'a [u8],
+    /// The last position of each hash of three bytes, 0 for none.
+    head: Vec<usize>,
+    /// The position before each one with the same hash.
+    prev: Vec<usize>,
+    /// Distance and length - 3 of a match, or 0 and a literal.
+    symbols: Vec<(usize, u8)>,
+    start: usize,
+    /// Where the 64 KiB window of zlib-ng would begin: it reaches nothing at or before it.
+    base: usize,
+    out: Vec<u8>,
+    bits: u64,
+    held: usize,
+}
+
+const WINDOW: usize = 1 << 15;
+/// zlib-ng wants this many bytes ahead, or the last of the input, before it looks for a match.
+const LOOKAHEAD: usize = 262;
+const MAX_DISTANCE: usize = WINDOW - LOOKAHEAD;
+const MAX_MATCH: usize = 258;
+const BLOCK_SYMBOLS: usize = (1 << 15) - 1;
+const END_OF_BLOCK: usize = 256;
+/// The order in which the lengths of the code-length codes are sent.
+const LENGTH_ORDER: [usize; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+];
+
+/// Code, extra bits and their count for a match length - 3.
+fn length_code(length: u8) -> (usize, usize, usize) {
+    match usize::from(length) {
+        255 => (28, 0, 0),
+        v => bucket(v, 4),
+    }
+}
+
+/// Code, extra bits and their count for `v`, with `per` codes to each extra bit.
+fn bucket(v: usize, per: usize) -> (usize, usize, usize) {
+    let extra = (v / per).checked_ilog2().unwrap_or(0) as usize;
+    (extra * per + (v >> extra), v & ((1 << extra) - 1), extra)
+}
+
+/// Huffman code lengths of at most `limit` bits, with zlib's choice among equal trees.
+fn code_lengths(counts: &[u32], limit: usize) -> Vec<usize> {
+    fn sift(heap: &mut [usize], mut at: usize, nodes: &[(u32, u32, usize)]) {
+        let key = |node: usize| (nodes[node].0, nodes[node].1);
+        let moved = heap[at];
+        while 2 * at < heap.len() {
+            let mut child = 2 * at;
+            if child + 1 < heap.len() && key(heap[child + 1]) <= key(heap[child]) {
+                child += 1;
+            }
+            if key(moved) <= key(heap[child]) {
+                break;
+            }
+            heap[at] = heap[child];
+            at = child;
+        }
+        heap[at] = moved;
+    }
+
+    // Count, depth and parent of each node; the leaves come first. The heap starts at 1.
+    let mut nodes: Vec<(u32, u32, usize)> = counts.iter().map(|n| (*n, 0, 0)).collect();
+    let mut heap = vec![0];
+    heap.extend((0..counts.len()).filter(|n| counts[*n] > 0));
+    while heap.len() < 3 {
+        // A tree needs two codes, used or not.
+        let last = heap[1..].last().copied();
+        let node = last.map_or(0, |last| if last < 2 { last + 1 } else { 0 });
+        nodes[node].0 = 1;
+        heap.push(node);
+    }
+    for at in (1..=(heap.len() - 1) / 2).rev() {
+        sift(&mut heap, at, &nodes);
+    }
+    let mut order = Vec::new();
+    while heap.len() > 2 {
+        let least = heap.swap_remove(1);
+        sift(&mut heap, 1, &nodes);
+        let next = heap[1];
+        order.extend([least, next]);
+        let parent = nodes.len();
+        nodes.push((
+            nodes[least].0 + nodes[next].0,
+            nodes[least].1.max(nodes[next].1) + 1,
+            0,
+        ));
+        nodes[least].2 = parent;
+        nodes[next].2 = parent;
+        heap[1] = parent;
+        sift(&mut heap, 1, &nodes);
+    }
+
+    let mut lengths = vec![0; nodes.len()];
+    let mut per_length = vec![0usize; limit + 1];
+    let mut overflow = 0;
+    for &node in order.iter().rev() {
+        let length = lengths[nodes[node].2] + 1;
+        overflow += usize::from(length > limit);
+        lengths[node] = length.min(limit);
+        if node < counts.len() {
+            per_length[lengths[node]] += 1;
+        }
+    }
+    lengths.truncate(counts.len());
+    if overflow > 0 {
+        while overflow > 0 {
+            let shorter = (1..limit).rev().find(|l| per_length[*l] > 0).unwrap_or(1);
+            per_length[shorter] -= 1;
+            per_length[shorter + 1] += 2;
+            per_length[limit] -= 1;
+            overflow = overflow.saturating_sub(2);
+        }
+        let mut leaves = order.iter().filter(|node| **node < counts.len());
+        for length in (1..=limit).rev() {
+            for &leaf in leaves.by_ref().take(per_length[length]) {
+                lengths[leaf] = length;
+            }
+        }
+    }
+    lengths
+}
+
+/// The canonical code of each length, its bits in sending order.
+fn codes(lengths: &[usize]) -> Vec<(u64, usize)> {
+    let mut codes = vec![(0, 0); lengths.len()];
+    let mut next = 0u16;
+    for length in 1..=15 {
+        next <<= 1;
+        for (code, _) in codes.iter_mut().zip(lengths).filter(|(_, l)| **l == length) {
+            *code = (u64::from(next.reverse_bits() >> (16 - length)), length);
+            next += 1;
+        }
+    }
+    codes
+}
+
+/// Code lengths run-length packed: code, extra bits and their count.
+fn runs(lengths: &[usize]) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for run in lengths.chunk_by(|a, b| a == b) {
+        let (length, mut left) = (run[0], run.len());
+        if length > 0 {
+            out.push((length, 0, 0));
+            left -= 1;
+        }
+        while left >= 3 {
+            let (count, code, bits) = match left {
+                _ if length > 0 => (left.min(6), 16, 2),
+                3..=10 => (left, 17, 3),
+                _ => (left.min(138), 18, 7),
+            };
+            out.push((code, count - if code == 18 { 11 } else { 3 }, bits));
+            left -= count;
+        }
+        out.extend(std::iter::repeat_n((length, 0, 0), left));
+    }
+    out
+}
+
+/// `lengths` without the unused codes at its end, but at least `least` of them.
+fn used(lengths: &[usize], least: usize) -> &[usize] {
+    let last = lengths.iter().rposition(|l| *l > 0).map_or(0, |i| i + 1);
+    &lengths[..last.max(least)]
+}
+
+impl<'a> Deflate<'a> {
+    fn zlib(data: &'a [u8]) -> Vec<u8> {
+        let mut packer = Self {
+            data,
+            head: vec![0; WINDOW],
+            prev: vec![0; WINDOW],
+            symbols: Vec::new(),
+            start: 0,
+            base: 0,
+            out: vec![0x78, 0xDA],
+            bits: 0,
+            held: 0,
+        };
+        packer.pack();
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in data {
+            a = (a + u32::from(*byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        packer.out.extend((b << 16 | a).to_be_bytes());
+        packer.out
+    }
+
+    fn byte(&self, at: usize) -> usize {
+        self.data.get(at).copied().map_or(0, usize::from)
+    }
+
+    fn hash(&self, at: usize) -> usize {
+        (self.byte(at) << 10 ^ self.byte(at + 1) << 5 ^ self.byte(at + 2)) % WINDOW
+    }
+
+    /// Records `at` and returns the position before it with the same hash.
+    fn insert(&mut self, at: usize) -> usize {
+        let hash = self.hash(at);
+        let before = std::mem::replace(&mut self.head[hash], at);
+        self.prev[at % WINDOW] = before;
+        before
+    }
+
+    fn pack(&mut self) {
+        let end = self.data.len();
+        let (mut at, mut found, mut length) = (0, 0, 0);
+        // Whether the byte before `at` still waits for a longer match to start here.
+        let mut waiting = false;
+        loop {
+            let loaded = end.min(self.base + 2 * WINDOW);
+            if at - self.base >= WINDOW + MAX_DISTANCE && loaded - at < LOOKAHEAD {
+                self.base += WINDOW;
+            }
+            if at == end {
+                break;
+            }
+            let near = if end - at >= 4 { self.insert(at) } else { 0 };
+            let (before, held) = (found, length);
+            length = 2;
+            if near > self.base && at - near <= MAX_DISTANCE && held < MAX_MATCH {
+                (length, found) = self.longest_match(at, near, held, found);
+                if length <= 5 {
+                    length = 2;
+                }
+            }
+            if held >= 3 && length <= held {
+                self.symbols.push((at - 1 - before, (held - 3) as u8));
+                let next = at - 1 + held;
+                for i in at + 1..next.min(end - 2) {
+                    self.insert(i);
+                }
+                (at, length, waiting) = (next, 0, false);
+                self.flush_if_full(at);
+            } else {
+                if waiting {
+                    self.symbols.push((0, self.data[at - 1]));
+                    self.flush_if_full(at);
+                }
+                waiting = true;
+                at += 1;
+            }
+        }
+        if waiting {
+            self.symbols.push((0, self.data[end - 1]));
+        }
+        self.flush(end, true);
+        self.align();
+    }
+
+    /// Length and start of the longest earlier match for the bytes at `at`, if longer than `held`,
+    /// from the hash chain through `from` or, once it knows a match, the least crowded one that
+    /// crosses it.
+    fn longest_match(
+        &self,
+        at: usize,
+        from: usize,
+        held: usize,
+        mut found: usize,
+    ) -> (usize, usize) {
+        let ahead = self.data.len() - at;
+        let floor = at.saturating_sub(MAX_DISTANCE);
+        let mut best = if held > 0 { held } else { 2 };
+        let mut chain = if best >= 32 { 1024 } else { 4096 };
+        // `near` heads the chain of the bytes `offset` after the match.
+        let (mut near, mut offset) = (from, 0);
+        for i in 1..=best - 2 {
+            let head = self.head[self.hash(at + i)];
+            if head < near {
+                (near, offset) = (head, i);
+            }
+        }
+        if best > 2 && near <= floor + offset {
+            return (best.min(ahead), found);
+        }
+        while near < at {
+            let start = near - offset;
+            let mut length = 0;
+            // Only a match that reaches one byte further than the best is worth measuring.
+            if self.data.get(at + best) == self.data.get(start + best) {
+                length = self.data[at..]
+                    .iter()
+                    .zip(&self.data[start..])
+                    .take(MAX_MATCH)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+            }
+            if length > best {
+                found = start;
+                best = length;
+                if length == ahead || length == MAX_MATCH {
+                    break;
+                }
+                if length > 3 && start + length < at {
+                    (near, offset) = (start, 0);
+                    for i in 0..=length - 3 {
+                        let before = self.prev[(start + i) % WINDOW];
+                        if before < near {
+                            if before <= floor + i {
+                                return (best, found);
+                            }
+                            (near, offset) = (before, i);
+                        }
+                    }
+                    let head = self.head[self.hash(at + length - 4)];
+                    if head < near {
+                        (near, offset) = (head, length - 4);
+                        if near <= floor + offset {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+            chain -= 1;
+            near = self.prev[near % WINDOW];
+            if chain == 0 || near <= floor + offset {
+                break;
+            }
+        }
+        (best.min(ahead), found)
+    }
+
+    fn send(&mut self, value: u64, count: usize) {
+        self.bits |= value << self.held;
+        self.held += count;
+        while self.held >= 8 {
+            self.out.push(self.bits as u8);
+            self.bits >>= 8;
+            self.held -= 8;
+        }
+    }
+
+    fn align(&mut self) {
+        self.send(0, (8 - self.held) % 8);
+    }
+
+    fn flush_if_full(&mut self, end: usize) {
+        if self.symbols.len() == BLOCK_SYMBOLS {
+            self.flush(end, false);
+        }
+    }
+
+    /// Ends the block at `end` in the shortest of the three forms.
+    fn flush(&mut self, end: usize, last: bool) {
+        let symbols = std::mem::take(&mut self.symbols);
+        let block = std::mem::replace(&mut self.start, end);
+        let stored = &self.data[block..end];
+        let mut literals = [0; 286];
+        let mut distances = [0; 30];
+        literals[END_OF_BLOCK] = 1;
+        let mut extra = 0;
+        for (distance, value) in &symbols {
+            if *distance == 0 {
+                literals[usize::from(*value)] += 1;
+            } else {
+                let (length, _, a) = length_code(*value);
+                let (distance, _, b) = bucket(distance - 1, 2);
+                literals[END_OF_BLOCK + 1 + length] += 1;
+                distances[distance] += 1;
+                extra += a + b;
+            }
+        }
+        let cost = |counts: &[u32], lengths: &[usize]| -> usize {
+            counts
+                .iter()
+                .zip(lengths)
+                .map(|(n, l)| *n as usize * l)
+                .sum()
+        };
+
+        let mut fixed = [8; 288];
+        fixed[144..256].fill(9);
+        fixed[256..280].fill(7);
+        let fixed_bits = cost(&literals, &fixed) + 5 * cost(&distances, &[1; 30]) + extra;
+
+        let literal_lengths = code_lengths(&literals, 15);
+        let distance_lengths = code_lengths(&distances, 15);
+        let (literal_used, distance_used) =
+            (used(&literal_lengths, 257), used(&distance_lengths, 1));
+        let packed = [runs(literal_used), runs(distance_used)].concat();
+        let mut run_counts = [0; 19];
+        for (code, ..) in &packed {
+            run_counts[*code] += 1;
+        }
+        let run_lengths = code_lengths(&run_counts, 7);
+        let sent = LENGTH_ORDER.map(|code| run_lengths[code]);
+        let sent = used(&sent, 4);
+        let tree_bits = 14
+            + 3 * sent.len()
+            + cost(&run_counts, &run_lengths)
+            + packed.iter().map(|(_, _, bits)| bits).sum::<usize>();
+        let own_bits = cost(&literals, &literal_lengths)
+            + cost(&distances, &distance_lengths)
+            + extra
+            + tree_bits;
+
+        let bytes = |bits: usize| (bits + 10) / 8;
+        let fixed_wins = symbols.is_empty() || bytes(fixed_bits) <= bytes(own_bits);
+        let least = bytes(fixed_bits).min(bytes(own_bits));
+        if !symbols.is_empty() && block >= self.base && stored.len() + 4 <= least {
+            self.send(u64::from(last), 3);
+            self.align();
+            let length = stored.len() as u16;
+            self.out.extend(length.to_le_bytes());
+            self.out.extend((!length).to_le_bytes());
+            self.out.extend_from_slice(stored);
+            return;
+        }
+        let (literal_codes, distance_codes) = if fixed_wins {
+            self.send(u64::from(last) | 1 << 1, 3);
+            (codes(&fixed), codes(&[5; 30]))
+        } else {
+            self.send(u64::from(last) | 2 << 1, 3);
+            self.send(literal_used.len() as u64 - 257, 5);
+            self.send(distance_used.len() as u64 - 1, 5);
+            self.send(sent.len() as u64 - 4, 4);
+            for length in sent {
+                self.send(*length as u64, 3);
+            }
+            let run_codes = codes(&run_lengths);
+            for (code, value, bits) in packed {
+                let (run, length) = run_codes[code];
+                self.send(run, length);
+                self.send(value as u64, bits);
+            }
+            (codes(&literal_lengths), codes(&distance_lengths))
+        };
+        for (distance, value) in symbols {
+            if distance == 0 {
+                let (code, bits) = literal_codes[usize::from(value)];
+                self.send(code, bits);
+                continue;
+            }
+            let (length, length_value, length_bits) = length_code(value);
+            let (far, far_value, far_bits) = bucket(distance - 1, 2);
+            let (code, bits) = literal_codes[END_OF_BLOCK + 1 + length];
+            self.send(code, bits);
+            self.send(length_value as u64, length_bits);
+            let (code, bits) = distance_codes[far];
+            self.send(code, bits);
+            self.send(far_value as u64, far_bits);
+        }
+        let (code, bits) = literal_codes[END_OF_BLOCK];
+        self.send(code, bits);
+    }
+}
+
+/// An RGB PNG, each scanline under the filter (none, up, sub or Paeth) with the least residue.
+fn encode_rgb(pixels: &[u8], side: usize) -> Vec<u8> {
+    let mut scanlines = Vec::new();
+    let mut above = vec![0; side * 3];
+    for row in pixels.chunks_exact(side * 3) {
+        let filtered = |kind: u8| -> (u32, u8, Vec<u8>) {
+            let line: Vec<u8> = (0..row.len())
+                .map(|i| {
+                    let (left, corner) = if i < 3 {
+                        (0, 0)
+                    } else {
+                        (row[i - 3], above[i - 3])
+                    };
+                    row[i].wrapping_sub(predict(kind, left, above[i], corner))
+                })
+                .collect();
+            let residue = line
+                .iter()
+                .map(|b| u32::from(b.cast_signed().unsigned_abs()));
+            (residue.sum(), kind, line)
+        };
+        let mut best = filtered(0);
+        for candidate in [2, 1, 4].map(filtered) {
+            if candidate.0 < best.0 {
+                best = candidate;
+            }
+        }
+        scanlines.push(best.1);
+        scanlines.extend(best.2);
+        above.copy_from_slice(row);
+    }
+    let size = (side as u32).to_be_bytes();
+    let header = [&size[..], &size[..], &[8, 2, 0, 0, 0]].concat();
+    let mut out = PNG_SIGNATURE.to_vec();
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        let mut crc = Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
+    };
+    chunk(b"IHDR", &header);
+    for part in Deflate::zlib(&scanlines).chunks(1 << 16) {
+        chunk(b"IDAT", part);
+    }
+    chunk(b"IEND", &[]);
+    out
+}
+
+/// Resamples every row to `size` pixels with a 3-lobed Lanczos window in 22-bit fixed point, and
+/// transposes: two calls resize both axes.
+fn lanczos(pixels: &[[u8; 4]], width: usize, size: usize) -> Vec<[u8; 4]> {
+    let sinc = |x: f64| match x * std::f64::consts::PI {
+        0.0 => 1.0,
+        x => x.sin() / x,
+    };
+    let window = |x: f64| {
+        if (-3.0..3.0).contains(&x) {
+            sinc(x) * sinc(x / 3.0)
+        } else {
+            0.0
+        }
+    };
+    let step = width as f64 / size as f64;
+    let scale = step.max(1.0);
+    let mut out = Vec::with_capacity(size * pixels.len() / width);
+    for x in 0..size {
+        let center = (x as f64 + 0.5) * step;
+        let first = (center - 3.0 * scale + 0.5).max(0.0) as usize;
+        let last = ((center + 3.0 * scale + 0.5) as usize).min(width);
+        let weights: Vec<f64> = (first..last)
+            .map(|i| window((i as f64 - center + 0.5) * (1.0 / scale)))
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let fixed: Vec<i32> = weights
+            .iter()
+            .map(|w| (w / total * f64::from(1 << 22)).round() as i32)
+            .collect();
+        for row in pixels.chunks_exact(width) {
+            out.push(std::array::from_fn(|band| {
+                let sum: i32 = row[first..last]
+                    .iter()
+                    .zip(&fixed)
+                    .map(|(pixel, weight)| i32::from(pixel[band]) * weight)
+                    .sum();
+                ((sum + (1 << 21)) >> 22).clamp(0, 255) as u8
+            }));
+        }
+    }
+    out
+}
+
+/// `v / 255`, rounded.
+fn div255(v: u32) -> u32 {
+    let v = v + 128;
+    ((v >> 8) + v) >> 8
+}
+
+/// The pixels of an image `width` wide as a `size` square, resampled as Pillow does.
+fn resize(mut pixels: Vec<[u8; 4]>, width: usize, size: usize) -> Vec<[u8; 4]> {
+    let height = pixels.len() / width;
+    if (width, height) == (size, size) {
+        return pixels;
+    }
+    // Resampled with premultiplied alpha.
+    for [rgb @ .., alpha] in &mut pixels {
+        for c in rgb {
+            *c = div255(u32::from(*c) * u32::from(*alpha)) as u8;
+        }
+    }
+    // The axis order shows in the rounding: Pillow takes the height first where that saves work.
+    let transpose = |pixels: &[[u8; 4]], width: usize| -> Vec<[u8; 4]> {
+        let columns = (0..width).flat_map(|x| pixels.iter().skip(x).step_by(width));
+        columns.copied().collect()
+    };
+    let mut out = if height > size.max((2 * width).saturating_sub(size)) {
+        let tall = lanczos(&transpose(&pixels, width), height, size);
+        transpose(&lanczos(&tall, width, size), size)
+    } else {
+        lanczos(&lanczos(&pixels, width, size), height, size)
+    };
+    for [rgb @ .., alpha] in &mut out {
+        if *alpha > 0 {
+            for c in rgb {
+                *c = (u32::from(*c) * 255 / u32::from(*alpha)).min(255) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// The Portal icon on an opaque [colors].bg canvas: the App Store refuses icons with an alpha channel.
+fn app_icon(root: &Path, icon_bg: u32) -> Result<Vec<u8>, String> {
+    const SIDE: usize = 1024;
+    const INNER: usize = 768;
+    let source = root.join("usr/share/mios/portal/icon-512.png");
+    if !source.is_file() {
+        return Err(format!("missing Portal icon source: {}", source.display()));
+    }
+    let bytes = std::fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let (pixels, width) = decode_png(&bytes)
+        .ok_or_else(|| format!("cannot identify image file '{}'", source.display()))?;
+    let inner = resize(pixels, width, INNER);
+
+    let [_, background @ ..] = icon_bg.to_be_bytes();
+    let mut canvas = background.repeat(SIDE * SIDE);
+    let margin = (SIDE - INNER) / 2;
+    for (i, [rgb @ .., alpha]) in inner.iter().enumerate() {
+        let alpha = u32::from(*alpha);
+        let start = ((margin + i / INNER) * SIDE + margin + i % INNER) * 3;
+        for (under, c) in canvas[start..start + 3].iter_mut().zip(rgb) {
+            *under = div255(u32::from(*under) * (255 - alpha) + u32::from(*c) * alpha) as u8;
+        }
+    }
+    Ok(encode_rgb(&canvas, SIDE))
+}
+
+fn render(data: &Value, icon_root: Option<&Path>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let icon_bg = at(data, "colors.bg")
+        .and_then(hex)
+        .ok_or("missing or invalid [colors].bg for AppIcon background")?;
+    let light = Palette::resolve(data, "light")?;
+    let dark = Palette::resolve(data, "dark")?;
+    let themes = [("light", light), ("dark", dark)].map(|(mode, palette)| {
+        let glass = Glass::new(data, mode);
+        let colors = colors(&palette, &glass);
+        (mode, palette, glass, colors)
+    });
+    let info = json!({"author": "mios-ssot", "version": 1});
+    let mut files = BTreeMap::from([
+        (
+            TOKENS.to_string(),
+            swift_tokens(data, &themes, icon_bg)?.into_bytes(),
+        ),
+        (
+            format!("{CATALOG}/Contents.json"),
+            json_file(&json!({ "info": info })),
+        ),
+        (
+            format!("{CATALOG}/miosIconBg.colorset/Contents.json"),
+            colorset(icon_bg, icon_bg),
+        ),
+    ]);
+    let [(.., light), (.., dark)] = &themes;
+    for ((key, light), (_, dark)) in light.iter().zip(dark) {
+        let (initial, rest) = key.split_at(1);
+        let name = format!("mios{}{rest}", initial.to_uppercase());
+        files.insert(
+            format!("{CATALOG}/{name}.colorset/Contents.json"),
+            colorset(*light, *dark),
+        );
+    }
+    if let Some(root) = icon_root {
+        let set = format!("{CATALOG}/AppIcon.appiconset");
+        files.insert(format!("{set}/AppIcon-1024.png"), app_icon(root, icon_bg)?);
+        files.insert(
+            format!("{set}/Contents.json"),
+            json_file(&json!({
+                "images": [{
+                    "filename": "AppIcon-1024.png",
+                    "idiom": "universal",
+                    "platform": "ios",
+                    "size": "1024x1024",
+                }],
+                "info": info,
+            })),
+        );
+    }
+    Ok(files)
+}
+
+/// The vendor tier of `root`, or the one the environment names.
+fn vendor(root: &Path) -> Result<Value, String> {
+    let named = |name: &str, default: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| root.join(default), PathBuf::from)
+    };
+    let mut layers = vec![named("MIOS_VENDOR_TOML", "usr/share/mios/mios.toml")];
+    layers.extend(mios_resolver::layers::fragments(&named(
+        "MIOS_VENDOR_TOML_D",
+        "usr/lib/mios/mios.d",
+    )));
+    mios_resolver::layers::merge_layer_files(&layers).map_err(|e| e.to_string())
+}
+
+/// Export MiOS SSOT day/night palettes, desktop-matched hyprglass optics, brand strings, Xcode colorsets, and AppIcon for MiOS Portal on iPhone.
+#[derive(Parser)]
+#[command(
+    name = "render-ios-portal-themes.py",
+    args_override_self = true,
+    infer_long_args = true
+)]
+struct Args {
+    /// iOS project root directory (e.g. tools/mios-portal-ios)
+    #[arg(long)]
+    out: PathBuf,
+    /// Verify generated Swift tokens and Asset Catalog match current SSOT without writing
+    #[arg(long)]
+    check: bool,
+    /// Skip 1024x1024 AppIcon PNG generation
+    #[arg(long)]
+    no_icons: bool,
+}
+
+fn export(root: &Path, args: &Args) -> Result<(), String> {
+    let files = render(&vendor(root)?, (!args.no_icons).then_some(root))?;
+    let out: PathBuf = args
+        .out
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    for (rel, content) in files {
+        let path = out.join(rel);
+        if args.check {
+            if !current(&path, &content) {
+                return Err(format!("{} differs from current MiOS SSOT", path.display()));
+            }
+        } else {
+            let mut tmp = OsString::from(&path);
+            tmp.push(".tmp");
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&tmp, &content))
+                .and_then(|()| std::fs::rename(&tmp, &path))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+fn main(argv: &[String]) -> i32 {
+    let name = "render-ios-portal-themes.py".to_string();
+    let args = match Args::try_parse_from(std::iter::once(&name).chain(argv)) {
+        Ok(args) => args,
+        Err(e) => {
+            let _ = e.print();
+            return e.exit_code();
+        }
+    };
+    if let Err(e) = export(&root(), &args) {
+        eprintln!("iOS Portal theme export failed: {e}");
+        return 1;
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    const SSOT: &str = r##"
+[colors]
+bg = "#282262"
+fg = "#e7dfd3"
+canvas = "#282262"
+accent = "#1A407F"
+cursor = "#F35C15"
+success = "#3E7765"
+warning = "#F35C15"
+error = "#DC271B"
+info = "#1A407F"
+muted = "#948E8E"
+subtle = "#B7C9D7"
+silver = "#E0E0E0"
+[theme.palette.dark]
+bg = "colors.bg"
+[theme.palette.light]
+bg = "colors.silver"
+fg = "colors.bg"
+[desktop.portal.gecko]
+name = "MiOS \"Portal\""
+short_name = "MiOS"
+"##;
+
+    fn tree(ssot: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["usr/share/mios/portal", "out"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        std::fs::write(dir.path().join("usr/share/mios/mios.toml"), ssot).unwrap();
+        dir
+    }
+
+    fn run(dir: &Path, check: bool, no_icons: bool) -> Result<(), String> {
+        let out = dir.join("out");
+        export(
+            dir,
+            &Args {
+                out,
+                check,
+                no_icons,
+            },
+        )
+    }
+
+    #[test]
+    fn check_accepts_what_was_written_and_refuses_a_change() {
+        let dir = tree(SSOT);
+        run(dir.path(), false, true).unwrap();
+        assert_eq!(run(dir.path(), true, true), Ok(()));
+        let tokens = dir.path().join("out").join(TOKENS);
+        let text = std::fs::read_to_string(&tokens).unwrap();
+        assert!(text.contains(r#"appName = "MiOS \"Portal\"""#));
+        std::fs::write(&tokens, text + " ").unwrap();
+        let want = format!("{} differs from current MiOS SSOT", tokens.display());
+        assert_eq!(run(dir.path(), true, true), Err(want));
+    }
+
+    /// Guards every layout token, and the icon bytes, of the shipped tree.
+    #[test]
+    fn committed_files_match_the_ssot() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let args = Args {
+            out: root.join("tools/mios-portal-ios"),
+            check: true,
+            no_icons: false,
+        };
+        assert_eq!(export(&root, &args), Ok(()));
+    }
+
+    #[test]
+    fn bad_ssot_is_refused_before_any_write() {
+        for (from, to, want) in [
+            (
+                "[colors]\nbg = \"#282262\"",
+                "[colors]",
+                "missing or invalid [colors].bg for AppIcon background",
+            ),
+            (
+                "[theme.palette.light]",
+                "[theme.palette.other]",
+                "missing [theme.palette.light]",
+            ),
+            (
+                "bg = \"colors.silver\"",
+                "bg = \"colors.none\"",
+                "light theme needs a valid #RRGGBB value for bg",
+            ),
+            (
+                "muted = \"#948E8E\"\n",
+                "",
+                "light theme missing required #RRGGBB color muted",
+            ),
+            (
+                "fg = \"colors.bg\"",
+                "fg = \"#e0e0e0\"",
+                "light theme has identical foreground and background",
+            ),
+            (
+                "name = \"MiOS \\\"Portal\\\"\"",
+                "name = \"Mi\u{a0}OS\"",
+                "missing or invalid [desktop.portal.gecko].name",
+            ),
+            (
+                "short_name = \"MiOS\"",
+                "short_name = \" \"",
+                "missing or invalid [desktop.portal.gecko].short_name",
+            ),
+        ] {
+            assert!(SSOT.contains(from), "{from}");
+            let dir = tree(&SSOT.replacen(from, to, 1));
+            assert_eq!(run(dir.path(), false, true), Err(want.into()));
+            assert!(!dir.path().join("out/Sources").exists());
+        }
+        let dir = tree(SSOT);
+        let icon = dir.path().join("usr/share/mios/portal/icon-512.png");
+        let want = format!("missing Portal icon source: {}", icon.display());
+        assert_eq!(run(dir.path(), false, false), Err(want));
+    }
+
+    /// Every colour and optic of [`SSOT`] with a glass preset, as light and dark.
+    #[test]
+    fn colours_and_optics_derive_from_the_ssot() {
+        const GLASS: &str = r#"
+[desktop.hyprland.hyprglass.config]
+default_preset = "own"
+edge_pass = 0.9
+edge_pass_width = 300
+bevel_strength = 0.3
+[desktop.hyprland.hyprglass.presets.own]
+inherits = "glass"
+bevel_shadow = 0.25
+chromatic_aberration = 0.5
+[desktop.hyprland.hyprglass.presets.own.dark]
+palette_tint = "accent"
+tint_alpha = 0.2
+fresnel_strength = 0.35
+[desktop.hyprland.hyprglass.presets.own.light]
+palette_fresnel = "error"
+fresnel_alpha = 0.5
+[theme.shell]
+fill_opacity_pct = 40
+outline_opacity_pct = 10
+"#;
+        const WANT: &str = "
+            pageBg FFEEEEEE FF282262
+            systemBarBg FFF5F5F5 FF282262
+            surfaceTint FFF9F9F9 FF1A407F
+            surfaceSolid FFF2F2F2 FF232C6C
+            surfaceRaised 7AF9F9F9 7022306F
+            textPrimary FF282262 FFE7DFD3
+            textSecondary FF5B5786 FFB5AEB6
+            link FF1F3574 FFEE8E5D
+            accent FFF35C15 FFF35C15
+            panel FF1A407F FF1A407F
+            primaryBg FF3A6965 FF598877
+            primaryFg FFEDE8DF FF363450
+            ok FF3A6864 FF3E7765
+            warn FF9E4435 FFF07E46
+            error FFB4262B FFE28377
+            info FF1A407F FF8593AB
+            subtle FFB7C9D7 FFB7C9D7
+            silver FFE0E0E0 FFE0E0E0
+            glassFill 66F9F9F9 661A407F
+            glassTint 1AFFFFFF 331A407F
+            glassOutline 24282262 1AE7DFD3
+            glassHover 17282262 17E7DFD3
+            glassActive 421A407F 42E7DFD3
+            glassScrim 9E282262 9E282262
+            glassSpecular 84FFFFFF 8CE7DFD3
+            glassBevelLight 60FFFFFF 45E7DFD3
+            glassBevelShadow 31282262 39282262
+            glassFresnel 291A407F 50B7C9D7
+            glassChromaTop 241A407F 2BB7C9D7
+            glassChromaBottom 1CF35C15 1FF35C15
+            glassElevationShadow 29282262 990A0A0A
+            backdropGlowAccent 24F35C15 21F35C15
+            backdropGlowPanel 2A1A407F 4C1A407F
+            backdropGlowOk 223E7765 373E7765
+            backdropGlowWarm 22F35C15 32F35C15
+            agentGlow0 FFF35C15 FFF35C15
+            agentGlow1 FF1A407F FF1A407F
+            agentGlow2 FF1A407F FF1A407F
+            iconBg FF282262 FF282262
+            isDarkTheme false true
+            edgePass 0.9 0.9
+            edgePassWidthPt 256.0 256.0
+            bevelSizePt 6.0 6.0
+            bevelAngleDeg 315.0 315.0
+            specularAngleDeg 0.0 0.0
+            chromaticAberration 0.5 0.5
+            refractionStrength 0.0 0.0
+            refractionFlow 0.6 0.6
+            refractionSpread 0.85 0.85
+            lensDistortion 0.8 0.8
+            edgeThickness 0.12 0.12
+            bevelStrength 0.3 0.3
+            bevelShadow 0.25 0.25
+            fresnelStrength 0.4 0.35
+            specularStrength 0.8 0.8
+            glassOpacity 1.0 1.0
+            blurNoise 0.01 0.01
+            blurVibrancy 0.25 0.25
+            blurVibrancyDarkness 0.08 0.08
+            blurContrast 1.08 1.08
+            blurBrightness 0.88 0.88
+            inactiveOpacity 0.93 0.93
+            dimStrength 0.05 0.05
+            frostSigmaPt 5.6569 5.6569
+            saturation 0.85 0.8
+            brightness 1.12 0.82
+            contrast 0.92 0.9
+            adaptiveDim 0.0 0.4
+            tintAlpha 0.0 0.2
+            fillPct 40 40
+            outlinePct 10 10
+        ";
+        let dir = tree(&format!("{SSOT}{GLASS}"));
+        run(dir.path(), false, true).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("out").join(TOKENS)).unwrap();
+        for line in WANT.trim().lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (key, want) = words.split_first().unwrap();
+            let have: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix(*key)?.strip_prefix(": "))
+                .map(|v| v.trim_end_matches(','))
+                .map(|v| v.strip_prefix("MiOSColorRGBA(argb: 0x").unwrap_or(v))
+                .map(|v| v.trim_end_matches(')'))
+                .collect();
+            assert_eq!(have, want, "{key}");
+        }
+    }
+
+    /// Bytes that no pattern of the packer or the resampler can guess.
+    fn noise(count: usize) -> Vec<u8> {
+        let mut state = 1u32;
+        let mut step = || {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345) & 0x7FFF_FFFF;
+            (state >> 16) as u8
+        };
+        (0..count).map(|_| step()).collect()
+    }
+
+    /// The digest is of zlib-ng's own output: repeats, a flat run and noise it stores unpacked.
+    #[test]
+    fn packs_as_zlib_ng_does() {
+        let noise = noise(120_000);
+        let digits = |bytes: &[u8]| -> Vec<u8> { bytes.iter().map(|b| b % 5).collect() };
+        let data = [
+            digits(&noise),
+            vec![0; 70_000],
+            noise[..90_000].to_vec(),
+            digits(&noise[50..40_000]),
+        ]
+        .concat();
+        let packed = Deflate::zlib(&data);
+        let mut back = Vec::new();
+        ZlibDecoder::new(&packed[..])
+            .read_to_end(&mut back)
+            .unwrap();
+        assert!(back == data);
+        let digest = sha2::Sha256::digest(&packed);
+        assert_eq!(
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            "dd8d77e31f5bb4b61729ddced2b807bc31a1c99fcdc2a02048c943368ae1b786"
+        );
+    }
+
+    /// The wanted pixels are Pillow's; the first image needs its height resampled first.
+    #[test]
+    fn resamples_as_pillow_does() {
+        for (width, height, want) in [
+            (3, 9, "9b3bb9673db695b638da7ec57abe7283bf4b9ca5a977556b7a97164f8d646870ba817b74eb56565b9a869a705cb8cd9b6bc774a26a6f6fa0426f87a920bd9db4"),
+            (9, 3, "6de8d0c23daea7cf1d882469dd6031627db0b29679877793986b6e618e8b785dd27082669264737c897075913db1a481ffa29366528baca33e8150c545a88ea6"),
+        ] {
+            let pixels = noise(width * height * 4).as_chunks().0.to_vec();
+            let have = resize(pixels, width, 4).concat();
+            let have: String = have.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(have, want, "{width}x{height}");
+        }
+        let square = noise(64).as_chunks().0.to_vec();
+        assert_eq!(resize(square.clone(), 4, 4), square);
+    }
+
+    fn png(depth: u8, kind: u8, size: [u8; 2], extra: &[(&[u8], &[u8])], lines: &[u8]) -> Vec<u8> {
+        let header = [0, 0, 0, size[0], 0, 0, 0, size[1], depth, kind, 0, 0, 0];
+        let packed = Deflate::zlib(lines);
+        let chunks = [&[(&b"IHDR"[..], &header[..])], extra, &[(b"IDAT", &packed)]].concat();
+        let mut out = PNG_SIGNATURE.to_vec();
+        for (name, data) in chunks {
+            let mut crc = Crc::new();
+            crc.update(name);
+            crc.update(data);
+            out.extend((data.len() as u32).to_be_bytes());
+            out.extend([name, data, &crc.sum().to_be_bytes()].concat());
+        }
+        out
+    }
+
+    #[test]
+    fn reads_grey_and_indexed_icons() {
+        let grey = png(8, 0, [2, 2], &[], &[0, 7, 9, 2, 1, 1]);
+        let want = [7, 9, 8, 10].map(|l| [l, l, l, 255]).to_vec();
+        assert_eq!(decode_png(&grey), Some((want, 2)));
+        let grey_alpha = png(8, 4, [2, 1], &[], &[1, 7, 50, 2, 10]);
+        let want = vec![[7, 7, 7, 50], [9, 9, 9, 60]];
+        assert_eq!(decode_png(&grey_alpha), Some((want, 2)));
+        let palette: &[(&[u8], &[u8])] = &[(b"PLTE", &[1, 2, 3, 4, 5, 6]), (b"tRNS", &[9])];
+        let indexed = png(2, 3, [3, 1], palette, &[0, 0b0100_0100]);
+        let want = vec![[4, 5, 6, 255], [1, 2, 3, 9], [4, 5, 6, 255]];
+        assert_eq!(decode_png(&indexed), Some((want, 3)));
+        assert_eq!(decode_png(&png(16, 0, [1, 1], &[], &[0, 1, 2])), None);
+        let mut damaged = grey.clone();
+        damaged[45] ^= 1;
+        assert_eq!(decode_png(&damaged), None);
+    }
+
+    #[test]
+    fn icon_check_refuses_other_packing() {
+        let dir = tree(SSOT);
+        let source = dir.path().join("usr/share/mios/portal/icon-512.png");
+        let pixel = png(8, 6, [1, 1], &[], &[0, 200, 100, 50, 128]);
+        std::fs::write(source, pixel).unwrap();
+        run(dir.path(), false, false).unwrap();
+        assert_eq!(run(dir.path(), true, false), Ok(()));
+        let icon = dir
+            .path()
+            .join(format!("out/{CATALOG}/AppIcon.appiconset/AppIcon-1024.png"));
+        let bytes = std::fs::read(&icon).unwrap();
+        let (chunks, _) = png_parts(&bytes).unwrap();
+        assert_eq!(
+            chunks,
+            [&b"IHDR\0\0\x04\0\0\0\x04\0\x08\x02\0\0\0"[..], b"IEND"]
+        );
+        // The same pixels, with an empty IDAT chunk before the end.
+        let (body, end) = bytes.split_at(bytes.len() - 12);
+        let empty = b"\0\0\0\0IDAT\x35\xaf\x06\x1e";
+        let other = [body, empty, end].concat();
+        assert_eq!(png_parts(&other), png_parts(&bytes));
+        std::fs::write(&icon, other).unwrap();
+        let want = format!("{} differs from current MiOS SSOT", icon.display());
+        assert_eq!(run(dir.path(), true, false), Err(want));
+    }
+
+    #[test]
+    fn numbers_print_as_python_prints_them() {
+        for (v, want) in [
+            (-0.00001, "0.0"),
+            (10.0, "10.0"),
+            (0.03125, "0.0312"),
+            (0.09375, "0.0938"),
+            (2.5, "2.5"),
+        ] {
+            assert_eq!(double(v), want);
+        }
+        assert_eq!(mix(0xFF00_0000, 0xFFFF_FFFF, 50.0), 0xFF80_8080);
+    }
+}

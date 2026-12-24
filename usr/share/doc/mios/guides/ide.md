@@ -49,7 +49,7 @@ Everything the IDE keeps is under `[paths].var_ide_dir` (tmpfiles.d, the operato
 
 Every one of them, `[workspace].primary` included, is the operator's own clone, so files save and git
 works. The deployed root is mounted read-only beside them at `[ide].system_root`. code-server opens
-`[ide].open`, the multi-root workspace of the checkouts. At every start
+`[ide].open`, the canonical multi-root workspace beside the checkouts. Core and devcontainer images carry the generated workspace definition; it does not embed private checkout content or credentials. The runtime preparation seeds the same workspace in the persistent mount (without replacing an existing operator file), and clones missing repos from [workspace].repos. A fresh bare image carries the definition until the normal IDE/devcontainer lifecycle hydrates the checkouts. At every start
 `miosd ide prepare` merges the SSOT code-server settings (`.dotfiles/code-server/settings.json`,
 or its byte copy in the image's skel) into the IDE's settings -- only keys the IDE lacks, never
 replacing the operator's -- and clones any missing checkout; a failed clone only warns.

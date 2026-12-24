@@ -275,8 +275,12 @@ fn windows_caption(out: &str) -> Option<&str> {
         .filter(|line| line.to_lowercase().contains("windows"))
 }
 
-fn probe_os() -> Json {
-    let read = |path| fs::read_to_string(path).unwrap_or_default();
+/// `read` gives a file's text and `env` a variable's value, each empty when absent; `bridge` is mios-windows.
+fn probe_os(
+    read: impl Fn(&str) -> String,
+    env: impl Fn(&str) -> String,
+    bridge: Option<String>,
+) -> Json {
     let release = read("/etc/os-release");
     let distro = setting(&release, "PRETTY_NAME=").map(|name| text(name.trim_matches('"')));
     let uname = stdout_of(&["uname", "-rm"], 3);
@@ -285,7 +289,7 @@ fn probe_os() -> Json {
     let is_wsl = kernel.contains("microsoft") || kernel.contains("wsl");
     let (mut wsl_distro, mut windows_host) = (None, None);
     if is_wsl {
-        let named = std::env::var("WSL_DISTRO_NAME").unwrap_or_default();
+        let named = env("WSL_DISTRO_NAME");
         wsl_distro = [
             setting(&read("/etc/wsl.conf"), "hostname").unwrap_or_default(),
             named.trim(),
@@ -293,10 +297,6 @@ fn probe_os() -> Json {
         .into_iter()
         .find(|name| !name.is_empty())
         .map(text);
-        let bridge = resolve_bin(
-            "mios-windows",
-            &["/usr/local/sbin", "/usr/libexec/mios", "/usr/local/bin"],
-        );
         // The host's own caption: the kernel's "NT 10.0" would read as Windows 10 on every release.
         let script = "try { $o=Get-CimInstance Win32_OperatingSystem; \
                       \"$($o.Caption) $($o.Version)\" } catch { '' }";
@@ -317,11 +317,19 @@ fn probe_os() -> Json {
 fn main(_: &[String]) -> i32 {
     support::quiet_pipe();
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let os = probe_os(
+        |path| fs::read_to_string(path).unwrap_or_default(),
+        |name| std::env::var(name).unwrap_or_default(),
+        resolve_bin(
+            "mios-windows",
+            &["/usr/local/sbin", "/usr/libexec/mios", "/usr/local/bin"],
+        ),
+    );
     let port = std::env::var("MIOS_PORTS_LLM_LIGHT").unwrap_or_else(|_| "8500".into());
     let status = dict(vec![
         ("ts", Json::Float(now.unwrap_or_default().as_secs_f64())),
         ("uptime_s", or_null(uptime())),
-        ("os", probe_os()),
+        ("os", os),
         ("cpu", probe_cpu()),
         ("gpu", probe_gpu()),
         (
@@ -341,74 +349,114 @@ fn main(_: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn shown(value: Json) -> String {
-        value.compact(false, true)
+    #[test]
+    fn system_status_reads_what_its_probes_print() {
+        let nvidia = "NVIDIA GeForce RTX 4090, 24564, 566.36\nTesla é, [N/A], 1\nshort, 5";
+        let amd = "device,VRAM Total Memory (B),Used\ncard0,17163091968,27000832\ncard1,N/A,1";
+        let meminfo = "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nSwapTotal: 0 kB\n";
+        let caption = "warning\r\nMicrosoft Windows 11 Pro 10.0.26100\r\n\r\n";
+        let wsl = "Linux version 6.18-microsoft-standard-WSL2";
+        let fedora = "Linux version 6.18.0-1.fc44.x86_64";
+        // Kernel and architecture are left out: they come from the machine running the test.
+        let os = |version: &str, conf: &str, named: &str| {
+            let read = |path: &str| match path {
+                "/proc/version" => version.to_owned(),
+                "/etc/wsl.conf" => conf.to_owned(),
+                "/etc/os-release" => "ID=mios\nPRETTY_NAME=\"MiOS 0.3.0\"\n".to_owned(),
+                _ => String::new(),
+            };
+            let env = |name: &str| match name {
+                "WSL_DISTRO_NAME" => named.to_owned(),
+                _ => String::new(),
+            };
+            let os = probe_os(read, env, None);
+            let fields = ["is_wsl", "wsl_distro", "distro", "windows_host"];
+            Json::List(fields.map(|key| os.get(key).unwrap().clone()).to_vec())
+        };
+        for (label, value, expected) in [
+            (
+                "nvidia, skipping unreadable sizes",
+                Json::List(nvidia_gpus(nvidia)),
+                r#"[{"name":"NVIDIA GeForce RTX 4090","vram_mib":24564,"driver":"566.36","vendor":"nvidia"}]"#,
+            ),
+            (
+                "amd, skipping unreadable sizes",
+                Json::List(amd_gpus(amd)),
+                r#"[{"name":"card0","vram_mib":16368,"driver":"amdgpu","vendor":"amd"}]"#,
+            ),
+            (
+                "memory",
+                memory(Some(meminfo)),
+                r#"{"total_mib":16000,"used_mib":8000,"available_mib":8000,"swap_total_mib":0}"#,
+            ),
+            (
+                "memory without MemAvailable",
+                memory(Some("MemTotal: 2048 kB\n")),
+                r#"{"total_mib":2,"used_mib":null,"available_mib":0,"swap_total_mib":0}"#,
+            ),
+            (
+                "unreadable memory",
+                memory(None),
+                r#"{"total_mib":null,"used_mib":null,"available_mib":null,"swap_total_mib":null}"#,
+            ),
+            (
+                "missing unit states",
+                mios_states("active\ninactive\nactivating"),
+                r#"{"mios-open-webui":"active","mios-hermes-tail":"inactive","mios-llm-light":"activating","mios-pgvector":"unknown","mios-agent-pipe":"unknown"}"#,
+            ),
+            (
+                "last line names Windows",
+                or_null(windows_caption(caption).map(text)),
+                r#""Microsoft Windows 11 Pro 10.0.26100""#,
+            ),
+            (
+                "last line is an error",
+                or_null(windows_caption("Windows\nssh: no route").map(text)),
+                "null",
+            ),
+            (
+                "indented setting",
+                or_null(setting("[network]\n hostname = blade \n", "hostname").map(text)),
+                r#""blade""#,
+            ),
+            (
+                "WSL guest without a hostname",
+                os(wsl, "[boot]\nsystemd=true\n", " podman-MiOS-DEV "),
+                r#"[true,"podman-MiOS-DEV","MiOS 0.3.0",null]"#,
+            ),
+            (
+                "WSL guest with an empty hostname",
+                os(wsl, "hostname=\n", "podman-MiOS-DEV"),
+                r#"[true,"podman-MiOS-DEV","MiOS 0.3.0",null]"#,
+            ),
+            (
+                "WSL guest with a hostname",
+                os(wsl, "[network]\nhostname=blade\n", "podman"),
+                r#"[true,"blade","MiOS 0.3.0",null]"#,
+            ),
+            (
+                "WSL guest without any name",
+                os(wsl, "", ""),
+                r#"[true,null,"MiOS 0.3.0",null]"#,
+            ),
+            (
+                "not a WSL guest",
+                os(fedora, "hostname=blade\n", "podman"),
+                r#"[false,null,"MiOS 0.3.0",null]"#,
+            ),
+        ] {
+            assert_eq!(value.compact(false, true), expected, "{label}");
+        }
     }
 
     #[test]
-    fn gpu_rows_match_python_and_skip_unreadable_sizes() {
-        let csv = "NVIDIA GeForce RTX 4090, 24564, 566.36\nTesla é, [N/A], 1\nshort, 5";
-        assert_eq!(
-            shown(Json::List(nvidia_gpus(csv))),
-            r#"[{"name":"NVIDIA GeForce RTX 4090","vram_mib":24564,"driver":"566.36","vendor":"nvidia"}]"#
-        );
-        let csv = "device,VRAM Total Memory (B),Used\ncard0,17163091968,27000832\ncard1,N/A,1";
-        assert_eq!(
-            shown(Json::List(amd_gpus(csv))),
-            r#"[{"name":"card0","vram_mib":16368,"driver":"amdgpu","vendor":"amd"}]"#
-        );
-    }
-
-    #[test]
-    fn memory_is_null_when_unreadable_and_used_needs_both_ends() {
-        assert_eq!(
-            shown(memory(Some(
-                "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nSwapTotal: 0 kB\n"
-            ))),
-            r#"{"total_mib":16000,"used_mib":8000,"available_mib":8000,"swap_total_mib":0}"#
-        );
-        assert_eq!(
-            shown(memory(Some("MemTotal: 2048 kB\n"))),
-            r#"{"total_mib":2,"used_mib":null,"available_mib":0,"swap_total_mib":0}"#
-        );
-        assert_eq!(
-            shown(memory(None)),
-            r#"{"total_mib":null,"used_mib":null,"available_mib":null,"swap_total_mib":null}"#
-        );
-    }
-
-    #[test]
-    fn missing_unit_states_are_unknown() {
-        assert_eq!(
-            shown(mios_states("active\ninactive\nactivating")),
-            r#"{"mios-open-webui":"active","mios-hermes-tail":"inactive","mios-llm-light":"activating","mios-pgvector":"unknown","mios-agent-pipe":"unknown"}"#
-        );
-    }
-
-    #[test]
-    fn windows_host_is_the_last_line_only_when_it_names_windows() {
-        let out = "warning\r\nMicrosoft Windows 11 Pro 10.0.26100\r\n\r\n";
-        assert_eq!(
-            windows_caption(out),
-            Some("Microsoft Windows 11 Pro 10.0.26100")
-        );
-        assert_eq!(windows_caption("Windows\nssh: no route"), None);
-        assert_eq!(
-            setting("[network]\n hostname = blade \n", "hostname"),
-            Some("blade")
-        );
-    }
-
-    #[test]
-    fn a_command_that_leaves_a_child_on_the_pipe_still_times_out() {
+    fn system_status_probes_are_bounded_and_failures_give_nothing() {
+        // The child left on the pipe must not hold the probe past its limit.
         let begun = std::time::Instant::now();
         assert_eq!(run(&["sh", "-c", "sleep 4 & wait"], 1), None);
         assert!(begun.elapsed() < Duration::from_secs(3));
         assert_eq!(run(&["/no/such/program"], 1), None);
-    }
 
-    #[test]
-    fn models_come_from_the_served_list_and_errors_yield_none() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port().to_string();
         let worker = std::thread::spawn(move || {
@@ -420,10 +468,8 @@ mod tests {
                 server.recv().unwrap().respond(reply).unwrap();
             }
         });
-        assert_eq!(
-            shown(Json::List(models(&port).unwrap())),
-            r#"[{"model":"mios-a"}]"#
-        );
+        let served = Json::List(models(&port).unwrap());
+        assert_eq!(served.compact(false, true), r#"[{"model":"mios-a"}]"#);
         assert!(models(&port).is_err());
         worker.join().unwrap();
     }

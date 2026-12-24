@@ -238,32 +238,26 @@ fn finetune_from(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, path::Path};
-
-    fn stub(dir: &Path, body: &str) -> String {
-        let path = dir.join("stub");
-        let _ = std::fs::remove_file(&path);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_owned()
-    }
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
-    fn rows_come_from_the_helper_and_any_failure_is_an_error() {
+    fn rows_the_admin_and_embeddings_come_from_their_services() {
         let dir = tempfile::tempdir().unwrap();
-        let limit = Duration::from_millis(500);
+        let stub = dir.path().join("stub");
         let ask = |body: &str, limit| {
+            let _ = fs::remove_file(&stub);
+            fs::write(&stub, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
             let params = [Json::Str("é".into()), Json::Int(2), Json::Null];
-            pg_rows_from(&stub(dir.path(), body), "SELECT $1", &params, limit)
+            pg_rows_from(stub.to_str().unwrap(), "SELECT $1", &params, limit)
         };
         let echo = r#"test "$1" = --pg-json || exit 9; printf '[{"in":'; cat; printf '}]'; exit 3"#;
+        let sent = r#"{"in":{"sql":"SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT $1) t;","params":["é",2,null]}}"#;
         assert_eq!(
             ask(echo, Duration::from_secs(10)).unwrap(),
-            [Json::parse(
-                r#"{"in":{"sql":"SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT $1) t;","params":["é",2,null]}}"#
-            )
-            .unwrap()]
+            [Json::parse(sent).unwrap()]
         );
+        let limit = Duration::from_millis(500);
         let began = std::time::Instant::now();
         for body in [
             "echo nope",
@@ -277,10 +271,7 @@ mod tests {
         }
         assert!(began.elapsed() < Duration::from_secs(8));
         assert!(pg_rows_from("/no/such", "SELECT 1", &[], limit).is_err());
-    }
 
-    #[test]
-    fn the_admin_is_asked_for_on_the_callers_connection() {
         let oldest = |sql: &str| {
             assert!(sql.contains("role='admin' ORDER BY created_at LIMIT 1"));
             Ok(Some("a-1".to_owned()))
@@ -288,99 +279,103 @@ mod tests {
         assert_eq!(admin_user_id(oldest).unwrap().as_deref(), Some("a-1"));
         assert_eq!(admin_user_id(|_| Ok(None)).unwrap(), None);
         assert!(admin_user_id(|_| Err("no such table: user".into())).is_err());
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}//", server.server_addr());
+        let request_body = format!(r#"{{"model": "m", "input": "{}"}}"#, r"\u00e9".repeat(4000));
+        let cases: [(&str, &[(u16, &str)], &[f64]); 3] = [
+            (
+                "data",
+                &[(200, r#"{"data":[{"embedding":[1,0.5]}]}"#)],
+                &[1.0, 0.5],
+            ),
+            (
+                "bare vector after an error status",
+                &[(500, r#"{"embedding":[9]}"#), (200, r#"{"embedding":[2]}"#)],
+                &[2.0],
+            ),
+            ("no vector at all", &[(200, "{}"), (200, "[]")], &[]),
+        ];
+        for (label, replies, want) in cases {
+            let found = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (status, body) in replies {
+                        let waited = server.recv_timeout(Duration::from_secs(5)).unwrap();
+                        let mut request = waited.expect(label);
+                        let mut sent = String::new();
+                        request.as_reader().read_to_string(&mut sent).unwrap();
+                        assert_eq!(request.url(), "/v1/embeddings", "{label}");
+                        assert_eq!(sent, request_body, "{label}");
+                        let reply = tiny_http::Response::from_string(*body);
+                        request.respond(reply.with_status_code(*status)).unwrap();
+                    }
+                });
+                embed_at(&endpoint, "m", &"é".repeat(4001), replies.len() as u32)
+            });
+            assert_eq!(found, want, "{label}");
+        }
     }
 
     #[test]
-    fn artifact_text_wins_over_the_last_agent_message() {
-        for (task, text) in [
-            ("{}", ""),
+    fn artifact_text_and_finetune_settings_are_resolved() {
+        for (label, task, text) in [
+            ("empty task", "{}", ""),
             (
+                "an artifact wins over history",
                 r#"{"artifacts":[{"parts":[{"kind":"data"},{"kind":"text","text":""}]},{"parts":[{"kind":"text","text":"é ok"}]}],
                     "history":[{"role":"agent","parts":[{"kind":"text","text":"h"}]}]}"#,
                 "é ok",
             ),
             (
+                "the last agent message",
                 r#"{"artifacts":[],"history":[{"role":"agent","parts":[{"kind":"text","text":"old"}]},
                     {"role":"agent","parts":[{"kind":"text","text":"new"}]},{"role":"agent","parts":null},
                     {"role":"user","parts":[{"kind":"text","text":"u"}]}]}"#,
                 "new",
             ),
-            (r#"{"artifacts":null,"history":["x"]}"#, ""),
+            ("odd shapes", r#"{"artifacts":null,"history":["x"]}"#, ""),
         ] {
-            assert_eq!(extract_artifact_text(&Json::parse(task).unwrap()), text);
+            let task = Json::parse(task).unwrap();
+            assert_eq!(extract_artifact_text(&task), text, "{label}");
         }
-    }
 
-    #[test]
-    fn an_embedding_is_retried_until_a_reply_has_data() {
-        let ask = |replies: &'static [(u16, &'static str)]| {
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let endpoint = format!("http://{}//", server.server_addr());
-            let lane = std::thread::spawn(move || {
-                for (status, body) in replies {
-                    let mut request = server
-                        .recv_timeout(Duration::from_secs(5))
-                        .unwrap()
-                        .unwrap();
-                    let mut sent = String::new();
-                    request.as_reader().read_to_string(&mut sent).unwrap();
-                    assert_eq!(request.url(), "/v1/embeddings");
-                    let input = r"\u00e9".repeat(4000);
-                    assert_eq!(sent, format!(r#"{{"model": "m", "input": "{input}"}}"#));
-                    let reply = tiny_http::Response::from_string(*body).with_status_code(*status);
-                    request.respond(reply).unwrap();
-                }
-            });
-            let found = embed_at(&endpoint, "m", &"é".repeat(4001), replies.len() as u32);
-            lane.join().unwrap();
-            found
-        };
-        assert_eq!(
-            ask(&[(200, r#"{"data":[{"embedding":[1,0.5]}]}"#)]),
-            [1.0, 0.5]
-        );
-        assert_eq!(
-            ask(&[(500, r#"{"embedding":[9]}"#), (200, r#"{"embedding":[2]}"#)]),
-            [2.0]
-        );
-        assert!(ask(&[(200, "{}"), (200, "[]")]).is_empty());
-    }
-
-    #[test]
-    fn finetune_settings_merge_override_and_expand() {
         let dir = tempfile::tempdir().unwrap();
-        let layer = |name: &str, text: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            path
-        };
         let layers = [
-            layer(
+            (
                 "vendor",
                 "[ports]\nllm_light = 1\n[ports.categories.ai]\nbase = 8500\nstride = 10\nmembers = [\"llm_light\"]\n\
                  [finetune]\nepochs = 2\nhf_base = \"b\"\nteacher = \"http://localhost:${MIOS_PORTS_LLM_LIGHT}\"\n\
                  [finetune.micro]\nepochs = 3\nbatch_size = 4\n",
             ),
-            layer("host", "not toml ="),
-            layer("user", "[finetune]\nhf_base = \"\"\nepochs = 5\n"),
-        ];
+            ("host", "not toml ="),
+            ("user", "[finetune]\nhf_base = \"\"\nepochs = 5\n"),
+        ]
+        .map(|(name, text)| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            path
+        });
         let env = |name: &str| match name {
             "MIOS_FINETUNE_EPOCHS" => Some("7".to_owned()),
             "MIOS_FINETUNE_MICRO_BATCH_SIZE" => Some(String::new()),
             _ => None,
         };
-        let main = finetune_from(&layers, None, env).unwrap();
-        assert_eq!(main["epochs"].as_str(), Some("7"));
-        assert_eq!(main["hf_base"].as_str(), Some("b"));
-        assert_eq!(main["teacher"].as_str(), Some("http://localhost:8500"));
-        let micro = finetune_from(&layers, Some("micro"), env).unwrap();
-        assert_eq!(micro["epochs"].as_integer(), Some(3));
-        assert_eq!(micro["batch_size"].as_str(), Some(""));
-
-        let broken = |name: &str| (name == "MIOS_FINETUNE_HF_BASE").then(|| "${MIOS_NONE}".into());
-        let why = finetune_from(&layers, Some("refiner"), broken).unwrap_err();
-        assert!(why.to_string().contains("${MIOS_NONE}"), "{why}");
-        let open = |name: &str| (name == "MIOS_FINETUNE_HF_BASE").then(|| "a${MIOS_".into());
-        assert!(finetune_from(&layers, None, open).is_err());
+        for (role, key, want) in [
+            (None, "epochs", toml::Value::from("7")),
+            (None, "hf_base", "b".into()),
+            (None, "teacher", "http://localhost:8500".into()),
+            (Some("micro"), "epochs", 3_i64.into()),
+            (Some("micro"), "batch_size", "".into()),
+        ] {
+            let settings = finetune_from(&layers, role, env).unwrap();
+            assert_eq!(settings[key], want, "{role:?} {key}");
+        }
+        for (role, value) in [(Some("refiner"), "${MIOS_NONE}"), (None, "a${MIOS_")] {
+            let env = |name: &str| (name == "MIOS_FINETUNE_HF_BASE").then(|| value.to_owned());
+            assert_eq!(
+                finetune_from(&layers, role, env).unwrap_err().to_string(),
+                format!("[finetune] hf_base: unresolved reference in {value:?}")
+            );
+        }
     }
 }

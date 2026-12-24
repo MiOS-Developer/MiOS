@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn paths_fall_in_the_python_tiers() {
+    fn paths_secrets_and_arguments_are_judged() {
         for (path, risk) in [
             ("var/lib/mios/ai/skills/a/b.md", "safe"),
             (".//etc/skel/.bashrc", "safe"),
@@ -565,10 +565,7 @@ mod tests {
         ] {
             assert_eq!(classify_risk(path), risk, "{path}");
         }
-    }
 
-    #[test]
-    fn secrets_are_redacted_as_in_python() {
         let sample = "api_key = 'k1'\nPassword: p2\nmy-token=\"t3\" x\nnormal: v\n\
             -----BEGIN RSA PRIVATE KEY-----\nAAA\n-----END RSA PRIVATE KEY-----\n-----BEGIN EC PRIVATE KEY-----\n";
         assert_eq!(
@@ -576,87 +573,89 @@ mod tests {
             "api_key = [REDACTED]\nPassword: [REDACTED]\nmy-token=[REDACTED] x\nnormal: v\n\
             [REDACTED_PRIVATE_KEY]\n[REDACTED_PRIVATE_KEY]\n"
         );
+
+        for bad in [
+            "bake",
+            "classify",
+            "status --mock",
+            "accrue --out --json",
+            "snapshot --timeout-secs x",
+        ] {
+            let args: Vec<String> = bad.split(' ').map(str::to_owned).collect();
+            assert!(Args::parse(&args).is_err(), "{bad}");
+        }
     }
 
     #[test]
-    fn a_later_snapshot_wins_and_a_broken_one_is_skipped() {
+    fn changes_are_listed_accrued_and_reported() {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
-        fs::create_dir(at("s")).unwrap();
-        fs::write(at("s/1.json"), r#"{"timestamp":"t1","boot_id":"b1","changes":[{"path":"etc/x","size_bytes":1},{"path":"a.md"}]}"#).unwrap();
-        fs::write(at("s/2.json"), "{").unwrap();
-        fs::write(at("s/3.json"), r#"{"timestamp":"t3","changes":[],"files":[{"path":"etc/x","size_bytes":3,"status":"D"}]}"#).unwrap();
-        let (dirs, ledger) = (at("s"), at("new/ledger.json"));
-        let accrue = ["accrue", "--snapshots-dir", &dirs, "--out", &ledger];
-        assert_eq!(
-            call(&accrue).unwrap().0,
-            "[diff-accrual] Accrued ledger written: 2 changes (Safe: 1, High-Risk: 1, Review: 0)\n"
-        );
-        let saved = Json::parse(&fs::read_to_string(&ledger).unwrap()).unwrap();
-        assert_eq!(
-            saved.get("high_risk_diffs").unwrap().dumps(false, true),
-            r#"[{"boot_id": null, "last_observed": "t3", "path": "etc/x", "risk": "high-risk", "size_bytes": 3, "status": "D", "type": "modified"}]"#
-        );
-        assert_eq!(
-            call(&["status", "--ledger", &ledger]).unwrap(),
-            (format!("[diff-accrual] Ledger: {ledger}\n  Total diffs: 2\n  Safe diffs: 1\n  High-risk diffs: 1\n  Review diffs: 0\n  Status: ready_for_review\n"), 0)
-        );
+        for folder in ["repo/etc/pam.d", "s"] {
+            fs::create_dir_all(at(folder)).unwrap();
+        }
+        let put = |name: &str, body: &str| fs::write(at(name), body).unwrap();
 
-        // A well-formed file with a malformed change must not replace the ledger.
-        fs::write(at("s/4.json"), r#"{"changes":[{"status":"M"}]}"#).unwrap();
-        let before = fs::read(&ledger).unwrap();
-        assert!(call(&accrue).is_err());
-        assert_eq!(fs::read(&ledger).unwrap(), before);
-        assert_eq!(fs::read_dir(at("new")).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn a_snapshot_lists_what_git_reports() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let git = |args: &[&str]| {
-            let done = Command::new("git").arg("-C").arg(root).args(args).output();
+        put("repo/etc/pam.d/login", "abc");
+        put("repo/a b.md", "ab");
+        put("repo/gone", "");
+        let repo = at("repo");
+        for args in [&["init", "-q"][..], &["add", "a b.md", "gone"]] {
+            let done = Command::new("git").arg("-C").arg(&repo).args(args).output();
             assert!(done.unwrap().status.success(), "{args:?}");
-        };
-        git(&["init", "-q"]);
-        fs::create_dir_all(root.join("etc/pam.d")).unwrap();
-        fs::write(root.join("etc/pam.d/login"), "abc").unwrap();
-        fs::write(root.join("a b.md"), "ab").unwrap();
-        fs::write(root.join("gone"), "").unwrap();
-        git(&["add", "a b.md", "gone"]);
-        fs::remove_file(root.join("gone")).unwrap();
-        let found = Json::List(git_changes(root, 30.0).unwrap()).dumps(false, true);
+        }
+        fs::remove_file(at("repo/gone")).unwrap();
         assert_eq!(
-            found,
+            Json::List(git_changes(Path::new(&repo), 30.0).unwrap()).dumps(false, true),
             concat!(
                 r#"[{"path": "a b.md", "status": "A", "type": "added", "size_bytes": 2, "risk": "safe"}, "#,
                 r#"{"path": "gone", "status": "AD", "type": "deleted", "size_bytes": 0, "risk": "review"}, "#,
                 r#"{"path": "etc/pam.d/login", "status": "??", "type": "untracked", "size_bytes": 3, "risk": "high-risk"}]"#
             )
         );
-    }
 
-    #[test]
-    fn the_time_limit_holds_when_the_command_has_a_child() {
+        // The time limit holds although the shell's child keeps the pipe open.
         let start = Instant::now();
         let mut slow = Command::new("sh");
         slow.args(["-c", "sleep 5; :"]);
         assert_eq!(finish_within(slow, 0.2).unwrap(), None);
         assert!(start.elapsed() < Duration::from_secs(3));
-    }
 
-    #[test]
-    fn bad_calls_are_refused() {
-        assert_eq!(call(&["status", "--ledger", "/nonexistent"]).unwrap().1, 1);
-        for bad in [
-            &["bake"][..],
-            &["classify"],
-            &["status", "--mock"],
-            &["accrue", "--out", "--json"],
-            &["snapshot", "--timeout-secs", "x"],
-        ] {
-            let bad: Vec<String> = bad.iter().map(|arg| arg.to_string()).collect();
-            assert!(Args::parse(&bad).is_err(), "{bad:?}");
-        }
+        // The later snapshot wins and the broken one is skipped.
+        put(
+            "s/1.json",
+            r#"{"timestamp":"t1","boot_id":"b1","changes":[{"path":"etc/x","size_bytes":1},{"path":"a.md"}]}"#,
+        );
+        put("s/2.json", "{");
+        put(
+            "s/3.json",
+            r#"{"timestamp":"t3","changes":[],"files":[{"path":"etc/x","size_bytes":3,"status":"D"}]}"#,
+        );
+        let (dirs, ledger) = (at("s"), at("new/ledger.json"));
+        let accrue = ["accrue", "--snapshots-dir", &dirs, "--out", &ledger];
+        let status = ["status", "--ledger", &ledger];
+        assert_eq!(call(&status).unwrap().1, 1, "no ledger yet");
+        assert_eq!(
+            call(&accrue).unwrap().0,
+            "[diff-accrual] Accrued ledger written: 2 changes (Safe: 1, High-Risk: 1, Review: 0)\n"
+        );
+        let saved = fs::read_to_string(&ledger).unwrap();
+        assert_eq!(
+            Json::parse(&saved)
+                .unwrap()
+                .get("high_risk_diffs")
+                .unwrap()
+                .dumps(false, true),
+            r#"[{"boot_id": null, "last_observed": "t3", "path": "etc/x", "risk": "high-risk", "size_bytes": 3, "status": "D", "type": "modified"}]"#
+        );
+        assert_eq!(
+            call(&status).unwrap(),
+            (format!("[diff-accrual] Ledger: {ledger}\n  Total diffs: 2\n  Safe diffs: 1\n  High-risk diffs: 1\n  Review diffs: 0\n  Status: ready_for_review\n"), 0)
+        );
+
+        // A well-formed file with a malformed change must not replace the ledger.
+        put("s/4.json", r#"{"changes":[{"status":"M"}]}"#);
+        assert!(call(&accrue).is_err());
+        assert_eq!(fs::read_to_string(&ledger).unwrap(), saved);
+        assert_eq!(fs::read_dir(at("new")).unwrap().count(), 1);
     }
 }

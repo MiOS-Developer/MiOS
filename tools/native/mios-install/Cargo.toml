@@ -13,9 +13,25 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The Xbox image tools: what the MiOS runtime crate already does (Python-compatible JSON, commands, HTTP),
+# archives, XML, and the NTLM sign-in WinRM needs.
+mios-runtime = { path = "../../../src/mios-rs/mios-runtime" }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fancy-regex = "0.14"
+flate2.workspace = true
+hmac = "0.12"
+md-5 = "0.10"
+md4 = "0.10"
+quick-xml = "0.37"
+rc4 = "0.1"
+regex.workspace = true
+sha1 = "0.10"
 sha2.workspace = true
+tar = "0.4"
 tempfile.workspace = true
 toml.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
 xattr = "1.6"
 libc = "0.2"
 

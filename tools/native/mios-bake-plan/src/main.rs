@@ -519,7 +519,7 @@ fn verify_plan_integrity(
     Ok(())
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().collect();
     let root = get_root();
     if args.get(1).map(String::as_str) == Some("refresh-pins") {

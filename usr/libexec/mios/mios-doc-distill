@@ -10,7 +10,7 @@ CLI="${MIOS_MANUAL:-/usr/libexec/mios/mios-manual}"
 log() { echo "[mios-doc-distill] $*"; }
 
 main() {
-    [[ -r "$CLI" ]] || { log "mios-manual not found at $CLI -- nothing to do"; exit 0; }
+    [[ -x "$CLI" ]] || { log "mios-manual not found at $CLI -- nothing to do"; exit 0; }
     if [[ ! -d "$ROOT" ]]; then
         log "MIOS_ROOT=$ROOT does not exist -- nothing to do"
         exit 0
@@ -22,7 +22,6 @@ main() {
         log "MIOS_ROOT=$ROOT is read-only (immutable host) -- nothing to distil"
         exit 0
     fi
-    command -v python3 >/dev/null 2>&1 || { log "python3 absent -- skipping"; exit 0; }
     # Must actually be a MiOS tree, or mios-manual raises on a missing SSOT and
     # fills the journal with a traceback every night.
     if [[ ! -r "${ROOT}/usr/share/mios/mios.toml" && ! -r "${ROOT}/mios.toml" ]]; then
@@ -31,13 +30,13 @@ main() {
     fi
 
     log "distilling comments from $ROOT"
-    MIOS_ROOT="$ROOT" python3 "$CLI" --root "$ROOT" ledger --write || {
+    MIOS_ROOT="$ROOT" "$CLI" --root "$ROOT" ledger --write || {
         log "ledger refused (see its message) -- not distilling"; exit 0; }
-    MIOS_ROOT="$ROOT" python3 "$CLI" --root "$ROOT" distill || {
+    MIOS_ROOT="$ROOT" "$CLI" --root "$ROOT" distill || {
         log "distill failed -- leaving the tree as it was"; exit 0; }
-    MIOS_ROOT="$ROOT" python3 "$CLI" --root "$ROOT" render || {
+    MIOS_ROOT="$ROOT" "$CLI" --root "$ROOT" render || {
         log "render failed"; exit 0; }
-    MIOS_ROOT="$ROOT" python3 "$CLI" --root "$ROOT" ledger --write >/dev/null || true
+    MIOS_ROOT="$ROOT" "$CLI" --root "$ROOT" ledger --write >/dev/null || true
     log "distillation complete"
 }
 

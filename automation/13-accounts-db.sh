@@ -12,10 +12,10 @@ mios_log "PostgreSQL account sync service"
 # On a live host the tree is the root, so source and target are one file: nothing to copy.
 _install_from_tree() { [[ "${*: -2:1}" -ef "${*: -1}" ]] || install "$@"; }
 install -d -m 0755 /usr/libexec/mios/
-_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-account-sync" /usr/libexec/mios/mios-account-sync
-
-_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-people" /usr/libexec/mios/mios-people
-_install_from_tree -m 0755 "$(dirname "$0")/../usr/libexec/mios/mios-first-password" /usr/libexec/mios/mios-first-password
+# Each account tool is a link to miosd, so it is linked, never copied.
+for _tool in mios-account-sync mios-people mios-first-password; do
+    [[ "/usr/libexec/mios/$_tool" -ef /usr/bin/miosd ]] || ln -sfn ../../bin/miosd "/usr/libexec/mios/$_tool"
+done
 install -d -m 0755 /usr/lib/mios/
 _install_from_tree -m 0644 "$(dirname "$0")/../usr/lib/mios/mios_people.py" /usr/lib/mios/mios_people.py
 
@@ -30,7 +30,7 @@ done
 # rows as they are, so stopping here would only leave an overlay half done.
 mios_log "People declared in mios.toml"
 _people_status=0
-python3 /usr/libexec/mios/mios-people --validate || _people_status=$?
+/usr/libexec/mios/mios-people --validate || _people_status=$?
 case "$_people_status" in
     0) ;;
     5) mios_warn "mios.toml refuses a [users.<name>] entry (above): nothing changes for that person until it is fixed" ;;

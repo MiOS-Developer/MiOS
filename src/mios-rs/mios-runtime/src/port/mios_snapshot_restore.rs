@@ -239,10 +239,9 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const EVENT: &str = "openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop";
-
     #[test]
-    fn only_steam_toasts_are_taken() {
+    fn steam_toasts_are_recognised_read_and_closed() {
+        const EVENT: &str = "openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop";
         assert_eq!(
             toast(EVENT),
             Some(["55a8e1b20", "steam", "notificationtoasts_48_desktop"])
@@ -251,36 +250,31 @@ mod tests {
             toast(" openwindow>>0x5 , 1 , STEAM , NotificationToasts_1,a \n"),
             Some(["0x5", "STEAM", "NotificationToasts_1,a"])
         );
-        for other in [
+        for line in [
             "openwindow>>123,1,alacritty,Terminal",
             "openwindow>>123,1,mpv,notificationtoasts_1",
             "openwindow>>987654,1,steam,Steam Library",
             "openwindow>>1,1,steam",
             "closewindow>>1,1,steam,notificationtoasts_1",
         ] {
-            assert_eq!(toast(other), None, "{other}");
+            assert_eq!(toast(line), None, "{line}");
         }
-    }
 
-    #[test]
-    fn the_text_comes_from_the_matching_window() {
         let clients = r#"[{"address":"0x1","title":"other"},
             {"address":"0x55A8E1B20","title":"Ann is playing é","initialTitle":"notificationtoasts_48_desktop"},
             {"address":"0x2","title":"A","initialTitle":"B"},
-            {"address":"0x3","title":"notificationtoasts_3","initialTitle":""}]"#
-            .as_bytes();
-        assert_eq!(
-            body(clients, "55a8e1b20").as_deref(),
-            Some("Ann is playing é")
-        );
-        assert_eq!(body(clients, "0x2").as_deref(), Some("B"));
-        assert_eq!(body(clients, "3"), None);
-        assert_eq!(body(clients, "4"), None);
-        assert_eq!(body(b"{bad", "2"), None);
-    }
+            {"address":"0x3","title":"notificationtoasts_3","initialTitle":""}]"#;
+        for (clients, address, expected) in [
+            (clients, "55a8e1b20", Some("Ann is playing é")),
+            (clients, "0x2", Some("B")),
+            (clients, "3", None),
+            (clients, "4", None),
+            ("{bad", "2", None),
+        ] {
+            let found = body(clients.as_bytes(), address);
+            assert_eq!(found.as_deref(), expected, "{address}");
+        }
 
-    #[test]
-    fn only_a_hex_address_reaches_the_compositor() {
         for address in ["55a8e1b20", "0x55a8e1b20"] {
             assert_eq!(
                 close_request(address).unwrap(),
@@ -288,18 +282,19 @@ mod tests {
             );
         }
         for address in ["", "0x", "0X1", r#"1"})os.exit()"#] {
-            assert!(close_request(address).is_err(), "{address}");
+            assert_eq!(
+                close_request(address).unwrap_err().to_string(),
+                format!("not a window address: {address:?}")
+            );
         }
-    }
 
-    #[test]
-    fn the_event_stream_ends_at_the_first_toast_or_at_hang_up() {
-        for (once, ended) in [(true, true), (false, false)] {
+        // With `once` the first toast ends the stream; without it, only the hang-up does.
+        for once in [true, false] {
             let (mut compositor, bridge) = UnixStream::pair().unwrap();
             compositor.write_all(b"workspace>>\xff\n").unwrap();
             compositor.write_all(EVENT.as_bytes()).unwrap();
             drop(compositor);
-            assert_eq!(follow(bridge, true, once).unwrap(), ended);
+            assert_eq!(follow(bridge, true, once).unwrap(), once);
         }
     }
 }

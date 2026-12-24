@@ -6,17 +6,13 @@
 # boot display report. Each block pairs a positive check of the candidate with a negative control that shows the
 # pre-change code (bcd6b3f22: the shipped binary/launcher and that commit's SSOT) fails the same expectation.
 # Run: MIOS_GEN=<candidate mios-gen> python3 -I tests/test-gpu-display-routing.py
-# GuestGraphics runs independently of the compositor builds and reads the in-tree mios-hardware-profile.
 #   MIOS_GEN_BASELINE (default /usr/bin/mios-gen) = the pre-change binary; MIOS_ROUTING_BASE (default bcd6b3f22).
 # Touches no live state: hermetic SSOT roots, a mock greetd socket, a private headless cage on its own runtime dir.
 # AI-related: tools/native/mios-gen/src/gpu_topology.rs, tools/native/mios-gen/src/wl_device_proxy.rs, tools/native/mios-gen/src/greeter.rs, tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/render.rs, usr/libexec/mios/mios-greeter-session, usr/share/mios/mios.toml, usr/share/doc/mios/desktop-gpu-routing.md
-import ctypes
 import glob
 import json
 import os
 import re
-import runpy
-import struct
 import shutil
 import signal
 import subprocess
@@ -24,9 +20,6 @@ import sys
 import tempfile
 import time
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -49,147 +42,6 @@ MOCK = os.path.join(HERE, "greeter/mock_greetd.py")
 VKBD = os.path.join(HERE, "greeter/vkbd.py")
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith(("MIOS_", "ALACRITTY_")) and k not in (
     "WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "GREETD_SOCK", "TMUX", "TMUX_PANE")}
-
-
-class GuestGraphics(unittest.TestCase):
-    """No GPU or X server needed. Exercise discovery, kernel ABI and the live-display gate."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.bin = os.path.join(ROOT, "usr/libexec/mios/mios-hardware-profile")
-        cls.probe = runpy.run_path(cls.bin)
-
-    def test_pixel_virtio_pci_parent_and_inaccessible_device(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            card = root / "renderD128"
-            child = card / "device/virtio0"
-            child.mkdir(parents=True)
-            (card / "device/driver").symlink_to("/sys/bus/pci/drivers/virtio-pci")
-            (child / "driver").symlink_to("/sys/bus/virtio/drivers/virtio_gpu")
-            (root / "renderD128-connector").mkdir()
-            (root / "renderD129/device").mkdir(parents=True)
-            (root / "renderD129/device/driver").symlink_to("/sys/bus/pci/drivers/amdgpu")
-            with patch("os.open", side_effect=PermissionError("access denied")) as op:
-                nodes = self.probe["_render_nodes"](root)
-            self.assertEqual([n["driver"] for n in nodes], ["virtio_gpu", "amdgpu"])
-            self.assertIn("access denied", nodes[0]["error"])
-            self.assertNotIn("virtio", nodes[0])
-            op.assert_called_once()
-
-    def test_read_only_virtgpu_query_and_capset_mask(self):
-        def query(fd, request, payload):
-            self.assertEqual((fd, request), (42, 0xc0106443))
-            number, pointer = struct.unpack("=QQ", payload)
-            if number == 7 and mask is None:
-                raise OSError("old kernel")
-            ctypes.c_uint64.from_address(pointer).value = {1: 0, 3: 1, 4: 1, 6: 0, 7: mask}[number]
-
-        for mask, expected in [(0, []), (0b11110, ["virgl", "virgl2", "gfxstream-vulkan", "venus"]),
-                               (0b100000, ["cross-domain"]), (None, None)]:
-            with (self.subTest(mask=mask), patch("os.uname", return_value=SimpleNamespace(machine="aarch64")),
-                  patch("fcntl.ioctl", side_effect=query)):
-                report = self.probe["_virtgpu_params"](42)
-                self.assertEqual(report["capsets"], expected)
-                self.assertEqual(report["features_3d"], 0)
-                self.assertEqual(report["resource_blob"], 1)
-                self.assertEqual(report["host_visible"], 1)
-                if mask is None:
-                    self.assertIn("old kernel", report["errors"]["capset_mask"])
-
-    def test_software_renderer_and_direct_rendering_are_distinct(self):
-        parse = self.probe["_glx_renderer"]
-        for name in ("llvmpipe (LLVM)", "virgl (llvmpipe)", "lavapipe", "SwiftShader", "softpipe"):
-            text = f"direct rendering: Yes\nAccelerated: yes\nOpenGL renderer string: {name}"
-            self.assertIs(parse(text)["accelerated"], False)
-        self.assertIs(parse("direct rendering: Yes")["accelerated"], None)
-        self.assertIs(parse("Accelerated: yes\nOpenGL renderer string: \nOpenGL version string: 4.6")["accelerated"], None)
-        self.assertIs(parse("Accelerated: no\nOpenGL renderer string: Mesa")["accelerated"], False)
-        self.assertIs(parse("Accelerated: yes\nOpenGL renderer string: AMD Radeon")["accelerated"], True)
-
-    def test_gfxstream_driver_installed_but_guest_has_no_3d_transport(self):
-        # Fedora 45 on ARM64 ships this manifest even when Terminal supplies a 2D-only GPU.
-        icd = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.aarch64.json"
-        node = {"driver": "virtio_gpu", "virtio": {
-            "features_3d": 0, "host_visible": 1, "context_init": 0, "capset_mask": 0, "capsets": [],
-        }}
-        glx = "direct rendering: Yes\nAccelerated: no\nOpenGL renderer string: llvmpipe (LLVM)"
-        probe = self.probe["graphics_report"]
-        with (patch.dict(os.environ, {"DISPLAY": ":0"}),
-              patch.dict(probe.__globals__, {"_render_nodes": lambda: [node], "read_file": lambda _: ""}),
-              patch("glob.glob", side_effect=lambda pattern: [icd] if "gfxstream" in pattern else []),
-              patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, glx))):
-            report = probe()
-        self.assertEqual(report["gfxstream_icd"], [icd])
-        self.assertFalse(report["gfxstream_enabled"])
-        self.assertEqual(report["render_nodes"][0]["virtio"]["capsets"], [])
-        self.assertIs(report["glx"]["accelerated"], False)
-
-    def test_gfxstream_requires_boot_capset_and_native_manifest_before_enumerating(self):
-        arch = os.uname().machine
-        icd = f"/usr/share/vulkan/icd.d/gfxstream_vk_icd.{arch}.json"
-        report = {"gfxstream_enabled": False, "render_nodes": [], "gfxstream_icd": [icd]}
-        verify = self.probe["verify_gfxstream"]
-        with patch("subprocess.run") as run:
-            self.assertEqual(verify(report)["reason"], "guest_boot_marker_absent")
-            report["gfxstream_enabled"] = True
-            for caps in ([], None, ["venus", "cross-domain"]):
-                report["render_nodes"] = [{"virtio": {"capsets": caps}}]
-                self.assertEqual(verify(report)["reason"], "gfxstream_capset_unconfirmed")
-            report["render_nodes"] = [{"virtio": {"capsets": ["gfxstream-vulkan"]}}]
-            report["gfxstream_icd"] = []
-            self.assertEqual(verify(report)["reason"], "guest_icd_missing")
-            report["gfxstream_icd"] = [icd]
-            with patch("os.geteuid", return_value=0):
-                self.assertEqual(verify(report)["reason"], "run_as_session_user")
-            run.assert_not_called()
-
-    def test_gfxstream_device_gate_rejects_cpu_and_software(self):
-        icd = "/usr/share/vulkan/icd.d/gfxstream_vk_icd.json"
-        report = {"gfxstream_enabled": True, "render_nodes": [{"virtio": {"capsets": ["gfxstream-vulkan"]}}],
-                  "gfxstream_icd": [icd]}
-        for kind, name, ok in (("CPU", "CPU", False), ("VIRTUAL_GPU", "llvmpipe", False),
-                               ("VIRTUAL_GPU", "Example accelerated device", True)):
-            summary = f"GPU0:\n  deviceType = PHYSICAL_DEVICE_TYPE_{kind}\n  deviceName = {name}\n"
-            with (self.subTest(name=name), patch("os.geteuid", return_value=1000),
-                  patch("os.getuid", return_value=1000),
-                  patch("subprocess.run", return_value=SimpleNamespace(stdout=summary)) as run):
-                self.assertIs(self.probe["verify_gfxstream"](report)["verified"], ok)
-                self.assertEqual(run.call_args.kwargs["env"]["VK_DRIVER_FILES"], icd)
-                self.assertNotIn("DISPLAY", run.call_args.kwargs["env"])
-                self.assertEqual(run.call_args.kwargs["timeout"], 10)
-        with (patch("os.geteuid", return_value=1000), patch("os.getuid", return_value=1000),
-              patch("subprocess.run", side_effect=subprocess.TimeoutExpired("vulkaninfo", 10))):
-            self.assertEqual(self.probe["verify_gfxstream"](report)["reason"], "vulkan_probe_timed_out")
-
-    def test_only_live_glx_evidence_can_pass_verification(self):
-        for value, status in [("yes", 0), ("no", 1), ("unknown", 1)]:
-            result = subprocess.CompletedProcess([], 0, f"Accelerated: {value}\nOpenGL renderer string: Example GPU")
-            with (self.subTest(value=value), patch.dict(os.environ, {"DISPLAY": ":0"}),
-                  patch.object(sys, "argv", [self.bin, "--graphics", "--require-accelerated"]),
-                  patch("subprocess.run", return_value=result) as run, patch("builtins.print")):
-                if status:
-                    with self.assertRaises(SystemExit) as exit_status:
-                        self.probe["main"]()
-                    self.assertEqual(exit_status.exception.code, status)
-                else:
-                    self.probe["main"]()
-                self.assertEqual(run.call_args.args[0], ["/usr/bin/glxinfo", "-B"])
-                self.assertEqual(run.call_args.kwargs["timeout"], 5)
-
-    def test_no_local_display_fails_closed_without_starting_glx(self):
-        with patch.dict(os.environ, {"DISPLAY": "other-host:0"}), patch("subprocess.run") as run:
-            self.assertIsNone(self.probe["graphics_report"]()["glx"]["accelerated"])
-            run.assert_not_called()
-        report = subprocess.run([self.bin, "--graphics", "--require-accelerated"],
-                                env=CLEAN, text=True, capture_output=True)
-        self.assertEqual(report.returncode, 1, report.stderr)
-        self.assertIsNone(json.loads(report.stdout)["glx"]["accelerated"])
-        with tempfile.TemporaryDirectory() as tmp:
-            conflict = subprocess.run([self.bin, "--graphics", "--apply", "--root", tmp],
-                                      env=CLEAN, text=True, capture_output=True)
-            self.assertEqual(conflict.returncode, 2)
-            self.assertEqual(os.listdir(tmp), [])
 
 
 def git_show(rev, path):

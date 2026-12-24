@@ -5,12 +5,11 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIBEXEC = os.path.join(ROOT, "usr", "libexec", "mios")
+MIOSD = os.path.join(ROOT, "tools", "lib", "miosd.sh")
 GENS = [
     ("mios-ai-manifest-gen", "MIOS_VERB_MANIFEST"),
     ("mios-ai-capabilities-gen", "MIOS_CAPS_OUT"),
@@ -21,8 +20,10 @@ def run(gen, outvar, out, *args):
     env = dict(os.environ, MIOS_TOML=os.path.join(ROOT, "usr/share/mios/mios.toml"),
                MIOS_AGENT_PIPE_DIR=os.path.join(ROOT, "usr/lib/mios/agent-pipe"))
     env[outvar] = out
-    return subprocess.run([sys.executable, os.path.join(LIBEXEC, gen), *args],
-                          env=env, capture_output=True, text=True)
+    done = subprocess.run([MIOSD, gen, *args], env=env, capture_output=True, text=True)
+    if done.returncode == 127:  # no build: the message names the build command
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
 
 
 class CheckComparesWrittenBytes(unittest.TestCase):

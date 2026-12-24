@@ -154,10 +154,10 @@ for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
     fi
 done
 
-if [ -f "${WORKSPACE_DIR}/MiOS/usr/libexec/mios/mios-dotfiles" ]; then
-    python3 "${WORKSPACE_DIR}/MiOS/usr/libexec/mios/mios-dotfiles" apply || true
-elif [ -f "/usr/libexec/mios/mios-dotfiles" ]; then
-    python3 "/usr/libexec/mios/mios-dotfiles" apply || true
+if [ -f "${WORKSPACE_DIR}/MiOS/tools/lib/miosd.sh" ]; then
+    bash "${WORKSPACE_DIR}/MiOS/tools/lib/miosd.sh" mios-dotfiles apply || true
+elif [ -x "/usr/libexec/mios/mios-dotfiles" ]; then
+    "/usr/libexec/mios/mios-dotfiles" apply || true
 fi
 
 echo "Multi-repo devcontainer setup complete."
