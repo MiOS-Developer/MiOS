@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Comprehensive 4-tier E2E test suite for MiOS iGPU Inference Lane, RPC Compute Fabric, and Rust Hardcode-Lint Consolidation (task_191, task_192, task_3454).
-# AI-related: usr/share/mios/windows/mios-igpu-server.ps1, usr/share/mios/mios.toml, usr/libexec/mios/mios-hardcode-lint, tests/test_hardcode_lint_parity.py
+# AI-related: usr/share/mios/windows/mios-igpu-server.ps1, usr/share/mios/mios.toml, usr/libexec/mios/mios-hardcode-lint
 # AI-doc: usr/share/doc/mios/manual/windows.md, usr/share/doc/mios/manual/tests.md, PROJECT.md
 """Comprehensive 4-Tier E2E Test Suite for MiOS iGPU Inference Lane & RPC Compute Fabric.
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import http.client
-import importlib.util
 import json
 import os
 import re
@@ -39,13 +38,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
 _SSOT_PATH = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
 _IGPU_SCRIPT_PATH = os.path.join(_ROOT, "usr", "share", "mios", "windows", "mios-igpu-server.ps1")
-# The Python lint wrapper was retired for the native binary; run the frozen
-# reference the sibling hardcode-lint parity suites use.
-_lint_spec = importlib.util.spec_from_file_location(
-    "mios_hardcode_parity_reference", os.path.join(_HERE, "test_hardcode_lint_parity.py"))
-_lint_reference = importlib.util.module_from_spec(_lint_spec)
-_lint_spec.loader.exec_module(_lint_reference)
-_lint_oracle = _lint_reference.oracle_command
+
+
+def _lint_oracle(args: list) -> list:
+    return ["bash", os.path.join(_ROOT, "tools", "lib", "native.sh"), "mios-hardcode-lint", *args]
+
 
 try:
     import tomllib
