@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15133 keys.
+Registry total: 15140 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|

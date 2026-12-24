@@ -14640,6 +14640,7 @@ tests/test-ide-agents.py			1	7	a1cb41f46023	STAY	local-scoped		0				0
 tests/test-ide-agents.py			15	210	c011c6dd89a8	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-ide-agents.py			1	11	c1027fe51d6e	STAY	local-scoped		0				0
 tests/test-ide-container.py			1	15	3c83c44f074c	STAY	local-scoped		0				0
+tests/test-ide-container.py			2	23	3f1583a35c9b	STAY	local-scoped		0				0
 tests/test-ide-container.py			3	44	7ab8bfe884be	STAY	midsize-why		0				0
 tests/test-ide-container.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 tests/test-ide-container.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
