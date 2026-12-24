@@ -289,6 +289,11 @@ if _cfg_bool "$FLATTEN" && _cfg_bool "$TRIM_TRAILING"; then
     sed -i 's/[[:blank:]]*$//' "$OUT_FILE" 2>/dev/null || true
 fi
 
+# On a colour terminal pwsh paints error records even with PlainText rendering.
+if _cfg_bool "$PLAIN_TEXT"; then
+    sed -i 's/\x1b\[[0-9;]*m//g' "$ERR_FILE" 2>/dev/null || true
+fi
+
 _truncate() {
     local file="$1" cap="$2"
     local size
