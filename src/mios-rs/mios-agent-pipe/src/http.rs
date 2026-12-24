@@ -130,6 +130,12 @@ impl Request {
 
     /// Send it and wait for the status and headers; the body is read from the Response.
     pub async fn send(mut self) -> Result<Response, Error> {
+        // As in httpx, a login in the address replaces the caller's own credential.
+        let login = |url: reqwest::Url| !url.username().is_empty() || url.password().is_some();
+        if reqwest::Url::parse(&self.url).is_ok_and(login) {
+            self.headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        }
         if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
             return Err(Error::Other(format!("Illegal value for header {name}")));
         }
@@ -652,7 +658,9 @@ mod tests {
             assert_eq!(why, "Invalid URL", "{url:?}");
         }
         let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
-        assert!(get(spelled).send().await.is_ok());
+        let login = get(spelled).header("Authorization", "Bearer t");
+        let got = login.send().await.unwrap().json().await.unwrap();
+        assert_eq!(got["auth"], "Basic YUBiOmM=");
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
     }
