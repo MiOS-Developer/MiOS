@@ -776,6 +776,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_error_text_holds_the_url() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // No answer to the first request, half of one to the second.
+            for answer in ["", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf"] {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let _ = peer.read(&mut [0; 1024]).await;
+                peer.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let ask = |at: String| {
+            get(format!("http://{at}/v1?key=hunter2"))
+                .timeout(5.0)
+                .send()
+        };
+        let nobody = ask("127.0.0.1:1".into()).await.err().unwrap();
+        let silent = ask(at.to_string()).await.err().unwrap();
+        let cut = ask(at.to_string())
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .err()
+            .unwrap();
+        for why in [nobody, silent, cut].map(|why| why.to_string()) {
+            assert!(
+                !why.contains("hunter2") && !why.contains("http://"),
+                "{why}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn statuses_are_replies_and_reads_time_out_per_piece() {
         let at = server().await;
         let reply = post(format!("{at}/echo"), &json!({"a": 1}))
