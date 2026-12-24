@@ -212,7 +212,10 @@ fn log(msg: &str) {
 
 fn receipt_applied(result: &Value) -> bool {
     result["managed"] == true
-        && matches!(result["layout"].as_str(), Some("desktop" | "compact" | "portrait"))
+        && matches!(
+            result["layout"].as_str(),
+            Some("desktop" | "compact" | "portrait")
+        )
 }
 
 #[test]
@@ -221,9 +224,13 @@ fn resize_receipt_never_commits_a_deferred_or_unmanaged_layout() {
         assert!(receipt_applied(&json!({"managed": true, "layout": layout})));
     }
     for layout in ["floating", "operator_modified", "automation", "bare"] {
-        assert!(!receipt_applied(&json!({"managed": true, "layout": layout})));
+        assert!(!receipt_applied(
+            &json!({"managed": true, "layout": layout})
+        ));
     }
-    assert!(!receipt_applied(&json!({"managed": false, "layout": "desktop"})));
+    assert!(!receipt_applied(
+        &json!({"managed": false, "layout": "desktop"})
+    ));
     assert!(!receipt_applied(&json!({})));
 }
 
@@ -285,11 +292,23 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
         .as_deref()
         == Some("TMUXOS_SESSION_BARE=1")
     {
-        let id = tmux(&["show-options", "-wqv", "-t", &window, "@mios-workspace-head"])?;
+        let id = tmux(&[
+            "show-options",
+            "-wqv",
+            "-t",
+            &window,
+            "@mios-workspace-head",
+        ])?;
         if !pane_id(&id) {
             return Ok("bare");
         }
-        let owner = tmux(&["display-message", "-p", "-t", &id, "#{@mios-workspace-window}|#{pane_id}"])?;
+        let owner = tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &id,
+            "#{@mios-workspace-window}|#{pane_id}",
+        ])?;
         if owner != format!("{window}|{id}") {
             return Ok("bare");
         }
@@ -382,7 +401,12 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
 /// already fits one page. Mirrors the relay's own page rule (`workspace_visible_workers`): `count` workers per page, the
 /// page holding the focused worker is the one shown, and the last page is shifted back so it never leaves empty cells.
 /// Focusing the first worker of a page therefore always shows that page.
-pub fn page_target(workers: &[String], count: usize, active: &str, forward: bool) -> Option<String> {
+pub fn page_target(
+    workers: &[String],
+    count: usize,
+    active: &str,
+    forward: bool,
+) -> Option<String> {
     let total = workers.len();
     if count == 0 || count >= total {
         return None;
@@ -400,8 +424,16 @@ pub fn page_target(workers: &[String], count: usize, active: &str, forward: bool
 
 /// Workers a page may show, in slot order, without the idle spawn reservation once a real worker exists.
 fn display_workers(workers: &[String], idle: &[String]) -> Vec<String> {
-    let real: Vec<String> = workers.iter().filter(|w| !idle.contains(w)).cloned().collect();
-    if real.is_empty() { workers.to_vec() } else { real }
+    let real: Vec<String> = workers
+        .iter()
+        .filter(|w| !idle.contains(w))
+        .cloned()
+        .collect();
+    if real.is_empty() {
+        workers.to_vec()
+    } else {
+        real
+    }
 }
 
 /// `--workspace-scroll up|down` and `--workspace-monitor toggle|full|normal` are the same passes as the view keys; fold
@@ -535,7 +567,11 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         let state = send("resize", "")?;
         let strings = |v: &Value| -> Vec<String> {
             v.as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let idle: Vec<String> = tmux(&[
@@ -547,7 +583,8 @@ pub fn key(action: &str, value: &str) -> Result<&'static str, String> {
         .lines()
         .filter_map(|row| {
             let f: Vec<&str> = row.split('|').collect();
-            (f.len() == 4 && f[1] == head && !f[2].is_empty() && f[3].is_empty()).then(|| f[0].to_owned())
+            (f.len() == 4 && f[1] == head && !f[2].is_empty() && f[3].is_empty())
+                .then(|| f[0].to_owned())
         })
         .collect();
         let workers = display_workers(&strings(&state["workers"]), &idle);
@@ -750,15 +787,25 @@ mod tests {
 
     #[test]
     fn scroll_and_monitor_spellings_fold_into_view() {
-        assert_eq!(normalize_key("scroll", "down").unwrap(), ("view", "page-down"));
-        assert_eq!(normalize_key("monitor", "toggle").unwrap(), ("view", "toggle-workers"));
+        assert_eq!(
+            normalize_key("scroll", "down").unwrap(),
+            ("view", "page-down")
+        );
+        assert_eq!(
+            normalize_key("monitor", "toggle").unwrap(),
+            ("view", "toggle-workers")
+        );
         assert!(normalize_key("scroll", "sideways").is_err());
         assert!(normalize_key("monitor", "%1").is_err());
         assert_eq!(normalize_key("focus", "next").unwrap(), ("focus", "next"));
         assert!(key("scroll", "sideways").unwrap_err().contains("invalid"));
         std::env::remove_var("TMUX");
-        assert!(key("scroll", "up").unwrap_err().contains("inside MiOS-Tmux"));
-        assert!(key("view", "page-sideways").unwrap_err().contains("invalid"));
+        assert!(key("scroll", "up")
+            .unwrap_err()
+            .contains("inside MiOS-Tmux"));
+        assert!(key("view", "page-sideways")
+            .unwrap_err()
+            .contains("invalid"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // AI-hint: The MiOS micro-model daemon: follows the journal, judges refusals, fires cron gates, verifies launches, collects nudges, indexes directories and serves the daemon-agent /v1 endpoint, publishing one state.json.
 // AI-related: usr/lib/systemd/system/mios-daemon.service, /etc/mios/daemon/cron.toml, usr/share/mios/mios.toml, usr/libexec/mios/mios-db, usr/share/mios/owui/pipes/mios_sidecar_filter.py
+use crate::shared::sqlite::Sqlite;
 use crate::support::{at, config, http, run, Json, Outcome};
 use regex::Regex;
 use std::{
@@ -15,7 +16,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicI32, Ordering},
-        Arc, Mutex, MutexGuard, Once, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -206,48 +207,12 @@ fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
     fs::rename(&name, path)
 }
 
-/// What the sqlite3 command does in `sqlite`, for a host that has only Python's module.
-const SQLITE_MODULE: &str = "import json, sqlite3, sys
-db = sqlite3.connect(sys.argv[1], isolation_level=None)
-for statement in json.load(sys.stdin):
-    found = db.execute(statement)
-    names = [column[0] for column in found.description or ()]
-    rows = [dict(zip(names, row)) for row in found]
-json.dump(rows, sys.stdout, default=str)
-";
-
-/// The rows of the last of `statements` on a SQLite file another service owns.
-fn sqlite(database: &Path, statements: &[&str]) -> Outcome<Vec<Json>> {
-    static MISSING: Once = Once::new();
-    let file = database.to_string_lossy();
-    let limit = Some(Duration::from_secs(15));
-    let argv = [
-        "sqlite3",
-        "-batch",
-        "-bail",
-        "-json",
-        "-cmd",
-        ".timeout 5000",
-        &file,
-    ];
-    let done = match run(&argv, Some(statements.join("\n").as_bytes()), limit) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let argv = ["python3", "-I", "-c", SQLITE_MODULE, &file];
-            let statements = statements.iter().map(|statement| (*statement).json());
-            let statements = Json::List(statements.collect()).dumps(false, true);
-            run(&argv, Some(statements.as_bytes()), limit)
-        }
-        done => done,
-    };
-    let done = done.inspect_err(|error| {
-        MISSING.call_once(|| log!("neither sqlite3 nor python3 ran; {file} is not read: {error}"))
-    })?;
-    if done.code != 0 {
-        return Err(String::from_utf8_lossy(&done.stderr).trim().into());
-    }
-    match Json::parse(String::from_utf8_lossy(&done.stdout).trim()) {
-        Ok(Json::List(rows)) => Ok(rows),
-        _ => Ok(Vec::new()),
+/// A SQLite file another service owns.
+fn sqlite(path: &Path) -> Sqlite<'_> {
+    Sqlite {
+        path,
+        wait: Duration::from_secs(5),
+        limit: Some(Duration::from_secs(15)),
     }
 }
 
@@ -1070,7 +1035,7 @@ impl Daemon {
         }
         let sql = "SELECT chat FROM chat ORDER BY updated_at DESC LIMIT 5;";
         let mut found = Vec::new();
-        for row in sqlite(&self.set.owui_db, &[sql]).unwrap_or_default() {
+        for row in sqlite(&self.set.owui_db).read(sql).unwrap_or_default() {
             let chat = Json::parse(&text(&row, "chat")).unwrap_or(Json::Null);
             for message in last(list(&chat, "messages"), 4) {
                 let said = text(message, "content");
@@ -1121,11 +1086,8 @@ impl Daemon {
             .filter(|card| !card.is_empty())
             .collect();
         if !cards.is_empty() && self.set.owui_db.is_file() {
-            let update = suggestion_update(&cards);
-            match sqlite(
-                &self.set.owui_db,
-                &[&update, "SELECT changes() AS changed;"],
-            ) {
+            let update = suggestion_update(&cards) + "SELECT changes() AS changed;";
+            match sqlite(&self.set.owui_db).write(&update) {
                 Ok(rows) if truthy(rows.first().and_then(|row| row.get("changed"))) => log!(
                     "suggestions: wrote {} LLM cards (classify-summary={}, recent-msgs={})",
                     cards.len(),
@@ -1167,7 +1129,7 @@ impl Daemon {
         }
         let since = (epoch() - self.set.verify_lookback_min * 60.0) as i64;
         let sql = format!("SELECT id, chat, updated_at FROM chat WHERE updated_at > {since} ORDER BY updated_at DESC LIMIT 30;");
-        for row in sqlite(&self.set.owui_db, &[&sql]).unwrap_or_default() {
+        for row in sqlite(&self.set.owui_db).read(&sql).unwrap_or_default() {
             let chat = Json::parse(&text(&row, "chat")).unwrap_or(Json::Null);
             let mut asked = String::new();
             for message in last(list(&chat, "messages"), 6) {
@@ -1282,7 +1244,7 @@ impl Daemon {
         if !file.is_file() {
             return Ok(Vec::new());
         }
-        let columns = sqlite(file, &["SELECT m.name AS place, p.name AS field FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table';"])?;
+        let columns = sqlite(file).read("SELECT m.name AS place, p.name AS field FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table';")?;
         let known: HashSet<(String, String)> = columns
             .iter()
             .map(|row| (text(row, "place"), text(row, "field")))
@@ -1306,7 +1268,7 @@ impl Daemon {
                     "SELECT {} FROM {table} ORDER BY rowid DESC LIMIT 12;",
                     held.join(",")
                 );
-                return sqlite(file, &[&sql]);
+                return sqlite(file).read(&sql);
             }
         }
         Ok(Vec::new())
@@ -2959,13 +2921,12 @@ mod tests {
             r#"INSERT INTO config VALUES (1, '{"a": 1, "ui": {"b": 2}}', 'old');"#,
             "CREATE TABLE chat(id TEXT, chat TEXT, updated_at INTEGER);",
         ];
-        fs::write(&database, "").unwrap();
-        sqlite(&database, &make).unwrap();
+        sqlite(&database).create(&make.concat()).unwrap();
         let (url, worker) = model(vec![r#"{"suggestions": ["it's é", 7, "  "]}"#]);
         daemon.set.endpoint = url;
         daemon.suggest();
         worker.join().unwrap();
-        let rows = sqlite(&database, &["SELECT data FROM config;"]).unwrap();
+        let rows = sqlite(&database).read("SELECT data FROM config;").unwrap();
         assert_eq!(
             Json::parse(&text(&rows[0], "data")).unwrap(),
             Json::parse(r#"{"a":1,"ui":{"b":2,"prompt_suggestions":[{"title":["it's é",""],"content":"it's é"}]}}"#).unwrap()
@@ -2983,7 +2944,7 @@ mod tests {
         let chat = obj! {"messages": messages}.dumps(false, true);
         let now = epoch() as i64;
         let insert = format!("INSERT INTO chat VALUES ('c', '{chat}', {now});");
-        sqlite(&database, &[&insert]).unwrap();
+        sqlite(&database).write(&insert).unwrap();
         (daemon.set.endpoint, daemon.set.claim_model) = (dead, true);
         assert_eq!(daemon.launch_claims(), [], "a dead model claims nothing");
         let claimed = r#"{"claim": true, "target": "Cyberpunk 2077"}"#;
@@ -3230,28 +3191,32 @@ mod tests {
         }
     }
 
-    /// A daemon on temporary paths, whose datastore command appends each envelope to `sent`.
-    fn daemon(dir: &Path) -> Daemon {
-        let mut set = Settings::load().unwrap();
-        let command = dir.join("mios-db");
-        let sent = dir.join("sent").display().to_string();
-        fs::write(
-            &command,
-            format!("#!/bin/sh\ncat >> '{sent}'\necho >> '{sent}'\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
-        set.mios_db = command.display().to_string();
-        set.state_dir = dir.join("state");
-        set.nudge_dir = dir.join("scratch");
-        set.launcher = dir.join("broker.sock");
-        set.endpoint = "http://127.0.0.1:9/v1".into();
-        (set.owui_db, set.kanban_db) = (dir.join("none"), dir.join("none"));
-        (set.sessions_dir, set.scratch_dirs) = (dir.join("none"), vec![]);
-        (set.load_ceil, set.gpu_ceil) = (0.0, 0.0);
-        (set.settle_s, set.attempts, set.dedup_s) = (0.0, 1, 600.0);
-        (set.datastore, set.refusal_model) = (true, true);
-        Daemon::new(set, UnixStream::pair().unwrap().1)
+    #[test]
+    fn databases_are_read_while_their_owners_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut daemon = fixture(dir.path());
+        daemon.set.owui_db = dir.path().join("webui.db");
+        daemon.set.kanban_db = dir.path().join("kanban.db");
+        let owner = rusqlite::Connection::open(&daemon.set.owui_db).unwrap();
+        owner
+            .execute_batch(
+                r#"PRAGMA journal_mode=WAL; CREATE TABLE chat(id TEXT, chat TEXT, updated_at INTEGER);
+                INSERT INTO chat VALUES ('a', '{"messages": [{"role": "user", "content": " two\nlines "}]}', 1),
+                    ('b', NULL, 2), ('c', 'no json', 3);
+                BEGIN IMMEDIATE; DELETE FROM chat;"#,
+            )
+            .unwrap();
+        assert_eq!(daemon.recent_requests(), ["two\nlines"]);
+        let make = "CREATE TABLE cards(title TEXT, id INTEGER, priority REAL, tags TEXT, other TEXT);
+            INSERT INTO cards VALUES ('old', 1, 0.5, NULL, 'x'), ('new\nest', 2, NULL, 'a,b', 'y');";
+        sqlite(&daemon.set.kanban_db).create(make).unwrap();
+        assert_eq!(
+            Json::List(daemon.kanban().unwrap()).dumps(false, true),
+            r#"[{"id": 2, "title": "new\nest", "priority": null, "tags": "a,b"}, {"id": 1, "title": "old", "priority": 0.5, "tags": null}]"#
+        );
+        fs::write(&daemon.set.kanban_db, "no database at all, only text").unwrap();
+        let refused = daemon.kanban().unwrap_err().to_string();
+        assert_eq!(refused, "file is not a database");
     }
 
     /// Goes through TASKS, so a task added without the gate fails here. Two are not autonomous work:
@@ -3276,7 +3241,7 @@ mod tests {
                 continue;
             }
             let dir = tempfile::tempdir().unwrap();
-            let mut daemon = daemon(dir.path());
+            let mut daemon = fixture(dir.path());
             let watched = dir.path().join("watched");
             daemon.set.watch_dirs = vec![watched.display().to_string()];
             (daemon.set.load_ceil, daemon.set.pressure_skip) = (0.5, true);
