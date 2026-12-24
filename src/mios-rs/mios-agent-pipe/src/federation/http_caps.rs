@@ -1138,28 +1138,32 @@ mod tests {
             );
         }
 
+        // One unreadable peer empties the whole list, those before it included.
         let odd = app("", &[]);
-        let peer = json!({"heartbeat": "soon"});
-        odd.part::<A2aPeers>().lock().peers.insert("c".into(), peer);
+        for (id, heartbeat) in [("a", json!(3)), ("c", json!("soon"))] {
+            let peer = json!({"heartbeat": heartbeat});
+            odd.part::<A2aPeers>().lock().peers.insert(id.into(), peer);
+        }
         let error = r#"{"object":"mios.peer.digest","error":"the heartbeat of peer c is no number","peers":[]}"#;
         assert_eq!(call(&odd, "GET /v1/peers").await, (200, error.into()));
 
         let id = "[owui]\nmodel_id = 'mios-ai'\n";
         let name = "[ai]\nagent_model = 'Local'\n";
         for (toml, window, expected) in [
-            (name, "65536", ["Local", "Local", "65536"]),
-            (id, " 65_536 ", ["mios-ai", "MiOS AI", "65536"]),
-            (&format!("{id}{name}"), "8192", ["mios-ai", "Local", "8192"]),
+            (name, "65536", json!(["Local", "Local", 65536])),
+            (id, " 65_536 ", json!(["mios-ai", "MiOS AI", 65536])),
+            (
+                &format!("{id}{name}"),
+                "8192",
+                json!(["mios-ai", "Local", 8192]),
+            ),
         ] {
             let app = app(toml, &[("MIOS_AGENT_PIPE_CTX", window)]);
             let (status, said) = call(&app, "GET /v1/models").await;
             let said: Value = serde_json::from_str(&said).unwrap();
             assert_eq!((status, &said["models"]), (200, &said["data"]), "{toml}");
-            let model = |key: &str| part(&said, &format!("data.*.{key}"));
-            let got = ["id", "name", "max_model_len"]
-                .map(model)
-                .map(|v| py::str(&v[0]));
-            assert_eq!(got, expected, "{toml}");
+            let got = ["id", "name", "max_model_len"].map(|key| &said["data"][0][key]);
+            assert_eq!(json!(got), expected, "{toml}");
             assert_eq!(said["data"].as_array().map(Vec::len), Some(1), "{toml}");
         }
 
