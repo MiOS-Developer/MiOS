@@ -163,7 +163,7 @@ async fn write(app: &Arc<App>, who: &(u32, String), asked: &Value) -> Outcome {
 }
 
 /// (uid, name) of the account on this machine that opened the connection. No header can set it. It may block.
-fn account(scope: &auth::Scope) -> Option<(u32, String)> {
+pub(crate) fn account(scope: &auth::Scope) -> Option<(u32, String)> {
     let uid = match (scope.server, scope.peer) {
         (Some(here), Some(peer)) => mios_callers::owner(peer, here)?.0,
         _ => scope.peercred?.1,

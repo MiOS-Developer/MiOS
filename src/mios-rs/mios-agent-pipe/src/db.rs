@@ -4,7 +4,7 @@ use crate::{
     app::{App, Part},
     errors::MiosConfigError,
     http,
-    kernel::config::{effective_env, env_str, ssot_port, Config},
+    kernel::config::{effective_env, env_set, env_str, ssot_port, Config},
     memory::pg,
     py,
 };
@@ -84,7 +84,8 @@ pub fn resolve_db_url(app: &App) -> Result<String, MiosConfigError> {
         return Ok(url);
     }
     let number = |name| py::int(&Value::String(effective_env(app, name)));
-    if !effective_env(app, "MIOS_PORTS_PGVECTOR").is_empty()
+    // Blanks and a placeholder that was never filled in are no number either: the login reads the variable as it is.
+    if env_set(app, "MIOS_PORTS_PGVECTOR").is_some()
         && number("MIOS_PORTS_PGVECTOR").is_none()
         && !number("MIOS_PORT_PGVECTOR").is_some_and(|port| (1..=65535).contains(&port))
     {
@@ -247,8 +248,14 @@ mod tests {
             "http://h"
         );
         assert!(url("", &[]).is_err());
+        for text in ["abc", "${PG}", "  "] {
+            assert!(
+                url(toml, &[("MIOS_PORTS_PGVECTOR", text)]).is_err(),
+                "{text:?}"
+            );
+        }
+        assert!(url(toml, &[("MIOS_PORTS_PGVECTOR", "")]).is_ok());
         let text = ("MIOS_PORTS_PGVECTOR", "abc");
-        assert!(url(toml, &[text]).is_err());
         let other = ("MIOS_PORT_PGVECTOR", "7");
         assert_eq!(url(toml, &[text, other]).unwrap(), "http://localhost:7");
     }

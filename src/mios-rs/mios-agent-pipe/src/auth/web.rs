@@ -11,7 +11,7 @@ const SERVICE_PAGES: [&str; 2] = ["/portal/proxy/", "/portal/search"];
 // ---- reading requests --------------------------------------------------------------------------
 
 /// A header, its bytes taken as Latin-1; the first when there are several.
-pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
     Some(latin1(headers.get(name)?))
 }
 
@@ -117,9 +117,13 @@ pub(crate) fn quote(text: &str, safe: &str) -> String {
     })
 }
 
-/// The fields of a query, empty ones too; of two with one name the last.
+/// The fields of a query, empty ones too.
 pub(crate) fn query(conn: &Parts) -> HashMap<String, String> {
-    let text = conn.uri.query().unwrap_or_default();
+    fields(conn.uri.query().unwrap_or_default())
+}
+
+/// The fields of a form or query, empty ones too; of two with one name the last.
+pub(crate) fn fields(text: &str) -> HashMap<String, String> {
     let pairs = text.split('&').filter(|pair| !pair.is_empty());
     pairs
         .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
@@ -139,20 +143,10 @@ pub(crate) async fn form(conn: &Parts, body: Body) -> Result<HashMap<String, Str
 }
 
 /// The body, within the size limit every route has.
-pub(super) async fn whole(conn: &Parts, body: Body) -> Result<Bytes, Response> {
+pub(crate) async fn whole(conn: &Parts, body: Body) -> Result<Bytes, Response> {
     let request = Request::from_parts(conn.clone(), body);
     let read = request.extract::<Bytes, _>().await;
     read.map_err(IntoResponse::into_response)
-}
-
-/// Whether the request asks for a websocket.
-pub(super) fn is_websocket(headers: &HeaderMap) -> bool {
-    let has = |name, want: &str| {
-        let text = header_text(headers, name).unwrap_or_default();
-        text.split(',')
-            .any(|token| token.trim().eq_ignore_ascii_case(want))
-    };
-    has("connection", "upgrade") && has("upgrade", "websocket")
 }
 
 /// The path without percent-encoding. In the gates only refusals go by it.
@@ -162,7 +156,7 @@ pub(super) fn decoded_path(conn: &Parts) -> String {
 
 // ---- answers -----------------------------------------------------------------------------------
 
-pub(super) fn respond(
+pub(crate) fn respond(
     status: u16,
     headers: &[(HeaderName, &str)],
     body: impl Into<Body>,
@@ -177,13 +171,13 @@ pub(super) fn respond(
     response
 }
 
-pub(super) fn json_answer(status: u16, body: &Value, headers: &[(HeaderName, &str)]) -> Response {
+pub(crate) fn json_answer(status: u16, body: &Value, headers: &[(HeaderName, &str)]) -> Response {
     let mut all = vec![(header::CONTENT_TYPE, "application/json")];
     all.extend_from_slice(headers);
     respond(status, &all, body.to_string())
 }
 
-pub(super) const NO_STORE: (HeaderName, &str) = (header::CACHE_CONTROL, "no-store");
+pub(crate) const NO_STORE: (HeaderName, &str) = (header::CACHE_CONTROL, "no-store");
 
 pub(super) fn refuse(error: &str, status: u16) -> Response {
     json_answer(status, &json!({ "error": error }), &[NO_STORE])
@@ -194,14 +188,20 @@ pub(super) fn closed() -> Response {
     respond(403, &[], ())
 }
 
-pub(super) fn redirect(to: &str) -> Response {
+pub(crate) fn redirect(to: &str) -> Response {
     let to = quote(to, ":/%#?=@[]!$&'()*+,;");
     respond(303, &[(header::LOCATION, &to)], ())
 }
 
-pub(super) fn set_cookie(response: &mut Response, conn: &Parts, start: &str, path: &str) {
+pub(crate) fn set_cookie(
+    response: &mut Response,
+    conn: &Parts,
+    start: &str,
+    path: &str,
+    same_site: &str,
+) {
     let secure = ["", "; Secure"][usize::from(scope(conn).scheme == "https")];
-    let text = format!("{start}; Path={path}; SameSite=lax{secure}");
+    let text = format!("{start}; Path={path}; SameSite={same_site}{secure}");
     if let Ok(value) = HeaderValue::from_str(&text) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
@@ -209,13 +209,17 @@ pub(super) fn set_cookie(response: &mut Response, conn: &Parts, start: &str, pat
 
 /// Take an ended login's cookie away, so the login page does not trust it.
 pub(super) fn forget(response: &mut Response, conn: &Parts) {
-    let now = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
-    let name = own_cookie(conn, PORTAL_COOKIE);
-    let start = format!("{name}=\"\"; expires={now}; Max-Age=0");
-    set_cookie(response, conn, &start, "/");
+    forget_cookie(response, conn, PORTAL_COOKIE);
 }
 
-pub(super) fn escape(text: &str) -> String {
+pub(crate) fn forget_cookie(response: &mut Response, conn: &Parts, name: &str) {
+    let now = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT");
+    let name = own_cookie(conn, name);
+    let start = format!("{name}=\"\"; expires={now}; Max-Age=0");
+    set_cookie(response, conn, &start, "/", "lax");
+}
+
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -227,8 +231,8 @@ pub(super) fn escape(text: &str) -> String {
 
 /// `urllib.parse.urlsplit`, the empty one for a bad address or port 0.
 #[derive(Clone, Default, PartialEq)]
-pub(super) struct Url {
-    pub(super) scheme: String,
+pub(crate) struct Url {
+    pub(crate) scheme: String,
     pub(super) netloc: String,
     pub(super) path: String,
     pub(super) query: String,
@@ -236,7 +240,7 @@ pub(super) struct Url {
 }
 
 impl Url {
-    pub(super) fn of(text: &str) -> Url {
+    pub(crate) fn of(text: &str) -> Url {
         Url::parse(text).unwrap_or_default()
     }
 
@@ -292,7 +296,7 @@ impl Url {
         (before.is_empty() && known).then_some((host, port))
     }
 
-    pub(super) fn hostname(&self) -> Option<String> {
+    pub(crate) fn hostname(&self) -> Option<String> {
         let host = self.host_port()?.0;
         let name = match host.split_once('%') {
             Some((name, zone)) => format!("{}%{zone}", name.to_lowercase()),

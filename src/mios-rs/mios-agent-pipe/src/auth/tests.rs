@@ -182,7 +182,11 @@ impl Pipe {
             json!({"host": AI, "sign_in": ORIGIN, "backends": {"/mcp": "", "/mcp/computer": ""}});
         std::fs::write(&settings, known.to_string()).unwrap();
         let shipped = folder.path().join("mios.toml");
-        std::fs::write(&shipped, "[identity]\ndefault_password = \"shipped\"\n").unwrap();
+        let known = format!(
+            "[identity]\ndefault_password = \"shipped\"\n{}",
+            crate::approvals::testing::settings("off", true)
+        );
+        std::fs::write(&shipped, known).unwrap();
         let toml = format!("[mcp.gateway]\nsettings = {:?}\n{extra}", settings);
         let app = App::for_test(
             &toml,
@@ -1158,7 +1162,18 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
             (status, body.as_str()),
             (503, mios_callers::Refusal::Database.body())
         );
-        return; // no settings on this machine say who may
+        // No settings on this machine say who may, so once more with those of this source tree.
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        assert_ne!(std::env::var("MIOS_TOML_ROOT").ok().as_deref(), Some(root));
+        let name = "auth::tests::an_admitted_account_keeps_its_own_mcp_sessions";
+        let again = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("MIOS_TOML_ROOT", root)
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&again.stdout);
+        assert!(told.contains(" 1 passed"), "{told}");
+        return;
     }
     assert_eq!((status, body), (200, format!("Some({me})")));
     assert_eq!(headers["seen-without"], "desktop");
