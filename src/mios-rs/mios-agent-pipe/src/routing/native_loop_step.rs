@@ -146,11 +146,13 @@ pub fn norm(s: &str) -> String {
 
 /// Hosts, tokens with a digit, and capitalised words.
 pub fn entity_tokens(text: &str) -> HashSet<String> {
-    static HOST: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"\b[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+\b"));
+    // Python's \b, where a combining mark is no part of a word, comes from what a match must begin and end with.
+    static HOST: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"[\p{L}\p{N}_][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*\.[\p{L}\p{N}_-]*[\p{L}\p{N}_]")
+    });
     static TOP_LEVEL: LazyLock<Regex> = LazyLock::new(|| pattern(r"\.[\p{L}\p{Nl}\p{No}]{2,}$"));
     static NUMBER: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"\b[\p{L}\p{N}_]*\d[\p{L}\p{N}_.]*\b"));
+        LazyLock::new(|| pattern(r"[\p{L}\p{N}_]*\d(?:[\p{L}\p{N}_.]*[\p{L}\p{N}_])?"));
     static WORD: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"[\p{L}\p{Nl}\p{No}][\p{L}\p{N}_'’-]*"));
     let hosts = HOST
@@ -284,6 +286,24 @@ mod tests {
                 "foo.py",
                 "news.example.com",
                 "v1.2"
+            ]
+        );
+        // A word ends before a combining mark.
+        let text =
+            "2031में e\u{301}2031 -foo.com- a-b.c--d.io. x..y.z 1.2.3... v.1 a.b.-- 12.\u{301} _5_";
+        let mut found: Vec<String> = entity_tokens(text).into_iter().collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "1",
+                "1.2.3",
+                "12",
+                "2031",
+                "2031म",
+                "_5_",
+                "a-b.c--d.io",
+                "foo.com"
             ]
         );
     }
