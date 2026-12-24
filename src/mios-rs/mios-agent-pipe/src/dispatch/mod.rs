@@ -146,7 +146,7 @@ fn normalize_tool_name(tool: &str) -> &str {
 }
 
 /// Whether this very call is the one a person approved for this turn.
-fn approved_now(hash: &str) -> bool {
+pub(crate) fn approved_now(hash: &str) -> bool {
     ctx::get::<HitlApproved>().is_some_and(|approved| approved.0 == hash)
 }
 
@@ -1380,8 +1380,13 @@ mod tests {
         host.wrote(&["CREATE tool_call", "tainted = true", "session = owui:c1"])
             .await;
         let desktop = r#"{"tool": "pc_type", "args": {"text": "x"}}"#;
-        let headers = [person[0], ("mios-without", "desktop")];
-        let (_, answer) = send(&host.app, desktop, &headers, Some(Scope::default())).await;
+        // What the gate read from the headers stays, whatever the first of them says.
+        let headers = [person[0], ("mios-without", "x")];
+        let (_, answer) = ctx::scope(async {
+            ctx::set(Without("desktop".into()));
+            send(&host.app, desktop, &headers, Some(Scope::default())).await
+        })
+        .await;
         assert!(answer.contains("but not operate the desktop"), "{answer}");
         // The last header counts, as in the gate.
         let headers = [person[0], headers[1], ("mios-without", "")];

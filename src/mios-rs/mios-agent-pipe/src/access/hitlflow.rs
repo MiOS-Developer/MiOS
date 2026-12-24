@@ -9,7 +9,7 @@ use crate::{
     context::tokenize::usage_estimate,
     ctx, db,
     dbwrite::{db_create, db_fire_post, pg_mirror, Create},
-    dispatch::dispatch_mios_verb,
+    dispatch::{approved_now, dispatch_mios_verb},
     http,
     kernel::{config::Config, httpclient},
     memory::pg::{rid_to_pg_id, row_age_seconds},
@@ -128,9 +128,9 @@ pub fn hitl_gate<'a>(
             return None;
         }
         let mode = &settings.hitl_mode;
-        // Python looks up `action_hash` here, which PostgreSQL refuses, so there no approval ever counts.
         let hash = pending_hash(tool, args);
-        let approved = mode == "gate" && hitl_is_approved(app, session_id, &hash).await;
+        let approved = mode == "gate"
+            && (approved_now(&hash) || hitl_is_approved(app, session_id, &hash).await);
         let verdict = hitl::decide(Gates {
             in_name_scope: true,
             hitl_enable: settings.hitl_enable,
@@ -295,15 +295,16 @@ pub fn maybe_run_pending_approval<'a>(
                 let (app, id) = (app.clone(), pending["id"].clone());
                 let (name, session) = (tool.clone(), session.to_string());
                 // A task of its own: a client that leaves must not stop the approved action halfway, nor leave the
-                // proposal open to run again.
-                let run = ctx::spawn(async move {
+                // proposal open to run again. One who may no longer ask does stop it.
+                let run = ctx::spawn_held(async move {
                     let result = dispatch_mios_verb(&app, &name, &args, Some(&session)).await;
                     mark_pending_decided(&app, &id, "approved").await;
                     result
                 });
                 let result = run
                     .await
-                    .unwrap_or_else(|why| Err(why.to_string()))
+                    .unwrap_or_else(|why| Some(Err(why.to_string())))
+                    .unwrap_or_else(|| Err("the sign-in ended".into()))
                     .unwrap_or_else(|why| json!({"success": false, "stderr": why}));
                 let mut output = py::str_or_empty(&result["output"]);
                 if output.is_empty() {
@@ -353,7 +354,13 @@ pub fn router() -> Router<Arc<App>> {
 async fn hitl_pending(State(app): State<Arc<App>>) -> Json<Value> {
     let sql = "SELECT id, tool, args, action_hash, status, ts FROM pending_action \
                WHERE status = 'pending' ORDER BY ts DESC LIMIT 100";
-    let pending = rows(db::read(&app, &format!("{sql};"), Some(sql), &Value::Null).await);
+    let mut pending = rows(db::read(&app, &format!("{sql};"), Some(sql), &Value::Null).await);
+    for row in &mut pending {
+        // `isoformat` of a time, where a row holds its `str`.
+        if let Some(Value::String(ts)) = row.get_mut("ts") {
+            *ts = ts.replacen(' ', "T", 1);
+        }
+    }
     let settings = app.part::<Settings>();
     Json(json!({
         "object": "mios.hitl.pending", "enabled": settings.hitl_enable,
@@ -449,6 +456,15 @@ mod tests {
         stub::sent(&asked, &["CREATE pending_action", ", session = s1;"]).await;
         stub::sent(&asked, &["hitl_request", "hitl gate: v -> block"]).await;
         assert_eq!(hitl_gate(&unapproved, "other", &args, None).await, None);
+        // A yes in the chat releases that action and no other.
+        ctx::scope(async {
+            ctx::set(HitlApproved(pending_hash("v", &args)));
+            assert_eq!(hitl_gate(&unapproved, "v", &args, None).await, None);
+            let other = json!({"a": 2});
+            assert!(hitl_gate(&unapproved, "v", &other, None).await.is_some());
+            assert!(hitl_gate(&unapproved, "w", &args, None).await.is_some());
+        })
+        .await;
         // A database that is down is no approval either.
         let env = [
             ("MIOS_PG_BACKEND", "none"),
@@ -576,7 +592,7 @@ mod tests {
             listed.json().await.unwrap(),
             json!({"object": "mios.hitl.pending", "enabled": true, "mode": "gate",
                 "scope": ["a", "b"], "count": 1,
-                "pending": [{"id": 1, "ts": "2026-01-02 03:04:05+00:00"}]})
+                "pending": [{"id": 1, "ts": "2026-01-02T03:04:05+00:00"}]})
         );
         // No approval can be stored from outside, whatever the body says.
         let before = seen.lock().unwrap().len();

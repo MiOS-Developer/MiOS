@@ -209,6 +209,12 @@ fn interval_to_cron(every: &str) -> String {
 
 /// The first eight hex digits of MD5: rules already on disk carry names made from it.
 fn md5_head(data: &[u8]) -> String {
+    let digest = md5(data);
+    digest[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// MD5, for names and places the Python derived from it; it protects nothing.
+pub fn md5(data: &[u8]) -> [u8; 16] {
     const TURNS: [[u32; 4]; 4] = [
         [7, 12, 17, 22],
         [5, 9, 14, 20],
@@ -246,7 +252,11 @@ fn md5_head(data: &[u8]) -> String {
             *total = total.wrapping_add(part);
         }
     }
-    format!("{:08x}", state[0].swap_bytes())
+    let mut digest = [0; 16];
+    for (part, word) in digest.chunks_mut(4).zip(state) {
+        part.copy_from_slice(&word.to_le_bytes());
+    }
+    digest
 }
 
 /// Python's str() of a TOML value; None is `missing`.

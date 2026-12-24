@@ -77,9 +77,9 @@ pub mod fakes {
         text: &str,
         _: Option<&mut Value>,
         _: PolishOptions<'_>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, String> {
         keep(app, "polish", text.into());
-        Some("Three jobs.".into())
+        Ok(Some("Three jobs.".into()))
     }
     pub fn strip_think_tags(text: &str) -> String {
         text.into()
