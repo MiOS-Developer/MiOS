@@ -22,8 +22,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::ErrorKind,
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// The message metadata key that carries the delegation block.
@@ -32,15 +33,29 @@ pub const METADATA_KEY: &str = "mios_principal";
 /// The table name delegation blocks are signed under.
 const TABLE: &str = "a2a_delegation";
 
-/// The passport settings, and the keys already read from disk.
+/// What tells one content of a file from another: device, inode, modification time, size.
+#[derive(Clone, Copy, PartialEq)]
+struct FileState(u64, u64, (i64, i64), u64);
+
+/// None when the file cannot be looked up.
+fn file_state(path: &Path) -> Option<FileState> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = (meta.mtime(), meta.mtime_nsec());
+    Some(FileState(meta.dev(), meta.ino(), modified, meta.size()))
+}
+
+/// The last attempt to read the private key: the file's state before it, and the key it gave.
+type PrivateRead = (Option<FileState>, Option<SigningKey>);
+
+/// The passport settings, and the keys already read from disk. Each key is kept with the state of
+/// its file, so a rotation takes effect at once: the replaced key must stop verifying.
 pub struct PassportKeys {
     enable: bool,
     algo: String,
     key_dir: PathBuf,
     agent_name: String,
-    /// Read once; None inside when signing is off or the key is missing or unusable.
-    private: OnceLock<Option<SigningKey>>,
-    public: Mutex<HashMap<String, VerifyingKey>>,
+    private: Mutex<Option<PrivateRead>>,
+    public: Mutex<HashMap<PathBuf, (FileState, VerifyingKey)>>,
 }
 
 impl Part for PassportKeys {
@@ -51,7 +66,7 @@ impl Part for PassportKeys {
             algo: settings.passport_algo.clone(),
             key_dir: settings.passport_key_dir.clone().into(),
             agent_name: settings.passport_agent_name.clone(),
-            private: OnceLock::new(),
+            private: Mutex::default(),
             public: Mutex::default(),
         }
     }
@@ -211,49 +226,58 @@ pub(crate) fn pem_block(raw: &[u8]) -> Option<String> {
     Some(block[..line.map_or(block.len(), |line| end + line)].to_owned())
 }
 
-/// This service's private key, read on first use; a missing or unusable one is not looked for again.
+/// This service's private key. A missing or unusable one is not read again until its file changes.
 pub fn passport_load_priv(app: &Arc<App>) -> Option<SigningKey> {
     let keys = app.part::<PassportKeys>();
-    keys.private
-        .get_or_init(|| {
-            if !keys.enable {
-                return None;
-            }
-            let agent = &keys.agent_name;
-            let Some(path) = keys.key_file(agent, "private.key") else {
-                warning!(
-                    "passport: {} is not a valid agent name -- writes will be unsigned",
-                    py::repr_str(agent)
-                );
-                return None;
-            };
-            let read = std::fs::read(&path);
-            if matches!(&read, Err(e) if e.kind() == ErrorKind::NotFound) {
-                warning!(
-                    "passport: no private key at {} for agent {agent} -- writes will be unsigned until `mios-passport provision` runs",
-                    path.display()
-                );
-                return None;
-            }
-            let key = read
-                .map_err(|e| e.to_string())
-                .and_then(|raw| pem_block(&raw).ok_or_else(|| "no PEM block".to_owned()))
-                .and_then(|pem| SigningKey::from_pkcs8_pem(&pem).map_err(|e| e.to_string()));
-            match key {
-                Ok(key) => {
-                    info!(
-                        "passport: loaded private key for {agent} from {}",
-                        path.display()
-                    );
-                    Some(key)
-                }
-                Err(e) => {
-                    warning!("passport: failed to load private key: {e}");
-                    None
-                }
-            }
-        })
-        .clone()
+    if !keys.enable {
+        return None;
+    }
+    let path = keys.key_file(&keys.agent_name, "private.key");
+    let mut last = keys.private.lock().unwrap_or_else(PoisonError::into_inner);
+    // Looked up before reading, so a key replaced in between is read again next time.
+    let state = path.as_deref().and_then(file_state);
+    if let Some((_, key)) = last.as_ref().filter(|(read, _)| *read == state) {
+        return key.clone();
+    }
+    let key = read_private(&keys.agent_name, path.as_deref());
+    *last = Some((state, key.clone()));
+    key
+}
+
+/// `path` is None for an invalid agent name.
+fn read_private(agent: &str, path: Option<&Path>) -> Option<SigningKey> {
+    let Some(path) = path else {
+        warning!(
+            "passport: {} is not a valid agent name -- writes will be unsigned",
+            py::repr_str(agent)
+        );
+        return None;
+    };
+    let read = std::fs::read(path);
+    if matches!(&read, Err(e) if e.kind() == ErrorKind::NotFound) {
+        warning!(
+            "passport: no private key at {} for agent {agent} -- writes will be unsigned until `mios-passport provision` runs",
+            path.display()
+        );
+        return None;
+    }
+    let key = read
+        .map_err(|e| e.to_string())
+        .and_then(|raw| pem_block(&raw).ok_or_else(|| "no PEM block".to_owned()))
+        .and_then(|pem| SigningKey::from_pkcs8_pem(&pem).map_err(|e| e.to_string()));
+    match key {
+        Ok(key) => {
+            info!(
+                "passport: loaded private key for {agent} from {}",
+                path.display()
+            );
+            Some(key)
+        }
+        Err(e) => {
+            warning!("passport: failed to load private key: {e}");
+            None
+        }
+    }
 }
 
 /// The id of this service's current key.
@@ -276,10 +300,11 @@ pub fn passport_load_public(app: &Arc<App>, agent: &str) -> Option<VerifyingKey>
     let keys = app.part::<PassportKeys>();
     let path = keys.key_file(agent, "public.key")?;
     let mut known = keys.public.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(key) = known.get(agent) {
+    let state = file_state(&path);
+    if let Some((_, key)) = known.get(&path).filter(|(read, _)| Some(*read) == state) {
         return Some(*key);
     }
-    let read = std::fs::read(path);
+    let read = std::fs::read(&path);
     if matches!(&read, Err(e) if e.kind() == ErrorKind::NotFound) {
         return None;
     }
@@ -289,7 +314,9 @@ pub fn passport_load_public(app: &Arc<App>, agent: &str) -> Option<VerifyingKey>
         .and_then(|pem| VerifyingKey::from_public_key_pem(&pem).map_err(|e| e.to_string()));
     match key {
         Ok(key) => {
-            known.insert(agent.to_owned(), key);
+            if let Some(state) = state {
+                known.insert(path, (state, key));
+            }
             Some(key)
         }
         Err(e) => {
@@ -607,9 +634,9 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         std::fs::create_dir(dir.path().join("agent-pipe")).unwrap();
         let path = dir.path().join("agent-pipe/private.key");
         std::fs::write(&path, PRIVATE).unwrap();
-        assert!(passport_load_priv(&app).is_none(), "read only once");
+        assert!(passport_load_priv(&app).is_some(), "provisioned later");
         std::fs::write(&path, "damaged").unwrap();
-        assert!(passport_load_priv(&App::for_test("", &env)).is_none());
+        assert!(passport_load_priv(&app).is_none(), "damaged");
 
         let (dir, _) = keyed_app();
         let off = App::for_test(
@@ -621,5 +648,91 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         );
         assert_eq!(passport_sign(&off, "t", &json!({})), None);
         assert!(passport_load_public(&off, "agent-pipe").is_some());
+    }
+
+    #[test]
+    fn a_changed_key_file_takes_effect_at_once() {
+        use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePrivateKey, EncodePublicKey};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("agent-pipe");
+        std::fs::create_dir(&own).unwrap();
+        let env = [("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap())];
+        let app = App::for_test("", &env);
+        let fields = json!({"x": 1});
+        let sign = || passport_sign(&app, "tbl", &fields);
+        let check = |envelope: &Value| passport_verify(&app, envelope, Some(("tbl", &fields))).1;
+        // The times are set, so that each case differs from the one before only as its label says.
+        let write = |name: &str, text: &str, rename: bool, nanos: u64| {
+            let path = own.join(name);
+            let target = path.with_extension(if rename { "new" } else { "key" });
+            std::fs::write(&target, text).unwrap();
+            let file = std::fs::File::options().write(true).open(&target).unwrap();
+            let time =
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_nanos(nanos);
+            file.set_modified(time).unwrap();
+            std::fs::rename(&target, &path).unwrap();
+        };
+        let provision = |seed: u8, tail: &str, rename: bool, nanos: u64| {
+            let key = SigningKey::from_bytes(&[seed; 32]);
+            let private = key.to_pkcs8_pem(LineEnding::LF).unwrap();
+            let public = key.verifying_key().to_public_key_pem(LineEnding::LF);
+            let private = format!("{}{tail}", private.as_str());
+            write("private.key", &private, rename, nanos);
+            write(
+                "public.key",
+                &format!("{}{tail}", public.unwrap()),
+                rename,
+                nanos,
+            );
+            private
+        };
+
+        assert_eq!(sign(), None, "no key yet");
+        let mut old: Option<Value> = None;
+        for (seed, (label, tail, rename, nanos)) in (1..).zip([
+            ("appears later", "", false, 0),
+            ("replaced in place, one nanosecond newer", "", false, 1),
+            ("replaced by rename, same time and size", "", true, 1),
+            ("replaced in place, same time, longer", "\n", false, 1),
+        ]) {
+            provision(seed, tail, rename, nanos);
+            if let Some(old) = &old {
+                assert_eq!(check(old), "invalid_signature", "{label}: old message");
+            }
+            let new = sign().expect(label);
+            assert_eq!(check(&new), "ok", "{label}: new message");
+            old = Some(new);
+        }
+
+        let last = old.unwrap();
+        std::fs::remove_file(own.join("public.key")).unwrap();
+        assert_eq!(
+            check(&last),
+            "no_public_key:agent-pipe",
+            "public key removed"
+        );
+        assert!(sign().is_some(), "the private key is still there");
+        std::fs::remove_file(own.join("private.key")).unwrap();
+        assert_eq!(sign(), None, "private key removed");
+
+        // A failed read of the private key is remembered with the file; one of a public key is not.
+        let good = provision(9, "", false, 2);
+        let bad = "x".repeat(good.len());
+        write("private.key", &bad, false, 3);
+        assert_eq!(sign(), None, "damaged private key");
+        write("private.key", &good, false, 3);
+        assert_eq!(
+            sign(),
+            None,
+            "a file that looks unchanged is not read again"
+        );
+        write("private.key", &good, false, 4);
+        assert_eq!(
+            check(&sign().expect("repaired")),
+            "ok",
+            "repaired private key"
+        );
     }
 }

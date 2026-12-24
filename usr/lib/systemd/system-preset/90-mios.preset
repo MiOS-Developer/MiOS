@@ -366,6 +366,9 @@ enable mios-registry.service
 enable mios-edge-vm-tuning.service
 enable mios-secret-init.service
 enable mios-self-heal.service
+# ADR-0033 sign-in second factor: off until the owner switches [security.sign_in].mode on a machine.
+disable mios-sign-in.socket
+disable mios-sign-in-helper.socket
 # User SSH CA signer: exits 0 (inactive) unless [ssh.ca].enabled and this node is [ssh.ca].signer.
 enable mios-ssh-ca.service
 enable mios-ssh-host-cert.service
@@ -443,6 +446,9 @@ enable mios-mesh-lanes.timer
 disable mios-mesh-lanes.service
 enable mios-usb-approvals.timer
 disable mios-usb-approvals.service
+# mios-keys (trusted USB key watch) ships off: enable it per machine after
+# `mios-keys enrol` and setting [security.keys].mode in the host tier.
+disable mios-keys.service
 disable mios-tailscale-sync.service
 # Static oneshots their consumers Require before each start; never on their own.
 disable mios-agent-share-config.service

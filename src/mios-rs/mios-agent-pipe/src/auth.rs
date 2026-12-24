@@ -55,7 +55,7 @@ pub use gate::{local_caller, local_callers, tailnet_sign_in};
 pub use oauth::router;
 use web::*;
 pub use web::{own_page, page, route_decoded_path, url_hostname};
-pub(crate) use web::{requested_host, same};
+pub(crate) use web::{cookie, form, query, requested_host, same};
 
 /// The owner's login on every machine.
 pub const OWNER_UID: u32 = 1000;
@@ -681,8 +681,13 @@ pub fn device<'a>(app: &'a Arc<App>, address: &'a str) -> BoxFuture<'a, (String,
                 name = format!("{name}, {}", py::str(login));
             }
             let own = |each: &Value| {
-                let ip = each.as_str()?.split('/').next()?;
-                Some(ip_address(ip)?.to_string())
+                let text = each.as_str()?;
+                let (ip, bits) = text.split_once('/').unwrap_or((text, "0"));
+                let ip = ip_address(ip)?;
+                let most = if ip.is_ipv4() { 32 } else { 128 };
+                bits.parse::<u8>()
+                    .is_ok_and(|bits| bits <= most)
+                    .then(|| ip.to_string())
             };
             let addresses = node.get("Addresses")?.as_array()?;
             Some((name, addresses.iter().map(own).collect::<Option<_>>()?))

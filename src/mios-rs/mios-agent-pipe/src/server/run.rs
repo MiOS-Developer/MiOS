@@ -44,7 +44,7 @@ use crate::{
 use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version},
     middleware::{from_fn, from_fn_with_state, map_request, map_response, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -418,7 +418,8 @@ fn application(
     // axum writes Allow outside the layers of the router that refuses, so this needs one around it.
     let http = Router::new()
         .fallback_service(http)
-        .layer(map_response(tidy_allow));
+        .layer(map_response(tidy_allow))
+        .layer(map_request(refuse_head));
     let http = gates(http);
     Router::new().fallback_service(service_fn(move |request: Request| {
         let router = if is_websocket(request.headers()) {
@@ -475,20 +476,25 @@ async fn websocket_routes_only(request: Request, next: Next) -> Response {
     }
 }
 
-/// HEAD is no part of GET, except for the documentation and what is passed on to another service.
 async fn http_routes_only(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if is_websocket_only(path) {
         return nothing_here();
     }
-    if request.method() == Method::HEAD
-        && !is_proxied(path)
-        && !matches!(path, "/openapi.json" | "/redoc")
-        && !path.starts_with("/docs")
-    {
-        return ([(header::ALLOW, "GET")], method_not_allowed()).into_response();
-    }
     next.run(request).await
+}
+
+/// HEAD is no part of GET, except for the documentation and what is passed on to another service. Under a method no route
+/// has, the router refuses it and names every method of the path.
+async fn refuse_head(mut request: Request) -> Request {
+    let path = request.uri().path();
+    let served = is_proxied(path)
+        || matches!(path, "/openapi.json" | "/redoc")
+        || path.starts_with("/docs");
+    if request.method() == Method::HEAD && !served {
+        *request.method_mut() = Method::TRACE;
+    }
+    request
 }
 
 /// Tells the handlers who asks, as the gates found it: a proxy may have named the caller.
@@ -799,11 +805,8 @@ async fn answer(
         return refused("Failed to open a WebSocket connection.");
     }
     let mut request = request.map(Body::new);
-    if request.uri().authority().is_some() {
-        // This is no proxy: a target with an address in it is a path that no route has.
-        if let Ok(path) = format!("/{}", request.uri()).parse() {
-            *request.uri_mut() = path;
-        }
+    if let Some(uri) = plain_uri(request.uri()) {
+        *request.uri_mut() = uri;
     }
     if websocket {
         scope.scheme = "ws".into();
@@ -825,14 +828,54 @@ async fn answer(
             .flatten()
             .and_then(Result::ok)
     };
-    let Some(Ok(response)) = answered else {
+    let Some(Ok(mut response)) = answered else {
         crate::error!("a request handler failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
+    } else if websocket && response.status() == StatusCode::FORBIDDEN {
+        // A refused websocket ends its connection.
+        let headers = [
+            (header::CONTENT_TYPE, "text/plain"),
+            (header::CONNECTION, "close"),
+        ];
+        return (headers, response).into_response();
     }
     response
+}
+
+/// The address the gates and routes see where it is not the one sent: an escaped letter, digit or `-._~:@` of the path
+/// is that character, and a whole URL is a path that nothing serves. An escaped `/`, `?`, `#` or `%` stays escaped.
+fn plain_uri(uri: &Uri) -> Option<Uri> {
+    if uri.authority().is_some() {
+        return format!("/{uri}").parse().ok();
+    }
+    let path = uri.path();
+    if !path.contains('%') {
+        return None;
+    }
+    let mut pieces = path.split('%');
+    let mut plain = pieces.next()?.to_owned();
+    for piece in pieces {
+        let escaped = piece
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped.map(char::from) {
+            Some(c) if c.is_ascii_alphanumeric() || "-._~:@".contains(c) => {
+                plain.push(c);
+                plain.push_str(&piece[2..]);
+            }
+            _ => {
+                plain.push('%');
+                plain.push_str(piece);
+            }
+        }
+    }
+    if let Some(query) = uri.query() {
+        plain = format!("{plain}?{query}");
+    }
+    plain.parse().ok()
 }
 
 #[cfg(test)]
@@ -1033,12 +1076,34 @@ mod tests {
                 "{path}"
             );
         }
+        let (_, headers, _) = ask(&router, request("HEAD", "/portal/dock-pins")).await;
+        assert_eq!(headers["allow"], "GET, PUT");
         let (_, headers, text) = ask(&router, request("GET", "/openapi.json")).await;
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(
             serde_json::from_str::<Value>(&text).unwrap()["info"]["title"],
             "MiOS Agent Pipe"
         );
+    }
+
+    #[test]
+    fn the_gates_and_routes_see_a_plain_path() {
+        for (sent, seen) in [
+            ("/%6cogin?a=%6c", "/login?a=%6c"),
+            ("/v1/%61gents%2F", "/v1/agents%2F"),
+            ("/%2541%3f%%4", "/%2541%3f%%4"),
+            ("/a%2e%2E/%+1/%é", "/a../%+1/%é"),
+            (
+                "http://127.0.0.1:1/health?x=1",
+                "/http://127.0.0.1:1/health?x=1",
+            ),
+        ] {
+            let uri: Uri = sent.parse().unwrap();
+            assert_eq!(plain_uri(&uri).unwrap(), seen, "{sent}");
+        }
+        for kept in ["/login?a=%6c", "*", "/"] {
+            assert_eq!(plain_uri(&kept.parse().unwrap()), None, "{kept}");
+        }
     }
 
     #[tokio::test]
@@ -1174,7 +1239,7 @@ mod tests {
         let (routers, whole) = ported_routers();
         for (name, router) in routers {
             for (method, path) in routes_of(router).await {
-                // axum answers HEAD on every GET route; `http_routes_only` refuses it where Python does.
+                // axum answers HEAD on every GET route; `refuse_head` refuses it where Python does.
                 if method == "HEAD" && !is_proxied(&path) {
                     continue;
                 }
@@ -1575,6 +1640,34 @@ mod tests {
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
         }
+        // One that is refused is told so, and its connection ends.
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let text = format!("GET /v1/models HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
+        let answer = exchange(stream, &text).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(answer.contains("connection: close\r\n"), "{answer}");
+        assert!(
+            answer.contains("content-type: text/plain\r\n"),
+            "{answer}"
+        );
+        running.stop().await;
+    }
+
+    /// The client waits for the end of the connection it wanted to turn into a websocket.
+    #[tokio::test]
+    async fn a_refused_websocket_ends_its_connection() {
+        let router = application(&app(), stub_routes(), |router| router);
+        let running = Running::new(router, |_| {}).await;
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let text = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                    Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        let answer = timeout(KEEP_ALIVE / 2, exchange(stream, text))
+            .await
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert!(
+            answer.contains("connection: close") && answer.contains("content-type: text/plain")
+        );
         running.stop().await;
     }
 

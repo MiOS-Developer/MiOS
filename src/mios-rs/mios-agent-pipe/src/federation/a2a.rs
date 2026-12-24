@@ -47,7 +47,6 @@ use futures_util::{future::BoxFuture, StreamExt};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
-    borrow::Cow,
     collections::HashMap,
     convert::Infallible,
     future::Future,
@@ -485,42 +484,7 @@ async fn json_body(body: Body) -> Option<Value> {
 
 /// `json.loads` of bytes.
 pub(super) fn parse_json(bytes: &[u8]) -> Option<Value> {
-    serde_json::from_slice(&as_utf8(bytes)?).ok()
-}
-
-/// JSON text as UTF-8 without a byte order mark. Python's reader also takes UTF-16 and UTF-32, which
-/// it tells by their mark or by where the first characters have zero bytes.
-fn as_utf8(raw: &[u8]) -> Option<Cow<'_, [u8]>> {
-    let zero = |at: usize| raw.get(at) == Some(&0);
-    let (width, big) = match raw {
-        [0, 0, 0xfe, 0xff, ..] => (4, true),
-        [0xff, 0xfe, 0, 0, ..] => (4, false),
-        [0xfe, 0xff, ..] => (2, true),
-        [0xff, 0xfe, ..] => (2, false),
-        [0xef, 0xbb, 0xbf, text @ ..] => return Some(text.into()),
-        [_, _, _, _, ..] if zero(0) => (if zero(1) { 4 } else { 2 }, true),
-        [_, _, _, _, ..] if zero(1) => (if zero(2) && zero(3) { 4 } else { 2 }, false),
-        _ => return Some(raw.into()),
-    };
-    if raw.len() % width != 0 {
-        return None;
-    }
-    let units = raw.chunks(width).map(|unit| {
-        let add = |sum: u32, byte: &u8| sum << 8 | u32::from(*byte);
-        if big {
-            unit.iter().fold(0, add)
-        } else {
-            unit.iter().rev().fold(0, add)
-        }
-    });
-    let text: String = if width == 4 {
-        units.map(char::from_u32).collect::<Option<_>>()?
-    } else {
-        let read: Result<_, _> = char::decode_utf16(units.map(|unit| unit as u16)).collect();
-        read.ok()?
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    Some(text.as_bytes().to_vec().into())
+    py::loads_bytes(bytes).ok()
 }
 
 /// Work that goes on when the caller hangs up, so that a task does not stay in the working state.
@@ -683,7 +647,11 @@ async fn key_revoke(State(app): State<Arc<App>>, headers: HeaderMap, body: Body)
     if !admitted(&app, &headers) {
         return unauthorized();
     }
-    let Some(body) = json_body(body).await else {
+    let bytes = axum::body::to_bytes(body, usize::MAX).await;
+    let body = bytes
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| py::loads_ids(&py::json_text(&bytes)?));
+    let Ok(body) = body else {
         return error(StatusCode::BAD_REQUEST, "invalid json");
     };
     let ids = revoke_ids_from_body(&body);
@@ -844,10 +812,10 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
 
 /// Whether `Value` holds every number of this JSON text as it stands. A whole number beyond 64 bits
 /// becomes the nearest float and `-0` becomes `-0.0`, so different payloads would get one digest.
-fn numbers_kept(text: &[u8]) -> bool {
+fn numbers_kept(text: &str) -> bool {
     static PIECES: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).ok());
-    let (Some(pieces), Ok(text)) = (&*PIECES, std::str::from_utf8(text)) else {
+    let Some(pieces) = &*PIECES else {
         return false;
     };
     pieces
@@ -861,9 +829,8 @@ fn numbers_kept(text: &[u8]) -> bool {
 
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
-    let text = raw.as_deref().and_then(as_utf8);
-    let read =
-        text.and_then(|text| Some((serde_json::from_slice(&text).ok()?, numbers_kept(&text))));
+    let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
+    let read = text.and_then(|text| Some((serde_json::from_str(&text).ok()?, numbers_kept(&text))));
     let Some((body, exact)): Option<(Value, bool)> = read else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
@@ -1127,8 +1094,7 @@ mod tests {
                 four().flat_map(u32::to_be_bytes).collect(),
                 marked.clone().into_bytes(),
             ] {
-                let read = as_utf8(&sent);
-                assert_eq!(read.as_deref(), Some(text.as_bytes()), "{sent:x?}");
+                assert_eq!(py::json_text(&sent).unwrap(), text, "{sent:x?}");
             }
         }
         for damaged in [
@@ -1136,7 +1102,7 @@ mod tests {
             b"\xff\xfe\x00\xd8",
             b"\0\0\0{\0\x11\0\0",
         ] {
-            assert_eq!(as_utf8(damaged), None, "{damaged:x?}");
+            assert!(py::json_text(damaged).is_err(), "{damaged:x?}");
         }
     }
 
@@ -1400,6 +1366,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_revoked_id_stops_the_key_it_names_however_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (keys, crl) = (dir.path().join("keys.json"), dir.path().join("crl.json"));
+        std::fs::write(
+            &keys,
+            r#"{"text": {"id": "123456789012345678901234567890"}, "bare": {"id": 18446744073709551616}, "k1": {"id": "k1"}}"#,
+        )
+        .unwrap();
+        let app = App::for_test(
+            "",
+            &[
+                ("MIOS_AGENT_PIPE_BACKEND_KEY", "admin"),
+                ("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap()),
+                ("MIOS_CRL_PATH", crl.to_str().unwrap()),
+            ],
+        );
+        for (key, body, id) in [
+            (
+                "text",
+                r#"{"id": 123456789012345678901234567890}"#,
+                "123456789012345678901234567890",
+            ),
+            (
+                "bare",
+                r#"{"kid": "18446744073709551616"}"#,
+                "18446744073709551616",
+            ),
+            ("k1", r#"{"id": "\u001fk1"}"#, "k1"),
+        ] {
+            assert!(check_inbound_principal(&app, key).is_some(), "{key}");
+            let revoke =
+                Call::post("/v1/admin/keys/revoke").header("Authorization", "Bearer admin");
+            let (status, _, text) = call(&app, revoke, body).await;
+            assert_eq!(status, 200);
+            assert!(text.contains(&format!(r#""revoked":["{id}"]"#)), "{text}");
+            assert_eq!(check_inbound_principal(&app, key), None, "{key}");
+        }
+        // The same list written by hand with bare numbers.
+        std::fs::write(&crl, r#"{"revoked": [123456789012345678901234567890]}"#).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&crl)
+            .and_then(|file| file.set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+        assert_eq!(check_inbound_principal(&app, "text"), None);
+        assert!(check_inbound_principal(&app, "bare").is_some());
+    }
+
+    #[tokio::test]
     async fn a_revoked_principal_is_refused_although_its_signature_is_good() {
         let (app, _dir) = with_key(&[("MIOS_AGENT_PIPE_BACKEND_KEY", "admin")]);
         let signed = ctx::scope(async {
@@ -1431,7 +1446,8 @@ mod tests {
                 r#"{"error":"missing key identifier (token|id|fingerprint|kid|principal)"}"#
             )
         );
-        let (_, _, text) = call(&app, revoke("Bearer admin"), r#"{"principal":"ann"}"#).await;
+        let body = r#"{"principal":"ann","note":NaN}"#; // Python's reader takes it
+        let (_, _, text) = call(&app, revoke("Bearer admin"), body).await;
         assert_eq!(
             text,
             r#"{"object":"mios.crl.revoke","revoked":["ann"],"added":1,"crl_size":1}"#

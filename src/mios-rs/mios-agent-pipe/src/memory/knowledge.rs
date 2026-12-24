@@ -770,6 +770,9 @@ pub fn knowledge_evict_loop<'a>(app: &'a Arc<App>) -> BoxFuture<'a, ()> {
 }
 
 #[cfg(test)]
+mod conversation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

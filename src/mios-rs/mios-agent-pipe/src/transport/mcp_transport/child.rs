@@ -1,7 +1,7 @@
 // AI-hint: Runs an MCP server as a child process, behind the sandbox gatekeeper when that is on, and ends its whole process group.
 // AI-related: src/mios-rs/mios-agent-pipe/src/transport/mcp_transport.rs
 use super::*;
-use crate::{access::sandbox, kernel::config};
+use crate::{access::sandbox, dispatch::os_error, kernel::config};
 use std::{path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -127,9 +127,11 @@ impl Session {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        let mut process = command
-            .spawn()
-            .map_err(|why| RpcError::fatal(format!("{why}: '{}'", launch.command)))?;
+        let mut process = command.spawn().map_err(|why| {
+            let missing = cwd.filter(|cwd| !Path::new(cwd).is_dir());
+            let what = py::repr_str(missing.unwrap_or(&launch.command));
+            RpcError::fatal(format!("{}: {what}", os_error(&why)))
+        })?;
         let group = Group(process.id().and_then(|id| i32::try_from(id).ok()));
         let (Some(mut stdin), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(RpcError::fatal("the MCP server has no pipes"));

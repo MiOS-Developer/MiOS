@@ -144,7 +144,7 @@ fn estimate_tokens(text: &str) -> usize {
 /// A non-empty list of numbers, or its JSON text.
 fn as_vector(value: &Value) -> Option<Vec<f64>> {
     match value {
-        Value::String(text) => match serde_json::from_str(text).ok()? {
+        Value::String(text) => match py::loads(text).ok()? {
             Value::String(_) => None,
             parsed => as_vector(&parsed),
         },
@@ -447,8 +447,7 @@ fn manifest_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn read_manifest(root: &Path, file: &Path) -> Result<ManifestNode, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let data = py::loads(&std::fs::read_to_string(file).map_err(|e| e.to_string())?)?;
     let data = data.as_object().ok_or("manifest is not an object")?;
     let dir = file.parent().and_then(|dir| dir.strip_prefix(root).ok());
     let path = match dir.and_then(Path::to_str) {
@@ -860,7 +859,9 @@ mod tests {
     fn a_tree_without_a_root_manifest_gets_a_root() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("one")).unwrap();
-        let text = r#"{"summary": "s", "leaf_docs": [{"id": "x", "summary": "needle"}]}"#;
+        // Python writes and reads NaN.
+        let text =
+            r#"{"summary": "s", "leaf_docs": [{"id": "x", "summary": "needle", "emb": [NaN, 1]}]}"#;
         std::fs::write(dir.path().join("one/manifest.json"), text).unwrap();
         let rag = load_manifest_tree(dir.path());
         assert_eq!(rag.nodes[0].children, ["one"]);

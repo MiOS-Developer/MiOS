@@ -1,7 +1,7 @@
 // AI-hint: Skills of the datastore: reads them, shows them as function tools, runs their steps with a record of each run, and writes finished answers down as episodic skill files.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/skills.py, src/mios-rs/mios-agent-pipe/src/routing/toolsurface.rs, src/mios-rs/mios-agent-pipe/src/federation/http_caps.rs
 use crate::{
-    app::{App, Part},
+    app::App,
     ctx, db,
     dbwrite::{db_write, pg_mirror, Create},
     federation::a2a_msg::a2a_now,
@@ -504,10 +504,22 @@ pub fn skill_to_openai_tool(row: &Value) -> Value {
                 if let Some(text) = about.into_iter().find(|text| py::truthy(text)) {
                     spec["description"] = text.clone();
                 }
-                for key in ["enum", "items"] {
-                    if let Some(value) = given.get(key) {
-                        spec[key] = value.clone();
+                // Python takes `list()` of the choices; what has none is left out, or it would spoil the whole schema.
+                let choices = match given.get("enum") {
+                    Some(Value::Array(choices)) => Some(choices.clone()),
+                    Some(Value::String(text)) => {
+                        Some(text.chars().map(|c| c.to_string().into()).collect())
                     }
+                    Some(Value::Object(choices)) => {
+                        Some(choices.keys().map(|key| key.as_str().into()).collect())
+                    }
+                    _ => None,
+                };
+                if let Some(choices) = choices {
+                    spec["enum"] = Value::Array(choices);
+                }
+                if let Some(items) = given.get("items") {
+                    spec["items"] = items.clone();
                 }
                 properties.insert(param.clone(), spec);
                 required.push(param.clone());
@@ -660,6 +672,17 @@ mod tests {
             listed["function"]["parameters"]["required"],
             json!(["u", "1", "u"])
         );
+        for (given, choices) in [
+            (json!("ab"), json!(["a", "b"])),
+            (json!({"x": 1, "y": 2}), json!(["x", "y"])),
+            (json!(null), Value::Null),
+            (json!(5), Value::Null),
+        ] {
+            let tool = skill_to_openai_tool(&json!({"body": {"params": {"p": {"enum": given}}}}));
+            let spec = &tool["function"]["parameters"]["properties"]["p"];
+            assert_eq!(spec["enum"], choices);
+            assert_eq!(spec.get("enum").is_some(), choices.is_array());
+        }
         for body in [json!("not a dict"), json!({"params": "oops"})] {
             let tool = skill_to_openai_tool(&json!({"name": "bad", "body": body}));
             assert_eq!(tool["function"]["parameters"]["required"], json!([]));
@@ -742,7 +765,8 @@ mod tests {
         assert!(text.contains("session: s:1\n") && text.contains("# Outcome\nresult\n"));
         // A directory that cannot be used is only logged.
         let file = files[0].path();
-        for bad in ["", file.to_str().unwrap()] {
+        // An empty variable would count as unset, which is the machine's own directory; a quoted one is an empty name.
+        for bad in ["\"\"", file.to_str().unwrap()] {
             let bad = app(&[("MIOS_SKILLS_EPISODIC_DIR", bad)]);
             write_skill_md_fire(&bad, "stray", "a", &[], None);
         }

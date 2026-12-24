@@ -3,7 +3,7 @@
 // inbound/external/notifications/systems): top to bottom
 //   search      filters the apps and the windows
 //   targets     where windows can go: this compositor's outputs (local and the RDP remote display), nested sessions,
-//               the host session, VMs -- each chip says how a move really happens ("moves live", "relaunches",
+//               the host session, VMs, the other MiOS machines on the tailnet -- each chip says how a move really happens ("moves live", "relaunches",
 //               "streams only"), from `mios-gen dock targets` (tools/native/mios-gen/src/dock.rs); never a fake move
 //   windows     previews of every window, minimized ones included (DockPreview.qml: flat, edge to edge, capture-safe);
 //               select one, then pick a target (or drag the preview onto a chip) to move it
@@ -49,6 +49,11 @@ FocusScope {
     property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
     readonly property bool portalPane: pane === "services" || pane === "swarm"
     property bool dragging: false            // a preview is being dragged onto a target chip
+    // Height left for the window previews once search, targets, status, the tabs and one row of apps have theirs. On a
+    // short output with the keyboard open the preview strip shrinks first (and hides below half its height), so the tabs
+    // never end up under the keyboard.
+    readonly property real previewRoom: col.height - searchRow.height - paneRow.height - theme.appTile - 3 * gap
+        - (targetRow.visible ? targetRow.height + gap : 0) - (statusLine.visible ? statusLine.height + gap : 0)
 
     // ---- windows: every Hyprland window of this session, minimized (special workspaces) included ---------------------
     readonly property var windows: {
@@ -97,7 +102,7 @@ FocusScope {
     Timer { interval: DockConfig.targetsPollMs; running: ex.open && DockConfig.targetsEnabled; repeat: true; onTriggered: targetsProc.refresh() }
     function methodLabel(t) {
         const m = t && t.move ? t.move.method : "none"
-        return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "waypipe-relaunch" ? "relaunches remotely"
+        return m === "monitor-move" ? "moves live" : m === "relaunch" ? "relaunches" : m === "mesh-relaunch" ? "opens there" : m === "waypipe-relaunch" ? "relaunches remotely"
              : (t && t.stream) ? "streams only" : "unavailable"
     }
     Process {
@@ -113,6 +118,13 @@ FocusScope {
     }
     function moveTo(t) {
         if (!t || moveProc.running) return
+        const machine = String(t.id).startsWith("mesh:") ? String(t.id).slice(5) : ""
+        if (!ex.selectedWindow && machine) {
+            ex.status = "Opening the desktops of " + t.label
+            QS.Quickshell.execDetached(["mios-portal", "--desktops", machine])
+            ex.closeRequested()
+            return
+        }
         if (!ex.selectedWindow) { ex.status = "Select a window first"; return }
         if (!t.move || t.move.method === "none" || t.available === false) { ex.status = t.label + ": " + ((t.move && t.move.note) || "cannot receive windows"); return }
         moveProc.label = t.label
@@ -134,6 +146,7 @@ FocusScope {
 
         // search + keyboard toggle
         Item {
+            id: searchRow
             width: parent.width
             height: ex.theme.appIcon
             TextInput {
@@ -235,9 +248,9 @@ FocusScope {
         // windows: previews, minimized ones included; edge to edge, no frames
         ListView {
             id: windowRow
-            visible: ex.windows.length > 0
+            visible: ex.windows.length > 0 && ex.previewRoom >= DockConfig.previewHeight / 2
             width: parent.width
-            height: visible ? DockConfig.previewHeight : 0
+            height: visible ? Math.min(DockConfig.previewHeight, ex.previewRoom) : 0
             orientation: ListView.Horizontal
             spacing: ex.gap
             clip: !ex.dragging
@@ -301,6 +314,7 @@ FocusScope {
         }
 
         Text {
+            id: statusLine
             visible: ex.status !== ""
             width: parent.width
             text: ex.status

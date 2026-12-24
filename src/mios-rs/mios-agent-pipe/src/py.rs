@@ -2,7 +2,7 @@
 // AI-related: src/mios-rs/mios-runtime/src/support.rs
 use mios_runtime::support::Json;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{borrow::Cow, num::IntErrorKind, sync::LazyLock};
 
 /// `bool(value)`
 pub fn truthy(value: &Value) -> bool {
@@ -31,11 +31,6 @@ pub fn str_or_empty(value: &Value) -> String {
     } else {
         String::new()
     }
-}
-
-/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
 /// `repr(value)`
@@ -86,6 +81,13 @@ fn digits(text: &str) -> Option<String> {
         .then(|| text.replace('_', ""))
 }
 
+/// `c.isalpha()`
+pub fn is_alpha(c: char) -> bool {
+    static LETTER: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^\p{L}$").expect("a fixed pattern"));
+    c.is_ascii_alphabetic() || (!c.is_ascii() && LETTER.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
 /// `repr(text)`
 pub fn repr_str(text: &str) -> String {
     let mark = if text.contains('\'') && !text.contains('"') {
@@ -116,7 +118,7 @@ pub fn repr_str(text: &str) -> String {
     out
 }
 
-/// `int(value)`, or None where Python raises.
+/// `int(value)`, or None where Python raises; beyond 64 bits it is the nearest number there.
 pub fn int(value: &Value) -> Option<i64> {
     match value {
         Value::Bool(b) => Some(i64::from(*b)),
@@ -125,7 +127,12 @@ pub fn int(value: &Value) -> Option<i64> {
                 .filter(|f| f.is_finite())
                 .map(|f| f.trunc() as i64)
         }),
-        Value::String(s) => digits(s)?.parse().ok(),
+        Value::String(s) => match digits(s)?.parse::<i64>() {
+            Ok(number) => Some(number),
+            Err(e) if *e.kind() == IntErrorKind::PosOverflow => Some(i64::MAX),
+            Err(e) if *e.kind() == IntErrorKind::NegOverflow => Some(i64::MIN),
+            Err(_) => None,
+        },
         _ => None,
     }
 }
@@ -153,6 +160,11 @@ pub fn tail(text: &str, n: usize) -> &str {
     text.char_indices()
         .nth(len.saturating_sub(n))
         .map_or(if len == 0 { "" } else { text }, |(at, _)| &text[at..])
+}
+
+/// `text.strip()`; Rust's `trim` keeps U+001C to U+001F.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 
 /// `len(text)`
@@ -214,6 +226,96 @@ pub fn json(value: &Value) -> Json {
     ordered(value)
 }
 
+/// The text of `json.loads(bytes)`, decoded the way the first bytes tell: UTF-8, UTF-16 or UTF-32.
+pub fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+    let wide = |rest: &[u8], code: fn([u8; 4]) -> u32| -> Option<String> {
+        let words = rest.chunks(4).map(|four| four.try_into().ok());
+        words.map(|four| char::from_u32(code(four?))).collect()
+    };
+    let halves = |rest: &[u8], code: fn([u8; 2]) -> u16| -> Option<String> {
+        let words = rest.chunks(2).map(|two| Some(code(two.try_into().ok()?)));
+        String::from_utf16(&words.collect::<Option<Vec<_>>>()?).ok()
+    };
+    let (name, text) = match bytes {
+        [0xff, 0xfe, 0, 0, rest @ ..] => ("utf-32-le", wide(rest, u32::from_le_bytes)),
+        [0, 0, 0xfe, 0xff, rest @ ..] => ("utf-32-be", wide(rest, u32::from_be_bytes)),
+        [0xff, 0xfe, rest @ ..] => ("utf-16-le", halves(rest, u16::from_le_bytes)),
+        [0xfe, 0xff, rest @ ..] => ("utf-16-be", halves(rest, u16::from_be_bytes)),
+        [0, 0, _, _, ..] => ("utf-32-be", wide(bytes, u32::from_be_bytes)),
+        [_, 0, 0, 0, ..] => ("utf-32-le", wide(bytes, u32::from_le_bytes)),
+        [0, _] | [0, _, _, _, ..] => ("utf-16-be", halves(bytes, u16::from_be_bytes)),
+        [_, 0] | [_, 0, _, _, ..] => ("utf-16-le", halves(bytes, u16::from_le_bytes)),
+        _ => {
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            return std::str::from_utf8(bytes).map(Cow::from).map_err(|e| {
+                let at = e.valid_up_to();
+                let last = e.error_len().map_or(bytes.len(), |n| at + n) - 1;
+                let first = bytes[at];
+                let place = if last == at {
+                    format!("byte {first:#04x} in position {at}")
+                } else {
+                    format!("bytes in position {at}-{last}")
+                };
+                let why = match (e.error_len(), first) {
+                    (None, _) => "unexpected end of data",
+                    (_, 0xc2..=0xf4) => "invalid continuation byte",
+                    _ => "invalid start byte",
+                };
+                format!("'utf-8' codec can't decode {place}: {why}")
+            });
+        }
+    };
+    text.map(Cow::from)
+        .ok_or_else(|| format!("'{name}' codec can't decode the text"))
+}
+
+/// `json.loads(text)`, with Python's error text. What a `Value` cannot hold changes: NaN and infinities become null, a
+/// lone surrogate U+FFFD.
+pub fn loads(text: &str) -> Result<Value, String> {
+    let value = match Json::parse_exact(text) {
+        Ok(value) => value,
+        Err(_) => match serde_json::from_str(text) {
+            // `Json` has no whole number above i64::MAX.
+            Ok(value) => return Ok(value),
+            Err(_) => Json::parse(text).map_err(|e| e.to_string())?,
+        },
+    };
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+/// `json.loads(bytes)`, as `loads`.
+pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
+    loads(&json_text(bytes)?)
+}
+
+/// `loads` for a document whose numbers may be ids: a whole number beyond i64 becomes the text of its digits, where
+/// `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
+pub fn loads_ids(text: &str) -> Result<Value, String> {
+    static TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#""(?:[^"\\]|\\.)*"|[-+.0-9eE]+"#).expect("a fixed pattern")
+    });
+    // First as written: a number in a place where only text may stand has to stay an error.
+    let plain = loads(text)?;
+    let (mut quoted, mut done) = (String::new(), 0);
+    for token in TOKEN.find_iter(text) {
+        let digits = token.as_str().strip_prefix('-').unwrap_or(token.as_str());
+        let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        if !whole || token.as_str().parse::<i64>().is_ok() {
+            continue;
+        }
+        if digits.len() > 4300 {
+            return Err("Exceeds the limit (4300 digits) for integer string conversion".into());
+        }
+        quoted.push_str(&text[done..token.start()]);
+        quoted.push_str(&format!("\"{}\"", token.as_str()));
+        done = token.end();
+    }
+    if done == 0 {
+        return Ok(plain);
+    }
+    loads(&(quoted + &text[done..]))
+}
+
 /// A TOML value as JSON; dates become their text.
 pub fn from_toml(value: &toml::Value) -> Value {
     match value {
@@ -269,8 +371,72 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn strip_takes_what_python_calls_space() {
-        assert_eq!(strip("\u{1c}\u{a0} a\u{0} b\t\u{85}\u{1f}"), "a\u{0} b");
+    fn a_body_is_read_as_python_reads_it() {
+        for (body, value) in [
+            (&b"\xef\xbb\xbf{\"a\": -0}"[..], json!({"a": 0})),
+            (b"12345678901234567890", json!(12345678901234567890u64)),
+            (b"\xff\xfe[\x001\0]\0", json!([1])),
+            (b"\0[\x001\0]", json!([1])),
+            (b"[\0\0\0]\0\0\0", json!([])),
+            (
+                b"[NaN, 1e999, \"\\ud800\"]",
+                json!([null, null, "\u{fffd}"]),
+            ),
+        ] {
+            assert_eq!(loads_bytes(body), Ok(value));
+        }
+        for (body, why) in [
+            (&b""[..], "Expecting value: line 1 column 1 (char 0)"),
+            (
+                b"{\"a\": 1,}",
+                "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
+            ),
+            (
+                b"\"\xff",
+                "'utf-8' codec can't decode byte 0xff in position 1: invalid start byte",
+            ),
+            (
+                b"\"\xc3x",
+                "'utf-8' codec can't decode byte 0xc3 in position 1: invalid continuation byte",
+            ),
+            (
+                b"\"\xe2\x82",
+                "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data",
+            ),
+        ] {
+            assert_eq!(loads_bytes(body), Err(why.into()));
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_an_id_keeps_its_digits() {
+        let long = "9".repeat(4300);
+        for (text, value) in [
+            (
+                r#"{"id": 123456789012345678901234567890, "x": "\\\" 18446744073709551616", "y": 1e30}"#,
+                json!({"id": "123456789012345678901234567890", "x": "\\\" 18446744073709551616", "y": 1e30}),
+            ),
+            (
+                "[-9223372036854775809,-9223372036854775808, 9223372036854775807]",
+                json!(["-9223372036854775809", i64::MIN, i64::MAX]),
+            ),
+            // `loads` rounds this one because of its neighbour.
+            (
+                "[12345678901234567890, NaN, -Infinity, true]",
+                json!(["12345678901234567890", null, null, true]),
+            ),
+            (&long, json!(long)),
+        ] {
+            assert_eq!(loads_ids(text), Ok(value));
+        }
+        for text in [
+            "{123456789012345678901234567890: 1}",
+            "0123456789012345678901234567890",
+            &"9".repeat(4301),
+        ] {
+            assert!(loads_ids(text).is_err(), "{text}");
+        }
+        assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
         assert_eq!(strip("\u{200b}a\u{7f}"), "\u{200b}a\u{7f}");
     }
 

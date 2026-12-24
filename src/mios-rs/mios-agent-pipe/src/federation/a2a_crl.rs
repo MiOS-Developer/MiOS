@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_crl.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py, src/mios-rs/mios-agent-pipe/src/identity/crl.rs
 use crate::{
     app::{App, Part},
+    dispatch::os_error,
     identity::{
         crl::{listed, Crl},
         principal::text_digest,
@@ -55,7 +56,7 @@ impl CrlStore {
 }
 
 fn read_document(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    py::loads_ids(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// The current list, read again when the file changed; without a readable file, the last one or an empty one.
@@ -73,7 +74,10 @@ fn crl_fingerprint(token: &str) -> String {
 
 /// Adds ids to the file and reloads it; returns how many were new, or why the file could not be written.
 pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
-    let wanted = ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty());
+    let wanted = ids
+        .iter()
+        .map(|id| py::strip(id))
+        .filter(|id| !id.is_empty());
     if wanted.clone().next().is_none() {
         return Ok(0);
     }
@@ -96,7 +100,11 @@ pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
     }
     let mut temporary = store.path.clone().into_os_string();
     temporary.push(".tmp");
-    std::fs::write(&temporary, py::dumps(&json!({"revoked": merged})))?;
+    std::fs::write(&temporary, py::dumps(&json!({"revoked": merged}))).map_err(|why| {
+        // Python's error text names the file.
+        let place = py::repr_str(&temporary.to_string_lossy());
+        io::Error::new(why.kind(), format!("{}: {place}", os_error(&why)))
+    })?;
     std::fs::rename(&temporary, &store.path)?;
     // The file time can be too coarse to show this change.
     cache.0 = None;
@@ -117,7 +125,7 @@ pub fn caller_key_revoked(app: &Arc<App>, token: &str, entry: Option<&Value>) ->
     if crl.is_empty() {
         return false;
     }
-    let token = token.trim();
+    let token = py::strip(token);
     (!token.is_empty() && crl.is_revoked(&crl_fingerprint(token)))
         || entry.is_some_and(|entry| {
             ["id", "kid", "fingerprint", "principal"]
@@ -129,7 +137,7 @@ pub fn caller_key_revoked(app: &Arc<App>, token: &str, entry: Option<&Value>) ->
 /// The ids a revoke request names; a raw token becomes its fingerprint.
 pub fn revoke_ids_from_body(body: &Value) -> Vec<String> {
     let named = |key: &str| {
-        let text = py::str_or_empty(&body[key]).trim().to_owned();
+        let text = py::strip(&py::str_or_empty(&body[key])).to_owned();
         (!text.is_empty()).then_some(text)
     };
     let mut ids: Vec<_> = named("token")
@@ -219,12 +227,21 @@ mod tests {
         assert!(load_crl(&app).is_revoked("a"));
         assert_eq!(crl_persist_revoke(&app, &ids(&["b"])).unwrap(), 1);
         assert!(load_crl(&app).is_revoked("b") && !load_crl(&app).is_revoked("a"));
+        std::fs::write(&path, r#"{"revoked": ["c"], "made": NaN}"#).unwrap();
+        assert!(load_crl(&app_at(&path)).is_revoked("c"));
     }
 
     #[test]
     fn an_unwritable_store_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "").unwrap();
+        std::fs::create_dir(dir.path().join("crl.json.tmp")).unwrap();
+        let why = crl_persist_revoke(&app_at(&dir.path().join("crl.json")), &ids(&["a"]));
+        let place = dir.path().join("crl.json.tmp");
+        assert_eq!(
+            why.unwrap_err().to_string(),
+            format!("[Errno 21] Is a directory: '{}'", place.display())
+        );
         let app = app_at(&dir.path().join("file/crl.json"));
         assert!(crl_persist_revoke(&app, &ids(&["a"])).is_err());
         assert!(load_crl(&app).is_empty());

@@ -1,7 +1,7 @@
 // AI-hint: The four ways a planned turn is answered: conversation, one verb, several tasks, or an agent run.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py, src/mios-rs/mios-agent-pipe/src/routing/router.rs, src/mios-rs/mios-agent-pipe/src/server/enrich.rs
 use super::{
-    completion, error_response, event_stream,
+    completion, event_stream,
     location::{ask_for_location, missing_location, prompt_response, Missing},
     plain, plan, role_chunk, stop_chunk, Turn,
 };
@@ -404,7 +404,7 @@ fn kernel_multi_task_handler<'a>(
 
 /// The agent a client named, None when it named MiOS itself, or the refusal.
 async fn named_agent(app: &Arc<App>, name: &Value) -> Result<Option<String>, Response> {
-    let wrong = |message| error_response(400, message, "invalid_request_error", "invalid_agent");
+    let wrong = |message| refusal(400, "invalid_request_error", "invalid_agent", message);
     let Some(name) = name.as_str() else {
         return Err(wrong("force_delegate must name a registered agent"));
     };
@@ -424,8 +424,13 @@ async fn named_agent(app: &Arc<App>, name: &Value) -> Result<Option<String>, Res
     Ok(Some(name.to_owned()))
 }
 
+fn refusal(status: u16, kind: &str, code: &str, message: &str) -> Response {
+    let error = json!({"error": {"type": kind, "code": code, "message": message}});
+    plain::json_reply(status, error)
+}
+
 fn unavailable(message: &str) -> Response {
-    error_response(503, message, "server_error", "agent_unavailable")
+    refusal(503, "server_error", "agent_unavailable", message)
 }
 
 /// Every live agent the council takes, or the refusal when there is none.
@@ -549,7 +554,7 @@ fn kernel_agent_handler<'a>(
             target_agents: targets,
             explicit_route: Some(explicit),
             max_tokens: turn.field("max_tokens"),
-            requested_model: turn.body["model"].as_str().map(str::to_owned),
+            requested_model: Some(py::str_or_empty(&turn.body["model"])),
             chat_template_kwargs: turn.field("chat_template_kwargs"),
             ..turn.native()
         };
@@ -597,5 +602,14 @@ mod tests {
             "PRIOR LAUNCH CONTEXT: verb='open', target=\"it's\", status=None, exit_code=0, \
              window_match=True. Go."
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_reads_as_the_python_wrote_it() {
+        let body = unavailable("Gone").into_body();
+        let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();
+        let expected =
+            r#"{"error":{"type":"server_error","code":"agent_unavailable","message":"Gone"}}"#;
+        assert_eq!(String::from_utf8_lossy(&body).replace(' ', ""), expected);
     }
 }

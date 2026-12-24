@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_gateway.py, src/mios-rs/mios-agent-pipe/src/transport/mcp_transport.rs, src/mios-rs/mios-agent-pipe/src/transport/mcp_schema.rs
 use crate::{
     app::{App, Part},
+    argval::strip,
     kernel::config,
     mcp_manifest::validate_tool_manifest,
     py,
@@ -134,7 +135,7 @@ fn server_from_toml(cfg: &Value, key: &str) -> Option<(String, Value)> {
         "id",
         setting(cfg, "server_label", json!(key)),
     ));
-    let id = id.trim().to_owned();
+    let id = strip(&id).to_owned();
     let url = server_url(cfg);
     let kind = if py::truthy(&url) { "http" } else { "stdio" };
     let text = |name, default: &str| py::str(&setting(cfg, name, json!(default)));
@@ -151,7 +152,7 @@ fn server_from_toml(cfg: &Value, key: &str) -> Option<(String, Value)> {
     };
     let mut server = json!({
         "id": id,
-        "transport": text("transport", kind).trim().to_lowercase(),
+        "transport": strip(&text("transport", kind)).to_lowercase(),
         "enabled": enabled(cfg),
         "tier": text("tier", "common"),
         "namespace": text("namespace", ""),
@@ -203,8 +204,8 @@ fn load_registry(app: &App, paths: &[PathBuf]) -> Vec<Value> {
             .unwrap_or_default();
         for server in registry["servers"].as_array().into_iter().flatten() {
             let id = py::str_or_empty(&setting(server, "id", server["server_label"].clone()));
-            if server.is_object() && !id.trim().is_empty() {
-                by_id.insert(id.trim().to_owned(), server.clone());
+            if server.is_object() && !strip(&id).is_empty() {
+                by_id.insert(strip(&id).to_owned(), server.clone());
             }
         }
     }
@@ -281,7 +282,8 @@ fn stash_projections(items: &mut [(String, Value)], sid: &str) {
             &json!({"name": key, "description": info["description"], "inputSchema": info["inputSchema"]}),
             sid,
         );
-        let text = py::json(&tool).compact(false, true);
+        // Not py::json: its integers stop at i64::MAX, and a schema may name the largest unsigned one.
+        let text = tool.to_string();
         if text.len() <= MAX_REUSED_PROJECTION_BYTES {
             info["_mios_openai_projection"] = json!([key, text]);
             count += 1;
@@ -291,7 +293,7 @@ fn stash_projections(items: &mut [(String, Value)], sid: &str) {
 
 /// The registry entry of one listed tool.
 fn tool_entry(cfg: &Value, sid: &str, transport: &str, tool: &Value) -> (String, Value) {
-    let name = py::str_or_empty(&tool["name"]).trim().to_owned();
+    let name = strip(&py::str_or_empty(&tool["name"])).to_owned();
     let mut info = json!({
         "server_id": sid,
         "tool": name,
@@ -392,7 +394,7 @@ fn connection(app: &Arc<App>, cfg: &Value, sid: &str, transport: &str) -> Option
     }
     let client = Arc::new(if transport == "stdio" {
         McpClient::stdio(
-            py::str_or_empty(&cfg["command"]).trim(),
+            strip(&py::str_or_empty(&cfg["command"])),
             &setting(cfg, "args", json!([])),
             &setting(cfg, "env", json!({})),
             cfg["cwd"].as_str(),
@@ -417,7 +419,7 @@ fn connection(app: &Arc<App>, cfg: &Value, sid: &str, transport: &str) -> Option
 
 /// Connects to one server and registers its tools; what went wrong is kept in its status.
 async fn probe_server(app: &Arc<App>, cfg: &Value) {
-    let sid = py::str_or_empty(&cfg["id"]).trim().to_owned();
+    let sid = strip(&py::str_or_empty(&cfg["id"])).to_owned();
     if sid.is_empty() {
         return;
     }
@@ -457,7 +459,7 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
         update(&status, [("status", json!(state)), ("error", error)]);
     };
     match transport.as_str() {
-        "stdio" if py::str_or_empty(&cfg["command"]).trim().is_empty() => {
+        "stdio" if strip(&py::str_or_empty(&cfg["command"])).is_empty() => {
             return failed(
                 "config-error",
                 json!("missing 'command' for stdio transport"),
@@ -537,7 +539,7 @@ async fn probe_server(app: &Arc<App>, cfg: &Value) {
 pub fn mcp_client_startup(app: &Arc<App>) -> BoxFuture<'_, ()> {
     Box::pin(async move {
         let switch = app.env().get("MIOS_MCP_CLIENT_DISABLED");
-        let switch = switch.map(|text| text.trim().to_lowercase());
+        let switch = switch.map(|text| strip(&text).to_lowercase());
         if matches!(switch.as_deref(), Some("1" | "true" | "yes")) {
             crate::info!("mcp client: disabled by env (MIOS_MCP_CLIENT_DISABLED)");
             return;
@@ -663,14 +665,16 @@ async fn tools_route(State(app): State<Arc<App>>) -> Json<Value> {
 /// Body `{"tool": "mcp.<server>.<tool>", "args": {...}}`; `name` and `arguments` are read as well.
 async fn dispatch_route(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let refused = |error: &str| (StatusCode::BAD_REQUEST, Json(json!({"error": error})));
-    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+    // Some clients begin a JSON text with a byte order mark.
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body);
+    let Ok(body) = serde_json::from_slice::<Value>(body) else {
         return refused("invalid json").into_response();
     };
     if !body.is_object() {
         return refused("request must be an object").into_response();
     }
     let tool = py::str_or_empty(&setting(&body, "tool", body["name"].clone()));
-    let tool = tool.trim();
+    let tool = strip(&tool);
     if tool.is_empty() {
         return refused("missing 'tool'").into_response();
     }
@@ -702,6 +706,7 @@ pub fn put_test_tool(app: &Arc<App>, key: &str, info: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::mcp_schema::mcp_tool_to_openai_tool;
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
@@ -825,13 +830,19 @@ mod tests {
             (key, info(&"x".repeat(17000))),
         ];
         stash_projections(&mut items, "scope");
-        // Captured from _stash_projections.
-        let text = r#"{"type":"function","function":{"name":"mcp.scope.x","description":"old \u00e9","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},"x-mios-mcp-server":"scope"}"#;
+        let text = r#"{"type":"function","function":{"name":"mcp.scope.x","description":"old é","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},"x-mios-mcp-server":"scope"}"#;
         assert_eq!(
             items[0].1["_mios_openai_projection"],
             json!(["mcp.scope.x", text])
         );
         assert!(items[1].1.get("_mios_openai_projection").is_none());
+
+        let size = json!({"type": "integer", "minimum": i64::MIN, "maximum": u64::MAX});
+        let schema = json!({"type": "object", "properties": {"n": size}, "required": ["n"]});
+        let mut items = [("k".to_owned(), json!({"inputSchema": schema}))];
+        stash_projections(&mut items, "scope");
+        let tool = mcp_tool_to_openai_tool("k", &items[0].1);
+        assert_eq!(tool["function"]["parameters"]["properties"]["n"], size);
     }
 
     #[test]
@@ -920,6 +931,7 @@ mod tests {
             ("{", 400, "invalid json"),
             ("[]", 400, "request must be an object"),
             (r#"{"tool": " "}"#, 400, "missing 'tool'"),
+            ("\u{feff}{\"tool\": \"\\u001c \"}", 400, "missing 'tool'"),
             (r#"{"tool": "mcp.x.y"}"#, 200, "unknown MCP tool: mcp.x.y"),
             (
                 r#"{"name": " mcp.s.t "}"#,
