@@ -1,5 +1,5 @@
 // AI-hint: Collects recent chats, launch failures, daemon state and commits into one markdown digest under /var/lib/mios/compacted, summarised by the local model.
-// AI-related: usr/libexec/mios/mios-compact, usr/libexec/mios/mios-knowledge-add, tests/test-mios-compact-owui.py
+// AI-related: usr/libexec/mios/mios-compact, usr/libexec/mios/mios-knowledge-add
 use crate::support::{http, quiet_pipe, run, Json, Outcome};
 use std::{
     collections::{HashMap, HashSet},
@@ -86,10 +86,22 @@ fn since_to_epoch(since: &str) -> i64 {
     .unwrap_or_else(|| chrono::Utc::now().timestamp() - 86400)
 }
 
-/// Rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
-fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
+/// What the sqlite3 command does in `select`, for a host that has only Python's module.
+const SQLITE_MODULE: &str = "import pathlib, sqlite3, sys
+try:
+    db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
+    db.text_factory = bytes
+    for (row,) in db.execute(sys.argv[2]):
+        sys.stdout.buffer.write(row + b'\\n')
+except sqlite3.Error as error:
+    sys.exit(str(error))
+";
+
+/// Read-only rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
+pub fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
     let sql = format!("SELECT json_array({columns}) {tail}");
-    let done = run(
+    let limit = Some(Duration::from_secs(30));
+    let done = match run(
         &[
             "sqlite3",
             "-batch",
@@ -105,9 +117,16 @@ fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
             &sql,
         ],
         None,
-        Some(Duration::from_secs(30)),
-    )
-    .map_err(|e| format!("sqlite3: {e}"))?;
+        limit,
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
+            &["python3", "-I", "-c", SQLITE_MODULE, db, &sql],
+            None,
+            limit,
+        ),
+        done => done,
+    }
+    .map_err(|e| format!("neither sqlite3 nor python3 ran: {e}"))?;
     if done.timed_out {
         return Err("sqlite3 timed out".into());
     }
@@ -736,5 +755,89 @@ mod tests {
             assert_eq!(summarize(&base, "m", "raw"), expected, "{code} {body}");
         }
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn from_test_mios_compact_owui_py() {
+        const NORMALIZED: &str = "CREATE TABLE chat (id TEXT, title TEXT, chat JSON, updated_at INTEGER, current_message_id TEXT);
+            CREATE TABLE chat_message (id TEXT PRIMARY KEY, chat_id TEXT, role TEXT, parent_id TEXT, content JSON);";
+        let root = tempfile::tempdir().unwrap();
+        let since = since_to_epoch("1970-01-02 UTC");
+        assert_eq!(since, 86400);
+        for (name, schema, rows, has, lacks) in [
+            (
+                "active branch #1.db",
+                NORMALIZED,
+                r#"INSERT INTO chat VALUES
+                    ('c-one', 'Normalized title', '{}', 300000, 'a-current'),
+                    ('c-two', 'No current candidate', '{}', 200000, 'unknown'),
+                    ('c-hidden', 'Outside count', '{}', 100000, 'a');
+                INSERT INTO chat_message VALUES
+                    ('c-one-u', 'c-one', 'user', NULL, '"active question"'),
+                    ('c-one-a-current', 'c-one', 'assistant', 'u', '"active answer"'),
+                    ('c-one-a-alternate', 'c-one', 'assistant', 'u', '"do not include sibling"'),
+                    ('c-two-unknown', 'c-other', 'user', NULL, '"do not cross into another chat"'),
+                    ('c-two-other', 'c-two', 'user', NULL, '"do not guess a branch"'),
+                    ('c-hidden-a', 'c-hidden', 'assistant', NULL, '"outside count"');"#,
+                &[
+                    "### Normalized title\n",
+                    "- **user**: active question\n",
+                    "- **agent**: active answer\n",
+                    "### No current candidate\n",
+                ][..],
+                &["do not ", "outside count", "Outside count"][..],
+            ),
+            (
+                "legacy.db",
+                "CREATE TABLE chat (id TEXT, chat JSON, updated_at INTEGER);",
+                r#"INSERT INTO chat VALUES ('legacy', '{"title": "Legacy title", "messages": [
+                    {"role": "user", "content": "legacy question"},
+                    {"role": "assistant", "content": "legacy answer"}]}', 300000);
+                INSERT INTO chat VALUES ('old', '{"title": "Before the window"}', 86400);"#,
+                &[
+                    "### Legacy title\n",
+                    "- **user**: legacy question\n",
+                    "- **agent**: legacy answer\n",
+                ],
+                &["Before the window"],
+            ),
+            (
+                "mixed.db",
+                NORMALIZED,
+                r#"INSERT INTO chat VALUES ('mixed', 'Imported title', '{"messages": [
+                    {"role": "user", "content": "turn 0"}, {"role": "user", "content": "turn 1"},
+                    {"role": "user", "content": "turn 2"}, {"role": "user", "content": "turn 3"},
+                    {"role": "user", "content": "turn 4"}]}', 300000, NULL);"#,
+                &[
+                    "### Imported title\n",
+                    "- **user**: turn 2\n- **user**: turn 3\n- **user**: turn 4\n",
+                ],
+                &["turn 0", "turn 1"],
+            ),
+            (
+                "cycle.db",
+                NORMALIZED,
+                r#"INSERT INTO chat VALUES ('c', 'Cycle', '{}', 300000, 'a');
+                INSERT INTO chat_message VALUES
+                    ('c-a', 'c', 'assistant', 'b', '"cycle answer"'),
+                    ('c-b', 'c', 'user', 'a', '"cycle question"');"#,
+                &["### Cycle\n"],
+                &["cycle answer", "cycle question"],
+            ),
+        ] {
+            let db = root.path().join(name);
+            let load =
+                "import sqlite3, sys\nsqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())";
+            let argv = ["python3", "-I", "-c", load, db.to_str().unwrap()];
+            let made = run(&argv, Some(format!("{schema}{rows}").as_bytes()), None).unwrap();
+            assert_eq!(made.code, 0, "{}", String::from_utf8_lossy(&made.stderr));
+            let digest = recent_chats(&db, since, 2);
+            for part in has {
+                assert!(digest.contains(part), "{name} lacks {part}: {digest}");
+            }
+            for part in lacks {
+                assert!(!digest.contains(part), "{name} has {part}: {digest}");
+            }
+        }
     }
 }

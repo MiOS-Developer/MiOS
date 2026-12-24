@@ -162,6 +162,46 @@ class Fixture:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
+class TestPortalRepoPreflight(unittest.TestCase):
+    def run_preflight(self, code):
+        with tempfile.TemporaryDirectory() as tmp:
+            mock = os.path.join(tmp, "dnf")
+            marker = os.path.join(tmp, "args")
+            with open(mock, "w", encoding="utf-8") as script:
+                script.write('#!/bin/bash\nprintf "%s\\n" "$@" > "$MARKER"\nexit "$MOCK_RC"\n')
+            os.chmod(mock, 0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       MARKER=marker, MOCK_RC=str(code))
+            result = subprocess.run(
+                ["bash", "-ceu", 'source "$1"; mios_ci_require_portal_repo_access',
+                 "portal-test", os.path.join(REPO, "tools/lib/ci-runtime.sh")],
+                env=env, capture_output=True, text=True, timeout=10)
+            with open(marker, encoding="utf-8") as args:
+                self.assertEqual(args.read().splitlines(), [
+                    "--setopt=timeout=5", "--setopt=retries=1", "--refresh", "makecache"])
+            return result
+
+    def test_repo_metadata_success(self):
+        result = self.run_preflight(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_repo_metadata_failure_is_explicit(self):
+        result = self.run_preflight(1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private network namespace", result.stderr)
+        self.assertIn("host connectivity is not sufficient", result.stderr)
+
+    def test_repo_preflight_precedes_bootstrap_inside_private_producer(self):
+        with open(os.path.join(REPO, "tools/lib/ci-runtime.sh"), encoding="utf-8") as src:
+            text = src.read()
+        self.assertIn("timeout --kill-after=5s 60s dnf", text)
+        producer = text.split("mios_ci_build_portal() (", 1)[1].split("mios_ci_verify_devcontainer_account()", 1)[0]
+        self.assertLess(producer.index("sudo podman exec"), producer.index("mios_ci_require_portal_repo_access"))
+        self.assertLess(producer.index("mios_ci_require_portal_repo_access"),
+                        producer.index("dnf install -y --setopt=install_weak_deps=False"))
+        self.assertNotIn("--network=host", producer.split("sudo podman exec", 1)[0])
+
+
 class TestBakePortal(unittest.TestCase):
     def setUp(self):
         self.f = Fixture()
@@ -292,6 +332,64 @@ class TestBakePortal(unittest.TestCase):
         self.ok(subprocess.run(
             [*self.f.tool, "verify-run", "--run", output],
             env=self.f.env(), capture_output=True, text=True, timeout=180))
+
+    def image_context(self, plan, run=None):
+        path = os.path.join(self.f.path, "phase-list")
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(plan)
+        return subprocess.run(
+            [sys.executable, "-I", self.f.tool, "verify-image-context",
+             "--run", run or self.f.run_dir, "--phase-list", path],
+            env=self.f.env(), capture_output=True, text=True, timeout=180)
+
+    def test_image_context_full_rejects_tarball_only_before_system_bake(self):
+        incomplete = os.path.join(self.f.path, "tarball-only")
+        os.mkdir(incomplete)
+        with open(os.path.join(self.f.run_dir, "manifest.json"), encoding="utf-8") as fh:
+            package = json.load(fh)["package"]["file"]
+        shutil.copyfile(os.path.join(self.f.run_dir, package), os.path.join(incomplete, package))
+        result = self.image_context("66-bake-quickshell.sh:true\n67-bake-portal.sh:true\n", incomplete)
+        self.fails(result, "invalid Portal artifact")
+        self.assertIn("manifest.json", result.stderr)
+        self.assertEqual(os.listdir(incomplete), [package])
+
+    def test_image_context_selected_profile_requires_current_tree(self):
+        plan = "67-bake-portal.sh:true\n"
+        result = self.image_context(plan)
+        self.ok(result)
+        self.assertIn("verified before system bake", result.stdout)
+        with open(os.path.join(self.f.run_dir, "install-overlay", "policies.json"), "a") as fh:
+            fh.write("drift")
+        self.fails(self.image_context(plan), "difference(s)")
+
+    def test_image_context_profile_without_portal_accepts_empty_context(self):
+        empty = os.path.join(self.f.path, "empty-context")
+        os.mkdir(empty)
+        for plan in ("01-system-files-overlay.sh:true\n",
+                     "01-system-files-overlay.sh:true\n59-tools.sh:true\n"):
+            with self.subTest(plan=plan):
+                result = self.image_context(plan, empty)
+                self.ok(result)
+                self.assertIn("outside the selected profile", result.stdout)
+                self.assertEqual(os.listdir(empty), [])
+
+    def test_image_context_refuses_invalid_or_empty_native_phase_plan(self):
+        for plan in ("", "not-a-phase\n", "67-bake-portal.sh:maybe\n",
+                     "59-tools.sh:true\n59-tools.sh:true\n"):
+            with self.subTest(plan=plan):
+                result = self.image_context(plan)
+                self.fails(result, "native build phase plan")
+
+    def test_image_context_gate_precedes_the_system_build(self):
+        with open(os.path.join(REPO, "Containerfile"), encoding="utf-8") as fh:
+            text = fh.read()
+        after_deps = text.index("install_packages_strict self-build;")
+        gate = text.index("mios-portal-tree verify-image-context", after_deps)
+        self.assertLess(gate, text.index("55-native-build.sh --toolchain", after_deps))
+        self.assertLess(gate, text.index("automation/build.sh", gate))
+        self.assertIn("miosd build --list --profile", text[after_deps:gate])
+        self.assertIn("miosd build --list >", text[after_deps:gate])
+        self.assertIn("--run /ctx/artifacts/portal", text[gate:gate + 220])
 
     def test_ci_context_missing_artifact_fails_without_placeholder(self):
         empty = os.path.join(self.f.path, "empty")

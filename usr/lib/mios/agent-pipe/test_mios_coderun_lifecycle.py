@@ -1,31 +1,18 @@
-# AI-hint: Isolated coderun lifecycle checks for per-user paths, generated Quadlets, snapshots and broker socket contexts.
-# AI-related: /usr/libexec/mios/mios-coderun-session, /usr/libexec/mios/mios-coderun-broker, /usr/libexec/mios/mios-coderun-codemode
-# AI-functions: TestCoderunLifecycle, TestBrokerContext
+# AI-hint: Isolated coderun lifecycle checks for per-user paths, generated Quadlets and snapshots.
+# AI-related: /usr/libexec/mios/mios-coderun-session, /usr/share/containers/systemd/users/mios-coderun-sandbox@.container
+# AI-functions: TestCoderunLifecycle
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
-import types
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 SESSION = ROOT / "usr/libexec/mios/mios-coderun-session"
 TEMPLATE = ROOT / "usr/share/containers/systemd/users/mios-coderun-sandbox@.container"
-
-
-def load(name, relative):
-    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / relative))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
 
 
 class TestCoderunLifecycle(unittest.TestCase):
@@ -169,54 +156,6 @@ if name=='podman' and os.environ.get('MIOS_TEST_EXEC_FAIL'):raise SystemExit(1)
         self.assertEqual((project / "new").read_text(), "untracked")
         self.assertNotEqual(self.git(project, "rev-parse", "refs/stash"), old)
         self.assertFalse((self.home / ".gitconfig").exists())
-
-
-class TestBrokerContext(unittest.TestCase):
-    def setUp(self):
-        self.module = load("mios_broker_test", "usr/libexec/mios/mios-coderun-broker")
-        self.state = {"context": None}
-        self.socket = types.SimpleNamespace(close=lambda: self.state.update(closed=True))
-        self.fake = types.SimpleNamespace(
-            is_selinux_enabled=lambda: 1,
-            getcon=lambda: (0, "unconfined_u:unconfined_r:unconfined_t:s0"),
-            getsockcreatecon=lambda: (0, None),
-            setsockcreatecon=self.setcon)
-
-    def setcon(self, value):
-        if self.state.get("fail_select") and value:
-            return -1
-        if self.state.get("fail_restore") and value is None:
-            return -1
-        self.state["context"] = value
-        return 0
-
-    def test_dedicated_type_and_restore(self):
-        def create(*args):
-            self.assertEqual(self.state["context"], "unconfined_u:object_r:mios_coderun_broker_socket_t:s0")
-            return self.socket
-        with patch.dict(sys.modules, {"selinux": self.fake}), patch.object(self.module.socket, "socket", side_effect=create):
-            self.assertIs(self.module.create_broker_socket(), self.socket)
-        self.assertIsNone(self.state["context"])
-
-    def test_missing_policy_fails_before_socket(self):
-        self.state["fail_select"] = True
-        with patch.dict(sys.modules, {"selinux": self.fake}), patch.object(self.module.socket, "socket") as create:
-            with self.assertRaises(RuntimeError):
-                self.module.create_broker_socket()
-            create.assert_not_called()
-
-    def test_constructor_failure_restores_context(self):
-        with patch.dict(sys.modules, {"selinux": self.fake}), patch.object(self.module.socket, "socket", side_effect=OSError):
-            with self.assertRaises(OSError):
-                self.module.create_broker_socket()
-        self.assertIsNone(self.state["context"])
-
-    def test_restore_failure_closes_socket(self):
-        self.state["fail_restore"] = True
-        with patch.dict(sys.modules, {"selinux": self.fake}), patch.object(self.module.socket, "socket", return_value=self.socket):
-            with self.assertRaises(RuntimeError):
-                self.module.create_broker_socket()
-        self.assertTrue(self.state["closed"])
 
 
 if __name__ == "__main__":

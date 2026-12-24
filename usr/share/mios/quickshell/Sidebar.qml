@@ -37,6 +37,7 @@ QS.Scope {
     property bool fieldKeyboard: false
     signal fieldKeyboardClosed()
     readonly property bool keyboardShown: dock.keyboardOpen
+    readonly property bool independentKeyboardShown: dock.keyboardOpen && root.mobile && root.oskWanted
     readonly property var dockWindow: dock
     // The phone preview opens from the dock's next free slot (no phone tile is drawn).
     readonly property var phoneRect: dock.lampGeometry.phone_rect || dock.lampGeometry.minimized_slot || [root.monX, root.monY, 48, 48]
@@ -266,7 +267,7 @@ QS.Scope {
     Timer { id: oskLiftLater; interval: 200; onTriggered: if (dock.keyboardOpen && root.fieldKeyboard) root.oskQuery("lift") }
     Connections {
         target: root.oskBridge
-        function onActiveChanged() { if (root.oskBridge.active && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
+        function onFieldActiveChanged() { if (root.oskBridge.fieldActive && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
     }
     Process {
         id: oskWindows

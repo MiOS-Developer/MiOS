@@ -1,5 +1,6 @@
 // AI-hint: Asks the small local model for starter chips drawn from the verb catalog and recent MiOS activity, and hands them to Open WebUI.
 // AI-related: usr/libexec/mios/mios-suggestion-refresh, usr/lib/systemd/system/mios-suggestion-refresh.service, usr/libexec/mios/mios-owui-apply-system-prompt, usr/share/mios/mios.toml
+use super::mios_compact::select;
 use crate::support::{at, config, http, run, Json, Outcome};
 use mios_resolver::{
     layers::{merge_layer_files, resolve_layer_paths},
@@ -9,14 +10,13 @@ use std::{
     env,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
-    path::Path,
     time::Duration,
 };
 
 pub const TOOLS: &[crate::Tool] = &[("mios-suggestion-refresh", main)];
 
-const PG_QUERY: &str = "/usr/libexec/mios/mios-pg-query";
 const REPAIR: &str = "/usr/libexec/mios/mios-owui-apply-system-prompt";
+const PG_QUERY: &str = "/usr/libexec/mios/mios-pg-query";
 const CATALOG: [&str; 2] = ["/usr/share/mios/mios.toml", "/etc/mios/mios.toml"];
 const BASELINE: [&str; 8] = [
     "Show me the dashboard",
@@ -28,14 +28,6 @@ const BASELINE: [&str; 8] = [
     "Summarize what happened today",
     "Search my files for project notes",
 ];
-/// Runs inside the Open WebUI container, for hosts without the sqlite3 command.
-const CONTAINER_QUERY: &str = r#"
-import json, sqlite3, sys
-db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True)
-rows = db.execute(sys.stdin.read())
-names = [c[0] for c in rows.description]
-print(json.dumps([dict(zip(names, r)) for r in rows]))
-"#;
 
 fn var(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.into())
@@ -86,66 +78,17 @@ fn activity(program: &str) -> [Vec<String>; 2] {
     .map(|sql| pg(program, sql))
 }
 
-/// Read-only rows from Open WebUI's database, one object per row.
-fn webui(db: &str, sql: &str) -> Outcome<Vec<Json>> {
-    if !Path::new(db).is_file() {
-        return Err("no Open WebUI database".into());
-    }
-    let limit = Some(Duration::from_secs(30));
-    let command = [
-        "sqlite3",
-        "-readonly",
-        "-batch",
-        "-cmd",
-        ".timeout 5000",
-        "-json",
-        db,
-        sql,
-    ];
-    let done = match run(&command, None, limit) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
-            &[
-                "podman",
-                "exec",
-                "-i",
-                "mios-open-webui",
-                "python3",
-                "-c",
-                CONTAINER_QUERY,
-            ],
-            Some(sql.as_bytes()),
-            limit,
-        ),
-        done => done,
-    }
-    .map_err(|e| format!("neither sqlite3 nor podman could read the Open WebUI database: {e}"))?;
-    if done.code != 0 {
-        return Err("the Open WebUI database could not be read".into());
-    }
-    match String::from_utf8(done.stdout)?.trim() {
-        "" => Ok(Vec::new()),
-        text => match Json::parse(text)? {
-            Json::List(rows) => Ok(rows),
-            _ => Err("unexpected Open WebUI database output".into()),
-        },
-    }
-}
-
-fn row_is_current(rows: &[Json]) -> bool {
-    rows.first().and_then(|row| row.get("base_model_id")) == Some(&Json::Null)
-}
-
 /// Open WebUI refuses every message while its stored row for the MiOS model is missing or names a
 /// provider id an update has changed, and first boot repairs that row only once.
-fn repair_model_row(
-    rows: impl FnOnce(&str) -> Outcome<Vec<Json>>,
-    model_id: &str,
-    program: &str,
-) -> Outcome<()> {
+fn repair_model_row(program: &str, db: &str, doc: &toml::Value) -> Outcome<()> {
+    let model_id = text_at(doc, "owui.model_id");
     let id = model_id.replace('\'', "''");
-    let sql = format!("SELECT base_model_id FROM model WHERE id = '{id}'");
-    let rows = rows(&sql)?;
-    if model_id.is_empty() || row_is_current(&rows) {
+    let rows = select(
+        db,
+        "base_model_id",
+        &format!("FROM model WHERE id = '{id}'"),
+    )?;
+    if model_id.is_empty() || matches!(rows.first().map(Vec::as_slice), Some([Json::Null])) {
         return Ok(());
     }
     let done = run(
@@ -370,10 +313,10 @@ fn write_chips(url: &str, token: &str, chips: &[String]) -> Outcome<()> {
 }
 
 fn admin_token(db: &str) -> Option<String> {
-    let sql = "SELECT a.key FROM api_key a JOIN user u ON u.id = a.user_id \
-               WHERE u.role = 'admin' ORDER BY a.created_at DESC LIMIT 1;";
-    let rows = webui(db, sql).ok()?;
-    let key = rows.first()?.get("key")?.as_str()?;
+    let tail = "FROM api_key a JOIN user u ON u.id = a.user_id \
+                WHERE u.role = 'admin' ORDER BY a.created_at DESC LIMIT 1";
+    let rows = select(db, "a.key", tail).ok()?;
+    let key = rows.first()?.first()?.as_str()?;
     (!key.is_empty()).then(|| key.into())
 }
 
@@ -381,8 +324,7 @@ fn refresh(num: i64, dry_run: bool, limit: Duration) -> i32 {
     let doc = readable_config();
     let db = var("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db");
     if !dry_run {
-        let rows = |sql: &str| webui(&db, sql);
-        if let Err(e) = repair_model_row(rows, &text_at(&doc, "owui.model_id"), REPAIR) {
+        if let Err(e) = repair_model_row(REPAIR, &db, &doc) {
             eprintln!("  model row not repaired: {e}");
         }
     }
@@ -546,18 +488,6 @@ mod tests {
             assert_eq!(capabilities(&[vendor, host]), expected, "{layer}");
         }
 
-        for (text, current) in [
-            (r#"[{"base_model_id": null}]"#, true),
-            (r#"[{"base_model_id": "MiOS AI"}]"#, false),
-            ("[]", false),
-        ] {
-            let Ok(Json::List(rows)) = Json::parse(text) else {
-                panic!("{text}")
-            };
-            assert_eq!(row_is_current(&rows), current, "{text}");
-        }
-        assert!(webui("/nonexistent/webui.db", "SELECT 1").is_err());
-
         // Cut by characters, not bytes.
         std::fs::write(nudges, b"\xc3\xa9\r\nb\rc\xffd").unwrap();
         assert_eq!(read_capped(nudges, 6), "é\nb\nc\u{fffd}");
@@ -660,34 +590,50 @@ mod tests {
         );
     }
 
+    /// A database holding what `script` creates.
+    fn database(dir: &std::path::Path, script: &str) -> String {
+        let db = dir.join("web ui #1.db").to_str().unwrap().to_owned();
+        let create = "import sqlite3, sys; sqlite3.connect(sys.argv[1]).executescript(sys.argv[2])";
+        let made = run(&["python3", "-I", "-c", create, &db, script], None, None).unwrap();
+        assert_eq!(made.code, 0);
+        db
+    }
+
     #[test]
-    fn from_test_owui_tool_visibility() {
+    fn only_a_missing_or_renamed_model_row_is_repaired() {
         use std::os::unix::fs::PermissionsExt;
-        const QUERY: &str = "import json, sqlite3, sys
-db = sqlite3.connect(':memory:')
-db.executescript(sys.argv[1])
-print(json.dumps([{'base_model_id': row[0]} for row in db.execute(sys.argv[2])]))";
+        let doc = toml::from_str("[owui]\nmodel_id = \"mios\"").unwrap();
         for (rows, repairs) in [
-            ("('m','MiOS AI')", "1 --identity-only\n"),
-            ("('MiOS AI',NULL)", "1 --identity-only\n"),
-            ("('m',NULL), ('other','MiOS AI')", ""),
+            ("('mios', 'MiOS AI')", "--identity-only\n"),
+            ("('MiOS AI', NULL)", "--identity-only\n"),
+            ("('mios', NULL), ('other', 'MiOS AI')", ""),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let program = dir.path().join("repair");
-            std::fs::write(&program, "#!/bin/sh\necho \"$#\" \"$@\" >>\"$0.ran\"\n").unwrap();
-            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
-            let tables =
-                format!("CREATE TABLE model(id, base_model_id); INSERT INTO model VALUES {rows};");
-            let query = |sql: &str| {
-                let done = run(&["python3", "-I", "-c", QUERY, &tables, sql], None, None)?;
-                match Json::parse(&String::from_utf8(done.stdout)?)? {
-                    Json::List(rows) => Ok(rows),
-                    _ => Err("no rows".into()),
-                }
-            };
-            repair_model_row(query, "m", program.to_str().unwrap()).unwrap();
-            let ran = std::fs::read_to_string(dir.path().join("repair.ran"));
-            assert_eq!(ran.unwrap_or_default(), repairs, "{rows}");
+            let calls = dir.path().join("calls");
+            std::fs::write(&calls, "").unwrap();
+            let script = format!("#!/bin/sh\necho \"$@\" >>'{}'\n", calls.display());
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let table = "CREATE TABLE model(id TEXT, base_model_id TEXT); INSERT INTO model VALUES";
+            let db = database(dir.path(), &format!("{table} {rows};"));
+            repair_model_row(program.to_str().unwrap(), &db, &doc).unwrap();
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), repairs, "{rows}");
         }
+        let missing = "/nonexistent/webui.db";
+        assert!(repair_model_row("/nonexistent/repair", missing, &doc).is_err());
+    }
+
+    #[test]
+    fn the_newest_key_of_an_admin_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(
+            dir.path(),
+            "CREATE TABLE user(id TEXT, role TEXT); CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INT);
+             INSERT INTO user VALUES ('a', 'admin'), ('u', 'user');
+             INSERT INTO api_key VALUES ('a', 'old', 1), ('a', 'new', 2), ('u', 'other', 3);",
+        );
+        assert_eq!(admin_token(&db).as_deref(), Some("new"));
+        assert_eq!(admin_token("/nonexistent/webui.db"), None);
     }
 }

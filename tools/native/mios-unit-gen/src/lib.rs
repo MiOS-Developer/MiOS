@@ -875,6 +875,15 @@ pub fn render_keybindings_for(
                 serde_json::json!({"name":label,"prefix":prefix,"key":key,"command":command}),
             );
         }
+        for binding in config_value(config, "keybindings", "vscode_workspace")?
+            .as_array()
+            .ok_or_else(|| UnitGenError::GoldenMaster("invalid vscode_workspace".into()))?
+        {
+            editor.push(serde_json::json!({
+                "command": string(binding, "command")?,
+                "key": string(binding, "key")?.to_lowercase(),
+            }));
+        }
         desktop += &format!(
             "\n[org/gnome/settings-daemon/plugins/media-keys]\ncustom-keybindings=[{}]\n",
             paths.join(", ")
@@ -2722,16 +2731,23 @@ mod tests {
         let editor: serde_json::Value =
             serde_json::from_str(&profiles["usr/share/mios/keybindings/vscode-keybindings.json"])
                 .unwrap();
-        // One editor row per SSOT action: the count is the SSOT's, not a literal.
+        // One editor row per SSOT action, plus the global workspace keys.
         let doc: toml::Value = toml::from_str(ssot).unwrap();
         let actions = doc["keybindings"]["actions"].as_array().unwrap().len();
+        let workspace = doc["keybindings"]["vscode_workspace"].as_array().unwrap();
         assert!(actions > 0);
-        assert_eq!(editor.as_array().unwrap().len(), actions);
+        assert_eq!(editor.as_array().unwrap().len(), actions + workspace.len());
         assert!(editor
             .as_array()
             .unwrap()
             .iter()
+            .take(actions)
             .all(|row| row["when"] == "!terminalFocus"));
+        for (row, binding) in editor.as_array().unwrap().iter().skip(actions).zip(workspace) {
+            assert_eq!(row["command"], binding["command"]);
+            assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
+            assert!(row.get("when").is_none());
+        }
     }
 
     #[test]

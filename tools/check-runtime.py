@@ -20,6 +20,15 @@ try:
 except ModuleNotFoundError:  # pragma: no cover -- py<3.11
     import tomli as tomllib  # type: ignore
 
+def _tool_source(root: str, rel: str) -> str:
+    """The source of a tool in usr/libexec/mios. A tool compiled into miosd is a link there; its module is the source."""
+    path = os.path.join(root, rel)
+    if os.path.islink(path):
+        module = os.path.splitext(os.path.basename(rel))[0].replace("-", "_") + ".rs"
+        path = os.path.join(root, "src/mios-rs/mios-runtime/src/port", module)
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
 cn_TOML = "usr/share/mios/mios.toml"
 cn_QUADLET_GLOB = "usr/share/containers/systemd/*.container"
 
@@ -582,9 +591,10 @@ def fp_unit_field(text: str, key: str):
 def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
     bad = []
     unit_path = os.path.join(root, fp_UNIT_DIR, unit_name)
-    fetcher_path = os.path.join(root, fetcher_rel)
 
-    if not os.path.isfile(fetcher_path):
+    try:
+        fetcher = _tool_source(root, fetcher_rel)
+    except OSError:
         bad.append(f"{unit_name}: fetcher {fetcher_rel} does not exist")
         return bad
     if not os.path.isfile(unit_path):
@@ -592,7 +602,6 @@ def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
         return bad
 
     unit = open(unit_path, encoding="utf-8", errors="replace").read()
-    fetcher = open(fetcher_path, encoding="utf-8", errors="replace").read()
 
     execstart = fp_unit_field(unit, "ExecStart") or ""
     if "/" + fetcher_rel.split("usr/", 1)[-1] not in execstart.replace("/usr/", "/"):
@@ -606,7 +615,8 @@ def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
                    f"(got {cond!r}) -- the oneshot would re-run every boot")
     else:
         sentinel = cond[1:].strip()
-        if sentinel not in fetcher:
+        # The module joins the state directory and the marker's name.
+        if sentinel not in fetcher and not all(f'"{part}"' in fetcher for part in os.path.split(sentinel)):
             bad.append(f"{unit_name}: gates on {sentinel} but the fetcher never "
                        f"names that path -- the sentinel is never written, so the "
                        f"unit runs forever")
@@ -1099,7 +1109,9 @@ def es_check(root: str, built: set) -> tuple:
                 target = m.group(3)
                 sub = target[len("/usr/libexec/mios/"):]
                 full = os.path.join(root, target.lstrip("/"))
-                if sub in built:
+                # A tool compiled into miosd is a tracked link to usr/bin/miosd, which only the image build fills.
+                linked = os.path.relpath(os.path.realpath(full), os.path.join(os.path.realpath(root), "usr/bin"))
+                if sub in built or (os.path.islink(full) and linked in built):
                     continue
                 if not os.path.exists(full):
                     bad.append("%s:%d %s=%s dangling (no %s and not in [unit_projection].built_libexec)" % (rel, num, m.group(1), target, target.lstrip("/")))

@@ -87,6 +87,17 @@ mios_ci_require_cpus() {
     MIOS_DRIFT_ROOT="$root" MIOS_ROOT="$root" python3 "$root/tools/ci-suites.py" --require-cpus "$requested"
 }
 
+# Test configured repositories from the producer namespace, not the host.
+# On WSL, host HTTPS can work while the isolated rootful bridge has no egress.
+# Keep DNF's normal repository/signature policy; bound this first metadata
+# transaction so unavailable transport fails before downloading toolchains.
+mios_ci_require_portal_repo_access() {
+    timeout --kill-after=5s 60s dnf --setopt=timeout=5 --setopt=retries=1 --refresh makecache || {
+        echo "Portal producer: configured repository metadata unavailable in the private network namespace; repair its approved egress before retrying (host connectivity is not sufficient)" >&2
+        return 1
+    }
+}
+
 # Verify downloaded bytes in the producer's development userspace. Ubuntu's
 # Pillow/zlib emits different PNG/ICO bytes; source binding must stay byte exact.
 # A unique builder container name per run. A fixed name collided with any
@@ -244,6 +255,8 @@ PY
             # the development environment runtime from the existing package set.
             set -f
             # No Python is assumed in the machine OS before this install.
+            source ./tools/lib/ci-runtime.sh
+            mios_ci_require_portal_repo_access
             # shellcheck disable=SC2086
             dnf install -y --setopt=install_weak_deps=False $MIOS_PORTAL_BOOTSTRAP_PACKAGES
             mkdir -p /var/lib/mios-build/portal /var/lib/mios-build/artifacts/mios-portal "$XDG_RUNTIME_DIR"
