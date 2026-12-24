@@ -546,13 +546,17 @@ mod tests {
             (fs::read_to_string(kept).unwrap(), http.calls.take()),
             ("kept".into(), vec![])
         );
-        for out in ["", "/", "/etc/mios/mios.toml"] {
-            assert!(why(check_out(out, SSOT_OUTPUT_ROOTS)).starts_with("--out "));
+        assert!(why(check_out("", SSOT_OUTPUT_ROOTS)).starts_with("--out "));
+        for out in ["/", &path("mios.toml")] {
+            assert!(why(check_out(out, SSOT_OUTPUT_ROOTS)).starts_with("--out must name"));
         }
+        // A path that is let through ends at the unreadable settings instead, with 1.
+        let layer = put(&root, "bad.toml", "not toml");
+        let layer = layer.to_str().unwrap();
         for tree in SSOT_OUTPUT_ROOTS {
             for dir in ["", "/x"] {
                 let out = format!("{tree}{dir}/{MANIFEST_NAME}");
-                assert_eq!(run(&["resolve", "--replace", "--out", &out]), 2);
+                assert_eq!(run(&["resolve", "--layers", layer, "--out", &out]), 2);
             }
         }
     }

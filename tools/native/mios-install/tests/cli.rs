@@ -282,7 +282,7 @@ fn a_signed_download_is_checked_with_the_tool_the_environment_names() {
             0,
             "OK webview2 setup.exe (authenticode)",
         ),
-        ("Evil Corp", 2, "signed, but not by"),
+        ("Evil Corp", 2, "ABORT: setup.exe: signed, but not by"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_mios-install"))
             .args(args)
