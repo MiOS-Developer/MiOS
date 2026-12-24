@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset via `mios-gen gnome-login`, hands them to the system daemon on stdin, records the secret-free provisioning stamp and starts the daemon with the remote-login-only GDM); `gnome credentials` shows that sign-in once (root, terminal); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode "virtual") or shares a physical one (mode "mirror") through wayvnc on a UNIX socket; `enabled` gates the units.
+# AI-hint: [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `cert-renew` (mios-rdp-cert.timer) replaces it with the trusted certificate of the machine's tailnet name; `firewall` sets the sign-in group and opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset via `mios-gen gnome-login`, hands them to the system daemon on stdin, records the secret-free provisioning stamp and starts the daemon with the remote-login-only GDM); `gnome credentials` shows that sign-in once (root, terminal); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode "virtual") or shares a physical one (mode "mirror") through wayvnc on a UNIX socket; `enabled` gates the units.
 # AI-related: /usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop], /usr/lib/systemd/system/mios-rdp-gnome.service, /usr/lib/systemd/system/mios-gdm-remote.service, /usr/lib/systemd/system/gnome-remote-desktop.service.d/20-mios.conf, /usr/lib/systemd/user/org.gnome.Shell@.service.d/20-mios-remote-login.conf, /usr/lib/systemd/system/xrdp.service.d/10-mios.conf, /usr/lib/systemd/system/xrdp-sesman.service.d/10-mios.conf, /usr/lib/systemd/system/mios-rdp-firewall.service, /usr/lib/systemd/user/mios-rdp-vnc.service, /usr/lib/systemd/user/mios-rdp-native.service, /usr/lib/systemd/system/mios-rdp-priv.socket, /usr/libexec/mios/rdp-native/mios-rdp-server, tools/native/mios-gen/src/gnome_login.rs, automation/58-gnome-remote-desktop.sh, automation/71-bake-rdp-server.sh
 # AI-doc: usr/share/doc/mios/manual/automation.md
 #
@@ -39,7 +39,7 @@ defaults = {
     "tailscale_cidrs": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
     "allow_lan": False, "lan_cidrs": [], "allow_loopback": False, "allow_wsl_host": True, "security_layer": "tls",
     "tls_protocols": "TLSv1.2, TLSv1.3", "cert_dir": "/var/lib/mios-rdp",
-    "cert_days": 397, "keyboard_layout": "us", "output": "",
+    "cert_days": 397, "cert_tailnet": True, "cert_renew_days": 30, "keyboard_layout": "us", "output": "",
     "target_hz": 90, "refresh_pacing": "adaptive", "min_hz": 30,
     "capture_dmabuf": True, "render_cursor": "auto", "stats_seconds": 60,
     "max_bpp": 32, "gfx": False, "dynamic_resize": True,
@@ -193,6 +193,59 @@ _rdp_bind() {
     printf '%s' "$RDP_JSON" | python3 -I "$(dirname "${BASH_SOURCE[0]}")/mios-rdp-bind" "$mode" "$windows_cli" "$gateway"
 }
 
+
+# The tailnet CLI that can answer for this machine's name: this guest's own, else (WSL) the Windows host's.
+_tailnet_cli() {
+    local cli
+    if tailscale status --json >/dev/null 2>&1; then echo tailscale; return 0; fi
+    [[ "$(systemd-detect-virt 2>/dev/null || true)" == wsl ]] || return 1
+    cli="$("$TOML_GET" tailscale.status windows_cli 2>/dev/null)" || return 1
+    [[ -x "$cli" ]] || return 1
+    printf '%s\n' "$cli"
+}
+
+_cert_serves() { # cert key name days: a CA-issued certificate for that name, its own key, that many days left
+    openssl x509 -in "$1" -noout -checkend $(( $4 * 86400 )) >/dev/null 2>&1 &&
+        [[ "$(openssl x509 -in "$1" -noout -checkhost "$3" 2>/dev/null)" == *"does match certificate"* ]] &&
+        [[ "$(openssl x509 -in "$1" -noout -subject_hash)" != "$(openssl x509 -in "$1" -noout -issuer_hash)" ]] &&
+        [[ "$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null)" == "$(openssl pkey -in "$2" -pubout 2>/dev/null)" ]]
+}
+
+# Root, daily (mios-rdp-cert.timer): the publicly trusted certificate for this machine's tailnet name, so clients
+# never have to accept an unknown one. The native server reads it again on its own ([remote.rdp.native].tls_refresh_minutes):
+# nothing restarts and nobody is disconnected. The pair is checked before it replaces the current one.
+cmd_cert_renew() {
+    load_cfg
+    [[ "$RDP_ENABLED" == true && "$RDP_CERT_TAILNET" == true ]] || return 0
+    [[ "$RDP_CERT_RENEW_DAYS" =~ ^[0-9]+$ ]] || { log "invalid [remote.rdp].cert_renew_days"; return 1; }
+    local cli name days="$RDP_CERT_RENEW_DAYS" cert="$RDP_CERT_DIR/cert.pem" key="$RDP_CERT_DIR/key.pem" work
+    cli="$(_tailnet_cli)" || { log "cert-renew: no tailnet CLI answers here; certificate unchanged"; return 0; }
+    name="$("$cli" status --json 2>/dev/null | python3 -I -c 'import json, sys
+d = json.load(sys.stdin)
+own = str((d.get("Self") or {}).get("DNSName") or "").rstrip(".")
+print(own if own in (d.get("CertDomains") or []) else "")')" || name=""
+    [[ -n "$name" ]] || { log "cert-renew: the tailnet issues no certificate for this machine; certificate unchanged"; return 0; }
+    if _cert_serves "$cert" "$key" "$name" "$days"; then return 0; fi
+    install -d -m 0700 "$RDP_CERT_DIR"
+    work="$(mktemp -d "$RDP_CERT_DIR/.renew.XXXXXX")" || return 1
+    # Subshell: the trap removes the new key on every way out.
+    ( trap 'rm -rf "$work"' EXIT
+      umask 077
+      # Both parts on stdout: a Windows CLI cannot write into this file system, and the key stays off Windows' disk.
+      timeout -k 5 180 "$cli" cert --min-validity "$(( days * 24 ))h" --cert-file - --key-file - "$name" 2>"$work/err" |
+          tr -d '\r' > "$work/pair" ||
+          { log "cert-renew: no certificate for ${name}: $(tail -n 1 "$work/err" | cut -c1-300)"; exit 1; }
+      awk -v c="$work/cert.pem" -v k="$work/key.pem" '
+          /^-----BEGIN /{ out = /PRIVATE KEY-----$/ ? k : c }
+          out != "" { print > out }
+          /^-----END /{ out = "" }' "$work/pair"
+      _cert_serves "$work/cert.pem" "$work/key.pem" "$name" "$days" ||
+          { log "cert-renew: the answer for ${name} is not a matching certificate valid for ${days} days; keeping the current one"; exit 1; }
+      chmod 0644 "$work/cert.pem"; chmod 0600 "$work/key.pem"
+      mv -f "$work/key.pem" "$key" && mv -f "$work/cert.pem" "$cert" || exit 1
+      ! command -v restorecon >/dev/null || restorecon -R "$RDP_CERT_DIR" 2>/dev/null || true
+      log "cert-renew: installed the certificate for ${name}, $(openssl x509 -in "$cert" -noout -enddate)" )
+}
 
 cmd_render() {
     load_cfg
@@ -383,6 +436,8 @@ _fw_open() { # service [nolan]: the tailnet zone (or tailscale_cidrs), the WSL h
 cmd_firewall() {
     load_cfg
     load_gnome_cfg
+    # Who may sign in belongs to every boot, whichever server runs: without the group the native server refuses everyone.
+    [[ "$RDP_ENABLED" != true ]] || ( operator_identity ) || log "sign-in group ${ACCESS_GROUP} not set"
     command -v firewall-cmd >/dev/null || { log "firewalld not installed"; exit 0; }
     firewall-cmd --state >/dev/null 2>&1 || { log "firewalld not running"; exit 0; }
     _fw_define "$SVC" "MiOS RDP" "RDP into the MiOS live desktop (xrdp, [remote.rdp])" "$RDP_PORT"
@@ -1131,6 +1186,7 @@ print("yes" if fresh and (d.get("attached") or float(d.get("fps") or 0) > 0) els
     # Acquire the privileged TLS/auth channel before replacing a working listener.
     # A disabled socket otherwise makes native startup fail after xrdp has stopped.
     if [[ "$to" == native ]]; then
+        ( operator_identity ) || { log "sign-in group ${ACCESS_GROUP} not set; current server preserved"; exit 1; }
         systemctl start mios-rdp-priv.socket || { log "native TLS/auth socket could not start; current server preserved"; exit 1; }
     fi
     install -d -m 0755 "$(dirname "$OVERRIDE")"
@@ -1289,6 +1345,7 @@ EOF
 case "${1:-}" in
     render)   cmd_render ;;
     cert)     load_cfg; ensure_cert ;;
+    cert-renew) cmd_cert_renew ;;
     firewall) cmd_firewall ;;
     services-firewall) cmd_services_firewall ;;
     vnc)      cmd_vnc ;;
@@ -1307,5 +1364,5 @@ case "${1:-}" in
     backend)  load_cfg; backend ;;
     bind-identity) load_cfg; _rdp_bind ;;
     rdp-file) shift; cmd_rdp_file "$@" ;;
-    *) echo "usage: mios-rdp {render|cert|firewall|services-firewall|vnc|native|gnome|gnome credentials [--pipe]|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file [--mobile]|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
+    *) echo "usage: mios-rdp {render|cert|cert-renew|firewall|services-firewall|vnc|native|gnome|gnome credentials [--pipe]|windows-sessions [--host H] [--quser F] [--rdp-file ID]|enabled [xrdp|native|gnome]|switch native|xrdp|status|backend|rdp-file [--mobile]|bridge-config DIR|native-config DIR}" >&2; exit 2 ;;
 esac

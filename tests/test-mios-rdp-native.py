@@ -260,6 +260,10 @@ class TestBackendSelection(unittest.TestCase):
         _exe(self.tmp, "logger", "pass\n")
         _exe(self.tmp, "tailscale", "import sys\nsys.exit(127)\n")
         _exe(self.tmp, "hostname", "print('mios-test.local')\n")
+        # The sign-in group of the machine running the suite is never touched.
+        self.groups = os.path.join(self.tmp, "groups.log")
+        for tool in ("groupadd", "gpasswd"):
+            _exe(self.tmp, tool, f"import sys\nwith open({self.groups!r}, 'a') as f: f.write({tool!r} + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n")
         _exe(self.tmp, "ip", "import json\nprint(json.dumps([{'ifname':'tailscale0','addr_info':[{'scope':'global','local':'100.64.1.1'}]}]))\n")
         self.native = os.path.join(self.tmp, "native")
         self.state = os.path.join(self.tmp, "state")
@@ -296,6 +300,102 @@ class TestBackendSelection(unittest.TestCase):
         if systemctl is not None:
             _exe(self.tmp, "systemctl", systemctl)
         return subprocess.run(["bash", _RDP, *args], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_the_firewall_step_of_every_boot_sets_the_sign_in_group(self):
+        _exe(self.tmp, "firewall-cmd", "raise SystemExit(1)\n")   # not running: the group must not depend on it
+        r = self.run_rdp("native", "firewall")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+        with open(self.groups) as f:
+            self.assertIn(f"gpasswd -M {user} mios-rdp\n", f.read())
+        os.unlink(self.groups)
+        self.assertEqual(self.run_rdp("native", "firewall", settings={"enabled": False}).returncode, 0)
+        self.assertFalse(os.path.exists(self.groups))
+
+    # ---- mios-rdp cert-renew: a private CA stands in for the public one; the tailscale stub hands out its files.
+    NAME = "mios-test.tail.test"
+
+    def _issue(self, stem, name, days, key=None):
+        d = os.path.join(self.tmp, "ca")
+        os.makedirs(d, exist_ok=True)
+        run = lambda *a: subprocess.run(["openssl", *a], check=True, capture_output=True, cwd=d)
+        ec = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+        if not os.path.exists(os.path.join(d, "ca.pem")):
+            run("req", "-x509", *ec, "-days", "400", "-subj", "/CN=Test CA", "-keyout", "ca.key", "-out", "ca.pem")
+        run("req", *ec, "-subj", f"/CN={name}", "-keyout", f"{stem}.key", "-out", f"{stem}.csr")
+        with open(os.path.join(d, f"{stem}.ext"), "w") as f:
+            f.write(f"subjectAltName=DNS:{name}\n")
+        run("x509", "-req", "-in", f"{stem}.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-days", str(days),
+            "-extfile", f"{stem}.ext", "-out", f"{stem}.pem")
+        return os.path.join(d, f"{stem}.pem"), os.path.join(d, f"{key or stem}.key")
+
+    def _tailnet(self, cert, key, name=NAME, domains=None):
+        _exe(self.tmp, "tailscale", (
+            "import json, sys\na = sys.argv[1:]\n"
+            f"if a[0] == 'status': print(json.dumps({{'Self': {{'DNSName': {name + '.'!r}}}, 'CertDomains': {[name] if domains is None else domains!r}}}))\n"
+            "else:\n"
+            f"    with open({os.path.join(self.tmp, 'cert.log')!r}, 'a') as f: f.write(' '.join(a) + '\\n')\n"
+            f"    print(open({cert!r}).read() + open({os.path.join(self.tmp, 'ca', 'ca.pem')!r}).read() + open({key!r}).read(), end='')\n"))
+
+    def _renew(self, **settings):
+        d = os.path.join(self.tmp, "certs")
+        return self.run_rdp("native", "cert-renew", settings={"cert_dir": d, **settings}), d
+
+    def _asked(self):
+        try:
+            with open(os.path.join(self.tmp, "cert.log")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_cert_renew_installs_a_trusted_pair_once_and_again_before_it_expires(self):
+        short, long = self._issue("short", self.NAME, 10), self._issue("long", self.NAME, 90)
+        self._tailnet(*long)
+        r, d = self._renew()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self._asked(), [f"cert --min-validity 720h --cert-file - --key-file - {self.NAME}"])
+        with open(os.path.join(d, "cert.pem")) as f:
+            self.assertEqual(f.read().count("BEGIN CERTIFICATE"), 2)   # the chain stays
+        with open(os.path.join(d, "key.pem")) as f, open(long[1]) as want:
+            self.assertEqual(f.read(), want.read())
+        self.assertEqual(os.stat(os.path.join(d, "key.pem")).st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(os.listdir(d)), ["cert.pem", "key.pem"])
+        self.assertEqual(self._renew()[0].returncode, 0)
+        self.assertEqual(len(self._asked()), 1)                        # still good: not asked again
+        shutil.copy(short[0], os.path.join(d, "cert.pem"))
+        shutil.copy(short[1], os.path.join(d, "key.pem"))
+        self.assertEqual(self._renew()[0].returncode, 0)
+        self.assertEqual(len(self._asked()), 2)                        # under 30 days: renewed
+        with open(os.path.join(d, "key.pem")) as f, open(long[1]) as want:
+            self.assertEqual(f.read(), want.read())
+
+    def test_negative_cert_renew_keeps_the_current_pair(self):
+        good = self._issue("good", self.NAME, 10)
+        self._issue("stranger", self.NAME, 90)
+        answers = {"expires too soon": self._issue("soon", self.NAME, 20),
+                   "another machine": self._issue("other", "other.tail.test", 90),
+                   "another key": self._issue("mixed", self.NAME, 90, key="stranger")}
+        d = os.path.join(self.tmp, "certs")
+        os.makedirs(d)
+        for part, src in zip(("cert.pem", "key.pem"), good):
+            shutil.copy(src, os.path.join(d, part))
+        before = [open(os.path.join(d, p)).read() for p in ("cert.pem", "key.pem")]
+        for why, answer in answers.items():
+            with self.subTest(why):
+                self._tailnet(*answer)
+                r, _ = self._renew()
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("keeping the current one", r.stderr)
+                self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
+                self.assertEqual(before, [open(os.path.join(d, p)).read() for p in ("cert.pem", "key.pem")])
+                self.assertEqual(sorted(os.listdir(d)), ["cert.pem", "key.pem"])
+        asked = len(self._asked())
+        self._tailnet(*good, domains=[])
+        self.assertEqual(self._renew()[0].returncode, 0)               # the tailnet issues none
+        self.assertEqual(self._renew(cert_tailnet=False)[0].returncode, 0)
+        _exe(self.tmp, "tailscale", "raise SystemExit(1)\n")
+        self.assertEqual(self._renew()[0].returncode, 0)               # no tailnet here
+        self.assertEqual(len(self._asked()), asked)
 
     def test_rdp_file_falls_back_when_tailnet_discovery_fails(self):
         r = self.run_rdp("native", "rdp-file", settings={"redirect": {"usb": True}})
@@ -579,11 +679,11 @@ class TestSsotDefaults(unittest.TestCase):
         cls.rdp = cls.ssot["remote"]["rdp"]
 
     def test_server_keys(self):
-        self.assertEqual(self.rdp.get("server", "xrdp"), "xrdp")
+        self.assertEqual(self.rdp.get("server"), "native")
         self.assertEqual(self.rdp.get("native_binary", "auto"), "auto")
         with open(_RDP) as f:
             src = f.read()
-        self.assertIn('"server": "xrdp", "native_binary": "auto"', src)
+        self.assertIn('"server": "native", "native_binary": "auto"', src)
 
     @unittest.skipUnless(os.access(_SERVER, os.X_OK), "mios-rdp-server not built")
     def test_subtables_equal_code_defaults(self):
@@ -827,7 +927,7 @@ class TestNativeTopology(unittest.TestCase):
         with self.assertRaises(ValueError):check(lan,"lan",ss("*%eth2:8300"),None)
     def test_native_churn_fails_closed_and_rerenders(self):
         src=pathlib.Path(os.path.join(_ROOT,"src/mios-rdp-server/crates/mios-rdp-server/src/main.rs")).read_text()
-        for token in ("SO_BINDTOIFINDEX","device_addresses(name)","addresses_match(&cfg.bind_addresses","local_address_allowed(&cfg, a.ip())","resolve_authority","authority_rx.changed()","binding_lost = true"):
+        for token in ("SO_BINDTOIFINDEX","device_addresses(name)","addresses_match(&cfg.bind_addresses","local_address_allowed(&cfg, a.ip())","resolve_authority","next_authority","authority_rx.changed()","binding_lost = true"):
             self.assertIn(token,src)
         rdp=pathlib.Path(_RDP).read_text()
         self.assertIn("while ! _native_json",rdp)

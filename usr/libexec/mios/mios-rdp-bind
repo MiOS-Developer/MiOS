@@ -1,4 +1,6 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/env python3
+# AI-hint: Resolves the one interface and the exact addresses the native RDP server may listen on ([remote.rdp] on stdin; metal, WSL mirrored through the Windows tailnet CLI, WSL NAT), and with --classify checks a running listener's receipt against its real socket. No answer means no listener.
+# AI-related: usr/libexec/mios/mios-rdp, src/mios-rdp-server/crates/mios-rdp-server/src/main.rs, tests/test-mios-rdp-native.py
 """Resolve exact RDP local bind addresses, including mirrored WSL."""
 import ipaddress,json,os,re,socket,subprocess,sys
 def resolve(cfg,rows,mode,host_addresses=(),nat_route=None):

@@ -243,6 +243,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-pstore` | Persistent pstore ramoops kernel crash buffer manager and post-mortem extractor (task_734). |
 | `usr/libexec/mios/mios-rag` | Python tool for RAG retrieval that embeds MiOS documentation into Postgres+pgvector (table mios_rag) via nomic-embed-text to provide context to agents during the agent-pipe enrich stage. WS-A3: the... |
 | `usr/libexec/mios/mios-rdp` | [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once;... |
+| `usr/libexec/mios/mios-rdp-bind` | Resolves the one interface and the exact addresses the native RDP server may listen on ([remote.rdp] on stdin; metal, WSL mirrored through the Windows tailnet CLI, WSL NAT), and with --classify... |
 | `usr/libexec/mios/mios-rdp-rfb-bridge` | [remote.rdp] RFB bridge + remote-display manager between xrdp's libvnc (RFB 3.3, server-chosen security) and wayvnc/neatvnc (RFB 3.8). Per RDP attach it starts a wayvnc child; mode "virtual" first... |
 | `usr/libexec/mios/mios-registry` | WS-A17 read-mostly local package-registry CLI. `list` prints the materialized package index, `verify` checks the committed registry.json is in sync with the live SSOT (exit 1 on drift, used by the... |
 | `usr/libexec/mios/mios-registry-config` | Renders [registry] from mios.toml and install-time mirror/auth env into containers registries.conf.d mirrors and containers.conf.d pull retries, and wraps service pulls and registry probes with... |
@@ -335,7 +336,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 305 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 306 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)

@@ -157,6 +157,21 @@ struct BindIdentity {
 }
 type Authority = Option<(BindIdentity, Instant)>;
 
+/// An answer that names another identity ends the binding at once; no answer (a slow or busy resolver)
+/// only does after this long. The kernel's own view of the interface is checked every second meanwhile.
+const AUTHORITY_GRACE: Duration = Duration::from_secs(120);
+/// Each resolution runs the config reader and, on WSL, the Windows Tailscale CLI: seldom while bound,
+/// often while there is nothing to bind to.
+const AUTHORITY_POLL: Duration = Duration::from_secs(30);
+const AUTHORITY_RETRY: Duration = Duration::from_secs(3);
+
+fn next_authority(current: Authority, resolved: Option<BindIdentity>, now: Instant) -> Authority {
+    match resolved {
+        Some(id) => Some((id, now)),
+        None => current.filter(|(_, at)| now.duration_since(*at) <= AUTHORITY_GRACE),
+    }
+}
+
 fn resolve_authority() -> Option<BindIdentity> {
     // Fixed read-only resolver entry point. Timeout bounds a stuck Windows CLI.
     let out = std::process::Command::new("/usr/bin/timeout")
@@ -170,7 +185,7 @@ fn resolve_authority() -> Option<BindIdentity> {
 
 fn authority_matches(cfg: &Config, authority: &Authority) -> bool {
     if !cfg.bind_authority { return true; }
-    authority.as_ref().is_some_and(|(id, at)| at.elapsed() <= Duration::from_secs(15)
+    authority.as_ref().is_some_and(|(id, at)| at.elapsed() <= AUTHORITY_GRACE
         && configured_device(cfg) == Some(id.device.as_str())
         && addresses_match(&cfg.bind_addresses, &id.addresses))
 }
@@ -413,22 +428,50 @@ async fn session_controls(s: Arc<Session>) -> Result<()> {
     }
 }
 
+async fn read_tls(cfg: &Config) -> Result<(Vec<u8>, Vec<u8>)> {
+    if cfg.tls_source == "priv" {
+        let sock = cfg.priv_socket.clone();
+        tokio::task::spawn_blocking(move || auth::priv_tls(&sock)).await?
+    } else {
+        Ok((std::fs::read(&cfg.cert_file).context("cert_file")?, std::fs::read(&cfg.key_file).context("key_file")?))
+    }
+}
+
+fn wipe(mut key: Vec<u8>) {
+    key.iter_mut().for_each(|b| *b = 0);
+    std::hint::black_box(&key);
+}
+
+/// Picks up a certificate mios-rdp-cert.service renewed on disk. A failed read or an unmatched pair
+/// (the two files are replaced one after the other) keeps the current certificate until the next round.
+async fn refresh_tls(cfg: Config, live: Arc<tls::LiveCert>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(cfg.native.tls_refresh_minutes * 60)).await;
+        let outcome = match read_tls(&cfg).await {
+            Ok((cert, key)) => {
+                let replaced = live.replace(&cert, &key);
+                wipe(key);
+                replaced
+            }
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(true) => info!(sha256 = %live.fingerprint(), "renewed TLS certificate loaded for new connections"),
+            Ok(false) => {}
+            Err(e) => warn!("TLS certificate not refreshed, keeping the current one: {e:#}"),
+        }
+    }
+}
+
 async fn serve(mut cfg: Config) -> Result<()> {
     if cfg.auth == "test" && !cfg!(feature = "test-auth") {
         bail!("auth = \"test\" exists only in test-auth builds");
     }
     // TLS: the existing certificate; the key comes from mios-rdp-priv as a descriptor
-    let (cert, mut key) = if cfg.tls_source == "priv" {
-        let sock = cfg.priv_socket.clone();
-        tokio::task::spawn_blocking(move || auth::priv_tls(&sock)).await??
-    } else {
-        (std::fs::read(&cfg.cert_file).context("cert_file")?, std::fs::read(&cfg.key_file).context("key_file")?)
-    };
-    let (acceptor, fingerprint) = tls::acceptor(&cert, &key, &cfg.tls_protocols)?;
-    key.iter_mut().for_each(|b| *b = 0);
-    std::hint::black_box(&key);
-    drop(key);
-    info!(sha256 = %fingerprint, protocols = %cfg.tls_protocols, "TLS certificate loaded");
+    let (cert, key) = read_tls(&cfg).await?;
+    let (acceptor, live_cert) = tls::acceptor(&cert, &key, &cfg.tls_protocols)?;
+    wipe(key);
+    info!(sha256 = %live_cert.fingerprint(), protocols = %cfg.tls_protocols, "TLS certificate loaded");
 
     let display = display::DisplayClient::spawn(&cfg.display_service, &cfg.display_config)?;
     let bitmap = Arc::new(pipeline::BitmapSlot::default());
@@ -596,16 +639,28 @@ async fn serve(mut cfg: Config) -> Result<()> {
     );
 
     let (authority_tx, mut authority_rx) = tokio::sync::watch::channel::<Authority>(None);
+    let authority_wanted = Arc::new(tokio::sync::Notify::new());
     let authority_task = if cfg.bind_authority {
+        let wanted = Arc::clone(&authority_wanted);
         Some(tokio::spawn(async move {
             loop {
                 let resolved = tokio::task::spawn_blocking(resolve_authority).await.ok().flatten();
-                if authority_tx.send(resolved.map(|id| (id, Instant::now()))).is_err() { break; }
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                let answered = resolved.is_some();
+                let current = authority_tx.borrow().clone();
+                if authority_tx.send(next_authority(current, resolved, Instant::now())).is_err() { break; }
+                if answered {
+                    tokio::select! {
+                        _ = tokio::time::sleep(AUTHORITY_POLL) => {},
+                        _ = wanted.notified() => {},
+                    }
+                } else {
+                    tokio::time::sleep(AUTHORITY_RETRY).await;
+                }
             }
         }))
     } else { None };
     let stats_task = tokio::task::spawn_local(stats_loop(Arc::clone(&s)));
+    let tls_task = (cfg.native.tls_refresh_minutes > 0).then(|| tokio::spawn(refresh_tls(cfg.clone(), live_cert)));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut last_drop: Option<Instant> = None;
     let mut shutdown_requested = false;
@@ -618,7 +673,7 @@ async fn serve(mut cfg: Config) -> Result<()> {
                 if cfg.bind_authority {
                     let identity = authority_rx.borrow().clone();
                     if let Some((id, at)) = identity {
-                        if at.elapsed() <= Duration::from_secs(15) {
+                        if at.elapsed() <= AUTHORITY_GRACE {
                             cfg.bind_device = Some(id.device);
                             cfg.bind_addresses = id.addresses;
                             let local = configured_device(&cfg).and_then(device_index);
@@ -635,7 +690,7 @@ async fn serve(mut cfg: Config) -> Result<()> {
                     break create_listener(&cfg)?;
                 }
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                    _ = tokio::time::sleep(AUTHORITY_RETRY) => authority_wanted.notify_one(),
                     a = authority_rx.changed() => { if a.is_err() { bail!("RDP authority monitor stopped"); } },
                     _ = term.recv() => break 'rebind Ok(()),
                     _ = tokio::signal::ctrl_c() => break 'rebind Ok(()),
@@ -743,6 +798,7 @@ async fn serve(mut cfg: Config) -> Result<()> {
     }
     .await;
     if let Some(task) = authority_task { task.abort(); }
+    if let Some(task) = tls_task { task.abort(); }
     publish_binding(&cfg, "stopped", None);
     stats_task.abort();
     info!("stopping");
@@ -1391,8 +1447,31 @@ fn bench_capture(output: &str, secs: u64, hz: u32, with_encode: bool, bitmap: bo
 
 #[cfg(test)]
 mod binding_identity_tests {
-    use super::{addresses_match, binding_matches, local_address_allowed};
+    use super::{AUTHORITY_GRACE, BindIdentity, addresses_match, authority_matches, binding_matches, local_address_allowed, next_authority};
     use crate::config::Config;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_silent_resolver_keeps_the_binding_only_for_the_grace_and_another_identity_ends_it() {
+        let id = |dev: &str, ip: &str| BindIdentity { device: dev.into(), addresses: vec![ip.parse().unwrap()] };
+        let cfg = Config {
+            bind_authority: true,
+            bind_device: Some("eth2".into()),
+            bind_addresses: vec!["100.64.1.1".parse().unwrap()],
+            ..Config::default()
+        };
+        let t0 = Instant::now();
+        let first = next_authority(None, Some(id("eth2", "100.64.1.1")), t0);
+        assert!(authority_matches(&cfg, &first));
+        let silent = next_authority(first.clone(), None, t0 + Duration::from_secs(30));
+        assert!(authority_matches(&cfg, &silent));
+        assert!(next_authority(silent, None, t0 + AUTHORITY_GRACE + Duration::from_secs(1)).is_none());
+        assert!(!authority_matches(&cfg, &None));
+        for other in [id("eth3", "100.64.1.1"), id("eth2", "100.64.1.2")] {
+            assert!(!authority_matches(&cfg, &next_authority(first.clone(), Some(other), t0)));
+        }
+    }
+
     #[test]
     fn exact_local_addresses_are_required() {
         let v4 = "100.64.1.1".parse().unwrap();

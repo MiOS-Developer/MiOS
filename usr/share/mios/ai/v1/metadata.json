@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5869,
-  "total_metadata_entries": 4448,
-  "total_hints": 4442,
-  "total_functions_indexed": 3623,
-  "total_related_links": 9920,
+  "total_files_scanned": 5872,
+  "total_metadata_entries": 4451,
+  "total_hints": 4445,
+  "total_functions_indexed": 3627,
+  "total_related_links": 9929,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -27918,6 +27918,7 @@
         "guacamole_target_roles",
         "guacamole_client_binding",
         "guacamole_bindings",
+        "guacamole_own_binding",
         "private_browser_host_portal",
         "guacamole_target_available",
         "portal_desktop_href"
@@ -27972,6 +27973,8 @@
         "quick_stats",
         "mesh_suffixes",
         "origin_allowed",
+        "portal_origins",
+        "desktop_place",
         "cors_headers",
         "home_enabled",
         "plain_list",
@@ -32365,6 +32368,7 @@
         "nanokvmStreamPath",
         "nanokvmCaptureMode",
         "frameHref",
+        "peerDesktopHref",
         "portalJoinHref"
       ],
       "doc": null,
@@ -35059,6 +35063,32 @@
       "related": [
         "mios-ras-check.service",
         "timers.target"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-cert.service",
+      "hint": "Oneshot running `mios-rdp cert-renew`: installs the publicly trusted certificate of this machine's tailnet name into [remote.rdp].cert_dir once fewer than cert_renew_days remain; the native RDP server picks it up without a restart.",
+      "related": [
+        "/usr/libexec/mios/mios-rdp",
+        "/usr/share/mios/mios.toml",
+        "mios-rdp-cert.timer",
+        "tailscaled.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-rdp-cert.timer",
+      "hint": "Daily check of the RDP certificate; renews once fewer than [remote.rdp].cert_renew_days remain.",
+      "related": [
+        "/usr/lib/systemd/system/mios-rdp-cert.service",
+        "/usr/share/mios/mios.toml"
       ],
       "functions": [],
       "doc": null,
@@ -42490,7 +42520,7 @@
     },
     {
       "path": "usr/libexec/mios/mios-rdp",
-      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `firewall` opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset via `mios-gen gnome-login`, hands them to the system daemon on stdin, records the secret-free provisioning stamp and starts the daemon with the remote-login-only GDM); `gnome credentials` shows that sign-in once (root, terminal); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
+      "hint": "[remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once; `cert-renew` (mios-rdp-cert.timer) replaces it with the trusted certificate of the machine's tailnet name; `firewall` sets the sign-in group and opens [ports].rdp and [ports].rdp_gnome only on the tailnet zone (plus, on a WSL NAT guest, the Windows host's portproxy address); `gnome` provisions GNOME remote login ([remote.gnome]: generates the GNOME Remote Desktop handshake credentials into the root-only secrets.env when unset via `mios-gen gnome-login`, hands them to the system daemon on stdin, records the secret-free provisioning stamp and starts the daemon with the remote-login-only GDM); `gnome credentials` shows that sign-in once (root, terminal); `vnc` runs the RFB bridge inside the session, which per RDP attach creates a client-sized Hyprland headless output (mode \"virtual\") or shares a physical one (mode \"mirror\") through wayvnc on a UNIX socket; `enabled` gates the units.",
       "related": [
         "/usr/share/mios/mios.toml [remote.rdp] [remote.rdp.native] [remote.rdp.redirect] [remote.rdp.naming] [remote.gnome] [ports].rdp [ports].rdp_gnome [packages.remote-desktop]",
         "/usr/lib/systemd/system/mios-rdp-gnome.service",
@@ -42510,6 +42540,19 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-rdp-bind",
+      "hint": "Resolves the one interface and the exact addresses the native RDP server may listen on ([remote.rdp] on stdin; metal, WSL mirrored through the Windows tailnet CLI, WSL NAT), and with --classify checks a running listener's receipt against its real socket. No answer means no listener.",
+      "related": [
+        "usr/libexec/mios/mios-rdp",
+        "src/mios-rdp-server/crates/mios-rdp-server/src/main.rs",
+        "tests/test-mios-rdp-native.py"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
