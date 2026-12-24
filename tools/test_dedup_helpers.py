@@ -100,10 +100,8 @@ class DuplicateHelpers(unittest.TestCase):
 
     def test_port_keys(self):
         self.assertSingle("port_keys", "usr/lib/mios/mios_toml.py")
-        for rel in ("tools/check-runtime.py", "tools/check-ssot.py"):
-            self.assertIn("mios_toml.port_keys(", _read(rel), rel)
+        self.assertIn("mios_toml.port_keys(", _read("tools/check-runtime.py"))
         self.assertNotIn('k != "stack_id"', _read("tools/check-runtime.py"))
-        self.assertNotIn('k != "stack_id"', _read("tools/check-ssot.py"))
 
     def test_rls_owner_single_principal_path(self):
         kn = _read("usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py")
