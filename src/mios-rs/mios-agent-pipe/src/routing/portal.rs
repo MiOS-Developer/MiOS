@@ -50,6 +50,7 @@ use crate::{
     kernel::config::{self, env_set, env_str, Config, TierDirs},
     observability::session_events::sanitize_tool_text,
     py,
+    server::run::is_websocket,
 };
 
 /// The session cookie; over https its name also carries the `__Host-` prefix.
@@ -1293,7 +1294,13 @@ async fn proxy(app: Arc<App>, port: String, path: String, request: Request) -> R
     let found = !port.is_empty() && !path.contains('\n');
     let port = whole_number(&port, "path", "port");
     let services = app.part::<PortalServices>();
-    if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
+    let upgrade = match is_websocket(&parts.headers) {
+        true => WebSocketUpgrade::from_request_parts(&mut parts, &app)
+            .await
+            .ok(),
+        false => None,
+    };
+    if let Some(upgrade) = upgrade {
         return match port {
             Ok(port) if found && websocket_authed(&app, &parts) => {
                 portal_proxy::proxy_ws(upgrade, &parts, port, &path, &services.0)
