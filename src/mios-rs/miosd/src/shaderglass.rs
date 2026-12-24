@@ -238,6 +238,8 @@ pub struct WineCfg {
     pub prefix: String,
     pub driver: Driver,
     pub d3d: D3d,
+    /// Presentation ceiling for this overlay alone, not an output mode or game cap.
+    pub max_fps: u32,
     pub gpu: Gpu,
     pub debug: String,
     pub dll_overrides: String,
@@ -539,6 +541,13 @@ impl Config {
                     "dxvk" => D3d::Dxvk,
                     _ => D3d::Wined3d,
                 },
+                max_fps: w
+                    .v
+                    .get("max_fps")
+                    .and_then(Value::as_integer)
+                    .filter(|n| (15..=60).contains(n))
+                    .ok_or_else(|| w.err("max_fps", "an integer in 15..=60"))?
+                    as u32,
                 gpu: match enum_of(&w, "gpu", &["compositor", "any"])?.as_str() {
                     "compositor" => Gpu::Compositor,
                     _ => Gpu::Any,
@@ -760,6 +769,16 @@ fn f_profile(p: &Section) -> Result<Vec<(String, String)>, String> {
             .as_str()
             .filter(|s| !s.chars().any(char::is_control))
             .ok_or(format!("desktop.shaderglass.profile.{k} must be a string"))?;
+        let v = if k == "FrameSkip" {
+            match v {
+                "0" => "2", // old invalid MiOS mnemonic; upstream ignored it
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "12" | "14" | "16"
+                | "18" | "20" => v,
+                _ => return Err(p.err(k, "a ShaderGlass frame-skip mnemonic")),
+            }
+        } else {
+            v
+        };
         out.push((k.clone(), v.to_owned()));
     }
     // ProfileVersion first, as ShaderGlass writes it.
@@ -1387,10 +1406,15 @@ fn ensure_portal_backend() {
     }
 }
 
+// Initial capture/relaunch must have an actual mappable render target. Existing
+// pane visibility and Hypr3D room capture are managed separately by the follower.
+fn can_begin_capture(w: &Win) -> bool {
+    w.mapped && !w.hidden && w.rect.w > 0.0 && w.rect.h > 0.0
+}
+
 fn attach(cfg: &Config, window: Option<&str>, setup: bool) -> Result<String, String> {
     require_enabled(cfg)?;
     require_installed(cfg)?;
-    ensure_portal_backend();
     let hypr = Hypr::connect()?;
     let t = resolve_window(&hypr, window)?;
     let target = t
@@ -1403,9 +1427,10 @@ fn attach(cfg: &Config, window: Option<&str>, setup: bool) -> Result<String, Str
             "{target} is a ShaderGlass window: a pane never captures itself (detach it instead)"
         ));
     }
-    if t.get("mapped").and_then(Json::as_bool) != Some(true) {
-        return Err(format!("{target} is not mapped"));
+    if !Win::from_json(&t).as_ref().is_some_and(can_begin_capture) {
+        return Err(format!("{target} is not a visible, mapped capture target"));
     }
+    ensure_portal_backend();
     if wine::ensure_prefix(cfg)? {
         eprintln!(
             "[miosd shaderglass] created the Wine prefix {}",
@@ -1553,6 +1578,11 @@ fn status(cfg: &Config) -> Json {
         "unit": unit_name(cfg),
         "supervisor": control(&json!({"cmd": "status"})).ok(),
         "prefix": wine::prefix_dir(cfg),
+        "presentation_budget": {
+            "configured_max_fps": cfg.wine.max_fps,
+            "provider": if cfg.wine.d3d == D3d::Dxvk { "dxvk" } else { "unsupported-wined3d" },
+            "capture_rate_limited": false,
+        },
         "state": open_store(cfg).to_status(),
     })
 }
@@ -2710,6 +2740,17 @@ impl Supervisor {
         // Resolved per launch (before any request file is written): an update installed while the supervisor
         // runs takes the next pane.
         let tree = require_installed(&self.cfg)?;
+        self.refresh_clients()?;
+        let target = identity.address.as_str();
+        if !self
+            .client(target)
+            .and_then(Win::from_json)
+            .is_some_and(|w| identity.matches(&w) && can_begin_capture(&w))
+        {
+            return Err(
+                "the queued target window changed or is hidden before capture launch".into(),
+            );
+        }
         if self.cfg.capture.picker == PickerMode::Mios && primary_session() {
             match sync_portal_config(&self.cfg) {
                 Ok(true) => self.log(&format!(
@@ -2721,14 +2762,15 @@ impl Supervisor {
             }
         }
         ensure_portal_backend();
+        // Portal recovery can take time: recheck the actual target before
+        // writing a one-shot picker request or starting a Wine child.
         self.refresh_clients()?;
-        let target = identity.address.as_str();
         if !self
             .client(target)
             .and_then(Win::from_json)
-            .is_some_and(|w| identity.matches(&w))
+            .is_some_and(|w| identity.matches(&w) && can_begin_capture(&w))
         {
-            return Err("the queued target window changed before capture launch".into());
+            return Err("the target changed or became hidden during portal setup".into());
         }
         let class = self
             .client(target)
@@ -3682,6 +3724,83 @@ mod tests {
     fn vendor() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
         std::fs::read_to_string(path).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn shaderglass_overlay_budget_and_hidden_capture_admission() {
+        let mut source = vendor();
+        let cfg = Config::from_ssot(&source).unwrap();
+        assert_eq!(cfg.wine.max_fps, 30);
+        assert!(
+            cfg.profile
+                .iter()
+                .any(|(k, v)| k == "FrameSkip" && v == "2")
+        );
+        let wine = &mut source["desktop"]["shaderglass"]["wine"];
+        wine["max_fps"] = Value::Integer(60);
+        let cfg = Config::from_ssot(&source).unwrap();
+        assert_eq!(cfg.wine.max_fps, 60);
+        let child = wine::command("/bin/sh", &cfg, None);
+        assert!(child.get_envs().any(|(k, v)| k == "DXVK_CONFIG"
+            && v == Some(std::ffi::OsStr::new("dxgi.maxFrameRate = 60"))));
+        assert!(
+            child
+                .get_envs()
+                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v == Some(std::ffi::OsStr::new("60")))
+        );
+        source["desktop"]["shaderglass"]["wine"]["d3d"] = Value::String("wined3d".into());
+        let cfg = Config::from_ssot(&source).unwrap();
+        let child = wine::command("/bin/sh", &cfg, None);
+        assert!(
+            child
+                .get_envs()
+                .any(|(k, v)| k == "DXVK_CONFIG" && v.is_none())
+        );
+        assert!(
+            child
+                .get_envs()
+                .any(|(k, v)| k == "DXVK_FRAME_RATE" && v.is_none())
+        );
+        for bad in [
+            Value::Integer(0),
+            Value::Integer(61),
+            Value::Float(30.5),
+            Value::String("30".into()),
+        ] {
+            source["desktop"]["shaderglass"]["wine"]["max_fps"] = bad;
+            assert!(Config::from_ssot(&source).unwrap_err().contains("max_fps"));
+        }
+        source["desktop"]["shaderglass"]["wine"]["max_fps"] = Value::Integer(30);
+        for mnemonic in ["0", "1", "2", "12"] {
+            source["desktop"]["shaderglass"]["profile"]["FrameSkip"] =
+                Value::String(mnemonic.into());
+            let cfg = Config::from_ssot(&source).unwrap();
+            let expected = if mnemonic == "0" { "2" } else { mnemonic };
+            assert!(
+                cfg.profile
+                    .iter()
+                    .any(|(k, v)| k == "FrameSkip" && v == expected)
+            );
+        }
+        source["desktop"]["shaderglass"]["profile"]["FrameSkip"] = Value::String("11".into());
+        assert!(
+            Config::from_ssot(&source)
+                .unwrap_err()
+                .contains("FrameSkip")
+        );
+        let mut win = Win::from_json(
+            &json!({"address":"0x123","pid":11,"at":[0,0],"size":[800,600],"mapped":true}),
+        )
+        .unwrap();
+        assert!(can_begin_capture(&win));
+        win.hidden = true;
+        assert!(!can_begin_capture(&win));
+        win.hidden = false;
+        win.mapped = false;
+        assert!(!can_begin_capture(&win));
+        win.mapped = true;
+        win.rect.w = 0.0;
+        assert!(!can_begin_capture(&win));
     }
 
     #[test]
