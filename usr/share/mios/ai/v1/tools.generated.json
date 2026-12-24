@@ -22,7 +22,7 @@
       "tier": "common"
     },
     {
-      "description": "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network. Never pairs.",
+      "description": "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network; a plugged-in phone counts as connected. Never pairs.",
       "hidden": true,
       "model_name": "android_connect",
       "name": "android_connect",
