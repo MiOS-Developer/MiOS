@@ -471,8 +471,11 @@ clean double Guide turns 3D mode (the Hypr3D room) on or off from every
 graphical context, a captured app included. The interval and action are
 `controller.guide_double_press_ms` and `guide_double_press_action`. Single
 Guide actions wait for that interval, while holds and Guide chords cancel the
-pending tap. The dock action remains available on Super+Space and
-Ctrl+Super+Space through `keybindings.global.always_active_actions`.
+pending tap. Holding Guide alone for `capture_hold_ms` and releasing it is the
+long press, `guide_hold_action` (also 3D mode); another button, a stick flick
+or a controller-touchpad contact during the hold cancels it. The dock action
+remains available on Super+Space and Ctrl+Super+Space through
+`keybindings.global.always_active_actions`.
 
 The shell publishes a short, atomic input lease in its private runtime
 directory. While the dock or search surface has focus, controller arrows,
