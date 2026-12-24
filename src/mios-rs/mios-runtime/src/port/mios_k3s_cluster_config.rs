@@ -676,12 +676,17 @@ mod tests {
 
     #[test]
     fn files_on_disk_follow_and_decide_the_role() {
+        if let Ok(line) = std::env::var("MIOS_TEST_COMMAND") {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
 
         // A sitting voter keeps its server role: `made` exists under the root from its row on.
         let two = "machines = ['a', 'b']";
         let listed = "machines = ['a', 'b'], agents = ['b']";
+        let beside = "machines = ['a', 'b', 'wsl'], agents = ['wsl']";
         let full = "b configured as a server, but this fleet of 2 machines runs 1 server(s): a";
         let slow = "b (usb-storage) refused as a server: storage class not in [\"nvme\", \"ssd\"]";
         for (made, fleet, role, class, want) in [
@@ -692,6 +697,7 @@ mod tests {
             ("", two, "server", "ssd", full),
             ("member", two, "server", "ssd", full),
             ("member/snap", two, "server", "ssd", "server"),
+            ("", beside, "server", "ssd", "server"),
             ("", two, "server-init", "ssd", full),
             ("", listed, "server", "ssd", full),
             ("", two, "server", "usb-storage", slow),
@@ -739,10 +745,68 @@ mod tests {
             )))
             .unwrap();
             apply(&dir, &section, text).unwrap();
-            let found = (dir.join(DROPIN).exists(), dir.join(AGENT_MARKER).exists());
-            assert_eq!(found, files, "{role}");
+            // The units' ConditionPathExists= lines spell the marker's name out.
+            let marker = dir.join("mios-agent-role");
+            assert_eq!(
+                (dir.join(DROPIN).exists(), marker.exists()),
+                files,
+                "{role}"
+            );
         }
         assert!(dir.is_dir());
+
+        // The program reads the host's file over the vendor's, and its status tells systemd why.
+        let (vendor, own) = (root.join("vendor.toml"), root.join("host.toml"));
+        fs::write(&vendor, VENDOR.to_string()).unwrap();
+        let keys = "server_url = 'https://h:8450'\ntoken_file";
+        let known = format!("role = 'agent'\n{keys} = {token:?}");
+        let unknown = format!("role = 'agent'\n{keys} = '/nonexistent/token'");
+        let joined = format!("server: \"https://h:8450\"\ntoken-file: {token:?}\n");
+        for (keys, flag, code, out, log, files) in [
+            (
+                "",
+                "--check",
+                0,
+                "# standalone: no cluster drop-in\n",
+                "",
+                (false, false),
+            ),
+            (
+                "role = 'agent'",
+                "",
+                2,
+                "",
+                "server_url must be",
+                (false, false),
+            ),
+            (&unknown, "", 3, "", "is missing", (false, false)),
+            (&known, "--check", 0, &joined, "", (false, false)),
+            (&known, "", 0, "(role agent)\n", "", (true, true)),
+            ("", "", 0, "standalone, removed", "", (false, false)),
+        ] {
+            fs::write(&own, format!("[k3s.cluster]\n{keys}\n")).unwrap();
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("port::mios_k3s_cluster_config::tests::files_on_disk_follow_and_decide_the_role")
+                .env_clear()
+                .env("MIOS_VENDOR_TOML", &vendor)
+                .env("MIOS_VENDOR_TOML_D", "/nonexistent")
+                .env("MIOS_HOST_TOML", &own)
+                .env("MIOS_HOST_TOML_D", "/nonexistent")
+                .env("MIOS_K3S_CONFIG_DIR", &dir)
+                .env("MIOS_TEST_COMMAND", flag)
+                .output()
+                .unwrap();
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            let (said, why) = (text(done.stdout), text(done.stderr));
+            assert_eq!(done.status.code(), Some(code), "{keys} {flag}: {why}");
+            assert!(
+                said.contains(out) && why.contains(log),
+                "{keys} {flag}: {said} {why}"
+            );
+            let found = (dir.join(DROPIN).exists(), dir.join(AGENT_MARKER).exists());
+            assert_eq!(found, files, "{keys} {flag}");
+        }
 
         // A layer fails on syntax only, not on a bad colour.
         let layer = |name: &str, text: &str| {

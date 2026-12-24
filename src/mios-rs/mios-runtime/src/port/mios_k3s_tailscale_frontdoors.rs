@@ -690,6 +690,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
 
     const SSOT: &str = r#"
 [ports]
@@ -816,6 +817,10 @@ spec:
 
     #[test]
     fn manifests_follow_the_ssot_or_are_refused() {
+        if let Ok(line) = std::env::var("MIOS_TEST_COMMAND") {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let vendor = root.join("usr/share/mios/mios.toml");
@@ -842,7 +847,17 @@ spec:
         };
 
         let workload = "workload = \"open-webui\"";
+        let off = "open-webui = { enabled = false }\nforge = { enabled = false }\n\
+                   [k3s.tailscale_operator]\nenabled = true";
         for (from, to, why) in [
+            // The operator's own switch does not excuse a second publisher.
+            (
+                off,
+                "open-webui = { enabled = true }\nforge = { enabled = false }\n\
+                 [k3s.tailscale_operator]\nenabled = false",
+                "svc:open-webui: more than one publisher: the operator and per-node serve \
+                 ([tailscale.services.open-webui].enabled = true); one publisher per name",
+            ),
             (
                 "open-webui = { enabled = false }",
                 "open-webui = { enabled = true }",
@@ -942,6 +957,43 @@ spec:
         assert_eq!((call(&[]), written()), (1, 4), "unreadable SSOT");
         set("enabled = true", "enabled = false");
         assert_eq!((call(&[]), written()), (0, 0), "operator off");
+
+        // Without --root this host's own layer decides, and --out moves the manifests. The host
+        // turns the operator on over the vendor file just written.
+        let (host, moved) = (root.join("host.toml"), root.join("moved"));
+        let on = "[k3s.tailscale_operator]\nenabled = true\n";
+        let serve = "[tailscale.services.open-webui]\nenabled = true\n";
+        let count = || fs::read_dir(&moved).map_or(0, Iterator::count);
+        for (layer, flag, code, files, said) in [
+            (on, "--check", 1, 0, "drift: "),
+            (on, "", 0, 4, ""),
+            (on, "--check", 0, 4, ""),
+            (serve, "", 2, 4, "one publisher per name"),
+            ("", "--check", 1, 4, "drift: "),
+            ("", "", 0, 0, ""),
+        ] {
+            fs::write(&host, layer).unwrap();
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg0(root.join("usr/libexec/mios").join(NAME))
+                .args(["--exact", "--nocapture"])
+                .arg("port::mios_k3s_tailscale_frontdoors::tests::manifests_follow_the_ssot_or_are_refused")
+                .env_clear()
+                .env("MIOS_VENDOR_TOML", &vendor)
+                .env("MIOS_VENDOR_TOML_D", "/nonexistent")
+                .env("MIOS_HOST_TOML", &host)
+                .env("MIOS_HOST_TOML_D", "/nonexistent")
+                .env("MIOS_TEST_COMMAND", format!("{flag} --out {}", moved.display()))
+                .output()
+                .unwrap();
+            let log = String::from_utf8(done.stderr).unwrap();
+            assert_eq!(
+                (done.status.code(), count()),
+                (Some(code), files),
+                "{layer} {log}"
+            );
+            assert!(log.contains(said), "{layer}: {log}");
+        }
+        assert_eq!(written(), 0, "--out leaves the default folder alone");
     }
 
     #[test]
