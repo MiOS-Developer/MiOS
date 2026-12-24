@@ -837,12 +837,11 @@ async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     let mut exact = !kept.odd_key;
     for name in ["agent", "ts", "nonce", "op_hash", "sig", "kid", "alg"] {
         if let Some(value) = sent.get(name) {
-            let named = kept.named(value);
-            exact &= named.is_some();
-            let value = named.unwrap_or_else(|| kept.plain(value.clone()));
-            envelope.insert(name.into(), value);
+            exact &= kept.has_str(value);
+            envelope.insert(name.into(), kept.named(value));
         }
     }
+    exact &= kept.has_json(&sent["kid"]);
     let (table, fields) = (&body["table"], &body["fields"]);
     let bound = py::truthy(table) && fields.is_object();
     exact &= !bound || kept.has_str(table);
@@ -1120,7 +1119,7 @@ mod tests {
                 large,
                 "[18446744073709551616]",
                 br#"{"a":18446744073709551616}"#,
-                "verify_error:a value cannot be read exactly",
+                "ok",
             ),
             (
                 large,
@@ -1152,7 +1151,7 @@ mod tests {
         ] {
             let text = ts.trim_matches('"');
             let text = if ts.starts_with('[') {
-                "['18446744073709551616']"
+                "[18446744073709551616]"
             } else {
                 text
             };

@@ -629,18 +629,27 @@ impl Kept {
     /// `str(value)` for a part of `value`.
     pub fn str(&self, value: &Value) -> String {
         match self.held(value) {
+            Some(Held::Text(units)) => String::from_utf16_lossy(units),
             Some(held) => held.repr(),
             None => self.fill(&str(value), '\'', Held::repr),
         }
     }
 
-    /// Whether `str` of this part is exact: a lone surrogate has no text here.
-    pub fn has_str(&self, value: &Value) -> bool {
+    /// Whether this part has a held value of the kind `is` tells.
+    fn has(&self, value: &Value, is: fn(&Held) -> bool) -> bool {
         let text = value.to_string();
         let mut held = self.held.iter().enumerate();
-        !held.any(|(at, held)| {
-            matches!(held, Held::Text(_)) && text.contains(&format!("\"{}{at}\"", self.mark))
-        })
+        held.any(|(at, held)| is(held) && text.contains(&format!("\"{}{at}\"", self.mark)))
+    }
+
+    /// Whether `str` of this part is that of the Python: a lone surrogate has no text here.
+    pub fn has_str(&self, value: &Value) -> bool {
+        !self.has(value, |held| matches!(held, Held::Text(_)))
+    }
+
+    /// Whether JSON can hold this part, which it cannot with NaN, an infinity or a lone surrogate.
+    pub fn has_json(&self, value: &Value) -> bool {
+        !self.has(value, |held| !matches!(held, Held::Whole(_)))
     }
 
     /// `json.dumps` text made from a part of `value`, as Python has it.
@@ -675,12 +684,12 @@ impl Kept {
         }
     }
 
-    /// `value` when its `str` is that of the Python: a whole number gives its digits. None for the others.
-    pub fn named(&self, value: &Value) -> Option<Value> {
-        match self.held(value) {
-            Some(Held::Whole(digits)) => Some(digits.clone().into()),
-            Some(_) => None,
-            None => (!value.to_string().contains(&self.mark)).then(|| value.clone()),
+    /// This part for code that only takes its `str` and its truth: its text where a value is held in it.
+    pub fn named(&self, value: &Value) -> Value {
+        if self.has(value, |_| true) {
+            self.str(value).into()
+        } else {
+            value.clone()
         }
     }
 }
