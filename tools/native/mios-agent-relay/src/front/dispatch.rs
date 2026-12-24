@@ -222,16 +222,15 @@ pub fn dispatch_run(args: &Json) -> Res<Json> {
         return blocked("invalid_confirmation");
     }
     let run = take_confirmed(&mut lock(&PENDING_RUNS), &binding, args.s("confirm"))?;
-    let mut receipts = Vec::new();
-    for job in &run.jobs {
-        let done = match mail::bound_head() {
-            Ok(Some(now)) if now == binding => dispatch_one(&binding, &run.revision, job),
-            Ok(_) => blocked("head_changed"),
-            Err(error) => Err(error),
-        };
-        receipts.push(arr![job.s("id"), outcome(done)]);
-    }
-    Ok(obj! { "receipts" => receipts })
+    Ok(in_order(&run.jobs, |job| match mail::bound_head()? {
+        Some(now) if now == binding => dispatch_one(&binding, &run.revision, job),
+        _ => blocked("head_changed"),
+    }))
+}
+/// Every job is tried once, whatever became of the one before.
+fn in_order(jobs: &[Json], mut each: impl FnMut(&Json) -> Res<Json>) -> Json {
+    let receipts = jobs.iter().map(|job| arr![job.s("id"), outcome(each(job))]);
+    obj! { "receipts" => receipts.collect::<Vec<_>>() }
 }
 fn take_confirmed(
     runs: &mut BTreeMap<HeadKey, Pending>,
@@ -546,11 +545,13 @@ pub fn head_plan(args: &Json) -> Res<Json> {
             send(&binding, worker, item.s("id"), message)
         })
     };
-    let receipts: Vec<Json> = plan
+    Ok(plan_receipts(plan, run))
+}
+fn plan_receipts(plan: &[Json], run: impl Fn(&Json) -> Res<Json>) -> Json {
+    let each = plan
         .iter()
-        .map(|item| arr![item.s("id"), outcome(run(item))])
-        .collect();
-    Ok(obj! { "receipts" => receipts })
+        .map(|item| arr![item.s("id"), outcome(run(item))]);
+    obj! { "receipts" => each.collect::<Vec<_>>() }
 }
 
 /// The witnessed head's list arguments. Malformed values are refused, never defaulted.
@@ -631,7 +632,26 @@ pub fn relay_call(name: &str, args: &Json) -> Res<Json> {
     } else {
         mail::relay_args(&row, name, args, &token)?
     };
-    match relay::agent_relay_call(name, &request) {
+    answered(
+        name,
+        (&row, &token),
+        || relay::agent_relay_call(name, &request),
+        || {
+            let Some((ledger, now)) = headctx::find_worker()? else {
+                return Ok(None);
+            };
+            Ok(Some((now, ledger.read_lease(launch)?)))
+        },
+    )
+}
+/// CALL's answer. A mail read that got none is tried once more, if SEEN still finds the same worker and lease.
+fn answered(
+    name: &str,
+    (row, token): (&Json, &str),
+    mut call: impl FnMut() -> Res<Json>,
+    seen: impl FnOnce() -> Res<Option<(Json, String)>>,
+) -> Res<Json> {
+    match call() {
         // Receive is read-only. Sends and acknowledgements are never replayed.
         Err(Fail::Timeout(_)) if name == "mios_agent_receive" => {}
         answer => return answer,
@@ -641,15 +661,15 @@ pub fn relay_call(name: &str, args: &Json) -> Res<Json> {
             .iter()
             .all(|key| now.get(key) == row.get(key))
     };
-    match headctx::find_worker()? {
-        Some((ledger, now)) if same(&now) => {
-            if ledger.read_lease(launch)? != token {
+    match seen()? {
+        Some((now, lease)) if same(&now) => {
+            if lease != token {
                 return blocked("worker_lease_changed");
             }
         }
         _ => return blocked("worker_process_changed"),
     }
-    relay::agent_relay_call(name, &request)
+    call()
 }
 fn relay_read(name: &str, args: &Json, worker: bool) -> Res<Json> {
     let role = verified_workspace();
@@ -987,34 +1007,50 @@ pub fn handoff(list: &Json, claim: bool) -> Res<Json> {
     let ctx = headctx::head_context(true)?;
     let root = fleet::fleet_registry(&ctx)?;
     let ledger = headctx::ledger(None)?;
-    let mut baseline = revision(&root)?;
-    let mut registry = fleet::fleet_registry_state(&root)?;
+    let read = || -> Res<_> { Ok((revision(&root)?, fleet::fleet_registry_state(&root)?)) };
+    let held = std::cell::RefCell::new(read()?);
+    let bind = |item: &Json, launch: &str| {
+        let (baseline, registry) = &*held.borrow();
+        ledger.locked(|| {
+            bind_handoff(&ledger, &ctx, item, launch, claim, registry, || {
+                Ok(revision(&root)? == *baseline)
+            })
+        })
+    };
+    // The claim is a compare-and-set outside the launch lock. The whole live
+    // binding, owner and lease are checked again after it.
+    let take = |item: &Json| {
+        let claim = fleet::claim_args(item.s("task_id"), item.s("worker_id"));
+        fleet::fleet_task(&root, &claim)?;
+        handoff(&arr![item], false)
+    };
+    bind_all(items(list), bind, take, || {
+        held.replace(read()?);
+        Ok(())
+    })
+}
+/// BIND's receipt of each item, or where it gives none, that of TAKE; then REFRESH reads the registry again.
+fn bind_all(
+    list: &[Json],
+    bind: impl Fn(&Json, &str) -> Res<Option<Json>>,
+    take: impl Fn(&Json) -> Res<Json>,
+    refresh: impl Fn() -> Res<()>,
+) -> Res<Json> {
     let mut results = Vec::new();
-    for item in items(list) {
+    for item in list {
         let mut step = || -> Res<()> {
             let Some(launch) = item.get("launch_id").and_then(Json::as_str) else {
                 return blocked("invalid_handoff");
             };
-            let bound = ledger.locked(|| {
-                bind_handoff(&ledger, &ctx, item, launch, claim, &registry, || {
-                    Ok(revision(&root)? == baseline)
-                })
-            })?;
-            if let Some(result) = bound {
+            if let Some(result) = bind(item, launch)? {
                 results.push(result);
                 return Ok(());
             }
-            // The claim is a compare-and-set outside the launch lock. The whole live
-            // binding, owner and lease are checked again after it.
-            let (task, worker) = (item.s("task_id"), item.s("worker_id"));
-            fleet::fleet_task(&root, &["claim", task, worker, "--exact"])?;
-            let again = handoff(&arr![item], false)?;
+            let again = take(item)?;
             let mut result = items(&again).first().ok_or("no result")?.clone();
-            result.put("claimed_task_id", task);
+            result.put("claimed_task_id", item.s("task_id"));
             results.push(result);
-            baseline = revision(&root)?;
-            registry = fleet::fleet_registry_state(&root)?;
-            Ok(())
+            refresh()
         };
         match step() {
             Err(Fail::Blocked(code)) => results.push(obj! { "blocker" => code }),
@@ -1074,6 +1110,7 @@ fn bind_handoff(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     fn parse(text: &str) -> Json {
         strict_json(text).unwrap()
@@ -1144,12 +1181,90 @@ mod tests {
             r#"{"registry":"/r/tasks.jsonl","waiting":[{"launch_id":"2222","worker_id":"w2","from_task_id":"T-2","report_id":"r1","acknowledged":true,"waiting_since":20,"dispatch_mode":"legacy","owned":[]}],"available":2,"proposed_refill":[{"worker_id":"w2","launch_id":"2222","from_task_id":"T-2","report_id":"r1","task_id":"T-5"}],"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"candidates":[{"id":"T-5","number":5,"priority":null,"size":null,"title":null,"workstream":null,"goal":"g","epic":null}]}"#
         );
         // A peer that holds no task claims nothing, not even a launch whose task is unknown.
+        let recovery = |rows: &[Json]| {
+            let none = View::Recovery(BTreeSet::new());
+            board("h", &state, (&[], &index), rows, &none, "").unwrap()
+        };
+        for (goal, offered) in [
+            ("active", true),
+            ("blocked", false),
+            ("paused", false),
+            ("worker_goal_dispatch_invalid", false),
+        ] {
+            let row = launches[0].clone().with(&obj! { "native_goal" => goal });
+            let plan = recovery(&[row]);
+            assert_eq!(!plan.list("batches").is_empty(), offered, "{goal}");
+            assert_eq!(plan.list("review").is_empty(), offered, "{goal}");
+        }
+        // The readiness counts of one worker with a report.
+        let brief = |fields: Json, delivery: &str| {
+            let mut state = state.clone();
+            let mail = state.take("messages").unwrap();
+            let seen = |m: &Json| m.clone().with(&obj! { "status" => delivery });
+            state.put(
+                "messages",
+                items(&mail).iter().map(seen).collect::<Vec<_>>(),
+            );
+            let row = [launches[2].clone().with(&fields)];
+            let tasks = (&eligible[..], &index);
+            board("h", &state, tasks, &row, &View::Brief, "").unwrap()
+        };
+        for (fields, delivery, [running, stopped, unread, read], waiting) in [
+            (obj! {}, "received", [0, 0, 0, 1], true),
+            (obj! {}, "queued", [0, 0, 1, 0], true),
+            (
+                obj! { "headless_status" => "running" },
+                "received",
+                [1, 0, 0, 0],
+                false,
+            ),
+            (obj! { "paused" => true }, "received", [0, 1, 0, 0], false),
+        ] {
+            let case = format!("{fields:?} {delivery}");
+            let answer = brief(fields, delivery);
+            let summary = obj! {
+                "tracked_launches" => 1, "running_reported" => running, "blocked" => stopped,
+                "reports_to_review" => unread, "reports_acknowledged" => read,
+            };
+            assert_eq!(answer.at("readiness.summary"), Some(&summary), "{case}");
+            assert_eq!(!answer.list("waiting").is_empty(), waiting, "{case}");
+            assert!(!answer.compact(false, true).contains("2222"), "{case}");
+        }
+        // The registry may not know the reported task.
+        let unknown = brief(obj! { "task_id" => "old" }, "received");
+        assert_eq!(
+            unknown.get("waiting"),
+            Some(&parse(r#"[["w2",null,true,[]]]"#))
+        );
+        assert_eq!(unknown.get("candidates"), Some(&arr![5]));
+        let row = |worker: &str, owned: Vec<&str>| {
+            obj! { "launch_id" => "l", "worker_id" => worker, "from_task_id" => "old", "report_id" => "r", "owned" => owned }
+        };
+        let workers = [
+            row("busy", vec![]),
+            row("held", vec!["mine"]),
+            row("w", vec![]),
+            row("next", vec![]),
+        ];
+        let jobs = [
+            obj! { "id" => "other" },
+            obj! { "id" => "new", "goal" => "roadmap" },
+            obj! { "id" => "second", "epic" => "group" },
+        ];
+        let jobs: Vec<&Json> = jobs.iter().collect();
+        let plan = propose_refill(&workers, &["w", "held", "next"].into(), &jobs);
+        let offered = |worker: &str, task: &str| {
+            obj! { "worker_id" => worker, "launch_id" => "l", "from_task_id" => "old", "report_id" => "r", "task_id" => task }
+        };
+        assert_eq!(plan, [offered("w", "new"), offered("next", "second")]);
+
         let gone = launch(&parse(
             r#"{"launch_id":"4444","worker_id":"w3","task_id":"gone"}"#,
         ));
         let idle_peer = View::Recovery(["".to_owned()].into());
         let answer = board("h", &state, (&[], &index), &[gone], &idle_peer, "").unwrap();
         assert_eq!(answer.list("review")[0].s("reason"), "review_claim");
+        assert_eq!(index["task_1"], rows[1]);
         let second = rows[2].clone().with(&obj! { "number" => 1 });
         let twice = [rows[1].clone(), second];
         assert_eq!(code(claims(&twice)), "ambiguous_task_alias");
@@ -1163,7 +1278,7 @@ mod tests {
         ));
         for [change, owner, id, want] in table(
             r#"
-            {} | w3 | new | Ok(Str("queued"))
+            {} | w3 | new | queued
             {"paused":true} | w3 | new | paused
             {"headless_status":"running"} | w3 | new | running
             {"native_goal":"blocked"} | w3 | new | native_goal_blocked
@@ -1177,18 +1292,21 @@ mod tests {
             let row = row.clone().with(&parse(change));
             let claim = obj! { "owner" => owner, "status" => "in_progress" };
             let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => id };
-            let mut sent = Vec::new();
-            let done = continue_task(&row, &state, &claim, &item, |message| {
-                sent.push(message);
-                Ok("queued".to_json())
+            let sent = std::cell::RefCell::new(Vec::new());
+            let done = plan_receipts(&[item], |item| {
+                continue_task(&row, &state, &claim, item, |message| {
+                    sent.borrow_mut().push(message);
+                    Ok("queued".to_json())
+                })
             });
-            assert_eq!(code(done), want, "{change} {owner} {id}");
-            let told: &[&str] = if want.starts_with("Ok") {
+            let receipts = obj! { "receipts" => arr![arr![id, want]] };
+            assert_eq!(done, receipts, "{change} {owner} {id}");
+            let told: &[&str] = if want == "queued" {
                 &["/goal T-3 Go"]
             } else {
                 &[]
             };
-            assert_eq!(sent, told, "{change} {owner} {id}");
+            assert_eq!(sent.into_inner(), told, "{change} {owner} {id}");
         }
 
         // Python's strip() counts the separator controls as blank.
@@ -1201,7 +1319,8 @@ mod tests {
             jobs | [{"action":"answer","objective":" /goal x"}] | invalid_plan_item
             jobs | [{"action":"answer","objective":"\u001c/goal x"}] | invalid_plan_item
             jobs | [{"action":"answer","objective":" \u001f"}] | invalid_plan_item
-            jobs | [{"action":"stop"}] | invalid_plan_item"#,
+            jobs | [{"action":"stop"}] | invalid_plan_item
+            jobs | [{"action":"answer"},{"action":"answer"}] | invalid_plan_item"#,
         ) {
             let item = parse(r#"{"worker":"w","task":"t","objective":"Go","id":"m"}"#);
             let list = parse(changes);
@@ -1235,8 +1354,23 @@ mod tests {
             let taken = take_confirmed(&mut runs, &head(id), confirm);
             assert_eq!(taken.is_ok(), ok, "{n}: {id} {confirm}");
         }
-        assert_eq!(outcome(blocked("claim_changed")), "claim_changed".to_json());
-        assert_eq!(outcome(fail("broken pipe")), "check_receipt".to_json());
+        let jobs = ["m0", "m1", "m2", "m3"].map(|id| obj! { "id" => id });
+        let mut answers = vec![
+            fail("broken pipe"),
+            Ok("started".to_json()),
+            blocked("claim_changed"),
+            Ok("queued".to_json()),
+        ];
+        let mut tried = Vec::new();
+        let done = in_order(&jobs, |job| {
+            tried.push(job.clone());
+            answers.pop().unwrap()
+        });
+        assert_eq!(tried, jobs);
+        assert_eq!(
+            done.compact(false, true),
+            r#"{"receipts":[["m0","queued"],["m1","claim_changed"],["m2","started"],["m3","check_receipt"]]}"#
+        );
 
         // A wrong goal token is previewed, then bound.
         let row = launch(&parse(DISPATCHED))
@@ -1253,6 +1387,13 @@ mod tests {
             r#"{"send":{"to":"w0","message_id":"dispatch-aabe58d459c1426cea30c2c02634282bbdced2fa4eda","message":"/goal T-0 implement it"}}"#
         );
         assert_eq!(amended, None);
+        // A token that only begins like the task's, or the other way round, is wrong too.
+        for wrong in ["T", "T-00"] {
+            let message = format!("/goal {wrong} implement it");
+            let near = original.clone().with(&obj! { "message" => message });
+            let preview = repair_proposal(&row, &[near], old).unwrap();
+            assert_eq!(preview, (answer.clone(), None), "{wrong}");
+        }
         let sent = original.clone().with(answer.get("send").unwrap());
         let (answer, amended) =
             repair_proposal(&row, &[original.clone(), sent.clone()], old).unwrap();
@@ -1260,10 +1401,27 @@ mod tests {
         let amended = amended.unwrap();
         assert_eq!(amended.s("handoff_message_id"), answer.s("bound"));
         assert_eq!(amended.s("superseded_dispatch_id"), old);
-        let changed = sent.with(&obj! { "message" => "/goal T-0 changed" });
+        let found = delivery::head_goal(&amended, &arr![original.clone(), sent.clone()]);
+        assert_eq!(found, Ok(arr![answer.s("bound"), "T-0", "implement it"]));
+        assert_eq!(row.s("handoff_message_id"), old);
+        for change in [
+            obj! { "message" => "/goal T-0 changed" },
+            obj! { "status" => "received" },
+            obj! { "from" => "other" },
+        ] {
+            let mail = [original.clone(), sent.clone().with(&change)];
+            let refused = code(repair_proposal(&row, &mail, old));
+            assert_eq!(refused, "repair_message_changed", "{change:?}");
+        }
+        let taken = obj! { "goal_dispatch" => obj! { "message_id" => old } };
+        let taken = row.clone().with(&taken);
         assert_eq!(
-            code(repair_proposal(&row, &[original.clone(), changed], old)),
-            "repair_message_changed"
+            code(repair_proposal(
+                &taken,
+                std::slice::from_ref(&original),
+                old
+            )),
+            "repair_requires_rejected_dispatch"
         );
         assert!(dispatched_as(&row, &row, old));
         assert!(!dispatched_as(&row, &obj! { "head_id" => "other" }, old));
@@ -1274,6 +1432,38 @@ mod tests {
             code(repair_proposal(&row, &[right], old)),
             "repair_requires_wrong_task_token"
         );
+
+        // Only a mail read is tried again, once, and only for the same worker under the same lease.
+        let row = obj! { "launch_id" => "l", "worker_id" => "w", "head_id" => "h", "cli_pid" => 1 };
+        let same = Some((row.clone(), "a".to_owned()));
+        let other = Some((row.clone().with(&obj! { "cli_pid" => 2 }), "a".to_owned()));
+        let renewed = Some((row.clone(), "b".to_owned()));
+        let (late, empty) = (
+            || Err(Fail::Timeout("relay".into())),
+            || Ok(obj! { "messages" => arr![] }),
+        );
+        let (gone, changed) = ("worker_process_changed", "worker_lease_changed");
+        for (n, (name, seen, second, calls, want)) in [
+            ("receive", same.clone(), empty(), 2, empty()),
+            ("receive", same.clone(), late(), 2, late()),
+            ("receive", None, empty(), 1, blocked(gone)),
+            ("receive", other, empty(), 1, blocked(gone)),
+            ("receive", renewed, empty(), 1, blocked(changed)),
+            ("ack", same.clone(), empty(), 1, late()),
+            ("send", same, empty(), 1, late()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut answers, mut asked) = (vec![second, late()], 0);
+            let call = || {
+                asked += 1;
+                answers.pop().unwrap()
+            };
+            let name = format!("mios_agent_{name}");
+            let answer = answered(&name, (&row, "a"), call, || Ok(seen));
+            assert_eq!((answer, asked), (want, calls), "{n}: {name}");
+        }
 
         // List bounds are refused, not defaulted.
         for [args, want] in table(
@@ -1528,6 +1718,7 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         let id = "a".repeat(64);
         let row = launch(&obj! {
             "launch_id" => id, "worker_id" => "w", "task_id" => "old", "execution" => "headless", "pane" => pane, "head_pane" => "%99",
+            "resume_chat" => "chat", "worktree" => "/wt",
             "cli_pid" => pid, "handoff_capable_pid" => pid, "verified_reviewer_pid" => pid,
             "bootstrap_pid" => pid, "bootstrap_start" => start(pid),
         });
@@ -1562,6 +1753,8 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         };
         save(&state, 1);
         assert_eq!(code(bind("w", false, true)), "handoff_head_changed");
+        let kept = ledger.get(&id).unwrap().unwrap();
+        assert_eq!(ledger::canonical(&kept), ledger::canonical(&row));
         save(&state, start(own));
         assert_eq!(code(bind("w", false, true)), "handoff_worker_changed");
         for (tag, value) in [
@@ -1574,14 +1767,71 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         assert_eq!(code(bind("w", false, false)), "handoff_registry_changed");
         assert_eq!(code(bind("", false, true)), "handoff_claim_unavailable");
         assert_eq!(bind("", true, true), Ok(None));
+        assert_eq!(
+            code(bind("foreign", true, true)),
+            "handoff_claim_unavailable"
+        );
         assert!(!ledger.get(&id).unwrap().unwrap().has("current_task_id"));
         let bound = |duplicate| {
             obj! { "worker_id" => "w", "current_task_id" => "new", "duplicate" => duplicate, "dispatch_mode" => "legacy" }
         };
-        assert_eq!(bind("w", false, true), Ok(Some(bound(false))));
+        // The refused items claim nothing, a free task is claimed once, and what follows sees the claim.
+        let (owner, claims) = (Cell::new(""), Cell::new(0));
+        let list = [
+            item.clone().with(&obj! { "launch_id" => 5 }),
+            item.clone().with(&obj! { "report_id" => "bad" }),
+            item.clone(),
+            item.clone(),
+        ];
+        let bind_as = |item: &Json, claim| {
+            let registry = registry(owner.get());
+            bind_handoff(&ledger, &ctx, item, &id, claim, &registry, || Ok(true))
+        };
+        let answer = bind_all(
+            &list,
+            |item, _| bind_as(item, true),
+            |item| {
+                claims.set(claims.get() + 1);
+                owner.set("w");
+                Ok(arr![bind_as(item, false)?])
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        let claimed = bound(false).with(&obj! { "claimed_task_id" => "new" });
+        let refused = |code: &str| obj! { "blocker" => code };
+        assert_eq!(
+            answer,
+            arr![
+                refused("invalid_handoff"),
+                refused("handoff_report_required"),
+                claimed,
+                bound(true)
+            ]
+        );
+        assert_eq!(claims.get(), 1);
+        assert_eq!(bind("w", false, true), Ok(Some(bound(true))));
         assert_eq!(bind("w", true, true), Ok(Some(bound(true))));
         let saved = ledger.get(&id).unwrap().unwrap();
         assert_eq!(saved.s("handoff_digest"), ledger::digest(&item));
+        // The worker's CLI may end and come back; its launch and chat stay the same.
+        for (from, change) in [
+            ("cli_started", obj! { "state" => "exited" }),
+            ("exited", obj! { "state" => "cli_started", "cli_pid" => 33 }),
+        ] {
+            ledger.update(&id, &[from], change).unwrap();
+        }
+        let back = ledger.get(&id).unwrap().unwrap();
+        assert_eq!(back.int("cli_pid"), Some(33));
+        for key in ["resume_chat", "worktree", "task_id", "launch_id"] {
+            assert_eq!(back.get(key), row.get(key), "{key}");
+        }
+        let shown = ledger::public(&back);
+        assert_eq!(
+            (shown.s("current_task_id"), shown.s("task_id")),
+            ("new", "old")
+        );
+        assert!(!shown.has("handoff_digest"));
         state.put("messages", Json::Null);
         save(&state, start(own));
         assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));

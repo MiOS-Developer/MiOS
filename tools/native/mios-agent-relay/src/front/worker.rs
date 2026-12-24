@@ -413,7 +413,7 @@ fn claim_and_split(
         if !authorized(&tasks)?.2 {
             return blocked("fleet_revision_changed");
         }
-        fleet::fleet_task(&root, &["claim", task, worker, "--exact"])
+        fleet::fleet_task(&root, &fleet::claim_args(task, worker))
     })?;
     let listed = fleet::fleet_task(&root, &["next", "--json", "--limit", "5000"])?;
     if !claimed(&strict_json(&listed)?, task, worker) {
@@ -430,6 +430,7 @@ fn claim_and_split(
 
 #[cfg(test)]
 mod tests {
+    use super::super::dispatch;
     use super::*;
 
     #[test]
@@ -598,6 +599,31 @@ mod tests {
             std::fs::write(dir.join("mode"), relay).unwrap();
             answers.push(call(name, &args));
         }
+        // A prepared run waits for its own confirmation, which works once and tries every job in order.
+        std::fs::write(dir.join("mode"), "").unwrap();
+        let job = |n: &str| {
+            obj! { "worker" => format!("w{n}"), "task" => format!("t{n}"), "id" => format!("m{n}"),
+            "objective" => "Go", "action" => "answer" }
+        };
+        let plan = obj! { "prepare" => crate::arr![job("0"), job("1")] };
+        let plan = dispatch::dispatch_run(&plan).unwrap();
+        assert!(!plan.has("receipts"));
+        assert_eq!(plan.list("jobs"), [job("0"), job("1")]);
+        assert_eq!(plan.s("revision"), revision);
+        for (confirm, want) in [
+            ("wrong", None),
+            (plan.s("confirm"), Some(["m0", "m1"])),
+            (plan.s("confirm"), None),
+        ] {
+            let done = dispatch::dispatch_run(&obj! { "confirm" => confirm });
+            let Some(ids) = want else {
+                assert_eq!(done, blocked("stale_confirmation"), "{confirm}");
+                continue;
+            };
+            // No checkout is configured here, so each job is refused by itself.
+            let refused = ids.map(|id| crate::arr![id, "fleet_registry_mismatch"]);
+            assert_eq!(done, Ok(obj! { "receipts" => refused.to_vec() }));
+        }
         set_verified_workspace(None);
         let ctx = headctx::head_context(false).unwrap();
         let blocker = "worktree_root_required";
@@ -753,10 +779,19 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "true".into(),
             ]
         );
+        // Outside a head's pane there is a refusal and no advice.
+        assert_eq!(
+            answers[answers.len() - 1],
+            obj! { "state" => "blocked", "blocker" => "not_workspace_head" }
+        );
         let loose = &answers[answers.len() - 2];
+        let shown = "generation head_id visible eligible_harnesses head_worktree head_revision auto_worktree witnessed";
+        let shown: Vec<_> = shown.split(' ').collect();
+        let fields = answers[6].rows().iter();
+        assert_eq!(fields.map(|row| &*row.0).collect::<Vec<_>>(), shown);
         assert_eq!(loose.s("worktree_blocker"), "worktree_root_required");
         for bare in [&answers[3], loose] {
-            for (key, _) in &answers[6].rows()[..8] {
+            for key in &shown {
                 assert!(bare.has(key), "{key}");
             }
             assert_eq!(bare.get("witnessed"), Some(&Json::Bool(false)));

@@ -605,35 +605,47 @@ class _LiveAgentPipe:
                        **{"X_Forwarded_Proto": "https", **headers})         # `tailscale serve` says so
         return got[1].get("set-cookie", "").partition(";")[0] if got[0] == 303 else ""
 
+def _published(pipe, upstream):
+    """What mios-tailscale-sync would publish on the tailnet with the vendor settings and the Portal's tailnet port at
+    `upstream`: ({service: [(port, path, upstream)]}, exit code, what it said)."""
+    with _tempfile.TemporaryDirectory() as tmp:
+        fake = _Path(tmp, "tailscale")
+        fake.write_text("""#!/bin/sh
+case "$*" in
+  "status --json") echo '{"BackendState": "Running", "MagicDNSSuffix": "tail0000.ts.net", "Peer": {},
+    "Self": {"DNSName": "blade.tail0000.ts.net.", "HostName": "blade", "Tags": ["%s"]}}' ;;
+  "serve status --json"|"debug prefs") echo '{}' ;;
+esac
+""" % _VENDOR["tailscale"]["services"]["host_tags"][0])
+        fake.chmod(0o755)
+        host = _Path(tmp, "host.toml")
+        group = next(name for name, row in _VENDOR["ports"]["categories"].items() if "portal_tailnet" in row["members"])
+        host.write_text(f"[ports.categories.{group}.pinned]\nagent_pipe = {pipe.local}\nportal_tailnet = {upstream}\n"
+                        f"[paths]\nvar_tailscale_sync_dir = {json.dumps(tmp)}\n")
+        ran = _subprocess.run(["bash", str(_ROOT / "tools/lib/miosd.sh"), "mios-tailscale-sync", "--dry-run"], capture_output=True, text=True, timeout=60,
+                              env={**_os.environ, "PATH": f"{tmp}:{_os.environ['PATH']}", "MIOS_VENDOR_TOML": str(_ROOT / "usr/share/mios/mios.toml"),
+                                   "MIOS_HOST_TOML": str(host), "MIOS_USER_TOML": f"{tmp}/none.toml"})
+    services = {}
+    for svc, port, path, target in _re.findall(
+            r"^tailscale serve --bg --service=svc:(\S+) --https=(\d+) --set-path=(\S+) http://127\.0\.0\.1:(\d+)\S*$", ran.stdout, _re.M):
+        services.setdefault(svc, []).append((int(port), path, int(target)))
+    return services, ran.returncode, ran.stdout + ran.stderr
+
 def test_the_tailnet_signs_in_and_this_machine_does_not():
     """The tailnet listener refuses every anonymous request, websockets included, and the vendor route publishes it;
     the local one keeps serving programs on this machine without a login."""
-    import importlib.machinery
-    import importlib.util
-    import os
-    import tomllib
     from unittest import mock
 
-    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
-    loader = importlib.machinery.SourceFileLoader(
-        "mios_tailscale_sync_rt", os.path.join(root, "usr", "libexec", "mios", "mios-tailscale-sync"))
-    sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(sync)
-    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-        data = tomllib.load(fh)
     reported = ("/v1", "/skills/list", "/dci/schema", "/kg/lookup", "/iostest", "/portal/app/webresearch", "ws:/v1/events/ws")
     local_open = ("/v1", "/dci/schema", "/iostest", "ws:/v1/events/ws")     # no database and no model behind them
     from mios_pipe.routing import portal
     with _LiveAgentPipe() as pipe:
-        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
-        services, errors, _settings = sync.render_services(data)
-        service = next((s for s in services if s["key"] == "portal"), None)
-        check("the Portal has its own tailnet name", service is not None and not errors, errors)
-        route = dict(service["endpoints"][0])
-        why = sync._auth_refusal(route)
-        check("every probed path of the published Portal asks for a login", why == "" and not route["down"], why)
-        why = sync._auth_refusal(dict(route, probes=[u.replace(f":{pipe.tailnet}", f":{pipe.local}") for u in route["probes"]]))
-        check("negative control: the local listener would be refused", "without a login" in why, why)
+        services, code, said = _published(pipe, pipe.tailnet)
+        check("the Portal has its own tailnet name", "portal" in services and code == 0, services or said)
+        check("every probed path of the published Portal asks for a login", services.get("portal") == [(443, "/", pipe.tailnet)], services)
+        services, _code, said = _published(pipe, pipe.local)
+        check("negative control: the local listener would be refused", "portal" not in services
+              and _re.search("svc:portal: refused: portal: the upstream answered .* without a login", said), services)
 
         session = pipe.sign_in()
         for path in reported:
@@ -670,30 +682,17 @@ def test_the_tailnet_signs_in_and_this_machine_does_not():
 def ai_ports():
     """Every port of the tailnet name ai that leads to the Portal, as the shipped settings render it, with the answers to an
     anonymous and a signed-in request: (port, what was asked, anonymous, signed in)."""
-    import importlib.machinery
-    import importlib.util
-    import os
-    import tomllib
-
-    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
-    loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync_ai", os.path.join(root, "usr/libexec/mios/mios-tailscale-sync"))
-    sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(sync)
-    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-        data = tomllib.load(fh)
     rows = []
     with _LiveAgentPipe() as pipe:
-        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
-        ai = next(s for s in sync.render_services(data)[0] if s["key"] == "ai")
-        for ep in ai["endpoints"]:
-            if ep["upstream"] != pipe.tailnet:
+        for port, _path, upstream in _published(pipe, pipe.tailnet)[0]["ai"]:
+            if upstream != pipe.tailnet:
                 continue            # /mcp: test_mios_mcp_gateway.py
-            host = f"{pipe.AI}" + ("" if ep["port"] == 443 else f":{ep['port']}")
+            host = f"{pipe.AI}" + ("" if port == 443 else f":{port}")
             via = {"Host": host, "X_Forwarded_For": "100.101.102.103", "X_Forwarded_Proto": "https", "X_Forwarded_Host": host}
             session = pipe.sign_in(**via, Origin=f"https://{host}")
             for path, method in (("/", "GET"), ("/v1", "GET"), ("/v1/chat/completions", "POST"), ("/search", "GET"),
                                  ("/inference", "POST"), ("ws:/v1/events/ws", "GET")):
-                rows.append((ep["port"], f"{method} {path}", pipe.ask(pipe.tailnet, path, method, **via)[0],
+                rows.append((port, f"{method} {path}", pipe.ask(pipe.tailnet, path, method, **via)[0],
                              pipe.ask(pipe.tailnet, path, method, Cookie=session, Origin=f"https://{host}", **via)[0]))
     return rows
 

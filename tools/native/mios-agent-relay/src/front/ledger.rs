@@ -49,6 +49,8 @@ pub const WORKSPACE_AUTO_TOOLS: [&str; 19] = [
 ];
 const RECEIPT_LIMIT: u64 = 262_144;
 const TASK_LIMIT: usize = 16_384;
+/// How long a caller waits for the store lock.
+const LOCK_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
 pub fn canonical(value: &Json) -> String {
     value.compact(true, true)
@@ -81,15 +83,18 @@ pub fn profile() -> Json {
     Json::Dict(PROFILE_KEYS.iter().map(row).collect())
 }
 /// Only logind's private directory for this account can fill a missing runtime directory.
-fn local_runtime(path: &str) -> bool {
-    path == format!("/run/user/{}", uid())
+fn local_runtime(path: &str, root: &str) -> bool {
+    path == format!("{root}/{}", uid())
         && fs::symlink_metadata(path)
             .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.mode() & 0o7777 == 0o700)
 }
 pub fn check_profile(expected: &Json, actual: &Json, account_home: &str) -> Res<()> {
+    same_profile(expected, actual, account_home, "/run/user")
+}
+fn same_profile(expected: &Json, actual: &Json, account_home: &str, runtimes: &str) -> Res<()> {
     let mut actual = actual.clone();
     if expected.get("XDG_RUNTIME_DIR").and_then(Json::as_str) == Some("")
-        && local_runtime(actual.s("XDG_RUNTIME_DIR"))
+        && local_runtime(actual.s("XDG_RUNTIME_DIR"), runtimes)
     {
         actual.put("XDG_RUNTIME_DIR", "");
     }
@@ -231,7 +236,7 @@ impl Ledger {
         if !private(&file.metadata()?) {
             return blocked("unsafe_receipt_lock");
         }
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + LOCK_WAIT;
         loop {
             match file.try_lock() {
                 Ok(()) => return f(),
@@ -605,6 +610,13 @@ const REVIEW: &str = concat!(
     "Read the IDs from mios_agent_worker_context. Omit message_id; the broker binds it. ",
     "A delivery ACK is not review approval or another assignment."
 );
+#[cfg(not(test))]
+pub const BRIEF: &str = "/usr/share/mios/ai/worker-startup.md";
+#[cfg(test)]
+pub const BRIEF: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../usr/share/mios/ai/worker-startup.md"
+);
 /// The one initial prompt; the caller puts it where the row's prompt_template has {prompt}.
 /// A task that starts with a slash command leads, so the CLI runs the command.
 pub fn worker_prompt(row: &Json, brief: &str) -> String {
@@ -739,6 +751,52 @@ mod tests {
         check_profile(&expected, &actual(""), "/h/y/../x").unwrap();
         let result = check_profile(&expected, &actual("/run/user/x"), "/h/x");
         refuse("account_context_mismatch", [result]);
+        let empty = PROFILE_KEYS.map(|key| (key.to_owned(), "".to_json()));
+        let mine = Json::Dict(empty.into()).with(&obj! { "HOME" => "/home/test" });
+        check_profile(&mine, &mine, "/home/test").unwrap();
+        let moved = |key: &str| mine.clone().with(&obj! { key => "/tmp/other" });
+        let other = PROFILE_KEYS.map(|key| check_profile(&mine, &moved(key), "/home/test"));
+        refuse("account_context_mismatch", other);
+        // Only this account's own private directory stands in for a missing one.
+        let runtimes = tempfile::tempdir().unwrap();
+        let held = runtimes.path().join(uid().to_string());
+        let filled = obj! { "XDG_RUNTIME_DIR" => held.to_str() };
+        let filled = mine.clone().with(&filled);
+        let same = || {
+            let root = runtimes.path().to_str().unwrap();
+            same_profile(&mine, &filled, "/home/test", root)
+        };
+        let mismatch = || blocked("account_context_mismatch");
+        assert_eq!(same(), mismatch(), "missing");
+        fs::create_dir(&held).unwrap();
+        for (bits, want) in [(0o700, Ok(())), (0o755, mismatch())] {
+            chmod(&held, bits);
+            assert_eq!(same(), want, "{bits:o}");
+        }
+        chmod(&held, 0o700);
+        // Only root can give the directory away.
+        if std::os::unix::fs::chown(&held, Some(uid() + 1), None).is_ok() {
+            assert_eq!(same(), mismatch(), "another owner");
+        }
+        fs::rename(&held, runtimes.path().join("real")).unwrap();
+        let _ = std::os::unix::fs::chown(runtimes.path().join("real"), Some(uid()), None);
+        symlink(runtimes.path().join("real"), &held).unwrap();
+        assert_eq!(same(), mismatch(), "linked");
+
+        let vendor = fs::read_to_string(Path::new(BRIEF).with_file_name("../mios.toml")).unwrap();
+        let vendor = from_toml(&toml::from_str(&vendor).unwrap());
+        let templates = worker_prompt_templates(&vendor).unwrap();
+        for (agent, words) in [
+            ("agy", &["-i", PROMPT][..]),
+            ("claude", &[PROMPT]),
+            ("codex", &daemon),
+            ("gemini", &["-i", PROMPT]),
+            ("opencode", &["--prompt", PROMPT]),
+            ("copilot", &["-i", PROMPT]),
+            ("vibe", &[PROMPT]),
+        ] {
+            assert_eq!(templates.get(agent), Some(&words.to_json()), "{agent}");
+        }
 
         assert_eq!(
             digest(&arr!["héad\x7f", "r1"]),
@@ -761,6 +819,18 @@ mod tests {
         );
         for (task, leads) in [
             ("/a:b", true),
+            ("/teamwork", true),
+            ("/teamwork Fix it", true),
+            ("  /dev-loop\nmore", true),
+            ("/goal task_1 x", true),
+            ("", false),
+            ("   ", false),
+            ("/var/home/user/x", false),
+            ("Please run /teamwork", false),
+            ("   /teamwork inspect the fixture", true),
+            (" /teamwork", true),
+            ("/var/tmp is a path", false),
+            ("inspect the fixture and mention /teamwork", false),
             ("/a\nmore", true),
             ("/", false),
             ("/usr/bin/foo", false),
@@ -771,9 +841,13 @@ mod tests {
             ("/go\x0bnow", true),
             ("/go\u{200b}", false),
         ] {
-            assert_eq!(
-                !worker_prompt(&row(task), "brief").starts_with("brief"),
-                leads,
+            let start = if leads {
+                format!("{}\n\nbrief\n\nIf", task.trim_start_matches(space))
+            } else {
+                "brief\n\nIf".into()
+            };
+            assert!(
+                worker_prompt(&row(task), "brief").starts_with(&start),
                 "{task:?}"
             );
         }
@@ -812,7 +886,7 @@ mod tests {
             ("Field 1/1", "Log text Field 1/1", false),
         ] {
             let found = routine_prompt(title, &asked.replacen(from, to, 1));
-            assert_eq!(found == Some("system_status"), routine, "{to}");
+            assert_eq!(found, routine.then_some("system_status"), "{to}");
         }
         assert_eq!(routine_prompt("Worker", &asked), None);
     }

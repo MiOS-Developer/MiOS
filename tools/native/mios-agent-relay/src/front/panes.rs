@@ -838,7 +838,14 @@ mod tests {
     #[test]
     fn workspace_ordinals_fill_the_first_gap() {
         let rows = "%1|%0|1\n%2|%0|3\n%3|%9|2\n%4|%0|x\n%5|%0|12345678901\nbare";
-        for (rows, reserved, slot) in [(rows, false, 2), ("", true, 2), ("", false, 1)] {
+        let full: Vec<_> = (1..151).map(|n| format!("%{}|%0|{n}", n + 200)).collect();
+        for (rows, reserved, slot) in [
+            (rows, false, 2),
+            ("", true, 2),
+            ("", false, 1),
+            ("%9|%0|1\n%10|%2|2", true, 2),
+            (&full.join("\n"), true, 151),
+        ] {
             let found = next_workspace_slot(rows, "%0", reserved);
             assert_eq!(found, slot, "{rows:?} {reserved}");
         }
@@ -953,6 +960,21 @@ mod tests {
         lock(&desktop.slots).get_mut(&3).unwrap().start = Some(1);
         refused("start time");
         restore();
+        let head = desktop.ui.s("pane");
+        let storage = format!("mios-workspace-{}", &head[1..]);
+        let store = format!("set-option -t {storage} @mios-workspace-storage-for");
+        rig.tmux(&format!("{store} %999"));
+        refused("storage session");
+        rig.tmux(&format!("{store} {head}"));
+        // A second pane keeps the storage session alive while the worker is away.
+        let keeper = format!("new-window -d -P -F #{{pane_id}} -t {storage}: sleep 60");
+        let keeper = rig.tmux(&keeper);
+        rig.tmux("new-session -d -s foreign sleep 60");
+        rig.tmux(&format!("break-pane -d -s {worker} -t =foreign:"));
+        refused("foreign session");
+        rig.tmux(&format!("break-pane -d -s {worker} -t ={storage}:"));
+        rig.tmux(&format!("kill-pane -t {keeper}"));
+        desktop.verify_parked(3).unwrap();
 
         assert_eq!(desktop.allocate(3).unwrap(), 5);
         let lock_file = rig

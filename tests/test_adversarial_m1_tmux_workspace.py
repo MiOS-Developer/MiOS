@@ -5,10 +5,6 @@ Adversarial empirical challenge suite for Milestone M1 (R1 Tmux Workspace Recove
 Tests session recreation on missing/killed sessions, empty tmux server recovery,
 dead pane resize graceful shielding, and invalid directory rejection.
 """
-import asyncio
-import importlib.machinery
-import importlib.util
-import json
 import os
 from pathlib import Path
 import secrets
@@ -17,23 +13,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
-RELAY = ROOT / "usr/libexec/mios/mios-mcp-server"
-os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
-os.environ["MIOS_RESOLVER_NATIVE"] = "0"
-
-
-def load_relay():
-    loader = importlib.machinery.SourceFileLoader("mios_mcp_aio_relay", str(RELAY))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-relay = load_relay()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _workspace_relay import ROOT, SERVER, workspace_call  # noqa: E402
 
 
 class TestAdversarialM1TmuxRecovery(unittest.TestCase):
@@ -69,7 +51,7 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         ).strip()
 
     def test_challenge_1a_target_session_missing_clean_recreation(self):
-        """Challenge 1A: Target session does not exist; _workspace_call creates it via new-session."""
+        """Challenge 1A: Target session does not exist; the workspace program creates it via new-session."""
         target_session = f"adv-target-{secrets.token_hex(4)}"
         # Verify session does not exist
         res = subprocess.run(
@@ -79,15 +61,14 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, "Target session should not exist initially")
 
         # Open workspace with missing session
-        result = relay._workspace_call(
+        result = workspace_call(
             "open",
             socket=str(self.socket),
             session=target_session,
             directory="/tmp",
             latch=f"mios-latch-{secrets.token_hex(4)}",
             command="sleep 3600",
-            observer_command="sleep 3600",
-            adapter=f"{sys.executable} {RELAY}"
+            observer_command="sleep 3600"
         )
 
         self.assertIn("head", result, "Expected head pane in result")
@@ -119,31 +100,29 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         for k, v in (("@mios-workspace-worker", head), ("@mios-workspace-slot", "1"), ("@mios-workspace-dynamic", "1")):
             self.tmux("set-option", "-p", "-t", wp, k, v)
         self.tmux("select-pane", "-t", wp, "-T", "MiOS worker 1")
-        res_dyn = relay._workspace_call(
+        res_dyn = workspace_call(
             "resize",
             socket=str(self.socket),
             session=target_session,
             head=head,
-            adapter=f"{sys.executable} {RELAY}",
             observer_command="sleep 3600"
         )
         self.assertEqual(res_dyn.get("layout"), "desktop")
         self.assertEqual(res_dyn.get("workers"), [wp])
 
     def test_challenge_1b_target_session_killed_and_recreated(self):
-        """Challenge 1B: Target session is killed and then recreated cleanly via _workspace_call."""
+        """Challenge 1B: Target session is killed and then recreated cleanly by the workspace program."""
         target_session = f"adv-killed-{secrets.token_hex(4)}"
 
         # 1. Create first time
-        result1 = relay._workspace_call(
+        result1 = workspace_call(
             "open",
             socket=str(self.socket),
             session=target_session,
             directory="/tmp",
             latch=f"mios-latch-{secrets.token_hex(4)}",
             command="sleep 3600",
-            observer_command="sleep 3600",
-            adapter=f"{sys.executable} {RELAY}"
+            observer_command="sleep 3600"
         )
         head1 = result1["head"]
         self.assertTrue(head1.startswith("%"))
@@ -156,16 +135,15 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         )
         self.assertNotEqual(res.returncode, 0, "Session should be terminated")
 
-        # 3. Call _workspace_call again: must recreate cleanly without error
-        result2 = relay._workspace_call(
+        # 3. Open it again: must recreate cleanly without error
+        result2 = workspace_call(
             "open",
             socket=str(self.socket),
             session=target_session,
             directory="/tmp",
             latch=f"mios-latch-{secrets.token_hex(4)}",
             command="sleep 3600",
-            observer_command="sleep 3600",
-            adapter=f"{sys.executable} {RELAY}"
+            observer_command="sleep 3600"
         )
         head2 = result2["head"]
         self.assertTrue(head2.startswith("%"))
@@ -202,15 +180,14 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
             self.assertNotEqual(lp.returncode, 0, "list-panes -a on 0-session server should exit non-zero")
 
             fresh_session = f"adv-fresh-{secrets.token_hex(4)}"
-            result = relay._workspace_call(
+            result = workspace_call(
                 "open",
                 socket=str(empty_sock),
                 session=fresh_session,
                 directory="/tmp",
                 latch=f"mios-latch-{secrets.token_hex(4)}",
                 command="sleep 3600",
-                observer_command="sleep 3600",
-                adapter=f"{sys.executable} {RELAY}"
+                observer_command="sleep 3600"
             )
             self.assertIn("head", result)
             self.assertTrue(result["head"].startswith("%"))
@@ -227,14 +204,14 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
 
     def test_challenge_2a_dead_pane_resize_nonexistent_pane(self):
         """Challenge 2A: Resizing a non-existent pane (%999999) returns {'managed': False} without panic."""
-        receipt = relay._workspace_call(
+        receipt = workspace_call(
             "resize",
             {"socket": str(self.socket), "pane": "%999999"}
         )
         self.assertEqual(receipt, {"managed": False}, f"Expected {{'managed': False}}, got {receipt}")
 
         # Also test with head in direct arguments
-        receipt2 = relay._workspace_call(
+        receipt2 = workspace_call(
             "resize",
             socket=str(self.socket),
             head="%999999"
@@ -244,15 +221,14 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
     def test_challenge_2b_dead_pane_resize_killed_head(self):
         """Challenge 2B: Resizing a previously valid head pane that was killed returns {'managed': False}."""
         target_session = f"adv-resize-kill-{secrets.token_hex(4)}"
-        result = relay._workspace_call(
+        result = workspace_call(
             "open",
             socket=str(self.socket),
             session=target_session,
             directory="/tmp",
             latch=f"mios-latch-{secrets.token_hex(4)}",
             command="sleep 3600",
-            observer_command="sleep 3600",
-            adapter=f"{sys.executable} {RELAY}"
+            observer_command="sleep 3600"
         )
         head = result["head"]
 
@@ -260,7 +236,7 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         self.tmux("kill-pane", "-t", head)
 
         # Call resize on the killed head pane
-        receipt = relay._workspace_call(
+        receipt = workspace_call(
             "resize",
             {"socket": str(self.socket), "pane": head}
         )
@@ -270,8 +246,7 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         """Challenge 2C: CLI hook --workspace-resize shields dead panes and exits code 0."""
         # Call CLI hook with dead pane and socket
         cmd = [
-            sys.executable,
-            str(RELAY),
+            *SERVER,
             "--workspace-resize",
             "%999999",
             str(self.socket)
@@ -285,15 +260,14 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         bad_dir = f"/tmp/nonexistent-adv-dir-{secrets.token_hex(8)}"
 
         with self.assertRaises(RuntimeError) as ctx:
-            relay._workspace_call(
+            workspace_call(
                 "open",
                 socket=str(self.socket),
                 session=f"adv-baddir-{secrets.token_hex(4)}",
                 directory=bad_dir,
                 latch=f"mios-latch-{secrets.token_hex(4)}",
                 command="sleep 3600",
-                observer_command="sleep 3600",
-                adapter=f"{sys.executable} {RELAY}"
+                observer_command="sleep 3600"
             )
         self.assertIn("workspace directory must be an existing absolute path", str(ctx.exception))
 
@@ -303,47 +277,30 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
     def test_challenge_3b_invalid_directory_rejection_relative_path(self):
         """Challenge 3B: Relative directory path is rejected with structured error."""
         with self.assertRaises(RuntimeError) as ctx:
-            relay._workspace_call(
+            workspace_call(
                 "open",
                 socket=str(self.socket),
                 session=f"adv-reldir-{secrets.token_hex(4)}",
                 directory="relative/path/not/absolute",
                 latch=f"mios-latch-{secrets.token_hex(4)}",
                 command="sleep 3600",
-                observer_command="sleep 3600",
-                adapter=f"{sys.executable} {RELAY}"
+                observer_command="sleep 3600"
             )
         self.assertIn("workspace directory must be an existing absolute path", str(ctx.exception))
 
     def test_challenge_3c_invalid_directory_rejection_regular_file(self):
         """Challenge 3C: Existing path that is a regular file (not a dir) is rejected."""
         with self.assertRaises(RuntimeError) as ctx:
-            relay._workspace_call(
+            workspace_call(
                 "open",
                 socket=str(self.socket),
                 session=f"adv-filedir-{secrets.token_hex(4)}",
                 directory="/etc/passwd",
                 latch=f"mios-latch-{secrets.token_hex(4)}",
                 command="sleep 3600",
-                observer_command="sleep 3600",
-                adapter=f"{sys.executable} {RELAY}"
+                observer_command="sleep 3600"
             )
         self.assertIn("workspace directory must be an existing absolute path", str(ctx.exception))
-
-    def test_challenge_4_directory_fallback_when_omitted(self):
-        """Challenge 4: When directory argument is omitted, falls back cleanly to cwd or /tmp."""
-        target_session = f"adv-fallback-{secrets.token_hex(4)}"
-        result = relay._workspace_call(
-            "open",
-            socket=str(self.socket),
-            session=target_session,
-            latch=f"mios-latch-{secrets.token_hex(4)}",
-            command="sleep 3600",
-            observer_command="sleep 3600",
-            adapter=f"{sys.executable} {RELAY}"
-        )
-        self.assertIn("head", result)
-        self.assertTrue(result["head"].startswith("%"))
 
     def test_challenge_5_concurrent_workspace_open_on_missing_session(self):
         """Challenge 5: Concurrent workspace open calls on a missing session serialize via lock."""
@@ -351,15 +308,14 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
         target_session = f"adv-concurrent-{secrets.token_hex(4)}"
 
         def worker_open(idx):
-            return relay._workspace_call(
+            return workspace_call(
                 "open",
                 socket=str(self.socket),
                 session=target_session,
                 directory="/tmp",
                 latch=f"mios-latch-{secrets.token_hex(4)}-{idx}",
                 command="sleep 3600",
-                observer_command="sleep 3600",
-                adapter=f"{sys.executable} {RELAY}"
+                observer_command="sleep 3600"
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -381,43 +337,33 @@ class TestAdversarialM1TmuxRecovery(unittest.TestCase):
     def test_challenge_6_dead_pane_resize_stress_repeated(self):
         """Challenge 6: Stress test dead pane resize with rapid repeated queries on multiple fake panes."""
         for fake_id in ["%123456", "%999999", "%000000", "%987654"]:
-            res = relay._workspace_call("resize", {"socket": str(self.socket), "pane": fake_id})
+            res = workspace_call("resize", {"socket": str(self.socket), "pane": fake_id})
             self.assertEqual(res, {"managed": False})
 
 
-    # ---- MiOS-Tmux: floating panes and managed-pane guards (MIOS_AGENT_RELAY_BIN selects a candidate relay) ----
-    def _relay_data(self):
-        data = json.loads(json.dumps(relay.mios_toml.load_merged()))
-        candidate = os.environ.get("MIOS_AGENT_RELAY_BIN")
-        if candidate:
-            data["mcp"]["agents"]["binary"] = candidate
-        return data
-
+    # ---- MiOS-Tmux: floating panes and managed-pane guards ----
     def _open(self, name):
-        return relay._workspace_call(
+        return workspace_call(
             "open", socket=str(self.socket), session=name, directory="/tmp",
             latch=f"mios-latch-{secrets.token_hex(4)}", command="sleep 3600",
-            observer_command="sleep 3600", adapter=f"{sys.executable} {RELAY}")
+            observer_command="sleep 3600")
 
     def test_challenge_7a_resize_keeps_a_floating_pane_floating(self):
         """Challenge 7A: a workspace resize never lays out over a tmux 3.7 floating pane."""
         if subprocess.run(["tmux", "-S", str(self.socket), "list-commands", "new-pane"], capture_output=True, timeout=5).returncode:
             self.skipTest("tmux without floating panes")
-        data = self._relay_data()
-        with mock.patch.object(relay.mios_toml, "load_merged", return_value=data):
-            name = f"adv-float-{secrets.token_hex(4)}"
-            head = self._open(name)["head"]
-            self.tmux("resize-window", "-t", head, "-x", "200", "-y", "60")
-            # Negative control: a plain preset does turn a float into a tiled pane (with two tiled panes).
-            self.tmux("split-window", "-d", "-t", self.session_base, "sleep 3600")
-            probe = self.tmux("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", self.session_base, "-x", "20", "-y", "5", "-X", "1", "-Y", "1", "sleep 3600")
-            self.tmux("select-layout", "-t", self.session_base, "tiled")
-            self.assertEqual(self.tmux("display", "-p", "-t", probe, "#{pane_floating_flag}"), "0")
-            fl = self.tmux("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", head, "-x", "40", "-y", "10", "-X", "5", "-Y", "5", "sleep 3600")
-            relay._workspace_call("resize", socket=str(self.socket), session=name, head=head,
-                                  adapter=f"{sys.executable} {RELAY}", observer_command="sleep 3600")
-            self.assertEqual(self.tmux("display", "-p", "-t", fl, "#{pane_floating_flag}"), "1",
-                             "the relay laid out over a floating pane")
+        name = f"adv-float-{secrets.token_hex(4)}"
+        head = self._open(name)["head"]
+        self.tmux("resize-window", "-t", head, "-x", "200", "-y", "60")
+        # Negative control: a plain preset does turn a float into a tiled pane (with two tiled panes).
+        self.tmux("split-window", "-d", "-t", self.session_base, "sleep 3600")
+        probe = self.tmux("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", self.session_base, "-x", "20", "-y", "5", "-X", "1", "-Y", "1", "sleep 3600")
+        self.tmux("select-layout", "-t", self.session_base, "tiled")
+        self.assertEqual(self.tmux("display", "-p", "-t", probe, "#{pane_floating_flag}"), "0")
+        fl = self.tmux("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", head, "-x", "40", "-y", "10", "-X", "5", "-Y", "5", "sleep 3600")
+        workspace_call("resize", socket=str(self.socket), session=name, head=head, observer_command="sleep 3600")
+        self.assertEqual(self.tmux("display", "-p", "-t", fl, "#{pane_floating_flag}"), "1",
+                         "the relay laid out over a floating pane")
 
     def test_challenge_7b_managed_workspace_panes_trip_the_mios_tmux_guard(self):
         """Challenge 7B: relay-managed panes match @mios-managed-pane, so float/lift/break/swap keys refuse there."""

@@ -172,16 +172,39 @@ def test_prepare_fedora_host():
     assert "mios-mcp-server --install-native" in pathlib.Path(_ROOT, "Containerfile").read_text()
     trigger = _function(source, "trigger_mios_install")
     assert trigger.index("prepare_fedora_host || return 1") < trigger.index("if ! systemd-sysusers")
-    steps = ["identity person", "login person", "mcp person"]
-    harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
-               'step() { echo "$*"; [[ "$FAIL" != "$1" ]]; }\nwrite_host_identity() { step identity "$1"; }\n'
-               f'ROOT={_ROOT}\npython3() {{ [[ -f "$1" ]] && step login "$2"; }}\n' + _function(source, "claim_login") +
-               'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
+    login, server, build = "usr/libexec/mios/user/uid_enforce.py", "usr/libexec/mios/mios-mcp-server", "automation/55-native-build.sh"
+    assert os.access(os.path.join(_ROOT, login), os.X_OK) and os.path.isfile(os.path.join(_ROOT, build))
+    stub = '#!/bin/bash\necho "%s"; [[ "$FAIL" != "${0##*/}" ]]\n'
+    mcp = stub % "mcp $MIOS_IDENTITY_USERNAME $*"
     env = {k: v for k, v in os.environ.items() if k != "MIOS_IDENTITY_USERNAME"}
-    for count, failing in enumerate(("identity", "login", "mcp", ""), 1):
-        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=dict(env, FAIL=failing))
-        assert (result.returncode == 0) == (failing == ""), (failing, result)
-        assert result.stdout.splitlines() == steps[:count], (failing, result)
+    # The runtime's installer is a native program: a source that has none yet builds it first.
+    for built in (True, False):
+        steps = ["identity person", "login person", "build", "mcp person --install-native --source-root /"]
+        fails = ["identity", os.path.basename(login), os.path.basename(build), os.path.basename(server), ""]
+        if built:
+            del steps[2], fails[2]
+        for count, failing in enumerate(fails, 1):
+            with tempfile.TemporaryDirectory(prefix="mios-fedora-host-") as root:
+                programs = {login: stub % "login $*", build: "#!/bin/bash\necho build\n"
+                            f"printf '%s' {shlex.quote(mcp)} > {root}/{server}; chmod +x {root}/{server}\n"
+                            f'[[ "$FAIL" != "${{0##*/}}" ]]\n'}
+                if built:
+                    programs[server] = mcp
+                for path, text in programs.items():
+                    program = pathlib.Path(root, path)
+                    program.parent.mkdir(parents=True, exist_ok=True)
+                    program.write_text(text)
+                    program.chmod(0o755)
+                # Every program is the fixture's: the real ones would rename the login of this machine.
+                private = (_function(source, "claim_login") + body).replace("${ROOT}/", "/")
+                private, count_moved = re.subn(r"(?<![\w}])/(?=usr/|automation/)", root + "/", private)
+                assert count_moved == 4, private
+                harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
+                           'write_host_identity() { echo "identity $1"; [[ "$FAIL" != identity ]]; }\n'
+                           + private + "\nprepare_fedora_host\n")
+                result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=dict(env, FAIL=failing))
+            assert (result.returncode == 0) == (failing == ""), (failing, result)
+            assert result.stdout.splitlines() == steps[:count], (failing, result)
     print("PASS a Fedora host gets its login and the MCP runtime before the stages")
 
 
@@ -784,7 +807,7 @@ def _roster(scope):
 
 def test_unit_presets_enable_the_roster():
     """mios-unit-presets enables the real preset roster in a hermetic root (real systemctl --root), once per unit."""
-    tool = os.path.join(_ROOT, "usr/libexec/mios/mios-unit-presets")
+    tool = ["bash", os.path.join(_ROOT, "tools/lib/miosd.sh"), "mios-unit-presets"]
     ssot = os.path.join(_ROOT, "usr/share/mios/mios.toml")
     with open(ssot, "rb") as stream:
         hold = set(tomllib.load(stream)["security"]["preset_hold"]["units"])
@@ -795,12 +818,12 @@ def test_unit_presets_enable_the_roster():
         for sub in ("system", "user", "system-preset", "user-preset"):
             subprocess.run(["cp", "-a", os.path.join(_ROOT, "usr/lib/systemd", sub),
                             str(root / "usr/lib/systemd" / sub)], check=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k in ("MIOS_NATIVE_BIN_DIR", "MIOS_MIOSD_BIN")}
         env.update(MIOS_VENDOR_TOML=ssot, MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"),
                    MIOS_HOST_TOML_D=os.path.join(tmp, "absent.d"))
 
         def apply(target=root, **extra):
-            return subprocess.run([sys.executable, tool, "--root", str(target)], capture_output=True, text=True,
+            return subprocess.run([*tool, "--root", str(target)], capture_output=True, text=True,
                                   timeout=300, env=dict(env, **extra))
 
         def states(scope, units):

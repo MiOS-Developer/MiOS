@@ -3062,7 +3062,7 @@ mod tests {
         fn workspace(&self, action: &str, ui: &Json, extra: Json) -> Res<Json> {
             if action == "resize" {
                 let observer = extra.s("observer_command") == desk::WORKSPACE_OBSERVER_COMMAND;
-                let line = format!("resize {} {observer}", ui.s("window"));
+                let line = format!("resize {} {} {observer}", ui.s("window"), ui.s("pane"));
                 self.sent.borrow_mut().push(line);
             }
             Ok(obj! { "managed" => true, "head" => "%1", "window" => "@1", "generation" => "g1" })
@@ -3115,7 +3115,7 @@ mod tests {
     /// Sender, recipient, time, status and ID of each message.
     fn mail(rows: &[(&str, &str, i64, &str, &str)]) -> Vec<Json> {
         let row = |(from, to, at, status, id): &(&str, &str, i64, &str, &str)| {
-            obj! { "from" => from, "to" => to, "created" => at, "status" => status, "message_id" => id }
+            obj! { "from" => from, "to" => to, "created" => at, "status" => status, "message_id" => id, "message" => "private text" }
         };
         rows.iter().map(row).collect()
     }
@@ -3172,6 +3172,7 @@ mod tests {
         let later = ("h", "w", 900, "received", "");
         let review = ("w", "h", 901, "", "review");
         let quiet = ("h", "w", 50, "", "");
+        let unsaid = [("h", "w", 10, "", ""), ("w", "h", 20, "", "")];
         let answered = ("w", "h", 100, "", "");
         type Row<'a> = (
             &'a str,
@@ -3180,13 +3181,15 @@ mod tests {
             &'a [&'a str],
         );
         #[rustfmt::skip]
-        let cases: [Row; 14] = [
+        let cases: [Row; 16] = [
             // A report asks for a refill only while the worker waits with an empty mailbox.
             (ready, 15, &[sent, reply], &["refill-review w-10"]),
             (ready, 15, &[sent, ("w", "h", 11, "", "startup-a")], &[]),
             (ready, 15, &[unread, reply], &[]),
             (ready, 15, &[sent, reply, ("h", "w", 12, "received", "")], &[]),
             ("headless", 15, &[sent, reply], &[]),
+            ("headless", 909, &unsaid, &[]),
+            ("headless", 910, &unsaid, &["15m-verify-delivery w-10"]),
             // Neither an attach notice nor later mail hides an unread assignment.
             (ready, 310, &[unread, attached], &["5m-receipt-pending w-10", "5m-no-report w-10"]),
             (ready, 910, &[unread, later, review], &["15m-receipt-pending w-10"]),
@@ -3773,6 +3776,9 @@ mod tests {
             .starts_with("refill-"));
         assert_eq!(fs::metadata(file).unwrap().mode() & 0o777, 0o600);
         assert_eq!(read(file).unwrap(), taken);
+        let rows = registry("pending");
+        let again = service.review_snapshot("h", &team, &state, &Registry::new(&rows).unwrap(), 10);
+        assert_eq!(taken, again);
         assert_eq!(taken.list("waiting").len(), 1);
 
         // Finished work without mail asks once per shortlist; only a number may be named.
@@ -3929,10 +3935,12 @@ mod tests {
                 assert_eq!(pane, "%1");
                 format!("{check} {stamp}")
             });
-            assert!(
-                shown.starts_with(found) && shown.is_empty() == found.is_empty(),
-                "{kind} {screen}: {shown}"
-            );
+            // The stamp of a question is a digest of its screen.
+            let shown = match found.ends_with(' ') {
+                true => shown.get(..found.len()).unwrap_or_default(),
+                false => &shown,
+            };
+            assert_eq!(shown, found, "{kind} {screen}");
             assert!(fake.sent().is_empty(), "{kind} {screen}");
             assert!(kind == "codex" || fake.looks.get() == 0, "{kind} {screen}");
         }
@@ -3946,7 +3954,7 @@ mod tests {
                 _ => "%19|14|8|%12\n%20|69|9|%12".into(),
             });
             service.retile(&ui, &team).unwrap();
-            assert_eq!(fake.sent(), vec!["resize @10 true"; resized], "{zoom}");
+            assert_eq!(fake.sent(), vec!["resize @10 %12 true"; resized], "{zoom}");
         }
         // Parked workers come back only when the viewport changed in an automatic view.
         let ui = obj! { "window" => "@3", "pane" => "%1" };
@@ -3961,7 +3969,7 @@ mod tests {
         ] {
             fake.answers(move |_, _| view.into());
             service.retile(&ui, &team[..1]).unwrap();
-            assert_eq!(fake.sent(), vec!["resize @3 true"; resized], "{view}");
+            assert_eq!(fake.sent(), vec!["resize @3 %1 true"; resized], "{view}");
         }
 
         service.record(obj! { "status" => "queued" }).unwrap();
@@ -4069,7 +4077,7 @@ mod tests {
         service.serve("h", &team, &head, &state, now, false);
         // Without a registry the notice still goes out and says so.
         let message = format!(
-            "{} {NO_SLOTS} {NO_REGISTRY} Resolve blockers first. Claim the next eligible task only within operator scope. %1 goal-stalled.",
+            "{} Native slot lookup unavailable. Task registry unavailable. Keep existing claims. Resolve blockers first. Claim the next eligible task only within operator scope. %1 goal-stalled.",
             prompt(true, 0)
         );
         assert_eq!(told(), [notice(&head, &message)]);
@@ -4321,6 +4329,12 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         fn new() -> Desk {
             Desk::of(&strict_json(DATA).unwrap())
         }
+        /// Under the shipped policy, with clients of the first kind that is woken by typing.
+        fn shipped() -> Desk {
+            let mut desk = Desk::of(vendor());
+            desk.head_kind = typed_kinds()[0];
+            desk
+        }
         fn of(data: &Json) -> Desk {
             let (dir, mut service) = service_of(data);
             // `tmux -L` joins the name to its own directory, so this one leads to ours.
@@ -4380,7 +4394,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
                 }
                 sleep(Duration::from_millis(50));
             }
-            worker(id, pane, "stub", "task")
+            worker(id, pane, self.head_kind, "task")
         }
         fn tag(&self, pane: &str, options: &[(&str, &str)]) {
             for (option, value) in options {
@@ -4413,7 +4427,11 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
     }
 
     fn only_an_idle_empty_pane_of_this_head_is_typed_into() {
-        let mut desk = Desk::new();
+        let mut desk = Desk::shipped();
+        let marks = words("busy_markers");
+        let (busy, dialog) = (marks[0], marks[marks.len() - 2]);
+        let text = policy().s("wake_text");
+        let after = |key: &str| 1000 + policy().int(key).unwrap();
         // Client; status line, typed text, mode; its journal after two passes, and after the delivery deadline.
         let woken = ["wake-attempt", "wake-submitted"];
         let changed = ["wake-attempt", "wake-unverified input-changed"];
@@ -4422,11 +4440,11 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         let cases: [Row; 12] = [
             ("idle", ["ready", "", ""], &woken, &[]),
             ("ghost", ["ready", "", "ghost"], &woken, &[]),
-            ("busy", ["esc to interrupt", "", ""], &["wake-skipped busy"], &["undeliverable busy"]),
+            ("busy", [busy, "", ""], &["wake-skipped busy"], &["undeliverable busy"]),
             ("draft", ["ready", "operator text", ""], &["wake-skipped input-not-empty"], &["undeliverable input-not-empty"]),
             ("foreign", ["ready", "", ""], &["wake-skipped not-owned"], &["undeliverable not-owned"]),
             ("scroll", ["ready", "", ""], &["wake-skipped mode"], &["undeliverable mode"]),
-            ("dialog", ["do you want to", "", "box"], &["wake-skipped busy"], &["undeliverable busy"]),
+            ("dialog", [dialog, "", "box"], &["wake-skipped busy"], &["undeliverable busy"]),
             ("boxed", ["ready", "", "box"], &woken, &[]),
             ("faint", ["ready", "", "box ghost"], &woken, &[]),
             ("mangled", ["ready", "", "upper"], &changed, &[]),
@@ -4450,21 +4468,21 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert!(screen(&desk, &team[1]).contains("old text"));
         desk.serve(&team, &mail, 1000);
         // Neither a woken nor a skipped pane is journalled again on every pass.
-        desk.serve(&team, &mail, 1005);
+        desk.serve(&team, &mail, after("poll_s"));
         for (id, _, rows, _) in cases {
             assert_eq!(desk.rows(id), rows, "{id}");
             if rows == woken {
-                assert_eq!(desk.log(id, 1), ["Read your inbox."], "{id}");
+                assert_eq!(desk.log(id, 1), [text], "{id}");
             } else {
                 assert!(!desk.dir.path().join(id).exists(), "{id}");
             }
         }
         assert_eq!(still.map(|at| screen(&desk, &team[at])), before);
-        assert!(screen(&desk, &team[9]).contains("READ YOUR INBOX."));
+        assert!(screen(&desk, &team[9]).contains(&text.to_uppercase()));
         // The head's next wake names the pane whose client nobody can wake.
-        let report = "Read your inbox. Undeliverable: %11.";
+        let report = text.to_owned() + &policy().s("undeliverable_text").replace("{panes}", "%11");
         assert_eq!(desk.log("head", 1), [report]);
-        desk.serve(&team[2..7], &mail[2..7], 1900);
+        desk.serve(&team[2..7], &mail[2..7], after("deliverable_s"));
         for (id, _, rows, late) in &cases[2..7] {
             assert_eq!(desk.rows(id), [*rows, late].concat(), "{id}");
             assert!(!desk.dir.path().join(id).exists(), "{id}");
@@ -4474,15 +4492,15 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
     }
 
     fn every_shipped_kind_and_an_idle_head_get_exactly_one_wake() {
-        let mut desk = Desk::of(vendor());
+        let mut desk = Desk::shipped();
         let text = policy().s("wake_text");
         let mut team = Vec::new();
         for (at, kind) in typed_kinds().into_iter().enumerate() {
-            team.push(desk.client(kind, &format!("%{}", at + 1), ["ready", "", ""]));
+            let shape = ["", "box"][at % 2];
+            team.push(desk.client(kind, &format!("%{}", at + 1), ["ready", "", shape]));
             team[at].slot.kind = kind.into();
         }
         let mail: Vec<_> = typed_kinds().into_iter().map(|kind| ("h", kind)).collect();
-        desk.head_kind = typed_kinds()[0];
         desk.serve(&team, &mail, 10_000);
         // The same unread mail is not typed again before the retry spacing.
         desk.serve(
@@ -4533,7 +4551,10 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
     }
 
     fn unanswered_wakes_stop_and_the_head_is_told_once_even_after_a_restart() {
-        let mut desk = Desk::new();
+        let mut desk = Desk::shipped();
+        let every = |key: &str| policy().int(key).unwrap();
+        let (text, retry) = (policy().s("wake_text"), every("wake_retry_s"));
+        let attempts = every("wake_attempts") as usize;
         let team = [desk.client("deaf", "%1", ["ready", "", ""])];
         let mail = [("h", "deaf")];
         let mark = |desk: &Desk| {
@@ -4541,16 +4562,22 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             let ask: Vec<_> = ask.split(' ').collect();
             desk.service.tm(&ask).unwrap().trim().to_owned()
         };
-        for now in [1000, 1050, 1120, 1240] {
+        let mut now = 1000;
+        for sent in 1..=attempts {
             desk.serve(&team, &mail, now);
+            // Nothing is typed again before the retry spacing.
+            desk.serve(&team, &mail, now + retry - 1);
+            assert_eq!(desk.log("deaf", sent), vec![text; sent]);
+            now += retry;
         }
-        assert_eq!(desk.log("deaf", 2), ["Read your inbox."; 2]);
-        let wake = ["wake-attempt", "wake-submitted"];
-        let told = [&wake[..], &wake, &["undeliverable unanswered"]].concat();
+        desk.serve(&team, &mail, now);
+        assert_eq!(desk.log("deaf", attempts), vec![text; attempts]);
+        let mut told = ["wake-attempt", "wake-submitted"].repeat(attempts);
+        told.push("undeliverable unanswered");
         assert_eq!(desk.rows("deaf"), told);
-        let text = fs::read_to_string(desk.service.journal()).unwrap();
-        let last = strict_json(text.lines().last().unwrap()).unwrap();
-        assert_eq!(last.int("attempts"), Some(desk.service.attempts));
+        let rows = fs::read_to_string(desk.service.journal()).unwrap();
+        let last = strict_json(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(last.int("attempts"), Some(every("wake_attempts")));
         assert_eq!(mark(&desk), "unanswered");
         assert!(desk.service.head_alive());
 
@@ -4560,14 +4587,17 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             .record(obj! { "at" => 1, "pane" => "%1", "status" => "routine-tool" })
             .unwrap();
         desk.service.replay().unwrap();
-        desk.serve(&team, &mail, 1400);
-        assert_eq!(desk.log("head", 1), ["Read your inbox. Undeliverable: %1."]);
-        desk.serve(&team, &mail, 1600);
+        now += every("head_interval_s");
+        desk.serve(&team, &mail, now);
+        let report = text.to_owned() + &policy().s("undeliverable_text").replace("{panes}", "%1");
+        assert_eq!(desk.log("head", 1), [report]);
+        now += retry;
+        desk.serve(&team, &mail, now);
         assert_eq!(
             (desk.log("head", 1).len(), desk.log("deaf", 2).len()),
-            (1, 2)
+            (1, attempts)
         );
-        desk.serve(&team, &[], 1605);
+        desk.serve(&team, &[], now + every("poll_s"));
         assert_eq!(desk.rows("deaf").last().unwrap(), "wake-cleared");
         assert_eq!(mark(&desk), "");
     }

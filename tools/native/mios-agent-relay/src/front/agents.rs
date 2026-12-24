@@ -588,7 +588,7 @@ pub fn agent_cli_main(args: &[String]) -> Res<i32> {
                 return fail("Usage: mios agents --update [--yes] [--dry-run]");
             }
             let fixed = ["ide-agents", "update", "--root", "/", "--runtime"];
-            let mut updater = Command::new("/usr/libexec/mios/mios-gen");
+            let mut updater = Command::new(native_helper("/usr/libexec/mios/mios-gen"));
             call(updater.args(fixed).args(flags), None)
         }
         ["--install"] => install::install_agent_clis().map(|()| 0),

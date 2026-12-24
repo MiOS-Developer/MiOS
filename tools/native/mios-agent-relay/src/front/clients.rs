@@ -526,7 +526,7 @@ pub fn project_agent_wrappers(cfg: Option<&Json>) -> Res<()> {
     wrap(&cfg, Path::new("/usr/bin"), Path::new("/usr/local"))
 }
 
-fn wrap(cfg: &Json, bin: &Path, local: &Path) -> Res<()> {
+pub(super) fn wrap(cfg: &Json, bin: &Path, local: &Path) -> Res<()> {
     let prefix = Path::new(text_at(cfg, "linux_prefix")?);
     for row in cfg.list("tools") {
         if row.s("kind") == "cloud" || row.is_true("system_owned") {
@@ -863,5 +863,6 @@ mod tests {
         assert_eq!(names(&bin), "tool");
         drop_shadowing_cli(&row("other", "npm"), &local).unwrap();
         assert!(!local.join("bin/tool").is_symlink() && local.join("bin/other").is_symlink());
+        assert!(local.join(payload).is_file());
     }
 }

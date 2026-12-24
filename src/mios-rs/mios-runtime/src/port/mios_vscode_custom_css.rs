@@ -325,9 +325,9 @@ fn in_homes(homes: &[PathBuf], patterns: &str, present: fn(&Path) -> bool) -> Ve
         .collect()
 }
 
-fn extension_dirs(homes: &[PathBuf]) -> Vec<PathBuf> {
+fn extension_dirs(homes: &[PathBuf], global: &str) -> Vec<PathBuf> {
     let mut dirs = in_homes(homes, HOME_EXTENSION_DIRS, Path::is_dir);
-    let global = GLOBAL_EXTENSION_DIRS.split(' ').map(PathBuf::from);
+    let global = global.split(' ').map(PathBuf::from);
     dirs.extend(global.filter(|dir| dir.is_dir()));
     sorted(dirs)
 }
@@ -709,7 +709,7 @@ fn status() -> Result<i32, Failure> {
         say(format_args!("  {label}: {path} ({state})"));
     }
     say("\n  Extensions directories detected:");
-    for dir in extension_dirs(&homes) {
+    for dir in extension_dirs(&homes, GLOBAL_EXTENSION_DIRS) {
         let [css, theme] = [CSS_EXTENSION, THEME_EXTENSION]
             .map(|name| pick(installed(&dir, name).is_dir(), "INSTALLED", "missing"));
         let dir = dir.display();
@@ -747,17 +747,23 @@ fn run(args: &Args) -> Result<i32, Failure> {
     }
     if args.command == "install" {
         let homes = homes()?;
-        let dirs = args.paths("--extensions-dir", || extension_dirs(&homes));
+        let dirs = args.paths("--extensions-dir", || {
+            extension_dirs(&homes, GLOBAL_EXTENSION_DIRS)
+        });
         let files = args.paths("--settings-file", || settings_files(&homes));
         return Ok(install(&dirs, &files, dry_run, verbose));
     }
-    let targets = args.paths("--target", workbenches);
+    on_workbenches(args, &args.paths("--target", workbenches))
+}
+
+fn on_workbenches(args: &Args, targets: &[PathBuf]) -> Result<i32, Failure> {
+    let dry_run = args.has("--dry-run");
     if args.command == "unpatch" {
         if targets.is_empty() {
             log("No workbench.html files found to unpatch.");
         }
         let mut status = 0;
-        for html in &targets {
+        for html in targets {
             if let Err((_, why)) = unpatch(html, dry_run) {
                 log(format_args!("Failed unpatching workbench {why}"));
                 status = 1;
@@ -775,7 +781,7 @@ fn run(args: &Args) -> Result<i32, Failure> {
         edge_pixels(args, "--perimeter-px", "code_server_perimeter_px")?,
     ];
     let mut violations = Vec::new();
-    for html in &targets {
+    for html in targets {
         if args.command == "patch" {
             bake(html, css, &wanted, dry_run)?;
         } else {
@@ -922,6 +928,19 @@ mod tests {
             ),
             [home.join(".vscode/extensions")]
         );
+        // A global directory is used only when it exists; none is invented under an install root.
+        let global = home.join("code-server/extensions");
+        fs::create_dir(home.join("code-server")).unwrap();
+        for (exists, want) in [
+            (false, vec![home.join(".vscode/extensions")]),
+            (true, vec![home.join(".vscode/extensions"), global.clone()]),
+        ] {
+            if exists {
+                fs::create_dir(&global).unwrap();
+            }
+            let homes = std::slice::from_ref(&home);
+            assert_eq!(extension_dirs(homes, global.to_str().unwrap()), want);
+        }
         for path in [
             "app/workbench-dev.html",
             "app/node_modules/x/workbench.html",
@@ -943,6 +962,8 @@ mod tests {
         assert_eq!(args.value("--perimeter-px"), Some("0"));
         assert!(args.has("--verbose") && !args.has("--dry-run"));
         assert!(read("verify -h").unwrap().is_none());
+        let (status, why) = on_workbenches(&args, &[]).unwrap_err();
+        assert!(status == 2 && why.ends_with("(empty target list)"));
         for (line, why) in [
             (
                 "patch --scrollbar-px -1",

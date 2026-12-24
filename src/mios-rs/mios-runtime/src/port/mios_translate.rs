@@ -1351,9 +1351,15 @@ mod tests {
 
         // Only evidence that holds in every part makes a success a delivery.
         let result = |more: &str, evidence: &str| {
-            status(&format!(
+            let done = ask(&format!(
                 r#"{{"source":"agy","frames":[{{"event":"result","result":{{"status":"SUCCESS","response":"ok"{more}}}}}]{evidence}}}"#
-            ))
+            ));
+            let events = rows(&done.unwrap(), "events").unwrap().to_vec();
+            assert!(
+                is(events[0].get("text"), "ok"),
+                "the answer comes before the end"
+            );
+            text_of(events[1].get("status").unwrap())
         };
         assert_eq!(result("", ""), "unverified");
         for (from, to, verdict) in [
@@ -1597,5 +1603,8 @@ mod tests {
 
         let raw = "\x1b[1;32mok\x1b[0m\r\n\x1b]0;title\x07end\x1b(B";
         assert_eq!(strip_ansi(raw).unwrap(), "ok\r\n0;title\x07end\x1b(B");
+        let raw = "\x1b[32m[PASS]\x1b[0m \x1b[1mCommand completed\x1b[0m\r\n{\"exitCode\": 0}\n";
+        let plain = "[PASS] Command completed\r\n{\"exitCode\": 0}\n";
+        assert_eq!(strip_ansi(raw).unwrap(), plain);
     }
 }
