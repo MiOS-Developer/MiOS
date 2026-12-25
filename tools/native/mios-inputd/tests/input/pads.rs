@@ -217,6 +217,9 @@ fn the_program_proves_its_own_devices() {
         [[29, 1], [20, 1], [20, 0], [29, 0]]
     ]);
     assert_eq!(typed["strokes"], strokes);
+    // The udev rule for the real keyboard must not match a test's one.
+    let name = typed["keyboard"].as_str().unwrap();
+    assert!(name.starts_with("mios-vctl-") && name != "mios-vctl-keyboard");
 }
 
 #[test]

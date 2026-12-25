@@ -289,10 +289,12 @@ const CAPTURED: &[Row] = &[
     ("app-capture", "+EAST +L3 +R3 600ms ~L3", " | +EAST -EAST"),
     ("app-capture", "+EAST +L3 +R3 600ms ~L3 -L3", " | +EAST -EAST"),
     ("app-capture", "+EAST +L3 +R3 600ms ~L3 -L3 -R3", " | +EAST -EAST"),
+    ("app-capture", "+EAST +L3 +R3 600ms ~R3 -R3", " | +EAST -EAST"),
     ("app-capture", "+EAST +R3 +L3 600ms ~R3 -R3 -L3", " | +EAST -EAST"),
     // The older chord returns the pad once both sticks are up, after the app's buttons are let go.
     ("legacy app-capture", "+EAST +L3 +R3 600ms", " | +EAST +L3 +R3 -EAST -L3 -R3"),
     ("legacy app-capture", "+EAST +L3 +R3 600ms -L3", " | +EAST +L3 +R3 -EAST -L3 -R3"),
+    ("legacy app-capture", "+EAST +L3 +R3 600ms -R3", " | +EAST +L3 +R3 -EAST -L3 -R3"),
     ("legacy app-capture", "+EAST +L3 +R3 600ms -L3 -R3", "input:window off | +EAST +L3 +R3 -EAST -L3 -R3"),
     ("legacy app-capture", "+EAST +R3 +L3 600ms -R3 -L3", "input:window off | +EAST +R3 +L3 -EAST -L3 -R3"),
 ];
@@ -429,8 +431,15 @@ fn the_cursor_moves_scrolls_and_clicks() {
     }
     let scrolled = pad.play("desktop-2d", "LY=-32767 200ms");
     assert!(moved(&scrolled, 8) > 0 && list(&scrolled["output"]["actions"]).is_empty());
-    for flick in ["LY=-32767 800ms", "LX=32767", "RX=32767"] {
-        let played = pad.play("desktop-2d", &format!("+GUIDE 20ms {flick} -GUIDE"));
+    for (place, flick) in [
+        ("desktop-2d", "LY=-32767 800ms"),
+        ("desktop-2d", "LX=32767"),
+        ("desktop-2d", "RX=32767"),
+        ("desktop-2d", "HX=-1 800ms"),
+        ("desktop-2d", "+START -START"),
+        ("desktop-2d analog", "LZ=255"),
+    ] {
+        let played = pad.play(place, &format!("+GUIDE 20ms {flick} -GUIDE"));
         let still = [0, 1, 6, 8].iter().all(|axis| moved(&played, *axis) == 0);
         assert!(still, "{flick} under Guide moves no pointer");
     }

@@ -129,6 +129,11 @@ const CASES: &[Case] = &[
         || {
             let unit = text(UNIT);
             assert_eq!(unit_values(unit, "Service", "Restart"), ["on-failure"]);
+            // No other owner of the pads takes over when it stops.
+            let helpers = [("Unit", "OnFailure"), ("Service", "ExecStopPost")];
+            for (section, key) in helpers {
+                assert!(unit_values(unit, section, key).is_empty(), "{key}");
+            }
             assert!(
                 gives_up(unit),
                 "five starts take longer than the interval that counts them"
@@ -178,7 +183,7 @@ const CASES: &[Case] = &[
             let bridged = login("echo 7", "true", &[])?;
             has(&bridged, &["bridge: console-bridge --vt 7 -- ", PLAIN])?;
             for (vt, setting, env) in [
-                ("exit 1", "true", &[][..]),
+                ("echo no VT here >&2; exit 1", "true", &[][..]),
                 ("echo pts/3", "true", &[]),
                 ("echo 7", "false", &[]),
                 ("echo 7", "true", &[("MIOS_CONSOLE_BRIDGE", "1")]),
