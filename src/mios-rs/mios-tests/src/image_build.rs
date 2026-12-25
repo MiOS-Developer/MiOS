@@ -4,4 +4,16 @@ mod build_steps;
 mod formats;
 mod machines;
 mod packages;
+mod ported_tools;
 mod supply_chain;
+mod versions;
+
+#[test]
+fn ported_tools() {
+    crate::support::table(ported_tools::CASES);
+}
+
+#[test]
+fn versions() {
+    crate::support::table(versions::CASES);
+}
