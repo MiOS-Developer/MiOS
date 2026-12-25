@@ -2230,4 +2230,43 @@ mod tests {
             assert_eq!(done.code, 0);
         }
     }
+
+    #[test]
+    fn the_size_is_taken_as_configured_and_only_a_mock_passes_without_devices() {
+        if let Ok(line) = std::env::var("MIOS_TEST_RUN_MAIN") {
+            let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            std::process::exit(main(&args));
+        }
+        let home = tempfile::tempdir().unwrap();
+        let ssot = home.path().join("mios.toml");
+        let asked = |config: &str, line: &str| {
+            fs::write(&ssot, config).unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("port::setup_looking_glass::tests::the_size_is_taken_as_configured_and_only_a_mock_passes_without_devices")
+                .env_clear()
+                .env("HOME", home.path())
+                .env("MIOS_TOML_ROOT", home.path())
+                .env("MIOS_VENDOR_TOML", &ssot)
+                .env("MIOS_TEST_RUN_MAIN", line)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&done.stdout).into_owned();
+            (done.status.code(), out)
+        };
+        for size in [16, 32, 64, 128, 256, 512, 1024, 0, -64, 33] {
+            let config = format!("[vm.looking_glass]\nshm_size_mb = {size}\n");
+            let (code, out) = asked(&config, "--generate");
+            let xml = format!("<shmem name=\"looking-glass\">\n  <model type=\"ivshmem-plain\"/>\n  <size unit=\"M\">{size}</size>\n</shmem>\n");
+            assert!(code == Some(0) && out.ends_with(&xml), "{size}: {out}");
+        }
+        let verify = "--verify --json --shm-path /no/shm --device-node /no/kvmfr";
+        for (mock, code, grade) in [(" --mock", 0, "pass"), ("", 1, "fail")] {
+            let (found, out) = asked("", &format!("{verify}{mock}"));
+            assert_eq!(found, Some(code), "{out}");
+            for key in ["status", "shm_allocation", "kvmfr_device"] {
+                assert!(out.contains(&format!("\"{key}\": \"{grade}\"")), "{out}");
+            }
+        }
+    }
 }

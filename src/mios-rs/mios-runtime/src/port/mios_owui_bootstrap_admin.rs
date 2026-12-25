@@ -608,4 +608,68 @@ mod tests {
         let busy = user_columns(&db).unwrap_err();
         assert_eq!(busy.0, NOT_READY, "{busy:?}");
     }
+
+    #[test]
+    fn nothing_private_is_logged() {
+        if env::var_os("MIOS_TEST_RUN_MAIN").is_some() {
+            std::process::exit(main(&[]));
+        }
+        let home = tempfile::tempdir().unwrap();
+        let (db, receipt) = (home.path().join("webui.db"), home.path().join("receipt"));
+        let ssot = home.path().join("mios.toml");
+        // The operator must have an account on this machine.
+        let me = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        let me = String::from_utf8(me.stdout).unwrap();
+        let host = format!(
+            "owui.accounts.enabled = false\n[identity]\nusername = '{}'\n\
+             email = 'PLANTED@x.y'\ndefault_password = 'planted-password'\n",
+            me.trim()
+        );
+        fs::write(&ssot, host).unwrap();
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let run = |before: &str, code, says: &str| {
+            ran(&db, before).unwrap();
+            let done = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("port::mios_owui_bootstrap_admin::tests::nothing_private_is_logged")
+                .env_clear()
+                .env("PATH", env::var("PATH").unwrap())
+                .env("HOME", home.path())
+                .env("MIOS_TOML_ROOT", home.path())
+                .env("MIOS_VENDOR_TOML", vendor)
+                .env("MIOS_HOST_TOML", &ssot)
+                .env("MIOS_OWUI_DB", &db)
+                .env("MIOS_OWUI_PASSWORD_FILE", &receipt)
+                .env("MIOS_OWUI_API_KEY_FILE", db.join("below-a-file"))
+                .env("MIOS_TEST_RUN_MAIN", "1")
+                .output()
+                .unwrap();
+            let all = [done.stdout, done.stderr].concat();
+            let all = String::from_utf8_lossy(&all).to_lowercase();
+            assert_eq!(done.status.code(), Some(code), "{says}: {all}");
+            assert!(all.contains(says), "{says}: {all}");
+            assert!(!all.contains("planted"), "{says}: {all}");
+        };
+        let schema =
+            format!("{SCHEMA}CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);");
+        run(&schema, 0, "admin user created");
+        assert_eq!(
+            ran(&db, "SELECT email FROM auth;").unwrap(),
+            ["PLANTED@x.y"]
+        );
+        // The key cannot be stored, which must not show it.
+        let key = "INSERT INTO api_key SELECT id, 'planted-key', 1 FROM user;";
+        run(key, 0, "api_key export skipped");
+        run("", 0, "reconciled owui admin");
+        assert_eq!(mode(&receipt), 0o600);
+        let kept = fs::read_to_string(&receipt).unwrap();
+        assert!(!kept.contains("planted-password"), "{kept}");
+        run("DROP TABLE auth;", 1, "failed: ");
+    }
 }
