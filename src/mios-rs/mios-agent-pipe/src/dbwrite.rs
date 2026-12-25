@@ -185,67 +185,80 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn offline() -> Arc<App> {
-        App::for_test(
-            "",
-            &[
-                ("MIOS_PGVECTOR_ENABLE", "0"),
-                ("MIOS_DB_URL", "http://127.0.0.1:9"),
-            ],
-        )
-    }
-
-    const UNSIGNED: Create<'_> = Create {
-        now_fields: &["ts"],
-        extra: "",
-        passport_sign: false,
-        mirror: true,
-    };
-
-    #[test]
-    fn a_row_becomes_the_statement_python_builds() {
-        let row = json!({"b": "é\"x", "none": null, "ts": 5, "n": 1.0, "o": {"k": [true]}});
-        let sql = db_create(
-            &offline(),
-            "note",
-            &row,
-            Create {
-                extra: "RETURN id",
-                ..UNSIGNED
-            },
-        );
-        assert_eq!(
-            sql,
-            r#"CREATE note SET ts = time::now(), b = "\u00e9\"x", n = 1.0, o = {"k": [true]} RETURN id;"#
-        );
-    }
-
     #[tokio::test]
-    async fn an_event_takes_the_trace_of_its_request_unless_it_has_one() {
-        ctx::scope(async {
-            let mut row = json!({"trace_id": "own"});
-            trace(&mut row);
-            assert_eq!(row, json!({"trace_id": "own"}));
-            ctx::set(TraceId("t".into()));
-            ctx::set(SpanId("s".into()));
-            trace(&mut row);
-            assert_eq!(row, json!({"trace_id": "own", "span_id": "s"}));
-            let mut row = json!({"kind": "k"});
-            trace(&mut row);
-            assert_eq!(row, json!({"kind": "k", "trace_id": "t", "span_id": "s"}));
-        })
-        .await;
-    }
+    async fn rows_become_the_statements_python_builds() {
+        let off = ("MIOS_PGVECTOR_ENABLE", "0");
+        let app = App::for_test("", &[off, ("MIOS_DB_URL", "http://127.0.0.1:9")]);
+        let row = json!({"b": "é\"x", "none": null, "ts": 5, "n": 1.0, "o": {"k": [true]}});
+        for (now_fields, extra, sql) in [
+            (
+                &["ts"][..],
+                "RETURN id",
+                r#"CREATE note SET ts = time::now(), b = "\u00e9\"x", n = 1.0, o = {"k": [true]} RETURN id;"#,
+            ),
+            (
+                &[],
+                "",
+                r#"CREATE note SET b = "\u00e9\"x", ts = 5, n = 1.0, o = {"k": [true]};"#,
+            ),
+        ] {
+            let options = Create {
+                now_fields,
+                extra,
+                passport_sign: false,
+                mirror: true,
+            };
+            assert_eq!(db_create(&app, "note", &row, options), sql, "{options:?}");
+        }
 
-    #[test]
-    fn only_a_conversation_key_is_spliced_into_the_statement() {
-        let link = |session: &str| link_session("CREATE tool_call SET a = 1;".into(), session);
-        assert_eq!(
-            link("a:b.c-1_"),
-            "CREATE tool_call SET a = 1, session = a:b.c-1_;"
-        );
-        for session in ["", "a;b", "é", "a b", &"a".repeat(201)] {
-            assert_eq!(link(session), "CREATE tool_call SET a = 1;");
+        // Only a conversation key is spliced into the statement; the row names any session.
+        let long = "a".repeat(201);
+        for (session, stored, linked) in [
+            ("a:b.c-1_", "a:b.c-1_", true),
+            (" chat-1 ", "chat-1", true),
+            (&long[1..], &long[1..], true),
+            (&long, &long, false),
+            ("a;b", "a;b", false),
+            ("é", "\\u00e9", false),
+            ("a b", "a b", false),
+            ("", "", false),
+        ] {
+            let mut sql = "CREATE tool_call SET ts = time::now(), a = 1".to_owned();
+            if !stored.is_empty() {
+                sql += &format!(", session_id = \"{stored}\"");
+            }
+            if linked {
+                sql += &format!(", session = {stored}");
+            }
+            assert_eq!(
+                tool_call_sql(&app, &json!({"a": 1}), session),
+                sql + ";",
+                "{session:?}"
+            );
+        }
+
+        // An event takes the trace of its request unless it has one.
+        let own = json!({"trace_id": "own"});
+        let bare = json!({"kind": "k"});
+        #[rustfmt::skip]
+        let traces = [
+            ("", "s", &own, own.clone()),
+            ("", "s", &bare, bare.clone()),
+            ("t", "s", &own, json!({"trace_id": "own", "span_id": "s"})),
+            ("t", "s", &bare, json!({"kind": "k", "trace_id": "t", "span_id": "s"})),
+            ("t", "", &bare, json!({"kind": "k", "trace_id": "t"})),
+        ];
+        for (trace_id, span_id, given, want) in traces {
+            ctx::scope(async {
+                if !trace_id.is_empty() {
+                    ctx::set(TraceId(trace_id.into()));
+                }
+                ctx::set(SpanId(span_id.into()));
+                let mut row = given.clone();
+                trace(&mut row);
+                assert_eq!(row, want, "{given} in {trace_id:?} {span_id:?}");
+            })
+            .await;
         }
     }
 }
