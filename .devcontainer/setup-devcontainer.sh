@@ -46,7 +46,7 @@ else
         echo "  [CLONE] $repo -> $target"
         git clone -- "$url" "$target" || echo "  [WARN] Failed to clone $repo"
     done < <(MIOS_TOML_ROOT="${repo_root}" python3 "${TOML_GET}" workspace repos \
-                | python3 -c 'import json, sys; print("\n".join(r["name"] + "\t" + r["url"] for r in json.load(sys.stdin)))')
+                | jq -r 'map("\(.name // error)\t\(.url // error)")[]') # an image this old has no --rows
 fi
 
 # ~/.dev-loop is where the toolkit's own installer looks. No second link under

@@ -660,12 +660,10 @@ test -x /usr/libexec/mios/mios-agent-relay
 tmux -V
 oh-my-posh --version
 /usr/libexec/mios/mios-gen render-tmux-theme --runtime "${XDG_CACHE_HOME:-$HOME/.cache}/mios-cloud-theme"
-python3 - <<"PY"
-import json, subprocess
-catalog = json.loads(subprocess.check_output(["mios", "agents"], text=True))
-for row in catalog["agents"]:
-    subprocess.run([row["executable"], "--version"], check=True, timeout=30)
-PY
+agents="$(mios agents | "$WORKSPACE_ROOT/tools/lib/native.sh" mios-toml-get --from - --rows agents @ executable)" || exit 1
+[[ -z "$agents" ]] || while read -r _ program; do
+    timeout -s KILL 30 "$program" --version </dev/null || { echo "$program --version failed" >&2; exit 1; }
+done <<<"$agents"
 bash "$WORKSPACE_ROOT/.devcontainer/mios-agent-pipe-dev" check
 echo "MiOS image userspace, SSOT theme, agent catalog and gateway checks passed."
 ' ;;

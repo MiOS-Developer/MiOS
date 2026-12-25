@@ -32,13 +32,9 @@ echo "[20-services] WSL2/OCI service-skip drop-ins delivered via system_files ov
 # The page belongs with the package: a build profile without the [packages.<s>] section that carries
 # ttyd has no binary to match (ADR-0025, task 3467), so only then is the bake skipped. Inside it, or when
 # BUILD_PROFILE_SECTIONS selects every section, the version equality is still enforced.
-_ttyd_section="$(python3 -c '
-import sys, tomllib
-packages = tomllib.load(open(sys.argv[1], "rb"))["packages"]
-owners = [name for name, section in packages.items() if isinstance(section, dict) and "ttyd" in (section.get("pkgs") or [])]
-if len(owners) != 1:
-    raise SystemExit(f"exactly one [packages.<s>] section must carry ttyd, found {owners}")
-print(owners[0])' "${MIOS_TOML:-${_mios_src_root}/usr/share/mios/mios.toml}")"
+_ttyd_section="$("${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "${MIOS_TOML:-${_mios_src_root}/usr/share/mios/mios.toml}" --rows packages @ 'pkgs?' \
+    | awk -F'\t' '$2 ~ /[[,]"ttyd"[],]/ { n++; found = found " " $1 }
+        END { if (n == 1) print substr(found, 2); else { print "exactly one [packages.<s>] section must carry ttyd, found:" found >"/dev/stderr"; exit 1 } }')"
 _ttyd_sel="${BUILD_PROFILE_SECTIONS:-}"
 if [[ -n "${_ttyd_sel// }" && "${_ttyd_sel// }" != "*" && " ${_ttyd_sel} " != *" ${_ttyd_section} "* ]]; then
     echo "[20-services] SKIP ttyd page: [packages.${_ttyd_section}] outside profile ${MIOS_PROFILES_DEFAULT:-unknown}"

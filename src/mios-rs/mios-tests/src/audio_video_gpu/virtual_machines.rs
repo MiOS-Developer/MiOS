@@ -11,6 +11,16 @@ const DB: &str = "d719b2cb-3d3a-4596-a3bc-dad00e67656f";
 const ENABLE: &str = "f0a30bc7-af08-4556-99c4-001009c93a44";
 const RSA: &str = "3c5766e8-269c-4e34-aa14-ed776e85b3b6";
 const SHA256: &str = "c1c41626-504c-4092-aca9-41f936934328";
+const X509: &str = "a5c059a1-94e4-4aa7-87b5-ab155c2bf072";
+/// A self-signed P-256 certificate for C=DE with one critical extension.
+const CERTIFICATE: &str = "\
+    3082013b3081e1a003020102020101300a06082a8648ce3d040302300d310b3009060355040613024445301e170d\
+    3236313232353032343132305a170d3336313232323032343132305a300d310b3009060355040613024445305930\
+    1306072a8648ce3d020106082a8648ce3d0301070342000425c354df3555b6b1da96351f2f33dc5e1aa57c1a286a\
+    6922ad8e5bb261c3599b3d7de009730e5644d745b9cbf952a376b52666c92c29db1ea9a5cbedd303f688a3323030\
+    300f0603551d130101ff040530030101ff301d0603551d0e0416041425b39dda6bc6a6a432cbdcc72034fbd56c54\
+    2b15300a06082a8648ce3d0403020349003046022100ace25249bcace67ef80657c7c5d7338b51a44dbe6365ba93\
+    7d6ddd28674eface022100b58463c97b82a8a5a5e4fe8782f5752e1882870a2ee24e311320e25ad9d3c93d";
 const ENROLLED: &str = r#"["secure-boot","enrolled-keys"]"#;
 
 /// A UEFI variable: name, vendor, payload, state, attributes.
@@ -25,17 +35,24 @@ fn guid(value: &str) -> Vec<u8> {
         .to_vec()
 }
 
+fn bytes(hex: &str) -> Vec<u8> {
+    let byte = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+    (0..hex.len()).step_by(2).map(byte).collect()
+}
+
 fn words(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// A signature list with one entry.
+fn list(kind: &str, payload: &[u8]) -> Vec<u8> {
+    let size = 16 + payload.len() as u32;
+    let head = [guid(kind), words(&[28 + size, 0, size]), guid(GLOBAL)].concat();
+    [&head, payload].concat()
+}
+
 /// The live, authenticated PK, KEK and db plus the enable switch of an enrolled template.
 fn keys() -> Vec<Variable> {
-    let list = |kind, payload: &[u8]| {
-        let size = 16 + payload.len() as u32;
-        let head = [guid(kind), words(&[28 + size, 0, size]), guid(GLOBAL)].concat();
-        [&head, payload].concat()
-    };
     let rsa = list(RSA, &[&[0x80][..], &[0x11; 254], &[1]].concat());
     vec![
         ("PK", GLOBAL, rsa.clone(), 0x3f, 0x27),
@@ -186,6 +203,33 @@ pub const CASES: &[Case] = &[
             let mut keys = keys();
             change(&mut keys);
             enrollment(&store(&keys, true), 1, why).map_err(|e| format!("row {row}: {e}"))?;
+        }
+        Ok(())
+    }),
+    ("an OVMF certificate must be strict DER", || {
+        let with = |hex: &str| {
+            let mut keys = keys();
+            keys[2].2 = list(X509, &bytes(hex));
+            store(&keys, true)
+        };
+        enrollment(&with(CERTIFICATE), 0, "ENROLLED")?;
+        const WHY: &str = "UNKNOWN db certificate invalid";
+        enrollment(&with(&format!("{CERTIFICATE}00")), 1, WHY)?;
+        enrollment(&with(&CERTIFICATE[2..]), 1, WHY)?;
+        for (what, from, to) in [
+            ("length", "3082", "3083"),
+            ("version", "a003020102", "a003020101"),
+            ("serial number", "020101", "030101"),
+            ("country", "13024445", "1302445f"),
+            ("month", "170d32363132", "170d32363133"),
+            ("curve", "06082a8648ce3d0301", "05082a8648ce3d0301"),
+            ("wide text", "13024445", "1c024445"),
+            ("DSA numbers", "06072a8648ce3d0201", "06072a8648ce380401"),
+            ("critical flag", "0101ff", "010101"),
+        ] {
+            let broken = CERTIFICATE.replacen(from, to, 1);
+            assert_ne!(broken, CERTIFICATE, "{what}");
+            enrollment(&with(&broken), 1, WHY).map_err(|e| format!("{what}: {e}"))?;
         }
         Ok(())
     }),
