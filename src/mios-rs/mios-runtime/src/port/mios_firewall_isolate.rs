@@ -568,10 +568,11 @@ mod tests {
     #[test]
     fn from_test_mios_people() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        // That test runs both statements in a real PostgreSQL.
-        let database = "src/mios-rs/mios-tests/src/security_accounts/people.rs";
-        let database = std::fs::read_to_string(root.join(database)).unwrap();
-        assert!(database.contains(SQL_STATE) && database.contains(SQL_SAVE));
+        // The people test of mios-tests runs both statements of this file in a real PostgreSQL.
+        let sent = std::fs::read(root.join("tests/fixtures/first-password.json")).unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(sent["state"], SQL_STATE);
+        assert_eq!(sent["save"], SQL_SAVE);
 
         let good = "fake-a-long-one";
         for (typed, taken, want) in [

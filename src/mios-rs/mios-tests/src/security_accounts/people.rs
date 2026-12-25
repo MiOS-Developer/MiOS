@@ -12,9 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// What mios-first-password sends, each on one line: its own tests look for them here.
-const FIRST_PASSWORD_STATE: &str = "SELECT coalesce(jsonb_agg(jsonb_build_object('enabled', enabled, 'first', password_hash IS NULL)), '[]') FROM account WHERE name = $1::text AND kind = 'user' AND coalesce(uid, 0) <> 1000";
-const FIRST_PASSWORD_SAVE: &str = "UPDATE account SET password_hash = $1::text WHERE name = $2::text AND kind = 'user' AND enabled AND password_hash IS NULL AND coalesce(uid, 0) <> 1000 RETURNING name";
 const SCHEMA: &str = "usr/share/mios/postgres/schema-init.sql";
 const NOBODY: u32 = 65534;
 
@@ -289,15 +286,17 @@ fn people_become_rows(server: &Server, client: &str) -> Check {
 
     pass(&declared)?;
     assert_eq!(sql(who)?, "Gaboo|2000|f|t", "declared again");
+    // What mios-first-password sends; its own test compares its texts with this file.
+    let first: Value = serde_json::from_str(text("tests/fixtures/first-password.json"))?;
     for (name, hash, saved) in [
         ("gaboo", "$6$fakesalt$fakefirst", "gaboo"),
         ("gaboo", "$6$fakesalt$fakesecond", ""),
         ("user", "$6$fakesalt$fakeowner", ""),
     ] {
-        let save = json!({ "sql": FIRST_PASSWORD_SAVE, "params": [hash, name] });
+        let save = json!({ "sql": first["save"], "params": [hash, name] });
         assert_eq!(execute("postgres", save).ok()?.trim(), saved, "{hash}");
     }
-    let state = json!({ "sql": FIRST_PASSWORD_STATE, "params": ["gaboo"] });
+    let state = json!({ "sql": first["state"], "params": ["gaboo"] });
     let state: Value = serde_json::from_str(&execute("postgres", state).ok()?)?;
     assert_eq!(state, json!([{ "enabled": true, "first": false }]));
     assert_eq!(pass(&declared)?, same, "after the password");
@@ -500,8 +499,12 @@ const CASES: &[Case] = &[
         || {
             // [[autounattend.accounts]] once gave administrators with the published password.
             let script = text("usr/libexec/mios/mios-ai-firstboot");
+            lacks(
+                script,
+                &["merged.get(\"autounattend\"", "\"role\": \"user\""],
+            )?;
             let (_, seed) = script.split_once("\nident = merged.get(").unwrap();
-            let (seed, _) = seed.split_once("\nstatements = []").unwrap();
+            let (seed, _) = seed.split_once("\nif statements:\n").unwrap();
             let person = json!({ "username": "mallory", "name": "mallory", "uid": 2000, "admin": true, "role": "user" });
             let merged = json!({
                 "identity": { "username": "owner" },
@@ -510,13 +513,34 @@ const CASES: &[Case] = &[
                 "agents": { "coder": { "role": "coder" }, "_defaults": {} },
             });
             let program = format!(
-            "import json, sys\nmerged, accounts, env_pwhash = json.load(sys.stdin), [], '$6$x$y'\n\
-             _cred = dict(username='owner', fullname='Owner', default_password='')\nident = merged.get({seed}\n\
-             print(*(f\"{{a['name']}}:{{a['kind']}}:{{a['is_admin']}}\" for a in accounts))"
-        );
-            let seeded = run("python3").args(["-c", &program]);
-            let seeded = seeded.input(&merged.to_string()).ok()?;
-            assert_eq!(seeded.trim(), "owner:user:True agent-coder:service:False");
+                "import json, os, sys\nmerged, accounts, env_pwhash = json.load(sys.stdin), [], '$6$x$y'\n\
+                 new_database, pg_array = False, list\n\
+                 _cred = dict(username='owner', fullname='Owner', default_password='')\nident = merged.get({seed}\n\
+                 print(json.dumps([[s['sql'], s['params']] for s in statements]))"
+            );
+            let seeded = run("python3")
+                .args(["-c", &program])
+                .env("PYTHONPATH", repo().join("usr/lib/mios"));
+            let seeded: Value = serde_json::from_str(&seeded.input(&merged.to_string()).ok()?)?;
+            let mut rows = Vec::new();
+            for row in seeded.as_array().unwrap() {
+                let (sql, params) = (row[0].as_str().unwrap(), &row[1]);
+                rows.push(if sql.contains("INSERT INTO account (") {
+                    json!(["account", params[0], params[1], params[4]])
+                } else {
+                    has(sql, &["INSERT INTO mios_identity.aliases"])?;
+                    json!(["identity", params[7], params[14]])
+                });
+            }
+            assert_eq!(
+                json!(rows),
+                json!([
+                    ["account", "owner", "user", true],
+                    ["identity", "owner", "operator"],
+                    ["account", "agent-coder", "service", false],
+                    ["identity", "agent-coder", "coder"],
+                ])
+            );
             Ok(())
         },
     ),
@@ -989,21 +1013,23 @@ const CASES: &[Case] = &[
         || {
             // The Bibata cursor's upstream archive has user 1000 as the owner.
             let mut flags = Vec::new();
+            let extracts = Regex::new(r"(^|\s)(--extract|-[A-Za-z]*x[A-Za-z]*)(\s|$)")?;
             for path in [
                 "automation/57-gnome.sh",
                 "usr/libexec/mios/mios-cursor-ensure",
             ] {
-                let code: Vec<_> = text(path).lines().map(str::trim_start).collect();
-                let code = code.iter().filter(|line| !line.starts_with('#'));
-                let code = code.copied().collect::<Vec<_>>().join("\n");
-                let unpacks = found(
-                    r"\btar\s+((?:--extract|-[A-Za-z]*x[A-Za-z]*)\b[^;|&\n]*)",
-                    &code,
-                );
+                let code = text(path).replace("\\\n", " ");
+                let code = code
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with('#'));
+                let code = code.map(|line| line.split(" #").next().unwrap());
+                let code = code.collect::<Vec<_>>().join("\n");
+                let mut unpacks = found(r"\btar\s+([^;|&\n]*)", &code);
+                unpacks.retain(|words| extracts.is_match(words));
                 assert_eq!(unpacks.len(), 1, "{path}: {unpacks:?}");
                 let own = unpacks[0]
                     .split_whitespace()
-                    .filter(|word| word.starts_with("--"));
+                    .filter(|word| word.starts_with("--") && *word != "--extract");
                 let own: Vec<String> = own.map(str::to_owned).collect();
                 assert_eq!(own, ["--no-same-owner"], "{path}");
                 flags.push(own);
@@ -1053,14 +1079,23 @@ const CASES: &[Case] = &[
                         "{name}"
                     );
                 }
-                // The build's own look at the result.
-                let look = run("bash")
-                    .args(["-c", &check])
-                    .env("BIBATA_DIR", format!("{to}/Theme"));
+                // The build's own look at the result, also when only the user or only the group is foreign.
+                let look = || {
+                    run("bash")
+                        .args(["-c", &check])
+                        .env("BIBATA_DIR", format!("{to}/Theme"))
+                };
                 if owner == 0 {
-                    look.ok()?;
+                    look().ok()?;
+                    let file = format!("{to}/Theme/cursors/left_ptr");
+                    for (user, group) in [(1000, 0), (0, 1000)] {
+                        chown(&file, Some(user), Some(group))?;
+                        look()
+                            .refused("not owned by root:root")
+                            .map_err(|e| format!("{user}:{group}: {e}"))?;
+                    }
                 } else {
-                    look.refused("not owned by root:root")?;
+                    look().refused("not owned by root:root")?;
                 }
             }
             Ok(())
