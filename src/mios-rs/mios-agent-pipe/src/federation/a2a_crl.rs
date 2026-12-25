@@ -95,17 +95,21 @@ pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
     merged.extend(wanted.map(str::to_owned));
     let merged = unique(merged);
 
+    // Python's error texts name the files.
+    let named = |why: io::Error, places: &[&Path]| {
+        let places = places.iter().map(|at| py::repr_str(&at.to_string_lossy()));
+        let places = places.collect::<Vec<_>>().join(" -> ");
+        io::Error::new(why.kind(), format!("{}: {places}", os_error(&why)))
+    };
     if let Some(parent) = store.path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|why| named(why, &[parent]))?;
     }
     let mut temporary = store.path.clone().into_os_string();
     temporary.push(".tmp");
-    std::fs::write(&temporary, py::dumps(&json!({"revoked": merged}))).map_err(|why| {
-        // Python's error text names the file.
-        let place = py::repr_str(&temporary.to_string_lossy());
-        io::Error::new(why.kind(), format!("{}: {place}", os_error(&why)))
-    })?;
-    std::fs::rename(&temporary, &store.path)?;
+    let temporary = Path::new(&temporary);
+    std::fs::write(temporary, py::dumps(&json!({"revoked": merged})))
+        .map_err(|why| named(why, &[temporary]))?;
+    std::fs::rename(temporary, &store.path).map_err(|why| named(why, &[temporary, &store.path]))?;
     // The file time can be too coarse to show this change.
     cache.0 = None;
     let _unreadable_keeps_the_last = store.refresh(&mut cache);
@@ -241,14 +245,13 @@ mod tests {
 
         std::fs::write(dir.path().join("file"), "").unwrap();
         std::fs::create_dir(dir.path().join("taken.tmp")).unwrap();
-        let place = dir.path().join("taken.tmp");
+        std::fs::create_dir(dir.path().join("dir")).unwrap();
         for (name, error) in [
-            (
-                "taken",
-                format!("[Errno 21] Is a directory: '{}'", place.display()),
-            ),
-            ("file/crl.json", "File exists (os error 17)".into()),
+            ("taken", "[Errno 21] Is a directory: 'AT/taken.tmp'"),
+            ("file/crl.json", "[Errno 17] File exists: 'AT/file'"),
+            ("dir", "[Errno 21] Is a directory: 'AT/dir.tmp' -> 'AT/dir'"),
         ] {
+            let error = error.replace("AT", dir.path().to_str().unwrap());
             let app = app_at(&dir.path().join(name));
             assert_eq!(revoke(&app, &["a"]), Err(error), "{name}");
             assert!(load_crl(&app).is_empty(), "{name}");
