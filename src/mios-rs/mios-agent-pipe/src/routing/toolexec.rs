@@ -1406,6 +1406,7 @@ mod tests {
             ("web_search", 5000, Some("3500 characters OMITTED")),
             ("web_extract", 4000, None),
             ("web_extract", 5000, Some("1000 characters OMITTED")),
+            ("no_such_verb", 3000, Some("1500 characters OMITTED")),
         ] {
             let text = "x".repeat(chars);
             let shown = cap_verb_result(&app, verb, &text);

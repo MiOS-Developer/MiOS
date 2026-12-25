@@ -362,6 +362,8 @@ async fn a_child_process_is_started_asked_and_ended() {
         assert_eq!(error.as_deref(), said, "{command:?} {cwd:?} {setting:?}");
     }
 
+    // A wrong path would leave every server outside the sandbox without a word.
+    assert_eq!(child::GATEKEEPER, "/usr/libexec/mios/mcp-server-runner");
     let gate = Path::new(file);
     let nowhere = Path::new("/nowhere/gate");
     let on = "[security.mcp_sandbox]\nenable = true\nwrite_allowed_paths = ['/a', '/b']";
