@@ -3142,8 +3142,13 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
     #[test]
     fn test_import_round_trips_layout() {
         let unit = "# AI-hint: x\n\n[Unit]\nDescription=x\nAfter=a.service\nAfter=b.service\n# why c\nAfter=c.service\n\n\n# above service\n[Service]\nExecStart=/bin/x \\\n  --flag 'q'\nEnvironment=\n# tail\n\n[Install]\nWantedBy=multi-user.target\n";
-        let (decl, changes) =
-            import_unit(&toml::toml! {}.into(), "units", "x.service", unit).unwrap();
+        let (decl, changes) = import_unit(
+            &toml::Value::Table(toml::Table::new()),
+            "units",
+            "x.service",
+            unit,
+        )
+        .unwrap();
         assert!(!changes);
         assert!(
             decl.contains("After = ['a.service', 'b.service']"),
@@ -3165,7 +3170,13 @@ Environment = ["H=${MIOS_PORT_IGPU:-11436}", "E=$${MIOS_PORTS_AGENT_PIPE}"]
             "A=1\n",
         ] {
             assert!(
-                import_unit(&toml::toml! {}.into(), "units", "bad.service", bad).is_err(),
+                import_unit(
+                    &toml::Value::Table(toml::Table::new()),
+                    "units",
+                    "bad.service",
+                    bad
+                )
+                .is_err(),
                 "{bad:?}"
             );
         }
