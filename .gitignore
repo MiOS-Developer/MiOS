@@ -1450,7 +1450,6 @@ usr/share/mios/virtio/*.iso
 !/usr/share/doc/mios/examples/open-terminal/58-open-terminal.host.toml
 !/usr/share/doc/mios/examples/open-terminal/mios-open-terminal.host.service
 !/usr/share/doc/mios/examples/open-terminal/mios-open-terminal-shell-config.host.rs
-!/tests/test_open_terminal_image.py
 !/usr/lib/systemd/system/mios-open-terminal.service
 !/.devloop/handoff/mios-open-terminal-image.json
 
