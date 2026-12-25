@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls as Controls
 import Quickshell as QS
 import Quickshell.Io
 import "." as MiOS
@@ -40,13 +41,14 @@ QS.ShellRoot {
         const e = edits[name]
         if (e && e[key] !== undefined) return e[key]
         const m = monitors.find(o => o.name === name)
+        if (key === "sdr_brightness") return m && m.hdr ? m.hdr.sdr_brightness : undefined
         return m ? m[key] : undefined
     }
     function edit(name, key, v) {
         const all = Object.assign({}, edits)
         const e = Object.assign({}, all[name] || {})
         const m = monitors.find(o => o.name === name)
-        if (m && m[key] === v) delete e[key]
+        if (m && (key === "sdr_brightness" ? m.hdr && m.hdr.sdr_brightness : m[key]) === v) delete e[key]
         else e[key] = v
         if (Object.keys(e).length) all[name] = e
         else delete all[name]
@@ -75,6 +77,7 @@ QS.ShellRoot {
             if (e.scale !== undefined) args.push("--scale", String(e.scale))
             if (e.transform !== undefined) args.push("--transform", String(e.transform))
             if (e.position !== undefined) args.push("--position", e.position)
+            if (e.sdr_brightness !== undefined) args.push("--sdr-brightness", String(e.sdr_brightness))
             cmds.push(args)
         }
         // Enable before disabling so an output stays lit between steps.
@@ -181,7 +184,7 @@ QS.ShellRoot {
         function list(): string { return JSON.stringify({ monitors: root.monitors, edits: root.edits, remaining: root.remaining, status: root.status }) }
         function select(output: string): void { root.selected = output }
         function set(output: string, key: string, value: string): void {
-            const v = (key === "scale") ? Number(value) : (key === "transform") ? parseInt(value) : (key === "disabled") ? value === "true" : value
+            const v = (key === "scale" || key === "sdr_brightness") ? Number(value) : (key === "transform") ? parseInt(value) : (key === "disabled") ? value === "true" : value
             root.edit(output, key, v)
         }
         function apply(): void { root.applyEdits() }
@@ -408,6 +411,7 @@ QS.ShellRoot {
                 }
 
                 GridLayout {
+                    id: displayGrid
                     Layout.fillWidth: true
                     columns: 2
                     columnSpacing: theme.edgeMargin * 2
@@ -457,6 +461,34 @@ QS.ShellRoot {
                         options: (root.settings.transforms || ["Normal"]).map((t, i) => ({ value: i, label: t }))
                         current: root.value(parent.m.name, "transform")
                         onChosen: v => root.edit(parent.m.name, "transform", v)
+                    }
+
+                    Label { text: "Brightness"; color: theme.subtle }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !!displayGrid.m.hdr
+                            Controls.Slider {
+                                id: brightnessSlider
+                                Layout.fillWidth: true
+                                from: 0.5; to: 2.0; stepSize: 0.05
+                                enabled: !root.busy && !root.pending && !root.value(root.selected, "disabled")
+                                value: root.value(root.selected, "sdr_brightness") || 1
+                                onMoved: root.edit(root.selected, "sdr_brightness", Math.round(value * 100) / 100)
+                                Accessible.name: "HDR SDR brightness"
+                            }
+                            Label { text: Math.round(brightnessSlider.value * 100) + "%" }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: theme.smallFontSize
+                            color: theme.subtle
+                            text: root.selectedMonitor && root.selectedMonitor.hdr
+                                ? "SDR content brightness in HDR mode. Apply to preview, then Keep and Save."
+                                : "Brightness unavailable for this output; use its hardware controls."
+                        }
                     }
 
                     Label { text: "Primary"; color: theme.subtle }
