@@ -35,6 +35,7 @@ use crate::{
     },
     ctx,
     dbwrite::{db_create, db_fire_post, Create},
+    http,
     memory::memory::letta_dispatch_handler,
     py,
     routing::{
@@ -77,6 +78,15 @@ pub struct RecencyCtx {
 /// The layer that admits this machine's own callers sets it for the whole request; it only ever takes away.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Without(pub String);
+
+/// A request of this server to itself, with the caller's `Without`: the inner request comes from the server's own
+/// account, so what the caller may not do would be allowed again on the way.
+pub fn on_behalf(request: http::Request) -> http::Request {
+    match ctx::get::<Without>() {
+        Some(Without(without)) => request.header(mios_runtime::shared::mios_callers::WITHOUT, without),
+        None => request,
+    }
+}
 
 /// The calls in flight, and how many web searches may run at once.
 struct Dispatching {

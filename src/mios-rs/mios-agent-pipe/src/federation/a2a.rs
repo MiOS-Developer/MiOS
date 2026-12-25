@@ -5,6 +5,7 @@ use crate::{
     app::{App, Part},
     context::grounding::get_client_env,
     ctx,
+    dispatch::on_behalf,
     federation::{
         a2a_client::{send_to_peer, A2aPeers},
         a2a_crl::{crl_persist_revoke, load_crl, revoke_ids_from_body},
@@ -352,7 +353,7 @@ fn push(task: &mut Value, list: &str, item: Value) {
 async fn ask_backend(app: &Arc<App>, body: &Value) -> Result<String, String> {
     let port = app.part::<Config>().port;
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-    let request = http::post(url, body).timeout(http::Timeout {
+    let request = on_behalf(http::post(url, body)).timeout(http::Timeout {
         connect: Some(5.0),
         read: Some(600.0),
     });
@@ -927,6 +928,7 @@ async fn passport_public_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::Without;
     use crate::federation::payload_negotiation::{
         frame_configuration, frame_part, FORMAT_SEMANTIC_FRAME,
     };
@@ -1409,6 +1411,33 @@ mod tests {
             .map(|event| event["result"]["task"]["status"]["state"].clone())
             .collect();
         assert_eq!(states, [TS_WORKING, TS_COMPLETED]);
+    }
+
+    #[tokio::test]
+    async fn the_chat_route_hears_what_the_caller_may_not_do() {
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keep = heard.clone();
+        let answers = Router::new().fallback(move |request: Request| async move {
+            let without = request.headers().get("mios-without").cloned();
+            keep.lock().unwrap().push(without);
+            Json(chat_reply())
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = on_port(listener.local_addr().unwrap().port(), &[]);
+        tokio::spawn(async move { axum::serve(listener, answers).await });
+        for method in ["message/send", "message/stream"] {
+            for without in [None, Some("desktop")] {
+                let body = json!({"id": 1, "method": method, "params": {"message": {"parts": [{"text": "hi"}]}}});
+                ctx::scope(async {
+                    without.map(|without| ctx::set(Without(without.into())));
+                    post(&app, "/a2a", &body.to_string()).await;
+                })
+                .await;
+                let got = heard.lock().unwrap().drain(..).collect::<Vec<_>>();
+                let want = without.map(header::HeaderValue::from_static);
+                assert_eq!(got, [want], "{method} {without:?}");
+            }
+        }
     }
 
     /// The JSON-RPC replies of one `message/stream` call.
