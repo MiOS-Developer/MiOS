@@ -1184,6 +1184,12 @@ usr/share/mios/virtio/*.iso
 !/tools/native/mios-controls/Cargo.toml
 !/tools/native/mios-controls/src/
 !/tools/native/mios-controls/src/*.rs
+!/tools/native/mios-mon/
+!/tools/native/mios-mon/Cargo.toml
+!/tools/native/mios-mon/src/
+!/tools/native/mios-mon/src/*.rs
+!/tools/native/mios-mon/src/sys/
+!/tools/native/mios-mon/src/sys/*.rs
 !/usr/lib/systemd/user/mios-pip-gravity.service
 # Compiled native daemons installed into the live tree; built from tools/native, never tracked.
 /usr/libexec/mios/mios-inputd

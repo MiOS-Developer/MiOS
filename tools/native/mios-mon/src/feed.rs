@@ -1,23 +1,21 @@
 // AI-hint: Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-controls/src/workspace.rs
-use crate::model::at;
-use mios_resolver::{layers, ports, stack_offset_of};
-use rustix::{
-    event::{poll, PollFd, PollFlags},
-    process::{getuid, kill_process, pidfd_open, Pid, PidfdFlags, Signal},
+// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/sys/mod.rs
+use crate::{
+    at,
+    sys::{self, stop_signal, Halt, Stop},
+    theme::Theme,
 };
+use chrono::{DateTime, Local};
+use mios_resolver::{layers, resolve_merged_tolerant, stack_offset_of};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Shutdown, SocketAddr, TcpStream},
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        net::UnixStream,
-    },
+    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Command,
     sync::{
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc, Mutex, PoisonError,
@@ -34,54 +32,38 @@ pub struct Feed {
     _guard: Guard,
 }
 struct Guard {
-    stop: UnixStream,
+    stop: Option<Stop>,
     threads: Vec<JoinHandle<()>>,
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.stop.shutdown(Shutdown::Both);
+        self.stop = None;
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
 }
 
-/// REQUEST is the --monitor-request document of mios-mcp-server. Fails when it names no observation command.
+/// REQUEST is the --monitor-request document of mios-mcp-server. Without its observation part only the agent rows
+/// are missing: they stay stale, and the local rows need no relay.
 pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
-    let command = request["observation_command"]
-        .as_array()
-        .and_then(|args| args.iter().map(|a| a.as_str().map(str::to_owned)).collect())
-        .filter(|args: &Vec<String>| !args.is_empty())
-        .ok_or_else(|| io::Error::other("the monitor request names no observation command"))?;
     let relay = &request["observation_request"];
-    let max = relay["config"]["max_state_bytes"].as_u64().ok_or_else(|| {
-        io::Error::other("the monitor request sets no observation max_state_bytes")
-    })? as usize;
-    let (stop, halt) = UnixStream::pair()?;
-    let halt = Halt(halt);
+    let command: Option<Vec<String>> = request["observation_command"]
+        .as_array()
+        .filter(|args| !args.is_empty())
+        .and_then(|args| args.iter().map(|a| a.as_str().map(str::to_owned)).collect());
+    let observer = command.zip(relay["config"]["max_state_bytes"].as_u64());
+    let (stop, halt) = stop_signal()?;
     let shared = Arc::new(Mutex::new(Observed::default()));
-    let mut collector = Collector {
-        halt: Halt(halt.0.try_clone()?),
-        observed: shared.clone(),
-        binary: text(&relay["config"]["binary"]),
-        state: text(&request["state"]),
-        relay: relay.to_string(),
-        refresh: refresh(relay),
-        system,
-        node: hostname(),
-        stamps: Vec::new(),
-        config: toml::Value::Table(Default::default()),
-        titles: HashMap::new(),
-        titles_at: None,
-        git: ("Git state loading...".into(), None),
-        engine: (false, None),
-    };
-    collector.reload();
+    let collector = Collector::new(halt.try_clone()?, shared.clone(), request, system);
     collector.git_ttl()?;
     let journal = collector.build_journal();
     let (tx, frames) = sync_channel(1);
     let mut colors = request["colors"].clone();
-    if colors.is_object() && colors["primary_surface"].is_null() {
+    if !colors.is_object() {
+        colors = Theme::resolve(&collector.config, false).colors();
+    }
+    if colors["primary_surface"].is_null() {
         colors["primary_surface"] = colors["success"].clone();
     }
     let clients = rows(&request["agents"])
@@ -92,14 +74,16 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
         })
         .collect();
     let mut guard = Guard {
-        stop,
+        stop: Some(stop),
         threads: Vec::new(),
     };
-    guard.threads.push(
-        Builder::new()
-            .name("observation".into())
-            .spawn(move || observe_stream(&halt, &command, max, &shared))?,
-    );
+    if let Some((command, max)) = observer {
+        guard.threads.push(
+            Builder::new()
+                .name("observation".into())
+                .spawn(move || observe_stream(&halt, &command, max as usize, &shared))?,
+        );
+    }
     guard.threads.push(
         Builder::new()
             .name("collector".into())
@@ -118,127 +102,16 @@ fn refresh(relay: &Value) -> Duration {
     Duration::from_secs_f64(seconds.clamp(1.0, 1e9))
 }
 
-/// Readable once the feed is dropped.
-struct Halt(UnixStream);
-/// Any of FDS is ready before UNTIL; None waits without a limit.
-fn ready(fds: &mut [PollFd], until: Option<Instant>) -> bool {
-    loop {
-        let ms = until.map_or(-1, |t| {
-            i32::try_from(t.saturating_duration_since(Instant::now()).as_millis())
-                .unwrap_or(i32::MAX)
-        });
-        match poll(fds, ms) {
-            Err(rustix::io::Errno::INTR) => (),
-            got => return got.is_ok_and(|n| n > 0),
-        }
-    }
-}
-fn exited(child: &Child, until: Instant) -> bool {
-    pidfd_open(Pid::from_child(child), PidfdFlags::empty())
-        .is_ok_and(|fd| ready(&mut [PollFd::new(&fd, PollFlags::IN)], Some(until)))
-}
-const OUTPUT_LIMIT: usize = 64 << 20;
-impl Halt {
-    /// True when the feed ended before TIME passed.
-    fn wait(&self, time: Duration) -> bool {
-        ready(
-            &mut [PollFd::new(&self.0, PollFlags::IN)],
-            Some(Instant::now() + time),
-        )
-    }
-    /// Exit code and stdout of COMMAND; None when it could not run, outlived LIMIT or the feed ended.
-    fn output(&self, command: &mut Command, input: &str, limit: Duration) -> Option<(i32, String)> {
-        let until = Instant::now() + limit;
-        let mut child = command
-            .stdin(if input.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let out = self
-            .drain(&mut child, input.as_bytes(), until)
-            .filter(|_| exited(&child, until));
-        if out.is_none() {
-            let _ = child.kill();
-        }
-        let status = child.wait().ok()?;
-        Some((
-            status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out?).into_owned(),
-        ))
-    }
-    fn drain(&self, child: &mut Child, mut input: &[u8], until: Instant) -> Option<Vec<u8>> {
-        let (mut stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
-        let (mut out, mut chunk) = (Vec::new(), [0; 16384]);
-        loop {
-            stdin = stdin.filter(|_| !input.is_empty());
-            let mut fds = vec![
-                PollFd::new(&self.0, PollFlags::IN),
-                PollFd::new(&stdout, PollFlags::IN),
-            ];
-            fds.extend(stdin.iter().map(|s| PollFd::new(s, PollFlags::OUT)));
-            if !ready(&mut fds, Some(until)) || !fds[0].revents().is_empty() {
-                return None;
-            }
-            let readable = !fds[1].revents().is_empty();
-            let writable = fds.get(2).is_some_and(|fd| !fd.revents().is_empty());
-            drop(fds);
-            if let Some(pipe) = stdin.as_mut().filter(|_| writable) {
-                // A pipe that polls writable takes a page without blocking.
-                let sent = pipe.write(&input[..input.len().min(4096)]);
-                input = &input[sent.unwrap_or(input.len())..];
-            }
-            if readable {
-                match stdout.read(&mut chunk).ok()? {
-                    0 => return Some(out),
-                    n => out.extend_from_slice(&chunk[..n]),
-                }
-                if out.len() > OUTPUT_LIMIT {
-                    return None;
-                }
-            }
-        }
-    }
-}
-
 const FIELDS: [&str; 5] = ["agents", "messages", "panes", "sessions", "subagents"];
 /// The last valid frame of the observation process, and whether that process still runs.
 #[derive(Default)]
-struct Observed {
+pub struct Observed {
     latest: Option<Value>,
     live: bool,
 }
+/// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
-    let child = Command::new(&command[0])
-        .args(&command[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Ok(mut child) = child {
-        if let Some(out) = child.stdout.take() {
-            observe_lines(halt, out, max, shared);
-        }
-        let _ = kill_process(Pid::from_child(&child), Signal::Term);
-        if !exited(&child, Instant::now() + Duration::from_secs(5)) {
-            let _ = child.kill();
-        }
-        let _ = child.wait();
-    }
-    shared.lock().unwrap_or_else(PoisonError::into_inner).live = false;
-}
-/// Returns at the end of the stream, its first invalid or oversized line, or the end of the feed.
-fn observe_lines(
-    halt: &Halt,
-    mut out: impl Read + std::os::fd::AsFd,
-    max: usize,
-    shared: &Mutex<Observed>,
-) {
-    let accept = |line: &[u8]| {
+    let _ = halt.follow(Command::new(&command[0]).args(&command[1..]), max, |line| {
         let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
             FIELDS
                 .iter()
@@ -252,30 +125,8 @@ fn observe_lines(
             live: true,
         };
         true
-    };
-    let (mut line, mut chunk) = (Vec::new(), [0; 65536]);
-    loop {
-        let mut fds = [
-            PollFd::new(&halt.0, PollFlags::IN),
-            PollFd::new(&out, PollFlags::IN),
-        ];
-        if !ready(&mut fds, None) || !fds[0].revents().is_empty() {
-            return;
-        }
-        let Ok(n @ 1..) = out.read(&mut chunk) else {
-            accept(&line);
-            return;
-        };
-        for part in chunk[..n].split_inclusive(|b| *b == b'\n') {
-            line.extend_from_slice(part);
-            if line.len() > max || (part.ends_with(b"\n") && !accept(&line)) {
-                return;
-            }
-            if part.ends_with(b"\n") {
-                line.clear();
-            }
-        }
-    }
+    });
+    shared.lock().unwrap_or_else(PoisonError::into_inner).live = false;
 }
 /// Add the observed remote rows to the local relay snapshot; rows of an ended stream are stale.
 fn merge_observed(local: &mut Value, observed: &Observed) {
@@ -599,7 +450,7 @@ const EVENTS: [(&str, &str); 13] = [
     ),
     ("VERIFIED-LOCAL-IMAGE$", "Image verified"),
 ];
-fn event(line: &str) -> Option<String> {
+pub fn event(line: &str) -> Option<String> {
     EVENTS.iter().find_map(|(pattern, template)| {
         let mut out = String::new();
         let mut found = scan(pattern, line)?.into_iter();
@@ -705,29 +556,51 @@ fn peer_build(peer: &Value, now: f64) -> Option<Build> {
 }
 
 const GIT_UNAVAILABLE: &str = "[dim]Git state unavailable[/]";
-struct Collector {
+/// What the local views show. Its programs end with HALT.
+pub struct Collector {
     halt: Halt,
     observed: Arc<Mutex<Observed>>,
-    binary: String,
+    binary: Option<String>,
     state: String,
     relay: String,
     refresh: Duration,
     system: bool,
     node: String,
-    stamps: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
-    config: toml::Value,
+    stamps: Vec<(Option<(SystemTime, u64)>, PathBuf)>,
+    pub config: toml::Value,
     titles: HashMap<String, String>,
     titles_at: Option<SystemTime>,
     git: (String, Option<Instant>),
     engine: (bool, Option<Instant>),
 }
 impl Collector {
+    pub fn new(halt: Halt, observed: Arc<Mutex<Observed>>, request: &Value, system: bool) -> Self {
+        let relay = &request["observation_request"];
+        let mut collector = Collector {
+            halt,
+            observed,
+            binary: relay["config"]["binary"].as_str().map(str::to_owned),
+            state: text(&request["state"]),
+            relay: relay.to_string(),
+            refresh: refresh(relay),
+            system,
+            node: sys::hostname(),
+            stamps: Vec::new(),
+            config: toml::Value::Table(Default::default()),
+            titles: HashMap::new(),
+            titles_at: None,
+            git: ("Git state loading...".into(), None),
+            engine: (false, None),
+        };
+        collector.reload();
+        collector
+    }
     fn run(mut self, tx: &SyncSender<Value>, colors: &Value, clients: Value) {
         let mut latest = json!({"rows": [], "stale": true});
         let (mut sampled, mut stream) = (json!({}), json!([]));
         let start = Instant::now();
         let (mut observe_at, mut sample_at, mut stream_at) = (start, start, start);
-        let (mut cpu, mut history) = (cpu_times(), Vec::new());
+        let (mut cpu, mut history) = (sys::cpu_times(), Vec::new());
         loop {
             if Instant::now() >= observe_at {
                 match self.observe() {
@@ -744,10 +617,12 @@ impl Collector {
                 stream = json!(self.stream());
                 stream_at = Instant::now() + Duration::from_secs(3);
             }
-            let now = cpu_times();
-            let spent = percent(now.0 - cpu.0, now.1 - cpu.1);
+            let now = sys::cpu_times();
+            let spent = now
+                .zip(cpu)
+                .map(|(now, cpu)| percent((now.0 - cpu.0, now.1 - cpu.1)));
             cpu = now;
-            history.push(spent);
+            history.push(spent.unwrap_or(0));
             history.drain(..history.len().saturating_sub(120));
             let mut frame = latest.clone();
             for (key, value) in sampled.as_object().into_iter().flatten() {
@@ -757,7 +632,7 @@ impl Collector {
             frame["colors"] = colors.clone();
             frame["clients"] = clients.clone();
             frame["cpu"] = spent.into();
-            frame["ram"] = memory_percent().into();
+            frame["ram"] = sys::memory().map(percent).into();
             frame["history"] = json!(history);
             if tx.send(frame).is_err() || self.halt.wait(Duration::from_secs(1)) {
                 return;
@@ -771,10 +646,7 @@ impl Collector {
         let user = ["USER", "USERNAME"]
             .iter()
             .find_map(|k| std::env::var(k).ok());
-        let up = fs::read_to_string("/proc/uptime")
-            .ok()
-            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
-            .unwrap_or(0.0) as u64;
+        let up = sys::uptime().unwrap_or_default().as_secs();
         let identity = format!(
             "{}@{}  ·  up {}h {}m",
             user.as_deref().unwrap_or("mios"),
@@ -799,16 +671,11 @@ impl Collector {
         ] {
             git = git.replace(tag, "");
         }
-        let disk = self.call(&["df", "-B1", "--output=used,avail", "/"], 2);
-        let disk: Vec<f64> = disk
-            .iter()
-            .flat_map(|(_, out)| out.split_whitespace().filter_map(|n| n.parse().ok()))
-            .collect();
         json!({"services": self.services(), "build": build, "flash": flash, "listeners": self.listeners(),
             "identity": clean(&identity, 100), "git": clean(&git, 180),
-            "disk": if let [used, free] = disk[..] { percent(used, used + free) } else { 0 }})
+            "disk": sys::disk("/").map(percent)})
     }
-    fn call(&self, args: &[&str], seconds: u64) -> Option<(i32, String)> {
+    pub fn call(&self, args: &[&str], seconds: u64) -> Option<(i32, String)> {
         self.halt.output(
             Command::new(args[0]).args(&args[1..]),
             "",
@@ -816,36 +683,31 @@ impl Collector {
         )
     }
     /// stdout of a command that succeeded.
-    fn stdout(&self, args: &[&str], seconds: u64) -> Option<String> {
+    pub fn stdout(&self, args: &[&str], seconds: u64) -> Option<String> {
         self.call(args, seconds).filter(|r| r.0 == 0).map(|r| r.1)
     }
-    /// Re-read the layered SSOT only after one of its files changed. A broken layer is left out.
+    /// Re-read the layered SSOT only after one of its files changed.
     fn reload(&mut self) {
-        let mut paths = layers::resolve_layer_paths(None);
+        let paths = layers::resolve_layer_paths(None);
         let stamp = |p: &PathBuf| {
             Some(fs::metadata(p).ok()?).and_then(|m| Some((m.modified().ok()?, m.len())))
         };
-        let stamps: Vec<_> = paths.iter().map(|p| (p.clone(), stamp(p))).collect();
+        let stamps: Vec<_> = paths.into_iter().map(|p| (stamp(&p), p)).collect();
         if stamps == self.stamps {
             return;
         }
-        let mut merged = layers::merge_layer_files(&paths);
-        if merged.is_err() {
-            paths.retain(|p| layers::merge_layer_files(&[p]).is_ok());
-            merged = layers::merge_layer_files(&paths);
-        }
-        if let Ok(mut merged) = merged {
-            ports::derive_ports(&mut merged);
+        if let Ok(merged) = resolve_merged_tolerant(None) {
             self.config = merged;
             self.stamps = stamps;
         }
     }
     fn observe(&mut self) -> Option<Value> {
+        let binary = self.binary.clone()?;
         let workers = self.workspace_labels();
         // A task list that cannot be read keeps the titles already known.
         let _ = self.read_titles(Path::new("tasks.jsonl"));
         let (code, out) = self.halt.output(
-            Command::new(&self.binary).args(["--state", &self.state, "--observe"]),
+            Command::new(binary).args(["--state", &self.state, "--observe"]),
             &self.relay,
             Duration::from_secs(10),
         )?;
@@ -984,35 +846,21 @@ impl Collector {
         }
         lines
     }
-    /// Local wall-clock text of STAMPS. std has no time zones, so date(1) renders them in one call.
-    fn local_times(&self, format: &str, stamps: impl Iterator<Item = i64>) -> Vec<String> {
-        let input: String = stamps.map(|t| format!("@{t}\n")).collect();
-        if input.is_empty() {
-            return Vec::new();
-        }
-        let mut date = Command::new("date");
-        date.env("LC_ALL", "C").args(["-f", "-", format]);
-        let out = self.halt.output(&mut date, &input, Duration::from_secs(2));
-        out.iter()
-            .flat_map(|r| r.1.lines())
-            .map(str::to_owned)
-            .collect()
-    }
-    fn log_rows(&self, paths: &[PathBuf]) -> Vec<Value> {
+    fn log_rows(paths: &[PathBuf]) -> Vec<Value> {
         let found: Vec<_> = paths
             .iter()
             .filter_map(|p| Some((p, fs::metadata(p).ok().filter(|m| m.is_file())?)))
             .collect();
-        let times = self.local_times("+%b %d %H:%M", found.iter().map(|f| f.1.mtime()));
-        let row = |(i, (path, meta)): (usize, &(&PathBuf, fs::Metadata))| {
+        let row = |(path, meta): &(&PathBuf, fs::Metadata)| {
+            let changed = meta.modified().map(|t| local_time(t, "%b %d %H:%M"));
             json!({"id": clean(&path.to_string_lossy(), 240), "kind": "Log",
                 "name": clean(&path.file_name().unwrap_or_default().to_string_lossy(), 100),
-                "task": format!("{} KiB", meta.len() / 1024), "state": times.get(i).map_or("", String::as_str)})
+                "task": format!("{} KiB", meta.len() / 1024), "state": changed.unwrap_or_default()})
         };
-        found.iter().enumerate().map(row).collect()
+        found.iter().map(row).collect()
     }
     /// Build logs of [monitor.build] and the explicit overrides, oldest first.
-    fn build_logs(&self) -> Vec<PathBuf> {
+    pub fn build_logs(&self) -> Vec<PathBuf> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let list = |key: &str| {
             at(&self.config, key)
@@ -1052,7 +900,7 @@ impl Collector {
         found.into_iter().map(|f| f.1).collect()
     }
     /// The operator's explicit selection, then the newest private local mirror, then the newest build log.
-    fn build_journal(&self) -> Option<PathBuf> {
+    pub fn build_journal(&self) -> Option<PathBuf> {
         ["MIOS_BUILD_LOG", "MIOS_UNIFIED_LOG"]
             .iter()
             .find_map(|k| {
@@ -1069,8 +917,7 @@ impl Collector {
                 .into_iter()
                 .filter_map(|p| {
                     let meta = fs::symlink_metadata(&p).ok()?;
-                    (meta.is_file() && meta.uid() == getuid().as_raw())
-                        .then_some((meta.modified().ok()?, p))
+                    (meta.is_file() && sys::owned(&meta)).then_some((meta.modified().ok()?, p))
                 })
                 .max()
                 .map(|f| f.1)
@@ -1081,7 +928,7 @@ impl Collector {
     fn jobs(&self) -> (Vec<Value>, Vec<Value>) {
         let mut logs = self.build_logs();
         logs.reverse();
-        let (mut builds, mut flash) = (self.log_rows(&logs), self.log_rows(&flash_logs()));
+        let (mut builds, mut flash) = (Self::log_rows(&logs), Self::log_rows(&flash_logs()));
         let args = [
             "systemctl",
             "list-units",
@@ -1121,13 +968,10 @@ impl Collector {
             .iter()
             .filter_map(|p| peer_build(&private_json(p)?, now));
         for item in self.local_build().into_iter().chain(peers) {
-            let times = self.local_times("+%H:%M:%S", item.events.iter().map(|e| e.0));
-            let events = item
-                .events
-                .iter()
-                .enumerate()
-                .rev()
-                .map(|(i, e)| format!("{}  {}", times.get(i).map_or("", String::as_str), e.1));
+            let events = item.events.iter().rev().map(|(at, message)| {
+                let at = UNIX_EPOCH + Duration::from_secs(*at as u64);
+                format!("{}  {message}", local_time(at, "%H:%M:%S"))
+            });
             let events: Vec<String> = events.collect();
             builds.retain(|row| row["id"] != item.unit);
             let mut rows = vec![
@@ -1213,31 +1057,28 @@ impl Collector {
             _ => None,
         }
     }
-    fn listeners(&mut self) -> Vec<String> {
+    /// Every [ports] row in the order of the settings, then the two engines, which have port 0.
+    pub fn services_up(&mut self) -> Vec<Service> {
         let offset = stack_offset_of(&self.config);
-        let listening = proc_ports(&["/proc/net/tcp", "/proc/net/tcp6"], "0A");
-        let mut rows = Vec::new();
-        for (name, port) in at(&self.config, "ports")
-            .and_then(toml::Value::as_table)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(port) = port.as_integer().filter(|_| name != "stack_id") {
-                let port = if port == 53 {
-                    port
-                } else {
-                    port.saturating_add(offset)
-                };
-                let up = u16::try_from(port).is_ok_and(|p| p > 0 && listening.contains(&p));
-                rows.push((name.clone(), port, up));
-            }
-        }
-        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-        rows.push((
-            "wsl-engine".into(),
-            0,
-            kernel.to_lowercase().contains("microsoft"),
-        ));
+        let listening = sys::tcp_listeners();
+        let ports = at(&self.config, "ports").and_then(toml::Value::as_table);
+        let ports = ports.into_iter().flatten().filter_map(|(name, port)| {
+            let port = port.as_integer().filter(|_| name != "stack_id")?;
+            let port = if port == 53 {
+                port
+            } else {
+                port.saturating_add(offset)
+            };
+            let open =
+                |p: &HashSet<u16>| u16::try_from(port).is_ok_and(|n| n > 0 && p.contains(&n));
+            Some(Service {
+                name: name.clone(),
+                port,
+                up: listening.as_ref().map(open),
+            })
+        });
+        let mut rows: Vec<_> = ports.collect();
+        let wsl = sys::kernel_release().to_lowercase().contains("microsoft");
         if self
             .engine
             .1
@@ -1252,9 +1093,19 @@ impl Collector {
                 Some(Instant::now()),
             );
         }
-        rows.push(("podman-machine".into(), 0, self.engine.0));
-        rows.sort_by(|a, b| (a.1 != 0, !a.2, &a.0).cmp(&(b.1 != 0, !b.2, &b.0)));
-        listener_rows(&rows, &["/proc/net/udp", "/proc/net/udp6"])
+        let engines = [("wsl-engine", wsl), ("podman-machine", self.engine.0)];
+        rows.extend(engines.map(|(name, up)| Service {
+            name: name.into(),
+            port: 0,
+            up: Some(up),
+        }));
+        rows
+    }
+    fn listeners(&mut self) -> Vec<String> {
+        let mut rows = self.services_up();
+        let key = |r: &Service| (r.port != 0, r.up != Some(true));
+        rows.sort_by(|a, b| (key(a), &a.name).cmp(&(key(b), &b.name)));
+        listener_rows(&rows, sys::udp_ports().as_ref())
     }
     fn git_ttl(&self) -> io::Result<Duration> {
         let value = at(&self.config, "terminal.monitor.git_poll_s");
@@ -1267,7 +1118,7 @@ impl Collector {
             .ok_or_else(|| io::Error::other("terminal.monitor.git_poll_s must be positive"))
     }
     /// Root-tree status, scanned at most once per [terminal.monitor].git_poll_s for all dashboards.
-    fn git_status(&mut self) -> String {
+    pub fn git_status(&mut self) -> String {
         let Ok(ttl) = self.git_ttl() else {
             return self.git.0.clone();
         };
@@ -1313,7 +1164,7 @@ impl Collector {
 }
 /// Run one probe per INTERVAL for all of this user's dashboards. The winner of a non-blocking lock publishes its
 /// result in the private runtime directory; the others reuse it, or the last one (None before the first).
-fn shared_probe(
+pub fn shared_probe(
     halt: &Halt,
     directory: Option<PathBuf>,
     name: &str,
@@ -1328,7 +1179,9 @@ fn shared_probe(
         let mut file = File::open(&path).ok()?;
         let (meta, link) = (file.metadata().ok()?, fs::symlink_metadata(&path).ok()?);
         let age = meta.modified().ok()?.elapsed().unwrap_or_default();
-        if (meta.dev(), meta.ino()) != (link.dev(), link.ino()) || max_age.is_some_and(|m| age >= m)
+        if link.is_symlink()
+            || sys::file_id(&meta) != sys::file_id(&link)
+            || max_age.is_some_and(|m| age >= m)
         {
             return None;
         }
@@ -1345,8 +1198,8 @@ fn shared_probe(
     }
     let lock = directory.join(format!("{name}.json.lock"));
     let linked = fs::symlink_metadata(&lock).is_ok_and(|m| m.is_symlink());
-    let mut options = File::options();
-    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut options = sys::private_file();
+    options.create(true).truncate(true);
     let Some(lock) = (!linked).then(|| options.open(lock).ok()).flatten() else {
         return Some(produce());
     };
@@ -1361,7 +1214,9 @@ fn shared_probe(
         return None;
     }
     let tmp = directory.join(format!("{name}.json.{}.0.tmp", std::process::id()));
-    let written = crate::write_private_new(&tmp, &json!({"value": value}).to_string());
+    let written = sys::private_file().create_new(true).open(&tmp);
+    let written =
+        written.and_then(|mut f| f.write_all(json!({"value": value}).to_string().as_bytes()));
     if written.is_err() || fs::rename(&tmp, &path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -1370,16 +1225,15 @@ fn shared_probe(
     Some(value)
 }
 /// This user's private probe cache, or None without a trustworthy runtime directory.
-fn probe_directory() -> Option<PathBuf> {
+pub fn probe_directory() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     if !base.is_absolute() || !base.is_dir() {
         return None;
     }
     let directory = base.join("mios-mon");
-    let _ = fs::DirBuilder::new().mode(0o700).create(&directory);
+    let _ = sys::create_private_dir(&directory);
     let meta = fs::symlink_metadata(&directory).ok()?;
-    (meta.is_dir() && meta.uid() == getuid().as_raw() && meta.mode() & 0o077 == 0)
-        .then_some(directory)
+    (meta.is_dir() && sys::private(&meta)).then_some(directory)
 }
 fn git_line(out: &str) -> String {
     let mut lines = out.lines();
@@ -1458,37 +1312,39 @@ fn service_states(show: &str) -> HashMap<String, String> {
         })
         .collect()
 }
-/// Local ports of the socket tables PATHS in the given state.
-fn proc_ports(paths: &[&str], state: &str) -> HashSet<u16> {
-    let port = |line: &str| {
-        let fields: Vec<_> = line.split_whitespace().take(4).collect();
-        let hex = fields.get(1)?.rsplit_once(':')?.1;
-        (fields.get(3) == Some(&state)).then(|| u16::from_str_radix(hex, 16).ok())?
-    };
-    let tables = paths.iter().filter_map(|p| fs::read_to_string(p).ok());
-    tables
-        .flat_map(|t| t.lines().skip(1).filter_map(port).collect::<Vec<_>>())
-        .collect()
+/// One row of the settings' ports or an engine (port 0); `up` is None where the system does not tell.
+pub struct Service {
+    pub name: String,
+    pub port: i64,
+    pub up: Option<bool>,
 }
 /// Local observations, not health conclusions for remote services.
-fn listener_rows(rows: &[(String, i64, bool)], udp: &[&str]) -> Vec<String> {
-    let udp = proc_ports(udp, "07");
-    let line = |(name, port, up): &(String, i64, bool)| {
+fn listener_rows(rows: &[Service], udp: Option<&HashSet<u16>>) -> Vec<String> {
+    let line = |Service { name, port, up }: &Service| {
         let bound = u16::try_from(*port).unwrap_or(0);
         let (label, up) = match (name.as_str(), *up) {
-            (_, up) if *port == 0 => (if up { "online" } else { "offline" }, up),
-            (name, _) if name.ends_with("_internal") => ("container port", false),
-            ("node", _) if udp.contains(&bound) => ("UDP bound", true),
-            ("registry", false) if registry_responding(bound) => ("registry API", true),
-            (_, true) => ("TCP listen", true),
-            _ => ("no local TCP", false),
+            (_, up) if *port == 0 => (
+                if up == Some(true) {
+                    "online"
+                } else {
+                    "offline"
+                },
+                up,
+            ),
+            (name, _) if name.ends_with("_internal") => ("container port", Some(false)),
+            ("node", _) if udp.is_some_and(|p| p.contains(&bound)) => ("UDP bound", Some(true)),
+            (_, None) => ("unknown", None),
+            ("registry", Some(false)) if registry_responding(bound) => ("registry API", Some(true)),
+            (_, Some(true)) => ("TCP listen", Some(true)),
+            _ => ("no local TCP", Some(false)),
         };
         let port = if *port == 0 {
             "engine".into()
         } else {
             port.to_string()
         };
-        format!("{} {name}  {port}  {label}", if up { '●' } else { '○' })
+        let mark = up.map_or('?', |up| if up { '●' } else { '○' });
+        format!("{mark} {name}  {port}  {label}")
     };
     rows.iter().map(line).collect()
 }
@@ -1529,7 +1385,7 @@ fn registry_responding(port: u16) -> bool {
     port > 0 && ask().unwrap_or(false)
 }
 /// Installer and flash logs the launchers leave in the temporary directories, newest first.
-fn flash_logs() -> Vec<PathBuf> {
+pub fn flash_logs() -> Vec<PathBuf> {
     let var = |k: &&str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
@@ -1562,31 +1418,7 @@ fn flash_logs() -> Vec<PathBuf> {
     found.into_iter().map(|f| f.1).collect()
 }
 
-/// Busy and total ticks since boot.
-fn cpu_times() -> (f64, f64) {
-    let stat = fs::read_to_string("/proc/stat").unwrap_or_default();
-    let line = stat.lines().next().unwrap_or("");
-    // user nice system idle iowait irq softirq steal; the guest columns after them are already counted in user and nice.
-    let ticks: Vec<f64> = line
-        .split_whitespace()
-        .skip(1)
-        .take(8)
-        .filter_map(|n| n.parse().ok())
-        .collect();
-    let total: f64 = ticks.iter().sum();
-    (total - ticks.iter().skip(3).take(2).sum::<f64>(), total)
-}
-fn memory_percent() -> u64 {
-    let info = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let field = |name: &str| {
-        let line = info.lines().find_map(|l| l.strip_prefix(name));
-        line.and_then(|l| l.split_whitespace().next()?.parse::<f64>().ok())
-            .unwrap_or(0.0)
-    };
-    let total = field("MemTotal:");
-    percent(total - field("MemAvailable:"), total)
-}
-fn percent(part: f64, whole: f64) -> u64 {
+pub fn percent((part, whole): (f64, f64)) -> u64 {
     if whole <= 0.0 {
         return 0;
     }
@@ -1594,19 +1426,16 @@ fn percent(part: f64, whole: f64) -> u64 {
         .round_ties_even()
         .clamp(0.0, 100.0) as u64
 }
-fn hostname() -> String {
-    fs::read_to_string("/proc/sys/kernel/hostname")
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
+pub fn local_time(at: SystemTime, format: &str) -> String {
+    DateTime::<Local>::from(at).format(format).to_string()
 }
-fn epoch() -> f64 {
+pub fn epoch() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
-fn state_home() -> PathBuf {
+pub fn state_home() -> PathBuf {
     let set = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
@@ -1617,7 +1446,7 @@ fn state_home() -> PathBuf {
         home.join(".local/state")
     })
 }
-fn listed(directory: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+pub fn listed(directory: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
     let entries = fs::read_dir(directory).into_iter().flatten().flatten();
     let named = |name: &str| {
         name.strip_prefix(prefix)
@@ -1629,19 +1458,15 @@ fn listed(directory: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
         .collect()
 }
 /// A JSON file of at most 1 MiB that only this user can read or replace.
-fn private_json(path: &Path) -> Option<Value> {
+pub fn private_json(path: &Path) -> Option<Value> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if meta.is_symlink()
-        || meta.uid() != getuid().as_raw()
-        || meta.mode() & 0o077 != 0
-        || meta.len() > 1 << 20
-    {
+    if meta.is_symlink() || !sys::private(&meta) || meta.len() > 1 << 20 {
         return None;
     }
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 /// Shell-style paths matching PATTERN; `*` never crosses a slash or matches a leading dot.
-fn glob(pattern: &str) -> Vec<PathBuf> {
+pub fn glob(pattern: &str) -> Vec<PathBuf> {
     let mut found = vec![PathBuf::from(if pattern.starts_with('/') {
         "/"
     } else {
@@ -1704,13 +1529,13 @@ fn wild(pattern: &[char], name: &[char]) -> bool {
     (*glyph == '?' || glyph == c) && wild(rest, after)
 }
 
-fn rows(list: &Value) -> impl Iterator<Item = &Value> {
+pub fn rows(list: &Value) -> impl Iterator<Item = &Value> {
     list.as_array()
         .into_iter()
         .flatten()
         .filter(|r| r.is_object())
 }
-fn truthy(value: &Value) -> bool {
+pub fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -1721,7 +1546,7 @@ fn truthy(value: &Value) -> bool {
     }
 }
 /// The text Python's str() shows for a JSON scalar.
-fn text(value: &Value) -> String {
+pub fn text(value: &Value) -> String {
     match value {
         Value::Null => "None".into(),
         Value::Bool(b) => if *b { "True" } else { "False" }.into(),
@@ -1730,7 +1555,7 @@ fn text(value: &Value) -> String {
     }
 }
 /// The first of KEYS that ROW sets to something.
-fn first(row: &Value, keys: &[&str]) -> Option<String> {
+pub fn first(row: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().map(|k| &row[*k]).find(|v| truthy(v)).map(text)
 }
 /// One to MAX word characters or EXTRA ones.
@@ -1740,7 +1565,7 @@ fn wordy(s: &str, extra: &str, max: usize) -> bool {
             .all(|c| c.is_alphanumeric() || c == '_' || extra.contains(c))
 }
 /// Peer metadata as literal text: no control, format (bidi, joiners, tags) or private-use characters.
-fn clean(value: &str, limit: usize) -> String {
+pub fn clean(value: &str, limit: usize) -> String {
     let hidden = |c: &char| {
         c.is_control()
             || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}' | '\u{891}'
@@ -1751,64 +1576,15 @@ fn clean(value: &str, limit: usize) -> String {
     };
     value.chars().filter(|c| !hidden(c)).take(limit).collect()
 }
-/// FIPS 180-4, for the names and captions the relay and the worker panes derive with it.
 fn sha256_hex(data: &[u8]) -> String {
-    // The constants are the first 32 fractional bits of the roots of the first primes.
-    let primes = (2..312u32).filter(|n| (2..*n).all(|d| n % d != 0));
-    let bits = |root: f64| (root.fract() * 4294967296.0) as u32;
-    let k: Vec<u32> = primes.clone().map(|p| bits(f64::from(p).cbrt())).collect();
-    let mut hash = [0u32; 8];
-    for (word, prime) in hash.iter_mut().zip(primes) {
-        *word = bits(f64::from(prime).sqrt());
-    }
-    let mut padded = data.to_vec();
-    padded.push(0x80);
-    padded.resize((data.len() + 9).next_multiple_of(64) - 8, 0);
-    padded.extend(((data.len() as u64) * 8).to_be_bytes());
-    for block in padded.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
-            *word = u32::from_be_bytes(*bytes);
-        }
-        for i in 16..64 {
-            let (a, b) = (w[i - 15], w[i - 2]);
-            let low = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
-            let high = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(low)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(high);
-        }
-        let mut s = hash;
-        for (k, w) in k.iter().zip(w) {
-            let [a, b, c, _, e, f, g, h] = s;
-            let one = (e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
-                .wrapping_add((e & f) ^ (!e & g))
-                .wrapping_add(h)
-                .wrapping_add(*k)
-                .wrapping_add(w);
-            let two = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22))
-                .wrapping_add((a & b) ^ (a & c) ^ (b & c));
-            s.rotate_right(1);
-            s[4] = s[4].wrapping_add(one);
-            s[0] = one.wrapping_add(two);
-        }
-        for (sum, part) in hash.iter_mut().zip(s) {
-            *sum = sum.wrapping_add(part);
-        }
-    }
-    hash.iter().map(|word| format!("{word:08x}")).collect()
+    format!("{:x}", Sha256::digest(data))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    fn halt() -> (UnixStream, Halt) {
-        let (stop, halt) = UnixStream::pair().unwrap();
-        (stop, Halt(halt))
-    }
     fn put(path: PathBuf, body: &str, mode: u32) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, body).unwrap();
@@ -1945,7 +1721,7 @@ mod tests {
             4
         );
         let unit = "mios-ps5-abcdef1234-1797456833.service";
-        let host = hostname();
+        let host = sys::hostname();
         assert_eq!(
             frame,
             json!({
@@ -1987,12 +1763,20 @@ mod tests {
 
     #[test]
     fn requests_receipts_and_lines_are_read_strictly() {
+        // Without a relay the view opens, with stale agents, this machine's rows and readable colours.
         for request in [
             json!({}),
-            json!({"observation_command": []}),
+            json!({"observation_command": [], "colors": {"success": "#010203", "accent": "#040506"}}),
             json!({"observation_command": ["true"]}),
         ] {
-            assert!(start(&request, false).is_err(), "{request}");
+            let feed = start(&request, false).unwrap();
+            let frame = feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert_eq!(frame["stale"], true, "{request}");
+            assert!(frame["listeners"].is_array(), "{request}");
+            let [good, accent] =
+                ["primary_surface", "accent"].map(|k| frame["colors"][k].as_str().unwrap());
+            assert_eq!(good, frame["colors"]["success"], "{request}");
+            assert!(accent.starts_with('#'), "{request}");
         }
         for (given, seconds) in [
             (json!(2.5), 2.5),
@@ -2111,30 +1895,8 @@ mod tests {
     fn live_probes_and_the_monitor_frame() {
         monitor_frame();
 
-        // Commands end at their limit or with the feed.
-        let (stop, halt) = halt();
-        let start = Instant::now();
-        assert!(halt
-            .output(
-                Command::new("sleep").arg("30"),
-                "",
-                Duration::from_millis(50)
-            )
-            .is_none());
-        // More input and output than a pipe holds passes through.
-        let text = "0123456789abcde\n".repeat(20_000);
-        let echoed = halt
-            .output(&mut Command::new("cat"), &text, Duration::from_secs(20))
-            .unwrap();
-        assert!(echoed == (0, text));
-        drop(stop);
-        assert!(halt
-            .output(Command::new("sleep").arg("30"), "", Duration::from_secs(30))
-            .is_none());
-        assert!(start.elapsed() < Duration::from_secs(20));
-
         // A lost or invalid observation keeps its rows as stale.
-        let (_stop, halt) = self::halt();
+        let (_stop, halt) = stop_signal().unwrap();
         let shared = Mutex::new(Observed::default());
         let watch = |script: &str| {
             observe_stream(
@@ -2193,8 +1955,6 @@ mod tests {
         assert_eq!(probe(60).as_deref(), Some("value-3"));
 
         // Listeners tell sockets, containers and a forwarded registry apart.
-        let table = tempfile::NamedTempFile::new().unwrap();
-        fs::write(&table, "header\n1: 00000000:21CA 00000000:0000 07\n").unwrap();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let answers = std::thread::spawn(move || {
@@ -2208,15 +1968,24 @@ mod tests {
                 .unwrap();
             }
         });
-        let row = |name: &str, port: u16| (name.to_owned(), i64::from(port), false);
+        let row = |name: &str, port: u16| Service {
+            name: name.into(),
+            port: port.into(),
+            up: Some(false),
+        };
+        let hidden = Service {
+            up: None,
+            ..row("registry", port)
+        };
         let shown = listener_rows(
             &[
                 row("node", 8650),
                 row("registry", port),
                 row("pgvector_internal", 5432),
                 row("other", 8650),
+                hidden,
             ],
-            &[table.path().to_str().unwrap()],
+            Some(&HashSet::from([8650])),
         );
         assert_eq!(
             shown,
@@ -2224,7 +1993,8 @@ mod tests {
                 "● node  8650  UDP bound".to_owned(),
                 format!("● registry  {port}  registry API"),
                 "○ pgvector_internal  5432  container port".into(),
-                "○ other  8650  no local TCP".into()
+                "○ other  8650  no local TCP".into(),
+                format!("? registry  {port}  unknown")
             ]
         );
         assert!(!registry_responding(port));

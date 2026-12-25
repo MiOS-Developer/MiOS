@@ -15,43 +15,28 @@ mod compositor;
 mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod drift;
+mod enable_wants;
 mod env;
+#[cfg(target_os = "linux")]
+mod fetch_verify;
 #[cfg(any(target_os = "linux", windows))]
 mod folded;
-mod summary;
-mod drift;
-mod healthcheck;
-mod enable_wants;
-#[cfg(target_os = "linux")]
-mod seal_composefs;
-#[cfg(target_os = "linux")]
-mod security;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
-mod fetch_verify;
-#[cfg(target_os = "linux")]
 mod head_feed;
 #[cfg(target_os = "linux")]
-mod render_cdi;
-#[cfg(target_os = "linux")]
-mod root_tree;
-mod selinux;
-mod ssot_regen;
-#[cfg(target_os = "linux")]
 mod headless;
-#[cfg(target_os = "linux")]
-mod portal_spec;
+mod healthcheck;
 #[cfg(target_os = "linux")]
 mod ide;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
 mod placement;
-mod stateful_backup;
-mod render_small;
 #[cfg(target_os = "linux")]
-mod vfio;
+mod portal_spec;
 #[cfg(target_os = "linux")]
 mod remote_login;
 #[cfg(target_os = "linux")]
@@ -59,19 +44,34 @@ mod remote_sessions;
 #[cfg(target_os = "linux")]
 mod remote_windows;
 #[cfg(target_os = "linux")]
+mod render_cdi;
+mod render_small;
+#[cfg(target_os = "linux")]
 mod resume;
+#[cfg(target_os = "linux")]
+mod root_tree;
+#[cfg(target_os = "linux")]
+mod seal_composefs;
+#[cfg(target_os = "linux")]
+mod security;
+mod selinux;
 #[cfg(target_os = "linux")]
 mod sessions;
 #[cfg(target_os = "linux")]
 mod shaderglass;
 #[cfg(target_os = "linux")]
 mod shell_watchdog;
+mod ssot_regen;
+mod stateful_backup;
 #[cfg(target_os = "linux")]
 mod stream_pair;
-#[cfg(target_os = "linux")]
-mod wsl_boot;
+mod summary;
 #[cfg(target_os = "linux")]
 mod tune;
+#[cfg(target_os = "linux")]
+mod vfio;
+#[cfg(target_os = "linux")]
+mod wsl_boot;
 #[cfg(target_os = "linux")]
 mod wsl_login;
 use miosd::fhs_sync;
@@ -1950,20 +1950,31 @@ fn packages_section_table(doc: &toml::Value, section: &str) -> Option<toml::Valu
 }
 
 fn packages_load(path: &std::path::Path) -> Option<toml::Value> {
-    std::fs::read_to_string(path).ok()?.parse::<toml::Value>().ok()
+    std::fs::read_to_string(path)
+        .ok()?
+        .parse::<toml::Value>()
+        .ok()
 }
 
 /// `_get_raw_packages`: first cascade file declaring the section with a non-empty list.
 fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<String>, PkgErr> {
     for f in cascade {
-        let Some(doc) = packages_load(f) else { continue };
+        let Some(doc) = packages_load(f) else {
+            continue;
+        };
         let Some(tbl) = packages_section_table(&doc, section) else {
             continue;
         };
         let pkgs = if packages_authoritative(&doc) {
-            let cat = f.parent().unwrap_or(std::path::Path::new(".")).join("package_sets.json");
+            let cat = f
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("package_sets.json");
             let raw = std::fs::read_to_string(&cat).map_err(|_| {
-                PkgErr::Catalog(format!("authoritative package catalog is missing: {}", cat.display()))
+                PkgErr::Catalog(format!(
+                    "authoritative package catalog is missing: {}",
+                    cat.display()
+                ))
             })?;
             let json: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
                 PkgErr::Catalog("authoritative package_sets.json is unreadable".into())
@@ -1972,11 +1983,17 @@ fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<Str
                 .as_array()
                 .and_then(|a| a.iter().find(|e| e["name"].as_str() == Some(section)))
                 .ok_or_else(|| {
-                    PkgErr::Catalog(format!("authoritative package_sets.json lacks [packages.{section}]"))
+                    PkgErr::Catalog(format!(
+                        "authoritative package_sets.json lacks [packages.{section}]"
+                    ))
                 })?;
             entry["pkgs"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             tbl.get("pkgs").map(packages_str_array).unwrap_or_default()
@@ -1991,8 +2008,12 @@ fn packages_raw(cascade: &[std::path::PathBuf], section: &str) -> Result<Vec<Str
 /// `get_package_list_setting`: first file defining the field wins, even when empty.
 fn packages_requires(cascade: &[std::path::PathBuf], section: &str) -> Vec<String> {
     for f in cascade {
-        let Some(doc) = packages_load(f) else { continue };
-        if let Some(v) = packages_section_table(&doc, section).and_then(|t| t.get("requires_sections").cloned()) {
+        let Some(doc) = packages_load(f) else {
+            continue;
+        };
+        if let Some(v) =
+            packages_section_table(&doc, section).and_then(|t| t.get("requires_sections").cloned())
+        {
             return packages_str_array(&v);
         }
     }
@@ -2001,7 +2022,9 @@ fn packages_requires(cascade: &[std::path::PathBuf], section: &str) -> Vec<Strin
 
 fn packages_enabled(cascade: &[std::path::PathBuf], section: &str) -> bool {
     for f in cascade {
-        let Some(doc) = packages_load(f) else { continue };
+        let Some(doc) = packages_load(f) else {
+            continue;
+        };
         if let Some(t) = packages_section_table(&doc, section) {
             return t.get("enable").and_then(|e| e.as_bool()) != Some(false);
         }
@@ -2024,14 +2047,18 @@ fn packages_closure(
     let pkgs = match packages_raw(cascade, section) {
         Ok(p) => p,
         Err(PkgErr::Undeclared) if !trail.is_empty() => {
-            return Err(PkgErr::Other(format!("[packages.{section}].pkgs is empty or undefined")))
+            return Err(PkgErr::Other(format!(
+                "[packages.{section}].pkgs is empty or undefined"
+            )))
         }
         Err(e) => return Err(e),
     };
     trail.push(section.to_string());
     for dep in packages_requires(cascade, section) {
         if !packages_enabled(cascade, &dep) {
-            return Err(PkgErr::Other(format!("[packages.{section}] requires disabled [packages.{dep}]")));
+            return Err(PkgErr::Other(format!(
+                "[packages.{section}] requires disabled [packages.{dep}]"
+            )));
         }
         packages_closure(cascade, &dep, trail, out)?;
     }
@@ -2149,7 +2176,14 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
     }
-    let args = mios_runtime::arguments();
+    // One that is not UTF-8 is read lossily, where std::env::args() panics.
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = mios_mon::dispatch(&args) {
+        return code.into();
+    }
     // Before the async runtime starts, so a small ported daemon carries no worker threads.
     #[cfg(unix)]
     if let Some(rc) = mios_runtime::dispatch(&args) {
@@ -2264,7 +2298,12 @@ async fn run(args: Vec<String>) {
                     (*apply_home, "--apply-home"),
                     (*check, "--check"),
                 ];
-                a.extend(refresh.iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
+                a.extend(
+                    refresh
+                        .iter()
+                        .filter(|(on, _)| *on)
+                        .map(|(_, flag)| flag.to_string()),
+                );
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
             }
             // render|capture are ported natively (task 2014); the remaining
@@ -3059,8 +3098,12 @@ async fn run(args: Vec<String>) {
                 std::process::exit(code);
             }
         }
-        Commands::RecordVersion { args } => std::process::exit(mios_build::version_manifest::run_record(args)),
-        Commands::CaptureQuadletDigests { args } => std::process::exit(mios_build::version_manifest::run_capture(args)),
+        Commands::RecordVersion { args } => {
+            std::process::exit(mios_build::version_manifest::run_record(args))
+        }
+        Commands::CaptureQuadletDigests { args } => {
+            std::process::exit(mios_build::version_manifest::run_capture(args))
+        }
         Commands::PhaseRt { args } => std::process::exit(mios_build::phase_cli::run(args)),
         Commands::BuildProgress {
             root,
@@ -3185,7 +3228,11 @@ async fn run(args: Vec<String>) {
                 std::process::exit(1);
             }
         }
-        Commands::RenderHostname { hostname, out, toml } => {
+        Commands::RenderHostname {
+            hostname,
+            out,
+            toml,
+        } => {
             if let Err(e) = render_small::render_hostname(hostname, out, toml.as_deref()) {
                 eprintln!("[miosd] {}", e);
                 std::process::exit(1);
@@ -4257,7 +4304,8 @@ fn run_registered_phase(root: &std::path::Path, identity: &str) -> Result<(), (S
                 run_render_chrony(&toml, &output).map_err(|error| (error.to_string(), 1))
             }
             mios_resolver::phases::NativeHandler::EnableWants => {
-                let text = std::fs::read_to_string(&*toml).map_err(|error| (error.to_string(), 1))?;
+                let text =
+                    std::fs::read_to_string(&*toml).map_err(|error| (error.to_string(), 1))?;
                 let plan = enable_wants::plan(&text, &phase.script).map_err(|error| (error, 1))?;
                 let dir = std::env::var("SYSTEMD_UNIT_DIR")
                     .ok()
@@ -4462,7 +4510,8 @@ struct StagedContext(std::path::PathBuf);
 impl StagedContext {
     fn new(source: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let nanos = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
-        let base = std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
+        let base =
+            std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
         let dir = base.join(format!("mios-build-{}-{nanos}", std::process::id()));
         // create_dir refuses a path that is already there, also a planted link.
         std::fs::create_dir(&dir)?;
@@ -4696,11 +4745,16 @@ fi
         assert_ne!(dev.image, doc["image"]["dev_local_tag"].as_str().unwrap());
         assert_eq!(dev.recipe, "/.devcontainer/Containerfile");
         assert_eq!(dev.context, "/.devcontainer");
-        assert!(dev.args.contains(&format!("MIOS_IMAGE_REF={core_ref}")), "{dev:?}");
+        assert!(
+            dev.args.contains(&format!("MIOS_IMAGE_REF={core_ref}")),
+            "{dev:?}"
+        );
         assert_eq!(dev.base, None);
         // A local core build wins and, newer than the devcontainer stage, rebuilds it.
         let local = ide_builds(&vendor_get, &|img| img == core_local).unwrap();
-        assert!(local[0].args.contains(&format!("MIOS_IMAGE_REF={core_local}")));
+        assert!(local[0]
+            .args
+            .contains(&format!("MIOS_IMAGE_REF={core_local}")));
         assert_eq!(local[0].base.as_deref(), Some(core_local));
         // Never the full image.
         for b in builds.iter().chain(local.iter()) {

@@ -2762,6 +2762,7 @@ version = "0.3.0"
 dependencies = [
  "crossterm 0.28.1",
  "mios-inputd",
+ "mios-mon",
  "mios-resolver",
  "ratatui 0.29.0",
  "rustix 0.38.44",
@@ -2952,6 +2953,21 @@ dependencies = [
 [[package]]
 name = "mios-mcp-runner"
 version = "0.3.0"
+
+[[package]]
+name = "mios-mon"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "crossterm 0.29.0",
+ "mios-resolver",
+ "ratatui 0.30.2",
+ "rustix 1.1.4",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml",
+]
 
 [[package]]
 name = "mios-mons"

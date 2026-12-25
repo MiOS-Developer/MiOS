@@ -1,0 +1,31 @@
+# AI-hint: Cargo manifest for mios-mon -- the terminal monitor: client chooser, agents, system, build and flash views, one-shot dashboards. It ships inside miosd ([build.native.folded]).
+# AI-related: tools/native/Cargo.toml, usr/share/mios/mios.toml, src/mios-rs/miosd/src/folded.rs, usr/libexec/mios/mios-mon.py
+
+[package]
+name = "mios-mon"
+version.workspace = true
+edition.workspace = true
+description = "Terminal monitor of MiOS agents, system, builds and flash jobs"
+
+[lib]
+name = "mios_mon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mios-mon"
+path = "src/main.rs"
+
+[dependencies]
+mios-resolver = { path = "../mios-resolver" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["event", "fs", "process", "stdio"] }
+
+[dev-dependencies]
+tempfile.workspace = true

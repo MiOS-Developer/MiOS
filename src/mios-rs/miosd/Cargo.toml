@@ -44,6 +44,7 @@ mios-runtime = { path = "../mios-runtime" }
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 mios-browser = { path = "../../../tools/native/mios-browser" }
 mios-edge-status = { path = "../../../tools/native/mios-edge-status" }
+mios-mon = { path = "../../../tools/native/mios-mon" }
 mios-task = { path = "../../../tools/native/mios-task" }
 mios-toml-get = { path = "../../../tools/native/mios-toml-get" }
 mios-probe = { path = "../mios-probe" }

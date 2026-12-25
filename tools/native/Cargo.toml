@@ -28,6 +28,7 @@ members = [
     "mios-install",
     "mios-launch",
     "mios-mcp-runner",
+    "mios-mon",
     "mios-mons",
     "mios-oscap-gate",
     "mios-pc-control",

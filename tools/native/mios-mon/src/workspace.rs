@@ -73,13 +73,7 @@ impl Journal {
         if !meta.is_file() {
             return Err(io::Error::other("Expected regular build log"));
         }
-        #[cfg(unix)]
-        let id = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        };
-        #[cfg(not(unix))]
-        let id = (0, 0);
+        let id = crate::sys::file_id(&meta);
         if self.identity != Some(id) || meta.len() < self.bytes.len() as u64 {
             self.identity = Some(id);
             self.bytes.clear();

@@ -12,6 +12,7 @@ name = "mios-controls"
 path = "src/main.rs"
 
 [dependencies]
+mios-mon = { path = "../mios-mon" }
 mios-resolver = { path = "../mios-resolver" }
 # the router's own config validator (room table, Guide layer, contract) and its guarded evdev Device (open, grab)
 mios-inputd = { path = "../mios-inputd" }

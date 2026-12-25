@@ -2451,6 +2451,7 @@ windows_shared = [
   "mios-size-ceiling",
   "mios-ssot-lint",
   "mios-task",
+  "mios-mon",
   "mios-mons",
   "mios-oscap-gate",
   "mios-toml-get",
@@ -2571,6 +2572,7 @@ binaries = [
   "mios-unit-gen", "mios-unit-sandbox-lint", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
   "mios-install", "mios-gen", "mios-mcp-runner", "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-controls",
   "mios-displays", "mios-shot", "mios-oscap-gate", "mios-ascii-sweep", "mios-mok", "mios-security-enroll",
+  "mios-mon",
 ]
 install_dir = "/usr/bin"
 expose_bin = false
@@ -2602,7 +2604,7 @@ compat_dirs = []
 [build.native.folded]
 miosd = [
   "mios-browser", "mios-compositor-exec", "mios-diagnostics", "mios-displays", "mios-edge-status",
-  "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-open-terminal-shell",
+  "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-mon", "mios-open-terminal-shell",
   "mios-pip-gravity", "mios-probe", "mios-resolver", "mios-security-enroll", "mios-shot", "mios-ssh-ca",
   "mios-task", "mios-toml-get", "mios-wallpaperd",
 ]
@@ -31456,7 +31458,7 @@ scope = [
   "tools/get-secureboot-ovmf.sh", "tools/fix-secureboot-now.sh",
   "usr/libexec/mios/diag/coredump_sanitizer.py", "usr/libexec/mios/diag/ebpf_trace.py",
 ]
-crates = ["mios-edge-status"]
+crates = ["mios-edge-status", "mios-mon"]
 
 [rust.categories.install]
 binary = "mios-install"
