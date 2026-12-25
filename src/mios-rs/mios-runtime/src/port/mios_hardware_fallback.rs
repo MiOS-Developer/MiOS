@@ -920,6 +920,29 @@ Alerts Dispatched: 2
 "
         ));
 
+        // Only what the log calls degraded gets a fallback and an alert.
+        for (broken, other, urgency, firmware) in [
+            ("network", "audio", "critical", "linux-firmware"),
+            ("audio", "network", "normal", "alsa-sof-firmware"),
+        ] {
+            fs::remove_file(&manager.notif_log).unwrap();
+            let log = format!(
+                "x | {{\"overall_status\": \"degraded\", \"subsystems\": {{\"{broken}\": {{\"status\": \"degraded\"}}, \"{other}\": {{\"status\": \"healthy\"}}}}}}\n"
+            );
+            fs::write(&manager.degrade_log, log).unwrap();
+            manager.evaluate().unwrap();
+            let state = Json::parse(&fs::read_to_string(&manager.state_file).unwrap()).unwrap();
+            assert_eq!(show(&state, "overall_status", ""), "degraded");
+            assert_eq!(state.get("fallbacks_applied"), Some(&Json::Bool(true)));
+            let applied = |name| active(&table(&state, &format!("{name}_fallback")).unwrap());
+            assert!(applied(broken) && !applied(other), "{broken}");
+            let sent = fs::read_to_string(&manager.notif_log).unwrap();
+            assert_eq!(sent.lines().count(), 1, "{sent}");
+            let sent = Json::parse(&sent).unwrap();
+            assert_eq!(show(&sent, "urgency", ""), urgency);
+            assert!(show(&sent, "body", "").contains(firmware), "{broken}");
+        }
+
         // The newest usable log line wins, and one of a wrong shape is refused.
         fs::remove_file(&manager.notif_log).unwrap();
         let log = "old | {\"subsystems\": {\"network\": {\"status\": \"degraded\"}}}\n\
