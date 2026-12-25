@@ -697,8 +697,8 @@ fn an_at_prompt_reaches_the_right_agent() -> Check {
     let dir = tempfile::tempdir()?;
     let mios: PathBuf = stand_in(dir.path(), "mios", "#!/bin/sh\nprintf '%s|' \"$@\"\n");
     let at = |args: &[&str], typed: &str| {
-        run("python3")
-            .args(["-B", "usr/bin/@"])
+        native("mios-agent-relay")
+            .args(["run", "@"])
             .args(args)
             .input(typed)
             .env("MIOS_AT_MIOS_BIN", &mios)

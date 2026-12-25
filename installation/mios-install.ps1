@@ -189,8 +189,8 @@ function Resolve-Target {
             if ($d) { $r.Drive = "$($d):" }
         }
         { $_ -in 'monitor','dashboard','applet','tui' } {
-            $r.Kind='py'
-            $r.Exe=Resolve-MiosMonitorScript
+            $r.Kind='monitor'
+            $r.Exe=Resolve-MiosMonitorProgram
             $r.Args=$Passthrough
             $r.NeedsAdmin=$false
         }
@@ -302,10 +302,11 @@ if ($Target -notin @('verify', 'monitor') -and -not $DryRun -and -not (Confirm-M
 # pipeline live -- matches MiOS-Field.bat's ensure_live_monitor. The 'monitor' target itself and
 # the early-exit special targets (configure/repos/update) never reach here. Suppressed by
 # MIOS_NO_MONITOR=1 (headless/CI/nested).
-if ($env:MIOS_NO_MONITOR -ne '1' -and -not $DryRun -and $Target -notin @('stage', 'verify')) {
+if ($env:MIOS_NO_MONITOR -ne '1' -and -not $DryRun -and $Target -notin @('stage', 'verify', 'monitor', 'dashboard', 'applet', 'tui')) {
     try {
         $monProc = Start-MiosMonitor -Title 'MiOS Build Monitor'
-        if ($monProc) { Write-MiosLine 'info' 'live monitor launched in the SSOT Windows Terminal profile' }
+        if (-not (Resolve-MiosMonitorProgram)) { Write-MiosLine 'warn' (Get-MiosMonitorMissingText) }
+        elseif ($monProc) { Write-MiosLine 'info' 'live monitor launched in the SSOT Windows Terminal profile' }
         else { Write-MiosLine 'warn' 'live monitor could not launch in Windows Terminal' }
     } catch { Write-MiosLine 'warn' "could not launch live monitor: $($_.Exception.Message)" }
 }
@@ -390,8 +391,8 @@ if ($plan.Kind -eq 'ps') {
     exit $LASTEXITCODE
 }
 
-if ($plan.Kind -eq 'py') {
-    & python $plan.Exe @($plan.Args)
+if ($plan.Kind -eq 'monitor') {
+    Invoke-MiosMonitor -Arguments @($plan.Args)
     exit $LASTEXITCODE
 }
 

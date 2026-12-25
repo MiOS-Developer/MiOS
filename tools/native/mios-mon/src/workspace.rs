@@ -1,5 +1,10 @@
 // AI-hint: Native workspace monitor. Accept only public inventory frames on stdin.
 // The existing MiOS observer owns relay access. No messages are consumed here.
+use crate::{
+    logs::{self, Logs, Settings, Source, Status},
+    logview::LogView,
+    theme::Role,
+};
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode as K, KeyEventKind,
@@ -51,138 +56,31 @@ fn verified_pane(row: &Value, stale: bool) -> Option<&str> {
         && launch.bytes().all(|x| x.is_ascii_hexdigit()))
     .then_some(pane)
 }
-// Only read a local log selected by the launcher, never a path from relay frames.
-#[derive(Default)]
-struct Journal {
-    path: Option<std::path::PathBuf>,
-    identity: Option<(u64, u64)>,
-    bytes: Vec<u8>,
-    rows: Vec<String>,
-    width: usize,
-    top: Option<usize>,
-    inventory: bool,
-}
-impl Journal {
-    fn refresh(&mut self, width: usize) -> io::Result<()> {
-        use std::io::{Read, Seek, SeekFrom};
-        let Some(path) = self.path.as_ref() else {
-            return Ok(());
-        };
-        let mut file = std::fs::File::open(path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() {
-            return Err(io::Error::other("Expected regular build log"));
-        }
-        #[cfg(unix)]
-        let id = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        };
-        #[cfg(not(unix))]
-        let id = (0, 0);
-        if self.identity != Some(id) || meta.len() < self.bytes.len() as u64 {
-            self.identity = Some(id);
-            self.bytes.clear();
-            self.rows.clear();
-            self.top = None;
-        }
-        let old = self.bytes.len();
-        if old as u64 == meta.len() && self.width == width {
-            return Ok(());
-        }
-        file.seek(SeekFrom::Start(old as u64))?;
-        file.take(1024 * 1024).read_to_end(&mut self.bytes)?;
-        let start = if width != self.width || !self.bytes[..old].ends_with(b"\n") {
-            self.rows.clear();
-            self.width = width;
-            0
-        } else {
-            old
-        };
-        for line in String::from_utf8_lossy(&self.bytes[start..]).lines() {
-            let mut row = String::new();
-            let mut used = 0;
-            for ch in line.chars() {
-                let c = if ch.is_control() { ' ' } else { ch };
-                let mut buf = [0; 4];
-                let w = Span::raw(&*c.encode_utf8(&mut buf)).width();
-                if used + w > width && used > 0 {
-                    self.rows.push(std::mem::take(&mut row));
-                    used = 0;
-                }
-                row.push(c);
-                used += w;
-            }
-            self.rows.push(row);
-        }
-        Ok(())
-    }
-    fn step(&mut self, delta: isize, height: usize) {
-        let end = self.rows.len().saturating_sub(height);
-        let next = self
-            .top
-            .unwrap_or(end)
-            .min(end)
-            .saturating_add_signed(delta)
-            .min(end);
-        self.top = (next < end).then_some(next);
-    }
-    fn draw(&mut self, f: &mut Frame, v: &Value) -> Rect {
-        let area = f.area();
-        let error = self
-            .refresh(usize::from(area.width.saturating_sub(2)).max(1))
-            .err()
-            .map(|e| e.to_string());
-        let label = if self.top.is_some() { "Scroll" } else { "Tail" };
-        let name = self
-            .path
-            .as_deref()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let title = format!("◈ Build Logs    {label}    {name}");
-        let block = panel(&title, ink(v, "accent"), ink(v, "bg"));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        let bottom = self.rows.len().saturating_sub(inner.height as usize);
-        let top = self.top.unwrap_or(bottom).min(bottom);
-        if let Some(error) = &error {
-            f.render_widget(Paragraph::new(error.as_str()).fg(ink(v, "error")), inner);
-        } else if self.rows.is_empty() {
-            f.render_widget(
-                Paragraph::new("Waiting for build output…").fg(ink(v, "subtle")),
-                inner,
-            );
-        } else {
-            let lines: Vec<_> = self
-                .rows
-                .iter()
-                .skip(top)
-                .take(inner.height as usize)
-                .map(|line| {
-                    let color = if line.contains("error:") || line.contains("FAILED") {
-                        "error"
-                    } else if line.contains(" STEP ") || line.contains("[native-build]") {
-                        "accent"
-                    } else if line.contains("warning:") {
-                        "warning"
-                    } else if line.contains("Finished ") {
-                        "primary_surface"
-                    } else {
-                        "fg"
-                    };
-                    Line::from(line.as_str()).fg(ink(v, color))
-                })
-                .collect();
-            f.render_widget(Paragraph::new(lines), inner);
-        }
-        inner
-    }
+/// The colour of a log line's role.
+fn role_ink(v: &Value, role: Role) -> Color {
+    let key = match role {
+        Role::Accent => "accent",
+        Role::Subtle | Role::Muted => "subtle",
+        Role::Success => "primary_surface",
+        Role::Warning => "warning",
+        Role::Error => "error",
+        Role::Bg | Role::Panel => "bg",
+        Role::Fg => "fg",
+    };
+    ink(v, key)
 }
 
-#[derive(Default)]
 struct Ui {
-    journal: Journal,
+    log: LogView,
+    status: Option<Status>,
+    /// The build and flash pages list their jobs instead of showing a log.
+    listing: bool,
+    /// Row id of the log the operator opened from that list.
+    picked: Option<String>,
+    /// Where the system page shows the live stream; empty when it has no room for it.
+    stream: Rect,
+    /// The keyboard moves the stream, not the listeners.
+    reading: bool,
     data: Value,
     selected: String,
     offset: usize,
@@ -203,7 +101,48 @@ struct Ui {
     help_hit: Rect,
 }
 impl Ui {
+    fn new(log: LogView) -> Self {
+        Ui {
+            log,
+            status: None,
+            listing: false,
+            picked: None,
+            stream: Rect::default(),
+            reading: false,
+            data: Value::Null,
+            selected: String::new(),
+            offset: 0,
+            filter: String::new(),
+            editing: false,
+            detail: false,
+            help: false,
+            scroll: 0,
+            system: false,
+            page: 0,
+            scope: 0,
+            pinned: String::new(),
+            notice: String::new(),
+            rect: Rect::default(),
+            sidebar: Rect::default(),
+            buttons: Vec::new(),
+            hits: Vec::new(),
+            help_hit: Rect::default(),
+        }
+    }
+    /// The log on screen; nothing else is collected.
+    fn source(&self) -> Option<Source> {
+        match self.page {
+            3 if !self.stream.is_empty() => Some(Source::System),
+            4 if !self.listing => Some(Source::Build),
+            5 if !self.listing => Some(Source::Flash),
+            _ => None,
+        }
+    }
     fn page(&mut self, page: u8) {
+        self.listing = false;
+        self.picked = None;
+        self.reading = false;
+        self.stream = Rect::default();
         self.page = page;
         self.scroll = 0;
         self.system = page == 3;
@@ -268,11 +207,11 @@ impl Ui {
         rows
     }
     fn showing_log(&self) -> bool {
-        self.page == 4 && self.journal.path.is_some() && !self.journal.inventory
+        matches!(self.page, 4 | 5) && !self.listing
     }
     fn step(&mut self, d: isize) {
-        if self.showing_log() {
-            self.journal.step(d, self.rect.height as usize);
+        if self.showing_log() || (self.system && self.reading) {
+            self.log.step(d);
             return;
         }
         if self.system {
@@ -336,8 +275,9 @@ impl Ui {
         .into();
     }
     fn action(&mut self, c: char) {
-        if self.page == 4 && c == 'b' {
-            self.journal.inventory = !self.journal.inventory;
+        if matches!(self.page, 4 | 5) && c == 'b' {
+            self.listing = !self.listing;
+            self.picked = None;
             self.detail = false;
             return;
         }
@@ -375,6 +315,14 @@ impl Ui {
                 self.detail = false;
                 self.notice.clear()
             }
+            'i' if self
+                .rows()
+                .iter()
+                .any(|v| s(v, "id") == self.selected && s(v, "kind") == "Log") =>
+            {
+                self.picked = Some(self.selected.clone());
+                self.listing = false
+            }
             'i' => {
                 self.scroll = 0;
                 self.detail = !self.detail;
@@ -384,7 +332,43 @@ impl Ui {
             _ => (),
         }
     }
+    fn draw_log(&mut self, f: &mut Frame) {
+        let v = &self.data;
+        let area = f.area();
+        let (title, wait) = match self.page {
+            4 => ("◈ Build Logs", "Waiting for build output…"),
+            _ => ("◈ Flash Logs", "Waiting for flash output…"),
+        };
+        let place = if self.log.following() {
+            "Tail"
+        } else {
+            "Scroll"
+        };
+        let name = self.status.as_ref().map_or("", |now| &now.log);
+        let title = format!("{title}    {place}    {name}");
+        let block = panel(&title, ink(v, "accent"), ink(v, "bg")).title_bottom(" b List ");
+        let mut inner = block.inner(area);
+        f.render_widget(block, area);
+        if let Some(now) = self.status.as_ref().filter(|_| inner.height > 1) {
+            let mut line = Line::from(now.state.as_str().fg(role_ink(v, now.role)).bold());
+            for (label, value) in [("Phase", &now.phase), ("Target Drive", &now.drive)] {
+                if !value.is_empty() {
+                    line.push_span(format!("  ·  {label}: ").fg(ink(v, "subtle")));
+                    line.push_span(value.as_str().fg(ink(v, "fg")));
+                }
+            }
+            f.render_widget(line, Rect { height: 1, ..inner });
+            inner.y += 1;
+            inner.height -= 1;
+        }
+        if self.log.is_empty() {
+            f.render_widget(Paragraph::new(wait).fg(ink(v, "subtle")), inner);
+        }
+        self.log.draw(f, inner, |role| role_ink(v, role));
+        self.rect = inner;
+    }
     fn draw(&mut self, f: &mut Frame) {
+        self.stream = Rect::default();
         self.buttons.clear();
         self.hits.clear();
         self.help_hit = Rect::default();
@@ -393,7 +377,7 @@ impl Ui {
             return;
         }
         if self.showing_log() {
-            self.rect = self.journal.draw(f, &self.data);
+            self.draw_log(f);
             return;
         }
         let v = &self.data;
@@ -580,14 +564,15 @@ impl Ui {
                     .block(panel("CPU History", soft, bg)),
                 history,
             );
-            let events = list("stream").join("\n");
-            f.render_widget(
-                Paragraph::new(events)
-                    .wrap(Wrap { trim: true })
-                    .fg(fg)
-                    .block(panel("Live System Stream", hi, bg)),
-                stream,
-            );
+            let title = if self.log.following() {
+                "Live System Stream"
+            } else {
+                "Live System Stream    Scroll"
+            };
+            let block = panel(title, if self.reading { good } else { hi }, bg);
+            self.stream = block.inner(stream);
+            f.render_widget(block, stream);
+            self.log.draw(f, self.stream, |role| role_ink(v, role));
         }
         if self.system {
             return;
@@ -876,28 +861,20 @@ pub fn run() -> io::Result<u8> {
         }
     });
     let start = std::env::var("MIOS_MONITOR_START").unwrap_or_default();
-    let journal = std::env::var_os("MIOS_MONITOR_JOURNAL");
-    show(
-        rx,
-        &start,
-        journal.filter(|s| !s.is_empty()).map(Into::into),
-    )
+    show(rx, &start, &Settings::of(&crate::config()))
 }
-/// Draw frames until the operator leaves or the sender goes away. START is agents, system or build.
-pub fn show(
-    rx: mpsc::Receiver<Value>,
-    start: &str,
-    journal: Option<std::path::PathBuf>,
-) -> io::Result<u8> {
+/// Draw frames until the operator leaves or the sender goes away. START is agents, system, build or flash.
+pub fn show(rx: mpsc::Receiver<Value>, start: &str, settings: &Settings) -> io::Result<u8> {
     terminal::enable_raw_mode()?;
     let _restore = Restore;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut ui = Ui::default();
-    ui.journal.path = journal;
+    let mut ui = Ui::new(settings.view(Source::System));
+    let mut open: Option<(Source, Option<String>, Logs)> = None;
     let initial = match start {
         "system" => 3,
         "build" => 4,
+        "flash" => 5,
         _ => 2,
     };
     ui.page(initial);
@@ -914,6 +891,25 @@ pub fn show(
         if dirty {
             term.draw(|f| ui.draw(f))?;
             dirty = false
+        }
+        let shown = open.as_ref().map(|(source, picked, _)| (*source, picked));
+        if shown != ui.source().map(|source| (source, &ui.picked)) {
+            // The old source stops before the new one starts.
+            open = None;
+            if let Some(source) = ui.source() {
+                ui.log = settings.view(source);
+                ui.status = None;
+                let picked = ui.picked.clone();
+                open = Some((
+                    source,
+                    picked.clone(),
+                    logs::start(source, picked, settings)?,
+                ));
+            }
+            dirty = true;
+        }
+        if let Some((_, _, logs)) = &open {
+            dirty |= logs.pour(&mut ui.log, &mut ui.status);
         }
         if !event::poll(Duration::from_millis(120))? {
             continue;
@@ -971,14 +967,24 @@ pub fn show(
                     K::PageUp => ui.step(-(ui.rect.height as isize)),
                     K::Home => ui.step(isize::MIN),
                     K::End => ui.step(isize::MAX),
+                    K::Tab | K::BackTab if !ui.stream.is_empty() => ui.reading = !ui.reading,
                     K::Tab | K::F(6) => ui.action('f'),
                     K::Enter => ui.action('i'),
                     _ => (),
                 }
             }
             Event::Mouse(m) => match m.kind {
-                M::ScrollDown => ui.step(2),
-                M::ScrollUp => ui.step(-2),
+                M::ScrollDown | M::ScrollUp => {
+                    let rows = if m.kind == M::ScrollUp { -2 } else { 2 };
+                    // Only the listeners scroll under the pointer; everywhere else the stream does.
+                    if ui.stream.is_empty() || inside(ui.rect, m.column, m.row) {
+                        let reading = std::mem::take(&mut ui.reading);
+                        ui.step(rows);
+                        ui.reading = reading;
+                    } else {
+                        ui.log.step(rows)
+                    }
+                }
                 M::Down(MouseButton::Left) => {
                     let (x, y) = (m.column, m.row);
                     if ui.help {
@@ -989,6 +995,8 @@ pub fn show(
                         } else {
                             ui.detail = false
                         }
+                    } else if inside(ui.stream, x, y) {
+                        ui.reading = true
                     } else if inside(ui.sidebar, x, y) {
                         ui.action('s')
                     } else if let Some((_, id)) = ui.hits.iter().find(|(r, _)| inside(*r, x, y)) {
@@ -1009,6 +1017,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logview::Entry;
     use ratatui::backend::TestBackend;
     use serde_json::json;
 
@@ -1023,39 +1032,13 @@ mod tests {
             .collect()
     }
     fn showing(data: Value) -> Ui {
-        Ui {
-            data,
-            ..Default::default()
-        }
+        let mut ui = Ui::new(LogView::new(100));
+        ui.data = data;
+        ui
     }
 
     #[test]
-    fn journal_focus_filter_and_navigation() {
-        use std::io::Write;
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        for i in 0..240 {
-            writeln!(file, "line {i}").unwrap();
-        }
-        let mut log = Journal {
-            path: Some(file.path().into()),
-            ..Default::default()
-        };
-        log.refresh(39).unwrap();
-        assert_eq!(log.rows.len(), 240);
-        log.step(isize::MIN, 10);
-        writeln!(file, "new tail").unwrap();
-        log.refresh(39).unwrap();
-        assert_eq!(log.top, Some(0));
-        assert_eq!(log.rows[0], "line 0");
-        log.step(isize::MAX, 10);
-        assert_eq!(log.top, None);
-        assert_eq!(log.rows.last().unwrap(), "new tail");
-        log.refresh(4).unwrap();
-        assert_eq!(log.rows.last().unwrap(), "tail");
-        std::fs::write(file.path(), "reset\n").unwrap();
-        log.refresh(39).unwrap();
-        assert_eq!(log.rows, ["reset"]);
-
+    fn focus_filter_and_navigation() {
         // Focus requires a fresh inventory and a complete launch identity.
         let launch = "0123456789abcdef".repeat(4);
         for (pane, launch, stale, found) in [
@@ -1088,7 +1071,7 @@ mod tests {
         assert!(ui.detail);
         assert_eq!(ui.selected, "worker-b");
 
-        let mut ui = Ui::default();
+        let mut ui = showing(Value::Null);
         for (code, ctrl, page) in [
             (K::F(1), false, 1),
             (K::F(2), false, 2),
@@ -1137,29 +1120,84 @@ mod tests {
         }
         assert_eq!(list.help_hit.height, 1);
 
-        // The build view renders the journal and returns from the system view.
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "real compiler output").unwrap();
-        let mut ui = Ui::default();
-        ui.journal.path = Some(file.path().into());
-        let mut term = screen(39, 12);
-        for key in [4, 3, 4] {
-            ui.navigate(K::F(key), KeyModifiers::NONE);
-            let text = draw(&mut term, &mut ui).concat();
-            for label in ["real compiler output", "Build Logs"] {
-                assert_eq!(text.contains(label), key == 4, "F{key}: {label}");
+        // Only a page with a log on screen has a source, and `b` turns it into a list and back.
+        let mut ui = showing(json!({
+            "build": [{"id": "/x/build-1.log", "name": "build-1.log", "kind": "Log"}],
+            "flash": [{"id": "mios-flash.service", "name": "mios-flash.service", "kind": "Unit"}]}));
+        ui.status = Some(Status {
+            state: "BUILDING (active)".into(),
+            role: Role::Success,
+            phase: "7/9".into(),
+            log: "build-2.log".into(),
+            drive: String::new(),
+        });
+        for (key, size, source, label, scrolled) in [
+            (
+                K::F(4),
+                (60, 12),
+                Some(Source::Build),
+                "Build Logs    Tail    build-2.log",
+                false,
+            ),
+            (
+                K::F(4),
+                (60, 12),
+                Some(Source::Build),
+                "BUILDING (active)  ·  Phase: 7/9",
+                false,
+            ),
+            (
+                K::Up,
+                (60, 12),
+                Some(Source::Build),
+                "Scroll    build-2.log",
+                true,
+            ),
+            (K::Char('b'), (60, 12), None, "▸ ◇ build-1.log", true),
+            (K::Enter, (60, 3), Some(Source::Build), "output 49", false),
+            (
+                K::F(5),
+                (60, 12),
+                Some(Source::Flash),
+                "◈ Flash Logs",
+                false,
+            ),
+            (K::Char('b'), (60, 12), None, "◈ Flash ", false),
+            (K::Enter, (60, 20), None, "Snapshot", false),
+            (K::F(3), (60, 27), None, "Local system", false),
+            (K::F(3), (60, 28), Some(Source::System), "output 49", false),
+            (K::F(2), (60, 28), None, "No matching rows", false),
+        ] {
+            if key == K::Enter || !scrolled {
+                ui.log = LogView::new(100);
+                for i in 0..50 {
+                    ui.log
+                        .push(Entry::new("", &format!("output {i}"), Role::Fg), false);
+                }
             }
-        }
-        for shown in [false, true] {
-            ui.action('b');
-            assert_eq!(ui.showing_log(), shown);
+            match key {
+                K::Up => ui.step(-1),
+                K::Enter => ui.action('i'),
+                K::Char(c) => ui.action(c),
+                _ => drop(ui.navigate(key, KeyModifiers::NONE)),
+            }
+            let text = draw(&mut screen(size.0, size.1), &mut ui).join("\n");
+            assert!(text.contains(label), "{key}: {label} in\n{text}");
+            assert_eq!(ui.source(), source, "{key}");
+            let picked = (key, source) == (K::Enter, Some(Source::Build));
+            assert_eq!(
+                ui.picked.as_deref(),
+                picked.then_some("/x/build-1.log"),
+                "{key}"
+            );
         }
 
         // Phone panels have content and distinct rows.
         for (w, h) in [(59, 56), (38, 36), (40, 28)] {
             let mut ui = showing(
-                json!({"listeners":["listener-a","listener-b","listener-c","listener-d","listener-e","listener-f"],"identity":"user@node","git":"Branch: live","stream":["sample-log"],"history":[70]}),
+                json!({"listeners":["listener-a","listener-b","listener-c","listener-d","listener-e","listener-f"],"identity":"user@node","git":"Branch: live","history":[70]}),
             );
+            ui.log.push(Entry::new("", "sample-log", Role::Fg), false);
             ui.page(3);
             let rows = draw(&mut screen(w, h), &mut ui);
             let mut after = 0;

@@ -1,6 +1,6 @@
 // AI-hint: The mios-mon entry: picks the workspace view its arguments ask for and runs the agent client chooser.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, tools/native/mios-controls/src/feed.rs
-use crate::{feed, workspace};
+// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, tools/native/mios-mon/src/feed.rs, tools/native/mios-mon/src/sys/mod.rs
+use crate::{config, feed, selector, snapshot, sys, workspace};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -10,31 +10,22 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use mios_resolver::layers;
 use ratatui::{prelude::*, widgets::Paragraph};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, IsTerminal, Read, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        process::{CommandExt, ExitStatusExt},
-    },
-    path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    io::{self, IsTerminal, Write},
+    path::Path,
+    process::ExitStatus,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-const SERVER: &str = "/usr/libexec/mios/mios-mcp-server";
-const AGENTS: &str = "/usr/bin/mios";
-const ENV: &str = "/usr/bin/env";
-
-/// Runs when called as mios-mon or mios-mon.py, or as `mios-controls run mios-mon ARGS`; None for every other call.
+/// Runs when called as mios-mon or mios-mon.py, or as `HOST run mios-mon ARGS`; None for every other call.
 pub fn dispatch(argv: &[String]) -> Option<u8> {
-    let base = argv.first()?.rsplit('/').next()?;
+    let base = Path::new(argv.first()?).file_name()?.to_str()?;
+    let base = base.strip_suffix(".exe").unwrap_or(base);
     let args = match base {
         "mios-mon" | "mios-mon.py" => &argv[1..],
         _ if argv.get(1).map(String::as_str) == Some("run")
@@ -76,6 +67,8 @@ enum View {
     /// The chooser; true when it offers no way to the monitor views.
     Clients(bool),
     Monitor(&'static str),
+    /// Printed once; true for the whole dashboard, false for the compact one.
+    Static(bool),
     Help,
 }
 /// The view ARGS and the environment's display mode ask for, and whether the request is on stdin.
@@ -152,21 +145,19 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
         ));
     }
     let word = |w: &str| words.iter().any(|x| x == w);
-    // The chooser wins over the display modes, as it always did.
+    // The chooser and the panel win over the display modes, as they always did; --once prints in any case.
+    let modes = !lean && !has("--desktop-panel");
+    let mini = ["--mini", "--metal"].into_iter().any(has)
+        || ["-mini", "--metal", "-metal"].into_iter().any(word)
+        || env("MIOS_COMPACT");
+    let dash = modes && !mini && (has("--dash") || word("-dash") || env("MIOS_DASH_SERVICES"));
+    if dash || modes && mini || has("--once") {
+        return Ok((View::Static(dash), false));
+    }
     let refused = [
-        ("--once", has("--once")),
         ("--desktop-panel", has("--desktop-panel")),
-        ("--mini", !lean && (has("--mini") || word("-mini"))),
-        (
-            "--metal",
-            !lean && (has("--metal") || word("--metal") || word("-metal")),
-        ),
-        ("MIOS_COMPACT=1", !lean && env("MIOS_COMPACT")),
-        ("--dash", !lean && (has("--dash") || word("-dash"))),
-        ("MIOS_DASH_SERVICES=1", !lean && env("MIOS_DASH_SERVICES")),
         ("--ai", !lean && (has("--ai") || word("ai"))),
         ("--tab ai", !lean && is("--tab", "ai")),
-        ("--tab flash", !lean && is("--tab", "flash")),
     ];
     if let Some((option, _)) = refused.iter().find(|(_, on)| *on) {
         return Err((64, format!("mios-mon: {option} is not supported here")));
@@ -179,18 +170,31 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
         match set.get("--ui-mode") {
             Some(&"clients") => View::Clients(false),
             Some(_) => View::Monitor("agents"),
+            None if is("--tab", "flash") => View::Monitor("flash"),
             None => View::Monitor("system"),
         }
     };
     Ok((view, has("--ui-request-stdin")))
 }
 
-fn main(args: &[String]) -> u8 {
+pub fn main(args: &[String]) -> u8 {
+    if let Some(("--selector", args)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        return selector::main(args);
+    }
     let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
     let (view, piped) = match parse(args, on) {
         Ok((View::Help, _)) => {
             println!("{USAGE}");
             return 0;
+        }
+        Ok((View::Static(dash), _)) => {
+            return match snapshot::show(dash) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("mios-mon: {e}");
+                    1
+                }
+            };
         }
         Ok(parsed) => parsed,
         Err((code, text)) => {
@@ -199,7 +203,7 @@ fn main(args: &[String]) -> u8 {
         }
     };
     if matches!(view, View::Clients(_)) {
-        hold_interrupt(args);
+        sys::hold_interrupt(args);
     }
     let shown = request(piped).and_then(|request| {
         if !io::stdout().is_terminal() {
@@ -219,39 +223,6 @@ fn main(args: &[String]) -> u8 {
     }
 }
 
-/// Ctrl-C belongs to the client on the terminal, never to this waiting process. An ignored signal is the only
-/// disposition that needs no handler here and it survives exec, so start over with it set; clients get it back.
-fn hold_interrupt(args: &[String]) {
-    let held = fs::read_to_string("/proc/self/status").is_ok_and(|status| {
-        status
-            .lines()
-            .find_map(|l| u64::from_str_radix(l.strip_prefix("SigIgn:")?.trim(), 16).ok())
-            .is_some_and(|mask| mask & 2 != 0)
-    });
-    if let (false, Ok(exe)) = (held, std::env::current_exe()) {
-        // Only returns when it failed; then this process goes on without the protection.
-        let _ = Command::new(ENV)
-            .arg("--ignore-signal=INT")
-            .arg(exe)
-            .args(["run", "mios-mon"])
-            .args(args)
-            .exec();
-    }
-}
-
-/// The merged configuration without the layers that cannot be read or parsed: a typing error in one of them
-/// must not empty the client list.
-fn merged(mut paths: Vec<PathBuf>) -> toml::Value {
-    layers::merge_layer_files(&paths)
-        .or_else(|_| {
-            paths.retain(|p| layers::merge_layer_files(&[p]).is_ok());
-            layers::merge_layer_files(&paths)
-        })
-        .unwrap_or_else(|_| toml::Value::Table(Default::default()))
-}
-fn config() -> toml::Value {
-    merged(layers::resolve_layer_paths(None))
-}
 fn request(piped: bool) -> io::Result<Value> {
     if piped {
         let mut request: Value = serde_json::from_reader(io::stdin().lock())
@@ -264,11 +235,10 @@ fn request(piped: bool) -> io::Result<Value> {
                 "the request on stdin is not a JSON object",
             ));
         }
-        // The keyboard, and every client started from here, must read the terminal and not the spent pipe.
-        rustix::stdio::dup2_stdin(fs::File::open("/dev/tty")?)?;
+        sys::terminal_stdin()?;
         return Ok(request);
     }
-    Ok(probe(SERVER).unwrap_or_else(|_| {
+    Ok(probe().unwrap_or_else(|_| {
         let data = serde_json::to_value(config()).ok();
         data.as_ref().and_then(offline).unwrap_or_else(|| json!({}))
     }))
@@ -282,79 +252,34 @@ fn offline(data: &Value) -> Option<Value> {
     for row in &mut agents {
         row.as_object_mut()?.insert("installed".into(), true.into());
     }
-    Some(
-        json!({"workspace": data["mcp"]["tmux"]["workspace"], "colors": data["colors"], "agents": agents}),
-    )
+    let mut colors = data["colors"].clone();
+    if let Some(colors) = colors.as_object_mut() {
+        // The views use the success colour where a request names no surface.
+        colors.remove("primary_surface");
+    }
+    Some(json!({"workspace": data["mcp"]["tmux"]["workspace"], "colors": colors, "agents": agents}))
 }
 /// The server's executable checks, read without starting a CLI or an observation stream.
-fn probe(server: &str) -> io::Result<Value> {
-    let mut magic = [0; 4];
-    let native = fs::File::open(server)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok_and(|()| magic == *b"\x7fELF");
-    let mut command = if native {
-        Command::new(server)
-    } else {
-        let config = config();
-        let python = config.get("mcp").and_then(|m| m.get("python"));
-        let mut c = Command::new(python.and_then(toml::Value::as_str).unwrap_or("python3"));
-        c.arg(server);
-        c
-    };
-    command.arg("--monitor-request");
-    let text = output(command, Duration::from_secs(15))?;
-    Ok(serde_json::from_slice(&text)?)
-}
-/// What COMMAND prints; an error when it fails or has not ended within LIMIT.
-fn output(mut command: Command, limit: Duration) -> io::Result<Vec<u8>> {
-    let end = Instant::now() + limit;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut out) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut text = Vec::new();
-            let read = out.read_to_end(&mut text).map(|_| text);
-            let _ = tx.send(read);
-        });
+fn probe() -> io::Result<Value> {
+    let config = config();
+    let python = config.get("mcp").and_then(|m| m.get("python"));
+    let python = python.and_then(toml::Value::as_str).unwrap_or("python3");
+    let (_stop, halt) = sys::stop_signal()?;
+    match halt.output(
+        &mut sys::monitor_request(python)?,
+        "",
+        Duration::from_secs(15),
+    ) {
+        Some((0, text)) => Ok(serde_json::from_str(&text)?),
+        _ => Err(io::Error::other("the monitor request failed")),
     }
-    let text = rx.recv_timeout(limit);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if text.is_err() || Instant::now() >= end {
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        thread::sleep(Duration::from_millis(5));
-    };
-    let text = text.map_err(io::Error::other)??;
-    if !status.success() {
-        return Err(io::Error::other(status.to_string()));
-    }
-    Ok(text)
 }
 
 /// One monitor view, until the operator leaves it. The previous SCREEN stays up until this one can draw.
 fn monitor(request: &Value, start: &'static str, screen: Option<Screen>) -> io::Result<()> {
-    let mut request = request.clone();
-    if !request.is_object() {
-        request = json!({});
-    }
-    if !request["observation_command"].is_array()
-        || !request["observation_request"]["config"]["max_state_bytes"].is_u64()
-    {
-        // Without the relay's configuration the agent rows stay stale; the local system rows do not need it.
-        request["observation_command"] = json!(["true"]);
-        request["observation_request"] = json!({"config": {"max_state_bytes": 0}});
-    }
-    let feed = feed::start(&request, start == "system")?;
+    let feed = feed::start(request, start == "system")?;
     drop(screen);
-    match workspace::show(feed.frames, start, feed.journal)? {
+    match workspace::show(feed.frames, start, &feed.logs)? {
         0 => Ok(()),
         code => Err(io::Error::other(format!("the monitor exited ({code})"))),
     }
@@ -478,13 +403,13 @@ impl Chooser {
             K::Esc => return Step::Quit,
             K::Char('q') if ctrl => return Step::Quit,
             K::Char('c') if ctrl => self.status = "Press ctrl+q to quit",
-            K::F(1) => self.refresh(|| probe(SERVER)),
+            K::F(1) => self.refresh(probe),
             K::F(2) => return self.view("agents"),
             K::Right if ctrl => return self.view("agents"),
             K::F(3) => return self.view("system"),
             K::F(4) => return self.view("build"),
-            K::F(5) => return self.flash(),
-            K::Left if ctrl => return self.flash(),
+            K::F(5) => return self.view("flash"),
+            K::Left if ctrl => return self.view("flash"),
             K::Tab | K::BackTab => self.table = !self.table,
             code if self.table => return self.table_key(code, ctrl),
             K::Up | K::Down => self.table = true,
@@ -502,20 +427,13 @@ impl Chooser {
         }
         Step::Stay
     }
-    fn flash(&mut self) -> Step {
-        self.table = self.table && !self.lean;
-        if !self.lean {
-            self.status = "Flash view: F2, then F5";
-        }
-        Step::Stay
-    }
     fn table_key(&mut self, code: K, ctrl: bool) -> Step {
         let page = usize::from(self.rows.height).max(1);
         match code {
             K::Char('q') => return Step::Quit,
             K::Char('1') => return self.view("system"),
             K::Char('2') => return self.view("build"),
-            K::Char('3') => return self.flash(),
+            K::Char('3') => return self.view("flash"),
             K::Char('4') => return self.view("agents"),
             K::Up => self.move_to(self.cursor.saturating_sub(1)),
             K::Down => self.move_to(self.cursor + 1),
@@ -747,7 +665,7 @@ fn choose(request: &Value, lean: bool) -> io::Result<()> {
         match pick(&mut chooser)? {
             Step::Launch(client) => {
                 drop(screen);
-                launch(&client, AGENTS);
+                launch(&client, sys::AGENTS);
                 chooser = new();
             }
             Step::Monitor(start) => {
@@ -789,7 +707,7 @@ fn pick(chooser: &mut Chooser) -> io::Result<Step> {
 /// Runs the client on the real terminal and lets the operator read a failed launch before the chooser returns.
 /// All three streams are inherited: captured output breaks a sign-in, and replaying it can leak one.
 fn launch(client: &str, program: &str) {
-    while let Some(message) = failure(client, run(client, program)) {
+    while let Some(message) = failure(client, sys::run_client(client, program)) {
         eprintln!("{message}");
         if !(io::stdin().is_terminal() && io::stdout().is_terminal() && retry().unwrap_or(false)) {
             return;
@@ -809,7 +727,7 @@ fn failure(client: &str, ended: io::Result<ExitStatus>) -> Option<String> {
             return Some(format!("Could not start {client} ({kind})."));
         }
     };
-    match (status.code(), status.signal()) {
+    match (status.code(), sys::signal(status)) {
         (Some(0 | 130), _) | (_, Some(2)) => None,
         (Some(code), _) => Some(format!("{client} exited with status {code}.")),
         (_, signal) => Some(format!(
@@ -817,16 +735,6 @@ fn failure(client: &str, ended: io::Result<ExitStatus>) -> Option<String> {
             signal.unwrap_or(0)
         )),
     }
-}
-fn run(client: &str, program: &str) -> io::Result<ExitStatus> {
-    // env would report a missing program as an exit status.
-    if fs::metadata(Path::new(program))?.permissions().mode() & 0o111 == 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Command::new(ENV)
-        .args(["--default-signal=INT", program, "agent", client])
-        .env("MIOS_AGENT_ROLE", "head")
-        .status()
 }
 /// Read in raw mode, because the held Ctrl-C must still leave the question.
 fn retry() -> io::Result<bool> {
@@ -863,6 +771,7 @@ fn retry() -> io::Result<bool> {
 mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, buffer::Cell};
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -911,6 +820,8 @@ mod tests {
             ("--tab global --monitor --root /x", mon("system"), false),
             ("--tab=build", mon("build"), false),
             ("--pipe extra", mon("build"), false),
+            ("--tab flash", mon("flash"), false),
+            ("--tab flash --ui-mode agents", mon("agents"), false),
             ("--ui-mode agents --ui-request-stdin", mon("agents"), true),
             ("--ui-mode clients", View::Clients(false), false),
             (
@@ -920,20 +831,22 @@ mod tests {
             ),
             ("--client-chooser --mini --ai", View::Clients(true), false),
             ("-h --once", View::Help, false),
+            ("--mini --dash --ai", View::Static(false), false),
+            ("--metal --ui-request-stdin", View::Static(false), false),
+            ("-- --METAL", View::Static(false), false),
+            ("-DASH --tab ai", View::Static(true), false),
+            ("--dash --once", View::Static(true), false),
+            ("--once --tab flash", View::Static(false), false),
+            ("--client-chooser --dash --once", View::Static(false), false),
+            ("--desktop-panel --once", View::Static(false), false),
             ("--root -1 -- --mini", mon("system"), false),
         ] {
             assert_eq!(parse(&args(line), none), Ok((view, piped)), "{line}");
         }
         for (line, code, end) in [
-            ("--mini", 64, "--mini is not supported here"),
-            ("--metal", 64, "--metal is not supported here"),
-            ("-DASH", 64, "--dash is not supported here"),
-            ("--client-chooser --once", 64, "--once is not supported here"),
-            ("--desktop-panel --root /", 64, "--desktop-panel is not supported here"),
+            ("--desktop-panel --mini", 64, "--desktop-panel is not supported here"),
             ("--tab ai", 64, "--tab ai is not supported here"),
             ("AI", 64, "--ai is not supported here"),
-            ("--tab flash", 64, "--tab flash is not supported here"),
-            ("-- --metal", 64, "--metal is not supported here"),
             ("--tab", 2, "error: argument --tab: expected one argument"),
             (
                 "--tab logs",
@@ -947,7 +860,7 @@ mod tests {
             ),
             ("--once=1", 2, "error: argument --once: ignored explicit argument '1'"),
             (
-                "--client-chooser --ui-mode agents",
+                "--client-chooser --ui-mode agents --once",
                 2,
                 "error: --client-chooser requires the clients view and excludes --desktop-panel",
             ),
@@ -956,10 +869,24 @@ mod tests {
             assert_eq!(got, code, "{line}");
             assert!(text.ends_with(end), "{line}: {text}");
         }
-        let compact = |name: &str| name == "MIOS_COMPACT";
-        assert_eq!(parse(&[], compact).unwrap_err().0, 64);
-        assert!(parse(&args("--client-chooser"), compact).is_ok());
-        assert_eq!(dispatch(&args("mios-controls uses run")), None);
+        for (set, line, view) in [
+            ("MIOS_COMPACT", "--dash", View::Static(false)),
+            ("MIOS_DASH_SERVICES", "", View::Static(true)),
+            ("MIOS_COMPACT", "--client-chooser", View::Clients(true)),
+        ] {
+            assert_eq!(parse(&args(line), |name| name == set), Ok((view, false)));
+        }
+        for (line, code) in [
+            ("mios-controls uses run", None),
+            ("/usr/bin/miosd run mios-monitor", None),
+            ("miosd run mios-mon --tab", Some(2)),
+            ("/usr/libexec/mios/mios-mon.py --tab", Some(2)),
+            ("mios-mon.exe --tab", Some(2)),
+        ] {
+            assert_eq!(dispatch(&args(line)), code, "{line}");
+        }
+        let data = json!({"colors": {"success": "#1", "primary_surface": "#2"}});
+        assert_eq!(offline(&data).unwrap()["colors"], json!({"success": "#1"}));
 
         for (config, agents) in [
             (
@@ -986,28 +913,6 @@ mod tests {
                 "{theme}"
             );
         }
-        // A broken layer leaves the others.
-        let dir = tempfile::tempdir().unwrap();
-        let paths = ["vendor.toml", "user.toml"].map(|name| dir.path().join(name));
-        fs::write(&paths[0], "[mcp]\npython = \"py\"\n").unwrap();
-        fs::write(&paths[1], "[mcp\n").unwrap();
-        assert_eq!(merged(paths.into())["mcp"]["python"].as_str(), Some("py"));
-
-        // A probe that does not end is stopped.
-        let start = Instant::now();
-        for (script, printed) in [
-            ("printf ok", Some(&b"ok"[..])),
-            ("printf ok; exit 3", None),
-            ("exec sleep 20", None),
-            ("printf ok; exec sleep 20 >&-", None),
-        ] {
-            let mut sh = Command::new("sh");
-            sh.args(["-c", script]);
-            let got = output(sh, Duration::from_millis(400));
-            assert_eq!(got.ok().as_deref(), printed, "{script}");
-        }
-        assert!(start.elapsed() < Duration::from_secs(10));
-
         // A launch passes the role and reports how it failed.
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("mios");
@@ -1024,13 +929,13 @@ mod tests {
         ] {
             fs::write(dir.path().join("mios.body"), script).unwrap();
             assert_eq!(
-                failure("codex", run("codex", path)).as_deref(),
+                failure("codex", sys::run_client("codex", path)).as_deref(),
                 told,
                 "{script}"
             );
         }
         fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
-        let gone = |p| failure("codex", run("codex", p)).unwrap();
+        let gone = |p| failure("codex", sys::run_client("codex", p)).unwrap();
         assert_eq!(gone(path), "Could not start codex (PermissionError).");
         assert_eq!(
             gone("/nonexistent/mios"),
@@ -1167,6 +1072,8 @@ mod tests {
             (false, K::F(3), Step::Monitor("system")),
             (false, K::Char('4'), Step::Stay),
             (true, K::Char('2'), Step::Monitor("build")),
+            (true, K::Char('3'), Step::Monitor("flash")),
+            (true, K::F(5), Step::Monitor("flash")),
             (true, K::Char('q'), Step::Quit),
         ] {
             full.table |= table;

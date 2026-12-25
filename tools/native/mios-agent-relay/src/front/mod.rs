@@ -1,10 +1,11 @@
-// AI-hint: The agent front door: what mios-mcp-server and mios run, one module per part.
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, usr/bin/mios, tools/native/mios-agent-relay/src/main.rs
+// AI-hint: The agent front door: what mios-mcp-server, mios and @ run, one module per part.
+// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, usr/bin/mios, usr/bin/@, tools/native/mios-agent-relay/src/main.rs
 //! `mios-agent-relay run NAME [ARGS]`, or a link to mios-agent-relay with that name, runs the program.
 pub mod adopt;
 pub mod agents;
 pub mod ancestry;
 pub mod argv;
+pub mod at;
 pub mod boot;
 pub mod bridge;
 pub mod catalog;
@@ -44,6 +45,7 @@ fn find(name: &str) -> Option<Program> {
         "mios-mcp-server" => Some(|args| entry::main(&args[1..])),
         "mios" => Some(verbs::main),
         "mios-workspace-dispatch" => Some(wsd::main),
+        "@" => Some(at::main),
         _ => None,
     }
 }
@@ -61,7 +63,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         Some(program) => Some(program(&args[2..])),
         None => {
             eprintln!(
-                "usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch|mios-agent-pipe|mios-opencode-gateway|mios-embed-backfill|mios-portal-edge [ARGS]"
+                "usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch|@|mios-agent-pipe|mios-opencode-gateway|mios-embed-backfill|mios-portal-edge [ARGS]"
             );
             Some(2)
         }

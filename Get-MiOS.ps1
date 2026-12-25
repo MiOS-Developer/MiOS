@@ -299,20 +299,22 @@ function Get-MiosInstalledLayout {
 function Start-MiosBuildMonitor {
     if ($env:MIOS_NO_MONITOR -in @('1','true','yes','on') -or
         $env:MIOS_HEADLESS -in @('1','true','yes','on')) { return }
-    $launcher = Join-Path (Get-MiosInstalledLayout).NativeBin 'mios-launch.exe'
-    $monitorScript = @($env:MIOS_MONITOR_SCRIPT,
-        (Join-Path $Script:MiosEntryRoot 'usr\libexec\mios\mios-mon.py'),
-        'C:\MiOS\usr\libexec\mios\mios-mon.py') |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty Source
-    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf) -or -not $monitorScript -or -not $python) {
-        Write-Warning 'Native SSOT monitor requires the installed Rust launcher, Python and monitor asset.'
+    $bin = (Get-MiosInstalledLayout).NativeBin
+    # Both arrive with the same native install. The first install has neither yet: it goes on without a monitor.
+    $missing = @('mios-mon.exe', 'mios-launch.exe') | ForEach-Object { Join-Path $bin $_ } |
+        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if ($missing) {
+        if ($script:MiosMonitorNoted) { return }
+        $script:MiosMonitorNoted = $true
+        $log = @($env:MIOS_BUILD_LOG, $env:MIOS_UNIFIED_LOG) | Where-Object { $_ } | Select-Object -First 1
+        $where = if ($log) { " The build log is $log." } else { '' }
+        Write-Warning "MiOS monitor is not installed yet ($missing).$where"
         return
     }
-    # Rust resolves layered SSOT and renders/spawns WT with structured arguments.
-    & $launcher --build-monitor --python $python --monitor-script $monitorScript
-    if ($LASTEXITCODE -ne 0) { Write-Warning "Native SSOT monitor failed (exit $LASTEXITCODE)" }
+    # The launcher resolves the layered SSOT, opens the window and prints its own errors. Never wait for it:
+    # -Wait would also wait for the window it opened.
+    try { Start-Process -FilePath (Join-Path $bin 'mios-launch.exe') -ArgumentList '--build-monitor' -ErrorAction Stop }
+    catch { Write-Warning "MiOS monitor did not start: $($_.Exception.Message)" }
 }
 
 function Ensure-MiosBootstrapRepo {

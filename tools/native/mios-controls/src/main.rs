@@ -5,16 +5,13 @@
 
 mod apply;
 mod bindmap;
-mod chooser;
 mod devices;
-mod feed;
 mod input;
 mod layout;
 mod model;
 mod pads;
 mod tui;
 mod validate;
-mod workspace;
 
 /// The gate's keybind-collision analysis, compiled from its one source file so the editor and `mios-gate
 /// keybind-collisions` can never disagree about what collides.
@@ -730,11 +727,11 @@ fn quiet_broken_pipe() {
 fn main() -> ExitCode {
     quiet_broken_pipe();
     let argv: Vec<String> = std::env::args().collect();
-    if let Some(code) = chooser::dispatch(&argv) {
+    if let Some(code) = mios_mon::dispatch(&argv) {
         return ExitCode::from(code);
     }
     if std::env::args().nth(1).as_deref() == Some("--workspace-monitor") {
-        return workspace::run()
+        return mios_mon::workspace::run()
             .map(ExitCode::from)
             .unwrap_or(ExitCode::FAILURE);
     }

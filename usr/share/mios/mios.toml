@@ -2462,6 +2462,7 @@ windows_shared = [
   "mios-size-ceiling",
   "mios-ssot-lint",
   "mios-task",
+  "mios-mon",
   "mios-mons",
   "mios-oscap-gate",
   "mios-toml-get",
@@ -2582,6 +2583,7 @@ binaries = [
   "mios-unit-gen", "mios-unit-sandbox-lint", "mios-version-check", "xtask", "mios-gate", "mios-probe", "miosd",
   "mios-install", "mios-gen", "mios-mcp-runner", "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-controls",
   "mios-displays", "mios-shot", "mios-oscap-gate", "mios-ascii-sweep", "mios-mok", "mios-security-enroll",
+  "mios-mon",
 ]
 install_dir = "/usr/bin"
 expose_bin = false
@@ -2613,7 +2615,7 @@ compat_dirs = []
 [build.native.folded]
 miosd = [
   "mios-browser", "mios-compositor-exec", "mios-diagnostics", "mios-displays", "mios-edge-status",
-  "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-open-terminal-shell",
+  "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-mon", "mios-open-terminal-shell",
   "mios-pip-gravity", "mios-probe", "mios-resolver", "mios-security-enroll", "mios-shot", "mios-ssh-ca",
   "mios-task", "mios-toml-get", "mios-wallpaperd",
 ]
@@ -29929,6 +29931,8 @@ unit = [
     "tests/test-ebpf.py",
     "tests/test-net-anomaly.py",
     "tests/test-plugin-loader.py",
+    "tests/test-cli-engine.py",
+    "tests/test-kdump-crash.py",
     "tests/test-webhook-receiver.py",
     "tests/test-events-websocket.py",
     "tests/test-gpu-numa.py",
@@ -30101,6 +30105,11 @@ unit = [
     "tests/test-drift-gate.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
+    "tests/test-build-journal.py",
+    "tests/test-device-role-tmux-os.py",
+    "tests/test-greenboot-diff-rollback.py",
+    "tests/test-lane-view.py",
+    "tests/test-mios-generate-icons.py",
     "tests/test-monitor-build-activity.py",
     "tests/test-named-palette.py",
     "tests/test-task-145-wbrand-linux-desktop-palette.py",
@@ -31094,7 +31103,7 @@ scope = [
   "tools/get-secureboot-ovmf.sh", "tools/fix-secureboot-now.sh",
   "usr/libexec/mios/diag/coredump_sanitizer.py", "usr/libexec/mios/diag/ebpf_trace.py",
 ]
-crates = ["mios-edge-status"]
+crates = ["mios-edge-status", "mios-mon"]
 
 [rust.categories.install]
 binary = "mios-install"
@@ -31204,8 +31213,7 @@ binary = "miosd"
 description = "System management meta-CLI and execution dispatcher"
 replaces = []
 scope = [
-  "usr/lib/mios/cli/__init__.py", "usr/lib/mios/cli/formatter.py",
-  "usr/lib/mios/cli/plugin_loader.py", "usr/libexec/mios/plugins/plugin-demo.py",
+  "usr/libexec/mios/plugins/plugin-demo.py",
 ]
 
 [rust.categories.fan]
@@ -40324,9 +40332,6 @@ files = [
   "usr/lib/mios/ai/tensor_pipeline.py",
   "usr/lib/mios/ai/train_elastic.py",
   "usr/lib/mios/blade.sh",
-  "usr/lib/mios/cli/__init__.py",
-  "usr/lib/mios/cli/formatter.py",
-  "usr/lib/mios/cli/plugin_loader.py",
   "usr/lib/mios/crawl4ai/mios-crawl4ai-service.py",
   "usr/lib/mios/heavy-lock.sh",
   "usr/lib/mios/ipc/varlink_activator.py",
