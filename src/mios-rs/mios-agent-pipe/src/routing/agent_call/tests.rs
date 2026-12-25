@@ -174,6 +174,36 @@ async fn a_failed_or_unfinished_answer_goes_to_the_next_agent() {
 }
 
 #[tokio::test]
+async fn a_limited_caller_never_reaches_hermes_and_the_others_hear_of_the_limit() {
+    for (without, others, hermes_asked) in [
+        (None, None, 2),
+        (Some(""), None, 2),
+        (Some("desktop"), Some("desktop"), 0),
+    ] {
+        let (hermes, hermes_at) = Script::new(&[]).serve().await;
+        let (other, other_at) = Script::new(&[]).serve().await;
+        let app = App::for_test(PLAIN, &[("MIOS_AGENTS_HERMES_ENDPOINT", &hermes_at)]);
+        let hermes_cfg = json!({"endpoint": hermes_at, "model": "h"});
+        app.part::<AgentRegistry>()
+            .insert("hermes", hermes_cfg.clone());
+        let cfg = json!({"endpoint": other_at, "model": "m", "failover_agents": ["hermes"]});
+        ctx::scope(async {
+            without.map(|without| ctx::set(Without(without.into())));
+            // As the stand-in of an agent that failed, then asked for itself.
+            let _ = call_agent_complete(&app, "secondary", &cfg, &request(), &[], true).await;
+            let q: Arc<dyn StreamSink> = Arc::new(Seen(Mutex::default()));
+            call_agent_stream_inner(&app, "hermes", &hermes_cfg, &request(), &[], q, true).await;
+        })
+        .await;
+        assert_eq!(hermes.lines().len(), hermes_asked, "{without:?}");
+        let asked = lock(&other.asked);
+        assert_eq!(asked.len(), 1, "{without:?}");
+        let told = asked[0].1.get("mios-without").map(String::as_str);
+        assert_eq!(told, others, "{without:?}");
+    }
+}
+
+#[tokio::test]
 async fn equal_calls_share_one_request_that_ends_with_its_last_caller() {
     let hold = Arc::new(tokio::sync::Semaphore::new(0));
     let mut script = Script::new(&[(200, DONE), (200, DONE)]);
