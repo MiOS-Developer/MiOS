@@ -66,6 +66,10 @@ QtObject {
     readonly property real dark: (query["mode"] || "dark").toLowerCase() === "light" ? 0 : 1
     readonly property real refFps: num("ref", num("fps", 30, 1, 240), 1, 240)
     property real fps: num("fps", 30, 1, 240)
+    // A desktop without a screen is watched over a network: each step changes the whole picture, so every step is a whole
+    // frame for the viewer. There the field takes at most `rfps` steps a second (it evolves the same per second).
+    readonly property bool remoteOnly: Qt.application.screens.length > 0 && Array.from(Qt.application.screens).every(s => String(s.name).startsWith("HEADLESS-"))
+    readonly property real rate: remoteOnly && fixedSteps === 0 ? Math.min(fps, num("rfps", 2, 1, 240)) : fps
     readonly property string ctl: query["ctl"] || ""
     readonly property real speed: num("speed", 0.40, 0, 10)
     readonly property real introMs: num("intro", 3500, 0, 60000)
@@ -86,7 +90,7 @@ QtObject {
     function simTime() { return t0 + (Date.now() - startedMs) / 1000 * speed }
 
     property Timer clock: Timer {
-        interval: Math.max(1, Math.round(1000 / host.fps))
+        interval: Math.max(1, Math.round(1000 / host.rate))
         repeat: true
         running: host.fixedSteps === 0 && !host.paced
         triggeredOnStart: true
@@ -96,7 +100,7 @@ QtObject {
     // ---- compositor pacing: one step per presented frame while the compositor releases frames at W ----
     property bool pacedByCompositor: false        // the state file's wallpaper_paced
     property bool pacedRefused: false             // the self-check saw no pacing: own timer until the flag toggles
-    readonly property bool paced: pacedByCompositor && !pacedRefused && fixedSteps === 0
+    readonly property bool paced: pacedByCompositor && !pacedRefused && fixedSteps === 0 && !remoteOnly
     onPacedByCompositorChanged: pacedRefused = false
     function pacedFrom(text) {
         try {
@@ -188,7 +192,7 @@ QtObject {
                 colors: host.colors
                 bg: host.bg
                 dark: host.dark
-                fps: host.fps
+                fps: host.rate
                 refFps: host.refFps
                 emitters: host.emitters
                 dprCap: host.dprCap
