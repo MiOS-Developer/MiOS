@@ -200,11 +200,8 @@ function Ensure-MiosBootstrapRepo {
         [string]$ZipUrl = 'https://codeload.github.com/mios-dev/mios-bootstrap/zip/refs/heads/main',
         [string]$SentinelFile = 'field\autounattend\Build-MiOSXboxISO.ps1'
     )
-    if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
-        $cfgRepo = Get-MiosTomlValue -Key 'bootstrap.mios_repo' -Default $RepoUrl
-        if ($cfgRepo) { $RepoUrl = $cfgRepo }
-        $cfgDir = Get-MiosTomlValue -Key 'bootstrap.bootstrap_repo' -Default $TargetDir
-        if ($cfgDir) { $TargetDir = $cfgDir }
+    if (-not $PSBoundParameters.ContainsKey('RepoUrl')) {
+        $RepoUrl = Get-MiosSsotValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $RepoUrl
     }
 
     $sentinelPath = Join-Path $TargetDir $SentinelFile

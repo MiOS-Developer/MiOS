@@ -4657,7 +4657,7 @@ function Set-MiosWslConfig {
     $lines    = (Get-Content $wslCfg)
     $inWsl2   = $false
     $patched  = [System.Collections.Generic.List[string]]::new()
-    $inserted = [System.Collections.Generic.HashSet[string]]::new()
+    $inserted = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $effectiveRam = "${RamGB}GB"
     $effectiveCpus = "$Cpus"
     $effectiveNetMode = $targetNetMode
