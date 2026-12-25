@@ -1,5 +1,5 @@
 // AI-hint: Collects the agents, system, build and flash rows the workspace monitor draws, in the same process.
-// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/sys/mod.rs
+// AI-related: usr/libexec/mios/mios-mon.py, usr/lib/mios/mios_agent_tui.py, usr/lib/mios/mios_build_activity.py, tools/native/mios-mon/src/workspace.rs, tools/native/mios-mon/src/logs.rs, tools/native/mios-mon/src/sys/mod.rs
 use crate::{
     at, logs,
     sys::{self, stop_signal, Halt, Stop},
@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{sync_channel, Receiver, SyncSender},
         Arc, Mutex, PoisonError,
     },
@@ -29,6 +30,8 @@ pub struct Feed {
     pub frames: Receiver<Value>,
     /// How the pages' logs are collected.
     pub logs: logs::Settings,
+    /// Set it to collect everything now instead of at the next turn.
+    pub hurry: Arc<AtomicBool>,
     // Apart from the fields a caller moves out, so its Drop still runs then.
     _guard: Guard,
 }
@@ -64,7 +67,11 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
         .and_then(|args| args.iter().map(|a| a.as_str().map(str::to_owned)).collect());
     let observer = command.zip(relay["config"]["max_state_bytes"].as_u64());
     let (stop, halt) = stop_signal()?;
-    let shared = Arc::new(Mutex::new(Observed::default()));
+    let shared = Arc::new(Mutex::new(Observed {
+        state: observer.is_some().then_some("pending"),
+        ..Default::default()
+    }));
+    let hurry = Arc::new(AtomicBool::new(false));
     let collector = Collector::new(halt.try_clone()?, shared.clone(), request, system);
     collector.git_ttl()?;
     let logs = logs::Settings::of(&collector.config);
@@ -91,14 +98,16 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
                 .spawn(move || observe_stream(&halt, &command, max as usize, &shared))?,
         );
     }
+    let asked = hurry.clone();
     guard.threads.push(
         Builder::new()
             .name("collector".into())
-            .spawn(move || collector.run(&tx, &colors, clients))?,
+            .spawn(move || collector.run(&tx, &asked, &colors, clients))?,
     );
     Ok(Feed {
         frames,
         logs,
+        hurry,
         _guard: guard,
     })
 }
@@ -110,11 +119,11 @@ fn refresh(relay: &Value) -> Duration {
 }
 
 const FIELDS: [&str; 5] = ["agents", "messages", "panes", "sessions", "subagents"];
-/// The last valid frame of the observation process, and whether that process still runs.
+/// The last valid frame of the observation process and its state: None without one, else pending, ready or unavailable.
 #[derive(Default)]
 pub struct Observed {
     latest: Option<Value>,
-    live: bool,
+    state: Option<&'static str>,
 }
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
@@ -129,42 +138,57 @@ fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Ob
         };
         *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
             latest: Some(data),
-            live: true,
+            state: Some("ready"),
         };
         true
     });
-    shared.lock().unwrap_or_else(PoisonError::into_inner).live = false;
+    let mut observed = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    observed.state = Some("unavailable");
 }
 /// Add the observed remote rows to the local relay snapshot; rows of an ended stream are stale.
 fn merge_observed(local: &mut Value, observed: &Observed) {
-    let Some(latest) = &observed.latest else {
+    let Some(state) = observed.state else {
         return;
     };
+    let ended = state == "unavailable";
     let own: HashSet<String> = rows(&local["sources"])
         .map(|r| text(&r["source"]))
         .collect();
-    let remote: Vec<String> = rows(&latest["sources"])
-        .map(|r| text(&r["source"]))
-        .filter(|s| !own.contains(s))
-        .collect();
-    for key in FIELDS {
-        let mut merged: Vec<Value> = rows(&local[key]).cloned().collect();
-        for row in rows(&latest[key]) {
-            let source = row["source"].as_str().unwrap_or("");
-            if remote.iter().any(|r| {
-                source
-                    .strip_prefix(r.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            }) {
-                let mut row = row.clone();
-                if !observed.live {
-                    row["stale"] = true.into();
-                }
-                merged.push(row);
+    let mut sources: Vec<Value> = match &observed.latest {
+        None => vec![json!({"source": "global observer", "kind": "mcp", "state": state})],
+        Some(latest) => rows(&latest["sources"])
+            .filter(|r| !own.contains(&text(&r["source"])))
+            .cloned()
+            .collect(),
+    };
+    let remote = |row: &&Value| {
+        let source = row["source"].as_str().unwrap_or("");
+        sources.iter().any(|r| {
+            let rest = source.strip_prefix(&text(&r["source"]));
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    };
+    for key in FIELDS.iter().chain(&["errors"]) {
+        let mut merged: Vec<Value> = rows(&local[*key]).cloned().collect();
+        let theirs = observed.latest.iter().flat_map(|l| rows(&l[*key]));
+        for mut row in theirs.filter(remote).cloned() {
+            if ended {
+                row["stale"] = true.into();
             }
+            merged.push(row);
         }
-        local[key] = merged.into();
+        if ended && *key == "errors" {
+            merged.push(json!({"source": "global observer"}));
+        }
+        local[*key] = merged.into();
     }
+    if ended {
+        sources
+            .iter_mut()
+            .for_each(|r| r["state"] = "unavailable".into());
+    }
+    let all: Vec<Value> = rows(&local["sources"]).cloned().chain(sources).collect();
+    local["sources"] = all.into();
 }
 /// Rebuild the workspace rows from the peers' current receipts, so a dropped peer cannot stay green.
 fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
@@ -229,12 +253,19 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
         .collect();
     let mut partial = latest.is_empty();
     let mut members: HashSet<String> = HashSet::new();
+    let [mut sources, mut errors] = ["sources", "errors"]
+        .map(|key| -> Vec<Value> { rows(&frame[key]).filter(independent).cloned().collect() });
     for (_, row) in &latest {
         let (head, peer) = (text(&row["head"]), text(&row["peer"]));
         let age = now - row["sampled"].as_f64().unwrap_or(0.0);
-        if !(0.0..=20.0).contains(&age) || !live.contains(&head) || row["members"][&peer] != "head"
-        {
+        let source = format!("workspace/{peer}");
+        let ready =
+            (0.0..=20.0).contains(&age) && live.contains(&head) && row["members"][&peer] == "head";
+        let state = if ready { "ready" } else { "unavailable" };
+        sources.push(json!({"source": source, "kind": "mcp", "state": state}));
+        if !ready {
             partial = true;
+            errors.push(json!({"source": source}));
             continue;
         }
         for local in [true, false] {
@@ -278,7 +309,8 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
                 let role = if who == head { "head" } else { "worker" };
                 if !local {
                     let label = if role == "worker" { task } else { who };
-                    let agent = json!({"agent_id": who, "online": true, "label": label});
+                    let agent = json!({"agent_id": who, "online": true, "label": label, "source": source,
+                        "kind": "agent", "pending": 0});
                     match index.get(who) {
                         Some(i) => agents[*i] = agent,
                         None => {
@@ -293,17 +325,82 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
                 agent["task_id"] = task.into();
                 agent["turn"] = turn.unwrap_or("unknown").into();
                 agent["workspace_local"] = local.into();
+                agent["parent_agent_id"] = if role == "worker" { head.as_str() } else { "" }.into();
                 members.insert(who.clone());
             }
         }
     }
+    let member = |row: &&Value| members.contains(&text(&row["agent_id"]));
+    let workers = agents
+        .iter()
+        .filter(member)
+        .filter(|a| a["workspace_role"] == "worker");
     let subagents: Vec<Value> = rows(&frame["subagents"])
-        .filter(independent)
+        .filter(|row| independent(row) && !member(row))
+        .chain(workers)
         .cloned()
         .collect();
+    frame["sources"] = sources.into();
+    frame["errors"] = errors.into();
     frame["agents"] = agents.into();
     frame["subagents"] = subagents.into();
     frame["workspace_partial"] = partial.into();
+}
+/// What the agent inventory and the top bar show of a snapshot: public fields as clean text, and errors only by number.
+fn inventory(snapshot: &Value, workers: &Map<String, Value>) -> Value {
+    const SHOWN: [&str; 31] = [
+        "agent_id",
+        "agent_kind",
+        "command",
+        "created",
+        "dead",
+        "evidence",
+        "from",
+        "kind",
+        "label",
+        "message_id",
+        "online",
+        "pane",
+        "parent_agent_id",
+        "parent_pane",
+        "parent_pid",
+        "pending",
+        "pid",
+        "review",
+        "role",
+        "session_id",
+        "session_name",
+        "socket",
+        "source",
+        "stale",
+        "state",
+        "status",
+        "to",
+        "turn",
+        "turn_verified",
+        "verified",
+        "workspace_role",
+    ];
+    let public = |row: &Value| -> Value {
+        let shown = SHOWN.iter().filter_map(|key| {
+            let value = match row.get(key)? {
+                Value::String(s) => clean(s, 1000).into(),
+                Value::Array(_) | Value::Object(_) => return None,
+                plain => plain.clone(),
+            };
+            Some(((*key).to_owned(), value))
+        });
+        Value::Object(shown.collect())
+    };
+    let mut shown = json!({"stale": truthy(&snapshot["stale"]), "errors": rows(&snapshot["errors"]).count(),
+        "at": snapshot.get("at").or(snapshot.get("sampled_at")), "labels": {}});
+    for key in FIELDS.iter().chain(&["sources"]) {
+        shown[*key] = rows(&snapshot[*key]).map(public).collect();
+    }
+    for (id, label) in workers {
+        shown["labels"][id] = json!({"name": label["name"], "state": label["state"], "peer_mail": label["peer_mail"]});
+    }
+    shown
 }
 /// Only display-safe public metadata and selected local receipt fields reach the view.
 fn workspace_frame(
@@ -646,7 +743,7 @@ impl Collector {
         collector.reload();
         collector
     }
-    fn run(mut self, tx: &SyncSender<Value>, colors: &Value, clients: Value) {
+    fn run(mut self, tx: &SyncSender<Value>, hurry: &AtomicBool, colors: &Value, clients: Value) {
         let mut latest = json!({"rows": [], "stale": true});
         let mut sampled = json!({});
         let start = Instant::now();
@@ -664,6 +761,8 @@ impl Collector {
                 sampled = self.sample();
                 sample_at = Instant::now() + Duration::from_secs(10);
             }
+            // A wish made while collecting is met by what was just collected.
+            hurry.store(false, Ordering::Relaxed);
             let now = sys::cpu_times();
             let spent = now
                 .zip(cpu)
@@ -680,8 +779,21 @@ impl Collector {
             frame["cpu"] = spent.into();
             frame["ram"] = sys::memory().map(percent).into();
             frame["history"] = json!(history);
-            if tx.send(frame).is_err() || self.halt.wait(Duration::from_secs(1)) {
+            frame["at"] = epoch().into();
+            frame["psi"] = sys::cpu_pressure().into();
+            frame["net"] = sys::network_up().into();
+            if tx.send(frame).is_err() {
                 return;
+            }
+            for _ in 0..5 {
+                if self.halt.wait(Duration::from_millis(200)) {
+                    return;
+                }
+                if hurry.load(Ordering::Relaxed) {
+                    let now = Instant::now();
+                    (observe_at, sample_at) = (now, now);
+                    break;
+                }
             }
         }
     }
@@ -717,7 +829,18 @@ impl Collector {
         ] {
             git = git.replace(tag, "");
         }
-        json!({"services": self.services(), "build": build, "flash": flash, "listeners": self.listeners(),
+        let units = self.units();
+        let services: Map<_, _> = units
+            .iter()
+            .map(
+                |(label, state)| match (*state == "disabled by preset", self.system) {
+                    (true, true) => (format!("{label} (preset)"), "disabled".into()),
+                    (true, false) => (label.clone(), "disabled".into()),
+                    _ => (label.clone(), state.clone()),
+                },
+            )
+            .collect();
+        json!({"units": units, "services": services, "build": build, "flash": flash, "listeners": self.listeners(),
             "identity": clean(&identity, 100), "git": clean(&git, 180),
             "disk": sys::disk("/").map(percent)})
     }
@@ -734,7 +857,8 @@ impl Collector {
     }
     /// Re-read the layered SSOT only after one of its files changed.
     pub fn reload(&mut self) {
-        let paths = layers::resolve_layer_paths(None);
+        let root = sys::root();
+        let paths = layers::resolve_layer_paths(root.as_deref());
         let stamp = |p: &PathBuf| {
             Some(fs::metadata(p).ok()?).and_then(|m| Some((m.modified().ok()?, m.len())))
         };
@@ -742,7 +866,7 @@ impl Collector {
         if stamps == self.stamps {
             return;
         }
-        if let Ok(merged) = resolve_merged_tolerant(None) {
+        if let Ok(merged) = resolve_merged_tolerant(root.as_deref()) {
             self.config = merged;
             self.stamps = stamps;
         }
@@ -770,13 +894,13 @@ impl Collector {
             &mut snapshot,
             &self.observed.lock().unwrap_or_else(PoisonError::into_inner),
         );
-        merge_workspace(&mut snapshot, Path::new(&self.state), &self.node, epoch());
-        Some(workspace_frame(
-            &snapshot,
-            &workers,
-            &self.titles,
-            &self.node,
-        ))
+        let mut merged = snapshot.clone();
+        merge_workspace(&mut merged, Path::new(&self.state), &self.node, epoch());
+        let mut frame = workspace_frame(&merged, &workers, &self.titles, &self.node);
+        // Without a workspace peer the inventory keeps every row, also those of one agent in several relays.
+        let peers = rows(&merged["sources"]).any(|r| text(&r["source"]).starts_with("workspace/"));
+        frame["inventory"] = inventory(if peers { &merged } else { &snapshot }, &workers);
+        Some(frame)
     }
     fn read_titles(&mut self, path: &Path) -> io::Result<()> {
         let meta = fs::metadata(path)?;
@@ -823,8 +947,9 @@ impl Collector {
         }
         labels
     }
-    fn services(&self) -> Value {
-        let mut result = json!({});
+    /// The state of every service of this system, in the service manager's words or by its preset.
+    fn units(&self) -> Map<String, Value> {
+        let mut result = Map::new();
         for (scope, units) in [
             (
                 None,
@@ -852,13 +977,7 @@ impl Collector {
             let states = service_states(&self.call(&args, 1).unwrap_or_default().1);
             for (label, unit) in units {
                 let state = states.get(*unit).map_or("unknown", String::as_str);
-                if state != "disabled by preset" {
-                    result[*label] = state.into();
-                } else if self.system {
-                    result[format!("{label} (preset)")] = "disabled".into();
-                } else {
-                    result[*label] = "disabled".into();
-                }
+                result.insert((*label).to_owned(), state.into());
             }
         }
         result
@@ -1097,7 +1216,7 @@ impl Collector {
             })
         });
         let mut rows: Vec<_> = ports.collect();
-        let wsl = sys::kernel_release().to_lowercase().contains("microsoft");
+        let wsl = sys::wsl(&self.halt);
         if self
             .engine
             .1
@@ -1725,6 +1844,41 @@ mod tests {
             frame["history"].as_array_mut().unwrap().drain(..).count(),
             4
         );
+        let mut take = |key: &str| frame.as_object_mut().unwrap().remove(key).unwrap();
+        assert!((0.0..20.0).contains(&(epoch() - take("at").as_f64().unwrap())));
+        for (key, known) in [
+            ("psi", sys::cpu_pressure().is_some()),
+            ("net", sys::network_up().is_some()),
+        ] {
+            assert_ne!(take(key).is_null(), known, "{key}");
+        }
+        assert_eq!(take("units")["miosd"], "disabled by preset");
+        let mut shown = take("inventory");
+        let (turn, mail) = ("waiting", "Peer mail: turn submitted");
+        assert_eq!(
+            shown["labels"],
+            json!({"w-one": {"name": "cap one", "state": "running", "peer_mail": mail}})
+        );
+        assert_eq!(
+            shown["agents"][1],
+            json!({"agent_id": "w-one", "online": true, "turn": turn,
+            "workspace_role": "worker", "parent_agent_id": "head-one-11111111"})
+        );
+        assert_eq!(
+            rows(&shown["subagents"])
+                .map(|r| r["agent_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["w-one", "r-one", "r-two"]
+        );
+        assert_eq!(
+            shown["sources"].take(),
+            json!([{"source": "local"}, {"source": "system"},
+            {"source": "workspace/head-two-22222222", "kind": "mcp", "state": "ready"}])
+        );
+        assert_eq!(
+            (&shown["errors"], &shown["stale"]),
+            (&json!(0), &json!(false))
+        );
         let unit = "mios-ps5-abcdef1234-1797456833.service";
         let host = sys::hostname();
         assert_eq!(
@@ -1767,6 +1921,28 @@ mod tests {
 
     #[test]
     fn requests_receipts_and_lines_are_read_strictly() {
+        for (pattern, windows, root, rest) in [
+            (
+                r"C:\MiOS\logs/build*.log",
+                true,
+                "C:/",
+                "MiOS/logs/build*.log",
+            ),
+            (
+                r"C:\MiOS\logs/build*.log",
+                false,
+                "",
+                r"C:\MiOS\logs/build*.log",
+            ),
+            ("C:/x", false, "", "C:/x"),
+            ("/var/log", true, "/", "var/log"),
+            ("var/log", false, "", "var/log"),
+            ("é:/x", true, "", "é:/x"),
+        ] {
+            let got = rooted(pattern, windows);
+            assert_eq!(got, (root.into(), rest.into()), "{pattern}");
+        }
+
         // Without a relay the view opens, with stale agents, this machine's rows and readable colours.
         for request in [
             json!({}),
@@ -1863,6 +2039,19 @@ mod tests {
             let frame = merged(dir.path(), "head-one-11111111", now);
             assert_eq!(rows(&frame["agents"]).count(), agents, "{case}");
             assert_eq!(frame["workspace_partial"] == true, partial, "{case}");
+            // Only a peer's own receipt is a source; an old one is named as missing coverage.
+            let state = frame["sources"][0]["state"].as_str();
+            let expected = if partial { "unavailable" } else { "ready" };
+            assert_eq!(
+                state,
+                (case == "fresh" || case == "old").then_some(expected),
+                "{case}"
+            );
+            assert_eq!(
+                rows(&frame["errors"]).count(),
+                usize::from(case == "old"),
+                "{case}"
+            );
         }
         fs::rename(&path, dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink("moved", &path).unwrap();
@@ -1925,6 +2114,81 @@ mod tests {
             json!([{"agent_id": "local", "source": "local"},
             {"agent_id": "system", "source": "system/root", "online": true, "stale": true}])
         );
+
+        // What the global observer has not told, or no longer tells, is named as missing coverage.
+        let (named, lost) = (json!({"source": "global observer"}), "unavailable");
+        for (state, latest, sources, errors) in [
+            (None, None, json!([{"source": "local"}]), json!([])),
+            (
+                Some("pending"),
+                None,
+                json!([{"source": "local"}, {"source": "global observer", "kind": "mcp", "state": "pending"}]),
+                json!([]),
+            ),
+            (
+                Some(lost),
+                None,
+                json!([{"source": "local"}, {"source": "global observer", "kind": "mcp", "state": lost}]),
+                json!([named]),
+            ),
+            (
+                Some("ready"),
+                Some(()),
+                json!([{"source": "local"}, {"source": "system", "state": "ready"}]),
+                json!([{"source": "system/a", "error": "x"}]),
+            ),
+            (
+                Some(lost),
+                Some(()),
+                json!([{"source": "local"}, {"source": "system", "state": lost}]),
+                json!([{"source": "system/a", "error": "x", "stale": true}, named]),
+            ),
+        ] {
+            let mut latest = latest.map(|()| frame.clone());
+            if let Some(latest) = &mut latest {
+                latest["sources"][1]["state"] = "ready".into();
+                latest["errors"] = json!([{"source": "system/a", "error": "x"}, {"source": "local", "error": "x"}]);
+            }
+            let mut local = json!({"sources": [{"source": "local"}], "errors": []});
+            merge_observed(&mut local, &Observed { latest, state });
+            assert_eq!(
+                (&local["sources"], &local["errors"]),
+                (&sources, &errors),
+                "{state:?}"
+            );
+        }
+        // Only public fields leave, as clean text; errors by number.
+        let row =
+            json!({"agent_id": "a\u{1b}", "token": "never", "pending": 2, "label": {"never": 1}});
+        let mut shown = inventory(
+            &json!({"agents": [row], "errors": [{"error": "never"}], "at": 7}),
+            &Map::new(),
+        );
+        assert_eq!(
+            shown["agents"].take(),
+            json!([{"agent_id": "a", "pending": 2}])
+        );
+        assert_eq!((&shown["errors"], &shown["at"]), (&json!(1), &json!(7)));
+
+        // Asked to hurry, the collector does not wait for its next turn.
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, calls) = (dir.path().join("relay"), dir.path().join("calls"));
+        put(
+            relay.clone(),
+            &format!("#!/bin/sh\necho >> {}\n", calls.display()),
+            0o755,
+        );
+        let relay = json!({"observation_request": {"observation": {"refresh_s": 600}, "config": {"binary": relay}}});
+        let feed = start(&relay, false).unwrap();
+        let calls = |after: usize| {
+            for _ in 0..after {
+                feed.frames.recv_timeout(Duration::from_secs(60)).unwrap();
+            }
+            fs::read_to_string(&calls).unwrap().len()
+        };
+        assert_eq!(calls(3), 1);
+        feed.hurry.store(true, Ordering::Relaxed);
+        assert_eq!(calls(3), 2);
 
         // Dashboards share one probe per interval.
         let dir = tempfile::tempdir().unwrap();

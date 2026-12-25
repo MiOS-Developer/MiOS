@@ -187,22 +187,50 @@ pub fn signal(status: ExitStatus) -> Option<i32> {
 
 /// Busy and total processor ticks since boot.
 pub fn cpu_times() -> Option<(f64, f64)> {
-    let stat = fs::read_to_string("/proc/stat").ok()?;
+    ticks(fs::read_to_string("/proc/stat").ok()?.lines().next()?)
+}
+/// The same for each processor; empty when unknown.
+pub fn cores() -> Vec<(f64, f64)> {
+    let stat = fs::read_to_string("/proc/stat").unwrap_or_default();
+    let cores = stat.lines().skip(1).take_while(|l| l.starts_with("cpu"));
+    cores.filter_map(ticks).collect()
+}
+fn ticks(line: &str) -> Option<(f64, f64)> {
     // user nice system idle iowait irq softirq steal; the guest columns after them are already counted in user and nice.
-    let ticks = stat.lines().next()?.split_whitespace().skip(1).take(8);
-    let ticks: Vec<f64> = ticks.filter_map(|n| n.parse().ok()).collect();
+    let ticks = line.split_whitespace().skip(1).take(8);
+    let ticks = ticks.map(str::parse).collect::<Result<Vec<f64>, _>>();
+    let ticks = ticks.ok().filter(|t| t.len() > 3)?;
     let total: f64 = ticks.iter().sum();
     Some((total - ticks.iter().skip(3).take(2).sum::<f64>(), total))
 }
 /// Used and total bytes of memory.
 pub fn memory() -> Option<(f64, f64)> {
+    used("MemTotal:", "MemAvailable:")
+}
+/// Used and total bytes of swap space.
+pub fn swap() -> Option<(f64, f64)> {
+    used("SwapTotal:", "SwapFree:")
+}
+fn used(total: &str, free: &str) -> Option<(f64, f64)> {
     let info = fs::read_to_string("/proc/meminfo").ok()?;
     let field = |name| {
         let line = info.lines().find_map(|l| l.strip_prefix(name))?;
         Some(line.split_whitespace().next()?.parse::<f64>().ok()? * 1024.0)
     };
-    let total = field("MemTotal:")?;
-    Some((total - field("MemAvailable:")?, total))
+    let total = field(total)?;
+    Some((total - field(free)?, total))
+}
+/// Bytes sent and received by all interfaces since boot.
+pub fn network() -> Option<(f64, f64)> {
+    let table = fs::read_to_string("/proc/net/dev").ok()?;
+    let rows = table.lines().skip(2).filter_map(|line| {
+        let count: Vec<_> = line.rsplit_once(':')?.1.split_whitespace().collect();
+        Some((
+            count.get(8)?.parse::<f64>().ok()?,
+            count.first()?.parse::<f64>().ok()?,
+        ))
+    });
+    Some(rows.fold((0.0, 0.0), |sum, row| (sum.0 + row.0, sum.1 + row.1)))
 }
 /// Used bytes and those a user can use at all, of the file system that holds PATH.
 pub fn disk(path: &str) -> Option<(f64, f64)> {
@@ -215,6 +243,24 @@ pub fn uptime() -> Option<Duration> {
     let up = fs::read_to_string("/proc/uptime").ok()?;
     Duration::try_from_secs_f64(up.split_whitespace().next()?.parse().ok()?).ok()
 }
+/// Mean number of runnable tasks over the last 1, 5 and 15 minutes.
+pub fn load_average() -> Option<[f64; 3]> {
+    let load = fs::read_to_string("/proc/loadavg").ok()?;
+    let mut load = load.split_whitespace().map(|n| n.parse().ok());
+    Some([load.next()??, load.next()??, load.next()??])
+}
+/// Name and version of the operating system.
+pub fn os_name() -> Option<String> {
+    let release = fs::read_to_string("/etc/os-release").ok()?;
+    let mut lines = release.lines();
+    let name = lines.find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
+    Some(name.trim().trim_matches('"').to_owned())
+}
+pub fn cpu_model() -> Option<String> {
+    let info = fs::read_to_string("/proc/cpuinfo").ok()?;
+    let line = info.lines().find(|l| l.starts_with("model name"))?;
+    Some(line.split_once(':')?.1.trim().to_owned())
+}
 pub fn hostname() -> String {
     kernel("hostname")
 }
@@ -224,6 +270,14 @@ pub fn kernel_release() -> String {
 fn kernel(name: &str) -> String {
     let text = fs::read_to_string(Path::new("/proc/sys/kernel").join(name));
     text.unwrap_or_default().trim().to_owned()
+}
+/// Whether a WSL distro runs.
+pub fn wsl(_: &Halt) -> bool {
+    kernel_release().to_lowercase().contains("microsoft")
+}
+/// Where the settings and assets live when that is not the root directory.
+pub fn root() -> Option<std::path::PathBuf> {
+    None
 }
 /// Local TCP ports that listen; None when that cannot be told.
 pub fn tcp_listeners() -> Option<HashSet<u16>> {
@@ -246,10 +300,42 @@ fn ports(paths: [&str; 2], state: &str) -> Option<HashSet<u16>> {
         .map(|t| t.lines().skip(1).filter_map(port).collect::<HashSet<_>>())
         .reduce(|all, more| &all | &more)
 }
+/// Percent of the last 10 seconds in which some task waited for a processor.
+pub fn cpu_pressure() -> Option<f64> {
+    let psi = fs::read_to_string("/proc/pressure/cpu").ok()?;
+    let some = psi.lines().find_map(|l| l.strip_prefix("some avg10="))?;
+    some.split(' ').next()?.parse().ok()
+}
+/// Whether an interface other than the loopback one is up; None when that cannot be told.
+pub fn network_up() -> Option<bool> {
+    let found = fs::read_dir("/sys/class/net").ok()?.flatten();
+    let mut links = found.filter(|e| e.file_name() != "lo").peekable();
+    if links.peek().is_none() {
+        return Some(false);
+    }
+    let states = links.filter_map(|e| fs::read_to_string(e.path().join("operstate")).ok());
+    states.map(|s| s.trim() == "up").reduce(|any, up| any || up)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_facts_are_plausible() {
+        let (busy, total) = cpu_times().unwrap();
+        assert!(busy > 0.0 && busy < total);
+        assert!(!cores().is_empty() && cpu_model().is_none_or(|p| !p.is_empty()));
+        let pairs = [memory(), swap(), disk("/")];
+        for (used, total) in pairs.map(Option::unwrap) {
+            assert!((0.0..=total).contains(&used));
+        }
+        assert!(load_average().unwrap()[0] >= 0.0 && network().is_some());
+        for bad in ["", "cpu", "cpu 1 2 3", "cpu 1 x 3 4"] {
+            assert_eq!(ticks(bad), None, "{bad}");
+        }
+        assert_eq!(ticks("cpu0 1 2 3 4 5 6 7 8 9 9"), Some((27.0, 36.0)));
+    }
 
     #[test]
     fn socket_tables_give_ports_or_nothing() {

@@ -262,18 +262,7 @@ fn windows(halt: &Halt, settings: &Settings, out: &Out) {
         let mut shown = None;
         loop {
             // A stopped distribution is never started.
-            let running = halt
-                .output(
-                    Command::new("wsl.exe").env("WSL_UTF8", "1").args([
-                        "--list",
-                        "--running",
-                        "--quiet",
-                    ]),
-                    "",
-                    Duration::from_secs(10),
-                )
-                .filter(|r| r.0 == 0)
-                .map_or(Vec::new(), |r| distros(&r.1));
+            let running = sys::running_distros(halt);
             let named = |d: &String| {
                 let same = |r: &&String| r.to_lowercase() == d.to_lowercase();
                 running.iter().find(same).cloned()
@@ -315,17 +304,6 @@ fn windows(halt: &Halt, settings: &Settings, out: &Out) {
             }
         }
     });
-}
-/// The names `wsl.exe --list --quiet` prints; an old one prints UTF-16, whose zero bytes are left out.
-pub fn distros(text: &str) -> Vec<String> {
-    let text = text.replace('\0', "");
-    let names = text
-        .lines()
-        .map(|l| l.trim().trim_matches(['\u{feff}', '\u{fffd}']));
-    names
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 /// Follows the System and Application logs of Windows.
 fn events(halt: &Halt, settings: &Settings, out: &Out) -> Option<()> {
@@ -874,16 +852,6 @@ mod tests {
             (2, " Windows #? ".len() + 240)
         );
 
-        for (text, names) in [
-            (
-                "MiOS\r\n\r\npodman-MiOS-DEV\r\n",
-                &["MiOS", "podman-MiOS-DEV"][..],
-            ),
-            ("\u{fffd}\u{fffd}M\0i\0O\0S\0\r\0\n\0", &["MiOS"]),
-            ("", &[]),
-        ] {
-            assert_eq!(distros(text), names);
-        }
         for (json, text) in [
             (
                 r#"{"Number": 1, "FriendlyName": "Stick", "Size": 32010928128}"#,

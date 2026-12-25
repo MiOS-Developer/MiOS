@@ -260,10 +260,51 @@ function Ensure-MiosRepo {
     return (Ensure-MiosBootstrapRepo -TargetDir $TargetDir)
 }
 
-function Resolve-MiosMonitorScript {
-    @((Join-Path (Split-Path $script:Root -Parent) 'MiOS\usr\libexec\mios\mios-mon.py'),
-      'C:\MiOS\usr\libexec\mios\mios-mon.py', 'M:\usr\libexec\mios\mios-mon.py') |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+function Get-MiosNativeBinCandidates {
+    @($env:MIOS_NATIVE_BIN, "$env:SystemDrive\MiOS\bin", "$env:LOCALAPPDATA\MiOS\bin") | Where-Object { $_ }
+}
+
+function Find-MiosNativeFile {
+    param([Parameter(Mandatory=$true)][string]$Name)
+    Get-MiosNativeBinCandidates | ForEach-Object { Join-Path $_ $Name } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+
+function Resolve-MiosMonitorProgram { Find-MiosNativeFile 'mios-mon.exe' }
+
+function Get-MiosMonitorMissingText {
+    $program = Join-Path (Get-MiosNativeBinCandidates | Select-Object -First 1) 'mios-mon.exe'
+    $log = @($env:MIOS_BUILD_LOG, $env:MIOS_UNIFIED_LOG) | Where-Object { $_ } | Select-Object -First 1
+    $where = if ($log) { " The build log is $log." } else { '' }
+    "MiOS monitor is not installed yet ($program).$where"
+}
+
+# Distro and user of this installation, only while that distro runs: a monitor never starts one.
+function Get-MiosRunningGuest {
+    $binding = Find-MiosNativeFile 'native-binding.json'
+    if ($binding) {
+        $guest = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
+        $names = @($guest.distro); $user = $guest.linuxUser
+    } else {
+        $machine = Get-MiosSsotValue -Section 'bootstrap.dev_vm' -Key 'machine_name'
+        $names = @("podman-$machine", (Get-MiosSsotValue -Section 'bootstrap.dev_vm' -Key 'wsl_distro'))
+        $user = Get-MiosSsotValue -Section 'identity' -Key 'username'
+    }
+    if (-not $user -or -not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return }
+    $running = @(& wsl.exe --list --running --quiet) -replace "`0", '' | ForEach-Object { $_.Trim() }
+    $names | Where-Object { $_ -and $running -contains $_ } | Select-Object -First 1 |
+        ForEach-Object { [pscustomobject]@{ Distro = $_; User = $user } }
+}
+
+# The monitor on this console: its own program, else the guest's, else one line and exit code 1.
+function Invoke-MiosMonitor {
+    param([string[]]$Arguments = @())
+    $mon = Resolve-MiosMonitorProgram
+    if ($mon) { & $mon @Arguments; return }
+    $guest = Get-MiosRunningGuest
+    if ($guest) { & wsl.exe -d $guest.Distro -u $guest.User -- /usr/bin/mios mon @Arguments; return }
+    Write-MiosLine 'warn' (Get-MiosMonitorMissingText)
+    $global:LASTEXITCODE = 1
 }
 
 function Center-MiosMonitorWindow {
@@ -330,7 +371,7 @@ function Start-MiosMonitor {
     if ("$($env:MIOS_NO_MONITOR)".ToLower() -in @('1','true','yes','on') -or
         "$($env:MIOS_HEADLESS)".ToLower() -in @('1','true','yes','on')) { return $null }
 
-    $mon = Resolve-MiosMonitorScript
+    $mon = Resolve-MiosMonitorProgram
     if (-not $mon) { return $null }
 
     $cols = [int](Get-MiosSsotValue -Section 'terminal.monitor' -Key 'cols' -Default '80')
@@ -342,18 +383,14 @@ function Start-MiosMonitor {
     $wantedW = ($cols * $cellW) + $chromeW
     $wantedH = ($rows * $cellH) + $chromeH
 
-    $escapedPath = [regex]::Escape($mon)
-    $alreadyRunning = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match $escapedPath -and ($_.CommandLine -match '--pipeline' -or $_.CommandLine -match 'mios-mon') } |
+    $alreadyRunning = Get-CimInstance Win32_Process -Filter "Name = 'mios-mon.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match '--pipeline' } |
         Select-Object -First 1
     if ($alreadyRunning -and (Center-MiosMonitorWindow -WantedWidth $wantedW -WantedHeight $wantedH)) { return $alreadyRunning }
 
-    $python = Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
-    if (-not $python) { return $null }
-
     if ($InProcess) {
         $env:MIOS_MONITOR_RUNNING = '1'
-        & $python $mon --pipeline
+        & $mon --pipeline
         return $null
     }
 
@@ -410,7 +447,7 @@ function Start-MiosMonitor {
             "$pwsh -NoLogo -NoExit"
         }
 
-        $monRunner = "`"$python`" `"$mon`" --pipeline"
+        $monRunner = "`"$mon`" --pipeline"
         if ($mode -in @('fullscreen', 'focusFullscreen')) {
             # 1 + 4 Expanded View: Head (smaller ~38%) on LEFT, Monitor + 3 Workers (2x2 grid ~62%) on RIGHT
             & $tmuxExe new-session -d -s mios-mon -n "MiOS" -x $cols -y $rows $interactiveShell
@@ -438,7 +475,7 @@ function Start-MiosMonitor {
         }
         $wtInner = "`"$tmuxExe`" attach-session -t mios-mon"
     } else {
-        $wtInner = "`"$python`" `"$mon`" --pipeline"
+        $wtInner = "`"$mon`" --pipeline"
     }
     $wtArgs = "$modeText --pos `"$x,$y`" --size `"$cols,$rows`" -w new new-tab --profile `"$profile`" --colorScheme `"$scheme`" --title `"MiOS Build Monitor`" $wtInner"
     try {
