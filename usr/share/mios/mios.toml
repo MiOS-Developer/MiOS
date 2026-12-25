@@ -33859,6 +33859,9 @@ heartbeat_interval_s = 5
 gossip_interval_s = 10
 degraded_threshold_s = 10
 eviction_threshold_s = 15
+state_path = "/var/lib/mios/node/state.json"
+compaction_interval_s = 3600
+tombstone_ttl_s = 86400
 
 [services.node]
 image = "localhost/mios-node:latest"

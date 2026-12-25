@@ -39,8 +39,9 @@ enum Commands {
         #[arg(short, long)]
         port: Option<u16>,
 
-        #[arg(short, long, default_value = "/var/lib/mios/state.json")]
-        db_path: String,
+        /// State store JSON path; defaults to MIOS_NODE_STATE_PATH ([node].state_path).
+        #[arg(short, long)]
+        db_path: Option<String>,
     },
     /// Offload a task to a target MiOS node over the network
     Offload {
@@ -102,15 +103,19 @@ async fn main() -> Result<()> {
                 Some(p) => p,
                 None => mios_node::ssot::require_port("MIOS_PORTS_NODE")?,
             };
+            let mut config = mios_node::node::NodeConfig::from_ssot(port)?;
+            if let Some(path) = db_path {
+                config.state_path = path;
+            }
             println!("====================================================");
             println!("  MiOS ('My OS' / 'MyOS') Distributed Edge Runtime  ");
             println!(
                 "  Node ID: {} | Port: {} | State: {}",
-                node_id, port, db_path
+                node_id, port, config.state_path
             );
             println!("====================================================");
 
-            let node = MiOSNode::new(node_id, port)?;
+            let node = MiOSNode::with_config(node_id, config)?;
             node.run().await?;
         }
         Some(Commands::Offload {
@@ -188,7 +193,7 @@ async fn main() -> Result<()> {
                 "  Discovery Port      : {} (UDP / TCP)",
                 show("MIOS_PORTS_NODE")
             );
-            println!("  Default State File  : /var/lib/mios/state.json");
+            println!("  Default State File  : {}", show("MIOS_NODE_STATE_PATH"));
             println!("  AI Endpoint         : {}", show("MIOS_AI_ENDPOINT"));
             println!(
                 "  Inference Lanes     : mios-llm-light (:{}), mios-llm-heavy (:{})",

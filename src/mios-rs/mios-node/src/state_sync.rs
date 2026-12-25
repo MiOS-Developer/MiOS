@@ -100,11 +100,46 @@ impl StateStore {
 
     pub fn with_persistence(node_id: u32, path: impl Into<String>) -> Result<Self> {
         let path_str = path.into();
-        let mut store = if Path::new(&path_str).exists() {
-            Self::load_from_disk(&path_str, node_id).unwrap_or_else(|_| Self::new(node_id))
+        let snapshot_path = Path::new(&path_str);
+        if let Some(parent) = snapshot_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("Failed to create state directory {:?}", parent))?;
+            }
+        }
+
+        let mut store = if snapshot_path.exists() {
+            let meta = fs::metadata(snapshot_path)
+                .with_context(|| format!("Failed to stat state snapshot {:?}", snapshot_path))?;
+            if meta.len() > 0 {
+                Self::load_from_disk(&path_str, node_id)
+                    .with_context(|| format!("Failed to load state snapshot {:?}", snapshot_path))?
+            } else {
+                Self::new(node_id)
+            }
         } else {
             Self::new(node_id)
         };
+
+        let log_path = format!("{}.log", path_str);
+        if Path::new(&log_path).exists() {
+            let wal_content = fs::read_to_string(&log_path)
+                .with_context(|| format!("Failed to read state WAL {:?}", log_path))?;
+            for (idx, line) in wal_content.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let elem: StateElement = serde_json::from_str(trimmed).with_context(|| {
+                    format!(
+                        "Failed to parse state WAL entry at {}:{}",
+                        log_path,
+                        idx + 1
+                    )
+                })?;
+                store.merge_element_in_memory(elem);
+            }
+        }
 
         store.persistence_path = Some(path_str);
         Ok(store)
@@ -120,6 +155,8 @@ impl StateStore {
 
     /// Compacts tombstones older than `ttl_ns` relative to `current_time_ns`.
     /// Retains active elements and fresh unexpired tombstones.
+    ///
+    /// Note: pruning is TTL-only; it does not yet verify peer vector-clock acknowledgement.
     pub fn compact_tombstones(&mut self, current_time_ns: u64, ttl_ns: u64) -> CompactionStats {
         let start = std::time::Instant::now();
         let initial_elements = self.elements.len();
@@ -242,17 +279,17 @@ impl StateStore {
         None
     }
 
-    pub fn merge_element(&mut self, remote_elem: StateElement) -> bool {
+    fn merge_element_in_memory(&mut self, remote_elem: StateElement) -> bool {
         let key = remote_elem.key.clone();
 
-        let updated = match self.elements.get(&key) {
+        match self.elements.get(&key) {
             Some(local_elem) => {
                 if remote_elem.timestamp_ns > local_elem.timestamp_ns {
-                    self.elements.insert(key, remote_elem.clone());
+                    self.elements.insert(key, remote_elem);
                     true
                 } else if remote_elem.timestamp_ns == local_elem.timestamp_ns {
                     if remote_elem.originating_node_id > local_elem.originating_node_id {
-                        self.elements.insert(key, remote_elem.clone());
+                        self.elements.insert(key, remote_elem);
                         true
                     } else {
                         false
@@ -262,11 +299,14 @@ impl StateStore {
                 }
             }
             None => {
-                self.elements.insert(key, remote_elem.clone());
+                self.elements.insert(key, remote_elem);
                 true
             }
-        };
+        }
+    }
 
+    pub fn merge_element(&mut self, remote_elem: StateElement) -> bool {
+        let updated = self.merge_element_in_memory(remote_elem.clone());
         if updated {
             self.persist_element(&remote_elem);
         }
@@ -564,5 +604,39 @@ mod tests {
             node_c.get("resurrect.target"),
             node_b.get("resurrect.target")
         );
+    }
+
+    #[test]
+    fn test_with_persistence_creates_parent_and_replays_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("nested").join("node").join("state.json");
+        let path_str = state_path.to_str().unwrap().to_string();
+
+        // Parent directories do not exist yet; with_persistence creates them.
+        assert!(!state_path.parent().unwrap().exists());
+        let mut store = StateStore::with_persistence(101, &path_str).unwrap();
+        assert!(state_path.parent().unwrap().exists());
+
+        store.set("wal.live".to_string(), b"before-snapshot".to_vec());
+        store.set("wal.deleted".to_string(), b"temp".to_vec());
+        store.delete("wal.deleted");
+        drop(store);
+
+        // No snapshot file written yet, only the append-only WAL log.
+        assert!(!state_path.exists());
+        let log_path = format!("{}.log", path_str);
+        assert!(Path::new(&log_path).exists());
+
+        let log_size_before = fs::metadata(&log_path).unwrap().len();
+        let reloaded = StateStore::with_persistence(101, &path_str).unwrap();
+        assert_eq!(reloaded.get("wal.live"), Some(&b"before-snapshot".to_vec()));
+        assert_eq!(reloaded.get("wal.deleted"), None);
+        assert!(reloaded
+            .replicable_elements()
+            .iter()
+            .any(|e| e.key == "wal.deleted" && e.is_deleted));
+        // Replay must not re-append duplicate entries to the WAL log.
+        let log_size_after = fs::metadata(&log_path).unwrap().len();
+        assert_eq!(log_size_before, log_size_after);
     }
 }

@@ -1,9 +1,13 @@
 // AI-hint: Loopback integration tests verifying live wiring of MiOSNode daemon behaviors.
 // AI-related: src/mios-rs/mios-node/src/node.rs, src/mios-rs/mios-node/src/heartbeat.rs, src/mios-rs/mios-node/src/state_sync.rs
 
+use chrono::Utc;
 use mios_node::heartbeat::PeerHealth;
 use mios_node::node::{parse_proc_meminfo_available_kb, MiOSNode, NodeConfig};
-use mios_node::protocol::{Frame, HeartbeatPayload, MessageType};
+use mios_node::protocol::{
+    Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload,
+};
+use mios_node::state_sync::{StateElement, VectorClock};
 use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,38 +18,59 @@ fn read_live_mem_available_kb() -> u32 {
     parse_proc_meminfo_available_kb(&content).expect("MemAvailable line present")
 }
 
+fn test_config(
+    bind_addr: std::net::SocketAddr,
+    broadcast_addr: std::net::SocketAddr,
+    state_path: String,
+) -> NodeConfig {
+    NodeConfig {
+        bind_addr,
+        broadcast_addr,
+        heartbeat_interval: Duration::from_secs(60),
+        gossip_interval: Duration::from_secs(60),
+        degraded_threshold: Duration::from_secs(10),
+        eviction_threshold: Duration::from_secs(15),
+        state_path,
+        compaction_interval: Duration::from_secs(3600),
+        tombstone_ttl: Duration::from_secs(86400),
+    }
+}
+
 #[tokio::test]
 async fn heartbeat_reports_measured_metrics_over_loopback() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
     let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let addr_a = sock_a.local_addr().unwrap();
     let addr_b = sock_b.local_addr().unwrap();
 
-    let node_a = Arc::new(
-        MiOSNode::with_config(
-            101,
-            NodeConfig {
-                bind_addr: addr_a,
-                broadcast_addr: addr_b,
-                heartbeat_interval: Duration::from_millis(50),
-                gossip_interval: Duration::from_secs(60),
-                degraded_threshold: Duration::from_secs(10),
-                eviction_threshold: Duration::from_secs(15),
-            },
-        )
-        .unwrap(),
+    let mut cfg_a = test_config(
+        addr_a,
+        addr_b,
+        dir_a
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
     );
+    cfg_a.heartbeat_interval = Duration::from_millis(50);
+
+    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
     let node_b = Arc::new(
         MiOSNode::with_config(
             202,
-            NodeConfig {
-                bind_addr: addr_b,
-                broadcast_addr: addr_a,
-                heartbeat_interval: Duration::from_secs(60),
-                gossip_interval: Duration::from_secs(60),
-                degraded_threshold: Duration::from_secs(10),
-                eviction_threshold: Duration::from_secs(15),
-            },
+            test_config(
+                addr_b,
+                addr_a,
+                dir_b
+                    .path()
+                    .join("state.json")
+                    .to_str()
+                    .unwrap()
+                    .to_string(),
+            ),
         )
         .unwrap(),
     );
@@ -103,39 +128,43 @@ async fn heartbeat_reports_measured_metrics_over_loopback() {
 
 #[tokio::test]
 async fn peer_health_transitions_healthy_degraded_evicted_and_readmitted() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
     let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let addr_a = sock_a.local_addr().unwrap();
     let addr_b = sock_b.local_addr().unwrap();
 
-    let node_a = Arc::new(
-        MiOSNode::with_config(
-            101,
-            NodeConfig {
-                bind_addr: addr_a,
-                broadcast_addr: addr_b,
-                heartbeat_interval: Duration::from_secs(1),
-                gossip_interval: Duration::from_secs(60),
-                degraded_threshold: Duration::from_secs(2),
-                eviction_threshold: Duration::from_secs(3),
-            },
-        )
-        .unwrap(),
+    let mut cfg_a = test_config(
+        addr_a,
+        addr_b,
+        dir_a
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
     );
-    let node_b = Arc::new(
-        MiOSNode::with_config(
-            202,
-            NodeConfig {
-                bind_addr: addr_b,
-                broadcast_addr: addr_a,
-                heartbeat_interval: Duration::from_secs(1),
-                gossip_interval: Duration::from_secs(60),
-                degraded_threshold: Duration::from_secs(2),
-                eviction_threshold: Duration::from_secs(3),
-            },
-        )
-        .unwrap(),
+    cfg_a.heartbeat_interval = Duration::from_secs(1);
+    cfg_a.degraded_threshold = Duration::from_secs(2);
+    cfg_a.eviction_threshold = Duration::from_secs(3);
+
+    let mut cfg_b = test_config(
+        addr_b,
+        addr_a,
+        dir_b
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
     );
+    cfg_b.heartbeat_interval = Duration::from_secs(1);
+    cfg_b.degraded_threshold = Duration::from_secs(2);
+    cfg_b.eviction_threshold = Duration::from_secs(3);
+
+    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
+    let node_b = Arc::new(MiOSNode::with_config(202, cfg_b).unwrap());
 
     let task_a = {
         let n = node_a.clone();
@@ -254,4 +283,170 @@ async fn peer_health_transitions_healthy_degraded_evicted_and_readmitted() {
     }
 
     task_a.abort();
+}
+
+async fn send_state_sync_and_expect_ack(
+    peer_sock: &UdpSocket,
+    target: std::net::SocketAddr,
+    sender_id: u32,
+    mutations: Vec<StateElement>,
+) -> StateAckPayload {
+    let payload = StateSyncPayload {
+        vector_clock: VectorClock::new(),
+        mutations,
+    };
+    let frame = Frame::new(
+        MessageType::StateSync,
+        sender_id,
+        serde_json::to_vec(&payload).unwrap(),
+    );
+    peer_sock
+        .send_to(&frame.encode().unwrap(), target)
+        .await
+        .unwrap();
+
+    let mut buf = vec![0u8; 4096];
+    let (len, _) = tokio::time::timeout(Duration::from_secs(2), peer_sock.recv_from(&mut buf))
+        .await
+        .expect("timed out waiting for StateAck")
+        .unwrap();
+    let ack_frame = Frame::decode(&buf[..len]).expect("valid StateAck frame header + CRC32");
+    assert_eq!(ack_frame.header.msg_type, MessageType::StateAck);
+    serde_json::from_slice(&ack_frame.payload).expect("valid StateAck JSON")
+}
+
+#[tokio::test]
+async fn state_persistence_wal_replay_compaction_and_empty_probe_over_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("nested").join("node").join("state.json");
+    let state_path_str = state_path.to_str().unwrap().to_string();
+    let peer_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // --- Phase 1: Empty miosd probe contract + WAL replay BEFORE compaction ---
+    let sock_1 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_1 = sock_1.local_addr().unwrap();
+    let node_1 = Arc::new(
+        MiOSNode::with_config(101, test_config(addr_1, addr_1, state_path_str.clone())).unwrap(),
+    );
+    let task_1 = {
+        let n = node_1.clone();
+        let s = sock_1.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    // miosd empty StateSync probe (node_id = 0, mutations: []) must return valid StateAck JSON.
+    let probe_ack = send_state_sync_and_expect_ack(&peer_sock, addr_1, 0, vec![]).await;
+    assert_eq!(probe_ack.node_id, 101);
+    assert_eq!(probe_ack.applied_count, 0);
+
+    let now_ns = Utc::now().timestamp_nanos_opt().unwrap() as u64;
+    let ack1 = send_state_sync_and_expect_ack(
+        &peer_sock,
+        addr_1,
+        202,
+        vec![StateElement {
+            key: "k.live".to_string(),
+            value: b"persist-before-compact".to_vec(),
+            timestamp_ns: now_ns,
+            originating_node_id: 202,
+            is_deleted: false,
+        }],
+    )
+    .await;
+    assert_eq!(ack1.node_id, 101);
+    assert_eq!(ack1.applied_count, 1);
+
+    task_1.abort();
+    assert!(
+        !state_path.exists(),
+        "snapshot should not exist before compaction interval fires"
+    );
+
+    // Restart node 101 before compaction: WAL must replay k.live.
+    let node_2 = Arc::new(
+        MiOSNode::with_config(101, test_config(addr_1, addr_1, state_path_str.clone())).unwrap(),
+    );
+    assert_eq!(
+        node_2.state_store.lock().unwrap().get("k.live"),
+        Some(&b"persist-before-compact".to_vec())
+    );
+    drop(node_2);
+
+    // --- Phase 2: Periodic compaction writes snapshot and purges aged tombstone ---
+    let sock_3 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_3 = sock_3.local_addr().unwrap();
+    let mut cfg_3 = test_config(addr_3, addr_3, state_path_str.clone());
+    cfg_3.compaction_interval = Duration::from_millis(100);
+    cfg_3.tombstone_ttl = Duration::from_secs(1);
+
+    let node_3 = Arc::new(MiOSNode::with_config(101, cfg_3).unwrap());
+    let task_3 = {
+        let n = node_3.clone();
+        let s = sock_3.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    let ack2 = send_state_sync_and_expect_ack(
+        &peer_sock,
+        addr_3,
+        202,
+        vec![
+            StateElement {
+                key: "k.live2".to_string(),
+                value: b"after-compact".to_vec(),
+                timestamp_ns: now_ns + 1,
+                originating_node_id: 202,
+                is_deleted: false,
+            },
+            StateElement {
+                key: "k.dead".to_string(),
+                value: Vec::new(),
+                timestamp_ns: 1_000_000_000, // far older than 1s tombstone TTL
+                originating_node_id: 202,
+                is_deleted: true,
+            },
+        ],
+    )
+    .await;
+    assert_eq!(ack2.applied_count, 2);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let compacted = state_path.exists()
+            && !node_3
+                .state_store
+                .lock()
+                .unwrap()
+                .replicable_elements()
+                .iter()
+                .any(|e| e.key == "k.dead");
+        if compacted {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for compaction snapshot and tombstone purge"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    task_3.abort();
+
+    // Restart node 101 after compaction: both live keys survive, aged tombstone is gone.
+    let node_4 =
+        Arc::new(MiOSNode::with_config(101, test_config(addr_3, addr_3, state_path_str)).unwrap());
+    let store_4 = node_4.state_store.lock().unwrap();
+    assert_eq!(
+        store_4.get("k.live"),
+        Some(&b"persist-before-compact".to_vec())
+    );
+    assert_eq!(store_4.get("k.live2"), Some(&b"after-compact".to_vec()));
+    assert!(!store_4
+        .replicable_elements()
+        .iter()
+        .any(|e| e.key == "k.dead"));
 }

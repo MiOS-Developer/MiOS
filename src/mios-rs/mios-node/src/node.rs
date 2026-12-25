@@ -10,6 +10,7 @@ use crate::protocol::{
 };
 use crate::state_sync::StateStore;
 use anyhow::{bail, Context, Result};
+use chrono::Utc;
 use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -40,6 +41,9 @@ pub struct NodeConfig {
     pub gossip_interval: Duration,
     pub degraded_threshold: Duration,
     pub eviction_threshold: Duration,
+    pub state_path: String,
+    pub compaction_interval: Duration,
+    pub tombstone_ttl: Duration,
 }
 
 impl NodeConfig {
@@ -51,6 +55,9 @@ impl NodeConfig {
             gossip_interval: require_positive_duration_secs("MIOS_NODE_GOSSIP_INTERVAL_S")?,
             degraded_threshold: require_positive_duration_secs("MIOS_NODE_DEGRADED_THRESHOLD_S")?,
             eviction_threshold: require_positive_duration_secs("MIOS_NODE_EVICTION_THRESHOLD_S")?,
+            state_path: crate::ssot::require("MIOS_NODE_STATE_PATH")?,
+            compaction_interval: require_positive_duration_secs("MIOS_NODE_COMPACTION_INTERVAL_S")?,
+            tombstone_ttl: require_positive_duration_secs("MIOS_NODE_TOMBSTONE_TTL_S")?,
         })
     }
 }
@@ -167,7 +174,10 @@ impl MiOSNode {
     }
 
     pub fn with_config(node_id: u32, config: NodeConfig) -> Result<Self> {
-        let state_store = Arc::new(Mutex::new(StateStore::new(node_id)));
+        let state_store = Arc::new(Mutex::new(StateStore::with_persistence(
+            node_id,
+            &config.state_path,
+        )?));
         let execution_engine = Arc::new(ExecutionEngine::new(state_store.clone()));
         let heartbeat_monitor = Arc::new(Mutex::new(HeartbeatMonitor::with_thresholds(
             node_id,
@@ -304,6 +314,42 @@ impl MiOSNode {
                         if let Ok(encoded) = frame.encode() {
                             let _ = socket_gossip.send_to(&encoded, broadcast_gossip).await;
                         }
+                    }
+                }
+            }
+        }));
+
+        // 4. Spawn Periodic State Compaction & Snapshot task
+        let state_store_compact = self.state_store.clone();
+        let compaction_interval = self.config.compaction_interval;
+        let tombstone_ttl_ns =
+            u64::try_from(self.config.tombstone_ttl.as_nanos()).unwrap_or(u64::MAX);
+        _bg_tasks.0.push(tokio::spawn(async move {
+            let mut interval = time::interval(compaction_interval);
+            // Skip immediate t=0 tick so compaction runs after a full interval elapses.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let now_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
+                let res = {
+                    let mut store = state_store_compact
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    store.compact_disk_storage(now_ns, tombstone_ttl_ns)
+                };
+                match res {
+                    Ok(stats) => {
+                        println!(
+                            "🧹 [MiOS Node {}] State compaction done (purged={}, retained={}, active={}, reclaimed={}B)",
+                            node_id,
+                            stats.tombstones_purged,
+                            stats.tombstones_retained,
+                            stats.active_elements,
+                            stats.disk_bytes_reclaimed
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("❌ [MiOS Node {}] State compaction failed: {}", node_id, err);
                     }
                 }
             }
