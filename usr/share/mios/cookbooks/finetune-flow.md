@@ -36,9 +36,9 @@ embeddings:
   models behind one endpoint with KV-cache paging, **and** serves embeddings
   (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`) plus the `mios-opencode`
   coder model. Model map: `usr/share/mios/llamacpp/mios-llm-light.yaml`.
-- **`mios-llm-heavy`** (vLLM, port key `vllm`, served-name `mios-heavy`) and
-  **`mios-llm-heavy-alt`** (SGLang, port key `sglang`) — gated heavy GPU lanes, off by default
-  on VRAM, that sit alongside the light lane for larger or higher-throughput models.
+- **`mios-llm-heavy`** (port key `llm_heavy`, `8520`, served-name `mios-heavy`) — the one
+  gated heavy GPU lane; `[ai].heavy_engine` selects its engine (`"auto"` default using
+  `llama.cpp`, with `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, and `"sglang"` options).
 
 This cookbook is how you make those lanes serve a model that is *more* MiOS-shaped.
 You fine-tune a base model on datasets MiOS extracts from its own live repo, then
@@ -168,7 +168,8 @@ model, tok = FastLanguageModel.from_pretrained("unsloth/llama-3.1-8b-instruct-bn
 ## Validating the tuned model
 
 After local training, convert/serve the tuned model on a MiOS inference lane
-(`mios-llm-light` via `llama.cpp`, or a heavy lane via SGLang / vLLM — all
+(`mios-llm-light` via `llama.cpp`, or `mios-llm-heavy` using the engine selected by
+`[ai].heavy_engine` — all
 OpenAI-API-compatible), point `$MIOS_AI_ENDPOINT` at the served model, and
 re-run the local-runner against it. The cleanest re-entry is to add the tuned
 model (or its GGUF) to the `mios-llm-light` model map at
@@ -177,7 +178,7 @@ on the `llm_light` port. Folding the GGUF into the map (rather than serving it a
 makes the tuned model survive an image rebuild and ride the bootc lifecycle.
 
 ```bash
-# Tuned model served locally (the mios-llm-light lane / a heavy lane)
+# Tuned model served locally (mios-llm-light or mios-llm-heavy)
 python3 ./var/lib/mios/evals/mios-knowledge.local-runner.py \
   --endpoint "$MIOS_AI_ENDPOINT" \
   --model    "$MIOS_AI_MODEL" \

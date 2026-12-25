@@ -169,7 +169,6 @@ Registry total: 15167 keys.
 | `agent_cli` | 359 | `MIOS_AGENT_CLI_` |
 | `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
-| `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 593 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |

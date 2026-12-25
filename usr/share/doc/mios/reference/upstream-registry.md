@@ -410,7 +410,7 @@ subset. Every URL below is the source-of-truth for the named surface.
 
 * **k3s-selinux**
 
-  * *Role in MiOS:* SELinux policy compiled in-image (`automation/19-k3s-selinux.sh`)
+  * *Role in MiOS:* SELinux policy compiled in-image (`automation/37-k3s-selinux.sh`)
   * *Official Homepage/Repository:* [https://github.com/k3s-io/k3s-selinux](https://github.com/k3s-io/k3s-selinux)
 
 * **Helm**
@@ -616,7 +616,7 @@ subset. Every URL below is the source-of-truth for the named surface.
 
 * **KVMFR**
 
-  * *Role in MiOS:* Looking Glass kernel module (built in-image via `automation/52-bake-kvmfr.sh`)
+  * *Role in MiOS:* Looking Glass kernel module (built in-image via `automation/68-bake-kvmfr.sh`)
   * *Official Homepage/Repository:* [https://looking-glass.io/docs/B7/install\_kvmfr/](https://looking-glass.io/docs/B7/install_kvmfr/)
 
 ## 15\. Virtualization / VFIO

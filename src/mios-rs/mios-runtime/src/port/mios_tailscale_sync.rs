@@ -4646,7 +4646,7 @@ echo '[{"dst":"default","dev":"tether0","metric":900},{"dst":"default","dev":"up
     fn the_shipped_portal_and_ai_lead_only_to_a_listener_with_a_login() {
         let machine = Machine::new();
         // It asks for a login on every path; the listener for programs on this machine asks for none.
-        let tailnet = upstream();
+        let tailnet = login_upstream();
         let (code, published, said) = shipped(&machine, tailnet);
         assert_eq!(code, 0, "{said}");
         for (service, ports) in [
