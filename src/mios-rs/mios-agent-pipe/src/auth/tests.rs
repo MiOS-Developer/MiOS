@@ -1218,9 +1218,9 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
     let ask = |session: Option<String>| {
         let mut request = axum::http::Request::get("/mcp").extension(scope.clone());
         if session.is_none() {
-            // The last of two counts.
-            request = request.header("mios-without", "x");
+            // A second one takes nothing back.
             request = request.header("mios-without", "desktop");
+            request = request.header("mios-without", "");
         }
         if let Some(session) = session {
             request = request.header("mcp-session-id", session);
@@ -1249,7 +1249,7 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         return;
     }
     assert_eq!((status, body), (200, format!("Some({me})")));
-    assert_eq!(headers["seen-without"], "desktop");
+    assert_eq!(headers["seen-without"], "desktop,");
     let sealed = latin1(&headers["mcp-session-id"]);
     assert!(sealed.starts_with("s1.") && sealed.len() == 3 + 64);
     let again = ask(Some(sealed.clone())).await;
@@ -1263,6 +1263,7 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         let request = axum::http::Request::get("/mcp")
             .header("connection", "Upgrade")
             .header("upgrade", "websocket")
+            .header("mios-without", "desktop")
             .extension(Scope {
                 is_unix_socket,
                 tailnet,
@@ -1272,6 +1273,14 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
             .unwrap();
         let answer = guarded.clone().oneshot(request).await.unwrap();
         assert_eq!(answer.status(), status, "{is_unix_socket} {tailnet}");
+        // Those signed in from another machine are held to it too.
+        let seen = answer.headers().get("seen-without");
+        let want = (status == 200).then_some("desktop");
+        assert_eq!(
+            seen.map(latin1).as_deref(),
+            want,
+            "{is_unix_socket} {tailnet}"
+        );
     }
 }
 
