@@ -965,6 +965,14 @@ mod tests {
             })
             .await;
         }
+        let tiers = app(NOWHERE, "");
+        for (name, tier) in [(" service_status ", "read"), ("no-such", "interactive")] {
+            assert_eq!(
+                call_tier(&tiers, "os_recipe", Some(&recipe(name))).0,
+                tier,
+                "{name}"
+            );
+        }
 
         // The request says what to answer.
         let (at, seen) = stub::serve(|path, body| {
@@ -1191,6 +1199,7 @@ mod tests {
             .map(py::str)
             .collect::<BTreeSet<_>>();
         assert!(hosts.contains("localhost") && hosts == app.part::<AllowlistHosts>().0);
+        assert!(!hosts.contains("mios-agents"), "taken off the list");
     }
 
     // Apart from the others because it needs a real PostgreSQL.

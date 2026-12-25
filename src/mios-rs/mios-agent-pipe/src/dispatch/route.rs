@@ -650,7 +650,7 @@ mod tests {
                 peek.clone(),
                 front_end(),
                 200,
-                "not permitted for user '",
+                "not permitted for user 'ann other'",
                 "",
                 "",
             ),
@@ -748,6 +748,28 @@ mod tests {
             (status, &answer["output"]),
             (200, &json!("open https://x.test"))
         );
+
+        // The gates get the session of the call, or else its chat.
+        for (conversation, session, held) in [
+            ("dirty", "", true),
+            ("", "dirty", true),
+            (CHAT, "dirty", true),
+            (CHAT, "", false),
+            ("", "", false),
+        ] {
+            let case = format!("{conversation:?} {session:?}");
+            let guarded = self::rig(
+                "[security]\nfirewall_high_privilege_verbs = [\"open_url\"]",
+                &[],
+            )
+            .await;
+            let body = within(&page, conversation, session).to_string();
+            let (status, answer) = ask(&guarded.app, &host, &body, signed_in()).await;
+            let stderr = py::str(&answer["stderr"]);
+            assert_eq!(status, 200, "{case}: {answer}");
+            assert_eq!(stderr.contains("firewall_block"), held, "{case}: {stderr}");
+            assert_eq!(guarded.ran().is_empty(), held, "{case}");
+        }
 
         // As the image ships it, a page cannot reach the route under another machine's name.
         let toml = shipped("usr/share/mios/mios.toml");
@@ -985,6 +1007,9 @@ mod tests {
             let result = dispatch_mios_verb_inner(&rig.app, "cu_window_list", &args, None).await;
             let result = result.unwrap();
             assert_eq!(result["output"], "x".repeat(given), "{size}");
+            if code == 0 {
+                assert_eq!(result["operator_context"], context(), "{size}");
+            }
             assert_eq!(
                 (&result["exit_code"], &result["success"]),
                 (&json!(code), &json!(code == 0)),
