@@ -405,6 +405,7 @@ pub fn execute_conductor_workflow<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
     const SMOKE: &str = include_str!("../../../../../usr/share/mios/conductor/test-workflow.yaml");
 
@@ -552,9 +553,12 @@ steps:
   - {name: denied, action: exec, argv: [/usr/bin/id]}
 - name: shell
   action: exec
-  argv: [/bin/sh, -c, 'printf "$PLAIN$GH_TOKEN"; echo "Authorization: Bearer conductor-secret" >&2; kill -9 $$']
+  argv: [/bin/sh, -c, 'printf "$PLAIN$GH_TOKEN$MIOS_PORTAL_PASSWORD"; [ -e /proc/$$/fd/OPEN ] || printf " closed"; echo "Authorization: Bearer conductor-secret" >&2; kill -9 $$']
 - {name: never, action: exec, argv: [/usr/bin/printf, x]}
 "#;
+        // A step inherits no file this process has open.
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let mixed = &mixed.replace("OPEN", &outside.as_file().as_raw_fd().to_string());
         for (name, text) in [
             ("flat", "a: 1"),
             ("asks", "steps: [{{ what }}]"),
@@ -565,10 +569,16 @@ steps:
         ] {
             std::fs::write(dir.path().join(format!("{name}.yaml")), text).unwrap();
         }
-        let outside = tempfile::NamedTempFile::new().unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link.yaml")).unwrap();
         let conductor = |step_timeout| {
-            let app = App::for_test("", &[("PLAIN", "kept"), ("GH_TOKEN", "conductor-secret")]);
+            let app = App::for_test(
+                "",
+                &[
+                    ("PLAIN", "kept"),
+                    ("GH_TOKEN", "conductor-secret"),
+                    ("MIOS_PORTAL_PASSWORD", "conductor-secret"),
+                ],
+            );
             let commands = ["/usr/bin/printf", "/bin/sh", "/missing"];
             app.preset(Conductor {
                 dir: dir.path().to_owned(),
@@ -624,13 +634,14 @@ steps:
                 "error",
                 json!("command '/usr/bin/id' is not allowlisted"),
             ),
-            (4, "output", json!("kept")),
+            (4, "output", json!("kept closed")),
             (4, "returncode", json!(-9)),
         ] {
             assert_eq!(rows[row]["result"][key], value, "{}", rows[row]);
         }
         let error = rows[4]["result"]["error"].as_str().unwrap();
         assert!(!error.contains("conductor-secret"), "{error}");
+        assert!(error.contains("[REDACTED]"), "{error}");
 
         // A step over its budget is killed.
         let result = execute_conductor_workflow(&conductor(0.2), "slow", &json!({}), None).await;
