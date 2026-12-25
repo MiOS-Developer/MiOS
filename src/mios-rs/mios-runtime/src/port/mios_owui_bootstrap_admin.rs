@@ -199,11 +199,23 @@ fn reconcile(
             found = find_user(db, email)?.map(|id| (id, email));
         }
     }
+    // An account is switched off by `auth.active` in older versions and by `user.archived_at` in newer ones.
+    let flag = db.write("SELECT 1 FROM pragma_table_info('auth') WHERE name='active'")?;
+    let (set, name, value) = if flag.is_empty() {
+        ("", "", "")
+    } else {
+        (", active=1", ", active", ", 1")
+    };
     let now = chrono::Utc::now().timestamp();
     // Before the look-up: hashing is slow, and nobody may sign up between the count and the insert.
     let hash = text(&bcrypt::hash(password, 12)?);
     if let Some((id, email)) = found {
         let address = text(email);
+        let restore = if has("archived_at") {
+            format!("UPDATE user SET archived_at=NULL, archived_by=NULL WHERE id={id};\n")
+        } else {
+            String::new()
+        };
         let role = if has("role") {
             format!("UPDATE user SET role='admin', updated_at={now} WHERE id={id};\n")
         } else {
@@ -211,9 +223,9 @@ fn reconcile(
         };
         db.write(&format!(
             "BEGIN IMMEDIATE;\n\
-             UPDATE auth SET email={address}, password={hash}, active=1 WHERE id={id};\n\
-             INSERT INTO auth (id, email, password, active) SELECT {id}, {address}, {hash}, 1 WHERE NOT EXISTS (SELECT 1 FROM auth WHERE id={id});\n\
-             {role}COMMIT;\n"
+             UPDATE auth SET email={address}, password={hash}{set} WHERE id={id};\n\
+             INSERT INTO auth (id, email, password{name}) SELECT {id}, {address}, {hash}{value} WHERE NOT EXISTS (SELECT 1 FROM auth WHERE id={id});\n\
+             {role}{restore}COMMIT;\n"
         ))?;
         return Ok(Some(Admin {
             id,
@@ -231,6 +243,7 @@ fn reconcile(
 
     log("creating first OWUI admin from configured identity and credentials");
     let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    let auth = format!("INSERT INTO auth (id, email, password{name}) VALUES");
     let (id, name, email, now) = (
         text(uuid.trim()),
         text(&who.name),
@@ -256,7 +269,7 @@ fn reconcile(
     db.write(&format!(
         "BEGIN IMMEDIATE;\n\
          INSERT INTO user ({}) VALUES ({});\n\
-         INSERT INTO auth (id, email, password, active) VALUES ({id}, {email}, {hash}, 1);\n\
+         {auth} ({id}, {email}, {hash}{value});\n\
          COMMIT;\n",
         names.join(", "),
         values.join(", ")
@@ -539,6 +552,38 @@ mod tests {
         );
         assert_eq!(sql("SELECT email FROM auth;\n").unwrap(), ["op@localhost"]);
         assert_eq!(sql("SELECT count(*) FROM user;\n").unwrap(), ["2"]);
+    }
+
+    /// Newer versions have no `auth.active` and archive an account instead.
+    #[test]
+    fn a_web_ui_that_archives_accounts_gets_its_admin() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("webui.db");
+        let sql = |script: &str| ran(&db, script);
+        sql(
+            "CREATE TABLE user(id, name, email, role, updated_at, archived_at, archived_by);
+             CREATE TABLE auth(id, email, password, mfa);",
+        )
+        .unwrap();
+        let columns = user_columns(&at(&db)).unwrap();
+        for (before, created) in [
+            ("", true),
+            (
+                "UPDATE user SET role='user', archived_at=1, archived_by='x'",
+                false,
+            ),
+            ("DELETE FROM auth", false),
+        ] {
+            sql(before).unwrap();
+            let done = reconcile(&at(&db), &columns, &owner(), "it's");
+            assert_eq!(done.unwrap().unwrap().created, created, "{before}");
+            let row = "SELECT json_array(u.email, a.email, role, archived_at, archived_by) FROM user u JOIN auth a USING(id)";
+            assert_eq!(
+                sql(row).unwrap(),
+                [r#"["op@localhost","op@localhost","admin",null,null]"#],
+                "{before}"
+            );
+        }
     }
 
     #[test]
