@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic fixtures for `mios-gen sync-dotfiles`: ADR-0024 prune and --check both ways, surface modes, empty partition fails loud, forwardPorts/containerEnv from [ports] keys and resolved MIOS_* names, a stale stylesheet copy refused.
-# AI-related: tools/native/mios-gen/src/dotfiles_sync.rs, tests/test-sync-dotfiles-native.py, usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
+# AI-related: tools/native/mios-gen/src/dotfiles_sync.rs, src/mios-rs/mios-tests/src/theme_and_apps/session.rs, usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
 # AI-functions: main, native_gen, test_rewrite_keeps_surface_mode, test_new_surface_gets_umask_mode, test_forward_ports_projection, test_container_env_projection, test_stale_stylesheet_copy_refused, test_edge_settings_projected
 """What the client-portable projection must not get wrong.
 
@@ -69,7 +69,7 @@ def check(name, got, want):
 
 
 FWD_KEYS = '["web", "api"]'
-PORTS = "[ports]\nstack_id = 0\nweb = 9100\napi = 9200\n[ai]\nendpoint = \"http://localhost:${MIOS_PORT_API}/v1\"\n"
+PORTS = "[ports]\nstack_id = 0\nweb = 9100\napi = 9200\n[ai]\nendpoint = \"http://localhost:${MIOS_PORTS_API}/v1\"\n"
 ENV_KEYS = '["MIOS_AI_ENDPOINT"]'
 WORKSPACE = (
     "[workspace]\n"

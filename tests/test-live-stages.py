@@ -313,7 +313,7 @@ class LocaleThemeTests(StageFixture):
 flatpak() {{ :; }}
 glib-compile-schemas() {{ :; }}
 dconf() {{ echo compiled > "{self.root}/etc/dconf/db/local"; }}
-""", live=live)
+""", live=live, MIOS_MIOSD_BIN="/usr/bin/true")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(self.path("etc/dconf/db/local").is_file(), "the compiled database was moved away")
 
