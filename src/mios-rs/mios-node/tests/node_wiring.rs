@@ -44,6 +44,7 @@ fn test_config(
         announce_interval: Duration::from_secs(60),
         announce_max_age: Duration::from_secs(90),
         scheduler_workers: 2,
+        max_queued_tasks: 64,
         route_fail_strikes: 3,
         route_recovery_dwell: Duration::from_secs(120),
         route_recovery_strikes: 3,
@@ -762,6 +763,132 @@ async fn task_offload_priority_orders_critical_before_low_over_loopback() {
     assert_eq!(vec![r1.task_id, r2.task_id, r3.task_id], vec![1, 20, 10]);
     assert_eq!(r2.output_data, b"critical");
     assert_eq!(r3.output_data, b"low");
+    assert_eq!(node_b.active_tasks.load(Ordering::Relaxed), 0);
+
+    task_b.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_offload_rejects_with_failed_result_when_queue_full() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let sock_a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_b = sock_b.local_addr().unwrap();
+
+    let mut cfg_b = test_config(
+        addr_b,
+        addr_b,
+        dir_b
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_b.scheduler_workers = 1;
+    cfg_b.max_queued_tasks = 2;
+
+    let node_b = Arc::new(MiOSNode::with_config(202, cfg_b).unwrap());
+    let task_b = {
+        let n = node_b.clone();
+        let s = sock_b.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    // Hold state_store so worker 0 blocks inside task 1 while we fill the queue to capacity.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let lock_store = node_b.state_store.clone();
+    let lock_thread = std::thread::spawn(move || {
+        let _guard = lock_store.lock().unwrap();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+
+    send_task_offload(&sock_a, addr_b, 101, 1, b"blocker", Some(2)).await;
+
+    let pop_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_b.active_tasks.load(Ordering::Relaxed) == 1
+            && node_b.scheduler.total_queue_depth() == 0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < pop_deadline,
+            "timed out waiting for worker 0 to pick up blocker task"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Fill both queue slots.
+    send_task_offload(&sock_a, addr_b, 101, 10, b"slot-1", None).await;
+    send_task_offload(&sock_a, addr_b, 101, 20, b"slot-2", None).await;
+
+    let fill_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_b.scheduler.total_queue_depth() == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < fill_deadline,
+            "timed out waiting for queue to fill to capacity 2"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Third queued task must be rejected immediately with a failed TaskResultPayload.
+    send_task_offload(&sock_a, addr_b, 101, 30, b"overflow", Some(0)).await;
+    let rejected = recv_task_result(&sock_a).await;
+    assert_eq!(rejected.task_id, 30);
+    assert!(!rejected.success);
+    assert_eq!(rejected.exit_code, -1);
+    assert!(
+        rejected
+            .error_msg
+            .as_deref()
+            .is_some_and(|m| m.contains("queue full")),
+        "expected queue-full error message, got {:?}",
+        rejected.error_msg
+    );
+    assert_eq!(node_b.scheduler.get_stats().tasks_rejected, 1);
+    assert_eq!(node_b.scheduler.total_queue_depth(), 2);
+    assert_eq!(node_b.active_tasks.load(Ordering::Relaxed), 3);
+
+    // Release blocker and confirm tasks 1, 10, and 20 all complete cleanly.
+    let _ = release_tx.send(());
+    lock_thread.join().unwrap();
+
+    let mut completed = vec![
+        recv_task_result(&sock_a).await,
+        recv_task_result(&sock_a).await,
+        recv_task_result(&sock_a).await,
+    ];
+    for r in &completed {
+        assert!(
+            r.success,
+            "expected queued task {} to succeed: {:?}",
+            r.task_id, r.error_msg
+        );
+    }
+    completed.sort_by_key(|r| r.task_id);
+    assert_eq!(
+        completed.iter().map(|r| r.task_id).collect::<Vec<_>>(),
+        vec![1, 10, 20]
+    );
+    assert_eq!(node_b.active_tasks.load(Ordering::Relaxed), 0);
+
+    // Queue must accept new work once drained.
+    send_task_offload(&sock_a, addr_b, 101, 40, b"after-drain", None).await;
+    let r40 = recv_task_result(&sock_a).await;
+    assert_eq!(r40.task_id, 40);
+    assert!(r40.success);
+    assert_eq!(r40.output_data, b"after-drain");
     assert_eq!(node_b.active_tasks.load(Ordering::Relaxed), 0);
 
     task_b.abort();

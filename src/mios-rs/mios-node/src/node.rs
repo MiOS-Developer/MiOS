@@ -13,7 +13,7 @@ use crate::protocol::{
     Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
     TaskResultPayload,
 };
-use crate::scheduler::{TaskItem, TaskPriority, WorkStealingScheduler};
+use crate::scheduler::{ScheduledTarget, TaskItem, TaskPriority, WorkStealingScheduler};
 use crate::state_sync::StateStore;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -100,6 +100,7 @@ pub struct NodeConfig {
     pub announce_interval: Duration,
     pub announce_max_age: Duration,
     pub scheduler_workers: usize,
+    pub max_queued_tasks: usize,
     pub route_fail_strikes: u32,
     pub route_recovery_dwell: Duration,
     pub route_recovery_strikes: u32,
@@ -124,6 +125,7 @@ impl NodeConfig {
             announce_interval: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_INTERVAL_S")?,
             announce_max_age: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_MAX_AGE_S")?,
             scheduler_workers: require_positive_usize("MIOS_NODE_SCHEDULER_WORKERS")?,
+            max_queued_tasks: require_positive_usize("MIOS_NODE_MAX_QUEUED_TASKS")?,
             route_fail_strikes: require_positive_u32("MIOS_BLADE_COLLAPSE_FAIL_CHECKS")?,
             route_recovery_dwell: require_positive_duration_secs(
                 "MIOS_BLADE_COLLAPSE_RECOVER_DWELL_S",
@@ -369,14 +371,18 @@ impl MiOSNode {
         if config.scheduler_workers == 0 {
             bail!("scheduler_workers must be greater than zero");
         }
+        if config.max_queued_tasks == 0 {
+            bail!("max_queued_tasks must be greater than zero");
+        }
         let state_store = Arc::new(Mutex::new(StateStore::with_persistence(
             node_id,
             &config.state_path,
         )?));
         let execution_engine = Arc::new(ExecutionEngine::new(state_store.clone()));
-        let scheduler = Arc::new(WorkStealingScheduler::new(
+        let scheduler = Arc::new(WorkStealingScheduler::with_capacity(
             node_id,
             config.scheduler_workers,
+            config.max_queued_tasks,
         ));
         let pending_replies = Arc::new(Mutex::new(HashMap::new()));
         let task_notify = Arc::new(Notify::new());
@@ -901,16 +907,56 @@ impl MiOSNode {
                     item.submitted_at_ms =
                         u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-                    {
+                    let reply_key = (frame.header.node_id, item.task_id);
+                    let prev_reply = {
                         let mut replies = self
                             .pending_replies
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        replies.insert((frame.header.node_id, item.task_id), src_addr);
+                        replies.insert(reply_key, src_addr)
+                    };
+                    match self.scheduler.submit_task(item, None) {
+                        ScheduledTarget::Rejected(reason) => {
+                            {
+                                let mut replies = self
+                                    .pending_replies
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                if let Some(prev) = prev_reply {
+                                    replies.insert(reply_key, prev);
+                                } else {
+                                    replies.remove(&reply_key);
+                                }
+                            }
+                            eprintln!(
+                                "⚠️ [MiOS Node {}] Rejected Task Offload Request ID {} from Node {}: {}",
+                                self.node_id, payload.task_id, frame.header.node_id, reason
+                            );
+                            let rejected = TaskResultPayload {
+                                task_id: payload.task_id,
+                                success: false,
+                                exit_code: -1,
+                                output_data: Vec::new(),
+                                error_msg: Some(reason),
+                            };
+                            if let Ok(result_bytes) = serde_json::to_vec(&rejected) {
+                                let resp_frame =
+                                    Frame::new(MessageType::TaskResult, self.node_id, result_bytes);
+                                let _ = send_reply_via(
+                                    &self.router,
+                                    frame.header.node_id,
+                                    src_addr,
+                                    socket,
+                                    &resp_frame,
+                                )
+                                .await;
+                            }
+                        }
+                        ScheduledTarget::Local | ScheduledTarget::Offload(_) => {
+                            self.active_tasks.fetch_add(1, Ordering::Relaxed);
+                            self.task_notify.notify_waiters();
+                        }
                     }
-                    self.active_tasks.fetch_add(1, Ordering::Relaxed);
-                    self.scheduler.submit_task(item, None);
-                    self.task_notify.notify_waiters();
                 }
             }
             MessageType::TaskResult => {
