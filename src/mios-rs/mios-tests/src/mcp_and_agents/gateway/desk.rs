@@ -689,10 +689,13 @@ pub const CASES: &[Case] = &[
             keys("n")?;
             shows("client7")?;
             keys("q")?;
+            // The exit code follows the pane's end, and tmux 3.4 may miss it until another child ends.
+            let ended = "#{pane_dead_status}";
             until("the chooser ends", 10, || {
-                desk.show(own, "#{pane_dead}").is_ok_and(|dead| dead == "1")
+                desk.tmux(&["run-shell", "true"]).is_ok()
+                    && desk.show(own, ended).is_ok_and(|code| !code.is_empty())
             })?;
-            assert_eq!(desk.show(own, "#{pane_dead_status}")?, "0");
+            assert_eq!(desk.show(own, ended)?, "0");
             Ok(())
         },
     ),

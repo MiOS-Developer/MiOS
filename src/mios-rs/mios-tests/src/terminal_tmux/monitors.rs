@@ -389,7 +389,7 @@ fn starts_app(clients: usize, other: bool, refusal: Option<&str>) -> Check {
         return Ok(());
     }
     let pid = written(&marker).map_err(|e| format!("{e}; the screen shows:\n{}", tmux.screen()))?;
-    let format = "#{pane_pid} #{pane_current_command} #{pane_floating_flag}";
+    let format = "#{pane_pid} #{pane_current_command} #{?pane_floating_flag,1,0}";
     let panes = || {
         tmux.tmux(&["list-panes", "-s", "-t", "=m:", "-F", format])
             .unwrap_or_default()

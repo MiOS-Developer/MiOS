@@ -165,15 +165,12 @@ impl Tui {
         // The pane's own process must be the monitor: the desktop check compares process numbers.
         let line = format!("exec {clean} python3 usr/libexec/mios/mios-mon.py {args} {piped}");
         let (w, h) = (size.0.to_string(), size.1.to_string());
-        let options = [
-            "status off",
-            "remain-on-exit on",
-            "allow-set-title off",
-            "window-size manual",
-        ];
+        let options = ["status off", "remain-on-exit on", "allow-set-title off"];
         let options: String = options.iter().map(|o| format!("set -g {o}\n")).collect();
         self.put("tmux.conf", &options);
         self.tmux(&["new-session", "-d", "-x", &w, "-y", &h, &line])?;
+        // Not in the settings file: with it, tmux 3.4 crashes as it makes its first session.
+        self.tmux(&["set", "-g", "window-size", "manual"])?;
         self.tmux(&["set", "-p", "@mios-desktop-panel", "1"])?;
         Ok(())
     }
