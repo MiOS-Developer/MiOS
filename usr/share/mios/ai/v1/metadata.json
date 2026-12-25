@@ -35245,7 +35245,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-security-report.service",
-      "hint": "Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It changes and blocks nothing.",
+      "hint": "Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It blocks nothing; first it attaches running services to the isolation rules, for machines whose container files predate them.",
       "related": [
         "mios-security-report.timer"
       ],
@@ -35256,7 +35256,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-security-report.timer",
-      "hint": "Writes the security report five minutes after boot and then daily.",
+      "hint": "Writes the security report five minutes after boot and then hourly.",
       "related": [
         "mios-security-report.service"
       ],

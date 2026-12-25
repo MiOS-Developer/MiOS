@@ -35340,24 +35340,25 @@ ExecStop = '/usr/bin/miosd security config-watch remove'
 WantedBy = 'multi-user.target'
 
 [units."mios-security-report.service".Unit]
-comment = "# AI-hint: Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It changes and blocks nothing.\n# AI-related: mios-security-report.timer"
+comment = "# AI-hint: Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It blocks nothing; first it attaches running services to the isolation rules, for machines whose container files predate them.\n# AI-related: mios-security-report.timer"
 Description = "'MiOS': security report"
 After = 'mios-firewall.service mios-config-watch.service'
 
 [units."mios-security-report.service".Service]
 Type = 'oneshot'
+ExecStartPre = '-/usr/bin/miosd security isolation join'
 ExecStart = '/usr/bin/miosd security status --write /run/mios/security.json'
 
 [units."mios-security-report.service".Install]
 WantedBy = 'multi-user.target'
 
 [units."mios-security-report.timer".Unit]
-comment = "# AI-hint: Writes the security report five minutes after boot and then daily.\n# AI-related: mios-security-report.service"
-Description = "'MiOS': daily security report"
+comment = "# AI-hint: Writes the security report five minutes after boot and then hourly.\n# AI-related: mios-security-report.service"
+Description = "'MiOS': hourly security report"
 
 [units."mios-security-report.timer".Timer]
 OnBootSec = '5min'
-OnUnitActiveSec = '1d'
+OnUnitActiveSec = '1h'
 
 [units."mios-security-report.timer".Install]
 WantedBy = 'timers.target'
