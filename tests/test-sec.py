@@ -3731,6 +3731,21 @@ class TestOwuiCredentialDiagnostics(unittest.TestCase):
                     if os.name != "nt":
                         self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
 
+    def test_a_password_over_72_bytes_is_cut_like_open_webui_cuts_it(self):
+        import subprocess
+        from types import SimpleNamespace
+        bcrypt = SimpleNamespace(gensalt=lambda rounds: b"", hashpw=lambda password, salt: password)
+        password = "\u00e9" * 20 + "x" * 60
+        with patch.dict(sys.modules, bcrypt=bcrypt):
+            self.assertEqual(self.admin._bcrypt_hash(password), "\u00e9" * 20 + "x" * 32)
+        with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout="")) as run:
+            self.admin._bcrypt_hash_via_container(password)
+        (*_, code), = run.call_args.args
+        inside = {"bcrypt": bcrypt, "sys": SimpleNamespace(stdin=SimpleNamespace(read=lambda: password + "\n"))}
+        with patch.dict(sys.modules, inside), patch("builtins.print") as shown:
+            exec(code, {})
+        shown.assert_called_once_with("\u00e9" * 20 + "x" * 32)
+
     def test_failed_hash_and_key_export_do_not_log_exception_payloads(self):
         import contextlib
         import io
