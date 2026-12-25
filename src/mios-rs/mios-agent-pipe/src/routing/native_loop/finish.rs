@@ -103,6 +103,11 @@ impl Written {
     }
 }
 
+/// A request in the same JSON style as the rounds of the tool loop before it.
+fn spaced(url: String, payload: &Value) -> http::Request {
+    http::post(url, payload).body(py::dumps(payload))
+}
+
 /// The answer written from everything gathered, when the tool loop left none, and whether some of it was shown.
 /// `retry`: another lane or a draft answers when this fails.
 pub(super) async fn write(
@@ -117,8 +122,8 @@ pub(super) async fn write(
     if let Some(live) = live {
         return write_live(app, turn, lane, payload, tools, live, retry).await;
     }
-    let url = lane.chat_url();
-    let reply = model_post(app, &url, &payload, &lane.headers, lane.timeout_s).await;
+    let request = spaced(lane.chat_url(), &payload);
+    let reply = model_post(app, request, &lane.headers, lane.timeout_s).await;
     let text = match finished(reply).await {
         Ok((text, message)) if text.trim().is_empty() => {
             let thought = &message["reasoning_content"];
@@ -295,9 +300,9 @@ async fn light_lane(
     }
     attempted.extend([configured, picked]);
     let url = format!("{}/v1/chat/completions", bare(&endpoint));
-    let body = plain_request(&model, messages, max_tokens);
+    let request = spaced(url, &plain_request(&model, messages, max_tokens));
     let headers = inference_headers(app, &endpoint);
-    let reply = model_post(app, &url, &body, &headers, lane.timeout_s).await;
+    let reply = model_post(app, request, &headers, lane.timeout_s).await;
     let (text, _) = finished(reply).await.map_err(|why| why.to_string())?;
     Ok(text)
 }
@@ -357,6 +362,12 @@ mod tests {
         assert_eq!(reply(200, said("length")).await.unwrap().0, "");
         let down = reply(500, json!({"error": {"message": "down"}})).await;
         assert_eq!(down.unwrap(), (String::new(), Value::Null));
+    }
+
+    #[test]
+    fn a_final_request_is_worded_like_the_rounds_before_it() {
+        let request = spaced("http://lane".into(), &json!({"model": "m", "text": "é"}));
+        assert_eq!(request.body, r#"{"model": "m", "text": "\u00e9"}"#);
     }
 
     #[test]

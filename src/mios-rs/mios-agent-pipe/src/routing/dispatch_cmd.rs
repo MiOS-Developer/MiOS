@@ -336,7 +336,8 @@ fn package_verb(app: &Arc<App>, args: &Value) -> Result<Option<String>, String> 
 }
 
 /// The command line, or `Ok(None)` for an unknown tool or refused arguments; `Err` when an argument that must be a
-/// number is not one. Container commands inside a script argument are rewritten in `args` itself.
+/// number is not one. Null `args` stand for arguments nobody could read: `Err` unless the tool uses none.
+/// Container commands inside a script argument are rewritten in `args` itself.
 pub fn build_dispatch_cmd(
     app: &Arc<App>,
     tool: &str,
@@ -350,20 +351,25 @@ pub fn build_dispatch_cmd(
         }
     }
     let args = &*args;
-    match tool {
-        "launch_app" | "open_app" => return open_app(app, tool, args),
-        "window_op" => return window_op(app, args),
-        _ => {}
-    }
     let catalog = app.part::<VerbCatalog>();
-    if let Some(cmd) = render(app, tool, &catalog.verbs[tool]["cmd"], args) {
-        return Ok(Some(cmd));
+    let coded_only = ["launch_app", "open_app", "window_op"].contains(&tool);
+    if !coded_only {
+        if let Some(cmd) = render(app, tool, &catalog.verbs[tool]["cmd"], args) {
+            return Ok(Some(cmd));
+        }
+    }
+    if args.is_null() {
+        let known = coded_only || catalog.verbs.get(tool).is_some();
+        let why = "the arguments of the call are not a JSON object";
+        return if known { Err(why.into()) } else { Ok(None) };
     }
     // Text goes through base64, so that no quoting in it reaches the shell.
     let coded = |key: &str| STANDARD.encode(or_text(args, key, ""));
     let piped = |text: &str| format!("echo {} | base64 -d", quote(text));
     let path = || quote(&or_text(args, "path", ""));
     Ok(Some(match tool {
+        "launch_app" | "open_app" => return open_app(app, tool, args),
+        "window_op" => return window_op(app, args),
         "os_recipe" => return os_recipe(app, args),
         "pkg" => return package_verb(app, args),
         "pc_key" => {
@@ -466,6 +472,8 @@ pub(crate) mod tests {
             window_op = {cmd = "win {op!}", cmd_positioned = "win at {position!}", cmd_pixel = "win to {x!} {y!}", cmd_resize = "win size {width!} {height!}"}
             winget_install.cmd = "winget-install {id!}"
             flatpak_search.cmd = "flatpak-search {query!}"
+            pc_key.desc = "Press a key"
+            text_create.desc = "Write a file"
             "#,
             &[],
         );
@@ -538,6 +546,19 @@ pub(crate) mod tests {
             let cmd = build_dispatch_cmd(&app, tool, &mut args.clone()).unwrap();
             assert_eq!(cmd.as_deref(), wanted, "{tool} {args}");
         }
+        for tool in [
+            "open_app",
+            "window_op",
+            "web_search",
+            "pc_key",
+            "text_create",
+        ] {
+            let unread = build_dispatch_cmd(&app, tool, &mut Value::Null);
+            assert!(unread.is_err(), "{tool} ran without its arguments");
+        }
+        let plain = build_dispatch_cmd(&app, "mios_apps", &mut Value::Null);
+        assert_eq!(plain.unwrap().as_deref(), Some("mios-apps"));
+        assert_eq!(build_dispatch_cmd(&app, "nope", &mut Value::Null), Ok(None));
         let mut wide = json!({"op": "resize", "width": "wide"});
         assert!(build_dispatch_cmd(&app, "window_op", &mut wide).is_err());
         let mut run = script;
