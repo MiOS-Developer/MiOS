@@ -1,5 +1,5 @@
 // AI-hint: Integration tests for the mios-resolver emit bindings: characterization snapshots over vendor and host fixtures, a proptest differential over arbitrary [ports] tables, the CLI goldens of the four layer scenarios, and a typed round trip through the MIOS_* exports.
-// AI-related: tools/native/mios-resolver/src/emit.rs, tools/native/mios-resolver/src/names.rs, tools/native/mios-resolver/tests/golden/, tools/check-runtime.py, tests/test-task-2054-golden-trycmd-insta-snapshots.py, tests/test-task-2174-proptest-round-trip-typed.py
+// AI-related: tools/native/mios-resolver/src/emit.rs, tools/native/mios-resolver/src/names.rs, tools/native/mios-resolver/tests/golden/, tools/check-runtime.py
 
 mod cli {
     use mios_resolver::emit_json::emit_json;
@@ -295,9 +295,14 @@ mod golden_scenarios {
                 golden.display()
             )
         });
+        // Key order depends on which crates are built together.
+        let read = |text: &str| match name.ends_with("_json") {
+            true => serde_json::from_str(text).unwrap(),
+            false => serde_json::Value::from(text),
+        };
         assert_eq!(
-            stdout,
-            want,
+            read(stdout),
+            read(&want),
             "{name}: output deviates from {}",
             golden.display()
         );
