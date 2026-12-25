@@ -192,7 +192,14 @@ async fn pending(app: &Arc<App>, uid: u32, user: &str, since: f64) -> Option<Val
     let sql = "SELECT code_hash, redirect_uri FROM portal_code WHERE resource = 'connection' AND login = %(user)s\
                \x20AND expires > %(now)s";
     let connections = auth::db(app, sql, Some(&values)).await?;
-    let detail = |row: &Value| py::loads(text(row, "redirect_uri")).ok();
+    // What a damaged row does not say is not made up: it is left out.
+    let detail = |row: &Value| {
+        let detail = py::loads(text(row, "redirect_uri")).ok()?;
+        let mut names = ["user", "service", "machine", "device", "at"].iter();
+        names
+            .all(|name| detail.get(name).is_some())
+            .then_some(detail)
+    };
     let by_time = |a: &Value, b: &Value| {
         let at = |row: &Value| row["at"].as_f64().unwrap_or_default();
         at(a).total_cmp(&at(b))

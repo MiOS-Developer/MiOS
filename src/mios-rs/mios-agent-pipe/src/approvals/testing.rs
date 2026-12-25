@@ -566,6 +566,16 @@ async fn answers() {
     // Now it is another person's request.
     assert_eq!(portals.answer(&id, "allow", &number).await, "gone");
     assert_eq!(portals.list().await["count"], 0);
+    // What a damaged row does not say is not made up.
+    let was = portals.list().await;
+    let damaged = "INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires)
+         SELECT kind, '', '{\"user\": \"nobody\", \"service\": \"mios-rdp\", \"machine\": \"m\", \"at\": 5}', resource, '', login, 1e12
+         FROM (VALUES ('a', 'approval', ''), ('b', 'connection', 'nobody'), (encode(sha256('yes'), 'hex'), 'approval', 'allow:x')) damaged (kind, resource, login)";
+    database.client.batch_execute(damaged).await.unwrap();
+    assert_eq!(portals.root("wait", "id=yes").await, "allow");
+    assert_eq!(portals.list().await, was);
+    let mend = "DELETE FROM portal_code WHERE code_hash IN ('a', 'b')";
+    database.client.batch_execute(mend).await.unwrap();
     portals.open(form).await;
     portals.open(form).await;
     let too_many = "refused too many sign-ins are waiting from this source";
@@ -819,4 +829,20 @@ async fn code_app() {
     }
     let shared = format!("SELECT count(*) FROM second_factor WHERE secret = '{secret}'");
     database.until(&shared, 1).await;
+
+    // A page that sends its code several times at once sets up one app, and leaves one notice.
+    let notices = "SELECT count(*) FROM portal_code WHERE resource = 'connection'";
+    database.until(notices, 1).await;
+    let code = |secret: &str, periods: i64| {
+        let key = codes::base32(secret).unwrap();
+        codes::code_at(&key, (py::now() / 30.0) as i64 + periods).unwrap()
+    };
+    let form = format!("do=new&current={}", code(secret, 1)); // the one now is used up
+    let (secret, setup) = shown(&portals.set_up(&cookie, &form).await.1).unwrap();
+    let form = format!("code={}&setup={setup}", code(&secret, 0));
+    let pages = (0..4).map(|_| portals.set_up(&cookie, &form));
+    let pages = futures_util::future::join_all(pages).await;
+    let having = |text: &str| pages.iter().filter(|(_, page)| page.contains(text)).count();
+    assert_eq!((having("Your code app is set up"), having(ended)), (1, 3));
+    database.until(notices, 2).await;
 }
