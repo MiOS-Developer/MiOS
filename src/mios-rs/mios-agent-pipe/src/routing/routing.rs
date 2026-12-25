@@ -365,6 +365,7 @@ mod tests {
 [routing]
 router_enable = "Yes"
 launch_filler_phrases = ["for me", " On My Desktop", "please", "Please", ""]
+remember_trigger_phrases = ["note that", "Remember That"]
 broken = "please"
 launch_retry_phrases = ["retry", "re-launch", "try again", "launch and verify"]
 
@@ -388,7 +389,7 @@ note = "not a domain"
             launch_trail_words: list(&["app", "application"]).into_iter().collect(),
             launch_followup_phrases: list(&["didn’t open", "nothing happened"]),
             launch_retry_phrases: load_routing_phrases(&app, "launch_retry_phrases"),
-            launch_followup_exclude_phrases: list(&["explain", "what is", "means"]),
+            launch_followup_exclude_phrases: list(&["explain", "what is", "mean", "means"]),
             remember_triggers: Vec::new(),
             web_search_triggers: Vec::new(),
             web_search_contexts: Vec::new(),
@@ -407,132 +408,126 @@ note = "not a domain"
 
     #[test]
     fn phrases_and_domains_come_from_the_configuration() {
-        let app = app();
-        assert_eq!(
-            load_routing_phrases(&app, "launch_filler_phrases"),
-            ["on my desktop", "for me", "please"]
-        );
-        assert!(load_routing_phrases(&app, "missing").is_empty());
-        assert!(load_routing_phrases(&app, "broken").is_empty());
+        let app = App::for_test(TOML, &[]);
+        let fillers = ["on my desktop", "for me", "please"];
+        for (key, phrases) in [
+            ("launch_filler_phrases", &fillers[..]),
+            ("remember_trigger_phrases", &["remember that", "note that"]),
+            ("missing", &[]),
+            ("broken", &[]),
+        ] {
+            assert_eq!(load_routing_phrases(&app, key), phrases, "{key}");
+        }
+        assert_eq!(app.part::<RoutingPhrases>().launch_fillers, fillers);
 
         let (mut domains, enabled) = configured_domains(&app).unwrap();
         assert!(enabled);
-        assert_eq!(domains["odd"], json!({"desc": "", "verbs": []}));
-        assert_eq!(domains.len(), 2);
-        overlay(
-            &mut domains,
-            &[
-                json!({"domain": "web", "verb_name": "fetch_page"}),
-                json!({"domain": "new", "verb_name": "a"}),
-                json!({"domain": "web", "verb_name": "crawl"}),
-            ],
-        );
-        assert_eq!(
-            domains["web"],
-            json!({"desc": "web research", "verbs": ["fetch_page", "crawl"]})
-        );
-        assert_eq!(
-            domains["new"],
-            json!({"desc": "Database domain new", "verbs": ["a"]})
-        );
-        for wrong in ["[routing]\ndomains = 3", "[routing.domains.a]\nverbs = 3"] {
-            assert!(configured_domains(&App::for_test(wrong, &[])).is_err());
+        let expected = json!({"web": {"desc": "web research", "verbs": ["web_search", "crawl"]},
+            "odd": {"desc": "", "verbs": []}});
+        assert_eq!(Value::Object(domains.clone()), expected);
+        let rows = [("web", "fetch_page"), ("new", "a"), ("web", "crawl")]
+            .map(|(domain, verb)| json!({"domain": domain, "verb_name": verb}));
+        overlay(&mut domains, &rows);
+        let expected = json!({"web": {"desc": "web research", "verbs": ["fetch_page", "crawl"]},
+            "odd": {"desc": "", "verbs": []}, "new": {"desc": "Database domain new", "verbs": ["a"]}});
+        assert_eq!(Value::Object(domains), expected);
+        for (toml, enabled) in [
+            ("[routing]\ndomains = 3", None),
+            ("[routing.domains.a]\nverbs = 3", None),
+            ("[routing]\nrouter_enable = ' true'", Some(false)),
+            ("[routing]\nrouter_enable = true", Some(true)),
+        ] {
+            let read = configured_domains(&App::for_test(toml, &[]));
+            assert_eq!(read.ok().map(|(_, enabled)| enabled), enabled, "{toml}");
         }
-        let off = App::for_test("[routing]\nrouter_enable = ' true'", &[]);
-        assert!(!configured_domains(&off).unwrap().1);
     }
 
     #[test]
-    fn plain_launch_and_type_commands_need_no_model() {
+    fn plain_commands_and_followups_need_no_model() {
         let app = app();
-        for (text, name) in [
-            ("open notepad", "notepad"),
-            ("Open the Calculator app", "Calculator"),
-            ("open spotify, for me please!", "spotify"),
-            (
-                "open dark\u{2011}theme editor on my desktop",
-                "dark-theme editor",
-            ),
-            ("“open” scheme://action/1", "scheme://action/1"),
-        ] {
-            assert_eq!(
-                deterministic_action_route(&app, text),
-                Some(dispatch("open_app", json!({"name": name}))),
-                "{text}"
-            );
-        }
-        for (text, typed) in [
-            ("type 'hello world'", "hello world"),
-            ("please now type: “a – b”", "a - b"),
-            ("write good morning in notepad", "good morning"),
-        ] {
-            assert_eq!(
-                deterministic_action_route(&app, text),
-                Some(dispatch("pc_type", json!({"text": typed}))),
-                "{text}"
-            );
-        }
-        for text in [
-            "",
-            "open",
-            "open the app",
-            "open notepad?",
-            "tell me a story",
-            "open notepad and type hello",
-            "open notepad on monitor",
-            "open one two three four",
-            "open https://example.com",
-            "open file:///etc/passwd",
-            "open JavaScript:alert(1)",
-            "open x https://example.com",
-            "कृपया type 'hello'",
-        ] {
-            assert_eq!(deterministic_action_route(&app, text), None, "{text}");
-        }
+        let (open, write) = (("open_app", "name"), ("pc_type", "text"));
         let long = format!("open {}", "a".repeat(76));
-        assert_eq!(deterministic_action_route(&app, &long), None);
-    }
-
-    #[test]
-    fn a_followup_needs_an_earlier_launch() {
-        let app = app();
-        let last = json!({"verb": "open_app", "target_name": "editor", "args": {}});
-        let retry = json!({
-            "intent": "dispatch", "tool": "open_app", "args": {"name": "editor"}, "_deterministic": true,
-            "followup_kind": "retry", "matched_phrase": "try again", "last_attempt": last,
-        });
-        let ask = |text: &str, last: &Value| match_launch_followup(&app, text, Some(last));
-        assert_eq!(ask("Try again, please!", &last), Some(retry));
-        assert_eq!(match_launch_followup(&app, "try again", None), None);
-        assert_eq!(ask("try again", &json!("editor")), None);
-        assert_eq!(ask("try again", &json!({})), None);
-
-        let relaunch = ask("re\u{2011}launch", &last).unwrap();
-        assert_eq!(relaunch["matched_phrase"], "re-launch");
-        let other = json!({"verb": "launcher_x", "args": {"url": "x"}});
-        assert_eq!(
-            ask("retry", &other),
-            Some(
-                json!({"intent": "agent", "followup_kind": "retry", "matched_phrase": "retry", "last_attempt": other})
-            )
-        );
-        for text in ["it didn’t open", "nothing happened?"] {
-            let status = ask(text, &last).unwrap();
-            assert_eq!(
-                (&status["intent"], &status["followup_kind"]),
-                (&json!("agent"), &json!("status"))
-            );
+        #[rustfmt::skip]
+        let commands = [
+            ("open notepad", Some((open, "notepad"))),
+            ("open the calculator app", Some((open, "calculator"))),
+            ("Open the Calculator app", Some((open, "Calculator"))),
+            ("open spotify for me", Some((open, "spotify"))),
+            ("open spotify, for me please!", Some((open, "spotify"))),
+            ("open dark\u{2011}theme editor on my desktop", Some((open, "dark-theme editor"))),
+            ("open dark\u{2010}theme editor for me", Some((open, "dark-theme editor"))),
+            ("open dark\u{2011}theme editor for me", Some((open, "dark-theme editor"))),
+            ("open dark\u{2013}theme editor for me", Some((open, "dark-theme editor"))),
+            ("open dark\u{2014}theme editor for me", Some((open, "dark-theme editor"))),
+            ("open dark\u{2212}theme editor for me", Some((open, "dark-theme editor"))),
+            ("“open” scheme://action/1", Some((open, "scheme://action/1"))),
+            ("open mycustomscheme://action/1", Some((open, "mycustomscheme://action/1"))),
+            ("type 'hello world'", Some((write, "hello world"))),
+            ("please now type: “a – b”", Some((write, "a - b"))),
+            ("write good morning in notepad", Some((write, "good morning"))),
+            ("", None),
+            ("open", None),
+            ("open the app", None),
+            ("open notepad?", None),
+            ("what is the weather?", None),
+            ("tell me a story", None),
+            ("open notepad and type hello", None),
+            ("open notepad on monitor", None),
+            ("open one two three four", None),
+            ("open https://example.com", None),
+            ("open http://localhost:8200", None),
+            ("open file:///etc/passwd", None),
+            ("open javascript:alert(1)", None),
+            ("open JavaScript:alert(1)", None),
+            ("open x https://example.com", None),
+            ("कृपया type 'hello'", None),
+            (&long, None),
+        ];
+        for (text, plan) in commands {
+            let plan = plan.map(|((tool, key), value)| dispatch(tool, json!({key: value})));
+            assert_eq!(deterministic_action_route(&app, text), plan, "{text}");
         }
-        for text in [
-            "what is the capital of France",
-            "can you explain what retry means in TCP",
-            "try again?",
-            "please do retry that one",
-            "retrying now",
-            "nothing happened to me on the way to work today",
-            "open nothing happened",
-        ] {
-            assert_eq!(ask(text, &last), None, "{text}");
+
+        let bare = json!({"verb": "open_app", "target_name": "editor", "args": {}});
+        let named = json!({"verb": "open_app", "target_name": "fixture-app",
+            "args": {"name": "fixture-app"}, "status": "dispatched_unconfirmed"});
+        let other = json!({"verb": "launcher_x", "args": {"url": "x"}});
+        let (text, empty) = (json!("editor"), json!({}));
+        // The kind of the plan and the phrase that asked for it.
+        #[rustfmt::skip]
+        let followups = [
+            ("Try again, please!", Some(&bare), Some(("open", "try again"))),
+            ("try again", Some(&named), Some(("open", "try again"))),
+            ("re\u{2011}launch", Some(&bare), Some(("open", "re-launch"))),
+            ("re\u{2011}launch", Some(&named), Some(("open", "re-launch"))),
+            ("retry", Some(&other), Some(("retry", "retry"))),
+            ("it didn’t open", Some(&bare), Some(("status", "didn't open"))),
+            ("nothing happened?", Some(&bare), Some(("status", "nothing happened"))),
+            ("try again", None, None),
+            ("try again", Some(&text), None),
+            ("try again", Some(&empty), None),
+            ("what is the capital of France", Some(&bare), None),
+            ("can you explain what retry means in TCP?", Some(&bare), None),
+            ("can you explain what retry means in TCP", Some(&bare), None),
+            ("try again?", Some(&bare), None),
+            ("please do retry that one", Some(&bare), None),
+            ("retrying now", Some(&bare), None),
+            ("nothing happened to me on the way to work today", Some(&bare), None),
+            ("open nothing happened", Some(&bare), None),
+        ];
+        for (text, last, plan) in followups {
+            let plan = plan.map(|(kind, phrase)| match kind {
+                "open" => json!({
+                    "intent": "dispatch", "tool": "open_app", "args": {"name": last.unwrap()["target_name"]},
+                    "_deterministic": true, "followup_kind": "retry", "matched_phrase": phrase, "last_attempt": last,
+                }),
+                kind => json!({"intent": "agent", "followup_kind": kind, "matched_phrase": phrase, "last_attempt": last}),
+            });
+            assert_eq!(
+                match_launch_followup(&app, text, last),
+                plan,
+                "{text} {last:?}"
+            );
         }
     }
 }
