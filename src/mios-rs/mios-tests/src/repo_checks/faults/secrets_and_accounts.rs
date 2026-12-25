@@ -310,17 +310,17 @@ pub const FAULTS: &[Fault] = &[
         rows: &[
             (
                 "a tool that nothing starts",
-                &[Write("usr/libexec/mios/sec/negtest_unwired.py", "print(\"sealed\")\n")],
-                &["usr/libexec/mios/sec/negtest_unwired.py: nothing starts it"],
+                &[Write("usr/libexec/mios/sec/planted_unwired.py", "print(\"sealed\")\n")],
+                &["usr/libexec/mios/sec/planted_unwired.py: nothing starts it"],
             ),
             (
                 "a listed tool that is gone",
                 &[Swap(
                     SSOT,
                     "dirs  = [\"usr/libexec/mios/sec\"]\nfiles = [\n",
-                    "dirs  = [\"usr/libexec/mios/sec\"]\nfiles = [\n  \"usr/libexec/mios/sec/negtest_gone.py\",\n",
+                    "dirs  = [\"usr/libexec/mios/sec\"]\nfiles = [\n  \"usr/libexec/mios/sec/planted_gone.py\",\n",
                 )],
-                &["[security.unwired].files lists usr/libexec/mios/sec/negtest_gone.py"],
+                &["[security.unwired].files lists usr/libexec/mios/sec/planted_gone.py"],
             ),
         ],
     },

@@ -5,7 +5,7 @@ use super::*;
 const SSOT: &str = "usr/share/mios/mios.toml";
 const NAMESPACE: &str = "usr/share/mios/k3s-workloads/00-namespace.yaml";
 const DISPATCH: &str = "tools/native/mios-gen/src/main.rs";
-const PLANTED: &str = "tools/native/mios-gen/src/negtest_surface.rs";
+const PLANTED: &str = "tools/native/mios-gen/src/planted_surface.rs";
 const RULE: &str = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules";
 const TO_TOML: &str = "usr/libexec/mios/materialize-config-toml.py";
 const TEMPLATES: &str = "usr/share/mios/templates/";
@@ -38,29 +38,29 @@ calls = [{ tool = "mios-gen", args = ["render-manpages", "--root", "{root}"] }]
 );
 const MODULE: Do = Write(
     PLANTED,
-    "pub fn run() { let _ = std::fs::write(\"usr/share/mios/negtest.txt\", \"x\"); }\n",
+    "pub fn run() { let _ = std::fs::write(\"usr/share/mios/planted.txt\", \"x\"); }\n",
 );
 const STEP: Do = Append(
     SSOT,
-    "[[generation.sync.steps]]\nid = \"negtest.surface\"\ncalls = [{ tool = \"mios-gen\", args = [\"negtest-surface\", \"--root\", \"{root}\"] }]\n",
+    "[[generation.sync.steps]]\nid = \"planted.surface\"\ncalls = [{ tool = \"mios-gen\", args = [\"planted-surface\", \"--root\", \"{root}\"] }]\n",
 );
 const VARIANT: Do = Swap(
     DISPATCH,
     "Commands {\n",
-    "Commands {\n    NegtestSurface,\n",
+    "Commands {\n    PlantedSurface,\n",
 );
 const ARM: Do = Append(
     DISPATCH,
-    "fn n(c: Commands) { if let Commands::NegtestSurface = c { negtest_surface::run() } }\n",
+    "fn n(c: Commands) { if let Commands::PlantedSurface = c { planted_surface::run() } }\n",
 );
 const UNREGISTERED: &str =
-    "generator 'tools/native/mios-gen/src/negtest_surface.rs' writes into the tree but is on neither";
+    "generator 'tools/native/mios-gen/src/planted_surface.rs' writes into the tree but is on neither";
 const PYTHON: Do = Write(
-    "tools/gen-negtest-surface.py",
-    "#!/usr/bin/env python3\nopen(\"usr/share/mios/negtest.txt\", \"w\").write(\"x\")\n",
+    "tools/gen-planted-surface.py",
+    "#!/usr/bin/env python3\nopen(\"usr/share/mios/planted.txt\", \"w\").write(\"x\")\n",
 );
 const PYTHON_UNREGISTERED: &str =
-    "generator 'tools/gen-negtest-surface.py' writes into the tree but is on neither";
+    "generator 'tools/gen-planted-surface.py' writes into the tree but is on neither";
 const ONE_EXEMPT: Do = Swap(SSOT, "max_exempt = 0", "max_exempt = 1");
 
 /// The check runs a native generator, so it must fail, and say why, when that is not built.
@@ -125,8 +125,8 @@ pub const FAULTS: &[Fault] = &[
             ),
             (
                 "a generator that is not on disk",
-                &[Swap(SSOT, "src/pod_quadlets.rs\"", "src/pod_quadlets_negtest.rs\"")],
-                &["Projection generator 'tools/native/mios-gen/src/pod_quadlets_negtest.rs' missing from disk"],
+                &[Swap(SSOT, "src/pod_quadlets.rs\"", "src/pod_quadlets_planted.rs\"")],
+                &["Projection generator 'tools/native/mios-gen/src/pod_quadlets_planted.rs' missing from disk"],
             ),
             (
                 "a manifest that does not say what it is",
@@ -150,7 +150,7 @@ pub const FAULTS: &[Fault] = &[
             SSOT,
             r#"[laws.projection_registry]
 max_consumer_exempt = 0
-surfaces = [{ generator = "automation/98-drift-checks.sh", check = "check_wsl_conf_reference", output = "none", consumer = "empty-set", consumer_paths = ["usr/share/mios/k3s-workloads/negtest-*.yaml"] }]
+surfaces = [{ generator = "automation/98-drift-checks.sh", check = "check_wsl_conf_reference", output = "none", consumer = "empty-set", consumer_paths = ["usr/share/mios/k3s-workloads/planted-*.yaml"] }]
 [laws.projection_registry.consumers.empty-set]
 kind = "empty-set"
 "#,
@@ -158,8 +158,8 @@ kind = "empty-set"
         rows: &[
             (
                 "a file in a set declared empty",
-                &[Write("usr/share/mios/k3s-workloads/negtest-empty-set.yaml", "")],
-                &["is declared empty but usr/share/mios/k3s-workloads/negtest-empty-set.yaml exists"],
+                &[Write("usr/share/mios/k3s-workloads/planted-empty-set.yaml", "")],
+                &["is declared empty but usr/share/mios/k3s-workloads/planted-empty-set.yaml exists"],
             ),
             (
                 "a file beside a set declared empty",
@@ -202,7 +202,7 @@ kind = "empty-set"
             (
                 "a sync step with a command that is not there",
                 &[MODULE, STEP],
-                &["step 'negtest.surface' calls `mios-gen negtest-surface`, which tools/native/mios-gen/src/main.rs does not dispatch"],
+                &["step 'planted.surface' calls `mios-gen planted-surface`, which tools/native/mios-gen/src/main.rs does not dispatch"],
             ),
             (
                 "a sync step that reaches an unregistered module",
@@ -211,7 +211,7 @@ kind = "empty-set"
             ),
             (
                 "a sync step that only compares",
-                &[MODULE, STEP, VARIANT, ARM, Swap(SSOT, "\"negtest-surface\", ", "\"negtest-surface\", \"--check\", ")],
+                &[MODULE, STEP, VARIANT, ARM, Swap(SSOT, "\"planted-surface\", ", "\"planted-surface\", \"--check\", ")],
                 &[],
             ),
             (
@@ -232,9 +232,9 @@ kind = "empty-set"
                     VARIANT,
                     ARM,
                     ONE_EXEMPT,
-                    Swap(SSOT, "\nexempt = []", "\nexempt = [{ generator = \"tools/native/mios-gen/src/negtest_surface.rs\", reason = \"\" }]"),
+                    Swap(SSOT, "\nexempt = []", "\nexempt = [{ generator = \"tools/native/mios-gen/src/planted_surface.rs\", reason = \"\" }]"),
                 ],
-                &["exempt generator 'tools/native/mios-gen/src/negtest_surface.rs' carries no `reason`"],
+                &["exempt generator 'tools/native/mios-gen/src/planted_surface.rs' carries no `reason`"],
             ),
             (
                 "an exemption with a reason",
@@ -244,13 +244,13 @@ kind = "empty-set"
                     VARIANT,
                     ARM,
                     ONE_EXEMPT,
-                    Swap(SSOT, "\nexempt = []", "\nexempt = [{ generator = \"tools/native/mios-gen/src/negtest_surface.rs\", reason = \"a planted module\" }]"),
+                    Swap(SSOT, "\nexempt = []", "\nexempt = [{ generator = \"tools/native/mios-gen/src/planted_surface.rs\", reason = \"a planted module\" }]"),
                 ],
                 &[],
             ),
             (
                 "a pattern that no longer covers a registered generator",
-                &[Swap(SSOT, "src/lib*.rs", "src/lib_negtest*.rs"), PYTHON],
+                &[Swap(SSOT, "src/lib*.rs", "src/lib_planted*.rs"), PYTHON],
                 &["'tools/native/mios-unit-gen/src/lib.rs' is on the registry and sits in a directory the discovery globs claim, but no glob matches it"],
             ),
             (
@@ -260,8 +260,8 @@ kind = "empty-set"
             ),
             (
                 "a row with a check that does not exist",
-                &[Swap(SSOT, "check_manpages", "check_manpages_negtest")],
-                &["names check 'check_manpages_negtest', which is not defined in automation/98-drift-checks.sh"],
+                &[Swap(SSOT, "check_manpages", "check_manpages_planted")],
+                &["names check 'check_manpages_planted', which is not defined in automation/98-drift-checks.sh"],
             ),
             (
                 "a row that does not say what it writes",
