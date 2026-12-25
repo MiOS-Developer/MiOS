@@ -568,7 +568,11 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{access::authn, memory::pg, routing::portal_proxy};
+    use crate::{
+        access::authn,
+        memory::pg,
+        routing::{portal_assets::PORTAL_SW, portal_proxy},
+    };
     use axum::{body::Body, routing::any, Router};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     use std::{any::Any, net::TcpListener, os::unix::process::CommandExt, process::Command};
@@ -628,13 +632,13 @@ mod tests {
             .0
     }
 
-    /// A connection to this process that another account holds, or without root this process's own.
-    fn stranger() -> (Box<dyn Any>, auth::Scope, u32) {
+    /// A connection to this process that this process holds, or when it is root and `other` another account.
+    fn connection(other: bool) -> (Box<dyn Any>, auth::Scope, u32) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let here = listener.local_addr().unwrap();
         // SAFETY: geteuid has no failure mode.
         let me = unsafe { libc::geteuid() };
-        let (held, uid): (Box<dyn Any>, _) = if me == 0 {
+        let (held, uid): (Box<dyn Any>, _) = if me == 0 && other {
             // It ends with this end of the connection.
             let open = format!("exec 3<>/dev/tcp/127.0.0.1/{}; read -r -u 3", here.port());
             let mut other = Command::new("bash");
@@ -783,11 +787,60 @@ mod tests {
                 "{sent}"
             );
         }
+
+        // Everybody can compute a key from a published password, so such a machine signs with another.
+        let hex = |key: &[u8]| -> String { key.iter().map(|byte| format!("{byte:02x}")).collect() };
+        for (password, computed, used) in [
+            (
+                "mios",
+                "703784c29f6e30d6325c02b96aa33d3c1bb18dd711e6feaf764ad0a56a56e7f4",
+                false,
+            ),
+            (
+                "a password of the owner",
+                "ce21598efb00506bb1e385e6cb6aeb96fd0b2e9dcaf07b3353604a995e57feed",
+                true,
+            ),
+        ] {
+            let env = [
+                ("MIOS_PORTAL_USER", "owner"),
+                ("MIOS_PORTAL_PASSWORD", password),
+            ];
+            let key = hex(&App::for_test("", &env).part::<Portal>().secret);
+            assert_eq!(
+                (key.len(), key == computed),
+                (64, used),
+                "the key for {password:?}"
+            );
+        }
+
+        // A lost phone keeps no copy of what the Portal showed: the service worker stores one of these.
+        let run = r#"
+            const handlers = {}, put = [];
+            const page = {status: 200, redirected: false, clone() { return this; }};
+            require('vm').runInNewContext(process.env.WORKER, {URL, location: {origin: 'https://portal.invalid'},
+              self: {addEventListener: (type, fn) => { handlers[type] = fn; }, skipWaiting() {}, clients: {claim() {}}},
+              caches: {open: async () => ({put: to => put.push(new URL(to.url).pathname), addAll: async () => {}}),
+                       match: async () => null, keys: async () => [], delete: async () => {}}, fetch: async () => page});
+            for (const path of ['/portal/home.json', '/portal/config', '/v1/models', '/portal/icon.svg'])
+              handlers.fetch({request: {method: 'GET', mode: 'cors', url: 'https://portal.invalid' + path}, respondWith() {}});
+            setTimeout(() => console.log(put.join()), 50);"#;
+        let mut node = Command::new("node");
+        match node.args(["-e", run]).env("WORKER", PORTAL_SW).output() {
+            Err(_) => eprintln!("skipped: node is not installed"),
+            Ok(ran) => assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                "/portal/icon.svg\n",
+                "a lost phone: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            ),
+        }
+
         let conn = parts(&far("100.64.0.9"), "/", "");
         let sent = Body::from("number=012+345&number=1%262&allow=&end=%C3%A9#x\t");
         let form = auth::form(&conn, sent).await.unwrap();
         let read = ["number", "end", "allow"].map(|name| form.get(name).map(String::as_str));
-        assert_eq!(read, [Some("1&2"), Some("é#x\t"), None]);
+        assert_eq!(read, [Some("1&2"), Some("é#x\t"), None], "a form");
     }
 
     #[tokio::test]
@@ -820,13 +873,16 @@ mod tests {
         // A text for two addresses, from connections the kernel says nothing about and from another account's.
         let theirs = ["100.64.6.1", "fd7a:115c:a1e0::61"];
         let text = auth::random_text(&theirs.map(String::from));
-        let (_held, mut stranger, uid) = stranger();
-        stranger.client = theirs[0].into();
+        let (_held, mut stranger, uid) = connection(true);
+        // Tailscale's forwarder is root, so only root can test with a connection like its own.
+        let (_forwards, mut forwarder, forwards) = connection(false);
+        (stranger.client, forwarder.client) = (theirs[0].into(), theirs[0].into());
         for (what, from, want) in [
             ("the device", &far(theirs[0]), true),
             ("its other address", &far(theirs[1]), true),
             ("another machine", &far("100.64.6.2"), false),
             ("an account here that claims it", &stranger, false),
+            ("root's forwarder for it", &forwarder, forwards == 0),
         ] {
             let got = auth::for_this_device(&parts(from, "/", ""), &text).await;
             assert_eq!(got, want, "{what}");
@@ -1075,7 +1131,9 @@ mod tests {
                 }
             );
             async move {
-                let row = database.rows(&sql).await.remove(0);
+                let Some(row) = database.rows(&sql).await.pop() else {
+                    return (0, format!("no such row in {table}"));
+                };
                 let left = row["expires"].as_f64().unwrap() - py::now();
                 (
                     (left / 10.0).round() as i64 * 10,
@@ -1115,7 +1173,8 @@ mod tests {
             format!("[ports]\nagent_pipe = 8700\n[portal]\ndevice_ttl = {device_ttl}\n[mcp.gateway]\nsettings = {known:?}");
 
         for shared in [true, false] {
-            // The server with all its gates, or one whose database does not answer.
+            println!("shared login: {shared}"); // a failure shows the last of these
+                                                // The server with all its gates, or one whose database does not answer.
             let server = |more: &[(&str, &str)]| {
                 let env = [
                     ("MIOS_PORTAL_USER", "owner"),
@@ -1144,16 +1203,14 @@ mod tests {
             // The machine's own person gets in without a password and without the database, and only there.
             for (uid, status, works) in [(1000, 303, 200), (850, 403, 401)] {
                 let (person, got) = Client::new(&down, local(uid)).asks().await;
-                assert_eq!(got.status, status, "{uid}");
-                assert_eq!(owner.with(&person.cookie).status().await, works, "{uid}");
-                assert_eq!(remote.with(&person.cookie).status().await, 401, "{uid}");
+                assert_eq!(got.status, status, "without a database: {uid}");
+                let there = [&owner, &remote].map(|there| there.with(&person.cookie));
+                let got = [there[0].status().await, there[1].status().await];
+                assert_eq!(got, [works, 401], "that cookie here and elsewhere: {uid}");
             }
             for page in [owner.get("/login").await, remote.get("/login").await] {
-                assert!(
-                    page.body.contains(r#"formaction="/portal/device""#),
-                    "{}",
-                    page.body
-                );
+                let offered = page.body.contains(r#"formaction="/portal/device""#);
+                assert!(offered, "sign-in with a device: {}", page.body);
             }
 
             let (phone, asked) = at("100.64.3.1").asks().await;
@@ -1162,11 +1219,20 @@ mod tests {
             let kept = "HttpOnly; Max-Age=600; Path=/; SameSite=lax; Secure";
             assert_eq!(
                 (asked.status, asked.set),
-                (303, format!("{}; {kept}", phone.cookie))
+                (303, format!("{}; {kept}", phone.cookie)),
+                "the cookie with the number"
             );
-            assert!(phone.cookie.starts_with("__Host-mios_device="));
-            assert_eq!(phone.number().len(), 6);
-            assert_eq!(left("portal_code", phone.number()).await.0, 600);
+            assert!(
+                phone.cookie.starts_with("__Host-mios_device="),
+                "{}",
+                phone.cookie
+            );
+            assert_eq!(phone.number().len(), 6, "digits of a number");
+            assert_eq!(
+                left("portal_code", phone.number()).await.0,
+                600,
+                "seconds of a number"
+            );
             assert_eq!(
                 phone.look().await,
                 nothing(200),
@@ -1175,9 +1241,13 @@ mod tests {
 
             let shown = format!("{} {}", &phone.number()[..3], &phone.number()[3..]);
             let resume = "Resume device sign-in";
-            assert!(!phone.with("").get("/login").await.body.contains(resume));
+            let page = phone.with("").get("/login").await.body;
+            assert!(!page.contains(resume), "no number to go on with: {page}");
             let page = phone.get("/login").await.body;
-            assert!(page.contains(resume) && !page.contains(&shown));
+            assert!(
+                page.contains(resume) && !page.contains(&shown),
+                "to go on: {page}"
+            );
             let again = phone.send("POST /portal/device", "").await;
             let again = (again.status, again.place.as_str(), again.set.as_str());
             assert_eq!(
@@ -1185,11 +1255,13 @@ mod tests {
                 (303, "/portal/device", ""),
                 "it goes on with its number"
             );
-            assert!(phone.get("/portal/device").await.body.contains(&shown));
+            let page = phone.get("/portal/device").await.body;
+            assert!(page.contains(&shown), "{shown}: {page}");
 
             let unknown = "No device shows this number. It works for 10 minutes.";
             let wrong = format!("number={}&allow={}", phone.number(), auth::hash("another"));
-            assert!(owner.enter(&wrong).await.body.contains(unknown));
+            let page = owner.enter(&wrong).await.body;
+            assert!(page.contains(unknown), "a wrong confirmation: {page}");
             assert_eq!(phone.look().await, nothing(200), "not allowed yet");
             let page = owner.allow(&phone).await.1;
             assert!(page.contains("100.64.3.1 is signed in."), "{page}");
@@ -1201,12 +1273,20 @@ mod tests {
             let (status, session) = phone.look().await;
             assert!(session.starts_with("__Host-mios_portal="), "{session}");
             let signed_in = remote.with(&session);
-            assert_eq!((status, signed_in.status().await), (303, 200));
+            assert_eq!(
+                (status, signed_in.status().await),
+                (303, 200),
+                "the allowed device"
+            );
             assert_eq!(phone.look().await, nothing(403), "a number works once");
 
             let token = session.split_once('=').unwrap().1;
             let stays = left("portal_session", token).await;
-            assert_eq!(stays, (device_ttl, "owner".into()));
+            assert_eq!(
+                stays,
+                (device_ttl, "owner".into()),
+                "[portal].device_ttl and the login"
+            );
             if !shared {
                 let body = token.split_once('.').unwrap().0;
                 let body = URL_SAFE_NO_PAD.decode(body).unwrap();
@@ -1239,7 +1319,8 @@ mod tests {
             let made: Value = serde_json::from_str(&made).unwrap();
             let program = text(&made, "access_token");
             let session_ttl = app.part::<Portal>().session_ttl;
-            assert_eq!(left("portal_session", program).await.0, session_ttl);
+            let stays = left("portal_session", program).await.0;
+            assert_eq!(stays, session_ttl, "[portal].session_ttl for a program");
             let bearer: &'static str = format!("authorization: Bearer {program}").leak();
             for (end, want) in [("expires", 200), ("1", 401)] {
                 let row = format!("WHERE id = '{}'", auth::hash(program));
@@ -1249,7 +1330,8 @@ mod tests {
                     .get("/portal/session?host=ai.t.ts.net/mcp")
                     .await
                     .status;
-                assert_eq!((got, signed_in.status().await), (want, 200), "{end}");
+                let got = (got, signed_in.status().await);
+                assert_eq!(got, (want, 200), "a program and its phone, expires = {end}");
             }
 
             let page = signed_in.allow(&other).await.1;
@@ -1258,7 +1340,7 @@ mod tests {
             let page = laptop.get("/portal/devices").await.body;
             let counts =
                 ["100.64.3.", "(this device)", "Sign out"].map(|text| page.matches(text).count());
-            assert_eq!(counts, [2, 1, 2], "{page}");
+            assert_eq!(counts, [2, 1, 2], "the list of devices: {page}");
             let page = laptop
                 .enter(&format!("end={}", auth::hash(token)))
                 .await
@@ -1270,7 +1352,11 @@ mod tests {
                 "a lost phone"
             );
             let locked = signed_in.get("/portal/devices").await;
-            assert_eq!((locked.status, locked.place.as_str()), (303, "/login"));
+            assert_eq!(
+                (locked.status, locked.place.as_str()),
+                (303, "/login"),
+                "its list"
+            );
             let annas = auth::hash("annas");
             let row = format!("'{annas}', '{annas}', '', 'anna.b', 'x', 9e9, 'a tablet'");
             run(format!("INSERT INTO portal_session VALUES ({row})")).await;
@@ -1315,8 +1401,12 @@ mod tests {
                 assert_eq!(waiting.look().await, nothing(200), "{what}");
             }
             // A program can write to this machine's own database, but not sign. What the shared one says counts.
-            run("UPDATE portal_code SET login = 'owner'".into()).await;
-            assert_eq!(waiting.look().await.0, if shared { 303 } else { 403 });
+            let zeros = format!("owner.{:032}", 0);
+            for (login, want) in [("owner", if shared { 303 } else { 403 }), (&zeros, 403)] {
+                let (planted, _) = at("100.64.3.12").asks().await;
+                run(format!("UPDATE portal_code SET login = '{login}'")).await;
+                assert_eq!(planted.look().await.0, want, "written, not signed: {login}");
+            }
 
             let (asked, _) = at("100.64.3.4").asks().await;
             let (forged, _) = at("100.64.3.5").asks().await;
@@ -1338,7 +1428,8 @@ mod tests {
                 "a number is no code"
             );
             run("UPDATE portal_code SET expires = expires - 601".into()).await;
-            assert!(laptop.allow(&asked).await.1.contains(unknown));
+            let page = laptop.allow(&asked).await.1;
+            assert!(page.contains(unknown), "a number that ended: {page}");
             assert_eq!(asked.look().await, nothing(403), "it ends after 10 minutes");
 
             let mut many = vec![];
@@ -1389,7 +1480,12 @@ mod tests {
             let thief = at("100.64.6.2");
             let page = owner.allow(&bound).await.1;
             assert!(page.contains("phone (iOS) is signed in."), "{page}");
-            assert_eq!(thief.with(&bound.cookie).look().await, nothing(403));
+            let got = thief.with(&bound.cookie).look().await;
+            assert_eq!(
+                got,
+                nothing(403),
+                "another machine with the cookie of a waiting device"
+            );
             let mut sessions = vec![bound.look().await.1];
             if !shared {
                 let form = "username=owner&password=planted+login";
@@ -1407,11 +1503,15 @@ mod tests {
                     own[1].status().await,
                     thief.with(session).status().await,
                 ];
-                assert_eq!(got, [200, 200, 401], "{session}");
+                assert_eq!(
+                    got,
+                    [200, 200, 401],
+                    "both addresses and a thief: {session}"
+                );
             }
 
             // A program here that wrote the owner's address into the header itself.
-            let (_held, program, uid) = stranger();
+            let (_held, program, uid) = connection(true);
             let claims = "x-forwarded-for: 100.64.4.6\nx-forwarded-proto: https";
             let (program, _) = Client::new(&all, program).sending(claims).asks().await;
             let page = owner
@@ -1438,19 +1538,22 @@ mod tests {
                     "UPDATE portal_code SET challenge = '{secret}' {row}"
                 ))
                 .await;
-                assert!(owner.allow(&victim).await.1.contains(unknown));
-                assert_eq!(thief.with(&of(&victim, &thief)).look().await, nothing(200));
+                let page = owner.allow(&victim).await.1;
+                assert!(page.contains(unknown), "a thief behind the number: {page}");
+                let got = thief.with(&of(&victim, &thief)).look().await;
+                assert_eq!(got, nothing(200), "a thief behind the number");
                 // What the key signs for a device is no login, though a lax decoder reads one.
                 let read = "gHw5OTk5OTk5OTk5OTk5!!!";
                 let signed = format!("anna|{read}.{}", &auth::signature(&app, "anna", read)[..32]);
-                assert!(!portal::portal_token_ok(&app, Some(&signed)));
+                assert!(!portal::portal_token_ok(&app, Some(&signed)), "{signed}");
                 // Every program on localhost gets the machine's own cookie from the browser, and can write its row.
                 let copied = owner.clone().asks().await.0.cookie;
                 let id = auth::hash(copied.split_once('=').unwrap().1);
                 let row = format!("'{id}', '{id}', '', 'owner', '{}', 9e9", auth::hash("$y$x"));
                 run(format!("INSERT INTO portal_session VALUES ({row})")).await;
                 for cookie in [&copied, &format!("__Host-{copied}")] {
-                    assert_eq!(remote.with(cookie).status().await, 401, "{cookie}");
+                    let got = remote.with(cookie).status().await;
+                    assert_eq!(got, 401, "a planted row for {cookie}");
                 }
             }
 
@@ -1466,9 +1569,16 @@ mod tests {
                 router: down.clone(),
                 ..client.clone()
             };
-            assert_eq!(silent(&at("100.64.3.11")).asks().await.1.status, 503);
-            assert_eq!(silent(&laptop).get("/portal/devices").await.status, 503);
-            assert_eq!(silent(&phone).look().await, nothing(503));
+            let got = [
+                silent(&at("100.64.3.11")).asks().await.1.status,
+                silent(&laptop).get("/portal/devices").await.status,
+            ];
+            assert_eq!(got, [503, 503], "no database: a number, the list");
+            assert_eq!(
+                silent(&phone).look().await,
+                nothing(503),
+                "no database: a look"
+            );
             run("DELETE FROM portal_session; DELETE FROM portal_code".into()).await;
         }
     }
