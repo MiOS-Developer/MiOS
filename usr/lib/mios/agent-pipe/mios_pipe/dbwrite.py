@@ -110,6 +110,12 @@ def _db_create(table: str, fields: dict, *,
 SESSION_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,200}")    # what a conversation key may hold (mios_dispatch)
 
 
+def session_literal(session_id) -> str:
+    """The session for a SurrealDB statement: as it is when it can only be a name, else as a string."""
+    text = str(session_id)
+    return text if SESSION_KEY.fullmatch(text) else json.dumps(text)
+
+
 def tool_call_sql(db_create, row: dict, session_id) -> str:
     """CREATE tool_call for one tool's run, in the session it ran in.
 

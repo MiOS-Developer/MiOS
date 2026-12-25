@@ -138,7 +138,9 @@ if [[ -n "$K3S_TAG" ]]; then
 
             mios_ok "K3s binary + install script installed"
         else
-            mios_err "K3s binary SHA256 checksum mismatch; skipping"
+            rm -rf /tmp/k3s-dl
+            mios_err "K3s binary SHA256 checksum mismatch; the build stops"
+            exit 1
         fi
         cd - >/dev/null
     else

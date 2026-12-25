@@ -536,7 +536,7 @@ mod tests {
         ] {
             let made =
                 build_capability_manifest(&none, &json!({"r": recipe}), "read", &none).unwrap();
-            assert_eq!(made[0]["platforms"], platforms);
+            assert_eq!(made[0]["platforms"], platforms, "{recipe}");
         }
 
         let graph = build_capability_dag(&verbs, &recipes, &skills).unwrap();

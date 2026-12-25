@@ -21,7 +21,8 @@ import { glassCss } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { limitsOf, staleStyleNotice } from "../../usr/lib/mios/ts/portal/view.ts";
 import { parseToml } from "../../usr/lib/mios/ts/portal/toml.ts";
 import { buildBundle, vendorStyle, vendorStylePrelude } from "../../usr/lib/mios/ts/portal/bundle.ts";
-import { desktopNavigation, fetchLatestFeed, peerUsesFrame } from "../../usr/lib/mios/ts/portal/app.ts";
+import { bootPortalHome, desktopNavigation, fetchLatestFeed, peerUsesFrame } from "../../usr/lib/mios/ts/portal/app.ts";
+import { El, openPage } from "./page.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../..");
@@ -1276,4 +1277,53 @@ test("staleStyleNotice: names the file and the missing keys; nothing when the ta
   assert.ok(built.notices.some((x) => x.text.includes("gap_px")), "and the Overview after facts");
   assert.ok(renderOverview(built).includes("/f is older than this Portal"));
   assert.ok(!buildView(facts(), null, undefined, STYLE).notices.some((x) => x.text.includes("older than this Portal")));
+});
+
+test("the Overview loads status.js and shows its status grid in the Portal's own classes, once it has an answer", async () => {
+  const status = { object: "mios.portal.status", ts: Date.now() / 1000, refresh_s: 30, stale_after_s: 90, node: "mios-1",
+    nodes: [{ name: "mios-1", local: true, state: "ok" }, { name: "b550", state: "failed" }] };
+  let answer = (): void => undefined;
+  const asked = new Promise<void>((go) => { answer = go; });
+  const before = Object.fromEntries(["document", "window", "fetch", "MutationObserver", "getComputedStyle", "matchMedia"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const { box } = openPage({ hash: "#/overview", pathname: "/portal", protocol: "https:", hostname: "mios-1", origin: "https://mios-1" });
+  try {
+    const boot = { title: "MiOS", user: "mios", host: "mios-1", nav: facts().ssot.home.nav, phone_max_px: 760, refresh_s: 15, mode: "dark" };
+    const page = document as unknown as Record<string, unknown> & { body: El };
+    const root = new El("div"), facts_ = new El("script");
+    root.id = "mh-root";
+    facts_.id = "mh-boot";
+    facts_.textContent = JSON.stringify(boot);
+    box.appendChild(root);
+    box.appendChild(facts_);
+    const media = () => ({ matches: false, addEventListener: () => undefined });
+    // Hidden: no poll of either page starts, so nothing outlives the test.
+    Object.assign(page, { hidden: true, referrer: "", readyState: "complete", addEventListener: () => undefined, querySelector: (s: string) => page.body.querySelector(s), querySelectorAll: (s: string) => page.body.querySelectorAll(s) });
+    Object.assign(window, { matchMedia: media, clearTimeout: () => undefined, localStorage: { getItem: () => "", setItem: () => undefined }, history: { replaceState: () => undefined } });
+    (window as unknown as Record<string, unknown>).parent = window;
+    Object.assign(globalThis, {
+      matchMedia: media, getComputedStyle: () => ({ getPropertyValue: () => "" }), MutationObserver: class { observe(): void { /* nothing changes */ } },
+      fetch: async (url: string) => { if (url !== "/portal/status") return { ok: false, status: 404 }; await asked; return { ok: true, status: 200, json: async () => status }; },
+    });
+    bootPortalHome();
+    const script = page.body.querySelectorAll("script").find((x) => (x as unknown as { src?: string }).src) as El & { src: string; onload: () => void };
+    assert.equal(script.src, "/portal/status.js");
+    const section = page.body.querySelector('[data-keep="status"]') as El & { hidden?: boolean };
+    const grid = page.body.querySelector("[data-status-grid]") as El;
+    assert.ok(section.hasAttribute("hidden"));
+    script.onload();
+    assert.equal(grid.nodes.length, 0, "a script that did not define its renderer mounts nothing");
+    new Function(readFileSync(join(ROOT, "usr/share/mios/portal/status.js"), "utf8"))();
+    script.onload();
+    await new Promise((go) => setTimeout(go, 5));
+    assert.notEqual(section.hidden, false, "nothing to show before the first answer");
+    answer();
+    await new Promise((go) => setTimeout(go, 5));
+    assert.equal(section.hidden, false);
+    const cards = grid.querySelectorAll(".mh-card");
+    assert.deepEqual(cards.slice(0, 2).map((c) => [c.querySelector(".mh-status-row")?.querySelector(".mh-t")?.textContent, c.matches(".down")]), [["mios-1 (this node)", false], ["b550", true]]);
+    assert.ok(cards[0].querySelector(".mh-dot") && cards[0].querySelector(".mh-kv")?.textContent === "Stateok");
+    assert.match((page.body.querySelector("[data-status-note]") as El).textContent, /^mios-1 · /);
+  } finally {
+    for (const [k, d] of Object.entries(before)) if (d) Object.defineProperty(globalThis, k, d); else delete (globalThis as Record<string, unknown>)[k];
+  }
 });

@@ -504,6 +504,11 @@ async fn to_the_end<T: Send + 'static>(
 
 /// Whether the request carries a credential, whatever `[security].api_require_auth` says.
 fn admitted(app: &Arc<App>, headers: &HeaderMap) -> bool {
+    caller(app, headers).is_some()
+}
+
+/// Who the bearer key belongs to.
+fn caller(app: &Arc<App>, headers: &HeaderMap) -> Option<Value> {
     let sent: String = headers
         .get(header::AUTHORIZATION)
         .map(|value| {
@@ -515,7 +520,7 @@ fn admitted(app: &Arc<App>, headers: &HeaderMap) -> bool {
         })
         .unwrap_or_default();
     let token = sent.strip_prefix("Bearer ").unwrap_or(&sent).trim();
-    check_inbound_principal(app, token).is_some()
+    check_inbound_principal(app, token)
 }
 
 async fn jsonrpc(State(app): State<Arc<App>>, body: Body) -> Response {
@@ -691,8 +696,14 @@ async fn peers_reload(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
 }
 
 async fn key_revoke(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
-    if !admitted(&app, &headers) {
+    let Some(who) = caller(&app, &headers) else {
         return unauthorized();
+    };
+    // A narrow key must not lock others out.
+    if who["scope"] != "full" {
+        let why = "revoking needs a key of scope full";
+        let why = json!({"message": why, "type": "invalid_request_error"});
+        return error(StatusCode::FORBIDDEN, why);
     }
     let bytes = axum::body::to_bytes(body, usize::MAX).await;
     let body = bytes
@@ -765,6 +776,7 @@ async fn peers(State(app): State<Arc<App>>) -> Response {
                 "protocolVersion": shown["protocolVersion"],
                 "agent_name": shown["agent_name"],
                 "skills_count": peer["skills"].as_array().map_or(0, Vec::len),
+                "card_signature": peer["card_signature"],
                 "payload_format": if py::truthy(format) { format.clone() } else { FORMAT_TEXT.into() },
                 "payload_fallback": peer["payload_fallback"],
                 "reasoning_profile": peer["reasoning_profile"],
@@ -950,7 +962,7 @@ mod tests {
     use crate::{
         dispatch::Without,
         federation::{
-            agentcard_sign::verify_agent_card_signature,
+            agentcard_sign::verify_sent_card,
             payload_negotiation::{frame_configuration, frame_part},
         },
         identity::principal::tests::{keyed_app, PUBLIC},
@@ -1130,8 +1142,8 @@ mod tests {
             ["GET /v1/a2a/skills", {}, "", 200, concat!(r#"{"object":"mios.a2a.skills","skills":[{"id":"sk1","peers":[{"peer_id":"p2","name":null,"description":null,"tags":[]},"#,
                 r#"{"peer_id":"p1","name":"S1","description":"d","tags":["t"]}]}]}"#)],
             ["GET /v1/a2a/peers", {}, "", 200, concat!(r#"{"object":"mios.a2a.peers","peers":["#,
-                r#"{"id":"p1","url":null,"label":null,"status":"ready","protocolVersion":null,"agent_name":null,"skills_count":1,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null},"#,
-                r#"{"id":"p2","url":null,"label":null,"status":"error","protocolVersion":null,"agent_name":null,"skills_count":0,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null}],"reputation":{}}"#)],
+                r#"{"id":"p1","url":null,"label":null,"status":"ready","protocolVersion":null,"agent_name":null,"skills_count":1,"card_signature":null,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null},"#,
+                r#"{"id":"p2","url":null,"label":null,"status":"error","protocolVersion":null,"agent_name":null,"skills_count":0,"card_signature":null,"payload_format":"text","payload_fallback":null,"reasoning_profile":null,"error":null}],"reputation":{}}"#)],
             ["POST /a2a/peers/reload", {}, "", 401, denied],
             ["GET /a2a/contexts/a%20b", {}, "", 200, shared],
             ["GET /v1/contexts/a%20b", {}, "", 200, shared],
@@ -1229,7 +1241,8 @@ mod tests {
             (&flipped, Some(false), "invalid_signature"),
             (&unsigned, None, "unsigned"),
         ] {
-            let checked = verify_agent_card_signature(card, &public);
+            let sent = py::Kept::whole(card.to_string().as_bytes()).unwrap();
+            let checked = verify_sent_card(&sent, Some(&public));
             assert_eq!(checked, (verdict, reason.to_owned()), "{reason}");
         }
         assert_eq!(unsigned.get("signatures"), None);
@@ -1504,7 +1517,7 @@ mod tests {
 
         // A revoked id stops the key it names, however it is written, and no other.
         let keys = dir.path().join("keys.json");
-        let held = r#"{"text": {"id": "123456789012345678901234567890"}, "bare": {"id": 18446744073709551616}, "k1": {"id": "k1"}, "secret": {"id": "s"}}"#;
+        let held = r#"{"narrow": {"scope": "read"}, "bare-name": "ann", "wide": {"scope": "full"}, "text": {"id": "123456789012345678901234567890"}, "bare": {"id": 18446744073709551616}, "k1": {"id": "k1"}, "secret": {"id": "s"}}"#;
         std::fs::write(&keys, held).unwrap();
         let (caller, crl) = node("", &[("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap())]);
         let by_token = "sha256:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
@@ -1525,6 +1538,20 @@ mod tests {
             );
             assert_eq!(check_inbound_principal(&caller, key), None, "{key}");
         }
+        // Only a key with every right may lock others out.
+        for (key, body, status) in [
+            ("narrow", r#"{"id": "wide"}"#, 403),
+            ("bare-name", r#"{"id": "wide"}"#, 403),
+            ("narrow", "{", 403),
+            ("wide", r#"{"id": "other"}"#, 200),
+        ] {
+            let path = format!("POST /v1/admin/keys/revoke {key}");
+            let (got, _, reply) = call(&caller, &path, body.to_owned()).await;
+            assert_eq!(got, status, "{key}: {reply}");
+            let why = r#"{"error":{"message":"revoking needs a key of scope full","type":"invalid_request_error"}}"#;
+            assert_eq!(status == 403, reply == why, "{key}: {reply}");
+        }
+        assert_eq!(load_crl(&caller).len(), 5, "a refused one was added");
         // The same list written by hand with bare numbers.
         let list = crl.path().join("crl.json");
         std::fs::write(&list, r#"{"revoked": [123456789012345678901234567890]}"#).unwrap();

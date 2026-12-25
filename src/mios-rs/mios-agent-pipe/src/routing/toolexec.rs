@@ -1335,6 +1335,12 @@ mod tests {
             }
         }
         asked.lock().unwrap().clear();
+        // A lane that sends the arguments as an object had its whole numbers beyond 64 bits rounded on the way in.
+        for name in ["view", "mios_recipe__x", "mios_skill__x"] {
+            let got = exec(&app, call(name, json!({"path": [1e20]})), true).await;
+            assert!(got.0.contains(crate::dispatch::INEXACT), "{name} {got:?}");
+            assert!(asked.lock().unwrap().is_empty(), "{name}");
+        }
 
         let orch = OrchCtx {
             refined: None,
@@ -1400,6 +1406,7 @@ mod tests {
             ("web_search", 5000, Some("3500 characters OMITTED")),
             ("web_extract", 4000, None),
             ("web_extract", 5000, Some("1000 characters OMITTED")),
+            ("no_such_verb", 3000, Some("1500 characters OMITTED")),
         ] {
             let text = "x".repeat(chars);
             let shown = cap_verb_result(&app, verb, &text);

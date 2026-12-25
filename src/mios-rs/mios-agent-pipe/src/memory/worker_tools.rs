@@ -463,11 +463,11 @@ desc = "legacy deprecated unused obsolete"
         let even =
             ["open_app", "read_file", "web_search", "delete_thing"].map(|name| (name, 0.5, None));
         let off = "[dispatch]\ntool_rerank = false\n";
-        let twins = || {
+        let twins = |different| {
             vec![
                 ("hi1", 0.90, x.clone()),
                 ("hi2", 0.88, x.clone()),
-                ("div", 0.82, y.clone()),
+                ("div", different, y.clone()),
             ]
         };
         for (case, toml, scored, terms, n, expected) in [
@@ -487,21 +487,29 @@ desc = "legacy deprecated unused obsolete"
                 2,
                 &["a", "b"],
             ),
+            (
+                "a clear cut keeps a near duplicate",
+                "",
+                twins(0.78),
+                "",
+                2,
+                &["hi1", "hi2"],
+            ),
             ("none wanted", "", plain(0.8, 0.79), "x", 0, &[]),
             (
                 "a near duplicate gives way",
                 "",
-                twins(),
+                twins(0.82),
                 "",
                 2,
                 &["hi1", "div"],
             ),
-            ("switched off", off, twins(), "", 2, &["hi1", "hi2"]),
+            ("switched off", off, twins(0.82), "", 2, &["hi1", "hi2"]),
             // A ranking constant that divides by zero.
             (
                 "broken constant",
                 "[dispatch]\nrerank_rrf_k = -1\n",
-                twins(),
+                twins(0.82),
                 "",
                 2,
                 &["hi1", "hi2"],
@@ -524,15 +532,23 @@ desc = "legacy deprecated unused obsolete"
             ),
         ] {
             let app = App::for_test(toml, &[]);
-            *app.part::<LexiconCache>().lexicon.lock().unwrap() = Some(Arc::new(index(&app)));
             let scored: Vec<ScoredTool> = scored
                 .into_iter()
                 .map(|(name, score, vector)| (score, tool(name), vector))
                 .collect();
-            let picked =
-                fuse_then_diversify(&app, &scored, &tok(terms), n, |t| name(t).to_string());
-            let picked: Vec<_> = picked.iter().map(name).collect();
-            assert_eq!(picked, expected, "{case}");
+            // Before the first index is built, words count for nothing.
+            for indexed in [false, true] {
+                if indexed {
+                    let index = Some(Arc::new(index(&app)));
+                    *app.part::<LexiconCache>().lexicon.lock().unwrap() = index;
+                } else if toml == CATALOG {
+                    continue;
+                }
+                let picked =
+                    fuse_then_diversify(&app, &scored, &tok(terms), n, |t| name(t).to_string());
+                let picked: Vec<_> = picked.iter().map(name).collect();
+                assert_eq!(picked, expected, "{case}, indexed: {indexed}");
+            }
         }
     }
 }

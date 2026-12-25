@@ -927,7 +927,7 @@ fn supervisor() -> Check {
 
 #[test]
 fn cases() {
-    table(&[
+    const CASES: &[Case] = &[
         (
             "an explicit choice beats the host file, the default and the hardware",
             role_ladder,
@@ -1009,5 +1009,6 @@ fn cases() {
             "the supervisor starts at boot, is confined and owns the daemon",
             supervisor,
         ),
-    ]);
+    ];
+    table(CASES);
 }

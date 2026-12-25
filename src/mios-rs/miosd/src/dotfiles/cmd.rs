@@ -195,7 +195,13 @@ pub fn run(args: &[String]) -> i32 {
         "sync" | "apply" => {
             let refresh = ["--global", "--bridge-only", "--apply-home", "--check"];
             if rest.iter().any(|a| refresh.contains(&a.as_str())) {
+                #[cfg(unix)]
                 return mios_runtime::port::mios_sync_theme::main(&rest);
+                #[cfg(not(unix))]
+                {
+                    eprintln!("[miosd dotfiles] the theme sync runs on Linux only");
+                    return 1;
+                }
             }
             sync(&rest)
         }

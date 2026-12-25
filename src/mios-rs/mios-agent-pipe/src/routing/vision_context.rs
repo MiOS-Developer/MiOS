@@ -832,6 +832,85 @@ mod tests {
             assert!(tools != Some(2) || out["max_tokens"] == max, "{choice}");
         }
 
+        let named = |n: usize| json!({"type": "function", "function": {"name": format!("t_{n}")}});
+        let many = |n: usize| (0..n).map(named).collect::<Value>();
+        let words = "word ".repeat(10_000);
+        for (label, text, tools, max_tokens) in [
+            ("no tools", "hi", json!([]), 31738),
+            ("193 tools", "hi", many(193), 31738),
+            (
+                "tools without a name",
+                "hi",
+                json!([{}, {"function": null}]),
+                31738,
+            ),
+            (
+                "a name twice",
+                "hi",
+                json!([{"name": "t1"}, {"name": "t1"}]),
+                31738,
+            ),
+            ("50 tools and a long text", &words, many(50), 19238),
+        ] {
+            let messages = json!([{"role": "user", "content": text}]);
+            let out = pruned(json!({"model": "m", "messages": messages, "tools": tools,
+                                    "tool_choice": "none", "stream": true}));
+            let wanted = json!({"model": "m", "messages": messages, "stream": true, "max_tokens": max_tokens});
+            assert_eq!(out, wanted, "forbidden: {label}");
+        }
+
+        const CUT: &str = "\n[...truncated to fit context budget...]";
+        for (label, text, asked, kept, max_tokens) in [
+            (
+                "one long word",
+                "X".repeat(150_000),
+                json!(4096),
+                Some(110_312),
+                4096,
+            ),
+            (
+                "a long word and a short answer",
+                "A".repeat(150_000),
+                json!(2048),
+                Some(118_504),
+                2048,
+            ),
+            (
+                "many words",
+                "word ".repeat(35_000),
+                json!(4096),
+                Some(110_312),
+                4096,
+            ),
+            (
+                "a long answer",
+                "X".repeat(40_000),
+                json!(30_000),
+                None,
+                21738,
+            ),
+            (
+                "all of it fits",
+                "test ".repeat(1000),
+                json!(1024),
+                None,
+                1024,
+            ),
+            ("one word", "test".into(), json!(null), None, 31737),
+            ("no text", String::new(), json!(null), None, 31738),
+        ] {
+            let out = pruned(
+                json!({"messages": [{"role": "user", "content": text}], "max_tokens": asked}),
+            );
+            let wanted = kept.map_or(text.clone(), |bytes: usize| {
+                text[..bytes - CUT.len()].to_owned() + CUT
+            });
+            // No assert_eq: it would print the whole text.
+            let got = out["messages"][0]["content"].as_str().unwrap();
+            assert!(got == wanted, "without tools: {label}: {} bytes", got.len());
+            assert_eq!(out["max_tokens"], max_tokens, "without tools: {label}");
+        }
+
         for (error, sizes) in [
             (
                 "request (40000 tokens) exceeds the available context size (32768 tokens), try",

@@ -27,7 +27,7 @@ MiOS is one product built two ways at once:
    (port key `hermes`), **PostgreSQL + pgvector** (`:5432`) as the unified agent memory,
    and three local **inference lanes** — `mios-llm-light` (the primary llama.cpp
    lane, port key `llm_light`, which also serves embeddings) plus the gated heavy lanes
-   `mios-llm-heavy` (vLLM, port key `vllm`) and `mios-llm-heavy-alt` (SGLang, port key `sglang`). MCP
+   `mios-llm-heavy` (port key `llm_heavy`, `8520`; `[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `"vllm"` and `"sglang"` options). MCP
    exposes the tool surface; A2A federates peer agents.
 
 No mainstream atomic distro ships both halves in one image. That gap is the whole

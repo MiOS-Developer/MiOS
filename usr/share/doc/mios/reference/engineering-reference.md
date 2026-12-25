@@ -207,7 +207,7 @@ Every `Image=` ref is a pinned upstream reference resolved at build time by
 | `quay.io/ceph/ceph:v21` | `usr/share/containers/systemd/mios-radosgw.container` |
 | `docker.io/rancher/k3s:<pinned>` | `usr/share/containers/systemd/mios-k3s.container` |
 | `ghcr.io/mostlygeek/llama-swap:cuda` | `usr/share/containers/systemd/mios-llm-light.container` |
-| `docker.io/vllm/vllm-openai:latest` | `usr/share/containers/systemd/mios-llm-heavy.container` |
+| `docker.io/vllm/vllm-openai:latest` | `usr/share/containers/systemd/mios-llm-heavy.container` (optional `vllm` engine image; `[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `"vllm"`/`"sglang"` options) |
 | `docker.io/pgvector/pgvector:pg17` | `usr/share/containers/systemd/mios-pgvector.container` |
 | `docker.io/crowdsecurity/crowdsec:latest` | `usr/share/containers/systemd/mios-crowdsec-dashboard.container` |
 | `docker.io/guacamole/guacamole:latest` | `usr/share/containers/systemd/mios-guacamole.container` |
@@ -232,8 +232,8 @@ Every `Image=` ref is a pinned upstream reference resolved at build time by
 ### Cosign keyless signing
 - Workflow: `.github/workflows/mios-ci.yml`.
 - Keyless OIDC: `cosign sign --yes <image-digest>`; trust roots in
-  `etc/containers/policy.json` + `automation/42-cosign-policy.sh`.
-- Cosign v2 binary downloaded by `automation/42-cosign-policy.sh`.
+  `etc/containers/policy.json` + `automation/49-cosign-policy.sh`.
+- Cosign v2 binary downloaded by `automation/49-cosign-policy.sh`.
 
 ### LAW 3: BOUND-IMAGES
 Every Quadlet `Image=` ref is symlinked into
@@ -293,55 +293,57 @@ of aborting. Critical packages are post-validated via `rpm -q` against the
 
 | # | Script | Purpose |
 |---|---|---|
-| 01 | 01-repos.sh | RPMFusion + Terra + dnf-plugins-core + dnf5-plugins repo setup |
-| 02 | 02-kernel.sh | kernel-modules-extra/devel/headers/tools (no kernel upgrade) |
-| 05 | 05-enable-external-repos.sh | Terra + nvidia-container-toolkit + Microsoft repos |
-| 08 | 01-system-files-overlay.sh | usr/+etc/ overlay; bound-images binder loop |
-| 10 | 10-gnome.sh | GNOME 50 + Bibata cursor + Phosh |
-| 11 | 11-hardware.sh | mesa + AMD ROCm + Intel + NVIDIA akmod |
-| 12 | 12-virt.sh | KVM/QEMU + libvirt + Looking Glass build deps |
-| 13 | 36-ceph-k3s.sh | Ceph client + k3s binary download |
-| 15 | 34-render-quadlets.sh | Render ${MIOS_*} placeholders in Quadlet units |
-| 18 | 18-apply-boot-fixes.sh | USBGuard perms + 203/EXEC chmod fix + 217/USER systemd-resolved fix |
-| 19 | 37-k3s-selinux.sh | k3s-selinux policy compile (shipped, not loaded) |
-| 20 | 20-fapolicyd-trust.sh | fapolicyd trust DB (initial seed) |
-| 20 | 20-services.sh | Service preset/drop-in cleanup |
-| 21 | 21-moby-engine.sh | moby-engine + buildx parity |
-| 22 | 22-freeipa-client.sh | sssd + ipa-client (Day-2 enrollment optional) |
-| 23 | 23-uki-render.sh | UKI artifact render via systemd-ukify |
-| 25 | 25-firewall-ports.sh | firewalld permanent port set |
-| 26 | 26-gnome-remote-desktop.sh | GNOME-RD enable; xrdp masked |
-| 30 | 30-locale-theme.sh | Locale + dark theme (skel-based) |
-| 31 | 31-user.sh | PAM authselect + sysusers user create |
-| 32 | 32-hostname.sh | Default hostname template (`mios-XXXXX` derivable) |
-| 33 | 33-firewall.sh | mios-firewall-init libexec + zone defaults |
-| 34 | 34-gpu-detect.sh | mios-gpu-detect service bridge |
-| 35 | 35-gpu-passthrough.sh | VFIO PCI passthrough kargs + binder rules |
-| 35 | 35-gpu-pv-shim.sh | GPU paravirt shim |
-| 35 | 35-init-service.sh | mios-init.service formal target transitions |
-| 36 | 36-akmod-guards.sh | akmods.service condition gating |
-| 36 | 36-tools.sh | Operator utility install (htop, jq, etc.) |
-| 37 | 37-flatpak-env.sh | /usr/lib/mios/env.d/flatpaks.env capture |
-| 37 | 38-selinux.sh | semanage booleans + fcontext rules |
-| 38 | 38-vm-gating.sh | Hyper-V vsock + GNOME-RD setup |
-| 38 | 38-sglang-prep.sh | Opt-in offline bake of the SGLang heavy-lane weights (gated) |
-| 38 | 38-vllm-prep.sh | Opt-in offline bake of the vLLM heavy-lane weights (gated) |
-| 39 | 39-desktop-polish.sh | Desktop entries + MOTD + fastfetch |
-| 40 | 40-composefs-verity.sh | composefs verity for /usr immutability |
-| 42 | 42-cosign-policy.sh | cosign v2 download + policy bake |
-| 43 | 43-uupd-installer.sh | uupd Day-2 update path |
-| 44 | 44-podman-machine-compat.sh | Podman-machine compatibility shim |
-| 45 | 45-nvidia-cdi-refresh.sh | NVIDIA CDI generation timing |
-| 46 | 46-greenboot.sh | greenboot health checks |
-| 47 | 47-hardening.sh | secureblue-derived sysctl + kernel hardening |
-| 49 | 49-finalize.sh | systemd preset-all + image metadata + cred scrub |
-| 50 | 50-enable-log-copy-service.sh | mios-copy-build-log.service enable |
-| 52 | 52-bake-kvmfr.sh | KVMFR kernel module bake |
-| 53 | 53-bake-lookingglass-client.sh | Looking Glass B7 client bake (cmake/make) |
+| 01 | 01-system-files-overlay.sh | usr/+etc/ overlay; bound-images binder loop |
+| 05 | 05-repos.sh | RPMFusion + Terra + dnf-plugins-core + dnf5-plugins repo setup |
+| 06 | 06-enable-external-repos.sh | Terra + nvidia-container-toolkit + Microsoft repos |
+| 07 | 07-kernel.sh | kernel-modules-extra/devel/headers/tools (no kernel upgrade) |
+| 10 | 10-locale-theme.sh | Locale + dark theme (skel-based) |
+| 11 | 11-user.sh | PAM authselect + sysusers user create |
+| 12 | 12-hostname.sh | Default hostname template (`mios-XXXXX` derivable) |
+| 14 | 14-podman-machine-compat.sh | Podman-machine compatibility shim |
+| 15 | 15-freeipa-client.sh | sssd + ipa-client (Day-2 enrollment optional) |
+| 20 | 20-hardware.sh | mesa + AMD ROCm + Intel + NVIDIA akmod |
+| 21 | 21-virt.sh | KVM/QEMU + libvirt + Looking Glass build deps |
+| 22 | 22-akmod-guards.sh | akmods.service condition gating |
+| 23 | 23-gpu-passthrough.sh | VFIO PCI passthrough kargs + binder rules |
+| 25 | 25-gpu-cdi-toolkits.sh | AMD + Intel CDI toolkit setup |
+| 26 | 26-nvidia-cdi-refresh.sh | NVIDIA CDI generation timing |
+| 27 | 27-vm-gating.sh | Hyper-V vsock + GNOME-RD setup |
+| 34 | 34-render-quadlets.sh | Render ${MIOS_*} placeholders in Quadlet units |
+| 36 | 36-ceph-k3s.sh | Ceph client + k3s binary download |
+| 37 | 37-k3s-selinux.sh | k3s-selinux policy compile (shipped, not loaded) |
+| 38 | 38-selinux.sh | semanage booleans + fcontext rules |
+| 39 | 39-moby-engine.sh | moby-engine + buildx parity |
+| 40 | 40-fapolicyd-trust.sh | fapolicyd trust DB (initial seed) |
+| 41 | 41-services.sh | Service preset/drop-in cleanup |
+| 44 | 44-firewall-ports.sh | firewalld permanent port set |
+| 45 | 45-firewall.sh | mios-firewall-init libexec + zone defaults |
+| 49 | 49-cosign-policy.sh | cosign v2 download + policy bake |
+| 50 | 50-uupd-installer.sh | uupd Day-2 update path |
+| 51 | 51-hardening.sh | secureblue-derived sysctl + kernel hardening |
+| 52 | 52-apply-boot-fixes.sh | USBGuard perms + 203/EXEC chmod fix + 217/USER systemd-resolved fix |
+| 56 | 56-fonts.sh | Geist + Nerd-Fonts install |
+| 57 | 57-gnome.sh | GNOME 50 + Bibata cursor + Phosh |
+| 58 | 58-gnome-remote-desktop.sh | GNOME-RD enable; xrdp masked |
+| 59 | 59-tools.sh | Operator utility install (htop, jq, etc.) |
+| 60 | 60-flatpak-env.sh | /usr/lib/mios/env.d/flatpaks.env capture |
+| 68 | 68-bake-kvmfr.sh | KVMFR kernel module bake |
+| 69 | 69-bake-lookingglass-client.sh | Looking Glass B7 client bake (cmake/make) |
+| 72 | 72-hermes-agent.sh | Hermes agent + Python deps bake |
+| 73 | 73-model-prep.sh | Model preparation (including opt-in heavy-lane weights) |
+| 75 | 75-kargs-render.sh | Render kargs.d drop-ins |
+| 76 | 76-uki-render.sh | UKI artifact render via systemd-ukify |
+| 77 | 77-composefs-verity.sh | composefs verity for /usr immutability |
+| 78 | 78-greenboot.sh | greenboot health checks |
+| 79 | 79-boot-config.sh | Boot config finalization |
+| 88 | 88-finalize.sh | systemd preset-all + image metadata + cred scrub |
 | 90 | 90-generate-sbom.sh | syft CycloneDX SBOM emission |
-| 98 | 98-boot-config.sh | Boot config finalization |
-| 99 | 99-cleanup.sh | Cache + tmp cleanup |
+| 94 | 94-cleanup.sh | Cache + tmp cleanup |
 | 99 | 99-postcheck.sh | Build-time invariant validation (see §15) |
+
+For the full SSOT-derived phase table (including build/bake/distribution steps
+not summarized above), see `usr/share/doc/mios/reference/build-pipeline.md` and
+`usr/share/doc/mios/reference/pipeline.md`.
 
 Skipped under in-Containerfile build: `01-system-files-overlay.sh` runs
 pre-pipeline directly from the Containerfile. The separate `38-sglang-prep.sh`
@@ -414,7 +416,7 @@ Representative categories and their purposes:
 ### Kernel rule (LAW-adjacent)
 ONLY add: `kernel-modules-extra`, `kernel-devel`, `kernel-headers`,
 `kernel-tools`. NEVER upgrade `kernel`/`kernel-core` in-container --
-`automation/01-repos.sh` excludes them explicitly. dnf option spelling is
+`automation/05-repos.sh` excludes them explicitly. dnf option spelling is
 `install_weak_deps=False` (underscore); `install_weakdeps` is silently ignored
 by dnf5.
 
@@ -424,18 +426,18 @@ by dnf5.
 
 | Component | Build script | Source |
 |---|---|---|
-| **Looking Glass B7 client** | `automation/53-bake-lookingglass-client.sh` | git clone + cmake/make/install |
-| **KVMFR kernel module** | `automation/52-bake-kvmfr.sh` | upstream gnif/LookingGlass tree |
+| **Looking Glass B7 client** | `automation/69-bake-lookingglass-client.sh` | git clone + cmake/make/install |
+| **KVMFR kernel module** | `automation/68-bake-kvmfr.sh` | upstream gnif/LookingGlass tree |
 | **k3s binary** | `automation/36-ceph-k3s.sh` | github.com/k3s-io/k3s releases |
 | **k3s-selinux policy** | `automation/37-k3s-selinux.sh` | k3s-io/k3s-selinux |
 | **Custom SELinux modules** | `usr/share/selinux/packages/mios/*.te` | Compiled per-rule, shipped, NOT loaded at build (loaded post-build via systemd) |
-| **cosign v2** | `automation/42-cosign-policy.sh` | github.com/sigstore/cosign releases |
-| **Bibata cursor theme** | `automation/10-gnome.sh` | tarball download |
+| **cosign v2** | `automation/49-cosign-policy.sh` | github.com/sigstore/cosign releases |
+| **Bibata cursor theme** | `automation/57-gnome.sh` | tarball download |
 
 ### LAW-relevant from-source policy
 - Looking Glass + KVMFR build during `12-virt.sh` toolchain install; cmake/
   gcc/*-devel removed before image commit (image stays slim) -- see
-  `automation/53-bake-lookingglass-client.sh`.
+  `automation/69-bake-lookingglass-client.sh`.
 - SELinux modules ship as `.te` source AND compiled `.pp`; load happens at boot
   via `mios-selinux-init.service`, NOT during build (avoids composefs-verity
   breakage).
@@ -557,7 +559,7 @@ the historical `/etc/containers/systemd/` path.
 | Unit | Container | Port key | Role |
 |---|---|---|---|
 | `mios-llm-light.container` | `mios-llm-light` | `llm_light` | **Primary** lane: `llama.cpp` multi-model server fronted by the `mios-llm-light` proxy image (`ghcr.io/mostlygeek/llama-swap:cuda`). Auto-swaps the everyday chat/reasoning models, KV-pages each conversation to disk, **and** serves embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`) plus the `mios-opencode` coder model. User/Group `827`/`827`. Config: `usr/share/mios/llamacpp/mios-llm-light.yaml` |
-| `mios-llm-heavy.container` | `mios-llm-heavy` | `vllm` | Heavy GPU reasoning lane (vLLM, served-name `mios-heavy`). VRAM-gated, off by default; User/Group `815`/`815` |
+| `mios-llm-heavy.container` | `mios-llm-heavy` | `llm_heavy` | The one heavy GPU lane (`8520`, served-name `mios-heavy`); `[ai].heavy_engine` defaults to `"auto"` (`llama.cpp`), with `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, `"sglang"` options. Gated off by default |
 | `mios-llm-worker@.container` | `mios-llm-worker@` | -- | Single-model swarm workers (templated, for the dGPU swarm topology) |
 
 > These lanes speak the OpenAI/Ollama-compatible API -- any OpenAI-API client
@@ -680,11 +682,11 @@ plane runs unprivileged (LAW 6) inside this stack.
 5. **CrowdSec** (`mios-crowdsec-dashboard` Quadlet + host bouncer) -- sovereign
    IPS mode; firewall-bouncer wires to firewalld.
 6. **USBGuard** -- deny-by-default device policy; permissions enforced via
-   `automation/18-apply-boot-fixes.sh`.
+   `automation/52-apply-boot-fixes.sh`.
 7. **firewalld** -- default zone `drop`; service set in `33-firewall.sh`.
 8. **Audit / AIDE / OpenSCAP** -- audit subsystem present; AIDE policy shipped;
    OpenSCAP profile bound to PCI-DSS / DISA-STIG.
-9. **composefs verity** (`automation/40-composefs-verity.sh`) -- `/usr` is
+9. **composefs verity** (`automation/77-composefs-verity.sh`) -- `/usr` is
    verity-sealed read-only; tampering detected at boot.
 10. **TPM2 / Clevis + image signing** -- cosign keyless OIDC chain; MOK keys at
     `etc/pki/mios/mok.der` (public); private key encrypted in GitHub secret per
@@ -716,7 +718,7 @@ under [`/usr/share/mios/ai/`](../../../mios/ai/). The end-to-end shape is:
     per conversation, **and** embeddings (`nomic-embed-text`,
     `/v1/embeddings`) + the `mios-opencode` coder model. Model map:
     `usr/share/mios/llamacpp/mios-llm-light.yaml`.
-  - `mios-llm-heavy.service` -- vLLM heavy lane, port key `vllm` (served-name
+  - `mios-llm-heavy.service` -- heavy lane, port key `llm_heavy` (`8520`; `[ai].heavy_engine` default `"auto"` / `llama.cpp`, served-name
     `mios-heavy`), VRAM-gated/off by default.
   - `mios-llm-worker@.service` -- single-model swarm workers.
 - **Memory:** PostgreSQL + pgvector (`mios-pgvector`, `:5432`) -- the unified
@@ -868,7 +870,7 @@ so the agent stack stays portable and sandboxed. Enforced by build-time lint and
     many 'MiOS' workloads (kexec, /dev/mem, suspend-to-disk).
 11. **Never upgrade `kernel`/`kernel-core` in-container** -- bootc's
     composefs/UKI flow assumes the base-image kernel. Only add
-    `kernel-modules-extra/devel/headers/tools`. `automation/01-repos.sh`
+    `kernel-modules-extra/devel/headers/tools`. `automation/05-repos.sh`
     excludes the upgrade.
 12. **systemd-udev-settle is deprecated upstream** -- emits warnings forever.
     Replace with `systemd-udev-trigger.service` ordering.
@@ -1108,7 +1110,7 @@ The early Ollama / the legacy datastore / Qdrant stack is **fully removed**. Cur
 | Was | Now |
 |---|---|
 | the retired Ollama lanes (`ollama.service` / `mios-ollama-cpu.service`) | `mios-llm-light.service` (port key `llm_light`) -- llama.cpp via `mios-llm-light`; also serves embeddings + the coder model |
-| `mios-sglang` / `mios-vllm` Quadlets | `mios-llm-heavy` (vLLM, port key `vllm`, gated) |
+| `mios-sglang` / `mios-vllm` Quadlets | `mios-llm-heavy` (port key `llm_heavy`, `[ai].heavy_engine` selector, gated) |
 | `mios-llama-worker@` | `mios-llm-worker@` |
 | the legacy datastore agent store (BSL 1.1) | PostgreSQL + pgvector (`mios-pgvector`, `:5432`; `mios-pg-query` / `mios-db --pg`) |
 | Qdrant vector store | pgvector (the same Postgres engine) |

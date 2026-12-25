@@ -12,7 +12,7 @@ use axum::{
 use mios_runtime::shared::mios_callers;
 use serde_json::{json, Value};
 
-use super::{dispatch_mios_verb, failed};
+use super::{dispatch_mios_verb, failed, has_inexact_number};
 use crate::{
     app::App,
     argval::strip,
@@ -101,34 +101,48 @@ pub(super) fn is_session_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
 }
 
-/// The members of a request that this route reads; the rest of it may hold anything.
-const READ: [&str; 4] = ["tool", "args", "session_id", "conversation"];
+/// The members of a request that count as text, whatever they are. Only `args` is read besides them.
+const NAMES: [&str; 3] = ["tool", "session_id", "conversation"];
 
 /// `json.loads` for a request, or why not. What a `Value` cannot hold (a number that is not finite, a lone surrogate)
-/// may stand in a member nobody reads; None when this route would read it.
+/// may stand in a member nobody reads, and in a name as far as it has a text; None when it stands elsewhere.
+/// A whole number beyond 64 bits is rounded in `args`, which `dispatch_mios_verb` refuses.
 fn read_json(bytes: &[u8]) -> Result<Option<Value>, String> {
     let text = py::json_text(bytes)?;
-    if let Ok(value) = serde_json::from_str(&py::whole_zeros(&text)) {
-        return Ok(Some(value));
+    if let Ok(value) = serde_json::from_str::<Value>(&py::whole_zeros(&text)) {
+        if !NAMES.iter().any(|name| has_inexact_number(&value[*name])) {
+            return Ok(Some(value));
+        }
     }
     // Read in two ways, it shows by the difference.
     let read = |lone, odd: fn(&str) -> Value| {
         py::loads_with(&text, lone, |number| match number.parse::<f64>() {
-            Ok(rounded) if rounded.is_finite() => rounded.into(),
+            Ok(rounded) if number.ends_with(|c: char| c.is_ascii_digit()) => {
+                rounded.clamp(f64::MIN, f64::MAX).into()
+            }
             _ => odd(number),
         })
     };
-    let (mut value, mut other) = (read('\0', |odd| odd.into())?, read(' ', |_| 0.into())?);
-    if value.is_object() {
-        if !value["args"].is_object() {
-            value["args"] = json!({}); // whatever else stands there counts as no arguments
-            other["args"] = json!({});
-        }
-        // A name that is such a number itself reads as its text, "nan".
-        let same = |name: &&str| value[*name] == other[*name] || other[*name] == 0;
-        return Ok(READ.iter().all(same).then_some(value));
+    let (mut value, other) = (read('\0', |odd| odd.into())?, read(' ', |_| 0.into())?);
+    if !value.is_object() {
+        return Ok((value == other).then_some(value));
     }
-    Ok((value == other).then_some(value))
+    // Whatever else stands there counts as no arguments.
+    if value["args"].is_object() && value["args"] != other["args"] {
+        return Ok(None);
+    }
+    let kept = py::Kept::whole(bytes)?;
+    for name in NAMES {
+        let Some(said) = kept.value.get(name) else {
+            continue;
+        };
+        // No answer could name such a tool; a key with half a character is refused as a key.
+        if name == "tool" && !kept.has_str(said) {
+            return Ok(None);
+        }
+        value[name] = kept.named(said);
+    }
+    Ok(Some(value))
 }
 
 /// The JSON object of a request, or the answer that says what is wrong with it.

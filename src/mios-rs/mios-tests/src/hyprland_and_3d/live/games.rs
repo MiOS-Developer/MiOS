@@ -36,14 +36,6 @@ fn black(picture: &Picture, place: Place, scale: f64) -> f64 {
     }
     part.share(|pixel| pixel.iter().all(|c| *c < 24))
 }
-/// Fails with what was seen unless this holds.
-fn right(holds: bool, what: &str, seen: impl std::fmt::Debug) -> Check {
-    match holds {
-        true => Ok(()),
-        false => Err(format!("{what}: {seen:?}").into()),
-    }
-}
-
 /// The answer once it has stayed the same this long.
 fn still<T: PartialEq>(seconds: f64, ask: impl Fn() -> Option<T>) -> Option<T> {
     let (mut last, mut since) = (ask(), Instant::now());
@@ -58,17 +50,12 @@ fn still<T: PartialEq>(seconds: f64, ask: impl Fn() -> Option<T>) -> Option<T> {
 }
 /// The session's size settles a while after it opened.
 fn settle(session: &Session) -> Check {
-    let output = || {
+    let output = still(3.0, || {
         let one = session.monitor();
         let parts = ["width", "height", "scale", "reserved"].map(|key| one[key].clone());
         parts[0].is_number().then_some(parts)
-    };
-    let output = still(3.0, output);
-    right(
-        output.is_some(),
-        "the output never settled",
-        session.monitor(),
-    )
+    });
+    ensure(output.is_some(), "the output settles", session.monitor())
 }
 /// The shipped window rules whose name starts so.
 fn rules(name: &str) -> Vec<&'static str> {
@@ -81,49 +68,52 @@ fn rules(name: &str) -> Vec<&'static str> {
 /// A session where windows are placed as on the real desktop; the launcher itself leaves that out.
 struct Desk {
     session: Session,
+    miosd: PathBuf,
     service: u32,
 }
 /// A window's place, whether it floats, and its tags.
 type Seen = (Place, bool, Vec<String>);
 impl Desk {
     fn open() -> Fallible<Desk> {
-        needs_path(Host::here()?.launcher.with_file_name("miosd"))?;
+        let miosd = program("/usr/bin/miosd")?;
         let mut session = Session::open()?;
         let display = session.about["x11_display"].as_str();
         let display = display.ok_or("the session has no X11")?.into();
         session.host.env.insert("DISPLAY".into(), display);
         settle(&session)?;
-        let service = 0;
-        let mut desk = Desk { session, service };
+        let mut desk = Desk {
+            session,
+            miosd,
+            service: 0,
+        };
         desk.add_rules("mios-placement")?;
         desk.serve("placement")?;
         Ok(desk)
     }
     fn add_rules(&self, name: &str) -> Check {
         let rules = rules(name);
-        right(!rules.is_empty(), "no window rules", name)?;
+        ensure(!rules.is_empty(), "there are window rules", name)?;
         for rule in rules {
             let told = self.session.eval(rule)?;
-            right(told == "ok", rule, told)?;
+            ensure(told == "ok", rule, told)?;
         }
         Ok(())
     }
     /// Starts the placement service, or starts it again, when it adopts what is open.
     fn serve(&mut self, log: &str) -> Check {
         self.session.stop(self.service);
-        let miosd = self.session.host.launcher.with_file_name("miosd");
-        let mut command = self.session.command(miosd);
+        let mut command = self.session.command(&self.miosd);
         command.args(["placement", "serve"]);
         self.service = self.session.start(log, &mut command)?;
-        let serving = || self.session.log(log).contains("serving on").then_some(());
-        wait(10.0, serving).ok_or("the placement service did not start")?;
+        let serving = || self.session.log(log).contains("serving on");
+        until(10.0, "the placement service starts", serving)?;
         // It does not say when it has adopted the open windows.
         pause(2.0);
         Ok(())
     }
     fn placement(&self, args: &[&str]) -> Fallible<String> {
-        let miosd = self.session.host.launcher.with_file_name("miosd");
-        self.session.run(miosd).args(["placement"]).args(args).ok()
+        let miosd = self.session.run(&self.miosd);
+        miosd.args(["placement"]).args(args).ok()
     }
     /// Where a window opens.
     fn opening(&self) -> Fallible<Place> {
@@ -191,16 +181,13 @@ impl Desk {
         Ok(all)
     }
     /// Somebody else than the game changes its window.
-    fn change(&self, address: &str, call: &str, what: &str) -> Check {
-        let call = format!("window.{call}({{{what}, window='address:{address}'}})");
-        self.session.dispatch(&call)?;
-        Ok(())
-    }
     fn resize(&self, address: &str, (w, h): Pair) -> Check {
-        self.change(address, "resize", &format!("x={w}, y={h}"))
+        let call = format!("resize({{x={w}, y={h}, W}})");
+        self.session.act(address, &call)
     }
     fn shift(&self, address: &str, (x, y): Pair) -> Check {
-        self.change(address, "move", &format!("x={x}, y={y}"))
+        let call = format!("move({{x={x}, y={y}, W}})");
+        self.session.act(address, &call)
     }
     /// What the service logged about refusing this window anything, from this length of the log on.
     fn refused(&self, log: &str, from: usize, game: &Game) -> Vec<String> {
@@ -209,11 +196,16 @@ impl Desk {
         let ours = |l: &&str| l.contains(&game.address) && l.contains("refused");
         lines.filter(ours).map(String::from).collect()
     }
+    /// Fails if it refused the window anything.
+    fn unrefused(&self, log: &str, from: usize, game: &Game) -> Check {
+        let refused = self.refused(log, from, game);
+        ensure(refused.is_empty(), "nothing is refused", (log, refused))
+    }
     /// Fails if part of the window shows black.
     fn painted(&self, name: &str, place: Place) -> Check {
         let scale = self.session.monitor()["scale"].as_f64().unwrap();
         let black = black(&self.session.picture(name)?, place, scale);
-        right(black < 0.05, &format!("{name}: the black share"), black)
+        ensure(black < 0.05, &format!("{name}: under 5% is black"), black)
     }
     /// The person moves a new window there; gives its first place and what became of it.
     fn moved(
@@ -227,8 +219,7 @@ impl Desk {
         let (game, first) = self.game(class, size, None, how)?;
         self.shift(&game.address, to)?;
         let seen = self.watch(&game, 2.5)?;
-        let refused = self.refused("placement", from, &game);
-        right(refused.is_empty(), class, refused)?;
+        self.unrefused("placement", from, &game)?;
         Ok((first, seen))
     }
 }
@@ -283,28 +274,24 @@ pub const CASES: &[Case] = &[
         let [_, _, w, h] = desk.output().map(|n| n as i32);
         let corner = Some((w - 100, h - 80));
         let (game, place) = desk.game("steam_app_4101", SMALL, corner, "fixed")?;
-        right(
-            sized(place, SMALL),
-            "a fixed-size game lost its size",
-            place,
-        )?;
-        right(inside(place, desk.output()), "off the screen", place)?;
-        right(centred(place, desk.opening()?), "not in the middle", place)?;
+        ensure(sized(place, SMALL), "it opens at its size", place)?;
+        ensure(inside(place, desk.output()), "it is on the screen", place)?;
+        ensure(centred(place, desk.opening()?), "it is centred", place)?;
         drop(game);
         let (size, zero) = ((w + 600, h + 200), Some((0, 0)));
         let (game, place) = desk.game("steam_app_4102", size, zero, "fixed wine")?;
         let opening = desk.opening()?;
         let fits = place[2..] == opening[2..] && centred(place, opening);
-        right(fits, "larger than the output", place)?;
+        ensure(fits, "one too large for the output is fitted", place)?;
         game.knows(place)?;
         drop(game);
         let (game, place) = desk.game("steam_app_4104", (1600, 1000), zero, "")?;
-        right(place == desk.opening()?, "a resizable game", place)?;
+        ensure(place == desk.opening()?, "a resizable one is fitted", place)?;
         drop(game);
         let at = (w - 300, h - 200);
         let (other, place) = desk.game("mios-not-a-game", SMALL, Some(at), "fixed")?;
         let kept = place[..2] == whole(at, SMALL)[..2];
-        right(kept, "a window that is no game was moved", place)?;
+        ensure(kept, "a window that is no game stays where it asked", place)?;
         drop(other);
         // Every Wine program's class looks like a game's; its dialogs are none.
         let class = "setup.exe";
@@ -314,18 +301,14 @@ pub const CASES: &[Case] = &[
         let first = desk.session.place(&dialog.address);
         pause(2.0);
         let (place, _, tags) = desk.seen(&dialog.address).ok_or("it closed")?;
-        right(
-            Some(place) == first,
-            "the dialog was changed",
-            (first, place),
-        )?;
+        ensure(Some(place) == first, "the dialog stays", (first, place))?;
         let game = ["mios-place-game", "mios-place-game-fixed"];
         let marked = tags.iter().any(|tag| game.contains(&tag.as_str()));
-        right(!marked, "the dialog is no game", tags)?;
+        ensure(!marked, "the dialog is no game", tags)?;
         desk.resize(&dialog.address, (700, 500))?;
         let seen = desk.watch(&dialog, 3.5)?;
         let kept = seen.iter().all(|seen| sized(seen.0, (700, 500)));
-        right(kept, "the dialog's new size was undone", seen)?;
+        ensure(kept, "the dialog keeps its new size", seen)?;
         desk.session.close()
     }),
     ("live: a game may not cover every output", || {
@@ -338,20 +321,16 @@ pub const CASES: &[Case] = &[
         game.ask(Some((0, 0)), game.root)?;
         let place = desk.place(&game)?;
         let kept = sized(place, SMALL) && centred(place, desk.opening()?);
-        right(kept, "a Wine game took the whole X11 screen", place)?;
+        ensure(kept, "it may not take the X11 screen", place)?;
         game.knows(place)?;
         drop(game);
         let (game, place) = desk.game("steam_app_4201", SMALL, None, "fixed")?;
-        right(sized(place, SMALL), "it opened at another size", place)?;
+        ensure(sized(place, SMALL), "it opens at its size", place)?;
         game.ask(None, (640, 400))?;
         let place = desk.place(&game)?;
-        right(
-            sized(place, (640, 400)),
-            "it could not change its size",
-            place,
-        )?;
+        ensure(sized(place, (640, 400)), "it can change its size", place)?;
         game.knows(place)?;
-        right(inside(place, desk.output()), "it left the output", place)?;
+        ensure(inside(place, desk.output()), "it is on the screen", place)?;
         drop(game);
         // Not only the whole X11 screen: any size no output can hold.
         let wide = Some(((40, 0), (w + 300, h - 100)));
@@ -361,10 +340,10 @@ pub const CASES: &[Case] = &[
             let (at, size) = ask.unwrap_or(((0, 0), game.root));
             game.ask(Some(at), size)?;
             let place = desk.place(&game)?;
-            right(place == first, "it covered too much", (class, place, first))?;
+            ensure(place == first, "it may not grow so", (class, place, first))?;
             game.knows(place)?;
             let refused = desk.refused("placement", from, &game);
-            right(!refused.is_empty(), "no refusal in the log", class)?;
+            ensure(!refused.is_empty(), "the log has a refusal", class)?;
         }
         // A place alone is never refused, whoever chose it.
         let (game, _) = desk.game("steam_app_4302", SMALL, None, "fixed")?;
@@ -373,7 +352,7 @@ pub const CASES: &[Case] = &[
         pause(1.5);
         let seen = desk.watch(&game, 2.0)?;
         let kept = seen.iter().all(|seen| seen.0 == whole(to, SMALL));
-        right(kept, "the game's own move was undone", seen)?;
+        ensure(kept, "the game's own move is kept", seen)?;
         desk.session.close()
     }),
     ("live: a fixed-size game keeps its size", || {
@@ -382,18 +361,19 @@ pub const CASES: &[Case] = &[
         let (game, _) = desk.game("steam_app_4105", SMALL, None, "fixed stiff")?;
         desk.placement(&["toggle", "--window", &game.address])?;
         let place = desk.place(&game)?;
-        right(sized(place, SMALL), "Super+V resized it", place)?;
+        ensure(sized(place, SMALL), "Super+V keeps its size", place)?;
         desk.painted("toggled", place)?;
         drop(game);
         // The service waits until every mouse button is up.
         let grow = |desk: &Desk, game: &Game| -> Fallible<Place> {
             desk.resize(&game.address, (840, 600))?;
             pause(0.1);
-            let place = || desk.session.place(&game.address);
-            let back = wait(4.0, || place().filter(|place| sized(*place, SMALL)));
-            right(back.is_some(), "it stayed grown", place())?;
+            until(4.0, "it gets its size back", || {
+                let place = desk.session.place(&game.address);
+                place.is_some_and(|place| sized(place, SMALL))
+            })?;
             let place = desk.place(game)?;
-            right(sized(place, SMALL), "it was grown", place)?;
+            ensure(sized(place, SMALL), "it keeps its size", place)?;
             Ok(place)
         };
         let (game, _) = desk.game("steam_app_4106", SMALL, None, "fixed stiff")?;
@@ -402,15 +382,16 @@ pub const CASES: &[Case] = &[
         drop(game);
         let (game, _) = desk.game("steam_app_4402", SMALL, None, "fixed stiff")?;
         for (action, floats) in [("disable", false), ("enable", true)] {
-            let action = format!("action='{action}'");
-            desk.change(&game.address, "float", &action)?;
+            let call = format!("float({{action='{action}', W}})");
+            desk.session.act(&game.address, &call)?;
             pause(1.0);
-            right(desk.rest(&game.address)?.1 == floats, "not done", action)?;
+            let seen = desk.rest(&game.address)?;
+            ensure(seen.1 == floats, &call, seen)?;
         }
         desk.placement(&["toggle", "--window", &game.address])?;
         let seen = desk.rest(&game.address)?;
         let kept = seen.1 && sized(seen.0, SMALL);
-        right(kept, "Super+V tiled or resized it after a tiling", seen)?;
+        ensure(kept, "Super+V only floats it again", seen)?;
         drop(game);
         let (game, _) = desk.game("steam_app_4401", SMALL, None, "fixed stiff")?;
         desk.serve("placement-again")?;
@@ -425,44 +406,26 @@ pub const CASES: &[Case] = &[
         // A moved window may be tiled, as every placed window.
         let (place, floats, _) = seen.last().unwrap();
         let there = *place != first && place[..2] == whole(to, SMALL)[..2];
-        right(!floats || there, "neither there nor tiled", (first, &seen))?;
+        ensure(!floats || there, "it is there or tiled", (first, &seen))?;
         let to = (x + w - 200, y + 60);
         let (_, seen) = desk.moved("steam_app_4301", SMALL, "fixed", to)?;
         let kept = seen.iter().all(|seen| seen.1 && seen.0 == whole(to, SMALL));
-        right(kept, "the fixed game did not stay", seen)?;
+        ensure(kept, "the fixed game stays", seen)?;
         desk.session.close()
     }),
     ("live: a window may lie across two outputs", || {
         let desk = Desk::open()?;
         let [x, _, w, _] = desk.output().map(|n| n as i32);
+        let at = format!("{}x0", x + w);
         let name = "MIOS-TEST-2";
-        desk.session.ctl(&["output", "create", "headless", name]);
-        let shown = || {
-            let all = desk.session.json("monitors");
-            let all = all.as_array().filter(|all| all.len() >= 2)?;
-            let wide = all.iter().all(|one| one["width"].as_f64() > Some(0.0));
-            let right = all.iter().filter_map(|one| one["x"].as_i64()).max()?;
-            wide.then_some(right as i32)
-        };
-        let mut right_output = None;
-        for mode in ["1280x720", "1920x1080@60", "preferred"] {
-            let place = format!("position='{}x0', scale=1", x + w);
-            let rule = format!("hl.monitor({{output='{name}', mode='{mode}', {place}}})");
-            desk.session.eval(&rule)?;
-            right_output = wait(3.0, shown);
-            if right_output.is_some() {
-                break;
-            }
-        }
-        let Some(edge) = right_output else {
-            return skip("needs a graphics device that can draw a second output");
-        };
+        let second = desk.session.add_output(name, "1280x720", &at, 1.0)?;
+        let edge = second["x"].as_i64().ok_or("no place")? as i32;
         let exe = ("mover.exe", (900, 600), "");
         for (class, size, how) in [("steam_app_4501", SMALL, "fixed"), exe] {
             let (first, seen) = desk.moved(class, size, how, (edge - 200, 80))?;
             let (place, floats, _) = seen.last().unwrap();
             let kept = !floats || place[..2] != first[..2];
-            right(kept, "the move was undone", (class, first, &seen))?;
+            ensure(kept, "the move is kept", (class, first, &seen))?;
         }
         desk.session.close()
     }),
@@ -476,24 +439,22 @@ pub const CASES: &[Case] = &[
         let pane = desk.show(names, (800, 600), None, "", None)?;
         let tags = desk.rest(&pane.address)?.2;
         let marked = tags.iter().any(|tag| tag.starts_with("mios-place-game"));
-        right(marked, "the games rule does not mark it", tags)?;
+        ensure(marked, "the games rule marks it", tags)?;
         let window = desk.session.window(&pane.address).ok_or("it closed")?;
-        right(window["pinned"] == true, "its rule does not pin it", window)?;
+        ensure(window["pinned"] == true, "its rule pins it", window)?;
         let cover = |desk: &Desk, log: &str| {
             desk.resize(&pane.address, (w, h))?;
             desk.shift(&pane.address, (x, y))?;
             let seen = desk.watch(&pane, 2.5)?;
             let covers = seen.iter().all(|seen| near(seen.0, output));
-            right(covers, &format!("{log}: moved away"), seen)?;
-            let refused = desk.refused(log, 0, &pane);
-            right(refused.is_empty(), log, refused)
+            ensure(covers, &format!("{log}: it covers the output"), seen)?;
+            desk.unrefused(log, 0, &pane)
         };
         cover(&desk, "placement")?;
         desk.resize(&pane.address, (800, 600))?;
         desk.shift(&pane.address, (x + 100, y + 120))?;
         pause(1.0);
-        let refused = desk.refused("placement", 0, &pane);
-        right(refused.is_empty(), "refused a smaller box", refused)?;
+        desk.unrefused("placement", 0, &pane)?;
         // A service that adopts the window must leave it alone too.
         desk.serve("placement-again")?;
         cover(&desk, "placement-again")?;
@@ -523,11 +484,12 @@ wine winemine & wine notepad & wait"#;
             let (place, _, tags) = desk.rest(window["address"].as_str().unwrap())?;
             let marked = |tag: &str| tags.iter().any(|one| one == tag);
             let (free, pinned) = (marked("mios-place-game"), marked("mios-place-game-fixed"));
-            right(if fixed { pinned && !free } else { free }, program, &tags)?;
+            let marked = if fixed { pinned && !free } else { free };
+            ensure(marked, &format!("{program} is marked"), &tags)?;
             let opening = desk.opening()?;
             let middle = inside(place, desk.output()) && centred(place, opening);
             let there = if fixed { middle } else { place == opening };
-            right(there, program, (place, opening))?;
+            ensure(there, &format!("{program} is placed"), (place, opening))?;
         }
         desk.session.close()
     }),
@@ -540,11 +502,12 @@ wine winemine & wine notepad & wait"#;
             let (pid, a) = client(&mut desk.session, wsi, &mut cube)?;
             desk.rest(&a)?;
             for size in [(520, 360), (760, 520), (430, 300)] {
-                desk.change(&a, "float", "action='enable'")?;
+                desk.session.act(&a, "float({action='enable', W})")?;
                 desk.resize(&a, size)?;
                 pause(1.2);
                 let place = desk.session.place(&a).ok_or("vkcube closed")?;
-                right(sized(place, size), wsi, (size, place))?;
+                let follows = sized(place, size);
+                ensure(follows, &format!("{wsi} is {size:?}"), place)?;
                 desk.painted(&format!("vkcube-{wsi}-{}", size.0), place)?;
             }
             desk.session.stop(pid);

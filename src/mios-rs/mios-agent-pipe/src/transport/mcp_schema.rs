@@ -2031,7 +2031,40 @@ mod tests {
             }
             return;
         }
+        // Alone, for it counts this thread's children.
+        check_children().await;
         tokio::join!(check_requests(), check_replies(), check_log());
+    }
+
+    /// One child checks all grammars of a request and all inputs of its history.
+    async fn check_children() {
+        let mut asked = regexes(&["x[0-9]+"; 3]);
+        let calls = (0..30).map(|n| {
+            json!({"type": "custom", "custom": {"name": format!("t{}", n % 3), "input": format!("x{n}")}})
+        });
+        asked["messages"] = json!([{"role": "assistant", "tool_calls": calls.collect::<Vec<_>>()}]);
+        let mut wrong = asked.clone();
+        wrong["messages"][0]["tool_calls"][17]["custom"]["input"] = "y".into();
+        let unmatched = "history custom input does not satisfy its declared format";
+        for (case, body, children, expected) in [
+            ("three grammars", asked, 1, None),
+            ("a wrong input", wrong, 1, Some(unmatched)),
+            (
+                "no grammar",
+                json!({"tools": [{"type": "custom", "name": "t"}]}),
+                0,
+                None,
+            ),
+        ] {
+            let before = grammar_check::STARTED.get();
+            let refused = project("", &body).await.err();
+            assert_eq!(
+                refused.map(|why| why.message).as_deref(),
+                expected,
+                "{case}"
+            );
+            assert_eq!(grammar_check::STARTED.get() - before, children, "{case}");
+        }
     }
 
     /// Set for the process whose log `check_log` reads.
@@ -2351,8 +2384,6 @@ mod tests {
             .collect();
         let (nine, eight, half) = ("a".repeat(9000), "b".repeat(8000), "a".repeat(8192));
         let bytes = "client_grammar_max_bytes = 6";
-        // An unoptimised build needs more than the default time for some that pass.
-        let patient = "client_grammar_cpu_seconds = 60";
         let mut limits = vec![
             ("wide", "", vec!["a?".repeat(150_000)], Some(TOO_LARGE)),
             (
@@ -2361,9 +2392,9 @@ mod tests {
                 vec![nine.clone(), nine],
                 Some(TOO_LARGE),
             ),
-            ("large together", patient, vec![eight.clone(), eight], None),
+            ("large together", "", vec![eight.clone(), eight], None),
             ("costly", "", vec![r"\w*".repeat(5000)], Some(BAD_GRAMMAR)),
-            ("word list", patient, vec![words.join("|")], None),
+            ("word list", "", vec![words.join("|")], None),
             (
                 "six bytes",
                 bytes,
@@ -2389,7 +2420,7 @@ mod tests {
                 Some(BAD_GRAMMAR),
             ),
         ];
-        // One child, and so one time limit, for all grammars of a request.
+        // One time limit for all grammars of a request.
         let second = "client_grammar_cpu_seconds = 1";
         for (case, count, expected) in [
             ("one small grammar", 1, None),

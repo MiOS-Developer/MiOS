@@ -167,6 +167,7 @@ mod tests {
             "play": {"conflict_group": "audio"},
             "one": {"parallel_limit": 1},
             "search": {"parallel_limit": "2"},
+            "pair": {"parallel_limit": 2},
             "plain": {"section": "X"},
             "zero_limit": {"parallel_limit": 0},
             "bad_limit": {"parallel_limit": "nope"},
@@ -182,6 +183,7 @@ mod tests {
             (vec!["not_a_row"; 5], vec![true; 5]),
             (vec!["one"; 3], vec![true, false, false]),
             (vec!["search"; 4], vec![true, true, false, false]),
+            (vec!["pair"; 4], vec![true, true, false, false]),
             (vec!["open_app"; 2], vec![true, false]),
             (
                 vec!["open_app", "focus", "focus", "open_app"],
@@ -234,8 +236,8 @@ mod tests {
         assert_eq!(
             gate.stats(),
             json!({
-                "verbs_limited": 3,
-                "verb_limits": {"focus": 1, "one": 1, "search": 2},
+                "verbs_limited": 4,
+                "verb_limits": {"focus": 1, "one": 1, "search": 2, "pair": 2},
                 "groups": ["audio", "ui"],
                 "verb_groups": {"open_app": "ui", "focus": "ui", "play": "audio"},
                 "in_flight": {"verbs": {"focus": 1, "search": 1}, "groups": {"ui": 1}},

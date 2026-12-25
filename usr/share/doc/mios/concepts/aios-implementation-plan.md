@@ -43,8 +43,7 @@ build pipeline ──► OCI image ──► bootc lifecycle (upgrade / rollback
         │   (THIS PLAN'S SUBJECT: the AIOS kernel services live here)
         ├── MiOS-Hermes (port key `hermes`; OpenAI-compat tool-loop gateway)
         ├── inference lanes:  mios-llm-light (port key `llm_light`; primary, also embeddings)
-        │                     mios-llm-heavy (port key `vllm`; vLLM, gated)
-        │                     mios-llm-heavy-alt (port key `sglang`; SGLang, gated)
+        │                     mios-llm-heavy (port key `llm_heavy`; `8520`, `[ai].heavy_engine`, gated)
         ├── memory:  mios-pgvector :5432  (PostgreSQL + pgvector — unified agent plane)
         └── federation:  MCP (tool surface)  ·  A2A (peer agents)   (Laws 5–6)
 ```
@@ -154,8 +153,8 @@ git + GCM).
   front. P0 (now, no VRAM): doc-gen skills (LibreOffice/Pandoc) + register the
   `pc_*`/vision/control verbs as ONE OWUI Native tool. P1: per-chat **rootless
   podman** sandboxes (not Docker-socket). P2 (VRAM-gated): local grounding VLM
-  on the `mios-llm-heavy`/`mios-llm-heavy-alt` GPU lanes (the primary llama.cpp
-  lane can't serve grounding heads; ~16GB VRAM; Qwen3-VL-4B / ShowUI-2B /
+  on the `mios-llm-heavy` GPU lane (port key `llm_heavy`, `8520`, e.g. with
+  `[ai].heavy_engine = "vllm"`; ~16GB VRAM; Qwen3-VL-4B / ShowUI-2B /
   GUI-Actor-7B). P3: flatten into `mios-os-control`.
 - **WS-5 — Stateful terminal + ACI.** PTY/tmux-wrapped persistent shell so
   cwd/env survive turns; ACI normalizer (pagination, head-tail truncate,
@@ -175,8 +174,9 @@ git + GCM).
   (bootc atomic) before enforcing; operator-gated boot changes. See
   `usr/share/doc/mios/concepts/ws7-uki-fapolicyd.md`,
   `usr/share/doc/mios/upstream/composefs.md`, `bootc.md`.
-- **WS-8 — Research spikes (no commitment).** The `mios-llm-heavy` (vLLM) /
-  `mios-llm-heavy-alt` (SGLang) heavy lanes + LMCache (RadixAttention prefix-
+- **WS-8 — Research spikes (no commitment).** The `mios-llm-heavy` heavy lane
+  (port key `llm_heavy`, `8520`; `[ai].heavy_engine` defaults to `"auto"` using
+  `llama.cpp`, with `"vllm"`/`"sglang"` options) + LMCache (RadixAttention prefix-
   sharing == the swarm's shared-prefix workload), `kv_fork` for swarm forking,
   ProbeLogits (needs vLLM logit access), LAKE (revisit after WS-1 gives a queue
   to learn over), MicroVM upgrade from bwrap, remote-kernel topology
@@ -550,11 +550,12 @@ reckless on a live box — these need their substrate first.)
   this off-by-default is deliberate, not incomplete.
 
 ### WS-8 — Research spikes  ·  prerequisite: VRAM free / research time
-- The heavy lanes (`mios-llm-heavy` vLLM, port key `vllm` /
-  `mios-llm-heavy-alt` SGLang, port key `sglang`) + LMCache (RadixAttention =
+- The heavy lane (`mios-llm-heavy`, port key `llm_heavy`, `8520`;
+  `[ai].heavy_engine` defaults to `"auto"` using `llama.cpp`, with `"vllm"` /
+  `"sglang"` options) + LMCache (RadixAttention =
   the swarm's shared-prefix workload): the
-  units exist and are health-gated, **VRAM-blocked** by the Windows-held GPU (see
-  `gpu_igpu_compute_topology`). Turning a heavy lane "on" without free VRAM just
+  unit exists and is health-gated, **VRAM-blocked** by the Windows-held GPU (see
+  `gpu_igpu_compute_topology`). Turning the heavy lane "on" without free VRAM just
   fails — activate when VRAM frees.
 - `kv_fork` (extends `_kv_paging` on the `mios-llm-light` llama.cpp lane): the
   helper module `usr/lib/mios/agent-pipe/mios_kvfork.py` now exists; finishing

@@ -5,9 +5,12 @@ use crate::{
     dispatch::on_behalf,
     federation::{
         a2a::{self, A2a},
+        agentcard_sign::verify_sent_card,
         payload_negotiation as pn,
     },
-    http, info,
+    http,
+    identity::principal::passport_load_public,
+    info,
     kernel::config::{self, env_set, env_str, toml_section},
     py,
     reputation::PeerReputation,
@@ -163,7 +166,7 @@ async fn fetch_card(
         let request = http::get(&at).headers(headers.clone()).timeout(timeout_s);
         last = match fetch(request).await {
             Err(why) => format!("http error at {at}: {why}"),
-            Ok((200, body)) => match py::Kept::numbers(&body) {
+            Ok((200, body)) => match py::Kept::whole(&body) {
                 Ok(kept) if kept.value.is_object() => {
                     let mut card = kept.plain(kept.value.clone());
                     if py::truthy(&card["error"]) {
@@ -322,20 +325,12 @@ async fn tailnet_candidates(app: &App, own_port: u16) -> Vec<String> {
 
 /// `type(value).__name__`
 fn type_name(kept: &py::Kept, value: &Value) -> &'static str {
-    match value {
-        // Only a number that stands for itself in `kept` is not what it reads as.
-        Value::String(_) if !kept.exact(value, value) => {
-            let whole = kept.str(value).ends_with(|c: char| c.is_ascii_digit());
-            ["float", "int"][usize::from(whole)]
-        }
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(n) if n.is_f64() => "float",
-        Value::Number(_) => "int",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
+    // Only a number that stands for itself in `kept` is not what it reads as.
+    if value.is_string() && !kept.exact(value, value) {
+        let whole = kept.str(value).ends_with(|c: char| c.is_ascii_digit());
+        return ["float", "int"][usize::from(whole)];
     }
+    py::type_name(value)
 }
 
 /// The peers of every registry file, without this node itself. A missing file or one that is not JSON is passed over;
@@ -412,6 +407,19 @@ fn declared(card: &Value, str: impl Fn(&Value) -> String) -> Value {
     })
 }
 
+/// Whether the card is signed with the key on file for this peer. Recorded and logged only: it never keeps a peer out.
+fn card_signature(app: &Arc<App>, id: &str, sent: Option<&py::Kept>) -> String {
+    let Some(sent) = sent else {
+        return "unsigned".into();
+    };
+    let key = passport_load_public(app, id);
+    let (verdict, reason) = verify_sent_card(sent, key.as_ref());
+    if verdict == Some(false) && reason != "no_public_key" {
+        warning!("a2a client: agent card of peer {id} does not match its key: {reason}");
+    }
+    reason
+}
+
 /// Fetches one peer's card and lists what it can do. A failure is kept in the peer's state.
 async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     let id = peer_id(cfg);
@@ -476,6 +484,7 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
             }
         },
     };
+    let signed = card_signature(app, &id, sent.as_ref());
     let (mut shown, exact) = match sent {
         Some(mut sent) => {
             sent.value = declared(&sent.value, |id| sent.str(id));
@@ -492,6 +501,7 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     let profile = pn::peer_reasoning_profile(&card);
     let frames = app.part::<A2a>().payload_semantic_frame;
     state["status"] = "ready".into();
+    state["card_signature"] = signed.into();
     state["protocolVersion"] = protocol.clone();
     state["agent_name"] = shown["agent_name"].take();
     state["payload_format"] = pn::negotiate(&card, frames).into();
@@ -1016,8 +1026,8 @@ mod tests {
         );
         assert_eq!(peers["bare"]["card"]["_cardless"], true);
         for (id, expected) in rows(
-            r#"one => {"id":"one","url":"AT/one","status":"ready","label":"L","card":null,"skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}],"headers_template":{"X-Key":"k-${KEY}"},"protocolVersion":"1.0","agent_name":"One","payload_format":"semantic-frame","reasoning_profile":{"effort":"high","style":"balanced","maxOutputTokens":512}}
-            bare => {"id":"bare","url":"AT/bare","status":"ready","label":"bare","card":null,"skills":[{"id":"text-generation","name":"Text Generation","description":"Generative text generation and reasoning capabilities","tags":[]},{"id":"embeddings","name":"Embeddings","description":"Vector embedding generation","tags":[]},{"id":"image-generation","name":"Image Generation","description":"Image generation and styling capabilities","tags":[]}],"headers_template":{},"protocolVersion":"0.3.0","agent_name":"127.0.0.1","payload_format":"text","reasoning_profile":null}
+            r#"one => {"id":"one","url":"AT/one","status":"ready","label":"L","card":null,"skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}],"headers_template":{"X-Key":"k-${KEY}"},"card_signature":"unsigned","protocolVersion":"1.0","agent_name":"One","payload_format":"semantic-frame","reasoning_profile":{"effort":"high","style":"balanced","maxOutputTokens":512}}
+            bare => {"id":"bare","url":"AT/bare","status":"ready","label":"bare","card":null,"skills":[{"id":"text-generation","name":"Text Generation","description":"Generative text generation and reasoning capabilities","tags":[]},{"id":"embeddings","name":"Embeddings","description":"Vector embedding generation","tags":[]},{"id":"image-generation","name":"Image Generation","description":"Image generation and styling capabilities","tags":[]}],"headers_template":{},"card_signature":"unsigned","protocolVersion":"0.3.0","agent_name":"127.0.0.1","payload_format":"text","reasoning_profile":null}
             a2a:one => {"endpoint":"","model":"one","role":"general","default":false,"lane":"remote","fanout":true,"a2a_peer_id":"one","research_only":false,"engines":{},"strengths":["plan","7"],"reasoning_profile":{"effort":"high","style":"balanced","maxOutputTokens":512},"card_skills":[{"id":"plan","name":"Plan","description":null,"tags":["t"]},{"id":"7","name":null,"description":null,"tags":[]}]}"#,
         ) {
             let mut state = peers.get(id).cloned().or_else(|| agents.get(id)).unwrap();
@@ -1302,6 +1312,48 @@ null => -"#,
         ) {
             let read = serde_json::from_str(&env.replace("FRAME", &frame)).unwrap();
             assert_eq!(a2a_extract_text(&read), text.trim_matches('-'), "{env}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signed_card_is_checked_with_the_key_on_file_and_blocks_nothing() {
+        use crate::{
+            federation::agentcard_sign::agent_card_signature, identity::principal::tests::keyed_app,
+        };
+        let (dir, app) = keyed_app();
+        std::fs::rename(dir.path().join("agent-pipe"), dir.path().join("p1")).unwrap();
+        let signer = App::for_test(
+            "",
+            &[
+                ("MIOS_PASSPORT_KEY_DIR", dir.path().to_str().unwrap()),
+                ("MIOS_PASSPORT_AGENT_NAME", "p1"),
+            ],
+        );
+        let mut signed = json!({"name": "Peer", "skills": []});
+        signed["signatures"] = json!([agent_card_signature(&signer, &signed).unwrap()]);
+        let mut other = signed.clone();
+        other["name"] = "Impostor".into();
+        for (id, card, reason) in [
+            ("p1", &signed, "ok"),
+            ("p1", &other, "invalid_signature"),
+            ("p2", &signed, "no_public_key"),
+            ("p1", &json!({"name": "Peer"}), "unsigned"),
+        ] {
+            let card = card.to_string();
+            let service = Router::new().fallback(move || std::future::ready(card.clone()));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, service).await });
+            probe_peer(&app, &json!({"id": id, "url": url})).await;
+            let text = route(&app, "/v1/a2a/peers", "").await.1;
+            let listed: Value = serde_json::from_str(&text).unwrap();
+            let peers = listed["peers"].as_array().unwrap();
+            let peer = peers.iter().find(|peer| peer["id"] == id).unwrap();
+            assert_eq!(
+                [&peer["card_signature"], &peer["status"]],
+                [reason, "ready"],
+                "{id}"
+            );
         }
     }
 }

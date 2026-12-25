@@ -295,6 +295,27 @@ const CASES: &[Case] = &[
         },
     ),
     (
+        "a name that fits several games is answered with their list, drawn by the monitor when it is there",
+        || {
+            let desk = desk();
+            write(&desk.at("windows-games.cache"), "Same Game|a\nSame Game|b\n");
+            let launcher = desk.on_windows("mios-launch");
+            let mut lists = Vec::new();
+            for monitor in ["exit 3", "[ \"$1\" = --selector ] || exit 2; printf '<%s>' \"$@\"; cat"] {
+                stand_in(&desk.at("usr/libexec/mios"), "mios-mon", &format!("#!/bin/bash\n{monitor}\n"));
+                let run = desk.run_file(&launcher, &["Same Game"]).env("COLUMNS", "60");
+                let done = run.done()?;
+                assert_eq!(done.code, 2, "{}", done.err);
+                lists.push(done.err.split_once("games cache:\n").unwrap().1.to_owned());
+            }
+            assert_eq!(lists, [
+                "  Same Game\n  Same Game\nRe-run with the exact display name\n",
+                "<--selector><--cols><60><Launcher: ambiguous><Re-run with the exact display name>Same Game\nSame Game\n",
+            ]);
+            Ok(())
+        },
+    ),
+    (
         "all launchers tell an address from a title or a path",
         || {
             for script in ["mios-launch", "mios-windows", "mios-apps"] {

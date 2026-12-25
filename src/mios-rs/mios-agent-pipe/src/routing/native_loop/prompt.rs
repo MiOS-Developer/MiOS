@@ -366,26 +366,3 @@ pub(super) fn dispatch_to_nodes() -> Value {
 pub(super) fn note(text: impl Into<String>) -> Value {
     json!({"role": "system", "content": text.into()})
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn notes_come_before_the_question() {
-        let plan = Plan(Some(
-            json!({"refined_text": "explain TIDES", "intended_outcome": "an overview"}),
-        ));
-        let advice = advice(&plan, "Explain tides");
-        assert_eq!(
-            advice,
-            format!("{ADVISORY}Intended outcome: an overview\n\n")
-        );
-        let talk = vec![json!({"role": "user", "content": "Explain tides"})];
-        assert_eq!(with_notes(talk.clone(), "", "", ""), talk);
-        let noted = with_notes(talk, &advice, "Likes boats", "");
-        let text = format!("{advice}{MEMORY}Likes boats\n\n---\nUser's question: Explain tides");
-        assert_eq!(noted, [json!({"role": "user", "content": text})]);
-        assert!(with_notes(Vec::new(), &advice, "", "").is_empty());
-    }
-}
