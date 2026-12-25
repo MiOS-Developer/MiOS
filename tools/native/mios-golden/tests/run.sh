@@ -23,10 +23,10 @@ case "$target" in
     ln -s "$miosd" "$scratch/bin/mios-mok"
     export PATH="$here/data/stubs:$scratch/bin:$PATH" MIOS_ROOT="$root" MIOS_MOK_LOG_DIR="$scratch/log"
     export MIOS_GOLDEN_CASE="${1:?case}"; shift
-    exec bash "$root/automation/enroll-mok.sh" "$@" --key mok.der ;;
+    exec bash "$root/automation/enroll-mok.sh" --key mok.der "$@" ;;
   cosign-policy)    # read-only check of the checkout's committed policy against its SSOT
-    gen="${MIOS_GEN_BIN:-/usr/libexec/mios/mios-gen}"
-    [ -x "$gen" ] || { echo "run.sh: mios-gen not found (set MIOS_GEN_BIN)" >&2; exit 99; }
-    MIOS_ROOT="$root" exec "$gen" cosign-policy "$@" ;;
+    export MIOS_ROOT="$root"
+    [ -z "${MIOS_GEN_BIN:-}" ] || exec "$MIOS_GEN_BIN" cosign-policy "$@"
+    exec "$root/tools/lib/native.sh" mios-gen cosign-policy "$@" ;;
   *) echo "run.sh: unknown target $target" >&2; exit 98 ;;
 esac

@@ -188,7 +188,10 @@ pub const CASES: &[Case] = &[
         assert_eq!(stages, ["compile", "scaffold", "conform", "parity"]);
         has(recipe("template-gate"), &["bash ./tools/template-gate.sh"])?;
         let done = guard(repo()).limit(300).done()?;
-        if done.err.contains("is not built") {
+        let refusals = done.err.lines().filter(|line| line.contains("FAIL"));
+        let refusals: Vec<_> = refusals.collect();
+        let unbuilt = |line: &&str| line.ends_with("is not built");
+        if !refusals.is_empty() && refusals.iter().all(unbuilt) {
             return skip(done.err);
         }
         assert_eq!(done.code, 0, "{}", done.err);

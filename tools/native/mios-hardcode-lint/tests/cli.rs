@@ -2,7 +2,7 @@
 // AI-related: tools/native/mios-hardcode-lint/tests/cli/README.md, tools/native/mios-hardcode-lint/src/main.rs
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
-const CLASSES: [&str; 8] = [
+const CLASSES: [&str; 9] = [
     "PASS: ",
     "DATE-IN-COMMENT",
     "DATE-IN-STRING",
@@ -11,6 +11,7 @@ const CLASSES: [&str; 8] = [
     "HARDCODED-PORT/IP",
     "PLAINTEXT-CHPASSWD",
     "root(s) do not exist",
+    "advisory, exit 0",
 ];
 
 /// Copies a case's files without the `.fixture` ending that hides them from the repository's own lint.
@@ -42,7 +43,8 @@ fn every_recorded_case_is_reproduced() {
         match path.extension().unwrap().to_str().unwrap() {
             "in" => inputs.insert(stem),
             "toml" => recorded.insert(stem),
-            _ => continue,
+            "md" => continue,
+            _ => panic!("the repository's lint would scan {path:?}"),
         };
     }
     assert_eq!(recorded, inputs, "a case is a .toml and a .in");
