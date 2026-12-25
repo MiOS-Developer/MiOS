@@ -289,8 +289,8 @@ fn keyring() -> Check {
 until_() { for _ in $(seq 300); do "$@" 2>/dev/null && return; sleep 0.1; done; echo "never: $*"; }
 pid() { busctl --user status org.freedesktop.secrets 2>/dev/null | sed -n 's/^PID=//p'; }
 gone() { [ -z "$(pid)" ]; }
-open_() { busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
-    org.freedesktop.Secret.Collection Locked | grep -q false; }
+open_() { busctl --user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
+    org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection Locked | grep -q false; }
 start() { usr/libexec/mios/mios-keyring-autounlock >/dev/null; }
 other_password() { printf old | gnome-keyring-daemon --replace --unlock --components=secrets --daemonize >/dev/null; until_ open_; }
 save() { printf ok | timeout 30 secret-tool store --label=t a b; echo "saved=$(timeout 30 secret-tool lookup a b)"; }
@@ -318,7 +318,7 @@ save() { printf ok | timeout 30 secret-tool store --label=t a b; echo "saved=$(t
             fs::create_dir(home.path().join(folder))?;
             chmod(&home.path().join(folder), 0o700);
         }
-        let script = format!("{SESSION}\n{steps}\nkill -9 $(pid)\nuntil_ gone");
+        let script = format!("{SESSION}\n{steps}\nkill -9 $(pid)");
         let done = run("bash")
             // To a file: a daemon that is slow to end would keep a pipe open.
             .args([
@@ -332,8 +332,12 @@ save() { printf ok | timeout 30 secret-tool store --label=t a b; echo "saved=$(t
             .env("XDG_RUNTIME_DIR", home.path().join("run"))
             .env("XDG_DATA_HOME", home.path().join("data"))
             .limit(240)
-            .done()?;
+            .done();
+        stop_session(&home.path().join("data"))?;
+        let done = done?;
         assert!(done.out.contains("saved=ok"), "{name}: {done:?}");
+        // The bus says who made it start a daemon: a question of the helper's own must not add a second one.
+        assert!(!done.out.contains("comm=\"busctl"), "{name}: {done:?}");
         let kept = fs::read_dir(home.path().join("data/keyrings"))?;
         let names: Vec<String> = kept
             .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
@@ -342,6 +346,28 @@ save() { printf ok | timeout 30 secret-tool store --label=t a b; echo "saved=$(t
         assert_eq!(aside, moved, "{name}: {names:?}");
     }
     Ok(())
+}
+
+/// Ends every program of the keyring session with this data folder. Its bus is gone, so nothing starts a new one.
+fn stop_session(data: &Path) -> Check {
+    let mark = format!("XDG_DATA_HOME={}", data.display());
+    for _ in 0..100 {
+        let mut left = Vec::new();
+        for entry in fs::read_dir("/proc")? {
+            let folder = entry?.path();
+            // Other users' programs cannot be read, and ended ones have nothing left to read.
+            let has = fs::read(folder.join("environ")).unwrap_or_default();
+            if has.split(|b| *b == 0).any(|set| set == mark.as_bytes()) {
+                left.push(folder.file_name().unwrap().to_owned());
+            }
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+        run("kill").args(["-9"]).args(left).done()?;
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(format!("programs with {mark} do not end").into())
 }
 
 fn chmod(path: &Path, mode: u32) {
