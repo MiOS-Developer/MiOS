@@ -27592,7 +27592,7 @@ window_chars = 90
 external_units = [
   "virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service",
   # systemd's own targets and services
-  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
+  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "halt.target", "kexec.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "poweroff.target", "reboot.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
   # distribution packages
   "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
 ]
@@ -39880,6 +39880,18 @@ preset_comment = '''
 [units."mios-rdp-usb@.service"]
 enable = false
 
+[units."mios-sign-in-helper@.service"]
+enable = false
+preset_comment = '''
+# Started by its socket, or by the GameMode hook, never at boot.
+'''
+
+[units."mios-gamemode-start.service"]
+enable = false
+
+[units."mios-gamemode-end.service"]
+enable = false
+
 [units."mios-compositor.service"]
 enable = true
 preset_comment = '''
@@ -40238,6 +40250,9 @@ order = [
   "mios-offline-upgrade.service",
   "mios-rdp-priv@.service",
   "mios-rdp-usb@.service",
+  "mios-sign-in-helper@.service",
+  "mios-gamemode-start.service",
+  "mios-gamemode-end.service",
   "mios-compositor.service",
 ]
 
