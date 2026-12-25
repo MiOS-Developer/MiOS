@@ -1428,13 +1428,35 @@ def relay_call(api, name, args):
 
 
 FLEET_DIR = Path("/var/lib/mios/fleet-workflow")
+FLEET_RUNS_SUBDIR = "runs"
+
+
+def _fleet_validate_run_id(run_id):
+    if (not isinstance(run_id, str) or not ID.fullmatch(run_id)
+            or run_id in {".", ".."} or ".." in run_id
+            or "/" in run_id or "\\" in run_id or "\0" in run_id):
+        raise Blocked("fleet_run_id_invalid")
+    return run_id
+
+
+def _fleet_check_dir(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise Blocked("fleet_directory_unsafe")
 
 
 def _fleet_document(path):
     # The release coordinator publishes root-owned regular files by atomic rename.
-    info = path.parent.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise Blocked("fleet_directory_unsafe")
+    # Validate FLEET_DIR and every intermediate directory down to path.parent so
+    # no symlinked or writable parent can redirect per-run manifest resolution.
+    parent = path.parent
+    chain = [parent]
+    cur = parent
+    while cur != FLEET_DIR and cur != cur.parent:
+        cur = cur.parent
+        chain.append(cur)
+    for d in reversed(chain):
+        _fleet_check_dir(d)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
@@ -1444,6 +1466,80 @@ def _fleet_document(path):
     if len(raw) > limit:
         raise Blocked("fleet_document_too_large")
     return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def _fleet_manifests():
+    """Return all valid coexisting fleet manifests: [(source, manifest, checksum, path)].
+
+    Supports both the legacy FLEET_DIR/tasks.json and per-run manifests under
+    FLEET_DIR/runs/<run_id>/tasks.json without overwriting or mutating either.
+    Fails closed on unsafe directories/files, forged run_ids, or duplicate run_ids.
+    """
+    found = []
+    seen = set()
+    legacy_path = FLEET_DIR / "tasks.json"
+    try:
+        m, c = _fleet_document(legacy_path)
+    except FileNotFoundError:
+        pass
+    else:
+        rid = _fleet_validate_run_id(m.get("run_id"))
+        seen.add(rid)
+        found.append(("legacy", m, c, legacy_path))
+    runs_dir = FLEET_DIR / FLEET_RUNS_SUBDIR
+    try:
+        _fleet_check_dir(runs_dir)
+    except FileNotFoundError:
+        return found
+    for entry in sorted(runs_dir.iterdir(), key=lambda p: p.name):
+        _fleet_validate_run_id(entry.name)
+        _fleet_check_dir(entry)
+        run_path = entry / "tasks.json"
+        try:
+            m, c = _fleet_document(run_path)
+        except FileNotFoundError:
+            continue
+        if m.get("run_id") != entry.name:
+            raise Blocked("fleet_manifest_mismatch")
+        if entry.name in seen:
+            raise Blocked("fleet_run_id_duplicate")
+        seen.add(entry.name)
+        found.append(("per_run", m, c, run_path))
+    return found
+
+
+def _fleet_load_run(run_id):
+    """Resolve one exact run_id across per-run and legacy manifests, failing closed."""
+    _fleet_validate_run_id(run_id)
+    matches = []
+    runs_dir = FLEET_DIR / FLEET_RUNS_SUBDIR
+    try:
+        _fleet_check_dir(runs_dir)
+    except FileNotFoundError:
+        pass
+    else:
+        per_run_path = runs_dir / run_id / "tasks.json"
+        try:
+            m, c = _fleet_document(per_run_path)
+        except FileNotFoundError:
+            pass
+        else:
+            if m.get("run_id") != run_id:
+                raise Blocked("fleet_manifest_mismatch")
+            matches.append((m, c, per_run_path))
+    legacy_path = FLEET_DIR / "tasks.json"
+    try:
+        lm, lc = _fleet_document(legacy_path)
+    except FileNotFoundError:
+        pass
+    else:
+        if lm.get("run_id") == run_id:
+            matches.append((lm, lc, legacy_path))
+    if len(matches) > 1:
+        raise Blocked("fleet_run_id_duplicate")
+    if not matches:
+        raise Blocked("fleet_manifest_mismatch")
+    return matches[0]
 
 
 def _fleet_plan(manifest, node):
@@ -2026,7 +2122,7 @@ def _fleet_control(api, ctx, name, args):
         cfg = _config(api)
         if type(args["target"]) is not int or not 1 <= args["target"] <= min(64, cfg["mcp"]["tmux"]["max_slots"]):
             raise Blocked("fleet_target_out_of_range")
-        manifest, checksum = _fleet_document(FLEET_DIR / "tasks.json")
+        manifest, checksum, manifest_path = _fleet_load_run(args["run_id"])
         if manifest["run_id"] != args["run_id"]:
             raise Blocked("fleet_manifest_mismatch")
         node = _fleet_identity(api, ctx, manifest)
@@ -2049,7 +2145,7 @@ def _fleet_control(api, ctx, name, args):
             lock.close()
             raise Blocked("fleet_run_already_active") from None
         run = {k: args[k] for k in ("run_id", "generation", "target", "agent")}
-        run.update(head_id=ctx["head_id"], node=node, checksum=checksum, baseline=revision, stop=threading.Event())
+        run.update(head_id=ctx["head_id"], node=node, checksum=checksum, manifest_path=str(manifest_path), baseline=revision, stop=threading.Event())
         _FLEET_RUN = run
         try:
             threading.Thread(target=_fleet_refill, args=(api, run, args["head_token"], lock), daemon=True).start()
@@ -2111,25 +2207,53 @@ def _fleet_workflow(api, ctx, args=None):
     """Read-only until the current authenticated head explicitly starts this run."""
     reserved = args and (args["request_id"].startswith("fleet-r-") or args["worker_id"].startswith("fleet-w-"))
     try:
-        try:
-            manifest, checksum = _fleet_document(FLEET_DIR / "tasks.json")
-        except FileNotFoundError:
-            if reserved:
-                raise Blocked("fleet_manifest_missing")
-            return None
-        if args and not reserved and all(t["id"] != args["task_id"] for t in manifest["tasks"]):
-            return None
-        node = _config(api)["shared_login"]["machine"]
-        if node not in manifest["head_nodes"]:
-            raise Blocked("fleet_head_node_unverified")
         with _FLEET_LOCK:
-            if _FLEET_RUN is None and not args:
-                idle = {"state": "awaiting_instruction", "run_id": manifest["run_id"], "node": node,
-                        "target": None, "max_slots": _config(api)["mcp"]["tmux"]["max_slots"]}
+            active_run = _FLEET_RUN
+        if active_run is not None:
+            manifest, checksum, _ = _fleet_load_run(active_run["run_id"])
+            if args and not reserved and all(t["id"] != args["task_id"] for t in manifest["tasks"]):
+                # Fail closed if the task belongs to another coexisting fleet manifest.
+                for _, other, _, _ in _fleet_manifests():
+                    if any(t["id"] == args["task_id"] for t in other.get("tasks", [])):
+                        raise Blocked("fleet_assignment_mismatch")
+                return None
+            node = _config(api)["shared_login"]["machine"]
+            if node not in manifest["head_nodes"]:
+                raise Blocked("fleet_head_node_unverified")
+            with _FLEET_LOCK:
+                run = _fleet_authorized(ctx, checksum, args.get("agent") if args else None)
+        else:
+            manifests = _fleet_manifests()
+            if not manifests:
+                if reserved:
+                    raise Blocked("fleet_manifest_missing")
+                return None
+            node = _config(api)["shared_login"]["machine"]
+            if args:
+                if not reserved and all(
+                    all(t["id"] != args["task_id"] for t in m.get("tasks", []))
+                    for _, m, _, _ in manifests
+                ):
+                    return None
+                raise Blocked("fleet_explicit_start_required")
+            primary = next((m for src, m, _, _ in manifests if src == "legacy"), manifests[0][1])
+            if node not in primary["head_nodes"]:
+                raise Blocked("fleet_head_node_unverified")
+            idle = {
+                "state": "awaiting_instruction",
+                "run_id": primary["run_id"],
+                "node": node,
+                "target": None,
+                "max_slots": _config(api)["mcp"]["tmux"]["max_slots"],
+                "available_runs": [
+                    {"run_id": m["run_id"], "source": src, "task_count": len(m.get("tasks", []))}
+                    for src, m, _, _ in manifests
+                ],
+            }
+            with _FLEET_LOCK:
                 if _FLEET_LAST.get("head_id") == ctx.get("head_id"):
                     idle["last_run"] = dict(_FLEET_LAST)
-                return idle
-            run = _fleet_authorized(ctx, checksum, args.get("agent") if args else None)
+            return idle
         if _fleet_identity(api, ctx, manifest) != run["node"]:
             raise Blocked("fleet_head_node_unverified")
         plan = _fleet_plan(manifest, node)
