@@ -71,8 +71,11 @@ pub fn plan_gc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{app::App, context::compact};
+    use rand::{rngs::StdRng, Rng, SeedableRng};
     use serde_json::json;
 
+    /// `files` are (path, age in seconds, size).
     fn plan(files: &[(&str, f64, i64)], ttl_s: f64, max: i64, keep: &str) -> (String, i64) {
         let files: Vec<Value> = files
             .iter()
@@ -83,29 +86,114 @@ mod tests {
     }
 
     #[test]
-    fn old_files_go_first_then_the_oldest_until_the_rest_fits() {
-        let files = [("a", 10.0, 100), ("b", 5000.0, 7), ("c", 9999.0, 100)];
-        assert_eq!(plan(&files, 3600.0, 0, ""), ("b c".into(), 107));
-        assert_eq!(plan(&files, 0.0, 150, ""), ("c".into(), 100));
-        assert_eq!(plan(&files, 9000.0, 101, ""), ("c b".into(), 107));
-        assert_eq!(plan(&files, 0.0, 0, ""), (String::new(), 0));
-        assert_eq!(plan(&[], 3600.0, 100, ""), (String::new(), 0));
-    }
+    fn files_go_by_age_then_oldest_first_and_never_while_protected() {
+        let ages = [("a", 10.0, 100), ("b", 5000.0, 7), ("c", 9999.0, 100)];
+        let even = ages.map(|(path, age, _)| (path, age, 100));
+        let steps = ["f0", "f1", "f2", "f3", "f4"];
+        let steps: Vec<_> = (0..5).map(|i| (steps[i], i as f64 * 10.0, 100)).collect();
+        let live = [("live", 9999.0, 1000), ("b", 50.0, 100), ("c", 60.0, 100)];
+        let old = [("live", 9999.0, 1000), ("old", 8888.0, 1000)];
+        let fresh = [("live", 1.0, 1000), ("p1", 50.0, 100), ("p2", 60.0, 100)];
+        let one = [("a", 1.0, 10)];
+        for (label, files, ttl_s, max, keep, evicted, freed) in [
+            ("older than the limit", &ages[..], 3600.0, 0, "", "b c", 107),
+            ("freed bytes add up", &even, 3600.0, 0, "", "b c", 200),
+            ("oldest until the rest fits", &ages, 0.0, 150, "", "c", 100),
+            (
+                "three of five to fit",
+                &steps,
+                0.0,
+                250,
+                "",
+                "f4 f3 f2",
+                300,
+            ),
+            ("age, then size", &ages, 9000.0, 101, "", "c b", 107),
+            ("both rules off", &ages, 0.0, 0, "", "", 0),
+            ("both rules off, one file", &one, 0.0, 0, "", "", 0),
+            ("under both limits", &one, 3600.0, 1000, "", "", 0),
+            ("exactly at both limits", &even, 9999.0, 300, "", "", 0),
+            ("no files", &[], 3600.0, 100, "", "", 0),
+            ("protected from age", &live, 3600.0, 0, "live", "", 0),
+            (
+                "only the other old one",
+                &old,
+                3600.0,
+                0,
+                "live",
+                "old",
+                1000,
+            ),
+            (
+                "counted, not evicted",
+                &live,
+                3600.0,
+                150,
+                "live",
+                "c b",
+                200,
+            ),
+            ("nor by size alone", &fresh, 0.0, 150, "live", "p2 p1", 200),
+        ] {
+            let got = plan(files, ttl_s, max, keep);
+            assert_eq!(got, (evicted.to_owned(), freed), "{label}");
+        }
 
-    #[test]
-    fn protected_files_count_towards_the_cap_but_stay() {
-        let files = [("live", 9999.0, 1000), ("b", 50.0, 100), ("c", 60.0, 100)];
-        assert_eq!(plan(&files, 3600.0, 0, "live"), (String::new(), 0));
-        assert_eq!(plan(&files, 3600.0, 150, "live"), ("c b".into(), 200));
-    }
-
-    #[test]
-    fn a_file_whose_numbers_do_not_read_is_left_alone() {
-        let files = [
+        let odd = [
             json!({"path": "x", "mtime": "soon", "size": 1}),
             json!({"path": "y"}),
         ];
-        let plan = plan_gc(&files, 1.0, 1, 10.0, &HashSet::new());
-        assert_eq!((plan.evict, plan.freed_bytes), (vec!["y".to_owned()], 0));
+        let odd = plan_gc(&odd, 1.0, 1, 10.0, &HashSet::new());
+        let expected = (vec!["y".to_owned()], 0);
+        assert_eq!((odd.evict, odd.freed_bytes), expected, "unreadable numbers");
+
+        let mut rng = StdRng::seed_from_u64(1788);
+        for round in 0..300 {
+            let names: Vec<String> = (0..rng.gen_range(0..=12))
+                .map(|i| format!("f{i}"))
+                .collect();
+            let files: Vec<Value> = names
+                .iter()
+                .map(|path| json!({"path": path, "mtime": rng.gen_range(0.0..1000.0), "size": rng.gen_range(0..=500)}))
+                .collect();
+            let pinned: HashSet<String> = names
+                .iter()
+                .filter(|_| rng.gen_bool(0.4))
+                .cloned()
+                .collect();
+            let ttl_s = [0.0, 100.0, 500.0][rng.gen_range(0..3)];
+            let max = [0, 100, 1000][rng.gen_range(0..3)];
+            let evict = plan_gc(&files, ttl_s, max, 1000.0, &pinned).evict;
+            assert!(
+                !evict.iter().any(|path| pinned.contains(path)),
+                "random {round}: {files:?} {pinned:?} {ttl_s} {max} -> {evict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compaction_of_the_shared_example_is_unchanged() {
+        let app = App::for_test("", &[("MIOS_TOKENIZER_BACKEND", "heuristic")]);
+        let mut chat = vec![json!({"role": "system", "content": "s".repeat(40)})];
+        chat.extend((0..8).map(|i| {
+            let role = ["assistant", "user"][i % 2];
+            json!({"role": role, "content": "m".repeat(8 * (i + 1))})
+        }));
+        for (budget, needed, summarized, kept) in [
+            (60, true, 4, &[40, 32, 48, 56, 64][..]),
+            (500, false, 0, &[40, 8, 16, 24, 32, 40, 48, 56, 64]),
+        ] {
+            let plan = compact::plan_compaction(&app, &chat, budget, 2);
+            let lengths: Vec<usize> = plan
+                .to_keep
+                .iter()
+                .map(|m| py::len(m["content"].as_str().unwrap()))
+                .collect();
+            assert_eq!(
+                (plan.needed, plan.to_summarize.len(), &lengths[..]),
+                (needed, summarized, kept),
+                "budget {budget}"
+            );
+        }
     }
 }

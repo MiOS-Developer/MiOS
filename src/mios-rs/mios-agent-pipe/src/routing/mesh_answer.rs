@@ -815,35 +815,57 @@ pub fn respond<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, routing::post, Router};
-    use std::sync::{Mutex, PoisonError};
+    use crate::{
+        kernel::config::toml_section, routing::turn::NodeLive, server::settings::Settings,
+    };
+    use axum::{
+        body::Body,
+        routing::{get, post},
+        Router,
+    };
+    use futures_util::future::join_all;
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, PoisonError},
+    };
 
     /// What a lane does with a question.
     #[derive(Clone)]
     enum Reply {
         /// These words, then the finish reason; "" breaks the connection instead.
         Words(&'static [&'static str], &'static str),
+        /// These words, with pauses longer than the hand-off time between them.
+        Slow(&'static [&'static str]),
         Silent,
         Json(Value),
+        /// Nothing listens there.
+        Off,
     }
 
     type Asked = Arc<Mutex<Vec<Value>>>;
 
+    const OFF: &str = "http://localhost:1/v1";
+
     /// A lane on a loopback port, and what it was asked.
     async fn lane(reply: Reply) -> (String, Asked) {
         let asked = Asked::default();
+        if matches!(reply, Reply::Off) {
+            return (OFF.into(), asked);
+        }
         let seen = asked.clone();
         let answer = move |Json(body): Json<Value>| async move {
             seen.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(body);
-            let (texts, finish) = match reply {
+            let (texts, finish, pause) = match reply {
                 Reply::Json(value) => return Json(value).into_response(),
-                Reply::Silent => {
+                Reply::Silent | Reply::Off => {
                     return Body::from_stream(stream::pending::<Result<String, String>>())
                         .into_response()
                 }
-                Reply::Words(texts, finish) => (texts, finish),
+                // A pause before each piece keeps a broken connection from swallowing the words before it.
+                Reply::Words(texts, finish) => (texts, finish, 20),
+                Reply::Slow(texts) => (texts, "stop", 450),
             };
             let word = |text: &&str| {
                 let delta = json!({"model": "m", "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]});
@@ -857,9 +879,10 @@ mod tests {
                                  "usage": {"completion_tokens": texts.len()}});
                 Ok(format!("data: {end}\n\ndata: [DONE]\n\n"))
             });
-            // A pause before each piece keeps a broken connection from swallowing the words before it.
-            let pieces = stream::iter(pieces).then(|piece| async {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+            let pieces = stream::iter(pieces.into_iter().enumerate());
+            let pieces = pieces.then(move |(n, piece)| async move {
+                let pause = if n == 0 { 20 } else { pause };
+                tokio::time::sleep(Duration::from_millis(pause)).await;
                 piece
             });
             Body::from_stream(pieces).into_response()
@@ -869,15 +892,25 @@ mod tests {
             "http://localhost:{}/v1",
             listener.local_addr().unwrap().port()
         );
-        let router = Router::new().route("/v1/chat/completions", post(answer));
+        let router = Router::new()
+            .route("/v1/chat/completions", post(answer))
+            .route("/v1/models", get(|| async { Json(json!({})) }));
         tokio::spawn(async move { axum::serve(listener, router).await });
         (url, asked)
     }
 
+    fn port(url: &str) -> &str {
+        url.trim_end_matches("/v1").rsplit(':').next().unwrap()
+    }
+
+    fn app_with(env: &[(&str, &str)]) -> Arc<App> {
+        let dispatch = "[dispatch]\ncouncil_beside_answer = true\nanswer_handoff_s = 0.3\n";
+        App::for_test(dispatch, env)
+    }
+
     /// An App whose one lane is `url`.
     fn app(url: &str, env: &[(&str, &str)]) -> Arc<App> {
-        let env = [&[(ENDPOINT_PIN, url), (MODEL_PIN, "small")], env].concat();
-        App::for_test("[dispatch]\nanswer_handoff_s = 0.3\n", &env)
+        app_with(&[&[(ENDPOINT_PIN, url), (MODEL_PIN, "small")], env].concat())
     }
 
     async fn ask(app: &Arc<App>, streamed: bool) -> (StatusCode, String) {
@@ -890,263 +923,474 @@ mod tests {
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
-    #[tokio::test]
-    async fn one_lane_answers_streamed_or_whole() {
-        let (url, asked) = lane(Reply::Words(&["Hel", "lo"], "length")).await;
-        let app = app(&url, &[]);
-        let (status, body) = ask(&app, false).await;
-        let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(status, 200);
-        assert_eq!(
-            body["choices"],
-            json!([{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "length"}])
-        );
-        assert_eq!(
-            (&body["id"], &body["usage"]),
-            (&json!("c"), &json!({"completion_tokens": 2}))
-        );
-        let (_, wire) = ask(&app, true).await;
-        assert!(
-            wire.contains(r#""content": "Hel""#) && wire.ends_with(sse_done()),
-            "{wire}"
-        );
-        assert!(
-            !wire.contains(r#""usage""#),
-            "usage was not asked for: {wire}"
-        );
-        let asked = asked.lock().unwrap();
-        assert_eq!((asked.len(), &asked[0]["model"]), (2, &json!("small")));
-        assert_eq!(asked[0]["stream_options"], json!({"include_usage": true}));
+    fn said<'a>(chunks: impl Iterator<Item = &'a str>) -> String {
+        chunks
+            .filter_map(|chunk| frame(chunk)?.delta()["content"].as_str().map(str::to_owned))
+            .collect()
     }
 
+    /// The fastest lane answers; the next one, a processor, goes on when it fails.
     #[tokio::test]
-    async fn no_lane_is_an_error_and_not_an_empty_answer() {
-        let app = app("http://localhost:1/v1", &[]);
-        let (status, body) = ask(&app, false).await;
-        assert_eq!(status, 502);
-        assert_eq!(
-            serde_json::from_str::<Value>(&body).unwrap()["error"]["code"],
-            "inference_unavailable"
-        );
-        let (status, wire) = ask(&app, true).await;
-        assert_eq!(status, 200);
-        assert!(
-            wire.contains(r#""code": "inference_unavailable""#) && wire.ends_with(sse_done()),
-            "{wire}"
-        );
-    }
+    async fn every_question_gets_one_answer_or_an_error() {
+        const HELLO: Reply = Reply::Words(&["Hello"], "stop");
+        const BROKEN: Reply = Reply::Words(&[], "");
+        // The two lanes, whether only the first may answer, the answer with its finish reason and number of
+        // words (None: an error), and how often each lane is asked.
+        let rows = [
+            (
+                "whole",
+                Reply::Words(&["Hel", "lo"], "stop"),
+                HELLO,
+                false,
+                Some(("Hello", "stop", 2)),
+                [1, 0],
+            ),
+            (
+                "at its length limit",
+                Reply::Words(&["c", "ut"], "length"),
+                HELLO,
+                false,
+                Some(("cut", "length", 2)),
+                [1, 0],
+            ),
+            (
+                "the only lane",
+                Reply::Words(&["Hel", "lo"], "length"),
+                HELLO,
+                true,
+                Some(("Hello", "length", 2)),
+                [1, 0],
+            ),
+            (
+                "the first is off",
+                Reply::Off,
+                HELLO,
+                false,
+                Some(("Hello", "stop", 1)),
+                [0, 1],
+            ),
+            (
+                "the first never says a word",
+                Reply::Silent,
+                HELLO,
+                false,
+                Some(("Hello", "stop", 1)),
+                [1, 1],
+            ),
+            (
+                "the first stops half-way",
+                Reply::Words(&["The sea "], ""),
+                Reply::Words(&["is blue."], "stop"),
+                false,
+                Some(("The sea is blue.", "stop", 1)),
+                [1, 1],
+            ),
+            ("all are off", Reply::Off, Reply::Off, false, None, [0, 0]),
+            (
+                "the first is off and the next breaks",
+                Reply::Off,
+                BROKEN,
+                false,
+                None,
+                [0, 1],
+            ),
+            (
+                "the only lane is off",
+                Reply::Off,
+                HELLO,
+                true,
+                None,
+                [0, 0],
+            ),
+        ];
+        let runs = rows
+            .into_iter()
+            .flat_map(|row| [(false, row.clone()), (true, row)]);
+        join_all(runs.map(|(streamed, (label, first, next, alone, expected, counts))| async move {
+            let label = format!("{label}, streamed: {streamed}");
+            let words = first.clone();
+            let ((first, first_asked), (next, next_asked)) = (lane(first).await, lane(next).await);
+            let soon = ("MIOS_DISPATCH_ANSWER_FIRST_WORD_S", "0.2");
+            let app = if alone {
+                app(&first, &[("MIOS_PORTS_LLM_LIGHT", port(&next)), soon])
+            } else {
+                app_with(&[
+                    ("MIOS_PORTS_HERMES", port(&first)),
+                    ("MIOS_PORTS_LLM_LIGHT", port(&next)),
+                    ("MIOS_PORTS_CPU_NODE", port(&next)),
+                    ("MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "tiny"),
+                    ("MIOS_GPU_STATE_FILE", "/nonexistent"),
+                    soon,
+                ])
+            };
+            let answer = tokio::time::timeout(Duration::from_secs(20), ask(&app, streamed)).await;
+            let (status, body) = answer.unwrap_or_else(|_| panic!("{label}: no answer"));
+            if streamed {
+                assert_eq!(status, 200, "{label}");
+                assert!(body.ends_with(sse_done()), "{label}: {body}");
+                assert!(!body.contains(r#""usage""#), "{label}: usage was not asked for: {body}");
+                // Each word is passed on as it comes.
+                if let Reply::Words(texts, _) = &words {
+                    for text in *texts {
+                        assert!(body.contains(&format!(r#""content": "{text}""#)), "{label}: {body}");
+                    }
+                }
+                let chunks = body.split_inclusive("\n\n");
+                assert_eq!(said(chunks), expected.map_or("", |(text, ..)| text), "{label}");
+                assert_eq!(body.contains(r#""error""#), expected.is_none(), "{label}: {body}");
+                assert_eq!(
+                    body.contains(r#""code": "inference_unavailable""#),
+                    expected.is_none(),
+                    "{label}: {body}"
+                );
+            } else {
+                let body: Value = serde_json::from_str(&body).unwrap();
+                if let Some((text, finish, words)) = expected {
+                    assert_eq!(status, 200, "{label}");
+                    assert_eq!(
+                        (&body["id"], &body["choices"], &body["usage"]),
+                        (
+                            &json!("c"),
+                            &json!([{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish}]),
+                            &json!({"completion_tokens": words})
+                        ),
+                        "{label}"
+                    );
+                } else {
+                    assert_eq!(status, 502, "{label}");
+                    assert_eq!(body["error"]["code"], "inference_unavailable", "{label}");
+                }
+            }
+            let (first, next) = (first_asked.lock().unwrap(), next_asked.lock().unwrap());
+            assert_eq!([first.len(), next.len()], counts, "{label}");
+            if let Some(asked) = first.first() {
+                assert_eq!(asked["max_tokens"], Value::Null, "{label}");
+                if alone {
+                    assert_eq!(asked["model"], "small", "{label}");
+                }
+                if !streamed {
+                    assert_eq!(asked["stream_options"], json!({"include_usage": true}), "{label}");
+                }
+            }
+            if let Some(asked) = next.first() {
+                assert_eq!((&asked["model"], &asked["max_tokens"]), (&json!("tiny"), &json!(180)), "{label}");
+                assert_eq!(asked["chat_template_kwargs"], json!({"enable_thinking": false}), "{label}");
+                // It goes on after the last word that was said.
+                let mut messages = vec![json!({"role": "user", "content": "q"})];
+                if label.starts_with("the first stops half-way") {
+                    messages.push(json!({"role": "assistant", "content": "The sea "}));
+                }
+                assert_eq!(asked["messages"], json!(messages), "{label}");
+            }
+        }))
+        .await;
 
-    #[tokio::test]
-    async fn a_processor_gets_a_short_history_and_a_limit() {
+        // A processor gets a short history and a limit.
         let app = app("http://localhost:7/v1", &[("MIOS_PORTS_CPU_NODE", "7")]);
         let mut messages = vec![
             json!({"role": "system", "content": "rule"}),
             json!({"role": "user", "content": " "}),
         ];
-        messages.extend((0..11).map(|n| json!({"role": "user", "content": n.to_string()})));
-        let payload =
-            json!({"messages": messages, "max_tokens": null, "chat_template_kwargs": null});
-        assert_eq!(
-            for_lane(&app, payload.clone(), "http://localhost:8/v1"),
-            payload
-        );
-        let short = for_lane(&app, payload, "http://localhost:7/v1");
-        assert_eq!(
-            (&short["max_tokens"], &short["chat_template_kwargs"]),
-            (&json!(180), &Value::Null)
-        );
-        let kept = short["messages"].as_array().unwrap();
-        assert_eq!(kept.len(), 10);
-        assert_eq!(
-            kept[1]["content"],
-            "Earlier conversation turns:\nuser: 0\nuser: 1\nuser: 2"
-        );
-        assert_eq!(
-            (&kept[0]["content"], &kept[2]["content"]),
-            (&json!("rule"), &json!("3"))
-        );
-        let bare = for_lane(&app, json!({"messages": []}), "http://localhost:7/v1");
-        assert_eq!(
-            bare["chat_template_kwargs"],
-            json!({"enable_thinking": false})
-        );
-    }
-
-    #[tokio::test]
-    async fn only_a_gap_is_added_and_a_processor_needs_evidence_to_look_for_one() {
-        let messages = json!([{"role": "user", "content": "capital?"}]);
-        for (verdict, expected) in [
-            (r#"{"gap": false, "addition": "It is right."}"#, ""),
-            (r#"{"gap": true, "addition": " Canberra. "}"#, "Canberra."),
-            ("no verdict", ""),
+        let turn = |n: i32| json!({"role": "user", "content": n.to_string()});
+        messages.extend((0..11).map(turn));
+        let long = json!({"messages": messages, "max_tokens": null, "chat_template_kwargs": null});
+        let mut kept = vec![
+            json!({"role": "system", "content": "rule"}),
+            json!({"role": "system", "content": "Earlier conversation turns:\nuser: 0\nuser: 1\nuser: 2"}),
+        ];
+        kept.extend((3..11).map(turn));
+        for (label, payload, endpoint, expected) in [
+            (
+                "a card",
+                long.clone(),
+                "http://localhost:8/v1",
+                long.clone(),
+            ),
+            (
+                "a processor",
+                long,
+                "http://localhost:7/v1",
+                json!({"messages": kept, "max_tokens": 180, "chat_template_kwargs": null}),
+            ),
+            (
+                "a processor and no template",
+                json!({"messages": []}),
+                "http://localhost:7/v1",
+                json!({"messages": [], "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 180}),
+            ),
         ] {
-            let (url, asked) = lane(Reply::Json(
-                json!({"choices": [{"message": {"content": verdict}}]}),
-            ))
-            .await;
-            let others = json!(["é"]);
-            let add = |app, evidence| {
-                let (messages, others) = (messages.clone(), others.clone());
-                async move { addition(&app, &messages, "Sydney.", &others, evidence).await }
-            };
-            assert_eq!(add(app(&url, &[]), "").await, expected);
-            let port = url.trim_end_matches("/v1").rsplit(':').next().unwrap();
-            let processor = app(&url, &[("MIOS_PORTS_CPU_NODE", port)]);
-            assert_eq!(add(processor.clone(), "").await, "");
-            assert_eq!(asked.lock().unwrap().len(), 1);
-            assert_eq!(add(processor, "found").await, expected);
-            assert_eq!(
-                add(app(&url, &[("MIOS_DISPATCH_COUNCIL_ADDITIONS", "0")]), "").await,
-                ""
-            );
-            let asked = asked.lock().unwrap();
-            assert_eq!(asked.len(), 2);
-            assert_eq!(
-                asked[1]["messages"][1]["content"],
-                r#"{"question": "capital?", "evidence": "found", "answer": "Sydney.", "others": ["é"]}"#
-            );
+            assert_eq!(for_lane(&app, payload, endpoint), expected, "{label}");
         }
     }
 
-    /// A council of one lane, "node:idle", that says these (kind, text) one after another.
-    fn council(events: &'static [(&'static str, &'static str)]) -> Council {
-        Box::new(move |think, mut answered| {
+    /// The answer of `writer` next to a council of one lane that says these (kind, text) one after another.
+    async fn beside(
+        app: &Arc<App>,
+        writer: Reply,
+        events: &'static [(&'static str, &'static str)],
+    ) -> (Vec<String>, String) {
+        let council: Council = Box::new(move |think, mut answered| {
             Box::pin(async move {
                 for (n, (kind, text)) in events.iter().enumerate() {
                     if *kind == "wait" {
                         let _ = answered.wait_for(|done| *done).await;
                         continue;
                     }
+                    if *kind == "pause" {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
                     think(json!({"id": "ps_1", "agent": "node:idle", "model": "peer", "lane": "cpu", "stage": "council",
                                  "sequence": n, "kind": kind, "text": text})).await;
                 }
             })
-        })
+        });
+        let messages = json!([{"role": "user", "content": "q"}]);
+        let first = (lane(writer).await.0, "local".into());
+        let payload = json!({"messages": messages});
+        let answer = lead(app, payload, "c".into(), "M".into(), first, 0);
+        let relead: Relead = Box::new(|lane| unreachable!("nobody may take over: {lane:?}"));
+        let (id, model) = ("c".into(), "M".into());
+        let frames = merged(app, answer, council, Some(relead), messages, id, model);
+        let wire = frames.map(Result::unwrap).collect();
+        let wire: Vec<String> = tokio::time::timeout(Duration::from_secs(20), wire)
+            .await
+            .unwrap();
+        let text = said(wire.iter().map(String::as_str));
+        (wire, text)
     }
 
-    const LIGHT: &[(&str, &str)] = &[("start", ""), ("content", "Light"), ("done", "")];
+    /// Who thinks along with the lane that writes, or with the one that answers when none is named.
+    async fn membership() {
+        let (card, here) = ("http://127.0.0.2:1/v1", "http://localhost:3/v1");
+        for (answering, writer, beside_answer, expected) in [
+            (card, None, true, ["node:beside", "node:here"].as_slice()),
+            // Another model of the endpoint that writes is left out too.
+            (
+                card,
+                Some("http://127.0.0.1:3/v1"),
+                true,
+                &["node:beside", "node:card"],
+            ),
+            (card, None, false, &["node:here"]),
+            (here, None, false, &["node:beside", "node:card"]),
+        ] {
+            let app = App::for_test(
+                &format!("[dispatch]\ncouncil_max = 8\ncouncil_beside_answer = {beside_answer}"),
+                &[
+                    ("MIOS_AGENT_PIPE_TOOL_BACKEND", answering),
+                    ("MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "m"),
+                    ("MIOS_GPU_STATE_FILE", "/nonexistent"),
+                ],
+            );
+            for (name, lane, endpoint, blade) in [
+                ("node:card", "gpu", card, "one"),
+                ("node:beside", "cpu", "http://127.0.0.2:2/v1", "one"),
+                ("node:here", "cpu", here, "two"),
+            ] {
+                let cfg = json!({"lane": lane, "endpoint": endpoint, "model": "m", "blade": blade});
+                app.part::<AgentRegistry>().insert(name, cfg);
+                app.part::<NodeLive>().mark(name, true);
+            }
+            let writer = writer.map(|url| (url.to_owned(), "other".to_owned()));
+            let lanes = fanout::council_lanes(&app, writer.as_ref()).await;
+            let names: HashSet<&str> = lanes.iter().map(|(name, _)| name.as_str()).collect();
+            let expected = expected.iter().copied().collect();
+            assert_eq!(names, expected, "{answering} {writer:?} {beside_answer}");
+        }
+    }
 
-    /// The answer of `busy` next to `council`; a lane that takes over says "Light scatters.".
-    async fn beside(app: &Arc<App>, busy: Reply, council: Council) -> (Vec<String>, String) {
-        app.part::<AgentRegistry>().insert(
-            "node:idle",
-            json!({"endpoint": "http://idle/v1", "model": "peer", "lane": "cpu"}),
-        );
-        let (url, _) = lane(busy).await;
-        let start = |app: &Arc<App>, lane, turn| {
-            lead(
-                app,
-                json!({"messages": [{"role": "user", "content": "q"}]}),
-                "c".into(),
-                "M".into(),
-                lane,
-                turn,
-            )
-        };
-        let answer = start(app, (url, "local".into()), 0);
-        let relead: Relead = Box::new(|taken| {
-            assert_eq!(taken, ("http://idle/v1".into(), "peer".into()));
-            Box::pin(stream::iter(["Light ", "scatters."]).map(|text| {
-                Ok(sse_chunk(
-                    Chunk {
-                        content: Some(text),
-                        ..Chunk::default()
-                    },
-                    "c",
-                    "M",
-                ))
-            }))
-        });
-        let frames = merged(
-            app,
-            answer,
-            council,
-            Some(relead),
-            json!([{"role": "user", "content": "q"}]),
-            "c".into(),
-            "M".into(),
-        );
-        let wire: Vec<String> = tokio::time::timeout(
-            Duration::from_secs(20),
-            frames.map(Result::unwrap).collect(),
-        )
-        .await
-        .unwrap();
-        let said = wire
-            .iter()
-            .filter_map(|chunk| frame(chunk)?.delta()["content"].as_str().map(str::to_owned))
-            .collect();
-        (wire, said)
+    /// The shipped configuration turns all of this on, and every heavy engine proves itself to the other machines.
+    fn shipped_settings() {
+        let toml = include_str!("../../../../../usr/share/mios/mios.toml");
+        let tmpfiles = include_str!("../../../../../usr/lib/tmpfiles.d/50-mios.conf");
+        let app = App::for_test(toml, &[]);
+        let dispatch = toml_section(&app, "dispatch");
+        assert!(dispatch["answer_handoff_s"].as_f64().unwrap() > 0.0);
+        assert!(dispatch["council_thinking_max_tokens"].as_i64().unwrap() > 0);
+        assert_eq!(dispatch["council_tools"], true);
+        assert!(app.part::<AnswerLimits>().handoff_s > 0.0);
+        assert!(app.part::<CouncilLimits>().thinking_max_tokens > 0);
+        assert!(app.part::<Settings>().council_tools);
+        let llamacpp = toml_section(&app, "llamacpp");
+        assert!(llamacpp["heavy_log_verbosity"].as_i64().unwrap() >= 4);
+        let folder = llamacpp["heavy_proof_dir"].as_str().unwrap();
+        assert!(tmpfiles.contains(&format!("d {folder} 0755 root root -")));
+        let engines = &app.test_toml().unwrap()["containers"]["mios-llm-heavy"]["engine"];
+        for engine in ["llamacpp", "llamacpp-vulkan", "auto"] {
+            let unit = &engines[engine]["Container"];
+            let command = unit["Exec"].as_str().unwrap();
+            let log = "--path /proof --log-verbosity ${MIOS_LLAMACPP_HEAVY_LOG_VERBOSITY}";
+            assert!(command.contains(log), "{engine}");
+            let proof = json!("${MIOS_LLAMACPP_HEAVY_PROOF_DIR}:/proof:ro,z");
+            let volumes = unit["Volume"].as_array().unwrap();
+            assert!(volumes.contains(&proof), "{engine}");
+        }
     }
 
     #[tokio::test]
-    async fn a_lane_without_a_word_gives_the_answer_away_and_one_that_spoke_keeps_it() {
-        let app = app(
-            "http://localhost:1/v1",
-            &[("MIOS_DISPATCH_COUNCIL_ADDITIONS", "0")],
-        );
-        for busy in [
-            Reply::Silent,
-            Reply::Words(&[], "stop"),
-            Reply::Words(&[], ""),
+    async fn the_other_lanes_add_what_is_missing_and_take_over_from_one_that_says_nothing() {
+        shipped_settings();
+        membership().await;
+
+        // Only a gap is added, and a processor needs evidence to look for one.
+        let messages = json!([{"role": "user", "content": "capital?"}]);
+        for (verdict, expected) in [
+            (r#"{"gap": false, "addition": "It is right."}"#, ""),
+            (r#"{"gap": true, "addition": " Canberra. "}"#, "Canberra."),
+            ("no verdict", ""),
         ] {
+            let reply = json!({"choices": [{"message": {"content": verdict}}]});
+            let (url, asked) = lane(Reply::Json(reply)).await;
+            for (label, env, evidence, expected, questions) in [
+                ("a card", None, "", expected, 1),
+                (
+                    "a processor",
+                    Some(("MIOS_PORTS_CPU_NODE", port(&url))),
+                    "",
+                    "",
+                    1,
+                ),
+                (
+                    "a processor with evidence",
+                    Some(("MIOS_PORTS_CPU_NODE", port(&url))),
+                    "found",
+                    expected,
+                    2,
+                ),
+                (
+                    "turned off",
+                    Some(("MIOS_DISPATCH_COUNCIL_ADDITIONS", "0")),
+                    "",
+                    "",
+                    2,
+                ),
+            ] {
+                let app = app(&url, env.as_slice());
+                let more = addition(&app, &messages, "Sydney.", &json!(["é"]), evidence).await;
+                let label = format!("{label}: {verdict}");
+                assert_eq!(more, expected, "{label}");
+                assert_eq!(asked.lock().unwrap().len(), questions, "{label}");
+            }
             assert_eq!(
-                beside(&app, busy, council(LIGHT)).await.1,
-                "Light scatters."
+                asked.lock().unwrap()[1]["messages"][1]["content"],
+                r#"{"question": "capital?", "evidence": "found", "answer": "Sydney.", "others": ["é"]}"#
             );
         }
-        // Words 20 ms apart, going on well past the hand-off time.
-        let slow = Reply::Words(&["sky "; 25], "stop");
-        assert_eq!(
-            beside(&app, slow, council(LIGHT)).await.1,
-            "sky ".repeat(25)
-        );
+
+        // The writer, the answer, and how often the lane that thinks along is asked: again when it takes over.
+        let quiet = &[("MIOS_DISPATCH_COUNCIL_ADDITIONS", "0")];
+        let rows = [
+            ("busy", Reply::Silent, "Light scatters.", 2),
+            (
+                "ended without a word",
+                Reply::Words(&[], "stop"),
+                "Light scatters.",
+                2,
+            ),
+            (
+                "broke without a word",
+                Reply::Words(&[], ""),
+                "Light scatters.",
+                2,
+            ),
+            (
+                "spoke",
+                Reply::Words(&["Rayleigh."], "stop"),
+                "Rayleigh.",
+                1,
+            ),
+            (
+                "went on past the hand-off time",
+                Reply::Words(&["sky "; 25], "stop"),
+                &*"sky ".repeat(25),
+                1,
+            ),
+            (
+                "spoke and then pauses for longer",
+                Reply::Slow(&["The ", "sky."]),
+                "The sky.",
+                1,
+            ),
+        ];
+        join_all(rows.map(|(label, writer, expected, questions)| async move {
+            let (url, busy) = lane(writer).await;
+            let (idle_url, idle) = lane(Reply::Words(&["Light ", "scatters."], "stop")).await;
+            let app = app(&url, quiet);
+            // The lane that writes is known under a name too, and still not asked to think along.
+            for (name, url) in [("node:idle", idle_url), ("node:writer", url)] {
+                let cfg = json!({"endpoint": url, "model": "peer", "lane": "cpu"});
+                app.part::<AgentRegistry>().insert(name, cfg);
+            }
+            let answer = tokio::time::timeout(Duration::from_secs(20), ask(&app, false));
+            let answer = answer
+                .await
+                .unwrap_or_else(|_| panic!("{label}: no answer"));
+            let body: Value = serde_json::from_str(&answer.1).unwrap();
+            assert_eq!(
+                body["choices"][0]["message"]["content"], expected,
+                "{label}: {body}"
+            );
+            let models = |asked: &Asked| -> Vec<Value> {
+                asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a["model"].clone())
+                    .collect()
+            };
+            assert_eq!(models(&busy), ["small"], "{label}");
+            assert_eq!(models(&idle), vec!["peer"; questions], "{label}");
+        }))
+        .await;
+
         // Nobody else says a word: the empty answer stays, and ends.
-        let (wire, said) = beside(&app, Reply::Words(&[], "stop"), council(&[("start", "")])).await;
-        assert_eq!(
-            (said.as_str(), wire.last().map(String::as_str)),
-            ("", Some(sse_done()))
-        );
+        let app_quiet = app(OFF, quiet);
+        let (wire, text) = beside(&app_quiet, Reply::Words(&[], "stop"), &[("start", "")]).await;
+        assert_eq!(text, "");
+        assert_eq!(wire.last().map(String::as_str), Some(sse_done()));
+        let incomplete = |chunk: &String| chunk.contains("council_incomplete");
+        assert!(wire.iter().any(incomplete), "{wire:?}");
+
+        // What is thought while the answer is spoken waits until its last word.
+        let events = &[("pause", ""), ("content", "Early."), ("done", "")];
+        let writer = Reply::Words(&["sky "; 25], "stop");
+        let (wire, text) = beside(&app_quiet, writer, events).await;
+        assert_eq!(text, "sky ".repeat(25));
+        let words = |chunk: &String| chunk.contains(r#""content": "sky ""#);
+        let first = wire.iter().position(words).unwrap();
+        assert!(wire[first..first + 25].iter().all(words), "{wire:?}");
         assert!(
-            wire.iter()
-                .any(|chunk| chunk.contains("council_incomplete")),
+            wire.iter().any(|chunk| chunk.contains("Early.")),
             "{wire:?}"
         );
-    }
 
-    #[tokio::test]
-    async fn thoughts_never_split_the_answer_and_what_it_lacks_follows_it() {
-        let verdict =
+        // Thoughts never split the answer, and what it lacks follows it.
+        let reply =
             json!({"choices": [{"message": {"content": r#"{"gap": true, "addition": "293."}"#}}]});
-        let (url, asked) = lane(Reply::Json(verdict)).await;
-        let app = app(&url, &[]);
+        let (url, asked) = lane(Reply::Json(reply)).await;
         let events = &[
             ("wait", ""),
             ("reasoning", "\n\u{1f527} web_search(moons)"),
             ("content", "Saturn has 293."),
             ("done", ""),
         ];
-        let (wire, said) = beside(
-            &app,
-            Reply::Words(&["146 ", "moons."], "stop"),
-            council(events),
-        )
-        .await;
-        assert_eq!(said, "146 moons.\n\n293.");
+        let writer = Reply::Words(&["146 ", "moons."], "stop");
+        let (wire, text) = beside(&app(&url, &[]), writer, events).await;
+        assert_eq!(text, "146 moons.\n\n293.");
         let at = |text: &str| wire.iter().position(|chunk| chunk.contains(text)).unwrap();
-        assert!(
-            at("moons.\"") < at("web_search") && at("web_search") < at("293."),
-            "{wire:?}"
-        );
-        assert!(
-            at("\\n\\n293.") < at("\"finish_reason\": \"stop\""),
-            "{wire:?}"
-        );
+        let order = [
+            "moons.\"",
+            "web_search",
+            "293.",
+            "\\n\\n293.",
+            "\"finish_reason\": \"stop\"",
+        ]
+        .map(at);
+        assert!(order.is_sorted_by(|a, b| a < b), "{order:?} {wire:?}");
         assert_eq!(wire.last().map(String::as_str), Some(sse_done()));
-        let data = asked.lock().unwrap()[0]["messages"][1]["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let asked = asked.lock().unwrap();
+        let data = asked[0]["messages"][1]["content"].as_str().unwrap();
         assert!(data.contains(r#""evidence": "Saturn has 293.""#), "{data}");
     }
 }

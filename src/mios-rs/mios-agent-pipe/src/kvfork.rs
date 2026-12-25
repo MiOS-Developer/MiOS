@@ -55,21 +55,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_are_safe_and_bounded() {
+    fn a_copy_has_safe_names_two_different_files_and_an_honest_outcome() {
+        let (long, longest) = ("x".repeat(300), "x".repeat(120));
+        let (accents, blanks) = ("é".repeat(400), "_".repeat(120));
         for (conv, token) in [
             ("abc", "abc"),
             ("", "default"),
+            ("default", "default"),
+            ("a.b-c_d", "a.b-c_d"),
+            ("a/b c", "a_b_c"),
             ("chat/with slashes", "chat_with_slashes"),
+            ("weird:chars*here", "weird_chars_here"),
             ("한국어unicode", "___unicode"),
             ("  spaces  ", "__spaces__"),
+            (&long, &longest),
+            (&accents, &blanks),
         ] {
-            assert_eq!(kv_filename(conv), format!("mios-kv-{token}.bin"));
+            assert_eq!(
+                kv_filename(conv),
+                format!("mios-kv-{token}.bin"),
+                "{conv:?}"
+            );
         }
-        assert_eq!(conv_token(&"é".repeat(400)), "_".repeat(120));
-    }
 
-    #[test]
-    fn a_copy_needs_two_different_files() {
         assert_eq!(validate_fork("parent", "child"), Ok(()));
         for (src, dst, why) in [
             ("", "child", "source conversation"),
@@ -78,20 +86,38 @@ mod tests {
             ("same", "same", "same KV file"),
             ("a/b", "a_b", "same KV file"),
         ] {
-            assert!(validate_fork(src, dst).unwrap_err().contains(why));
+            let checked = validate_fork(src, dst);
+            let refused = checked.is_err_and(|said| said.contains(why));
+            assert!(refused, "{src:?} to {dst:?}: {checked:?}");
         }
-        assert_eq!(
-            plan_fork("a/b", "c d"),
-            [("restore", "a_b".to_owned()), ("save", "c_d".to_owned())]
-        );
-    }
 
-    #[test]
-    fn a_copy_counts_when_the_child_was_saved() {
-        assert!(fork_outcome(true, true).0 && !fork_outcome(true, false).0);
-        let (made, why) = fork_outcome(false, true);
-        assert!(made && why.starts_with("WARNING"));
-        let (made, why) = fork_outcome(false, false);
-        assert!(!made && why.ends_with("parent restore also failed"));
+        for (src, dst, from, to) in [
+            ("parent", "child", "parent", "child"),
+            ("a/b", "c d", "a_b", "c_d"),
+        ] {
+            let steps = [("restore", from.to_owned()), ("save", to.to_owned())];
+            assert_eq!(plan_fork(src, dst), steps, "{src} to {dst}");
+        }
+
+        let unsaved = "could not save child slot";
+        for (restored, saved, made, why) in [
+            (true, true, true, "forked from parent prefix successfully"),
+            (
+                false,
+                true,
+                true,
+                "WARNING: parent restore failed but child slot saved",
+            ),
+            (true, false, false, unsaved),
+            (
+                false,
+                false,
+                false,
+                &format!("{unsaved}; parent restore also failed"),
+            ),
+        ] {
+            let outcome = fork_outcome(restored, saved);
+            assert_eq!(outcome, (made, why), "restored {restored}, saved {saved}");
+        }
     }
 }

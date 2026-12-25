@@ -319,7 +319,7 @@ impl Run<'_> {
         Ok(res)
     }
 
-    /// The session's stored facts as a block of text; None when the store has no answer.
+    /// The session's stored facts as a block of text; None when it holds none.
     async fn facts(&self) -> Option<String> {
         let session = self.session()?;
         let select = "SELECT claim, source FROM fact_ledger WHERE session_id = ";
@@ -329,8 +329,8 @@ impl Run<'_> {
             Some(&format!("{select}%(session_id)s")),
             &json!({"session_id": session}),
         )
-        .await?;
-        fact_block(&answer)
+        .await;
+        fact_block(&db::rows(answer))
     }
 
     async fn core(&self, node: &Value) -> Result<Value, String> {
@@ -1088,9 +1088,10 @@ fn model_of(cfg: &Value, name: &str) -> Value {
         .unwrap_or_else(|| json!(name))
 }
 
-/// Reads claim and source off each element of the answer as `db::read` gives it, as the Python does.
-fn fact_block(answer: &Value) -> Option<String> {
-    let rows = answer.as_array().filter(|rows| !rows.is_empty())?;
+fn fact_block(rows: &[Value]) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
     let mut block = "\n[Grounded Facts from Research]:\n".to_owned();
     for row in rows {
         let source = Some(&row["source"]).filter(|source| py::truthy(source));
@@ -1211,6 +1212,10 @@ fn spoken(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::replay::intent_key;
+    use axum::{body::Body, response::IntoResponse, routing::post, Router};
+    use std::collections::BTreeSet;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     type Answer = BoxFuture<'static, Result<Value, String>>;
 
@@ -1250,114 +1255,34 @@ mod tests {
         }))
     }
 
-    fn app(dispatch: &str) -> Arc<App> {
+    /// `more` are lines of `[dispatch]`, and any tables after it.
+    fn app_with(more: &str, env: &[(&str, &str)]) -> Arc<App> {
         App::for_test(
-            &format!("[ports]\nagent_pipe = 1\npgvector = 1\n[run_template]\nenable = false\n[dispatch]\n{dispatch}\n"),
-            &[],
+            &format!(
+                "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
+                 open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
+                 [run_template]\nenable = false\n[dispatch]\n{more}\n"
+            ),
+            env,
         )
     }
 
-    fn graph() -> Value {
-        json!({"summary": "s", "nodes": [
-            {"id": "a", "tool": "t"},
-            {"id": "fail", "tool": "t", "deps": ["a"]},
-            {"id": "behind", "tool": "t", "deps": ["fail"]},
-            {"id": "raise", "agent": "x"},
-            {"id": "after", "agent": "x", "deps": ["raise", "a"]},
-            {"id": "free", "tool": "t", "deps": ["a"]},
-        ]})
+    fn app(dispatch: &str) -> Arc<App> {
+        app_with(dispatch, &[])
     }
 
-    fn outputs(result: &Value) -> Vec<(String, String)> {
-        let rows = result["node_results"].as_array().unwrap().iter();
-        let mut rows: Vec<_> = rows
-            .map(|row| (text(row, "node_id"), text(row, "output")))
-            .collect();
-        rows.sort();
-        rows
-    }
-
-    #[tokio::test]
-    async fn failures_skip_what_waits_for_them() {
-        ctx::scope(async {
-            ctx::set(nodes());
-            let result = execute_dag(&app("swarm_saturate = true"), &mut graph(), None).await;
-            assert_eq!(
-                (
-                    &result["success"],
-                    &result["nodes_total"],
-                    &result["nodes_executed"]
-                ),
-                (&json!(false), &json!(6), &json!(6))
-            );
-            let expected = [
-                ("a", "ok"),
-                ("after", "node after skipped: dependency failed"),
-                ("behind", "node behind skipped: dependency failed"),
-                ("fail", "ok"),
-                ("free", "ok"),
-                ("raise", "node raise raised: boom"),
-            ];
-            assert_eq!(
-                outputs(&result),
-                expected.map(|(id, out)| (id.into(), out.into()))
-            );
-
-            // By level: the first round has a failure, so there is no second.
-            let result = execute_dag(&app("swarm_saturate = false"), &mut graph(), None).await;
-            let expected = [("a", "ok"), ("raise", "node raise raised: boom")];
-            assert_eq!(
-                outputs(&result),
-                expected.map(|(id, out)| (id.into(), out.into()))
-            );
-            assert_eq!(result["nodes_total"], 6);
-
-            // An entry that is no node must not take the place of one whose id is "?".
-            let mut odd = json!({"nodes": [{"id": "?", "tool": "t"}, "junk"]});
-            let result = execute_dag(&app("swarm_saturate = false"), &mut odd, None).await;
-            assert_eq!(result["node_results"][0]["tool"], "t");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn deadline_and_a_reader_that_leaves_stop_the_nodes() {
-        ctx::scope(async {
-            let held = Arc::new(());
-            let copy = held.clone();
-            ctx::set(Nodes(Arc::new(move |_, _| {
-                let copy = copy.clone();
-                Box::pin(async move {
-                    let _copy = copy;
-                    std::future::pending().await
-                })
-            })));
-            let mut dag = json!({"summary": "s", "nodes": [{"id": "1"}, {"id": "2"}]});
-            let limited = app("turn_deadline_s = 0.05");
-            let result = execute_dag_bounded(&limited, &mut dag, None, false).await;
-            assert_eq!(
-                result,
-                json!({"success": false, "summary": "s", "nodes_total": 2,
-                    "nodes_executed": 0, "node_results": [], "timed_out": true})
-            );
-            // One for `held`, one for `Nodes`.
-            assert_eq!(Arc::strong_count(&held), 2);
-
-            // A caller that goes takes its nodes with it; only the switch lets a client that leaves end the request.
-            for cancel in [0, 1] {
-                let app = app(&format!("request_cancel_enable = {cancel}"));
-                let abandon = ctx::Abandon::new();
-                ctx::set(abandon.clone());
-                let run = execute_dag_bounded(&app, &mut dag, None, false);
-                tokio::select! {
-                    _ = run => panic!("the nodes never end"),
-                    () = abandon.wanted() => assert_eq!(cancel, 1),
-                    () = tokio::time::sleep(Duration::from_millis(50)) => assert_eq!(cancel, 0),
-                }
-                assert_eq!(Arc::strong_count(&held), 2);
-            }
-        })
-        .await;
+    /// One node of two has answered.
+    fn half_done(app: &Arc<App>) -> Run<'_> {
+        Run {
+            app,
+            set: app.part(),
+            session_id: None,
+            summary: json!("s"),
+            events: None,
+            found: Mutex::default(),
+            answered: AtomicUsize::new(1),
+            expected: AtomicUsize::new(2),
+        }
     }
 
     /// The graph's result once the stream ends.
@@ -1373,55 +1298,52 @@ mod tests {
     }
 
     fn streamed(app: &Arc<App>, dag: Value, chat_id: &str) -> DagStream {
-        execute_dag_emitting(app, dag, None, chat_id.into(), "m".into(), false)
+        execute_dag_emitting(app, dag, None, chat_id.into(), "mios-ai".into(), false)
     }
 
-    #[tokio::test]
-    async fn a_stream_ends_with_the_result_and_the_graph() {
-        ctx::scope(async {
-            ctx::set(nodes());
-            let app = app("swarm_saturate = true");
-            // Many nodes share a channel with room for one event.
-            let many: Vec<Value> = (0..20).map(|id| json!({"id": id, "tool": "t"})).collect();
-            let dag = json!({"nodes": many});
-            let run = last(streamed(&app, dag.clone(), "c"));
-            let (result, after) = timeout(Duration::from_secs(20), run).await.expect("stuck");
-            assert_eq!(
-                (&result["success"], &result["nodes_executed"]),
-                (&json!(true), &json!(20))
-            );
-            assert_eq!(after, dag);
-
-            // A newer run of the same chat takes over; chats without an id do not disturb each other.
-            let hang = json!({"nodes": [{"id": "hang", "tool": "t"}]});
-            let old = ctx::spawn(last(streamed(&app, hang.clone(), "c")));
-            let other = ctx::spawn(last(streamed(&app, hang.clone(), "default")));
-            sleep(Duration::from_millis(50)).await;
-            for chat in ["c", "default"] {
-                last(streamed(&app, dag.clone(), chat)).await;
+    async fn eventually(label: &str, done: impl Fn() -> bool) {
+        let wait = async {
+            while !done() {
+                sleep(Duration::from_millis(5)).await;
             }
-            let (result, _) = old.await.unwrap();
-            assert_eq!(
-                result,
-                json!({"success": false, "summary": "", "nodes_total": 1, "nodes_executed": 0,
-                                      "node_results": [], "timed_out": false, "superseded": true})
-            );
-            assert!(!other.is_finished());
-            other.abort();
-            assert!(held(&app.part::<ChatRuns>().0).is_empty());
-        })
-        .await;
+        };
+        let done = timeout(Duration::from_secs(5), wait).await;
+        assert!(done.is_ok(), "{label}: it never happened");
     }
 
     #[test]
-    fn references_take_the_naming_field_the_named_field_or_the_text() {
+    fn a_node_gets_references_facts_a_context_size_and_extra_passes() {
+        let results: HashMap<String, Value> = [
+            ("n1", r#"{"launch": "exec-tok9", "n": 4}"#),
+            ("n2", "plain-tok-42\nsecond-tok"),
+            ("n3", r#"{"id": "zqxw0", "name": "vlkn7"}"#),
+            ("n4", "{\"name\": \"alfa9\"}\n{\"name\": \"bra8\"}"),
+        ]
+        .map(|(id, output)| (id.to_owned(), json!({ "output": output })))
+        .into();
+        for (label, text, filled) in [
+            ("a named field", "#En1.launch", "exec-tok9"),
+            ("inside a text", "run #En1 now", "run exec-tok9 now"),
+            ("a whole output", "#En1", "exec-tok9"),
+            ("the first line", "#En2", "plain-tok-42"),
+            ("the name before the id", "#En3", "vlkn7"),
+            ("the first of several objects", "#En4", "alfa9"),
+            ("unknown nodes", "#En9 #En9.x", "#En9 #En9.x"),
+            ("a field that is no text", "#En1.n", "exec-tok9.n"),
+            ("no reference", "no-ref-tok", "no-ref-tok"),
+        ] {
+            let args = json!({"k": text, "e": 5});
+            let got = substitute_refs(&args, &results);
+            assert_eq!(got, Ok(json!({"k": filled, "e": 5})), "{label}");
+        }
+        // Longer outputs, and arguments of other kinds.
         let lines = concat!(
             r#"{"category":"linux-flatpak","name":"devel","description":"Files (org.gnome.Nautilus.Devel)","launch":"mios-gui devel"}"#,
             "\n",
             r#"{"category":"linux-rpm-gui","name":"org.gnome.Nautilus.Devel_flatpak","description":"Files","launch":"mios-gui org.gnome.Nautilus.Devel_flatpak"}"#,
             "\n"
         );
-        let results: HashMap<String, Value> = [
+        let found: HashMap<String, Value> = [
             ("lines", lines.to_owned()),
             (
                 "object",
@@ -1491,32 +1413,16 @@ mod tests {
             ),
             ("no arguments", json!({}), json!({})),
         ] {
-            assert_eq!(substitute_refs(&args, &results).unwrap(), want, "{case}");
+            assert_eq!(substitute_refs(&args, &found).unwrap(), want, "{case}");
         }
-    }
-
-    #[test]
-    fn references_and_facts_reach_the_arguments() {
-        let results = HashMap::from([
-            (
-                "n1".to_owned(),
-                json!({"output": r#"{"launch": "exec-tok9", "n": 4}"#}),
-            ),
-            ("n2".to_owned(), json!({"output": "plain-tok-42\nsecond"})),
-        ]);
-        let args = json!({"a": "#En1.launch", "b": "run #En1 now", "c": "#En2", "d": "#En9 #En9.x", "e": 5,
-                          "f": "#En1.n"});
-        assert_eq!(
-            substitute_refs(&args, &results).unwrap(),
-            json!({"a": "exec-tok9", "b": "run exec-tok9 now", "c": "plain-tok-42", "d": "#En9 #En9.x", "e": 5,
-                   "f": "exec-tok9.n"})
-        );
-        assert_eq!(substitute_refs(&Value::Null, &results).unwrap(), json!({}));
+        assert_eq!(substitute_refs(&Value::Null, &results), Ok(json!({})));
         assert!(substitute_refs(&json!(["x"]), &results).is_err());
 
-        let facts =
-            fact_block(&json!([{"claim": "GPU is at 72C", "source": "smi"}, {"claim": "b"}]))
-                .unwrap();
+        let facts = fact_block(&[
+            json!({"claim": "GPU is at 72C", "source": "smi"}),
+            json!({"claim": "b"}),
+        ])
+        .unwrap();
         let mut node = json!({"prompt": "Tune", "args": {"query": "q", "n": 1}});
         add_facts(&mut node, &facts);
         let block = "\n[Grounded Facts from Research]:\n- Claim: GPU is at 72C (Source: smi)\n- Claim: b (Source: unknown)\n";
@@ -1524,6 +1430,583 @@ mod tests {
             node,
             json!({"prompt": format!("Tune\n{block}"), "args": {"query": format!("q\n{block}"), "n": 1}})
         );
-        assert_eq!(fact_block(&json!([])), None);
+        assert_eq!(fact_block(&[]), None);
+
+        let messages = [json!({"role": "user", "content": "x"})];
+        for (label, fit, lane, want, size) in [
+            ("switched off", false, "gpu", 4096, 4096),
+            ("switched off, too small", false, "gpu", 1, 1),
+            ("a slow lane", true, "cpu", 4096, 4096),
+            ("a slow lane, too small", true, "cpu", 1, 1),
+            ("room enough", true, "gpu", 4096, 4096),
+            ("raised to the limit", true, "gpu", 1, 100),
+        ] {
+            let app = app(&format!("ctx_fit = {fit}\nworker_tool_ctx_max = 100"));
+            let got = half_done(&app).fit_context(&messages, &json!([]), lane, want);
+            assert_eq!(got, size, "{label}");
+        }
+
+        let app = app("deepen_lanes = \"gpu\"");
+        for lane in ["gpu", "cpu"] {
+            app.part::<AgentRegistry>()
+                .insert(lane, json!({ "lane": lane }));
+        }
+        for (node, deepens) in [
+            (json!({"agent": "gpu"}), true),
+            (json!({"agent": "cpu"}), false),
+            (json!({"tool": "gpu"}), false),
+        ] {
+            assert_eq!(half_done(&app).deepens(&node), deepens, "{node}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_graph_runs_in_order_until_something_stops_it() {
+        ctx::scope(order_and_failures()).await;
+        ctx::scope(stops()).await;
+        ctx::scope(streams()).await;
+    }
+
+    async fn order_and_failures() {
+        ctx::set(nodes());
+        let graph = json!([
+            {"id": "a", "tool": "t"},
+            {"id": "fail", "tool": "t", "deps": ["a"]},
+            {"id": "behind", "tool": "t", "deps": ["fail"]},
+            {"id": "raise", "agent": "x"},
+            {"id": "after", "agent": "x", "deps": ["raise", "a"]},
+            {"id": "free", "tool": "t", "deps": ["a"]},
+        ]);
+        let chain = json!([{"id": "C", "tool": "t3", "deps": ["B"]}, {"id": "A", "tool": "t1"},
+                           {"id": "B", "tool": "t2", "deps": ["A"]}]);
+        let in_order = [("A", "ok"), ("B", "ok"), ("C", "ok")];
+        for (label, saturate, nodes, success, expected) in [
+            (
+                "a failure stops only what waits for it",
+                true,
+                &graph,
+                false,
+                &[
+                    ("a", "ok"),
+                    ("after", "node after skipped: dependency failed"),
+                    ("behind", "node behind skipped: dependency failed"),
+                    ("fail", "ok"),
+                    ("free", "ok"),
+                    ("raise", "node raise raised: boom"),
+                ][..],
+            ),
+            (
+                "by level: the first round has a failure, so there is no second",
+                false,
+                &graph,
+                false,
+                &[("a", "ok"), ("raise", "node raise raised: boom")],
+            ),
+            ("a chain, saturated", true, &chain, true, &in_order),
+            ("a chain, by level", false, &chain, true, &in_order),
+        ] {
+            let app = app(&format!("swarm_saturate = {saturate}"));
+            let mut dag = json!({"summary": "s", "nodes": nodes});
+            let result = execute_dag(&app, &mut dag, None).await;
+            assert_eq!(
+                (
+                    &result["success"],
+                    &result["nodes_total"],
+                    &result["nodes_executed"]
+                ),
+                (
+                    &json!(success),
+                    &json!(nodes.as_array().unwrap().len()),
+                    &json!(expected.len())
+                ),
+                "{label}"
+            );
+            let rows = result["node_results"].as_array().unwrap().iter();
+            let mut got: Vec<_> = rows
+                .map(|row| (text(row, "node_id"), text(row, "output")))
+                .collect();
+            if !success {
+                got.sort(); // A chain is compared in the order it ran.
+            }
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(id, out)| ((*id).to_owned(), (*out).to_owned()))
+                .collect();
+            assert_eq!(got, expected, "{label}");
+        }
+        // An entry that is no node must not take the place of one whose id is "?".
+        let mut odd = json!({"nodes": [{"id": "?", "tool": "t"}, "junk"]});
+        let result = execute_dag(&app("swarm_saturate = false"), &mut odd, None).await;
+        assert_eq!(result["node_results"][0]["tool"], "t");
+    }
+
+    /// Nodes that never end are gone when the run is.
+    async fn stops() {
+        let held_by_nodes = Arc::new(());
+        // One for this function and one for `Nodes`.
+        let running = || Arc::strong_count(&held_by_nodes) - 2;
+        let copy = held_by_nodes.clone();
+        ctx::set(Nodes(Arc::new(move |_, _| {
+            let copy = copy.clone();
+            Box::pin(async move {
+                let _copy = copy;
+                std::future::pending().await
+            })
+        })));
+        let mut dag = json!({"summary": "s", "nodes": [{"id": "1"}, {"id": "2"}]});
+        let timed_out = json!({"success": false, "summary": "s", "nodes_total": 2,
+            "nodes_executed": 0, "node_results": [], "timed_out": true});
+        let limited = app("turn_deadline_s = 0.05");
+        let result = execute_dag_bounded(&limited, &mut dag, None, false).await;
+        assert_eq!((result, running()), (timed_out.clone(), 0), "deadline");
+
+        let run = last(streamed(&limited, dag.clone(), "cleanup"));
+        let (result, _) = timeout(Duration::from_secs(1), run).await.expect("stuck");
+        let mut expected = timed_out;
+        expected["superseded"] = json!(false);
+        assert_eq!((result, running()), (expected, 0), "streamed deadline");
+        let chats = super::held(&limited.part::<ChatRuns>().0).len();
+        assert_eq!(chats, 0, "streamed deadline");
+
+        // A caller that goes takes its nodes with it; only the switch lets a client that leaves end the request.
+        for (saturate, cancel) in [(true, false), (true, true), (false, false), (false, true)] {
+            let label = format!("saturate {saturate}, cancel {cancel}");
+            let app = app(&format!(
+                "swarm_saturate = {saturate}\nrequest_cancel_enable = {cancel}"
+            ));
+            let abandon = ctx::Abandon::new();
+            ctx::set(abandon.clone());
+            let mut run = execute_dag_bounded(&app, &mut dag, None, false);
+            tokio::select! {
+                _ = &mut run => panic!("{label}: the nodes never end"),
+                () = abandon.wanted() => assert!(cancel, "{label}"),
+                () = sleep(Duration::from_millis(50)) => assert!(!cancel, "{label}"),
+            }
+            assert_eq!(running(), 2, "{label}");
+            drop(run);
+            assert_eq!(running(), 0, "{label}");
+        }
+    }
+
+    async fn streams() {
+        ctx::set(nodes());
+        let app = app("swarm_saturate = true");
+        // Many nodes share a channel with room for one event.
+        let many: Vec<Value> = (0..20).map(|id| json!({"id": id, "tool": "t"})).collect();
+        let dag = json!({ "nodes": many });
+        let run = last(streamed(&app, dag.clone(), "c"));
+        let (result, after) = timeout(Duration::from_secs(20), run).await.expect("stuck");
+        assert_eq!(
+            (&result["success"], &result["nodes_executed"]),
+            (&json!(true), &json!(20))
+        );
+        assert_eq!(after, dag);
+
+        // A node that did not stream shows its result once; the progress its tools report is not shown.
+        let pair = json!({"nodes": [{"id": "a", "tool": "t"}, {"id": "fail", "tool": "t", "deps": ["a"]}]});
+        let shown = streamed(&app, pair, "c").filter_map(|item| async {
+            let DagItem::Event(frame) = item else {
+                return None;
+            };
+            let event: Value = serde_json::from_str(frame.trim().strip_prefix("data: ")?).ok()?;
+            let part = event["mios_participant"].as_object()?;
+            let [id, kind, error, buffered] =
+                ["node_id", "kind", "error", "buffered"].map(|key| part.get(key).cloned());
+            let text = event["choices"][0]["delta"].get("reasoning_content");
+            Some([id, kind, text.cloned(), error, buffered])
+        });
+        let row = |id: &str, kind: &str, text: Option<&str>, error: Option<&str>| {
+            let [id, kind] = [id, kind].map(|text| Some(json!(text)));
+            let [text, error] = [text, error].map(|text| text.map(|text| json!(text)));
+            [id, kind, text, error, Some(json!(true))]
+        };
+        assert_eq!(
+            shown.collect::<Vec<_>>().await,
+            [
+                row("a", "content", Some("ok"), None),
+                row("a", "done", None, None),
+                row("fail", "content", Some("ok"), None),
+                row("fail", "error", None, Some("node_unavailable")),
+            ],
+            "results shown at the end"
+        );
+
+        // A newer run of the same chat takes over; chats without an id do not disturb each other.
+        let hang = json!({"nodes": [{"id": "hang", "tool": "t"}]});
+        let old = ctx::spawn(last(streamed(&app, hang.clone(), "c")));
+        let other = ctx::spawn(last(streamed(&app, hang.clone(), "default")));
+        sleep(Duration::from_millis(50)).await;
+        for chat in ["c", "default"] {
+            last(streamed(&app, dag.clone(), chat)).await;
+        }
+        let (result, _) = old.await.unwrap();
+        assert_eq!(
+            result,
+            json!({"success": false, "summary": "", "nodes_total": 1, "nodes_executed": 0,
+                                  "node_results": [], "timed_out": false, "superseded": true})
+        );
+        assert!(!other.is_finished(), "a chat without an id was superseded");
+        other.abort();
+        assert!(super::held(&app.part::<ChatRuns>().0).is_empty());
+    }
+
+    // ---- nodes against a loopback model server and a broker --------------------------------------
+
+    #[derive(Default)]
+    struct Models {
+        asked: Mutex<Vec<Value>>,
+        written: Mutex<Vec<String>>,
+        /// What the model "judge" says.
+        verdict: &'static str,
+        /// The model whose stream breaks off.
+        breaks: &'static str,
+        /// Streams wait here after their first piece.
+        go: Option<tokio::sync::Semaphore>,
+        /// Models whose stream was let go of.
+        closed: Mutex<BTreeSet<String>>,
+    }
+
+    impl Models {
+        async fn serve(self) -> (Arc<Models>, String) {
+            let models = Arc::new(self);
+            let (log, shared) = (models.clone(), models.clone());
+            let router = Router::new()
+                .route(
+                    "/v1/chat/completions",
+                    post(move |axum::Json(body): axum::Json<Value>| {
+                        std::future::ready(shared.clone().answer(body))
+                    }),
+                )
+                .route(
+                    "/sql",
+                    post(move |sql: String| async move {
+                        super::held(&log.written).push(sql);
+                        "null"
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            (models, at)
+        }
+
+        fn asked(&self, model: &str) -> usize {
+            let asked = super::held(&self.asked);
+            asked.iter().filter(|body| body["model"] == model).count()
+        }
+
+        fn answer(self: Arc<Self>, body: Value) -> axum::response::Response {
+            struct Open(Arc<Models>, String);
+            impl Drop for Open {
+                fn drop(&mut self) {
+                    super::held(&self.0.closed).insert(self.1.clone());
+                }
+            }
+            let model = text(&body, "model");
+            let streaming = body["stream"] == true;
+            super::held(&self.asked).push(body);
+            if !streaming {
+                let content = match model.as_str() {
+                    "judge" => self.verdict.to_owned(),
+                    "facet" => format!("distinct coverage point {}", self.asked("facet")),
+                    _ => "AGENT-ANSWER".to_owned(),
+                };
+                let choice = json!({"message": {"content": content}, "finish_reason": "stop"});
+                return axum::Json(json!({ "choices": [choice] })).into_response();
+            }
+            let delta = json!({"reasoning_content": format!("{model} genuine reasoning"),
+                               "content": format!("{model} finding")});
+            let first = json!({"model": model, "choices": [{"index": 0, "delta": delta}]});
+            let open = Open(self, model);
+            let rest = async move {
+                let Open(models, model) = &open;
+                let go = models.go.as_ref().unwrap();
+                go.acquire().await.unwrap().forget();
+                if model == models.breaks {
+                    return Err(std::io::Error::other("private diagnostic"));
+                }
+                Ok("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned())
+            };
+            let first = std::future::ready(Ok(format!("data: {first}\n\n")));
+            let pieces = stream::once(first).chain(stream::once(rest));
+            Body::from_stream(pieces).into_response()
+        }
+    }
+
+    #[tokio::test]
+    async fn nodes_reach_the_broker_and_the_models() {
+        ctx::scope(tool_and_agent()).await;
+        ctx::scope(deepening()).await;
+        for saturate in [false, true] {
+            for mode in ["normal", "partial-error", "disconnect"] {
+                ctx::scope(participants(saturate, mode)).await;
+            }
+        }
+    }
+
+    /// A tool node goes to the broker and an agent node to its model, each to nothing else.
+    async fn tool_and_agent() {
+        let (models, at) = Models::default().serve().await;
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("launcher.sock");
+        let broker = tokio::net::UnixListener::bind(&socket).unwrap();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let log = commands.clone();
+        let _broker = ctx::spawn_owned(async move {
+            while let Ok((stream, _)) = broker.accept().await {
+                let (mut stream, mut line) = (BufReader::new(stream), String::new());
+                stream.read_line(&mut line).await.unwrap();
+                super::held(&log).push(line.trim_end().to_owned());
+                let reply = json!({"stdout": "broker-ran", "stderr": "", "exit_code": 0});
+                let reply = reply.to_string();
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let app = app_with(
+            "[verbs.web_search]\nsection = \"Web\"\npermission = \"read\"\ncmd = \"mios-search {q!}\"\n",
+            &[
+                ("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap()),
+                ("MIOS_DB_URL", &at),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+                ("MIOS_WORKER_TOOLS", "false"),
+                ("MIOS_RUN_TEMPLATE", "true"),
+            ],
+        );
+        let researcher = json!({"endpoint": format!("{at}/v1"), "model": "m", "lane": "gpu"});
+        app.part::<AgentRegistry>().insert("researcher", researcher);
+
+        let mut nothing = json!({"summary": "s", "nodes": []});
+        execute_dag(&app, &mut nothing, Some("sess-1")).await;
+        ctx::set(crate::routing::chat::RecordActive(true));
+        let args = json!({"q": "hello"});
+        let mut dag = json!({"intent": "search the web for linux kernel CVEs",
+                             "nodes": [{"id": "v1", "tool": "web_search", "args": args}]});
+        let result = execute_dag(&app, &mut dag, Some("sess-1")).await;
+        let row = &result["node_results"][0];
+        for (key, value) in [
+            ("tool", json!("web_search")),
+            ("success", json!(true)),
+            ("output", json!("broker-ran")),
+            ("node_id", json!("v1")),
+            ("args", args.clone()),
+            ("_act", json!(action_hash("web_search", &args))),
+        ] {
+            assert_eq!(row[key], value, "tool node: {key}");
+        }
+        let sent = ["CAPTURE_JSON: mios-search hello"];
+        assert_eq!(*super::held(&commands), sent);
+        assert_eq!(super::held(&models.asked).len(), 0);
+        eventually("the call is stored under its session", || {
+            let written = super::held(&models.written);
+            let mut calls = written.iter().filter(|sql| sql.contains("tool_call"));
+            calls.any(|sql| sql.contains("web_search") && sql.contains("sess-1"))
+        })
+        .await;
+        eventually("the broker's call has the session too", || {
+            let written = super::held(&models.written);
+            let mut calls = written.iter().filter(|sql| sql.contains("session:tool:"));
+            calls.any(|sql| sql.contains("web_search") && sql.contains("sess-1"))
+        })
+        .await;
+        // The plan is kept for replay under the key its own request has; a plan without nodes is not kept.
+        let key = intent_key("search the web for linux kernel CVEs");
+        let kept = || {
+            let written = super::held(&models.written);
+            let plans = written.iter().filter(|sql| sql.contains("run_template"));
+            plans.cloned().collect::<Vec<_>>()
+        };
+        eventually("the plan is stored", || !kept().is_empty()).await;
+        let plans = kept();
+        assert!(plans.len() == 1 && plans[0].contains(&key), "{plans:?}");
+
+        let mut dag =
+            json!({"nodes": [{"id": "a1", "agent": "researcher", "prompt": "investigate X"}]});
+        let result = execute_dag(&app, &mut dag, None).await;
+        let row = &result["node_results"][0];
+        for (key, value) in [
+            ("tool", json!("agent:researcher")),
+            ("success", json!(true)),
+            ("output", json!("AGENT-ANSWER")),
+            ("node_id", json!("a1")),
+        ] {
+            assert_eq!(row[key], value, "agent node: {key}");
+        }
+        let asked = super::held(&models.asked);
+        let messages = asked[0]["messages"].as_array().unwrap();
+        assert!(
+            messages.contains(&json!({"role": "user", "content": "investigate X"})),
+            "{messages:?}"
+        );
+        assert_eq!((asked.len(), super::held(&commands).len()), (1, 1));
+    }
+
+    /// Only a judge that is asked and satisfied ends the extra passes early.
+    async fn deepening() {
+        let points = "a concrete primary answer\n\ndistinct coverage point 1\n\ndistinct coverage point 2\n\n\
+                      distinct coverage point 3\n\ndistinct coverage point 4";
+        for (label, early_exit, verdict, usable, passes, judged) in [
+            ("switched off", false, "yes", true, 4, 0),
+            ("satisfied", true, "yes", true, 0, 1),
+            ("not satisfied", true, "no", true, 4, 4),
+            ("a judge that fails", true, "yes", false, 4, 0),
+        ] {
+            let models = Models {
+                verdict,
+                ..Models::default()
+            };
+            let (models, at) = models.serve().await;
+            let at = format!("{at}/v1");
+            // The judge's model belongs to a shared pool that has no lease.
+            let broken = "[llamacpp.sharing]\nenabled = true\n[llamacpp.distributed]\nmodel_name = \"judge\"\n";
+            let app = app_with(
+                &format!(
+                    "deepen_fetch = false\ndeepen_iters = 4\ndeepen_deadline_s = 30\n\
+                     deepen_judge_timeout_s = 5\ndeepen_early_exit = {early_exit}\n{}",
+                    if usable { "" } else { broken }
+                ),
+                &[
+                    ("MIOS_REFINE_ENDPOINT", &at),
+                    ("MIOS_REFINE_MODEL", "judge"),
+                ],
+            );
+            let facet = json!({"endpoint": at, "model": "facet", "lane": "gpu"});
+            app.part::<AgentRegistry>().insert("facet", facet);
+            let mut node =
+                json!({"agent": "facet", "_base_query": "what is the status of X", "title": "X"});
+            let first = json!({"output": "a concrete primary answer", "success": true});
+            let result = half_done(&app).deepen(&mut node, first.clone()).await;
+            let expected = if passes == 0 {
+                first
+            } else {
+                json!({"output": points, "success": true, "deepened": passes, "fetched": 0})
+            };
+            assert_eq!(result, expected, "{label}");
+            let asked = (models.asked("facet"), models.asked("judge"));
+            assert_eq!(asked, (passes, judged), "{label}");
+        }
+    }
+
+    /// Two agents are shown while both still write, each under its own name, and end with the run.
+    async fn participants(saturate: bool, mode: &str) {
+        let label = format!("saturate {saturate}, {mode}");
+        let names = ["node-a", "node-b"].map(str::to_owned);
+        let models = Models {
+            breaks: if mode == "partial-error" {
+                "node-b"
+            } else {
+                ""
+            },
+            go: Some(tokio::sync::Semaphore::new(0)),
+            ..Models::default()
+        };
+        let (models, at) = models.serve().await;
+        let app = app_with(
+            &format!("swarm_saturate = {saturate}\ndag_node_retry = 0\nturn_deadline_s = 5\n"),
+            &[("MIOS_WORKER_TOOLS", "false")],
+        );
+        for name in &names {
+            let cfg = json!({"endpoint": format!("{at}/v1"), "model": name, "lane": "cpu"});
+            app.part::<AgentRegistry>().insert(name, cfg);
+        }
+        let nodes = names.clone().map(|name| {
+            json!({"id": format!("id-{name}"), "agent": name, "prompt": format!("analyze {name}"),
+                   "deps": []})
+        });
+        let dag = json!({"summary": "two perspectives", "nodes": nodes});
+        let mut stream = streamed(&app, dag, &label);
+        let (mut wire, mut events, mut visible) = (String::new(), Vec::new(), BTreeSet::new());
+        let mut result = None;
+        let end = Instant::now() + Duration::from_secs(5);
+        while let Some(item) = tokio::time::timeout_at(end, stream.next())
+            .await
+            .unwrap_or_else(|_| panic!("{label}: stuck after {wire}"))
+        {
+            let frame = match item {
+                DagItem::Event(frame) => frame,
+                DagItem::Result { result: last, .. } => {
+                    assert!(result.replace(last).is_none(), "{label}: two results");
+                    continue;
+                }
+            };
+            wire += &frame;
+            let event: Value =
+                serde_json::from_str(frame.strip_prefix("data: ").unwrap().trim_end()).unwrap();
+            let shown = event["mios_participant"].clone();
+            events.push(event);
+            if shown["kind"] == "content" && visible.insert(text(&shown, "agent")) {
+                if visible.len() < names.len() {
+                    continue;
+                }
+                assert!(super::held(&models.closed).is_empty(), "{label}");
+                if mode == "disconnect" {
+                    break;
+                }
+                models.go.as_ref().unwrap().add_permits(names.len());
+            }
+        }
+        drop(stream);
+        let both = BTreeSet::from(names);
+        assert_eq!(visible, both, "{label}");
+        eventually(&label, || {
+            *super::held(&models.closed) == both
+                && super::held(&app.part::<ChatRuns>().0).is_empty()
+        })
+        .await;
+        for body in super::held(&models.asked).iter() {
+            assert_eq!(body["stream"], true, "{label}");
+            let thinking = &body["chat_template_kwargs"]["enable_thinking"];
+            assert_eq!(thinking, true, "{label}");
+        }
+        if mode == "disconnect" {
+            assert_eq!(result, None, "{label}");
+            return;
+        }
+
+        let broken = mode == "partial-error";
+        let result = result.unwrap();
+        assert_eq!(result["success"], !broken, "{label}");
+        let outputs: HashMap<String, String> = result["node_results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (text(row, "node_id"), text(row, "output")))
+            .collect();
+        let second = if broken { "" } else { "node-b finding" };
+        let expected = [("id-node-a", "node-a finding"), ("id-node-b", second)];
+        let expected = expected.map(|(id, output)| (id.to_owned(), output.to_owned()));
+        assert_eq!(outputs, HashMap::from(expected), "{label}");
+
+        assert!(!wire.contains("[DONE]"), "{label}");
+        assert!(!wire.contains("private diagnostic"), "{label}");
+        let mut shown: HashMap<String, Vec<Value>> = HashMap::new();
+        for event in events {
+            assert_eq!(event["model"], "mios-ai", "{label}");
+            for choice in event["choices"].as_array().unwrap() {
+                assert!(!py::truthy(&choice["finish_reason"]), "{label}: {event}");
+            }
+            let part = event["mios_participant"].clone();
+            if part.is_object() {
+                shown.entry(text(&part, "id")).or_default().push(part);
+            }
+        }
+        assert_eq!(shown.len(), 2, "{label}");
+        let ids: BTreeSet<_> = shown
+            .values()
+            .map(|rows| text(&rows[0], "node_id"))
+            .collect();
+        assert_eq!(
+            ids,
+            BTreeSet::from(["id-node-a", "id-node-b"].map(str::to_owned)),
+            "{label}"
+        );
+        for rows in shown.values() {
+            let kinds: Vec<_> = rows.iter().map(|row| text(row, "kind")).collect();
+            let failed = broken && rows[0]["agent"] == "node-b";
+            let last = if failed { "error" } else { "done" };
+            assert_eq!(kinds, ["start", "reasoning", "content", last], "{label}");
+            for (at, row) in rows.iter().enumerate() {
+                assert_eq!(row["sequence"], at, "{label}");
+            }
+        }
     }
 }

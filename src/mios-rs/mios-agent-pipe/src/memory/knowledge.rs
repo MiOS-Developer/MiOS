@@ -925,7 +925,11 @@ mod tests {
         for (path, _, stays) in &files {
             assert_eq!(path.exists(), *stays, "{path:?}");
         }
-        assert_eq!(delete_old_files(&dir.path().join("absent"), cutoff), 0);
+        assert_eq!(
+            delete_old_files(&dir.path().join("absent"), cutoff),
+            0,
+            "no directory"
+        );
     }
 
     /// The older store and the embedding lane, and what they were asked. "unrelated" texts match no row.
@@ -1047,7 +1051,11 @@ mod tests {
                  last_access = time::now(), tier = IF (access_count ?? 0) >= 5 THEN 'hot' ELSE (tier ?? 'warm') END;"
             )
         };
-        assert_eq!(uses, ["knowledge:1", "knowledge:2"].map(count_use));
+        assert_eq!(
+            uses,
+            ["knowledge:1", "knowledge:2"].map(count_use),
+            "one use counted for each row shown"
+        );
 
         for (phrase, want) in [
             (

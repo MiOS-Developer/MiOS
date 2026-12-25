@@ -161,6 +161,11 @@ mod tests {
                 json!([{"id": "1", "tool": "x", "deps": []}, {"id": "2", "deps": ["1"]}]),
             ),
             (
+                json!({"nodes": [{"id": "1", "deps": ["2"]}, {"id": "2", "deps": ["1"]}]}),
+                "cycle_nodes",
+                json!([{"id": "1", "deps": []}, {"id": "2", "deps": ["1"]}]),
+            ),
+            (
                 json!([{"id": "a", "deps": ["b"]}, {"id": "b", "deps": ["c"]}, {"id": "c", "deps": ["a"]}]),
                 "cycle_nodes",
                 json!([{"id": "a", "deps": []}, {"id": "b", "deps": []}, {"id": "c", "deps": ["a"]}]),
@@ -194,7 +199,7 @@ mod tests {
                 (status, order),
                 "{dag}"
             );
-            assert_eq!(verdict.is_valid, status == "acyclic");
+            assert_eq!(verdict.is_valid, status == "acyclic", "{dag}");
         }
     }
 }

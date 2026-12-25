@@ -51,17 +51,37 @@ mod tests {
 
     #[test]
     fn only_background_work_is_shed_unless_the_floor_is_raised() {
-        let app = App::for_test("", &[]);
-        assert_eq!(classify(&app, true), INTERACTIVE);
-        assert_eq!(classify(&app, false), BEST_EFFORT);
-        let raised = App::for_test(
-            "[slo]\ndefault_priority = 5\ninteractive_priority = 7.0",
-            &[],
-        );
-        assert_eq!(classify(&raised, true), BEST_EFFORT);
-        let lowered = App::for_test("[slo]\ndefault_priority = 5\ninteractive_priority = 4", &[]);
-        assert_eq!(classify(&lowered, true), INTERACTIVE);
-        assert!(should_shed(BEST_EFFORT, true) && !should_shed(BEST_EFFORT, false));
-        assert!(!should_shed(INTERACTIVE, true));
+        for (slo, foreground) in [
+            ("", INTERACTIVE),
+            (
+                "default_priority = 5\ninteractive_priority = 7.0",
+                BEST_EFFORT,
+            ),
+            (
+                "default_priority = 5\ninteractive_priority = 4",
+                INTERACTIVE,
+            ),
+            // The floor falls back to 7.
+            (
+                "default_priority = 6\ninteractive_priority = 'x'",
+                BEST_EFFORT,
+            ),
+        ] {
+            let app = App::for_test(&format!("[slo]\n{slo}"), &[]);
+            assert_eq!(classify(&app, true), foreground, "{slo}");
+            assert_eq!(classify(&app, false), BEST_EFFORT, "background: {slo}");
+        }
+        for (class, over_ceiling, shed) in [
+            (BEST_EFFORT, true, true),
+            (BEST_EFFORT, false, false),
+            (INTERACTIVE, true, false),
+            (INTERACTIVE, false, false),
+        ] {
+            assert_eq!(
+                should_shed(class, over_ceiling),
+                shed,
+                "{class} {over_ceiling}"
+            );
+        }
     }
 }

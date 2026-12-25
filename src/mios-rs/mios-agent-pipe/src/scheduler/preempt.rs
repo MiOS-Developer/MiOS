@@ -339,155 +339,243 @@ pub fn turn_boundary<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::sched::tests::rows;
     use futures_util::FutureExt;
+    use std::{cell::Cell, collections::HashSet, time::Duration};
+    use Action::{Complete, Continue, Preempt};
 
     #[test]
-    fn a_generation_yields_only_after_its_slice_to_a_waiter_with_a_free_slot() {
-        assert_eq!(decide(true, true, true, true), Action::Complete);
-        assert_eq!(decide(false, true, true, true), Action::Preempt);
-        assert_eq!(decide(false, false, true, true), Action::Continue);
-        assert_eq!(decide(false, true, false, true), Action::Continue);
-        assert_eq!(decide(false, true, true, false), Action::Continue);
-        assert!(!Quantum::new(0.0).expired());
-        assert!(!Quantum::new(60.0).expired());
-        assert!(Quantum::new(1e-9).expired());
-    }
+    fn slices_slots_turns_and_settings_match_python() {
+        for (finished, expired, waiting, can_suspend, want) in [
+            (true, true, true, true, Complete),
+            (true, false, false, false, Complete),
+            (false, true, true, true, Preempt),
+            (false, false, true, true, Continue),
+            (false, true, false, true, Continue),
+            (false, true, true, false, Continue),
+        ] {
+            let label = format!("{finished} {expired} {waiting} {can_suspend}");
+            let action = decide(finished, expired, waiting, can_suspend);
+            assert_eq!(action, want, "{label}");
+        }
+        for (age_s, limit_s, expired) in [
+            (4, 5.0, false),
+            (5, 5.0, true),
+            (10, 5.0, true),
+            (10, 0.0, false),
+            (10, -1.0, false),
+        ] {
+            let mut quantum = Quantum::new(limit_s);
+            quantum.t0 -= Duration::from_secs(age_s);
+            assert_eq!(quantum.expired(), expired, "{age_s} of {limit_s} s");
+        }
 
-    #[test]
-    fn suspended_tasks_are_bounded_by_the_slots() {
         let s = App::for_test("[dispatch]\nrr_max_suspended = 2", &[]).part::<PreemptScheduler>();
+        assert!(s.can_admit());
         assert_eq!((s.acquire_slot(), s.acquire_slot()), (Some(0), Some(1)));
         assert_eq!((s.acquire_slot(), s.can_admit()), (None, false));
         assert!(s.suspend("b", 1) && s.suspend("a", 0));
-        assert!(!s.suspend("a", 1));
+        assert!(!s.suspend("a", 1), "already suspended");
         assert_eq!(
             s.stats().to_string(),
             r#"{"max_suspended":2,"suspended":2,"free_slots":0,"queued_ids":["b","a"]}"#
         );
-        s.discharge("a");
-        s.discharge("a");
-        s.discharge("unknown");
+        for id in ["a", "a", "unknown"] {
+            s.discharge(id);
+            assert_eq!(
+                (s.stats()["free_slots"].as_u64(), s.can_admit()),
+                (Some(1), true),
+                "{id}"
+            );
+        }
         assert!(s.is_suspended("b") && !s.is_suspended("a"));
         assert_eq!((s.acquire_slot(), s.can_admit()), (Some(0), false));
-        assert_eq!(PreemptScheduler::new(-3).stats()["max_suspended"], 1);
-    }
+        assert_eq!(
+            PreemptScheduler::new(-3).stats()["max_suspended"],
+            1,
+            "at least one"
+        );
 
-    #[test]
-    fn the_queue_serves_priority_then_age_and_evicts_the_least_recently_used() {
-        let q = TokenSliceQueue::new(3);
-        assert!(q.enqueue("low", 1.0) && q.enqueue("x", 5.0) && q.enqueue("y", 5.0));
-        assert!(!q.enqueue("x", 5.0), "a refresh keeps its age");
-        assert_eq!(q.dispatch().as_deref(), Some("x"));
+        // Label, most turns, turns with their priority, order of dispatch.
+        let cases = "
+            highest first                    | 0 | a 1, a 2, b 9, c 5 | b c a
+            a refresh sets the priority      | 0 | a 1, b 5, a 9      | a b
+            oldest among equals              | 3 | x 5, y 5, z 5, x 5 | x y z
+            full: the oldest goes            | 2 | a 5, b 5, c 5      | b c
+            full: a refresh counts as use    | 2 | a 5, b 5, a 5, c 5 | a c";
+        for [label, most, turns, order] in rows(cases) {
+            let q = TokenSliceQueue::new(most.parse().unwrap());
+            let mut known = HashSet::new();
+            for (id, priority) in turns.split(", ").filter_map(|turn| turn.split_once(' ')) {
+                let new = q.enqueue(id, priority.parse().unwrap());
+                assert_eq!(new, known.insert(id), "{label}: {id}");
+            }
+            let served: Vec<_> = std::iter::from_fn(|| q.dispatch()).collect();
+            assert_eq!(served.join(" "), order, "{label}");
+            assert_eq!(q.head_priority(None), None, "{label}");
+        }
+
+        let q = TokenSliceQueue::new(0);
+        assert!(q.enqueue("low", 1.0) && q.enqueue("high", 5.0));
+        assert_eq!(q.head_priority(Some("high")), Some(1.0));
+
+        let q = TokenSliceQueue::new(2);
+        q.enqueue("run", 1.0);
+        assert_eq!(q.dispatch().as_deref(), Some("run"));
+        assert_eq!(q.head_priority(None), None);
+        q.enqueue("wait", 9.0);
+        for (exclude, head) in [
+            (None, Some(9.0)),
+            (Some("run"), Some(9.0)),
+            (Some("wait"), None),
+        ] {
+            assert_eq!(q.head_priority(exclude), head, "without {exclude:?}");
+        }
+        // Full: a running turn stays, although it is the oldest.
+        assert!(
+            q.enqueue("next", 5.0) && !q.enqueue("run", 1.0),
+            "running turn stays"
+        );
         assert_eq!(q.head_priority(None), Some(5.0));
-        assert_eq!(q.head_priority(Some("y")), Some(1.0));
-        // Full: "low" is the oldest that is not running.
-        assert!(q.enqueue("z", 0.5));
-        assert_eq!(q.dispatch().as_deref(), Some("y"));
-        assert_eq!(q.dispatch().as_deref(), Some("z"));
-        assert_eq!((q.dispatch(), q.head_priority(None)), (None, None));
+        assert_eq!(q.dispatch().as_deref(), Some("next"));
         // All running: the least recently used goes all the same.
-        assert!(q.enqueue("w", 1.0) && q.enqueue("y", 1.0));
-    }
-
-    fn settings(toml: &str, env: &[(&str, &str)]) -> (bool, bool, f64, i64, usize, usize) {
-        let t = App::for_test(toml, env).part::<TurnScheduler>();
-        (
-            t.preempt_enable,
-            t.queue_enable,
-            t.quantum_s,
-            t.max_preempt_depth,
-            t.scheduler.cap,
-            t.queue.max_turns,
-        )
-    }
-
-    #[test]
-    fn settings_resolve_as_in_python() {
-        assert_eq!(settings("", &[]), (false, false, 8.0, 1, 4, 64));
-        // The switches in the table are not read; the numbers are.
-        assert_eq!(
-            settings(
-                "[scheduler]\npreempt_enable = true\nqueue_enable = 'yes'\nquantum_s = 0\nmax_suspended = 0",
-                &[]
-            ),
-            (false, false, 0.0, 1, 4, 64)
+        assert!(
+            q.enqueue("w", 1.0) && !q.enqueue("run", 1.0) && q.enqueue("next", 1.0),
+            "all running"
         );
-        assert_eq!(
-            settings(
-                "[scheduler]\nquantum_s = 2.5\nmax_preempt_depth = 2.9\nqueue_max_turns = -3\nmax_suspended = '7'",
-                &[]
+
+        let settings = |toml: &str, env: &[(&str, &str)]| {
+            let t = App::for_test(toml, env).part::<TurnScheduler>();
+            (
+                (t.preempt_enable, t.queue_enable),
+                (t.quantum_s, t.max_preempt_depth),
+                (t.scheduler.cap, t.queue.max_turns),
+            )
+        };
+        let off = (false, false);
+        for (toml, want) in [
+            ("", (off, (8.0, 1), (4, 64))),
+            // The switches in the table are not read; the numbers are.
+            (
+                "preempt_enable = true\nqueue_enable = 'yes'\nquantum_s = 0\nmax_suspended = 0",
+                (off, (0.0, 1), (4, 64)),
             ),
-            (false, false, 2.5, 2, 7, 0)
-        );
+            (
+                "quantum_s = 2.5\nmax_preempt_depth = 2.9\nqueue_max_turns = -3\nmax_suspended = '7'",
+                (off, (2.5, 2), (7, 0)),
+            ),
+        ] {
+            assert_eq!(settings(&format!("[scheduler]\n{toml}"), &[]), want, "{toml}");
+        }
         let env = [
-            ("MIOS_SCHEDULER_PREEMPT_ENABLE", "maybe"),
-            ("MIOS_SCHEDULER_QUEUE_ENABLE", " Off "),
             ("MIOS_SCHEDULER_QUANTUM_S", "-1"),
             ("MIOS_SCHEDULER_MAX_SUSPENDED", "0"),
             ("MIOS_SCHEDULER_MAX_PREEMPT_DEPTH", "0"),
             ("MIOS_SCHEDULER_QUEUE_MAX_TURNS", "x"),
         ];
-        assert_eq!(settings("", &env), (true, false, -1.0, 1, 4, 64));
-    }
-
-    fn turns(queue: &str, more: &[(&str, &str)]) -> Arc<TurnScheduler> {
-        let mut env = vec![
-            ("MIOS_SCHEDULER_PREEMPT_ENABLE", "1"),
-            ("MIOS_SCHEDULER_QUEUE_ENABLE", queue),
-        ];
-        env.extend(more);
-        App::for_test("", &env).part()
+        assert_eq!(settings("", &env), (off, (-1.0, 1), (4, 64)));
+        for (words, on) in [
+            (&["false", "0", "no", " Off ", "", "FALSE"][..], false),
+            (&["true", "1", "on", "maybe"], true),
+        ] {
+            for word in words {
+                let of = |name| settings("", &[(name, word)]).0;
+                assert_eq!(of("MIOS_SCHEDULER_PREEMPT_ENABLE"), (on, false), "{word}");
+                assert_eq!(of("MIOS_SCHEDULER_QUEUE_ENABLE"), (false, on), "{word}");
+            }
+        }
     }
 
     #[tokio::test]
     async fn a_turn_yields_to_a_higher_waiter_and_frees_its_slot() {
-        let off = App::for_test("", &[]).part::<TurnScheduler>();
-        assert!(!off.turn_boundary("t", 5.0, || Some(9.0)).await);
-        let t = turns("0", &[]);
-        assert!(t.turn_boundary("t", 5.0, || Some(9.0)).await);
-        assert!(!t.turn_boundary("t", 5.0, || Some(5.0)).await);
-        assert!(!t.turn_boundary("t", 5.0, || None).await);
-        t.queue.enqueue("other", 9.0);
-        assert!(!t.turn_boundary("t", 5.0, || None).await, "queue is off");
-        assert_eq!(t.scheduler.stats()["free_slots"], 4);
+        const ON: (&str, &str) = ("MIOS_SCHEDULER_PREEMPT_ENABLE", "1");
+        const QUEUE: (&str, &str) = ("MIOS_SCHEDULER_QUEUE_ENABLE", "on");
+        const DEEP: (&str, &str) = ("MIOS_SCHEDULER_MAX_PREEMPT_DEPTH", "5");
+        const ENDLESS: (&str, &str) = ("MIOS_SCHEDULER_MAX_PREEMPT_DEPTH", "1000000000");
+        let turns = |env: &[(&str, &str)]| App::for_test("", env).part::<TurnScheduler>();
+        let high = Some(9.0);
 
-        let t = turns("on", &[]);
-        t.queue.enqueue("t", 9.0);
-        assert!(!t.turn_boundary("t", 5.0, || None).await, "only itself");
-        t.queue.enqueue("other", 9.0);
-        assert!(t.turn_boundary("t", 5.0, || None).await);
-        assert_eq!(t.scheduler.stats()["free_slots"], 4);
-    }
+        // Label, switches, queue, what the gate answers each time (then the last again), whether turn "t" of
+        // priority 5 yields, how often the gate is asked.
+        let cases = "
+            switched off            |          |              | 9     | false | 0
+            higher                  | on       |              | 9     | true  | 3
+            higher, deeper          | on deep  |              | 9     | true  | 7
+            higher until served     | on deep  |              | 9 9 - | true  | 3
+            higher, then a low one  | on deep  |              | 9 0   | true  | 2
+            equal                   | on       |              | 5     | false | 1
+            lower                   | on       |              | 1     | false | 1
+            nobody                  | on       |              | -     | false | 1
+            queue is off            | on       | other 9      | -     | false | 1
+            only itself in queue    | on queue | t 9          | -     | false | 1
+            lower in the queue      | on queue | other 1      | -     | false | 1
+            equal in the queue      | on queue | other 5      | -     | false | 1
+            higher in the queue     | on queue | t 9, other 9 | -     | true  | 0";
+        for [label, switches, queue, heads, yields, asked] in rows(cases) {
+            let named = [("on", ON), ("deep", DEEP), ("queue", QUEUE)];
+            let env = named
+                .iter()
+                .filter(|(name, _)| switches.split(' ').any(|on| on == *name));
+            let t = turns(&env.map(|(_, set)| *set).collect::<Vec<_>>());
+            for (id, priority) in queue.split(", ").filter_map(|turn| turn.split_once(' ')) {
+                t.queue.enqueue(id, priority.parse().unwrap());
+            }
+            let heads: Vec<Option<f64>> = heads.split(' ').map(|head| head.parse().ok()).collect();
+            let asks = Cell::new(0);
+            let gate = || {
+                let ask = asks.replace(asks.get() + 1);
+                assert_eq!(t.scheduler.is_suspended("t"), ask > 0, "{label}: {ask}");
+                heads[ask.min(heads.len() - 1)]
+            };
+            let yielded = t.turn_boundary("t", 5.0, gate).await;
+            assert_eq!(yielded.to_string(), yields, "{label}");
+            assert_eq!(asks.get().to_string(), asked, "{label}");
+            assert_eq!(
+                t.scheduler.stats(),
+                PreemptScheduler::new(4).stats(),
+                "{label}"
+            );
+        }
 
-    #[tokio::test]
-    async fn a_turn_without_a_slot_or_already_suspended_keeps_running() {
-        let t = turns("0", &[("MIOS_SCHEDULER_MAX_SUSPENDED", "2")]);
-        t.scheduler
-            .suspend("t", t.scheduler.acquire_slot().unwrap());
-        assert!(!t.turn_boundary("t", 5.0, || Some(9.0)).await);
-        assert!(t.scheduler.is_suspended("t"));
-        assert_eq!(t.scheduler.stats()["free_slots"], 1);
-        t.scheduler
-            .suspend("u", t.scheduler.acquire_slot().unwrap());
-        assert!(!t.turn_boundary("v", 5.0, || Some(9.0)).await);
-    }
+        // Without a slot, or already suspended, a turn keeps running.
+        let t = turns(&[ON, ("MIOS_SCHEDULER_MAX_SUSPENDED", "2")]);
+        for (held, turn, free) in [("t", "t", 1), ("u", "v", 0)] {
+            assert!(t
+                .scheduler
+                .suspend(held, t.scheduler.acquire_slot().unwrap()));
+            assert!(!t.turn_boundary(turn, 5.0, || high).await, "{turn}");
+            assert!(t.scheduler.is_suspended(held), "{held}");
+            assert_eq!(t.scheduler.stats()["free_slots"], free, "{turn}");
+        }
 
-    #[tokio::test]
-    async fn the_wait_ends_with_the_slice_and_a_cancelled_turn_frees_its_slot() {
-        let deep = ("MIOS_SCHEDULER_MAX_PREEMPT_DEPTH", "1000000000");
-        let t = turns("0", &[deep, ("MIOS_SCHEDULER_QUANTUM_S", "0.05")]);
-        let wait = t.turn_boundary("t", 5.0, || Some(9.0));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(20), wait)
-                .await
-                .unwrap()
-        );
+        // The wait ends with the slice.
+        let t = turns(&[ON, ENDLESS, ("MIOS_SCHEDULER_QUANTUM_S", "0.05")]);
+        let wait =
+            tokio::time::timeout(Duration::from_secs(20), t.turn_boundary("t", 5.0, || high));
+        assert_eq!(wait.await, Ok(true), "the slice ends the wait");
+        assert_eq!(t.scheduler.stats()["suspended"], 0);
 
-        let t = turns("0", &[deep]);
-        let mut wait = Box::pin(t.turn_boundary("t", 5.0, || Some(9.0)));
+        // A cancelled turn frees its slot.
+        let t = turns(&[ON, ENDLESS]);
+        let mut wait = Box::pin(t.turn_boundary("t", 5.0, || high));
         assert!(wait.as_mut().now_or_never().is_none());
         assert!(t.scheduler.is_suspended("t"));
         drop(wait);
         assert_eq!(t.scheduler.stats()["free_slots"], 4);
+
+        // The waiters are those of the process-wide gate.
+        let app = App::for_test("[dispatch]\nglobal_concurrency = 1", &[ON]);
+        let gate = app.part::<PriorityGate>();
+        let _held = gate.acquire(5.0, None).await;
+        assert!(!turn_boundary(&app, "t", 5.0).await, "nobody waits");
+        let mut waiter = gate.acquire(9.0, None);
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        for (priority, yields) in [(5.0, true), (9.0, false)] {
+            assert_eq!(
+                turn_boundary(&app, "t", priority).await,
+                yields,
+                "{priority}"
+            );
+        }
     }
 }

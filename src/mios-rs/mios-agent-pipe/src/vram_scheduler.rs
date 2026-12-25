@@ -293,96 +293,105 @@ mod tests {
     use crate::scheduler::vram::tests::{agents, engine};
     use serde_json::json;
 
-    #[test]
-    fn the_environment_wins_over_the_dispatch_table() {
+    #[tokio::test]
+    async fn settings_keys_and_shared_gates() {
         let toml = "[dispatch]\nnodes_research_only = true\nvram_reclaim_idle = 'false'\n\
                     lane_priority = 'gpu:9, CPU : 1_0,bad,x:y,_default:4'";
         let knobs = App::for_test(toml, &[]).part::<DispatchKnobs>();
-        assert!(knobs.nodes_research_only && !knobs.vram_reclaim_idle);
+        assert!(knobs.nodes_research_only, "from the table");
+        assert!(!knobs.vram_reclaim_idle, "from the table");
         let lanes = [("gpu", 9.0), ("cpu", 10.0), ("_default", 4.0)];
         assert_eq!(
             knobs.lane_priority,
-            lanes.map(|(k, v)| (k.to_owned(), v)).into()
+            lanes.map(|(k, v)| (k.to_owned(), v)).into(),
+            "unreadable lanes are left out"
         );
         let app = App::for_test(toml, &[("MIOS_NODES_RESEARCH_ONLY", "false")]);
-        assert!(!app.part::<DispatchKnobs>().nodes_research_only);
-    }
+        let knobs = app.part::<DispatchKnobs>();
+        assert!(!knobs.nodes_research_only, "the environment wins");
 
-    #[test]
-    fn a_url_is_known_by_its_host_and_port() {
         for (ep, key) in [
             ("http://localhost:11434/v1", "localhost:11434"),
             ("127.0.0.1:8000/api", "127.0.0.1:8000"),
             ("http:///v1", "/v1"),
             ("", ""),
         ] {
-            assert_eq!(endpoint_key(ep), key);
+            assert_eq!(endpoint_key(ep), key, "{ep:?}");
         }
-    }
 
-    #[tokio::test]
-    async fn gates_are_shared_and_count_who_waits() {
         let app = App::for_test(
             "[dispatch]\nlane_concurrency = 5\nlane_concurrency_my_lane = 1\nendpoint_concurrency = 0",
             &[("MIOS_AGENT_LANE_CONCURRENCY_CPU", "2")],
         );
         for (lane, limit) in [("", 5), ("cpu", 2), (" My-Lane ", 1)] {
-            assert_eq!(lane_sem(&app, lane).available(), limit);
+            assert_eq!(lane_sem(&app, lane).available(), limit, "{lane:?}");
         }
         let lanes: Vec<_> = lane_sems(&app).into_iter().map(|(lane, _)| lane).collect();
-        assert_eq!(lanes, ["cpu", "gpu", "my-lane"]);
+        assert_eq!(lanes, ["cpu", "gpu", "my-lane"], "gates made so far");
 
         let gate = endpoint_sem(&app, "http://h:1/v1");
-        assert!(Arc::ptr_eq(&gate, &endpoint_sem(&app, "http://h:1/other")));
+        let other = endpoint_sem(&app, "http://h:1/other");
+        assert!(Arc::ptr_eq(&gate, &other), "one gate for a server");
         let first = gate.acquire().await;
         let mut second = gate.acquire();
         let short = Duration::from_millis(20);
         assert!(tokio::time::timeout(short, &mut second).await.is_err());
         let gone = tokio::time::timeout(short, gate.acquire()).await;
         assert!(gone.is_err());
-        assert_eq!((gate.available(), gate.queued()), (0, 1));
+        let state = || (gate.available(), gate.queued());
+        assert_eq!(state(), (0, 1), "one waits, one gave up");
         drop(first);
         let second = second.await;
-        assert_eq!((gate.available(), gate.queued()), (0, 0));
+        assert_eq!(state(), (0, 0), "the one that waited has the place");
         drop(second);
-        assert_eq!(gate.available(), 1);
-    }
-
-    /// How long `admit` held a call back.
-    async fn wait(app: &Arc<App>, ep: &str, model: &str, est_mb: i64) -> f64 {
-        let start = Instant::now();
-        assert_eq!(admit(app, ep, model, 5.0, est_mb, false).await, Ok(()));
-        start.elapsed().as_secs_f64()
+        assert_eq!(state(), (1, 0), "the place is free again");
     }
 
     #[tokio::test]
-    async fn a_model_that_does_not_fit_waits_its_time_and_then_goes_ahead() {
+    async fn a_call_that_does_not_fit_waits_its_time_and_then_goes_ahead() {
         let (ep, calls) = engine(200).await;
-        let toml = "[dispatch]\nadmit_enable = true\nadmit_max_wait = 0.4";
-        let env = [("MIOS_VLLM_SLEEP_MODE", "1")];
-        for multiblade in ["", "[admission]\nmultiblade_enable = true"] {
-            let app = App::for_test(&format!("{toml}\n{multiblade}"), &env);
+        let on = "[dispatch]\nadmit_enable = true\nadmit_max_wait = 0.4";
+        let blades = format!("{on}\n[admission]\nmultiblade_enable = true");
+        let shed = "[dispatch]\nslo_shed_enable = 'on'";
+        // 20000 + the 3000 kept free is exactly the default budget.
+        let sizes: &[_] = &[
+            ("m", 20000, false),
+            ("m", 0, false),
+            ("", 99999, false),
+            ("m", 20001, true),
+        ];
+        let huge: &[_] = &[("m", 99999, false)];
+        for (label, toml, more, tries) in [
+            ("one machine", on, None, sizes),
+            ("several machines", &blades, None, sizes),
+            ("admission off", on, Some(("MIOS_ADMIT_ENABLE", "no")), huge),
+            (
+                "no limit on loading beside",
+                on,
+                Some(("MIOS_VRAM_COLOAD", "0")),
+                huge,
+            ),
+            (
+                "shedding on, host not over its limit",
+                shed,
+                None,
+                &[("m", 0, false)],
+            ),
+        ] {
+            let mut env = vec![("MIOS_VLLM_SLEEP_MODE", "1")];
+            env.extend(more);
+            let app = App::for_test(toml, &env);
             agents(&app, json!({}));
-            // 20000 + the 3000 kept free is exactly the default budget.
-            assert!(wait(&app, &ep, "m", 20000).await < 0.3);
-            assert!(wait(&app, &ep, "m", 0).await < 0.3);
-            assert!(wait(&app, &ep, "", 99999).await < 0.3);
-            assert!(calls.lock().unwrap().is_empty());
-            assert!(wait(&app, &ep, "m", 20001).await >= 0.39);
-            assert_eq!(calls.lock().unwrap().split_off(0), ["POST /sleep?level=1"]);
+            for &(model, est_mb, waits) in tries {
+                let start = Instant::now();
+                let admitted = admit(&app, &ep, model, 5.0, est_mb, false).await;
+                let took = start.elapsed().as_secs_f64();
+                let row = format!("{label}, {model:?} with {est_mb} MB took {took}");
+                assert_eq!(admitted, Ok(()), "{row}");
+                assert!(if waits { took >= 0.39 } else { took < 0.3 }, "{row}");
+                let slept: &[&str] = if waits { &["POST /sleep?level=1"] } else { &[] };
+                assert_eq!(calls.lock().unwrap().split_off(0), slept, "{row}");
+            }
         }
-        for more in [("MIOS_ADMIT_ENABLE", "no"), ("MIOS_VRAM_COLOAD", "0")] {
-            let app = App::for_test(toml, &[env[0], more]);
-            assert!(wait(&app, &ep, "m", 99999).await < 0.3);
-        }
-    }
-
-    #[tokio::test]
-    async fn work_is_shed_only_when_the_host_is_over_its_limit() {
-        let app = App::for_test("[dispatch]\nslo_shed_enable = 'on'", &[]);
-        assert_eq!(
-            admit(&app, "http://h:1/v1", "m", 5.0, 0, false).await,
-            Ok(())
-        );
     }
 }
