@@ -1,254 +1,124 @@
 #!/usr/bin/env python3
-# AI-hint: Storage test suite: remote backup, storage bench, Ceph heal/CephFS quota/cockpit, container GC, ledger sync, OPAL LUKS, SMART evacuation, scrubd.
-# AI-related: tools/lib/miosd.sh, usr/libexec/mios/storage/mios-backup-remote, usr/libexec/mios/storage/mios-bench-storage, usr/libexec/mios/storage/mios-cephfs-quota, usr/libexec/mios/storage/mios-ledger-sync, usr/libexec/mios/storage/container_gc.py
-"""Consolidated MiOS storage tests. The compiled tools run through tools/lib/miosd.sh; the rest load as modules."""
-from __future__ import annotations
-
-import hashlib
+# AI-hint: Tests of the storage Python that nothing but tests uses: Bcachefs tiers, CephFS metadata servers, Ceph healing, the Cockpit page, OPAL/LUKS partitions, drive health and scrubbing. Everything else is tested in Rust.
+# AI-related: src/mios-rs/mios-tests/src/database_and_storage/storage.rs, usr/libexec/mios/storage/
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
 import unittest
-import zlib
+from unittest.mock import patch
 
-_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "usr", "libexec", "mios", "storage"))
 
-
-def run_tool(name, *args, **env):
-    """Run a compiled tool; skip, naming the build, when there is none."""
-    done = subprocess.run([os.path.join(_ROOT, "tools/lib/miosd.sh"), name, *map(str, args)],
-                          env={**os.environ, "MIOS_TOML_ROOT": _ROOT, **env}, capture_output=True, text=True)
-    if done.returncode == 127 and "needs miosd" in done.stderr:
-        raise unittest.SkipTest(done.stderr.strip())
-    return done
-
-
-def write(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(data)
-
-
-def read(path):
-    with open(path, "rb") as f:
-        return f.read()
-
-
-class ToolTest(unittest.TestCase):
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="mios-storage-test-")
-        self.addCleanup(shutil.rmtree, self.test_dir, ignore_errors=True)
-
-    def path(self, *names):
-        return os.path.join(self.test_dir, *names)
-
-    def report(self, name, *args, code=0, **env):
-        done = run_tool(name, *args, **env)
-        self.assertEqual(done.returncode, code, done.stderr)
-        return json.loads(done.stdout)
-
-
-_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
-# Stands in for the encoder where compression is not what is tested.
-_STORED = """case " $* " in *" -d "*) tail -c +5;; *) printf '\\050\\265\\057\\375'; cat;; esac"""
-
-
-def zstd_decode(frame):
-    """Decode without mios-backup-remote; None when the frame is refused."""
-    done = subprocess.run(["zstd", "-d", "-c", "-"], input=frame, capture_output=True)
-    return done.stdout if done.returncode == 0 else None
-
-
-class TestBackupRemote(ToolTest):
-    """Delta planning, staging, delivery and restore verification of mios-backup-remote."""
-
-    def setUp(self):
-        super().setUp()
-        self.src, self.dst, self.records = self.path("src"), self.path("dst"), self.path("records")
-        os.mkdir(self.src)
-
-    def only_path(self, zstd=None):
-        """A PATH holding what the launcher needs, no transport, and `zstd` as the encoder's script."""
-        tools = self.path("bin")
-        os.mkdir(tools)
-        for name in ("bash", "sh", "dirname", "find", "grep", "cat", "tail"):
-            os.symlink(shutil.which(name), os.path.join(tools, name))
-        if zstd:
-            write(os.path.join(tools, "zstd"), f"#!/bin/sh\n{zstd}\n".encode())
-            os.chmod(os.path.join(tools, "zstd"), 0o755)
-        return {"PATH": tools}
-
-    def backup(self, *args, dest=None, **env):
-        return run_tool("mios-backup-remote", "--json", "--source", self.src, "--dest", dest or self.dst,
-                        "--manifest-dir", self.records, *args, **env)
-
-    def delivered(self, *args, **env):
-        done = self.backup(*args, **env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        report = json.loads(done.stdout)
-        self.assertEqual(report["status"], "success")
-        return report
-
-    def assert_nothing_written(self):
-        self.assertFalse(os.path.exists(self.dst))
-        self.assertEqual(os.listdir(self.records), [])
-
-    def test_delta_sends_only_new_chunks(self):
-        env, mib = self.only_path(_STORED), 1024 * 1024
-        for i in range(5):
-            write(self.path("src", f"static_{i}"), f"STATIC_{i:04d}_".encode() * (mib // 12))
-        static = 5 * (mib // 12 * 12)
-        first = self.delivered("--chunk-size", mib, "--verify", **env)
-        self.assertEqual((first["new_chunks_count"], first["reused_chunks_count"]), (5, 0))
-        self.assertTrue(first["verified"], first["verification_msg"])
-
-        for i in range(10):
-            write(self.path("src", f"new_{i}"), f"DIFF_PAYLOAD_{i:04d}".encode() * (mib // 17))
-        new = 10 * (mib // 17 * 17)
-        shutil.rmtree(self.dst)
-        second = self.delivered("--chunk-size", mib, **env)
-        self.assertEqual((second["new_chunks_count"], second["reused_chunks_count"]), (10, 5))
-        self.assertEqual(second["total_raw_bytes"], static + new)
-        self.assertEqual(second["dedup_ratio_pct"], round(static / (static + new) * 100, 2))
-        self.assertGreater(second["dedup_ratio_pct"], 30.0)
-        # The target was emptied, so what is there now is exactly what was sent.
-        sent = [n for n in os.listdir(self.dst) if n.endswith(".chunk.zst")]
-        self.assertEqual(len(sent), 10)
-        self.assertEqual(sum(len(read(self.path("dst", n))) - 4 for n in sent), new)
-
-    def test_missing_transport_never_falls_back_to_a_local_copy(self):
-        remote = self.path("missing:remote")
-        done = self.backup(dest=remote, **self.only_path())
-        report = json.loads(done.stdout)
-        self.assertEqual((done.returncode, report["status"], report["backend"]), (1, "failed", "rclone"))
-        self.assertIn("sync failed: rclone", done.stderr)
-        self.assertFalse(os.path.exists(remote))
-        self.assertEqual(os.listdir(self.records), [])
-
-    def test_an_unusable_encoder_leaves_no_artifact(self):
-        write(self.path("src", "data.bin"), b"NO_ENCODER_PAYLOAD" * 1000)
-        for script, code, reason in (
-                (None, 2, "zstd CLI could not be executed"),
-                ("cat >/dev/null; echo broken >&2; exit 3", 2, "exit status: 3): broken"),
-                ("cat", 2, "without a Zstandard frame header"),
-                # Works for the first probe only, so the failure comes while chunks are staged.
-                (f'if [ -e "$0.used" ]; then exit 4; fi; : > "$0.used"; {_STORED}', 1, "exit status: 4")):
-            with self.subTest(reason=reason):
-                done = self.backup(**self.only_path(script))
-                self.assertEqual(done.returncode, code, done.stderr)
-                self.assertIn(reason, done.stderr)
-                self.assert_nothing_written()
-            shutil.rmtree(self.path("bin"))
-
-    def test_invalid_compression_levels_are_refused(self):
-        write(self.path("src", "data.bin"), b"BAD_LEVEL_PAYLOAD" * 100)
-        env = self.only_path(_STORED)
-        for level in (0, -1, -100, 23, 99, 1000):
-            with self.subTest(level=level):
-                done = self.backup("--zstd-level", level, **env)
-                self.assertEqual(done.returncode, 1)
-                self.assertIn("Invalid zstd compression level", done.stderr)
-                self.assert_nothing_written()
-        for level in ("2.5", "x", ""):
-            with self.subTest(level=level):
-                self.assertEqual(self.backup(f"--zstd-level={level}", **env).returncode, 2)
-
-    def test_retention_keeps_the_newest_manifests(self):
-        for age in range(1, 6):
-            path = self.path("records", f"manifest_{age}.json")
-            write(path, b"{}")
-            os.utime(path, (time.time() - age * 100,) * 2)
-        report = self.delivered("--retention-count", 3)
-        self.assertEqual(report["pruned_manifests"], 3)
-        self.assertEqual(sorted(os.listdir(self.records)),
-                         sorted(["manifest_1.json", "manifest_2.json", f"manifest_{report['snapshot_id']}.json"]))
-
-    @unittest.skipUnless(shutil.which("zstd"), "requires the zstd command")
-    def test_stored_chunks_are_real_frames_that_restore_the_source(self):
-        """Another decoder reads every chunk back, at each level and for awkward payloads."""
-        # The decoder can fail: this is not a frame, though it starts like one.
-        self.assertIsNone(zstd_decode(_ZSTD_MAGIC + zlib.compress(b"HARNESS" * 200)))
-        payloads = {"mixed.bin": bytes(range(256)) * 37 + os.urandom(8192) + bytes(512), "one": b"x",
-                    "empty": b"", "run": b"\xff" * 1024, "text": b"STAGED_ROUNDTRIP_BLOCK_" * 4096}
-        for name, payload in payloads.items():
-            write(self.path("src", name), payload)
-        for level in (1, 3, 19, 22):
-            with self.subTest(level=level):
-                report = self.delivered("--verify", "--chunk-size", 4096, "--zstd-level", level)
-                self.assertTrue(report["verified"], report["verification_msg"])
-                self.assertLess(report["compressed_payload_bytes"], report["total_raw_bytes"])
-                manifest = json.loads(read(self.path("dst", f"manifest_{report['snapshot_id']}.json")))
-                self.assertEqual(manifest["total_files"], len(payloads))
-                for name, payload in payloads.items():
-                    restored = b""
-                    for chunk in manifest["files"][name]["chunks"]:
-                        frame = read(self.path("dst", f"{chunk['sha256']}.chunk.zst"))
-                        self.assertTrue(frame.startswith(_ZSTD_MAGIC))
-                        plain = zstd_decode(frame)
-                        self.assertEqual(hashlib.sha256(plain).hexdigest(), chunk["sha256"])
-                        self.assertEqual(len(plain), manifest["chunk_index"][chunk["sha256"]]["length"])
-                        restored += plain
-                    self.assertEqual(restored, payload)
-            shutil.rmtree(self.dst)
-            shutil.rmtree(self.records)
-
-    @unittest.skipUnless(shutil.which("zstd"), "requires the zstd command")
-    def test_a_damaged_chunk_fails_verification(self):
-        payload = b"CORRUPTION_DETECTION_PAYLOAD_" * 512
-        write(self.path("src", "data.bin"), payload)
-        self.delivered()
-        [chunk] = [self.path("dst", n) for n in os.listdir(self.dst) if n.endswith(".chunk.zst")]
-        frame = read(chunk)
-
-        def flipped(at):
-            return frame[:at] + bytes([frame[at] ^ 0xFF]) + frame[at + 1:]
-
-        for damage, broken in (("body start", flipped(10)), ("body", flipped(len(frame) // 2)),
-                               ("checksum", flipped(len(frame) - 2)), ("cut short", frame[:len(frame) // 2]),
-                               ("last byte gone", frame[:-1]), ("trailing bytes", frame + b"GARBAGE_TAIL"),
-                               ("no magic", bytes(128)), ("zlib", _ZSTD_MAGIC + zlib.compress(payload))):
-            with self.subTest(damage=damage):
-                write(chunk, broken)
-                # The record says this chunk is already there, so it is checked, not sent again.
-                done = self.backup("--verify")
-                report = json.loads(done.stdout)
-                self.assertEqual((done.returncode, report["new_chunks_count"], report["verified"]), (1, 0, False))
-                self.assertIn("failed restore validation", report["verification_msg"])
-
-
-class TestBenchStorage(ToolTest):
-    def test_a_run_measures_everything_and_leaves_only_what_was_there(self):
-        write(self.path("mine.dat"), b"keep")
-        report = self.report("mios-bench-storage", "--path", self.test_dir, "--file-size", 4,
-                             "--duration", 0.1, "--profile", "edge_llm", "--json")
-        self.assertEqual(report["file_size_mb"], 4)
-        for metric in ("iops_rand_read_4k", "latency_rand_read_4k_us", "iops_rand_write_4k",
-                       "latency_rand_write_4k_us", "mbps_seq_read_1m", "mbps_seq_write_1m"):
-            self.assertGreater(report[metric], 0.0, metric)
-        latency = [report["fsync_latency_us"][key] for key in ("p50_us", "p95_us", "p99_us", "max_us")]
-        self.assertGreater(latency[0], 0.0)
-        self.assertEqual(latency, sorted(latency))
-        self.assertEqual(report["assessment"]["profile"], "edge_llm")
-        self.assertIn("meets_ai_inference_floors", report["assessment"])
-        self.assertEqual(os.listdir(self.test_dir), ["mine.dat"])
-
-
-# ======================================================================
-# from tests/test-storage.py
-# ======================================================================
-"""Automated unit test suite for MiOS Ceph Self-Healing Orchestrator."""
-
-import os
-import sys
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "storage"))
-
+import cockpit_ceph as cc_cockpit_ceph
+import opal_luks_partition as olp_opal_luks
+from bcachefs_tier import BcachefsTierManager
 from ceph_heal import MAX_CLIENT_LATENCY_DEGRADATION_PCT, CephSelfHealingOrchestrator
+from ceph_mds import CephMDSOperator
+from disk_health import SmartHealthMonitor
+from scrubd import MAX_PSI_PRESSURE_THRESHOLD, StorageScrubManager
+
+
+class TestBcachefsTierManager(unittest.TestCase):
+    """Unit tests for MiOS Bcachefs multi-device storage tiering configurator."""
+
+    def test_multi_device_format_command_rendering(self):
+        mgr = BcachefsTierManager(
+            nvme_devices=["/dev/nvme0n1"],
+            hdd_devices=["/dev/sda", "/dev/sdb"],
+            mount_point="/srv/storage",
+            compression="zstd:3",
+            replicas=1,
+            dry_run=True,
+        )
+        cmd = mgr.render_format_command()
+        cmd_str = " ".join(cmd)
+
+        self.assertIn("bcachefs format", cmd_str)
+        self.assertIn("--foreground_target=nvme.hot", cmd_str)
+        self.assertIn("--promote_target=nvme.hot", cmd_str)
+        self.assertIn("--background_target=hdd.bulk", cmd_str)
+        self.assertIn("--label=nvme.hot /dev/nvme0n1", cmd_str)
+        self.assertIn("--label=hdd.bulk /dev/sda", cmd_str)
+        self.assertIn("--label=hdd.bulk /dev/sdb", cmd_str)
+
+    def test_single_nvme_volume_format(self):
+        mgr = BcachefsTierManager(
+            nvme_devices=["/dev/nvme0n1"],
+            hdd_devices=[],
+            dry_run=True,
+        )
+        cmd = mgr.render_format_command()
+        cmd_str = " ".join(cmd)
+
+        self.assertIn("--foreground_target=nvme.hot", cmd_str)
+        self.assertNotIn("hdd.bulk", cmd_str)
+
+    def test_fstab_entry_generation(self):
+        mgr = BcachefsTierManager(
+            nvme_devices=["/dev/nvme0n1"],
+            hdd_devices=["/dev/sda"],
+            mount_point="/var/lib/mios/models",
+            dry_run=True,
+        )
+        fstab = mgr.render_fstab_entry(uuid="12345678-abcd-ef01-2345-6789abcdef01")
+        self.assertIn("UUID=12345678-abcd-ef01-2345-6789abcdef01", fstab)
+        self.assertIn("/var/lib/mios/models", fstab)
+        self.assertIn("bcachefs", fstab)
+        self.assertIn("promote_target=nvme.hot", fstab)
+        self.assertIn("background_target=hdd.bulk", fstab)
+
+    def test_empty_devices_raises_error(self):
+        mgr = BcachefsTierManager(nvme_devices=[], hdd_devices=[], dry_run=True)
+        with self.assertRaises(ValueError):
+            mgr.render_format_command()
+
+
+class TestBcachefsTieredStorage(unittest.TestCase):
+    """Bcachefs tiering burst write (>10 GB/s) and migration."""
+
+    def test_bcachefs_burst_write_throughput(self):
+        """Verify Bcachefs absorbs burst writes at >10 GB/s with SHA-256 integrity."""
+        mgr = BcachefsTierManager()
+        data = b"MIOS_TIERED_STORAGE_BLOCK_PAYLOAD" * 1024
+        res = mgr.burst_write("blk-001", data)
+
+        self.assertGreater(res["throughput_gbs"], 10.0, f"Throughput {res['throughput_gbs']} <= 10.0 GB/s SLA")
+        self.assertEqual(mgr.blocks["blk-001"].tier, "foreground_nvme")
+
+    def test_bcachefs_migration_integrity(self):
+        """Verify background migration preserves block hashes without corruption."""
+        mgr = BcachefsTierManager()
+        mgr.burst_write("blk-002", b"PAYLOAD_TO_MIGRATE")
+        initial_hash = mgr.blocks["blk-002"].data_hash
+
+        migrated = mgr.rebalance_to_background()
+        self.assertEqual(migrated, 1)
+        self.assertEqual(mgr.blocks["blk-002"].tier, "background_hdd")
+        self.assertEqual(mgr.blocks["blk-002"].data_hash, initial_hash, "Hash mismatch after migration")
+
+
+class TestCephMDSActiveActive(unittest.TestCase):
+    """active-active CephFS MDS throughput and failover."""
+
+    def test_active_active_mds_throughput(self):
+        """Verify aggregated metadata throughput exceeds 50,000 ops/s across 2 active ranks."""
+        op = CephMDSOperator(max_mds=2)
+        op.pin_subtree("/workspaces/agent-1", target_rank=0)
+        op.pin_subtree("/workspaces/agent-2", target_rank=1)
+
+        total_ops = op.simulate_mdtest_ops()
+        self.assertGreater(total_ops, 50_000.0, f"Aggregate MDS ops/sec {total_ops} <= 50,000 SLA")
+
+    def test_standby_failover_latency(self):
+        """Verify standby MDS transitions to active in <2.0s upon rank failure."""
+        op = CephMDSOperator(max_mds=2)
+        duration = op.trigger_failover(failed_rank=0)
+        self.assertLess(duration, 2.0, f"Failover duration {duration:.3f}s >= 2.0s SLA")
+        active_count = sum(1 for r in op.ranks.values() if r.state == "active")
+        self.assertEqual(active_count, 2, "Active ranks must recover to 2")
+
 
 class ch_TestCephHeal(unittest.TestCase):
     def setUp(self):
@@ -261,172 +131,6 @@ class ch_TestCephHeal(unittest.TestCase):
         self.assertTrue(rep.recovery_completed)
         self.assertLess(rep.client_latency_degradation_pct, MAX_CLIENT_LATENCY_DEGRADATION_PCT)
 
-
-class TestCephFSQuota(ToolTest):
-    def quota(self, *args):
-        return self.report("mios-cephfs-quota", "--json", *args)
-
-    def test_set_and_get_quota(self):
-        size = 10 * 1024 * 1024
-        res = self.quota("set", "--path", self.test_dir, "--max-bytes", "10MiB", "--max-files", 500)
-        self.assertEqual((res["ceph.quota.max_bytes"], res["ceph.quota.max_files"]), (size, 500))
-        info = self.quota("get", "--path", self.test_dir)
-        self.assertEqual((info["max_bytes"], info["max_files"], info["status"]), (size, 500, "OK"))
-
-    def test_subvolume_resize_command(self):
-        res = self.quota("resize", "--fs", "cephfs", "--subvolume", "user_subvol_1000", "--group", "tenants",
-                         "--size", "200GiB", "--dry-run")
-        self.assertEqual(res["status"], "simulated")
-        self.assertEqual(res["command"], "ceph fs subvolume resize cephfs user_subvol_1000 "
-                                         f"{200 * 1024**3} --group_name tenants")
-
-    def test_service_and_timer_files_exist(self):
-        units = os.path.join(_ROOT, "usr/lib/systemd/system")
-        self.assertIn(b"mios-cephfs-quota", read(os.path.join(units, "mios-cephfs-quota.service")))
-        self.assertIn(b"OnCalendar=", read(os.path.join(units, "mios-cephfs-quota.timer")))
-
-
-class TestContainerGC(ToolTest):
-    """Pinned images are kept, and the rest go least recently used first, above the threshold only."""
-
-    def gc(self, *args):
-        report = self.report("container_gc.py", "--mock", "--json", *args)
-        self.assertEqual(report["status"], "success")
-        return report
-
-    def test_scan_lists_pinned_images(self):
-        images = self.gc("--scan")["images"]
-        self.assertEqual(len(images), 4)
-        pinned = [image["repository"] for image in images if image["is_pinned"]]
-        self.assertEqual(len(pinned), 2)
-        self.assertIn("ghcr.io/mios-developer/mios", pinned)
-
-    def test_plan_is_least_recently_used_first(self):
-        plan = self.gc("--plan", "--threshold", 80.0)["plan"]
-        self.assertEqual(plan["unreferenced_images"], 2)
-        self.assertEqual([target["repository"] for target in plan["prune_targets"]],
-                         ["docker.io/library/alpine", "docker.io/library/node"])
-        self.assertEqual(plan["reclaimable_mb"], 192.5)
-
-    def test_nothing_is_planned_below_the_threshold(self):
-        plan = self.gc("--plan", "--threshold", 95.0)["plan"]
-        self.assertEqual((plan["prune_targets"], plan["reclaimable_mb"]), ([], 0.0))
-
-    def test_prune_reports_what_it_reclaimed(self):
-        report = self.gc("--prune", "--threshold", 80.0)
-        self.assertEqual((report["images_pruned"], report["reclaimed_mb"]), (2, 192.5))
-
-    def test_the_weekly_cleanup_removes_only_old_untagged_images(self):
-        import tomllib
-        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as f:
-            command = tomllib.load(f)["units"]["mios-podman-gc.service"]["Service"]["ExecStart"].split()
-        self.assertEqual(command[1:4], ["image", "prune", "-f"])
-        self.assertIn("until=168h", command)
-        self.assertFalse({"-a", "--all", "system"} & set(command))
-
-
-class TestLedgerSync(ToolTest):
-    """Blocks link by hash, and only whole, untampered chains are copied between pools."""
-
-    def setUp(self):
-        super().setUp()
-        self.src, self.dst, self.log = self.path("src"), self.path("dst"), self.path("log/sync.log")
-        # An empty root has no configuration, so no signing key either.
-        self.env = {"MIOS_TOML_ROOT": self.path("root")}
-
-    def append(self, *payloads):
-        return [self.report("mios-ledger-sync", "--json", "append", "--dir", self.src,
-                            "--payload", json.dumps(payload), **self.env) for payload in payloads]
-
-    def verify(self, path, code=0):
-        return self.report("mios-ledger-sync", "--json", "verify", "--dir", path, code=code, **self.env)
-
-    def sync(self):
-        return run_tool("mios-ledger-sync", "--json", "sync", "--src", self.src, "--dst", self.dst,
-                        "--reconciliation-log", self.log, **self.env)
-
-    def edit(self, index, change):
-        path = os.path.join(self.src, "blocks", f"block_{index:08d}.json")
-        data = json.loads(read(path))
-        change(data)
-        write(path, json.dumps(data).encode())
-
-    def test_sequential_chain_linking(self):
-        payloads = [{"uid": 1000, "action": "create"}, {"nested": {"z": 10, "y": 20}}, {"status": "approved"}]
-        blocks, parent = self.append(*payloads), "0" * 64
-        for index, (block, payload) in enumerate(zip(blocks, payloads)):
-            self.assertEqual((block["index"], block["prev_hash"], block["payload"]), (index, parent, payload))
-            canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-            self.assertEqual(block["payload_hash"], hashlib.sha256(canonical.encode()).hexdigest())
-            parent = block["block_hash"]
-        report = self.verify(self.src)
-        self.assertEqual((report["valid"], report["block_count"]), (True, 3), report["errors"])
-
-    def test_a_block_that_does_not_follow_its_parent_is_found(self):
-        self.append({"tx": 1}, {"tx": 2})
-
-        def relink(block):
-            block["prev_hash"] = "f" * 64
-            header = f"1:{block['timestamp']}:{block['prev_hash']}:{block['payload_hash']}"
-            block["block_hash"] = hashlib.sha256(header.encode()).hexdigest()
-
-        self.edit(1, relink)
-        report = self.verify(self.src, code=1)
-        self.assertFalse(report["valid"])
-        self.assertTrue(any("does not match parent" in e for e in report["errors"]))
-
-    def test_replication_is_incremental_and_logged(self):
-        for payloads, synced, total in (([{"entry": i} for i in range(3)], 3, 3), ([{"entry": 3}, {"entry": 4}], 2, 5)):
-            self.append(*payloads)
-            done = self.sync()
-            self.assertEqual(done.returncode, 0, done.stderr)
-            report = json.loads(done.stdout)
-            self.assertEqual((report["status"], report["synced_blocks"], report["total_blocks"]),
-                             ("synchronized", synced, total))
-            copy = self.verify(self.dst)
-            self.assertEqual((copy["valid"], copy["block_count"]), (True, total))
-        self.assertEqual([json.loads(line)["synced_blocks"] for line in read(self.log).splitlines()], [3, 2])
-
-    def test_replication_refuses_corrupted_source(self):
-        self.append({"clean": True})
-        self.edit(0, lambda block: block["payload"].update(clean=False))
-        done = self.sync()
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("Source ledger integrity failure", done.stderr)
-        self.assertEqual(self.verify(self.dst)["block_count"], 0)
-
-    def test_service_unit_file_exists(self):
-        content = read(os.path.join(_ROOT, "usr/lib/systemd/system/mios-ledger-sync.service"))
-        self.assertIn(b"mios-ledger-sync", content)
-        self.assertIn(b"Type=oneshot", content)
-
-
-# ======================================================================
-# from tests/test-storage.py
-# ======================================================================
-"""Automated tests for Cockpit CephFS & Storage Telemetry Backend."""
-
-
-import importlib.util
-import json
-import os
-import shutil
-import sys
-import tempfile
-import unittest
-from unittest.mock import MagicMock, patch
-
-_cc_HERE = os.path.dirname(os.path.abspath(__file__))
-_cc_ROOT = os.path.normpath(os.path.join(_cc_HERE, ".."))
-_cc_MODULE_PATH = os.path.join(_cc_ROOT, "usr", "libexec", "mios", "storage", "cockpit_ceph.py")
-
-cc_spec = importlib.util.spec_from_file_location("cockpit_ceph", _cc_MODULE_PATH)
-if cc_spec and cc_spec.loader:
-    cc_cockpit_ceph = importlib.util.module_from_spec(cc_spec)
-    sys.modules[cc_spec.name] = cc_cockpit_ceph
-    cc_spec.loader.exec_module(cc_cockpit_ceph)
-else:
-    raise ImportError(f"Could not load cockpit_ceph module from {_cc_MODULE_PATH}")
 
 class cc_TestCockpitCeph(unittest.TestCase):
     """Validates CephFS pool metrics, drive encryption telemetry, and Cockpit manifest generation."""
@@ -500,31 +204,6 @@ class cc_TestCockpitCeph(unittest.TestCase):
                 self.assertEqual(parsed["status"], "ok")
                 self.assertIn("drives", parsed)
 
-
-# ======================================================================
-# from tests/test-storage.py
-# ======================================================================
-"""Automated tests for Hardware OPAL 2.0 SED / LUKS2 Partitioning Engine."""
-
-
-import importlib.util
-import json
-import os
-import sys
-import unittest
-from unittest.mock import MagicMock, patch
-
-_olp_HERE = os.path.dirname(os.path.abspath(__file__))
-_olp_ROOT = os.path.normpath(os.path.join(_olp_HERE, ".."))
-_olp_MODULE_PATH = os.path.join(_olp_ROOT, "usr", "libexec", "mios", "storage", "opal_luks_partition.py")
-
-olp_spec = importlib.util.spec_from_file_location("opal_luks_partition", _olp_MODULE_PATH)
-if olp_spec and olp_spec.loader:
-    olp_opal_luks = importlib.util.module_from_spec(olp_spec)
-    sys.modules[olp_spec.name] = olp_opal_luks
-    olp_spec.loader.exec_module(olp_opal_luks)
-else:
-    raise ImportError(f"Could not load opal_luks_partition module from {_olp_MODULE_PATH}")
 
 class olp_TestOpalLuksPartition(unittest.TestCase):
     """Unit tests for OPAL 2.0 SED detection, LUKS2 TPM enrollment, and GPT partitioning."""
@@ -601,19 +280,6 @@ class olp_TestOpalLuksPartition(unittest.TestCase):
                 self.assertEqual(parsed["status"], "ok")
                 self.assertIn("drives", parsed)
 
-
-# ======================================================================
-# from tests/test-storage.py
-# ======================================================================
-"""Automated unit test suite for MiOS S.M.A.R.T. Drive Health and CephFS Evacuation."""
-
-import os
-import sys
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "storage"))
-
-from disk_health import SmartHealthMonitor, DriveHealth
 
 class sce_TestSmartCephfsEvacuation(unittest.TestCase):
     def setUp(self):
@@ -698,19 +364,6 @@ class sce_TestSmartCephfsEvacuation(unittest.TestCase):
         self.assertEqual(h.critical_warning, 0)
 
 
-# ======================================================================
-# from tests/test-storage.py
-# ======================================================================
-"""Automated unit test suite for MiOS Storage Scrubber Daemon."""
-
-import os
-import sys
-import unittest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "storage"))
-
-from scrubd import MAX_PSI_PRESSURE_THRESHOLD, StorageScrubManager
-
 class ss_TestStorageScrubd(unittest.TestCase):
     def setUp(self):
         self.mgr = StorageScrubManager(psi_threshold=20.0, dry_run=True)
@@ -723,10 +376,5 @@ class ss_TestStorageScrubd(unittest.TestCase):
         self.assertLess(rep.interactive_latency_degradation_pct, 5.0)
 
 
-def main() -> int:
-    rc = 0 if unittest.main(argv=[sys.argv[0]], exit=False).result.wasSuccessful() else 1
-    return rc
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()
