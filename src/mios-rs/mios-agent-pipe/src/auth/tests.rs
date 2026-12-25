@@ -696,6 +696,22 @@ async fn who_may_sign_in_and_how_often() {
         .await;
     assert!(status == 429 && body.contains("<p>Too many attempts. Try again in 15 minutes.</p>"));
     assert!(!too_many_attempts(&pipe.app, "100.64.0.2"), "others go on");
+    let old = Instant::now()
+        .checked_sub(Duration::from_secs(ATTEMPTS_S - 60))
+        .unwrap();
+    for (what, tried, want) in [
+        ("14 minutes", old, true),
+        ("15 minutes", old - Duration::from_secs(60), false),
+    ] {
+        let tries = vec![tried; MAX_ATTEMPTS];
+        let part = pipe.app.part::<SignIn>();
+        part.attempts
+            .lock()
+            .unwrap()
+            .insert("100.64.4.9".into(), tries);
+        let spent = too_many_attempts(&pipe.app, "100.64.4.9");
+        assert_eq!(spent, want, "attempts of {what} ago");
+    }
 
     assert_eq!(
         local_admin_login(&pipe.app, "owner", "own pässword")
@@ -1199,30 +1215,12 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         }),
     );
     let guarded = local_callers(inner);
-    // A request the tailnet gate let in is not asked again, but its limits hold: another MiOS machine sends them along.
-    for (limits, want) in [
-        (&[][..], "nothing"),
-        (&["desktop"], "desktop"),
-        (&["desktop", ""], "desktop,"),
-    ] {
-        let mut request = axum::http::Request::get("/mcp").extension(Scope {
-            tailnet: true,
-            ..scope.clone()
-        });
-        for limit in limits {
-            request = request.header("mios-without", *limit);
-        }
-        let request = request.body(Body::empty()).unwrap();
-        let (status, headers, body) = parts(guarded.clone().oneshot(request).await.unwrap()).await;
-        let got = (status, &*body, headers["seen-without"].to_str().unwrap());
-        assert_eq!(got, (200, "None", want), "{limits:?}");
-    }
     let ask = |session: Option<String>| {
         let mut request = axum::http::Request::get("/mcp").extension(scope.clone());
         if session.is_none() {
-            // Of two both count.
-            request = request.header("mios-without", "x");
+            // A second one takes nothing back.
             request = request.header("mios-without", "desktop");
+            request = request.header("mios-without", "");
         }
         if let Some(session) = session {
             request = request.header("mcp-session-id", session);
@@ -1251,7 +1249,7 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         return;
     }
     assert_eq!((status, body), (200, format!("Some({me})")));
-    assert_eq!(headers["seen-without"], "x,desktop");
+    assert_eq!(headers["seen-without"], "desktop,");
     let sealed = latin1(&headers["mcp-session-id"]);
     assert!(sealed.starts_with("s1.") && sealed.len() == 3 + 64);
     let again = ask(Some(sealed.clone())).await;
@@ -1265,6 +1263,7 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
         let request = axum::http::Request::get("/mcp")
             .header("connection", "Upgrade")
             .header("upgrade", "websocket")
+            .header("mios-without", "desktop")
             .extension(Scope {
                 is_unix_socket,
                 tailnet,
@@ -1274,6 +1273,14 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
             .unwrap();
         let answer = guarded.clone().oneshot(request).await.unwrap();
         assert_eq!(answer.status(), status, "{is_unix_socket} {tailnet}");
+        // Those signed in from another machine are held to it too.
+        let seen = answer.headers().get("seen-without");
+        let want = (status == 200).then_some("desktop");
+        assert_eq!(
+            seen.map(latin1).as_deref(),
+            want,
+            "{is_unix_socket} {tailnet}"
+        );
     }
 }
 

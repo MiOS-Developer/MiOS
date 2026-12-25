@@ -1442,8 +1442,7 @@ mod tests {
         })
         .await;
         assert!(answer.contains("but not operate the desktop"), "{answer}");
-        // Only the gate reads the header.
-        let headers = [person[0], headers[1], ("mios-without", "")];
+        // Only the gate reads the header, so this route alone holds nothing back.
         let (_, answer) = send(&host.app, desktop, &headers, Some(Scope::default())).await;
         assert!(!answer.contains("but not operate the desktop"), "{answer}");
     }

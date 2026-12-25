@@ -572,32 +572,29 @@ pub fn local_callers(inner: Router) -> Router {
     let seal = seal.ok();
     inner.layer(from_fn(move |request: Request, next: Next| {
         let seal = seal.clone();
-        async move {
+        ctx::scope(async move {
+            // A caller from another machine is held to it too, and no further header takes anything back.
+            let held = request.headers().get_all(mios_callers::WITHOUT);
+            let held: Vec<_> = held.iter().map(latin1).collect();
+            if !held.is_empty() {
+                ctx::set(Without(held.join(",")));
+            }
             match seal {
                 Some(seal) => local_only(seal, request, next).await,
                 None => refuse("temporarily_unavailable", 503),
             }
-        }
+        })
     }))
 }
 
 async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let (mut conn, body) = request.into_parts();
     let scope = conn.extensions.get::<Scope>().cloned();
-    // Of several headers each holds.
-    let held = conn.headers.get_all(mios_callers::WITHOUT);
-    let held: Vec<_> = held.iter().map(latin1).collect();
-    let without = (!held.is_empty()).then(|| held.join(","));
     if scope.as_ref().is_some_and(|scope| scope.tailnet)
         || conn.uri.path() == "/portal/session"
         || dock_pins::DESKTOP_PATHS.contains(&conn.uri.path())
     {
-        // Another MiOS machine says what its caller may not do. It only takes away, so anyone may say it.
-        let work = async move {
-            without.map(|without| ctx::set(Without(without)));
-            next.run(Request::from_parts(conn, body)).await
-        };
-        return ctx::scope(work).await;
+        return next.run(Request::from_parts(conn, body)).await;
     }
     let websocket = is_websocket(&conn.headers);
     let refused = move |why: Refusal| {
@@ -645,13 +642,7 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
         answer: mios_callers::ANSWER,
         grace: Duration::ZERO,
     };
-    // `while_held` gives it a context of its own.
-    let work = async move {
-        if let Some(without) = without {
-            ctx::set(Without(without));
-        }
-        next.run(Request::from_parts(conn, body)).await
-    };
+    let work = next.run(Request::from_parts(conn, body));
     let mut response =
         while_held(work, (still, hold), cut, || refused(Refusal::Account), true).await;
     let whose = caller.0.to_string();
