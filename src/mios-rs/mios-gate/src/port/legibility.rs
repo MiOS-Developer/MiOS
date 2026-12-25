@@ -660,6 +660,8 @@ globs = ["*"]
             (("", ""), 102, "shell_lines = 102, over the floor of 100 (+1 headroom). This ratchet only comes DOWN: fold or delete, do not raise it."),
             (("max_files = 4", "max_files = 2"), 1, "files.misc = 4, over the floor of 2 (+1 headroom). This ratchet only comes DOWN: fold or delete, do not raise it."),
             (("entries = 3", "entries = 2"), 1, "top-level entries = 3, over the floor of 2. This ratchet only comes DOWN: fold or delete, do not raise it."),
+            (("max_tracked_files = 5", "max_tracked_files = 4"), 1, "tracked_files = 5, over the floor of 4. This ratchet only comes DOWN: fold or delete, do not raise it."),
+            (("max_bootstrap_files = 1", "max_bootstrap_files = 0"), 1, "bootstrap_files = 1, over the floor of 0. This ratchet only comes DOWN: fold or delete, do not raise it."),
             (("max_ps_lines = 0\n", ""), 1, "[legibility].max_ps_lines is absent -- no ceiling is configured"),
             (("lines_pct = 1", "lines_pct = \"1\""), 1, "[legibility].ratchet_headroom_lines_pct must be a non-negative integer (got '1')"),
             (("target_bootstrap_files = 5\n", ""), 1, "[legibility.file_budget].target_bootstrap_files must be a positive integer (got None)"),
