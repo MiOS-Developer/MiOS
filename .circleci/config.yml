@@ -9,6 +9,10 @@ parameters:
     type: boolean
     default: false
 
+  run_component:
+    type: boolean
+    default: false
+
 jobs:
   source-preflight:
     docker:
@@ -68,6 +72,35 @@ jobs:
             git diff --exit-code
             test -z "$(git status --porcelain)"
 
+  native-toml-get:
+    docker:
+      # Official Fedora fallback; NOT the canonical machine-os image.
+      - image: registry.fedoraproject.org/fedora@sha256:4de6843a213aa8533d273f1de00ab7e71bec7d33c6481b810d63fc07efd3ca83
+        user: root
+    resource_class: large
+    working_directory: /root/mios-circleci-component
+    steps:
+      - run:
+          name: Bootstrap signed Fedora component compiler prerequisites
+          command: |
+            set -euo pipefail
+            timeout --kill-after=15s 600s dnf install -y --setopt=install_weak_deps=False git-core python3 rustup gcc glibc-devel binutils
+      - run:
+          name: Fetch exact public commit without credentials
+          command: |
+            set -euo pipefail
+            [[ "$CIRCLE_SHA1" =~ ^[0-9a-f]{40}$ ]]
+            git init -q .
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=15s 600s git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
+      - run:
+          name: Compile and test canonical native component only
+          command: |
+            set -euo pipefail
+            timeout --kill-after=30s 1800s bash .circleci/native-component.sh
+          no_output_timeout: 5m
+
 workflows:
   manual-source-preflight:
     when: << pipeline.parameters.run_preflight >>
@@ -77,3 +110,16 @@ workflows:
       - source-preflight:
           requires:
             - approve-preflight
+
+  manual-native-component:
+    when: << pipeline.parameters.run_component >>
+    jobs:
+      - approve-component:
+          type: approval
+      - source-preflight:
+          name: component-source-gates
+          requires:
+            - approve-component
+      - native-toml-get:
+          requires:
+            - component-source-gates
