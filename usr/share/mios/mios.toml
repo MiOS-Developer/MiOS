@@ -29476,7 +29476,7 @@ tolerance = 0.0
 [ci]
 # Shrink-only. An exemption is a suite that cannot currently run, not a suite
 # that need not: each carries the reason it was measured to fail.
-max_exempt_suites = 6
+max_exempt_suites = 4
 # Shrink-only. Test-named files outside the scanned patterns that no tier runs ([ci.unclaimed]).
 max_unclaimed_suites = 48
 # Harnesses, not suites. They execute the tiers rather than asserting anything
