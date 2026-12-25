@@ -466,8 +466,116 @@ pub(crate) mod tests {
 
     const BYPASS_OFF: &str = "[routing]\nprefilter_conversational_bypass_mode = 'off'";
 
+    /// An unusable `[routing]` value is logged with its origin, and a usable one is not. The log is the process's own
+    /// output, so the test that `name` is runs once more, by itself, to build the settings.
+    fn unusable_settings_are_logged(name: &str) {
+        const TIMEOUT: &str = "prefilter_classify_timeout_s";
+        const CTX: &str = "router_ctx";
+        const BYPASS: &str = "prefilter_conversational_bypass_mode";
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let shipped = std::fs::read_to_string(tree.join("usr/share/mios/mios.toml")).unwrap();
+        let mut rows = vec![
+            (shipped, vec![], vec![]),
+            (String::new(), vec![], vec![]),
+            (
+                format!("[routing]\n{TIMEOUT} = 2.5\n{CTX} = 1024\n{BYPASS} = '  OFF '"),
+                vec![
+                    (
+                        "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S".to_owned(),
+                        " 0.5 ",
+                    ),
+                    ("MIOS_ROUTING_ROUTER_CTX".to_owned(), ""),
+                ],
+                vec![],
+            ),
+            (
+                format!("[routing]\n{TIMEOUT} = 'x'"),
+                vec![
+                    ("MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S".to_owned(), "y"),
+                    ("MIOS_PREFILTER_CLASSIFY_TIMEOUT_S".to_owned(), "z"),
+                ],
+                vec![
+                    "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S='y'".to_owned(),
+                    "MIOS_PREFILTER_CLASSIFY_TIMEOUT_S='z'".to_owned(),
+                    "[routing].prefilter_classify_timeout_s='x'".to_owned(),
+                ],
+            ),
+        ];
+        for (key, tables, variables) in [
+            (
+                TIMEOUT,
+                &["'banana'", "0", "-3", "True", "'1e400'", "[6]"][..],
+                &["banana", "inf", "nan", "-inf", "1e400"][..],
+            ),
+            (
+                CTX,
+                &["'banana'", "0", "-100", "1.5", "16384.0", "True"],
+                &["banana", "inf", "nan", "-inf", "1e400", "²"],
+            ),
+            (
+                BYPASS,
+                &["'banana'", "'yolo'", "'  '", "'on'", "1", "True"],
+                &["on"],
+            ),
+        ] {
+            for shown in tables {
+                let toml = shown.replace("True", "true");
+                rows.push((
+                    format!("[routing]\n{key} = {toml}"),
+                    vec![],
+                    vec![format!("[routing].{key}={shown}")],
+                ));
+            }
+            for value in variables {
+                let name = format!("MIOS_ROUTING_{}", key.to_uppercase());
+                let want = vec![format!("{name}='{value}'")];
+                rows.push((String::new(), vec![(name, *value)], want));
+            }
+        }
+        if std::env::var_os("MIOS_TEST_LOGGED").is_some() {
+            for (toml, env, _) in &rows {
+                crate::info!("next row");
+                let env: Vec<_> = env.iter().map(|(name, value)| (&**name, *value)).collect();
+                App::for_test(toml, &env).part::<Config>();
+            }
+            return;
+        }
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("MIOS_TEST_LOGGED", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        let logged: Vec<Vec<_>> = said
+            .split("INFO next row")
+            .skip(1)
+            .map(|part| {
+                let lines = part.lines();
+                lines
+                    .filter_map(|line| line.split_once(" WARNING routing: rejected "))
+                    .map(|(_, what)| {
+                        what.strip_suffix("; falling back to the next layer or the legacy default")
+                            .unwrap()
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(logged.len(), rows.len());
+        for (at, ((_, env, want), got)) in rows.iter().zip(logged).enumerate() {
+            assert_eq!(got, *want, "row {at}, {env:?}");
+        }
+    }
+
     #[tokio::test]
     async fn what_goes_upstream_and_what_comes_back_from_a_failure() {
+        unusable_settings_are_logged(
+            "access::authn::tests::what_goes_upstream_and_what_comes_back_from_a_failure",
+        );
+        if std::env::var_os("MIOS_TEST_LOGGED").is_some() {
+            return;
+        }
+
         // A backend gets its own credential only.
         let app = App::for_test(
             "",

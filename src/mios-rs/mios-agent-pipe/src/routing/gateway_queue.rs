@@ -138,10 +138,8 @@ fn collect_tools(sid: &str, reply: &Value, tools: &mut Vec<Value>) -> Result<(),
 mod tests {
     use super::*;
 
-    const ON: (&str, &str) = ("MIOS_CONVERGE_IMAGE_MCP_POOL_ENABLE", "Yes");
-
     #[test]
-    fn a_connection_for_each_enabled_server() {
+    fn enabled_servers_connect_and_name_their_tools() {
         let clients = connections(&json!({
             "playwright": {"enabled": true, "command": "npx", "args": ["-y"], "env": {"A": "b"}},
             "disabled_srv": {"enabled": false, "transport": "stdio"},
@@ -153,80 +151,75 @@ mod tests {
         let ids: Vec<_> = clients.iter().map(|(sid, _)| sid.as_str()).collect();
         assert_eq!(ids, ["playwright", "web", "bare"]);
         assert!(connections(&Value::Null).is_empty());
-    }
 
-    #[test]
-    fn tools_are_named_after_their_server() {
-        let schema = json!({"type": "object", "properties": {"url": {"type": "string"}}});
-        let mut tools = Vec::new();
-        let reply = json!({"result": {"tools": [
+        let schema = json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]});
+        let listed = json!({"result": {"tools": [
             {"name": "navigate", "description": "Navigate to URL", "inputSchema": schema},
             {"name": "bare"},
             {"description": "nameless"},
             {"name": "after"},
         ]}});
-        assert!(collect_tools("playwright", &reply, &mut tools).is_err());
         let expected = json!([
             {"name": "mcp.playwright.navigate", "description": "Navigate to URL", "inputSchema": schema},
             {"name": "mcp.playwright.bare", "description": null, "inputSchema": {}},
         ]);
-        assert_eq!(json!(tools), expected);
-
-        for (reply, why) in [
+        let mut tools = Vec::new();
+        for (reply, outcome) in [
+            (listed, Err("a tool has no name")),
             (
                 json!({"error": {"code": -32000, "message": "refused"}}),
-                "refused",
+                Err("refused"),
             ),
-            (json!({"error": {"code": -32000}}), "MCP discovery failed"),
+            (
+                json!({"error": {"code": -32000}}),
+                Err("MCP discovery failed"),
+            ),
+            (json!({"result": {}}), Ok(())),
         ] {
-            assert_eq!(collect_tools("x", &reply, &mut tools), Err(why.into()));
+            let got = collect_tools("playwright", &reply, &mut tools);
+            assert_eq!(got, outcome.map_err(String::from), "{reply}");
+            assert_eq!(json!(tools), expected, "{reply}");
         }
-        assert_eq!(
-            collect_tools("x", &json!({"result": {}}), &mut tools),
-            Ok(())
-        );
-        assert_eq!(json!(tools), expected);
-    }
-
-    #[tokio::test]
-    async fn nothing_connects_unless_switched_on() {
-        let servers = "[tools.mcp_servers.x]\ncommand = \"/nonexistent\"";
-        for env in [&[][..], &[(ON.0, "")], &[(ON.0, "off")]] {
-            let app = App::for_test(servers, env);
-            let pool = app.part::<McpClientPool>();
-            pool.startup(&app).await;
-            assert!(pool.clients.lock().unwrap().is_empty());
-            assert!(pool.get_tools().is_empty());
-        }
-        let app = App::for_test("", &[ON]);
-        let pool = app.part::<McpClientPool>();
-        pool.startup(&app).await;
-        pool.shutdown().await;
-        assert!(pool.get_tools().is_empty());
     }
 
     /// The Python pool gives the same tool for this server and configuration.
     #[tokio::test]
-    async fn a_failing_server_does_not_hide_a_working_one() {
+    async fn the_pool_opens_when_switched_on_and_survives_a_failing_server() {
+        const SWITCH: &str = "MIOS_CONVERGE_IMAGE_MCP_POOL_ENABLE";
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("server.sh");
         std::fs::write(&script, SERVER).unwrap();
-        let app = App::for_test(
-            &format!(
-                "[tools.mcp_servers.gone]\ncommand = \"/nonexistent/server\"\n\
-                 [tools.mcp_servers.here]\ncommand = \"sh\"\nargs = [{:?}]\n",
-                script.to_str().unwrap()
-            ),
-            &[ON, ("PATH", "/usr/bin:/bin")],
+        let servers = format!(
+            "[tools.mcp_servers.gone]\ncommand = \"/nonexistent/server\"\n\
+             [tools.mcp_servers.here]\ncommand = \"sh\"\nargs = [{:?}]\n",
+            script.to_str().unwrap()
         );
-        let pool = app.part::<McpClientPool>();
-        pool.startup(&app).await;
-        assert_eq!(
-            json!(pool.get_tools()),
-            json!([{"name": "mcp.here.echo", "description": "Say it back", "inputSchema": {"type": "object"}}])
-        );
-        pool.shutdown().await;
-        assert!(pool.get_tools().is_empty() && pool.clients.lock().unwrap().is_empty());
+        let echo = json!([{"name": "mcp.here.echo", "description": "Say it back", "inputSchema": {"type": "object"}}]);
+        for (switch, toml, connected, tools) in [
+            (None, servers.as_str(), 0, json!([])),
+            (Some(""), &servers, 0, json!([])),
+            (Some("off"), &servers, 0, json!([])),
+            (Some("Yes"), "", 0, json!([])),
+            (Some("Yes"), &servers, 2, echo),
+        ] {
+            let mut env = vec![("PATH", "/usr/bin:/bin")];
+            env.extend(switch.map(|value| (SWITCH, value)));
+            let app = App::for_test(toml, &env);
+            let pool = app.part::<McpClientPool>();
+            let open = || pool.clients.lock().unwrap().len();
+            pool.startup(&app).await;
+            assert_eq!(
+                (open(), json!(pool.get_tools())),
+                (connected, tools),
+                "{switch:?}"
+            );
+            pool.shutdown().await;
+            assert_eq!(
+                (open(), pool.get_tools().len()),
+                (0, 0),
+                "{switch:?} after shutdown"
+            );
+        }
     }
 
     const SERVER: &str = r#"

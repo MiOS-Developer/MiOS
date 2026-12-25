@@ -176,7 +176,7 @@ pub fn validate_for_store<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::policy::stub;
+    use crate::{access::policy::stub, redact::redact};
 
     #[test]
     fn the_scan_reads_shapes_and_not_words() {
@@ -212,6 +212,30 @@ mod tests {
                 (found, severity),
                 "{text}"
             );
+        }
+
+        // What is stored passes the redaction too; a plain key goes like one with a vendor's prefix.
+        let key = "sk-mios-sentinel-private-token-778899aabbcc";
+        let digits = "12345678901234567890123456789012";
+        for (text, clean) in [
+            (
+                format!("My key is sk-{digits} and another is sk-ant-{digits}"),
+                "My key is [REDACTED_API_KEY] and another is [REDACTED_API_KEY]",
+            ),
+            (
+                format!("User authenticated with token {key} successfully."),
+                "User authenticated with token [REDACTED_API_KEY] successfully.",
+            ),
+            (
+                format!("Failed to connect to postgresql://mios:PW1@h:1/d with bearer {key}"),
+                "Failed to connect to postgresql://mios:[REDACTED_SECRET]@h:1/d with bearer [REDACTED_API_KEY]",
+            ),
+            (
+                format!("Secret leakage attempt: token={key} pass=PW1"),
+                "Secret leakage attempt: token=[REDACTED_API_KEY] pass=[REDACTED_SECRET]",
+            ),
+        ] {
+            assert_eq!(redact(&text), (clean.to_owned(), true));
         }
     }
 

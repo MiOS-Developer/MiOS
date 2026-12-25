@@ -572,12 +572,18 @@ pub fn local_callers(inner: Router) -> Router {
     let seal = seal.ok();
     inner.layer(from_fn(move |request: Request, next: Next| {
         let seal = seal.clone();
-        async move {
+        ctx::scope(async move {
+            // It only takes away, so anyone may say it, another machine too; of several headers each holds.
+            let held = request.headers().get_all(mios_callers::WITHOUT);
+            let held: Vec<_> = held.iter().map(latin1).collect();
+            if !held.is_empty() {
+                ctx::set(Without(held.join(",")));
+            }
             match seal {
                 Some(seal) => local_only(seal, request, next).await,
                 None => refuse("temporarily_unavailable", 503),
             }
-        }
+        })
     }))
 }
 
@@ -636,15 +642,7 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
         answer: mios_callers::ANSWER,
         grace: Duration::ZERO,
     };
-    let without = conn.headers.get_all(mios_callers::WITHOUT);
-    let without = without.iter().next_back().map(latin1);
-    // `while_held` gives it a context of its own.
-    let work = async move {
-        if let Some(without) = without {
-            ctx::set(Without(without));
-        }
-        next.run(Request::from_parts(conn, body)).await
-    };
+    let work = next.run(Request::from_parts(conn, body));
     let mut response =
         while_held(work, (still, hold), cut, || refused(Refusal::Account), true).await;
     let whose = caller.0.to_string();

@@ -104,25 +104,37 @@ mod tests {
         (url, log)
     }
 
-    /// Research, then local work. The store answers with bare rows, as the callers read them; `db::read` really wraps
-    /// them in `{"result": rows}`.
+    const COUNT: &str = r#"SELECT count(*) AS c FROM progress_ledger WHERE session_id = "session-1" AND state = 'stalled'"#;
+
+    /// Research, then local work. The Python takes the store's list of answers for the rows, so it puts "Claim: None"
+    /// after each task and never counts a stall. Read rightly, it would count
+    /// those of earlier turns too and run a plan that succeeded again.
     #[tokio::test]
     async fn a_task_graph_writes_and_reads_its_sessions_ledgers_and_runs_again_after_three_stalls()
     {
-        // The stalls counted, the local agent's answer, and how often the graph then runs.
-        for (stalls, done, runs) in [
-            (3, "changes complete", 2),
-            (2, "changes complete", 1),
-            (2, "", 1),
+        // The session's stalls before this run and those it adds, the local agent's answer, and how often the graph runs.
+        for (old, stalls, done, runs, known) in [
+            (Some(0), 3, "changes complete", 2, true),
+            (Some(4), 3, "changes complete", 2, true),
+            (Some(4), 0, "changes complete", 1, true),
+            (None, 3, "changes complete", 1, true),
+            (Some(4), 2, "changes complete", 1, true),
+            (Some(0), 2, "", 1, true),
+            (Some(0), 0, "changes complete", 1, false),
         ] {
-            let case = format!("{stalls} stalls, {done:?}");
+            let case = format!("{old:?} + {stalls} stalls, {done:?}, facts {known}");
+            let counted = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (db, sql) = server("/sql", move |sql| {
                 if sql.contains("SELECT count(*) AS c FROM progress_ledger") {
-                    json!([{"c": stalls}])
-                } else if sql.contains("SELECT claim, source FROM fact_ledger") {
-                    json!([{"claim": "GPU temperature is 72C", "source": "nvidia-smi"}])
+                    match (counted.swap(true, std::sync::atomic::Ordering::SeqCst), old) {
+                        (false, None) => json!([{"result": []}]),
+                        (false, old) => json!([{"result": [{"c": old}]}]),
+                        (true, old) => json!([{"result": [{"c": old.unwrap_or(0) + stalls}]}]),
+                    }
+                } else if known && sql.contains("SELECT claim, source FROM fact_ledger") {
+                    json!([{"result": [{"claim": "GPU temperature is 72C", "source": "nvidia-smi"}]}])
                 } else {
-                    json!([])
+                    json!([{"result": []}])
                 }
             })
             .await;
@@ -190,10 +202,12 @@ mod tests {
             assert!(answer.is_ok(), "{case}");
 
             let facts = "\n\n[Grounded Facts from Research]:\n- Claim: GPU temperature is 72C (Source: nvidia-smi)\n";
+            let facts = if known { facts } else { "" };
             let mut prompts = Vec::new();
             let mut statements = vec![
                 r#"SELECT claim, source FROM fact_ledger WHERE session_id = "session-1""#
                     .to_owned(),
+                COUNT.to_owned(),
             ];
             for run in 0..runs {
                 // Every run puts the facts after the local task; the row shows it as it was before.
@@ -218,8 +232,11 @@ mod tests {
                 statements.extend([
                     r#"CREATE fact_ledger SET ts = time::now(), session_id = "session-1", claim = "The bridge is 40 m long", source = "survey";"#,
                     "SELECT claim, source FROM fact_ledger WHERE session_id = 'session-1'",
-                    r#"SELECT count(*) AS c FROM progress_ledger WHERE session_id = "session-1" AND state = 'stalled'"#,
+                    COUNT,
                 ].map(str::to_owned));
+            }
+            if old.is_none() {
+                statements.pop(); // An unreadable count is not asked for again.
             }
             if runs == 2 {
                 statements.push(r#"CREATE event SET ts = time::now(), source = "mios-agent-pipe", kind = "replan", severity = "warning", summary = "Progress Ledger stall count is 3 > 2 -> triggering re-plan event", session_id = "session-1";"#.to_owned());
@@ -264,7 +281,10 @@ mod tests {
             } else {
                 "\n\n[agent:local]:\nVerb-Output Schema: changes complete"
             };
-            let facts = "Claims & Sources:\n  * Claim: GPU temperature is 72C [Source: nvidia-smi]";
+            let facts = match known {
+                true => "Claims & Sources:\n  * Claim: GPU temperature is 72C [Source: nvidia-smi]",
+                false => r#"[{"claim": "The bridge is 40 m long", "source": "survey"}]"#,
+            };
             assert_eq!(findings, format!("{facts}{changes}"), "{case}");
         }
     }

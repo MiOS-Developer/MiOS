@@ -242,67 +242,28 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn this_machine_is_named_by_the_environment_then_the_configuration_then_the_system() {
-        let toml = "[identity]\nhostname = ' from-toml '";
-        let env = [("MIOS_IDENTITY_HOSTNAME", "'from-env'")];
-        assert_eq!(local_blade_name(&App::for_test(toml, &env)), "from-env");
-        assert_eq!(local_blade_name(&App::for_test(toml, &[])), "from-toml");
-        assert_eq!(local_blade_name(&App::for_test("", &[])), system_hostname());
-    }
-
-    #[test]
-    fn each_table_of_blades_lies_over_the_local_limits() {
-        let app = App::for_test(
-            "[blades]\nmax_nodes = 6\nws = {load_ceil = 'x'}\nr = {vram_budget_mb = ' '}\n\
-             p = {vram_budget_mb = '8000.9', load_ceil = '12'}\nq = {vram_budget_mb = 'lots'}",
-            &[],
-        );
-        let capacity = |vram_budget_mb, load_ceil| Capacity {
-            vram_budget_mb,
-            load_ceil,
-        };
-        let pool = load_blade_pool(&app, "ws", 23000, Some(16.0));
-        let expected = [
-            ("ws", capacity(23000, Some(16.0))),
-            ("p", capacity(8000, Some(12.0))),
-            ("q", capacity(23000, None)),
-            ("r", capacity(23000, None)),
-        ];
-        assert_eq!(pool, expected.map(|(k, v)| (k.to_owned(), v)).into());
-        let zero = HashMap::from([("z".to_owned(), capacity(0, None))]);
-        for (pool, name, mb) in [
-            (&pool, "p", 8000),
-            (&pool, "ghost", 23000),
-            (&zero, "z", 23000),
+    fn a_machine_is_named_and_its_kind_is_told_from_the_shipped_roles() {
+        let identity = "[identity]\nhostname = ' from-toml '";
+        let system = system_hostname();
+        assert!(!system.is_empty());
+        for (toml, env, name) in [
+            (
+                identity,
+                &[("MIOS_IDENTITY_HOSTNAME", "'from-env'")][..],
+                "from-env",
+            ),
+            (identity, &[], "from-toml"),
+            ("", &[], &system),
         ] {
-            assert_eq!(blade_vram_budget(pool, name, 23000), mb);
+            assert_eq!(
+                local_blade_name(&App::for_test(toml, env)),
+                name,
+                "{env:?} {toml}"
+            );
         }
-    }
 
-    #[test]
-    fn endpoints_are_mapped_by_host_and_port() {
-        let registry = json!({
-            "node:a": {"endpoint": "http://10.0.0.9:11434/v1", "blade": "far"},
-            "node:here": {"endpoint": "http://localhost:11441/v1"},
-            "inert": {"endpoint": ""},
-            "bad": "text",
-        });
-        let map = endpoint_blade_map(&registry, "ws");
-        assert_eq!(map.len(), 2);
-        for (ep, blade) in [
-            ("http://10.0.0.9:11434/other", "far"),
-            ("http://localhost:11441/v1", "ws"),
-            ("http://1.2.3.4:9/v1", "ws"),
-        ] {
-            assert_eq!(blade_for_endpoint(&map, ep, "ws"), blade);
-        }
-    }
-
-    #[test]
-    fn the_shipped_roles_tell_the_kinds_of_machine_apart() {
         let shipped = include_str!("../../../../../usr/share/mios/mios.toml");
-        let app = App::for_test(shipped, &[]);
-        let remote = toml_section(&app, "remote");
+        let remote = toml_section(&App::for_test(shipped, &[]), "remote");
         let roles = remote["sessions"]["roles"].as_array().unwrap();
         let blades = json!({"max_nodes": 6, "far": {"arch": "ARM", "role": "device"}, "unknown": {"vram_budget_mb": 1}});
         for (virtualization, marked, arch, role, label, shown) in [
@@ -312,34 +273,108 @@ mod tests {
             ("kvm", false, "x86_64", "node", "Hosted node", "x86_64"),
         ] {
             let found = describe(roles, &blades, virtualization, marked, arch, "ws");
-            assert_eq!(found.role, role);
-            assert_eq!(
-                found.this,
-                json!({"arch": shown, "type": label, "machine": "ws"})
-            );
-            assert_eq!(
-                found.others,
-                json!({
+            let expected = Machines {
+                this: json!({"arch": shown, "type": label, "machine": "ws"}),
+                others: json!({
                     "far": {"arch": "ARM", "type": "MiOS Node", "machine": "far"},
                     "unknown": {"arch": null, "type": null, "machine": "unknown"},
-                })
-            );
+                }),
+                role: role.into(),
+            };
+            assert_eq!(found, expected, "{virtualization}, marked: {marked}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let command = dir.path().join("systemd-detect-virt");
+        for (script, path, said) in [
+            ("echo none; exit 1", path.as_str(), "none"),
+            ("echo none; exec sleep 20", &path, ""),
+            ("echo none", "/nonexistent", ""),
+        ] {
+            std::fs::write(&command, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&command, PermissionsExt::from_mode(0o755)).unwrap();
+            let app = App::for_test("", &[("PATH", path)]);
+            let found = detect_virtualization(&app, Duration::from_millis(500));
+            assert_eq!(found, said, "{script} in {path}");
         }
     }
 
     #[test]
-    fn the_virtualization_command_may_fail_or_hang() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = format!("{}:/usr/bin:/bin", dir.path().display());
-        let app = App::for_test("", &[("PATH", &path)]);
-        let command = dir.path().join("systemd-detect-virt");
-        let limit = Duration::from_millis(500);
-        for (script, said) in [("echo none; exit 1", "none"), ("exec sleep 20", "")] {
-            std::fs::write(&command, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&command, PermissionsExt::from_mode(0o755)).unwrap();
-            assert_eq!(detect_virtualization(&app, limit), said);
+    fn an_endpoint_has_the_limits_of_its_machine() {
+        let capacity = |vram_budget_mb, load_ceil| Capacity {
+            vram_budget_mb,
+            load_ceil,
+        };
+        let pool = |toml: &str, load_ceil| {
+            load_blade_pool(&App::for_test(toml, &[]), "ws", 23000, load_ceil)
+        };
+        let far =
+            "[blades]\nmax_nodes = 6\nbad = 'text'\nvague = {}\nbig = {vram_budget_mb = 80000}\n\
+                   far = {vram_budget_mb = 8000, load_ceil = 12}\n";
+        let odd = "[blades]\nws = {load_ceil = 'x'}\nr = {vram_budget_mb = ' '}\n\
+                   p = {vram_budget_mb = '8000.9', load_ceil = '12'}\nq = {vram_budget_mb = 'lots'}";
+        let far_rows = [
+            ("ws", capacity(24000, None)),
+            ("far", capacity(8000, Some(12.0))),
+            ("big", capacity(80000, None)),
+            ("vague", capacity(23000, None)),
+        ];
+        for (label, toml, load_ceil, expected) in [
+            (
+                "nothing declared",
+                "",
+                Some(16.0),
+                &[("ws", capacity(23000, Some(16.0)))][..],
+            ),
+            (
+                "each table lies over the local limits",
+                &format!("{far}ws = {{vram_budget_mb = 24000}}"),
+                None,
+                &far_rows,
+            ),
+            (
+                "text and unreadable numbers",
+                odd,
+                Some(16.0),
+                &[
+                    ("ws", capacity(23000, Some(16.0))),
+                    ("p", capacity(8000, Some(12.0))),
+                    ("q", capacity(23000, None)),
+                    ("r", capacity(23000, None)),
+                ],
+            ),
+        ] {
+            let expected = expected.iter().cloned();
+            let expected: HashMap<_, _> = expected.map(|(k, v)| (k.to_owned(), v)).collect();
+            assert_eq!(pool(toml, load_ceil), expected, "{label}");
         }
-        let without = App::for_test("", &[("PATH", "/nonexistent")]);
-        assert_eq!(detect_virtualization(&without, limit), "");
+
+        let registry = json!({
+            "node:a": {"endpoint": "http://10.0.0.9:11434/v1", "blade": "far"},
+            "node:b": {"endpoint": "http://10.0.0.9:11435/v1", "blade": "far"},
+            "node:zero": {"endpoint": "http://10.0.0.8:1/v1", "blade": "zero"},
+            "node:ghost": {"endpoint": "http://10.0.0.7:1/v1", "blade": "ghost"},
+            "node:here": {"endpoint": "http://localhost:11441/v1"},
+            "inert": {"endpoint": ""},
+            "bad": "text",
+        });
+        let map = endpoint_blade_map(&registry, "ws");
+        assert_eq!(map.len(), 5, "{map:?}");
+        let pool = pool(&format!("{far}zero = {{vram_budget_mb = 0}}"), None);
+        // Whether 9000 MB and 7000 MB fit.
+        for (ep, blade, budget, fits) in [
+            ("http://10.0.0.9:11434/other", "far", 8000, [false, true]),
+            ("http://10.0.0.9:11435/v1", "far", 8000, [false, true]),
+            ("http://localhost:11441/v1", "ws", 23000, [true, true]),
+            ("http://1.2.3.4:9/v1", "ws", 23000, [true, true]),
+            ("http://10.0.0.8:1/v1", "zero", 23000, [true, true]),
+            ("http://10.0.0.7:1/v1", "ghost", 23000, [true, true]),
+        ] {
+            let on = blade_for_endpoint(&map, ep, "ws");
+            let mb = blade_vram_budget(&pool, &on, 23000);
+            let found = (on.as_str(), mb, [9000, 7000].map(|need| need <= mb));
+            assert_eq!(found, (blade, budget, fits), "{ep}");
+        }
     }
 }

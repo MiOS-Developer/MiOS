@@ -411,8 +411,9 @@ impl TwoPeerReviewGate {
 mod tests {
     use super::*;
 
-    /// (before, after, language, [semantic, cosmetic], [mutations, nodes before, nodes after], risks)
+    /// (label, before, after, language, [semantic, cosmetic], [mutations, nodes before, nodes after], risks)
     type Case<'a> = (
+        &'a str,
         &'a str,
         &'a str,
         &'a str,
@@ -422,95 +423,36 @@ mod tests {
     );
 
     #[test]
-    fn differences_are_those_the_python_engine_reported() {
-        let cases: [Case; 11] = [
-            (
-                "def f(a, b):\n    # x\n    return a + b\n",
-                "\ndef f(a, b):\n\n    return (a + b)\n",
-                "python",
-                [false, true],
-                [0, 12, 12],
-                &[],
-            ),
-            (
-                "def f(a, b):\n    return a + b\n",
-                "def f(a, b):\n    return a * b\n",
-                "python",
-                [true, false],
-                [1, 12, 12],
-                &[],
-            ),
-            (
-                "import os\nx.a",
-                "import sys\nx.b",
-                "py",
-                [false, true],
-                [0, 8, 8],
-                &[],
-            ),
-            (
-                "x = 'a'",
-                "x = eval(",
-                "python",
-                [true, false],
-                [5, 5, 1],
-                &["Dynamic code execution via eval/exec"],
-            ),
-            (
-                "pub fn f<'a>(a: i32) -> i32 {\n    // Add\n    a + 1\n}",
-                "\npub fn f<'a>(a: i32) -> i32 {\n    /* Multi\n */\n    a + 1\n}\n",
-                "rust",
-                [false, true],
-                [0, 17, 17],
-                &[],
-            ),
-            (
-                "fn f(a: i32) { a + 0x1F }",
-                "fn g(a: i32) { unsafe { a - 1.5e3 } }",
-                "Rust",
-                [true, false],
-                [6, 10, 12],
-                &["Rust unsafe block introduced"],
-            ),
-            (
-                "func H(n string) string { return \"a // b\" + n }",
-                "func H(n string) string { return \"a\" + n } // c",
-                "go",
-                [true, false],
-                [1, 11, 11],
-                &[],
-            ),
-            (
-                "void f(char *s) {\n strncpy(d, s, 3);\n}",
-                "void f(char *s) {\n strcpy(d, s); // x\n}",
-                " C ",
-                [true, false],
-                [4, 16, 14],
-                &["Unsafe C string buffer manipulation (strcpy/strcat/sprintf/gets)"],
-            ),
-            (
-                "q = 1",
-                "password = 'hunter22'\nq = \"SELECT \" + x\nos.system('ls')",
-                "js",
-                [true, false],
-                [12, 4, 14],
-                &[
-                    "Direct shell command execution",
-                    "Potential plaintext secret/credential literal",
-                    "Potential SQL injection query concatenation",
-                ],
-            ),
-            ("a", "a", "go", [false, false], [0, 2, 2], &[]),
-            (
-                "a /* open",
-                "a /* open x",
-                "c",
-                [true, false],
-                [1, 5, 6],
-                &[],
-            ),
+    fn code_is_compared_as_the_python_engine_does() {
+        #[rustfmt::skip]
+        let cases: [Case; 23] = [
+            ("python spellings of one name", "\u{fb01} = 1", "fi = 1", "python", [false, true], [0, 5, 5], &[]),
+            ("python layout", "def f(a, b):\n    # x\n    return a + b\n", "\ndef f(a, b):\n\n    return (a + b)\n", "python", [false, true], [0, 12, 12], &[]),
+            ("python operator", "def f(a, b):\n    return a + b\n", "def f(a, b):\n    return a * b\n", "python", [true, false], [1, 12, 12], &[]),
+            ("python imports and attributes have no names", "import os\nx.a", "import sys\nx.b", "py", [false, true], [0, 8, 8], &[]),
+            ("broken python", "x = 'a'", "x = eval(", "python", [true, false], [5, 5, 1], &["Dynamic code execution via eval/exec"]),
+            ("rust comments", "pub fn f<'a>(a: i32) -> i32 {\n    // Add\n    a + 1\n}", "\npub fn f<'a>(a: i32) -> i32 {\n    /* Multi\n */\n    a + 1\n}\n", "rust", [false, true], [0, 17, 17], &[]),
+            ("rust unsafe", "fn f(a: i32) { a + 0x1F }", "fn g(a: i32) { unsafe { a - 1.5e3 } }", "Rust", [true, false], [6, 10, 12], &["Rust unsafe block introduced"]),
+            ("go string", "func H(n string) string { return \"a // b\" + n }", "func H(n string) string { return \"a\" + n } // c", "go", [true, false], [1, 11, 11], &[]),
+            ("c copy", "void f(char *s) {\n strncpy(d, s, 3);\n}", "void f(char *s) {\n strcpy(d, s); // x\n}", " C ", [true, false], [4, 16, 14], &["Unsafe C string buffer manipulation (strcpy/strcat/sprintf/gets)"]),
+            ("risks in one line each", "q = 1", "password = 'hunter22'\nq = \"SELECT \" + x\nos.system('ls')", "js", [true, false], [12, 4, 14], &["Direct shell command execution", "Potential plaintext secret/credential literal", "Potential SQL injection query concatenation"]),
+            ("identical", "a", "a", "go", [false, false], [0, 2, 2], &[]),
+            ("open comment", "a /* open", "a /* open x", "c", [true, false], [1, 5, 6], &[]),
+            ("python comments", "def f(x):\n    # a\n    return x + 1\n", "\ndef f(x):\n\n    # b\n    # c\n    return x + 1\n\n", "python", [false, true], [0, 10, 10], &[]),
+            ("python rename", "def f(v):\n    r = v * 2\n    return r\n", "def f(v):\n    o = v * 2\n    return o\n", "python", [true, false], [2, 15, 15], &[]),
+            ("python eval", "def f(x):\n    return parse(x)\n", "def f(x):\n    return eval(x)\n", "python", [true, false], [1, 10, 10], &["Dynamic code execution via eval/exec"]),
+            ("python key literal", "API_KEY = fetch('service', 'key')", "API_KEY = 'abcdef1234567890'", "python", [true, false], [5, 9, 5], &["Potential plaintext secret/credential literal"]),
+            ("rust operator", "fn f(a: i32) -> i32 { a + b }", "fn f(a: i32) -> i32 { a - b }", "rust", [true, false], [1, 12, 12], &[]),
+            ("rust types", "pub fn f(a: i32) -> i32 { a }", "pub fn f(a: i64) -> i64 { a }", "rust", [true, false], [2, 11, 11], &[]),
+            ("go comments", "func S(a, b int) int {\n    return a + b\n}\n", "// S adds\nfunc S(a, b int) int {\n\n    // sum\n    return a + b\n}\n", "go", [false, true], [0, 13, 13], &[]),
+            ("go operator", "func P(n int) bool { return n > 0 }", "func P(n int) bool { return n >= 0 }", "go", [true, false], [1, 11, 11], &[]),
+            ("typescript indentation", "function g(n: string): string {\n  return 'Hi ' + n;\n}\n", "function g(n: string): string {\n      return 'Hi ' + n;\n}\n", "typescript", [false, true], [0, 14, 14], &[]),
+            ("typescript parameter", "function g(n: string): string { return 'Hi ' + n; }", "function g(n: string, p: string): string { return 'Hi ' + n; }", "typescript", [true, false], [12, 14, 18], &[]),
+            ("c comments", "int main() { return 0; }", "/* Entry */\nint main() {\n    // zero\n    return 0;\n}", "c", [false, true], [0, 8, 8], &[]),
         ];
-        for (before, after, lang, [semantic, cosmetic], [mutations, old, new], risks) in cases {
+        for (label, before, after, lang, [semantic, cosmetic], [mutations, old, new], risks) in
+            cases
+        {
             assert_eq!(
                 compute_ast_diff(before, after, lang),
                 Ok(json!({
@@ -523,147 +465,147 @@ mod tests {
                     "has_security_risks": !risks.is_empty(),
                     "ast_orig_nodes": old,
                     "ast_mod_nodes": new,
-                }))
+                })),
+                "{label}"
             );
         }
-    }
 
-    #[test]
-    fn risks_are_seen_past_separators_and_combining_marks() {
-        for (code, seen) in [
-            ("eval \u{1c}(x)", true),
-            ("\u{301}eval(x)", true),
-            ("eval\u{301}(x)", false),
-            ("medieval(x)", false),
-            ("\u{b2}eval(x)", false),
-            ("\u{131}nsert + \u{130}", true),
-            ("AP\u{130}_\u{212a}EY = 'secret'", true),
+        // Words end, and risks are seen, where they are for Python.
+        for (code, nodes, risky) in [
+            ("eval \u{1c}(x)", 4, true),
+            ("\u{301}eval(x)", 5, true),
+            ("eval\u{301}(x)", 5, false),
+            ("medieval(x)", 4, false),
+            ("\u{b2}eval(x)", 8, false),
+            ("\u{20d0}eval(x)", 5, true),
+            ("\u{2460}eval(x)", 8, false),
+            ("\u{1d165}eval(x)", 5, true),
+            ("\u{10107}eval(x)", 8, false),
+            ("\u{131}nsert + \u{130}", 9, true),
+            ("AP\u{130}_\u{212a}EY = 'secret'", 10, true),
+            ("a\u{b2}", 3, false),
+            ("a\u{200d}b", 4, false),
+            ("1\u{bd}if", 5, false),
+            ("ab \u{301}", 3, false),
         ] {
             let diff = compute_ast_diff("", code, "js").unwrap();
-            assert_eq!(diff["has_security_risks"], seen, "{code:?}");
+            let got = (&diff["ast_mod_nodes"], &diff["has_security_risks"]);
+            assert_eq!(got, (&json!(nodes), &json!(risky)), "{code:?}");
         }
-    }
 
-    #[test]
-    fn comments_go_and_quoted_comment_marks_stay() {
-        for (code, rust, want) in [
-            (
-                "fn f<'a>(x: &'a str) { // it's\n x; }",
-                true,
-                "fn f<'a>(x: &'a str) { \n x; }",
-            ),
-            (
-                "s = \"\\\" // a\"; /* b */ t",
-                false,
-                "s = \"\\\" // a\";   t",
-            ),
-            ("s = `/* a */ // b`; // c", false, "s = `/* a */ // b`; "),
-            ("'\"' // a", true, "'\"' "),
-        ] {
-            assert_eq!(strip_comments(code, rust), want);
-        }
         let open = "/* unclosed ".repeat(30_000);
-        assert_eq!(strip_comments(&open, false), open);
-    }
-
-    #[test]
-    fn words_end_where_they_do_for_python() {
-        let nodes = |code| compute_ast_diff(code, code, "js").unwrap()["ast_orig_nodes"].clone();
-        for (code, want) in [
-            ("a\u{b2}", 3),
-            ("a\u{200d}b", 4),
-            ("1\u{bd}if", 5),
-            ("ab \u{301}", 3),
-        ] {
-            assert_eq!(nodes(code), want, "{code:?}");
+        #[rustfmt::skip]
+        let comments = [
+            ("lifetime", "fn f<'a>(x: &'a str) { // it's\n x; }", true, "fn f<'a>(x: &'a str) { \n x; }"),
+            ("escaped quote", "s = \"\\\" // a\"; /* b */ t", false, "s = \"\\\" // a\";   t"),
+            ("backticks", "s = `/* a */ // b`; // c", false, "s = `/* a */ // b`; "),
+            ("quote character", "'\"' // a", true, "'\"' "),
+            ("mark is a letter", "'\u{345} // a", true, "'\u{345} // a"),
+            ("never closed", &open, false, &open),
+        ];
+        for (label, code, rust, want) in comments {
+            assert!(strip_comments(code, rust) == want, "{label}");
         }
-        assert_eq!(strip_comments("'\u{345} // a", true), "'\u{345} // a");
-    }
 
-    #[test]
-    fn code_nested_past_the_limit_is_an_error_not_a_crash() {
-        for (code, lang) in [
-            ("(".repeat(498), "go"),
-            (format!("a{}", "+a".repeat(495)), "python"),
-            (format!("{}a", "-".repeat(200_000)), "python"),
-            (
-                format!("if a: b\n{}", "elif a: b\n".repeat(50_000)),
-                "python",
-            ),
-            (format!("a{}", ".b".repeat(50_000)), "python"),
-        ] {
-            assert_eq!(compute_ast_diff("a", &code, lang), Err(TOO_DEEP.into()));
-        }
-        assert!(compute_ast_diff("a", &"(".repeat(497), "go").is_ok());
-        assert!(compute_ast_diff("a", &format!("a{}", "+a".repeat(494)), "python").is_ok());
+        // Nesting past the limit is an error, not a crash: (mutations against "a", nodes).
         let wrapped = format!("{}a{}", "(".repeat(200), ")".repeat(200));
-        assert_eq!(
-            compute_ast_diff("a", &wrapped, "python").unwrap()["mutations_count"],
-            0
-        );
+        let elifs = format!("if a: b\n{}", "elif a: b\n".repeat(50_000));
+        #[rustfmt::skip]
+        let nested = [
+            ("497 brackets", "(".repeat(497), "go", Some((497, 498))),
+            ("498 brackets", "(".repeat(498), "go", None),
+            ("494 sums", format!("a{}", "+a".repeat(494)), "python", Some((1978, 1980))),
+            ("495 sums", format!("a{}", "+a".repeat(495)), "python", None),
+            ("200 brackets", wrapped, "python", Some((0, 4))),
+            ("signs", format!("{}a", "-".repeat(200_000)), "python", None),
+            ("elifs", elifs, "python", None),
+            ("attributes", format!("a{}", ".b".repeat(50_000)), "python", None),
+        ];
+        for (label, code, lang, want) in nested {
+            let got = compute_ast_diff("a", &code, lang)
+                .map(|diff| json!([diff["mutations_count"], diff["ast_mod_nodes"]]));
+            let want = want.map(|sizes| json!(sizes)).ok_or(TOO_DEEP.to_owned());
+            assert_eq!(got, want, "{label}");
+        }
     }
 
     #[test]
     fn a_merge_needs_both_roles_and_no_rejection() {
         let gate = TwoPeerReviewGate::default();
-        let made = gate
-            .create_review("a", "b", "python", "".into(), "p1".into())
-            .unwrap();
-        assert_eq!(made["title"], "AST Diff Review p1");
-        assert_eq!(
-            made["pending_roles"],
-            json!(["reviewer", "security_auditor"])
-        );
+        let create = |id: &str, title: &str| {
+            let made = gate.create_review("a", "b", "python", title.into(), id.into());
+            made.unwrap()
+        };
+        for (id, title, want) in [
+            ("p1", "", "AST Diff Review p1"),
+            ("p2", "Own", "Own"),
+            ("p3", "", "AST Diff Review p3"),
+        ] {
+            let made = json!({
+                "review_id": id,
+                "title": want,
+                "language": "python",
+                "diff_result": compute_ast_diff("a", "b", "python").unwrap(),
+                "approvals": {},
+                "rejections": {},
+                "status": "pending",
+                "can_merge": false,
+                "pending_roles": ["reviewer", "security_auditor"],
+            });
+            assert_eq!(create(id, title), made, "{id}");
+        }
 
-        let first = gate
-            .submit_vote(&"p1".into(), " Reviewer ", "OK", "".into())
-            .unwrap();
-        assert_eq!(first["approvals"], json!({"reviewer": "Approved"}));
-        assert_eq!(
-            (&first["status"], &first["can_merge"]),
-            (&json!("pending"), &json!(false))
-        );
-        assert_eq!(first["pending_roles"], json!(["security_auditor"]));
+        // `pending_roles` and `rejection_reason` stay in the record once they applied.
+        let both = json!(["reviewer", "security_auditor"]);
+        let audit = json!(["security_auditor"]);
+        let why = "Rejected by: ['security_auditor']";
+        #[rustfmt::skip]
+        let votes = [
+            ("p1", " Reviewer ", "OK", "", "pending", json!({"reviewer": "Approved"}), json!({}), &audit, None),
+            ("p1", "security_auditor", "reject", "bad", "rejected", json!({"reviewer": "Approved"}), json!({"security_auditor": "bad"}), &audit, Some(why)),
+            ("p1", "security_auditor", "approve", "fine", "approved", json!({"reviewer": "Approved", "security_auditor": "fine"}), json!({}), &audit, Some(why)),
+            ("p2", "reviewer", "approve", "Looks good", "pending", json!({"reviewer": "Looks good"}), json!({}), &audit, None),
+            ("p2", "security_auditor", "approve", "Audited", "approved", json!({"reviewer": "Looks good", "security_auditor": "Audited"}), json!({}), &audit, None),
+            ("p3", "reviewer", "Block", "", "rejected", json!({}), json!({"reviewer": "Rejected"}), &both, Some("Rejected by: ['reviewer']")),
+            ("p3", "security_auditor", " NO ", "", "rejected", json!({}), json!({"reviewer": "Rejected", "security_auditor": "Rejected"}), &both, Some("Rejected by: ['reviewer', 'security_auditor']")),
+            ("p3", "reviewer", "yes", "", "rejected", json!({"reviewer": "Approved"}), json!({"security_auditor": "Rejected"}), &both, Some(why)),
+            ("p3", "security_auditor", "Approved", "", "approved", json!({"reviewer": "Approved", "security_auditor": "Approved"}), json!({}), &both, Some(why)),
+            ("p3", "reviewer", "rejected", "late", "rejected", json!({"security_auditor": "Approved"}), json!({"reviewer": "late"}), &both, Some("Rejected by: ['reviewer']")),
+        ];
+        for (id, role, decision, comment, status, approvals, rejections, roles, reason) in votes {
+            let label = format!("{id} {role} {decision}");
+            let mut want = gate.get_review(&id.into()).unwrap();
+            want["approvals"] = approvals;
+            want["rejections"] = rejections;
+            want["status"] = status.into();
+            want["can_merge"] = (status == "approved").into();
+            want["pending_roles"] = roles.clone();
+            if let Some(reason) = reason {
+                want["rejection_reason"] = reason.into();
+            }
+            let got = gate.submit_vote(&id.into(), role, decision, comment.into());
+            assert_eq!(got.as_ref(), Ok(&want), "{label}");
+            assert_eq!(gate.get_review(&id.into()), got, "{label}");
+        }
 
-        let blocked = gate
-            .submit_vote(&"p1".into(), "security_auditor", "reject", "bad".into())
-            .unwrap();
-        assert_eq!(
-            (&blocked["status"], &blocked["can_merge"]),
-            (&json!("rejected"), &json!(false))
-        );
-        assert_eq!(
-            blocked["rejection_reason"],
-            "Rejected by: ['security_auditor']"
-        );
-
-        let passed = gate
-            .submit_vote(&"p1".into(), "security_auditor", "approve", "fine".into())
-            .unwrap();
-        assert_eq!(
-            (&passed["status"], &passed["can_merge"]),
-            (&json!("approved"), &json!(true))
-        );
-        assert_eq!(passed["rejections"], json!({}));
-        assert_eq!(gate.get_review(&"p1".into()), Ok(passed));
-
-        assert!(gate
-            .submit_vote(&"p1".into(), "author", "approve", "".into())
-            .is_err());
-        assert!(gate
-            .submit_vote(&"p1".into(), "reviewer", "maybe", "".into())
-            .is_err());
-        assert!(gate
-            .submit_vote(&"p2".into(), "reviewer", "approve", "".into())
-            .is_err());
-        assert_eq!(gate.get_review(&"p1".into()).unwrap()["can_merge"], true);
-        let again = gate
-            .create_review("a", "c", "python", "t".into(), "p1".into())
-            .unwrap();
+        let before = gate.get_review(&"p1".into());
+        #[rustfmt::skip]
+        let refused = [
+            ("p1", "author", "approve", "Invalid peer review role 'author'. Required: ['reviewer', 'security_auditor']"),
+            ("p1", "reviewer", "maybe", "Invalid decision 'maybe'. Must be 'approve' or 'reject'."),
+            ("p4", "reviewer", "approve", "Review session 'p4' not found"),
+        ];
+        for (id, role, decision, want) in refused {
+            let got = gate.submit_vote(&id.into(), role, decision, "".into());
+            assert_eq!(got, Err(want.into()), "{id} {role} {decision}");
+        }
+        assert_eq!(gate.get_review(&"p1".into()), before);
+        let again = create("p1", "t");
         assert_eq!(
             (&again["approvals"], &again["can_merge"]),
             (&json!({}), &json!(false))
         );
+
         let named = gate
             .create_review("a", "c", "go", "".into(), "".into())
             .unwrap();
