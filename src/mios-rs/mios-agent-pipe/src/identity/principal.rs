@@ -95,28 +95,6 @@ pub(crate) fn text_digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text))
 }
 
-/// `json.dumps(value, sort_keys=True, separators=(",", ":"))`, whole numbers up to 64 unsigned bits kept exact.
-fn canonical(value: &Value) -> String {
-    match value {
-        Value::Number(n) if n.is_u64() => n.to_string(),
-        Value::Array(rows) => {
-            let rows: Vec<_> = rows.iter().map(canonical).collect();
-            format!("[{}]", rows.join(","))
-        }
-        Value::Object(rows) => {
-            let mut rows: Vec<_> = rows.iter().collect();
-            rows.sort_by(|a, b| a.0.cmp(b.0));
-            let pair = |(key, row): (&String, &Value)| {
-                let key = canonical(&Value::String(key.clone()));
-                format!("{key}:{}", canonical(row))
-            };
-            let rows: Vec<_> = rows.into_iter().map(pair).collect();
-            format!("{{{}}}", rows.join(","))
-        }
-        other => py::json(other).compact(true, true),
-    }
-}
-
 /// `sha256:` and the digest of `table:` plus the canonical fields; the `mios-passport` command
 /// computes the same, so each side verifies what the other signed.
 fn op_hash(table: &str, fields: &Value) -> String {
@@ -131,7 +109,7 @@ pub(crate) fn op_hash_of(
 ) -> String {
     let mut fields = fields.as_object().cloned().unwrap_or_default();
     fields.shift_remove("passport");
-    let canonical = finish(canonical(&Value::Object(fields)));
+    let canonical = finish(py::json(&Value::Object(fields)).compact(true, true));
     format!("sha256:{}", text_digest(&format!("{table}:{canonical}")))
 }
 
