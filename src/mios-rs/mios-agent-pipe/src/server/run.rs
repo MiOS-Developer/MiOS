@@ -171,12 +171,7 @@ async fn run(app: &Arc<App>, inherited: Vec<OwnedFd>, person: bool) -> Result<()
         config.router_enabled,
         config.router_model
     );
-    let inner = application(app, routes(), |router| gates(app, router));
-    let router = if person {
-        portal_person::person_gate(inner)
-    } else {
-        auth::tailnet_sign_in(app, auth::local_callers(inner))
-    };
+    let router = guarded(app, person);
     let mut options = Options::of(app);
     options.guard = person.then(|| portal_person::guard_protocol(app));
 
@@ -405,6 +400,16 @@ fn gates(app: &Arc<App>, router: Router) -> Router {
         .layer(from_fn_with_state(app.clone(), auth::peercred_auth_mw))
         .layer(from_fn_with_state(app.clone(), host_guard::host_guard_mw))
         .layer(from_fn_with_state(app.clone(), ops::psi_shed_load_mw))
+}
+
+/// The whole server: every route behind all of its gates, for the owner or as one `person`'s Portal.
+fn guarded(app: &Arc<App>, person: bool) -> Router {
+    let inner = application(app, routes(), |router| gates(app, router));
+    if person {
+        portal_person::person_gate(inner)
+    } else {
+        auth::tailnet_sign_in(app, auth::local_callers(inner))
+    }
 }
 
 /// The routes, with the answers the Python framework gives by itself. As there, a websocket passes none of the HTTP
@@ -1238,6 +1243,128 @@ mod tests {
             request.extensions_mut().get_mut::<Scope>().unwrap().client = client.into();
             assert_eq!(ask(&who, request).await.2, seen);
         }
+
+        only_the_sign_in_pages_answer_a_stranger(&python).await;
+    }
+
+    /// The image's configuration with these tables changed.
+    fn shipped_with(changes: &str, env: &[(&str, &str)]) -> Arc<App> {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped = std::fs::read_to_string(shipped).unwrap();
+        let mut table: toml::Table = shipped.parse().unwrap();
+        for (name, changed) in changes.parse::<toml::Table>().unwrap() {
+            let section = table[&name].as_table_mut().unwrap();
+            section.extend(changed.as_table().unwrap().clone());
+        }
+        App::for_test(&table.to_string(), env)
+    }
+
+    /// The assembled server, asked from other machines.
+    async fn only_the_sign_in_pages_answer_a_stranger(python: &BTreeSet<(String, String)>) {
+        let folder = tempfile::tempdir().unwrap();
+        let tailscaled = authn::tests::tailscaled(folder.path());
+        let silent = folder.path().join("silent.sock");
+        let unasked = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+        unasked.set_nonblocking(true).unwrap();
+        let keys = folder.path().join("keys.json");
+        let known =
+            json!({"keys": {"planted-caller-key": {"principal": "ci-runner", "scope": "full"}}});
+        std::fs::write(&keys, known.to_string()).unwrap();
+        let server = |accept: &[&str], tailscaled: &str| {
+            let changes = format!(
+                "[psi]\nenable = false\n[security]\noffbox_accept = {accept:?}\ntailscaled_socket = {tailscaled:?}\n\
+                 tailnet_allow_users = ['owner@example.com']\ntailnet_allow_tags = ['tag:mios-admin']"
+            );
+            let keys = [("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap())];
+            guarded(&shipped_with(&changes, &keys), false)
+        };
+        let both = ["caller_key", "whois"];
+        let servers = [
+            ("both", server(&both, &tailscaled)),
+            ("whois", server(&both[1..], &tailscaled)),
+            ("key", server(&both[..1], &tailscaled)),
+            ("silent", server(&both, silent.to_str().unwrap())),
+        ];
+        // On the tailnet's listener: "proxy" is a program here that is not tailscaled, else the caller's own address.
+        let from = |client: &str, method: &str, path: &str| {
+            let mut request = request(method, path);
+            let headers = request.headers_mut();
+            headers.insert("host", HeaderValue::from_static("portal.tail0000.ts.net"));
+            if client == "proxy" {
+                headers.insert("x-forwarded-for", HeaderValue::from_static("100.64.0.9"));
+            }
+            let (here, peer) = match client {
+                "proxy" => ("127.0.0.1:8730", "127.0.0.1:1".to_owned()),
+                _ => ("100.64.0.1:8730", format!("{client}:40000")),
+            };
+            let scope = request.extensions_mut().get_mut::<Scope>().unwrap();
+            (scope.server, scope.peer) = (here.parse().ok(), peer.parse().ok());
+            scope.cut = Some(Arc::new(watch::channel(false).0));
+            request
+        };
+
+        for path in
+            "/portal/term/{port} /portal/terminal/{port} /v1/dispatch /v1/mcp/dispatch /skills/run"
+                .split(' ')
+        {
+            let known = python.iter().any(|(_, other)| other == path);
+            assert!(known, "{path} is among the routes asked");
+        }
+        let mut open = BTreeSet::new();
+        for (method, path) in python {
+            let path = filled(path, "1");
+            if auth::SIGN_IN_PATHS.contains(&&*path) {
+                open.insert(path);
+                continue;
+            }
+            for client in ["proxy", "100.64.0.10"] {
+                if !is_websocket_only(&path) {
+                    let (status, _, text) = ask(&servers[0].1, from(client, method, &path)).await;
+                    let refused = r#"{"error":"sign in to the MiOS Portal first"}"#;
+                    let got = (status, &*text);
+                    assert_eq!(got, (401, refused), "{client}: {method} {path}");
+                }
+                let status = ask(&servers[0].1, from(client, "UPGRADE", &path)).await.0;
+                assert_eq!(status, 403, "{client}: websocket {path}");
+            }
+        }
+        assert_eq!(open, auth::SIGN_IN_PATHS.map(String::from).into());
+
+        // What the server accepts, who asks, for what, with which header, and the status.
+        for row in rows(
+            "both   | proxy        | GET     | /dci/schema      | authorization: Bearer planted-caller-key | 200
+             both   | proxy        | GET     | /dci/schema      | authorization: Bearer not-a-caller-key   | 401
+             both   | proxy        | UPGRADE | /portal/term/1   | authorization: Bearer not-a-caller-key   | 403
+             both   | proxy        | POST    | /v1/mcp/dispatch | authorization: Bearer not-a-caller-key   | 401
+             whois  | proxy        | GET     | /dci/schema      | authorization: Bearer planted-caller-key | 401
+             key    | proxy        | GET     | /dci/schema      | authorization: Bearer planted-caller-key | 200
+             silent | proxy        | GET     | /dci/schema      | tailscale-user-login: owner@example.com  | 401
+             both   | 100.64.0.9   | GET     | /dci/schema      |                                          | 200
+             both   | 100.64.0.10  | GET     | /dci/schema      |                                          | 401
+             both   | 100.64.0.11  | GET     | /dci/schema      |                                          | 200
+             both   | 100.64.0.12  | GET     | /dci/schema      |                                          | 401
+             both   | 100.64.0.99  | GET     | /dci/schema      |                                          | 401
+             both   | 100.64.0.10  | GET     | /dci/schema      | tailscale-user-login: owner@example.com  | 401
+             both   | 100.64.0.9   | GET     | /dci/schema      | origin: https://evil.example             | 401
+             both   | 100.64.0.9   | GET     | /dci/schema      | host: rebound.example                    | 401
+             whois  | 100.64.0.9   | GET     | /dci/schema      |                                          | 200
+             key    | 100.64.0.9   | GET     | /dci/schema      |                                          | 401",
+        ) {
+            let [name, client, method, path, header, status] = row;
+            let mut request = from(client, method, path);
+            if let Some((name, value)) = header.split_once(": ") {
+                let name = header::HeaderName::try_from(name).unwrap();
+                request.headers_mut().insert(name, value.parse().unwrap());
+            }
+            let router = &servers.iter().find(|(known, _)| *known == name).unwrap().1;
+            let (got, _, text) = ask(router, request).await;
+            assert_eq!(got.to_string(), status, "{row:?}: {text}");
+        }
+        let asked = unasked.accept().map(|_| "asked").map_err(|e| e.kind());
+        assert_eq!(asked, Err(io::ErrorKind::WouldBlock), "a name in a header");
     }
 
     // ---- serving ----
@@ -1482,6 +1609,34 @@ mod tests {
             assert!(matches!(tcp.read(&mut [0; 1]).await, Ok(0) | Err(_)));
             running.stop().await;
         }
+
+        // A person's whole Portal on its unix socket.
+        let app = shipped_with("psi.enable = false", &[("MIOS_PORTAL_PERSON", "1")]);
+        let guard = portal_person::guard_protocol(&app);
+        let running =
+            Running::new(guarded(&app, true), |options| options.guard = Some(guard)).await;
+        let accounts = std::fs::read_to_string("/etc/passwd").unwrap();
+        let mut accounts = accounts
+            .lines()
+            .map(|line| line.split(':').collect::<Vec<_>>());
+        let own = accounts.find(|account| account[2] == uid.to_string());
+        let name = own.unwrap()[0].to_owned();
+        let session = format!(r#"{{"signed_in": true, "user": "{name}", "admin": false}}"#);
+        for (path, kind, part) in [
+            ("/portal/session", "application/json", &*session),
+            ("/", "text/html; charset=utf-8", "<html"),
+        ] {
+            let unix = UnixStream::connect(&running.socket).await.unwrap();
+            let text = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+            let answer = exchange(unix, &text).await;
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{path}: {answer}");
+            let kind = format!("content-type: {kind}");
+            assert!(answer.lines().any(|line| line == kind), "{path}: {answer}");
+            let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+            let whole = path == "/" && body.contains(part) || body == part;
+            assert!(whole, "{path}: {body}");
+        }
+        running.stop().await;
 
         // ---- how long work and connections last ----
 
