@@ -3211,7 +3211,6 @@ fields = [
   { key = "desktop.launch.environment_program", label = "Application environment executable" },
   { key = "desktop.launch.terminal_command", label = "Terminal argv" },
   { key = "desktop.launch.application_dirs", label = "Desktop entry directories" },
-  { key = "desktop.launchers.mios-zen.flatpak_app_id", label = "MiOS browser Flatpak application ID" },
   { key = "apps.aumid", text = "Taskbar grouping" },
   { key = "storage.cephfs.data_pool_hot", text = "SSD-backed hot data" },
   { key = "storage.cephfs.data_pool_bulk", text = "HDD-backed bulk data" },
@@ -3260,7 +3259,7 @@ fields = [
   { key = "mcp.tmux.workspace.layout.monitor_min_rows", label = "Monitor minimum rows, floor of a slim monitor (3-40)" },
   { key = "mcp.tmux.workspace.layout.spiral_share", label = "Spiral cell share (0.1-0.9)" },
   { key = "mcp.tmux.workspace.layout.spiral_start", label = "Spiral start after monitor (right|down|left|up)" },
-  { key = "mcp.tmux.workspace.layout.spiral_depth", label = "Spiral depth, worker cells shown (1-8)" },
+  { key = "mcp.tmux.workspace.layout.spiral_depth", label = "Spiral depth, worker cells shown (1-8)", type = "whole", min = 1, max = 8 },
   { key = "mcp.tmux.enabled", text = "Native terminal tools in MiOS MCP" },
   { key = "mcp.tmux.binary", text = "Installed upstream executable" },
   { key = "mcp.tmux.max_slots", text = "Private slots per client" },
@@ -20856,6 +20855,7 @@ active_mix_pct      = 26      # the current page in the sidebar: accent over tra
 scrollbar_mix_pct   = 30
 down_mix_pct        = 45      # the border of a card that is down: bad over the outline
 scrim_mix_pct       = 62      # behind the phone drawer: bg over transparent
+rim_spread_pct      = 66      # how far the light along the glass edge reaches along its side
 primary_mix_pct     = 84      # a primary button: accent over fg
 primary_hover_mix_pct = 70
 area_mix_pct        = 14      # under a chart's line

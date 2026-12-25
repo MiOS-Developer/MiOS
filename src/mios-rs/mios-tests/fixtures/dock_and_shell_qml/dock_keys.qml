@@ -44,6 +44,14 @@ QS.ShellRoot {
                 portal.login("pw-dock-keys")
                 until(() => rows() === "1+1")
                 console.warn("right password: signed in=" + b.portalData.authed + " rows=" + rows())
+                // The session ends while no Portal page is in view: nobody is asked until one is, and then once.
+                const wait2 = () => wait(100), asked = []
+                a.pane = "apps"; b.pane = "apps"
+                portal.token = "gone"; portal.refresh()
+                until(() => !portal.authed); wait2(); asked.push(PortalLogin.open)
+                a.pane = "swarm"; until(() => PortalLogin.open); asked.push(PortalLogin.open)
+                PortalLogin.close(); a.pane = "apps"; wait2(); a.pane = "services"; wait2(); asked.push(PortalLogin.open)
+                console.warn("asked again=" + asked)
             }
             function test_3_capsule() {
                 const image = grabImage(pill), alpha = (x, y) => image.alpha(x, y)
