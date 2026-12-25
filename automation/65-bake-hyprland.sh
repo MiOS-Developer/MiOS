@@ -213,17 +213,39 @@ _xdph_bake() {
     # v1.5.0 configures its share-picker unconditionally. The compositor RPM
     # cleanup may legitimately have removed its build-only SDK, and the
     # category installer can skip unavailable packages. Prove the upstream
-    # pkg-config constraint before fetching or configuring the source.
+    # pkg-config constraints before fetching or configuring the source.
     pkg-config --print-errors --exists 'hyprtoolkit >= 0.6.0' \
         || { mios_err "xdph bake: hyprtoolkit SDK unavailable or too old"; rm -f -- "$before"; return 1; }
+    # Fedora ships hyprwayland-scanner-devel without proxy() support required by
+    # XDPH WorkspaceTracker.cpp and it conflicts on /usr/bin/hyprwayland-scanner
+    # with nett00n-hyprland's hyprwayland-scanner; swap it before compile.
+    local _hws_ver=""
+    if rpm -q --quiet hyprwayland-scanner-devel; then
+        dnf -y remove --noautoremove hyprwayland-scanner-devel || true
+        dnf -y install --allowerasing hyprwayland-scanner || true
+    fi
+    if ! pkg-config --exists hyprwayland-scanner; then
+        _hws_ver="$(rpm -q --qf '%{VERSION}' hyprwayland-scanner 2>/dev/null || true)"
+        [[ -x /usr/bin/hyprwayland-scanner && -n "$_hws_ver" ]] \
+            || { mios_err "xdph bake: hyprwayland-scanner unavailable"; rm -f -- "$before"; return 1; }
+    fi
     build="$(mktemp -d)"
+    local _pc_path="${PKG_CONFIG_PATH:-}"
+    if [[ -n "$_hws_ver" ]]; then
+        mkdir -p "$build/pkgconfig"
+        printf 'Name: hyprwayland-scanner\nDescription: Hyprland wayland scanner\nVersion: %s\n' "$_hws_ver" \
+            > "$build/pkgconfig/hyprwayland-scanner.pc"
+        _pc_path="$build/pkgconfig${_pc_path:+:$_pc_path}"
+        PKG_CONFIG_PATH="$_pc_path" pkg-config --print-errors --exists hyprwayland-scanner \
+            || { mios_err "xdph bake: hyprwayland-scanner pkg-config synthesis failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    fi
     git clone --branch "$tag" --depth 1 --recurse-submodules "$url" "$build/src" \
         || { mios_err "xdph bake: clone of ${url} ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
     body="$build/reconnect.patch"
     grep -v '^#' "$patch" > "$body"
     git -C "$build/src" apply --verbose "$body" \
         || { mios_err "xdph bake: reconnect patch no longer applies to ${tag}"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
-    cmake -S "$build/src" -B "$build/out" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DSYSTEMD_SERVICES=OFF \
+    PKG_CONFIG_PATH="$_pc_path" cmake -S "$build/src" -B "$build/out" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DSYSTEMD_SERVICES=OFF \
         && cmake --build "$build/out" --parallel "$(nproc)" \
         || { mios_err "xdph bake: compile of ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
     install -D -m 0755 "$build/out/xdg-desktop-portal-hyprland" "$binary" \
@@ -255,18 +277,18 @@ _xdph_bake() {
     if ((${#remove_sdk[@]})); then
         dnf -y remove --noautoremove "${remove_sdk[@]}" || { mios_err "xdph bake: builder SDK packages not removed"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
     fi
+    rm -rf -- "$build"
     # Post-cleanup runtime closure gate: both rebuilt daemon and share-picker
-    # must remain executable with zero missing shared libraries.
+    # must remain executable with zero missing shared libraries under a clean loader env.
     local _bin _ldd_out
     for _bin in "$binary" "$picker"; do
-        [[ -x "$_bin" ]] || { mios_err "xdph bake: post-cleanup binary not executable: $_bin"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
-        _ldd_out="$(ldd "$_bin" 2>&1)" || { mios_err "xdph bake: ldd failed on $_bin: $_ldd_out"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+        [[ -x "$_bin" ]] || { mios_err "xdph bake: post-cleanup binary not executable: $_bin"; rm -f -- "$before" "$after"; return 1; }
+        _ldd_out="$(unset LD_LIBRARY_PATH; ldd "$_bin" 2>&1)" || { mios_err "xdph bake: ldd failed on $_bin: $_ldd_out"; rm -f -- "$before" "$after"; return 1; }
         if printf '%s\n' "$_ldd_out" | grep -q 'not found'; then
             mios_err "xdph bake: runtime closure broken for $_bin: $(printf '%s\n' "$_ldd_out" | grep 'not found')"
-            rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1
+            rm -f -- "$before" "$after"; return 1
         fi
     done
-    rm -rf -- "$build"
     rm -f -- "$before" "$after"
     mios_ok "xdph ${tag}: installed PipeWire reconnect rebuild at ${binary} and picker at ${picker}"
 }

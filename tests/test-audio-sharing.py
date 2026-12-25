@@ -320,9 +320,15 @@ mios_err() { printf '%s\n' "$*" >&2; }
 rpm() { printf 'fixture\n'; }
 install_packages() { echo "install:$1"; }
 pkg-config() {
-    test "$*" = "--print-errors --exists hyprtoolkit >= 0.6.0" || return 2
-    echo "sdk-check"
-    test "$2" = --exists && test "$SDK_AVAILABLE" = yes
+    if test "$*" = "--print-errors --exists hyprtoolkit >= 0.6.0"; then
+        echo "sdk-check"
+        test "$SDK_AVAILABLE" = yes
+        return $?
+    fi
+    if test "$*" = "--exists hyprwayland-scanner" || test "$*" = "--print-errors --exists hyprwayland-scanner"; then
+        return 0
+    fi
+    return 2
 }
 git() { echo "clone-called"; return 1; }
 cmake() { echo "unexpected-cmake"; return 1; }
