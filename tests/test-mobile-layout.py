@@ -279,7 +279,7 @@ class QuickshellProbe(unittest.TestCase):
             "HEADLESS-MIOS-RDP": {"mobile": True, "origin": "remote", "logical_width": 550, "logical_height": 1040}}})
         r = self.probe(fixture)
         # the header needs a whole phone screen of a remote output; the phone's keyboard keeps it, a turn drops it
-        self.assertEqual(r.pop("header"), {"phone": 85, "tab": 0, "local": 0, "side": 0, "keyboard": 85, "short": 0, "turned_back": 85})
+        self.assertEqual(r.pop("header"), {"phone": 93, "tab": 0, "local": 0, "side": 0, "keyboard": 93, "short": 0, "turned_back": 93})
         # a phone's person never types on this machine's keyboard; everyone else's rule is unchanged
         self.assertEqual(r.pop("keyboards"), [[True, True], [True, False], [False, True], [False, True], [True, False, False, False]])
         self.assertEqual(r, {"panel": True, "dock": True, "phone": True, "desk": False, "controls": 3})

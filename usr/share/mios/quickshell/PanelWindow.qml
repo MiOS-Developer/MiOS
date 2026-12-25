@@ -119,21 +119,16 @@ QS.PanelWindow {
     readonly property real islandMargin: Glass.gap * ui         // the global edge margin, as everywhere
     // margins.top: one gap above a window's raised controls tab -- and flush with the top edge over a fullscreen window,
     // whose controls tab hangs from the screen's top edge (hyprbars inset tab): the row keeps the tab's centre line.
-    // Under a phone's status line the row starts where that ends (it is the gap already).
+    // Under a phone's status line the bar moves down to where that ends (it is the gap already).
     readonly property real islandTop: headerOn ? statusInset : Math.round((overFullscreen ? 0 : Glass.gap) * ui)
     readonly property real islandHeight: Math.round(rowHeight * ui)
     readonly property real tabBarHeight: Glass.barHeight
     // ---- the phone's status line over the picture ([desktop.mobile.status_area], Mobile.statusInset) --------------
-    // The island's glass then reaches up to the screen's top edge as a full-width band behind the phone's clock, signal
-    // and battery (StatusGlass below). Its row stays the slim bar between the window tabs, moving with them as ever, and
-    // leaves out the items the phone already shows.
+    // The bar is the usual one, moved down under the phone's own clock, camera cutout and battery; the wallpaper shows
+    // behind those. It leaves out the items the phone already shows.
     readonly property var statusCfg: (screen ? Mobile.statusCfg(screen.name) : null) || ({})
     readonly property int statusInset: screen ? Mobile.statusInset(screen.name) : 0
     readonly property bool headerOn: mobile && statusInset > 0 && !overFullscreen
-    // Top of the row inside this surface, which starts at the screen's edge with a status line and at the row without.
-    readonly property real rowTop: headerOn ? statusInset : 0
-    // The edge the row keeps to where no tab is in its way: the glass band's own ends, or the global margin.
-    readonly property real rowEdge: headerOn ? 0 : islandMargin
     // The controls-tab boxes (fillets excluded) of a window from its goal geometry, by the plugin's own rule
     // (hyprbars-overlay.patch mobileTabs/computeInset): bar_height tall, button + 2 x pill_padding wide, one rounding
     // plus one fillet in from each side, rising from the top edge -- or hanging inside it when there is no room above.
@@ -172,8 +167,8 @@ QS.PanelWindow {
         let blocked = []
         for (const r of tabRects) {
             if (r.y >= bottom + islandMargin || r.y + r.h <= top - islandMargin) continue   // clear of the island's row
-            const bStart = Math.max(rowEdge, r.x - islandMargin)
-            const bEnd = Math.min(W - rowEdge, r.x + r.w + islandMargin)
+            const bStart = Math.max(islandMargin, r.x - islandMargin)
+            const bEnd = Math.min(W - islandMargin, r.x + r.w + islandMargin)
             if (bEnd > bStart) blocked.push({ start: bStart, end: bEnd })
         }
 
@@ -195,15 +190,15 @@ QS.PanelWindow {
 
         // 3. Compute complementary free intervals within [islandMargin, W - islandMargin]
         let free = []
-        let cur = rowEdge
+        let cur = islandMargin
         for (const m of merged) {
             if (m.start > cur) {
                 free.push({ start: cur, end: m.start, len: m.start - cur })
             }
             cur = Math.max(cur, m.end)
         }
-        if (cur < W - rowEdge) {
-            free.push({ start: cur, end: W - rowEdge, len: (W - rowEdge) - cur })
+        if (cur < W - islandMargin) {
+            free.push({ start: cur, end: W - islandMargin, len: (W - islandMargin) - cur })
         }
 
         if (!free.length) return ({ x: mid, w: 0 })
@@ -404,21 +399,19 @@ QS.PanelWindow {
     // fills the room between the window tabs (islandGoal); the rest of the surface is transparent and takes no input.
     anchors.left: mobile
     anchors.right: mobile
-    margins.top: islandTop - rowTop
+    margins.top: islandTop
     implicitWidth: mobile ? outputWidth
                           : Math.min(Math.ceil((row.implicitWidth + Glass.bar) * ui), outputWidth - Math.round(2 * Glass.gap * ui))
-    implicitHeight: rowTop + islandHeight
+    implicitHeight: islandHeight
     // Design language ([theme.shell]): the zone is the bar row itself and the compositor adds margins.top, so a window
     // under the row starts at edge margin + bar -- its controls tab (bar tall, hyprbars) rises exactly into the row and
     // shares the island's and the app-menu pills' vertical centre (Glass.barCentre); desktop and mobile alike. Under a fullscreen window the zone is 0 (nothing
     // reserved). The mode stays Normal: Quickshell sets it to Normal whenever exclusiveZone is written, so a second
     // binding switching it to Ignore races that write and could leave the zone ignored. EdgeReveal's guard re-asserts
     // the zone (reserveNudge, reserveRebuild) when the compositor lost it.
-    exclusiveZone: zoneFor(overFullscreen, rowHeight, Glass.gap, ui) + (headerZone) + (overFullscreen ? 0 : reserveNudge)
+    exclusiveZone: zoneFor(overFullscreen, rowHeight, Glass.gap, ui) + (overFullscreen ? 0 : reserveNudge)
     exclusionMode: QS.ExclusionMode.Normal
     function zoneFor(fs, row, margin, scale) { return fs ? 0 : Math.round((row + margin) * scale) }
-    // Under a phone's status line the zone also covers the band above the row (the surface starts at the edge there).
-    readonly property int headerZone: rowTop
     property int reserveNudge: 0
     property bool reserveRebuild: false
     // What the compositor then reserves on the top edge (the zone plus margins.top), from the current inputs.
@@ -445,7 +438,7 @@ QS.PanelWindow {
         QS.Region { item: pill.mobile && pill.shoulders && !pill.barsTabs ? leftTab.box : null }
         QS.Region { item: pill.mobile && pill.shoulders && !pill.barsTabs ? rightTab.box : null }
     }
-    Item { id: rowMask; y: pill.rowTop; width: pill.width; height: pill.islandHeight }
+    Item { id: rowMask; width: pill.width; height: pill.islandHeight }
     onPopupChanged: if (reveal) reveal.islandPopup = popup !== "" || sysmonHoverOpen || batteryHoverOpen
     onSysmonHoverOpenChanged: if (reveal) reveal.islandPopup = popup !== "" || sysmonHoverOpen || batteryHoverOpen
     onBatteryHoverOpenChanged: if (reveal) reveal.islandPopup = popup !== "" || sysmonHoverOpen || batteryHoverOpen
@@ -634,21 +627,11 @@ QS.PanelWindow {
         scale: pill.ui
         transformOrigin: Item.TopLeft
 
-        StatusGlass {
-            visible: pill.headerOn
-            width: parent.width
-            height: parent.height
-            band: pill.rowTop / pill.ui
-            rowX: island.x
-            rowWidth: island.width
-        }
         GlassSurface {
             id: island
             // Desktop: the whole surface. Mobile: the room between the window tabs (islandX/islandW, animated).
-            // Below a phone's status line the glass is StatusGlass, one outline with the band above.
-            y: pill.rowTop / pill.ui
+            anchors.top: parent.top
             height: pill.rowHeight
-            color: pill.headerOn ? "transparent" : Glass.fill
             x: pill.mobile ? pill.islandX / pill.ui : 0
             width: pill.mobile ? Math.max(0, pill.islandW / pill.ui) : parent.width
             clip: pill.mobile
@@ -815,7 +798,7 @@ QS.PanelWindow {
             id: leftTab
             button: Glass.menuButton
             x: (pill.targetTabs.length ? pill.targetTabs[0].x / pill.ui : pill.windowLeft + pill.tabInset) - rf
-            y: ((pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[0].y - pill.islandTop : 0) + pill.rowTop) / pill.ui
+            y: (pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[0].y - pill.islandTop : 0) / pill.ui
             // Left tab: the window's menu (window controls + the app's exported menu).
             onTapped: pill.toggleControls()
         }
@@ -823,7 +806,7 @@ QS.PanelWindow {
             id: rightTab
             button: Glass.closeButton
             x: (pill.targetTabs.length ? pill.targetTabs[1].x / pill.ui : pill.windowRight - pill.tabInset - tabWidth) - rf
-            y: ((pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[1].y - pill.islandTop : 0) + pill.rowTop) / pill.ui
+            y: (pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[1].y - pill.islandTop : 0) / pill.ui
             // Right tab: close the tabs' window (always visible, focused or not).
             onTapped: { pill.popup = ""; pill.closeTarget() }
         }
