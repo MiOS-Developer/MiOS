@@ -270,8 +270,9 @@ drift-gate: agent-pipe-check
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails tools test(s) failed" >&2; exit 1; fi
-    @echo "[drift-gate] 98-drift-checks.sh"
-    bash ./automation/98-drift-checks.sh
+    @echo "[drift-gate] 98-drift-checks.sh, which must also leave no new file behind"
+    @before="$(git status --porcelain)"; bash ./automation/98-drift-checks.sh || exit; \
+        [ "$before" = "$(git status --porcelain)" ] || { git status --short; echo "[drift-gate] the gate changed the tree" >&2; exit 1; }
     @echo "[drift-gate] tests/drift-gate-negatives.sh"
     bash ./tests/drift-gate-negatives.sh
     @echo "[drift-gate] tests/test-bake-group.sh"

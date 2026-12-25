@@ -1,5 +1,5 @@
-// AI-hint: Tests of the drift gate's shell runner: what a planted check may return, missing tools, the bash budget, Law dispatch, and the negative suite's own guards.
-// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, automation/98-drift-checks.sh, automation/99-postcheck.sh, tests/drift-gate-negatives.sh, tools/drift-checks.py
+// AI-hint: Tests of the drift gate's shell runner: what a planted check may return, missing tools, the bash budget, Law dispatch, the suite registry, and the negative suite's own guards.
+// AI-related: src/mios-rs/mios-tests/src/repo_checks.rs, src/mios-rs/mios-tests/src/support.rs, automation/98-drift-checks.sh, automation/99-postcheck.sh, tests/drift-gate-negatives.sh, tools/drift-checks.py, tools/ci-suites.py
 use crate::support::*;
 use std::{fs, os::unix::fs::symlink, path::Path};
 
@@ -287,6 +287,15 @@ fn silent_skips_are_found() -> Check {
 const LAW_RUNNER: &str = "#!/bin/sh\necho \"$MIOS_ROOT $*\"\n[ \"$2\" != \"$REFUSE\" ]\n";
 
 fn laws_have_one_definition() -> Check {
+    let laws = setting(&["laws", "laws"]).as_array().unwrap();
+    for (id, check) in [
+        (3, "99-postcheck.sh:check_bound_images"),
+        (6, "98-drift-checks.sh:check_quadlet_privilege"),
+        (18, "98-drift-checks.sh:check_bash_thin_glue_budget"),
+    ] {
+        let law = laws.iter().find(|law| law["id"].as_integer() == Some(id));
+        assert_eq!(law.unwrap()["enforced_by"].as_str(), Some(check));
+    }
     let dir = tempfile::tempdir()?;
     let native = dir.path().join("tools/native/target/debug");
     let runner = stand_in(&native, "mios-drift-runner", LAW_RUNNER);
@@ -437,7 +446,10 @@ fn negative_tests_need_their_gate() -> Check {
         .map(|pair| pair.as_str().unwrap().split_once('=').unwrap())
         .collect();
     pairs.sort_unstable();
-    pairs.dedup_by_key(|pair| pair.0);
+    assert!(
+        pairs.windows(2).all(|two| two[0].0 != two[1].0),
+        "a test twice"
+    );
     assert!(pairs.len() >= 19, "{} pairs", pairs.len());
 
     let dir = tempfile::tempdir()?;
@@ -469,6 +481,81 @@ fn negative_tests_need_their_gate() -> Check {
         git(dir.path(), &["clean", "-fdq"])?;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The suite runner reads the registry through this program; mios-gate's own copy has its own tests.
+fn every_suite_runs_somewhere() -> Check {
+    let glob = |dir: &str| {
+        format!("[ci.globs.g]\ndir = \"{dir}\"\nglob = \"test*.py\"\ntier = \"unit\"\n")
+    };
+    let entry =
+        |table: &str, path: &str, why: &str| format!("[ci.{table}]\n\"{path}\" = \"{why}\"\n");
+    let b = "other/test_b.py";
+    // The ceilings, the rest of the registry, and the findings that name these files.
+    let rows: [(i32, String, &[&str]); 9] = [
+        (
+            1,
+            String::new(),
+            &["other/test_b.py is a tracked test file that no tier or glob claims"],
+        ),
+        (1, glob("other"), &[]),
+        (
+            1,
+            glob("tests"),
+            &["other/test_b.py is a", "tests/test-a.py is claimed by 2"],
+        ),
+        (1, entry("unclaimed", b, "needs a node runner"), &[]),
+        (
+            1,
+            entry("unclaimed", b, " "),
+            &["other/test_b.py carries no reason"],
+        ),
+        (
+            0,
+            entry("unclaimed", b, "r") + "\"gone/test_c.py\" = \"r\"\n",
+            &[
+                "gone/test_c.py is not a tracked test file outside the scan; stale",
+                "unclaimed test files 2 > ceiling 0",
+            ],
+        ),
+        (1, entry("exempt", b, "task_7 returns it"), &[]),
+        (
+            1,
+            entry("exempt", b, ""),
+            &["[ci.exempt] other/test_b.py carries no reason"],
+        ),
+        (
+            1,
+            entry("exempt", b, "see subtask_12x"),
+            &["[ci.exempt] other/test_b.py names no owning task_NNNN"],
+        ),
+    ];
+    let program = |root: &Path, option: &str| {
+        let run = run("python3").args(["tools/ci-suites.py", option]);
+        run.env("MIOS_DRIFT_ROOT", root)
+    };
+    for (most, more, wanted) in rows {
+        let registry = format!("[ci]\nmax_unclaimed_suites = {most}\nmax_exempt_suites = 1\n[ci.tiers]\nunit = [\"tests/test-a.py\"]\n{more}");
+        let dir = repository(&[("tests/test-a.py", "x"), (b, "x"), (SSOT, &registry)])?;
+        let done = program(dir.path(), "--check").done()?;
+        let named = |line: &&str| {
+            ["test_b", "test-a", "test_c", "unclaimed"]
+                .iter()
+                .any(|n| line.contains(n))
+        };
+        let found: Vec<&str> = done.out.lines().filter(named).collect();
+        let what = format!("{more}: {done:?}");
+        // The small tree lacks the workflows, so the program refuses it in every row.
+        assert_eq!((done.code, found.len()), (1, wanted.len()), "{what}");
+        has(&found.join("\n"), wanted).map_err(|e| format!("{e} in {what}"))?;
+    }
+    let skips = program(repo(), "--tool-skips").ok()?;
+    let table = setting(&["ci", "tool_skips"]).as_table().unwrap();
+    assert!(skips
+        .lines()
+        .filter(|line| !line.is_empty())
+        .eq(table.keys()));
     Ok(())
 }
 
@@ -524,6 +611,10 @@ pub const CASES: &[Case] = &[
     (
         "gate: a negative test fails when its gate accepts everything",
         negative_tests_need_their_gate,
+    ),
+    (
+        "gate: a suite that runs nowhere or twice is found",
+        every_suite_runs_somewhere,
     ),
     (
         "gate: no test armed the hardware watchdog",
