@@ -1,5 +1,5 @@
 // AI-hint: Asserts every drift check dispatched from main() has a negative test in tests/drift-gate-negatives.sh or sits in the [testing.negative_coverage_exempt] register -- a gate that cannot fail is a phantom, and this keeps phantoms at zero.
-// AI-related: automation/98-drift-checks.sh, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, usr/share/mios/mios.toml
+// AI-related: automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, usr/share/mios/mios.toml
 
 use crate::Report;
 use regex::Regex;
@@ -8,223 +8,214 @@ use std::path::Path;
 
 const CHECK: &str = "negative-coverage";
 
-fn report(ok: bool, summary: String, findings: Vec<String>) -> Report {
+pub fn check(root: &Path) -> Report {
+    // A missing or unreadable subject is a violation, not a reason to report success.
+    let (summary, findings) =
+        compare(root).unwrap_or_else(|finding| (String::new(), vec![finding]));
     Report {
         check: CHECK.to_string(),
-        ok,
+        ok: findings.is_empty(),
         could_not_run: None,
         summary,
         findings,
     }
 }
 
-pub fn check(root: &Path) -> Report {
+/// The summary and findings, or the one finding that kept anything from being compared.
+fn compare(root: &Path) -> Result<(String, Vec<String>), String> {
     let checks_sh = root.join("automation/98-drift-checks.sh");
     let negatives_sh = root.join("tests/drift-gate-negatives.sh");
     let toml_path = root.join("usr/share/mios/mios.toml");
-
-    // A tracked deliverable. Its absence is the anomaly, not a reason to
-    // report success -- parity with the strangled Python gate.
     if !(checks_sh.is_file() && negatives_sh.is_file() && toml_path.is_file()) {
-        return report(
-            false,
-            String::new(),
-            vec!["a required SSOT file is missing (98-drift-checks.sh, drift-gate-negatives.sh or mios.toml), so nothing was compared".to_string()],
-        );
+        return Err("a required SSOT file is missing (98-drift-checks.sh, drift-gate-negatives.sh or mios.toml), so nothing was compared".to_string());
     }
-
-    let toml_text = match std::fs::read_to_string(&toml_path) {
-        Ok(t) => t,
-        Err(e) => {
-            return report(
-                false,
-                String::new(),
-                vec![format!("cannot read {}: {e}", toml_path.display())],
-            )
-        }
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
     };
-    let parsed: toml::Value = match toml_text.parse() {
-        Ok(v) => v,
-        Err(e) => {
-            return report(
-                false,
-                String::new(),
-                vec![format!("mios.toml does not parse: {e}")],
-            )
-        }
-    };
-    let exempt: BTreeSet<String> = parsed
+    let parsed: toml::Value = read(&toml_path)?
+        .parse()
+        .map_err(|e| format!("mios.toml does not parse: {e}"))?;
+    let exempt: BTreeSet<&str> = parsed
         .get("testing")
         .and_then(|t| t.get("negative_coverage_exempt"))
         .and_then(|n| n.get("exempt"))
         .and_then(|e| e.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    let checks = read(&checks_sh)?;
+    let negatives = read(&negatives_sh)?;
 
-    let c_content = std::fs::read_to_string(&checks_sh).unwrap_or_default();
-    let n_content = std::fs::read_to_string(&negatives_sh).unwrap_or_default();
+    // Dispatched = the checks main() starts, by themselves or through _run_check. Its body ends at
+    // the first closing brace in column zero, so functions defined after it are not counted.
+    let regex = |pattern: &str| Regex::new(pattern).map_err(|e| e.to_string());
+    let body = regex(r"(?ms)^main\(\) \{$(.*?)(?:^\}|\z)")?;
+    let dispatch = regex(r"(?m)^[ \t]*(?:_run_check[ \t]+)?(check_[a-z0-9_]+)\b")?;
+    let named = regex(r"check_[a-z0-9_]+\b")?;
+    let dispatched: BTreeSet<&str> = body
+        .captures_iter(&checks)
+        .filter_map(|main| main.get(1))
+        .flat_map(|main| dispatch.captures_iter(main.as_str()))
+        .filter_map(|call| call.get(1))
+        .map(|name| name.as_str())
+        .collect();
+    let covered: BTreeSet<&str> = named.find_iter(&negatives).map(|m| m.as_str()).collect();
 
-    // Dispatched = the check_* names invoked inside main()'s body; the scan
-    // starts at the LAST "main() {" the way the Python gate did, so helper
-    // definitions above main never inflate the dispatched set.
-    let main_body = match c_content.rfind("main() {") {
-        Some(idx) => &c_content[idx..],
-        None => c_content.as_str(),
-    };
-    // Static patterns, but a gate never panics: a compile failure is a
-    // finding, not a crash.
-    let (dispatch_re, cover_re) = match (
-        Regex::new(r"(?m)^\s*(check_[a-z0-9_]+)\b"),
-        Regex::new(r"check_[a-z0-9_]+\b"),
-    ) {
-        (Ok(d), Ok(c)) => (d, c),
-        _ => {
-            return report(
-                false,
-                String::new(),
-                vec!["internal: coverage regexes failed to compile".to_string()],
-            )
-        }
-    };
-
-    let mut dispatched: BTreeSet<String> = BTreeSet::new();
-    for caps in dispatch_re.captures_iter(main_body) {
-        if let Some(name) = caps.get(1) {
-            dispatched.insert(name.as_str().to_string());
-        }
-    }
-    let mut covered: BTreeSet<String> = BTreeSet::new();
-    for caps in cover_re.captures_iter(&n_content) {
-        covered.insert(
-            caps.get(0)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_default(),
-        );
-    }
-
-    // An empty input proves nothing: zero dispatched checks makes "all
-    // covered" vacuously true, so a truncated or zero-byte dispatcher (or
-    // negatives file) would otherwise PASS. Fail closed and name why.
-    let mut empty: Vec<String> = Vec::new();
-    if c_content.trim().is_empty() {
+    // An empty input proves nothing: with no dispatched check, "all covered" is vacuously true.
+    let mut empty = Vec::new();
+    if checks.trim().is_empty() {
         empty.push(format!(
             "{} is empty, so no dispatched checks could be read",
             checks_sh.display()
         ));
     }
-    if n_content.trim().is_empty() {
+    if negatives.trim().is_empty() {
         empty.push(format!(
             "{} is empty, so no negative test coverage could be read",
             negatives_sh.display()
         ));
     }
     if dispatched.is_empty() {
-        empty.push(
-            "no check_* dispatch found in main() of 98-drift-checks.sh; an empty dispatched set cannot be called covered"
-                .to_string(),
-        );
+        empty.push("no check_* dispatch found in main() of 98-drift-checks.sh; an empty dispatched set cannot be called covered".to_string());
     }
     if !empty.is_empty() {
-        return report(
-            false,
+        return Ok((
             "0 dispatched check(s): nothing to compare, refusing a vacuous pass".to_string(),
             empty,
-        );
+        ));
     }
 
-    let uncovered: Vec<&String> = dispatched
+    let uncovered: Vec<String> = dispatched
         .iter()
-        .filter(|d| !covered.contains(*d) && !exempt.contains(*d))
+        .filter(|name| !covered.contains(*name) && !exempt.contains(*name))
+        .map(|name| format!("'{name}'"))
         .collect();
-
     if !uncovered.is_empty() {
-        let names: Vec<&str> = uncovered.iter().map(|s| s.as_str()).collect();
-        return report(
-            false,
+        return Ok((
             format!(
                 "{} dispatched check(s) lack negative coverage",
                 uncovered.len()
             ),
             vec![format!(
                 "dispatched drift checks lacking negative test coverage and not exempt: [{}]",
-                names
-                    .iter()
-                    .map(|n| format!("'{n}'"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                uncovered.join(", ")
             )],
-        );
+        ));
     }
-
-    report(
-        true,
+    Ok((
         format!(
             "{} dispatched check(s) all covered by negatives or exempt ({} exempt)",
             dispatched.len(),
             exempt.len()
         ),
         Vec::new(),
-    )
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::check;
     use std::fs;
-    use std::path::Path;
 
-    fn tree(dir: &Path, checks: &str, negatives: &str, toml: &str) {
-        fs::create_dir_all(dir.join("automation")).unwrap();
-        fs::create_dir_all(dir.join("tests")).unwrap();
-        fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
-        fs::write(dir.join("automation/98-drift-checks.sh"), checks).unwrap();
-        fs::write(dir.join("tests/drift-gate-negatives.sh"), negatives).unwrap();
-        fs::write(dir.join("usr/share/mios/mios.toml"), toml).unwrap();
-    }
-
-    fn tmp(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("negcov-unit-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        d
-    }
+    const FILES: [&str; 3] = [
+        "automation/98-drift-checks.sh",
+        "tests/drift-gate-negatives.sh",
+        "usr/share/mios/mios.toml",
+    ];
 
     #[test]
-    fn zero_byte_tree_fails_naming_why() {
-        let d = tmp("zero");
-        tree(&d, "", "", "");
-        let r = check(&d);
-        let _ = fs::remove_dir_all(&d);
-        assert!(!r.ok, "a zero-byte tree must not pass: {}", r.summary);
-        let all = r.findings.join("\n");
-        assert!(all.contains("98-drift-checks.sh is empty"), "{all}");
-        assert!(all.contains("drift-gate-negatives.sh is empty"), "{all}");
-        assert!(all.contains("empty dispatched set"), "{all}");
-    }
-
-    #[test]
-    fn empty_dispatch_set_fails_even_with_nonempty_files() {
-        let d = tmp("nodispatch");
-        tree(&d, "main() {\n  echo hi\n}\n", "check_foo\n", "");
-        let r = check(&d);
-        let _ = fs::remove_dir_all(&d);
-        assert!(!r.ok, "empty dispatched set must fail: {}", r.summary);
-        assert!(r
-            .findings
-            .iter()
-            .any(|f| f.contains("empty dispatched set")));
-    }
-
-    #[test]
-    fn covered_dispatch_still_passes() {
-        let d = tmp("covered");
-        tree(&d, "main() {\n  check_foo\n}\n", "check_foo\n", "");
-        let r = check(&d);
-        let _ = fs::remove_dir_all(&d);
-        assert!(r.ok, "{:?}", r.findings);
-        assert!(r.summary.starts_with("1 dispatched"), "{}", r.summary);
+    fn only_a_covered_dispatch_passes() {
+        const NO_DISPATCH: &str = "no check_* dispatch found in main() of 98-drift-checks.sh; an empty dispatched set cannot be called covered";
+        const VACUOUS: &str = "0 dispatched check(s): nothing to compare, refusing a vacuous pass";
+        let one = "main() {\n  check_foo\n}\n";
+        let pass = "1 dispatched check(s) all covered by negatives or exempt (0 exempt)";
+        let after = "main() {\n    _run_check check_foo\n}\ncheck_late() {\n  check_later\n}\n";
+        let guarded = "check_foo() { :; }\nmain() {\n    # check_old\n    _run_check check_foo\n    _run_check check_bar\n";
+        // The gate script, the harness and the settings; {root} stands for the tree in a finding.
+        type Row<'a> = (&'a str, [&'a [u8]; 3], &'a str, &'a [&'a str]);
+        let rows: [Row; 10] = [
+            ("covered", [one.as_bytes(), b"check_foo\n", b""], pass, &[]),
+            (
+                "started through _run_check, with functions after main",
+                [after.as_bytes(), b"check_foo\n", b""],
+                pass,
+                &[],
+            ),
+            (
+                "uncovered through _run_check, main not closed",
+                [guarded.as_bytes(), b"check_fooled\n", b""],
+                "2 dispatched check(s) lack negative coverage",
+                &["dispatched drift checks lacking negative test coverage and not exempt: ['check_bar', 'check_foo']"],
+            ),
+            (
+                "zero-byte files",
+                [b"", b"", b""],
+                VACUOUS,
+                &[
+                    "{root}/automation/98-drift-checks.sh is empty, so no dispatched checks could be read",
+                    "{root}/tests/drift-gate-negatives.sh is empty, so no negative test coverage could be read",
+                    NO_DISPATCH,
+                ],
+            ),
+            (
+                "nothing dispatched",
+                [b"main() {\n  echo hi\n}\n", b"check_foo\n", b""],
+                VACUOUS,
+                &[NO_DISPATCH],
+            ),
+            (
+                "no main",
+                [b"check_foo\n", b"check_foo\n", b""],
+                VACUOUS,
+                &[NO_DISPATCH],
+            ),
+            (
+                "an unreadable gate script",
+                [&[0xff], b"check_foo\n", b""],
+                "",
+                &["cannot read {root}/automation/98-drift-checks.sh: stream did not contain valid UTF-8"],
+            ),
+            (
+                "an unreadable harness",
+                [one.as_bytes(), &[0xff], b""],
+                "",
+                &["cannot read {root}/tests/drift-gate-negatives.sh: stream did not contain valid UTF-8"],
+            ),
+            (
+                "unreadable settings",
+                [one.as_bytes(), b"check_foo\n", &[0xff]],
+                "",
+                &["cannot read {root}/usr/share/mios/mios.toml: stream did not contain valid UTF-8"],
+            ),
+            (
+                "settings that are no TOML",
+                [one.as_bytes(), b"check_foo\n", b"x"],
+                "",
+                &["mios.toml does not parse: TOML parse error at line 1, column 2\n  |\n1 | x\n  |  ^\nexpected `.`, `=`\n"],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, texts, summary, findings) in rows {
+            let tmp = tempfile::tempdir().unwrap();
+            for (file, text) in FILES.iter().zip(texts) {
+                let path = tmp.path().join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            let root = tmp.path().display().to_string();
+            let want: Vec<_> = findings
+                .iter()
+                .map(|f| f.replace("{root}", &root))
+                .collect();
+            let got = check(tmp.path());
+            if (got.ok, &*got.summary, &got.findings) != (want.is_empty(), summary, &want) {
+                failed.push(format!(
+                    "{name}: got ok={} {:?} {:?}, want {summary:?} {want:?}",
+                    got.ok, got.summary, got.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }

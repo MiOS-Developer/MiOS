@@ -111,6 +111,7 @@ pub fn check(root: &Path) -> Report {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::fs;
@@ -118,92 +119,156 @@ mod tests {
     const SSOT: &str = "[image]\nname = \"ghcr.io/mios-dev/mios\"\n[security.sigstore]\npolicy_mode = \"insecureAcceptAnything\"\n\
         [[security.sigstore.scopes]]\ntransport = \"docker\"\nscope = \"ghcr.io/mios-dev\"\ntype = \"sigstoreSigned\"\n\
         key_paths = [\"/usr/share/pki/containers/mios-cosign.pub\"]\n";
+    const TOML: &str = "usr/share/mios/mios.toml";
+    const ANCHOR: &str = "usr/share/pki/containers/mios-cosign.pub";
 
-    fn tree(ssot: &str, key: bool) -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
-        fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
-        fs::write(d.path().join("usr/share/mios/mios.toml"), ssot).unwrap();
-        if let Ok(p) = sigstore::render(&ssot.parse().unwrap()) {
-            fs::create_dir_all(d.path().join("usr/lib/containers")).unwrap();
-            fs::write(d.path().join(sigstore::ARTIFACT), p.json).unwrap();
+    fn write(root: &Path, rel: &str, text: &str) {
+        fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+        fs::write(root.join(rel), text).unwrap();
+    }
+
+    /// A sound tree, one change to it, and every finding (by a phrase of it) that must follow.
+    #[test]
+    fn the_shipped_policy_is_the_sound_projection_of_the_ssot() {
+        type Plant = fn(&Path);
+        type Row = (
+            &'static str,
+            Plant,
+            Result<&'static [&'static str], &'static str>,
+        );
+        const STALE: &str = "is not what [security.sigstore] projects";
+        const UNSHIPPED: &str = "the tree ships no usr/share/pki/containers/mios-cosign.pub";
+        let rows: &[Row] = &[
+            (
+                "a sound projection with its anchor shipped",
+                |_| (),
+                Ok(&[]),
+            ),
+            (
+                "a missing anchor",
+                |r| fs::remove_file(r.join(ANCHOR)).unwrap(),
+                Ok(&[UNSHIPPED]),
+            ),
+            (
+                "an empty anchor",
+                |r| write(r, ANCHOR, ""),
+                Ok(&[UNSHIPPED]),
+            ),
+            (
+                "a symlinked anchor is not shipped",
+                |r| {
+                    fs::remove_file(r.join(ANCHOR)).unwrap();
+                    // A link to a file that exists, so only its being a link fails it.
+                    std::os::unix::fs::symlink(r.join(TOML), r.join(ANCHOR)).unwrap();
+                },
+                Ok(&[UNSHIPPED]),
+            ),
+            (
+                "an insecure SSOT is a finding, not a skip",
+                |r| {
+                    write(
+                        r,
+                        TOML,
+                        &SSOT
+                            .replace("\"sigstoreSigned\"", "\"insecureAcceptAnything\"")
+                            .replace(
+                                "key_paths = [\"/usr/share/pki/containers/mios-cosign.pub\"]\n",
+                                "",
+                            ),
+                    );
+                },
+                Ok(&["MiOS-owned"]),
+            ),
+            (
+                "a policy type that does not exist",
+                |r| {
+                    write(
+                        r,
+                        TOML,
+                        &SSOT.replace("insecureAcceptAnything", "insecureAcceptEverything"),
+                    )
+                },
+                Ok(&["insecureAcceptEverything"]),
+            ),
+            (
+                "the same meaning in other bytes",
+                |r| {
+                    let text = fs::read_to_string(r.join(sigstore::ARTIFACT)).unwrap();
+                    let compact: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    write(r, sigstore::ARTIFACT, &compact.to_string());
+                },
+                Ok(&[STALE]),
+            ),
+            (
+                "a hand-edited policy",
+                |r| {
+                    write(
+                        r,
+                        sigstore::ARTIFACT,
+                        "{\"default\":[{\"type\":\"reject\"}]}\n",
+                    )
+                },
+                Ok(&[STALE]),
+            ),
+            (
+                "the SSOT moved and the policy did not",
+                |r| write(r, TOML, &SSOT.replace("insecureAcceptAnything", "reject")),
+                Ok(&[STALE]),
+            ),
+            (
+                "a missing policy is a finding, not a skip",
+                |r| fs::remove_file(r.join(sigstore::ARTIFACT)).unwrap(),
+                Ok(&["is tracked but missing"]),
+            ),
+            (
+                "no [security.sigstore]",
+                |r| write(r, TOML, "[image]\nname = \"x\"\n"),
+                Err("declares no [security.sigstore] table"),
+            ),
+            (
+                "an SSOT that does not parse",
+                |r| write(r, TOML, "[image\n"),
+                Err("the vendor SSOT did not resolve"),
+            ),
+            (
+                "no SSOT",
+                |r| fs::remove_file(r.join(TOML)).unwrap(),
+                Err("mios.toml is missing"),
+            ),
+            (
+                "a policy that is not text",
+                |r| fs::write(r.join(sigstore::ARTIFACT), b"\xff\xfe").unwrap(),
+                Err("could not be read"),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, plant, want) in rows {
+            let d = tempfile::tempdir().unwrap();
+            write(d.path(), TOML, SSOT);
+            write(
+                d.path(),
+                sigstore::ARTIFACT,
+                &sigstore::render(&SSOT.parse().unwrap()).unwrap().json,
+            );
+            write(d.path(), ANCHOR, "-----BEGIN PUBLIC KEY-----\n");
+            plant(d.path());
+            let r = check(d.path());
+            let good = match want {
+                Ok(says) => {
+                    r.could_not_run.is_none()
+                        && r.ok == says.is_empty()
+                        && r.findings.len() == says.len()
+                        && r.findings.iter().zip(*says).all(|(f, s)| f.contains(s))
+                }
+                Err(why) => !r.ok && r.could_not_run.as_ref().is_some_and(|w| w.contains(why)),
+            };
+            if !good {
+                failed.push(format!(
+                    "{name}: want {want:?}, got {:?} {:?}",
+                    r.could_not_run, r.findings
+                ));
+            }
         }
-        if key {
-            fs::create_dir_all(d.path().join("usr/share/pki/containers")).unwrap();
-            fs::write(
-                d.path().join("usr/share/pki/containers/mios-cosign.pub"),
-                "-----BEGIN PUBLIC KEY-----\n",
-            )
-            .unwrap();
-        }
-        d
-    }
-
-    #[test]
-    fn a_sound_projection_with_its_anchor_shipped_is_clean() {
-        let d = tree(SSOT, true);
-        let r = check(d.path());
-        assert!(r.ok, "{:?}", r.findings);
-    }
-
-    #[test]
-    fn a_missing_anchor_is_a_finding() {
-        let d = tree(SSOT, false);
-        let r = check(d.path());
-        assert!(!r.ok && r.could_not_run.is_none());
-        assert!(
-            r.findings.iter().any(|f| f.contains("mios-cosign.pub")),
-            "{:?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn an_insecure_ssot_is_a_finding_not_a_skip() {
-        let d = tree(
-            &SSOT
-                .replace("\"sigstoreSigned\"", "\"insecureAcceptAnything\"")
-                .replace(
-                    "key_paths = [\"/usr/share/pki/containers/mios-cosign.pub\"]\n",
-                    "",
-                ),
-            true,
-        );
-        // The renderer refuses it, so tree() wrote no artifact; plant the old one.
-        fs::create_dir_all(d.path().join("usr/lib/containers")).unwrap();
-        fs::write(d.path().join(sigstore::ARTIFACT), "{}\n").unwrap();
-        let r = check(d.path());
-        assert!(
-            !r.ok && r.could_not_run.is_none(),
-            "{:?} {:?}",
-            r.could_not_run,
-            r.findings
-        );
-        assert!(
-            r.findings.iter().any(|f| f.contains("MiOS-owned")),
-            "{:?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn same_meaning_other_bytes_is_a_finding() {
-        let d = tree(SSOT, true);
-        let compact: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(d.path().join(sigstore::ARTIFACT)).unwrap())
-                .unwrap();
-        fs::write(d.path().join(sigstore::ARTIFACT), compact.to_string()).unwrap();
-        assert!(!check(d.path()).ok);
-    }
-
-    #[test]
-    fn a_symlinked_anchor_is_not_shipped() {
-        let d = tree(SSOT, false);
-        fs::create_dir_all(d.path().join("usr/share/pki/containers")).unwrap();
-        std::os::unix::fs::symlink(
-            "/etc/pki/containers/mios-cosign.pub",
-            d.path().join("usr/share/pki/containers/mios-cosign.pub"),
-        )
-        .unwrap();
-        assert!(!check(d.path()).ok);
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

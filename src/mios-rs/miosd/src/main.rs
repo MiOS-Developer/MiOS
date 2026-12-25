@@ -534,6 +534,15 @@ enum Commands {
         /// sync only: regenerate just the /etc/mios/theme bridge
         #[arg(long)]
         bridge_only: bool,
+        /// sync only: refresh the theme bridge, every rendered surface and the icons
+        #[arg(long)]
+        global: bool,
+        /// sync only: the --global refresh, and the home folder's files too
+        #[arg(long)]
+        apply_home: bool,
+        /// sync only: show what the --global refresh would write
+        #[arg(long)]
+        check: bool,
         /// Repo/system root for the native render|capture verbs (task 2014)
         #[arg(long, default_value = ".")]
         root: String,
@@ -2241,14 +2250,21 @@ async fn run(args: Vec<String>) {
             names,
             dry_run,
             bridge_only,
+            global,
+            apply_home,
+            check,
             root,
         } => {
             if matches!(verb.as_str(), "status" | "sync") {
                 let mut a = vec![verb.clone()];
                 a.extend(names.iter().cloned());
-                if *bridge_only {
-                    a.push("--bridge-only".to_string());
-                }
+                let refresh = [
+                    (*bridge_only, "--bridge-only"),
+                    (*global, "--global"),
+                    (*apply_home, "--apply-home"),
+                    (*check, "--check"),
+                ];
+                a.extend(refresh.iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
             }
             // render|capture are ported natively (task 2014); the remaining

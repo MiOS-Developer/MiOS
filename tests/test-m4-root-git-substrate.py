@@ -2,7 +2,7 @@
 # AI-hint: Two-sided verification suite for Milestone M4: Singular Root-Git Substrate,
 # level-by-level .gitignore isolation, Windows host namespace protection, ADR-0030 file budget,
 # bare store .archive/, the SKILLS archive, and standing verification gates.
-# AI-related: .gitignore, usr/share/mios/mios.toml, tools/drift-checks.py, .archive/, SKILLS/MANIFEST.json, tools/native/mios-gen/src/main.rs (skills-archive), usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh
+# AI-related: .gitignore, usr/share/mios/mios.toml, .archive/, SKILLS/MANIFEST.json, tools/native/mios-gen/src/main.rs (skills-archive), usr/lib/greenboot/check/wanted.d/15-mios-root-git.sh
 import hashlib
 import io
 import json

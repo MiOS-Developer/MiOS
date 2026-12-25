@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-# AI-hint: Pre-commit refusal of a whole-file rewrite that silently drops a gate registration (task 2346); runs tools/check-registrations.py against the index. Deliberate removals are named in MIOS_ALLOW_UNREGISTER.
-# AI-related: ../tools/check-registrations.py, ../automation/98-drift-checks.sh
+# AI-hint: Pre-commit refusal of a whole-file rewrite that silently drops a gate registration; runs mios-gate check-registrations against the index. Deliberate removals are named in MIOS_ALLOW_UNREGISTER.
+# AI-related: ../tools/lib/native.sh, ../src/mios-rs/mios-gate/src/port/registrations.rs, ../automation/98-drift-checks.sh
 # Enable: git config core.hooksPath .githooks
 set -u
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-CHECK="$ROOT/tools/check-registrations.py"
-if [ ! -f "$CHECK" ]; then
-    echo "[pre-commit] ERROR: $CHECK is missing; refusing to commit without the registration check" >&2
-    exit 1
-fi
-cd "$ROOT" && exec python3 "$CHECK" staged
+cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" exec tools/lib/native.sh mios-gate check-registrations staged

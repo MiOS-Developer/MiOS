@@ -1390,7 +1390,7 @@ class TestDriftGateNegativeSelfTestStep(unittest.TestCase):
             text = Path(_ROOT, rel).read_text(encoding="utf-8")
             self.assertEqual([], _drift_gate_negative_step_violations(text, job_name, rel))
         parity = subprocess.run(
-            [sys.executable, os.path.join(_ROOT, "tools/check-ci-workflow-parity.py"), _ROOT],
+            [os.path.join(_ROOT, "tools/lib/native.sh"), "mios-gate", "check-ci-workflow-parity", _ROOT],
             capture_output=True,
             text=True,
         )
