@@ -706,105 +706,155 @@ mod tests {
         App::for_test("", env)
     }
 
-    #[test]
-    fn a_skill_becomes_a_strict_function_tool() {
-        let tool = skill_to_openai_tool(&json!({"name": "rich é!", "body": {"params": {
+    #[tokio::test]
+    async fn skills_read_as_tools_arguments_and_files() {
+        let rich = json!({"name": "rich é!", "body": {"params": {
             "u": {"type": "string", "description": "URL"},
             "d": {"enum": ["a"], "desc": "w", "type": ["string", "null"]},
             "l": {"type": "array", "items": {"type": "integer"}},
             "x": 3,
-        }}}));
+        }}});
         let expected = r#"{"type":"function","function":{"name":"mios_skill__rich___","description":"MiOS skill rich é!","strict":true,"parameters":{"type":"object","properties":{"u":{"type":"string","description":"URL"},"d":{"type":["string","null"],"description":"w","enum":["a"]},"l":{"type":"array","description":"value for $l","items":{"type":"integer"}},"x":{"type":"string","description":"value for $x"}},"required":["u","d","l","x"],"additionalProperties":false}},"x-mios-skill":"rich é!"}"#;
-        assert_eq!(tool, serde_json::from_str::<Value>(expected).unwrap());
-        let listed = skill_to_openai_tool(&json!({"body": {"params": ["u", 1, "u"]}}));
         assert_eq!(
-            listed["function"]["parameters"]["required"],
-            json!(["u", "1", "u"])
+            skill_to_openai_tool(&rich),
+            serde_json::from_str::<Value>(expected).unwrap()
         );
+        let value = |of: &str| json!({"type": "string", "description": format!("value for ${of}")});
+        for (case, body, properties, required) in [
+            (
+                "listed",
+                json!({"params": ["url", 1, "url"]}),
+                json!({"url": value("url"), "1": value("1")}),
+                json!(["url", "1", "url"]),
+            ),
+            (
+                "body that is text",
+                json!("not a dict"),
+                json!({}),
+                json!([]),
+            ),
+            (
+                "parameters that are text",
+                json!({"params": "oops"}),
+                json!({}),
+                json!([]),
+            ),
+        ] {
+            let tool = skill_to_openai_tool(
+                &json!({"name": "my skill!", "description": "does it", "body": body}),
+            );
+            let expected = json!({"type": "function", "function": {"name": "mios_skill__my_skill_",
+                "description": "does it", "strict": true, "parameters": {"type": "object", "properties": properties,
+                "required": required, "additionalProperties": false}}, "x-mios-skill": "my skill!"});
+            assert_eq!(tool, expected, "{case}");
+        }
         for (given, choices) in [
-            (json!("ab"), json!(["a", "b"])),
-            (json!({"x": 1, "y": 2}), json!(["x", "y"])),
-            (json!(null), Value::Null),
-            (json!(5), Value::Null),
+            (json!("ab"), Some(json!(["a", "b"]))),
+            (json!({"x": 1, "y": 2}), Some(json!(["x", "y"]))),
+            (json!(null), None),
+            (json!(5), None),
         ] {
             let tool = skill_to_openai_tool(&json!({"body": {"params": {"p": {"enum": given}}}}));
             let spec = &tool["function"]["parameters"]["properties"]["p"];
-            assert_eq!(spec["enum"], choices);
-            assert_eq!(spec.get("enum").is_some(), choices.is_array());
+            assert_eq!(spec.get("enum"), choices.as_ref(), "{given}");
         }
-        for body in [json!("not a dict"), json!({"params": "oops"})] {
-            let tool = skill_to_openai_tool(&json!({"name": "bad", "body": body}));
-            assert_eq!(tool["function"]["parameters"]["required"], json!([]));
-        }
-    }
 
-    #[test]
-    fn parameters_fill_the_arguments_and_repeat_steps() {
         let params = json!({"x": true, "y": 1.0, "z": null, "l": ["a", {"b": null}], "n": "it"});
-        let args = json!({"a": "$x-$y$z $q", "b": ["$x"], "c": "$l", "d": "$n"});
-        assert_eq!(
-            render_args(&args, params.as_object().unwrap()),
-            json!({"a": "True-1.0$z $q", "b": ["$x"], "c": "['a', {'b': None}]", "d": "it"})
-        );
-        let steps = [
-            json!({"verb": "v", "args": {"t": "$app $n"}, "expand_from": "l", "bind_as": "app"}),
-            json!({"verb": "none", "expand_from": "n"}),
-            json!("junk"),
-        ];
         let params = params.as_object().unwrap();
-        let steps = json!(expand(&steps, params).unwrap());
-        assert_eq!(steps.as_array().unwrap().len(), 2);
-        assert_eq!(steps[0]["args"], json!({"t": "a it"}));
-        assert_eq!(steps[1]["args"], json!({"t": "{'b': None} it"}));
-        assert_eq!(steps[0].get("bind_as"), None);
-
+        let args = json!({"a": "$x-$y$z $q", "b": ["$x"], "c": "$l", "d": "$n/page", "e": 5});
+        let filled = json!({"a": "True-1.0$z $q", "b": ["$x"], "c": "['a', {'b': None}]", "d": "it/page", "e": 5});
+        assert_eq!(render_args(&args, params), filled);
         let each = |from: Value, bind: Value| {
-            let args = json!({"t": "$True $item"});
+            let args = json!({"t": "$app $True $item $n"});
             let step = json!({"verb": "v", "args": args, "expand_from": from, "bind_as": bind});
-            expand(&[json!("junk"), step], params).map(|steps| steps.len())
+            // Steps that are no objects are passed over, but keep their place.
+            let steps = expand(&[json!("junk"), step], params)?;
+            assert!(steps.iter().all(|step| step.get("bind_as").is_none()));
+            Ok(steps
+                .iter()
+                .map(|step| py::str(&step["args"]["t"]))
+                .collect::<Vec<_>>())
         };
-        assert_eq!(each(json!("l"), json!(null)), Ok(2));
-        for from in [json!(["l"]), json!({"l": 1})] {
-            let refused = Err((1, "expand_from must name a parameter"));
-            assert_eq!(each(from, json!(null)), refused);
+        for (case, from, bind, expected) in [
+            (
+                "named",
+                json!("l"),
+                json!("app"),
+                Ok(vec!["a $True $item it", "{'b': None} $True $item it"]),
+            ),
+            (
+                "unnamed",
+                json!("l"),
+                json!(null),
+                Ok(vec!["$app $True a it", "$app $True {'b': None} it"]),
+            ),
+            (
+                "no name can be `true`",
+                json!("l"),
+                json!(true),
+                Ok(vec!["$app $True $item it"; 2]),
+            ),
+            (
+                "a parameter that is no list",
+                json!("n"),
+                json!(null),
+                Ok(vec![]),
+            ),
+            ("no such parameter", json!("none"), json!(["x"]), Ok(vec![])),
+            (
+                "from a list",
+                json!(["l"]),
+                json!(null),
+                Err((1, "expand_from must name a parameter")),
+            ),
+            (
+                "from an object",
+                json!({"l": 1}),
+                json!(null),
+                Err((1, "expand_from must name a parameter")),
+            ),
+            (
+                "bound to a list",
+                json!("l"),
+                json!(["x"]),
+                Err((1, "bind_as must be a name")),
+            ),
+        ] {
+            let expected =
+                expected.map(|texts| texts.into_iter().map(String::from).collect::<Vec<_>>());
+            assert_eq!(each(from, bind), expected, "{case}");
         }
-        let refused = Err((1, "bind_as must be a name"));
-        assert_eq!(each(json!("l"), json!(["x"])), refused);
-        assert_eq!(each(json!("none"), json!(["x"])), Ok(0));
-        let step = json!({"args": {"t": "$True $item"}, "expand_from": "l", "bind_as": true});
-        let unfilled = json!(expand(&[step], params).unwrap());
-        assert_eq!(unfilled[0]["args"], json!({"t": "$True $item"}));
-    }
 
-    #[test]
-    fn a_run_is_signed_over_the_text_that_is_stored() {
-        let app = App::for_test("", &[]);
-        let params = json!({"p": "a\0b"});
-        let params = params.as_object().unwrap();
-        assert_eq!(
-            signed_fields(&app, &json!(7), params, Some("s\0")),
-            json!({"started_at": "time::now()", "skill": 7, "params": {"p": "a\u{fffd}b"}, "session": "s\u{fffd}"})
+        // A run is signed over the text that is stored.
+        let nul = json!({"p": "a\0b"});
+        for (session, stored) in [
+            (Some("s\0"), Some(json!("s\u{fffd}"))),
+            (Some(""), None),
+            (None, None),
+        ] {
+            let signed = signed_fields(&app(&[]), &json!(7), nul.as_object().unwrap(), session);
+            assert_eq!(signed.get("session"), stored.as_ref(), "{session:?}");
+            assert_eq!(signed["params"], json!({"p": "a\u{fffd}b"}));
+            assert_eq!(
+                (&signed["skill"], &signed["started_at"]),
+                (&json!(7), &json!("time::now()"))
+            );
+        }
+
+        let (long, cut) = (
+            format!("{} b", "a".repeat(59)),
+            format!("{}-", "a".repeat(59)),
         );
-        assert!(signed_fields(&app, &json!(7), params, Some(""))
-            .get("session")
-            .is_none());
-    }
-
-    #[test]
-    fn slugs_are_file_names() {
-        let long = format!("{} b", "a".repeat(59));
         for (query, expected) in [
             ("  Zxq!! Vwk__Mtp  ", "zxq-vwk-mtp"),
-            ("é@#", "skill"),
-            (&long, &format!("{}-", "a".repeat(59))),
+            ("", "skill"),
+            ("é@#$%", "skill"),
+            (&long, &cut),
+            (&"q".repeat(200), &"q".repeat(60)),
             ("İx", "i-x"),
         ] {
             assert_eq!(slug(query), expected);
         }
-    }
-
-    #[test]
-    fn a_skill_file_reads_as_the_python_wrote_it() {
         let history = [
             json!({"tool": "b", "args": {"k": "é", "n": [1, 2.0, null]}}),
             json!("x"),
@@ -814,61 +864,91 @@ mod tests {
         ];
         let text = skill_md("it's a \"Zxq\" é\n x", "ans", &history, Some(""));
         let (head, rest) = text.split_once("\nts: ").unwrap();
-        let (_, rest) = rest.split_once('\n').unwrap();
-        assert!(head.starts_with("---\nname: skill-") && head.ends_with("-it-s-a-zxq-x"));
-        assert_eq!(rest, "source: episodic\nsession: unknown\nverbs_used: [a, b]\ngoal: 'it\\'s a \"Zxq\" é\\n x'\n---\n# Goal\nit's a \"Zxq\" é\n x\n\n# Workflow\n1. `b` with args {\"k\": \"\\u00e9\", \"n\": [1, 2.0, null]}\n2. `a` with args {}\n3. `?` with args {}\n4. `None` with args {}\n\n# Outcome\nans\n\n# Re-use\nThis run is recorded as episodic memory; semantic-recall via the knowledge table surfaces it when a similar query lands. Treat as prior work, NOT fresh ground truth.\n");
-    }
+        assert!(
+            head.starts_with("---\nname: skill-") && head.ends_with("-it-s-a-zxq-x"),
+            "{head}"
+        );
+        assert_eq!(rest.split_once('\n').unwrap().1, "source: episodic\nsession: unknown\nverbs_used: [a, b]\ngoal: 'it\\'s a \"Zxq\" é\\n x'\n---\n# Goal\nit's a \"Zxq\" é\n x\n\n# Workflow\n1. `b` with args {\"k\": \"\\u00e9\", \"n\": [1, 2.0, null]}\n2. `a` with args {}\n3. `?` with args {}\n4. `None` with args {}\n\n# Outcome\nans\n\n# Re-use\nThis run is recorded as episodic memory; semantic-recall via the knowledge table surfaces it when a similar query lands. Treat as prior work, NOT fresh ground truth.\n");
 
-    #[tokio::test]
-    async fn only_lasting_answers_become_files() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("a/b");
-        let dir_text = dir.to_str().unwrap();
-        let on = app(&[("MIOS_SKILLS_EPISODIC_DIR", dir_text)]);
-        let off = app(&[
-            ("MIOS_SKILLS_EPISODIC_DIR", dir_text),
-            ("MIOS_SKILLS_EPISODIC_ENABLED", "No"),
-        ]);
-        write_skill_md_fire(&off, "q", "a", &[], None);
-        write_skill_md_fire(&on, " ", "a", &[], None);
-        ctx::scope(async {
-            ctx::set(TurnVolatile(true));
-            write_skill_md_fire(&on, "q", "a", &[], None);
-        })
-        .await;
-        assert!(!dir.exists());
-        write_skill_md_fire(&on, "qwzx vptm", "result", &[], Some("s:1"));
-        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
-        assert_eq!(files.len(), 1);
-        let name = files[0].file_name().into_string().unwrap();
-        assert!(name.ends_with("-qwzx-vptm.md"), "{name}");
-        let text = std::fs::read_to_string(files[0].path()).unwrap();
-        assert!(text.contains("session: s:1\n") && text.contains("# Outcome\nresult\n"));
-        // A directory that cannot be used is only logged.
-        let file = files[0].path();
-        // An empty variable would count as unset, which is the machine's own directory; a quoted one is an empty name.
-        for bad in ["\"\"", file.to_str().unwrap()] {
-            let bad = app(&[("MIOS_SKILLS_EPISODIC_DIR", bad)]);
-            write_skill_md_fire(&bad, "stray", "a", &[], None);
+        let folder = ("MIOS_SKILLS_EPISODIC_DIR", dir.to_str().unwrap());
+        let on = app(&[folder]);
+        let off = app(&[folder, ("MIOS_SKILLS_EPISODIC_ENABLED", "No")]);
+        let names = || -> Vec<_> {
+            let files = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+            files
+                .map(|file| file.file_name().into_string().unwrap())
+                .collect()
+        };
+        for (case, app, volatile, query, answer) in [
+            ("switched off", &off, false, "q", "a"),
+            ("no query", &on, false, " ", "a"),
+            ("no answer", &on, false, "q", " "),
+            (
+                "facts of the moment",
+                &on,
+                true,
+                "current reports",
+                "headline",
+            ),
+        ] {
+            ctx::scope(async {
+                ctx::set(TurnVolatile(volatile));
+                write_skill_md_fire(app, query, answer, &[], None);
+            })
+            .await;
+            assert!(!dir.exists(), "{case}");
         }
-        let here = std::fs::read_dir(".").unwrap().flatten();
-        assert!(!here
-            .into_iter()
-            .any(|f| f.file_name().to_string_lossy().ends_with("-stray.md")));
-    }
-
-    #[tokio::test]
-    async fn disabled_skills_and_blank_names_are_refused() {
-        let off = app(&[("MIOS_SKILLS_ENABLE", "0")]);
-        assert_eq!(
-            execute_skill(&off, "x", &json!({}), None).await,
-            json!({"success": false, "skill": "x", "error": "skills_disabled", "steps": [],
-                "failures": ["skills disabled via MIOS_SKILLS_ENABLE"]})
-        );
-        assert_eq!(
-            execute_skill(&app(&[]), "  ", &json!({}), None).await,
-            json!({"success": false, "skill": "  ", "error": "not_found", "steps": [], "failures": []})
-        );
+        let call = json!({"tool": "render_it", "args": {"artifact": "output-1"}});
+        for (query, history, session, ending, parts) in [
+            (
+                "qwzx vptm",
+                vec![call],
+                Some("s:1"),
+                "-qwzx-vptm.md",
+                [
+                    "session: s:1\n",
+                    "# Goal\nqwzx vptm\n",
+                    "verbs_used: [render_it]\n",
+                    "1. `render_it` with args {\"artifact\": \"output-1\"}\n",
+                    "# Outcome\nresult\n",
+                ],
+            ),
+            (
+                "plain",
+                vec![],
+                None,
+                "-plain.md",
+                [
+                    "session: unknown\n",
+                    "# Goal\nplain\n",
+                    "verbs_used: []\n",
+                    "(answer produced without explicit tool calls)\n",
+                    "# Outcome\nresult\n",
+                ],
+            ),
+        ] {
+            write_skill_md_fire(&on, query, "result", &history, session);
+            let files: Vec<_> = names()
+                .into_iter()
+                .filter(|name| name.ends_with(ending))
+                .collect();
+            assert_eq!(files.len(), 1, "{query}: {files:?}");
+            let text = std::fs::read_to_string(dir.join(&files[0])).unwrap();
+            for part in parts {
+                assert!(text.contains(part), "{query}: {part} is not in {text}");
+            }
+        }
+        assert_eq!(names().len(), 2);
+        // A directory that cannot be used is only logged. An empty variable would count as unset, which is the
+        // machine's own directory; a quoted one is an empty name.
+        let file = dir.join(&names()[0]);
+        for bad in ["\"\"", file.to_str().unwrap()] {
+            write_skill_md_fire(&app(&[(folder.0, bad)]), "stray", "a", &[], None);
+        }
+        let mut here = std::fs::read_dir(".").unwrap().flatten();
+        assert!(!here.any(|f| f.file_name().to_string_lossy().ends_with("-stray.md")));
     }
 
     type Seen = Arc<Mutex<Vec<String>>>;
@@ -910,7 +990,7 @@ mod tests {
                 "bad-args" => json!([skill(json!({"steps": [{"verb": "noop", "args": "text"}]}))]),
                 _ => json!([]),
             }
-        } else if sql.starts_with("CREATE skill_invocation") {
+        } else if sql.starts_with("CREATE skill_invocation") && !sql.contains("unrecorded") {
             json!([{"id": "skill_invocation:9"}])
         } else if sql.contains("FROM tool_call") {
             json!([{"id": "tool_call:5"}])
@@ -921,9 +1001,10 @@ mod tests {
         axum::Json(json!([{"status": "OK"}, {"status": "OK", "result": result}]))
     }
 
+    /// Apart from the others because it needs a real PostgreSQL.
     #[tokio::test]
     #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
-    async fn a_run_with_a_secret_is_signed_as_it_is_stored() {
+    async fn a_run_is_one_signed_row_with_its_tool_calls() {
         let database = Database::with_schema("skill_run").await;
         let (keys, _) = keyed_app();
         let app = database.app(
@@ -932,15 +1013,52 @@ mod tests {
         );
         let params = json!({"cmd": "psql password=x", "n": 1});
         let skill = json!("skill:1");
-        Invocation::open(&app, &skill, params.as_object().unwrap(), Some("s1")).await;
-        let rows = database.rows("SELECT params, passport FROM skill_invocation");
-        let row = rows.await.remove(0);
-        assert_eq!(row["params"]["cmd"], "psql password=[REDACTED_SECRET]");
-        let stored = json!({"started_at": "time::now()", "skill": skill, "params": row["params"],
-                            "session": "s1"});
-        let signed = Some(("skill_invocation", &stored));
-        let checked = passport_verify(&app, &row["passport"], signed);
+        let run = Invocation::open(&app, &skill, params.as_object().unwrap(), Some("s1")).await;
+        assert_eq!(run.id, format!("skill_invocation:pg#{}", run.row.unwrap()));
+        let all = "SELECT id, skill, session_id, params, success, passport, started_at IS NOT NULL AS started, \
+                   ended_at IS NOT NULL AS ended FROM skill_invocation ORDER BY id";
+        let row = database.rows(all).await.remove(0);
+        let stored = json!({"cmd": "psql password=[REDACTED_SECRET]", "n": 1});
+        let mut expected = json!({"id": run.row, "skill": "skill:1", "session_id": "s1", "params": stored,
+            "success": null, "passport": row["passport"], "started": true, "ended": false});
+        assert_eq!(row, expected);
+        let signed =
+            json!({"started_at": "time::now()", "skill": skill, "params": stored, "session": "s1"});
+        let checked = passport_verify(&app, &row["passport"], Some(("skill_invocation", &signed)));
         assert_eq!(checked, (true, "ok".into()));
+
+        // A step that is tried again keeps one edge.
+        let edges = "SELECT invocation_id, tool_call_id, step_index FROM skill_tool_call";
+        for step in [2, 3] {
+            run.attribute(&app, &json!("tool_call:9"), step).await;
+            let edge = json!({"invocation_id": run.row, "tool_call_id": "tool_call:9", "step_index": step});
+            assert_eq!(database.rows(edges).await, [edge]);
+        }
+        run.close(&app, true).await;
+        (expected["success"], expected["ended"]) = (json!(true), json!(true));
+        assert_eq!(database.rows(all).await, [expected]);
+
+        // A run opened while the database was away has no row; its outcome still gets one.
+        let away = database.app(
+            "",
+            &[
+                ("MIOS_PORTS_PGVECTOR", "1"),
+                ("MIOS_DB_URL", "http://127.0.0.1:1"),
+            ],
+        );
+        let run = Invocation::open(&away, &skill, &Map::new(), None).await;
+        assert!(
+            run.row.is_none() && run.id.starts_with("skill_invocation:pg-"),
+            "{}",
+            run.id
+        );
+        run.close(&app, false).await;
+        database
+            .until("SELECT count(*) FROM skill_invocation", 2)
+            .await;
+        let row = database.rows(all).await.remove(1);
+        let found = json!([row["skill"], row["success"], row["session_id"]]);
+        assert_eq!(found, json!(["skill:1", false, null]));
     }
 
     #[tokio::test]
@@ -1012,59 +1130,129 @@ mod tests {
 
         let none = json!({});
         let second = step(1, "second", json!({}), 0, &long, "");
-        assert_eq!(
-            run(&app, "fallback", &none, None, &tool).await,
-            json!({"success": true, "skill": "fallback", "steps": [first, second],
-                "failures": [failed], "aborted": false, "winning_step": 1, "mode": "try-each"})
-        );
-        assert_eq!(
-            run(&app, "exhausted", &none, None, &tool).await,
-            json!({"success": false, "skill": "exhausted", "steps": [first],
-                "failures": [failed], "aborted": true, "mode": "try-each"})
-        );
-        assert_eq!(
-            run(&app, "stops", &none, None, &tool).await,
-            json!({"success": false, "skill": "stops", "steps": [first],
-                "failures": [failed], "aborted": true})
-        );
-        let thrown = run(&app, "throws", &none, None, &tool).await;
-        assert_eq!(
-            (&thrown["success"], &thrown["error"]),
-            (&json!(false), &json!("bad number"))
-        );
-        assert!(events().last().unwrap().ends_with("success = false;"));
-
         let before = *calls.lock().unwrap();
-        assert_eq!(
-            run(&app, "missing", &none, None, &tool).await,
-            json!({"success": false, "skill": "missing", "steps": [{"step": 0, "verb": "lookup",
-                "success": false, "error": "missing_params", "leftover": ["$need"]}],
-                "failures": ["step 0 (lookup): missing params ['$need']"], "aborted": true})
-        );
-        assert_eq!(
-            run(&app, "draft", &none, None, &tool).await,
-            json!({"success": false, "skill": "draft", "error": "not_promoted",
-                "status": "candidate", "steps": [], "failures": []})
-        );
-        for (name, error) in [
-            ("unknown", "not_found"),
-            ("empty", "empty_body"),
-            ("bad-body", "malformed_body"),
-            ("bad-steps", "malformed_body"),
-            ("junk-steps", "empty_body"),
-            ("no-verb", "malformed_step"),
-            ("separator-verb", "malformed_step"),
-            ("list-from", "malformed_step"),
-            ("bad-args", "malformed_step"),
+        for (name, expected) in [
+            (
+                "fallback",
+                json!({"success": true, "skill": "fallback", "steps": [&first, second], "failures": [failed],
+                    "aborted": false, "winning_step": 1, "mode": "try-each"}),
+            ),
+            (
+                "exhausted",
+                json!({"success": false, "skill": "exhausted", "steps": [&first], "failures": [failed],
+                    "aborted": true, "mode": "try-each"}),
+            ),
+            (
+                "stops",
+                json!({"success": false, "skill": "stops", "steps": [&first], "failures": [failed],
+                    "aborted": true}),
+            ),
+            (
+                "throws",
+                json!({"success": false, "skill": "throws", "error": "bad number", "steps": [],
+                    "failures": ["step 0 (throw): bad number"], "aborted": true}),
+            ),
         ] {
-            let got = run(&app, name, &none, None, &tool).await;
             assert_eq!(
-                (&got["success"], &got["error"]),
-                (&json!(false), &json!(error)),
+                run(&app, name, &none, None, &tool).await,
+                expected,
                 "{name}"
             );
         }
-        assert_eq!(*calls.lock().unwrap(), before);
+        assert!(events().last().unwrap().ends_with("success = false;"));
+        assert_eq!(*calls.lock().unwrap(), before + 5);
+
+        // None of these reaches a tool.
+        let refused = |name: &str, error: &str, failures: Value| json!({"success": false, "skill": name, "error": error, "steps": [], "failures": failures});
+        let malformed = |name: &str, verb: &str, why: &str| {
+            json!({"success": false, "skill": name, "error": "malformed_step", "failures": [why], "aborted": true,
+                "steps": [{"step": 0, "verb": verb, "success": false, "error": "malformed_step"}]})
+        };
+        let no_verb = "step 0: missing or invalid verb";
+        for (name, expected) in [
+            (
+                "missing",
+                json!({"success": false, "skill": "missing", "steps": [{"step": 0, "verb": "lookup",
+                    "success": false, "error": "missing_params", "leftover": ["$need"]}],
+                    "failures": ["step 0 (lookup): missing params ['$need']"], "aborted": true}),
+            ),
+            (
+                "draft",
+                json!({"success": false, "skill": "draft", "error": "not_promoted",
+                    "status": "candidate", "steps": [], "failures": []}),
+            ),
+            ("unknown", refused("unknown", "not_found", json!([]))),
+            ("   ", refused("   ", "not_found", json!([]))),
+            ("empty", refused("empty", "empty_body", json!([]))),
+            (
+                "bad-body",
+                refused(
+                    "bad-body",
+                    "malformed_body",
+                    json!(["skill body must be a mapping"]),
+                ),
+            ),
+            (
+                "bad-steps",
+                refused(
+                    "bad-steps",
+                    "malformed_body",
+                    json!(["skill body.steps must be a list"]),
+                ),
+            ),
+            (
+                "junk-steps",
+                refused("junk-steps", "empty_body", json!(["no executable steps"])),
+            ),
+            ("no-verb", malformed("no-verb", "", no_verb)),
+            ("separator-verb", malformed("separator-verb", "", no_verb)),
+            (
+                "list-from",
+                malformed(
+                    "list-from",
+                    "noop",
+                    "step 0 (noop): expand_from must name a parameter",
+                ),
+            ),
+            (
+                "bad-args",
+                malformed("bad-args", "noop", "step 0 (noop): args must be a mapping"),
+            ),
+        ] {
+            assert_eq!(
+                run(&app, name, &none, None, &tool).await,
+                expected,
+                "{name}"
+            );
+        }
+        let off = self::app(&[("MIOS_SKILLS_ENABLE", "0"), ("MIOS_DB_URL", &url)]);
+        let disabled = refused(
+            "pipeline",
+            "skills_disabled",
+            json!(["skills disabled via MIOS_SKILLS_ENABLE"]),
+        );
+        assert_eq!(execute_skill(&off, "pipeline", &none, None).await, disabled);
+        assert_eq!(*calls.lock().unwrap(), before + 5);
+
+        // An endpoint that does not return the new record: the run still has a name, under which the rest is written.
+        let (skill, params) = (json!("skill:abc"), json!({"x": "unrecorded"}));
+        let run = Invocation::open(&app, &skill, params.as_object().unwrap(), None).await;
+        let id = run.id.clone();
+        assert!(
+            run.row.is_none() && id.starts_with("skill_invocation:pg-"),
+            "{id}"
+        );
+        let start = events().len();
+        run.attribute(&app, &Value::Null, 0).await;
+        run.attribute(&app, &json!("tool_call:1"), 3).await;
+        run.close(&app, true).await;
+        assert_eq!(
+            events()[start..],
+            [
+                format!("RELATE {id}->emitted->tool_call:1 SET step_index = 3;"),
+                format!("UPDATE {id} SET ended_at = time::now(), success = true;"),
+            ]
+        );
 
         assert_eq!(
             skill_list(&app, "all", Some("mi\"ned"), 5).await,

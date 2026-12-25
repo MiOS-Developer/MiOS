@@ -297,132 +297,242 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const CATALOG: &str = r#"
+[verbs.web_search]
+section = "S"
+tier = "core"
+permission = "read"
+desc = "search the web internet query online lookup find"
+[verbs.open_app]
+section = "S"
+permission = "interactive"
+desc = "open launch application window program"
+[verbs.read_file]
+section = "S"
+permission = "READ"
+desc = "read open file contents disk text"
+[verbs.delete_thing]
+section = "S"
+tier = "core"
+permission = "write"
+desc = "delete remove erase destroy purge"
+[verbs.old_thing]
+section = "S"
+tier = "rare"
+permission = "read"
+desc = "legacy deprecated unused obsolete"
+"#;
+
     fn tool(name: &str) -> Value {
         json!({"type": "function", "function": {"name": name}})
     }
 
-    fn index() -> VerbLexicon {
-        let verbs = json!({
-            "web_search": {"tier": "core", "text": "search the web internet query online lookup find"},
-            "open_app": {"tier": "common", "text": "open launch application window program"},
-            "read_file": {"tier": "common", "text": "read open file contents disk text"},
-            "delete_thing": {"tier": "common", "text": "delete remove erase destroy purge"},
-            "old_thing": {"tier": "rare", "text": "legacy deprecated unused obsolete"},
-        });
-        VerbLexicon::of(
-            verbs.as_object().unwrap(),
-            |_, verb| py::str(&verb["text"]),
-            "fp".into(),
-        )
+    /// The index over the descriptions alone.
+    fn index(app: &Arc<App>) -> VerbLexicon {
+        let verbs = &app.part::<VerbCatalog>().verbs;
+        let text = |_: &str, verb: &Value| py::str(&verb["desc"]);
+        VerbLexicon::of(verbs.as_object().unwrap(), text, "fp".into())
     }
 
-    fn picked(app: &Arc<App>, scored: &[ScoredTool], terms: &str, n: usize) -> Vec<String> {
-        fuse_then_diversify(app, scored, &tok(terms), n, |t| name(t).to_string())
-            .iter()
-            .map(|t| name(t).to_string())
-            .collect()
-    }
-
-    #[test]
-    fn bm25_gives_the_scores_the_python_gives() {
-        let (index, app) = (index(), App::for_test("", &[]));
-        let near = |found: f64, expected: f64| assert!((found - expected).abs() < 1e-12, "{found}");
-        let settings = app.part::<Settings>();
-        near(
-            index.bm25(
-                &settings,
-                &tok("search the web online search"),
-                "web_search",
+    #[tokio::test]
+    async fn tools_have_a_class_and_a_lexical_score() {
+        for (text, terms) in [
+            (
+                "web_search the Internet!",
+                vec!["web", "search", "the", "internet"],
             ),
-            4.237984271227296,
-        );
-        near(
-            index.bm25(&settings, &tok("open a file"), "read_file"),
-            1.8971199848858813,
-        );
-        assert_eq!(index.bm25(&settings, &tok("search"), "delete_thing"), 0.0);
-        assert_eq!(index.bm25(&settings, &tok("legacy"), "old_thing"), 0.0);
-        let app = App::for_test("[worker_tools]\nbm25_b = 0.5\n", &[("MIOS_BM25_B", "0")]);
-        near(
-            index.bm25(
-                &app.part::<Settings>(),
-                &tok("search the web online"),
-                "web_search",
+            ("", vec![]),
+        ] {
+            assert_eq!(tok(text), terms, "{text}");
+        }
+
+        let app = App::for_test(CATALOG, &[]);
+        let unordered = App::for_test(CATALOG, &[("MIOS_TOOL_PRIORITY_CORE_FIRST", "false")]);
+        let bare = App::for_test("", &[]);
+        let malformed = json!({"type": "function", "function": "not a table"});
+        for (tool, class, without_core_first, without_catalog, core) in [
+            (tool("web_search"), 0, 1, 2, true),
+            (tool("x__web_search"), 0, 1, 2, true),
+            (tool("read_file"), 1, 1, 2, false),
+            (tool("old_thing"), 1, 1, 2, false),
+            (tool("open_app"), 2, 2, 2, false),
+            (tool("delete_thing"), 2, 2, 2, true),
+            (tool("status_thing"), 2, 2, 2, false),
+            (malformed.clone(), 2, 2, 2, false),
+            (tool("mios_recipe__reboot"), 3, 3, 3, false),
+            (tool("mios_skill__web_search"), 3, 3, 3, false),
+            (tool("a2a_send"), 4, 4, 4, false),
+            (tool("mcp.x.y"), 4, 4, 4, false),
+        ] {
+            let found = [&app, &unordered, &bare].map(|app| tool_priority(app, &tool));
+            assert_eq!(
+                found,
+                [class, without_core_first, without_catalog],
+                "{tool}"
+            );
+            let found = [&app, &bare].map(|app| is_core_tool(app, &tool));
+            assert_eq!(found, [core, false], "{tool}");
+        }
+        assert_eq!(name(&malformed), "");
+        for (scores, expected) in [
+            ("", [0.55, 0.30, 0.15]),
+            (
+                "priority_fallback_scores = [0.9, 0.8, 0.7, 0.6, 0.5]",
+                [0.9, 0.7, 0.5],
             ),
-            4.8158912173037445,
+            ("priority_fallback_scores = [0.42]", [0.42; 3]),
+            ("priority_fallback_scores = []", [0.55, 0.30, 0.15]),
+            // No number among them.
+            ("priority_fallback_scores = ['x']", [0.0; 3]),
+        ] {
+            let app = App::for_test(&format!("{CATALOG}[worker_tools]\n{scores}\n"), &[]);
+            let found = ["web_search", "open_app", "mcp.x.y"]
+                .map(|name| priority_fallback_score(&app, &tool(name)));
+            assert_eq!(found, expected, "{scores}");
+        }
+
+        let index = index(&app);
+        for (case, env, terms, verb, expected) in [
+            (
+                "a term counts once",
+                None,
+                "search the web online search",
+                "web_search",
+                4.237984271227296,
+            ),
+            (
+                "a shared term counts less",
+                None,
+                "open a file",
+                "read_file",
+                1.8971199848858813,
+            ),
+            ("no term in common", None, "search", "delete_thing", 0.0),
+            ("a rare verb", None, "legacy", "old_thing", 0.0),
+            ("an unknown verb", None, "search", "no_such", 0.0),
+            (
+                "saturation",
+                Some(("MIOS_BM25_K1", "2")),
+                "search the web online",
+                "web_search",
+                4.127906757688924,
+            ),
+            // The variable wins over the file.
+            (
+                "no length norm",
+                Some(("MIOS_BM25_B", "0")),
+                "search the web online",
+                "web_search",
+                4.8158912173037445,
+            ),
+        ] {
+            let app = App::for_test("[worker_tools]\nbm25_b = 0.75\n", env.as_slice());
+            let found = index.bm25(&app.part::<Settings>(), &tok(terms), verb);
+            assert!((found - expected).abs() < 1e-12, "{case}: {found}");
+        }
+
+        // The index of the running server holds every verb but the rare one, and is built once per catalog.
+        let held = |app: &Arc<App>| app.part::<LexiconCache>().lexicon.lock().unwrap().clone();
+        assert!(held(&app).is_none());
+        ensure_verb_lexicon(&app).await;
+        let built = held(&app).unwrap();
+        assert_eq!(built.fp, verb_embed_fingerprint(&app));
+        let verbs = ["delete_thing", "open_app", "read_file", "web_search"].map(String::from);
+        assert_eq!(
+            built.key2tf.keys().cloned().collect::<HashSet<_>>(),
+            verbs.into()
         );
+        let score = |verb| built.bm25(&app.part::<Settings>(), &tok("search the web online"), verb);
+        assert!(score("web_search") > 0.0 && score("delete_thing") == 0.0);
+        ensure_verb_lexicon(&app).await;
+        assert!(Arc::ptr_eq(&built, &held(&app).unwrap()));
+        *app.part::<LexiconCache>().lexicon.lock().unwrap() = Some(Arc::new(index));
+        ensure_verb_lexicon(&app).await;
+        assert_eq!(held(&app).unwrap().fp, built.fp, "another fingerprint");
+        ensure_verb_lexicon(&bare).await;
+        assert!(held(&bare).unwrap().key2tf.is_empty());
     }
 
     #[test]
-    fn verbs_and_other_tools_have_their_class() {
-        let class = |verb: Value| verb_priority(&verb, true);
-        assert_eq!(class(json!({"tier": "core", "permission": "read"})), 0);
-        assert_eq!(class(json!({"tier": "rare", "permission": "READ"})), 1);
-        assert_eq!(class(json!({"tier": "core", "permission": "write"})), 2);
-        assert_eq!(class(Value::Null), 2);
-        let core = json!({"tier": "core", "permission": "read"});
-        assert_eq!(verb_priority(&core, false), 1);
-
-        let app = App::for_test("", &[]);
-        assert_eq!(tool_priority(&app, &tool("mios_recipe__reboot")), 3);
-        assert_eq!(tool_priority(&app, &tool("a2a_send")), 4);
-        assert_eq!(priority_fallback_score(&app, &tool("mcp.x.y")), 0.15);
-        assert!(!is_core_tool(&app, &tool("mios_skill__x")));
-        let short = App::for_test("[worker_tools]\npriority_fallback_scores = [0.42]\n", &[]);
-        assert_eq!(priority_fallback_score(&short, &tool("mcp.x.y")), 0.42);
-        assert_eq!(name(&json!({"function": "not a table"})), "");
-    }
-
-    #[test]
-    fn equal_scores_rank_by_name() {
+    fn a_choice_fuses_both_ranks_and_prefers_different_tools() {
         let tools: Vec<ScoredTool> = ["c", "b", "a"].map(|n| (0.0, tool(n), None)).into();
         assert_eq!(rank_positions(&[0.0, 0.9, -0.0], &tools), [3, 1, 2]);
-    }
 
-    #[test]
-    fn a_clear_or_small_choice_keeps_the_relevance_order() {
-        let app = App::for_test("", &[]);
-        let scored = |b: f64, c: f64| -> Vec<ScoredTool> {
+        let plain = |b, c| vec![("a", 0.9, None), ("b", b, None), ("c", c, None)];
+        let (x, y) = (Some(vec![1.0, 0.0, 0.0]), Some(vec![0.0, 1.0, 0.0]));
+        let even =
+            ["open_app", "read_file", "web_search", "delete_thing"].map(|name| (name, 0.5, None));
+        let off = "[dispatch]\ntool_rerank = false\n";
+        let twins = || {
             vec![
-                (0.9, tool("a"), None),
-                (b, tool("b"), None),
-                (c, tool("c"), None),
+                ("hi1", 0.90, x.clone()),
+                ("hi2", 0.88, x.clone()),
+                ("div", 0.82, y.clone()),
             ]
         };
-        assert_eq!(picked(&app, &scored(0.8, 0.79), "x", 3), ["a", "b", "c"]);
-        assert_eq!(picked(&app, &scored(0.85, 0.1), "search", 2), ["a", "b"]);
-        assert!(picked(&app, &scored(0.8, 0.79), "x", 0).is_empty());
-        let off = App::for_test("[dispatch]\ntool_rerank = false\n", &[]);
-        assert_eq!(picked(&off, &scored(0.8, 0.79), "x", 2), ["a", "b"]);
-        // A ranking constant that divides by zero.
-        let broken = App::for_test("[dispatch]\nrerank_rrf_k = -1\n", &[]);
-        assert_eq!(picked(&broken, &scored(0.88, 0.87), "x", 2), ["a", "b"]);
-        // A window smaller than n is filled up again.
-        let narrow = App::for_test("[dispatch]\nrerank_fanout = 0\nrerank_min_k = 1\n", &[]);
-        assert_eq!(picked(&narrow, &scored(0.88, 0.87), "x", 2), ["a", "b"]);
-    }
-
-    #[test]
-    fn a_near_duplicate_gives_way_to_a_different_tool() {
-        let app = App::for_test("", &[]);
-        let scored = vec![
-            (0.90, tool("hi1"), Some(vec![1.0, 0.0, 0.0])),
-            (0.88, tool("hi2"), Some(vec![1.0, 0.0, 0.0])),
-            (0.82, tool("div"), Some(vec![0.0, 1.0, 0.0])),
-        ];
-        assert_eq!(picked(&app, &scored, "", 2), ["hi1", "div"]);
-    }
-
-    #[test]
-    fn equal_gains_go_to_the_later_name() {
-        let app = App::for_test("", &[]);
-        *app.part::<LexiconCache>().lexicon.lock().unwrap() = Some(Arc::new(index()));
-        let scored: Vec<ScoredTool> = ["open_app", "read_file", "web_search", "delete_thing"]
-            .map(|name| (0.5, tool(name), None))
-            .into();
-        assert_eq!(
-            picked(&app, &scored, "search the web", 2),
-            ["web_search", "read_file"]
-        );
+        for (case, toml, scored, terms, n, expected) in [
+            (
+                "as many as there are",
+                "",
+                plain(0.8, 0.79),
+                "x",
+                3,
+                &["a", "b", "c"][..],
+            ),
+            (
+                "a clear cut",
+                "",
+                plain(0.85, 0.1),
+                "search",
+                2,
+                &["a", "b"],
+            ),
+            ("none wanted", "", plain(0.8, 0.79), "x", 0, &[]),
+            (
+                "a near duplicate gives way",
+                "",
+                twins(),
+                "",
+                2,
+                &["hi1", "div"],
+            ),
+            ("switched off", off, twins(), "", 2, &["hi1", "hi2"]),
+            // A ranking constant that divides by zero.
+            (
+                "broken constant",
+                "[dispatch]\nrerank_rrf_k = -1\n",
+                twins(),
+                "",
+                2,
+                &["hi1", "hi2"],
+            ),
+            (
+                "a window smaller than n is filled up",
+                "[dispatch]\nrerank_fanout = 0\nrerank_min_k = 1\n",
+                plain(0.88, 0.87),
+                "x",
+                2,
+                &["a", "b"],
+            ),
+            (
+                "equal gains go to the later name",
+                CATALOG,
+                even.into(),
+                "search the web",
+                2,
+                &["web_search", "read_file"],
+            ),
+        ] {
+            let app = App::for_test(toml, &[]);
+            *app.part::<LexiconCache>().lexicon.lock().unwrap() = Some(Arc::new(index(&app)));
+            let scored: Vec<ScoredTool> = scored
+                .into_iter()
+                .map(|(name, score, vector)| (score, tool(name), vector))
+                .collect();
+            let picked =
+                fuse_then_diversify(&app, &scored, &tok(terms), n, |t| name(t).to_string());
+            let picked: Vec<_> = picked.iter().map(name).collect();
+            assert_eq!(picked, expected, "{case}");
+        }
     }
 }

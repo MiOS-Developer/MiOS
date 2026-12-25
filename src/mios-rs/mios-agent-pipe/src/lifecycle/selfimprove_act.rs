@@ -74,81 +74,144 @@ pub fn decide_proposal(
 mod tests {
     use super::*;
 
-    fn proposal(kind: &str) -> Value {
-        json!({"target_kind": kind, "target_id": "t1", "change": "c", "rationale": "r"})
-    }
-
     #[test]
-    fn only_improvable_unprotected_targets_pass() {
+    fn proposals_are_isolated_first_and_then_judged_by_their_gain() {
+        let proposal = |kind: &str| json!({"target_kind": kind, "target_id": "t1", "change": "c", "rationale": "r"});
         let (may, never) = (json!(["alpha", " dup "]), json!(["guard", "dup"]));
-        let check = |p: &Value| validate_proposal(p, &may, &never);
-        assert_eq!(check(&proposal(" alpha ")), Ok(()));
-        assert_eq!(check(&json!("text")), Err("not_a_proposal"));
-        assert_eq!(
-            check(&json!({"target_id": "z"})),
-            Err("missing_target_kind")
-        );
-        assert_eq!(
-            check(&json!({"target_kind": "alpha", "target_id": " "})),
-            Err("missing_target_id")
-        );
-        for kind in ["guard", "dup", "other"] {
-            assert_eq!(
-                check(&proposal(kind)),
-                Err("target_protected_or_unimprovable"),
-                "{kind}"
-            );
+        let (none, no_list, null) = (json!([]), json!(3), Value::Null);
+        let barred = "target_protected_or_unimprovable";
+        for (case, proposal, may, never, refusal) in [
+            ("improvable", proposal(" alpha "), &may, &never, None),
+            ("no protected list", proposal("alpha"), &may, &null, None),
+            ("text", json!("text"), &may, &never, Some("not_a_proposal")),
+            (
+                "no kind",
+                json!({"target_id": "z"}),
+                &may,
+                &never,
+                Some("missing_target_kind"),
+            ),
+            (
+                "blank kind",
+                proposal(""),
+                &may,
+                &never,
+                Some("missing_target_kind"),
+            ),
+            (
+                "no id",
+                json!({"target_kind": "alpha"}),
+                &may,
+                &never,
+                Some("missing_target_id"),
+            ),
+            (
+                "blank id",
+                json!({"target_kind": "alpha", "target_id": " "}),
+                &may,
+                &never,
+                Some("missing_target_id"),
+            ),
+            ("protected", proposal("guard"), &may, &never, Some(barred)),
+            (
+                "protected wins",
+                proposal("dup"),
+                &may,
+                &never,
+                Some(barred),
+            ),
+            ("unknown", proposal("other"), &may, &never, Some(barred)),
+            (
+                "nothing improvable",
+                proposal("alpha"),
+                &none,
+                &never,
+                Some(barred),
+            ),
+            (
+                "unreadable protected list",
+                proposal("alpha"),
+                &may,
+                &no_list,
+                Some(barred),
+            ),
+        ] {
+            let checked = validate_proposal(&proposal, may, never);
+            assert_eq!(checked, refusal.map_or(Ok(()), Err), "{case}");
+            // The best possible gain does not help a proposal that is refused.
+            let verdict = decide_proposal(&proposal, 0.0, 1.0, may, never, 0.0, false);
+            let expected = match refusal {
+                None => json!([true, "accepted", null, 1.0]),
+                Some(why) => json!([false, "isolation_rejected", why, null]),
+            };
+            let got = json!([
+                verdict["accept"],
+                verdict["reason"],
+                verdict["detail"],
+                verdict["delta"]
+            ]);
+            assert_eq!(got, expected, "{case}");
         }
-        // Without a readable list nothing passes; without a protected list the improvable one decides.
-        let alpha = proposal("alpha");
-        assert!(validate_proposal(&alpha, &json!([]), &never).is_err());
-        assert!(validate_proposal(&alpha, &may, &json!(3)).is_err());
-        assert!(validate_proposal(&alpha, &may, &json!(null)).is_ok());
-    }
 
-    #[test]
-    fn a_proposal_is_accepted_only_when_it_does_not_regress() {
-        let decide = |from, to, margin, must_gain| {
-            let v = decide_proposal(
+        for (case, from, to, margin, must_gain, accept, delta) in [
+            ("flat", 0.5, 0.5, 0.0, false, true, Some(0.0)),
+            ("gain", 0.5, 0.75, 0.0, false, true, Some(0.25)),
+            ("regression", 0.75, 0.5, 0.0, false, false, Some(-0.25)),
+            ("within the margin", 0.50, 0.45, 0.1, false, true, None),
+            (
+                "the margin's sign is ignored",
+                0.50,
+                0.45,
+                -0.1,
+                false,
+                true,
+                None,
+            ),
+            ("beyond the margin", 0.50, 0.38, 0.1, false, false, None),
+            (
+                "no gain where one is required",
+                0.5,
+                0.5,
+                0.0,
+                true,
+                false,
+                Some(0.0),
+            ),
+            ("a required gain", 0.5, 0.6, 0.0, true, true, None),
+            ("not a number", 0.5, f64::NAN, 1.0, false, false, None),
+        ] {
+            let verdict = decide_proposal(
                 &proposal("alpha"),
                 from,
                 to,
-                &json!(["alpha"]),
-                &json!([]),
+                &may,
+                &never,
                 margin,
                 must_gain,
             );
-            v["accept"].as_bool().unwrap()
-        };
-        assert!(decide(0.5, 0.5, 0.0, false));
-        assert!(!decide(0.6, 0.4, 0.0, false));
-        assert!(decide(0.50, 0.45, 0.1, false) && decide(0.50, 0.45, -0.1, false));
-        assert!(!decide(0.50, 0.38, 0.1, false));
-        assert!(!decide(0.5, 0.5, 0.0, true));
-        assert!(decide(0.5, 0.6, 0.0, true));
-        assert!(!decide(0.5, f64::NAN, 1.0, false));
-    }
+            let reason = if accept { "accepted" } else { "regression" };
+            assert_eq!(
+                (&verdict["accept"], &verdict["reason"]),
+                (&json!(accept), &json!(reason)),
+                "{case}"
+            );
+            if let Some(delta) = delta {
+                assert_eq!(verdict["delta"], delta, "{case}");
+            }
+        }
 
-    #[test]
-    fn verdicts_match_the_python() {
-        let decide = |kind| {
-            py::dumps(&decide_proposal(
-                &proposal(kind),
-                0.75,
-                0.5,
-                &json!(["alpha"]),
-                &json!(["guard"]),
-                0.0,
-                false,
-            ))
-        };
-        assert_eq!(
-            decide("alpha"),
-            r#"{"accept": false, "reason": "regression", "delta": -0.25, "target_kind": "alpha", "target_id": "t1"}"#
-        );
-        assert_eq!(
-            decide("guard"),
-            r#"{"accept": false, "reason": "isolation_rejected", "detail": "target_protected_or_unimprovable", "delta": null, "target_kind": "guard", "target_id": "t1"}"#
-        );
+        for (kind, expected) in [
+            (
+                "alpha",
+                r#"{"accept": false, "reason": "regression", "delta": -0.25, "target_kind": "alpha", "target_id": "t1"}"#,
+            ),
+            (
+                "guard",
+                r#"{"accept": false, "reason": "isolation_rejected", "detail": "target_protected_or_unimprovable", "delta": null, "target_kind": "guard", "target_id": "t1"}"#,
+            ),
+        ] {
+            let verdict = decide_proposal(&proposal(kind), 0.75, 0.5, &may, &never, 0.0, false);
+            assert_eq!(py::dumps(&verdict), expected);
+        }
     }
 }

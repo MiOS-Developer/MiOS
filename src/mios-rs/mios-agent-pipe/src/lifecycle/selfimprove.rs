@@ -124,51 +124,115 @@ mod tests {
             .collect()
     }
 
-    fn report(rows: Vec<Value>, reputation: Value) -> Value {
-        analyze(&Value::Array(rows), &reputation, 5, 0.3, 10000.0).unwrap()
-    }
+    const RANKED: &str = r#"{"findings": [{"kind": "failing_tool", "subject": "dead", "severity": "high", "detail": "9/10 calls failed (90%)", "suggestion": "inspect dead: stderr patterns, preconditions, or routing"}, {"kind": "failing_tool", "subject": "flaky", "severity": "high", "detail": "5/8 calls failed (62%)", "suggestion": "inspect flaky: stderr patterns, preconditions, or routing"}, {"kind": "failing_tool", "subject": "eighth", "severity": "medium", "detail": "3/8 calls failed (38%)", "suggestion": "inspect eighth: stderr patterns, preconditions, or routing"}, {"kind": "unreliable_peer", "subject": "bad", "severity": "medium", "detail": "reputation 0.20 over 10 delegations", "suggestion": "deprioritize or investigate peer bad"}, {"kind": "slow_tool", "subject": "slowpoke", "severity": "low", "detail": "avg latency 20000ms over 6 calls", "suggestion": "consider a faster lane or a cache for slowpoke"}], "tools_analyzed": 5, "samples": 34}"#;
 
     #[test]
-    fn findings_match_the_python() {
-        let mut rows = calls("slowpoke", 6, 0, 20000);
-        rows.extend(calls("flaky", 8, 5, 100));
-        rows.extend(calls("dead", 10, 9, 100));
-        rows.extend(calls("eighth", 8, 3, 100));
-        rows.extend(calls("rare", 2, 2, 100));
+    fn recorded_outcomes_become_findings() {
+        let mixed = [
+            calls("slowpoke", 6, 0, 20000),
+            calls("flaky", 8, 5, 100),
+            calls("dead", 10, 9, 100),
+            calls("eighth", 8, 3, 100),
+            calls("rare", 2, 2, 100),
+        ]
+        .concat();
         let peers = json!({"bad": {"score": 0.2, "ok": 1, "bad": "9"},
-            "fresh": {"score": 0.1, "ok": 0, "bad": 0}, "odd": 4});
-        assert_eq!(py::dumps(&report(rows, peers)), EXPECTED);
-    }
-
-    const EXPECTED: &str = r#"{"findings": [{"kind": "failing_tool", "subject": "dead", "severity": "high", "detail": "9/10 calls failed (90%)", "suggestion": "inspect dead: stderr patterns, preconditions, or routing"}, {"kind": "failing_tool", "subject": "flaky", "severity": "high", "detail": "5/8 calls failed (62%)", "suggestion": "inspect flaky: stderr patterns, preconditions, or routing"}, {"kind": "failing_tool", "subject": "eighth", "severity": "medium", "detail": "3/8 calls failed (38%)", "suggestion": "inspect eighth: stderr patterns, preconditions, or routing"}, {"kind": "unreliable_peer", "subject": "bad", "severity": "medium", "detail": "reputation 0.20 over 10 delegations", "suggestion": "deprioritize or investigate peer bad"}, {"kind": "slow_tool", "subject": "slowpoke", "severity": "low", "detail": "avg latency 20000ms over 6 calls", "suggestion": "consider a faster lane or a cache for slowpoke"}], "tools_analyzed": 5, "samples": 34}"#;
-
-    #[test]
-    fn a_row_without_a_verdict_is_judged_by_its_exit_code() {
+            "fresh": {"score": 0.1, "ok": 0, "bad": 0}, "new": {"score": 0.5, "ok": 0, "bad": 0}, "odd": 4});
         let row = |exit: Value| json!({"exit_code": exit, "latency_ms": -1});
-        let rows = vec![
+        let no_verdict = json!([
             row(json!(null)),
             row(json!(0)),
             row(json!(false)),
             row(json!(2)),
             row(json!("0")),
-            json!("not a row"),
-        ];
-        let found = report(rows, json!(null));
-        assert_eq!(found["findings"][0]["subject"], "?");
-        assert_eq!(found["findings"][0]["detail"], "2/5 calls failed (40%)");
-        assert_eq!(found["samples"], 5);
-    }
-
-    #[test]
-    fn healthy_tools_give_no_findings_and_bad_input_is_an_error() {
-        let found = report(calls("good", 20, 0, 50), json!({}));
-        assert_eq!(
-            found,
-            json!({"findings": [], "tools_analyzed": 1, "samples": 20})
-        );
-        let judge = |rows: Value, peers: Value, least| analyze(&rows, &peers, least, 0.3, 1.0);
-        assert!(judge(json!(3), json!(null), 5).is_err());
-        assert!(judge(json!([]), json!({"p": {"ok": null}}), 5).is_err());
-        assert!(judge(json!([{"tool": "t"}]), json!(null), 0).is_err());
+            "not a row",
+        ]);
+        let none = Value::Null;
+        let one = |findings: &str, tools, samples| {
+            format!(
+                r#"{{"findings": [{findings}], "tools_analyzed": {tools}, "samples": {samples}}}"#
+            )
+        };
+        let failing = |tool: &str, severity: &str, detail: &str| {
+            format!(
+                r#"{{"kind": "failing_tool", "subject": "{tool}", "severity": "{severity}", "detail": "{detail}", "suggestion": "inspect {tool}: stderr patterns, preconditions, or routing"}}"#
+            )
+        };
+        for (case, rows, peers, least, expected) in [
+            (
+                "ranked by severity",
+                json!(mixed),
+                &peers,
+                5,
+                Ok(RANKED.into()),
+            ),
+            (
+                "half of the calls failed",
+                json!(calls("flaky", 10, 5, 100)),
+                &none,
+                5,
+                Ok(one(
+                    &failing("flaky", "medium", "5/10 calls failed (50%)"),
+                    1,
+                    10,
+                )),
+            ),
+            (
+                "most calls failed",
+                json!(calls("dead", 10, 8, 100)),
+                &none,
+                5,
+                Ok(one(
+                    &failing("dead", "high", "8/10 calls failed (80%)"),
+                    1,
+                    10,
+                )),
+            ),
+            (
+                "too few samples",
+                json!(calls("rare", 2, 2, 100)),
+                &none,
+                5,
+                Ok(one("", 1, 2)),
+            ),
+            (
+                "a healthy tool",
+                json!(calls("good", 20, 0, 50)),
+                &json!({}),
+                5,
+                Ok(one("", 1, 20)),
+            ),
+            (
+                "without a verdict the exit code decides",
+                no_verdict,
+                &none,
+                5,
+                Ok(one(&failing("?", "medium", "2/5 calls failed (40%)"), 1, 5)),
+            ),
+            (
+                "calls that are no list",
+                json!(3),
+                &none,
+                5,
+                Err("tool calls are not a list"),
+            ),
+            (
+                "a peer count that is no number",
+                json!([]),
+                &json!({"p": {"ok": null}}),
+                5,
+                Err("peer p: ok is not a number"),
+            ),
+            (
+                "no latency at all",
+                json!([{"tool": "t"}]),
+                &none,
+                0,
+                Err("no latency was recorded for t"),
+            ),
+        ] {
+            let got = analyze(&rows, peers, least, 0.3, 10000.0).map(|found| py::dumps(&found));
+            assert_eq!(got, expected.map_err(String::from), "{case}");
+        }
     }
 }
