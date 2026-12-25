@@ -798,10 +798,11 @@ mod tests {
     #[tokio::test]
     async fn requests_are_sent_and_fail_as_with_httpx() {
         let echo = |headers: HeaderMap, body: String| async move {
+            // All of them, so that a second one shows.
             let sent = |name| {
-                headers
-                    .get(name)
-                    .map(|value| value.to_str().unwrap().to_owned())
+                let values = headers.get_all(name).iter();
+                let values: Vec<_> = values.map(|value| value.to_str().unwrap()).collect();
+                (!values.is_empty()).then(|| values.join(" and "))
             };
             let (auth, agent) = (sent("authorization"), sent("user-agent"));
             let said = json!({"body": body, "auth": auth, "agent": agent}).to_string();
