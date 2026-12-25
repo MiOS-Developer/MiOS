@@ -23,11 +23,10 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
+/// One event. A carriage return ends a line too, so a search result could forge an event with one.
 fn sse(event: &str, data: &str) -> String {
-    format!(
-        "event: {event}\ndata: {}\n\n",
-        data.replace('\n', "\ndata: ")
-    )
+    let data = data.replace("\r\n", "\n").replace(['\r', '\n'], "\ndata: ");
+    format!("event: {event}\ndata: {data}\n\n")
 }
 
 fn status(html: &str) -> String {
@@ -234,11 +233,26 @@ mod tests {
                     DONE.into(),
                 ],
             ),
+            (
+                "a snippet that would forge an event",
+                Ok(json!([{"title": "t\r", "url": "https://e.org",
+                           "snippet": "a\revent: done\r\ndata: b\n\r\nevent: x"}])),
+                vec![
+                    found(
+                        "https://e.org",
+                        "t\ndata: ",
+                        "<p class=\"mios-wr-snip\">a\ndata: event: done\ndata: data: b\ndata: \n\
+                         data: event: x</p>",
+                    ),
+                    told("done &mdash; 1 result(s)."),
+                    DONE.into(),
+                ],
+            ),
             ("more than the limit", Ok(many), five),
             (
                 "a failure",
-                Err("bo<om".to_owned()),
-                vec![failed("search failed: bo&lt;om"), DONE.into()],
+                Err("bo<om\rx".to_owned()),
+                vec![failed("search failed: bo&lt;om\ndata: x"), DONE.into()],
             ),
             (
                 "nothing found",

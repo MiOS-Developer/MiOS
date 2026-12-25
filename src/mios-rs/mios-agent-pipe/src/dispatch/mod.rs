@@ -18,7 +18,10 @@ use tokio::{
 
 use crate::{
     access::{
-        firewall::{classify_verb_taint, is_external_url, session_is_tainted},
+        firewall::{
+            classify_verb_taint, is_external_url, note_untrusted, read_untrusted,
+            session_is_tainted,
+        },
         hitl::{self, Gates, Verdict},
         hitlflow::{action_hash, hitl_gate, hitl_is_approved, hitl_record_pending, pending_hash},
         policy::{
@@ -489,6 +492,11 @@ pub fn dispatch_mios_verb_inner<'a>(
     Box::pin(async move {
         let mut args = readable(args)?;
         let result = checked(app, normalize_tool_name(tool), &mut args, session_id).await?;
+        if py::truthy(&result["tainted"]) && !py::truthy(&result["firewall_blocked"]) {
+            let reason = py::str_or_empty(&result["taint_reason"]);
+            let reason = if reason.is_empty() { tool } else { &reason };
+            note_untrusted(app, &conversation_of(session_id), reason);
+        }
         let stderr = py::str_or_empty(&result["stderr"]);
         let says = |marks: &[&str]| marks.iter().any(|mark| stderr.contains(mark));
         let verdict = if says(&["firewall_block"]) {
@@ -627,6 +635,19 @@ fn not_built(app: &Arc<App>, tool: &str, args: &Value) -> String {
     )
 }
 
+/// The chat's own tool calls name no session, so the conversation key stands in for it.
+fn conversation_of(session: Option<&str>) -> String {
+    let session = session.filter(|id| !id.is_empty());
+    session.map_or_else(conv_key, str::to_owned)
+}
+
+async fn read_untrusted_before(app: &Arc<App>, session: Option<&str>) -> bool {
+    let scope = conversation_of(session);
+    !scope.is_empty()
+        && (!read_untrusted(app, &scope).is_empty()
+            || session_is_tainted(app, Some(&scope)).await.0)
+}
+
 /// Records one of the two injection gates that a call ran into.
 fn gate_event(app: &Arc<App>, gate: &str, tool: &str, args: &Value, verdict: Value, blocked: bool) {
     let (name, why) = if gate == "rule_of_two" {
@@ -677,7 +698,7 @@ fn caught(
     if hitl::decide(gates) != Verdict::Block {
         return None;
     }
-    hitl_record_pending(app, tool, args, &hash, session);
+    hitl_record_pending(app, tool, args, &hash, Some(&conversation_of(session)));
     gate_event(app, gate, tool, args, verdict, true);
     let refused = hitl::block_result(tool, args, &hash);
     Some(marked(
@@ -698,7 +719,7 @@ async fn rule_of_two_gate(
     }
     let catalog = app.part::<VerbCatalog>();
     let verb = &catalog.verbs[tool];
-    let tainted = session.is_some() && session_is_tainted(app, session).await.0;
+    let tainted = read_untrusted_before(app, session).await;
     let tier = py::str_or_empty(&verb["permission"]);
     let verdict = ruleof2::evaluate(tainted, &tier, py::truthy(&verb["sensitive"]), mode);
     if !verdict.all_three() {
@@ -720,10 +741,9 @@ async fn quarantine_gate(
     }
     let catalog = app.part::<VerbCatalog>();
     let verb = &catalog.verbs[tool];
-    let mut tainted = false;
-    if let Some(id) = session {
-        tainted = session_is_tainted(app, session).await.0;
-        if !tainted && sqlite_vec_enable(app) {
+    let mut tainted = read_untrusted_before(app, session).await;
+    if let Some(id) = session.filter(|_| !tainted) {
+        if sqlite_vec_enable(app) {
             let dir = app.env().get("MIOS_CONVERGE_MEMORY_SCRATCHPAD_DIR");
             tainted = has_tainted(app, id, dir.map_or("/tmp", String::as_str)).await;
         }
@@ -867,7 +887,10 @@ mod tests {
         route::{is_session_key, unquote},
         *,
     };
-    use crate::{auth::Scope, routing::dispatch_cmd::tests::app_with_every_field};
+    use crate::{
+        auth::Scope, routing::dispatch_cmd::tests::app_with_every_field,
+        server::registries::ConvKey,
+    };
     use axum::{extract::Request, http::header::CONTENT_TYPE, routing::post, Json};
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
@@ -1227,6 +1250,50 @@ mod tests {
                     host.call(tool, json!({}), session).await
                 });
                 assert_eq!(result.await["success"], passes, "{tool} {approved}");
+            }
+        }
+
+        // The chat's own calls name no session: what its conversation read counts.
+        for (mode, reader, reads, writer, held) in [
+            ("enforce", "web", None, "web", true),
+            ("audit", "web", None, "web", false),
+            ("enforce", "web", None, "web#fork:x", true),
+            ("enforce", "web#fork:x", None, "web", true),
+            ("enforce", "web", None, "other", false),
+            ("enforce", "", None, "", false),
+            // A named session is noted in place of the conversation.
+            ("enforce", "web", Some("s1"), "web", false),
+            ("enforce", "other", Some("web"), "web", true),
+            // Known from the database alone.
+            ("enforce", "other", None, "dirty", true),
+        ] {
+            for (gate, event) in [(ro2, "rule_of_two"), (quarantine, "quarantine")] {
+                let case = format!("{gate} {mode}: {reader:?} {reads:?} read, {writer:?} writes");
+                let host = Host::new(&[(gate, mode)], fine).await;
+                let result = ctx::scope(async {
+                    ctx::set(ConvKey(reader.into()));
+                    let page = json!({"url": "https://x.test"});
+                    let page = host.call("open_url", page, reads).await;
+                    assert_eq!(page["tainted"], true, "{case}");
+                    ctx::set(ConvKey(writer.into()));
+                    host.call("danger", json!({}), None).await
+                })
+                .await;
+                assert_eq!(result["success"], !held, "{case}");
+                assert_eq!(result[format!("{event}_blocked")] == true, held, "{case}");
+                assert_eq!(host.asked().len(), 2 - usize::from(held), "{case}");
+                if held {
+                    let scope = format!("session = {writer};");
+                    host.wrote(&["CREATE pending_action", &scope]).await;
+                    host.wrote(&[&format!("{event}_block")]).await;
+                } else if mode == "audit" {
+                    host.wrote(&[&format!("{event}_audit")]).await;
+                } else {
+                    host.wrote(&["firewall_decision", "danger -> allow"]).await;
+                    let written = host.written.lock().unwrap();
+                    let recorded = written.iter().any(|sql| sql.contains(event));
+                    assert!(!recorded, "{case}: {written:?}");
+                }
             }
         }
     }
