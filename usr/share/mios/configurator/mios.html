@@ -7512,6 +7512,8 @@ notch_gap_px = 6
 shoulder_dot_px = 14
 app_menu = true
 island_motion = "fadeIn"
+island_date_format = "d MMM"
+island_yield = ["workspaces", "fps", "date", "sound", "notifications"]
 island_hold = ["windowsOut", "fadeOut"]
 window_controls = [
 { label = "Close", icon = "✕", action = "hyprctl dispatch 'hl.dsp.window.close({window = \"address:{address}\"})'" },
@@ -7523,9 +7525,7 @@ enabled = true
 applies_to = ["remote"]
 min_aspect = 2.0
 keyboard_max_aspect = 1.6
-height_per_width = 0.155
-row_px = 44
-start_per_width = 0.13
+height_per_width = 0.115
 hide = ["clock", "network"]
 [desktop.mobile.remote_effects]
 enabled = false
@@ -8112,6 +8112,7 @@ scale_mode = "native"
 seat = "remote"
 output = "HEADLESS-MIOS"
 scale_mode = "native"
+client_scale = true
 shell_entry = "/usr/share/mios/quickshell/Config.qml"
 services = ["mios-wallpaper.service", "mios-appmenu.service", "mios-placement.service"]
 min_available_mb = 2048

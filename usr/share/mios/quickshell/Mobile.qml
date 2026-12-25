@@ -47,6 +47,8 @@ Singleton {
         const o = name ? outputs[name] : null
         return !!o && o.mobile === true && config.enabled !== false
     }
+    // A phone is looking at this output: a phone-shaped remote one.
+    function onPhone(name) { return isMobile(name) && outputs[name].origin === "remote" }
     // Policy scale for the output ([desktop.scaling]); 1 when unknown.
     function scaleOf(name) {
         const o = name ? outputs[name] : null

@@ -29,7 +29,7 @@ KEYS = {
     "enabled", "portrait", "breakpoint_px", "applies_to", "remote_name_prefixes", "layout", "gaps_in_px",
     "gaps_out_px", "hyprbars_tab", "notch_gap_px",
     "shoulder_dot_px", "app_menu", "window_controls", "remote_effects", "status_area",
-    "island_motion", "island_hold",   # the status island's motion between the window tabs (PanelWindow.qml)
+    "island_motion", "island_hold", "island_yield", "island_date_format",   # the status island's motion between the window tabs (PanelWindow.qml)
 }
 CONNECTOR = re.compile(r"\b(?:HDMI|DP|eDP|DVI|VGA|WAYLAND|X11)-[A-Z]?-?\d|HEADLESS-[A-Z0-9]")
 
@@ -214,6 +214,19 @@ QS.ShellRoot {
     Component { id: panel; MiOS.PanelWindow {} }
     Component { id: dock; MiOS.Sidebar {} }
     Component.onCompleted: MiOS.Mobile.outputs
+    MiOS.OskBridge { id: osk; serving: false }
+    // [physicalKeyboard, local] as the glass keyboard sees them, with this machine's own keyboard attached.
+    function keyboards() {
+        const out = []
+        for (const phone of [false, true]) for (const mine of [true, false]) {
+            osk.onPhone = phone
+            osk.handle(JSON.stringify({ type: "state", available: true, active: true, physical_keyboard: true, local: mine }))
+            out.push([osk.physicalKeyboard, osk.local])
+        }
+        MiOS.Mobile.parse(JSON.stringify({ config: MiOS.Mobile.config, outputs: { P: { mobile: true, origin: "remote" }, L: { mobile: true, origin: "local" }, D: { mobile: false, origin: "remote" } } }))
+        out.push(["P", "L", "D", "gone"].map(n => MiOS.Mobile.onPhone(n)))
+        return out
+    }
     // The phone's status line on one output as it changes: [width, height, origin] in turn.
     function headers() {
         const out = {}, cfg = MiOS.Mobile.config, runs = { phone: [[735, 1599, "remote"]], tab: [[735, 1250, "remote"]],
@@ -233,7 +246,7 @@ QS.ShellRoot {
         onTriggered: {
             console.warn("PROBE " + JSON.stringify({ panel: panel.status === Component.Ready, dock: dock.status === Component.Ready,
                 phone: MiOS.Mobile.isMobile("HEADLESS-MIOS-RDP"), desk: MiOS.Mobile.isMobile("HDMI-A-1"),
-                controls: (MiOS.Mobile.config.window_controls || []).length, header: headers() }))
+                controls: (MiOS.Mobile.config.window_controls || []).length, header: headers(), keyboards: keyboards() }))
             Qt.quit()
         }
     }
@@ -266,7 +279,9 @@ class QuickshellProbe(unittest.TestCase):
             "HEADLESS-MIOS-RDP": {"mobile": True, "origin": "remote", "logical_width": 550, "logical_height": 1040}}})
         r = self.probe(fixture)
         # the header needs a whole phone screen of a remote output; the phone's keyboard keeps it, a turn drops it
-        self.assertEqual(r.pop("header"), {"phone": 114, "tab": 0, "local": 0, "side": 0, "keyboard": 114, "short": 0, "turned_back": 114})
+        self.assertEqual(r.pop("header"), {"phone": 85, "tab": 0, "local": 0, "side": 0, "keyboard": 85, "short": 0, "turned_back": 85})
+        # a phone's person never types on this machine's keyboard; everyone else's rule is unchanged
+        self.assertEqual(r.pop("keyboards"), [[True, True], [True, False], [False, True], [False, True], [True, False, False, False]])
         self.assertEqual(r, {"panel": True, "dock": True, "phone": True, "desk": False, "controls": 3})
 
     def test_negative_missing_and_malformed_files_mean_desktop(self):
