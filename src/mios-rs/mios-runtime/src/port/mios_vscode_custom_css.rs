@@ -841,11 +841,11 @@ fn run(args: &Args) -> Result<i32, Failure> {
         }
         return Ok(status);
     }
-    workbench(args, &targets)
+    workbench(args, &targets, &FACES)
 }
 
 /// Patch or verify every target.
-fn workbench(args: &Args, targets: &[PathBuf]) -> Result<i32, Failure> {
+fn workbench(args: &Args, targets: &[PathBuf], faces: &[(&str, u16)]) -> Result<i32, Failure> {
     if targets.is_empty() {
         let why = "no code-server workbench.html to bake (empty target list)";
         return Err((2, why.into()));
@@ -858,9 +858,9 @@ fn workbench(args: &Args, targets: &[PathBuf]) -> Result<i32, Failure> {
     let mut violations = Vec::new();
     for html in targets {
         if args.command == "patch" {
-            bake(html, css, &wanted, &FACES, args.has("--dry-run"))?;
+            bake(html, css, &wanted, faces, args.has("--dry-run"))?;
         } else {
-            violations.extend(differences(html, css, &wanted, &FACES)?);
+            violations.extend(differences(html, css, &wanted, faces)?);
         }
     }
     for violation in &violations {
@@ -916,24 +916,49 @@ mod tests {
             "mios-geist-mono-nerd-700-4ab5bd0a586c2bcfebcd20d195ab6d7eb601809cae5bd8a16b5e3771131522a8.otf",
         ];
         put(&files[0], "OTTO400");
+        // The bake leaves the terminal's own stylesheet alone.
+        let xterm = root.join("xterm.css");
+        put(&xterm, ".xterm{padding:4px}");
 
         let (scrollbar, perimeter) = ("get scrollbarWidth", "COMPACT_FLOATING_PANEL_OUTER_MARGIN");
-        for (bundle, anchor) in [
-            (BUNDLE.replace("10:14", "10:15"), scrollbar),
-            (BUNDLE.repeat(2), scrollbar),
-            (BUNDLE.replace("vGn=4", "vGn=6"), perimeter),
-            (BUNDLE.replace("?vGn", "?other"), perimeter),
+        let (page, bundle) = (PAGE.to_owned(), BUNDLE.to_owned());
+        for (page, bundle, file, anchor) in [
+            (&page, BUNDLE.replace("10:14", "10:15"), &js, scrollbar),
+            (&page, BUNDLE.repeat(2), &js, scrollbar),
+            (&page, BUNDLE.replace("vGn=4", "vGn=6"), &js, perimeter),
+            (&page, BUNDLE.replace("?vGn", "?other"), &js, perimeter),
+            (
+                &page.replace("</head>", ""),
+                bundle.clone(),
+                &html,
+                "</head>",
+            ),
+            (&page.repeat(2), bundle.clone(), &html, "</head>"),
         ] {
-            put(&html, PAGE);
+            put(&html, page);
             put(&js, &bundle);
             let refused = bake(&html, &css, &pair("0", "0"), &faces, false).unwrap_err();
-            let why = format!("anchor not found: {}: {anchor}", js.display());
-            assert_eq!(refused, (2, why), "{bundle}");
-            assert_eq!((get(&html), get(&js)), (PAGE.to_owned(), bundle));
-            assert_eq!(fs::read_dir(root).unwrap().count(), 4, "{anchor}");
+            let why = format!("anchor not found: {}: {anchor}", file.display());
+            assert_eq!(refused, (2, why), "{page}{bundle}");
+            assert_eq!((&get(&html), get(&js)), (page, bundle));
+            assert_eq!(fs::read_dir(root).unwrap().count(), 5, "{anchor}");
         }
 
-        put(&js, BUNDLE);
+        put(&html, PAGE);
+        for (file, text, why) in [
+            (
+                &js,
+                BUNDLE,
+                "anchor not found: {}: get scrollbarWidth (no such file)",
+            ),
+            (&css, "a{}\r\n", "stylesheet not found: {}"),
+        ] {
+            fs::remove_file(file).unwrap();
+            let refused = bake(&html, &css, &pair("0", "0"), &faces, false).unwrap_err();
+            assert_eq!(refused, (2, why.replace("{}", &file.display().to_string())));
+            assert_eq!((get(&html), file.exists()), (page.clone(), false));
+            put(file, text);
+        }
         let missing = Err((2, format!("terminal webfont missing: {}", sources[1])));
         assert_eq!(
             bake(&html, &css, &pair("0", "0"), &faces, false),
@@ -943,8 +968,22 @@ mod tests {
             differences(&html, &css, &pair("0", "0"), &faces).map(drop),
             missing
         );
-        assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 5);
         put(&files[1], "OTTO700");
+        let stale = format!(
+            "code-server workbench.html: injected block differs from {}",
+            css.display()
+        );
+        let unbaked = differences(&html, &css, &pair("0", "0"), &faces).unwrap();
+        assert_eq!(unbaked.len(), 5, "{unbaked:?}");
+        assert_eq!(
+            [&unbaked[0], &unbaked[3], &unbaked[4]],
+            [
+                &stale,
+                "code-server workbench.js: scrollbarWidth ModernUI=10 want 0",
+                "code-server workbench.js: COMPACT_FLOATING_PANEL_OUTER_MARGIN=4 want 0",
+            ]
+        );
         fs::set_permissions(&js, fs::Permissions::from_mode(0o604)).unwrap();
         for (scroll, edge) in [("9", "9"), ("3", "12")] {
             bake(&html, &css, &pair(scroll, edge), &faces, false).unwrap();
@@ -977,9 +1016,14 @@ mod tests {
         let font = format!("code-server static font missing or differs: {}", names[1]);
         let width = "code-server workbench.js: scrollbarWidth ModernUI=3 want 5".to_owned();
         type Damage<'a> = &'a dyn Fn(&Path);
-        let rows: [(&str, Damage, Vec<String>); 5] = [
+        let rows: [(&str, Damage, Vec<String>); 6] = [
             ("3", &|_| (), vec![]),
             ("5", &|_| (), vec![width]),
+            (
+                "3",
+                &|_| put(&html, &get(&html).replace("a{}", "b{}")),
+                vec![stale.clone()],
+            ),
             (
                 "3",
                 &|path| fs::remove_file(path).unwrap(),
@@ -1006,9 +1050,35 @@ mod tests {
             assert_eq!(kept.permissions().mode() & 0o777, 0o644, "row {index}");
             assert_eq!(get(&files[1]), "OTTO700", "row {index}");
         }
+        let status = |command: &str, perimeter: &str| {
+            let [html, css] = [&html, &css].map(|path| path.to_str().unwrap());
+            let line = [command, "--target", html, "--css", css, "--scrollbar-px=3"];
+            let line = line.into_iter().map(String::from);
+            let line: Vec<_> = line
+                .chain([format!("--perimeter-px={perimeter}")])
+                .collect();
+            let args = parse(&line).unwrap().unwrap();
+            workbench(&args, std::slice::from_ref(&PathBuf::from(html)), &faces).unwrap()
+        };
+        assert_eq!(status("verify", "12"), 0);
+        assert_eq!(status("verify", "7"), 1);
+        let margin = "code-server workbench.js: COMPACT_FLOATING_PANEL_OUTER_MARGIN=12 want 7";
+        assert_eq!(
+            differences(&html, &css, &pair("3", "7"), &faces).unwrap(),
+            [&stale, margin]
+        );
+        // A changed stylesheet replaces the block, and a second bake changes nothing.
+        put(&css, "a{}\n/* changed */\n");
+        assert_eq!(status("verify", "12"), 1);
+        assert_eq!(status("patch", "12"), 0);
+        let once = (get(&html), get(&js));
+        assert_eq!(status("patch", "12"), 0);
+        assert_eq!((get(&html), get(&js)), once);
+        assert!(once.0.contains("/* changed */") && once.0.matches(BLOCK_START).count() == 1);
         unpatch(&html, false).unwrap();
         assert_eq!(get(&js), BUNDLE);
-        assert!(!get(&html).contains(BLOCK_START));
+        assert_eq!(get(&html), "<head>\n\n<title>W</title></head>\n");
+        assert_eq!(get(&xterm), ".xterm{padding:4px}");
 
         let file = root.join("User/settings.json");
         configure(&file).unwrap();
@@ -1026,6 +1096,22 @@ mod tests {
         assert_eq!(at(ENVIRONMENT), r#"{"K": "v"}"#);
         assert_eq!(at(IMPORTS), format!(r#"["x", "file://{CSS_FILE}"]"#));
         assert!(at(COLORS).starts_with(r##"{"tab.border": "#fff", "window.border": "#00000000""##));
+        // Only the socket an earlier release wrote goes; an endpoint the operator chose stays.
+        for (socket, kept) in [
+            (RETIRED_SOCKET, false),
+            ("ssh://operator@engine/run/podman.sock", true),
+            ("unix:///run/user/2000/podman/podman.sock", true),
+        ] {
+            put(
+                &file,
+                &format!(r#"{{"{ENVIRONMENT}":{{"DOCKER_HOST":"{socket}"}}}}"#),
+            );
+            configure(&file).unwrap();
+            let merged = Json::parse(&get(&file)).unwrap();
+            let environment = merged.get(ENVIRONMENT).map(|e| e.dumps(false, true));
+            let want = kept.then(|| format!(r#"{{"DOCKER_HOST": "{socket}"}}"#));
+            assert_eq!(environment, want);
+        }
         for (text, kept) in [
             ("[1]", true),
             (r#"{"a":"\ud800"}"#, true),
@@ -1086,7 +1172,7 @@ mod tests {
         for command in ["patch", "verify"] {
             let line = [command, "--scrollbar-px=0", "--perimeter-px=0"].map(String::from);
             let args = parse(&line).unwrap().unwrap();
-            assert_eq!(workbench(&args, &[]).unwrap_err().0, 2);
+            assert_eq!(workbench(&args, &[], &FACES).unwrap_err().0, 2);
         }
     }
 
