@@ -646,7 +646,7 @@ fn launch_targets() -> Check {
     };
     wait(2.5, drawn).ok_or("the remote output does not show the session")?;
     // Its display came after the launch.
-    session.outputs = session.parent.outputs();
+    session.before = session.parent.as_it_is()?;
     finish(session)?;
     lab.ctl(&["output", "remove", name]);
 
