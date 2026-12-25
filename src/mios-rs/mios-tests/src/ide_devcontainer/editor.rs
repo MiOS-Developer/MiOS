@@ -890,15 +890,18 @@ const CASES: &[Case] = &[
     (
         "the style sheet tool takes its pixels from the settings",
         || {
-            let key = |name: &str| format!("code_server_{name}_px");
-            for (bad, good) in [("scrollbar", "perimeter"), ("perimeter", "scrollbar")] {
-                let stage = Stage::new();
-                stage.write(
-                    "mios.toml",
-                    &format!("[theme.edge]\n{} = -47\n{} = 1\n", key(bad), key(good)),
-                );
+            let stage = Stage::new();
+            stage.write(
+                "mios.toml",
+                "[theme.edge]\ncode_server_scrollbar_px = -47\ncode_server_perimeter_px = -53\n",
+            );
+            // A flag replaces one setting, so the refusal shows which key feeds the other value.
+            for (flag, refusal) in [
+                ("--perimeter-px", "scrollbar_px: negative pixel count: -47"),
+                ("--scrollbar-px", "perimeter_px: negative pixel count: -53"),
+            ] {
                 let mut run = css_tool()?
-                    .args(["verify", "--target", "x.html"])
+                    .args(["verify", "--target", "x.html", flag, "0"])
                     .env("MIOS_VENDOR_TOML", stage.at("mios.toml"));
                 for layer in [
                     "VENDOR_TOML_D",
@@ -909,10 +912,7 @@ const CASES: &[Case] = &[
                 ] {
                     run = run.env(&format!("MIOS_{layer}"), stage.at("none"));
                 }
-                run.refused(&format!(
-                    "[theme.edge].{}: negative pixel count: -47",
-                    key(bad)
-                ))?;
+                run.refused(&format!("[theme.edge].code_server_{refusal}"))?;
             }
             Ok(())
         },
