@@ -17,21 +17,24 @@ fn cannot_run(why: impl Into<String>) -> Report {
     }
 }
 
-fn walk(dir: &Path, depth: usize, max: usize, out: &mut Vec<std::path::PathBuf>) {
+fn walk(
+    dir: &Path,
+    depth: usize,
+    max: usize,
+    out: &mut Vec<std::path::PathBuf>,
+) -> std::io::Result<()> {
     if depth >= max {
-        return;
+        return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
         if p.is_dir() {
-            walk(&p, depth + 1, max, out);
+            walk(&p, depth + 1, max, out)?;
         } else if p.is_file() {
             out.push(p);
         }
     }
+    Ok(())
 }
 
 pub fn check(root: &Path) -> Report {
@@ -86,9 +89,12 @@ pub fn check(root: &Path) -> Report {
     for d in &dirs {
         let p = root.join(d);
         if p.is_dir() {
-            walk(&p, 0, max_depth, &mut files);
+            if let Err(e) = walk(&p, 0, max_depth, &mut files) {
+                return cannot_run(format!("{d} could not be listed: {e}"));
+            }
         }
     }
+    files.sort();
     if files.is_empty() {
         return cannot_run(
             "the render scan directories hold no files -- an empty scan is not a clean tree",
@@ -98,8 +104,9 @@ pub fn check(root: &Path) -> Report {
     let mut findings = Vec::new();
     let mut carrying = 0usize;
     for f in &files {
-        let Ok(body) = std::fs::read_to_string(f) else {
-            continue;
+        let body = match std::fs::read(f) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => return cannot_run(format!("{} could not be read: {e}", f.display())),
         };
         if !body.contains("${MIOS_") {
             continue;
@@ -140,43 +147,127 @@ pub fn check(root: &Path) -> Report {
 mod tests {
     use super::*;
 
-    fn fixture(dirs: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "mios-rendercov-{}-{}",
-            std::process::id(),
-            dirs.len()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("usr/share/mios")).unwrap();
-        std::fs::create_dir_all(root.join("usr/lib/systemd/user")).unwrap();
-        std::fs::write(
-            root.join(SSOT),
+    const REF: &str = "ListenStream=${MIOS_PLANTED}\n";
+
+    #[test]
+    fn every_placeholder_in_a_declared_tree_has_a_rendered_extension() {
+        let table = |ext: &str, dirs: &str| {
             format!(
-                "[build.quadlet_render]\nextensions = [\"service\"]\nmax_depth = 2\ndirs = {dirs}\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("usr/lib/systemd/user/x.timer"),
-            "[Timer]\nOnCalendar=${MIOS_PLANTED}\n",
-        )
-        .unwrap();
-        root
-    }
-
-    #[test]
-    fn scans_the_trees_the_ssot_names() {
-        let r = check(&fixture(r#"["/usr/lib/systemd/user"]"#));
-        assert!(
-            !r.ok,
-            "a .timer placeholder in a declared tree must be found"
+                "[build.quadlet_render]\nextensions = [{ext}]\nmax_depth = 2\ndirs = [{dirs}]\n"
+            )
+        };
+        let units = table("\"service\"", "\"/units\"");
+        let finding = |rel: &str, ext: &str| {
+            format!("{rel} carries a ${{MIOS_*}} placeholder but '.{ext}' is not on [build.quadlet_render].extensions, \
+                     so the renderer never substitutes it and the placeholder ships verbatim")
+        };
+        type Row<'a> = (
+            &'a str,
+            String,
+            &'a [(&'a str, &'a str)],
+            Result<Vec<String>, &'a str>,
         );
-        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
-    }
-
-    #[test]
-    fn an_undeclared_tree_is_not_scanned() {
-        let r = check(&fixture(r#"["/etc/mios", "/usr/lib/systemd/user/none"]"#));
-        assert!(r.could_not_run.is_some(), "no declared tree holds files");
+        let rows: Vec<Row> = vec![
+            (
+                "a placeholder the renderer never reaches",
+                units.clone(),
+                &[("units/x.timer", REF)],
+                Ok(vec![finding("units/x.timer", "timer")]),
+            ),
+            (
+                "covered once its extension is declared",
+                table("\"service\", \"socket\"", "\"/units\""),
+                &[("units/x.socket", REF)],
+                Ok(vec![]),
+            ),
+            (
+                "named once it is not",
+                units.clone(),
+                &[("units/x.service", REF), ("units/x.socket", REF)],
+                Ok(vec![finding("units/x.socket", "socket")]),
+            ),
+            (
+                "every offender, to the declared depth",
+                units.clone(),
+                &[
+                    ("units/a", REF),
+                    ("units/u/b.conf", REF),
+                    ("units/u/v/c.conf", REF),
+                    ("units/plain.conf", "x\n"),
+                ],
+                Ok(vec![
+                    finding("units/a", ""),
+                    finding("units/u/b.conf", "conf"),
+                ]),
+            ),
+            (
+                "an undeclared tree is not scanned, so nothing is judged",
+                table("\"service\"", "\"/etc/mios\", \"/units/none\""),
+                &[("units/x.timer", REF)],
+                Err("an empty scan is not a clean tree"),
+            ),
+            (
+                "an unreadable file",
+                units.clone(),
+                &[("units/x.service", "->/proc/self/mem")],
+                Err("x.service could not be read"),
+            ),
+            (
+                "a file that is not UTF-8 text throughout is still judged",
+                units.clone(),
+                &[("units/x.timer", "latin1:ListenStream=${MIOS_PLANTED}\n")],
+                Ok(vec![finding("units/x.timer", "timer")]),
+            ),
+            (
+                "no extensions",
+                table("", "\"/units\""),
+                &[("units/x.timer", REF)],
+                Err("extensions is absent or empty"),
+            ),
+            (
+                "no depth",
+                units.replace("max_depth = 2\n", ""),
+                &[("units/x.timer", REF)],
+                Err("max_depth is absent"),
+            ),
+            (
+                "an SSOT that does not parse",
+                "[build\n".into(),
+                &[],
+                Err("did not parse"),
+            ),
+            ("no SSOT", String::new(), &[], Err("could not be read")),
+        ];
+        let mut failed = Vec::new();
+        for (name, ssot, files, want) in rows {
+            let d = tempfile::tempdir().unwrap();
+            for (rel, text) in files.iter().chain(&[(SSOT, ssot.as_str())]) {
+                let path = d.path().join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                if let Some(to) = text.strip_prefix("->") {
+                    std::os::unix::fs::symlink(to, path).unwrap();
+                } else if let Some(text) = text.strip_prefix("latin1:") {
+                    std::fs::write(path, [b"# \xe9\n", text.as_bytes()].concat()).unwrap();
+                } else if !text.is_empty() {
+                    std::fs::write(path, text).unwrap();
+                }
+            }
+            let r = check(d.path());
+            let good = match &want {
+                Ok(findings) => {
+                    r.could_not_run.is_none()
+                        && r.findings == *findings
+                        && r.ok == findings.is_empty()
+                }
+                Err(why) => !r.ok && r.could_not_run.as_ref().is_some_and(|w| w.contains(why)),
+            };
+            if !good {
+                failed.push(format!(
+                    "{name}: want {want:?}, got {:?} {:?}",
+                    r.could_not_run, r.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

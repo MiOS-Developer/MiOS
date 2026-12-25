@@ -1,5 +1,5 @@
 // AI-hint: Blade coverage: every container and long-running unit is capability-gated, seat-side or registered ungated, and nothing starts, or serves only, a unit gated off.
-use super::support::{repr, ssot, Check, Ctx, SSOT};
+use super::support::{present, repr, ssot, Check, Ctx, SSOT};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -100,10 +100,11 @@ impl Unit {
     }
 }
 
-/// The entries of `dir` with a suffix, by file name. Directories and dangling links are passed
-/// over; a file that cannot be read is an error.
-fn units_in(dir: &Path) -> Result<Vec<Unit>, String> {
-    if !dir.is_dir() {
+/// The entries of `root`/`rel` with a suffix, by file name. Directories and dangling links are
+/// passed over; a file that cannot be read, or a tracked directory that is gone, is an error.
+fn units_in(root: &Path, rel: &str) -> Result<Vec<Unit>, String> {
+    let dir = &root.join(rel);
+    if !present(root, dir)? {
         return Ok(Vec::new());
     }
     let failed = |path: &Path, e| format!("cannot read {}: {e}", path.display());
@@ -217,7 +218,7 @@ fn join(set: impl IntoIterator<Item = String>, separator: &str) -> String {
 }
 
 fn coverage(data: &Table, root: &Path) -> Result<Check, String> {
-    let units = units_in(&root.join(UNIT_DIR))?;
+    let units = units_in(root, UNIT_DIR)?;
     let containers: Set = names(data, "containers")?.into_iter().collect();
     let must = &containers | &long_running(data, &units)?;
     if must.is_empty() {
@@ -364,7 +365,7 @@ fn coverage(data: &Table, root: &Path) -> Result<Check, String> {
     // A seat-side unit whose port only gated units dial. The coupling is an address, which the
     // dependency walk above cannot see.
     let mut namers = units;
-    namers.extend(units_in(&root.join(QUADLET_DIR))?);
+    namers.extend(units_in(root, QUADLET_DIR)?);
     let human = person_facing(data)?;
     for (port, namers) in port_namers(data, &namers)? {
         let (binders, others) = (&namers & &seat, &namers - &seat);
@@ -395,9 +396,10 @@ fn coverage(data: &Table, root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ssot_nodes::fixture::{shipped, Table, CLEAN, GONE};
     use super::*;
 
-    const CLEAN: &str = r#"
+    const SSOT_TEXT: &str = r#"
 [containers]
 engine = {}
 [ports]
@@ -410,110 +412,321 @@ Type = "oneshot"
 [blade]
 seat_side = ["browser"]
 [blade.archetypes]
-hybrid = ["gpu-serving"]
+hybrid = ["gpu-serving", "svc"]
+headless = "svc"
+seat = []
 [blade.requires]
 engine = "gpu-serving"
+[blade.any_of]
 [blade.cpu_fallbacks]
 engine = ["cpu"]
 "#;
+    const BROWSER: &str = "usr/lib/systemd/system/browser.service";
+    const WORKER: &str = "usr/lib/systemd/system/worker.service";
+    const ENGINE: &str = "usr/lib/systemd/system/engine.service";
+    const PULL: &str = "usr/lib/systemd/system/pull.target";
+    const FILES: [(&str, &str); 2] = [
+        (BROWSER, "[Service]\nExecStart=x\n"),
+        (WORKER, "[Service]\nType=@base\n"),
+    ];
 
-    fn run(toml: &str, units: &[(&str, &str)]) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        let ssot = format!("{SSOT}\0{toml}");
-        let units = units
-            .iter()
-            .map(|(name, body)| format!("{UNIT_DIR}/{name}\0{body}"));
-        for file in units.chain([ssot]) {
-            let (path, body) = file.split_once('\0').unwrap();
-            let path = tmp.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
+    fn unclassified(unit: &str) -> String {
+        format!("unit '{unit}' is classified nowhere -- gate it in [blade.requires] or [blade.any_of], declare it in [blade].seat_side, or register the debt in [blade].ungated")
+    }
+
+    fn twice(unit: &str) -> String {
+        format!("unit '{unit}' is classified more than once -- gated, any-of, seat-side and ungated are mutually exclusive")
+    }
+
+    fn unknown(label: &str, unit: &str) -> String {
+        format!("{label} '{unit}', which is not a declared container or a shipped unit")
+    }
+
+    fn skipped(unit: &str, deps: &str, caps: &str) -> String {
+        format!("unit '{unit}' activates {deps} but is missing their capability {caps} -- it would start where its dependency is condition-skipped")
+    }
+
+    fn unserved(port: &str, clients: &str) -> String {
+        format!("seat-side browser binds '{port}', but every other unit naming it ({clients}) is capability-gated -- on a seat it serves nothing")
+    }
+
+    #[test]
+    fn blade_coverage_rows() {
+        let mut table = Table::default();
+        let mut row =
+            |case: &str, edits: &[(&str, &str)], files: &[(&str, &str)], want: &[&str]| {
+                let mut toml = SSOT_TEXT.to_owned();
+                for (from, to) in edits {
+                    assert!(toml.contains(from), "{case}: no {from}");
+                    toml = toml.replacen(from, to, 1);
+                }
+                table.row(case, blade_coverage, &toml, &[&FILES, files].concat(), want);
+            };
+        let (seat, gate, any) = (
+            "seat_side = [\"browser\"]",
+            "engine = \"gpu-serving\"",
+            "[blade.any_of]",
+        );
+        let with = |more: &str| format!("{seat}\n{more}");
+        let gated = |more: &str| format!("{gate}\n{more}");
+        let either = |more: &str| format!("{any}\n{more}");
+
+        row("a classified tree", &[], &[], &[
+            "clean: 2 unit(s) require a classification: 1 gated, 0 any-of, 1 seat-side, 0 registered ungated. 0 further unit(s) are gated because they activate one (oneshots, targets).",
+        ]);
+        row(
+            "a generated unit that stays up",
+            &[("\"oneshot\"", "\"simple\"")],
+            &[],
+            &[&unclassified("worker")],
+        );
+        row(
+            "a unit without a Type",
+            &[],
+            &[(WORKER, "[Service]\n")],
+            &[&unclassified("worker")],
+        );
+        row(
+            "a plain oneshot",
+            &[],
+            &[(WORKER, "[Service]\nType=oneshot\nType=simple\n")],
+            CLEAN,
+        );
+        row(
+            "a unit template",
+            &[],
+            &[("usr/lib/systemd/system/x@.service", "")],
+            CLEAN,
+        );
+        row(
+            "a container classified nowhere",
+            &[("engine = {}", "engine = {}\nb = {}")],
+            &[],
+            &[&unclassified("b")],
+        );
+        row(
+            "a registered container",
+            &[("engine = {}", "engine = {}\nb = {}"), (seat, &with("ungated = [\" b \", \"\"]"))],
+            &[],
+            &["clean: 3 unit(s) require a classification: 1 gated, 0 any-of, 1 seat-side, 1 registered ungated. 0 further unit(s) are gated because they activate one (oneshots, targets)."],
+        );
+        for (case, from, to, want) in [
+            ("a GPU unit with an empty fallback", "[\"cpu\"]", "[]", vec!["unit 'engine' requires 'gpu-serving' but declares no fallback in [blade.cpu_fallbacks] (task_2237)".to_owned()]),
+            ("a GPU unit without a fallback", "engine = [\"cpu\"]", "", vec!["unit 'engine' requires 'gpu-serving' but declares no fallback in [blade.cpu_fallbacks] (task_2237)".to_owned()]),
+            ("gated and ungated", seat, &with("ungated = [\"engine\"]"), vec![twice("engine")]),
+            ("gated and seat-side", "[\"browser\"]", "[\"browser\", \"engine\"]", vec![twice("engine")]),
+            ("seat-side and ungated", seat, &with("ungated = [\"browser\"]"), vec![twice("browser")]),
+            ("gated both ways", any, &either("engine = [\"gpu-serving\", \"svc\"]"), vec![twice("engine")]),
+            ("a gate for no unit", gate, &gated("ghost = \"svc\""), vec![unknown("[blade.requires] gates", "ghost")]),
+            ("an any-of gate for no unit", any, &either("ghost = [\"gpu-serving\", \"svc\"]"), vec![unknown("[blade.any_of] gates", "ghost")]),
+            ("a registered unit that is none", seat, &with("ungated = [\"ghost\"]"), vec![unknown("[blade].ungated names", "ghost")]),
+            ("a seat-side unit that is none", "[\"browser\"]", "[\"browser\", \"ghost\"]", vec![unknown("[blade].seat_side names", "ghost")]),
+            ("a gate without a capability", gate, "engine = []", vec!["[blade.requires].engine lists no capability -- an empty list gates nothing, so say so in [blade].seat_side instead".to_owned()]),
+            ("a capability nothing grants", gate, "engine = [\"storage\"]", vec!["capability 'storage' (required by engine) is granted by NO archetype -- nothing could ever activate it".to_owned()]),
+            ("a unit seat-side twice", "[\"browser\"]", "[\"browser\", \"browser\"]", vec!["[blade].seat_side lists a unit twice: browser".to_owned()]),
+            ("a unit registered twice", seat, "ungated = [\"browser\", \"browser\"]", vec!["[blade].ungated lists a unit twice: browser".to_owned()]),
+            ("an OR of none", any, &either("worker = []"), vec!["[blade.any_of].worker lists 0 distinct capabilities -- an OR of fewer than two is a plain [blade.requires] entry".to_owned()]),
+            ("an OR of one", any, &either("worker = [\"svc\", \"svc\"]"), vec!["[blade.any_of].worker lists 1 distinct capability -- an OR of fewer than two is a plain [blade.requires] entry".to_owned()]),
+            ("an any-of capability nothing grants", any, &either("worker = [\"svc\", \"floor\"]"), vec!["capability 'floor' (any-of for worker) is granted by NO archetype and is not in [blade].opt_in_caps -- nothing could ever activate it".to_owned()]),
+            ("an opt-in nothing uses", seat, &with("opt_in_caps = [\"floor\"]"), vec!["[blade].opt_in_caps names 'floor', which no unit in [blade.requires] or [blade.any_of] uses -- dead weight".to_owned()]),
+            ("an opt-in an archetype grants", seat, &with("opt_in_caps = [\"gpu-serving\"]"), vec!["[blade].opt_in_caps names 'gpu-serving', which an archetype already grants -- it is not an opt-in".to_owned()]),
+        ] {
+            let want: Vec<_> = want.iter().map(String::as_str).collect();
+            row(case, &[(from, to)], &[], &want);
         }
-        blade_coverage(&Ctx {
-            root: tmp.path().to_owned(),
-            args: Vec::new(),
-        })
-    }
 
-    #[test]
-    fn a_classified_tree_is_clean_and_an_unclassified_unit_is_named() {
-        let units = [
-            ("browser.service", "[Service]\nExecStart=x\n"),
-            ("worker.service", "[Service]\nType=@base\n"),
-        ];
-        let clean = run(CLEAN, &units);
-        assert_eq!((clean.findings, clean.cannot_run), (vec![], None));
-        assert_eq!(
-            clean.summary,
-            "2 unit(s) require a classification: 1 gated, 0 any-of, 1 seat-side, 0 registered ungated. 0 further unit(s) are gated because they activate one (oneshots, targets)."
+        for key in ["Wants", "Requires", "BindsTo", "Requisite"] {
+            let unit = format!("[Unit]\n{key}=other.service engine.service\n");
+            row(
+                key,
+                &[],
+                &[(PULL, &unit)],
+                &[&skipped("pull", "engine", "gpu-serving")],
+            );
+        }
+        let pull = (PULL, "[Unit]\nWants=engine.service\nAfter=other\n");
+        row(
+            "a unit only ordered after a gated one",
+            &[],
+            &[(PULL, "[Unit]\nAfter=engine.service\n")],
+            CLEAN,
         );
-        let broken = run(&CLEAN.replace("\"oneshot\"", "\"simple\""), &units);
-        assert_eq!(
-            broken.findings,
-            ["unit 'worker' is classified nowhere -- gate it in [blade.requires] or [blade.any_of], declare it in [blade].seat_side, or register the debt in [blade].ungated"]
+        row(
+            "a unit that degrades softly",
+            &[(seat, &with("soft_ok = [\"pull\"]"))],
+            &[pull],
+            CLEAN,
         );
-    }
+        row(
+            "a seat-side unit that activates a gated one",
+            &[],
+            &[(BROWSER, "Wants=engine.service\n")],
+            CLEAN,
+        );
+        row("a unit gated like what it activates", &[(gate, &gated("pull = [\"gpu-serving\"]")), ("[\"cpu\"]", "[\"cpu\"]\npull = \"x\"")], &[pull], &[
+            "clean: 2 unit(s) require a classification: 1 gated, 0 any-of, 1 seat-side, 0 registered ungated. 1 further unit(s) are gated because they activate one (oneshots, targets).",
+        ]);
+        let opt_in = with("opt_in_caps = [\"floor\"]");
+        let worker = either("worker = [\"svc\", \"floor\"]");
+        let floor = [(seat, &*opt_in), (any, &*worker)];
+        let light = (PULL, "Wants=worker.service\n");
+        row(
+            "an ungated unit that activates an any-of one",
+            &floor,
+            &[light],
+            &[&skipped("pull", "worker", "svc")],
+        );
+        let pulls = gated("pull = \"svc\"");
+        let served = [&floor[..], &[(gate, &*pulls)]].concat();
+        row("an opt-in alternative its dependent need not hold", &served, &[light], &[
+            "clean: 2 unit(s) require a classification: 1 gated, 0 any-of, 1 seat-side, 0 registered ungated. 2 further unit(s) are gated because they activate one (oneshots, targets).",
+        ]);
 
-    #[test]
-    fn a_unit_activating_or_serving_only_a_gated_one_is_found() {
-        let units = [
-            ("browser.service", "[Service]\nExecStart=x --port 8200\n"),
-            (
-                "engine.service",
-                "# 8201\n[Service]\nEnvironment=U=${MIOS_PORT_FRONT}\n",
-            ),
-            ("pull.target", "[Unit]\nWants=engine.service\nAfter=other\n"),
-        ];
-        assert_eq!(
-            run(CLEAN, &units).findings,
-            [
-                "unit 'pull' activates engine but is missing their capability gpu-serving -- it would start where its dependency is condition-skipped",
-                "seat-side browser binds 'front', but every other unit naming it (engine) is capability-gated -- on a seat it serves nothing",
-            ]
+        let binds = (BROWSER, "[Service]\nExecStart=x --port 8200\n");
+        let dials = (
+            ENGINE,
+            "# 8201\n[Service]\nEnvironment=U=${MIOS_PORT_FRONT}\n",
         );
-        let human = format!("{CLEAN}[urls]\nfront = \"http://h:${{MIOS_PORT_FRONT}}/\"\n");
-        assert_eq!(run(&human, &units).findings.len(), 1);
-    }
-
-    #[test]
-    fn an_opt_in_alternative_is_clean_until_unused_ungranted_or_gated_twice() {
-        const ANY: &str = "[blade.any_of]\nengine = [\"gpu-serving\", \"seat\"]\n";
-        let opt_in = |caps: &str| format!("[blade]\nopt_in_caps = [{caps}]");
-        let clean = CLEAN
-            .replace("engine = \"gpu-serving\"\n", "")
-            .replace("[blade]", &opt_in("\"seat\""))
-            .replace("engine = [\"cpu\"]\n", "")
-            + ANY;
-        let units = [("browser.service", "[Service]\nExecStart=x\n")];
-        assert_eq!(run(&clean, &units).findings, Vec::<String>::new());
-        let twice = "[blade.requires]\nengine = \"gpu-serving\"";
-        for (broken, why) in [
+        row(
+            "a pull and a port, both of a gated unit",
+            &[],
+            &[binds, dials, pull],
+            &[
+                &skipped("pull", "engine", "gpu-serving"),
+                &unserved("front", "engine"),
+            ],
+        );
+        let number = (ENGINE, "Environment=URL=http://localhost:8200\n");
+        row(
+            "a gated client by number",
+            &[],
+            &[(BROWSER, "Environment=MIOS_PORT_FRONT=8200\n"), number],
+            &[&unserved("front", "engine")],
+        );
+        row(
+            "a gated Quadlet client",
+            &[],
+            &[
+                binds,
+                ("usr/share/containers/systemd/engine.container", number.1),
+            ],
+            &[&unserved("front", "engine")],
+        );
+        for (case, client) in [
+            ("a client only in a comment", "  # http://localhost:8200\n"),
+            ("a port inside a longer number", "Environment=X=182000\n"),
+        ] {
+            row(case, &[], &[binds, (ENGINE, client)], CLEAN);
+        }
+        row(
+            "an ungated client",
+            &[],
+            &[
+                binds,
+                number,
+                (
+                    WORKER,
+                    "Type=oneshot\nEnvironment=URL=http://localhost:8200\n",
+                ),
+            ],
+            CLEAN,
+        );
+        row(
+            "a client that degrades softly",
+            &[(seat, &with("soft_ok = [\"worker\"]"))],
+            &[binds, (WORKER, "Type=oneshot\nExecStart=curl :8200\n")],
+            &[&unserved("front", "worker")],
+        );
+        row(
+            "a longer key with the port's prefix",
+            &[("front = 8200", "front = 8200\nfront_admin = 8201")],
+            &[
+                (BROWSER, "ExecStart=x --port ${MIOS_PORTS_FRONT_ADMIN}\n"),
+                number,
+            ],
+            CLEAN,
+        );
+        for (case, facing) in [
             (
-                clean.replace("[\"seat\"]", "[\"seat\", \"ghost\"]"),
-                "names 'ghost', which no unit",
+                "a port a person opens",
+                "[urls]\nfront = \"http://h:${MIOS_PORT_FRONT}/\"\n[containers]",
             ),
             (
-                clean.replace("[\"seat\"]", "[]"),
-                "capability 'seat' (any-of for engine) is granted by NO archetype",
-            ),
-            (
-                clean.replace("[blade.requires]", twice),
-                "unit 'engine' is classified more than once",
+                "the front door",
+                "[ai]\nendpoint = \"http://h:${MIOS_PORTS_FRONT}/v1\"\n[containers]",
             ),
         ] {
-            let found = run(&broken, &units).findings;
-            assert!(found.iter().any(|f| f.contains(why)), "{why}: {found:?}");
+            row(case, &[("[containers]", facing)], &[binds, dials], CLEAN);
         }
+        row(
+            "a tracked unit directory that is gone",
+            &[],
+            &[("usr/lib/systemd/system", GONE)],
+            &["cannot run: usr/lib/systemd/system is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"],
+        );
+
+        for (case, toml, want) in [
+            ("nothing to classify", "", "no containers and no long-running units found -- the gate would pass vacuously over an empty set"),
+            ("a mistyped blade table", "blade = 3\n[containers]\na = {}\n", "cannot run: usr/share/mios/mios.toml: blade must be a table, got 3"),
+            ("a mistyped list", "blade.ungated = 3\n[containers]\na = {}\n", "cannot run: usr/share/mios/mios.toml: ungated must be a list, got 3"),
+            ("no SSOT", GONE, "cannot run: <root>/usr/share/mios/mios.toml: No such file or directory (os error 2)"),
+        ] {
+            table.row(case, blade_coverage, toml, &[], &[want]);
+        }
+        table.finish();
     }
 
     #[test]
-    fn an_empty_or_mistyped_subject_is_not_clean() {
-        assert_eq!(
-            run("", &[]).findings,
-            ["no containers and no long-running units found -- the gate would pass vacuously over an empty set"]
+    fn shipped_declarations() {
+        let (root, data) = shipped();
+        let mut table = Table::default();
+        let data = data.as_table().unwrap();
+        let blade = super::table(data, "blade").unwrap();
+        let (requires, any_of) = (
+            caps(&blade, "requires").unwrap(),
+            caps(&blade, "any_of").unwrap(),
         );
-        assert!(run("blade = 3\n[containers]\na = {}\n", &[])
-            .cannot_run
-            .is_some());
+        let gated = |unit: &str| requires.contains_key(unit) || any_of.contains_key(unit);
+        let list = |key| trimmed(names(&blade, key).unwrap());
+        let units = units_in(&root, UNIT_DIR).unwrap();
+        let running = long_running(data, &units).unwrap();
+
+        let grants = caps(&blade, "archetypes").unwrap();
+        table.same("what a seat grants", &grants["endpoint"], &Vec::new());
+        table.same("the ungated register", list("ungated"), Vec::new());
+        for unit in ["mios-llm-heavy", "mios-llm-worker@"] {
+            let gpu = requires[unit].iter().any(|c| c == "gpu-serving");
+            table.same(unit, gpu, true);
+        }
+        let containers = names(data, "containers").unwrap();
+        let front = list("seat_side").iter().any(|u| u == "mios-agent-pipe");
+        table.same("the front door is seat-side", front, true);
+        table.same("more than 10 long-running units", running.len() > 10, true);
+        for (unit, stays_up, is_gated) in [
+            ("mios-agent-pipe", true, false),
+            ("mios-pgvector-backup", false, true),
+        ] {
+            table.same(
+                unit,
+                (running.contains(unit), gated(unit)),
+                (stays_up, is_gated),
+            );
+        }
+        for unit in list("soft_ok") {
+            let known = containers.contains(&unit) || units.iter().any(|u| u.stem == unit);
+            table.same(&unit, known, true);
+        }
+        table.same(
+            "opt-in capabilities",
+            list("opt_in_caps"),
+            vec!["seat-floor".to_owned()],
+        );
+        let light = vec!["service-plane".to_owned(), "seat-floor".to_owned()];
+        table.same(
+            "the light lane's alternatives",
+            &any_of["mios-llm-light"],
+            &light,
+        );
+        table.finish();
     }
 }

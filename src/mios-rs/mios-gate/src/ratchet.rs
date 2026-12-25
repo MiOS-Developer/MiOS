@@ -13,13 +13,9 @@ const TOOLING_LINES: &str = "legibility.max_tooling_python_lines";
 /// Sections whose numeric keys are ratchets even when the key name only
 /// CONTAINS `max_`/`ceiling` rather than starting or ending with it.
 ///
-/// This is the predecessor's list minus two entries it could never use.
-/// `check-ratchet-direction.py` compared against `full_key.split(".")[0]`, the
-/// FIRST path component, while listing `build.ratchet` and
-/// `security.privileged_quadlets` -- dotted names the comparison can never
-/// match, since `section` is the text before the first dot. `gates` went the
-/// other way: a real-looking name for a table mios.toml does not have. The test
-/// below now rejects both shapes (task_992).
+/// `section` is the text before the first dot, so a dotted entry could never
+/// match, and an entry naming no mios.toml table never matches either. The test
+/// below rejects both shapes.
 const RATCHET_SECTIONS: [&str; 14] = [
     "docs",
     "legibility",
@@ -379,44 +375,20 @@ fn tooling_growth(
 pub fn check(root: &Path) -> Report {
     let rel = SSOT;
     let path = root.join(rel);
-    let is_checkout = root.join(".git").exists();
-    let require_tools = std::env::var("MIOS_DRIFT_REQUIRE_TOOLS").ok().as_deref() == Some("1");
-
     if !path.is_file() {
-        // Absent though TRACKED is a dropped deliverable; a tree that never had
-        // it is not a checkout of this repo and has nothing to ratchet.
-        let tracked = is_checkout
-            && Command::new("git")
-                .args(["-C"])
-                .arg(root)
-                .args(["ls-files", "--", rel])
-                .output()
-                .map(|o| o.status.success() && !o.stdout.is_empty())
-                .unwrap_or(false);
-        if tracked {
-            return cannot_run(format!(
-                "{rel} is tracked but missing from the worktree -- no ceiling was read"
-            ));
-        }
-        return report(
-            true,
-            format!("{rel} is absent and untracked here; nothing to ratchet"),
-            vec![],
-        );
+        return cannot_run(format!(
+            "{rel} is missing from the worktree -- no ceiling was read"
+        ));
     }
-    if !is_checkout {
-        return report(
-            true,
-            format!(
-                "{} is not a checkout, so there is no HEAD to compare against",
-                root.display()
-            ),
-            vec![],
-        );
+    if !root.join(".git").exists() {
+        return cannot_run(format!(
+            "{} is not a checkout, so there is no baseline to compare against",
+            root.display()
+        ));
     }
 
     // WHICH commit to compare against is the whole gate: HEAD is the worktree's
-    // own parent, so a clean checkout compares a file with itself (task_983).
+    // own parent, so a clean checkout compares a file with itself.
     let baseline = resolve_baseline(root);
     let compared_to = baseline.clone();
 
@@ -427,17 +399,6 @@ pub fn check(root: &Path) -> Report {
         .output()
     {
         Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if require_tools {
-                return cannot_run("git is not installed, so no ceiling was compared");
-            }
-            return report(
-                true,
-                "git is not installed; set MIOS_DRIFT_REQUIRE_TOOLS=1 to make that a failure"
-                    .into(),
-                vec![],
-            );
-        }
         Err(e) => return cannot_run(format!("git could not be run in {} ({e})", root.display())),
     };
     if !out.status.success() {
@@ -630,88 +591,109 @@ pub fn check(root: &Path) -> Report {
 }
 
 #[cfg(test)]
-// Test fixtures are literals authored here, so a parse failure is a broken
-// test rather than an input the binary must survive.
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    /// `section` is the text before the first dot, so a dotted entry can never
-    /// match; an entry naming no table never matches either.
-    /// The summary is what a reader trusts, so a self-comparison has to admit it
-    /// there rather than read like a clean bill.
+    /// The summary is what a reader trusts, so a self-comparison admits it there.
     #[test]
-    fn a_head_baseline_announces_that_it_compares_nothing() {
-        let d = describe_baseline("HEAD");
-        assert!(d.contains("NO merge base"), "got: {d}");
-        assert!(
-            d.contains("task_983"),
-            "the finding must be findable from the line"
-        );
-        let m = describe_baseline("2cd01afdcd77ff7e496c1c2878d00f0decf94961");
-        assert!(m.starts_with("the merge base 2cd01afdcd77"), "got: {m}");
-        assert!(!m.contains("NO merge base"));
-    }
-
-    /// An explicit base wins, so CI can hand the gate the PR base sha.
-    #[test]
-    fn an_explicit_base_overrides_discovery() {
-        // Not exercised through the environment: these tests share a process and
-        // a set_var would leak into every other one. The precedence is asserted
-        // where it is decided instead.
-        assert_eq!(
-            describe_baseline("deadbeefcafe"),
-            "the merge base deadbeefcafe"
-        );
-    }
-
-    #[test]
-    fn every_ratchet_section_can_match_something() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let text = std::fs::read_to_string(root.join(SSOT)).expect("SSOT is readable");
-        let v: toml::Value = text.parse().expect("SSOT parses");
-        let top = v.as_table().expect("SSOT is a table");
-        for s in RATCHET_SECTIONS {
-            assert!(
-                !s.contains('.'),
-                "{s} contains a dot, so it can never equal a first path component"
-            );
-            assert!(top.contains_key(s), "{s} names no table in {SSOT}");
+    fn a_baseline_is_described_as_what_it_is() {
+        let rows: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "no merge base",
+                "HEAD",
+                "HEAD (NO merge base found",
+                &["task_983"],
+            ),
+            (
+                "a commit is shortened",
+                "2cd01afdcd77ff7e496c1c2878d00f0decf94961",
+                "the merge base 2cd01afdcd77",
+                &[],
+            ),
+            (
+                "a short name is kept",
+                "deadbeefcafe",
+                "the merge base deadbeefcafe",
+                &[],
+            ),
+            ("a shorter name is kept", "main", "the merge base main", &[]),
+        ];
+        let mut failed = Vec::new();
+        for (name, baseline, starts, says) in rows {
+            let d = describe_baseline(baseline);
+            let whole = *baseline == "HEAD" || d == *starts;
+            if !d.starts_with(starts) || !whole || !says.iter().all(|s| d.contains(s)) {
+                failed.push(format!("{name}: want {starts:?} {says:?}, got {d:?}"));
+            }
         }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 
+    /// The ceilings read from a table, and every ratchet section naming a real one.
     #[test]
-    fn ceiling_keys_by_name_and_by_section() {
-        assert!(is_ceiling_key("max_unregistered", "build")); // by prefix, not by section
-        assert!(is_ceiling_key("stay_max_x", "anything"));
-        assert!(is_ceiling_key("foo_ceiling", "anything"));
-        // Contains-only matches are section-scoped, not global.
-        assert!(is_ceiling_key("soft_max_lines", "legibility"));
-        assert!(!is_ceiling_key("soft_max_lines", "branding"));
-        // task_3397: `build` is in RATCHET_SECTIONS, capturing `rechunk_max_layers`.
-        assert!(is_ceiling_key("rechunk_max_layers", "build"));
-        assert!(!is_ceiling_key("enabled", "legibility"));
-    }
-
-    #[test]
-    fn ceilings_walks_nested_tables_and_keeps_dotted_keys() {
-        let v: toml::Value = "[a.b]\nmax_x = 3\n[a.c]\nmax_y = 4.5\nother = 9\n"
-            .parse()
-            .unwrap();
-        let mut got = BTreeMap::new();
-        ceilings(&v, "", &mut got);
-        assert_eq!(got.get("a.b.max_x"), Some(&3.0));
-        assert_eq!(got.get("a.c.max_y"), Some(&4.5));
-        assert!(!got.contains_key("a.c.other"));
-    }
-
-    #[test]
-    fn an_exemption_without_a_reason_is_a_finding() {
-        let v: toml::Value = "[drift.generated_ceilings]\n\"a.max_x\" = \"\"\n"
-            .parse()
-            .unwrap();
-        let (map, findings) = exempt(&v);
-        assert!(map.contains_key("a.max_x"));
-        assert_eq!(findings.len(), 1, "{findings:?}");
+    fn a_ceiling_is_known_by_its_name_or_its_section() {
+        type Row<'a> = (&'a str, &'a str, &'a [(&'a str, f64)]);
+        let rows: &[Row] = &[
+            (
+                "a max_ prefix anywhere",
+                "[anything]\nmax_unregistered = 1",
+                &[("anything.max_unregistered", 1.0)],
+            ),
+            (
+                "a stay_max_ prefix anywhere",
+                "[anything]\nstay_max_x = 2",
+                &[("anything.stay_max_x", 2.0)],
+            ),
+            (
+                "a _ceiling suffix anywhere",
+                "[anything]\nfoo_ceiling = 3",
+                &[("anything.foo_ceiling", 3.0)],
+            ),
+            (
+                "an inner max_ in a ratchet section",
+                "[legibility]\nsoft_max_lines = 4\nenabled = 5",
+                &[("legibility.soft_max_lines", 4.0)],
+            ),
+            (
+                "an inner max_ elsewhere is not one",
+                "[branding]\nsoft_max_lines = 4",
+                &[],
+            ),
+            (
+                "the build section is a ratchet section",
+                "[build]\nrechunk_max_layers = 6",
+                &[("build.rechunk_max_layers", 6.0)],
+            ),
+            (
+                "nested tables keep their dotted path",
+                "[a.b]\nmax_x = 3\n[a.c]\nmax_y = 4.5\nother = 9",
+                &[("a.b.max_x", 3.0), ("a.c.max_y", 4.5)],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, text, want) in rows {
+            let mut got = BTreeMap::new();
+            ceilings(&text.parse().unwrap(), "", &mut got);
+            if !got
+                .iter()
+                .map(|(k, v)| (k.as_str(), *v))
+                .eq(want.iter().copied())
+            {
+                failed.push(format!("{name}: want {want:?}, got {got:?}"));
+            }
+        }
+        let ssot = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(SSOT);
+        let ssot: toml::Value = std::fs::read_to_string(ssot).unwrap().parse().unwrap();
+        for section in RATCHET_SECTIONS {
+            if section.contains('.') || ssot.get(section).is_none() {
+                failed.push(format!(
+                    "{section}: not a top-level table of {SSOT}, so it can never match"
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

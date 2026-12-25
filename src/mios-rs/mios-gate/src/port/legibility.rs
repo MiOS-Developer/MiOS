@@ -235,11 +235,6 @@ fn legibility(root: &Path, bootstrap: &Path) -> Result<Check, String> {
         let why = "mios.toml [legibility].max_automation_phases must be a nonnegative integer";
         return Ok(Check::of(vec![why.into()], ""));
     }
-    if !root.join(".git").exists() {
-        return Ok(Check::pass(
-            "skipped: no tracked file was listed, so no ratchet was measured",
-        ));
-    }
     let files = tracked(root, &[])?;
     let mib = tracked_mib(root)?;
 
@@ -368,12 +363,8 @@ fn legibility(root: &Path, bootstrap: &Path) -> Result<Check, String> {
 }
 
 fn legacy_archive(ctx: &Ctx) -> Check {
-    let root = &ctx.root;
-    if std::env::var_os("CTX").is_some_and(|v| !v.is_empty()) || root == Path::new("/tmp/build") {
-        return Check::pass("legacy archive: SKIPPED in-image OCI build (the drift-gate job enforces it on full history)");
-    }
     let catalog = std::env::var_os("MIOS_NATIVE_BIN_DIR").filter(|v| !v.is_empty());
-    compare_archive(root, catalog.map(PathBuf::from).as_deref())
+    compare_archive(&ctx.root, catalog.map(PathBuf::from).as_deref())
 }
 
 /// The outcome of `mios-gen archive --check`, which owns the comparison.
@@ -553,8 +544,8 @@ fn missing_ceilings(ssot: &Value) -> Result<Check, String> {
     crates.sort_by_key(|(name, _)| *name);
     let set = |v: Option<&Value>| match v {
         Some(Value::Integer(n)) => *n >= 0,
-        // Python's `v < 0` is false for nan.
-        Some(Value::Float(f)) => f.is_nan() || *f >= 0.0,
+        // Nothing exceeds nan or infinity.
+        Some(Value::Float(f)) => f.is_finite() && *f >= 0.0,
         _ => false,
     };
     names.retain(|name| !set(at(ssot, name)));
@@ -573,17 +564,7 @@ fn missing_ceilings(ssot: &Value) -> Result<Check, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn repo(root: &Path, files: &[(&str, &str)]) {
-        for (rel, text) in files {
-            let path = root.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        for args in [&["init", "-q"][..], &["add", "-A"]] {
-            let git = Command::new("git").arg("-C").arg(root).args(args).status();
-            assert!(git.unwrap().success());
-        }
-    }
+    use crate::doc_refs::fixture::{agree, every, plant, row, said, Pairs};
 
     const LIMITS: &str = r#"
 [legibility]
@@ -613,196 +594,365 @@ max_files = 4
 target_files = 4
 globs = ["*"]
 "#;
-
-    /// The ratchet over LIMITS edited by `swap`, with `shell` lines in the one phase.
-    fn ratchet(swap: (&str, &str), shell: usize) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        let (root, bootstrap) = (tmp.path().join("mios"), tmp.path().join("boot"));
-        repo(&bootstrap, &[("a", "")]);
-        repo(
-            &root,
-            &[
-                (SSOT, &LIMITS.replace(swap.0, swap.1)),
-                ("automation/01-a.sh", &"#\n".repeat(shell)),
-                ("automation/lib.sh", "# Generated; do not edit\n#\n"),
-                ("tools/a.py", "x = 1\n"),
-                ("tools/test-a.py", "x = 1\nx = 2\n"),
-            ],
-        );
-        legibility(&root, &bootstrap).unwrap()
-    }
+    const SHELL: &str = "automation/01-a.sh";
 
     #[test]
-    fn a_tree_within_its_ceilings_and_headroom_reports_its_measurements() {
-        let clean = ratchet(("", ""), 101);
-        assert_eq!(clean.findings, Vec::<String>::new());
-        assert_eq!(
-            clean.summary,
-            "[legibility] automation_phases=1/1  bootstrap_files=1/1  directories=5/5  libexec_verbs=0/0  ps_lines=0/0  shell_lines=101/100  tooling_python_lines=1/1  top_level_entries=3/3  tracked_files=5/5  tracked_mb=0/0  tree_depth=3/3\n\
-             [legibility] headroom files=+1 lines=+1%\n\
-             [legibility] files toward target 5: files.ssot=1/0(->1)  files.misc=4/4(->4)"
-        );
-    }
-
-    #[test]
-    fn the_ai_plane_is_not_tooling() {
-        let ceiling = "max_tooling_python_lines = 1";
-        for (prefix, findings) in [("tools/", 0), ("usr/", 4)] {
-            let exempt =
-                format!("max_tooling_python_lines = 0\npython_ai_plane_prefixes = [\"{prefix}\"]");
-            assert_eq!(ratchet((ceiling, &exempt), 1).findings.len(), findings);
-        }
-    }
-
-    #[test]
-    fn each_overrun_or_malformed_limit_is_named_before_the_measurements() {
-        for (swap, shell, expected) in [
-            (("", ""), 102, "shell_lines = 102, over the floor of 100 (+1 headroom). This ratchet only comes DOWN: fold or delete, do not raise it."),
-            (("max_files = 4", "max_files = 2"), 1, "files.misc = 4, over the floor of 2 (+1 headroom). This ratchet only comes DOWN: fold or delete, do not raise it."),
-            (("entries = 3", "entries = 2"), 1, "top-level entries = 3, over the floor of 2. This ratchet only comes DOWN: fold or delete, do not raise it."),
-            (("max_tracked_files = 5", "max_tracked_files = 4"), 1, "tracked_files = 5, over the floor of 4. This ratchet only comes DOWN: fold or delete, do not raise it."),
-            (("max_bootstrap_files = 1", "max_bootstrap_files = 0"), 1, "bootstrap_files = 1, over the floor of 0. This ratchet only comes DOWN: fold or delete, do not raise it."),
-            (("max_ps_lines = 0\n", ""), 1, "[legibility].max_ps_lines is absent -- no ceiling is configured"),
-            (("lines_pct = 1", "lines_pct = \"1\""), 1, "[legibility].ratchet_headroom_lines_pct must be a non-negative integer (got '1')"),
-            (("target_bootstrap_files = 5\n", ""), 1, "[legibility.file_budget].target_bootstrap_files must be a positive integer (got None)"),
-            (("target_tracked_files = 5", "target_tracked_files = 4"), 1, "[legibility.file_budget] domain targets sum to 5, over target_tracked_files = 4"),
-            (("[\"*\"]", "[\"tools/*\"]"), 1, "2 tracked file(s) belong to no [legibility.file_budget] domain (first: automation/01-a.sh)"),
-            (("[\"ssot\", \"misc\"]", "[\"misc\"]"), 1, "[legibility.file_budget] order and domains disagree on: ssot"),
-        ] {
-            let found = ratchet(swap, shell).findings;
-            assert_eq!(found.first().map(String::as_str), Some(expected));
-            assert!(found[1].starts_with("[legibility] ") || swap.0.starts_with("[\"ssot"), "{found:?}");
-        }
-    }
-
-    #[test]
-    fn a_missing_sister_checkout_and_a_mid_merge_index_are_not_clean() {
-        let tmp = tempfile::tempdir().unwrap();
-        repo(tmp.path(), &[(SSOT, LIMITS), ("a", "")]);
-        let found = legibility(tmp.path(), Path::new("/nonexistent")).unwrap();
-        assert_eq!(found.findings[0], "mios-bootstrap is not a checkout at /nonexistent (set MIOS_BOOTSTRAP_ROOT): its file budget cannot be measured");
-
-        let info = tmp.path().join("info");
-        let oid = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-        std::fs::write(
-            &info,
-            format!("0 {oid}\ta\n100644 {oid} 1\ta\n100644 {oid} 2\ta\n"),
-        )
-        .unwrap();
-        let git = Command::new("git")
-            .arg("-C")
-            .arg(tmp.path())
-            .args(["update-index", "--index-info"])
-            .stdin(std::fs::File::open(info).unwrap())
-            .status();
-        assert!(git.unwrap().success());
-        let why = legibility(tmp.path(), tmp.path()).unwrap_err();
-        assert_eq!(why, "1 unmerged path(s) (first: a) -- a mid-merge index has no single size; resolve the merge, then measure");
-    }
-
-    #[test]
-    fn an_absorbed_shebang_or_directive_is_named_and_an_unread_tree_is_not_clean() {
-        let tmp = tempfile::tempdir().unwrap();
-        let fine = "#!/bin/sh\n# AI-hint: Runs.\n# MIOS_A=1\n";
-        repo(tmp.path(), &[("fine.sh", fine)]);
-        let clean = header_integrity(tmp.path()).unwrap();
-        assert!(clean.findings.is_empty());
-        assert_eq!(
-            clean.summary,
-            "1 file header(s) inspected for an absorbed shebang or directive"
-        );
-
-        repo(
-            tmp.path(),
-            &[
-                ("a.sh", "# AI-hint: !/usr/bin/env bash A probe.\n"),
-                (
-                    "b.sh",
-                    "#!/bin/sh\r\n# AI-hint: bash MIOS_APPLY=1 A probe.\r\n",
-                ),
-            ],
-        );
-        assert_eq!(header_integrity(tmp.path()).unwrap().findings, [
-            "a.sh: the shebang was absorbed into the AI-hint -- the file has no interpreter line any more",
-            "b.sh: a MIOS_* build directive was folded into the AI-hint instead of standing on its own line",
-            "A header tagger must never consume line 1. Restore the shebang and the directive, then re-tag.",
-        ]);
-
-        for name in ["a.sh", "b.sh", "fine.sh"] {
-            std::fs::remove_file(tmp.path().join(name)).unwrap();
-        }
-        assert_eq!(header_integrity(tmp.path()).unwrap_err(), "git listed 3 tracked file(s) but not one could be read (3 missing from the worktree), so no file header was inspected");
-    }
-
-    #[test]
-    fn each_unset_ceiling_is_named() {
-        let found = |edit: &dyn Fn(String) -> String| {
-            let mut text = String::new();
-            for (table, keys) in CEILINGS {
-                text += &format!("[{table}]\n");
-                keys.iter().for_each(|key| text += &format!("{key} = 0\n"));
-            }
-            text += "[testing.rust_coverage.crates.\"a.b\"]\nfloor = 1.5\n";
-            let ssot = edit(text).parse::<toml::Table>().unwrap().into();
-            missing_ceilings(&ssot).map(|c| c.findings)
+    fn size_and_shape() {
+        let sister = tempfile::tempdir().unwrap();
+        plant(sister.path(), [("a", "")]);
+        let long = |lines: usize| "#\n".repeat(lines);
+        let (within, past) = (long(101), long(102));
+        let of = |check: &str, name: &str, edit: Pairs, files: Pairs, want: &str| {
+            let down = ". This ratchet only comes DOWN: fold or delete, do not raise it.";
+            row(name, check, edit, files, &want.replace(" DOWN", down))
         };
-        assert_eq!(found(&|t| t).unwrap(), Vec::<String>::new());
-        assert_eq!(found(&|_| String::new()).unwrap().len(), 29);
-        for (from, to, name) in [
-            ("max_words = 0", "", "[docs.harvest].max_words"),
-            (
-                "max_words = 0",
-                "max_words = -1",
-                "[docs.harvest].max_words",
+        let row = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            of("findings", name, edit, files, want)
+        };
+        let clean = "clean: [legibility] automation_phases=1/1...";
+        let measured = |shell: usize, misc: usize, headroom: usize| {
+            format!(
+                "[legibility] automation_phases=1/1  bootstrap_files=1/1  directories=5/5  libexec_verbs=0/0  ps_lines=0/0  shell_lines={shell}/100  tooling_python_lines=1/1  top_level_entries=3/3  tracked_files=5/5  tracked_mb=0/0  tree_depth=3/3\n\
+                 [legibility] headroom files=+1 lines=+{headroom}%\n\
+                 [legibility] files toward target 5: files.ssot=1/0(->1)  files.misc=4/{misc}(->4)"
+            )
+        };
+        let budget = LIMITS.find("[legibility.file_budget]").unwrap();
+        let integer = |key: &str, got: &str| {
+            format!("[legibility.file_budget].{key} must be a positive integer (got {got})")
+        };
+        let domain = |key: &str, got: &str| {
+            format!("[legibility.file_budget.domains.misc].{key} must be a non-negative integer (got {got})")
+        };
+        let headroom = |key: &str, got: &str| {
+            format!("[legibility].{key} must be a non-negative integer (got {got})")
+        };
+        let (globs, phases) = (
+            "[legibility.file_budget.domains.misc].globs must be a non-empty list of strings",
+            "mios.toml [legibility].max_automation_phases must be a nonnegative integer",
+        );
+        let homeless = "tracked file(s) belong to no [legibility.file_budget] domain";
+        let mut rows = vec![
+            of("whole", "a tree within its ceilings and headroom", &[], &[(SHELL, &within)], &format!("clean: {}", measured(101, 4, 1))),
+            of("whole", "findings come before the measurements", &[], &[(SHELL, &past)], &format!("shell_lines = 102, over the floor of 100 (+1 headroom) DOWN\n{}", measured(102, 4, 1))),
+            of("whole", "headroom left out counts as none", &[("ratchet_headroom_lines_pct = 1\n", "")], &[], &format!("clean: {}", measured(1, 4, 0))),
+            row("line headroom is a share of the ceiling", &[("lines_pct = 1", "lines_pct = 2")], &[(SHELL, &past)], clean),
+            row("no line headroom", &[("ratchet_headroom_lines_pct = 1\n", "")], &[(SHELL, &within)], "shell_lines = 101, over the floor of 100 DOWN"),
+            row("a domain past its headroom", &[("max_files = 4", "max_files = 2")], &[], "files.misc = 4, over the floor of 2 (+1 headroom) DOWN"),
+            row("no file headroom", &[("ratchet_headroom_files = 1\n", "")], &[], "files.ssot = 1, over the floor of 0 DOWN"),
+            row(
+                "headroom stops short of the exact ceilings",
+                &[("headroom_files = 1", "headroom_files = 5"), ("lines_pct = 1", "lines_pct = 50"), ("max_bootstrap_files = 1", "max_bootstrap_files = 0"), ("max_automation_phases = 1", "max_automation_phases = 0"), ("entries = 3", "entries = 2"), ("max_tracked_files = 5", "max_tracked_files = 4")],
+                &[],
+                "automation_phases = 1, over the floor of 0 DOWN\nbootstrap_files = 1, over the floor of 0 DOWN\ntop-level entries = 3, over the floor of 2 DOWN\ntracked_files = 5, over the floor of 4 DOWN",
             ),
-            (
-                "max_words = 0",
-                "max_words = true",
-                "[docs.harvest].max_words",
+            row("a deeper tree", &[], &[("a/b/c/d/e/f", "x\n")], "directories = 10, over the floor of 5 DOWN\ntop-level entries = 4, over the floor of 3 DOWN\ntracked_files = 6, over the floor of 5 DOWN\ntree_depth = 5, over the floor of 3 DOWN"),
+            row("more directories", &[("max_tracked_files = 5", "max_tracked_files = 6")], &[("tools/y/x", "x\n")], "directories = 6, over the floor of 5 DOWN"),
+            row("more at the top", &[("max_tracked_files = 5", "max_tracked_files = 6")], &[("f", "x\n")], "top-level entries = 4, over the floor of 3 DOWN"),
+            row(
+                "verbs, without their tests or anything below them",
+                &[("max_directories = 5", "max_directories = 8"), ("max_tree_depth = 3", "max_tree_depth = 4"), ("max_tracked_files = 5", "max_tracked_files = 10"), ("max_files = 4", "max_files = 9")],
+                &[("usr/libexec/mios/v", ""), ("usr/libexec/mios/w", ""), ("usr/libexec/mios/test-v", ""), ("usr/libexec/mios/test_w", ""), ("usr/libexec/mios/sub/x", "")],
+                "libexec_verbs = 2, over the floor of 0 (+1 headroom) DOWN",
             ),
-            (
-                "floor = 1.5",
-                "",
-                "[testing.rust_coverage.crates.a.b].floor",
+            row(
+                "hand-written PowerShell, bash and Python",
+                &[("max_tracked_files = 5", "max_tracked_files = 10"), ("max_files = 4", "max_files = 9"), ("max_shell_lines = 100", "max_shell_lines = 1")],
+                &[("tools/a.ps1", "x\r\nx\r\n"), ("tools/b.psm1", "x\n"), ("tools/c.ps1", "# GENERATED -- do not edit\r\nx\r\n"), ("tools/d.bash", "x\n"), ("tools/e.py", "x\n")],
+                "ps_lines = 3, over the floor of 0 DOWN\nshell_lines = 2, over the floor of 1 DOWN\ntooling_python_lines = 2, over the floor of 1 DOWN",
             ),
-        ] {
-            assert_eq!(found(&|t| t.replace(from, to)).unwrap(), [format!("{name} is absent or not a nonnegative number -- the ratchet has no ceiling to compare against")]);
+            row("Python of the AI plane", &[("python_lines = 1", "python_lines = 0\npython_ai_plane_prefixes = [\"tools/\"]")], &[], clean),
+            row("Python outside the AI plane", &[("python_lines = 1", "python_lines = 0\npython_ai_plane_prefixes = [\"usr/\"]")], &[], "tooling_python_lines = 1, over the floor of 0 DOWN"),
+            row("a ceiling with a fraction", &[("max_tracked_mb = 0", "max_tracked_mb = 0.5")], &[], clean),
+            row("a ceiling in quotes", &[("max_ps_lines = 0", "max_ps_lines = \"0\"")], &[], "[legibility].max_ps_lines must be a number (got '0')"),
+            row("no phase ceiling", &[("max_automation_phases = 1\n", "")], &[], phases),
+            row("a negative phase ceiling", &[("max_automation_phases = 1", "max_automation_phases = -1")], &[], phases),
+            row("an SSOT of other tables", &[], &[(SSOT, concat!("[build.ratchet]\nmax_phase_", "scripts = 80\n"))], phases),
+            row("negative file headroom", &[("headroom_files = 1", "headroom_files = -1"), ("max_files = 0", "max_files = 1")], &[], &headroom("ratchet_headroom_files", "-1")),
+            row("file headroom in quotes", &[("headroom_files = 1", "headroom_files = \"5\""), ("max_files = 0", "max_files = 1")], &[], &headroom("ratchet_headroom_files", "'5'")),
+            row("line headroom with a fraction", &[("lines_pct = 1", "lines_pct = 1.5")], &[], &headroom("ratchet_headroom_lines_pct", "1.5")),
+            row("no file target", &[("target_tracked_files = 5\n", "")], &[], &integer("target_tracked_files", "None")),
+            row("a file target in quotes", &[("target_tracked_files = 5", "target_tracked_files = \"5\"")], &[], &integer("target_tracked_files", "'5'")),
+            row("a file target of zero", &[("target_bootstrap_files = 5", "target_bootstrap_files = 0")], &[], &integer("target_bootstrap_files", "0")),
+            row("no sister target", &[("target_bootstrap_files = 5\n", "")], &[], &integer("target_bootstrap_files", "None")),
+            row("a domain target in quotes", &[("target_files = 4", "target_files = \"4\"")], &[], &domain("target_files", "'4'")),
+            row("a negative domain target", &[("target_files = 4", "target_files = -1")], &[], &domain("target_files", "-1")),
+            row("a domain ceiling in quotes", &[("max_files = 4", "max_files = \"4\"")], &[], &domain("max_files", "'4'")),
+            row("a domain without globs", &[("[\"*\"]", "[]")], &[], &format!("{globs}\n4 {homeless} (first: {SHELL})")),
+            row("a glob that is no text", &[("[\"*\"]", "[\"*\", 1]")], &[], globs),
+            row("a glob that does not parse", &[("[\"*\"]", "[\"[\"]")], &[], "cannot run: [legibility.file_budget] glob \"[\": Pattern syntax error..."),
+            row("files no domain takes", &[("[\"*\"]", "[\"tools/*\"]")], &[], &format!("2 {homeless} (first: {SHELL})")),
+            row("no budget", &[(&LIMITS[budget..], "")], &[], "[legibility.file_budget] is absent -- ADR-0030's 500-file budget is then bounded by nothing"),
+            row("domain targets over the total", &[("target_tracked_files = 5", "target_tracked_files = 4")], &[], "[legibility.file_budget] domain targets sum to 5, over target_tracked_files = 4"),
+            row("a domain left out of the order", &[("[\"ssot\", \"misc\"]", "[\"misc\", \"misc\"]")], &[], "[legibility.file_budget] order and domains disagree on: ssot"),
+            row(
+                "a name in the order without a domain",
+                &[("\"misc\"]", "\"misc\", \"x\"]")],
+                &[],
+                &(["max_files must be a non-negative integer (got None)", "target_files must be a non-negative integer (got None)", "globs must be a non-empty list of strings"]
+                    .map(|m| format!("[legibility.file_budget.domains.x].{m}\n"))
+                    .concat()
+                    + "[legibility.file_budget] order and domains disagree on: x"),
+            ),
+            row("no order", &[("order = [\"ssot\", \"misc\"]\n", "")], &[], &format!("[legibility.file_budget] needs a non-empty order list and domains table\n[legibility.file_budget] order and domains disagree on: ssot, misc\n5 {homeless} (first: {SHELL})")),
+            of("no sister", "no sister checkout", &[], &[], "mios-bootstrap is not a checkout at /nonexistent (set MIOS_BOOTSTRAP_ROOT): its file budget cannot be measured"),
+            of("sister inside", "a sister directory that is no checkout", &[], &[("sister/x", "then:")], "mios-bootstrap is not a checkout at ROOT/sister (set MIOS_BOOTSTRAP_ROOT): its file budget cannot be measured"),
+            of("sister inside", "a sister git cannot list", &[], &[("sister/.git", "then:junk")], "git ls-files failed in ROOT/sister (exit 128)..."),
+            row("a merge in progress", &[], &[("tools/test-a.py", "unmerged:")], "cannot run: 1 unmerged path(s) (first: tools/test-a.py) -- a mid-merge index has no single size; resolve the merge, then measure"),
+            row("nothing tracked", &[], &[(".git/index", "gone:")], "cannot run: git ls-files listed no tracked file in ROOT..."),
+            row("an index git cannot read", &[], &[(".git/index", "then:junk")], "cannot run: git ls-files failed in ROOT (exit 128)..."),
+            row("not a checkout", &[], &[(".git", "gone:")], "cannot run: git ls-files failed in ROOT (exit 128)..."),
+            row("no SSOT", &[], &[(SSOT, "gone:")], "cannot run: ROOT/usr/share/mios/mios.toml: No such file..."),
+        ];
+        let absent =
+            |key: &str| format!("[legibility].{key} is absent -- no ceiling is configured");
+        let ceilings = LIMITS[..budget].lines().filter(|l| l.starts_with("max_"));
+        let ceilings: Vec<_> = ceilings.skip(1).collect();
+        assert_eq!(ceilings.len(), 10);
+        let key = |line: &str| line.split(' ').next().unwrap().to_owned();
+        for line in &ceilings {
+            let gone = format!("{line}\n");
+            rows.push(row(
+                &format!("without {line}"),
+                &[(&gone, "")],
+                &[],
+                &absent(&key(line)),
+            ));
         }
-        assert!(found(&|_| "testing.rust_coverage = 1".into()).is_err());
+        let gone = ceilings.join("\n");
+        let all: Vec<_> = ceilings.iter().map(|line| absent(&key(line))).collect();
+        rows.push(row(
+            "without any ceiling but the phases",
+            &[(&gone, "")],
+            &[],
+            &all.join("\n"),
+        ));
+
+        let base: Pairs = &[
+            (SSOT, LIMITS),
+            (SHELL, "#\n"),
+            ("automation/lib.sh", "# Generated; do not edit\n#\n"),
+            ("tools/a.py", "x = 1\n"),
+            ("tools/test-a.py", "x = 1\nx = 2\n"),
+        ];
+        let bases = ["whole", "findings", "no sister", "sister inside"].map(|check| (check, base));
+        every(&bases, &rows, |check, root| {
+            let bootstrap = match check {
+                "no sister" => PathBuf::from("/nonexistent"),
+                "sister inside" => root.join("sister"),
+                _ => sister.path().to_owned(),
+            };
+            let mut found = legibility(root, &bootstrap).unwrap_or_else(Check::cannot_run);
+            if check != "whole" {
+                found.findings.retain(|f| !f.starts_with("[legibility] "));
+            }
+            found.report(check)
+        });
+    }
+
+    /// Every ceiling the gates read, listed again so that dropping one from the check shows.
+    const NAMES: &str = "legibility.max_tracked_files legibility.max_tracked_mb legibility.max_shell_lines \
+        legibility.max_ps_lines legibility.max_tooling_python_lines legibility.max_libexec_verbs \
+        legibility.max_top_level_entries legibility.max_directories legibility.max_tree_depth \
+        legibility.max_automation_phases legibility.max_bootstrap_files docs.max_unmigrated_narrative \
+        docs.max_overlong_hints docs.max_stale_refs docs.max_undocumented_components docs.max_stub_verb_pages \
+        docs.max_retired_code_exemptions docs.harvest.max_files docs.harvest.max_words \
+        resolver.max_key_divergence resolver.max_value_divergence testing.negative_coverage_exempt.max_exempt \
+        langx.libexec_bash_ceiling ci.max_unclaimed_suites ci.max_tool_skips ci.max_exempt_suites \
+        tests.max_leaked_fixtures tests.max_failure_path_leaks tests.max_checks_without_negative";
+
+    #[test]
+    fn headers_and_ceilings() {
+        let header =
+            |name: &str, files: Pairs, want: &str| row(name, "header-integrity", &[], files, want);
+        let absorbed = "the shebang was absorbed into the AI-hint -- the file has no interpreter line any more";
+        let folded = "a MIOS_* build directive was folded into the AI-hint instead of standing on its own line";
+        let advice = "A header tagger must never consume line 1. Restore the shebang and the directive, then re-tag.";
+        let one = "clean: 1 file header(s) inspected for an absorbed shebang or directive";
+        let two = one.replace('1', "2");
+        let floor = "testing.rust_coverage.crates.\"a.b\".floor";
+        let ceilings: String = NAMES.split(' ').map(|n| format!("{n} = 0\n")).collect();
+        let ceilings = format!("{ceilings}{floor} = 1.5\n");
+        let ceiling = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            row(name, "ratchet-ceilings-present", edit, files, want)
+        };
+        let unset = |name: &str| {
+            let (table, key) = name.rsplit_once('.').unwrap();
+            format!("[{table}].{key} is absent or not a nonnegative number -- the ratchet has no ceiling to compare against")
+        };
+        let set = "clean: every ratchet ceiling is set";
+        let (words, no_words) = (
+            "docs.harvest.max_words = 0",
+            unset("docs.harvest.max_words"),
+        );
+        let no_floor = unset("testing.rust_coverage.crates.a.b.floor");
+        let floor_line = format!("{floor} = 1.5");
+        let none: Vec<_> = NAMES.split(' ').map(unset).collect();
+        let mut rows = vec![
+            header("a shebang, a hint and a directive", &[], one),
+            header(
+                "headers that swallowed line 1",
+                &[
+                    ("a.sh", "# AI-hint: !/usr/bin/env bash A probe.\n"),
+                    ("b.sh", "#!/bin/sh\r\n# AI-hint: bash MIOS_APPLY=1 A probe.\r\n"),
+                    ("c.py", "# AI-hint: MIOS_APPLY=1\n"),
+                    ("d.py", "#\r#\r#\r#\r# AI-hint: ! fifth\n"),
+                ],
+                &format!("a.sh: {absorbed}\nb.sh: {folded}\nc.py: {folded}\nd.py: {absorbed}\n{advice}"),
+            ),
+            header("the sixth line", &[("a.sh", "#\n#\n#\n#\n#\n# AI-hint: !/bin/sh\n")], &two),
+            header("files that are no text", &[("a", "# AI-hint: !/bin/sh\0"), ("b", "raw:# AI-hint: !/bin/sh\u{ff}")], one),
+            header("a file git does not track", &[("a.sh", "then:# AI-hint: !/bin/sh\n")], one),
+            header("a deleted file", &[("a.sh", "gone:# AI-hint: !/bin/sh\n")], one),
+            header("every file deleted", &[("fine.sh", "gone:")], "cannot run: git listed 1 tracked file(s) but not one could be read (1 missing from the worktree), so no file header was inspected"),
+            header("nothing tracked", &[(".git/index", "gone:")], "cannot run: cannot enumerate the tree (git ls-files listed no tracked file in ROOT..."),
+            header("an index git cannot read", &[(".git/index", "then:junk")], "cannot run: cannot enumerate the tree (git ls-files failed in ROOT (exit 128)..."),
+            ceiling("every ceiling set", &[], &[], set),
+            ceiling("no ceiling set", &[], &[(SSOT, "")], &none.join("\n")),
+            ceiling("a negative ceiling", &[(words, "docs.harvest.max_words = -1")], &[], &no_words),
+            ceiling("a ceiling that is true", &[(words, "docs.harvest.max_words = true")], &[], &no_words),
+            ceiling("a ceiling in quotes", &[(words, "docs.harvest.max_words = \"9\"")], &[], &no_words),
+            ceiling("a ceiling nothing exceeds", &[(words, "docs.harvest.max_words = nan")], &[], &no_words),
+            ceiling("an infinite ceiling", &[(words, "docs.harvest.max_words = inf")], &[], &no_words),
+            ceiling("a ceiling with a fraction", &[(words, "docs.harvest.max_words = 0.5")], &[], set),
+            ceiling("a crate without a floor", &[(&floor_line, "testing.rust_coverage.crates.\"a.b\".x = 1")], &[], &no_floor),
+            ceiling("a crate that is no table", &[(&floor_line, "testing.rust_coverage.crates.\"a.b\" = 1")], &[], &no_floor),
+            ceiling("crates that are no table", &[(&floor_line, "testing.rust_coverage.crates = 1")], &[], "cannot run: usr/share/mios/mios.toml [testing.rust_coverage.crates] is not a table"),
+            ceiling("a coverage that is no table", &[(&floor_line, "testing.rust_coverage = 1")], &[], "cannot run: usr/share/mios/mios.toml [testing.rust_coverage] is not a table"),
+            ceiling("no SSOT", &[], &[(SSOT, "gone:")], "cannot run: ROOT/usr/share/mios/mios.toml: No such file..."),
+        ];
+        rows.extend(NAMES.split(' ').map(|name| {
+            ceiling(
+                &format!("without {name}"),
+                &[(&format!("{name} = 0\n"), "")],
+                &[],
+                &unset(name),
+            )
+        }));
+        let bases: [(&str, Pairs); 2] = [
+            (
+                "header-integrity",
+                &[("fine.sh", "#!/bin/sh\n# AI-hint: Runs.\n# MIOS_A=1\n")],
+            ),
+            ("ratchet-ceilings-present", &[(SSOT, &ceilings)]),
+        ];
+        every(&bases, &rows, |name, root| {
+            let (_, check) = CHECKS.iter().find(|c| c.0 == name).unwrap();
+            let ctx = Ctx {
+                root: root.to_owned(),
+                args: Vec::new(),
+            };
+            check(&ctx).report(name)
+        });
+        // No gate step runs this check, so the shipped SSOT is held to it here.
+        let shipped = ssot(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap();
+        let missing = missing_ceilings(&shipped).unwrap().findings;
+        assert!(missing.is_empty(), "shipped: {}", missing.join("\n"));
     }
 
     #[test]
     fn the_archive_verdict_is_the_comparing_programs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let gen = tmp.path().join("mios-gen");
-        let run = |script: &str| {
-            std::fs::write(&gen, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&gen, PermissionsExt::from_mode(0o755)).unwrap();
-            // Another test's fork can briefly hold the just-written script open.
-            loop {
-                let check = compare_archive(tmp.path(), Some(tmp.path()));
-                match &check.cannot_run {
-                    Some(why) if why.contains("Text file busy") => continue,
-                    _ => return check,
-                }
-            }
-        };
-        let clean = run("[ \"$1 $2 $3\" = 'archive --check --root' ] && echo holds");
-        assert!(clean.findings.is_empty() && clean.cannot_run.is_none());
-        assert_eq!(clean.summary, "holds");
-        assert_eq!(
-            run("echo 'extra: x'; echo why >&2; exit 1").findings,
-            ["extra: x", "why"]
+        let ask = "[ \"$1 $2 $3\" = 'archive --check --root' ] && [ -d \"$4\" ] && ";
+        let (built, debug) = (
+            "tools/native/target/release/mios-gen",
+            "tools/native/target/debug/mios-gen",
         );
-        assert_eq!(run("echo shallow; exit 2").cannot_run.unwrap(), "shallow");
-        assert!(run("exit 0")
-            .cannot_run
-            .unwrap()
-            .ends_with("archive --check exited 0 with no output"));
-        std::fs::remove_file(&gen).unwrap();
-        let gone = compare_archive(tmp.path(), Some(tmp.path()))
-            .cannot_run
-            .unwrap();
-        assert!(gone.starts_with("configured mios-gen is missing or not executable: "));
+        let rows = [
+            (
+                "it holds",
+                "bin/mios-gen",
+                0o755,
+                format!("{ask}echo holds"),
+                "clean: holds",
+            ),
+            (
+                "it reports only on stderr",
+                "bin/mios-gen",
+                0o755,
+                "echo holds >&2".into(),
+                "clean: holds",
+            ),
+            (
+                "it differs",
+                "bin/mios-gen",
+                0o755,
+                "echo 'extra: x'; echo why >&2; exit 1".into(),
+                "extra: x\nwhy",
+            ),
+            (
+                "it cannot compare",
+                "bin/mios-gen",
+                0o755,
+                "echo shallow; exit 2".into(),
+                "cannot run: shallow",
+            ),
+            (
+                "another status",
+                "bin/mios-gen",
+                0o755,
+                "echo odd; exit 7".into(),
+                "odd",
+            ),
+            (
+                "silence",
+                "bin/mios-gen",
+                0o755,
+                "exit 0".into(),
+                "cannot run: ROOT/bin/mios-gen archive --check exited 0 with no output",
+            ),
+            (
+                "a signal",
+                "bin/mios-gen",
+                0o755,
+                "kill -9 $$".into(),
+                "cannot run: ROOT/bin/mios-gen archive --check exited -9 with no output",
+            ),
+            (
+                "not executable",
+                "bin/mios-gen",
+                0o644,
+                "echo holds".into(),
+                "cannot run: configured mios-gen is missing or not executable: ROOT/bin/mios-gen",
+            ),
+            (
+                "not in the catalog",
+                "bin/other",
+                0o755,
+                "echo holds".into(),
+                "cannot run: configured mios-gen is missing or not executable: ROOT/bin/mios-gen",
+            ),
+            (
+                "a release build, no catalog",
+                built,
+                0o755,
+                format!("{ask}echo holds"),
+                "clean: holds",
+            ),
+            (
+                "a debug build, no catalog",
+                debug,
+                0o755,
+                "echo holds".into(),
+                "clean: holds",
+            ),
+        ];
+        agree(rows.map(|(name, at, mode, script, want)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let gen = tmp.path().join(at);
+            std::fs::create_dir_all(gen.parent().unwrap()).unwrap();
+            std::fs::write(&gen, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&gen, PermissionsExt::from_mode(mode)).unwrap();
+            let bin = tmp.path().join("bin");
+            let catalog = at.starts_with("bin/").then_some(&*bin);
+            // Another test's fork can briefly hold the just-written script open.
+            let got = loop {
+                let check = compare_archive(tmp.path(), catalog);
+                let held = check.cannot_run.as_ref();
+                if !held.is_some_and(|why| why.contains("Text file busy")) {
+                    break said(check.report("legacy-archive"), tmp.path());
+                }
+            };
+            (name.to_owned(), got, want.to_owned())
+        }));
     }
 }

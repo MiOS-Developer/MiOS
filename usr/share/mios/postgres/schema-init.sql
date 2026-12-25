@@ -1554,7 +1554,7 @@ CREATE TRIGGER mios_pending_action_notify_trigger
 
 -- ===== Consumer manifest (task_941) =====
 -- One line per table that code really reads or writes: `-- consumer: <table> <file>`.
--- tools/check-testhygiene.py schema-consumers verifies each named tracked file addresses
+-- mios-gate schema-consumers verifies each named tracked file addresses
 -- the table in SQL keyword position (optional schema qualifier) or as a quoted name.
 -- A table with no line and no [schema].unconsumed entry is dead, whatever words collide.
 -- consumer: knowledge automation/support/reattach-knowledge.sh

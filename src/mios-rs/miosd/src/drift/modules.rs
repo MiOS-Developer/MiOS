@@ -38,14 +38,12 @@ impl Check for ModuleLengthCheck {
 fn boundary(ctx: &DriftCtx) -> audit::Audit {
     let mut count = 0;
     let mut errors = Vec::new();
-    for path in audit::files(&ctx.root, "usr/lib/mios/agent-pipe")? {
-        let filename = path.rsplit('/').next().unwrap_or("");
-        if !filename.starts_with("mios_")
-            || !filename.ends_with(".py")
-            || path
-                .trim_start_matches("usr/lib/mios/agent-pipe/")
-                .contains('/')
-        {
+    for path in walk(&ctx.root, CORE, &[], true)? {
+        let sibling = path
+            .strip_prefix(CORE)
+            .and_then(|p| p.strip_prefix('/'))
+            .is_some_and(|p| p.starts_with("mios_") && p.ends_with(".py") && !p.contains('/'));
+        if !sibling {
             continue;
         }
         count += 1;
@@ -194,10 +192,11 @@ fn submodule_lengths(
             .strip_prefix(CORE)
             .and_then(|p| p.strip_prefix('/'))
             .ok_or("Module outside agent-pipe")?;
-        if !rel.ends_with(".py")
-            || rel.rsplit('/').next() == Some("__init__.py")
-            || !ctx.root.join(path).is_file()
-        {
+        if !rel.ends_with(".py") || rel.rsplit('/').next() == Some("__init__.py") {
+            continue;
+        }
+        let kind = std::fs::metadata(ctx.root.join(path)).map_err(|e| format!("{path}: {e}"))?;
+        if !kind.is_file() {
             continue;
         }
         let source = bytes(ctx, path)?;
@@ -271,7 +270,7 @@ fn tree_lengths(
     let mut errors = Vec::new();
     let mut count = 0;
     for top in TREE_ROOTS {
-        if !ctx.root.join(top).is_dir() {
+        if !super::security::present(ctx, top)? {
             continue;
         }
         for rel in walk(&ctx.root, top, &TREE_SKIP, true)? {
@@ -530,242 +529,272 @@ fn wiring(ctx: &DriftCtx) -> audit::Audit {
     )
 }
 
-#[cfg(test)]
-mod tests {
+/// The harness the drift modules share: each row plants a change over its
+/// suite's base tree in a fresh directory and names the exact verdict wanted.
+#[cfg(all(test, unix))]
+pub(super) mod table {
+    #![allow(clippy::unwrap_used)]
     use super::*;
-    #[test]
-    fn wiring_distinguishes_alias_references_tests_docstrings_and_stale_allowances(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let base = temp.path().join("usr/lib/mios/agent-pipe");
-        std::fs::create_dir_all(&base)?;
-        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
-        let policy = temp.path().join("usr/share/mios/mios.toml");
-        let config = "[drift]\ndenylist=[]\n[drift.lint]\npython='python3'\n[drift.modules]\nimport_roots=['usr/lib/mios/agent-pipe']\n";
-        std::fs::write(&policy, config)?;
-        let ctx = DriftCtx::new(temp.path().into(), false);
-        assert!(wiring(&ctx).is_err());
-        std::fs::write(base.join("mios_subject.py"), "def ping(): return 'value'\n")?;
-        let caller = base.join("mios_caller.py");
-        std::fs::write(&caller, "import mios_subject as subject\nsubject.ping()\n")?;
-        assert!(wiring(&ctx).is_ok());
-        std::fs::write(&caller, "import mios_subject as subject\n")?;
-        std::fs::write(
-            base.join("test_consumer.py"),
-            "import mios_subject\nmios_subject.ping()\n",
-        )?;
-        assert!(wiring(&ctx).is_err_and(|error| error
-            .contains("mios_subject: imported by agent-pipe but no real (non-test) call site")));
-        std::fs::write(
-            &policy,
-            config.replace("denylist=[]", "denylist=['mios_subject']"),
-        )?;
-        assert!(wiring(&ctx).is_ok());
-        std::fs::write(&caller, "from mios_subject import ping as call\ncall()\n")?;
-        assert!(wiring(&ctx).is_err_and(|error| error
-            .contains("mios_subject: listed in _UNWIRED_ALLOW but now WIRED or removed")));
-        std::fs::write(&policy, config)?;
-        assert!(wiring(&ctx).is_ok());
-        std::fs::write(&caller, "'''import mios_subject'''\n")?;
-        assert!(wiring(&ctx).is_ok());
-        std::fs::write(&caller, "def malformed(:\n")?;
-        assert!(wiring(&ctx).is_err_and(|error| error.contains("Python AST")));
-        #[cfg(unix)]
-        {
-            std::fs::remove_file(&caller)?;
-            std::os::unix::fs::symlink("../../../bin/miosd", &caller)?;
-            assert!(wiring(&ctx).is_ok());
-            std::fs::remove_file(&caller)?;
-            std::os::unix::fs::symlink("gone.py", &caller)?;
-            assert!(wiring(&ctx).is_err());
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::PathBuf;
+
+    pub enum Node {
+        File(Vec<u8>),
+        Link(&'static str),
+        Dir,
+        Gone,
+        Git,
+    }
+    pub struct Plant(PathBuf, Node);
+
+    pub fn file(path: impl Into<PathBuf>, body: impl AsRef<[u8]>) -> Plant {
+        Plant(path.into(), Node::File(body.as_ref().to_vec()))
+    }
+    /// `{root}` in the target stands for the checkout directory.
+    pub fn link(path: impl Into<PathBuf>, target: &'static str) -> Plant {
+        Plant(path.into(), Node::Link(target))
+    }
+    pub fn dir(path: impl Into<PathBuf>) -> Plant {
+        Plant(path.into(), Node::Dir)
+    }
+    pub fn gone(path: impl Into<PathBuf>) -> Plant {
+        Plant(path.into(), Node::Gone)
+    }
+    /// A repository that tracks everything planted so far.
+    pub fn git() -> Plant {
+        Plant(PathBuf::new(), Node::Git)
+    }
+
+    fn plant(root: &Path, Plant(rel, node): &Plant) {
+        let path = root.join(rel);
+        if !matches!(node, Node::Git) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match path.symlink_metadata() {
+                Ok(old) if old.is_dir() => std::fs::remove_dir_all(&path).unwrap(),
+                Ok(_) => std::fs::remove_file(&path).unwrap(),
+                Err(_) => {}
+            }
         }
-        Ok(())
+        match node {
+            Node::File(body) => {
+                std::fs::write(&path, body).unwrap();
+                if body.starts_with(b"#!") {
+                    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+                }
+            }
+            Node::Link(to) => symlink(to.replace("{root}", root.to_str().unwrap()), &path).unwrap(),
+            Node::Dir => std::fs::create_dir_all(&path).unwrap(),
+            Node::Gone => {}
+            Node::Git => {
+                for args in [["init", "-q"], ["add", "."]] {
+                    let git = Command::new("git").arg("-C").arg(root).args(args).status();
+                    assert!(git.unwrap().success());
+                }
+            }
+        }
     }
 
-    #[test]
-    fn boundary_and_length_read_subjects_and_detect_injected_import_growth_and_stale_identity(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let base = temp.path().join("usr/lib/mios/agent-pipe");
-        std::fs::create_dir_all(&base)?;
-        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
-        let policy = temp.path().join("usr/share/mios/mios.toml");
-        std::fs::write(
-            &policy,
-            "[drift.lint]\npython='python3'\n[refactor]\nmax_lines = 2\nsubmodule_roots = ['mios_pipe/']\noversize = []\n",
-        )?;
-        let ctx = DriftCtx::new(temp.path().into(), false);
-        assert!(boundary(&ctx).is_err());
-        assert!(length(&ctx).is_err());
-        let subject = base.join("mios_example.py");
-        std::fs::write(&subject, "# import server\nimport serverless\n")?;
-        assert!(boundary(&ctx).is_ok());
-        assert!(length(&ctx).is_err_and(|e| e.contains("mios_pipe: ")));
-        std::fs::create_dir_all(base.join("mios_pipe"))?;
-        // A root module is the component's main module and carries no ceiling,
-        // so with no sub-module yet the ratchet has nothing to examine.
-        assert!(length(&ctx).is_err_and(|e| e.contains("no subjects")));
-        let sub = base.join("mios_pipe/example.py");
-        std::fs::write(&sub, "a = 1\n")?;
-        assert!(length(&ctx).is_ok());
-        std::fs::write(
-            &subject,
-            "\"\"\"from server import app\nimport server\"\"\"\nimport os, serverless\n",
-        )?;
-        assert!(boundary(&ctx).is_ok());
-        std::fs::write(&subject, "from server import app\n")?;
-        assert!(boundary(&ctx).is_err_and(|e| e.contains("mios_example.py:1")));
-        std::fs::write(&subject, "import os, server as alias\n")?;
-        assert!(boundary(&ctx).is_err());
-        // Main modules absorb folded features; sub-modules hold the ceiling.
-        std::fs::write(&subject, "a = 1\nb = 2\nc = 3\n")?;
-        assert!(length(&ctx).is_ok());
-        std::fs::write(&sub, "a = 1\nb = 2\nc = 3\n")?;
-        assert!(length(&ctx).is_err_and(|e| e.contains("above the 2-line limit")));
-        std::fs::write(&policy, "[drift.lint]\npython='python3'\n[refactor]\nmax_lines = 2\nsubmodule_roots = ['mios_pipe/']\noversize = [{path='mios_pipe/example.py',lines=3}]\n")?;
-        assert!(length(&ctx).is_ok());
-        std::fs::write(&sub, "a = 1\n")?;
-        assert!(length(&ctx).is_err_and(|e| e.contains("lower its [refactor].oversize entry")));
-        std::fs::write(&policy, "[drift.lint]\npython='python3'\n[refactor]\nmax_lines = 2\nsubmodule_roots = ['mios_pipe']\noversize = []\n")?;
-        assert!(length(&ctx).is_err_and(|e| e.contains("submodule_roots")));
-        std::fs::remove_file(sub)?;
-        assert!(length(&ctx).is_err());
-        Ok(())
+    pub struct Row(&'static str, Vec<Plant>, String);
+
+    /// `want` is the whole printed verdict; `*` in it stands for any text.
+    pub fn row(name: &'static str, plants: Vec<Plant>, want: impl Into<String>) -> Row {
+        Row(name, plants, want.into())
     }
 
-    // The registered checks, not only their helpers: a fixture is a Pass and
-    // a planted defect a Fail through `Check::run`.
+    fn matches(want: &str, got: &str) -> bool {
+        let mut parts = want.split('*');
+        let Some(mut rest) = got.strip_prefix(parts.next().unwrap_or("")) else {
+            return false;
+        };
+        let mut parts = parts.peekable();
+        if parts.peek().is_none() {
+            return rest.is_empty();
+        }
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                return rest.ends_with(part);
+            }
+            let Some(at) = rest.find(part) else {
+                return false;
+            };
+            rest = &rest[at + part.len()..];
+        }
+        true
+    }
 
-    #[test]
-    fn module_boundary_check_passes_server_free_siblings_and_fails_a_planted_server_import(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let base = temp.path().join("usr/lib/mios/agent-pipe");
-        std::fs::create_dir_all(&base)?;
-        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
-        std::fs::write(
-            temp.path().join("usr/share/mios/mios.toml"),
-            "[drift.lint]\npython='python3'\n",
-        )?;
-        let subject = base.join("mios_example.py");
-        std::fs::write(&subject, "import os\nimport serverless\n")?;
-        let ctx = DriftCtx::new(temp.path().into(), false);
-        let verdict = ModuleBoundaryCheck.run(&ctx);
+    /// Runs every row of every suite and then reports all that differ.
+    pub fn assert_rows(suites: Vec<(&dyn Check, Vec<Plant>, Vec<Row>)>) {
+        let mut failed = Vec::new();
+        for (check, base, rows) in &suites {
+            for Row(name, plants, want) in rows {
+                let temp = tempfile::tempdir().unwrap();
+                for change in base.iter().chain(plants) {
+                    plant(temp.path(), change);
+                }
+                let mut ctx = DriftCtx::new(temp.path().into(), false);
+                ctx.in_image = false;
+                ctx.tool_dir = Some(temp.path().join("bin"));
+                let got = check.run(&ctx).to_string();
+                if !matches(want, &got) {
+                    failed.push(format!(
+                        "{} / {name}\n--- want\n{want}\n--- got\n{got}",
+                        check.id()
+                    ));
+                }
+            }
+        }
         assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 subject")),
-            "{verdict:?}"
+            failed.is_empty(),
+            "{} row(s) failed:\n{}",
+            failed.len(),
+            failed.join("\n\n")
         );
-        std::fs::write(&subject, "import os\nfrom server import app\n")?;
-        let verdict = ModuleBoundaryCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("mios_example.py:2: sibling imports server monolith")),
-            "{verdict:?}"
-        );
-        Ok(())
     }
+}
 
-    #[test]
-    fn unwired_modules_check_passes_a_referenced_import_and_fails_a_planted_dead_one(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let base = temp.path().join("usr/lib/mios/agent-pipe");
-        std::fs::create_dir_all(&base)?;
-        std::fs::create_dir_all(temp.path().join("usr/share/mios"))?;
-        std::fs::write(
-            temp.path().join("usr/share/mios/mios.toml"),
-            "[drift]\ndenylist=[]\n[drift.lint]\npython='python3'\n[drift.modules]\nimport_roots=['usr/lib/mios/agent-pipe']\n",
-        )?;
-        std::fs::write(base.join("mios_subject.py"), "def ping(): return 'value'\n")?;
-        let caller = base.join("mios_caller.py");
-        std::fs::write(&caller, "import mios_subject\nmios_subject.ping()\n")?;
-        let ctx = DriftCtx::new(temp.path().into(), false);
-        let verdict = UnwiredModulesCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
-            "{verdict:?}"
-        );
-        std::fs::write(&caller, "import mios_subject\n")?;
-        let verdict = UnwiredModulesCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("mios_subject: imported by agent-pipe but no real (non-test) call site")),
-            "{verdict:?}"
-        );
-        Ok(())
+#[cfg(all(test, unix))]
+mod tests {
+    use super::table::*;
+    use super::*;
+
+    const TOML: &str = "usr/share/mios/mios.toml";
+    const SUBJECT: &str = "def ping(): return 'value'\n";
+
+    fn pipe(name: &str, body: impl AsRef<[u8]>) -> Plant {
+        file(format!("{CORE}/{name}"), body)
     }
-
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-    fn put(root: &Path, path: &str, text: impl AsRef<[u8]>) -> Outcome {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        Ok(std::fs::write(path, text)?)
-    }
-
     fn lines(n: usize) -> String {
         "x = 1\n".repeat(n)
     }
+    fn sizes(roots: &str, rest: &str) -> Plant {
+        file(
+            TOML,
+            format!("[refactor]\nmax_lines = 3\nsubmodule_roots = {roots}\n{rest}"),
+        )
+    }
+    fn wires(denylist: &str, roots: &str) -> Plant {
+        file(TOML, format!("[drift]\n{denylist}\n[drift.lint]\npython='python3'\n[drift.modules]\nimport_roots=[{roots}]\n"))
+    }
+    fn dead(module: &str) -> String {
+        format!("[FAIL] {module}: imported by agent-pipe but no real (non-test) call site -- wire it (give it a caller) or add it to [drift].denylist with a register note")
+    }
+    fn stale(module: &str) -> String {
+        format!("[FAIL] {module}: listed in _UNWIRED_ALLOW but now WIRED or removed -- delete it from [drift].denylist")
+    }
 
-    const PIPE: &str = "usr/lib/mios/agent-pipe/mios_pipe";
+    fn boundary_rows() -> Vec<Row> {
+        let label = "top-level sibling import declarations (server-free boundary)";
+        let clean = format!("[PASS] {label}: 1 subject(s) examined");
+        let found = |line: usize| {
+            format!("[FAIL] {CORE}/mios_example.py:{line}: sibling imports server monolith")
+        };
+        let example = |body: &str| vec![pipe("mios_example.py", body)];
+        vec![
+            row("agent-pipe is missing", vec![], format!("[FAIL] {CORE}: *")),
+            row(
+                "no sibling to examine",
+                vec![dir(CORE)],
+                format!("[FAIL] {label}: no subjects examined"),
+            ),
+            row(
+                "a comment and a longer name",
+                example(
+                    "# import server\n# from server import app\nimport os\nimport serverless\n",
+                ),
+                clean.clone(),
+            ),
+            row(
+                "a docstring",
+                example(
+                    "\"\"\"from server import app\nimport server\"\"\"\nimport os, serverless\n",
+                ),
+                clean.clone(),
+            ),
+            row(
+                "a from-import",
+                example("from server import app\n"),
+                found(1),
+            ),
+            row(
+                "a from-import on a later line",
+                example("import os\nfrom server import app\n"),
+                found(2),
+            ),
+            row("a bare import", example("import server\n"), found(1)),
+            row(
+                "an alias beside another import",
+                example("import os, server as alias\n"),
+                found(1),
+            ),
+            row(
+                "a submodule import inside a function",
+                example("def f():\n    import server.app\n"),
+                found(2),
+            ),
+            row(
+                "a sibling that is a link",
+                vec![
+                    file("usr/share/lane", "import server\n"),
+                    link(format!("{CORE}/mios_example.py"), "../../../share/lane"),
+                ],
+                found(1),
+            ),
+            row(
+                "files that are not siblings",
+                vec![
+                    pipe("mios_a.py", ""),
+                    pipe("tool.py", "import server\n"),
+                    pipe("mios_pipe/mios_b.py", "import server\n"),
+                ],
+                clean,
+            ),
+            row(
+                "a sibling that does not parse",
+                example("def malformed(:\n"),
+                format!("[FAIL] {CORE}/mios_example.py: Python AST *SyntaxError*"),
+            ),
+        ]
+    }
 
-    #[test]
-    fn module_length_check_reports_each_kind_of_finding_in_both_registers() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        put(
-            root,
-            "usr/share/mios/mios.toml",
-            r#"[refactor]
-max_lines = 3
-submodule_roots = ["mios_pipe/"]
-oversize = [{path = "mios_pipe/kept.py", lines = 5}, {path = "mios_pipe/grew.py", lines = 5}, {path = "mios_pipe/shrank.py", lines = 5}, {path = "mios_pipe/gone.py", lines = 5}]
+    fn length_rows() -> Vec<Row> {
+        let label = "python module line/identity ratchet";
+        let clean = |n: usize| format!("[PASS] {label}: {n} subject(s) examined");
+        let sub = |name: &str, n: usize| pipe(&format!("mios_pipe/{name}"), lines(n));
+        let roots = r#"["mios_pipe/"]"#;
+        let both = r#"oversize = [{path = "mios_pipe/kept.py", lines = 5}, {path = "mios_pipe/grew.py", lines = 5}, {path = "mios_pipe/shrank.py", lines = 5}, {path = "mios_pipe/gone.py", lines = 5}]
 [debt.module_ceiling_grandfathered]
 "tools/kept.py" = 5
 "tools/grew.py" = 5
 "tools/shrank.py" = 6
 "tools/within.py" = 5
 "tools/gone.py" = 5
-"#,
-        )?;
-        for (path, n) in [
-            ("kept.py", 5),
-            ("grew.py", 6),
-            ("shrank.py", 4),
-            ("a/b/new.py", 4),
-            ("venv/new.py", 4),
-            ("a/not__init__.py", 4),
-            ("a/__init__.py", 9),
-        ] {
-            put(root, &format!("{PIPE}/{path}"), lines(n))?;
-        }
-        put(root, &format!("{PIPE}/bytes.py"), b"# \xff\n#\n#\n#")?;
-        put(
-            root,
-            &format!("{PIPE}/shim.py"),
-            format!("# Re-export shim for x\n{}", lines(9)),
-        )?;
-        for (path, n) in [
-            ("tools/kept.py", 5),
-            ("tools/grew.py", 6),
-            ("tools/shrank.py", 5),
-            ("tools/within.py", 3),
-            ("usr/lib/mios/a/new.py", 4),
-            ("usr/lib/mios/agent-pipe/main.py", 9),
-            ("tools/target/built.py", 9),
-        ] {
-            put(root, path, lines(n))?;
-        }
-        put(
-            root,
-            "usr/libexec/mios/mios-verb",
-            format!("#!/usr/bin/env python3\n{}", lines(3)),
-        )?;
-        put(
-            root,
-            "usr/libexec/mios/mios-shell",
-            format!("#!/bin/sh\n{}", lines(9)),
-        )?;
-        let expected = "\
+"#;
+        let kept = "oversize = [{path = 'mios_pipe/kept.py', lines = 5}]\n[debt.module_ceiling_grandfathered]\n'tools/kept.py' = 5\n";
+        vec![
+            row(
+                "every finding of both registers",
+                vec![
+                    sizes(roots, both),
+                    sub("kept.py", 5),
+                    sub("grew.py", 6),
+                    sub("shrank.py", 4),
+                    sub("a/b/new.py", 4),
+                    sub("venv/new.py", 4),
+                    sub("a/not__init__.py", 4),
+                    sub("a/__init__.py", 9),
+                    pipe("mios_pipe/bytes.py", b"# \xff\n#\n#\n#"),
+                    pipe("mios_pipe/shim.py", format!("# Re-export shim for x\n{}", lines(9))),
+                    pipe("main.py", lines(9)),
+                    file("tools/kept.py", lines(5)),
+                    file("tools/grew.py", lines(6)),
+                    file("tools/shrank.py", lines(5)),
+                    file("tools/within.py", lines(3)),
+                    file("tools/target/built.py", lines(9)),
+                    file("usr/lib/mios/a/new.py", lines(4)),
+                    file("usr/libexec/mios/mios-verb", format!("#!/usr/bin/env python3\n{}", lines(3))),
+                    file("usr/libexec/mios/mios-shell", format!("#!/bin/sh\n{}", lines(9))),
+                ],
+                "[FAIL] \
 mios_pipe/a/b/new.py is 4 lines, above the 3-line limit -- split it; do NOT add it to [refactor].oversize
 mios_pipe/a/not__init__.py is 4 lines, above the 3-line limit -- split it; do NOT add it to [refactor].oversize
 mios_pipe/bytes.py is 4 lines, above the 3-line limit -- split it; do NOT add it to [refactor].oversize
@@ -778,57 +807,189 @@ usr/lib/mios/a/new.py is 4 lines, above the 3-line ceiling -- split it; do NOT a
 tools/grew.py grew to 6 lines, above its grandfathered 5 -- [debt.module_ceiling_grandfathered] only ratchets DOWN
 tools/shrank.py is now 5 lines (recorded 6) -- lower its [debt.module_ceiling_grandfathered] entry
 tools/within.py is now 3 lines, within the 3-line ceiling -- delete its [debt.module_ceiling_grandfathered] entry
-[debt.module_ceiling_grandfathered] names a file that no longer exists: tools/gone.py";
-        let verdict = ModuleLengthCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t == expected),
-            "{verdict:?}"
-        );
-        Ok(())
+[debt.module_ceiling_grandfathered] names a file that no longer exists: tools/gone.py",
+            ),
+            row("no register, files at the limit", vec![sub("small.py", 3), file("tools/small.py", lines(3))], clean(2)),
+            row("no register, a long main module", vec![sub("small.py", 1), pipe("mios_main.py", lines(9))], clean(1)),
+            row("registered files at their recorded length", vec![sizes(roots, kept), sub("kept.py", 5), file("tools/kept.py", lines(5))], clean(2)),
+            row("agent-pipe is missing", vec![], format!("[FAIL] {CORE}/mios_pipe: *")),
+            row(
+                "nothing that has a ceiling",
+                vec![sub("__init__.py", 9), pipe("mios_pipe/a/notes.txt", lines(9)), pipe("mios_pipe/shim.py", format!("# Re-export shim for x\n{}", lines(9))), pipe("mios_main.py", lines(9))],
+                format!("[FAIL] {label}: no subjects examined"),
+            ),
+            row("a dangling sub-module", vec![sub("small.py", 1), link(format!("{CORE}/mios_pipe/gone.py"), "nowhere")], format!("[FAIL] {CORE}/mios_pipe/gone.py: *")),
+            row("a link under tools is sized where it points", vec![sub("small.py", 1), file("usr/share/long", lines(9)), link("tools/long.py", "../usr/share/long")], clean(1)),
+            row("a tracked tree is gone", vec![sub("small.py", 1), file("tools/small.py", lines(1)), git(), gone("tools")], "[FAIL] tools: tracked directory is missing from the tree; restore it"),
+            row("overlapping roots report a file once", vec![sizes(r#"["mios_pipe/", "./mios_pipe/a/"]"#, ""), sub("a/new.py", 4)], "[FAIL] mios_pipe/a/new.py is 4 lines, above the 3-line limit -- split it; do NOT add it to [refactor].oversize"),
+            row("a root without its slash", vec![sizes("['mios_pipe']", ""), sub("small.py", 1)], "[FAIL] [refactor].submodule_roots must list package prefixes ending in '/'"),
+            row("no roots", vec![sizes("[]", ""), sub("small.py", 1)], "[FAIL] [refactor].submodule_roots must list package prefixes ending in '/'"),
+            row("roots undeclared", vec![file(TOML, "[refactor]\nmax_lines = 3\noversize = []\n"), sub("small.py", 1)], "[FAIL] SSOT refactor.submodule_roots is missing"),
+            row("a root outside agent-pipe", vec![sizes("['../']", ""), sub("small.py", 1)], "[FAIL] Unconfined [refactor].submodule_roots entry: ../"),
+            row("no limit", vec![file(TOML, "[refactor]\nsubmodule_roots = ['mios_pipe/']\n"), sub("small.py", 1)], "[FAIL] SSOT refactor.max_lines is missing"),
+            row("a limit of zero", vec![file(TOML, "[refactor]\nmax_lines = 0\nsubmodule_roots = ['mios_pipe/']\n"), sub("small.py", 1)], "[FAIL] Invalid SSOT refactor.max_lines"),
+            row("one module registered twice", vec![sizes(roots, "oversize = [{path = 'a.py', lines = 5}, {path = 'a.py', lines = 6}]"), sub("small.py", 1)], "[FAIL] Duplicate oversize module registration a.py"),
+            row("a register row without a count", vec![sizes(roots, "oversize = [{path = 'a.py'}]"), sub("small.py", 1)], "[FAIL] Invalid oversize registered line count"),
+        ]
+    }
+
+    fn wiring_rows() -> Vec<Row> {
+        let label = "AST module import/reference and shrink-only register audit";
+        let clean = |n: usize| format!("[PASS] {label}: {n} subject(s) examined");
+        let caller = |body: &str| pipe("mios_caller.py", body);
+        let imported = || caller("import mios_subject as subject\n");
+        let calls = "import mios_subject\nmios_subject.ping()\n";
+        let star = "from mios_subject import *\n";
+        let core = "'usr/lib/mios/agent-pipe'";
+        let all = "'usr/lib/mios/agent-pipe','usr/libexec/mios','tools'";
+        vec![
+            row(
+                "agent-pipe is missing",
+                vec![gone(CORE)],
+                format!("[FAIL] {CORE}: *"),
+            ),
+            row(
+                "no module",
+                vec![dir(CORE)],
+                format!("[FAIL] {label}: no subjects examined"),
+            ),
+            row(
+                "a call through the module name",
+                vec![caller(calls)],
+                clean(2),
+            ),
+            row(
+                "a call through an alias",
+                vec![caller("import mios_subject as subject\nsubject.ping()\n")],
+                clean(2),
+            ),
+            row(
+                "a call through an imported name",
+                vec![caller("from mios_subject import ping as call\ncall()\n")],
+                clean(2),
+            ),
+            row("a star import", vec![caller(star)], clean(2)),
+            row(
+                "an import only a docstring names",
+                vec![caller("'''import mios_subject'''\n")],
+                clean(2),
+            ),
+            row(
+                "only tests call it",
+                vec![
+                    imported(),
+                    pipe("test_consumer.py", calls),
+                    pipe("consumer_test.py", calls),
+                    pipe("tests/a.py", calls),
+                    pipe("test/a.py", calls),
+                ],
+                dead("mios_subject"),
+            ),
+            row(
+                "only the module itself calls it",
+                vec![imported(), pipe("mios_subject.py", calls)],
+                dead("mios_subject"),
+            ),
+            row(
+                "a registered dead module",
+                vec![wires("denylist=['mios_subject']", core), imported()],
+                clean(2),
+            ),
+            row(
+                "a registered module that is wired",
+                vec![wires("denylist=['mios_subject']", core), caller(calls)],
+                stale("mios_subject"),
+            ),
+            row(
+                "a registered module that is gone",
+                vec![wires("denylist=['mios_gone']", core), caller(calls)],
+                stale("mios_gone"),
+            ),
+            row(
+                "callers in vendored, cloned, relative and test sources",
+                // `usr/libexec/mios` is absent and there is no register: both are allowed.
+                vec![
+                    wires("", all),
+                    pipe("pkg/user.py", "import mios_subject\n"),
+                    file("tools/vendored/a.py", star),
+                    file("tools/clone/a.py", star),
+                    file("tools/clone/.git/HEAD", ""),
+                    file("tools/pkg/a.py", "from .mios_subject import *\n"),
+                    file("tools/tests/a.py", star),
+                ],
+                dead("mios_subject"),
+            ),
+            row(
+                "a caller in tools",
+                vec![wires("", all), imported(), file("tools/live.py", star)],
+                clean(2),
+            ),
+            row(
+                "the core never imports it",
+                vec![
+                    wires("", all),
+                    file("tools/user.py", "import mios_subject\n"),
+                ],
+                clean(1),
+            ),
+            row(
+                "a source that does not parse",
+                vec![caller("def malformed(:\n")],
+                format!("[FAIL] {CORE}/mios_caller.py: Python AST: *"),
+            ),
+            row(
+                "a tool that is now a link to miosd",
+                vec![link(format!("{CORE}/mios_caller.py"), "../../../bin/miosd")],
+                clean(2),
+            ),
+            row(
+                "a dangling source",
+                vec![link(format!("{CORE}/mios_caller.py"), "gone.py")],
+                format!("[FAIL] {CORE}/mios_caller.py: Python AST: *"),
+            ),
+            row(
+                "no import roots",
+                vec![wires("", "")],
+                "[FAIL] Module wiring import roots are empty",
+            ),
+            row(
+                "roots without the core",
+                vec![wires("", "'tools'")],
+                "[FAIL] Module wiring must examine the agent-pipe core",
+            ),
+            row(
+                "a root outside the tree",
+                vec![wires("", "'usr/lib/mios/agent-pipe','../x'")],
+                "[FAIL] Unconfined module import root: ../x",
+            ),
+            row(
+                "no interpreter named",
+                vec![file(
+                    TOML,
+                    format!("[drift.modules]\nimport_roots=[{core}]\n"),
+                )],
+                "[FAIL] SSOT drift.lint.python is missing",
+            ),
+        ]
     }
 
     #[test]
-    fn module_length_check_accepts_a_tree_with_neither_register() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        put(
-            root,
-            "usr/share/mios/mios.toml",
-            "[refactor]\nmax_lines = 3\nsubmodule_roots = ['mios_pipe/']\n",
-        )?;
-        put(root, &format!("{PIPE}/small.py"), lines(3))?;
-        put(root, "tools/small.py", lines(3))?;
-        let verdict = ModuleLengthCheck.run(&DriftCtx::new(root.into(), false));
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_caller_in_a_vendored_or_nested_repository_does_not_wire_a_module() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        // `usr/libexec/mios` is absent and there is no register: both are allowed.
-        put(
-            root,
-            "usr/share/mios/mios.toml",
-            "[drift.lint]\npython='python3'\n[drift.modules]\nimport_roots=['usr/lib/mios/agent-pipe','usr/libexec/mios','tools']\n",
-        )?;
-        put(root, &format!("{CORE}/mios_dead.py"), "")?;
-        put(root, &format!("{CORE}/pkg/user.py"), "import mios_dead\n")?;
-        let caller = "from mios_dead import *\n";
-        put(root, "tools/vendored/a.py", caller)?;
-        put(root, "tools/clone/a.py", caller)?;
-        put(root, "tools/clone/.git/HEAD", "")?;
-        // A relative import names a sibling, and a test is not a live caller.
-        put(root, "tools/pkg/a.py", "from .mios_dead import *\n")?;
-        put(root, "tools/tests/a.py", caller)?;
-        assert!(wiring(&ctx).is_err_and(|e| e.starts_with("mios_dead: imported by agent-pipe")));
-        put(root, "tools/live.py", caller)?;
-        assert!(wiring(&ctx).is_ok());
-        Ok(())
+    fn module_checks_report_exactly_the_planted_defects() {
+        assert_rows(vec![
+            (&ModuleBoundaryCheck, vec![wires("", "")], boundary_rows()),
+            (
+                &ModuleLengthCheck,
+                vec![sizes("['mios_pipe/']", "")],
+                length_rows(),
+            ),
+            (
+                &UnwiredModulesCheck,
+                vec![
+                    wires("denylist=[]", &format!("'{CORE}'")),
+                    pipe("mios_subject.py", SUBJECT),
+                ],
+                wiring_rows(),
+            ),
+        ]);
     }
 }

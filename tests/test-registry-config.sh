@@ -36,7 +36,7 @@ printf 'retries=99\n' > "$T/cfg"
 "$S" mios-registry-config render 2>/dev/null && { echo FAIL bound-check; exit 1; }
 # atomic write: no temp leftovers, explicit mode
 printf 'retries=2\n' > "$T/cfg"; "$S" mios-registry-config render >/dev/null
-[ -z "$(ls -A "$T/etc/containers.conf.d" | grep '^\.mios-registry-')" ] || { echo FAIL temp-left; exit 1; }
+[ -z "$(find "$T/etc/containers.conf.d" -name '.mios-registry-*')" ] || { echo FAIL temp-left; exit 1; }
 [ "$(stat -c %a "$T/etc/containers.conf.d/50-mios-pull-retry.conf")" = 644 ] || { echo FAIL mode; exit 1; }
 # auth_file validation: relative path rejected, absolute accepted
 printf 'auth_file=relative/auth.json\n' > "$T/cfg"
@@ -53,7 +53,7 @@ cat > "$T/real.toml" <<'R'
 mirrors = [{ location = "docker.io", mirror = "real.example.net/hub", insecure = false }]
 retries = 4
 R
-rm -rf "$T/etc"
+rm -rf "${T:?}/etc"
 if MIOS_VENDOR_TOML="$T/real.toml" MIOS_HOST_TOML="$T/none.toml" MIOS_USER_TOML="$T/none2.toml" \
    python3 -I "$ROOT/usr/libexec/mios/mios-toml-get" registry mirrors '[]' >"$T/real.out" 2>/dev/null && grep -q real.example.net "$T/real.out"; then
   MIOS_TOML_GET="python3 -I $ROOT/usr/libexec/mios/mios-toml-get" MIOS_VENDOR_TOML="$T/real.toml" \

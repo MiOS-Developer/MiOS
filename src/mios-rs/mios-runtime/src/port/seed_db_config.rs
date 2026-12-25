@@ -4,10 +4,10 @@ use crate::{
     shared::mios_db_login::login,
     support::{run as run_command, Outcome},
 };
-use postgres::{Client, Config, NoTls, Transaction};
+use postgres::{types::ToSql, Client, Config, NoTls, Statement};
 use serde_json::{json, Map, Value as Json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     io::Write,
     path::{Path, PathBuf},
     time::Duration,
@@ -18,7 +18,7 @@ pub const TOOLS: &[crate::Tool] = &[("seed-db-config.py", main)];
 
 /// The sections kept in config_kv. A gate holds this list equal to the sections of mios.toml, so a new
 /// section is a decision here. [verbs] has its own rows.
-const SECTIONS: &str = "\
+pub const SECTIONS: &str = "\
     a2a accounts aci adguard admission agent_cli agent_passport agent_pipe agents agntcy ai \
     ai_tag aihints aliases android appearance apps artifacts atlas audit auth autounattend blade blades \
     boot boot_trust bootc_install bootstrap branding browser browser_ai btop budget build cat ci \
@@ -30,7 +30,7 @@ const SECTIONS: &str = "\
     headscale hermes hitl host hostshim hwcaps ide identity image images install install_phases \
     k3s kargs keybindings keymap knowledge lanes langx laws layers legibility llamacpp locale \
     logging lsfs management_mesh materialize mcp memory messages meta metal migration mios \
-    mios-find monitor mons mons_install mons_persistence namespace_bijection namespace_census \
+    mios-find monitor mons mons_install mons_persistence mons_verify namespace_bijection namespace_census \
     nanokvm network networks node nodes observability offline open_terminal orchestration \
     os_control owui packages passport paths pgvector pipeline pkg planner pods polish portal \
     ports power powershell preflight presets profiles projector_coverage ps5 psi quadlets rde \
@@ -59,7 +59,46 @@ const SYSTEM_SECTIONS: [&str; 11] = [
     "agent_pipe",
 ];
 
+/// The installer's lists for Windows, seen from the root of this repository.
+pub const WINDOWS_LISTS: &str = "../mios-bootstrap/field/autounattend";
+
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(5);
+
+/// One value of a statement.
+pub enum Param {
+    Text(Option<String>),
+    Json(Option<Json>),
+    Flag(bool),
+    Whole(Option<i32>),
+}
+
+impl Param {
+    fn bind(&self) -> &(dyn ToSql + Sync) {
+        match self {
+            Param::Text(text) => text,
+            Param::Json(value) => value,
+            Param::Flag(on) => on,
+            Param::Whole(number) => number,
+        }
+    }
+}
+
+impl From<&str> for Param {
+    fn from(text: &str) -> Self {
+        Param::Text(Some(text.into()))
+    }
+}
+
+impl From<Json> for Param {
+    fn from(value: Json) -> Self {
+        Param::Json(Some(value))
+    }
+}
+
+/// Runs one statement. The drift check of this program puts tables in memory behind it.
+pub type Execute<'a> = &'a mut dyn FnMut(&str, &[Param]) -> Outcome<()>;
+/// Takes a level and a text.
+pub type Log<'a> = &'a mut dyn FnMut(&str, &str);
 
 fn log(level: &str, text: impl std::fmt::Display) {
     let _ = writeln!(std::io::stderr(), "[seed-db-config] {level}: {text}");
@@ -100,30 +139,35 @@ fn seed() -> Outcome<()> {
     if !login.password.is_empty() {
         server.password(&login.password);
     }
-    let fill = || -> Outcome<()> {
+    let done = || -> Outcome<()> {
         let mut client = sign_in(server)?;
         let mut db = client.transaction()?;
         log("INFO", "Connected to database. Starting seeding...");
-        configuration(&mut db, &data)?;
-        verbs(&mut db, &data)?;
-        domains(&mut db, &data)?;
-        packages(&mut db, &data)?;
         // The program is <root>/usr/libexec/mios/miosd.
         let program = std::env::current_exe()?;
         let root = program.ancestors().nth(4).unwrap_or(Path::new("/"));
-        phases_of(&mut db, &phases, root)?;
-        debloat(&mut db, &root.join("../mios-bootstrap/field/autounattend"))?;
-        db.execute(
-            "UPDATE account SET home_dir = COALESCE(home_dir, '/home/' || name), \
-             shell = COALESCE(shell, '/bin/bash') WHERE home_dir IS NULL OR shell IS NULL",
-            &[],
-        )?;
-        log("INFO", "Account defaults backfilled.");
+        let mut prepared: HashMap<String, Statement> = HashMap::new();
+        let mut execute = |sql: &str, values: &[Param]| -> Outcome<()> {
+            let statement = match prepared.get(sql) {
+                Some(known) => known.clone(),
+                None => {
+                    let new = db.prepare(sql)?;
+                    prepared.insert(sql.into(), new.clone());
+                    new
+                }
+            };
+            let values: Vec<_> = values.iter().map(Param::bind).collect();
+            db.execute(&statement, &values)?;
+            Ok(())
+        };
+        fill(&mut execute, &data, &phases, root, &mut |level, text| {
+            log(level, text)
+        })?;
         db.commit()?;
         log("INFO", "Seeding completed successfully.");
         Ok(())
     };
-    fill().map_err(|error| {
+    done().map_err(|error| {
         let mut text = format!("DEGRADED: database seeding failed (pgvector unavailable): {error}");
         let mut cause = error.source();
         while let Some(error) = cause {
@@ -132,6 +176,30 @@ fn seed() -> Outcome<()> {
         }
         text.into()
     })
+}
+
+/// Writes every table. `root` is the repository: its scripts of the first boot become rows, and so do
+/// the installer's lists beside it.
+pub fn fill(db: Execute, data: &Table, phases: &[Phase], root: &Path, log: Log) -> Outcome<()> {
+    configuration(db, data)?;
+    log("INFO", "System configuration and config_kv seeded.");
+    verbs(db, data)?;
+    log("INFO", "Verbs seeded.");
+    domains(db, data)?;
+    log("INFO", "Domain verb mappings seeded.");
+    packages(db, data)?;
+    log("INFO", "package_set seeded.");
+    phases_of(db, phases, root, log)?;
+    log("INFO", "build_phase seeded.");
+    debloat(db, &root.join(WINDOWS_LISTS), log)?;
+    log("INFO", "Debloat and Xbox features/profiles seeded.");
+    db(
+        "UPDATE account SET home_dir = COALESCE(home_dir, '/home/' || name), \
+         shell = COALESCE(shell, '/bin/bash') WHERE home_dir IS NULL OR shell IS NULL",
+        &[],
+    )?;
+    log("INFO", "Account defaults backfilled.");
+    Ok(())
 }
 
 /// The driver limits only the wait for the TCP connection. A server that accepts it and then says nothing,
@@ -148,7 +216,7 @@ fn sign_in(server: Config) -> Outcome<Client> {
 
 /// The file without the credentials that [security.secret_keys] names: none may become a row.
 /// A parse error names the file only, because its text can quote a credential.
-fn load(path: &str) -> Outcome<Table> {
+pub fn load(path: &str) -> Outcome<Table> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let table: Table = text
         .parse()
@@ -192,7 +260,7 @@ fn withhold(table: &mut Table, prefix: &str, secret: &BTreeSet<String>) {
 }
 
 #[derive(serde::Deserialize)]
-struct Phase {
+pub struct Phase {
     ordinal: i32,
     script: String,
     deps: Json,
@@ -220,13 +288,14 @@ fn build_phases(path: &str) -> Outcome<Vec<Phase>> {
     Ok(phases)
 }
 
-/// `value` as a jsonb parameter. JSON has no date, infinity or NaN, so these are refused.
+/// `value` as a jsonb parameter. JSON has no date, infinity or NaN, so these are refused, without
+/// quoting them.
 fn json(value: &Value) -> Outcome<Json> {
     Ok(match value {
         Value::Float(number) if !number.is_finite() => {
-            return Err(format!("{number} has no JSON form").into())
+            return Err("infinity and NaN have no JSON form".into())
         }
-        Value::Datetime(date) => return Err(format!("the date {date} has no JSON form").into()),
+        Value::Datetime(_) => return Err("a date has no JSON form".into()),
         Value::Array(rows) => Json::Array(rows.iter().map(json).collect::<Outcome<_>>()?),
         Value::Table(rows) => Json::Object(
             rows.iter()
@@ -272,7 +341,7 @@ fn whole(value: Option<&Value>) -> Outcome<i32> {
         Some(value) => text(value),
     };
     let number = digits.trim().parse();
-    number.map_err(|e| format!("not a whole number: {digits:?}: {e}").into())
+    number.map_err(|e| format!("not a whole number: {e}").into())
 }
 
 /// (scope, key, value) of every config_kv row but the defaults of the verbs. The verb table has no
@@ -286,18 +355,17 @@ fn rows(data: &Table) -> Outcome<Vec<(&str, &str, Json)>> {
         }
         for (key, value) in table.as_table().into_iter().flatten() {
             if !verbs || (key != "_defaults" && value.is_table()) {
-                rows.push((scope.as_str(), key.as_str(), json(value)?));
+                let value = json(value).map_err(|e| format!("{scope}.{key}: {e}"))?;
+                rows.push((scope.as_str(), key.as_str(), value));
             }
         }
     }
     Ok(rows)
 }
 
-fn configuration(db: &mut Transaction, data: &Table) -> Outcome<()> {
-    let add = db.prepare(
-        "INSERT INTO system_config (key, value, description) VALUES ($1, $2, $3) \
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )?;
+fn configuration(db: Execute, data: &Table) -> Outcome<()> {
+    let add = "INSERT INTO system_config (key, value, description) VALUES ($1, $2, $3) \
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value";
     for name in SYSTEM_SECTIONS {
         for (key, value) in data
             .get(name)
@@ -310,32 +378,51 @@ fn configuration(db: &mut Transaction, data: &Table) -> Outcome<()> {
             }
             let key = format!("{name}.{key}");
             let description = format!("Default configuration for {key}");
-            db.execute(&add, &[&key, &json(value)?, &description])?;
+            let value = json(value).map_err(|e| format!("{key}: {e}"))?;
+            db(
+                add,
+                &[
+                    key.as_str().into(),
+                    value.into(),
+                    description.as_str().into(),
+                ],
+            )?;
         }
     }
-    log("INFO", "System configuration seeded.");
 
-    let add = db.prepare(
-        "INSERT INTO config_kv (scope, key, value, layer, description) VALUES ($1, $2, $3, 0, $4) \
-         ON CONFLICT (scope, key, layer) DO UPDATE SET value = EXCLUDED.value",
-    )?;
+    let add = "INSERT INTO config_kv (scope, key, value, layer, description) \
+               VALUES ($1, $2, $3, 0, $4) \
+               ON CONFLICT (scope, key, layer) DO UPDATE SET value = EXCLUDED.value";
     let defaults = Value::Table(section(&section(data, "verbs")?, "_defaults")?);
-    db.execute(
-        &add,
-        &[&"verbs", &"_defaults", &json(&defaults)?, &"Verbs defaults"],
+    let defaults = json(&defaults).map_err(|e| format!("verbs._defaults: {e}"))?;
+    db(
+        add,
+        &[
+            "verbs".into(),
+            "_defaults".into(),
+            defaults.into(),
+            "Verbs defaults".into(),
+        ],
     )?;
     for (scope, key, value) in rows(data)? {
         let description = format!("Vendor default for {scope}.{key}");
-        db.execute(&add, &[&scope, &key, &value, &description])?;
+        db(
+            add,
+            &[
+                scope.into(),
+                key.into(),
+                value.into(),
+                description.as_str().into(),
+            ],
+        )?;
     }
-    log("INFO", "config_kv seeded.");
     Ok(())
 }
 
-fn verbs(db: &mut Transaction, data: &Table) -> Outcome<()> {
+fn verbs(db: Execute, data: &Table) -> Outcome<()> {
     let verbs = section(data, "verbs")?;
     let defaults = section(&verbs, "_defaults")?;
-    let add = db.prepare(
+    let add =
         "INSERT INTO verb (name, sig, desc_default, tier, permission, cmd, params, section, examples, \
          model_name, hidden, aliases, conflict_group, parallel_limit, max_result_chars) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
@@ -344,8 +431,7 @@ fn verbs(db: &mut Transaction, data: &Table) -> Outcome<()> {
          params = EXCLUDED.params, section = EXCLUDED.section, examples = EXCLUDED.examples, \
          model_name = EXCLUDED.model_name, hidden = EXCLUDED.hidden, aliases = EXCLUDED.aliases, \
          conflict_group = EXCLUDED.conflict_group, parallel_limit = EXCLUDED.parallel_limit, \
-         max_result_chars = EXCLUDED.max_result_chars",
-    )?;
+         max_result_chars = EXCLUDED.max_result_chars";
     for (name, verb) in &verbs {
         let (Some(own), true) = (verb.as_table(), name != "_defaults") else {
             continue;
@@ -353,42 +439,43 @@ fn verbs(db: &mut Transaction, data: &Table) -> Outcome<()> {
         let mut verb = defaults.clone();
         verb.extend(own.clone());
         let word = |key: &str| verb.get(key).map(text);
-        let or = |key: &str, default: &str| word(key).unwrap_or_else(|| default.into());
+        let or = |key: &str, default: &str| Param::Text(word(key).or(Some(default.into())));
+        let limit = |key: &str| -> Outcome<Param> {
+            let number = whole(verb.get(key)).map_err(|e| format!("verbs.{name}.{key}: {e}"))?;
+            Ok(Param::Whole(Some(number)))
+        };
         let params = given(&verb, "params").map_or(Ok(json!({})), json)?;
         let aliases = given(&verb, "hidden_aliases").or_else(|| verb.get("aliases"));
-        db.execute(
-            &add,
+        db(
+            add,
             &[
-                name,
-                &or("sig", ""),
-                &or("desc", ""),
-                &or("tier", "common"),
-                &or("permission", "read"),
-                &word("cmd"),
-                &params,
-                &word("section"),
-                &verb.get("examples").map(json).transpose()?,
-                &word("model_name"),
-                &given(&verb, "hidden").is_some(),
-                &aliases.map(json).transpose()?,
-                &word("conflict_group"),
-                &whole(verb.get("parallel_limit"))?,
-                &whole(verb.get("max_result_chars"))?,
+                name.as_str().into(),
+                or("sig", ""),
+                or("desc", ""),
+                or("tier", "common"),
+                or("permission", "read"),
+                Param::Text(word("cmd")),
+                params.into(),
+                Param::Text(word("section")),
+                Param::Json(verb.get("examples").map(json).transpose()?),
+                Param::Text(word("model_name")),
+                Param::Flag(given(&verb, "hidden").is_some()),
+                Param::Json(aliases.map(json).transpose()?),
+                Param::Text(word("conflict_group")),
+                limit("parallel_limit")?,
+                limit("max_result_chars")?,
             ],
         )?;
     }
-    log("INFO", "Verbs seeded.");
     Ok(())
 }
 
-fn domains(db: &mut Transaction, data: &Table) -> Outcome<()> {
-    db.execute("TRUNCATE TABLE domain_verb", &[])?;
+fn domains(db: Execute, data: &Table) -> Outcome<()> {
+    db("TRUNCATE TABLE domain_verb", &[])?;
     // A name that is no verb gets no row.
-    let add = db.prepare(
-        "INSERT INTO domain_verb (domain, verb_name, description) \
-         SELECT $1, name, $3 FROM verb WHERE name = $2 \
-         ON CONFLICT (domain, verb_name) DO UPDATE SET description = EXCLUDED.description",
-    )?;
+    let add = "INSERT INTO domain_verb (domain, verb_name, description) \
+               SELECT $1, name, $3 FROM verb WHERE name = $2 \
+               ON CONFLICT (domain, verb_name) DO UPDATE SET description = EXCLUDED.description";
     for (domain, config) in &section(&section(data, "routing")?, "domains")? {
         let Some(config) = config.as_table() else {
             continue;
@@ -400,55 +487,59 @@ fn domains(db: &mut Transaction, data: &Table) -> Outcome<()> {
             .into_iter()
             .flatten()
         {
-            db.execute(&add, &[domain, &text(verb), &description])?;
+            db(
+                add,
+                &[
+                    domain.as_str().into(),
+                    Param::Text(Some(text(verb))),
+                    description.as_str().into(),
+                ],
+            )?;
         }
     }
-    log("INFO", "Domain verb mappings seeded.");
     Ok(())
 }
 
-fn packages(db: &mut Transaction, data: &Table) -> Outcome<()> {
-    let add = db.prepare(
-        "INSERT INTO package_set (name, section, pkgs, enable, layer, base_image_ref) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (name) DO UPDATE SET \
-         section = EXCLUDED.section, pkgs = EXCLUDED.pkgs, enable = EXCLUDED.enable, \
-         layer = EXCLUDED.layer, base_image_ref = EXCLUDED.base_image_ref",
-    )?;
+fn packages(db: Execute, data: &Table) -> Outcome<()> {
+    let add = "INSERT INTO package_set (name, section, pkgs, enable, layer, base_image_ref) \
+               VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (name) DO UPDATE SET \
+               section = EXCLUDED.section, pkgs = EXCLUDED.pkgs, enable = EXCLUDED.enable, \
+               layer = EXCLUDED.layer, base_image_ref = EXCLUDED.base_image_ref";
     for (name, set) in &section(data, "packages")? {
         let Some(set) = set.as_table().filter(|set| set.contains_key("pkgs")) else {
             continue;
         };
-        let or = |key: &str, default: &str| set.get(key).map_or_else(|| default.into(), text);
-        db.execute(
-            &add,
+        let or = |key: &str, default: &str| {
+            Param::Text(Some(set.get(key).map_or_else(|| default.into(), text)))
+        };
+        let layer = whole(set.get("layer")).map_err(|e| format!("packages.{name}.layer: {e}"))?;
+        db(
+            add,
             &[
-                name,
-                &or("section", "Misc"),
-                &given(set, "pkgs").map_or(Ok(json!([])), json)?,
-                &(!set.contains_key("enable") || given(set, "enable").is_some()),
-                &whole(set.get("layer"))?,
-                &or("base_image_ref", ""),
+                name.as_str().into(),
+                or("section", "Misc"),
+                given(set, "pkgs").map_or(Ok(json!([])), json)?.into(),
+                Param::Flag(!set.contains_key("enable") || given(set, "enable").is_some()),
+                Param::Whole(Some(layer)),
+                or("base_image_ref", ""),
             ],
         )?;
     }
-    log("INFO", "package_set seeded.");
     Ok(())
 }
 
-fn phases_of(db: &mut Transaction, phases: &[Phase], root: &Path) -> Outcome<()> {
-    let add = db.prepare(
-        "INSERT INTO build_phase (ordinal, script, stage, deps) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (script) DO UPDATE SET ordinal = EXCLUDED.ordinal, stage = EXCLUDED.stage, \
-         deps = EXCLUDED.deps",
-    )?;
+fn phases_of(db: Execute, phases: &[Phase], root: &Path, log: Log) -> Outcome<()> {
+    let add = "INSERT INTO build_phase (ordinal, script, stage, deps) VALUES ($1, $2, $3, $4) \
+               ON CONFLICT (script) DO UPDATE SET ordinal = EXCLUDED.ordinal, \
+               stage = EXCLUDED.stage, deps = EXCLUDED.deps";
     for phase in phases {
-        db.execute(
-            &add,
+        db(
+            add,
             &[
-                &Some(phase.ordinal),
-                &phase.script,
-                &"container",
-                &phase.deps,
+                Param::Whole(Some(phase.ordinal)),
+                phase.script.as_str().into(),
+                "container".into(),
+                phase.deps.clone().into(),
             ],
         )?;
     }
@@ -456,12 +547,10 @@ fn phases_of(db: &mut Transaction, phases: &[Phase], root: &Path) -> Outcome<()>
         .into_iter()
         .find(|folder| folder.is_dir())
         .unwrap_or_else(|| PathBuf::from("/usr/share/mios/automation"));
+    let scanned = scripts.display();
     log(
         "INFO",
-        format!(
-            "Scanning first-boot automation directory: {}",
-            scripts.display()
-        ),
+        &format!("Scanning first-boot automation directory: {scanned}"),
     );
     let first_boot = scripts.join("firstboot");
     if first_boot.is_dir() {
@@ -469,16 +558,23 @@ fn phases_of(db: &mut Transaction, phases: &[Phase], root: &Path) -> Outcome<()>
             let name = entry?.file_name().to_string_lossy().into_owned();
             if name.ends_with(".sh") {
                 let script = format!("firstboot/{name}");
-                db.execute(&add, &[&None::<i32>, &script, &"firstboot", &json!([])])?;
+                db(
+                    add,
+                    &[
+                        Param::Whole(None),
+                        script.as_str().into(),
+                        "firstboot".into(),
+                        json!([]).into(),
+                    ],
+                )?;
             }
         }
     }
-    log("INFO", "build_phase seeded.");
     Ok(())
 }
 
 /// The installer's lists for Windows in `folder`. A list that is absent or broken counts as empty.
-fn debloat(db: &mut Transaction, folder: &Path) -> Outcome<()> {
+fn debloat(db: Execute, folder: &Path, log: Log) -> Outcome<()> {
     let read = |name: &str| -> Outcome<Option<String>> {
         let path = folder.join(name);
         Ok(path
@@ -486,7 +582,9 @@ fn debloat(db: &mut Transaction, folder: &Path) -> Outcome<()> {
             .then(|| std::fs::read_to_string(path))
             .transpose()?)
     };
-    let failed = |name: &str, error| log("WARNING", format!("Failed to parse {name}: {error}"));
+    let mut failed = |name: &str, error| {
+        log("WARNING", &format!("Failed to parse {name}: {error}"));
+    };
     let policies = read("mios-debloat.json")
         .and_then(|text| Ok(text.map(|t| serde_json::from_str(&t)).transpose()?))
         .unwrap_or_else(|error| {
@@ -497,20 +595,19 @@ fn debloat(db: &mut Transaction, folder: &Path) -> Outcome<()> {
         failed("mios-xbox-features.txt", error);
         None
     });
-    let add = db.prepare(
-        "INSERT INTO debloat_policy (name, policy_type, rules) VALUES ($1, $2, $3) \
-         ON CONFLICT (name) DO UPDATE SET policy_type = EXCLUDED.policy_type, rules = EXCLUDED.rules",
-    )?;
+    let add = "INSERT INTO debloat_policy (name, policy_type, rules) VALUES ($1, $2, $3) \
+               ON CONFLICT (name) DO UPDATE SET policy_type = EXCLUDED.policy_type, \
+               rules = EXCLUDED.rules";
     for (name, rules) in policies.unwrap_or_else(Map::new) {
         if name != "_comment" && rules.is_array() {
             let kind = match name.as_str() {
                 "system_services" => "service",
                 _ => "registry",
             };
-            db.execute(&add, &[&name, &kind, &rules])?;
+            db(add, &[name.as_str().into(), kind.into(), rules.into()])?;
         }
     }
-    db.execute(
+    db(
         "INSERT INTO debloat_profile (name, description) VALUES ('default', 'Default debloat profile') \
          ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description",
         &[],
@@ -520,14 +617,13 @@ fn debloat(db: &mut Transaction, folder: &Path) -> Outcome<()> {
         .flat_map(|text| text.lines().map(str::trim))
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
-    db.execute(
+    db(
         "INSERT INTO preset (name, description, features, debloat_profile_name) \
          VALUES ('default', 'Default preset', $1, 'default') ON CONFLICT (name) DO UPDATE SET \
          description = EXCLUDED.description, features = EXCLUDED.features, \
          debloat_profile_name = EXCLUDED.debloat_profile_name",
-        &[&json!(features)],
+        &[json!(features).into()],
     )?;
-    log("INFO", "Debloat and Xbox features/profiles seeded.");
     Ok(())
 }
 

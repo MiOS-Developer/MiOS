@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,5 +82,18 @@ class NativeGeneratorDispatch(unittest.TestCase):
         result = self.run_tool('cosign-policy')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(policy.read_bytes(), rendered)
+
+    def test_each_variant_is_on_the_rendered_manual_page(self):
+        for rel in ('VERSION', 'usr/share/doc/mios/manual/ch01-introduction-and-core-concepts.md'):
+            (self.root/rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT/rel, self.root/rel)
+        result = subprocess.run([GEN, 'render-manpages', '--root', str(self.root)], env=self.env,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        page = (self.root/'usr/share/man/man7/mios-variants.7').read_text(encoding='utf-8')
+        variants = tomllib.loads((self.root/'usr/share/mios/mios.toml').read_text(encoding='utf-8'))['variants']['entries']
+        self.assertTrue(variants)
+        for variant in variants.values():
+            self.assertIn('.B ' + variant['title'].replace('-', '\\-') + ' (', page)
 
 if __name__ == '__main__': unittest.main()
