@@ -128,21 +128,26 @@ pub struct Observed {
 }
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
-    let _ = halt.follow(Command::new(&command[0]).args(&command[1..]), max, |line| {
-        let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
-            FIELDS
-                .iter()
-                .chain(&["sources", "errors"])
-                .all(|k| d[*k].is_array())
-        }) else {
-            return false;
-        };
-        *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
-            latest: Some(data),
-            state: Some("ready"),
-        };
-        true
-    });
+    let _ = halt.follow(
+        Command::new(&command[0]).args(&command[1..]),
+        false,
+        max,
+        |line| {
+            let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
+                FIELDS
+                    .iter()
+                    .chain(&["sources", "errors"])
+                    .all(|k| d[*k].is_array())
+            }) else {
+                return false;
+            };
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
+                latest: Some(data),
+                state: Some("ready"),
+            };
+            true
+        },
+    );
     let mut observed = shared.lock().unwrap_or_else(PoisonError::into_inner);
     observed.state = Some("unavailable");
 }
@@ -1522,7 +1527,7 @@ fn registry_responding(port: u16) -> bool {
     };
     port > 0 && ask().unwrap_or(false)
 }
-fn variable(name: &str) -> Option<String> {
+pub fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 /// The regular files among PATHS, oldest first.
