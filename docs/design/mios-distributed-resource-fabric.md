@@ -43,11 +43,13 @@ The four canonical layers from [mios-field-hypervisor.md](mios-field-hypervisor.
 
 ### 3.1 Explicit Distinction: Kubernetes Rescheduling vs Verified VM/Session Migration
 - **Kubernetes Pod rescheduling** (K-class stateless Deployments under K3s, ADR-0031) terminates a Pod on a pressured/failed node and starts a replacement Pod on a healthy node using soft hostname spread, PDBs, and non-preempting `PriorityClass` (`value: 0`, `preemptionPolicy: Never`). It does **not** preserve in-memory process state.
+  - **Voluntary eviction / PDB vs kubelet node-pressure eviction:** PodDisruptionBudgets (PDBs) protect **only** against voluntary disruptions (drains, upgrades, voluntary evictions). **PDBs do NOT protect against kubelet node-pressure eviction** (`MemoryPressure`, `DiskPressure`, `PIDPressure`).
 - **Verified VM/session live migration** (L2 libvirt/KubeVirt domains) requires compatible CPU feature sets, shared fenced RBD storage, pre-copy/post-copy memory transfer over the mesh, and post-migration health verification. It is **never** conflated with Pod rescheduling.
 
 ### 3.2 Data-Local Compute & Hybrid Remote-to-Local Migratory Placement
 1. **Prefer data-local compute:** Schedule stateful or I/O-heavy workloads on the Blade holding the primary OSD / local NVMe cache when CPU/RAM/IOPS headroom permits.
 2. **Remote I/O offload under pressure:** When a Blade exceeds safe memory, disk (`DiskPressure`), or I/O latency thresholds (enforced via systemd/cgroup v2 `io.weight`/`io.max` and `MemoryHigh`/`MemoryMax`), new or spillable workloads offload to a peer Blade over the WireGuard/Tailscale mesh while reading shared CephFS/RBD data remotely.
+   - **Filesystem free bytes/inodes vs physical backend I/O queue:** Kubelet `DiskPressure` tracks free bytes and inodes on the **actual kubelet root/imagefs filesystem** (`/` or `/var`), which is distinct from **physical backend I/O queue depth and latency** (for example, an X570 iSCSI/network target backed by `mios-b550` still loads `mios-b550`'s physical disk/I/O queue even when the client node's own filesystem has ample free space).
 3. **Hybrid remote-to-local migration:** Once local pressure clears and local data/cache warms, workloads may migrate back locally only on explicit policy or operator consent — never thrashing on noisy metrics.
 4. **Fail-closed telemetry:** Stale or missing node/OSD/pressure metrics freeze automatic migration/offload (`no blind placement`).
 
