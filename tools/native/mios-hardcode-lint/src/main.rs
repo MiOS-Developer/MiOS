@@ -1323,6 +1323,54 @@ mod tests {
     }
 
     #[test]
+    fn whole_trees_are_judged_as_expected() {
+        let date = ["2026", "10-06"].join("-");
+        let large = format!("# Large\n{}", "x = 1\n".repeat(50_000));
+        let nested = format!(
+            "class A:\n    class B:\n        def run(self):\n            '''Created {date}.'''\n"
+        );
+        let service = "HOST = \"198.51.100.99\"\nURL = \"http://localhost:9988/api\"\n";
+        for (name, text, expected) in [
+            ("a file-01.py", "x = 1\n", vec![]),
+            ("identifier.py", "my_var_8540_suffix = 100\n", vec![]),
+            ("list.py", "lookup_ports = [8540, 8550]\n", vec![]),
+            ("large.py", &large, vec![]),
+            (
+                "displaced.sh",
+                "\n\n#!/bin/bash\necho 1\n",
+                vec![(0, "HEADER: shebang not on line 1")],
+            ),
+            (
+                "stranded.ps1",
+                "# Line 1\n# Line 2\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u{feff}Write-Host 1\n",
+                vec![(0, "HEADER: UTF-8 BOM stranded")],
+            ),
+            ("nested.py", &nested, vec![(4, "DATE-IN-COMMENT")]),
+            (
+                "service.py",
+                &format!("# {date}\n{service}"),
+                vec![
+                    (1, "DATE-IN-COMMENT"),
+                    (2, "HARDCODED-PORT/IP: 198.51.100.99"),
+                    (3, "HARDCODED-PORT/IP: :9988"),
+                ],
+            ),
+        ] {
+            let root = SourceFixture::new(false);
+            root.file(name, text);
+            // A slash at the end names the same tree.
+            let (found, scanned) = scan(&[format!("{}/", root.0.display())]).unwrap();
+            assert_eq!(scanned, 1, "{name}");
+            let says = |(line, why): &(usize, &str)| {
+                let mut on_line = found.iter().filter(|(_, at, _)| at == line);
+                on_line.any(|(path, _, said)| path.ends_with(name) && said.starts_with(why))
+            };
+            assert!(expected.iter().all(says), "{name}: {found:?}");
+            assert_eq!(found.is_empty(), expected.is_empty(), "{name}: {found:?}");
+        }
+    }
+
+    #[test]
     fn source_discovery_errors_are_not_swallowed() {
         let root = SourceFixture::new(false);
         assert!(source_files(&root.0.join("missing"), SourceScope::SourceTree).is_err());
