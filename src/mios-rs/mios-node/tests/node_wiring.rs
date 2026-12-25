@@ -894,3 +894,98 @@ async fn multi_transport_router_fails_over_lan_to_tailscale_over_loopback() {
     task_a.abort();
     task_b.abort();
 }
+
+#[tokio::test]
+async fn state_wal_truncated_last_line_recovers_and_keeps_valid_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("node").join("state.json");
+    let log_path = dir.path().join("node").join("state.json.log");
+    fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+    let state_path_str = state_path.to_str().unwrap().to_string();
+
+    let now_ns = Utc::now().timestamp_nanos_opt().unwrap() as u64;
+    let valid_elem = StateElement {
+        key: "k.before-powerloss".to_string(),
+        value: b"survives-cut".to_vec(),
+        timestamp_ns: now_ns,
+        originating_node_id: 101,
+        is_deleted: false,
+    };
+    let valid_line = serde_json::to_string(&valid_elem).unwrap();
+    // Simulate power loss mid-write: cut-off JSON with no closing quote/brace and no trailing newline.
+    let truncated_tail = "{\"key\":\"k.partial\",\"value\":[1,2";
+    fs::write(&log_path, format!("{valid_line}\n{truncated_tail}")).unwrap();
+
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let node = MiOSNode::with_config(101, test_config(addr, addr, state_path_str.clone()))
+        .expect("startup must recover from truncated last WAL line");
+    assert_eq!(
+        node.state_store.lock().unwrap().get("k.before-powerloss"),
+        Some(&b"survives-cut".to_vec())
+    );
+    assert_eq!(node.state_store.lock().unwrap().get("k.partial"), None);
+
+    // Subsequent write + second restart must succeed without concatenating onto the old tail.
+    node.state_store
+        .lock()
+        .unwrap()
+        .set("k.after-recovery".to_string(), b"clean-append".to_vec());
+    drop(node);
+
+    let node_restarted = MiOSNode::with_config(101, test_config(addr, addr, state_path_str))
+        .expect("second restart after recovery must succeed cleanly");
+    let store = node_restarted.state_store.lock().unwrap();
+    assert_eq!(
+        store.get("k.before-powerloss"),
+        Some(&b"survives-cut".to_vec())
+    );
+    assert_eq!(
+        store.get("k.after-recovery"),
+        Some(&b"clean-append".to_vec())
+    );
+}
+
+#[tokio::test]
+async fn state_corrupt_snapshot_is_quarantined_and_replays_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("node").join("state.json");
+    let log_path = dir.path().join("node").join("state.json.log");
+    let corrupt_path = dir.path().join("node").join("state.json.corrupt");
+    fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+    let state_path_str = state_path.to_str().unwrap().to_string();
+
+    let corrupt_bytes = b"{corrupt json";
+    fs::write(&state_path, corrupt_bytes).unwrap();
+
+    let now_ns = Utc::now().timestamp_nanos_opt().unwrap() as u64;
+    let wal_elem = StateElement {
+        key: "k.from-wal".to_string(),
+        value: b"replayed".to_vec(),
+        timestamp_ns: now_ns,
+        originating_node_id: 101,
+        is_deleted: false,
+    };
+    fs::write(
+        &log_path,
+        format!("{}\n", serde_json::to_string(&wal_elem).unwrap()),
+    )
+    .unwrap();
+
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let node = MiOSNode::with_config(101, test_config(addr, addr, state_path_str))
+        .expect("startup must quarantine corrupt state.json and continue");
+    assert_eq!(
+        node.state_store.lock().unwrap().get("k.from-wal"),
+        Some(&b"replayed".to_vec())
+    );
+    assert!(
+        corrupt_path.exists(),
+        "corrupt snapshot must be quarantined at {:?}",
+        corrupt_path
+    );
+    assert_eq!(fs::read(&corrupt_path).unwrap(), corrupt_bytes);
+    assert!(
+        !state_path.exists(),
+        "original corrupt snapshot path must be moved aside"
+    );
+}
