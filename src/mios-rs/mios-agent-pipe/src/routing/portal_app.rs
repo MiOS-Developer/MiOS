@@ -667,17 +667,22 @@ pub fn router() -> axum::Router<Arc<App>> {
 // ---- styles and scripts ----------------------------------------------------------------------
 
 /// fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
-/// scaled uniformly back up to cover the canvas and centred: never stretched, whatever the rotation. Then where the
-/// canvas lies on a phone, how the desktop's own picture fills it, and whether the page starts without its controls.
+/// scaled uniformly back up to cover the canvas and centred: never stretched, whatever the rotation. A capped size is
+/// even in both directions: a desktop can only draw at scale 2 when both divide by 2, so 735 px wide would leave its
+/// apps at 1.5. Then where the canvas lies on a phone, how the desktop's own picture fills it, and whether the page
+/// starts without its controls.
 const FIT_JS: &str = r##"function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
-  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.max(w/width,h/height);
+  var step=s<1?2:1,width=Math.max(1,step*Math.floor(w*s/step)),height=Math.max(1,step*Math.floor(h*s/step)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
   var w=cw||iw,h=ch||ih;
+  // While the phone turns, page and visual viewport change one after the other. Their widths differ then, and the
+  // smaller of each side would make a square desktop: go by the page until both agree.
+  if(vv&&vv.scale===1&&Math.abs(vv.width-w)>2)return {w:w,h:h};
   if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
@@ -775,6 +780,9 @@ const PAGE_CSS: &str = concat!(
     "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}",
     "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}",
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}",
+    // On a phone the folded handle leaves the desktop's own top bar free: it waits at the right edge, halfway down.
+    "body:not([data-wide]) #bar.hide{top:calc(var(--mios-view-y,0px) + var(--mios-visible-height,100vh) / 2 - var(--mh-touch) / 2);left:auto;",
+    "right:calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-1))}",
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}",
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;",
     "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mh-raised);box-shadow:var(--mh-g-edge);",
@@ -832,6 +840,7 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
   document.documentElement.style.setProperty("--mios-view-y",origin.y+"px");
   document.documentElement.style.setProperty("--mios-visible-width",w+"px");
+  document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
   f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
@@ -2123,13 +2132,19 @@ mod tests {
         vec![
             ("fit without a limit", "fit(393,852,3,0,0)",
              json!({"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]})),
-            ("fit within a limit", "fit(852,393,3,1920,1080).pixels", json!([1920, 885])),
+            ("fit within a limit", "fit(852,393,3,1920,1080).pixels", json!([1920, 882])),
+            ("a capped size is even, so the desktop can draw at scale 2", "[[402,874],[440,956],[393,852],[874,402]].map(c=>{
+              const r=fit(...c,3,1600,1600),p=r.pixels;return [p,p.every(n=>n%2===0),Math.max(...p)<=1600,r.width*r.scale>=c[0]-1e-6,r.height*r.scale>=c[1]-1e-6];})",
+             json!([[[732, 1596], true, true, true, true], [[732, 1596], true, true, true, true],
+                    [[738, 1596], true, true, true, true], [[1596, 732], true, true, true, true]])),
             // It covers the whole canvas: rounding may cut a sliver off one side, never leave a bar.
             ("fit covers the canvas", "[[393,852],[852,393]].map(c=>{const r=fit(...c,3,1920,1080),w=r.width*r.scale-c[0],h=r.height*r.scale-c[1];
-              return w>=-1e-6&&h>=-1e-6&&w<2.5&&h<2.5&&Math.abs(r.left+w/2)<1e-6&&Math.abs(r.top+h/2)<1e-6&&r.pixels[1]<=1080;})", json!([true, true])),
+              return w>=-1e-6&&h>=-1e-6&&w<5&&h<5&&Math.abs(r.left+w/2)<1e-6&&Math.abs(r.top+h/2)<1e-6&&r.pixels[1]<=1080;})", json!([true, true])),
             ("canvas", "canvasSize(393,852,393,852,{scale:1,width:393,height:852},0,0)", json!({"w": 393, "h": 852})),
             ("canvas above a device keyboard", "canvasSize(393,852,393,852,{scale:1,width:393,height:500},393,852)", json!({"w": 393, "h": 500})),
             ("canvas in a pinch", "canvasSize(393,852,393,852,{scale:2.5,width:150,height:300},393,852)", json!({"w": 393, "h": 852})),
+            ("canvas of a turning phone is never square", "[[956,440,440,956],[440,956,956,440],[956,440,956,200]].map(([w,h,width,height])=>
+              canvasSize(w,h,w,h,{scale:1,width,height},440,956))", json!([{"w": 956, "h": 440}, {"w": 440, "h": 956}, {"w": 956, "h": 200}])),
             ("canvas not laid out yet", "canvasSize(0,0,393,852,null,0,0)", json!({"w": 393, "h": 852})),
             ("origin follows the keyboard's pan", "canvasOrigin(393,852,{w:393,h:500},{scale:1,offsetLeft:0,offsetTop:90},0,0)", json!({"x": 0, "y": 90})),
             ("origin in a pinch", "canvasOrigin(393,852,{w:393,h:500},{scale:2,offsetLeft:50,offsetTop:300},0,90)", json!({"x": 0, "y": 90})),
@@ -2294,8 +2309,13 @@ const cases = {
     assert.ok(await page.isHidden('.mios-osk'));
     assert.ok(await page.isVisible('#handle'));
     await tall(page);
+    // Folded, the handle waits at the right edge halfway down, clear of the desktop's own top bar and dock.
+    const folded = await box(page, '#handle'), view = page.viewportSize();
+    assert.ok(folded.x + folded.width > view.width - 10, 'the folded handle is at the right edge');
+    near(folded.y + folded.height / 2, view.height / 2, 3, 'the folded handle');
     await page.tap('#handle');
     await page.tap('#morebtn');
+    assert.ok((await box(page, '#handle')).y < 60, 'the open handle is at the top');
     assert.equal(await page.innerText('#full'), 'Exit full screen');
     await page.tap('#full');
     assert.equal(await has(page, 'data-immersive'), false);
