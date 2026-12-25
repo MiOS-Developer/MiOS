@@ -29,7 +29,7 @@ pub fn main() -> ExitCode {
 
 /// The merged settings; a broken host or user file is left out.
 pub fn config() -> toml::Value {
-    mios_resolver::resolve_merged_tolerant(None)
+    mios_resolver::resolve_merged_tolerant(sys::root().as_deref())
         .unwrap_or_else(|_| toml::Value::Table(Default::default()))
 }
 /// The setting at the dotted PATH.

@@ -1,5 +1,7 @@
 // AI-hint: What the monitor asks of the operating system: child programs that stop with their view, private files, the terminal and host facts.
-// AI-related: tools/native/mios-mon/src/sys/unix.rs, tools/native/mios-mon/src/sys/windows.rs, tools/native/mios-mon/src/sys/threads.rs
+// AI-related: tools/native/mios-mon/src/sys/unix.rs, tools/native/mios-mon/src/sys/windows.rs, tools/native/mios-mon/src/sys/threads.rs, tools/native/mios-mon/src/sys/guest.rs
+#[cfg(any(windows, test))]
+mod guest;
 #[cfg(any(windows, test))]
 mod threads;
 #[cfg(unix)]
