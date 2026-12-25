@@ -13,7 +13,7 @@ def run(mode, rewrite, extra_env=None):
         (root / "automation").mkdir(parents=True)
         shutil.copytree(REPO / "automation/lib", root / "automation/lib")
         shutil.copy(REPO / "automation/34-render-quadlets.sh", root / "automation/34-render-quadlets.sh")
-        for rel in ("usr/lib/mios/log.sh",):
+        for rel in ("usr/lib/mios/log.sh", "tools/lib/miosd.sh", "tools/lib/native.sh"):
             if (REPO / rel).exists():
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(REPO / rel, root / rel)

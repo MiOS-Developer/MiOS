@@ -114,31 +114,7 @@ rpm_gpg_gate() {
         done
     fi
     [[ -n "$toml" ]] || { mios_warn "rpm_gpg_gate: no mios.toml carries [security.rpm]; skipped"; return 0; }
-    python3 -I - "$toml" "$repo_dir" "${MIOS_RPM_GPG_ENFORCE:-}" <<'PY'
-import configparser, glob, os, sys, tomllib
-toml, d, force = sys.argv[1:4]
-pol = tomllib.load(open(toml, "rb")).get("security", {}).get("rpm", {})
-if not pol.get("require_gpgcheck", True):
-    sys.exit(0)
-def allowed(rid, lst):
-    return any(rid == a or (a.endswith("-") and rid.startswith(a)) for a in lst)
-bad = []
-for f in sorted(glob.glob(os.path.join(d, "*.repo"))):
-    cp = configparser.RawConfigParser(strict=False, interpolation=None)
-    try:
-        cp.read(f)
-    except configparser.Error:
-        continue
-    for rid in cp.sections():
-        for key, lst in (("gpgcheck", pol.get("gpgcheck_allow", [])),
-                         ("repo_gpgcheck", pol.get("repo_gpgcheck_allow", []))):
-            if cp.get(rid, key, fallback="").strip() == "0" and not allowed(rid, lst):
-                bad.append(f"{os.path.basename(f)}[{rid}] {key}=0")
-enforce = pol.get("enforce", False) or force == "1"
-for b in bad:
-    print(("ERROR" if enforce else "WARN") + ": rpm-gpg policy violation: " + b)
-sys.exit(1 if bad and enforce else 0)
-PY
+    "$root/tools/lib/miosd.sh" mios-build-step rpm-gpg-policy "$toml" "$repo_dir" "${MIOS_RPM_GPG_ENFORCE:-}"
 }
 rpm_gpg_gate "$REPO_DIR" || die "RPM GPG policy ([security.rpm]) violated"
 

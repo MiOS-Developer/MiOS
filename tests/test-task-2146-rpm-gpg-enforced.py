@@ -15,10 +15,9 @@ def gate(repos, toml=TOML, env=None):
     with tempfile.TemporaryDirectory() as d:
         for name, body in repos.items():
             open(os.path.join(d, name), "w").write(body)
-        prog = ("mios_warn(){ :; }\nREPO_DIR=%s\nBASH_SOURCE=(%s)\n%s\nrpm_gpg_gate %s\n"
-                % (d, SCRIPT, m.group(0), d))
+        prog = "mios_warn(){ :; }\nREPO_DIR=%s\n%s\nrpm_gpg_gate %s\n" % (d, m.group(0), d)
         e = dict(os.environ, MIOS_SSOT_TOML=toml, **(env or {}))
-        return subprocess.run(["bash", "-c", prog], env=e, capture_output=True, text=True)
+        return subprocess.run(["bash", "-c", prog], cwd=os.path.dirname(SCRIPT), env=e, capture_output=True, text=True)
 
 
 GOOD = "[tailscale]\ngpgcheck=1\nrepo_gpgcheck=1\n"
