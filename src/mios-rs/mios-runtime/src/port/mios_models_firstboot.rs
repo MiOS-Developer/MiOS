@@ -1166,7 +1166,7 @@ mod tests {
         .unwrap();
         let split = "split-00001-of-00003.gguf";
         for (vram, gtt, apu, ram, split_fits) in [
-            (12000, 0, false, 1, true),
+            (10000, 0, false, 1, true),
             (9999, 0, false, 1, false),
             (500, 0, false, 1, false),
             (512, 9000, true, 22600, true),

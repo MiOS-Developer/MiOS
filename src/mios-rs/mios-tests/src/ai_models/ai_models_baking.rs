@@ -212,6 +212,12 @@ impl Speech {
                 faults.push(format!("speaks with {model}, not the baked voice"));
             }
             let folder = flag(&["--data-dir"]).unwrap_or_default();
+            if ["/models", "/var"]
+                .iter()
+                .any(|host| folder.starts_with(host))
+            {
+                faults.push(format!("looks for its voice in {folder}, not in its image"));
+            }
             let voice = "${MIOS_SERVICES_PIPER_VOICE}";
             for step in [
                 format!("--download-dir {folder} "),
@@ -332,10 +338,11 @@ const CASES: &[Case] = &[
         for (name, row) in setting(&["llamacpp", "gguf"]).as_table().unwrap() {
             let licence = row.get("licence").and_then(toml::Value::as_str);
             assert!(licence.is_some_and(|l| !l.is_empty()), "{name}");
-            // The baked weights have a licence of their own, whose text must ship with them.
-            if baked().contains(&name.as_str()) {
-                assert!(licence.unwrap().starts_with("LicenseRef-"), "{name}");
-            }
+        }
+        // The baked weights have a licence of their own, whose text must ship with them.
+        for name in baked() {
+            let licence = setting(&["llamacpp", "gguf", name, "licence"]).as_str();
+            assert!(licence.unwrap().starts_with("LicenseRef-"), "{name}");
         }
         Ok(())
     }),
@@ -384,7 +391,8 @@ const CASES: &[Case] = &[
         let curl =
             "#!/bin/sh\nfor url; do :; done\necho \"$url\" >>\"$ROOT/asked\"\ncase $url in\n\
                     */api/*) cat \"$ROOT/api.json\" ;;\n\
-                    *) while [ \"$1\" != -o ]; do shift; done\n cp \"$ROOT/weight\" \"$2\"\n \
+                    *) [ ! -e \"$ROOT/state/.models-firstboot-done-v2\" ] || echo early >>\"$ROOT/asked\"\n \
+                    while [ \"$1\" != -o ]; do shift; done\n cp \"$ROOT/weight\" \"$2\"\n \
                     bash tools/lib/miosd.sh mios-models-firstboot >\"$ROOT/second\" ;;\nesac\n";
         stand_in(&root.join("bin"), "curl", curl);
         let models = "[ai]\n[[ai.firstboot_models]]\nname = 'w.gguf'\nsource = ";
@@ -577,10 +585,18 @@ const CASES: &[Case] = &[
         );
         has(&node, &["--n-gpu-layers 0 "])
     }),
-    ("the hardware profile command refuses", || {
+    ("the hardware profile command answers and refuses", || {
         let profile = || miosd("mios-hardware-profile").args(["--emulate", "nas"]);
-        if built(profile().args(["--env"]))?.code != 0 {
-            return Err("a known tier was refused".into());
+        for (option, said) in [
+            ("--help", "--emulate"),
+            ("--tier", "nas"),
+            ("--json", "\"tier\": \"nas\""),
+            ("--env", "export MIOS_HARDWARE_TIER='nas'"),
+            ("--enroll-test", "\"passed\": true"),
+        ] {
+            let done = built(profile().args([option]))?;
+            assert_eq!(done.code, 0, "{option}: {done:?}");
+            has(&done.out, &[said])?;
         }
         profile()
             .args(["--emulate", "no-such-tier"])
@@ -602,10 +618,10 @@ const CASES: &[Case] = &[
             has(report["glx"]["error"].as_str().unwrap(), &[error])?;
         }
         let root = tempfile::tempdir()?;
-        graphics()
-            .args(["--apply", "--root"])
-            .args([root.path()])
-            .refused("cannot apply")?;
+        let apply = graphics().args(["--apply", "--root"]).args([root.path()]);
+        let done = apply.done()?;
+        assert_eq!(done.code, 2, "{done:?}");
+        has(&done.err, &["cannot apply"])?;
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
         Ok(())
     }),
@@ -839,6 +855,9 @@ const CASES: &[Case] = &[
                 "Exec=--model /models/x.onnx",
             )
             .names(&["speaks with /models/x.onnx"])?;
+        piper
+            .with("--data-dir /usr/share", "--data-dir /var/lib")
+            .names(&["looks for its voice in /var/lib/piper/voices"])?;
         for step in [
             "--download-dir /usr/share/piper/voices",
             "test -s \"/usr/share/piper/voices",
