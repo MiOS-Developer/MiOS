@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
 # AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of nested-session launch targets and device binding inside an OWNED nested parent: the stock launcher opens the parent as a PiP on the primary; every other session is launched INTO that parent, so no primary output, mode or window is touched. Targets: output (fullscreen on an attached output), remote (the remote display output; a headless output is attempted first), hypr3d (a room window), seat identity/registry, and a private uinput joystick bound into one session only.
-# AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/nested_devices.rs, usr/share/mios/mios.toml [desktop.nested], tests/test-nested-multiuse.py, tests/test-nested-session-scaling.py
-# AI-functions: Session, Live
+# AI-related: tools/native/mios-gen/src/nested_session.rs, tools/native/mios-gen/src/nested_devices.rs, usr/share/mios/mios.toml [desktop.nested], tests/test-nested-session-scaling.py
+# AI-functions: Uinput, scratch_ssot, Session, Live
 # Env: MIOS_GEN (candidate launcher), MIOS_NESTED_H3D_SO (plugin loaded ONLY into the owned parent; default the installed
 # /usr/lib64/mios/hypr3d.so), MIOS_LIVE_OUT (evidence directory). Positive and negative control for every behaviour.
-import atexit, hashlib, importlib.util, json, math, os, re, select, shutil, signal, struct, subprocess, sys, tempfile, time, unittest
+import atexit, fcntl, hashlib, json, math, os, re, select, shutil, signal, struct, subprocess, sys, tempfile, time, tomllib, unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location('nested_multiuse', HERE / 'test-nested-multiuse.py')
-nm = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(nm)
-
+SSOT = Path(__file__).resolve().parents[1] / 'usr/share/mios/mios.toml'
 LIVE = os.environ.get('MIOS_LIVE_NESTED') == '1' and os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') and os.environ.get('WAYLAND_DISPLAY')
 GEN = os.environ.get('MIOS_GEN', '/usr/bin/mios-gen')
 H3D_SO = os.environ.get('MIOS_NESTED_H3D_SO', '/usr/lib64/mios/hypr3d.so')
@@ -22,6 +18,97 @@ OUT = Path(os.environ.get('MIOS_LIVE_OUT') or tempfile.mkdtemp(prefix='mios-nest
 if not KEEP_OUT:
     atexit.register(shutil.rmtree, OUT, True)
 STATUS = Path('/tmp/hypr3d-status.txt')
+
+# linux/uinput.h, linux/input-event-codes.h
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT = 0x40045564, 0x40045565, 0x40045567
+UI_DEV_CREATE, UI_DEV_DESTROY = 0x5501, 0x5502
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+BTN_TRIGGER, BTN_THUMB = 0x120, 0x121
+ABS_X, ABS_Y = 0, 1
+
+
+class Uinput:
+    """A private joystick (BTN_TRIGGER + ABS_X/Y, no BTN_SOUTH): a controller to the nested-session policy, but not a
+    gamepad the desktop's input bridge adopts and not a device libinput handles, so the live desktop never acts on it."""
+
+    def __init__(self, name):
+        self.name = name
+        self.fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
+        for ev in (EV_KEY, EV_ABS):
+            fcntl.ioctl(self.fd, UI_SET_EVBIT, ev)
+        for key in (BTN_TRIGGER, BTN_THUMB):
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, key)
+        for ab in (ABS_X, ABS_Y):
+            fcntl.ioctl(self.fd, UI_SET_ABSBIT, ab)
+        absmax, absmin = [0] * 64, [0] * 64
+        absmax[ABS_X] = absmax[ABS_Y] = 255
+        dev = struct.pack('80sHHHHi', name.encode()[:79], 0x06, 0x1234, 0x5678, 1, 0)
+        dev += struct.pack('64i', *absmax) + struct.pack('64i', *absmin) + struct.pack('64i', *[0] * 64) * 2
+        os.write(self.fd, dev)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        self.node = None
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not self.node:
+            for e in sorted(Path('/sys/class/input').glob('event*')):
+                try:
+                    if (e / 'device/name').read_text().strip() == name:
+                        self.node = f'/dev/input/{e.name}'
+                except OSError:
+                    pass
+            time.sleep(0.05)
+        if not self.node:
+            self.close()
+            raise RuntimeError(f'uinput device {name!r} did not appear')
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not os.access(self.node, os.R_OK):
+            time.sleep(0.05)
+
+    def emit(self, typ, code, value):
+        t = time.time()
+        os.write(self.fd, struct.pack('llHHi', int(t), int((t % 1) * 1e6), typ, code, value))
+
+    def press(self, code=BTN_TRIGGER):
+        for v in (1, 0):
+            self.emit(EV_KEY, code, v)
+            self.emit(EV_SYN, 0, 0)
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+
+def toml_value(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v)
+    return '[' + ', '.join(toml_value(x) for x in v) + ']'
+
+
+def scratch_ssot(path, overrides):
+    """The worktree SSOT with `overrides` {"table.path": {key: value}} applied by rewriting those keys in place
+    (a key not present in the table is appended at the end of it)."""
+    text = SSOT.read_text()
+    for table, kv in overrides.items():
+        m = re.search(r'^\[' + re.escape(table) + r'\]\n', text, re.M)
+        assert m, table
+        end = re.search(r'^\[', text[m.end():], re.M)
+        body = text[m.end():m.end() + (end.start() if end else len(text))]
+        for k, v in kv.items():
+            line = f'{k} = {toml_value(v)}'
+            body, n = re.subn(r'^' + re.escape(k) + r'\s*=.*$', line, body, count=1, flags=re.M)
+            if not n:
+                body = body.rstrip('\n') + '\n' + line + '\n\n'
+        text = text[:m.end()] + body + text[m.end() + (end.start() if end else len(text) - m.end()):]
+    path.write_text(text)
+    tomllib.loads(text)
+    return path
 
 
 def sh(args, env=None, timeout=30):
@@ -179,9 +266,9 @@ class Live(unittest.TestCase):
         os.chmod(OUT, 0o700)
         cls.before = primary_state()
         cls.status_before = (sha(STATUS), STATUS.stat().st_size if STATUS.exists() else -1)
-        cls.ssot = nm.scratch_ssot(OUT / 'vendor-test.toml', {'desktop.nested.targets.remote': {'outputs': ['WAYLAND-2'], 'wait_ms': 8000}})
-        cls.ssot_closed = nm.scratch_ssot(OUT / 'vendor-test-room-closed.toml', {'desktop.nested.targets.hypr3d': {'open_room': False}})
-        cls.data = nm.tomllib.loads(cls.ssot.read_text())
+        cls.ssot = scratch_ssot(OUT / 'vendor-test.toml', {'desktop.nested.targets.remote': {'outputs': ['WAYLAND-2'], 'wait_ms': 8000}})
+        cls.ssot_closed = scratch_ssot(OUT / 'vendor-test-room-closed.toml', {'desktop.nested.targets.hypr3d': {'open_room': False}})
+        cls.data = tomllib.loads(cls.ssot.read_text())
         (OUT / 'probe.py').write_text(PROBE)
         # the owned nested parent: the stock PiP launch on the primary
         # a labelled seat: a private /tmp, so the room loaded into it later can never write the host's plugin files
@@ -313,8 +400,8 @@ class Live(unittest.TestCase):
             (OUT / 'remote.json').write_text(json.dumps(evidence, indent=1, default=str))
 
     def test_3_device_binding(self):
-        a = nm.Uinput(f'MiOS Nested Live Pad A {os.getpid()}')
-        b = nm.Uinput(f'MiOS Nested Live Pad B {os.getpid()}')
+        a = Uinput(f'MiOS Nested Live Pad A {os.getpid()}')
+        b = Uinput(f'MiOS Nested Live Pad B {os.getpid()}')
         try:
             s = Session(self.ssot, ['--target', 'window', '--seat', 'dev1', '--device', f'name:{a.name}'], parent=self.p1)
             try:
@@ -346,7 +433,7 @@ class Live(unittest.TestCase):
                 r = json.loads(out.read_text())
                 (OUT / 'dev1-probe-result.json').write_text(json.dumps(r, indent=1))
                 self.assertEqual(set(r['listing']), nodes, 'exactly the assigned nodes inside the session')
-                self.assertIn([nm.BTN_TRIGGER, 1], r['events'], 'events from the assigned device reach the session')
+                self.assertIn([BTN_TRIGGER, 1], r['events'], 'events from the assigned device reach the session')
                 self.assertEqual(r['other'], 2, 'an unassigned device does not exist inside the session')
                 self.assertEqual(r['env_seat'], 'dev1', 'the session knows its seat')
             finally:
