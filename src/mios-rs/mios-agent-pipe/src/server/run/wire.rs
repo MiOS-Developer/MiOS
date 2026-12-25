@@ -333,13 +333,12 @@ mod tests {
             starts.push(bytes.len());
         }
         for step in [1, 3, 7, 1000, bytes.len()] {
-            let wire = State {
+            let mut wire = State {
                 sent: Sent::Handshake,
                 header: Vec::new(),
                 control: Vec::new(),
                 heard: Instant::now(),
             };
-            let mut wire = wire;
             let mut at = 0;
             for piece in bytes.chunks(step) {
                 wire.track(piece);
@@ -352,7 +351,7 @@ mod tests {
                 );
             }
             wire.track(&[0x88, 0]);
-            assert!(wire.sent == Sent::Closed);
+            assert!(wire.sent == Sent::Closed, "steps of {step}");
         }
     }
 
