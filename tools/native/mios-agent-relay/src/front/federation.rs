@@ -1017,7 +1017,7 @@ e = { enabled = "yes" }
         let spec = Spec {
             id: "a".into(),
             allowed_tools: vec!["z".into(), "b".into()],
-            command: "/nonexistent".into(),
+            command: "/dev/null/x".into(),
             args: vec!["é".into()],
             env: [("b", "1"), ("a", "2")]
                 .map(|(k, v)| (k.into(), v.into()))
@@ -1028,7 +1028,7 @@ e = { enabled = "yes" }
         };
         assert_eq!(
             fingerprint(&spec),
-            "b3cc3849750fe3c3ff30543409cbc639b56ac18d8db1cd0878704e351fb11c95"
+            "cb634596836500f4fea10a9a9eafcbded499507ef970069d049bc4559ac7c903"
         );
 
         let status = r#"{"Peer":{

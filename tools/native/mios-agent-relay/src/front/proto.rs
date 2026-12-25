@@ -1360,6 +1360,7 @@ mod tests {
                 "err" => Err(with_data(-32050, "custom", obj! { "k" => 1 })),
                 "sleep" => {
                     let seconds = args.get("s").and_then(Json::number).unwrap_or(1.0);
+                    eprintln!("sleep began");
                     std::thread::sleep(Duration::from_secs_f64(seconds));
                     Ok(said("slept", false))
                 }
@@ -1728,7 +1729,7 @@ mod tests {
             .env("MIOS_PROTO_CHILD", "1")
             .stdin(Pipe::piped())
             .stdout(Pipe::piped())
-            .stderr(Pipe::null())
+            .stderr(Pipe::piped())
             .spawn()
             .unwrap();
         let mut to = child.stdin.take().unwrap();
@@ -1740,6 +1741,8 @@ mod tests {
             line.clear();
             assert!(from.read_line(&mut line).unwrap() > 0);
         }
+        let mut begun = BufReader::new(child.stderr.take().unwrap()).lines();
+        assert!(begun.any(|line| line.unwrap().contains("sleep began")));
         let killed = support::run(&["kill", &child.id().to_string()], None, None).unwrap();
         assert_eq!(killed.code, 0);
         let mut rest = String::new();

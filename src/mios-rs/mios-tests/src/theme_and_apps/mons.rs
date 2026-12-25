@@ -7,7 +7,7 @@ use toml::Value;
 /// Plays a sample game in a terminal of its own: waits for the first screen, types `keys`, then `quit`.
 fn play(term: &str, size: [i64; 2], options: &str, keys: &str) -> Result<Done, String> {
     let dir = tempfile::tempdir().unwrap();
-    let verify = |key| setting(&["mons", "verify", key]).as_str().unwrap();
+    let verify = |key| setting(&["mons_verify", key]).as_str().unwrap();
     let game = format!(
         "stty cols {} rows {}; exec bash tools/lib/native.sh mios-mons --sample {options}",
         size[0], size[1]
@@ -154,7 +154,7 @@ pub const CASES: &[Case] = &[
             if !installed("script") {
                 return skip("script (util-linux) is not installed");
             }
-            let verify = setting(&["mons", "verify"]);
+            let verify = setting(&["mons_verify"]);
             let of = |key| verify[key].as_str().unwrap();
             let install = |key| setting(&["mons_install", key]);
             assert_eq!(install("quit_key"), &verify["quit_key"]);
@@ -212,7 +212,7 @@ pub const CASES: &[Case] = &[
         if !installed("script") {
             return skip("script (util-linux) is not installed");
         }
-        let of = |key| setting(&["mons", "verify", key]).as_str().unwrap();
+        let of = |key| setting(&["mons_verify", key]).as_str().unwrap();
         let play = |keys| play("xterm-256color", [100, 40], "--renderer half-block", keys);
         let released = play(of("key_release_sequence"))?;
         lacks(&released.err, &["quit by itself"])?;
@@ -224,7 +224,7 @@ pub const CASES: &[Case] = &[
     (
         "the game prints plain text on a dumb terminal or into a pipe",
         || {
-            let dumb = setting(&["mons", "verify", "dumb_term"]).as_str().unwrap();
+            let dumb = setting(&["mons_verify", "dumb_term"]).as_str().unwrap();
             for term in ["xterm-256color", dumb] {
                 let game = native("mios-mons").args(["--sample", "--renderer", "braille"]);
                 let out = game.env("TERM", term).ok()?;
