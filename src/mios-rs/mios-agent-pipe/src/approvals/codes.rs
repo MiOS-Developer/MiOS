@@ -18,6 +18,7 @@ use std::{
 
 /// How long a new secret waits for its first right code, in seconds.
 const NEW_SECRET_S: f64 = 600.0;
+const ENDED: &str = "This set-up ended. Start it again.";
 
 pub(super) struct Codes {
     folder: PathBuf,
@@ -317,15 +318,27 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
     };
     let waiting = secret_of(&setup);
     if let (Some(_), None) = (form.get("code"), &waiting) {
-        told = "This set-up ended. Start it again.";
+        told = ENDED;
     } else if let (Some(code), Some(secret)) = (form.get("code"), waiting) {
-        match step_of_code(&secret, code, &settings, now) {
-            None => told = "That code is not right. Type the code the app shows now.",
-            Some(_) if !save_shared(&app, &user, &secret, now).await => {
+        let step = step_of_code(&secret, code, &settings, now);
+        // Of several right codes at once, the one that takes the set-up out has it.
+        let taken = step.and_then(|_| held(&codes.new).remove(&setup));
+        // What could not be saved may be tried again, unless the person started another one meanwhile.
+        let put_back = |app: NewApp| {
+            let mut new = held(&codes.new);
+            if !new.values().any(|other| other.user == app.user) {
+                new.insert(setup.clone(), app);
+            }
+        };
+        match (step, taken) {
+            (None, _) => told = "That code is not right. Type the code the app shows now.",
+            (_, None) => told = ENDED,
+            (_, Some(this)) if !save_shared(&app, &user, &secret, now).await => {
+                put_back(this);
                 told = "The login database does not answer, so the code app was not set up: every machine takes the same \
                         one, and none may have another. Try again in a minute.";
             }
-            Some(step) => {
+            (Some(step), Some(this)) => {
                 let (name, value) = (
                     user.clone(),
                     json!({"secret": secret, "since": now, "last": step}),
@@ -335,10 +348,10 @@ pub(super) async fn page(State(app): State<Arc<App>>, request: Request) -> Respo
                     codes.write(&name, &value)
                 });
                 if !matches!(written.await, Some(Ok(()))) {
+                    put_back(this);
                     crate::error!("sign-in: a new code app cannot be stored on this machine");
                     return auth::page("<p>This machine cannot store your code app.</p>", 500);
                 }
-                held(&codes.new).remove(&setup);
                 told = "Your code app is set up, for all your MiOS machines. Their sign-ins take its codes once they \
                         copied it (`mios-credential apply second_factor`, every few minutes) and `mios-credential sign-in \
                         render` ran there.";

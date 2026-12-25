@@ -374,7 +374,7 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 1, "error": error})
             );
         }
-        let missing = &rpc(&app, "GetTask", json!({"id": "nope"})).await["error"];
+        let missing = &rpc(&app, "GetTask", json!({"id": "\u{1c}nope\u{1f}"})).await["error"];
         assert_eq!(missing["code"], -32001);
         assert_eq!(missing["data"][0]["metadata"], json!({"taskId": "nope"}));
     }

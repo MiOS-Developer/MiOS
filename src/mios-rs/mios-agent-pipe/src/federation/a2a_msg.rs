@@ -210,7 +210,7 @@ mod tests {
         let id = fresh["history"][0]["messageId"].as_str().unwrap();
         assert_eq!((id.len(), &id[8..9], &id[14..15]), (36, "-", "4"));
         for (given, role) in [
-            (json!(" ROLE_X "), "ROLE_X"),
+            (json!("\u{1e}ROLE_X "), "ROLE_X"),
             (json!("bot"), ROLE_USER),
             (json!(null), ROLE_USER),
         ] {
