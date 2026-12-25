@@ -261,6 +261,98 @@ fn rgb(color: &str) -> [u8; 3] {
     [red, green, blue]
 }
 
+const ICON_SIZES: [u32; 2] = [192, 512];
+const ICONS_USAGE: &str = "usage: mios-portal-icons [-h] [--root ROOT] [--check]";
+
+/// `mios-portal-icons [--root DIR] [--check]`: draw the shipped icons in the vendor palette, or check their colours.
+/// `root` is the tree to work on when `args` names none.
+pub fn icons_main(app: &Arc<App>, root: &str, args: &[String]) -> i32 {
+    let mut root = root;
+    let mut check = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let why = match (arg, arg.strip_prefix("--root=")) {
+            ("-h" | "--help", _) => {
+                println!("{ICONS_USAGE}");
+                return 0;
+            }
+            ("--check", _) => {
+                check = true;
+                continue;
+            }
+            (_, Some(dir)) => {
+                root = dir;
+                continue;
+            }
+            ("--root", _) => match args.next().filter(|dir| !dir.starts_with('-')) {
+                Some(dir) => {
+                    root = dir;
+                    continue;
+                }
+                None => "argument --root: expected one argument".to_owned(),
+            },
+            _ => format!("unrecognized arguments: {arg}"),
+        };
+        eprintln!("{ICONS_USAGE}\nmios-portal-icons: error: {why}");
+        return 2;
+    }
+    let vendor = portal_glass::vendor(app);
+    let palette = colors(app, Some(&vendor));
+    let folder = Path::new(root).join("usr/share/mios/portal");
+    let mut status = 0;
+    for size in ICON_SIZES {
+        let path = folder.join(format!("icon-{size}.png"));
+        let shown = path.display();
+        if check {
+            let wrong = match std::fs::read(&path) {
+                Ok(png) => palette_mismatches(&png, &palette, size),
+                Err(why) => vec![why.to_string()],
+            };
+            if !wrong.is_empty() {
+                let wrong = wrong.join("; ");
+                eprintln!("[mios-portal-icons] {shown} is not the vendor palette's mark: {wrong}");
+                status = 1;
+            }
+            continue;
+        }
+        let drawn = icon_png(app, Some(&vendor), size).and_then(|png| {
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| std::fs::write(&path, png))
+                .map_err(|why| format!("{shown}: {why}"))
+        });
+        if let Err(why) = drawn {
+            eprintln!("[mios-portal-icons] {why}");
+            return 1;
+        }
+        println!("[mios-portal-icons] wrote {shown}");
+    }
+    status
+}
+
+/// Where an icon's tile, wave and word mark are not in the palette's colours.
+fn palette_mismatches(png: &[u8], palette: &Map<String, Value>, size: u32) -> Vec<String> {
+    let im = match image::load_from_memory(png) {
+        Ok(im) => im.to_rgba8(),
+        Err(why) => return vec![why.to_string()],
+    };
+    if im.dimensions() != (size, size) {
+        return vec![format!("size {:?} != {size}", im.dimensions())];
+    }
+    let at = |n: u32| (f64::from(n * size) / 512.0).round_ties_even() as u32;
+    // The tile, the crest of the wave, the stem of the i.
+    let samples = [("bg", 256, 40), ("cursor", 116, 329), ("fg", 354, 200)];
+    let mut wrong = Vec::new();
+    for (role, x, y) in samples {
+        let [r, g, b, _] = im.get_pixel(at(x), at(y)).0;
+        let want = palette[role].as_str().unwrap_or("");
+        let mut near = [r, g, b].into_iter().zip(rgb(want));
+        if near.any(|(got, want)| got.abs_diff(want) > 8) {
+            wrong.push(format!("{role}: #{r:02X}{g:02X}{b:02X} != {want}"));
+        }
+    }
+    wrong
+}
+
 /// A file of /usr/share/mios/portal; empty when it cannot be read.
 pub fn read_portal_asset(_app: &App, name: &str) -> Vec<u8> {
     std::fs::read(Path::new("/usr/share/mios/portal").join(name)).unwrap_or_default()
@@ -803,7 +895,7 @@ mod tests {
                 std::fs::read(tree(&format!("usr/share/mios/portal/icon-{size}.png"))).unwrap();
             assert!(
                 near(mark(&baked, size)),
-                "icon-{size}.png is stale: run usr/libexec/mios/mios-portal-icons"
+                "icon-{size}.png is stale: run MIOS_TOML_ROOT=. tools/lib/native.sh mios-agent-relay run mios-portal-icons"
             );
         }
         if bold_font(&app).is_err() {
@@ -814,6 +906,40 @@ mod tests {
             assert!(
                 near(mark(&icon_png(&app, Some(&vendor), size).unwrap(), size)),
                 "drawn {size}"
+            );
+        }
+        // The command that writes the shipped files, in a folder of its own.
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path().to_str().unwrap();
+        let other = json!({"colors": {"bg": "#010203", "cursor": "#F0F0F0", "fg": "#40E040"}});
+        let other = App::for_test(&toml::to_string(&other).unwrap(), &[]);
+        #[rustfmt::skip]
+        let runs: [(&str, &Arc<App>, &[&str], i32); 8] = [
+            ("nothing to check yet", &app, &["--check"], 1),
+            ("written", &app, &[], 0),
+            ("just written", &app, &["--check"], 0),
+            ("another palette", &other, &["--check"], 1),
+            ("another folder", &app, &["--check", "--root", "/nonexistent"], 1),
+            ("the folder named", &app, &["--root=/nonexistent", "--root", root, "--check"], 0),
+            ("no folder after --root", &app, &["--root", "--check"], 2),
+            ("an unknown word", &app, &["check"], 2),
+        ];
+        for (run, app, args, status) in runs {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(icons_main(app, root, &args), status, "{run}");
+        }
+        for size in ICON_SIZES {
+            let written = std::fs::read(
+                tree.path()
+                    .join(format!("usr/share/mios/portal/icon-{size}.png")),
+            );
+            let written = written.unwrap();
+            assert_eq!(mark(&written, size), want, "written {size}");
+            let wrong = palette_mismatches(&written, &colors(&other, None), size);
+            assert_eq!(
+                wrong.len(),
+                3,
+                "a new palette changes every role: {wrong:?}"
             );
         }
         let merged = json!({"colors": {"bg": "#010203", "cursor": "#F0F0F0", "fg": "#40E040"}});
