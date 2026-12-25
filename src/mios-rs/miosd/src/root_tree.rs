@@ -206,6 +206,24 @@ fn have_bin(b: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The files in the index of `src`. Untracked files there belong to the host and are never synced.
+fn tracked_files(src: &Path) -> Result<Vec<Vec<u8>>, String> {
+    let out = Command::new("git")
+        .args(["-c", &format!("safe.directory={}", src.display()), "-C"])
+        .arg(src)
+        .args(["ls-files", "-z", "--cached"])
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Git ls-files failed in {}", src.display()));
+    }
+    let files: Vec<Vec<u8>> = out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| s.to_vec()).collect();
+    if files.is_empty() {
+        return Err(format!("Git ls-files produced no tracked files in {}", src.display()));
+    }
+    Ok(files)
+}
+
 fn sync(mode: SyncMode) -> Result<i32, Refused> {
     let r = |m: &str| Refused(m.to_string());
     let envf = read_env_file("/etc/mios/install.env");
@@ -248,16 +266,7 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
     }
     sync_gate(Path::new(OSTREE_MARKER).exists(), writable(&dest_abs.join("usr"))).map_err(Refused)?;
 
-    let out = Command::new("git")
-        .args(["-c", &format!("safe.directory={}", src.display()), "-C"])
-        .arg(&src)
-        .args(["ls-files", "-z", "-c", "-o", "--exclude-standard"])
-        .output()
-        .map_err(|e| Refused(format!("git: {e}")))?;
-    let files: Vec<Vec<u8>> = out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| s.to_vec()).collect();
-    if files.is_empty() {
-        return Err(Refused(format!("Git ls-files produced no files in {}", src.display())));
-    }
+    let files = tracked_files(&src).map_err(Refused)?;
     let euid = unsafe { libc::geteuid() };
     let mut rsync: Vec<String> = ["-a", "--no-implied-dirs", "--from0", "--files-from=-"].map(String::from).to_vec();
     if euid == 0 {
@@ -270,7 +279,7 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
     }
     if prune {
         rsync.push("--delete-missing-args".into());
-        log("sync-to-root", "PRUNE=1: files absent from SRC's git-visible set will be removed from DEST");
+        log("sync-to-root", "PRUNE=1: files absent from SRC's tracked set will be removed from DEST");
     }
 
     // Native overlay paths are protected; files with ${MIOS_ placeholders are rendered on a private stage.
@@ -363,7 +372,7 @@ fn sync(mode: SyncMode) -> Result<i32, Refused> {
     }
     if rc == 0 {
         if mode == SyncMode::Apply {
-            log("sync-to-root", &format!("OK: applied {} git-visible file to {}. Restart affected services / mios-sync-env if config changed", files.len(), dest_abs.display()));
+            log("sync-to-root", &format!("OK: applied {} tracked file(s) to {}. Restart affected services / mios-sync-env if config changed", files.len(), dest_abs.display()));
         } else {
             log("sync-to-root", "OK: dry-run complete. Re-run 'miosd root sync apply' to make it live");
         }
@@ -711,6 +720,23 @@ mod tests {
 
     fn good() -> VerifyInputs {
         VerifyInputs { ostree_booted: true, os_release: Some("ID=mios\n".into()), usr_mount_opts: Some("ro,relatime".into()), fsverity: Some(true), ostree_status: Some(true) }
+    }
+
+    #[test]
+    fn only_tracked_files_are_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let done = Command::new("git").arg("-C").arg(dir.path()).args(args).output().unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        fs::write(dir.path().join("host-made"), "").unwrap();
+        assert!(tracked_files(dir.path()).unwrap_err().contains("no tracked files"));
+        fs::write(dir.path().join("mine"), "").unwrap();
+        git(&["add", "mine"]);
+        assert_eq!(tracked_files(dir.path()).unwrap(), [b"mine"]);
+        fs::write(dir.path().join(".git/index"), "not an index").unwrap();
+        assert!(tracked_files(dir.path()).unwrap_err().contains("ls-files failed"));
     }
 
     #[test]
