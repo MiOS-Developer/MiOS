@@ -127,8 +127,6 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   │   ├─ 37-flatpak-env.sh               capture flatpak env for first-boot install
 │   │   ├─ 38-selinux.sh                   build-time SELinux policy fixes
 │   │   ├─ 72-hermes-agent.sh              MiOS-Hermes agent gateway install (port key `hermes`)
-│   │   ├─ 38-llamacpp-prep.sh             mios-llm-light prep: llama.cpp GGUF bake behind the upstream llama-swap proxy (replaces the retired Ollama model-bake)
-│   │   ├─ 38-vllm-prep.sh                 mios-llm-heavy (vLLM) heavy-lane prep (gated)
 │   │   ├─ 38-oh-my-posh.sh                oh-my-posh install + theme
 │   │   ├─ 38-vm-gating.sh                 VM service gating + Hyper-V Enhanced Session
 │   │   ├─ 39-desktop-polish.sh            desktop entries / Cockpit webapp
@@ -310,7 +308,6 @@ deployed `/` IS a git working tree of `mios.git` (`mios_root_git`).
 │   │   ├─ mios-user.conf                /var/home/mios + skel + linger marker (overlay-time user state)
 │   │   ├─ mios-infra.conf               cockpit / libvirt / journal / etc/mios
 │   │   ├─ mios-ai.conf                  AI-state dirs (memory, scratch, embeddings)
-│   │   ├─ mios-llamacpp.conf            mios-llm-light state: /models GGUF store + KV slot-save dir (replaces the retired mios-ollama.conf)
 │   │   ├─ mios-pgvector.conf            PostgreSQL + pgvector data dir (the unified agent datastore)
 │   │   ├─ mios-ceph.conf                ceph crash dir + crash/posted
 │   │   ├─ mios-cpu.conf                 CPU governor / pinning prep
