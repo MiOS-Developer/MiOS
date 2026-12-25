@@ -17460,6 +17460,7 @@ pkgs = [
     "hyprlang-devel",
     "hyprutils-devel",
     "hyprwayland-scanner-devel",
+    "hyprtoolkit-devel",  # XDPH v1.5.0 unconditionally configures hyprland-share-picker
 ]
 
 [packages.quickshell-build]

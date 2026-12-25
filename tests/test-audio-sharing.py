@@ -292,6 +292,58 @@ class TestPortalPipeWireReconnect(unittest.TestCase):
         self.assertIn("xdph not rebuilt on a live host", bake)
         self.assertIn('install_packages "xdph-build"', bake)
 
+    def test_xdph_share_picker_sdk_is_in_build_only_category(self):
+        with (_ROOT / "usr/share/mios/mios.toml").open("rb") as fh:
+            pkg = tomllib.load(fh)["packages"]
+        self.assertIn("hyprtoolkit-devel", pkg["xdph-build"]["pkgs"])
+
+    def test_xdph_sdk_preflight_stops_before_source_fetch(self):
+        # Exercise only the real phase function with synthetic package and tool
+        # boundaries. No live package transactions, clone, or compiler runs.
+        bake = (_ROOT / "automation/65-bake-hyprland.sh").read_text(encoding="utf-8")
+        function = bake.split("_xdph_bake() {", 1)[1].split("\n}\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib").mkdir()
+            (root / "lib" / "common.sh").write_text("", encoding="utf-8")
+            (root / "marker.patch").write_text("fixture", encoding="utf-8")
+            (root / "portal").touch()
+            (root / "portal").chmod(0o755)
+            driver = r'''set -euo pipefail
+SCRIPT_DIR="$1"
+_rpm_source_root="$1"
+MIOS_DESKTOP_HYPRLAND_XDPH_SOURCE_REPOSITORY="fixture"
+MIOS_DESKTOP_HYPRLAND_XDPH_VERSION="1.5.0"
+MIOS_DESKTOP_HYPRLAND_XDPH_PATCH="marker.patch"
+MIOS_DESKTOP_HYPRLAND_XDPH_BINARY="$1/portal"
+mios_err() { printf '%s\n' "$*" >&2; }
+rpm() { printf 'fixture\n'; }
+install_packages() { echo "install:$1"; }
+pkg-config() {
+    test "$*" = "--print-errors --exists hyprtoolkit >= 0.6.0" || return 2
+    echo "sdk-check"
+    test "$2" = --exists && test "$SDK_AVAILABLE" = yes
+}
+git() { echo "clone-called"; return 1; }
+cmake() { echo "unexpected-cmake"; return 1; }
+''' + "\n_xdph_bake() {" + function + "\n}\n_xdph_bake || exit 1\n"
+            for available in ("no", "yes"):
+                result = subprocess.run(
+                    ["bash", "-c", driver, "test", tmp],
+                    env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp, "SDK_AVAILABLE": available},
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("install:xdph-build", result.stdout)
+                self.assertIn("sdk-check", result.stdout)
+                self.assertNotIn("unexpected-cmake", result.stdout)
+                if available == "no":
+                    self.assertNotIn("clone-called", result.stdout)
+                    self.assertIn("hyprtoolkit SDK unavailable or too old", result.stderr)
+                else:
+                    self.assertIn("clone-called", result.stdout)
+                    self.assertIn("clone of", result.stderr)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

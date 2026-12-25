@@ -210,6 +210,12 @@ _xdph_bake() {
     before="$(mktemp)"
     rpm -qa --qf '%{NAME}\n' | sort -u > "$before" && [[ -s "$before" ]] || return 1
     install_packages "xdph-build" || { mios_err "xdph bake: builder packages did not install"; rm -f -- "$before"; return 1; }
+    # v1.5.0 configures its share-picker unconditionally. The compositor RPM
+    # cleanup may legitimately have removed its build-only SDK, and the
+    # category installer can skip unavailable packages. Prove the upstream
+    # pkg-config constraint before fetching or configuring the source.
+    pkg-config --print-errors --exists 'hyprtoolkit >= 0.6.0' \
+        || { mios_err "xdph bake: hyprtoolkit SDK unavailable or too old"; rm -f -- "$before"; return 1; }
     build="$(mktemp -d)"
     git clone --branch "$tag" --depth 1 --recurse-submodules "$url" "$build/src" \
         || { mios_err "xdph bake: clone of ${url} ${tag} failed"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
