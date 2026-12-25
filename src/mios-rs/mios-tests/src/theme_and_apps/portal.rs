@@ -1,26 +1,11 @@
 // AI-hint: Tests of the real document portal: launches restart it once, and a second portal ends the first only in a shared runtime folder. Each runs on a private bus with private folders, never on the user's.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, tools/native/mios-gen/src/app_preflight.rs, usr/lib/systemd/user/xdg-document-portal.service.d/10-mios-restart.conf, src/mios-rs/mios-tests/src/theme_and_apps/flatpak.rs
-use crate::support::*;
+use super::*;
 use serde_json::{json, Value};
 use std::os::unix::{fs::DirBuilderExt, net::UnixStream};
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-use std::{fs, thread};
 
 const PORTAL: &str = "/usr/libexec/xdg-document-portal";
-
-/// Asks until it holds, at most this long.
-fn wait(seconds: u64, mut holds: impl FnMut() -> bool) -> bool {
-    let end = Instant::now() + Duration::from_secs(seconds);
-    while !holds() {
-        if Instant::now() > end {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    true
-}
 
 /// Whether this /proc/self/mountinfo has a document portal exactly here.
 fn portal_at(mounts: &str, path: &Path) -> bool {
@@ -41,26 +26,22 @@ fn one_recovery(launches: [&Value; 2], restarts: &str) -> bool {
 
 /// Private buses and portals in a temporary folder. Dropping it ends them and removes their mounts.
 struct Lab {
-    dir: tempfile::TempDir,
+    tree: Tree,
     programs: Vec<Child>,
     runtimes: Vec<PathBuf>,
 }
 impl Lab {
-    fn new() -> Result<Lab, Box<dyn std::error::Error>> {
-        let programs = ["dbus-daemon", "fusermount3", "gdbus"].map(|name| (name, installed(name)));
-        let paths = [PORTAL, "/dev/fuse"].map(|path| (path, Path::new(path).exists()));
-        if let Some((missing, _)) = paths.iter().chain(&programs).find(|(_, there)| !there) {
-            skip(format!("needs {missing}"))?;
-        }
+    fn new() -> Fallible<Lab> {
+        needs(&[PORTAL, "/dev/fuse", "dbus-daemon", "fusermount3", "gdbus"])?;
         Ok(Lab {
             // Not TMPDIR: a socket path has at most 108 bytes.
-            dir: tempfile::tempdir_in("/var/tmp")?,
+            tree: Tree(tempfile::tempdir_in("/var/tmp")?),
             programs: Vec::new(),
             runtimes: Vec::new(),
         })
     }
     fn runtime(&mut self, name: &str) -> PathBuf {
-        let path = self.dir.path().join(name);
+        let path = self.tree.at(name);
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         self.runtimes.push(path.clone());
         path
@@ -69,18 +50,18 @@ impl Lab {
         let mut command = Command::new(program);
         command.args(args).env_clear();
         command.env("PATH", std::env::var_os("PATH").unwrap());
-        command.env("HOME", self.dir.path().join(bus));
+        command.env("HOME", self.tree.at(bus));
         command.env("DBUS_SESSION_BUS_ADDRESS", self.address(bus));
         command.env("XDG_RUNTIME_DIR", runtime).stdin(Stdio::null());
         command.stdout(Stdio::null()).stderr(Stdio::null());
         self.programs.push(command.spawn().unwrap());
     }
     fn address(&self, bus: &str) -> String {
-        format!("unix:path={}/{bus}/bus", self.dir.path().display())
+        format!("unix:path={}/bus", self.tree.at(bus).display())
     }
     /// The bus gives its environment to what it starts, so it is born with the private runtime folder.
     fn bus(&mut self, name: &str, runtime: &Path) {
-        let home = self.dir.path().join(name);
+        let home = self.tree.at(name);
         fs::create_dir(&home).unwrap();
         let address = format!("--address={}", self.address(name));
         let args = ["--session", "--nofork", &address];
@@ -122,20 +103,19 @@ exec timeout 2 gdbus call --session --dest org.freedesktop.portal.Documents \
   --object-path /org/freedesktop/portal/documents --method org.freedesktop.portal.Documents.GetMountPoint
 "#;
     let flatpak = "#!/bin/sh\necho 'runtime is not installed' >&2\nexit 7\n";
-    let dir = lab.dir.path();
-    let stand_in = |name, script| stand_in(dir, name, script).display().to_string();
+    let t = &lab.tree;
+    let stand_in = |name, script| stand_in(t.0.path(), name, script).display().to_string();
     let mut policy = setting(&["desktop", "launch"]).clone();
     policy["overall_timeout_ms"] = 5000.into();
     policy["probe_timeout_ms"] = 3000.into();
     policy["systemctl_program"] = stand_in("restart", restart).into();
     policy["flatpak_program"] = stand_in("flatpak", flatpak).into();
     let policy = toml::toml! { desktop = { launch = policy } };
-    let shipped = dir.join("root/usr/share/mios");
-    write(&shipped.join("referenced_names.txt"), "");
-    write(&shipped.join("mios.toml"), &policy.to_string());
+    t.put("root/usr/share/mios/referenced_names.txt", "");
+    t.put("root/usr/share/mios/mios.toml", &policy.to_string());
     let check = |args: &[&str]| {
         let check = native("mios-gen").args(["app-preflight", "--root"]);
-        let check = check.args([dir.join("root")]).args(args).limit(8);
+        let check = check.args([t.at("root")]).args(args).limit(8);
         let check = check.env("DBUS_SESSION_BUS_ADDRESS", lab.address("a"));
         check.env("XDG_RUNTIME_DIR", &runtime)
     };
@@ -148,7 +128,7 @@ exec timeout 2 gdbus call --session --dest org.freedesktop.portal.Documents \
     });
     let (first, second) = (first?, second?);
     assert!(mounted(&runtime) && runtime.join("doc/by-app").is_dir());
-    let calls = fs::read_to_string(dir.join("restart.calls"))?;
+    let calls = t.get("restart.calls");
     let answers: [Value; 2] = [
         serde_json::from_str(&first)?,
         serde_json::from_str(&second)?,

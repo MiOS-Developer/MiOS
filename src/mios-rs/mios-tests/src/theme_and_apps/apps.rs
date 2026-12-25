@@ -1,48 +1,27 @@
 // AI-hint: Tests of apps: finding and launching them (desktop entries, the operator's broker, Windows apps), the default app of each file type, app icons and glyphs.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, tests/fixtures/app-launch/stand-ins.txt, usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-find, tools/native/mios-gen/src/app_preflight.rs, tests/test-app-launch-health.py
-use crate::support::*;
+use super::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::{fs, thread, time::Duration};
 
-type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
-
-/// A temporary tree. In what it writes and sets, `@/` is its path and `REPO` this checkout.
-struct Tree(tempfile::TempDir);
-impl Tree {
-    /// With these sets of stand-in programs.
-    fn new(sets: &[&str]) -> Tree {
-        let t = Tree(tempfile::tempdir().unwrap());
-        let all = text("tests/fixtures/app-launch/stand-ins.txt");
-        for script in all.split("\n== ").skip(1) {
-            let (name, script) = script.split_once('\n').unwrap_or((script, ""));
-            let (set, path) = name.split_once(' ').unwrap();
-            if sets.contains(&set) {
-                let script = t.fill(&format!("#!/bin/sh\n{script}\n"));
-                stand_in(t.0.path(), path, &script);
-            }
+/// A temporary tree with these sets of stand-in programs.
+fn stand_ins(sets: &[&str]) -> Tree {
+    let t = Tree::new();
+    let all = text("tests/fixtures/app-launch/stand-ins.txt");
+    for script in all.split("\n== ").skip(1) {
+        let (name, script) = script.split_once('\n').unwrap_or((script, ""));
+        let (set, path) = name.split_once(' ').unwrap();
+        if sets.contains(&set) {
+            let script = t.fill(&format!("#!/bin/sh\n{script}\n"));
+            stand_in(t.0.path(), path, &script);
         }
-        t
     }
-    fn at(&self, path: &str) -> PathBuf {
-        self.0.path().join(path)
-    }
-    fn fill(&self, text: &str) -> String {
-        let root = format!("{}/", self.0.path().display());
-        let text = text.replace("@/", &root);
-        text.replace("REPO", repo().to_str().unwrap())
-    }
-    fn put(&self, path: &str, text: &str) {
-        write(&self.at(path), &self.fill(text));
-    }
-    /// A file's text, or nothing when it is absent.
-    fn get(&self, path: &str) -> String {
-        fs::read_to_string(self.at(path)).unwrap_or_default()
-    }
+    t
+}
+impl Tree {
     fn rm(&self, path: &str) {
         let _ = fs::remove_file(self.at(path));
     }
@@ -88,15 +67,6 @@ fn compare(found: &str, wanted: Value) -> Check {
     }
     Ok(())
 }
-/// Fails unless each line of `wanted` is a line of `whole`.
-fn has_lines(whole: &str, wanted: &str) -> Check {
-    let lines: Vec<&str> = whole.lines().collect();
-    let lost = wanted.lines().find(|line| !lines.contains(line));
-    lost.map_or(
-        Ok(()),
-        |line| Err(format!("no line {line}: {whole}").into()),
-    )
-}
 
 const LAYERS: &str = "MIOS_VENDOR_TOML=@/mios.toml MIOS_HOST_TOML=/absent MIOS_USER_TOML=/absent";
 const LIMITS: &str = "[desktop.launch]\noverall_timeout_ms = 20000\nprobe_timeout_ms = 5000\n";
@@ -106,7 +76,7 @@ const WINDOWS: &str = "usr/libexec/mios/mios-windows";
 
 /// The launch scripts in a tree of their own, where /mnt/c is @/c and nothing else is installed.
 fn launch_tree(settings: &str, sets: &[&str]) -> Tree {
-    let t = Tree::new(sets);
+    let t = stand_ins(sets);
     for tool in [LAUNCH, WINDOWS] {
         let script = text(tool).replace("/mnt/c/", &t.fill("@/c/"));
         let script = script.replace("/usr/lib/mios/portal/", &t.fill("@/portal/"));
@@ -147,9 +117,14 @@ fn desktop_launch() -> Check {
         let command = ["@/usr/local/bin/mios-launch", "Recorder", argument];
         launch(&t, broker, &command).env("MIOS_EXECUTION_SESSION", t.at(CONTROL))
     };
-    let refused = |why: &str| start("with-broker", "").refused(why);
     // How often the app was checked and started.
     let counts = || ["preflight", "starts"].map(|log| t.get(log).lines().count());
+    let refused = |broker: &str, why: &str, wanted: [usize; 2]| -> Check {
+        let said = start(broker, "").refused(why)?;
+        let mode = t.get("mode");
+        assert_eq!(counts(), wanted, "{broker}, {mode}, {why}: {said}");
+        Ok(())
+    };
 
     let literal = "a'; $(touch @/ran)\nsecond line";
     let receipt = start("with-broker", literal).ok()?;
@@ -164,17 +139,14 @@ fn desktop_launch() -> Check {
     // A receipt for something else is an error, and the app is not started twice.
     for mode in ["target", "app", "no-pid"] {
         t.put("mode", mode);
-        refused("receipt does not match")?;
-        assert_eq!(counts(), [1, 1], "{mode}");
+        refused("with-broker", "receipt does not match", [1, 1])?;
     }
     t.put("preflight-fails", "");
-    refused("")?;
-    assert_eq!(counts(), [1, 0]);
+    refused("with-broker", "", [1, 0])?;
     for (lost, why) in [("sessions.json", ""), ("manager", "session manager")] {
         let text = t.get(lost);
         t.rm(lost);
-        refused(why)?;
-        assert_eq!(counts(), [0, 0], "{lost}");
+        refused("with-broker", why, [0, 0]).map_err(|e| format!("no {lost}: {e}"))?;
         t.put(lost, &text);
     }
     let ambiguous = r#"{"status": "ambiguous", "error": "Two apps"}"#;
@@ -182,8 +154,7 @@ fn desktop_launch() -> Check {
     assert_eq!(start("alone", "").done()?.code, 2);
     assert_eq!(counts(), [0, 0]);
     t.put("record.json", r#"{"status": "not_found"}"#);
-    start("alone", "").refused("no resolution for 'Recorder'")?;
-    assert_eq!(counts(), [0, 0]);
+    refused("alone", "no resolution for 'Recorder'", [0, 0])?;
     // A broker that took the request and answered nonsense may have started the app.
     record(me);
     let garbled = UnixListener::bind(t.at("broker.sock"))?;
@@ -192,14 +163,12 @@ fn desktop_launch() -> Check {
         BufReader::new(&client).read_line(&mut String::new())?;
         client.write_all(b"{\"exit_code\":0,\"stdout\":\"malformed\"}\n")
     });
-    start("alone", "").refused("outcome unavailable; refusing duplicate launch")?;
-    assert_eq!(counts(), [0, 0]);
+    let why = "outcome unavailable; refusing duplicate launch";
+    refused("alone", why, [0, 0])?;
     // With no broker at all, only the operator may start it directly.
     t.rm("broker.sock");
     record("nobody");
-    start("alone", "").refused("refusing privileged GUI fallback")?;
-    assert_eq!(counts(), [0, 0]);
-    Ok(())
+    refused("alone", "refusing privileged GUI fallback", [0, 0])
 }
 
 const POLICY: &str = "scope_program = '@/bin/scope'\nsystemctl_program = '@/bin/manager'\nactivation_program = '/absent'\nactivation_fallback_program = '@/bin/gtk-launch'\napplication_dirs = ['@/apps']\noverall_timeout_ms = 2000\nprobe_timeout_ms = 1500";
@@ -207,21 +176,17 @@ const ENTRY: &str = "@/apps/org.example.Receipt.desktop";
 const DISPATCH_SESSION: &str = "XDG_RUNTIME_DIR=@/run WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-1 MIOS_SECRET_FIXTURE=must-not-reach-app MIOS_CUSTOM_AGENT=kept";
 
 /// The pid of the app, which must still be running, and is ended here.
-fn stop(t: &Tree) -> Outcome<u64> {
-    for _ in 0..500 {
-        if let Ok(pid) = t.get("pid").trim().parse::<u64>() {
-            t.rm("pid");
-            run("kill").args([pid.to_string()]).ok()?;
-            return Ok(pid);
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    Err("the app did not start".into())
+fn stop(t: &Tree) -> Fallible<u64> {
+    assert!(wait(5, || t.at("pid").exists()), "the app did not start");
+    let pid = t.get("pid").trim().parse()?;
+    t.rm("pid");
+    run("kill").args([format!("{pid}")]).ok()?;
+    Ok(pid)
 }
 
 fn native_dispatch() -> Check {
     // mios-gen's own settings, a registry with one app, and a session.
-    let t = Tree::new(&["broker", "dispatch"]);
+    let t = stand_ins(&["broker", "dispatch"]);
     let settings = "root/usr/share/mios/mios.toml";
     let mut policy = setting(&["desktop", "launch"]).as_table().unwrap().clone();
     policy.extend(t.fill(POLICY).parse::<toml::Table>()?);
@@ -248,8 +213,8 @@ fn native_dispatch() -> Check {
     let receipt = ask().args(files).ok()?;
     shows!(receipt, {"pid": stop(&t)?, "execution_target": target, "confirmed": false, "desktop_file": t.fill(ENTRY)})?;
     assert_eq!(t.get("argv"), format!("literal $HOME\n{given}"));
-    has_lines(&t.get("env"), "MIOS_CUSTOM_AGENT=kept")?;
-    has_lines(&t.get("env"), "WAYLAND_DISPLAY=wayland-1")?;
+    let kept = "MIOS_CUSTOM_AGENT=kept\nWAYLAND_DISPLAY=wayland-1";
+    has_lines(&t.get("env"), kept)?;
     lacks(&t.get("env"), &["MIOS_SECRET_FIXTURE", "DISPATCH_TARGET"])?;
     has_lines(&t.get("scope"), "--scope\n--expand-environment=no")?;
     lacks(&t.get("scope"), &["must-not-reach-app"])?;
@@ -362,12 +327,12 @@ fn windows_executor() -> Check {
 
 /// Name, exit code of mios-windows and of mios-launch, calls, message. Only an alias' target is
 /// offered to Windows, never the word typed, and Steam is not Steamworks.
-const PRECEDENCE: &str = "steam;69;69;launch steam;refusing alternate application
-steam;0;0;launch steam;
-games;0;0;launch steam;
-steam;1;1;launch steam;no resolution for 'steam'
-Steamworks Common Redistributables;1;0;launch Steamworks Common Redistributables,launch steam://rungameid/228980;
-browser;1;0;;";
+const PRECEDENCE: &str = "steam | 69 | 69 | launch steam | refusing alternate application
+steam | 0 | 0 | launch steam |
+games | 0 | 0 | launch steam |
+steam | 1 | 1 | launch steam | no resolution for 'steam'
+Steamworks Common Redistributables | 1 | 0 | launch Steamworks Common Redistributables,launch steam://rungameid/228980 |
+browser | 1 | 0 | | ";
 
 fn windows_precedence() -> Check {
     let aliases = "mios-find.aliases = { games = 'steam', browser = 'mios-portal' }";
@@ -377,17 +342,16 @@ fn windows_precedence() -> Check {
     t.put("portal/libxul.so", "");
     let game = "Steamworks Common Redistributables|steam://rungameid/228980\n";
     t.put("games.cache", game);
-    for row in PRECEDENCE.lines() {
-        let row: Vec<&str> = row.split(';').collect();
+    for [name, windows, code, calls, says] in rows(PRECEDENCE) {
         t.rm("calls");
-        t.put("code", row[1]);
-        let done = launch(&t, LAUNCH, &[row[0]]).done()?;
-        assert_eq!(done.code.to_string(), row[2], "{row:?} {done:?}");
-        assert_eq!(t.get("calls").trim().replace('\n', ","), row[3]);
-        has(&done.err, &[row[4]])?;
-        assert_eq!(done.err.contains("228980"), row[3].contains("228980"));
+        t.put("code", windows);
+        let done = launch(&t, LAUNCH, &[name]).done()?;
+        assert_eq!(done.code.to_string(), code, "{name}: {done:?}");
+        assert_eq!(t.get("calls").trim().replace('\n', ","), calls);
+        has(&done.err, &[says])?;
+        assert_eq!(done.err.contains("228980"), calls.contains("228980"));
         // A native app named by an alias runs here, whatever Windows has.
-        assert_eq!(done.out.contains("native portal"), row[0] == "browser");
+        assert_eq!(done.out.contains("native portal"), name == "browser");
     }
     // An open window is not opened again. The receipt has the server's own word on where it is.
     t.put("code", "0");
@@ -420,8 +384,8 @@ fn headless_wsl() -> Check {
     has(&unit.to_string(), &["MIOS_HEADLESS_REMOTE_SESSION=1"])?;
     let hook = &setting(&["desktop", "hyprland", "startup"])[0];
     let session = "WAYLAND_DISPLAY=wayland-9\nDISPLAY=:9\nHYPRLAND_INSTANCE_SIGNATURE=vkms";
-    let start = |headless: &str| -> Outcome<Tree> {
-        let t = Tree::new(&["broker", "startup"]);
+    let start = |headless: &str| -> Fallible<Tree> {
+        let t = stand_ins(&["broker", "startup"]);
         t.put("manager", "WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\n");
         let hook = run("sh").args(["-c", hook.as_str().unwrap()]);
         let hook = hook.env("MIOS_HEADLESS_REMOTE_SESSION", headless);
@@ -441,31 +405,30 @@ fn headless_wsl() -> Check {
 }
 
 /// Query, installed name=category pairs, settings, the best match. Every word has to match.
-const RANKING: &str = "foo;foo=mios-shim,foo=windows-app;;foo=windows-app
-foo;foo=mios-shim,foo=windows-app;mios-find.category_priority = { mios-shim = 0, windows-app = 9 };foo=mios-shim
-foo;foobar=windows-app,a foo b=windows-app;;foobar=windows-app
-foo;foobar=windows-app,a foo b=windows-app;mios-find.ranker.tiers = ['name_exact', 'name_word', 'name_prefix', 'name_substr', 'desc_word', 'desc_substr', 'fuzzy'];a foo b=windows-app
-discrod;discord=windows-app;;discord=windows-app
-discrod;discord=windows-app;mios-find.ranker.fuzzy_min_token_len = 10;
-discrod;discord=windows-app;mios-find.ranker.fuzzy_max_edit_distance = 1;
-foreg fake;mios-svc-forge=linux-flatpak;;
-wallpapr engine;wallpaper engine=windows-app;;wallpaper engine=windows-app";
+const RANKING: &str = "foo | foo=mios-shim,foo=windows-app | | foo=windows-app
+foo | foo=mios-shim,foo=windows-app | mios-find.category_priority = { mios-shim = 0, windows-app = 9 } | foo=mios-shim
+foo | foobar=windows-app,a foo b=windows-app | | foobar=windows-app
+foo | foobar=windows-app,a foo b=windows-app | mios-find.ranker.tiers = ['name_exact', 'name_word', 'name_prefix', 'name_substr', 'desc_word', 'desc_substr', 'fuzzy'] | a foo b=windows-app
+discrod | discord=windows-app | | discord=windows-app
+discrod | discord=windows-app | mios-find.ranker.fuzzy_min_token_len = 10 |
+discrod | discord=windows-app | mios-find.ranker.fuzzy_max_edit_distance = 1 |
+foreg fake | mios-svc-forge=linux-flatpak | |
+wallpapr engine | wallpaper engine=windows-app | | wallpaper engine=windows-app";
 
 fn find_ranking() -> Check {
-    let t = Tree::new(&["find"]);
-    for row in RANKING.lines() {
-        let row: Vec<&str> = row.split(';').collect();
-        let apps = row[1].split(',').map(|app| {
+    let t = stand_ins(&["find"]);
+    for [query, apps, settings, best] in rows(RANKING) {
+        let apps = apps.split(',').map(|app| {
             let (name, category) = app.split_once('=').unwrap();
             json!({"name": name, "category": category, "launch": app}).to_string()
         });
         t.put("apps", &apps.collect::<Vec<_>>().join("\n"));
-        t.put("mios.toml", row[2]);
-        let find = run("usr/libexec/mios/mios-find").args([row[0]]);
+        t.put("mios.toml", settings);
+        let find = run("usr/libexec/mios/mios-find").args([query]);
         let found = t.with(find, LAYERS).done()?;
-        assert_eq!(found.out.trim(), row[3], "{row:?} {found:?}");
-        assert_eq!(found.code != 0, row[3].is_empty(), "{found:?}");
-        assert_eq!(found.err.contains("no match for"), row[3].is_empty());
+        assert_eq!(found.out.trim(), best, "{query}, {settings}: {found:?}");
+        assert_eq!(found.code != 0, best.is_empty(), "{found:?}");
+        assert_eq!(found.err.contains("no match for"), best.is_empty());
     }
     Ok(())
 }
@@ -488,7 +451,7 @@ fn portable_apps_menu() -> Check {
         (latin("[Other]\n"), latin(&format!("{added}[Other]\n"))),
         (latin("[DisplayOptions]"), latin(added)),
     ] {
-        let t = Tree::new(&["winapp"]);
+        let t = stand_ins(&["winapp"]);
         let winapp = |args: &[&str]| t.run("winapp", args, "XDG_DATA_HOME=@/data").ok();
         let folder = "usb/PortableApps/PortableApps.com";
         t.put(&format!("{folder}/PortableAppsPlatform.exe"), "MZ");
@@ -516,7 +479,7 @@ fn strings(path: &[&str]) -> Vec<&'static str> {
     list.map(|item| item.as_str().unwrap()).collect()
 }
 /// The desktop file of the installed Flatpak whose id ends in the alias, as mios-apps names it.
-fn flatpak(alias: &toml::Value) -> Outcome<String> {
+fn flatpak(alias: &toml::Value) -> Fallible<String> {
     let ending = format!(".{}", alias.as_str().unwrap());
     let refs = strings(&["desktop", "flatpaks"]);
     let id = refs.iter().find(|id| id.to_lowercase().ends_with(&ending));
@@ -525,17 +488,17 @@ fn flatpak(alias: &toml::Value) -> Outcome<String> {
 }
 
 /// A [mios-find.aliases] role and the types its app has to open.
-const ROLES: &str = "editor text/plain
-photos image/png image/jpeg
-documents application/pdf
-video video/mp4 video/x-matroska
-music audio/mpeg audio/flac";
+const ROLES: &str = "editor | text/plain
+photos | image/png image/jpeg
+documents | application/pdf
+video | video/mp4 video/x-matroska
+music | audio/mpeg audio/flac";
 const PROGRAMS: &str = "application/vnd.microsoft.portable-executable application/x-ms-dos-executable application/x-msdownload application/x-msi";
 
 fn default_apps() -> Check {
     let list = text("usr/share/applications/hyprland-mimeapps.list");
     let mut want: Vec<(&str, String)> = Vec::new();
-    for (role, types) in ROLES.lines().filter_map(|line| line.split_once(' ')) {
+    for [role, types] in rows(ROLES) {
         let app = flatpak(setting(&["mios-find", "aliases", role]))?;
         want.extend(types.split(' ').map(|kind| (kind, app.clone())));
     }
@@ -549,11 +512,9 @@ fn default_apps() -> Check {
             flatpak(&entry["default"])?;
         }
     }
-    if !installed("gio") || !Path::new("/usr/share/mime/mime.cache").exists() {
-        return skip("needs gio and shared-mime-info");
-    }
+    needs(&["gio", "/usr/share/mime/mime.cache"])?;
     // A browser that also claims every type and comes first; folders and archives have no role.
-    let t = Tree::new(&["mime"]);
+    let t = stand_ins(&["mime"]);
     let (browser, files) = ("app.zen_browser.zen.desktop", "org.example.Files.desktop");
     want.extend(["inode/directory", "application/zip"].map(|kind| (kind, files.into())));
     let mut cache = String::from("[MIME Cache]\n");
@@ -579,14 +540,14 @@ fn default_apps() -> Check {
 }
 
 /// The section that brings what the media keys, the launcher, the fonts and the games need.
-const PACKAGES: &str = "hyprland playerctl
-gnome-core-apps htop mc ranger ncdu lazygit NetworkManager-tui
-gnome google-noto-color-emoji-fonts google-noto-sans-cjk-vf-fonts
-steam vkBasalt";
+const PACKAGES: &str = "hyprland | playerctl
+gnome-core-apps | htop mc ranger ncdu lazygit NetworkManager-tui
+gnome | google-noto-color-emoji-fonts google-noto-sans-cjk-vf-fonts
+steam | vkBasalt";
 
 fn desktop_programs() -> Check {
     let packages = |section: &str| strings(&["packages", section, "pkgs"]);
-    for (section, wanted) in PACKAGES.lines().filter_map(|line| line.split_once(' ')) {
+    for [section, wanted] in rows(PACKAGES) {
         for name in wanted.split(' ') {
             assert!(packages(section).contains(&name), "{section} lacks {name}");
             // automation/05-repos.sh stops the build when a package of utils is missing.
@@ -613,20 +574,18 @@ fn desktop_programs() -> Check {
 const THEME: &str = "MIOS_THEME_OUT_DIR=@/theme MIOS_DOTFILES_RENDER=@/render MIOS_VENDOR_TOML=REPO/usr/share/mios/mios.toml MIOS_HOST_TOML=@/host.toml MIOS_USER_TOML=/absent MIOS_DB_AUTHORITATIVE=0 MIOS_THEME_JSON=@/theme/theme.json MIOS_ICON_DIR=@/icons";
 
 fn accent_icons() -> Check {
-    let t = Tree::new(&["icons"]);
-    let icons = |host: &str| -> Outcome<BTreeMap<String, String>> {
+    let t = stand_ins(&["icons"]);
+    let icons = |host: &str| -> Fallible<BTreeMap<String, String>> {
         t.put("host.toml", host);
         let sync = ["usr/libexec/mios/mios-sync-theme", "--bridge-only"];
         t.with(run("bash").args(sync), THEME).ok()?;
         t.with(miosd("mios-generate-icons"), THEME).ok()?;
         let mut icons = BTreeMap::new();
-        let folders = ["icons/apps/scalable", "icons/status/scalable"];
-        for icon in folders
-            .iter()
-            .flat_map(|f| fs::read_dir(t.at(f)).unwrap().flatten())
-        {
-            let name = icon.file_name().into_string().unwrap();
-            icons.insert(name, fs::read_to_string(icon.path())?);
+        for folder in ["icons/apps/scalable", "icons/status/scalable"] {
+            for icon in fs::read_dir(t.at(folder))?.flatten() {
+                let name = icon.file_name().into_string().unwrap();
+                icons.insert(name, fs::read_to_string(icon.path())?);
+            }
         }
         Ok(icons)
     };
@@ -667,8 +626,8 @@ fn glyphs() -> Check {
     let shapes: BTreeSet<_> = glyphs.values().map(Value::to_string).collect();
     assert_eq!(shapes.len(), glyphs.len());
     // Both renderers accept what is checked in. The Python one refuses an edit and keeps it.
-    let native = native("mios-gen").args(["render-application-glyphs.py"]);
-    native.args(["--check"]).ok()?;
+    let native = native("mios-gen").args(["render-application-glyphs.py", "--check"]);
+    native.ok()?;
     let render = || run("python3").args(["tools/render-application-glyphs.py"]);
     render().args(["--check"]).ok()?;
     let t = Tree(tree(&[catalog]));
@@ -704,7 +663,7 @@ pub const CASES: &[Case] = &[
     ("headless WSL keeps the visible session", headless_wsl),
     ("mios-find ranks by the settings", find_ranking),
     ("Flatpaks have the name people use", || {
-        let t = Tree::new(&["flatpak"]);
+        let t = stand_ins(&["flatpak"]);
         let apps = ["--category", "linux-flatpak", "--names"];
         let apps = run("usr/libexec/mios/mios-apps").args(apps);
         let apps = t.with(apps, "").ok()?;
