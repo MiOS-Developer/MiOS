@@ -30025,6 +30025,8 @@ unit = [
     "tests/test-quickshell-candidate-live.py",
     "tests/test-shell-appmenu-live.py",
     "tests/test-shell-hud-live.py",
+    "tests/test-sync-dotfiles-native.py",
+    "tests/test-env-snapshot-native-parity.py",
     "tests/test-appmenu-global.py",
     "tests/test-design-language-live.py",
     "tests/test-gpu-display-routing.py",
@@ -30087,6 +30089,11 @@ unit = [
     "tests/test-task-3415-trace-llama-swap-queue.py",
     "tests/test-task-3534-q1-brief-p0-sidecars.py",
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
+    "tests/test-task-3564-q18-brief-p1-agent.py",
+    "tests/test-task-3567-q12-brief-p1-windows.py",
+    "tests/test-task-3572-observability-moves-off-end.py",
+    "tests/test-task-3573-image-size-discipline-flatpaks.py",
+    "tests/test-task-3574-delete-composefs-seal-theatre.py",
     "tests/test-task-3576-metal-gpus-assigned-class.py",
     "tests/test-task-3578-gpu-co-tenancy-vllm.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
@@ -30094,6 +30101,7 @@ unit = [
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
     "tests/test-task-943-anchor-stopwords-multilingual.py",
+    "usr/libexec/mios/build/test_mios_rechunk.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -30973,7 +30981,7 @@ scope = [
   "usr/libexec/mios/ux/theme_sync.py",
   "usr/libexec/mios/ux/editor_config_gen.py", "usr/libexec/mios/ux/wm_config_gen.py",
   "tools/lib/generate-sbom.py",
-  "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
+  "usr/libexec/mios/config/nix_project.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
 ]
 crates = [
@@ -31402,7 +31410,7 @@ id = "ai.surface"
 calls = [{ script = "usr/lib/mios/agent-pipe/mios_surface.py", args = ["{root}/usr/lib/mios/agent-pipe/server.py", "--package", "--out", "{root}/usr/share/mios/ai/v1/surface.generated.json"] }]
 [[generation.sync.steps]]
 id = "ai.metadata"
-calls = [{ script = "usr/libexec/mios/mios-ai-metadata.py", args = ["--root", "{root}", "--export", "{root}/usr/share/mios/ai/v1/metadata.json"] }]
+calls = [{ tool = "mios-gen", args = ["ai-metadata", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "corpus.ledger"
 calls = [
@@ -40291,7 +40299,6 @@ files = [
   "usr/libexec/mios/mios-ai-firstboot",
   "usr/libexec/mios/mios-ai-hint-coverage",
   "usr/libexec/mios/mios-ai-manifest-gen",
-  "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/mios-ai-reset",
   "usr/libexec/mios/mios-ai-tag",
   "usr/libexec/mios/mios-ai-terminal",
@@ -40775,6 +40782,17 @@ files = [
   "usr/libexec/mios/system-sync-env.sh",
   "usr/libexec/mios/telemetry/log_archiver.py",
   "usr/libexec/mios/test_gpu_arbiter.py",
+  "usr/libexec/mios/test_mios_buildctx.py",
+  "usr/libexec/mios/test_mios_cli_sqlsafety.py",
+  "usr/libexec/mios/test_mios_daemon_heavy_gate.py",
+  "usr/libexec/mios/test_mios_find_ranker.py",
+  "usr/libexec/mios/test_mios_firstboot_seeders.py",
+  "usr/libexec/mios/test_mios_manual.py",
+  "usr/libexec/mios/test_mios_new.py",
+  "usr/libexec/mios/test_mios_os_recipe_safety.py",
+  "usr/libexec/mios/test_mios_pgwire.py",
+  "usr/libexec/mios/test_mios_rechunk.py",
+  "usr/libexec/mios/test_mios_speech_storage.py",
   "usr/libexec/mios/test_mios_subprocess_safety.py",
   "usr/libexec/mios/test_reconcile-blade.py",
   "usr/libexec/mios/test_seed_db_config.py",

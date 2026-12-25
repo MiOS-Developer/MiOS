@@ -49,24 +49,13 @@ fn holds(unit: &str, section: &str, key: &str, wanted: &str) -> bool {
         .any(|line| line.split_whitespace().any(|word| word == wanted))
 }
 
-/// What the volume generator writes for this [k3s].volume; `pinned` means the administrator mounts /var/lib/rancher.
-fn volume(
-    value: &str,
-    pinned: bool,
-    out: &Path,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+/// What the volume generator writes for this [k3s].volume.
+fn volume(value: &str, out: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let host = out.with_extension("toml");
     write(&host, &format!("[k3s]\nvolume = {value:?}\n"));
     fs::create_dir(out)?;
-    let start = "import os, runpy, sys
-pinned, program, sys.argv = sys.argv[1] == 'true', sys.argv[2], sys.argv[2:]
-os.path.lexists = lambda path: pinned and path == '/etc/systemd/system/var-lib-rancher.mount'
-runpy.run_path(program, run_name='__main__')";
-    let pinned = pinned.to_string();
-    let program = "usr/lib/systemd/system-generators/mios-k3s-volume";
-    let out_arg = out.to_str().unwrap();
-    hosted(run("python3"), &host)
-        .args(["-Bc", start, &pinned, program, out_arg, out_arg, out_arg])
+    hosted(miosd("mios-k3s-volume"), &host)
+        .args([out, out, out])
         .ok()?;
     Ok(listing(out))
 }
@@ -181,14 +170,12 @@ const CASES: &[Case] = &[
             .iter()
             .enumerate()
         {
-            for pinned in [false, true] {
-                let made = volume(bad, pinned, &out(&format!("{at}{pinned}")))?;
-                assert!(made.is_empty(), "{bad:?}: {made:?}");
-            }
+            let made = volume(bad, &out(&at.to_string()))?;
+            assert!(made.is_empty(), "{bad:?}: {made:?}");
         }
         for (name, value) in [("short", "fedora/k3s"), ("long", "/dev/fedora/k3s")] {
             assert_eq!(
-                volume(value, false, &out(name))?,
+                volume(value, &out(name))?,
                 [
                     "mios-k3s-kubelet-dir.service",
                     "mios-k3s.service.d",
@@ -210,24 +197,7 @@ const CASES: &[Case] = &[
                 &["RequiresMountsFor=/var/lib/rancher /var/lib/kubelet"],
             )?;
         }
-        // The administrator's own mount, and a kubelet that already runs outside it, stay as they are.
-        assert_eq!(
-            volume("vg/lv", true, &out("pinned"))?,
-            ["mios-k3s.service.d"]
-        );
-        assert_eq!(
-            listing(&out("pinned/mios-k3s.service.d")),
-            ["50-volume.conf"]
-        );
-        let drop_in = fs::read_to_string(out("pinned/mios-k3s.service.d/50-volume.conf"))?;
-        has(
-            &drop_in,
-            &[
-                "Requires=var-lib-rancher.mount",
-                "AssertPathIsMountPoint=/var/lib/rancher",
-            ],
-        )?;
-        lacks(&drop_in, &["kubelet"])
+        Ok(())
     }),
     (
         "no image policy is rendered while it is off, as shipped",

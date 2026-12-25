@@ -26,6 +26,7 @@ pub mod clipboard_sync;
 pub mod cockpit_ceph;
 pub mod composefs_verify;
 pub mod config;
+pub mod config_history;
 pub mod container_gc;
 pub mod coredump_sanitizer;
 pub mod cosign_verify;
@@ -147,6 +148,7 @@ pub mod mios_ipkvm_manager;
 pub mod mios_k3s_agent_guard;
 pub mod mios_k3s_cluster_config;
 pub mod mios_k3s_tailscale_frontdoors;
+pub mod mios_k3s_volume;
 pub mod mios_keys;
 pub mod mios_kg;
 pub mod mios_knowledge_add;
@@ -186,6 +188,7 @@ pub mod mios_owui_signin;
 pub mod mios_passport;
 pub mod mios_pc_control;
 pub mod mios_pc_vision;
+pub mod mios_people_merge;
 pub mod mios_pg_query;
 pub mod mios_pgvector_copy;
 pub mod mios_pgvector_optimize;
@@ -235,6 +238,7 @@ pub mod mios_window_region;
 pub mod mios_wol_proxy;
 pub mod mios_workspace_guard;
 pub mod mios_workspace_peer;
+pub mod mios_wsl_export;
 pub mod mios_wsl_sshd_ports;
 pub mod model_matrix_alloc;
 pub mod multimonitor_sync;
@@ -337,6 +341,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     cockpit_ceph::TOOLS,
     composefs_verify::TOOLS,
     config::TOOLS,
+    config_history::TOOLS,
     container_gc::TOOLS,
     coredump_sanitizer::TOOLS,
     cosign_verify::TOOLS,
@@ -458,6 +463,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_k3s_agent_guard::TOOLS,
     mios_k3s_cluster_config::TOOLS,
     mios_k3s_tailscale_frontdoors::TOOLS,
+    mios_k3s_volume::TOOLS,
     mios_keys::TOOLS,
     mios_kg::TOOLS,
     mios_knowledge_add::TOOLS,
@@ -497,6 +503,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_passport::TOOLS,
     mios_pc_control::TOOLS,
     mios_pc_vision::TOOLS,
+    mios_people_merge::TOOLS,
     mios_pg_query::TOOLS,
     mios_pgvector_copy::TOOLS,
     mios_pgvector_optimize::TOOLS,
@@ -546,6 +553,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_wol_proxy::TOOLS,
     mios_workspace_guard::TOOLS,
     mios_workspace_peer::TOOLS,
+    mios_wsl_export::TOOLS,
     mios_wsl_sshd_ports::TOOLS,
     model_matrix_alloc::TOOLS,
     multimonitor_sync::TOOLS,

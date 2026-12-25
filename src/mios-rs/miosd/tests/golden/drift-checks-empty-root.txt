@@ -342,8 +342,6 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 [98-drift-checks] VIOLATION: check_dag_integrity: DAG dependency ordering violation detected: consumer starts before producer (flatten check 29)
 [98-drift-checks] VIOLATION: check_names_registry: names-registry: [mios-gen names-registry] mios.toml not found at <ROOT>/usr/share/mios/mios.toml
 [98-drift-checks] VIOLATION: DB->TOML materialize round-trip drift detected (check 31) -- the database does not reproduce mios.toml, or its replace is not atomic and drift-gated; verify the seed and materialize mappings (miosd drift-check --only check_drift_projection)
-python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
-[98-drift-checks] VIOLATION: check_config_history: config-history rollback plan check failed (VECTOR-05) -- see usr/libexec/mios/config-history.py
 [98-drift-checks] VIOLATION: DB->/ctx materialize round-trip drift detected (check 32) -- verify the seed and materialize mappings (miosd drift-check --only check_drift_build_catalog)
     [canonical-bools] a required SSOT file is missing (<ROOT>/usr/share/mios/mios.toml), so nothing was compared
 [98-drift-checks] VIOLATION: check_canonical_bools: Non-canonical bool literal detected in mios.toml verbs (check 33)

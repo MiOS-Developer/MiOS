@@ -89,7 +89,6 @@ fn a_dropped_or_broken_subject_is_never_a_pass() -> Check {
     const SERVER: &str = "usr/lib/mios/agent-pipe/server.py";
     const GOLDEN: &str = "usr/share/mios/ai/v1/surface.generated.json";
     const TEST: &str = "tests/test_a.py";
-    const HISTORY: &str = "usr/libexec/mios/test_config_history.py";
     let project =
         "def project_package(path):\n    return {}\ndef diff_surface(new, old):\n    return []\n";
     let surface = &[(SURFACE, project), (SERVER, ""), (GOLDEN, "{}")][..];
@@ -117,7 +116,6 @@ fn a_dropped_or_broken_subject_is_never_a_pass() -> Check {
         (clean, &one, "ln -sf gone $F", "cannot be read"),
         // What even root cannot list: no folder at all.
         (clean, &one, "rm -r tests; touch tests", "cannot be listed"),
-        ("config-history", &[(HISTORY, "")], "rm $F", "missing"),
     ] {
         let dir = checkout(files);
         check(DRIFT, name, dir.path()).ok()?;

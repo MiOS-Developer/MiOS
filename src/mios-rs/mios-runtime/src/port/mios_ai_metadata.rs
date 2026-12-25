@@ -1,4 +1,4 @@
 // AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/mios-ai-metadata.py
+// AI-related: tools/native/mios-gen/src/ai_metadata.rs
 
 pub const TOOLS: &[crate::Tool] = &[];

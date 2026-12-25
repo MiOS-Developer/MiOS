@@ -119,8 +119,7 @@ fn probe(
         stand_in(dir.path(), name, &format!("#!/bin/sh\n{script}\n"));
     }
     write(&path("mios.toml"), SETTINGS);
-    let done = run("python3")
-        .args(["-B", "usr/libexec/mios/mios-portal-probe"])
+    let done = miosd("mios-portal-probe")
         .args(args)
         .args([
             "--app".as_ref(),
@@ -185,8 +184,8 @@ rounding = 28
 
 /// Runs the probe on several pictures at once: each must give exactly these problems, a line each, or none.
 fn pictures(mode: &str, wanted: &[(&str, &str)]) -> Check {
-    if !installed("node") || !installed("python3") {
-        return skip("node or python3 is not installed");
+    if !installed("node") {
+        return skip("node is not installed");
     }
     let one = |scene: &str, wanted: &str| -> Result<(), String> {
         let (passed, _, problems) = probe(&[mode], scene, &[], "").map_err(|e| e.to_string())?;
@@ -296,8 +295,8 @@ fn build_console_check() -> Check {
 }
 
 fn probe_egress() -> Check {
-    if !installed("node") || !installed("python3") {
-        return skip("node or python3 is not installed");
+    if !installed("node") {
+        return skip("node is not installed");
     }
     let egress = ["egress", "--seconds", "1"];
     let own = "127.0.0.1 ::1 [::1] app.localhost localhost";
