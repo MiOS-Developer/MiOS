@@ -21,7 +21,6 @@ pub mod capabilities;
 pub mod check_template_conformance;
 pub mod check_template_registry;
 pub mod cilium_bgp;
-pub mod cli_init;
 pub mod clipboard_sync;
 pub mod cockpit_ceph;
 pub mod composefs_verify;
@@ -231,6 +230,7 @@ pub mod mios_vscode_custom_css;
 pub mod mios_web_extract;
 pub mod mios_web_search;
 pub mod mios_win_scan;
+pub mod mios_winapp;
 pub mod mios_window_region;
 pub mod mios_wol_proxy;
 pub mod mios_workspace_guard;
@@ -332,7 +332,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     check_template_conformance::TOOLS,
     check_template_registry::TOOLS,
     cilium_bgp::TOOLS,
-    cli_init::TOOLS,
     clipboard_sync::TOOLS,
     cockpit_ceph::TOOLS,
     composefs_verify::TOOLS,
@@ -543,6 +542,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_web_search::TOOLS,
     mios_win_scan::TOOLS,
     mios_window_region::TOOLS,
+    mios_winapp::TOOLS,
     mios_wol_proxy::TOOLS,
     mios_workspace_guard::TOOLS,
     mios_workspace_peer::TOOLS,
