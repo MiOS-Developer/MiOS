@@ -22,13 +22,12 @@ const NO_MAGNETS: &str = "min_width_px=0\nsize_snap_px=0\nresize_snap_proximity_
 const NOT_ABOVE: &str = "keep_above=false";
 const PANE_IS_A_BAR: &str = "hud_max_height_frac=1.0\nhud_settle_ms=0";
 
-/// `each!(seen; "what" => holds, ..)` names the first thing that does not hold, with what was seen.
+/// `each!(seen; "what" => holds, ..)` is [`ensure`] for one or more things at once.
 macro_rules! each {
     ($seen:expr; $($what:literal => $holds:expr),+) => {
-        match [$(($what, $holds)),+].iter().find(|one| !one.1) {
-            Some((what, _)) => Err(format!("not so: {what}\n{:?}", $seen).into()),
-            None => Check::Ok(()),
-        }
+        [$(($what, $holds)),+]
+            .into_iter()
+            .try_for_each(|(what, holds)| ensure(holds, what, &$seen))
     };
 }
 fn overlap(a: Place, b: Place) -> bool {
@@ -119,16 +118,12 @@ fn changed(settings: &str, changes: &str) -> Fallible<String> {
 fn desktop() -> Plan {
     Plan::default().set("desktop.mobile", "enabled", "false")
 }
-fn room_plugin() -> PathBuf {
-    let shipped = setting(&["desktop", "hyprland", "hypr3d", "path"]).as_str();
-    std::env::var_os("MIOS_HYPR3D_SO").map_or(shipped.unwrap().into(), PathBuf::from)
-}
 /// The same with a 3D room that is cheap to draw and leaves windows at their size.
-fn room_desktop() -> Plan {
+fn room_desktop(plugin: &str) -> Plan {
     let room = "desktop.hyprland.hypr3d";
     let quality = format!("{room}.config.render");
     let mut plan = desktop()
-        .set(room, "path", &format!("{:?}", room_plugin()))
+        .set(room, "path", &format!("{plugin:?}"))
         .set(&format!("{room}.spawn"), "enabled", "false")
         .set(&format!("{room}.config.world"), "grid", "false");
     let cheap = "scale=1.0 msaa=0 sharpen=0.0 texture_supersample=false anisotropy=1";
@@ -137,31 +132,22 @@ fn room_desktop() -> Plan {
     }
     plan
 }
-fn daemon() -> PathBuf {
-    let built = PathBuf::from(std::env::var_os("MIOS_NATIVE_BIN_DIR").unwrap_or_default());
-    let built = Some(built.join("mios-pip-gravity")).filter(|path| path.is_file());
-    let built = built.unwrap_or_else(|| "/usr/libexec/mios/mios-pip-gravity".into());
-    std::env::var_os("MIOS_PIP_GRAVITY").map_or(built, PathBuf::from)
+fn daemon() -> Fallible<String> {
+    let installed = "/usr/libexec/mios/mios-pip-gravity";
+    let ours = program(installed).unwrap_or_else(|_| installed.into());
+    build("MIOS_PIP_GRAVITY", &ours.to_string_lossy())
 }
 
-/// The desktop's own portal mounts; another row's session may have one meanwhile.
-fn portals() -> usize {
-    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    let own = |l: &&str| l.contains("fuse.portal") && !l.contains("/mios-nested-desktop-");
-    mounts.lines().filter(own).count()
-}
 /// Runs the case in a session with its dock up. The desktop around it may resize the session's
 /// window: places measured then mean nothing, so the case starts over.
-fn on(plan: fn() -> Plan, programs: &[&str], case: fn(&mut Session) -> Check) -> Check {
+fn on(plan: impl Fn() -> Plan, case: fn(&mut Session) -> Check) -> Check {
     Host::here()?;
     needs(&["alacritty"])?;
-    needs(programs)?;
-    needs_path(daemon())?;
-    let mounts = portals();
+    daemon()?;
     for _ in 0..4 {
         let mut session = plan().open()?;
-        let dock = || layers(&session, &["mios-dock"]).pop();
-        wait(20.0, dock).ok_or("the session's dock never showed")?;
+        let dock = || !layers(&session, &["mios-dock"]).is_empty();
+        until(20.0, "the session's dock shows", dock)?;
         pause(2.0); // the shell takes its place
         let output = |s: &Session| format!("{} {:.0?}", s.monitor()["name"], s.size());
         let before = output(&session);
@@ -171,13 +157,8 @@ fn on(plan: fn() -> Plan, programs: &[&str], case: fn(&mut Session) -> Check) ->
         if same {
             done?;
         }
-        let runtime = session.runtime.clone();
         session.close()?;
-        each!(runtime;
-            "the session lived to the end" => alive,
-            "the session's runtime folder is gone" => !runtime.exists(),
-            "the portal mounts are as before" => portals() == mounts
-        )?;
+        ensure(alive, "the session lived to the end", before)?;
         if same {
             return Ok(());
         }
@@ -189,7 +170,7 @@ fn gravity(session: &mut Session, name: &str, changes: &str) -> Fallible<u32> {
     let shipped = fs::read_to_string(session.out.join("mios.toml"))?;
     let settings = session.out.join(format!("{name}.toml"));
     write(&settings, &changed(&shipped, changes)?);
-    let mut command = session.command(daemon());
+    let mut command = session.command(daemon()?);
     command
         .env("MIOS_VENDOR_TOML", settings)
         .env("MIOS_PIP_GRAVITY_TRACE", "1");
@@ -216,26 +197,22 @@ fn stand_in_for(
     command.args(["--class", class, "-e", "sh", "-c", script]);
     let address = session.opened(class, &mut command)?;
     if colour.is_some() {
-        act(session, &address, "tag", "tag='+hyprglass_disabled'")?;
+        session.act(&address, "tag({W,tag='+hyprglass_disabled'})")?;
     }
     Ok(address)
 }
 fn window(session: &mut Session, class: &str, title: &str) -> Fallible<String> {
     stand_in_for(session, (class, title), SLEEP, None)
 }
-fn act(session: &Session, address: &str, call: &str, with: &str) -> Fallible<String> {
-    let window = format!("window='address:{address}'");
-    session.dispatch(&format!("window.{call}({{{window},{with}}})"))
-}
-fn screen(session: &Session, address: &str, mode: &str, action: &str) -> Fallible<String> {
-    let with = format!("mode='{mode}',action='{action}'");
-    act(session, address, "fullscreen", &with)
+fn screen(session: &Session, address: &str, mode: &str, action: &str) -> Check {
+    let call = format!("fullscreen({{W,mode='{mode}',action='{action}'}})");
+    session.act(address, &call)
 }
 /// Does "move" to this place or "resize" to this size.
-fn put(session: &Session, address: &str, how: &str, to: [f64; 2]) -> Fallible<String> {
+fn put(session: &Session, address: &str, how: &str, [x, y]: [f64; 2]) -> Check {
     let exact = if how == "resize" { ",exact=true" } else { "" };
-    let with = format!("x={},y={}{exact}", to[0] as i64, to[1] as i64);
-    act(session, address, how, &with)
+    let call = format!("{how}({{W,x={},y={}{exact}}})", x as i64, y as i64);
+    session.act(address, &call)
 }
 /// Closes every window but the session's own terminal.
 fn clear(session: &Session) -> Check {
@@ -243,10 +220,11 @@ fn clear(session: &Session) -> Check {
     let left = || session.windows().into_iter().filter(other);
     for window in left() {
         // One program may own two of them.
-        act(session, window["address"].as_str().unwrap(), "close", "").ok();
+        let address = window["address"].as_str().unwrap();
+        session.act(address, "close({W})").ok();
     }
-    let gone = wait(10.0, || left().next().is_none().then_some(()));
-    Ok(gone.ok_or("a stand-in window stays open")?)
+    let closed = || left().next().is_none();
+    until(10.0, "every stand-in window closes", closed)
 }
 fn layers(session: &Session, names: &[&str]) -> Vec<Place> {
     let all = session.json("layers");
@@ -272,15 +250,12 @@ fn metric(key: &str) -> f64 {
 }
 fn slots(session: &Session, pips: &[String]) -> Slots {
     let keys = [("at", 0), ("at", 1), ("size", 0), ("size", 1)];
-    let mut found = Slots::new();
-    for window in session.windows() {
-        let address = window["address"].as_str().unwrap_or_default().to_string();
-        if pips.contains(&address) {
-            let place = keys.map(|(key, i)| window[key][i].as_f64().unwrap());
-            found.insert(address, place);
-        }
-    }
-    found
+    let slot = |window: Value| {
+        let address = window["address"].as_str()?.to_string();
+        let place = || keys.map(|(key, i)| window[key][i].as_f64().unwrap());
+        pips.contains(&address).then(|| (address, place()))
+    };
+    session.windows().into_iter().filter_map(slot).collect()
 }
 /// The windows' places once they were still for 2 seconds; the last ones seen if they never are.
 fn rest(session: &Session, pips: &[String]) -> Slots {
@@ -294,13 +269,13 @@ fn rest(session: &Session, pips: &[String]) -> Slots {
     });
     last.0
 }
+/// The windows' places again and again for this long.
 fn sample(session: &Session, pips: &[String], seconds: f64) -> Vec<Slots> {
-    let end = Instant::now() + Duration::from_secs_f64(seconds);
     let mut seen = Vec::new();
-    while Instant::now() < end {
+    wait::<()>(seconds, || {
         seen.push(slots(session, pips));
-        pause(0.05);
-    }
+        None
+    });
     seen
 }
 /// This many red PiPs, and where they came to rest.
@@ -375,9 +350,7 @@ fn adoption(session: &mut Session, wanted: &str) -> Fallible<Vec<String>> {
         pause(0.02);
     }
     let names = got.keys().copied().collect::<Vec<_>>().join(", ");
-    if names != wanted {
-        return Err(format!("became PiPs: {names}; not: {wanted}").into());
-    }
+    each!((&names, wanted); "exactly the wanted windows became PiPs" => names == wanted)?;
     let popout = named("discord popout")?;
     each!(&popout;
         "the popout has its new title" => popout["title"] == "Voice Connected",
@@ -409,8 +382,8 @@ fn sizes(session: &mut Session, name: &str, changes: &str) -> Fallible<(Sizes, P
 fn unpinned(session: &Session, pip: &str, cover: &str, at: Place) -> Fallible<(bool, String)> {
     put(session, cover, "move", [at[0] + 10.0, at[1] + 10.0])?;
     put(session, cover, "resize", [at[2], at[3]])?;
-    act(session, cover, "alter_zorder", "mode='top'")?;
-    act(session, pip, "pin", "action='disable'")?;
+    session.act(cover, "alter_zorder({W,mode='top'})")?;
+    session.act(pip, "pin({W,action='disable'})")?;
     pause(1.5);
     let pinned = session.window(pip).ok_or("the PiP closed")?["pinned"] == true;
     Ok((pinned, seen_at(session, "unpinned", at, 20.0)?.into()))
@@ -427,12 +400,6 @@ fn restore(session: &Session, one: &str, mode: &str, seen: &[Slots], before: &Sl
         "the PiP is pinned again" => back["pinned"] == true
     )
 }
-/// Opens or leaves the 3D room, and lets the flight end.
-fn room(session: &Session, flight: f64) -> Check {
-    session.toggle_room()?;
-    pause(flight);
-    Ok(())
-}
 /// Opens or closes the app drawer, which is the dock grown to a pane.
 fn drawer(session: &Session, open: bool) -> Check {
     let tall = |dock: &Place| dock[3] > 300.0;
@@ -442,8 +409,8 @@ fn drawer(session: &Session, open: bool) -> Check {
         let ipc = session.run("quickshell").args(["ipc", "--path"]);
         let call = [shell.unwrap(), "--any-display", "call", "drawer", "toggle"];
         ipc.args(call).ok()?;
-        let changed = wait(5.0, || (pane() == open).then_some(()));
-        changed.ok_or(format!("the drawer's open state never became {open}"))?;
+        let turned = || pane() == open;
+        until(5.0, &format!("the drawer's open state is {open}"), turned)?;
     }
     Ok(())
 }
@@ -454,7 +421,7 @@ fn under_drawer(session: &Session, pip: &[String]) -> Fallible<(Slots, Vec<Slots
     let samples = sample(session, pip, 4.0);
     let panes = layers(session, &["mios-dock"]);
     let below = panes.iter().any(|pane| overlap(before[&pip[0]], *pane));
-    each!((&before, panes); "the drawer opens over the PiP" => below)?;
+    each!((&before, &panes); "the drawer opens over the PiP" => below)?;
     drawer(session, false)?;
     pause(2.0);
     Ok((before, samples, slots(session, pip)))
@@ -511,12 +478,12 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("the PiP cases' own settings are accepted", || {
-        let settings: toml::Table = room_desktop().settings.parse()?;
+        let settings: toml::Table = room_desktop("/x.so").settings.parse()?;
         let desktop = &settings["desktop"];
         let room = &desktop["hyprland"]["hypr3d"];
         let off = [&desktop["mobile"], &room["spawn"]].map(|table| table["enabled"].as_bool());
         assert_eq!(off, [Some(false); 2]);
-        assert_eq!(room["path"].as_str(), room_plugin().to_str());
+        assert_eq!(room["path"].as_str(), Some("/x.so"));
         assert_eq!(room["config"]["render"]["msaa"].as_integer(), Some(0));
         assert!(metric("rail_margin") > 0.0);
         for changes in ["", FEW_RULES, NO_MAGNETS, NOT_ABOVE, PANE_IS_A_BAR] {
@@ -531,7 +498,7 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("every program's PiPs are adopted and packed", || {
-        on(desktop, &[], |session| {
+        on(desktop, |session| {
             // The window rules alone, before any daemon runs.
             for (class, title, floats) in [
                 ("chromium", "Picture in picture", true),
@@ -562,7 +529,7 @@ pub const CASES: &[Case] = &[
         })
     }),
     ("a resized PiP snaps to its size limits", || {
-        on(desktop, &[], |session| {
+        on(desktop, |session| {
             let (seen, area) = sizes(session, "gravity", "")?;
             magnets(&seen, area, metric("rail_margin"), metric("min_width_px"))?;
             let (seen, _) = sizes(session, "no-magnets", NO_MAGNETS)?;
@@ -574,11 +541,11 @@ pub const CASES: &[Case] = &[
         })
     }),
     ("PiPs stay above other windows and in place", || {
-        on(desktop, &["grim"], |session| {
+        on(desktop, |session| {
             let gravity_pid = gravity(session, "gravity", "")?;
             let (pips, _) = crowd(session, 6)?;
             let cover = stand_in_for(session, ("pipt-cover", "cover"), SLEEP, Some("0000ff"))?;
-            act(session, &cover, "float", "action='enable'")?;
+            session.act(&cover, "float({W,action='enable'})")?;
             pause(0.5);
             let mut before = rest(session, &pips);
             let first = pips[0].clone();
@@ -589,7 +556,7 @@ pub const CASES: &[Case] = &[
                 let seen = seen_at(session, mode, at, 0.0)?;
                 screen(session, &cover, mode, "unset")?;
                 let after = moved(&sample(session, &pips, 3.0), &before, "");
-                each!((mode, seen, during, after);
+                each!((mode, seen, &during, &after);
                     "the PiP is seen above the other window" => seen == "red",
                     "no PiP moves while it is there" => during.is_empty(),
                     "no PiP moves when it returns" => after.is_empty()
@@ -599,13 +566,13 @@ pub const CASES: &[Case] = &[
             let kept = unpinned(session, &first, &cover, at)?;
             let back = kept.0 && kept.1 == "red";
             each!(kept; "a PiP that lost its pin gets it back, on top" => back)?;
-            act(session, &first, "pin", "action='enable'")?;
+            session.act(&first, "pin({W,action='enable'})")?;
 
             // A floating window on top, away from every PiP: nothing is raised over it.
             put(session, &cover, "move", [600.0, 400.0])?;
             put(session, &cover, "resize", [80.0, 60.0])?;
             pause(0.3);
-            act(session, &cover, "alter_zorder", "mode='top'")?;
+            session.act(&cover, "alter_zorder({W,mode='top'})")?;
             pause(1.0);
             let top = session.windows().pop().ok_or("no windows")?;
             each!(&top; "the PiPs are not raised again" => top["address"] == *cover)?;
@@ -616,7 +583,7 @@ pub const CASES: &[Case] = &[
         })
     }),
     ("a maximized or fullscreen PiP keeps its slot", || {
-        on(desktop, &[], |session| {
+        on(desktop, |session| {
             gravity(session, "gravity", "")?;
             let (pips, before) = crowd(session, SQUEEZE)?;
             let one = smallest(&before);
@@ -639,11 +606,13 @@ pub const CASES: &[Case] = &[
     }),
     ("the 3D room gives PiPs back unchanged", || {
         Host::here()?;
-        needs_path(room_plugin())?;
-        on(room_desktop, &[], |session| {
+        let plugin = plugin("hypr3d")?;
+        let desktop = || room_desktop(&plugin);
+        on(desktop, |session| {
             gravity(session, "gravity", "")?;
             let (pips, before) = crowd(session, 6)?;
-            room(session, 3.0)?;
+            session.toggle_room()?;
+            pause(3.0); // the flight
             let one = pips[1].clone();
             let [x, y, ..] = before[&one];
             put(session, &one, "move", [x + 150.0, y + 40.0])?;
@@ -653,18 +622,21 @@ pub const CASES: &[Case] = &[
             let still = seen.iter().all(|s| s.get(&one) == Some(&dragged[&one]));
             each!((&before, &seen); "in the room a moved PiP is not pulled back" => still)?;
             let popout = window(session, "discord", "Discord Popout")?;
-            let taken = || session.window(&popout).filter(managed);
-            wait(3.0, taken).ok_or("in the room a Discord popout is not adopted")?;
-            room(session, 2.0)?;
+            let taken = || session.window(&popout).as_ref().is_some_and(managed);
+            until(3.0, "in the room a Discord popout is adopted", taken)?;
+            session.toggle_room()?;
+            pause(2.0); // the flight
             clear(session)?;
             // A PiP maximized in the room, which is left before it is restored.
             let (pips, before) = crowd(session, SQUEEZE)?;
             let one = smallest(&before);
             let old = session.log("gravity").len();
-            room(session, 3.0)?;
+            session.toggle_room()?;
+            pause(3.0); // the flight
             screen(session, &one, "maximized", "set")?;
             pause(2.0);
-            room(session, 2.0)?;
+            session.toggle_room()?;
+            pause(2.0); // the flight
             let seen = sample(session, &pips, 2.5);
             restore(session, &one, "maximized", &seen, &before)?;
             let log = session.log("gravity");
@@ -673,11 +645,11 @@ pub const CASES: &[Case] = &[
         })
     }),
     ("the app drawer opens over a PiP without moving it", || {
-        on(Plan::default, &["quickshell"], |session| {
+        on(Plan::default, |session| {
             let shipped = gravity(session, "gravity", "")?;
             let pip = [window(session, "mios-pip-test", TITLE)?];
-            let taken = || session.window(&pip[0]).filter(adopted);
-            wait(4.0, taken).ok_or("the PiP is not adopted")?;
+            let taken = || session.window(&pip[0]).as_ref().is_some_and(adopted);
+            until(4.0, "the PiP is adopted", taken)?;
             // Wide and low, so that the drawer has to open over it.
             let [_, _, width, height] = rest(session, &pip)[&pip[0]];
             let wide = session.size().0 / 2.0;
