@@ -425,7 +425,8 @@ mod tests {
     #[test]
     fn code_is_compared_as_the_python_engine_does() {
         #[rustfmt::skip]
-        let cases: [Case; 22] = [
+        let cases: [Case; 23] = [
+            ("python spellings of one name", "\u{fb01} = 1", "fi = 1", "python", [false, true], [0, 5, 5], &[]),
             ("python layout", "def f(a, b):\n    # x\n    return a + b\n", "\ndef f(a, b):\n\n    return (a + b)\n", "python", [false, true], [0, 12, 12], &[]),
             ("python operator", "def f(a, b):\n    return a + b\n", "def f(a, b):\n    return a * b\n", "python", [true, false], [1, 12, 12], &[]),
             ("python imports and attributes have no names", "import os\nx.a", "import sys\nx.b", "py", [false, true], [0, 8, 8], &[]),

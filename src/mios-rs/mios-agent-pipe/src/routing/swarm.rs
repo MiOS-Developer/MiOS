@@ -264,19 +264,14 @@ fn count_satisfied(result: &Value) -> usize {
         .count()
 }
 
-/// The answer to `select` for a session; `more` is added to the WHERE clause. Callers read its elements as rows,
-/// as the Python does, although `db::read` wraps the rows of a statement in `{"result": rows}`.
+/// The rows `select` finds for a session; `more` is added to the WHERE clause.
 async fn ledger(app: &Arc<App>, select: &str, session_id: &str, more: &str) -> Vec<Value> {
     let sql = format!(
         "{select} WHERE session_id = {}{more}",
         py::dumps(&session_id.into())
     );
     let pg_sql = format!("{select} WHERE session_id = %(sid)s{more}");
-    let answer = db::read(app, &sql, Some(&pg_sql), &json!({"sid": session_id})).await;
-    match answer {
-        Some(Value::Array(found)) => found,
-        _ => Vec::new(),
-    }
+    db::rows(db::read(app, &sql, Some(&pg_sql), &json!({"sid": session_id})).await)
 }
 
 // ---- one run ---------------------------------------------------------------------------------

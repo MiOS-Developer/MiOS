@@ -319,7 +319,7 @@ impl Run<'_> {
         Ok(res)
     }
 
-    /// The session's stored facts as a block of text; None when the store has no answer.
+    /// The session's stored facts as a block of text; None when it holds none.
     async fn facts(&self) -> Option<String> {
         let session = self.session()?;
         let select = "SELECT claim, source FROM fact_ledger WHERE session_id = ";
@@ -329,8 +329,8 @@ impl Run<'_> {
             Some(&format!("{select}%(session_id)s")),
             &json!({"session_id": session}),
         )
-        .await?;
-        fact_block(&answer)
+        .await;
+        fact_block(&db::rows(answer))
     }
 
     async fn core(&self, node: &Value) -> Result<Value, String> {
@@ -1088,9 +1088,10 @@ fn model_of(cfg: &Value, name: &str) -> Value {
         .unwrap_or_else(|| json!(name))
 }
 
-/// Reads claim and source off each element of the answer as `db::read` gives it, as the Python does.
-fn fact_block(answer: &Value) -> Option<String> {
-    let rows = answer.as_array().filter(|rows| !rows.is_empty())?;
+fn fact_block(rows: &[Value]) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
     let mut block = "\n[Grounded Facts from Research]:\n".to_owned();
     for row in rows {
         let source = Some(&row["source"]).filter(|source| py::truthy(source));
@@ -1417,9 +1418,11 @@ mod tests {
         assert_eq!(substitute_refs(&Value::Null, &results), Ok(json!({})));
         assert!(substitute_refs(&json!(["x"]), &results).is_err());
 
-        let facts =
-            fact_block(&json!([{"claim": "GPU is at 72C", "source": "smi"}, {"claim": "b"}]))
-                .unwrap();
+        let facts = fact_block(&[
+            json!({"claim": "GPU is at 72C", "source": "smi"}),
+            json!({"claim": "b"}),
+        ])
+        .unwrap();
         let mut node = json!({"prompt": "Tune", "args": {"query": "q", "n": 1}});
         add_facts(&mut node, &facts);
         let block = "\n[Grounded Facts from Research]:\n- Claim: GPU is at 72C (Source: smi)\n- Claim: b (Source: unknown)\n";
@@ -1427,7 +1430,7 @@ mod tests {
             node,
             json!({"prompt": format!("Tune\n{block}"), "args": {"query": format!("q\n{block}"), "n": 1}})
         );
-        assert_eq!(fact_block(&json!([])), None);
+        assert_eq!(fact_block(&[]), None);
 
         let messages = [json!({"role": "user", "content": "x"})];
         for (label, fit, lane, want, size) in [

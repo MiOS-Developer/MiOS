@@ -3,6 +3,7 @@
 use std::{cell::Cell, sync::LazyLock};
 
 use regex::Regex;
+use unicode_normalization::UnicodeNormalization;
 
 use super::{Row, MAX_DEPTH, TOO_DEEP};
 use mios_runtime::support::float_repr;
@@ -1323,7 +1324,8 @@ impl Parser {
             return self.fail(GENERIC);
         };
         self.skip(1);
-        Ok(name)
+        // Python folds a name, but only after it has looked for keywords.
+        Ok(name.nfkc().collect())
     }
     fn newline(&mut self) -> Out<()> {
         if self.now() != &T::Newline {
@@ -3053,6 +3055,10 @@ mod tests {
     fn valid_source_gives_the_tree_of_the_python_ast_module() {
         for (code, want) in [
             (
+                "e\u{301}t\u{e9} = \u{aa}\n\u{ff49}\u{ff46} = 1\ndef \u{ff4d}(\u{aa}): pass\n",
+                "1Module 2Assign 3Name:\u{e9}t\u{e9} 4Store 3Name:a 4Load 2Assign 3Name:if 4Store 3Constant:1 2FunctionDef:m 3arguments 4arg:a 3Pass",
+            ),
+            (
                 "@d[0]\nasync def f(a, /, b: int = 1, *c: *d, e=2, **g) -> h:\n    async with x as (y, *z): await q ** -1\n    return *a, b\n",
                 "1Module 2AsyncFunctionDef 3arguments 4arg:a 4arg:b 5Name:int 6Load 4arg:c 5Starred 6Name:d 7Load 6Load 4arg:e 4Constant:2 4arg:g 4Constant:1 3AsyncWith 4withitem 5Name:x 6Load 5Tuple 6Name:y 7Store 6Starred 7Name:z 8Store 7Store 6Store 4Expr 5BinOp 6Await 7Name:q 8Load 6Pow 6UnaryOp 7USub 7Constant:1 3Return 4Tuple 5Starred 6Name:a 7Load 6Load 5Name:b 6Load 5Load 3Subscript 4Name:d 5Load 4Constant:0 4Load 3Name:h 4Load",
             ),
@@ -3106,8 +3112,6 @@ mod tests {
             let got: Vec<String> = rows.into_iter().map(|(depth, row)| format!("{depth}{row}")).collect();
             assert_eq!(got.join(" ").replace(":None", ""), want, "{code}");
         }
-        // Python also folds such a name to its NFKC form, which this parser does not.
-        assert!(parse("e\u{301}t\u{e9} = 1").is_ok());
     }
 
     #[test]
