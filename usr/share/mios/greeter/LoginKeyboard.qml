@@ -8,7 +8,7 @@ KeyboardLayout {
     id: keys
     loginOnly: true
     required property var field
-    signal navigate(string key)
+    signal fieldNavigation(string key)
     required property string devicesPath
     signal cancelRequested()
 
@@ -28,7 +28,7 @@ KeyboardLayout {
             if (key === "Left") field.input.cursorPosition = Math.max(0, field.input.cursorPosition - 1)
             else field.input.cursorPosition = Math.min(field.input.length, field.input.cursorPosition + 1)
         } else {
-            navigate(key)
+            fieldNavigation(key)
             if (keepGrid && keys.visible && keys.enabled)
                 Qt.callLater(() => keys.forceActiveFocus())
         }
@@ -38,9 +38,15 @@ KeyboardLayout {
         shiftActive = false
         capsActive = false
         symbolsActive = false
+        ctrlActive = false
+        altActive = false
+        superActive = false
     }
     onFieldChanged: resetModifiers()
-    onExpandedChanged: resetModifiers()
+    onExpandedChanged: {
+        resetModifiers()
+        if (expanded) home()
+    }
 
     function toggle() {
         manual = true

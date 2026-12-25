@@ -10,6 +10,7 @@
 import glob
 import json
 import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
@@ -155,6 +156,28 @@ class Rig:
 class Lint(unittest.TestCase):
     LINT = shutil.which("qmllint") or shutil.which("qmllint-qt6") or "/usr/lib64/qt6/bin/qmllint"
 
+    def test_login_dock_shares_layout_without_desktop_services(self):
+        shell = (Path(GREETER) / "shell.qml").read_text(encoding="utf-8")
+        keyboard = (Path(GREETER) / "LoginKeyboard.qml").read_text(encoding="utf-8")
+        button = (Path(GREETER) / "GlassButton.qml").read_text(encoding="utf-8")
+        self.assertEqual(os.readlink(os.path.join(GREETER, "KeyboardLayout.qml")),
+                         "../quickshell/KeyboardLayout.qml")
+        self.assertIn("id: loginDock", shell)
+        self.assertIn("color: Glass.fill", shell)
+        self.assertIn("barHeight: shell.theme.dockHeight", shell)
+        self.assertIn("anchors.bottom: buttons.top", shell)
+        self.assertIn("available: loginDock.y", shell)
+        self.assertIn("iconActive: keyboard.expanded", shell)
+        self.assertIn("button.iconActive ? button.theme.cursor", button)
+        self.assertIn("case Qt.Key_F4: keyboard.toggle()", shell)
+        self.assertIn("loginOnly: true", keyboard)
+        self.assertIn("if (expanded) home()", keyboard)
+        self.assertIn("field.input", keyboard)
+        self.assertNotIn("VirtualKeyboard {", shell)
+        for forbidden in ("OskBridge", "DockLamp", "Quickshell.Hyprland",
+                          "mios-osk-send"):
+            self.assertNotIn(forbidden, shell + keyboard)
+
     def test_qmllint_greeter(self):
         if not os.access(self.LINT, os.X_OK):
             self.skipTest("qmllint missing")
@@ -272,6 +295,21 @@ class Glass(unittest.TestCase):
         self.assertEqual(start[0]["cmd"], ["/usr/libexec/mios/mios-terminal"], start)
         self.assertIsNone(r.stub_result())
 
+    def test_login_dock_reveal_does_not_start_authentication(self):
+        # No physical keyboard is present in this isolated fixture. Capture
+        # the dock before any credentials have been entered.
+        r = self.rig(env={"MIOS_GREETER_TEST_DEVICES": "/nonexistent-greeter-test-devices"})
+        r.wait_ready()
+        preview = os.environ.get("MIOS_GREETER_DOCK_PREVIEW_DIR") or r.tmp
+        r.shot(os.path.join(preview, "dock-open.png"))
+        r.keys("key:F4")
+        r.shot(os.path.join(preview, "dock-closed.png"))
+        r.keys("key:F4")
+        r.shot(os.path.join(preview, "dock-reopened.png"))
+        self.assertEqual(r.status(), "ready")
+        self.assertFalse(any(m.get("type") == "create_session" for m in r.transcript_msgs()))
+        self.assertIsNone(r.stub_result())
+
     def test_controller_dpad_osk_login_and_greeter_inputd(self):
         # Exact wide-mode row geometry from KeyboardLayout.qml
         rows = [
@@ -335,6 +373,10 @@ class Glass(unittest.TestCase):
             "MIOS_GREETER_INPUTD": inputd_stub,
         })
         r.wait_ready()
+        # The permanent bottom dock can hide and reopen the keyboard without
+        # submitting credentials; reopening resets the controller highlight.
+        r.keys("key:F4", "sleep:200", "key:F4")
+        self.assertFalse(any(m.get("type") == "create_session" for m in r.transcript_msgs()))
         # Enter user, switch to password, press Down into OSK (lands on Row 2 col 0 = 'q', the first letter).
         r.keys("key:Down", "key:Tab", "key:Down")
         # Type "hunter2" and submit using only D-pad arrow keys + Enter on the OSK.
@@ -353,6 +395,7 @@ class Glass(unittest.TestCase):
         self.assertEqual(len(starts), 1, msgs)
         pw_msgs = [m.get("response") for m in msgs if m.get("type") == "post_auth_message_response"]
         self.assertEqual(pw_msgs, ["hunter2"], msgs)
+        self.assertNotIn("hunter2", r.output(), "mock secret must not appear in launcher log")
         with open(inputd_log) as f:
             inputd_text = f.read()
         self.assertIn("started serve --greeter", inputd_text)
