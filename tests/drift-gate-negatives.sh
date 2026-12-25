@@ -5449,13 +5449,19 @@ test_manual_links() {
 test_doc_near_duplicates() {
     log "Testing check_doc_near_duplicates"
     # Both ends come from [docs.near_duplicates]: the plant goes under the first
-    # sources glob, and is an unchanged copy of the first canonical file that is
-    # long enough to be compared.
-    local plan plant_rel src_rel plant
-    plan="$(python3 "${ROOT}/tests/test-task-276-doc-near-duplicates.py" --plant-plan zz-negative-near-duplicate --root "$ROOT")" \
-        || die "test_doc_near_duplicates: could not derive a plant from [docs.near_duplicates]: $plan"
-    plant_rel="$(sed -n 1p <<<"$plan")"; src_rel="$(sed -n 2p <<<"$plan")"
-    [[ -n "$plant_rel" && -f "${ROOT}/${src_rel}" ]] || die "test_doc_near_duplicates: unusable plant plan: $plan"
+    # sources glob, and is an unchanged copy of the first canonical file with
+    # more than twice the lines a file needs to be compared.
+    local toml="${ROOT}/usr/share/mios/mios.toml" globs min plant_rel src_rel="" plant doc
+    globs="$(sed -n '/^\[docs\.near_duplicates\]/,/^\[/{s/^\(sources\|canonical\) *= *\["\([^"]*\)".*/\1 \2/p}' "$toml")"
+    min="$(sed -n '/^\[docs\.near_duplicates\]/,/^\[/{s/^min_lines *= *\([0-9]*\).*/\1/p}' "$toml")"
+    plant_rel="$(sed -n 's/^sources //p' <<<"$globs")"
+    [[ "$plant_rel" == *'*'* && "$plant_rel" != *'**'* && "$min" -gt 0 ]] \
+        || die "test_doc_near_duplicates: unusable [docs.near_duplicates]: $globs min_lines=$min"
+    plant_rel="${plant_rel/\*/zz-negative-near-duplicate}"
+    while IFS= read -r doc; do
+        [[ "$(awk 'length > 3' "${ROOT}/$doc" | sort -u | wc -l)" -gt $(( min * 2 )) ]] && { src_rel="$doc"; break; }
+    done < <(cd "$ROOT" && git ls-files -- ":(glob)$(sed -n 's/^canonical //p' <<<"$globs")")
+    [[ -n "$src_rel" ]] || die "test_doc_near_duplicates: no canonical document is long enough to copy"
     plant="${ROOT}/${plant_rel}"
     [[ -e "$plant" ]] && die "test_doc_near_duplicates: $plant already exists; refusing to overwrite it"
     [[ -d "$(dirname "$plant")" ]] || die "test_doc_near_duplicates: $(dirname "$plant_rel") is not a directory, so a plant there would leave it behind"

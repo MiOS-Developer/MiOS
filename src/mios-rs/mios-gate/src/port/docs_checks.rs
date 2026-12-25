@@ -1,12 +1,15 @@
-// AI-hint: Documentation-plane checks: ratchet ceilings against their recorded floor, manual links, AI header comment syntax, prose in the generated resolvers, and persist-redaction coverage.
+// AI-hint: Documentation-plane checks: ratchet ceilings against their recorded floor, manual links, AI header comment syntax, prose in the generated resolvers, near-copies of shipped documents, and persist-redaction coverage.
 // AI-related: usr/share/mios/reference/doc-ratchet-floor.tsv, usr/share/doc/mios/manual.md, usr/share/mios/postgres/schema-init.sql, src/mios-rs/mios-gate/src/port/support.rs
 use super::support::{self, Check, Ctx};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use toml::Value;
 
 pub const CHECKS: &[super::Named] = &[
+    ("doc-near-duplicates", |c| {
+        or_cannot_run(near_duplicates(&c.root))
+    }),
     ("header-syntax", |c| or_cannot_run(header_syntax(c))),
     ("manual-links", |c| or_cannot_run(manual_links(c))),
     ("no-generated-prose", |c| {
@@ -455,6 +458,97 @@ fn redact_coverage(ctx: &Ctx) -> Result<Check, String> {
     })
 }
 
+type Lines = HashSet<String>;
+
+/// The distinct lines of every file the globs match, without layout and product name.
+fn documents(root: &Path, globs: &[String]) -> Result<BTreeMap<String, Lines>, String> {
+    let name = regex("(?i)MiOS-(?:Metal|MINI)")?;
+    let mut found = BTreeMap::new();
+    for pattern in globs {
+        let whole = format!(
+            "{}/{pattern}",
+            glob::Pattern::escape(&root.to_string_lossy())
+        );
+        for path in glob::glob(&whole).map_err(|e| format!("glob {pattern:?}: {e}"))? {
+            let path = path.map_err(|e| e.to_string())?;
+            if !path.is_file() {
+                continue;
+            }
+            let text =
+                support::text_lossy(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let lines = text
+                .lines()
+                .map(|line| name.replace_all(line, "MiOS-X"))
+                .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|line| line.chars().count() > 3);
+            found.insert(support::under(&path, root), lines.collect());
+        }
+    }
+    Ok(found)
+}
+
+/// One canonical document per subject: no `sources` file repeats most lines of a `canonical` one.
+fn near_duplicates(root: &Path) -> Result<Check, String> {
+    const KEY: &str = "docs.near_duplicates";
+    let ssot = support::ssot(root)?;
+    let bad = |key: &str, want: &str| format!("[{KEY}].{key} must be {want}");
+    let number = |key: &str, max: usize| {
+        support::at(&ssot, &format!("{KEY}.{key}"))
+            .and_then(Value::as_integer)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(|| bad(key, "a whole number in range"))
+    };
+    let list = |key: &str| {
+        support::at(&ssot, &format!("{KEY}.{key}"))
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_owned)).collect())
+            .ok_or_else(|| bad(key, "a list of strings"))
+    };
+    let (limit, min_lines) = (
+        number("threshold_percent", 100)?,
+        number("min_lines", usize::MAX)?,
+    );
+    let mut allowed: Vec<String> = list("allow")?;
+    let side = |key: &str| match documents(root, &list(key)?)? {
+        files if files.is_empty() => Err(bad(key, "globs that match a file")),
+        files => Ok(files),
+    };
+    let (sources, canonical) = (side("sources")?, side("canonical")?);
+
+    let mut findings = Vec::new();
+    for (source, a) in &sources {
+        for (shipped, b) in &canonical {
+            let smaller = a.len().min(b.len());
+            if source == shipped || smaller < min_lines {
+                continue;
+            }
+            let shared = a.intersection(b).count() * 100;
+            if shared < limit * smaller {
+                continue;
+            }
+            let pair = format!("{source}|{shipped}");
+            if let Some(at) = allowed.iter().position(|entry| *entry == pair) {
+                allowed.remove(at);
+                continue;
+            }
+            findings.push(format!(
+                "near-duplicate docs ({}% of the smaller file's lines are shared, limit {limit}%): {source} and {shipped} -- keep one canonical copy and reduce the other to a pointer",
+                shared / smaller
+            ));
+        }
+    }
+    findings.extend(allowed.iter().map(|entry| {
+        format!("[{KEY}].allow entry {entry} is no longer a near-duplicate; remove it")
+    }));
+    let summary = format!(
+        "{} source and {} canonical documents are distinct",
+        sources.len(),
+        canonical.len()
+    );
+    Ok(Check::of(findings, summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +740,86 @@ mod tests {
             ],
         );
         assert!(run("redact-coverage", &clean[..1]).cannot_run.is_some());
+    }
+
+    #[test]
+    fn a_near_copy_of_a_shipped_document_is_named() {
+        let name = "doc-near-duplicates";
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        assert_eq!(near_duplicates(&repo).unwrap().findings, [""; 0]);
+
+        const POLICY: &str = "[docs.near_duplicates]\nthreshold_percent = 60\nmin_lines = 8\nsources = [\"docs/design/*.md\"]\ncanonical = [\"usr/share/doc/mios/**/*.md\"]\nallow = []\n";
+        let (copy, shipped, deep) = (
+            "docs/design/a.md",
+            "usr/share/doc/mios/a.md",
+            "usr/share/doc/mios/x/y/b.md",
+        );
+        // `same` lines of ten are shared; the rest differ.
+        let lines = |same: usize, other: &str| -> String {
+            let line = |n| {
+                format!(
+                    "{} {n} of MiOS-Metal\n",
+                    if n < same { "line" } else { other }
+                )
+            };
+            (0..10).map(line).collect()
+        };
+        let judge = |policy: &str, source: &str, twin: &str| {
+            let files = [
+                (support::SSOT, policy),
+                (copy, source),
+                (shipped, twin),
+                (deep, &lines(0, "unrelated")),
+            ];
+            run(name, &files)
+        };
+        let (own, six, five) = (lines(10, ""), lines(6, "other"), lines(5, "other"));
+        let found = |percent: u8| {
+            format!("near-duplicate docs ({percent}% of the smaller file's lines are shared, limit 60%): {copy} and {shipped} -- keep one canonical copy and reduce the other to a pointer")
+        };
+        finds(judge(POLICY, &own, &five), &[]);
+        finds(judge(POLICY, &own, &six), &[&found(60)]);
+        // The product's old name, indentation and blank lines make no document its own.
+        let restyled = own
+            .replace("MiOS-Metal", "mios-mini")
+            .replace('\n', "\n\n  ");
+        finds(judge(POLICY, &own, &restyled), &[&found(100)]);
+        // Copies below the shipped folder count too, and a pointer is too short to compare.
+        let nested = [(support::SSOT, POLICY), (copy, &own), (deep, &own)];
+        finds(run(name, &nested), &[&found(100).replace(shipped, deep)]);
+        let pointer: String = own.split_inclusive('\n').take(7).collect();
+        finds(judge(POLICY, &pointer, &own), &[]);
+
+        // A known pair is allowed until it is fixed.
+        let allow = format!("allow = [\"{copy}|{shipped}\"]");
+        let allow = POLICY.replace("allow = []", &allow);
+        finds(judge(&allow, &own, &own), &[]);
+        let stale = format!("[docs.near_duplicates].allow entry {copy}|{shipped} is no longer a near-duplicate; remove it");
+        finds(judge(&allow, &own, &five), &[&stale]);
+
+        // One line is enough where the SSOT says so, and an empty file still matches nothing.
+        let one = POLICY.replace("= 8", "= 1").replace("= 60", "= 1");
+        assert_eq!(judge(&one, "shared line", "shared line").findings.len(), 1);
+        finds(judge(&one, "", "shared line"), &[]);
+
+        for (from, to, key) in [
+            ("min_lines = 8", "min_lines = 0", "min_lines"),
+            ("min_lines = 8", "min_lines = -1", "min_lines"),
+            ("min_lines = 8", "min_lines = true", "min_lines"),
+            ("min_lines = 8", "", "min_lines"),
+            ("percent = 60", "percent = 0", "threshold_percent"),
+            ("percent = 60", "percent = 101", "threshold_percent"),
+            ("percent = 60", "percent = false", "threshold_percent"),
+            ("allow = []", "", "allow"),
+            ("[\"docs/design/*.md\"]", "[]", "sources"),
+            ("docs/design/*.md", "docs/gone/*.md", "sources"),
+            ("usr/share/doc", "usr/share/gone", "canonical"),
+        ] {
+            let broken = POLICY.replace(from, to);
+            assert_ne!(broken, POLICY, "{from}");
+            let why = judge(&broken, &own, &five).cannot_run.unwrap_or_default();
+            assert!(why.contains(&format!("].{key} must be")), "{to}: {why}");
+        }
+        assert!(run(name, &[(support::SSOT, "")]).cannot_run.is_some());
     }
 }

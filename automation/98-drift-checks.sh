@@ -6440,8 +6440,7 @@ check_ci_suite_coverage() {
 # --- no docs/design document is a near-copy of a shipped usr/share/doc/mios document (task_276) ---
 check_doc_near_duplicates() {
     echo "[98-drift-checks] no docs/design document is a near-copy of a shipped usr/share/doc/mios document"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && python3 tests/test-task-276-doc-near-duplicates.py --check --root "$ROOT" 2>&1)" || { _violations_from "check_doc_near_duplicates: " "$out"; return; }
+    local out; out="$(_native_check mios-gate doc-near-duplicates)" || { _violations_from "check_doc_near_duplicates: " "$out"; return; }
     echo "[98-drift-checks]   every design document and shipped document pair is distinct"
 }
 
