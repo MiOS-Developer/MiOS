@@ -127,7 +127,8 @@ Describe 'The monitor program starts, or its absence never stops an install' {
         }
         $script:verb = (Get-SourceAst 'build-mios.ps1').Find({ param($node)
             $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$monScript' }, $true).
-            Find({ param($node) $node -is [Management.Automation.Language.StringConstantExpressionAst] }, $true).Value
+            Find({ param($node) $node -is [Management.Automation.Language.StringConstantExpressionAst] }, $true).Value.
+            Replace('@DISTRO@', 'Written').Replace('@LOGIN@', 'login')
         $script:savedEnv = @{}
         foreach ($name in 'MIOS_NATIVE_BIN', 'MIOS_BUILD_LOG', 'MIOS_UNIFIED_LOG', 'MIOS_NO_MONITOR', 'MIOS_HEADLESS', 'SystemDrive', 'LOCALAPPDATA') {
             $script:savedEnv[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -193,5 +194,13 @@ Describe 'The monitor program starts, or its absence never stops an install' {
         Invoke-MiosMonitor -Arguments @('--mini')
         & $verb
         @($script:guestCalls) | Should -Be @('-d Bound -u me /usr/bin/mios mon --mini', '-d Bound -u me /usr/bin/mios mon --monitor')
+        # Before the native install there is no binding: the verb asks the distro it was written for.
+        $script:guestCalls.Clear()
+        Remove-Item -LiteralPath (Join-Path $script:bin 'native-binding.json')
+        & $verb
+        $script:guestCalls.Count | Should -Be 0
+        $script:runningDistros = @('Written')
+        & $verb
+        @($script:guestCalls) | Should -Be @('-d Written -u login /usr/bin/mios mon --monitor')
     }
 }

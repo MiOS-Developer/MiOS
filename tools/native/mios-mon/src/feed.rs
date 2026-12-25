@@ -73,7 +73,8 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
     }));
     let hurry = Arc::new(AtomicBool::new(false));
     let collector = Collector::new(halt.try_clone()?, shared.clone(), request, system);
-    collector.git_ttl()?;
+    interval(&collector.config, "git_poll_s", 30.0)
+        .ok_or_else(|| io::Error::other("terminal.monitor.git_poll_s must be positive"))?;
     let logs = logs::Settings::of(&collector.config);
     let (tx, frames) = sync_channel(1);
     let mut colors = request["colors"].clone();
@@ -127,21 +128,23 @@ pub struct Observed {
 }
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
-    let _ = halt.follow(Command::new(&command[0]).args(&command[1..]), max, |line| {
-        let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
-            FIELDS
-                .iter()
-                .chain(&["sources", "errors"])
-                .all(|k| d[*k].is_array())
-        }) else {
-            return false;
-        };
-        *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
-            latest: Some(data),
-            state: Some("ready"),
-        };
-        true
-    });
+    if let Ok(mut observer) = sys::in_guest(halt, &command[0]) {
+        let _ = halt.follow(observer.args(&command[1..]), max, |line| {
+            let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
+                FIELDS
+                    .iter()
+                    .chain(&["sources", "errors"])
+                    .all(|k| d[*k].is_array())
+            }) else {
+                return false;
+            };
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
+                latest: Some(data),
+                state: Some("ready"),
+            };
+            true
+        });
+    }
     let mut observed = shared.lock().unwrap_or_else(PoisonError::into_inner);
     observed.state = Some("unavailable");
 }
@@ -703,6 +706,7 @@ fn peer_build(peer: &Value, now: f64) -> Option<Build> {
     })
 }
 
+pub const GIT_LOADING: &str = "Git state loading...";
 const GIT_UNAVAILABLE: &str = "[dim]Git state unavailable[/]";
 /// What the local views show. Its programs end with HALT.
 pub struct Collector {
@@ -737,7 +741,7 @@ impl Collector {
             config: toml::Value::Table(Default::default()),
             titles: HashMap::new(),
             titles_at: None,
-            git: ("Git state loading...".into(), None),
+            git: (GIT_LOADING.into(), None),
             engine: (false, None),
         };
         collector.reload();
@@ -877,7 +881,9 @@ impl Collector {
         // A task list that cannot be read keeps the titles already known.
         let _ = self.read_titles(Path::new("tasks.jsonl"));
         let (code, out) = self.halt.output(
-            Command::new(binary).args(["--state", &self.state, "--observe"]),
+            sys::in_guest(&self.halt, &binary)
+                .ok()?
+                .args(["--state", &self.state, "--observe"]),
             &self.relay,
             Duration::from_secs(10),
         )?;
@@ -1245,70 +1251,76 @@ impl Collector {
         rows.sort_by(|a, b| (key(a), &a.name).cmp(&(key(b), &b.name)));
         listener_rows(&rows, sys::udp_ports().as_ref())
     }
-    fn git_ttl(&self) -> io::Result<Duration> {
-        let value = at(&self.config, "terminal.monitor.git_poll_s");
-        let seconds = value.map_or(Some(30.0), |v| {
-            v.as_float().or(v.as_integer().map(|i| i as f64))
-        });
-        seconds
-            .filter(|s| *s > 0.0)
-            .and_then(|s| Duration::try_from_secs_f64(s).ok())
-            .ok_or_else(|| io::Error::other("terminal.monitor.git_poll_s must be positive"))
-    }
     /// Root-tree status, scanned at most once per [terminal.monitor].git_poll_s for all dashboards.
     pub fn git_status(&mut self) -> String {
-        let Ok(ttl) = self.git_ttl() else {
-            return self.git.0.clone();
-        };
-        if self.git.1.is_none_or(|t| t.elapsed() >= ttl) {
-            let roots = [
-                std::env::var_os("MIOS_ROOT")
-                    .filter(|r| !r.is_empty())
-                    .map(PathBuf::from),
-                std::env::current_dir().ok(),
-            ];
-            let fixed = ["/workspaces/MiOS", "/", "/mnt/m"].map(|p| Some(p.into()));
-            let root = roots
-                .into_iter()
-                .chain(fixed)
-                .flatten()
-                .find(|r| r.join(".git").exists());
-            let value = match root.and_then(|r| r.canonicalize().ok()) {
-                None => Some("[dim]Git repo not found[/]".into()),
-                Some(root) => {
-                    let id = sha256_hex(root.as_os_str().as_encoded_bytes());
-                    let name = format!("git-status-{}", &id[..16]);
-                    shared_probe(&self.halt, probe_directory(), &name, ttl, || {
-                        self.git_text(&root)
-                    })
-                }
-            };
+        let ttl = interval(&self.config, "git_poll_s", 30.0);
+        if let Some(ttl) = ttl.filter(|ttl| self.git.1.is_none_or(|t| t.elapsed() >= *ttl)) {
             // While another dashboard scans with nothing published yet, keep this line and ask again next pass.
-            if let Some(value) = value {
+            if let Some(value) = git_state(&self.halt, ttl) {
                 self.git = (value, Some(Instant::now()));
             }
         }
         self.git.0.clone()
     }
-    fn git_text(&self, root: &Path) -> String {
+}
+/// The [terminal.monitor] cadence KEY; None when it is not a positive number of seconds.
+pub fn interval(config: &toml::Value, key: &str, default: f64) -> Option<Duration> {
+    let value = at(config, "terminal.monitor").and_then(|m| m.get(key));
+    let seconds = value.map_or(Some(default), |v| {
+        v.as_float().or(v.as_integer().map(|i| i as f64))
+    });
+    let seconds = seconds.filter(|s| *s > 0.0)?;
+    Duration::try_from_secs_f64(seconds).ok()
+}
+/// Branch and change counts of the root tree with rich-style tags, or None while another dashboard makes the first scan.
+pub fn git_state(halt: &Halt, ttl: Duration) -> Option<String> {
+    let roots = [
+        std::env::var_os("MIOS_ROOT")
+            .filter(|r| !r.is_empty())
+            .map(PathBuf::from),
+        std::env::current_dir().ok(),
+        sys::root(),
+    ];
+    let fixed = [
+        "/workspaces/MiOS",
+        "/",
+        "/mnt/m",
+        r"C:\MiOS",
+        r"C:\mios-bootstrap",
+    ];
+    let mut roots = roots
+        .into_iter()
+        .chain(fixed.map(|p| Some(p.into())))
+        .flatten();
+    let root = roots.find(|r| r.join(".git").exists());
+    // Not canonicalize: on Windows that gives a \\?\ path, which git may refuse to work in.
+    let Some(root) = root.and_then(|r| std::path::absolute(r).ok()) else {
+        return Some("[dim]Git repo not found[/]".into());
+    };
+    let id = sha256_hex(root.as_os_str().as_encoded_bytes());
+    let name = format!("git-status-{}", &id[..16]);
+    let scan = || {
         let mut git = Command::new("git");
         git.args(["--no-optional-locks", "status", "--porcelain", "-b"])
-            .current_dir(root);
-        match self.halt.output(&mut git, "", Duration::from_secs(2)) {
-            Some((0, out)) => git_line(&out),
+            .current_dir(&root);
+        match halt.output(&mut git, "", Duration::from_secs(2)) {
+            Some((0, out)) => git_line(&out).into(),
             _ => GIT_UNAVAILABLE.into(),
         }
-    }
+    };
+    let shown = shared_probe(halt, probe_directory(), &name, ttl, scan)?;
+    shown.as_str().map(str::to_owned)
 }
 /// Run one probe per INTERVAL for all of this user's dashboards. The winner of a non-blocking lock publishes its
-/// result in the private runtime directory; the others reuse it, or the last one (None before the first).
+/// result in the private runtime directory; the others reuse it, or the last one (None before the first). A null
+/// result is a failure and is not published.
 pub fn shared_probe(
     halt: &Halt,
     directory: Option<PathBuf>,
     name: &str,
     interval: Duration,
-    produce: impl Fn() -> String,
-) -> Option<String> {
+    produce: impl Fn() -> Value,
+) -> Option<Value> {
     let Some(directory) = directory else {
         return Some(produce());
     };
@@ -1330,9 +1342,8 @@ pub fn shared_probe(
             .get_mut("value")
             .map(Value::take)
     };
-    let shown = |value: Value| value.as_str().map(str::to_owned);
     if let Some(value) = published(Some(interval)) {
-        return shown(value);
+        return Some(value);
     }
     let lock = directory.join(format!("{name}.json.lock"));
     let linked = fs::symlink_metadata(&lock).is_ok_and(|m| m.is_symlink());
@@ -1342,14 +1353,17 @@ pub fn shared_probe(
         return Some(produce());
     };
     if lock.try_lock().is_err() {
-        return published(None).and_then(shown);
+        return published(None);
     }
     if let Some(value) = published(Some(interval)) {
-        return shown(value);
+        return Some(value);
     }
     let value = produce();
     if halt.wait(Duration::ZERO) {
         return None;
+    }
+    if value.is_null() {
+        return Some(value);
     }
     let tmp = directory.join(format!("{name}.json.{}.0.tmp", std::process::id()));
     let written = sys::private_file().create_new(true).open(&tmp);
@@ -2203,7 +2217,10 @@ mod tests {
                 Duration::from_secs(seconds),
                 || {
                     runs.set(runs.get() + 1);
-                    format!("value-{}", runs.get())
+                    match runs.get() {
+                        4 => Value::Null,
+                        n => format!("value-{n}").into(),
+                    }
                 },
             )
         };
@@ -2213,16 +2230,19 @@ mod tests {
         lock.unlock().unwrap();
         assert_eq!(
             (probe(60), probe(60)),
-            (Some("value-1".into()), Some("value-1".into()))
+            (Some(json!("value-1")), Some(json!("value-1")))
         );
         lock.lock().unwrap();
-        assert_eq!(probe(0).as_deref(), Some("value-1"));
+        assert_eq!(probe(0), Some(json!("value-1")));
         lock.unlock().unwrap();
-        assert_eq!(probe(0).as_deref(), Some("value-2"));
+        assert_eq!(probe(0), Some(json!("value-2")));
         // A link in place of the result is not followed.
         fs::rename(dir.path().join("p.json"), dir.path().join("q")).unwrap();
         std::os::unix::fs::symlink("q", dir.path().join("p.json")).unwrap();
-        assert_eq!(probe(60).as_deref(), Some("value-3"));
+        assert_eq!(probe(60), Some(json!("value-3")));
+        // A failure is told once and leaves the last result.
+        assert_eq!(probe(0), Some(Value::Null));
+        assert_eq!(probe(60), Some(json!("value-3")));
 
         // Listeners tell sockets, containers and a forwarded registry apart.
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

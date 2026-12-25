@@ -7007,19 +7007,19 @@ $bins = @($env:MIOS_NATIVE_BIN, $PSScriptRoot, "$env:SystemDrive\MiOS\bin", "$en
 # By full path: the bare name would find this script again.
 $mon = $bins | ForEach-Object { Join-Path $_ 'mios-mon.exe' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 if ($mon) { & $mon @Arguments; exit $LASTEXITCODE }
-# Not installed yet: the monitor inside the MiOS distro, when that runs already. It is never started for this.
+# Not installed yet: the monitor inside the MiOS distro, when that runs already. It is never started for this. Without
+# a binding it is the distro this script was written for.
 $binding = $bins | ForEach-Object { Join-Path $_ 'native-binding.json' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if ($binding) {
-    $guest = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
-    $running = @(& wsl.exe --list --running --quiet) -replace "`0", '' | ForEach-Object { $_.Trim() }
-    if ($guest.distro -and $guest.linuxUser -and $running -contains $guest.distro) {
-        & wsl.exe -d $guest.distro -u $guest.linuxUser -- /usr/bin/mios mon @Arguments
-        exit $LASTEXITCODE
-    }
+$guest = if ($binding) { Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json } else { [pscustomobject]@{ distro = '@DISTRO@'; linuxUser = '@LOGIN@' } }
+$running = @(& wsl.exe --list --running --quiet) -replace "`0", '' | ForEach-Object { $_.Trim() }
+if ($guest.distro -and $guest.linuxUser -and $running -contains $guest.distro) {
+    & wsl.exe -d $guest.distro -u $guest.linuxUser -- /usr/bin/mios mon @Arguments
+    exit $LASTEXITCODE
 }
 Write-Host "  [!] MiOS monitor is not installed yet ($($bins[0])\mios-mon.exe)." -ForegroundColor Yellow
 exit 1
 '@
+    $monScript = $monScript.Replace('@DISTRO@', (Resolve-MiosBuilderDistribution $DevDistro)).Replace('@LOGIN@', $miosLogin)
     Set-Content -Path $monPath -Value $monScript -Encoding UTF8
 
     $monitorPath = Join-Path $MiosBinDir 'mios-monitor.ps1'

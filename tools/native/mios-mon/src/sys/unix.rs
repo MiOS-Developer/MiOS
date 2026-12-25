@@ -156,6 +156,10 @@ pub fn hold_interrupt(args: &[String]) {
             .exec();
     }
 }
+/// PROGRAM where the agents run: here.
+pub fn in_guest(_: &Halt, program: &str) -> io::Result<Command> {
+    Ok(Command::new(program))
+}
 /// The command that prints the --monitor-request document; a server that is a script runs under PYTHON.
 pub fn monitor_request(python: &str) -> io::Result<Command> {
     let mut magic = [0; 4];

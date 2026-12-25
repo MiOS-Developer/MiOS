@@ -98,7 +98,7 @@ pub fn binding() -> serde_json::Value {
 }
 /// PROGRAM in this installation's distro, as its user. An error when the distro is stopped: a monitor never starts one.
 pub fn in_guest(halt: &Halt, program: &str) -> io::Result<Command> {
-    let bound = guest::bound(&binding(), &crate::config(), &running_distros(halt));
+    let bound = guest::bound(&binding(), crate::config, &running_distros(halt));
     let (distro, user) = bound.ok_or_else(|| io::Error::other("the MiOS distro is not running"))?;
     let mut command = Command::new("wsl.exe");
     command.args(["-d", &distro, "-u", &user, "--", program]);
