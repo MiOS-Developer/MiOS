@@ -301,7 +301,7 @@ function Start-MiosBuildMonitor {
         $env:MIOS_HEADLESS -in @('1','true','yes','on')) { return }
     $launcher = Join-Path (Get-MiosInstalledLayout).NativeBin 'mios-launch.exe'
     $monitorScript = @($env:MIOS_MONITOR_SCRIPT,
-        (Join-Path $PSScriptRoot 'usr\libexec\mios\mios-mon.py'),
+        (Join-Path $Script:MiosEntryRoot 'usr\libexec\mios\mios-mon.py'),
         'C:\MiOS\usr\libexec\mios\mios-mon.py') |
         Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
     $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
@@ -573,7 +573,9 @@ if (-not $env:MIOS_CACHE_BUSTED -and -not $env:MIOS_GETMIOS_RELAUNCHED) {
     }
 }
 
-$installModuleDir = Join-Path $PSScriptRoot 'automation\lib\MiOS.Install'
+# A fetched script runs as a script block: it has no folder of its own, and its settings reader is fetched too.
+$Script:MiosEntryRoot = if ($PSScriptRoot) { $PSScriptRoot } else { $PSHOME }
+$installModuleDir = Join-Path $Script:MiosEntryRoot 'automation\lib\MiOS.Install'
 if (Test-Path $installModuleDir) {
     Get-ChildItem -Path $installModuleDir -Filter '*.psm1' -ErrorAction SilentlyContinue | ForEach-Object {
         Import-Module $_.FullName -Force -ErrorAction SilentlyContinue
@@ -581,8 +583,14 @@ if (Test-Path $installModuleDir) {
 }
 
 # The one mios.toml reader (Get-MiosTomlValue / Resolve-MiosTomlText); only layer sourcing lives in this script.
-$Script:MiosTomlModulePath = Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1'
-Import-Module $Script:MiosTomlModulePath -Force -DisableNameChecking -ErrorAction Stop
+$_tomlModule = Join-Path $Script:MiosEntryRoot 'automation\lib\MiOS.Toml.psm1'
+$Script:MiosTomlSource = if (Test-Path -LiteralPath $_tomlModule -PathType Leaf) { [IO.File]::ReadAllText($_tomlModule) }
+else {
+    [string](Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/mios-developer/MiOS/main/automation/lib/MiOS.Toml.psm1' `
+        -Headers @{ 'Cache-Control' = 'no-cache' } -ErrorAction Stop)
+}
+if ($Script:MiosTomlSource -notmatch '(?m)^function Get-MiosTomlValue\b') { throw 'The MiOS settings reader could not be fetched.' }
+New-Module -Name 'MiOS.Toml' -ScriptBlock ([scriptblock]::Create($Script:MiosTomlSource)) | Import-Module -Force -DisableNameChecking -ErrorAction Stop
 Set-MiosTomlLayerProvider { Get-MiosTomlLayerSet }
 
 $script:_MiosTomlCache = @{}
@@ -2514,7 +2522,7 @@ function Get-MiosMachineWorkerScript {
     foreach ($name in $names) { if (@($functions | Where-Object Name -eq $name).Count -ne 1) { throw "Missing or duplicate machine helper: $name" } }
     $credentialPattern = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Script:MiosCredentialKeyRe' }, $true))
     if ($credentialPattern.Count -ne 1) { throw 'Missing credential projection policy.' }
-    $tomlModule = [IO.File]::ReadAllText($Script:MiosTomlModulePath) -replace '(?m)^Export-ModuleMember[^\r\n]*', ''
+    $tomlModule = $Script:MiosTomlSource -replace '(?m)^Export-ModuleMember[^\r\n]*', ''
     return "param([string]`$PipeName, [int]`$OriginProcessId)`r`n`$ErrorActionPreference = 'Stop'`r`n" + $tomlModule + "`r`n" +
         $credentialPattern[0].Extent.Text + "`r`n" + (($functions | ForEach-Object { $_.Extent.Text }) -join "`r`n") +
         "`r`nSet-MiosTomlLayerProvider { Get-MiosTomlLayerSet }`r`nInvoke-MiosMachineWorker -PipeName `$PipeName -OriginProcessId `$OriginProcessId`r`n"
@@ -4374,7 +4382,7 @@ function Install-MiOSPowerShellProfile {
     # The tracked powershell/profile.ps1 is the sole profile body: copied verbatim, never regenerated here.
     # Install-time values reach it through the generated sibling profile-install.ps1.
     $trackedProfile = @(
-        (Join-Path $PSScriptRoot 'powershell\profile.ps1'),
+        (Join-Path $Script:MiosEntryRoot 'powershell\profile.ps1'),
         (Join-Path (Get-MiosWindowsBootstrapRoot) 'powershell\profile.ps1'),
         (Join-Path $operatorRepoRoot 'powershell\profile.ps1')
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
