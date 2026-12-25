@@ -325,7 +325,6 @@ const CASES: &[Case] = &[
             "usr/share/mios/tmux/mios-theme.tmux.conf",
             "usr/share/mios/reference/env-baseline.txt",
             "usr/share/mios/reference/namespace-census.tsv",
-            "tests/golden/userenv-projection.snap",
         ] {
             assert!(!word.is_match(text(path)), "{path}");
         }

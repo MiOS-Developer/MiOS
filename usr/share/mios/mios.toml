@@ -5987,7 +5987,6 @@ exempt_files = [
   '^tests/test-mobile-controls-tab\.py$',
   '^tests/test-portal-product\.py$',
   '^tests/test-portal-terminal-init\.py$',
-  '^tests/golden/userenv-projection\.snap$',
   '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
   '^tests/test-task-2057-give-mios-resolve-miette\.py$',
   '^tests/test-task-211-uishell-services-swarm\.py$',
