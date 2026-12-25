@@ -688,7 +688,8 @@ impl Collector {
     }
     /// Re-read the layered SSOT only after one of its files changed.
     fn reload(&mut self) {
-        let paths = layers::resolve_layer_paths(None);
+        let root = sys::root();
+        let paths = layers::resolve_layer_paths(root.as_deref());
         let stamp = |p: &PathBuf| {
             Some(fs::metadata(p).ok()?).and_then(|m| Some((m.modified().ok()?, m.len())))
         };
@@ -696,7 +697,7 @@ impl Collector {
         if stamps == self.stamps {
             return;
         }
-        if let Ok(merged) = resolve_merged_tolerant(None) {
+        if let Ok(merged) = resolve_merged_tolerant(root.as_deref()) {
             self.config = merged;
             self.stamps = stamps;
         }
@@ -1078,7 +1079,7 @@ impl Collector {
             })
         });
         let mut rows: Vec<_> = ports.collect();
-        let wsl = sys::kernel_release().to_lowercase().contains("microsoft");
+        let wsl = sys::wsl(&self.halt);
         if self
             .engine
             .1
