@@ -689,7 +689,12 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertFalse(page.is_visible(".mios-osk"))
             self.assertTrue(page.is_visible("#handle"))
             page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height > 660")
+            # folded, the handle waits at the right edge halfway down, clear of the desktop's own top bar and dock
+            folded=page.locator("#handle").bounding_box();view=page.viewport_size
+            self.assertGreater(folded["x"]+folded["width"],view["width"]-10)
+            self.assertAlmostEqual(folded["y"]+folded["height"]/2,view["height"]/2,delta=3)
             page.tap("#handle");page.tap("#morebtn")
+            self.assertLess(page.locator("#handle").bounding_box()["y"],60)
             self.assertEqual(page.inner_text("#full"),"Exit full screen")
             page.tap("#full")
             self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))

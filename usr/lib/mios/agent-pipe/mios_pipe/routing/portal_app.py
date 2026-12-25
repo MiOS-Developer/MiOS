@@ -271,6 +271,9 @@ _PAGE_CSS = (
     "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}"
     "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}"
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}"
+    # On a phone the folded handle leaves the desktop's own top bar free: it waits at the right edge, halfway down.
+    "body:not([data-wide]) #bar.hide{top:calc(var(--mios-view-y,0px) + var(--mios-visible-height,100vh) / 2 - var(--mh-touch) / 2);left:auto;"
+    "right:calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-1))}"
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}"
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;"
     "display:flex;align-items:center;justify-content:center;white-space:nowrap;background:var(--mh-raised);box-shadow:var(--mh-g-edge);"
@@ -328,6 +331,7 @@ function size(){raf=0;
   document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
   document.documentElement.style.setProperty("--mios-view-y",origin.y+"px");
   document.documentElement.style.setProperty("--mios-visible-width",w+"px");
+  document.documentElement.style.setProperty("--mios-visible-height",h+"px");
   f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
   f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
