@@ -294,7 +294,7 @@ public enum MiOSLayoutTokensGenerated {
     public static let motionMs: Int = 200
     public static let panelTransitionMs: Int = 220
     public static let backdropFadePct: Int = 64
-    public static let drawerFillPct: Int = 55
+    public static let drawerFillPct: Int = 75
     public static let shellScrimPct: Int = 60
     public static let fsXsPt: Double = 12.0
     public static let fsSmPt: Double = 12.5

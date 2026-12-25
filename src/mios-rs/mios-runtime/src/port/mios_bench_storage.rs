@@ -623,16 +623,40 @@ mod tests {
     fn bench_storage_measures_cleans_up_and_names_a_bad_target() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("new/../bench");
+        let bench = dir.path().join("bench");
+        std::fs::create_dir(&bench).unwrap();
+        std::fs::write(bench.join("mine.dat"), "keep").unwrap();
         let report = benchmark(&target, 2, 0.02, 5, &FLOORS[0]).unwrap();
-        for key in ["iops_rand_write_4k", "mbps_seq_read_1m"] {
+        for key in [
+            "iops_rand_read_4k",
+            "latency_rand_read_4k_us",
+            "iops_rand_write_4k",
+            "latency_rand_write_4k_us",
+            "mbps_seq_read_1m",
+            "mbps_seq_write_1m",
+        ] {
             assert!(
                 matches!(report.get(key), Some(Json::Float(v)) if *v > 0.0),
                 "{key}"
             );
         }
-        let bench = dir.path().join("bench");
+        assert_eq!(report.get("file_size_mb"), Some(&Json::Int(2)));
+        let fsync = report.get("fsync_latency_us").unwrap();
+        let slower = ["p50_us", "p95_us", "p99_us", "max_us"].map(|key| match fsync.get(key) {
+            Some(Json::Float(us)) => *us,
+            other => panic!("{key}: {other:?}"),
+        });
+        assert!(slower[0] > 0.0 && slower.is_sorted(), "{slower:?}");
+        let assessment = report.get("assessment").unwrap();
+        assert_eq!(
+            assessment.get("profile").unwrap().as_str(),
+            Some("edge_llm")
+        );
+        assert!(assessment.get("meets_ai_inference_floors").is_some());
         assert_eq!(report.get("target_dir").unwrap().as_str(), bench.to_str());
-        assert_eq!(std::fs::read_dir(&bench).unwrap().count(), 0);
+        let left: Vec<_> = std::fs::read_dir(&bench).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(std::fs::read(bench.join("mine.dat")).unwrap(), b"keep");
 
         let plain = dir.path().join("plain");
         std::fs::write(&plain, "").unwrap();

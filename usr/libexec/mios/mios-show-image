@@ -64,7 +64,7 @@ PROBE_LIST="${MIOS_URLS_SEARXNG%/}"
 
 
 pick_img_src() {
-    python3 - <<'PY'
+    python3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -76,7 +76,7 @@ for r in (d.get("results") or []):
         if v.startswith(("http://", "https://")):
             print(v); sys.exit(0)
 sys.exit(1)
-PY
+'
 }
 
 IMG_URL=""

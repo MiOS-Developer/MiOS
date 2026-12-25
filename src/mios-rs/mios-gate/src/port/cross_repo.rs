@@ -1,6 +1,6 @@
 // AI-hint: Compares the shared surfaces of this checkout with a mios-bootstrap checkout, and requires every MIOS_* name to come from one SSOT path.
 // AI-related: usr/share/mios/mios.toml, usr/share/mios/reference/alias-derivation.tsv, tools/native/mios-resolver/src/names.rs
-use super::support::{at, text, toml_file, Check, Ctx, SSOT};
+use super::support::{at, json_ascii, text, toml_file, Check, Ctx, SSOT};
 use mios_resolver::names::{canonical_name, get_aliases};
 use mios_resolver::walk::walk;
 use sha2::{Digest, Sha256};
@@ -227,15 +227,7 @@ fn python_json(value: &Value, out: &mut String) -> Result<(), String> {
     match value {
         Value::String(s) => {
             let quoted = serde_json::to_string(s).map_err(|e| e.to_string())?;
-            for c in quoted.chars() {
-                if (' '..='~').contains(&c) {
-                    out.push(c);
-                } else {
-                    for unit in c.encode_utf16(&mut [0; 2]) {
-                        out.push_str(&format!("\\u{unit:04x}"));
-                    }
-                }
-            }
+            out.push_str(&json_ascii(&quoted));
         }
         Value::Integer(i) => out.push_str(&i.to_string()),
         Value::Float(f) => out.push_str(&format!("{f:?}")),
@@ -302,7 +294,10 @@ fn templates_parity(root: &Path, sibling: &Path) -> Result<Check, String> {
     let here = toml_file(&root.join(SSOT))?;
     let candidates = ["mios.toml", SSOT].map(|c| sibling.join(c));
     let Some(path) = candidates.iter().find(|p| p.is_file()) else {
-        return Ok(Check::pass("SOFT skip: sibling has no mios.toml"));
+        return Err(format!(
+            "{} has no mios.toml, so nothing was compared",
+            sibling.display()
+        ));
     };
     let there = toml_file(path)?;
 
@@ -431,171 +426,263 @@ fn fold(key: &str) -> String {
 fn port_stems(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let table = text(&root.join(DERIVATION))?;
     let rows = table.lines().filter(|l| !l.starts_with('#'));
-    Ok(rows
-        .filter_map(|l| {
-            let mut cols = l.split('\t');
-            Some((fold(cols.next()?), cols.next()?.to_owned()))
-        })
-        .collect())
+    let stems = rows.filter_map(|l| {
+        let mut cols = l.split('\t');
+        Some((fold(cols.next()?), cols.next()?.to_owned()))
+    });
+    let stems: BTreeMap<_, _> = stems.collect();
+    if stems.is_empty() {
+        return Err(format!("{DERIVATION} lists no port name"));
+    }
+    Ok(stems)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::registrations::fixture::*;
 
-    fn write(root: &Path, file: &str, body: &str) {
-        let path = root.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
+    const SHARED: &str =
+        "[dotfiles.registry.x]\nsurface = \"caf\u{e9}\"\non = true\n[templates.x]\nmatch = \"a\"\n";
+    const CONFIG: &str = "[identity]
+username = \"u\"
+[ports]
+old = 1
+[dotfiles.cross_repo]
+registry_table = \"dotfiles.registry\"
+trees = [\"t\"]
+toml_candidates = [\"mios.toml\", \"usr/share/mios/mios.toml\"]
+env = \"MIOS_NOT_SET\"
+sibling_candidates = [\"../none\"]
+";
+    const OURS: &str = "a/usr/share/mios/mios.toml";
+    const THEIRS: &str = "b/mios.toml";
+    const EQUIVALENT: &str = "ok: cross-repo equivalence: registry and 1 trees identical in ROOT/b";
+    const NO_SIBLING: &str =
+        "ok: cross-repo equivalence: sibling mios-bootstrap not present; skipped";
+    const PARITY: &str = "ok: 1 template keys, 1 template files compared";
+    const INJECTIVE: &str = "ok: namespace derivation is injective (allowlist honoured)";
+    const NO_REASON: &str = "[templates_parity] declares divergence but `reason` is empty";
+
+    /// Name, the comparison, the planted changes and what it says.
+    type Row = (
+        &'static str,
+        What,
+        &'static [Edit<'static>],
+        &'static [&'static str],
+    );
+    enum What {
+        /// With this sibling below the tree, or none given.
+        Equivalence(Option<&'static str>),
+        Templates(&'static str),
+        /// Of this SSOT below the tree, or the repository's own.
+        Names(Option<&'static str>),
     }
+    use What::{Equivalence, Names, Templates};
 
-    const REGISTRY: &str = "[dotfiles.registry.x]\nsurface = \"caf\u{e9}\"\non = true\n";
-
-    fn equivalence_pair(tmp: &Path) -> (PathBuf, String) {
-        let config = "[dotfiles.cross_repo]\nregistry_table = \"dotfiles.registry\"\ntrees = [\"t\"]\ntoml_candidates = [\"mios.toml\", \"usr/share/mios/mios.toml\"]\nenv = \"MIOS_NOT_SET\"\nsibling_candidates = []\n";
-        let (a, b) = (tmp.join("a"), tmp.join("b"));
-        write(&a, SSOT, &format!("{config}{REGISTRY}"));
-        write(&b, "mios.toml", REGISTRY);
-        for repo in [&a, &b] {
-            write(repo, "t/d/same", "one");
-        }
-        (a, b.to_str().unwrap().to_owned())
-    }
-
-    #[test]
-    fn identical_repositories_are_equivalent_and_an_absent_sibling_is_skipped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, b) = equivalence_pair(tmp.path());
-        let check = equivalence(&a, &b).unwrap();
-        assert!(check.findings.is_empty(), "{check:?}");
-        assert!(check.summary.contains("registry and 1 trees identical in"));
-        for absent in ["/nonexistent", ""] {
-            let check = equivalence(&a, absent).unwrap();
-            assert!(check.findings.is_empty() && check.summary.ends_with("; skipped"));
-        }
-    }
-
-    #[test]
-    fn a_flag_without_its_value_is_a_usage_error_not_an_absent_sibling() {
-        let run = |args: &[&str]| {
-            let args: Vec<_> = args.iter().map(|a| (*a).to_owned()).collect();
-            options(&args, "tool", "--sibling")
-        };
-        assert_eq!(run(&["--sibling", "--root"]), Err(2));
-        assert_eq!(run(&["--sibling"]), Err(2));
-        let given = (PathBuf::from("a"), Some("b".to_owned()));
-        assert_eq!(run(&["--root", "a", "--sibling=b"]), Ok(given));
-    }
-
-    #[test]
-    fn every_divergence_between_the_repositories_is_named() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, b) = equivalence_pair(tmp.path());
-        let sibling = Path::new(&b);
-        write(sibling, "mios.toml", &REGISTRY.replace("true", "1"));
-        write(sibling, "t/d/same", "two");
-        write(sibling, "t/theirs", "");
-        write(&a, "t/ours", "");
-        assert_eq!(
-            equivalence(&a, &b).unwrap().findings,
-            [
+    const ROWS: &[Row] = &[
+        ("identical repositories", Equivalence(Some("b")), &[], &[EQUIVALENT]),
+        ("a sibling that is not there", Equivalence(Some("nope")), &[], &[NO_SIBLING]),
+        ("no sibling given or found", Equivalence(None), &[], &[NO_SIBLING]),
+        ("a sibling found beside the tree", Equivalence(None), &[Swap(OURS, "\"../none\"", "\"../none\", \"../b\"")], &[EQUIVALENT]),
+        (
+            "every divergence between the repositories",
+            Equivalence(Some("b")),
+            &[
+                Swap(THEIRS, "true", "1"),
+                Put("b/t/d/same", "two"),
+                Put("b/t/theirs", ""),
+                Put("a/t/ours", ""),
+            ],
+            &[
                 "[dotfiles.registry] differs (mios.git 27dc6be620e2 vs bootstrap ea206b223267)",
                 "t/d/same: bytes differ",
                 "t/ours: only in mios.git",
                 "t/theirs: only in bootstrap",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_subject_neither_repository_has_is_not_equivalent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, b) = equivalence_pair(tmp.path());
-        let ssot = std::fs::read_to_string(a.join(SSOT)).unwrap();
-        write(&a, SSOT, &ssot.replace("registry.x", "other"));
-        write(Path::new(&b), "mios.toml", "");
-        for repo in [a.as_path(), Path::new(&b)] {
-            std::fs::remove_dir_all(repo.join("t")).unwrap();
-        }
-        assert_eq!(
-            equivalence(&a, &b).unwrap().findings,
-            [
-                "[dotfiles.registry] absent in both repositories",
-                "t: absent in both repositories",
-            ]
-        );
-    }
-
-    #[test]
-    fn template_keys_and_files_match_or_are_declared_with_a_reason() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
-        write(&a, SSOT, "[templates.x]\n[templates.ours]\n");
-        write(&b, "mios.toml", "[templates.x]\n[templates.theirs]\n");
-        for (repo, file, body) in [
-            (&a, "x", "one"),
-            (&b, "x", "two"),
-            (&a, "crate/a", ""),
-            (&b, "b", ""),
-        ] {
-            write(repo, &format!("{TEMPLATES}/{file}"), body);
-        }
-        assert_eq!(
-            templates_parity(&a, &b).unwrap().findings,
-            [
+            ],
+        ),
+        (
+            "a registry and a tree only this repository has",
+            Equivalence(Some("b")),
+            &[Put(THEIRS, ""), Del("b/t")],
+            &["[dotfiles.registry] differs (mios.git 27dc6be620e2 vs bootstrap None)", "t: absent in bootstrap"],
+        ),
+        (
+            "a tree only the sibling has",
+            Equivalence(Some("b")),
+            &[Del("a/t")],
+            &["t: absent in mios.git"],
+        ),
+        (
+            "a registry and a tree neither repository has",
+            Equivalence(Some("b")),
+            &[Swap(OURS, "registry.x", "other"), Put(THEIRS, ""), Del("a/t"), Del("b/t")],
+            &["[dotfiles.registry] absent in both repositories", "t: absent in both repositories"],
+        ),
+        (
+            "a registry without a digest",
+            Equivalence(Some("b")),
+            &[Swap(OURS, "on = true", "on = 2030-01-02")],
+            &["cannot run: ROOT/a/usr/share/mios/mios.toml: [dotfiles.registry]: 2030-01-02 has no JSON form"],
+        ),
+        ("no comparison declared", Equivalence(Some("b")), &[Swap(OURS, "cross_repo", "other")], &["cannot run: [dotfiles.cross_repo] missing from the SSOT"]),
+        ("a comparison without its trees", Equivalence(Some("b")), &[Swap(OURS, "trees = [\"t\"]", "")], &["cannot run: [dotfiles.cross_repo] has no trees"]),
+        ("trees that are no list", Equivalence(Some("b")), &[Swap(OURS, "[\"t\"]", "1")], &["cannot run: trees is not an array of strings"]),
+        ("equivalence without an SSOT", Equivalence(Some("b")), &[Del(OURS)], &["cannot run: ROOT/a/usr/share/mios/mios.toml: No such file*"]),
+        ("a sibling SSOT that does not parse", Equivalence(Some("b")), &[Put(THEIRS, "x = [")], &["cannot run: ROOT/b/mios.toml: *"]),
+        // [templates.*] and the files below usr/share/mios/templates.
+        ("identical templates", Templates("b"), &[], &[PARITY]),
+        ("no sibling to compare templates with", Templates("nope"), &[], &["ok: SOFT skip: mios-bootstrap checkout not found (set MIOS_BOOTSTRAP_ROOT)"]),
+        (
+            "every template divergence",
+            Templates("b"),
+            &[
+                Swap(OURS, "[templates.x]", "[templates.ours]\n[templates.x]"),
+                Swap(THEIRS, "[templates.x]", "[templates.theirs]\n[templates.x]"),
+                Put("b/usr/share/mios/templates/x", "two"),
+                Put("a/usr/share/mios/templates/crate/a", ""),
+                Put("b/usr/share/mios/templates/b", ""),
+            ],
+            &[
                 "[templates.ours] only in mios.git (declare in mios_only_keys or mirror it)",
                 "[templates.theirs] only in mios-bootstrap (declare in bootstrap_only_keys or mirror it)",
                 "usr/share/mios/templates/b missing in mios.git",
                 "usr/share/mios/templates/crate/a missing in mios-bootstrap",
                 "usr/share/mios/templates/x bytes differ between the repos",
-            ]
-        );
+            ],
+        ),
+        (
+            "declared divergence without a reason",
+            Templates("b"),
+            &[
+                Swap(OURS, "[templates.x]", "[templates.ours]\n[templates_parity]\nmios_only_keys = [\"ours\"]\nreason = \" \"\n[templates.x]"),
+            ],
+            &[NO_REASON],
+        ),
+        (
+            "declared divergence with a reason",
+            Templates("b"),
+            &[
+                Swap(OURS, "[templates.x]", "[templates.ours]\n[templates_parity]\nmios_only_keys = [\"ours\"]\nbootstrap_only_keys = [\"theirs\"]\ndiverged_files = [\"x\", \"b\", \"crate/a\"]\nreason = \"test\"\n[templates.x]"),
+                Swap(THEIRS, "[templates.x]", "[templates.theirs]\n[templates.x]"),
+                Put("b/usr/share/mios/templates/x", "two"),
+                Put("a/usr/share/mios/templates/crate/a", ""),
+                Put("b/usr/share/mios/templates/b", ""),
+            ],
+            &[PARITY],
+        ),
+        (
+            "no template on either side",
+            Templates("b"),
+            &[Swap(OURS, "templates.x", "x"), Swap(THEIRS, "templates.x", "x"), Del("a/usr/share/mios/templates"), Del("b/usr/share/mios/templates")],
+            &["cannot run: neither repository has [templates.*] keys or files under usr/share/mios/templates, so nothing was compared"],
+        ),
+        ("a sibling without an SSOT", Templates("b"), &[Del(THEIRS)], &["cannot run: ROOT/b has no mios.toml, so nothing was compared"]),
+        ("templates without an SSOT", Templates("b"), &[Del(OURS)], &["cannot run: ROOT/a/usr/share/mios/mios.toml: No such file*"]),
+        // MIOS_* names and the SSOT paths they come from.
+        ("one path per name", Names(None), &[], &[INJECTIVE]),
+        (
+            "a name two paths derive",
+            Names(None),
+            &[Swap(OURS, "[identity]", "MIOS_USER = 1\n[identity]")],
+            &["MIOS_USER is derived from MIOS_USER, identity.username"],
+        ),
+        (
+            "two tables whose names fold together",
+            Names(None),
+            &[Swap(OURS, "[identity]", "[ports_x]\nzz = 1\n[mios_ports_x]\nzz = 2\n[identity]")],
+            &["MIOS_PORTS_X_ZZ is derived from mios_ports_x.zz, ports_x.zz"],
+        ),
+        (
+            "ports that share a legacy name, one of them allowed, and a stale allowance",
+            Names(None),
+            &[Swap(OURS, "old = 1", "old = 1\nweb_ui = 2\n[namespace_bijection]\nallowed = [\"MIOS_PORT_WEB\", \"MIOS_STALE\"]")],
+            &[
+                "MIOS_WEB_PORT is derived from ports.old, ports.web_ui",
+                "allowlist entry MIOS_STALE no longer collides; remove it",
+            ],
+        ),
+        (
+            "ports that share a legacy name, all allowed",
+            Names(None),
+            &[Swap(OURS, "old = 1", "old = 1\nweb_ui = 2\n[namespace_bijection]\nallowed = [\"MIOS_PORT_WEB\", \"MIOS_WEB_PORT\"]")],
+            &[INJECTIVE],
+        ),
+        ("an allowlist that is no list", Names(None), &[Swap(OURS, "[identity]", "[namespace_bijection]\nallowed = 1\n[identity]")], &["cannot run: allowed is not an array of strings"]),
+        ("an empty SSOT", Names(None), &[Put(OURS, "")], &["cannot run: ROOT/a/usr/share/mios/mios.toml holds no SSOT path"]),
+        ("names without an SSOT", Names(None), &[Del(OURS)], &["cannot run: ROOT/a/usr/share/mios/mios.toml: No such file*"]),
+        (
+            "another SSOT as operand",
+            Names(Some("b/mios.toml")),
+            &[Put("b/mios.toml", "MIOS_USER = 1\n[identity]\nusername = \"u\"\n")],
+            &["MIOS_USER is derived from MIOS_USER, identity.username"],
+        ),
+        ("no port names", Names(None), &[Del("a/usr/share/mios/reference")], &["cannot run: ROOT/a/usr/share/mios/reference/alias-derivation.tsv: No such file*"]),
+        (
+            "an empty list of port names",
+            Names(None),
+            &[Put("a/usr/share/mios/reference/alias-derivation.tsv", "# key\tstem\n")],
+            &["cannot run: usr/share/mios/reference/alias-derivation.tsv lists no port name"],
+        ),
+    ];
 
-        let declared = "[templates.x]\n[templates.ours]\n[templates_parity]\nmios_only_keys = [\"ours\"]\nbootstrap_only_keys = [\"theirs\"]\ndiverged_files = [\"x\", \"b\", \"crate/a\"]\n";
-        write(&a, SSOT, declared);
-        assert_eq!(
-            templates_parity(&a, &b).unwrap().findings,
-            ["[templates_parity] declares divergence but `reason` is empty"]
-        );
-        write(&a, SSOT, &format!("{declared}reason = \"test\"\n"));
-        let check = templates_parity(&a, &b).unwrap();
-        assert!(check.findings.is_empty(), "{check:?}");
-        assert_eq!(check.summary, "1 template keys, 1 template files compared");
+    #[test]
+    fn two_repositories_and_their_names_agree_or_every_difference_is_named() {
+        let mut table = Rows::default();
+        for (name, what, edits, want) in ROWS {
+            let tmp = tree(&[
+                (OURS, &format!("{CONFIG}{SHARED}")),
+                (THEIRS, SHARED),
+                ("a/t/d/same", "one"),
+                ("b/t/d/same", "one"),
+                ("a/usr/share/mios/templates/x", "one"),
+                ("b/usr/share/mios/templates/x", "one"),
+                (
+                    &format!("a/{DERIVATION}"),
+                    "# key\tstem\nweb-ui\tWEB\nold\tWEB\n",
+                ),
+            ]);
+            // A sibling found from the SSOT is reported by its real path.
+            let base = std::fs::canonicalize(tmp.path()).unwrap();
+            plant(&base, edits);
+            let root = base.join("a");
+            let check = match what {
+                Equivalence(sibling) => {
+                    let sibling = sibling.map(|s| base.join(s).to_str().unwrap().to_owned());
+                    equivalence(&root, &sibling.unwrap_or_default())
+                }
+                Templates(sibling) => templates_parity(&root, &base.join(sibling)),
+                Names(operand) => Ok(namespace_bijection(&Ctx {
+                    root,
+                    args: operand
+                        .iter()
+                        .map(|o| base.join(o).to_str().unwrap().to_owned())
+                        .collect(),
+                })),
+            };
+            let check = check.unwrap_or_else(Check::cannot_run);
+            table.row(name, &said(check, &base), want);
+        }
+        table.done();
     }
 
     #[test]
-    fn a_name_two_paths_derive_must_be_allowlisted_and_the_allowlist_current() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let run = || {
-            namespace_bijection(&Ctx {
-                root: root.to_owned(),
-                args: Vec::new(),
-            })
-        };
-        write(root, DERIVATION, "# key\tstem\nweb-ui\tWEB\nold\tWEB\n");
-        write(
-            root,
-            SSOT,
-            "[identity]\nusername = \"u\"\n[ports]\nold = 1\n",
-        );
-        let clean = run();
-        assert!(clean.findings.is_empty() && clean.cannot_run.is_none());
-
-        write(
-            root,
-            SSOT,
-            "MIOS_USER = 1\n[identity]\nusername = \"u\"\n[ports]\nold = 1\nweb_ui = 2\n[namespace_bijection]\nallowed = [\"MIOS_PORT_WEB\", \"MIOS_STALE\"]\n",
-        );
-        assert_eq!(
-            run().findings,
-            [
-                "MIOS_USER is derived from MIOS_USER, identity.username",
-                "MIOS_WEB_PORT is derived from ports.old, ports.web_ui",
-                "allowlist entry MIOS_STALE no longer collides; remove it",
-            ]
-        );
-        std::fs::remove_file(root.join(DERIVATION)).unwrap();
-        assert!(run().cannot_run.is_some());
+    fn the_programs_tell_a_missing_value_from_an_absent_sibling() {
+        let given = "Ok((\"a\", Some(\"b\")))";
+        let mut table = Rows::default();
+        for (args, want) in [
+            (&["--root", "a", "--sibling=b"][..], given),
+            (&["--sibling", "b", "--root=a"], given),
+            (&[], "Ok((\".\", None))"),
+            (&["--sibling", "--root"], "Err(2)"),
+            (&["--sibling"], "Err(2)"),
+            (&["--other", "b"], "Err(2)"),
+            (&["--help"], "Err(0)"),
+        ] {
+            let owned: Vec<_> = args.iter().map(|a| (*a).to_owned()).collect();
+            let got = options(&owned, "tool", "--sibling");
+            table.row(&format!("{args:?}"), &[format!("{got:?}")], &[want]);
+        }
+        table.done();
     }
 }

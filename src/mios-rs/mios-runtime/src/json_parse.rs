@@ -3,6 +3,8 @@
 // AI-functions: parse
 use crate::support::Json;
 
+/// Python refuses to read a longer whole number.
+const MAX_DIGITS: usize = 4300;
 /// Deep enough for any real document, shallow enough for a 2 MB thread stack.
 const MAX_DEPTH: usize = 300;
 
@@ -151,6 +153,12 @@ impl Reader<'_> {
         if !float {
             if let Ok(value) = text.parse() {
                 return Ok(Json::Int(value));
+            }
+            let digits = text.trim_start_matches('-').len();
+            if digits > MAX_DIGITS {
+                return Err(format!(
+                    "Exceeds the limit ({MAX_DIGITS} digits) for integer string conversion: value has {digits} digits"
+                ));
             }
             self.lossy = true;
         }
@@ -349,6 +357,11 @@ mod tests {
             );
         }
         assert!(parse(&("[".repeat(300) + &"]".repeat(300))).is_ok());
+
+        // The longest whole number Python reads has 4300 digits.
+        assert!(parse(&format!("-{}", "9".repeat(4300))).is_ok());
+        assert!(parse(&"9".repeat(4301)).is_err());
+        assert!(parse(&format!("{}.5", "9".repeat(5000))).is_ok());
 
         for (text, exact) in [
             (r#"["\ud800"]"#, false),

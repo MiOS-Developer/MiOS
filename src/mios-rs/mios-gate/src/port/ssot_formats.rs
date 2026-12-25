@@ -431,6 +431,7 @@ fn deploy_formats(root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::support::{Ctx, SSOT};
     use super::*;
 
     const TREE: &str = r#"
@@ -466,45 +467,51 @@ status = "shipping"
 "#;
     const JUSTFILE: &str = "iso: build\n    mkdir -p build/iso\nstatus:\n    ls build/\n";
 
-    fn tree(ssot: &str, justfile: &str) -> tempfile::TempDir {
+    type Edit<'a> = (&'a str, &'a str);
+
+    /// The findings, the reason it could not run or the clean summary, over the consistent tree
+    /// with `edits` made to its mios.toml. An edited path stands for that file: it gets the new
+    /// text, or goes when there is none.
+    fn outcome(check: usize, edits: &[Edit]) -> Vec<String> {
         let tmp = tempfile::tempdir().unwrap();
-        for dir in ["usr/share/mios", "config/artifacts"] {
-            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        let root = tmp.path();
+        let mut files = BTreeMap::from([
+            (SSOT, TREE.to_owned()),
+            ("Justfile", JUSTFILE.to_owned()),
+            ("manual.md", "m".to_owned()),
+            ("config/artifacts/bib.toml", "b".to_owned()),
+            ("config/artifacts/iso.toml", "i".to_owned()),
+        ]);
+        for (from, to) in edits {
+            if let Some(body) = files.get_mut(from) {
+                *body = (*to).to_owned();
+            } else {
+                let ssot = &files[SSOT];
+                assert!(ssot.contains(from), "nothing to edit: {from}");
+                let edited = ssot.replace(from, to);
+                files.insert(SSOT, edited);
+            }
         }
-        for (file, body) in [
-            (super::super::support::SSOT, ssot),
-            ("Justfile", justfile),
-            ("manual.md", ""),
-            ("config/artifacts/bib.toml", ""),
-            ("config/artifacts/iso.toml", ""),
-        ] {
-            std::fs::write(tmp.path().join(file), body).unwrap();
+        for (file, body) in files.iter().filter(|(_, body)| !body.is_empty()) {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), body).unwrap();
         }
-        tmp
+        let check = CHECKS[check].1(&Ctx {
+            root: root.to_owned(),
+            args: Vec::new(),
+        });
+        let lines = match check.cannot_run {
+            Some(why) => vec![format!("cannot run: {why}")],
+            None if check.findings.is_empty() => vec![format!("clean: {}", check.summary)],
+            None => check.findings,
+        };
+        let root = root.to_string_lossy();
+        lines.iter().map(|l| l.replace(&*root, "ROOT")).collect()
     }
 
     #[test]
-    fn a_consistent_tree_is_clean() {
-        let tmp = tree(TREE, JUSTFILE);
-        let variants = variant_registry(tmp.path()).unwrap();
-        assert_eq!(variants.findings, [""; 0]);
-        assert_eq!(
-            variants.summary,
-            "1 variant(s); 1 shipping, 0 partial, 0 design"
-        );
-        let formats = deploy_formats(tmp.path()).unwrap();
-        assert_eq!(formats.findings, [""; 0]);
-        assert_eq!(
-            formats.summary,
-            "1 format(s), 1 shipping; every target and recipe resolves"
-        );
-    }
-
-    #[test]
-    fn a_variant_naming_what_does_not_exist_is_found() {
-        let broken = TREE.replace("doc = \"manual.md\"\n", "").replace(
-            "[deploy.formats]\n",
-            r#"[variants.entries.Mios_x]
+    fn each_registry_names_only_what_exists() {
+        let second = r#"[variants.entries.Mios_x]
 title = "MiOS-DEV"
 config = ["nosuch"]
 edition = "gone"
@@ -514,12 +521,22 @@ doc = "no.md"
 status = "design"
 [editions.unsold]
 [deploy.formats]
-"#,
+"#;
+        let unproduced = format!("{JUSTFILE}new:\n\tmkdir\x1c-p build/x\n");
+        let orchestrating = format!("{JUSTFILE}all:\n    mkdir -p build/logs\n");
+        let no_file: &[&str] =
+            &["cannot run: ROOT/usr/share/mios/mios.toml: No such file or directory (os error 2)"];
+        let variants: &[&str] = &["clean: 1 variant(s); 1 shipping, 0 partial, 0 design"];
+        let formats: &[&str] =
+            &["clean: 1 format(s), 1 shipping; every target and recipe resolves"];
+        // With the line before it, each status line can be edited alone.
+        let (doc, last) = (
+            "doc = \"manual.md\"\nstatus = \"shipping\"\n",
+            "artifacts = [\"*.iso\"]\nstatus = \"shipping\"\n",
         );
-        let tmp = tree(&broken, JUSTFILE);
-        assert_eq!(
-            variant_registry(tmp.path()).unwrap().findings,
-            [
+        let rows: [(&str, usize, &[Edit], &[&str]); 22] = [
+            ("consistent variants", 0, &[], variants),
+            ("a variant naming what does not exist", 0, &[("doc = \"manual.md\"\n", ""), ("[deploy.formats]\n", second)], &[
                 "[variants.entries.Mios_x] is missing summary",
                 "[variants.entries.Mios_x] is missing target",
                 "[variants.entries.Mios_x] key breaks mios-<suffix>",
@@ -532,26 +549,39 @@ status = "design"
                 "[variants.entries.mios] is missing doc",
                 "[editions.unsold] is claimed by no variant -- an edition nobody ships is configuration for nothing",
                 "variants still in design 1 > ceiling 0: ['Mios_x']",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_format_nothing_builds_and_a_build_nothing_declares_are_found() {
-        let broken = TREE
-            .replace("target = \"iso\"", "target = \"gone\"")
-            .replace("artifacts/iso.toml", "artifacts/no.toml")
-            .replace("artifacts = [\"*.iso\"]", "artifacts = []")
-            .replace("artifacts = [\"iso\"]", "artifacts = [\"zip\"]")
-            .replace("gui = \"g\"\n", "");
-        let broken = format!(
-            "{}status = \"done\"\n",
-            broken.trim_end_matches("status = \"shipping\"\n")
-        );
-        let tmp = tree(&broken, JUSTFILE);
-        assert_eq!(
-            deploy_formats(tmp.path()).unwrap().findings,
-            [
+            ]),
+            ("a wrong base title and no ceiling", 0, &[("max_design_variants = 0\n", ""), ("title = \"MiOS\"", "title = \"Mios\"")], &[
+                "[variants.entries.mios] the base variant is titled 'Mios', expected 'MiOS'",
+                "[variants] has no max_design_variants -- an absent ceiling lets a design doc stay the deliverable",
+            ]),
+            ("a title without its suffix", 0, &[("[variants.entries.mios]", "[variants.entries.mios-x]")], &[
+                "[variants.entries.mios-x] title 'MiOS' does not follow MiOS-<Suffix>",
+            ]),
+            ("a variant of unknown status", 0, &[(doc, "doc = \"manual.md\"\nstatus = \"done\"\n")], &[
+                "[variants.entries.mios] status 'done' is not one of ['shipping', 'partial', 'design']",
+            ]),
+            ("a variant without status", 0, &[(doc, "doc = \"manual.md\"\n")], &[
+                "[variants.entries.mios] is missing status",
+                "[variants.entries.mios] status None is not one of ['shipping', 'partial', 'design']",
+            ]),
+            ("no variants", 0, &[("[variants.entries.mios]", "[other]")], &[
+                "[variants.entries] is empty -- a registry with no entries passes every check it has and states nothing",
+            ]),
+            ("a variant that is no table", 0, &[("[variants.naming]\n", "entries.x = 1\n[variants.naming]\n")], &[
+                "cannot run: [variants.entries.x] is not a table",
+            ]),
+            ("a variant config that is no list", 0, &[("config = [\"blade\"]", "config = \"blade\"")], &[
+                "cannot run: [variants.entries.mios] config is not a list",
+            ]),
+            ("no mios.toml for the variants", 0, &[(SSOT, "")], no_file),
+            ("consistent formats", 1, &[], formats),
+            ("a format nothing builds and a build nothing declares", 1, &[
+                ("target = \"iso\"", "target = \"gone\""),
+                ("artifacts/iso.toml", "artifacts/no.toml"),
+                (last, "artifacts = []\nstatus = \"done\"\n"),
+                ("artifacts = [\"iso\"]", "artifacts = [\"zip\"]"),
+                ("gui = \"g\"\n", ""),
+            ], &[
                 "[deploy.formats.iso] is missing gui",
                 "[deploy.formats.iso] declares no artifacts globs, so a build that produces no iso file passes verify-images unnoticed",
                 "[deploy.formats.iso] status 'done' is not one of ['shipping', 'partial', 'design']",
@@ -560,64 +590,93 @@ status = "design"
                 "config/artifacts/iso.toml is claimed by no format -- a recipe nothing builds from is configuration for nothing",
                 "Justfile target 'iso' writes a deployable artifact and is in no [deploy.formats] entry",
                 "[variants.entries.mios] ships 'zip', which [deploy.formats] does not define",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_wrong_title_and_an_absent_ceiling_are_found() {
-        let broken = TREE
-            .replace("max_design_variants = 0\n", "")
-            .replace("title = \"MiOS\"", "title = \"Mios\"");
-        let tmp = tree(&broken, JUSTFILE);
-        assert_eq!(
-            variant_registry(tmp.path()).unwrap().findings,
-            [
-                "[variants.entries.mios] the base variant is titled 'Mios', expected 'MiOS'",
-                "[variants] has no max_design_variants -- an absent ceiling lets a design doc stay the deliverable",
-            ]
-        );
-        let tmp = tree(
-            &TREE.replace("[variants.entries.mios]", "[variants.entries.mios-x]"),
-            JUSTFILE,
-        );
-        assert_eq!(
-            variant_registry(tmp.path()).unwrap().findings,
-            ["[variants.entries.mios-x] title 'MiOS' does not follow MiOS-<Suffix>"]
-        );
-    }
-
-    #[test]
-    fn a_missing_justfile_or_shared_recipe_is_found() {
-        let tmp = tree(TREE, JUSTFILE);
-        std::fs::remove_file(tmp.path().join("Justfile")).unwrap();
-        std::fs::remove_file(tmp.path().join("config/artifacts/bib.toml")).unwrap();
-        assert_eq!(
-            deploy_formats(tmp.path()).unwrap().findings,
-            [
+            ]),
+            ("no Justfile and no shared recipe", 1, &[("Justfile", ""), ("config/artifacts/bib.toml", "")], &[
                 "Justfile is missing -- no format can be built",
                 "[deploy.formats.iso] names target 'iso', which the Justfile does not define",
                 "[deploy.formats].shared_recipe config/artifacts/bib.toml does not exist",
-            ]
-        );
+            ]),
+            ("a control character before a producing target", 1, &[("Justfile", &unproduced)], &[
+                "Justfile target 'new' writes a deployable artifact and is in no [deploy.formats] entry",
+            ]),
+            ("an orchestrating target", 1, &[("Justfile", &orchestrating)], formats),
+            ("a registry format writes no file", 1, &[("medium = \"disk\"", "medium = \"container registry\""), ("[\"*.iso\"]", "[]")], formats),
+            ("no recipe directory", 1, &[("config/artifacts/iso.toml", ""), ("config/artifacts/bib.toml", "")], &[
+                "[deploy.formats.iso] recipe config/artifacts/iso.toml does not exist",
+                "[deploy.formats].shared_recipe config/artifacts/bib.toml does not exist",
+            ]),
+            ("no format", 1, &[("[deploy.formats.iso]", "[other]")], &[
+                "[deploy.formats] is empty -- a matrix with no entries supports nothing and passes every check it has",
+            ]),
+            ("an empty mios.toml for the variants", 0, &[(SSOT, "#")], &[
+                "[variants.entries] is empty -- a registry with no entries passes every check it has and states nothing",
+            ]),
+            ("an empty mios.toml for the formats", 1, &[(SSOT, "#")], &[
+                "[deploy.formats] is empty -- a matrix with no entries supports nothing and passes every check it has",
+            ]),
+            ("a recipe that is no path", 1, &[("recipe = \"config/artifacts/iso.toml\"", "recipe = 1")], &[
+                "cannot run: [deploy.formats.iso] recipe is not a string",
+            ]),
+            ("no mios.toml for the formats", 1, &[(SSOT, "")], no_file),
+        ];
+        let mut wrong = Vec::new();
+        for (name, check, edits, want) in rows {
+            let got = outcome(check, edits);
+            if got != want {
+                wrong.push(format!("{name}: got {got:#?}, want {want:#?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
-    fn a_control_character_does_not_hide_a_producing_target() {
-        let tmp = tree(TREE, &format!("{JUSTFILE}new:\n\tmkdir\x1c-p build/x\n"));
-        assert_eq!(
-            deploy_formats(tmp.path()).unwrap().findings,
-            ["Justfile target 'new' writes a deployable artifact and is in no [deploy.formats] entry"]
+    fn the_shipped_registries_are_clean_and_span_the_deployments() {
+        let ctx = Ctx {
+            root: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+            args: Vec::new(),
+        };
+        let mut wrong = Vec::new();
+        for (name, check) in CHECKS {
+            let check = check(&ctx);
+            if !check.findings.is_empty() || check.cannot_run.is_some() {
+                wrong.push(format!("{name}: {check:?}"));
+            }
+        }
+        let data = ssot(&ctx.root).unwrap();
+        let entries = table(&data, "variants.entries").unwrap();
+        // A suffix names what the variant is for.
+        for key in entries.keys() {
+            let suffix = key.rsplit('-').next().unwrap_or(key).to_lowercase();
+            for size in ["mini", "small", "tiny", "lite", "big"] {
+                if suffix.contains(size) {
+                    wrong.push(format!("{key} names a size, not a job"));
+                }
+            }
+        }
+        let (design, ceiling) = (
+            with_status(&entries, "design").len(),
+            &data["variants"]["max_design_variants"],
         );
-    }
-
-    #[test]
-    fn an_empty_or_unreadable_registry_is_not_clean() {
-        let tmp = tree("", JUSTFILE);
-        assert_eq!(variant_registry(tmp.path()).unwrap().findings.len(), 1);
-        assert_eq!(deploy_formats(tmp.path()).unwrap().findings.len(), 1);
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(variant_registry(tmp.path()).is_err());
-        assert!(deploy_formats(tmp.path()).is_err());
+        if ceiling.as_integer() != Some(design as i64) {
+            wrong.push(format!(
+                "max_design_variants is {ceiling} with {design} in design"
+            ));
+        }
+        let formats = formats(&data).unwrap();
+        let of = |key: &str| {
+            let words = formats.values().filter_map(|f| f[key].as_str());
+            words.collect::<Vec<_>>().join(" ").to_lowercase()
+        };
+        for medium in ["disk", "virtual machine", "usb", "wsl"] {
+            if !of("medium").contains(medium) {
+                wrong.push(format!("no format is for {medium}"));
+            }
+        }
+        // The image ships enabled WSL units.
+        let wsl = formats.get("wsl2").and_then(|f| f["gui"].as_str());
+        if !wsl.is_some_and(|gui| gui.to_lowercase().contains("wslg")) {
+            wrong.push(format!("the wsl2 format has the gui {wsl:?}"));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

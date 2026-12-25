@@ -18,9 +18,8 @@ fn cannot_run(why: impl Into<String>) -> Report {
     }
 }
 
-/// The directories [deploy.formats] keeps recipes in: the shared recipe's and
-/// every format's. Every TOML file there is a recipe, claimed or not.
-fn recipe_dirs(root: &Path, ssot: &toml::Value) -> BTreeSet<PathBuf> {
+/// The recipes [deploy.formats] names: the shared one and every format's.
+fn named_recipes(root: &Path, ssot: &toml::Value) -> BTreeSet<PathBuf> {
     let formats = ssot.get("deploy").and_then(|d| d.get("formats"));
     let mut named: Vec<&str> = Vec::new();
     if let Some(shared) = formats
@@ -41,7 +40,7 @@ fn recipe_dirs(root: &Path, ssot: &toml::Value) -> BTreeSet<PathBuf> {
     named
         .into_iter()
         .filter(|r| !r.trim().is_empty())
-        .filter_map(|r| Path::new(r).parent().map(|p| root.join(p)))
+        .map(|r| root.join(r))
         .collect()
 }
 
@@ -64,13 +63,12 @@ fn violations(rel: &str, body: &str) -> Vec<String> {
         }
     };
     let customizations = doc.get("customizations");
-    for (i, user) in customizations
-        .and_then(|c| c.get("user"))
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    let users = match customizations.and_then(|c| c.get("user")) {
+        Some(toml::Value::Array(users)) => users.as_slice(),
+        Some(one) => std::slice::from_ref(one),
+        None => &[],
+    };
+    for (i, user) in users.iter().enumerate() {
         for field in ["password", "key"] {
             if user.get(field).is_some() {
                 out.push(format!(
@@ -107,28 +105,35 @@ pub fn check(root: &Path) -> Report {
     let Ok(ssot) = text.parse::<toml::Value>() else {
         return cannot_run("usr/share/mios/mios.toml did not parse");
     };
-    let dirs = recipe_dirs(root, &ssot);
+    let named = named_recipes(root, &ssot);
+    let dirs: BTreeSet<&Path> = named.iter().filter_map(|r| r.parent()).collect();
     if dirs.is_empty() {
         return cannot_run("[deploy.formats] names no recipe directory, so nothing was compared");
     }
 
-    let mut recipes = Vec::new();
+    // Every TOML file beside a named recipe is a recipe, claimed or not.
+    let mut recipes = BTreeSet::new();
     for dir in &dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let listed = std::fs::read_dir(dir).and_then(|entries| {
+            entries
+                .map(|e| e.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
+        let Ok(paths) = listed else {
             return cannot_run(format!("{} could not be listed", dir.display()));
         };
         recipes.extend(
-            entries
-                .flatten()
-                .map(|e| e.path())
+            paths
+                .into_iter()
                 .filter(|p| p.extension().is_some_and(|x| x == "toml")),
         );
     }
-    recipes.sort();
     if recipes.is_empty() {
         return cannot_run("the recipe directories hold no *.toml recipe, so nothing was compared");
     }
 
+    // A named recipe that is absent, or not TOML, still has to be read.
+    recipes.extend(named);
     let mut findings = Vec::new();
     for path in &recipes {
         let rel = path
@@ -156,76 +161,93 @@ pub fn check(root: &Path) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::artifact::tests::{verdict, Table};
 
-    fn tree(recipes: &[(&str, &str)]) -> tempfile::TempDir {
+    const SSOT: &str = "[deploy.formats]\nshared_recipe = \"config/artifacts/bib.toml\"\n\
+                        [deploy.formats.vhdx]\nrecipe = \"\"\n\
+                        [deploy.formats.iso]\nrecipe = \"config/artifacts/iso.toml\"\n";
+    const FLOOR: &str = "[[customizations.filesystem]]\nmountpoint = \"/\"\nminsize = \"80 GiB\"\n";
+    const ISO: &str =
+        "[customizations.installer.kickstart]\ncontents = \"\"\"\ntext\nreboot --eject\n\"\"\"\n";
+
+    /// A clean bib.toml and iso.toml named by the SSOT, with `files` written over them.
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let ssot = dir.path().join("usr/share/mios");
-        std::fs::create_dir_all(&ssot).unwrap();
-        std::fs::write(
-            ssot.join("mios.toml"),
-            "[deploy.formats]\nshared_recipe = \"config/artifacts/bib.toml\"\n\
-             [deploy.formats.vhdx]\nrecipe = \"\"\n\
-             [deploy.formats.iso]\nrecipe = \"config/artifacts/iso.toml\"\n",
-        )
-        .unwrap();
-        let art = dir.path().join("config/artifacts");
-        std::fs::create_dir_all(&art).unwrap();
-        for (name, body) in recipes {
-            std::fs::write(art.join(name), body).unwrap();
+        let clean = [
+            ("usr/share/mios/mios.toml", SSOT),
+            ("config/artifacts/bib.toml", FLOOR),
+            ("config/artifacts/iso.toml", ISO),
+        ];
+        for (rel, text) in clean.iter().chain(files) {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
         dir
     }
 
-    const CLEAN_ISO: &str =
-        "[customizations.installer.kickstart]\ncontents = \"\"\"\ntext\nreboot --eject\n\"\"\"\n";
-    const FLOOR: &str = "[[customizations.filesystem]]\nmountpoint = \"/\"\nminsize = \"80 GiB\"\n";
-
     #[test]
-    fn clean_recipes_pass() {
-        let dir = tree(&[("bib.toml", FLOOR), ("iso.toml", CLEAN_ISO)]);
-        let report = check(dir.path());
-        assert!(report.ok, "{:?}", report.findings);
-        assert!(report.summary.starts_with("2 artifact recipe(s)"));
-    }
-
-    #[test]
-    fn the_old_placeholder_recipe_fails() {
-        let old = "[[customizations.user]]\nname = \"mios\"\n\
-                   password = \"$6$REPLACEME_WITH_SHA512_HASH$REPLACEME\"\n\
-                   key = \"ssh-ed25519 AAAA_REPLACE_WITH_REAL_PUBKEY mios@operator\"\n";
-        let dir = tree(&[("bib.toml", FLOOR), ("vhdx.toml", old)]);
-        let report = check(dir.path());
-        assert!(!report.ok);
-        let all = report.findings.join("\n");
-        assert!(all.contains("vhdx.toml:3: carries a REPLACE"), "{all}");
-        assert!(all.contains("user[0].password"), "{all}");
-        assert!(all.contains("user[0].key"), "{all}");
-    }
-
-    #[test]
-    fn a_real_looking_credential_fails_without_any_placeholder() {
-        let committed = "[[customizations.user]]\nname = \"op\"\nkey = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIrealbody op@host\"\n";
-        let dir = tree(&[("bib.toml", committed)]);
-        assert!(!check(dir.path()).ok);
-        let kickstart = CLEAN_ISO.replace(
-            "text\n",
-            "text\nsshkey --username=op \"ssh-ed25519 AAAA\"\n",
+    fn recipes_carry_no_placeholder_and_no_credential() {
+        const VHDX: &str = "config/artifacts/vhdx.toml";
+        const BIB: &str = "config/artifacts/bib.toml";
+        let kickstart = |line: &str| ISO.replace("text\n", &format!("text\n{line}\n"));
+        let rows: Vec<(&str, &str, String, &[&str])> = vec![
+            ("clean", "README", String::new(), &[]),
+            ("a placeholder hash and key", VHDX, "[[customizations.user]]\nname = \"mios\"\npassword = \"$6$REPLACEME_WITH_SHA512_HASH$REPLACEME\"\nkey = \"ssh-ed25519 AAAA_REPLACE_WITH_REAL_PUBKEY mios@operator\"\n".into(),
+                &["vhdx.toml:3: carries a REPLACE placeholder", "vhdx.toml:4: carries a REPLACE placeholder", "vhdx.toml: customizations.user[0].password is a committed credential", "vhdx.toml: customizations.user[0].key"]),
+            ("a real-looking key", BIB, "[[customizations.user]]\nname = \"op\"\nkey = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIrealbody op@host\"\n".into(), &["bib.toml: customizations.user[0].key is a committed credential"]),
+            ("a key in a single user table", BIB, "[customizations.user]\nname = \"op\"\nkey = \"ssh-ed25519 AAAA op@host\"\n".into(), &["bib.toml: customizations.user[0].key is a committed credential"]),
+            ("a kickstart sshkey", "config/artifacts/iso.toml", kickstart("sshkey --username=op \"ssh-ed25519 AAAA\""), &["iso.toml: kickstart `sshkey` is a committed account or credential"]),
+            ("an account without a credential", "config/artifacts/wsl2.toml", "[[customizations.user]]\nname = \"mios\"\ngroups = [\"wheel\"]\n".into(), &[]),
+            ("a recipe that does not parse", VHDX, "not = [toml".into(), &["vhdx.toml: does not parse as TOML"]),
+            ("a named recipe that is absent", "usr/share/mios/mios.toml", SSOT.replace("iso.toml", "gone.toml"), &["config/artifacts/gone.toml: unreadable"]),
+            ("a named recipe of another type", "usr/share/mios/mios.toml", SSOT.replace("iso.toml", "iso.json"), &["config/artifacts/iso.json: unreadable"]),
+        ];
+        let mut t = Table::default();
+        for (name, file, text, want) in &rows {
+            t.row(name, verdict(check(tree(&[(file, text)]).path())), Ok(want));
+        }
+        t.row(
+            "the summary counts the recipes",
+            Ok(vec![check(tree(&[]).path()).summary]),
+            Ok(&["2 artifact recipe(s) carry no placeholder"]),
         );
-        let dir = tree(&[("bib.toml", FLOOR), ("iso.toml", &kickstart)]);
-        let report = check(dir.path());
-        assert!(report.findings.join("\n").contains("kickstart `sshkey`"));
-    }
 
-    #[test]
-    fn an_account_without_a_credential_is_not_a_finding() {
-        let wsl = "[[customizations.user]]\nname = \"mios\"\ngroups = [\"wheel\"]\n";
-        let dir = tree(&[("bib.toml", FLOOR), ("wsl2.toml", wsl)]);
-        assert!(check(dir.path()).ok);
-    }
-
-    #[test]
-    fn nothing_to_compare_cannot_run() {
+        let ssot = "usr/share/mios/mios.toml";
         let dir = tree(&[]);
-        assert!(check(dir.path()).could_not_run.is_some());
+        for name in ["bib.toml", "iso.toml"] {
+            std::fs::remove_file(dir.path().join("config/artifacts").join(name)).unwrap();
+        }
+        t.row(
+            "no recipe to compare",
+            verdict(check(dir.path())),
+            Err("hold no *.toml recipe"),
+        );
+        std::fs::remove_dir(dir.path().join("config/artifacts")).unwrap();
+        t.row(
+            "no recipe directory",
+            verdict(check(dir.path())),
+            Err("could not be listed"),
+        );
+        std::fs::remove_file(dir.path().join(ssot)).unwrap();
+        t.row(
+            "no SSOT",
+            verdict(check(dir.path())),
+            Err("could not be read"),
+        );
+        t.row(
+            "an SSOT that does not parse",
+            verdict(check(tree(&[(ssot, "not = [toml")]).path())),
+            Err("did not parse"),
+        );
+        t.row(
+            "no format names a recipe",
+            verdict(check(tree(&[(ssot, "[deploy.formats]\n")]).path())),
+            Err("names no recipe directory"),
+        );
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        t.row("this repository", verdict(check(&repo)), Ok(&[]));
+        t.finish();
     }
 }

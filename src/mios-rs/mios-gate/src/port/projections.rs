@@ -703,6 +703,7 @@ fn dash(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::registrations::fixture::*;
 
     const ROWS: &str = r#"[laws.projection_registry]
 max_consumer_exempt = 1
@@ -716,6 +717,8 @@ surfaces = [
   { generator = "gen.rs", check = "check_f", consumer = "page", consumer_paths = ["page.html"] },
   { generator = "gen.rs", check = "check_g", consumer = "grep", consumer_paths = ["page.html"] },
   { generator = "gen.rs", check = "check_h", consumer = "absent", consumer_paths = ["page.html"] },
+  { generator = "gen.rs", check = "check_i", consumer = "json", consumer_paths = ["m.json"] },
+  { generator = "gen.rs", check = "check_j", consumer = "toml", consumer_paths = ["m.toml"] },
 ]
 [laws.projection_registry.consumers]
 policy = { kind = "json-enum", enums = { type = ["reject", "accept"] }, skip = ["other"] }
@@ -725,13 +728,193 @@ none = { kind = "empty-set" }
 page = { kind = "html-json-block" }
 grep = { kind = "exec", argv = ["sh", "-c", "grep -q ssot \"$PAGE\" || { echo no ssot >&2; exit 3; }"], env = { PAGE = "{file}" } }
 absent = { kind = "exec", argv = ["no-such-validator", "{file}"] }
+json = { kind = "parse-json" }
+toml = { kind = "parse-toml" }
 "#;
-    const GATE: &str = "check_a() {\ncheck_b() {\ncheck_c() {\ncheck_d ()\ncheck_e() {\ncheck_f() {\ncheck_g() {\ncheck_h() {\n";
+    const GATE: &str = "check_a() {\ncheck_b() {\ncheck_c() {\ncheck_d ()\ncheck_e() {\ncheck_f() {\ncheck_g() {\ncheck_h() {\ncheck_i() {\ncheck_j() {\n";
     const MANIFEST: &str = "# c\n---\nkind: List\nmetadata:\n  name: a\n  args:\n  - --x=1\n  - run: |\n      a: b\n\n       c\n";
+    /// What a clean run says too: one validator is not installed.
+    const NOTE: &str = "note: consumer 'absent' skipped for row 'gen.rs::check_h': validator ['no-such-validator'] is not installed";
 
-    /// The findings and notes on the clean tree with `changes` written over it.
-    fn outcome(changes: &[(&str, &str)]) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
+    /// Name, the planted changes and what the check says before that note.
+    type Row = (
+        &'static str,
+        &'static [Edit<'static>],
+        &'static [&'static str],
+    );
+
+    const REGISTRY: &[Row] = &[
+        ("a clean tree", &[], &[]),
+        (
+            "a check the gate does not define",
+            &[Swap(DRIFT, "check_e()", "check_e_2()")],
+            &["Projection check function 'check_e' missing from 98-drift-checks.sh"],
+        ),
+        (
+            "a generator that is gone",
+            &[Swap(SSOT, "gen.rs\", check = \"check_c", "gone.rs\", check = \"check_c")],
+            &["Projection generator 'gone.rs' missing from disk"],
+        ),
+        (
+            "a policy value its consumer does not know",
+            &[Put("policy.json", r#"{"a": [{"type": "allow"}], "type": "reject", "b": {"type": "x"}}"#)],
+            &["consumer 'policy' rejected row 'gen.rs::check_b' output policy.json: type='allow' is not one of ['accept', 'reject']; policy.json: type='x' is not one of ['accept', 'reject']"],
+        ),
+        (
+            "a manifest that does not say what it is",
+            &[Put("k/b.yaml", "kind: \"\"\n"), Put("k/c.yaml", "kind: a\nmetadata: {a: b}\n---\n---\nkind: a\nmetadata: []\n")],
+            &[
+                "consumer 'manifest' rejected row 'gen.rs::check_c' output k/b.yaml: document 1 has no kind, metadata",
+                "consumer 'manifest' rejected row 'gen.rs::check_c' output k/c.yaml: document 2 has no metadata",
+            ],
+        ),
+        (
+            "a manifest that is empty or no YAML",
+            &[Put("k/b.yaml", "# only\n"), Put("k/c.yaml", "a: [b")],
+            &[
+                "consumer 'manifest' rejected row 'gen.rs::check_c' output k/b.yaml: no YAML document",
+                "consumer 'manifest' rejected row 'gen.rs::check_c' output k/c.yaml: YAMLError: line 1: unsupported or malformed value",
+            ],
+        ),
+        (
+            "a stray line",
+            &[Put("wsl.conf", "[boot]\nstray\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 2: neither a section, a comment nor key=value: 'stray'"],
+        ),
+        (
+            "a key with a space",
+            &[Put("wsl.conf", "[boot]\na b = 1\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 2: neither a section, a comment nor key=value: 'a b = 1'"],
+        ),
+        (
+            "a key before any section",
+            &[Put("wsl.conf", "; c\n\na = 1\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 3: 'a' is assigned before any [section]"],
+        ),
+        (
+            "a malformed section",
+            &[Put("wsl.conf", "[boot\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 1: malformed section header '[boot'"],
+        ),
+        (
+            "a section without a name",
+            &[Put("wsl.conf", "[ ]\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 1: malformed section header '[ ]'"],
+        ),
+        (
+            "a repeated section",
+            &[Put("wsl.conf", "[boot]\n[boot]\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 2: section [boot] is repeated"],
+        ),
+        (
+            "a repeated key",
+            &[Put("wsl.conf", "[boot]\na = 1\n[x]\na = 1\na = 2\n")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 5: 'a' is repeated in [x]"],
+        ),
+        (
+            "a continued value, and repeats where they are allowed",
+            &[
+                Swap(SSOT, ", unique = true", ""),
+                Put("wsl.conf", "[boot]\na = 1 \\\n  no key \\\n  nor here\na = 2\n[boot]\n"),
+            ],
+            &[],
+        ),
+        (
+            "a file in a set declared empty",
+            &[Put("empty/x", "")],
+            &["consumer: row 'gen.rs::check_e' is declared empty but empty/x exists -- name the consumer that reads it"],
+        ),
+        (
+            "a page without data",
+            &[Put("page.html", "<html>ssot</html>")],
+            &["consumer 'page' rejected row 'gen.rs::check_f' output page.html: no JSON data block (application/json or data-ssot)"],
+        ),
+        (
+            "a page whose second block does not parse",
+            &[Put("page.html", "<script type=\"application/json\" id=\"a\">{\"ssot\": 1}</script><script type=\"application/json\">{</script>")],
+            &["consumer 'page' rejected row 'gen.rs::check_f' output page.html: JSONDecodeError: *"],
+        ),
+        (
+            "output its consumer's program rejects",
+            &[Put("page.html", "<script type=\"application/json\">1</script>")],
+            &["consumer 'grep' rejected row 'gen.rs::check_g' output page.html: sh exit 3: no ssot"],
+        ),
+        (
+            "broken JSON",
+            &[Put("m.json", "{broken")],
+            &["consumer 'json' rejected row 'gen.rs::check_i' output m.json: JSONDecodeError: *"],
+        ),
+        (
+            "broken TOML",
+            &[Put("m.toml", "a = 1\nb = \n")],
+            &["consumer 'toml' rejected row 'gen.rs::check_j' output m.toml: TOMLDecodeError: *"],
+        ),
+        (
+            "TOML behind a byte order mark",
+            &[Put("m.toml", "\u{feff}a = 1\n")],
+            &["consumer 'toml' rejected row 'gen.rs::check_j' output m.toml: TOMLDecodeError: byte order mark (at line 1)"],
+        ),
+        (
+            "output that cannot be read",
+            &[Del("wsl.conf"), Put("wsl.conf/x", "")],
+            &["consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: IsADirectoryError: [Errno 21] Is a directory: 'ROOT/wsl.conf'"],
+        ),
+        (
+            "output that is not there",
+            &[Del("k"), Del("m.json")],
+            &[
+                "consumer: row 'gen.rs::check_c' path 'k/*.yaml' matches nothing on disk",
+                "consumer: row 'gen.rs::check_i' path 'm.json' matches nothing on disk",
+            ],
+        ),
+        (
+            "rows that are not wired up",
+            &[
+                Swap(SSOT, "exempt = 1", "exempt = 0"),
+                Swap(SSOT, "\"policy.json\"", ""),
+                Swap(SSOT, ", consumer = \"ini\"", ""),
+                Swap(SSOT, "consumer = \"none\"", "consumer = \"nobody\""),
+                Swap(SSOT, "page = { kind = \"html-json-block\"", "page = { kind = \"magic\""),
+            ],
+            &[
+                "1 consumer-exempt row(s) against a ceiling of 0 -- the list only shrinks",
+                "consumer: row 'gen.rs::check_b' (consumer 'policy') lists no consumer_paths",
+                "consumer: row 'gen.rs::check_d' names no `consumer` and is not in consumer_exempt",
+                "consumer: row 'gen.rs::check_e' names consumer 'nobody', which is not in [laws.projection_registry.consumers]",
+                "consumer 'page' rejected row 'gen.rs::check_f' output consumer kind 'magic' is not implemented",
+            ],
+        ),
+        (
+            "no exemption and no ceiling",
+            &[Swap(SSOT, "max_consumer_exempt = 1\nconsumer_exempt = [\"gen.rs::check_a\"]\n", "")],
+            &[
+                "[laws.projection_registry].max_consumer_exempt is absent",
+                "consumer: row 'gen.rs::check_a' names no `consumer` and is not in consumer_exempt",
+            ],
+        ),
+        (
+            "an exempt row that declares a consumer",
+            &[Swap(SSOT, "check = \"check_a\"", "check = \"check_a\", consumer = \"json\", consumer_paths = [\"m.json\"]")],
+            &["consumer: row 'gen.rs::check_a' declares a consumer but is still in consumer_exempt -- drop it"],
+        ),
+        (
+            "an exempt row beside one of its name with a consumer",
+            &[Swap(SSOT, "check = \"check_a\" },", "check = \"check_a\" },\n  { generator = \"gen.rs\", check = \"check_a\", consumer = \"json\", consumer_paths = [\"m.json\"] },")],
+            &[],
+        ),
+    ];
+
+    /// Subjects that are not there: nothing is compared, so not even the note is given.
+    const UNREADABLE: &[Row] = &[
+        ("no registry", &[Put(SSOT, "")], &["cannot run: [laws.projection_registry].surfaces is absent or empty"]),
+        ("an SSOT that does not parse", &[Put(SSOT, "x = [")], &["cannot run: ROOT/usr/share/mios/mios.toml: *"]),
+        ("no SSOT", &[Del(SSOT)], &["cannot run: check_projection_registry: a required SSOT file is missing, so nothing was compared"]),
+        ("no gate", &[Del(DRIFT)], &["cannot run: check_projection_registry: a required SSOT file is missing, so nothing was compared"]),
+    ];
+
+    #[test]
+    fn projection_registry_names_every_row_and_output_a_consumer_rejects() {
+        let mut table = Rows::default();
         let clean = [
             (SSOT, ROWS),
             (DRIFT, GATE),
@@ -746,133 +929,80 @@ absent = { kind = "exec", argv = ["no-such-validator", "{file}"] }
                 "page.html",
                 "<script data-ssot>\nwindow.D = {\"ssot\": 1};\n</script>",
             ),
+            ("m.json", "[1]"),
+            ("m.toml", "a = 1\n"),
         ];
-        for (name, content) in clean.iter().chain(changes) {
-            let path = tmp.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, content).unwrap();
+        for (rows, note) in [(REGISTRY, Some(NOTE)), (UNREADABLE, None)] {
+            for (name, edits, want) in rows {
+                let tmp = tree(&clean);
+                plant(tmp.path(), edits);
+                let check = projection_registry(&Ctx {
+                    root: tmp.path().to_owned(),
+                    args: Vec::new(),
+                });
+                let want: Vec<_> = want.iter().copied().chain(note).collect();
+                table.row(name, &said(check, tmp.path()), &want);
+            }
         }
-        projection_registry(&Ctx {
-            root: tmp.path().to_owned(),
-            args: Vec::new(),
-        })
+        table.done();
     }
 
-    #[test]
-    fn a_clean_tree_passes_and_names_the_validator_that_is_not_installed() {
-        let check = outcome(&[]);
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(check.cannot_run, None);
-        assert_eq!(check.notes, ["note: consumer 'absent' skipped for row 'gen.rs::check_h': validator ['no-such-validator'] is not installed"]);
-    }
+    /// YAML the generators may write, and YAML the reader refuses rather than guess at.
+    const DOCUMENTS: &[(&str, &str)] = &[
+        (
+            "a: 2024-10-21\nb: |2-\n    x\n  y\nc: 0:0.0\n",
+            r#"[{"a":"2024-10-21","b":true,"c":false}]"#,
+        ),
+        ("# only\n---\n---\n", "[]"),
+        ("a: b: c", "line 1: unsupported or malformed value"),
+        (
+            "a:\n  b: 1\n c: 2",
+            "line 3: unexpected content or indentation",
+        ),
+        ("a: 'x", "line 1: unsupported or malformed value"),
+        ("a: [b", "line 1: unsupported or malformed value"),
+        ("a: {b?: c}", "line 1: unsupported or malformed value"),
+        ("a: &x 1", "line 1: unsupported or malformed value"),
+        ("a:\tb", "line 1: unsupported or malformed value"),
+        ("a: \t[b]", "line 1: unsupported or malformed value"),
+        ("a\t: b", "line 1: unsupported or malformed value"),
+        ("a: \"\\q\"", "line 1: unsupported or malformed value"),
+        ("a: 2024-13-45", "line 1: unsupported or malformed value"),
+        ("a: |2\n x\n", "line 2: unexpected content or indentation"),
+        ("a\nb: 1", "line 2: unexpected content or indentation"),
+        (
+            "a: |\n    \n  x\n",
+            "line 3: unexpected content or indentation",
+        ),
+        ("a: 1\n...\nb: 2", "line 2: unsupported document marker"),
+        ("- a\nb: 1", "line 2: unexpected content or indentation"),
+        ("a: \u{7}", "line 1: unprintable character"),
+    ];
+
+    const PATTERNS: &[(&str, &[&str])] = &[
+        ("d/*", &["d/a", "d/s", "d/\u{fffd}"]),
+        ("d/.*", &["d/.h"]),
+        ("d/**/b", &["d/s/b"]),
+        ("d/a/*", &[]),
+        ("gone/*", &[]),
+        ("d/[!s]", &["d/a", "d/\u{fffd}"]),
+    ];
 
     #[test]
-    fn output_its_consumer_rejects_is_named() {
-        let check = outcome(&[
-            (DRIFT, &GATE.replace("check_e()", "check_e_2()")),
-            ("policy.json", r#"{"a": [{"type": "allow"}]}"#),
-            ("k/b.yaml", "kind: \"\"\n"),
-            ("wsl.conf", "[boot]\nstray\n"),
-            ("empty/x", ""),
-            ("page.html", "<html></html>"),
-        ]);
-        assert_eq!(check.findings, [
-            "Projection check function 'check_e' missing from 98-drift-checks.sh",
-            "consumer 'policy' rejected row 'gen.rs::check_b' output policy.json: type='allow' is not one of ['accept', 'reject']",
-            "consumer 'manifest' rejected row 'gen.rs::check_c' output k/b.yaml: document 1 has no kind, metadata",
-            "consumer 'ini' rejected row 'gen.rs::check_d' output wsl.conf: line 2: neither a section, a comment nor key=value: 'stray'",
-            "consumer: row 'gen.rs::check_e' is declared empty but empty/x exists -- name the consumer that reads it",
-            "consumer 'page' rejected row 'gen.rs::check_f' output page.html: no JSON data block (application/json or data-ssot)",
-            "consumer 'grep' rejected row 'gen.rs::check_g' output page.html: sh exit 3: no ssot",
-        ]);
-    }
-
-    #[test]
-    fn patterns_match_as_python_globs() {
-        let tmp = tempfile::tempdir().unwrap();
-        for name in ["d/a", "d/.h", "d/s/b"] {
-            let path = tmp.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
+    fn yaml_and_path_patterns_are_read_as_their_consumers_read_them() {
+        let mut table = Rows::default();
+        for (text, want) in DOCUMENTS {
+            let got = yaml(text).map(|documents| Value::Array(documents).to_string());
+            table.row(&format!("{text:?}"), &[got.unwrap_or_else(|e| e)], &[want]);
         }
+        let tmp = tree(&[("d/a", ""), ("d/.h", ""), ("d/s/b", "")]);
         let odd = std::os::unix::ffi::OsStrExt::from_bytes(b"d/\xff");
         std::fs::write(tmp.path().join::<&std::ffi::OsStr>(odd), "").unwrap();
-        for (pattern, want) in [
-            ("d/*", &["d/a", "d/s", "d/\u{fffd}"][..]),
-            ("d/.*", &["d/.h"]),
-            ("d/**/b", &["d/s/b"]),
-            ("d/a/*", &[]),
-            ("gone/*", &[]),
-            ("d/[!s]", &["d/a", "d/\u{fffd}"]),
-        ] {
+        for (pattern, want) in PATTERNS {
             let hits = files(tmp.path(), pattern).unwrap();
             let hits: Vec<_> = hits.iter().map(|p| under(p, tmp.path())).collect();
-            assert_eq!(hits, want, "{pattern}");
+            table.row(pattern, &hits, want);
         }
-    }
-
-    #[test]
-    fn a_row_that_is_not_wired_up_is_named() {
-        let rows = ROWS
-            .replace("exempt = 1", "exempt = 0")
-            .replace(
-                "gen.rs\", check = \"check_c",
-                "gone.rs\", check = \"check_c",
-            )
-            .replace(", consumer = \"ini\"", "")
-            .replace("consumer = \"none\"", "consumer = \"nobody\"")
-            .replace("\"policy.json\"", "")
-            .replace(
-                "page = { kind = \"html-json-block\"",
-                "page = { kind = \"magic\"",
-            );
-        assert_eq!(outcome(&[(SSOT, &rows)]).findings, [
-            "Projection generator 'gone.rs' missing from disk",
-            "1 consumer-exempt row(s) against a ceiling of 0 -- the list only shrinks",
-            "consumer: row 'gen.rs::check_b' (consumer 'policy') lists no consumer_paths",
-            "consumer: row 'gen.rs::check_d' names no `consumer` and is not in consumer_exempt",
-            "consumer: row 'gen.rs::check_e' names consumer 'nobody', which is not in [laws.projection_registry.consumers]",
-            "consumer 'page' rejected row 'gen.rs::check_f' output consumer kind 'magic' is not implemented",
-        ]);
-    }
-
-    #[test]
-    fn an_unreadable_subject_is_not_clean() {
-        assert!(outcome(&[(SSOT, "")]).cannot_run.is_some());
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            root: tmp.path().to_owned(),
-            args: Vec::new(),
-        };
-        assert!(projection_registry(&ctx).cannot_run.is_some());
-    }
-
-    #[test]
-    fn yaml_the_reader_does_not_know_is_an_error() {
-        for bad in [
-            "a: b: c",
-            "a:\n  b: 1\n c: 2",
-            "a: 'x",
-            "a: [b",
-            "a: {b?: c}",
-            "a: &x 1",
-            "a:\tb",
-            "a: \t[b]",
-            "a\t: b",
-            "a: \"\\q\"",
-            "a: 2024-13-45",
-            "a: |2\n x\n",
-            "a\nb: 1",
-            "a: |\n    \n  x\n",
-            "a: 1\n...\nb: 2",
-            "- a\nb: 1",
-            "a: \u{7}",
-        ] {
-            assert!(yaml(bad).is_err(), "{bad:?}");
-        }
-        let good = "a: 2024-10-21\nb: |2-\n    x\n  y\nc: 0:0.0\n";
-        let want = serde_json::json!({"a": "2024-10-21", "b": true, "c": false});
-        assert_eq!(yaml(good).unwrap(), [want]);
-        assert_eq!(yaml("# only\n---\n---\n").unwrap(), [Value::Null; 0]);
+        table.done();
     }
 }

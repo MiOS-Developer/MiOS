@@ -9,6 +9,7 @@ use std::process::Command;
 
 const CHECK: &str = "rust-categories";
 const SSOT: &str = "usr/share/mios/mios.toml";
+const REGISTRY: &str = "rust.categories";
 const EXEMPT: &str = "exempt";
 /// [rust.categories] keys that configure the gate itself; every other key is
 /// a category table.
@@ -94,12 +95,14 @@ fn is_script(rel: &str) -> bool {
 }
 
 /// The tracked-file universe, as ports-bound reads it: `git ls-files`, so
-/// ignored scratch never counts and no directory walk invents files.
+/// ignored scratch never counts and no directory walk invents files. NUL
+/// separated: git quotes a non-ASCII name in line output, and a quoted name
+/// would leave the universe unseen.
 fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
-        .arg("ls-files")
+        .args(["ls-files", "-z"])
         .output()
         .map_err(|e| format!("cannot run git ls-files: {e}"))?;
     if !out.status.success() {
@@ -109,9 +112,9 @@ fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| l.trim().replace('\\', "/"))
+        .split('\0')
         .filter(|l| !l.is_empty())
+        .map(str::to_string)
         .collect())
 }
 
@@ -145,6 +148,26 @@ fn memberships(
                 )),
             }
         }
+    }
+    out
+}
+
+/// The strings of the list `table.key`. An absent list is empty; a value that
+/// is no list of strings is a finding, never entries dropped unseen.
+fn strings(table: &toml::Table, at: &str, key: &str, findings: &mut Vec<String>) -> Vec<String> {
+    let Some(value) = table.get(key) else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        findings.push(format!("[{at}].{key} is not a list"));
+        return Vec::new();
+    };
+    let out: Vec<String> = list
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if out.len() != list.len() {
+        findings.push(format!("[{at}].{key} holds a non-string entry"));
     }
     out
 }
@@ -186,15 +209,9 @@ pub fn check(root: &Path) -> Report {
     let mut cataloged_crates: BTreeSet<String> = BTreeSet::new();
 
     // --- gate configuration (script layer) ----------------------------------
-    let binaries: BTreeSet<String> = categories
-        .get("binaries")
-        .and_then(|b| b.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let binaries: BTreeSet<String> = strings(categories, REGISTRY, "binaries", &mut findings)
+        .into_iter()
+        .collect();
     if binaries.is_empty() {
         findings.push(
             "[rust.categories].binaries is missing or empty -- the allowed destination-binary set is the registry's contract"
@@ -211,15 +228,7 @@ pub fn check(root: &Path) -> Report {
                 .to_string(),
         );
     }
-    let universe: Vec<String> = categories
-        .get("universe")
-        .and_then(|u| u.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let universe = strings(categories, REGISTRY, "universe", &mut findings);
     if universe.is_empty() {
         findings.push(
             "[rust.categories].universe is missing or empty -- the script universe (root prefixes) decides what the gate must account for"
@@ -247,7 +256,8 @@ pub fn check(root: &Path) -> Report {
     let native_roles = ssot_val
         .get("build")
         .and_then(|b| b.get("native"))
-        .and_then(|n| n.get("categories"));
+        .and_then(|n| n.get("categories"))
+        .and_then(|c| c.as_table());
     let mut cats: BTreeMap<String, Category> = BTreeMap::new();
     let mut replaces_claims: usize = 0;
     // (role, binary) pairs the registry projects into [build.native.categories].
@@ -355,14 +365,17 @@ pub fn check(root: &Path) -> Report {
                     .is_file()
         };
         // A destination binary no crate builds is a claim with nothing behind
-        // it: it must be marked `planned = "task_N"` (the task that builds it).
+        // it: `planned` must name the task that builds it.
         if !is_exempt && !binary.trim().is_empty() && !crate_exists(binary) {
             let planned = table
                 .get("planned")
                 .and_then(|p| p.as_str())
                 .unwrap_or("")
                 .trim();
-            if planned.is_empty() {
+            if !planned
+                .strip_prefix("task_")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
                 findings.push(format!(
                     "category '{cat_name}' names binary '{binary}', which no crate builds (not built) -- mark the entry planned = \"task_N\" with the task that builds it"
                 ));
@@ -379,18 +392,8 @@ pub fn check(root: &Path) -> Report {
             cataloged_crates.insert(binary.to_string());
             owned_crates += 1;
         }
-        for cr in table
-            .get("crates")
-            .and_then(|c| c.as_array())
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
-            let Some(crate_name) = cr.as_str() else {
-                findings.push(format!(
-                    "category '{cat_name}' contains non-string crate entry"
-                ));
-                continue;
-            };
+        let at = format!("{REGISTRY}.{cat_name}");
+        for crate_name in &strings(table, &at, "crates", &mut findings) {
             if crate_name == binary {
                 findings.push(format!(
                     "category '{cat_name}' lists its own destination crate '{crate_name}' -- binary already says so"
@@ -412,30 +415,24 @@ pub fn check(root: &Path) -> Report {
         // Replaced scripts check: any script listed in `replaces` must NOT
         // exist on disk (per ADR-0021 / doc-rust-static-port.md: scripts are
         // deleted in the same commit that proves parity).
-        if let Some(replaces) = table.get("replaces").and_then(|r| r.as_array()) {
-            for script_val in replaces {
-                if let Some(script_path) = script_val.as_str() {
-                    replaces_claims += 1;
-                    if root.join(script_path).exists() {
-                        findings.push(format!(
-                            "script '{script_path}' is listed in [rust.categories.{cat_name}].replaces but still exists on disk (must be deleted in same commit that proves parity)"
-                        ));
-                    }
-                }
+        for script_path in strings(table, &at, "replaces", &mut findings) {
+            replaces_claims += 1;
+            if root.join(&script_path).exists() {
+                findings.push(format!(
+                    "script '{script_path}' is listed in [rust.categories.{cat_name}].replaces but still exists on disk (must be deleted in same commit that proves parity)"
+                ));
             }
         }
 
         // Script scope globs: must compile; dead globs surface after the
         // tracked-file listing is read below.
         let mut globs: Vec<(String, Regex)> = Vec::new();
-        if let Some(scopes) = table.get("scope").and_then(|s| s.as_array()) {
-            for s in scopes.iter().filter_map(|v| v.as_str()) {
-                match glob_to_regex(s) {
-                    Some(re) => globs.push((s.to_string(), re)),
-                    None => findings.push(format!(
-                        "category '{cat_name}' has scope glob '{s}' that does not compile"
-                    )),
-                }
+        for glob in strings(table, &at, "scope", &mut findings) {
+            match glob_to_regex(&glob) {
+                Some(re) => globs.push((glob, re)),
+                None => findings.push(format!(
+                    "category '{cat_name}' has scope glob '{glob}' that does not compile"
+                )),
             }
         }
         cats.insert(
@@ -452,34 +449,30 @@ pub fn check(root: &Path) -> Report {
     // binary that has a binary target must be listed under its role's table, and
     // every entry of a role table must be claimed by a category (as binary or
     // crate) or named in the shrink-only `native_outside` list.
-    let outside: BTreeSet<String> = categories
-        .get("native_outside")
-        .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
-    let listed = |role: &str| -> BTreeSet<String> {
-        native_roles
-            .and_then(|r| r.get(role))
-            .and_then(|t| t.get("binaries"))
-            .and_then(|b| b.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
-    };
+    let outside = strings(categories, REGISTRY, "native_outside", &mut findings);
+    let mut listed: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (role, table) in native_roles.into_iter().flatten() {
+        let at = format!("build.native.categories.{role}");
+        match table.as_table() {
+            Some(t) => {
+                listed.insert(role, strings(t, &at, "binaries", &mut findings));
+            }
+            None => findings.push(format!("[{at}] is not a table")),
+        }
+    }
     for (cat, role, bin) in &projected {
-        if !listed(role).contains(bin) {
+        if !listed.get(role.as_str()).is_some_and(|l| l.contains(bin)) {
             findings.push(format!(
                 "binary '{bin}' of category '{cat}' is not in [build.native.categories.{role}].binaries -- that table is projected from [rust.categories]"
             ));
         }
     }
-    if let Some(tables) = native_roles.and_then(|n| n.as_table()) {
-        for role in tables.keys() {
-            for bin in listed(role) {
-                if !claimed_names.contains(&bin) && !outside.contains(&bin) {
-                    findings.push(format!(
-                        "[build.native.categories.{role}] lists '{bin}', which no [rust.categories] category claims -- claim it as binary/crates or list it in native_outside"
-                    ));
-                }
+    for (role, bins) in &listed {
+        for bin in bins {
+            if !claimed_names.contains(bin) && !outside.contains(bin) {
+                findings.push(format!(
+                    "[build.native.categories.{role}] lists '{bin}', which no [rust.categories] category claims -- claim it as binary/crates or list it in native_outside"
+                ));
             }
         }
     }
@@ -501,15 +494,16 @@ pub fn check(root: &Path) -> Report {
     // --- 2. every crate on disk must be registered ---------------------------
     let mut disk_crates: BTreeSet<String> = BTreeSet::new();
     for ws in ["tools/native", "src/mios-rs"] {
-        if let Ok(entries) = std::fs::read_dir(root.join(ws)) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                if name == "target" {
-                    continue;
-                }
-                if entry.path().join("Cargo.toml").is_file() {
-                    disk_crates.insert(name.to_string_lossy().to_string());
-                }
+        let entries: Vec<std::fs::DirEntry> =
+            match std::fs::read_dir(root.join(ws)).and_then(|d| d.collect()) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return cannot_run(format!("crates of {ws} could not be listed: {e}")),
+            };
+        for entry in entries {
+            let name = entry.file_name();
+            if name != "target" && entry.path().join("Cargo.toml").is_file() {
+                disk_crates.insert(name.to_string_lossy().to_string());
             }
         }
     }
@@ -548,6 +542,13 @@ pub fn check(root: &Path) -> Report {
             })
     };
     let universe_files: Vec<&String> = tracked.iter().filter(|f| in_universe(f)).collect();
+
+    if universe_files.is_empty() && !universe.is_empty() {
+        findings.push(
+            "[rust.categories].universe covers no tracked script, so no ownership was checked"
+                .to_string(),
+        );
+    }
 
     let mut unowned: Vec<&String> = Vec::new();
     let mut owned_porting = 0usize;
@@ -633,226 +634,293 @@ pub fn check(root: &Path) -> Report {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::process::Command as StdCommand;
 
-    fn fixture(kind: &str) -> PathBuf {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.keep();
-        std::fs::create_dir_all(root.join("usr/share/mios")).expect("dirs");
-        std::fs::create_dir_all(root.join("usr/libexec/mios/db")).expect("dirs");
-        std::fs::create_dir_all(root.join("usr/lib/mios/agent-pipe")).expect("dirs");
-        std::fs::create_dir_all(root.join("tools/native/mios-serve")).expect("dirs");
-        std::fs::write(
-            root.join("tools/native/mios-serve/Cargo.toml"),
-            "[package]\n",
-        )
-        .expect("write");
-        std::fs::write(root.join("usr/libexec/mios/db/backup.py"), "#!/bin/sh\n").expect("write");
-        std::fs::write(root.join("usr/lib/mios/agent-pipe/server.py"), "x = 1\n").expect("write");
-        if kind == "unowned_over_ceiling" {
-            std::fs::write(root.join("tool.ps1"), "exit 0\n").expect("write");
+    const BASE: &str = r#"[rust.categories]
+binaries = ["mios-serve"]
+max_unowned = 0
+universe = ["usr/libexec/mios/", "usr/lib/mios/", "."]
+[rust.categories.owners]
+port-lane = ["serve"]
+agent-plane = ["ai-plane"]
+[rust.categories.roles]
+services = ["serve"]
+exempt = ["ai-plane"]
+[rust.categories.serve]
+binary = "mios-serve"
+scope = ["usr/libexec/mios/db/*.py"]
+[rust.categories.ai-plane]
+description = "python AI plane"
+scope = ["usr/lib/mios/agent-pipe/**"]
+[build.native.categories.services]
+install_dir = "/usr/libexec/mios"
+"#;
+    const BINARY: &str = "binary = \"mios-serve\"\n";
+    const INSTALL: &str = "install_dir = \"/usr/libexec/mios\"\n";
+    const MAIN: &str = "tools/native/mios-serve/src/main.rs";
+    const NO_CRATE: &str = "category 'serve' names binary 'mios-nope', which no crate builds (not built) -- mark the entry planned = \"task_N\" with the task that builds it";
+
+    /// A repository holding BASE with `edits` (from, to) applied, plus `files`.
+    fn repo(edits: &[(&str, &str)], files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut toml = BASE.to_string();
+        for (from, to) in edits {
+            assert!(toml.contains(from), "nothing to edit: {from}");
+            toml = toml.replacen(from, to, 1);
         }
-        std::fs::write(root.join("usr/share/mios/mios.toml"), registry(kind)).expect("write");
-        // The universe is tracked files; make the fixture a repository of itself.
-        StdCommand::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["init", "-q"])
-            .status()
-            .expect("git init");
-        StdCommand::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["add", "-A"])
-            .status()
-            .expect("git add");
-        root
+        let shared = [
+            (SSOT, toml.as_str()),
+            ("tools/native/mios-serve/Cargo.toml", "[package]\n"),
+            ("usr/libexec/mios/db/backup.py", "x = 1\n"),
+            ("usr/lib/mios/agent-pipe/server.py", "x = 1\n"),
+        ];
+        for (path, text) in shared.into_iter().chain(files.iter().map(|f| (*f, "\n"))) {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        // The universe is tracked files, so the fixture is a repository of itself.
+        for args in [["init", "-q"], ["add", "-A"]] {
+            let git = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        dir
     }
 
-    fn registry(kind: &str) -> String {
-        let base = "[rust.categories]\nbinaries = [\"mios-serve\"]\nmax_unowned = 0\nuniverse = [\"usr/libexec/mios/\", \"usr/lib/mios/\", \".\"]\n[rust.categories.owners]\nport-lane = [\"serve\"]\nagent-plane = [\"ai-plane\"]\n[rust.categories.roles]\nservices = [\"serve\"]\nexempt = [\"ai-plane\"]\n[rust.categories.serve]\nbinary = \"mios-serve\"\nscope = [\"usr/libexec/mios/db/*.py\"]\n[rust.categories.ai-plane]\ndescription = \"python AI plane\"\nscope = [\"usr/lib/mios/agent-pipe/**\"]\n[build.native.categories.services]\ninstall_dir = \"/usr/libexec/mios\"\n";
-        match kind {
-            "missing_owner" => base.replace("port-lane = [\"serve\"]\n", ""),
-            "bad_binary" => {
-                base.replace("binary = \"mios-serve\"\nscope", "binary = \"mios-nonsense\"\nscope")
+    type Edits = &'static [(&'static str, &'static str)];
+
+    #[test]
+    fn registry_violations() {
+        // (case, edits to BASE, files added, every finding)
+        let rows: &[(&str, Edits, &[&str], &[&str])] = &[
+            ("a valid registry", &[], &[], &[]),
+            ("the registry deleted", &[(BASE, "meta = 1\n")], &[], &["[rust.categories] table is missing from usr/share/mios/mios.toml"]),
+            ("no owner", &[("port-lane = [\"serve\"]\n", "")], &[], &["category 'serve' has no owner -- list it under one [rust.categories.owners] lane"]),
+            (
+                "two owners",
+                &[("agent-plane = [\"ai-plane\"]", "agent-plane = [\"ai-plane\", \"serve\"]")],
+                &[],
+                &["category 'serve' is listed under 2 owners (port-lane, agent-plane) -- one category, one owner"],
+            ),
+            (
+                "a bare category with its owner written inline",
+                &[(INSTALL, "install_dir = \"/usr/libexec/mios\"\n[rust.categories.probe]\nowner = \"\"\n")],
+                &[],
+                &[
+                    "category 'probe' declares owner inline -- [rust.categories.owners] lists every category under its lane",
+                    "category 'probe' defines no crates",
+                    "category 'probe' has no destination binary",
+                    "category 'probe' has no owner -- list it under one [rust.categories.owners] lane",
+                    "category 'probe' has no role specified -- list it under one [rust.categories.roles] role",
+                ],
+            ),
+            (
+                "facts declared elsewhere restated",
+                &[(BINARY, "binary = \"mios-serve\"\nrole = \"services\"\ncrates = [\"mios-serve\"]\n")],
+                &[],
+                &[
+                    "category 'serve' declares role inline -- [rust.categories.roles] lists every category under its role",
+                    "category 'serve' lists its own destination crate 'mios-serve' -- binary already says so",
+                ],
+            ),
+            (
+                "a binary outside the allowed set",
+                &[(BINARY, "binary = \"mios-nope\"\nplanned = \"task_1\"\ncrates = [\"mios-serve\"]\n")],
+                &[],
+                &["category 'serve' targets binary 'mios-nope', which [rust.categories].binaries does not list"],
+            ),
+            (
+                "a binary no crate builds",
+                &[("binaries = [\"mios-serve\"]", "binaries = [\"mios-nope\"]"), (BINARY, "binary = \"mios-nope\"\n")],
+                &[],
+                &[
+                    "category 'serve' defines no crates",
+                    NO_CRATE,
+                    "crate 'mios-serve' on disk is not registered in [rust.categories]",
+                ],
+            ),
+            (
+                "a planned binary",
+                &[
+                    ("binaries = [\"mios-serve\"]", "binaries = [\"mios-nope\"]"),
+                    (BINARY, "binary = \"mios-nope\"\nplanned = \"task_3206\"\ncrates = [\"mios-serve\"]\n"),
+                ],
+                &[],
+                &[],
+            ),
+            (
+                "a plan that names no task",
+                &[
+                    ("binaries = [\"mios-serve\"]", "binaries = [\"mios-nope\"]"),
+                    (BINARY, "binary = \"mios-nope\"\nplanned = \"someday\"\ncrates = [\"mios-serve\"]\n"),
+                ],
+                &[],
+                &[NO_CRATE],
+            ),
+            (
+                "a crate on disk nobody registered",
+                &[],
+                &["src/mios-rs/stray/Cargo.toml"],
+                &["crate 'stray' on disk is not registered in [rust.categories]"],
+            ),
+            (
+                "a role without an install directory",
+                &[(INSTALL, "")],
+                &[],
+                &["category 'serve' has role 'services', but [build.native.categories.services] declares no install_dir -- the role is where its binary installs"],
+            ),
+            ("the install table lists the binary", &[(INSTALL, "install_dir = \"/x\"\nbinaries = [\"mios-serve\"]\n")], &[MAIN], &[]),
+            (
+                "the install table dropped the binary",
+                &[(INSTALL, "install_dir = \"/x\"\nbinaries = []\n")],
+                &[MAIN],
+                &["binary 'mios-serve' of category 'serve' is not in [build.native.categories.services].binaries -- that table is projected from [rust.categories]"],
+            ),
+            (
+                "the install table lists a binary nobody claims",
+                &[(INSTALL, "install_dir = \"/x\"\nbinaries = [\"mios-serve\", \"mios-planted\"]\n")],
+                &[MAIN],
+                &["[build.native.categories.services] lists 'mios-planted', which no [rust.categories] category claims -- claim it as binary/crates or list it in native_outside"],
+            ),
+            (
+                "an unclaimed binary recorded as outside",
+                &[
+                    ("max_unowned = 0\n", "max_unowned = 0\nnative_outside = [\"mios-planted\"]\n"),
+                    (INSTALL, "install_dir = \"/x\"\nbinaries = [\"mios-serve\", \"mios-planted\"]\n"),
+                ],
+                &[MAIN],
+                &[],
+            ),
+            (
+                "a claimed binary still recorded as outside",
+                &[("max_unowned = 0\n", "max_unowned = 0\nnative_outside = [\"mios-serve\"]\n")],
+                &[],
+                &["[rust.categories].native_outside lists 'mios-serve', which a category now claims -- remove it (the list only shrinks)"],
+            ),
+            (
+                "a scope that matches nothing",
+                &[("db/*.py\"]", "db/*.py\", \"usr/libexec/mios/nowhere/*.py\"]")],
+                &[],
+                &["category 'serve' scope glob 'usr/libexec/mios/nowhere/*.py' matches no tracked file -- a scope is coverage, not decoration"],
+            ),
+            (
+                "scripts over the ceiling, a name git would quote among them",
+                &[],
+                &["tool.ps1", "usr/lib/mios/caf\u{e9}.py"],
+                &[
+                    "script 'tool.ps1' is owned by no [rust.categories] entry -- give it a category scope; the ceiling only shrinks",
+                    "script 'usr/lib/mios/caf\u{e9}.py' is owned by no [rust.categories] entry -- give it a category scope; the ceiling only shrinks",
+                ],
+            ),
+            (
+                "one script over the ceiling",
+                &[],
+                &["tool.ps1"],
+                &["script 'tool.ps1' is owned by no [rust.categories] entry -- give it a category scope; the ceiling only shrinks"],
+            ),
+            ("an unowned script under the ceiling", &[("max_unowned = 0", "max_unowned = 1")], &["tool.ps1"], &[]),
+            (
+                "a replaced script still there",
+                &[("db/*.py\"]\n", "db/*.py\"]\nreplaces = [\"usr/libexec/mios/db/backup.py\"]\n")],
+                &[],
+                &["script 'usr/libexec/mios/db/backup.py' is listed in [rust.categories.serve].replaces but still exists on disk (must be deleted in same commit that proves parity)"],
+            ),
+            (
+                "two porting categories over one script",
+                &[
+                    ("port-lane = [\"serve\"]", "port-lane = [\"serve\", \"second\"]"),
+                    ("services = [\"serve\"]", "services = [\"serve\", \"second\"]"),
+                    ("[rust.categories.ai-plane]", "[rust.categories.second]\nbinary = \"mios-serve\"\nscope = [\"usr/libexec/mios/db/*.py\"]\n[rust.categories.ai-plane]"),
+                ],
+                &[],
+                &["script 'usr/libexec/mios/db/backup.py' is claimed by 2 porting categories (second, serve) -- one script, one destination binary"],
+            ),
+            (
+                "a universe that covers no script",
+                &[("universe = [\"usr/libexec/mios/\", \"usr/lib/mios/\", \".\"]", "universe = [\"nowhere/\"]")],
+                &[],
+                &["[rust.categories].universe covers no tracked script, so no ownership was checked"],
+            ),
+            (
+                "lists that cannot be read",
+                &[("universe = [\"usr/libexec/mios/\", \"usr/lib/mios/\", \".\"]", "universe = [\"usr/libexec/mios/\", 7]"), (BINARY, "binary = \"mios-serve\"\ncrates = \"mios-serve\"\n")],
+                &[],
+                &["[rust.categories.serve].crates is not a list", "[rust.categories].universe holds a non-string entry"],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, edits, files, want) in rows {
+            let report = check(repo(edits, files).path());
+            let mut got = report.findings.clone();
+            got.sort();
+            if got != *want || report.ok != want.is_empty() || report.could_not_run.is_some() {
+                failed.push(format!("{name}: {:?} {got:#?}", report.could_not_run));
             }
-            "dead_glob" => base.replace(
-                "scope = [\"usr/libexec/mios/db/*.py\"]",
-                "scope = [\"usr/libexec/mios/db/*.py\", \"usr/libexec/mios/nowhere/*.py\"]",
-            ),
-            "unowned_over_ceiling" => base.to_string(),
-            "phantom_replaces" => base.replace(
-                "scope = [\"usr/libexec/mios/db/*.py\"]",
-                "scope = [\"usr/libexec/mios/db/*.py\"]\nreplaces = [\"usr/libexec/mios/db/backup.py\"]",
-            ),
-            "overlap" => base.replace(
-                "[rust.categories.ai-plane]",
-                "[rust.categories.second]\nbinary = \"mios-serve\"\nscope = [\"usr/libexec/mios/db/*.py\"]\n\n[rust.categories.ai-plane]",
-            ),
-            "restated" => base.replace(
-                "binary = \"mios-serve\"\nscope",
-                "binary = \"mios-serve\"\nrole = \"services\"\ncrates = [\"mios-serve\"]\nscope",
-            ),
-            "two_owners" => base.replace("agent-plane = [\"ai-plane\"]", "agent-plane = [\"ai-plane\", \"serve\"]"),
-            "missing_registry" => "meta = 1\n".to_string(),
-            _ => base.to_string(),
         }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
+    /// Scope globs, and the inputs without which nothing is checked.
     #[test]
-    fn valid_registry_is_clean() {
-        let root = fixture("valid");
-        let r = check(&root);
-        assert!(
-            r.could_not_run.is_none(),
-            "unexpected could_not_run: {:?}",
-            r.could_not_run
-        );
-        assert!(r.findings.is_empty(), "findings: {:#?}", r.findings);
-        assert!(r.ok);
-    }
-
-    #[test]
-    fn missing_registry_is_a_violation() {
-        let root = fixture("missing_registry");
-        let r = check(&root);
-        assert!(r.could_not_run.is_none());
-        assert!(!r.ok, "a deleted registry must violate, not pass");
-        assert!(
-            r.findings.iter().any(|f| f.contains("table is missing")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn missing_owner_fails_for_that_reason() {
-        let root = fixture("missing_owner");
-        let r = check(&root);
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("'serve' has no owner")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn a_fact_restated_in_a_category_fails() {
-        // The role list and the binary already say both of these.
-        let r = check(&fixture("restated"));
-        assert!(!r.ok);
-        for needle in [
-            "'serve' declares role inline",
-            "lists its own destination crate 'mios-serve'",
+    fn globs_and_inputs() {
+        let mut failed = Vec::new();
+        for (glob, path, want) in [
+            ("a/*/c.rs", "a/b/c.rs", true),
+            ("a/*/c.rs", "a/b/d/c.rs", false),
+            ("a/**/*.py", "a/x.py", true),
+            ("a/**/*.py", "a/b/c/d.py", true),
+            ("a/**/*.py", "b/a/x.py", false),
         ] {
-            assert!(
-                r.findings.iter().any(|f| f.contains(needle)),
-                "{needle}: {:#?}",
-                r.findings
-            );
+            if glob_to_regex(glob).unwrap().is_match(path) != want {
+                failed.push(format!("{glob} on {path}: wanted {want}"));
+            }
         }
-    }
-
-    #[test]
-    fn a_category_under_two_owners_fails() {
-        let r = check(&fixture("two_owners"));
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("'serve' is listed under 2 owners")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn binary_outside_allowed_set_fails() {
-        let root = fixture("bad_binary");
-        let r = check(&root);
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("'mios-nonsense'") && f.contains("does not list")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn dead_scope_glob_fails() {
-        let root = fixture("dead_glob");
-        let r = check(&root);
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("nowhere") && f.contains("matches no tracked file")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn unowned_over_ceiling_fails() {
-        // tool.ps1 sits in the universe ("." root) and no scope claims it.
-        let root = fixture("unowned_over_ceiling");
-        let r = check(&root);
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("tool.ps1") && f.contains("owned by no")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn phantom_replaces_claim_fails() {
-        let root = fixture("phantom_replaces");
-        let r = check(&root);
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("backup.py") && f.contains("still exists on disk")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn two_porting_owners_of_one_script_fail() {
-        let root = fixture("overlap");
-        let r = check(&root);
-        assert!(!r.ok);
-        assert!(
-            r.findings
-                .iter()
-                .any(|f| f.contains("claimed by 2 porting categories")),
-            "findings: {:#?}",
-            r.findings
-        );
-    }
-
-    #[test]
-    fn glob_star_does_not_cross_slashes() {
-        let re = glob_to_regex("a/*/c.rs").expect("compiles");
-        assert!(re.is_match("a/b/c.rs"));
-        assert!(!re.is_match("a/b/d/c.rs"));
-    }
-
-    #[test]
-    fn glob_doublestar_spans_directories() {
-        let re = glob_to_regex("a/**/*.py").expect("compiles");
-        assert!(re.is_match("a/x.py"));
-        assert!(re.is_match("a/b/c/d.py"));
-        assert!(!re.is_match("b/a/x.py"));
+        type Break = fn(&Path);
+        let inputs: [(&str, Break, &str); 4] = [
+            (
+                "no SSOT",
+                |r| std::fs::remove_file(r.join(SSOT)).unwrap(),
+                "mios.toml is missing",
+            ),
+            (
+                "an SSOT that does not parse",
+                |r| std::fs::write(r.join(SSOT), "[rust").unwrap(),
+                "did not parse as valid TOML",
+            ),
+            (
+                "no repository",
+                |r| std::fs::remove_dir_all(r.join(".git")).unwrap(),
+                "git ls-files failed",
+            ),
+            (
+                "a workspace that cannot be listed",
+                |r| {
+                    std::fs::create_dir(r.join("src")).unwrap();
+                    std::fs::write(r.join("src/mios-rs"), "").unwrap();
+                },
+                "crates of src/mios-rs could not be listed",
+            ),
+        ];
+        for (name, break_it, want) in inputs {
+            let dir = repo(&[], &[]);
+            break_it(dir.path());
+            let report = check(dir.path());
+            if report.code() != 2
+                || !report
+                    .could_not_run
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(want)
+            {
+                failed.push(format!(
+                    "{name}: {:?} {:?}",
+                    report.could_not_run, report.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }

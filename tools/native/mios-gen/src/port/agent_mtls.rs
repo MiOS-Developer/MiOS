@@ -356,6 +356,16 @@ mod tests {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, want, "{}", path.display());
         }
+        let plain = "multiline,-esc_ctrl,-esc_msb";
+        let subject = Command::new("openssl")
+            .args(["x509", "-noout", "-subject", "-nameopt", plain, "-in"])
+            .arg(&cfg.cert)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(subject.stdout).unwrap(),
+            format!("subject=\n    commonName                = {cn}\n")
+        );
         let extensions = |cert: &Path| {
             let names = "basicConstraints,keyUsage,extendedKeyUsage,subjectAltName";
             let out = Command::new("openssl")

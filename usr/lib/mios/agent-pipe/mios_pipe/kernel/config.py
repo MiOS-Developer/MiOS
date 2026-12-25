@@ -501,12 +501,17 @@ KV_SLOT_PERSIST = (
     or str(_MEMORY_TOML.get("kv_slot_persist", "true")).strip().lower() in {"1", "true", "yes", "on"}
 )
 
+def _quoted(s: str) -> str:
+    """s as a TOML basic string; TOML allows no control character but tab unescaped."""
+    import re
+    s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return '"' + re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", lambda m: f"\\u{ord(m[0]):04X}", s) + '"'
+
 def quote_key(k: str) -> str:
     import re
     if re.match(r"^[A-Za-z0-9_-]+$", k):
         return k
-    escaped = k.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    return f'"{escaped}"'
+    return _quoted(k)
 
 def _toml_inline(v) -> str:
     """v in TOML inline syntax; arrays nest and may hold inline tables."""
@@ -516,7 +521,7 @@ def _toml_inline(v) -> str:
     if isinstance(v, (int, float)):
         return str(v)
     if isinstance(v, str):
-        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+        return _quoted(v)
     if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
         return v.isoformat()
     if isinstance(v, list):
@@ -544,8 +549,7 @@ def to_toml(d: dict, prefix: list = None) -> str:
         elif isinstance(v, (int, float)):
             lines.append(f"{k_str} = {v}")
         elif isinstance(v, str):
-            escaped = v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-            lines.append(f'{k_str} = "{escaped}"')
+            lines.append(f"{k_str} = {_quoted(v)}")
         elif isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
             lines.append(f"{k_str} = {v.isoformat()}")
         elif isinstance(v, list):

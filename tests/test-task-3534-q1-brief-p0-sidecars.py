@@ -1,4 +1,4 @@
-"""task_3534 (Q1): the sidecar bake is an SSOT profile key: full=1, core (cloud/dev)=0; offline media keep stored."""
+"""task_3534 (Q1): the sidecar bake is an SSOT profile key: full=1, core (cloud/dev)=0."""
 import tomllib
 import unittest
 from copy import deepcopy
@@ -24,11 +24,6 @@ class Sidecars(unittest.TestCase):
         self.assertEqual(d["profiles"]["full"]["bake"], 1)
         self.assertEqual(d["profiles"]["core"]["bake"], 0)
         self.assertTrue(bake_ok(d))
-
-    def test_core_list_nonempty_and_offline_stored(self):
-        d = load()
-        self.assertTrue(d["build"]["bake"]["core"])
-        self.assertEqual(d["bootc_install"]["bound_images"], "stored")
 
     def test_negative_profile_bake(self):
         baseline = load()

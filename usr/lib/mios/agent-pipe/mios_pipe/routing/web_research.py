@@ -12,6 +12,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 import httpx
+from mios_firewall import note_untrusted
 
 from mios_config import _toml_section
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -384,6 +385,8 @@ async def _web_research_enrich(query: str, refined: Optional[dict],
         return ""
     if not _web_flagged and not any(h in _webverbs for h in hints):
         return ""
+    if _conv_key_var is not None:      # these pages reach the chat without going through a tool call
+        note_untrusted(_conv_key_var.get(), "web_research")
 
     documents = {}  # fetched publication metadata; search dates never certify a story
     _cenv = {}

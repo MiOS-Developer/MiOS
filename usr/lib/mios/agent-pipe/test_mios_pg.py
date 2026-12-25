@@ -960,6 +960,36 @@ class TestDbWrite(unittest.TestCase):
             self.assertNotIn("hunter2", str(kept))
             self.assertNotIn("a@example.com", str(kept))
 
+    def test_a_character_postgresql_refuses_costs_neither_the_row_nor_the_next_ones(self):
+        import json
+        from unittest import mock
+        import mios_audit
+        import mios_pg
+        from mios_pipe.memory import pg
+        kinds = {name: type(name, (Exception,), {}) for name in
+                 ("DataError", "IntegrityError", "NotSupportedError", "ProgrammingError", "OperationalError")}
+        rows = [{"kind": "k", "summary": "a\x00b", "payload": {"n": "a\x00b", "k\x00": ["\ud800"]}},
+                {"kind": "k", "summary": "s", "payload": '{"n": "a\\u0000b", "e": "\\ud83d\\ude00"}'}]
+        written: list = []
+        fresh = mios_audit.EventChainer()
+        fresh.seed(0, None)
+        with mock.patch.object(mios_audit._CHAINER, "stamp", fresh.stamp), \
+                mock.patch("mios_pipe.dbwrite._pg_mirror", lambda table, fields, **_k: written.append(fields)):
+            for row in rows:
+                _db_create("event", row)
+        kept = [mios_pg.build_insert("event", f)[1] for f in written]
+        self.assertEqual([json.loads(r["payload"]) for r in kept],
+                         [{"n": "a\ufffdb", "k\ufffd": ["\ufffd"]}, {"n": "a\ufffdb", "e": "\U0001f600"}])
+        self.assertEqual(kept[0]["summary"], "a\ufffdb")
+        self.assertTrue(mios_audit.verify_chain(kept)["ok"])
+        for error, paused in ((kinds["ProgrammingError"](), False), (kinds["DataError"](), False),
+                              (UnicodeEncodeError("utf-8", "\ud800", 0, 1, ""), False),
+                              (kinds["OperationalError"](), True), (TimeoutError(), True)):
+            with mock.patch.dict(sys.modules, psycopg=types.SimpleNamespace(**kinds)), \
+                    mock.patch.object(pg, "_pg_mark_down") as down:
+                pg._pg_failed(error)
+            self.assertEqual(down.called, paused, error)
+
     def test_redact_value_keeps_json_parseable_and_plain_text_alone(self):
         import json
         from mios_pipe.redact import redact_value

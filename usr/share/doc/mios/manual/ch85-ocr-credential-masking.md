@@ -4,6 +4,8 @@
 
 > Part VIII: Substrate Daemons, Resilient Clustering & Hardware Acceleration of the [MiOS manual](../manual.md).
 
+> **Status: not connected.** No screenshot tool calls this module and the images ship no text reader for it, so desktop captures reach the model unmasked. The text below describes the module, not what the desktop does today.
+
 This chapter documents the architecture, credential detection rules, bounding box coordinate redaction, and on-device OCR integration implemented in [`usr/lib/mios/agent-pipe/mios_ocr_mask.py`](file:///usr/lib/mios/agent-pipe/mios_ocr_mask.py).
 
 ```mermaid

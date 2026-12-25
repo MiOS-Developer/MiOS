@@ -1,5 +1,5 @@
 # AI-hint: The one copy of the helpers the libexec agent tools used to carry each their own: pgvector row fetch, OWUI admin user id, A2A artifact text, embedding call, finetune config.
-# AI-related: usr/lib/mios/mios_toml.py, usr/lib/mios/mios_db_login.py, usr/libexec/mios/mios-skills, usr/libexec/mios/mios-viking, usr/libexec/mios/mios-knowledge-search, usr/libexec/mios/mios-knowledge-add, usr/libexec/mios/mios-a2a-delegate, usr/libexec/mios/mios-handoff, usr/libexec/mios/mios-finetune, tests/test-task-3479-shared-helper-per-duplicated.py
+# AI-related: usr/lib/mios/mios_toml.py, usr/lib/mios/mios_db_login.py, usr/libexec/mios/mios-skills, usr/libexec/mios/mios-viking, usr/libexec/mios/mios-knowledge-search, usr/libexec/mios/mios-knowledge-add, usr/libexec/mios/mios-a2a-delegate, usr/libexec/mios/mios-handoff, usr/libexec/mios/mios-finetune, src/mios-rs/mios-tests/src/repo_checks/ceilings.rs
 # AI-functions: pg_rows, admin_user_id, extract_artifact_text, kb_embed, finetune_cfg
 """Shared helpers for the libexec agent tools (task_3479).
 

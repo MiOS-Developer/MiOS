@@ -747,6 +747,7 @@ mod tests {
             ("aabb.ccdd.eeff", "secret", "736563726574"),
             ("aabbccddeeff", " 0X01-02-03-04-05-06 ", "010203040506"),
             ("aabbccddeeff", "123456", "313233343536"),
+            ("aabbccddeeff", "112233445566", "112233445566"),
         ] {
             let packet = magic_packet(mac, secureon).map(|packet| hex(&packet, ""));
             let expected = format!("{}{password}", &PACKET[..204]);
@@ -754,6 +755,11 @@ mod tests {
         }
         let (_, error) = magic_packet("aabbccddeeff", " 0102030405061 ").unwrap_err();
         assert!(error.contains("(got 15 bytes / hex-length 13)"), "{error}");
+        for secureon in ["bad", "short", "toolong!", "11:22:33:44:55"] {
+            let (code, error) = magic_packet("aabbccddeeff", secureon).unwrap_err();
+            let said = error.contains("SecureON password must be exactly 6 bytes");
+            assert!(code == 400 && said, "{secureon}: {error}");
+        }
         assert_eq!(magic_packet("zz", "secret").unwrap_err().0, 400);
 
         for (address, code) in [
@@ -761,8 +767,13 @@ mod tests {
             ("0.0.0.0", None),
             ("100.64.0.1", None),
             ("192.168.1.255", None),
+            ("10.0.0.255", None),
+            ("127.0.0.1", None),
+            ("172.16.0.255", None),
             ("203.0.113.5", None),
             ("8.8.8.8", Some(403)),
+            ("1.1.1.1", Some(403)),
+            ("142.250.190.46", Some(403)),
             ("100.128.0.1", Some(403)),
             ("172.32.0.1", Some(403)),
             ("192.0.0.9", Some(403)),
@@ -775,15 +786,13 @@ mod tests {
             let refusal = check_destination(address).err();
             assert_eq!(refusal.map(|refusal| refusal.0), code, "{address:?}");
         }
-        for (name, allowed) in [
-            ("", true),
-            ("Eth9", true),
-            ("wg0", true),
-            ("wan0", false),
-            ("PUBLIC", false),
-            ("foo0", false),
-        ] {
-            assert_eq!(check_interface(name).is_ok(), allowed, "{name:?}");
+        for name in " Eth9 eth0 enp3s0 lo mesh0 wg0 br0 lan0".split(' ') {
+            assert!(check_interface(name).is_ok(), "{name:?}");
+        }
+        for name in "wan0 PUBLIC public untrusted-eth internet ppp0 foo0".split(' ') {
+            let refused = check_interface(name).unwrap_err();
+            let said = refused.1.starts_with("Security invariant violation");
+            assert!(refused.0 == 403 && said, "{name}: {}", refused.1);
         }
         for (token, expected, accepted) in [
             ("any", None, true),

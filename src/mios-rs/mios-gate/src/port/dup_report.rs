@@ -543,22 +543,7 @@ fn section_b(env: &Env, aliases: &Aliases) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn report(root: &Path, args: &[&str]) -> Result<String, String> {
-        let mut args: Vec<_> = args.iter().map(|a| (*a).to_owned()).collect();
-        args.extend(["--root".to_owned(), root.display().to_string()]);
-        run(&parse(&args)?)
-    }
-
-    fn tree(snapshot: &str, aliases: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for (rel, text) in [(SNAPSHOT_REL, snapshot), (ALIAS_MAPS[0], aliases)] {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        tmp
-    }
+    use crate::doc_refs::fixture::{agree, plant};
 
     const SNAPSHOT: &str = "cat <<'E'
 MIOS_PORTS_WEB=80
@@ -582,13 +567,7 @@ MIOS_E2=
 OTHER=80
 E
 ";
-
-    #[test]
-    fn groups_are_classified_by_stem() {
-        let tmp = tree(SNAPSHOT, "");
-        assert_eq!(
-            report(tmp.path(), &["--tsv"]).unwrap(),
-            "Value\tCount\tClassification\tKeys
+    const TSV: &str = "Value\tCount\tClassification\tKeys
 7\t3\tdistinct-fact\tMIOS_SERVICES_X_UID,MIOS_X_GID,MIOS_X_UID
 (EMPTY)\t2\tunset-default\tMIOS_E1,MIOS_E2
 #fff\t2\tdistinct-fact\tMIOS_COLORS_ANSI_1,MIOS_COLOR_ANSI_1
@@ -597,75 +576,303 @@ E
 80\t2\ttrue-alias\tMIOS_PORTS_WEB,MIOS_WEB_PORT
 m\t2\ttrue-alias\tMIOS_PGVECTOR_DB,MIOS_PG_DB
 v\t2\ttrue-alias\tMIOS_EDITIONS_A_MINI_K,MIOS_METAL_K
-"
-        );
-        let text = report(tmp.path(), &["--section=a", "--max-keys", "1"]).unwrap();
-        assert!(text.contains(
-            "\n`(empty)`                  count=2    class=unset-default\n    MIOS_E1  (+1 more; --include-unset for all)\n"
-        ));
-        assert!(text.contains(
-            "\n`#fff`                     count=2    class=distinct-fact  [review: structured value shared across unrelated stems -- possible semantic alias]\n    MIOS_COLORS_ANSI_1  (+1 more)\n"
-        ));
-    }
+";
+    /// One pair of each family that differs by prefix alone, all of one value.
+    const PREFIXED: &str = "echo 'MIOS_SERVICES_A_UID=1
+MIOS_A_UID=1
+MIOS_ROUTING_B=1
+MIOS_B=1
+MIOS_STORAGE_CEPHFS_C=1
+MIOS_CEPHFS_C=1
+MIOS_A2O_D=1
+MIOS_FRONTIER_D=1
+MIOS_PATHS_E=1
+MIOS_E=1
+MIOS_COLORS_ANSI_1=1
+MIOS_ANSI_1=1
+MIOS_COLORS_FG=1
+MIOS_COLOR_FG=1
+MIOS_ENV_MIOS_URL_F=1
+MIOS_URL_F=1
+MIOS_WSL2_DESKTOP_COMPAT_G=1
+MIOS_WSLG_G=1'";
 
     #[test]
-    fn only_undeclared_pairs_are_proposed() {
-        let tmp = tree(
-            SNAPSHOT,
-            "# map\nMIOS_PG_\tMIOS_PGVECTOR_\tderive\nMIOS_X_UID\tMIOS_SERVICES_X_UID\n",
-        );
-        let text = report(tmp.path(), &["--section", "b"]).unwrap();
-        let rows = text.split_once("before committing.\n").unwrap().1;
-        assert_eq!(
-            rows,
-            "# ==================================================================
-
-# --- family 1: PORTS_<X> = PORT_<X> = <X>_PORT ; [ports]-native plural PORTS_ chosen canonical (audit 4.2) ---
-MIOS_PORTS_WEB\tMIOS_WEB_PORT\tderive
-# REVIEW  MIOS_PORTS_WEB='80'  !=  MIOS_PORT_WEB='81'  (values differ -- keep-distinct or SSOT drift)
-
-# --- family 11: EDITIONS_..._MINI_* = MINI_* ; base MINI is source, editions re-emit (canonical=MINI) ---
-MIOS_METAL_K\tMIOS_EDITIONS_A_MINI_K\tderive
-
-# --- family 13: *_TIMEOUT_SECONDS = *_TIMEOUT_S ; house style *_TIMEOUT_S chosen canonical ---
-MIOS_TIMEOUT_S\tMIOS_TIMEOUT_SECONDS\tderive
-
+    fn reports() {
+        let map = "# map\nMIOS_PG_\tMIOS_PGVECTOR_\tderive\nMIOS_X_UID\tMIOS_SERVICES_X_UID\n";
+        let rule = "# ==================================================================\n";
+        let small =
+            "echo MIOS_A=; echo MIOS_B=; echo 'MIOS_C=#fff'; echo 'MIOS_D=#fff'; echo MIOS_X=1";
+        let heading = format!("{rule}# (a) MIOS_* value-duplication groups  (source: live resolver snapshot)
 # ------------------------------------------------------------------
-# candidate derive rows: 3   review(divergent) pairs: 1   already-mapped skipped: 2
-"
+# total keys resolved      : 5
+# distinct values          : 3
+# groups with >= 2 keys    : 2  (4 keys)
+# keys resolving to empty  : 2  (unset-default)
+# group classes            : true-alias=0, distinct-fact=1, intentional-many-to-one=0, unset-default=1
+#
+# class legend: true-alias = every key collapses to one canonical stem under the 13
+#   systematic families (a safe mechanical collapse exists); distinct-fact =
+#   independently-configurable facts that merely coincide (a [review] hint marks
+#   structured values worth a human semantic-alias check); intentional-many-to-one =
+#   launcher alias tables (by design); unset-default = empty vendor-layer value.
+{rule}");
+        let empty = "\n`(empty)`                  count=2    class=unset-default\n    MIOS_A";
+        let colour = "\n`#fff`                     count=2    class=distinct-fact  [review: structured value shared across unrelated stems -- possible semantic alias]\n    MIOS_C";
+        let proposals = format!(
+            "{rule}# (b) Candidate value-aliases.tsv rows  (canonical<TAB>alias<TAB>derive)
+# ------------------------------------------------------------------
+# NEW pairs only: every pair below exists in the snapshot and is NOT already declared
+# (concrete or prefix-wildcard) in the loaded map. Append the 'derive' rows after
+# review; each is then enforced by 98-drift-checks.sh::check_value_aliases.
+# 'REVIEW' lines are alias-shaped pairs whose values DISAGREE -- a false-friend to pin
+# keep-distinct, or a silent SSOT drift to fix (audit section 4.1). Orientation:
+# canonical (col 1) = SSOT-source spelling; review before committing.
+{rule}"
         );
-    }
-
-    #[test]
-    fn a_snapshot_that_fails_or_is_empty_is_an_error() {
-        let tmp = tree("echo gone >&2; exit 3\n", "");
-        assert_eq!(
-            report(tmp.path(), &[]).unwrap_err(),
-            "snapshot command exited 3.\ngone"
-        );
-        assert_eq!(
-            report(tmp.path(), &["--snapshot-cmd", "echo A=1"]).unwrap_err(),
-            "snapshot produced no MIOS_* keys."
-        );
-        assert!(report(tmp.path(), &["--snapshot", "/nonexistent"]).is_err());
-    }
-
-    #[test]
-    fn a_bare_port_key_and_empty_options_follow_the_defaults() {
-        let tmp = tree("printf 'MIOS_PORT=1\\nMIOS_PORT_=1\\n'", "");
-        let unset = ["--snapshot=", "--snapshot-cmd=", "--aliases=", "--tsv"];
-        let text = report(tmp.path(), &unset).unwrap();
-        assert!(text.ends_with("\n1\t2\ttrue-alias\tMIOS_PORT,MIOS_PORT_\n"));
-        assert!(report(tmp.path(), &["--snapshot-cmd", "--tsv"]).is_err());
-    }
-
-    #[test]
-    fn write_tsv_fills_the_tracked_artifact() {
-        let tmp = tree(SNAPSHOT, "");
-        assert_eq!(report(tmp.path(), &["--write-tsv"]).unwrap(), "");
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join(DEFAULT_TSV_REL)).unwrap(),
-            report(tmp.path(), &["--tsv"]).unwrap()
+        let tally = |derive: usize, review: usize, skipped: usize| {
+            format!("
+# ------------------------------------------------------------------
+# candidate derive rows: {derive}   review(divergent) pairs: {review}   already-mapped skipped: {skipped}\n")
+        };
+        let family =
+            |n: usize, rows: &str| format!("\n# --- family {n}: {} ---\n{rows}", FAMILIES[n - 1]);
+        let derive = |n: usize, canon: &str, alias: &str| {
+            family(n, &format!("MIOS_{canon}\tMIOS_{alias}\tderive\n"))
+        };
+        let three = family(1, "MIOS_PORTS_WEB\tMIOS_WEB_PORT\tderive\n# REVIEW  MIOS_PORTS_WEB='80'  !=  MIOS_PORT_WEB='81'  (values differ -- keep-distinct or SSOT drift)\n")
+            + &derive(11, "METAL_K", "EDITIONS_A_MINI_K")
+            + &derive(13, "TIMEOUT_S", "TIMEOUT_SECONDS");
+        let nine = [
+            derive(2, "SERVICES_A_UID", "A_UID"),
+            derive(4, "ROUTING_B", "B"),
+            derive(5, "STORAGE_CEPHFS_C", "CEPHFS_C"),
+            derive(6, "A2O_D", "FRONTIER_D"),
+            derive(7, "PATHS_E", "E"),
+            derive(8, "COLORS_ANSI_1", "ANSI_1"),
+            derive(9, "COLORS_FG", "COLOR_FG"),
+            derive(10, "ENV_MIOS_URL_F", "URL_F"),
+            derive(12, "WSL2_DESKTOP_COMPAT_G", "WSLG_G"),
+        ]
+        .concat();
+        let mapped = proposals.clone() + &three + &tally(3, 1, 2);
+        let whole = heading.clone() + empty + ", MIOS_B\n" + colour + ", MIOS_D\n";
+        let capped = heading.clone()
+            + empty
+            + "  (+1 more; --include-unset for all)\n"
+            + colour
+            + "  (+1 more)\n";
+        let listed = heading + empty + "  (+1 more)\n" + colour + "  (+1 more)\n";
+        let head = "Value\tCount\tClassification\tKeys\n";
+        let given = |rows: &str| format!("{head}{rows}");
+        let usage = |why: &str| format!("error: argument {why}");
+        // Name, what the resolver runs, the alias map, the arguments, and the report or its error.
+        let rows: Vec<(&str, &str, &str, &[&str], String)> = vec![
+            ("groups by stem", SNAPSHOT, "", &["--tsv"], TSV.into()),
+            ("text", small, "", &["--section=a"], whole.clone()),
+            (
+                "text without a cap",
+                small,
+                "",
+                &["--section", "a", "--max-keys", "0"],
+                whole.clone(),
+            ),
+            (
+                "capped text",
+                small,
+                "",
+                &["--section=a", "--max-keys", "1"],
+                capped,
+            ),
+            (
+                "capped text, unset listed",
+                small,
+                "",
+                &["--section=a", "--max-keys=1", "--include-unset"],
+                listed,
+            ),
+            (
+                "both sections",
+                small,
+                "",
+                &[],
+                whole + "\n" + &proposals + &tally(0, 0, 0),
+            ),
+            (
+                "undeclared pairs only",
+                SNAPSHOT,
+                map,
+                &["--section", "b"],
+                mapped.clone(),
+            ),
+            (
+                "pairs declared canonical first",
+                SNAPSHOT,
+                "MIOS_PGVECTOR_\tMIOS_PG_\nMIOS_SERVICES_X_UID\tMIOS_X_UID\n",
+                &["--section", "b"],
+                mapped.clone(),
+            ),
+            (
+                "a named map",
+                SNAPSHOT,
+                "",
+                &["--section", "b", "--aliases", "ROOT/map"],
+                mapped,
+            ),
+            (
+                "the prefix families",
+                PREFIXED,
+                "",
+                &["--section", "b"],
+                proposals + &nine + &tally(9, 0, 0),
+            ),
+            (
+                "larger groups only",
+                SNAPSHOT,
+                "",
+                &["--tsv", "--min-count", "3"],
+                TSV.lines().take(2).map(|l| format!("{l}\n")).collect(),
+            ),
+            (
+                "a port without a name",
+                "printf 'MIOS_PORT=1\\nMIOS_PORT_=1\\n'",
+                "",
+                &["--tsv"],
+                given("1\t2\ttrue-alias\tMIOS_PORT,MIOS_PORT_\n"),
+            ),
+            (
+                "empty options",
+                "printf 'MIOS_A=x\\ty\\nMIOS_B=x\\ty\\n'",
+                "",
+                &["--snapshot=", "--snapshot-cmd=", "--aliases=", "--tsv"],
+                given("x\\ty\t2\tdistinct-fact\tMIOS_A,MIOS_B\n"),
+            ),
+            (
+                "a snapshot file",
+                "exit 9",
+                "",
+                &["--tsv", "--snapshot", "ROOT/snap"],
+                given("1\t2\tdistinct-fact\tMIOS_A,MIOS_B\n"),
+            ),
+            (
+                "a snapshot command",
+                "exit 9",
+                "",
+                &["--tsv", "--snapshot-cmd", "cat snap"],
+                given("1\t2\tdistinct-fact\tMIOS_A,MIOS_B\n"),
+            ),
+            (
+                "the tracked table",
+                SNAPSHOT,
+                "",
+                &["--write-tsv"],
+                format!("{DEFAULT_TSV_REL} holds {TSV}"),
+            ),
+            (
+                "another table",
+                SNAPSHOT,
+                "",
+                &["--write-tsv", "ROOT/new/out.tsv"],
+                format!("new/out.tsv holds {TSV}"),
+            ),
+            (
+                "a resolver that fails",
+                "echo gone >&2; exit 3\n",
+                "",
+                &[],
+                "error: snapshot command exited 3.\ngone".into(),
+            ),
+            (
+                "a snapshot without keys",
+                SNAPSHOT,
+                "",
+                &["--snapshot-cmd", "echo A=1"],
+                "error: snapshot produced no MIOS_* keys.".into(),
+            ),
+            (
+                "no snapshot file",
+                SNAPSHOT,
+                "",
+                &["--snapshot", "/nonexistent"],
+                "error: /nonexistent: No such file...".into(),
+            ),
+            (
+                "no named map",
+                SNAPSHOT,
+                "",
+                &["--aliases", "/nonexistent"],
+                "error: /nonexistent: No such file...".into(),
+            ),
+            (
+                "a table that cannot be written",
+                SNAPSHOT,
+                "",
+                &["--write-tsv", "ROOT/snap/x"],
+                "error: ROOT/snap/x: ...".into(),
+            ),
+            (
+                "an option without its value",
+                SNAPSHOT,
+                "",
+                &["--snapshot-cmd", "--tsv"],
+                usage("--snapshot-cmd: expected one argument"),
+            ),
+            (
+                "a count that is no number",
+                SNAPSHOT,
+                "",
+                &["--min-count", "x"],
+                usage("--min-count: invalid int value: 'x'"),
+            ),
+            (
+                "another section",
+                SNAPSHOT,
+                "",
+                &["--section", "c"],
+                usage("--section: invalid choice: 'c' (choose from 'a', 'b', 'all')"),
+            ),
+            (
+                "a flag with a value",
+                SNAPSHOT,
+                "",
+                &["--tsv=1"],
+                "error: unrecognized arguments: --tsv=1".into(),
+            ),
+            (
+                "another option",
+                SNAPSHOT,
+                "",
+                &["--other"],
+                "error: unrecognized arguments: --other".into(),
+            ),
+        ];
+        agree(
+            rows.into_iter()
+                .map(|(name, resolver, aliases, args, want)| {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let root = tmp.path().display().to_string();
+                    plant(
+                        tmp.path(),
+                        [
+                            (SNAPSHOT_REL, resolver),
+                            (ALIAS_MAPS[0], aliases),
+                            ("map", map),
+                            ("snap", "MIOS_A=1\nMIOS_B=1\n"),
+                        ],
+                    );
+                    let mut args: Vec<_> = args.iter().map(|a| a.replace("ROOT", &root)).collect();
+                    args.extend(["--root".to_owned(), root.clone()]);
+                    let mut got = match parse(&args).and_then(|o| run(&o)) {
+                        Ok(text) => text,
+                        Err(why) => format!("error: {why}"),
+                    };
+                    for table in [DEFAULT_TSV_REL, "new/out.tsv"] {
+                        if let Ok(text) = std::fs::read_to_string(tmp.path().join(table)) {
+                            got += &format!("{table} holds {text}");
+                        }
+                    }
+                    (name.to_owned(), got.replace(&root, "ROOT"), want)
+                }),
         );
     }
 }

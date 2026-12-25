@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Python reference renderer for [units.*]; the oracle the Rust mios-unit-gen differential suite diffs against.
-# AI-related: tools/native/mios-unit-gen/tests/differential.rs, tests/test-task-1983-prove-rust-unit-renderer.py
+# AI-related: tools/native/mios-unit-gen/tests/differential.rs, tools/mios-unit-ref.py
 """Reference renderer for ``[units.<name>]`` tables (usr/lib/systemd/system).
 
 Reads a TOML document on stdin (or ``--toml FILE``) and prints one JSON object

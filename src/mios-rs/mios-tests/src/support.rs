@@ -31,16 +31,27 @@ impl std::fmt::Display for Skipped {
 }
 impl Error for Skipped {}
 
-/// Ends a case that needs a program this machine lacks. With `MIOS_TESTS_REQUIRE_TOOLS=1` (CI) that is a failure.
+/// What CI cannot have, and why: how the reason of a skip starts. Every other skip fails there, as it names a tool that belongs in `[ci.fedora]`.
+const NEEDS_MACHINE: &[(&str, &str)] = &[(
+    "mios-apps would read this installed MiOS",
+    "CI installs the MCP server; only a machine without any MiOS file shows it",
+)];
+fn needs_machine(reason: &str) -> bool {
+    NEEDS_MACHINE
+        .iter()
+        .any(|(need, _)| reason.starts_with(need))
+}
+
+/// Ends a case that needs a program this machine lacks. With `MIOS_TESTS_REQUIRE_TOOLS=1` (CI) that is a failure, unless [`NEEDS_MACHINE`] has it.
 pub fn skip(reason: impl Into<String>) -> Check {
     Err(Box::new(Skipped(reason.into())))
 }
 
 /// Runs every case, several at once, and names every one that failed. `MIOS_CASE=text` runs only the matching ones.
-pub fn table(cases: &[Case]) {
+pub fn table<F: Fn() -> Check + Sync>(cases: &[(&'static str, F)]) {
     let wanted = std::env::var("MIOS_CASE").unwrap_or_default();
     let strict = std::env::var("MIOS_TESTS_REQUIRE_TOOLS").is_ok_and(|v| v == "1");
-    let cases: Vec<&Case> = cases.iter().filter(|c| c.0.contains(&wanted)).collect();
+    let cases: Vec<&(&str, F)> = cases.iter().filter(|c| c.0.contains(&wanted)).collect();
     let mut names: Vec<&str> = cases.iter().map(|c| c.0).collect();
     names.sort_unstable();
     names.dedup();
@@ -52,11 +63,14 @@ pub fn table(cases: &[Case]) {
                 while let Some((name, run)) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let why = match catch_unwind(AssertUnwindSafe(run)) {
                         Ok(Ok(())) => continue,
-                        Ok(Err(e)) if e.is::<Skipped>() && !strict => {
-                            println!("{name}: {e}");
-                            continue;
-                        }
-                        Ok(Err(e)) => e.to_string(),
+                        Ok(Err(e)) => match e.downcast::<Skipped>() {
+                            Ok(skipped) if !strict || needs_machine(&skipped.0) => {
+                                println!("{name}: {skipped}");
+                                continue;
+                            }
+                            Ok(skipped) => skipped.to_string(),
+                            Err(e) => e.to_string(),
+                        },
                         Err(_) => "panicked, see above".into(),
                     };
                     failed.lock().unwrap().push(format!("{name}: {why}"));
@@ -357,11 +371,52 @@ const SUPPORT: &[Case] = &[
         assert!(unit_values(unit, "Service", "After").is_empty());
         Ok(())
     }),
+    (
+        "a stand-in program and a copied tree take the place of the real ones",
+        || {
+            let dir = tree(&["tools/lib/miosd.sh", "tools/lib/native.sh"]);
+            let bin = dir.path().join("bin");
+            stand_in(&bin, "mios-stand-in", "#!/bin/sh\nls tools/lib\n");
+            assert!(installed("sh") && !installed("mios-stand-in"));
+            let seen = run("sh")
+                .args(["-c", "mios-stand-in"])
+                .path_first(&bin)
+                .dir(dir.path());
+            assert_eq!(seen.ok()?, "miosd.sh\nnative.sh\n");
+            Ok(())
+        },
+    ),
+    ("a program that is not built is named", || {
+        let nowhere = "/nonexistent";
+        native("mios-none").refused("mios-none is not built")?;
+        let lost = miosd("mios-none")
+            .env("MIOS_MIOSD_BIN", nowhere)
+            .env("MIOS_NATIVE_BIN_DIR", nowhere);
+        lost.refused("mios-none needs miosd")?;
+        assert!(skip("no tool").unwrap_err().is::<Skipped>());
+        Ok(())
+    }),
+    (
+        "CI lets off only what it cannot have, and every such need is still asked for",
+        || {
+            assert!(!needs_machine("pwsh is not installed"));
+            let sources = files(r"^src/mios-rs/mios-tests/src/.*\.rs$");
+            for (need, why) in NEEDS_MACHINE {
+                assert!(needs_machine(need) && !why.is_empty());
+                let asks = |f: &&&str| !f.ends_with("/support.rs") && text(f).contains(need);
+                sources
+                    .iter()
+                    .find(asks)
+                    .ok_or(format!("no case says: {need}"))?;
+            }
+            Ok(())
+        },
+    ),
 ];
 #[test]
 fn support() {
     table(SUPPORT);
-    let one = |run| std::panic::catch_unwind(move || table(&[("x", run)])).is_err();
+    let one = |run: fn() -> Check| std::panic::catch_unwind(move || table(&[("x", run)])).is_err();
     assert!(
         one(|| Err("broken".into())),
         "a failing case fails the table"

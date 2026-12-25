@@ -95,65 +95,121 @@ pub fn budget(ctx: &DriftCtx) -> super::audit::Audit {
 
 #[cfg(test)]
 mod tests {
+    use super::super::security::fixture::*;
     use super::*;
+
     #[test]
-    fn budget_uses_day_zero_rows_and_rejects_overflow_nan_empty_and_missing(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        std::fs::create_dir_all(temp.path().join("usr/share/mios/artifacts/sbom"))?;
-        std::fs::write(
-            temp.path().join("usr/share/mios/mios.toml"),
-            "[build.bake]\nrunner_disk_budget_gb = 10\n",
-        )?;
-        let ctx = DriftCtx::new(temp.path().into(), false);
-        let path = temp
-            .path()
-            .join("usr/share/mios/artifacts/sbom/bound-images.tsv");
-        std::fs::write(
-            &path,
-            "image\tgroup\tsize_gb\nbase\tcore\t8\noptional\tfirstboot\t200\n",
-        )?;
-        assert!(budget(&ctx)?.contains("8.00 GB"));
-        // Padding, CRLF, comments and an unmeasured firstboot image are all legal.
-        std::fs::write(
-            &path,
-            "# sizes\r\nimage\tgroup\tsize_gb \r\nbase\tcore\t 8 \r\noptional\tfirstboot\tunknown\r\n",
-        )?;
-        assert!(budget(&ctx)?.contains("8.00 GB"));
-        std::fs::write(&path, "image\tgroup\tsize_gb\n\n# note\nbase\tcore\tbig\n")?;
-        assert!(budget(&ctx).is_err_and(|e| e.contains("bound-images.tsv:4: invalid size")));
-        std::fs::write(&path, "image\tgroup\tsize_gb\nbase\tcore\t10.5\n")?;
-        assert!(budget(&ctx).is_err_and(|e| e.contains("exceeds SSOT budget 10 GB")));
-        for fixture in [
-            "",
-            "image\tgroup\tsize_gb\nbase\tcore\n",
-            "image\tgroup\tsize_gb\nbase\tcore\t11\n",
-            "image\tgroup\tsize_gb\nbase\tcore\tNaN\n",
-            "image\tgroup\tsize_gb\n",
-            "image\tgroup\tsize_gb\nbase\tcore\t-1\n",
-            "image\tgroup\nbase\tcore\n",
-        ] {
-            std::fs::write(&path, fixture)?;
-            assert!(
-                budget(&ctx).is_err(),
-                "invalid budget fixture passed: {fixture}"
-            );
-        }
-        std::fs::write(&path, "image\tgroup\tsize_gb\nbase\tcore\t8\n")?;
+    fn bake_budget_weighs_the_day_zero_rows_against_the_ssot() {
+        const TOML: &str = "usr/share/mios/mios.toml";
+        const TSV: &str = "usr/share/mios/artifacts/sbom/bound-images.tsv";
+        const HEAD: &str = "image\tgroup\tsize_gb\n";
+        let base = [
+            put(TOML, "[build.bake]\nrunner_disk_budget_gb = 10\n"),
+            put(
+                TSV,
+                format!("{HEAD}base\tcore\t8\noptional\tfirstboot\t200\n"),
+            ),
+        ];
+        let check: &'static dyn Check = &BakeBudgetCheck;
+        let eight = || pass("Day-0 size 8.00 GB <= SSOT budget 10 GB (1 images examined)");
+        let mut rows = vec![
+            row("firstboot images are not baked", check, vec![], eight()),
+            row(
+                "padding, CRLF, comments and an unmeasured firstboot image",
+                check,
+                vec![put(TSV, "# sizes\r\nimage\tgroup\tsize_gb \r\nbase\tcore\t 8 \r\noptional\tfirstboot\tunknown\r\n")],
+                eight(),
+            ),
+            row(
+                "exactly the budget, summed over groups",
+                check,
+                vec![put(TSV, format!("{HEAD}a\tcore\t8\nb\tsys\t2\n"))],
+                pass("Day-0 size 10.00 GB <= SSOT budget 10 GB (2 images examined)"),
+            ),
+            row(
+                "fractional budget",
+                check,
+                vec![swap(TOML, "= 10", "= 8.5")],
+                pass("Day-0 size 8.00 GB <= SSOT budget 8.5 GB (1 images examined)"),
+            ),
+            row("SSOT does not parse", check, vec![put(TOML, "[build")], Want::Says(vec!["mios.toml: "])),
+            row("SSOT absent", check, vec![gone(TOML)], fail(format!("{TOML}: {ABSENT}"))),
+            row("sizes absent", check, vec![gone(TSV)], fail(format!("{TSV}: {ABSENT}"))),
+            row(
+                "budget key absent",
+                check,
+                vec![put(TOML, "[build.bake]\n")],
+                fail("SSOT build.bake.runner_disk_budget_gb is missing"),
+            ),
+        ];
         for value in ["0", "-1", "\"10\"", "nan"] {
-            std::fs::write(
-                temp.path().join("usr/share/mios/mios.toml"),
-                format!("[build.bake]\nrunner_disk_budget_gb = {value}\n"),
-            )?;
-            assert!(budget(&ctx).is_err_and(|e| e.contains("runner_disk_budget_gb")));
+            rows.push(row(
+                format!("budget {value}"),
+                check,
+                vec![swap(TOML, "= 10", format!("= {value}"))],
+                fail("Invalid SSOT build.bake.runner_disk_budget_gb"),
+            ));
         }
-        std::fs::write(
-            temp.path().join("usr/share/mios/mios.toml"),
-            "[build.bake]\nrunner_disk_budget_gb = 10\n",
-        )?;
-        assert!(budget(&ctx).is_ok());
-        std::fs::remove_file(path)?;
-        assert!(budget(&ctx).is_err());
-        Ok(())
+        for (name, table, want) in [
+            (
+                "half a gigabyte over",
+                format!("{HEAD}base\tcore\t10.5\n"),
+                "Day-0 size 10.50 GB exceeds SSOT budget 10 GB (1 images)",
+            ),
+            (
+                "an added image goes over",
+                format!("{HEAD}a\tcore\t8\nb\tsys\t10.0\n"),
+                "Day-0 size 18.00 GB exceeds SSOT budget 10 GB (2 images)",
+            ),
+            (
+                "size is not a number",
+                format!("{HEAD}\n# note\nbase\tcore\tbig\n"),
+                "bound-images.tsv:4: invalid size: invalid float literal",
+            ),
+            (
+                "size is NaN",
+                format!("{HEAD}base\tcore\tNaN\n"),
+                "bound-images.tsv:2: size must be finite and nonnegative",
+            ),
+            (
+                "size is negative",
+                format!("{HEAD}base\tcore\t-1\n"),
+                "bound-images.tsv:2: size must be finite and nonnegative",
+            ),
+            (
+                "row without a size",
+                format!("{HEAD}base\tcore\n"),
+                "bound-images.tsv:2: missing size",
+            ),
+            (
+                "row without a group",
+                format!("{HEAD}base\n"),
+                "bound-images.tsv:2: missing group",
+            ),
+            (
+                "no size column",
+                "image\tgroup\nbase\tcore\n".into(),
+                "bound-images.tsv missing size_gb column",
+            ),
+            (
+                "no group column",
+                "image\tsize_gb\nbase\t8\n".into(),
+                "bound-images.tsv missing group column",
+            ),
+            ("empty table", String::new(), "Empty bound-images.tsv"),
+            (
+                "header only",
+                HEAD.into(),
+                "Bake budget: no Day-0 subjects examined",
+            ),
+            (
+                "firstboot images only",
+                format!("{HEAD}a\tfirstboot\t1\n"),
+                "Bake budget: no Day-0 subjects examined",
+            ),
+        ] {
+            rows.push(row(name, check, vec![put(TSV, table)], fail(want)));
+        }
+        judge(&base, &rows);
     }
 }

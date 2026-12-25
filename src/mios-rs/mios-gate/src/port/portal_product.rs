@@ -639,13 +639,23 @@ fn phase(root: &Path, ssot: &Value, gecko: &Table, viol: &mut Vec<String>) -> Re
 
 #[cfg(test)]
 mod tests {
+    use super::super::data_safety::planted::{verify, Do::*, Row};
     use super::*;
-    use std::process::Command;
-    use tempfile::TempDir;
 
-    const PORTAL_SSOT: &str = r##"
+    const TEMPLATE: &str = "t/portal-surfer.json.tmpl";
+    const RENDERED: &str = "src/mios-portal/surfer.json";
+    const PHASE: &str = "automation/67-p.sh";
+    const SURFER: &str =
+        r#"{"version": "@BUILD:firefox_version@", "displayVersion": "@BUILD:firefox_version@"}"#;
+    const LICENSED: &str = "/* This Source Code Form is subject to the terms of the Mozilla Public License: https://mozilla.org/MPL/2.0/ */\n";
+    const TREE: [(&str, &str); 15] = [
+        (
+            SSOT,
+            r##"
 [colors]
-bg = "#363450"
+bg = "#102030"
+[security.hex_literal_allowlist]
+exempt_files = ['mios\.toml$', '^old/a\.css$']
 [desktop.portal.builder]
 lane = "full"
 [desktop.portal.gecko]
@@ -685,147 +695,388 @@ portal-mozconfig-common = {}
 portal-mozconfig-linux = {}
 portal-mozconfig-windows = {}
 portal-branding-prefs = {}
-"##;
-    const SURFER: &str =
-        r#"{"version": "@BUILD:firefox_version@", "displayVersion": "@BUILD:firefox_version@"}"#;
-
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn portal() -> TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        put(tmp.path(), SSOT, PORTAL_SSOT);
-        put(tmp.path(), "icon.png", "");
-        put(tmp.path(), "t/portal-surfer.json.tmpl", SURFER);
-        put(tmp.path(), "src/mios-portal/surfer.json", SURFER);
-        put(
-            tmp.path(),
-            "automation/67-p.sh",
-            "# MIOS_APPLY_CLASS=universal\n",
-        );
-        for rel in VERBATIM {
-            let header = "/* This Source Code Form is subject to the terms of the Mozilla Public License: https://mozilla.org/MPL/2.0/ */\n";
-            put(tmp.path(), rel, header);
-        }
-        tmp
-    }
+"##,
+        ),
+        ("icon.png", ""),
+        (TEMPLATE, SURFER),
+        (RENDERED, SURFER),
+        (PHASE, "# MIOS_APPLY_CLASS=universal\n"),
+        (VERBATIM[0], LICENSED),
+        (VERBATIM[1], LICENSED),
+        (VERBATIM[2], LICENSED),
+        (VERBATIM[3], LICENSED),
+        (VERBATIM[4], LICENSED),
+        ("old/a.css", "#102030"),
+        ("usr/share/mios/theme/templates/a.tmpl", "#102030"),
+        ("usr/share/mios/theme/fixtures/a.json", "#102030"),
+        ("bin", "\0#102030"),
+        ("tool", "#123456 #1020301 #abc\n"),
+    ];
 
     #[test]
-    fn a_product_tree_rendered_from_its_spec_is_clean() {
-        let got = portal_product(portal().path()).unwrap();
-        assert_eq!(got.findings, Vec::<String>::new());
-        assert_eq!(got.summary, "[desktop.portal.gecko] spec, 1 rendered + 5 verbatim product file(s), linkage exception and phase header verified");
-    }
+    fn each_planted_fault_is_named_exactly() {
+        const PORTAL: &str = "portal-product";
+        const LEAK: &str = "hex-literal-leak";
+        const PORTAL_OK: &[&str] = &["clean: [desktop.portal.gecko] spec, 1 rendered + 5 verbatim product file(s), linkage exception and phase header verified"];
+        const LEAK_OK: &[&str] = &["clean: no palette hex outside templates, fixtures and the allowlist (15 tracked files)"];
+        const NO_SPEC: &[&str] = &["[desktop.portal.gecko] or [desktop.portal.builder] is missing"];
+        const BACKDROP: &[&str] = &["[desktop.portal.gecko.windows].backdrop must be 0..3 (widget.windows.mica.toplevel-backdrop)"];
+        const NOT_REGEXES: &[&str] = &[
+            "cannot run: [security.hex_literal_allowlist].exempt_files is not a list of regexes",
+        ];
+        const EXEMPT: &str = r"['mios\.toml$', '^old/a\.css$']";
 
-    #[test]
-    fn each_part_of_the_portal_check_names_what_is_wrong() {
-        let tmp = portal();
-        let root = tmp.path();
-        let broken = PORTAL_SSOT
-            .replace("lane = \"full\"", "lane = \"158.0\"")
-            .replace("\"libxul.so\", ", "")
-            .replace("backdrop = 2", "backdrop = true")
-            .replace("[build.phases]", "[[build.native.linux.exceptions]]\nscope = \"usr/lib/mios/portal\"\nreason = \"r\"\nbinaries = 5\n[build.phases]")
-            .replace("portal-chrome = {}\n", "");
-        put(root, SSOT, &broken);
-        put(
-            root,
-            "t/portal-surfer.json.tmpl",
-            &format!("{SURFER}\n158.0.1esr #ff8800 http://a:80/\n"),
-        );
-        put(
-            root,
-            "src/mios-portal/surfer.json",
-            "a\x0cx=#363450 #ff8800\nhttps://a.mozilla.org/b.firefox.com/mozilla.org/MPL/2.0\nx mlpa.fastly.net @MIOS:x@",
-        );
-        put(
-            root,
-            "src/mios-portal/src/new.js",
-            "/* https://mozilla.org/MPL/2.0/ */",
-        );
-        put(root, "src/mios-portal/new.cpp", "");
-        std::fs::remove_file(root.join(VERBATIM[1])).unwrap();
-        put(
-            root,
-            "automation/67-p.sh",
-            "# MIOS_APPLY_CLASS=bake\n# npx surfer\nV=153.0\n",
-        );
-        let got = portal_product(root).unwrap().findings;
-        assert_eq!(got, [
-            "[desktop.portal.builder].lane = '158.0' pins a version; the build resolves it",
-            "[desktop.portal.gecko.windows].backdrop must be 0..3 (widget.windows.mica.toplevel-backdrop)",
-            "the 'usr/lib/mios/portal' linkage exception's binaries is not a list of names",
-            "the 'usr/lib/mios/portal' linkage exception does not name 'libxul.so'",
-            "[dotfiles.registry.portal-chrome] is missing",
-            "t/portal-surfer.json.tmpl:2: literal version '158.0.1esr' -- it must come from the SSOT",
-            "t/portal-surfer.json.tmpl:2: literal colour '#ff8800' -- it must come from the SSOT",
-            "t/portal-surfer.json.tmpl:2: literal port '://a:80' -- it must come from the SSOT",
-            "src/mios-portal/new.cpp: not a product-tree file type (patch/js/css/ftl/json/cfg/mozconfig only)",
-            "src/mios-portal/surfer.json:3: Mozilla cloud/telemetry host 'https://a.mozilla.org/b.firefox.com' is forbidden in MiOS-Portal (Law 5)",
-            "src/mios-portal/surfer.json:4: Mozilla AI host 'mlpa.fastly.net' is forbidden in MiOS-Portal (Law 5)",
-            "src/mios-portal/surfer.json:2: literal colour '#ff8800' is not in [colors] SSOT palette (hex-leak task_2036)",
-            "src/mios-portal/surfer.json: carries an unrendered @MIOS: token",
-            "src/mios-portal/src/new.js: neither rendered by [dotfiles.registry.portal-*] nor a verbatim Surfer resource",
-            "src/mios-portal/src/new.js: no MPL-2.0 header (surfer license-check)",
-            "src/mios-portal/src/browser/themes/shared/jar-inc-mn.patch: missing from the product tree",
-            "automation/67-p.sh: MIOS_APPLY_CLASS=bake but [build.phases] says 'universal'",
-            "automation/67-p.sh:3: a version fallback",
-        ]);
-    }
-
-    #[test]
-    fn a_palette_value_in_a_tracked_file_is_a_leak_unless_exempt() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        put(
-            root,
-            SSOT,
-            "[colors]\nbg = \"#363450\"\n[security.hex_literal_allowlist]\nexempt_files = ['mios\\.toml$', '^old/']\n",
-        );
-        put(root, "old/a.css", "#363450");
-        put(root, "usr/share/mios/theme/templates/a.tmpl", "#363450");
-        put(root, "bin", "\0#363450");
-        put(root, "tool", "#123456 #3634501 #abc\n");
-        let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-        };
-        git(&["init", "-q"]);
-        git(&["add", "-A"]);
-        let clean = hex_literal_leak(root).unwrap();
-        assert_eq!(clean.findings, Vec::<String>::new());
-        assert!(clean.summary.ends_with("(5 tracked files)"));
-
-        put(root, "tool", "x\r\nc=#AABBCC#363450\u{301}\r\n#363450é");
-        let got = hex_literal_leak(root).unwrap().findings;
-        assert_eq!(got, ["Violation: tool:2: hardcoded palette colour #363450 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]"]);
-
-        for exempt in ["'a'", "['a', 5]", "['(']"] {
-            let list = format!("[security.hex_literal_allowlist]\nexempt_files = {exempt}\n");
-            put(root, SSOT, &format!("[colors]\nbg = \"#000000\"\n{list}"));
-            assert!(hex_literal_leak(root).is_err(), "{exempt}");
-        }
-
-        put(root, SSOT, "[colors]\nbg = \"red\"\n");
-        let got = hex_literal_leak(root).unwrap().findings;
-        assert_eq!(got, ["[colors] declares no #RRGGBB palette"]);
-    }
-
-    #[test]
-    fn neither_check_is_clean_without_a_readable_ssot() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(portal_product(tmp.path()).is_err());
-        assert!(hex_literal_leak(tmp.path()).is_err());
-        put(tmp.path(), SSOT, "[colors\n");
-        assert!(portal_product(tmp.path()).is_err());
-        assert!(hex_literal_leak(tmp.path()).is_err());
+        const ROWS: &[Row] = &[
+            ("a tree rendered from its spec", PORTAL, &[], PORTAL_OK),
+            (
+                "versions pinned in the spec",
+                PORTAL,
+                &[
+                    Swap(SSOT, "lane = \"full\"", "lane = \"158.0\""),
+                    Swap(SSOT, "layout = {}", "layout = {}\nfirefox = \"158.0esr\"\nfirefox_version = \"new\"\nsurfer_version = \"latest\""),
+                ],
+                &[
+                    "[desktop.portal.gecko].firefox = '158.0esr' pins a version; the build resolves it",
+                    "[desktop.portal.gecko].firefox_version is a version key; MiOS-Portal versions are resolved, not declared",
+                    "[desktop.portal.builder].lane = '158.0' pins a version; the build resolves it",
+                ],
+            ),
+            (
+                "a port and a colour in the spec, in a table of it too",
+                PORTAL,
+                &[
+                    Swap(SSOT, "chat_url = \"${C}\"", "chat_url = \"http://localhost:80\""),
+                    Swap(SSOT, "layout = {}", "layout = {tint = \"#fff\"}"),
+                ],
+                &[
+                    "[desktop.portal.gecko].chat_url = 'http://localhost:80' carries a port literal; use ${MIOS_PORTS_*}",
+                    "[desktop.portal.gecko.layout].tint = '#fff' carries a colour literal; colours come from [colors]",
+                ],
+            ),
+            (
+                "what the spec must say",
+                PORTAL,
+                &[
+                    Swap(SSOT, "\nname = \"P\"", ""),
+                    Swap(SSOT, "vendor = \"M\"", "vendor = \"\""),
+                    Swap(SSOT, "layout = {}\npolicies = {}\nai = {}", "policies = 5"),
+                    Swap(SSOT, "~/.mp", "~/.other"),
+                    Swap(SSOT, "icon.png", "gone.png"),
+                    Swap(SSOT, "mica = true", "mica = 1"),
+                ],
+                &[
+                    "[desktop.portal.gecko].name is missing",
+                    "[desktop.portal.gecko].vendor is missing",
+                    "[desktop.portal.gecko.layout] is missing",
+                    "[desktop.portal.gecko.policies] is missing",
+                    "[desktop.portal.gecko.ai] is missing",
+                    "[desktop.portal.gecko].profile_root must be ~/.<profile_name> (where runtime --profile puts it)",
+                    "[desktop.portal.gecko].icon_source 'gone.png' does not exist",
+                    "[desktop.portal.gecko.windows].mica must be true or false (widget.windows.mica)",
+                ],
+            ),
+            (
+                "a spec under another name",
+                PORTAL,
+                &[Swap(SSOT, "[desktop.portal.gecko]", "[desktop.portal.gecko_probe]")],
+                NO_SPEC,
+            ),
+            (
+                "no builder table",
+                PORTAL,
+                &[Swap(SSOT, "[desktop.portal.builder]", "[other]")],
+                NO_SPEC,
+            ),
+            ("a backdrop that is a switch", PORTAL, &[Swap(SSOT, "backdrop = 2", "backdrop = true")], BACKDROP),
+            (
+                "a backdrop that is a name",
+                PORTAL,
+                &[Swap(SSOT, "backdrop = 2", "backdrop = \"acrylic\"")],
+                BACKDROP,
+            ),
+            ("a backdrop out of range", PORTAL, &[Swap(SSOT, "backdrop = 2", "backdrop = 4")], BACKDROP),
+            (
+                "an install folder that is not audited",
+                PORTAL,
+                &[Swap(SSOT, "audit_scopes = [\"usr/lib/mios/portal\"]", "audit_scopes = []")],
+                &["[build.native.linux].audit_scopes does not audit 'usr/lib/mios/portal'"],
+            ),
+            (
+                "no linkage exception for it",
+                PORTAL,
+                &[Swap(SSOT, "\nscope = \"usr/lib/mios/portal\"", "\nscope = \"usr/lib/other\"")],
+                &["no [[build.native.linux.exceptions]] is scoped to 'usr/lib/mios/portal'"],
+            ),
+            (
+                "an exception without its library",
+                PORTAL,
+                &[Swap(SSOT, "\"libxul.so\", ", "")],
+                &["the 'usr/lib/mios/portal' linkage exception does not name 'libxul.so'"],
+            ),
+            (
+                "an exception without its helper and the browser, and without a reason",
+                PORTAL,
+                &[
+                    Swap(SSOT, "[\"mios-portal\", \"libxul.so\", \"plugin-container\"]", "[\"libxul.so\"]"),
+                    Swap(SSOT, "\"upstream\"", "\" \""),
+                ],
+                &[
+                    "the 'usr/lib/mios/portal' linkage exception has no reason",
+                    "the 'usr/lib/mios/portal' linkage exception does not name 'mios-portal'",
+                    "the 'usr/lib/mios/portal' linkage exception does not name 'plugin-container'",
+                ],
+            ),
+            (
+                "an exception for one binary",
+                PORTAL,
+                &[Swap(
+                    SSOT,
+                    "binaries = [\"mios-portal\", ",
+                    "binary = \"mios-portal\"\nbinaries = [",
+                )],
+                PORTAL_OK,
+            ),
+            (
+                "a second exception whose binaries are no list",
+                PORTAL,
+                &[
+                    Swap(SSOT, "\"libxul.so\", ", ""),
+                    Swap(SSOT, "[build.phases]", "[[build.native.linux.exceptions]]\nscope = \"usr/lib/mios/portal\"\nreason = \"r\"\nbinaries = 5\n[build.phases]"),
+                ],
+                &[
+                    "the 'usr/lib/mios/portal' linkage exception's binaries is not a list of names",
+                    "the 'usr/lib/mios/portal' linkage exception does not name 'libxul.so'",
+                ],
+            ),
+            (
+                "a surface missing from the registry, and one under another name",
+                PORTAL,
+                &[
+                    Swap(SSOT, "portal-chrome = {}", "other = { target = \"src/mios-portal/other.css\", template = \"t/portal-surfer.json.tmpl\" }"),
+                    Write("src/mios-portal/other.css", ""),
+                ],
+                &[
+                    "[dotfiles.registry.other] renders into src/mios-portal/ but is not named portal-*",
+                    "[dotfiles.registry.portal-chrome] is missing",
+                ],
+            ),
+            (
+                "no template",
+                PORTAL,
+                &[Without(TEMPLATE)],
+                &["portal template t/portal-surfer.json.tmpl is missing"],
+            ),
+            (
+                "a template that pins its version",
+                PORTAL,
+                &[Swap(TEMPLATE, "{\"version\": \"@BUILD:firefox_version@\"", "{\"version\": \"158.0\"")],
+                &[
+                    "t/portal-surfer.json.tmpl:1: literal version '158.0' -- it must come from the SSOT",
+                    "t/portal-surfer.json.tmpl: \"version\": \"@BUILD:firefox_version@\" is gone -- surfer.json versions are filled at build time only",
+                ],
+            ),
+            (
+                "literals of every kind in a template",
+                PORTAL,
+                &[Append(TEMPLATE, "\n158.0.1esr #ff8800 http://a:80/\nrgba( 1 2.10.3 localhost:80")],
+                &[
+                    "t/portal-surfer.json.tmpl:2: literal version '158.0.1esr' -- it must come from the SSOT",
+                    "t/portal-surfer.json.tmpl:2: literal colour '#ff8800' -- it must come from the SSOT",
+                    "t/portal-surfer.json.tmpl:2: literal port '://a:80' -- it must come from the SSOT",
+                    "t/portal-surfer.json.tmpl:3: literal version '2.10.3' -- it must come from the SSOT",
+                    "t/portal-surfer.json.tmpl:3: literal colour 'rgba( 1' -- it must come from the SSOT",
+                    "t/portal-surfer.json.tmpl:3: literal port 'localhost:8' -- it must come from the SSOT",
+                ],
+            ),
+            (
+                "build options where they belong",
+                PORTAL,
+                &[
+                    Write("usr/share/mios/theme/templates/portal-lane-full.mozconfig.tmpl", "# --enable-linker=lld\n"),
+                    Write("usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl", "mios_portal_compile_options=\"--enable-linker=lld\"\n"),
+                    Write("usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl", "mios_portal_compile_options=\"\"\n"),
+                ],
+                PORTAL_OK,
+            ),
+            (
+                "a linker named for every system, and options not set",
+                PORTAL,
+                &[
+                    Write("usr/share/mios/theme/templates/portal-lane-full.mozconfig.tmpl", "ac_add_options --enable-linker=lld\n"),
+                    Write("usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl", "# mios_portal_compile_options=\"\"\n"),
+                    Write("usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl", "mios_portal_compile_options=\"--enable-linker=lld\"\n"),
+                ],
+                &[
+                    "usr/share/mios/theme/templates/portal-lane-full.mozconfig.tmpl: --enable-linker belongs to the Linux mozconfig's mios_portal_compile_options only",
+                    "usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl: --enable-linker belongs to the Linux mozconfig's mios_portal_compile_options only",
+                    "usr/share/mios/theme/templates/portal-mozconfig-linux.tmpl: sets no mios_portal_compile_options (the full lane applies it)",
+                ],
+            ),
+            (
+                "no product tree",
+                PORTAL,
+                &[Without("src/mios-portal")],
+                &["src/mios-portal/ is missing -- render it (mios-dotfiles-render render portal-...)"],
+            ),
+            (
+                "files nothing renders, and one gone",
+                PORTAL,
+                &[
+                    Write("src/mios-portal/src/new.js", "/* https://mozilla.org/MPL/2.0/ */"),
+                    Write("src/mios-portal/new.cpp", ""),
+                    Without(VERBATIM[1]),
+                ],
+                &[
+                    "src/mios-portal/new.cpp: not a product-tree file type (patch/js/css/ftl/json/cfg/mozconfig only)",
+                    "src/mios-portal/src/new.js: neither rendered by [dotfiles.registry.portal-*] nor a verbatim Surfer resource",
+                    "src/mios-portal/src/new.js: no MPL-2.0 header (surfer license-check)",
+                    "src/mios-portal/src/browser/themes/shared/jar-inc-mn.patch: missing from the product tree",
+                ],
+            ),
+            (
+                "a colour in a file kept as it is, though the palette has it",
+                PORTAL,
+                &[Append(VERBATIM[0], "#102030")],
+                &["src/mios-portal/src/browser/themes/shared/browser-shared-css.patch:2: literal colour '#102030' -- it must come from the SSOT"],
+            ),
+            (
+                "a colour, hosts and a token in a rendered file",
+                PORTAL,
+                &[Write(
+                    RENDERED,
+                    "a\x0cx=#102030 #ff8800\nhttps://a.mozilla.org/b.firefox.com/mozilla.org/MPL/2.0\nx mlpa.fastly.net @MIOS:x@",
+                )],
+                &[
+                    "src/mios-portal/surfer.json:3: Mozilla cloud/telemetry host 'https://a.mozilla.org/b.firefox.com' is forbidden in MiOS-Portal (Law 5)",
+                    "src/mios-portal/surfer.json:4: Mozilla AI host 'mlpa.fastly.net' is forbidden in MiOS-Portal (Law 5)",
+                    "src/mios-portal/surfer.json:2: literal colour '#ff8800' is not in [colors] SSOT palette (hex-leak task_2036)",
+                    "src/mios-portal/surfer.json: carries an unrendered @MIOS: token",
+                ],
+            ),
+            (
+                "every kind of forbidden host",
+                PORTAL,
+                &[Write(
+                    RENDERED,
+                    "\"https://ml.mozilla.org/v1\"\n\"wss://smartwindow.fastly-mlpa.net/ws\"\n\"fastly-mlpa.net\"\n\"https://mozilla.ai/chat\"\n\"model-hub.mozilla.ai\"\n",
+                )],
+                &[
+                    "src/mios-portal/surfer.json:1: Mozilla cloud/telemetry host 'https://ml.mozilla.org' is forbidden in MiOS-Portal (Law 5)",
+                    "src/mios-portal/surfer.json:2: Mozilla AI host 'wss://smartwindow.fastly-mlpa.net/ws' is forbidden in MiOS-Portal (Law 5)",
+                    "src/mios-portal/surfer.json:3: Mozilla AI host 'fastly-mlpa.net' is forbidden in MiOS-Portal (Law 5)",
+                    "src/mios-portal/surfer.json:4: Mozilla cloud/telemetry host 'https://mozilla.ai' is forbidden in MiOS-Portal (Law 5)",
+                    "src/mios-portal/surfer.json:5: Mozilla AI host 'model-hub.mozilla.ai' is forbidden in MiOS-Portal (Law 5)",
+                ],
+            ),
+            (
+                "a phase of another class, with fallbacks of its own",
+                PORTAL,
+                &[Write(
+                    PHASE,
+                    "# MIOS_APPLY_CLASS=bake\n# npx surfer\nV=153.0\nnpx surfer download\n: \"${BG:=#123456}\"\nMIOS_SURFER_NAME=x\n",
+                )],
+                &[
+                    "automation/67-p.sh: MIOS_APPLY_CLASS=bake but [build.phases] says 'universal'",
+                    "automation/67-p.sh:6: a MIOS_SURFER_* default",
+                    "automation/67-p.sh:4: an in-image Gecko fetch or compile (Law 12)",
+                    "automation/67-p.sh:5: a colour fallback",
+                    "automation/67-p.sh:3: a version fallback",
+                ],
+            ),
+            (
+                "a phase that names no class",
+                PORTAL,
+                &[Write(PHASE, "true\n")],
+                &["automation/67-p.sh: MIOS_APPLY_CLASS=None but [build.phases] says 'universal'"],
+            ),
+            (
+                "a phase that is not registered",
+                PORTAL,
+                &[Swap(SSOT, "{ script = \"67-p.sh\"", "{ script = \"68-p.sh\"")],
+                &["[build.phases] has no phase for '67-p.sh'"],
+            ),
+            (
+                "a phase without its script",
+                PORTAL,
+                &[Without(PHASE)],
+                &["automation/67-p.sh is missing"],
+            ),
+            (
+                "no SSOT",
+                PORTAL,
+                &[Without(SSOT)],
+                &["cannot run: usr/share/mios/mios.toml is missing, so nothing was checked"],
+            ),
+            (
+                "an SSOT that is not TOML",
+                PORTAL,
+                &[Write(SSOT, "[colors\n")],
+                &["cannot run: <root>/usr/share/mios/mios.toml: TOML parse error*"],
+            ),
+            ("palette colours only where they are exempt", LEAK, &[], LEAK_OK),
+            (
+                "a palette colour",
+                LEAK,
+                &[Write("tool", "x\r\nc=#AABBCC#102030\u{301}\r\n#102030é")],
+                &["Violation: tool:2: hardcoded palette colour #102030 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]"],
+            ),
+            (
+                "one in other letter case",
+                LEAK,
+                &[Swap(SSOT, "#102030", "#36A45B"), Write("tool", "#36a45b")],
+                &["Violation: tool:1: hardcoded palette colour #36a45b -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]"],
+            ),
+            (
+                "a file whose name only begins like an exempt one",
+                LEAK,
+                &[Write("old/a.css.new", "#102030")],
+                &["Violation: old/a.css.new:1: hardcoded palette colour #102030 -- render it from [colors] via a theme template, or list the file in [security.hex_literal_allowlist]"],
+            ),
+            (
+                "a file git does not track, and one that is gone",
+                LEAK,
+                &[Untracked("new", "#102030"), Gone("bin")],
+                LEAK_OK,
+            ),
+            (
+                "no palette",
+                LEAK,
+                &[Swap(SSOT, "\"#102030\"", "\"red\"")],
+                &["[colors] declares no #RRGGBB palette"],
+            ),
+            ("exemptions that are no list", LEAK, &[Swap(SSOT, EXEMPT, "'a'")], NOT_REGEXES),
+            ("an exemption that is no text", LEAK, &[Swap(SSOT, EXEMPT, "['a', 5]")], NOT_REGEXES),
+            (
+                "an exemption that is no pattern",
+                LEAK,
+                &[Swap(SSOT, EXEMPT, "['(']")],
+                &["cannot run: regex parse error*"],
+            ),
+            (
+                "a tree that is no checkout",
+                LEAK,
+                &[Gone(".git")],
+                &["clean: skipped: not a git checkout, so there is no tracked file to scan"],
+            ),
+            (
+                "a checkout git cannot list",
+                LEAK,
+                &[Gone(".git/HEAD")],
+                &["cannot run: git ls-files failed in <root>*"],
+            ),
+            (
+                "no SSOT",
+                LEAK,
+                &[Without(SSOT)],
+                &["cannot run: cannot read the SSOT: <root>/usr/share/mios/mios.toml: No such file*"],
+            ),
+            (
+                "an SSOT that is not TOML",
+                LEAK,
+                &[Write(SSOT, "[colors\n")],
+                &["cannot run: cannot read the SSOT: <root>/usr/share/mios/mios.toml: TOML parse error*"],
+            ),
+        ];
+        verify(CHECKS, &TREE, ROWS);
     }
 }

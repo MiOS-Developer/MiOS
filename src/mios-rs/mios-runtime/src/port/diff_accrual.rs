@@ -556,6 +556,18 @@ mod tests {
             ("var/lib/mios/ai/skills/a/b.md", "safe"),
             (".//etc/skel/.bashrc", "safe"),
             ("/notes.md", "safe"),
+            (".config/mios/theme.toml", "safe"),
+            (
+                "etc/NetworkManager/system-connections/home.nmconnection",
+                "safe",
+            ),
+            ("usr/share/mios/themes/default.toml", "safe"),
+            ("usr/share/doc/mios/manual.html", "safe"),
+            ("etc/pam.d/system-auth", "high-risk"),
+            ("etc/sudoers.d/custom", "high-risk"),
+            ("etc/kargs.d/01-iommu.conf", "high-risk"),
+            ("usr/lib/systemd/system/custom.service", "high-risk"),
+            ("etc/containers/registries.conf", "high-risk"),
             ("usr\\bin\\x.md", "high-risk"),
             ("etc/shadow-", "high-risk"),
             ("usr/share/mios/security/egress.nft", "high-risk"),
@@ -611,6 +623,22 @@ mod tests {
                 r#"{"path": "gone", "status": "AD", "type": "deleted", "size_bytes": 0, "risk": "review"}, "#,
                 r#"{"path": "etc/pam.d/login", "status": "??", "type": "untracked", "size_bytes": 3, "risk": "high-risk"}]"#
             )
+        );
+
+        let snaps = at("snaps");
+        let snapshot = "snapshot --boot-id boot1 --root".split(' ');
+        let args: Vec<&str> = snapshot.chain([&*repo, "--output-dir", &snaps]).collect();
+        assert_eq!(call(&args).unwrap().1, 0);
+        let files: Vec<_> = fs::read_dir(&snaps).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let saved = fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+        let saved = Json::parse(&saved).unwrap();
+        assert_eq!(saved.get("boot_id").and_then(Json::as_str), Some("boot1"));
+        let out = at("boot1.json");
+        let (said, _) = call(&["accrue", "--snapshots-dir", &snaps, "--ledger-out", &out]).unwrap();
+        assert!(
+            said.ends_with(" 3 changes (Safe: 1, High-Risk: 1, Review: 1)\n"),
+            "{said}"
         );
 
         // The time limit holds although the shell's child keeps the pipe open.

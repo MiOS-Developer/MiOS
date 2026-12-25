@@ -189,7 +189,7 @@ fn raw_mounts(root: &Path) -> Result<Check, String> {
                 ));
             }
             let path = root.join("config/artifacts").join(cfg);
-            if path.is_file() {
+            if present(root, &path)? {
                 let config = text_lossy(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 // Undecodable bytes do not hide a placeholder they split.
                 if config.replace('\u{fffd}', "").contains("REPLACE") {
@@ -346,161 +346,237 @@ mod tests {
     use super::super::support::Ctx;
     use super::*;
 
-    fn git_add(root: &Path) {
-        for args in [["init", "-q"], ["add", "-A"]] {
-            let git = Command::new("git").arg("-C").arg(root).args(args).status();
-            assert!(git.unwrap().success());
+    const BAKE: &str = "bake-refs-parity";
+    const RAW: &str = "replaceme-mount-substitution";
+    const ROOTFS: &str = "bib-rootfs-label-policy";
+    const CONFIG: &str = "bib-config-mount";
+    const BLADE: &str = "blade-reconcile-schema";
+
+    #[derive(Debug)]
+    enum Want {
+        /// Clean, with this summary.
+        Clean(&'static str),
+        Finds(&'static [&'static str]),
+        /// Part of why it could not run.
+        CannotRun(&'static str),
+    }
+    use Want::{CannotRun, Clean, Finds};
+
+    struct Row {
+        case: &'static str,
+        check: &'static str,
+        files: &'static [(&'static str, &'static str)],
+        /// Taken away once everything is tracked.
+        gone: &'static [&'static str],
+        want: Want,
+    }
+
+    const fn row(
+        case: &'static str,
+        check: &'static str,
+        files: &'static [(&'static str, &'static str)],
+        want: Want,
+    ) -> Row {
+        Row {
+            case,
+            check,
+            files,
+            gone: &[],
+            want,
         }
     }
 
-    fn run(name: &str, files: &[(&str, &str)]) -> Check {
+    const fn without(gone: &'static [&'static str], row: Row) -> Row {
+        Row { gone, ..row }
+    }
+
+    fn run(row: &Row) -> Check {
         let tmp = tempfile::tempdir().unwrap();
-        for (file, body) in files {
+        for (file, body) in row.files {
             let path = tmp.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, body).unwrap();
         }
-        git_add(tmp.path());
-        let check = CHECKS.iter().find(|c| c.0 == name).unwrap().1;
+        for args in [["init", "-q"], ["add", "-A"]] {
+            let git = Command::new("git")
+                .arg("-C")
+                .arg(tmp.path())
+                .args(args)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        for gone in row.gone {
+            let path = tmp.path().join(gone);
+            if path.is_dir() {
+                std::fs::remove_dir_all(path).unwrap();
+            } else {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let check = CHECKS.iter().find(|c| c.0 == row.check).unwrap().1;
         check(&Ctx {
             root: tmp.path().to_owned(),
             args: Vec::new(),
         })
     }
 
-    fn findings(name: &str, files: &[(&str, &str)]) -> Vec<String> {
-        let check = run(name, files);
-        assert_eq!(check.cannot_run, None);
-        check.findings
+    fn assert_rows(rows: &[Row]) {
+        let mut failed = Vec::new();
+        for row in rows {
+            let got = run(row);
+            let right = match (&got.cannot_run, &row.want) {
+                (None, Clean(summary)) => got.findings.is_empty() && got.summary == *summary,
+                (None, Finds(findings)) => got.findings == *findings,
+                (Some(why), CannotRun(part)) => why.contains(part),
+                _ => false,
+            };
+            if !right {
+                failed.push(format!(
+                    "{}, {}: got {got:#?}, want {:#?}",
+                    row.check, row.case, row.want
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]
-    fn bake_ref_defaults_match_the_ssot() {
-        let ssot = (SSOT, "[build.bake_refs]\nshell = \"main\"\n");
-        let clean = (
-            "automation/a.sh",
-            "R=\"${MIOS_BUILD_BAKE_REFS_SHELL:-main}\"\nX=${MIOS_BUILD_BAKE_REFS_OTHER:-x}\n",
-        );
-        assert_eq!(findings("bake-refs-parity", &[ssot, clean]), [""; 0]);
-        let stale = (
-            "automation/a.sh",
-            "R=\"${MIOS_BUILD_BAKE_REFS_SHELL:-v1}\"\n",
-        );
-        assert_eq!(
-            findings("bake-refs-parity", &[ssot, stale]),
-            ["automation/a.sh: MIOS_BUILD_BAKE_REFS_SHELL default 'v1' != SSOT 'main'"]
-        );
-        assert!(run("bake-refs-parity", &[clean]).cannot_run.is_some());
-    }
-
-    #[test]
-    fn format_recipes_and_placeholders_are_not_mounted_raw() {
-        let ssot = (
+    fn justfile_recipes_build_disks_as_declared() {
+        const RAW_OK: &str = "no Justfile recipe mounts a format recipe or a placeholder raw";
+        const ROOTFS_OK: &str = "every image-builder recipe names an approved rootfs type";
+        const CONFIG_OK: &str =
+            "every image-builder recipe mounts one config and every artifact config parses";
+        const ISO: (&str, &str) = (
             SSOT,
             "[deploy.formats.iso]\nrecipe = \"config/artifacts/iso.toml\"\n",
         );
-        let bib = ("config/artifacts/bib.toml", "a = 1\n");
-        let clean = (
+        const BIB: &str = "config/artifacts/bib.toml";
+        const MOUNTS_BIB: (&str, &str) = (
             "Justfile",
             "x := \"1\"\nraw:\n    podman run -v ./config/artifacts/bib.toml:/config.toml\n",
         );
-        let name = "replaceme-mount-substitution";
-        assert_eq!(findings(name, &[ssot, bib, clean]), [""; 0]);
-        let broken = ("Justfile", "iso: raw\n    podman run -v ./config/artifacts/iso.toml:/config.toml -v config/artifacts/bib.toml:/x\nraw:\n    sed 's/REPLACE/x/' f\n");
-        let placeholder = ("config/artifacts/bib.toml", "password = \"REPLACEME\"\n");
-        assert_eq!(
-            findings(name, &[ssot, placeholder, broken]),
-            [
-                "[replaceme-drift] Recipe 'iso' mounts the [deploy.formats.iso] recipe 'iso.toml' raw, so the disk gets no account or credential -- build it with `miosd artifact-build iso`",
-                "[replaceme-drift] Recipe 'iso' mounts 'bib.toml', which carries a REPLACE placeholder",
-                "[replaceme-drift] Recipe 'raw' sed-substitutes a credential placeholder; credentials are rendered by miosd artifact-build",
-            ]
-        );
-    }
-
-    #[test]
-    fn image_builder_recipes_name_an_approved_rootfs() {
-        let name = "bib-rootfs-label-policy";
-        let clean = "BIB := \"bootc-image-builder\"\nraw:\n    {{BIB}} --rootfs ext4\nother:\n    @echo hi\n";
-        assert_eq!(findings(name, &[("Justfile", clean)]), [""; 0]);
-        let broken = "a:\n    {{BIB}} --type raw\nb:\n    bootc-image-builder --rootfs vfat\nc:\n    {{BIB}} --rootfs {{FS}}\n";
-        assert_eq!(
-            findings(name, &[("Justfile", broken)]),
-            [
-                "[bib-rootfs-drift] Recipe 'a' calls BIB without mandatory --rootfs flag",
-                "[bib-rootfs-drift] Recipe 'b' uses unapproved or missing rootfs type 'vfat' (must be ext4/xfs/btrfs)",
-                "[bib-rootfs-drift] Recipe 'c' uses unapproved or missing rootfs type 'missing' (must be ext4/xfs/btrfs)",
-            ]
-        );
-    }
-
-    #[test]
-    fn image_builder_recipes_mount_one_config_that_parses() {
-        let name = "bib-config-mount";
-        let clean = (
+        const BUILDS_BIB: (&str, &str) = (
             "Justfile",
             "raw:\n    {{BIB}} -v ./config/artifacts/bib.toml:/config.toml:ro\n",
         );
-        let config = "config/artifacts/bib.toml";
-        assert_eq!(findings(name, &[clean, (config, "a = 1\n")]), [""; 0]);
-        assert_eq!(
-            findings(name, &[clean, (config, "\u{feff}a = 1\n")]).len(),
-            1
-        );
-        let broken = (
-            "Justfile",
-            "a:\n    {{BIB}} -v x:/config.toml -v y:/config.json\nb:\n    {{BIB}} --type raw\n",
-        );
-        let found = findings(name, &[broken, (config, "a = = 1\n")]);
-        assert!(found[0].starts_with("[bib-config-drift] Invalid TOML syntax in bib.toml: "));
-        assert_eq!(
-            found[1..],
-            [
-                "[bib-config-drift] Recipe 'a' must mount exactly ONE /config.toml (found 2)",
-                "[bib-config-drift] Recipe 'b' must mount exactly ONE /config.toml (found 0)",
-            ]
-        );
+        const TRACKED_GONE: &str = "Justfile is tracked but missing from the worktree";
+        assert_rows(&[
+            row("the shared recipe may be mounted", RAW, &[ISO, (BIB, "a = 1\n"), MOUNTS_BIB], Clean(RAW_OK)),
+            row(
+                "a format recipe, a placeholder and a substitution",
+                RAW,
+                &[
+                    ISO,
+                    (BIB, "password = \"REPLACEME\"\n"),
+                    ("Justfile", "iso: raw\n    podman run -v ./config/artifacts/iso.toml:/config.toml -v config/artifacts/bib.toml:/x\nraw:\n    sed 's/REPLACE/x/' f\n"),
+                ],
+                Finds(&[
+                    "[replaceme-drift] Recipe 'iso' mounts the [deploy.formats.iso] recipe 'iso.toml' raw, so the disk gets no account or credential -- build it with `miosd artifact-build iso`",
+                    "[replaceme-drift] Recipe 'iso' mounts 'bib.toml', which carries a REPLACE placeholder",
+                    "[replaceme-drift] Recipe 'raw' sed-substitutes a credential placeholder; credentials are rendered by miosd artifact-build",
+                ]),
+            ),
+            without(&[BIB], row("a mounted config is gone", RAW, &[ISO, (BIB, "a = 1\n"), MOUNTS_BIB], CannotRun("config/artifacts/bib.toml is tracked but missing from the worktree"))),
+            without(&[SSOT], row("the SSOT is gone", RAW, &[ISO, MOUNTS_BIB], CannotRun("usr/share/mios/mios.toml is tracked but missing from the worktree"))),
+            without(&["Justfile"], row("the Justfile is gone", RAW, &[MOUNTS_BIB], CannotRun(TRACKED_GONE))),
+            row("there never was a Justfile", RAW, &[], Clean(NO_JUSTFILE)),
+            without(&[".git"], row("no Justfile outside git", RAW, &[], Clean(NO_JUSTFILE))),
+            row(
+                "an approved rootfs",
+                ROOTFS,
+                &[("Justfile", "BIB := \"bootc-image-builder\"\nraw:\n    {{BIB}} --rootfs ext4\nother:\n    @echo hi\n")],
+                Clean(ROOTFS_OK),
+            ),
+            row(
+                "no rootfs, a wrong one and one that is no name",
+                ROOTFS,
+                &[("Justfile", "a:\n    {{BIB}} --type raw\nb:\n    bootc-image-builder --rootfs vfat\nc:\n    {{BIB}} --rootfs {{FS}}\nd:\n    podman run bootc-image-builder build --type raw localhost/x\ne:\n    {{BIB}} build --type raw --rootfs vfat localhost/x\n")],
+                Finds(&[
+                    "[bib-rootfs-drift] Recipe 'a' calls BIB without mandatory --rootfs flag",
+                    "[bib-rootfs-drift] Recipe 'b' uses unapproved or missing rootfs type 'vfat' (must be ext4/xfs/btrfs)",
+                    "[bib-rootfs-drift] Recipe 'c' uses unapproved or missing rootfs type 'missing' (must be ext4/xfs/btrfs)",
+                    "[bib-rootfs-drift] Recipe 'd' calls BIB without mandatory --rootfs flag",
+                    "[bib-rootfs-drift] Recipe 'e' uses unapproved or missing rootfs type 'vfat' (must be ext4/xfs/btrfs)",
+                ]),
+            ),
+            without(&["Justfile"], row("the Justfile is gone", ROOTFS, &[MOUNTS_BIB], CannotRun(TRACKED_GONE))),
+            row("one config that parses", CONFIG, &[BUILDS_BIB, (BIB, "a = 1\n")], Clean(CONFIG_OK)),
+            row(
+                "a byte-order mark",
+                CONFIG,
+                &[BUILDS_BIB, (BIB, "\u{feff}a = 1\n")],
+                Finds(&["[bib-config-drift] Invalid TOML syntax in bib.toml: starts with a byte-order mark"]),
+            ),
+            row(
+                "a config that does not parse, two mounts and none",
+                CONFIG,
+                &[
+                    (BIB, "a = = 1\n"),
+                    ("Justfile", "a:\n    {{BIB}} -v x:/config.toml -v y:/config.json\nb:\n    {{BIB}} --type raw\n"),
+                ],
+                Finds(&[
+                    "[bib-config-drift] Invalid TOML syntax in bib.toml: TOML parse error at line 1, column 5\n  |\n1 | a = = 1\n  |     ^\ninvalid string\nexpected `\"`, `'`",
+                    "[bib-config-drift] Recipe 'a' must mount exactly ONE /config.toml (found 2)",
+                    "[bib-config-drift] Recipe 'b' must mount exactly ONE /config.toml (found 0)",
+                ]),
+            ),
+            without(&["Justfile"], row("the Justfile is gone", CONFIG, &[MOUNTS_BIB], CannotRun(TRACKED_GONE))),
+        ]);
     }
 
     #[test]
-    fn merge_rule_tables_carry_provenance_when_divergence_is_on() {
-        let name = "blade-reconcile-schema";
-        let on = (
-            SSOT,
-            "[blade.reconcile]\nenabled = true\nevent = \"append-ordered\"\nabsent = \"x\"\n",
+    fn baker_defaults_and_merge_rules_agree_with_the_ssot() {
+        const SHELL: (&str, &str) = (SSOT, "[build.bake_refs]\nshell = \"main\"\n");
+        const MATCHES: (&str, &str) = (
+            "automation/a.sh",
+            "R=\"${MIOS_BUILD_BAKE_REFS_SHELL:-main}\"\nX=${MIOS_BUILD_BAKE_REFS_OTHER:-x}\n",
         );
-        let schema = "usr/share/mios/postgres/schema-init.sql";
-        let bare = (
-            schema,
-            "CREATE TABLE IF NOT EXISTS event (\n  id int\n);\nCREATE TABLE t (\n origin_node text\n);\n",
-        );
-        assert_eq!(
-            findings(name, &[on, bare]),
-            [
-                "enabled = true but schema-init.sql declares no table 'absent'",
-                "table 'event' has no origin_node column, so a merged row cannot be attributed to the partition that wrote it",
-                "table 'event' has no logical_ts column, so append-ordered and last-writer-wins have nothing to order by",
-                "Land task_2239 (origin_node + logical_ts) or set [blade.reconcile].enabled = false until it does.",
-            ]
-        );
-        let one = (SSOT, "[blade.reconcile]\nenabled = true\nevent = \"x\"\n");
-        let full = (
-            schema,
-            "CREATE TABLE IF NOT EXISTS event (\n  origin_node text,\n  logical_ts bigint\n);\n",
-        );
-        assert_eq!(findings(name, &[one, full]), [""; 0]);
-        let off = (SSOT, "[blade.reconcile]\nenabled = false\nevent = \"x\"\n");
-        assert_eq!(run(name, &[off]).summary, "[blade-reconcile] divergence disabled; 1 merge rule(s) declared, schema prerequisite not yet required");
-        assert_eq!(findings(name, &[(SSOT, "[blade]\n")]).len(), 1);
-    }
-
-    #[test]
-    fn a_tracked_justfile_that_is_gone_is_not_clean() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(matches!(recipes(tmp.path()), Ok(None)));
-        std::fs::write(tmp.path().join("Justfile"), "a:\n").unwrap();
-        git_add(tmp.path());
-        std::fs::remove_file(tmp.path().join("Justfile")).unwrap();
-        assert!(recipes(tmp.path()).is_err());
+        const BAKE_OK: &str = "every baker default matches [build.bake_refs]";
+        const EVENT_ON: (&str, &str) = (SSOT, "[blade.reconcile]\nenabled = true\nevent = \"x\"\n");
+        const SQL: &str = "usr/share/mios/postgres/schema-init.sql";
+        const NO_ENABLED: &str = "[blade.reconcile] has no `enabled` key -- an implied default is indistinguishable from a forgotten one, and this table decides whether partitioned writes are permitted";
+        const REMEDY: &str = "Land task_2239 (origin_node + logical_ts) or set [blade.reconcile].enabled = false until it does.";
+        assert_rows(&[
+            row("a default that matches, and one the SSOT lacks", BAKE, &[SHELL, MATCHES], Clean(BAKE_OK)),
+            row("no default at all", BAKE, &[SHELL, ("automation/a.sh", "true\n")], Clean(BAKE_OK)),
+            row(
+                "a stale default",
+                BAKE,
+                &[SHELL, ("automation/a.sh", "R=\"${MIOS_BUILD_BAKE_REFS_SHELL:-v1}\"\n")],
+                Finds(&["automation/a.sh: MIOS_BUILD_BAKE_REFS_SHELL default 'v1' != SSOT 'main'"]),
+            ),
+            row("no SSOT", BAKE, &[MATCHES], CannotRun("a required SSOT file is missing, so nothing was compared")),
+            without(&[".git"], row("a tree git will not search", BAKE, &[SHELL, MATCHES], CannotRun("git grep exit 128 ("))),
+            without(&["automation"], row("the bakers are gone", BAKE, &[SHELL, MATCHES], CannotRun("automation is tracked but missing from the worktree"))),
+            row(
+                "a rule without a table and a table without provenance",
+                BLADE,
+                &[
+                    (SSOT, "[blade.reconcile]\nenabled = true\nevent = \"append-ordered\"\nabsent = \"x\"\n"),
+                    (SQL, "CREATE TABLE IF NOT EXISTS event (\n  id int\n);\nCREATE TABLE t (\n origin_node text\n);\n"),
+                ],
+                Finds(&[
+                    "enabled = true but schema-init.sql declares no table 'absent'",
+                    "table 'event' has no origin_node column, so a merged row cannot be attributed to the partition that wrote it",
+                    "table 'event' has no logical_ts column, so append-ordered and last-writer-wins have nothing to order by",
+                    REMEDY,
+                ]),
+            ),
+            row(
+                "a table with provenance",
+                BLADE,
+                &[EVENT_ON, (SQL, "CREATE TABLE IF NOT EXISTS event (\n  origin_node text,\n  logical_ts bigint\n);\n")],
+                Clean("all 1 merge rule table(s) carry provenance and a logical clock"),
+            ),
+            row("no schema", BLADE, &[EVENT_ON], Finds(&["enabled = true but schema-init.sql declares no table 'event'", REMEDY])),
+            row(
+                "divergence is off",
+                BLADE,
+                &[(SSOT, "[blade.reconcile]\nenabled = false\nevent = \"x\"\n")],
+                Clean("[blade-reconcile] divergence disabled; 1 merge rule(s) declared, schema prerequisite not yet required"),
+            ),
+            row("no enabled key", BLADE, &[(SSOT, "[blade]\n")], Finds(&[NO_ENABLED])),
+            row("no SSOT", BLADE, &[], CannotRun("a required SSOT file is missing, so nothing was compared")),
+        ]);
     }
 }

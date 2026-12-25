@@ -78,33 +78,41 @@ fn bare_refs(line: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Names a `[Service] Environment=` line assigns.
-///
-/// systemd accepts several whitespace-separated assignments on one directive
-/// and allows quoting a value that contains spaces, so the names are taken from
-/// each token rather than from the directive as a whole.
-fn env_assignments(rest: &str, out: &mut BTreeSet<String>) {
+/// The words of a systemd directive value, quotes removed. systemd accepts
+/// several whitespace-separated words on one directive and allows quoting one
+/// that contains spaces.
+pub fn unquoted_words(rest: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let mut tok = String::new();
     let mut quote: Option<char> = None;
-    let push = |t: &mut String, out: &mut BTreeSet<String>| {
-        if let Some((k, _)) = t.split_once('=') {
-            let k = k.trim();
-            if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                out.insert(k.to_string());
-            }
+    let push = |t: &mut String, out: &mut Vec<String>| {
+        if !t.is_empty() {
+            out.push(std::mem::take(t));
         }
-        t.clear();
     };
     for c in rest.chars() {
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => tok.push(c),
             None if c == '"' || c == '\'' => quote = Some(c),
-            None if c.is_whitespace() => push(&mut tok, out),
+            None if c.is_whitespace() => push(&mut tok, &mut out),
             None => tok.push(c),
         }
     }
-    push(&mut tok, out);
+    push(&mut tok, &mut out);
+    out
+}
+
+/// Names a `[Service] Environment=` line assigns.
+fn env_assignments(rest: &str, out: &mut BTreeSet<String>) {
+    for word in unquoted_words(rest) {
+        if let Some((k, _)) = word.split_once('=') {
+            let k = k.trim();
+            if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                out.insert(k.to_string());
+            }
+        }
+    }
 }
 
 /// Per unit: the bare refs the renderer protects, and the names the unit's own
@@ -159,18 +167,17 @@ fn walk(
     max_depth: usize,
     exts: &BTreeSet<String>,
     out: &mut Vec<PathBuf>,
-) {
+) -> std::io::Result<()> {
     if depth > max_depth {
-        return;
+        return Ok(());
     }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    let mut entries = std::fs::read_dir(dir)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();
     for p in entries {
         if p.is_dir() {
-            walk(&p, depth + 1, max_depth, exts, out);
+            walk(&p, depth + 1, max_depth, exts, out)?;
         } else if p.is_file() {
             let keep = p
                 .extension()
@@ -182,6 +189,7 @@ fn walk(
             }
         }
     }
+    Ok(())
 }
 
 /// The install.env a deploy actually leaves on disk. `system-sync-env.sh` is
@@ -270,7 +278,9 @@ pub fn check(root: &Path) -> Report {
         let rel = d.trim_start_matches('/');
         let full = root.join(rel);
         if full.is_dir() {
-            walk(&full, 1, max_depth, &exts, &mut files);
+            if let Err(e) = walk(&full, 1, max_depth, &exts, &mut files) {
+                return cannot_run(format!("{d} could not be listed: {e}"));
+            }
         }
     }
     if files.is_empty() {
@@ -288,8 +298,9 @@ pub fn check(root: &Path) -> Report {
     let mut per_unit: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for path in &files {
-        let Ok(body) = std::fs::read_to_string(path) else {
-            continue;
+        let body = match std::fs::read(path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => return cannot_run(format!("{} could not be read: {e}", path.display())),
         };
         let (protected, supplied_locally) = scan_unit(&body, &directives);
         if protected.is_empty() {
@@ -342,81 +353,268 @@ pub fn check(root: &Path) -> Report {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    const DIRECTIVES: [&str; 2] = ["ExecStart", "ExecStartPre"];
-
-    fn dirs() -> Vec<String> {
-        DIRECTIVES.iter().map(|s| s.to_string()).collect()
+    /// Per unit: the refs left for systemd, and the names its own Environment= supplies.
+    #[test]
+    fn a_unit_protects_and_supplies_exactly_these_names() {
+        let env = "[Service]\nEnvironmentFile=-/x\n";
+        let rows: &[(&str, String, &[&str], &[&str])] = &[
+            (
+                "a bare ref on Exec is protected",
+                format!("{env}ExecStart=/bin/x ${{MIOS_A}}\n"),
+                &["MIOS_A"],
+                &[],
+            ),
+            (
+                "an Environment= line supplies the name",
+                "[Service]\nEnvironment=MIOS_A=1\nExecStart=/bin/x ${MIOS_A}\n".into(),
+                &["MIOS_A"],
+                &["MIOS_A"],
+            ),
+            (
+                "a quoted value still declares its name",
+                "[Service]\nEnvironment=\"MIOS_M=Some Model (High)\"\nExecStart=/bin/x ${MIOS_M}\n"
+                    .into(),
+                &["MIOS_M"],
+                &["MIOS_M"],
+            ),
+            (
+                "one line can assign several names",
+                "[Service]\nEnvironment=MIOS_A=1 'MIOS_B=x y' C=\"d e\" junk\n".into(),
+                &[],
+                &["C", "MIOS_A", "MIOS_B"],
+            ),
+            // The renderer always bakes the defaulted form, so it never arrives at runtime.
+            (
+                "the defaulted form is baked",
+                format!("{env}ExecStart=/bin/x ${{MIOS_A:-8900}}\n"),
+                &[],
+                &[],
+            ),
+            // Podman's --env confers nothing on systemd's expansion.
+            (
+                "without [Service] env everything is baked",
+                "[Container]\nEnvironment=X=1\nExecStart=/bin/x ${MIOS_A}\n".into(),
+                &[],
+                &[],
+            ),
+            (
+                "continuation lines belong to their directive",
+                format!(
+                    "{env}ExecStart=/bin/run \\\n  --env A=${{MIOS_A}} \\\n  --env B=${{MIOS_B}}\n"
+                ),
+                &["MIOS_A", "MIOS_B"],
+                &[],
+            ),
+            (
+                "a directive systemd does not expand is baked",
+                format!("{env}Image=registry/${{MIOS_A}}\n"),
+                &[],
+                &[],
+            ),
+            (
+                "a comment is not a directive, nor part of one it interrupts",
+                format!(
+                    "{env}#ExecStart=/bin/x ${{MIOS_A}}\nExecStart=/bin/run \\\n# ${{MIOS_B}}\n  ${{MIOS_C}}\n"
+                ),
+                &["MIOS_C"],
+                &[],
+            ),
+        ];
+        let directives = ["ExecStart".to_string(), "ExecStartPre".to_string()];
+        let mut failed = Vec::new();
+        for (name, unit, protected, supplied) in rows {
+            let (p, s) = scan_unit(unit, &directives);
+            if !p.iter().eq(protected.iter()) || !s.iter().eq(supplied.iter()) {
+                failed.push(format!(
+                    "{name}: want {protected:?} {supplied:?}, got {p:?} {s:?}"
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 
-    #[test]
-    fn a_bare_ref_on_exec_is_protected_and_reported_as_such() {
-        let unit =
-            "[Service]\nEnvironmentFile=-/etc/mios/install.env\nExecStart=/bin/x ${MIOS_A}\n";
-        let (p, s) = scan_unit(unit, &dirs());
-        assert!(p.contains("MIOS_A"));
-        assert!(s.is_empty());
-    }
+    const SCOPE: &str = "[build.quadlet_render]\nextensions=['service']\ndirs=['/units','/absent']\nmax_depth=2\nruntime_ref_directives=['ExecStart']\n";
+    const SUPPLY: &str = "echo '# rendered'; echo MIOS_GLOBAL=1\n";
 
-    /// The whole point of the gate: an Environment= line in the SAME unit is a
-    /// supply, so the ref arrives and is not a finding.
+    /// Each protected ref against the unit's own supply and the rendered install.env.
     #[test]
-    fn a_unit_environment_line_supplies_the_name() {
-        let unit = "[Service]\nEnvironment=MIOS_A=1\nExecStart=/bin/x ${MIOS_A}\n";
-        let (p, s) = scan_unit(unit, &dirs());
-        assert!(p.contains("MIOS_A"));
-        assert!(s.contains("MIOS_A"), "Environment= must count as a supply");
-    }
-
-    /// systemd quotes a value containing spaces; the name is still assigned.
-    #[test]
-    fn a_quoted_environment_value_still_declares_its_name() {
-        let unit =
-            "[Service]\nEnvironment=\"MIOS_M=Some Model (High)\"\nExecStart=/bin/x ${MIOS_M}\n";
-        let (p, s) = scan_unit(unit, &dirs());
-        assert!(p.contains("MIOS_M"));
-        assert!(s.contains("MIOS_M"));
-    }
-
-    /// `${VAR:-default}` is baked by the renderer, never left to arrive, so it
-    /// must not be judged here -- counting it would manufacture findings for
-    /// every unit that uses the defaulted form correctly.
-    #[test]
-    fn the_defaulted_form_is_not_protected() {
-        let unit = "[Service]\nEnvironmentFile=-/x\nExecStart=/bin/x ${MIOS_A:-8900}\n";
-        let (p, _) = scan_unit(unit, &dirs());
-        assert!(
-            p.is_empty(),
-            "the :- form always bakes, so it never arrives at runtime"
+    fn every_protected_ref_must_arrive() {
+        let unit = |env: &str, name: &str| {
+            format!("[Service]\nEnvironmentFile=-/x\n{env}ExecStart=/bin/x ${{{name}}}\n")
+        };
+        let missing = |at: &str, name: &str| {
+            format!("{at}: ${{{name}}} is left unbaked for systemd to expand, but no [Service] Environment= in that unit \
+                     and no install.env line supplies it -- systemd expands an absent name to the empty string, so the value \
+                     silently disappears at runtime")
+        };
+        let global = unit("", "MIOS_GLOBAL");
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            Vec<(&'a str, String)>,
+            Result<Vec<String>, &'a str>,
         );
-    }
-
-    /// Without [Service] env the renderer bakes everything, so there is no
-    /// protected ref to check.
-    #[test]
-    fn a_unit_without_service_env_protects_nothing() {
-        let unit = "[Container]\nEnvironment=X=1\nExecStart=/bin/x ${MIOS_A}\n";
-        let (p, _) = scan_unit(unit, &dirs());
-        assert!(p.is_empty());
-    }
-
-    /// mios-agents.service carries twelve of its thirteen refs on backslash
-    /// continuations; judging each physical line alone would miss all twelve.
-    #[test]
-    fn continuation_lines_belong_to_their_directive() {
-        let unit = "[Service]\nEnvironmentFile=-/x\nExecStart=/bin/run \\\n  --env A=${MIOS_A} \\\n  --env B=${MIOS_B}\n";
-        let (p, _) = scan_unit(unit, &dirs());
-        assert!(p.contains("MIOS_A") && p.contains("MIOS_B"));
-    }
-
-    /// A ref on a directive systemd does not expand at runtime is baked, so it
-    /// is out of scope.
-    #[test]
-    fn a_non_runtime_directive_is_out_of_scope() {
-        let unit = "[Service]\nEnvironmentFile=-/x\nImage=registry/${MIOS_A}\n";
-        let (p, _) = scan_unit(unit, &dirs());
-        assert!(p.is_empty());
+        let rows: Vec<Row> = vec![
+            (
+                "install.env supplies it",
+                SCOPE,
+                SUPPLY,
+                vec![("units/a.service", global.clone())],
+                Ok(vec![]),
+            ),
+            (
+                "the unit supplies it",
+                SCOPE,
+                SUPPLY,
+                vec![(
+                    "units/a.service",
+                    unit("Environment=\"MIOS_LANE_MODEL=a b\"\n", "MIOS_LANE_MODEL"),
+                )],
+                Ok(vec![]),
+            ),
+            (
+                "the supply line is gone and the ref is not",
+                SCOPE,
+                SUPPLY,
+                vec![
+                    ("units/a.service", unit("", "MIOS_LANE_MODEL")),
+                    ("units/users/b.service", unit("", "MIOS_B")),
+                ],
+                Ok(vec![
+                    missing("units/a.service", "MIOS_LANE_MODEL"),
+                    missing("units/users/b.service", "MIOS_B"),
+                ]),
+            ),
+            (
+                "files outside the renderer's scope are not judged",
+                SCOPE,
+                SUPPLY,
+                vec![
+                    ("units/a.service", global.clone()),
+                    ("units/a.txt", unit("", "MIOS_B")),
+                    ("units/x/y/deep.service", unit("", "MIOS_C")),
+                ],
+                Ok(vec![]),
+            ),
+            (
+                "a unit that is not UTF-8 text throughout is still judged",
+                SCOPE,
+                SUPPLY,
+                vec![("units/a.service", format!("latin1:{}", unit("", "MIOS_B")))],
+                Ok(vec![missing("units/a.service", "MIOS_B")]),
+            ),
+            (
+                "an unreadable unit",
+                SCOPE,
+                SUPPLY,
+                vec![
+                    ("units/a.service", global.clone()),
+                    ("units/b.service", "->/proc/self/mem".into()),
+                ],
+                Err("b.service could not be read"),
+            ),
+            (
+                "no protected ref at all",
+                SCOPE,
+                SUPPLY,
+                vec![("units/a.service", unit("", "OTHER"))],
+                Err("nothing was compared"),
+            ),
+            (
+                "no unit files",
+                SCOPE,
+                SUPPLY,
+                vec![],
+                Err("no unit files were scanned"),
+            ),
+            (
+                "the renderer that writes install.env fails",
+                SCOPE,
+                "echo broken >&2; exit 3\n",
+                vec![("units/a.service", global.clone())],
+                Err("--dry-run failed: broken"),
+            ),
+            (
+                "it emits nothing",
+                SCOPE,
+                "true\n",
+                vec![("units/a.service", global.clone())],
+                Err("emitted no assignments"),
+            ),
+            (
+                "it is absent",
+                SCOPE,
+                "",
+                vec![("units/a.service", global.clone())],
+                Err("system-sync-env.sh is missing"),
+            ),
+            (
+                "the renderer's scope is absent",
+                "[build]\n",
+                SUPPLY,
+                vec![("units/a.service", global.clone())],
+                Err("[build.quadlet_render] is missing"),
+            ),
+            (
+                "the renderer's scope is empty",
+                "[build.quadlet_render]\ndirs=['/units']\n",
+                SUPPLY,
+                vec![("units/a.service", global.clone())],
+                Err("the scan would be empty"),
+            ),
+            (
+                "the SSOT does not parse",
+                "[build\n",
+                SUPPLY,
+                vec![("units/a.service", global.clone())],
+                Err("did not parse"),
+            ),
+            (
+                "the SSOT is absent",
+                "",
+                SUPPLY,
+                vec![("units/a.service", global)],
+                Err("could not be read"),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, ssot, script, units, want) in rows {
+            let d = tempfile::tempdir().unwrap();
+            let plant = |rel: &str, text: &str| {
+                let path = d.path().join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                if let Some(to) = text.strip_prefix("->") {
+                    std::os::unix::fs::symlink(to, path).unwrap();
+                } else if let Some(text) = text.strip_prefix("latin1:") {
+                    std::fs::write(path, [b"# \xe9\n", text.as_bytes()].concat()).unwrap();
+                } else if !text.is_empty() {
+                    std::fs::write(path, text).unwrap();
+                }
+            };
+            plant("usr/share/mios/mios.toml", ssot);
+            plant("usr/libexec/mios/system-sync-env.sh", script);
+            units.iter().for_each(|(rel, text)| plant(rel, text));
+            let r = check(d.path());
+            let good = match &want {
+                Ok(findings) => {
+                    r.could_not_run.is_none()
+                        && r.findings == *findings
+                        && r.ok == findings.is_empty()
+                }
+                Err(why) => !r.ok && r.could_not_run.as_ref().is_some_and(|w| w.contains(why)),
+            };
+            if !good {
+                failed.push(format!(
+                    "{name}: want {want:?}, got {:?} {:?}",
+                    r.could_not_run, r.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

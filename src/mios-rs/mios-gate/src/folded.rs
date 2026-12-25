@@ -13,10 +13,14 @@ pub const PROGRAMS: &[Program] = &[
     ("mios-oscap-gate", || mios_oscap_gate::cli::main().report()),
     ("mios-size-ceiling", || mios_size_ceiling::main().report()),
     ("mios-ssot-lint", || mios_ssot_lint::main().report()),
-    ("mios-template-conform", || mios_template_conform::main().report()),
+    ("mios-template-conform", || {
+        mios_template_conform::main().report()
+    }),
     ("mios-toolchain-pin", || mios_toolchain_pin::main().report()),
     #[cfg(target_os = "linux")]
-    ("mios-unit-sandbox-lint", || mios_unit_sandbox_lint::main().report()),
+    ("mios-unit-sandbox-lint", || {
+        mios_unit_sandbox_lint::main().report()
+    }),
     ("mios-version-check", || mios_version_check::main().report()),
 ];
 
@@ -24,7 +28,9 @@ pub const PROGRAMS: &[Program] = &[
 mod tests {
     #[test]
     fn every_folded_name_is_answered() {
-        let ssot: toml::Value = include_str!("../../../../usr/share/mios/mios.toml").parse().unwrap();
+        let ssot: toml::Value = include_str!("../../../../usr/share/mios/mios.toml")
+            .parse()
+            .unwrap();
         let mut declared: Vec<&str> = ssot["build"]["native"]["folded"]["mios-gate"]
             .as_array()
             .unwrap()

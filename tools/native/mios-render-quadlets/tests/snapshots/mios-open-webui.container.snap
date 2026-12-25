@@ -82,6 +82,7 @@ WantedBy=multi-user.target
 Delegate=yes
 EnvironmentFile=/etc/mios/hermes/api.env
 EnvironmentFile=/etc/mios/install.env
+NFTSet=cgroup:inet:mios_isolation:svc_open_webui
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=300s

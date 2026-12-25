@@ -83,18 +83,25 @@ fn required_formats(ssot: &toml::Value) -> Result<BTreeMap<&str, Vec<&str>>, Str
     Ok(required)
 }
 
-fn min_bytes(ssot: &toml::Value, default: i64) -> Result<i64, String> {
+/// The declared size floor; 0 when none is.
+fn min_bytes(ssot: &toml::Value) -> Result<i64, String> {
     let Some(verify) = at(ssot, "deploy.verify") else {
-        return Ok(default);
+        return Ok(0);
     };
     let verify = verify
         .as_table()
         .ok_or("[deploy].verify is not a table")?
         .get("min_bytes");
-    verify.map_or(Ok(default), |v| {
+    verify.map_or(Ok(0), |v| {
         v.as_integer()
             .ok_or_else(|| "[deploy.verify].min_bytes is not an integer".to_owned())
     })
+}
+
+/// Whether an error says the path is not there, as against that it could not be read.
+fn is_absent(error: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
 }
 
 /// Files under `outdir` matching any of `globs`, where `*` spans neither `/` nor a leading dot.
@@ -115,18 +122,34 @@ fn matching(outdir: &Path, globs: &[&str]) -> Result<BTreeSet<PathBuf>, String> 
             }
             let pattern =
                 glob::Pattern::new(&single).map_err(|e| format!("artifact glob {glob}: {e}"))?;
-            let entries = paths.iter().filter_map(|dir| fs::read_dir(dir).ok());
-            paths = entries
-                .flat_map(Iterator::flatten)
-                .filter(|entry| {
+            let mut below = Vec::new();
+            for dir in &paths {
+                let unreadable = |e| format!("{}: {e}", dir.display());
+                let entries = match fs::read_dir(dir) {
+                    Err(e) if is_absent(&e) => continue,
+                    entries => entries.map_err(unreadable)?,
+                };
+                for entry in entries {
+                    let entry = entry.map_err(unreadable)?;
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    (part.starts_with('.') || !name.starts_with('.')) && pattern.matches(&name)
-                })
-                .map(|entry| entry.path())
-                .collect();
+                    if (part.starts_with('.') || !name.starts_with('.')) && pattern.matches(&name) {
+                        below.push(entry.path());
+                    }
+                }
+            }
+            paths = below;
         }
-        found.extend(paths.into_iter().filter(|p| p.is_file()));
+        for path in paths {
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    found.insert(path);
+                }
+                Ok(_) => {}
+                Err(e) if is_absent(&e) => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
     }
     Ok(found)
 }
@@ -134,7 +157,7 @@ fn matching(outdir: &Path, globs: &[&str]) -> Result<BTreeSet<PathBuf>, String> 
 /// Whether every declared format produced a real artifact under `outdir`, and the report saying so.
 fn verify(ssot: &toml::Value, outdir: &Path) -> Result<(bool, String), String> {
     let required = required_formats(ssot)?;
-    let floor = min_bytes(ssot, 0)?;
+    let floor = min_bytes(ssot)?;
     let mut out = format!(
         "[verify] Walking {} against the {} file format(s) [deploy.formats] declares\n",
         outdir.display(),
@@ -309,11 +332,14 @@ fn wiring(root: &Path, ssot: &toml::Value) -> Result<Vec<String>, String> {
             .and_then(|c| c.get(1))
             .map(|m| m.as_str()))
     };
+    let runs_verifier = |line: &str| {
+        !line.trim_start().starts_with('#') && line.contains("mios-gate verify-images.py")
+    };
     let mut findings = Vec::new();
     match first(r"(?m)^verify-images:\n((?:[ \t]+[^\n]*\n|\n)*)")? {
         None => findings.push("the Justfile defines no verify-images recipe".to_owned()),
-        Some(recipe) if !recipe.contains("verify-images.py") => findings.push(
-            "the verify-images recipe no longer runs verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree".to_owned(),
+        Some(recipe) if !recipe.lines().any(runs_verifier) => findings.push(
+            "the verify-images recipe no longer runs mios-gate verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree".to_owned(),
         ),
         Some(_) => {}
     }
@@ -324,6 +350,12 @@ fn wiring(root: &Path, ssot: &toml::Value) -> Result<Vec<String>, String> {
                 .to_owned(),
         ),
         Some(_) => {}
+    }
+    if min_bytes(ssot)? < 1 {
+        findings.push(
+            "[deploy.verify].min_bytes sets no size floor, so an empty file counts as an artifact"
+                .to_owned(),
+        );
     }
     let required = required_formats(ssot)?;
     let formats = at(ssot, "deploy.formats").and_then(toml::Value::as_table);
@@ -351,9 +383,8 @@ fn wiring(root: &Path, ssot: &toml::Value) -> Result<Vec<String>, String> {
 /// Runs the verifier over an empty tree, a complete one, and the complete one with each artifact
 /// missing or one corrupt.
 fn behaviour(ssot: &toml::Value) -> Result<Vec<String>, String> {
-    let size = min_bytes(ssot, 1_048_576)?.saturating_add(4096);
-    let size =
-        u64::try_from(size).map_err(|_| "[deploy.verify].min_bytes is negative".to_owned())?;
+    // Over the floor, and long enough for every signature's offset.
+    let size = min_bytes(ssot)?.max(1_048_576).unsigned_abs() + 4096;
     let tmp = tempfile::Builder::new()
         .prefix("mios-verify-images-")
         .tempdir()
@@ -418,14 +449,7 @@ fn verify_images(ctx: &Ctx) -> Check {
     let run = || {
         let ssot = ssot(&ctx.root)?;
         let mut findings = wiring(&ctx.root, &ssot)?;
-        if ctx.root.join("tools/verify-images.py").is_file() {
-            findings.extend(behaviour(&ssot)?);
-        } else {
-            findings.push(
-                "tools/verify-images.py is absent, so the publish gate has no implementation"
-                    .to_owned(),
-            );
-        }
+        findings.extend(behaviour(&ssot)?);
         Ok(findings)
     };
     run().map_or_else(
@@ -442,131 +466,223 @@ fn verify_images(ctx: &Ctx) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
+    const RUNS: &str = "mios-gate verify-images.py";
     const JUST: &str = "all: build oci-archive raw iso usb-installer qcow2 vhdx wsl2\n\n\
-        verify-images:\n    @python3 ./tools/verify-images.py\n\n\
+        verify-images:\n    @./tools/lib/native.sh mios-gate verify-images.py\n\n\
         publish: all verify-images\n    @true\n";
 
-    /// A tree declaring every fixture's format, except the globs of `without`.
-    fn tree(just: &str, without: &str) -> tempfile::TempDir {
+    /// A clean tree with every `from` of `file` made `to`; without a `from`, `file` is removed.
+    fn tree(file: &str, from: &str, to: &str) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let mut toml = "[deploy.verify]\nmin_bytes = 40000\n".to_owned();
         for (name, rel, _) in FIXTURES {
             let dir = Path::new(rel).parent().unwrap().display();
-            let globs = if name == without {
-                String::new()
-            } else {
-                format!("'{dir}/*'")
-            };
-            toml += &format!("[deploy.formats.{name}]\ntarget = '{name}'\nartifacts = [{globs}]\n");
+            toml +=
+                &format!("[deploy.formats.{name}]\ntarget = '{name}'\nartifacts = ['{dir}/*']\n");
         }
-        for (rel, body) in [
-            (super::super::support::SSOT, toml.as_str()),
-            ("Justfile", just),
-            ("tools/verify-images.py", ""),
-        ] {
+        for (rel, body) in [(super::super::support::SSOT, &*toml), ("Justfile", JUST)] {
             let path = tmp.path().join(rel);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
+            if rel != file {
+                fs::write(path, body).unwrap();
+            } else if !from.is_empty() {
+                assert!(body.contains(from), "{from:?} is not in {rel}");
+                fs::write(path, body.replace(from, to)).unwrap();
+            }
         }
         tmp
     }
 
-    fn check(tree: &tempfile::TempDir) -> Check {
-        verify_images(&Ctx {
-            root: tree.path().to_owned(),
-            args: Vec::new(),
-        })
-    }
-
     #[test]
-    fn a_wired_verifier_that_rejects_bad_trees_is_clean() {
-        let got = check(&tree(JUST, ""));
-        assert_eq!((got.findings, got.cannot_run), (Vec::new(), None));
-    }
-
-    #[test]
-    fn a_recipe_that_checks_nothing_is_found() {
-        let just = JUST.replace("@python3 ./tools/verify-images.py", "@true");
-        assert_eq!(
-            check(&tree(&just, "")).findings,
-            ["the verify-images recipe no longer runs verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree"]
-        );
-    }
-
-    #[test]
-    fn a_built_format_without_globs_is_found_by_wiring_and_by_behaviour() {
-        assert_eq!(
-            check(&tree(JUST, "vhdx")).findings,
-            [
+    fn the_gate_names_every_way_the_verifier_is_unwired() {
+        const SSOT: &str = super::super::support::SSOT;
+        const IDLE: &str = "the verify-images recipe no longer runs mios-gate verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree";
+        const NO_FLOOR: &str =
+            "[deploy.verify].min_bytes sets no size floor, so an empty file counts as an artifact";
+        const VHDX: &str = "artifacts = ['vhdx/*']";
+        // The findings, or a part of why the check could not run.
+        type Want = Result<&'static [&'static str], &'static str>;
+        // Case, file, text replaced in it, replacement, outcome.
+        let rows: &[(&str, &str, &str, &str, Want)] = &[
+            ("a wired verifier is clean", "", "", "", Ok(&[])),
+            ("the recipe checks nothing", "Justfile", RUNS, "true", Ok(&[IDLE])),
+            ("the recipe comments the verifier out", "Justfile", "@./tools", "# ./tools", Ok(&[IDLE])),
+            ("the recipe runs this gate instead", "Justfile", RUNS, "mios-gate verify-images", Ok(&[IDLE])),
+            ("no recipe", "Justfile", "\nverify-images:", "\nverify:", Ok(&["the Justfile defines no verify-images recipe"])),
+            ("no publish recipe", "Justfile", "publish:", "push:", Ok(&["the Justfile defines no publish recipe"])),
+            ("publish does not wait", "Justfile", "all verify-images", "all verify-images-later", Ok(&["publish no longer depends on verify-images, so the push is guarded by nothing"])),
+            ("all builds an unclaimed format", "Justfile", "all: build", "all: build ova", Ok(&["the all target builds 'ova', which no [deploy.formats] entry claims"])),
+            ("no Justfile", "Justfile", "", "", Ok(&["Justfile is missing, so nothing verifies anything"])),
+            ("a built format has no globs", SSOT, VHDX, "artifacts = []", Ok(&[
                 "[deploy.formats.vhdx] declares no artifacts globs, so the format the all target builds is one the verifier does not require",
                 "verify-images did not name the missing format 'vhdx' when nothing was built",
                 "verify-images passed with the vhdx artifact deleted",
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unreadable_ssot_is_not_a_pass() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(check(&tmp).cannot_run.is_some());
-    }
-
-    #[test]
-    fn the_verifier_reports_each_way_an_artifact_can_be_wrong() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ssot = "[deploy.verify]\nmin_bytes = 600\n[deploy.formats]\n\
-            a.artifacts = ['*.vhd']\nb.artifacts = ['*.qcow2']\nc.artifacts = ['c/*.iso']\nd.artifacts = ['d.*']\n"
-            .parse::<toml::Table>()
-            .unwrap()
-            .into();
-        write_fixture(&tmp.path().join("a.vhd"), 1024, &[(512, b"conectix")]).unwrap();
-        write_fixture(&tmp.path().join("b.qcow2"), 1024, &[]).unwrap();
-        write_fixture(&tmp.path().join(".hidden.qcow2"), 1024, &[]).unwrap();
-        write_fixture(&tmp.path().join("d.img"), 1024, &[]).unwrap();
-        write_fixture(&tmp.path().join("d.raw"), 100, &[]).unwrap();
-        let (clean, out) = verify(&ssot, tmp.path()).unwrap();
-        assert!(!clean);
-        let lines: Vec<_> = out.lines().skip(1).collect();
-        assert_eq!(
-            lines,
-            [
-                "  [OK]   a              a.vhd                                                   1024 bytes  magic=636f6e6563746978 at -512",
-                "  [FAIL] b              b.qcow2: none of the .qcow2 signatures are present",
-                "  [MISSING] c              nothing matched c/*.iso",
-                "  [FAIL] d              d.img: no magic is defined for .img",
-                "  [FAIL] d              d.raw: 100 bytes, under the 600-byte floor",
-                "",
-                "[verify] 1 artifact(s) passed, 3 failed, 1 declared format(s) produced nothing",
-                "[verify] FAIL: no artifact for c",
-            ]
-        );
-    }
-
-    #[test]
-    fn odd_names_are_judged_rather_than_skipped_or_accepted() {
-        use std::os::unix::ffi::OsStrExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("a[1]");
-        let ssot = |glob: &str| {
-            format!("[deploy.formats.x]\nartifacts = ['{glob}']\n")
-                .parse::<toml::Table>()
-                .unwrap()
-                .into()
+            ])),
+            ("globs that are not a list", SSOT, VHDX, "artifacts = 'vhdx/*'", Err("[deploy.formats.vhdx].artifacts is not an array of strings")),
+            ("no size floor", SSOT, "min_bytes = 40000", "", Ok(&[NO_FLOOR])),
+            ("a zero size floor", SSOT, "min_bytes = 40000", "min_bytes = 0", Ok(&[NO_FLOOR])),
+            ("a size floor that is no number", SSOT, "40000", "'40000'", Err("[deploy.verify].min_bytes is not an integer")),
+            ("no SSOT", SSOT, "", "", Err("mios.toml: No such file")),
+            ("an SSOT that does not parse", SSOT, "[deploy.verify]", "[deploy.verify", Err("mios.toml: ")),
+        ];
+        let check = |root: &Path| {
+            let got = verify_images(&Ctx {
+                root: root.to_owned(),
+                args: Vec::new(),
+            });
+            got.cannot_run.map_or(Ok(got.findings), Err)
         };
-        let boot: &[(u64, &[u8])] = &[(510, b"\x55\xaa")];
-        write_fixture(&dir.join("good.raw"), 1024, boot).unwrap();
-        write_fixture(&dir.join("..raw"), 1024, boot).unwrap();
-        assert!(verify(&ssot("*.raw"), &dir).unwrap().0);
-        for glob in ["*.raw/", "..raw"] {
-            assert!(!verify(&ssot(glob), &dir).unwrap().0, "{glob}");
+        let mut failed = Vec::new();
+        for (case, file, from, to, want) in rows {
+            let got = check(tree(file, from, to).path());
+            let right = match (&got, want) {
+                (Ok(got), Ok(want)) => got == want,
+                (Err(got), Err(want)) => got.contains(want),
+                _ => false,
+            };
+            if !right {
+                failed.push(format!("{case}: got {got:?}, want {want:?}"));
+            }
         }
-        let name = std::ffi::OsStr::from_bytes(b"\xff.raw");
-        write_fixture(&dir.join(name), 1024, &[]).unwrap();
-        let (clean, out) = verify(&ssot("*.raw"), &dir).unwrap();
-        assert!(
-            !clean && out.contains("1 artifact(s) passed, 1 failed"),
-            "{out}"
-        );
+        let shipped = check(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+        if shipped != Ok(Vec::new()) {
+            failed.push(format!("the shipped tree is clean: got {shipped:?}"));
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn the_verifier_judges_every_artifact() {
+        const NOTHING: &str = "[verify] FAIL: nothing was verified. An empty build tree is not a pass -- run 'just all' before publishing.";
+        const PASS: &str = "[verify] PASS: every declared format produced a real artifact";
+        const GOOD: &str = "  [OK]   x              good.raw                                                1024 bytes  magic=55aa at 510";
+        const BOOT: &[(u64, &[u8])] = &[(510, b"\x55\xaa")];
+        type File = (&'static [u8], u64, &'static [(u64, &'static [u8])]);
+        // The report's lines after its heading and whether it passed, or a part of why it could not be made.
+        type Want = Result<(bool, &'static [&'static str]), &'static str>;
+        // Case, SSOT, files, outcome.
+        let rows: &[(&str, &str, &[File], Want)] = &[
+            (
+                "each way an artifact can be wrong",
+                "verify.min_bytes = 600\nformats.a.artifacts = ['*.vhd']\nformats.b.artifacts = ['*.qcow2']\nformats.c.artifacts = ['c/*.iso']\nformats.d.artifacts = ['d.*']",
+                &[
+                    (b"a.vhd", 1024, &[(512, b"conectix")]),
+                    (b"b.qcow2", 1024, &[]),
+                    (b".hidden.qcow2", 1024, &[]),
+                    (b"d.img", 1024, &[]),
+                    (b"d.raw", 100, &[]),
+                ],
+                Ok((false, &[
+                    "  [OK]   a              a.vhd                                                   1024 bytes  magic=636f6e6563746978 at -512",
+                    "  [FAIL] b              b.qcow2: none of the .qcow2 signatures are present",
+                    "  [MISSING] c              nothing matched c/*.iso",
+                    "  [FAIL] d              d.img: no magic is defined for .img",
+                    "  [FAIL] d              d.raw: 100 bytes, under the 600-byte floor",
+                    "",
+                    "[verify] 1 artifact(s) passed, 3 failed, 1 declared format(s) produced nothing",
+                    "[verify] FAIL: no artifact for c",
+                ])),
+            ),
+            (
+                "nothing was built",
+                "formats.x.artifacts = ['x/*.raw', '*.raw']",
+                &[],
+                Ok((false, &[
+                    "  [MISSING] x              nothing matched x/*.raw, *.raw",
+                    "",
+                    "[verify] 0 artifact(s) passed, 0 failed, 1 declared format(s) produced nothing",
+                    "[verify] FAIL: no artifact for x",
+                    NOTHING,
+                ])),
+            ),
+            (
+                "no format writes a file",
+                "formats.oci.artifacts = []",
+                &[(b"good.raw", 1024, BOOT)],
+                Ok((false, &["  [FAIL] [deploy.formats] declares no file-producing format, so this gate would pass over anything at all"])),
+            ),
+            (
+                "a hidden file is not an artifact",
+                "formats.x.artifacts = ['*.raw']",
+                &[(b"good.raw", 1024, BOOT), (b"..raw", 1024, BOOT)],
+                Ok((true, &[GOOD, "", "[verify] 1 artifact(s) passed, 0 failed, 0 declared format(s) produced nothing", PASS])),
+            ),
+            (
+                "a file is not a directory",
+                "formats.x.artifacts = ['*.raw/']",
+                &[(b"good.raw", 1024, BOOT)],
+                Ok((false, &[
+                    "  [MISSING] x              nothing matched *.raw/",
+                    "",
+                    "[verify] 0 artifact(s) passed, 0 failed, 1 declared format(s) produced nothing",
+                    "[verify] FAIL: no artifact for x",
+                    NOTHING,
+                ])),
+            ),
+            (
+                "leading dots start no suffix",
+                "formats.x.artifacts = ['..raw']",
+                &[(b"..raw", 1024, BOOT)],
+                Ok((false, &[
+                    "  [FAIL] x              ..raw: no magic is defined for a suffix-less file",
+                    "",
+                    "[verify] 0 artifact(s) passed, 1 failed, 0 declared format(s) produced nothing",
+                ])),
+            ),
+            (
+                "a name that is not UTF-8 is judged too",
+                "formats.x.artifacts = ['*.raw']",
+                &[(b"good.raw", 1024, BOOT), (b"\xff.raw", 1024, &[])],
+                Ok((false, &[
+                    GOOD,
+                    "  [FAIL] x              \u{fffd}.raw: none of the .raw signatures are present",
+                    "",
+                    "[verify] 1 artifact(s) passed, 1 failed, 0 declared format(s) produced nothing",
+                ])),
+            ),
+            (
+                "a directory that cannot be listed",
+                "formats.x.artifacts = ['*/*.raw', '*.raw']",
+                &[(b"good.raw", 1024, BOOT), (b"loop", 0, &[])],
+                Err("a[1]/loop: "),
+            ),
+            (
+                "a file that cannot be examined",
+                "formats.x.artifacts = ['good.raw', 'loop']",
+                &[(b"good.raw", 1024, BOOT), (b"loop", 0, &[])],
+                Err("a[1]/loop: "),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (case, ssot, files, want) in rows {
+            let tmp = tempfile::tempdir().unwrap();
+            // A pattern character in the build directory's own name is not one.
+            let dir = tmp.path().join("a[1]");
+            fs::create_dir(&dir).unwrap();
+            for (name, size, placed) in *files {
+                let path = dir.join(OsStr::from_bytes(name));
+                if name == b"loop" {
+                    std::os::unix::fs::symlink("loop", path).unwrap();
+                } else {
+                    write_fixture(&path, *size, placed).unwrap();
+                }
+            }
+            let ssot: toml::Table = format!("[deploy]\n{ssot}\n").parse().unwrap();
+            let got = verify(&ssot.into(), &dir);
+            let right = match (&got, want) {
+                (Ok((clean, out)), Ok((passes, lines))) => {
+                    clean == passes && out.lines().skip(1).eq(lines.iter().copied())
+                }
+                (Err(got), Err(want)) => got.contains(want),
+                _ => false,
+            };
+            if !right {
+                failed.push(format!("{case}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }

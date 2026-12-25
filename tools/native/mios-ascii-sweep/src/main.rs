@@ -1,7 +1,7 @@
 // AI-hint: One-shot utility that normalizes MiOS-owned text by replacing non-ASCII typographic characters and emojis with ASCII equivalents; byte-identical port of the retired tools/ascii-sweep.py.
 // AI-doc: usr/share/doc/mios/manual/tools.md
 // Python ranges 1F600-1F64F, 1F680-1F6FF and 1F900-1F9FF are subsets of 1F300-1FAFF.
-// AI-related: tools/native/Cargo.toml, tests/test-task-1009-finish-tools-were-gates.py
+// AI-related: tools/native/Cargo.toml, tools/native/mios-ascii-sweep/tests/cli.rs
 
 //! `mios-ascii-sweep [--apply] [--paths P...]` -- dry-run by default.
 

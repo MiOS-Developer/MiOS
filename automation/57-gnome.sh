@@ -2,6 +2,8 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Installs the core GNOME 50 desktop environment, including GDM, Wayland portals, and theme consistency for GTK/Qt, while configurin...
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# mios_pinned_asset sets the mios_pin_* variables.
+# shellcheck disable=SC2154
 set -euo pipefail
 # The log helper is resolved in checkout and installed layouts.
 # shellcheck disable=SC1090

@@ -81,12 +81,18 @@ pub(crate) fn scan_layer(blob: &Path, media_type: &str, context: &str, findings:
                 return;
             }
         };
-        if !entry.header().entry_type().is_file() {
+        let kind = entry.header().entry_type();
+        if !(kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse()) {
             continue;
         }
         let path = match entry.path() {
             Ok(p) => p.to_string_lossy().into_owned(),
-            Err(_) => continue,
+            Err(e) => {
+                findings.push(format!(
+                    "{context}: layer entry has an unreadable name: {e}"
+                ));
+                continue;
+            }
         };
         let name = path.rsplit('/').next().unwrap_or_default().to_string();
         if !is_weight_name(&name) {

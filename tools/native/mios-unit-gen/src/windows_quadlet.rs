@@ -60,9 +60,12 @@ pub fn render_windows_quadlets(ssot: &str) -> Result<BTreeMap<String, String>, U
                 .unwrap_or_default();
             for key in inherit {
                 let from = if key == "Image" {
-                    let eng = get("image_engine")
-                        .ok_or_else(|| bad(format!("{name}: inherits Image without image_engine")))?;
-                    src.get("engine").and_then(|e| e.get(eng)).and_then(|e| e.get(sec))
+                    let eng = get("image_engine").ok_or_else(|| {
+                        bad(format!("{name}: inherits Image without image_engine"))
+                    })?;
+                    src.get("engine")
+                        .and_then(|e| e.get(eng))
+                        .and_then(|e| e.get(sec))
                 } else {
                     src.get(sec)
                 }
@@ -72,7 +75,11 @@ pub fn render_windows_quadlets(ssot: &str) -> Result<BTreeMap<String, String>, U
                     lines.push((key.clone(), float(&v)));
                 }
             }
-            if let Some(t) = spec.get("overlay").and_then(|o| o.get(sec)).and_then(Value::as_table) {
+            if let Some(t) = spec
+                .get("overlay")
+                .and_then(|o| o.get(sec))
+                .and_then(Value::as_table)
+            {
                 for (k, v) in t {
                     for s in values(v) {
                         lines.push((k.clone(), float(&s)));
@@ -151,7 +158,9 @@ Network = "host"
 
     #[test]
     fn rejects_missing_source_and_unknown_inherited_key() {
-        assert!(render_windows_quadlets(&SSOT.replace("containers.c\"", "containers.zz\"")).is_err());
+        assert!(
+            render_windows_quadlets(&SSOT.replace("containers.c\"", "containers.zz\"")).is_err()
+        );
         assert!(render_windows_quadlets(&SSOT.replace("\"Exec\"]", "\"Nope\"]")).is_err());
         assert!(render_windows_quadlets("[x]\na=1\n").is_err());
     }

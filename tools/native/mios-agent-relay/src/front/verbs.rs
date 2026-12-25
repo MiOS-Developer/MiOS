@@ -1,5 +1,5 @@
 // AI-hint: The mios command: every local verb and launch shortcut before the chat.
-// AI-related: usr/bin/mios, usr/lib/mios/cli/formatter.py, usr/lib/mios/cli/plugin_loader.py
+// AI-related: usr/bin/mios, usr/libexec/mios/plugins/plugin-demo.py
 use super::{chat, common::*};
 use crate::{arr, obj};
 use mios_runtime::support::{self, Json};

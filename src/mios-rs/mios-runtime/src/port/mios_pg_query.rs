@@ -174,13 +174,7 @@ fn query(
     if !(limit > 0.0 && limit <= 3600.0) {
         return Err("MIOS_PG_QUERY_TIMEOUT_S must be positive and at most 3600 seconds".into());
     }
-    let mut login = mios_db_login::login()?;
-    if let Some(port) = set("MIOS_PG_PORT") {
-        login.port = port
-            .trim()
-            .parse()
-            .map_err(|_| format!("MIOS_PG_PORT is not a port number: {port:?}"))?;
-    }
+    let login = login()?;
     let Some(mut session) = Session::open(&login, Duration::from_secs_f64(limit))? else {
         return Ok(1);
     };
@@ -192,6 +186,29 @@ fn query(
     let good = done?;
     std::io::stdout().write_all(&rows)?;
     Ok(i32::from(!good))
+}
+
+/// The login of this program, with the port MIOS_PG_PORT names.
+pub(crate) fn login() -> Outcome<Login> {
+    let mut login = mios_db_login::login()?;
+    let port = std::env::var("MIOS_PG_PORT").ok();
+    if let Some(port) = port.filter(|port| !port.is_empty()) {
+        login.port = port
+            .trim()
+            .parse()
+            .map_err(|_| format!("MIOS_PG_PORT is not a port number: {port:?}"))?;
+    }
+    Ok(login)
+}
+
+/// Whether `sql` has any row, for a caller that cannot wait for a process to start. `limit` is for each step.
+pub(crate) fn any_row(login: &Login, sql: &str, limit: Duration) -> Outcome<bool> {
+    let mut session = Session::open(login, limit)?.ok_or("PostgreSQL refused the connection")?;
+    let mut rows = Vec::new();
+    let good = session.simple(sql, &mut rows)?;
+    let _ = session.send(TERMINATE);
+    good.then_some(!rows.is_empty())
+        .ok_or_else(|| "PostgreSQL refused the query".into())
 }
 
 /// A length on the wire. One that does not fit is refused: cut short, it would let a value pass for messages.
@@ -395,7 +412,7 @@ mod tests {
         {"sql": "INSERT INTO t VALUES($1,$2::jsonb,$3) RETURNING k,n", "params": ["a", {"z": 1}, 3]},
         {"sql": "SELECT count(*) FROM t"}]}"#;
 
-    fn login(host: &str, port: u16) -> Login {
+    fn login_at(host: &str, port: u16) -> Login {
         Login {
             host: host.into(),
             port,
@@ -408,7 +425,7 @@ mod tests {
     /// What `work` makes of a server that says `answer` and ends its side, and what that server heard.
     fn talk<T>(answer: &[&[u8]], work: impl FnOnce(Option<Session>) -> T) -> (T, Vec<u8>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let login = login("127.0.0.1", listener.local_addr().unwrap().port());
+        let login = login_at("127.0.0.1", listener.local_addr().unwrap().port());
         let answer = answer.concat();
         let heard = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -496,7 +513,7 @@ mod tests {
         // A socket that nobody accepts on runs into the time limit.
         let folder = tempfile::tempdir().unwrap();
         let _held = std::os::unix::net::UnixListener::bind(folder.path().join(".s.PGSQL.8600"));
-        let login = login(folder.path().to_str().unwrap(), 8600);
+        let login = login_at(folder.path().to_str().unwrap(), 8600);
         let error = Session::open(&login, Duration::from_millis(50)).err();
         assert_eq!(error.unwrap().to_string(), "timed out");
     }

@@ -261,7 +261,7 @@ fn firstboot_tier(root: &Path) -> Result<Check, String> {
     }
 
     let consumer = root.join(FIRSTBOOT_CONSUMER);
-    if consumer.is_file() {
+    if present(root, &consumer)? {
         let body = text_ignoring(&consumer).map_err(|e| format!("{}: {e}", consumer.display()))?;
         if !body.contains("firstboot.list") {
             bad.push(format!(
@@ -663,221 +663,176 @@ fn v2v_import_ssot(root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::unit_files::planted::{verify, Files, Row, GONE, INDEXED};
     use super::*;
-    use std::os::unix::fs::symlink;
 
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for (path, body) in files {
-            write(tmp.path(), path, body);
+    const CORE: &str = "usr/share/containers/systemd/core.container";
+    const BIG: &str = "usr/share/containers/systemd/big.container";
+    const GITKEEP: &str = "usr/lib/bootc/bound-images.d/.gitkeep";
+    const BOUND_CORE: &str = "usr/lib/bootc/bound-images.d/core.container";
+    const STORAGE: &str = "etc/containers/storage.conf";
+    const TOKEN: &str = "${MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS}";
+    const STORED: &str =
+        "[Container]\nImage=example/core\nGlobalArgs=--storage-opt=additionalimagestore=/store\n";
+    const UNSTORED: &str = "[Container]\nImage=example/core\n";
+    const NO_SSOT: &str = "SSOT or generated Quadlet directory is missing";
+    const BAD_STORE: &str = "additional_image_store must be an absolute path without whitespace";
+    const WRONG: &str = "bound-images.d/core.container: symlink targets wrong Quadlet";
+    const V2V_GONE: &str =
+        "check_v2v_import_ssot: a required SSOT file is missing, so nothing was compared";
+    const FIXED_FORMAT: &str = "mios-v2v-import ignores [virt.v2v].output_format: a probe SSOT set it to 'negprobe-fmt' and '-of negprobe-fmt' never appeared";
+
+    /// A tree in which the check finds nothing.
+    fn base(check: &str) -> Files<'static> {
+        match check {
+            "cephfs-ssot" => &[
+                (SSOT, "[storage.cephfs]\nenable = true\nmonitors = ['10.0.0.2:6789']\nxdg_cache_home_override = '/run/cache'\ndata_pool_hot = 'h'\ndata_pool_bulk = 'b'\nprovision_script = '/usr/libexec/provision'\nautomount_enable = true\nmount_options = 'noatime'\n"),
+                ("usr/libexec/provision", ""),
+                (HOME_MOUNT, TOKEN),
+                (CEPHFS_SETUP, TOKEN),
+            ],
+            "firstboot-tier" => &[
+                (SSOT, "[build.bake]\nfirstboot_tokens = ['big']\n[build.bake.firstboot_justifications]\nbig = '20 GB'\n"),
+                (FIRSTBOOT_LIST, "# late\nexample/big:1\n"),
+                (BIG, "[Container]\nImage=example/big:1\n"),
+                (GITKEEP, ""),
+                (FIRSTBOOT_CONSUMER, "cat firstboot.list\n"),
+            ],
+            "bound-image-store" => &[
+                (SSOT, "[build.bake]\nadditional_image_store = '/store'\nfirstboot_tokens = ['big']\n"),
+                (CORE, STORED),
+                (GITKEEP, ""),
+                (STORAGE, "[storage.options]\n# additionalimagestores = ['/store']\n"),
+            ],
+            _ => &[
+                (SSOT, "[virt.v2v]\noutput_format = \"raw\"\n"),
+                (V2V_WRAPPER, "f=$(sed -n 's/^output_format = \"\\(.*\\)\"/\\1/p' \"$MIOS_TOML\")\ns=$(sed -n 's/^output_storage = \"\\(.*\\)\"/\\1/p' \"$MIOS_TOML\")\necho \"virt-v2v -os $s -of $f\"\n"),
+            ],
         }
-        tmp
-    }
-
-    fn write(root: &Path, path: &str, body: &str) {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn findings(name: &str, root: &Path) -> Vec<String> {
-        let (_, run) = CHECKS.iter().find(|c| c.0 == name).unwrap();
-        let check = run(&Ctx {
-            root: root.to_owned(),
-            args: Vec::new(),
-        });
-        assert_eq!(check.cannot_run, None);
-        check.findings
     }
 
     #[test]
-    fn cephfs_settings_and_template_tokens() {
-        let token = "${MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS}";
-        let settings = "[storage.cephfs]\nenable = true\nmonitors = [\"10.0.0.2:6789\"]\n\
-                        xdg_cache_home_override = \"/run/cache\"\nmount_options = \"noatime\"\n";
-        let tmp = tree(&[(SSOT, settings), (HOME_MOUNT, token), (CEPHFS_SETUP, token)]);
-        assert!(findings("cephfs-ssot", tmp.path()).is_empty());
-
-        write(
-            tmp.path(),
-            SSOT,
-            "[storage.cephfs]\nenable = true\nxdg_cache_home_override = \"/home/x\"\n\
-             data_pool_hot = \"p\"\ndata_pool_bulk = \"p\"\nprovision_script = \"/no/such\"\n",
-        );
-        write(tmp.path(), CEPHFS_SETUP, "");
-        assert_eq!(
-            findings("cephfs-ssot", tmp.path()),
-            [
+    fn each_check_reports_exactly_what_is_planted() {
+        let rows: &[Row] = &[
+            ("cephfs-ssot", "sound tree", &[], &[]),
+            ("cephfs-ssot", "disabled: only tokens are judged", &[(SSOT, "[storage.cephfs]\nenable = false\nmount_options = ''\n")], &[]),
+            ("cephfs-ssot", "no SSOT", &[(SSOT, GONE)], &["usr/share/mios/mios.toml is missing, so [storage.cephfs] was never read"]),
+            ("cephfs-ssot", "SSOT of another shape", &[(SSOT, "[storage]\ncephfs = 1\n")], &["cannot run: usr/share/mios/mios.toml [storage.cephfs]: cephfs is not a table"]),
+            ("cephfs-ssot", "every setting wrong", &[(SSOT, "[storage.cephfs]\nenable = true\nxdg_cache_home_override = '/home/x'\ndata_pool_hot = 'p'\ndata_pool_bulk = 'p'\nprovision_script = '/no/such'\n"), (CEPHFS_SETUP, "")], &[
                 "[storage.cephfs].monitors must be set to actual monitor IPs when enable=true",
                 "[storage.cephfs].xdg_cache_home_override must be local tmpfs, NEVER CephFS (MDS storm hazard)",
                 "[storage.cephfs] data_pool_hot and data_pool_bulk must be distinct pools for tiering",
                 "[storage.cephfs].provision_script path '/no/such' does not exist on disk",
                 "Template token ${MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS} has no corresponding key 'mount_options' in [storage.cephfs]",
                 "Template token ${MIOS_STORAGE_CEPHFS_MOUNT_OPTIONS} is not substituted by mios-cephfs-mount-setup.sh",
-            ]
-        );
-        write(
-            tmp.path(),
-            HOME_MOUNT,
-            "${mios_storage_cephfs_mount_options}",
-        );
-        assert!(findings("cephfs-ssot", tmp.path()).contains(
-            &"the home-@ templates carry no ${MIOS_STORAGE_CEPHFS_*} token, so nothing was compared".to_owned()
-        ));
-    }
+            ]),
+            ("cephfs-ssot", "loopback monitor", &[(SSOT, "[storage.cephfs]\nenable = true\nmonitors = ['127.0.0.1:6789']\nmount_options = ''\n")], &["[storage.cephfs].monitors must be set to actual monitor IPs when enable=true"]),
+            ("cephfs-ssot", "cache on a monitor", &[(SSOT, "[storage.cephfs]\nenable = true\nmonitors = ['mon:6789']\nxdg_cache_home_override = '/net/mon/c'\nmount_options = ''\n")], &["[storage.cephfs].xdg_cache_home_override must be local tmpfs, NEVER CephFS (MDS storm hazard)"]),
+            ("cephfs-ssot", "cache on CephFS", &[(SSOT, "[storage.cephfs]\nenable = true\nmonitors = ['mon:6789']\nxdg_cache_home_override = '/mnt/CephFS'\nmount_options = ''\n")], &["[storage.cephfs].xdg_cache_home_override must be local tmpfs, NEVER CephFS (MDS storm hazard)"]),
+            ("cephfs-ssot", "cache in a tenant tree", &[(SSOT, "[storage.cephfs]\nenable = true\nmonitors = ['mon:6789']\nxdg_cache_home_override = '/srv/tenants/c'\nmount_options = ''\n")], &["[storage.cephfs].xdg_cache_home_override must be local tmpfs, NEVER CephFS (MDS storm hazard)"]),
+            ("cephfs-ssot", "no mount template", &[(HOME_MOUNT, GONE), (HOME_AUTOMOUNT, TOKEN)], &["home-@.mount.tmpl is missing from usr/share/mios/systemd/ but [storage.cephfs].automount_enable is true"]),
+            ("cephfs-ssot", "no setup script", &[(CEPHFS_SETUP, GONE)], &["automation/firstboot/mios-cephfs-mount-setup.sh is missing, so no template token is substituted"]),
+            ("cephfs-ssot", "tokens under a renamed prefix", &[(HOME_MOUNT, "${mios_storage_cephfs_mount_options}")], &["the home-@ templates carry no ${MIOS_STORAGE_CEPHFS_*} token, so nothing was compared"]),
 
-    #[test]
-    fn firstboot_images_are_justified_and_unbound() {
-        let tmp = tree(&[
-            (SSOT, "[build.bake]\nfirstboot_tokens = [\"big\"]\n[build.bake.firstboot_justifications]\nbig = \"20 GB\"\n"),
-            (FIRSTBOOT_LIST, "# late\nexample/big:1\n"),
-            ("usr/share/containers/systemd/big.container", "[Container]\nImage=example/big:1\n"),
-            ("usr/lib/bootc/bound-images.d/.gitkeep", ""),
-            (FIRSTBOOT_CONSUMER, "cat firstboot.list\n"),
-        ]);
-        assert!(findings("firstboot-tier", tmp.path()).is_empty());
-
-        write(
-            tmp.path(),
-            SSOT,
-            "[build.bake]\nfirstboot_tokens = [\"big\"]\n",
-        );
-        write(tmp.path(), FIRSTBOOT_LIST, "example/big:1\nexample/other\n");
-        write(tmp.path(), FIRSTBOOT_CONSUMER, "");
-        symlink("gone", tmp.path().join(BOUND_IMAGES).join("big.container")).unwrap();
-        assert_eq!(
-            findings("firstboot-tier", tmp.path()),
-            [
+            ("firstboot-tier", "sound tree", &[], &[]),
+            ("firstboot-tier", "no tokens declared", &[(SSOT, "[build.bake]\n"), (FIRSTBOOT_LIST, "example/other\n")], &[]),
+            ("firstboot-tier", "a tree that never had the list", &[(FIRSTBOOT_LIST, GONE)], &[]),
+            ("firstboot-tier", "tracked list gone", &[INDEXED, (FIRSTBOOT_LIST, GONE)], &["usr/lib/mios/bake/plan.d/firstboot.list is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"]),
+            ("firstboot-tier", "tracked consumer gone", &[INDEXED, (FIRSTBOOT_CONSUMER, GONE)], &["cannot run: usr/libexec/mios/mios-ai-firstboot is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"]),
+            ("firstboot-tier", "every contract broken", &[
+                (SSOT, "[build.bake]\nfirstboot_tokens = ['big', 'more']\n[build.bake.firstboot_justifications]\nmore = ''\n"),
+                (FIRSTBOOT_LIST, "example/big:1\nexample/other\n"),
+                (FIRSTBOOT_CONSUMER, ""),
+                ("usr/lib/bootc/bound-images.d/big.container", "-> gone"),
+            ], &[
                 "firstboot token 'big' has no justification in [build.bake.firstboot_justifications]",
+                "firstboot token 'more' has no justification in [build.bake.firstboot_justifications]",
                 "firstboot.list entry 'example/other' matches no token in firstboot_tokens",
                 "Firstboot-tier Quadlet 'big.container' (example/big:1) is wrongly symlinked under bound-images.d",
                 "usr/libexec/mios/mios-ai-firstboot does not reference firstboot.list",
-            ]
-        );
-    }
+            ]),
 
-    fn bound_tree() -> tempfile::TempDir {
-        tree(&[
-            (SSOT, "[build.bake]\nadditional_image_store = \"/store\"\nfirstboot_tokens = [\"big\"]\n"),
-            ("usr/share/containers/systemd/core.container", "[Container]\nImage=example/core\nGlobalArgs=--storage-opt \"additionalimagestore=/store\"\n"),
-            ("usr/lib/bootc/bound-images.d/.gitkeep", ""),
-        ])
-    }
-
-    #[test]
-    fn the_image_store_belongs_to_bound_quadlets() {
-        let tmp = bound_tree();
-        assert!(findings("bound-image-store", tmp.path()).is_empty());
-
-        let stored = "GlobalArgs=--storage-opt=additionalimagestore=/store\n";
-        for (path, body) in [
-            (
-                "etc/containers/systemd/core.container",
-                "[Container]\nImage=example/core\n".into(),
-            ),
-            (
-                "usr/share/containers/systemd/big.container",
-                format!("[Container]\nImage=example/big\n{stored}"),
-            ),
-            (
-                "usr/share/containers/systemd/users/u.container",
-                format!("[Container]\nImage=example/u\n{stored}"),
-            ),
-            (
-                "usr/share/containers/systemd/q.container",
-                "[Container]\nImage=example/q\nGlobalArgs='open\n".into(),
-            ),
-            (
-                "usr/share/containers/systemd/none.image",
-                "[Container]\nImage=example/none\n".into(),
-            ),
-            (
-                "etc/containers/storage.conf",
-                "[storage.options]\nadditionalimagestores = [\"/store\"]\n".into(),
-            ),
-        ] {
-            write(tmp.path(), path, &body);
-        }
-        assert_eq!(
-            findings("bound-image-store", tmp.path()),
-            [
+            ("bound-image-store", "source tree, store only in a comment", &[], &[]),
+            ("bound-image-store", "store as a separate word", &[(CORE, "[Container]\nImage=example/core\nGlobalArgs=--storage-opt \"additionalimagestore=/store\"\n")], &[]),
+            ("bound-image-store", "no SSOT", &[(SSOT, GONE)], &[NO_SSOT]),
+            ("bound-image-store", "no Quadlet directory", &[(QUADLETS, GONE)], &[NO_SSOT]),
+            ("bound-image-store", "no store declared", &[(SSOT, "")], &[BAD_STORE]),
+            ("bound-image-store", "relative store", &[(SSOT, "[build.bake]\nadditional_image_store = 'store'\n")], &[BAD_STORE]),
+            ("bound-image-store", "store with a space", &[(SSOT, "[build.bake]\nadditional_image_store = '/a b'\n")], &[BAD_STORE]),
+            ("bound-image-store", "tokens of another type", &[(SSOT, "[build.bake]\nadditional_image_store = '/store'\nfirstboot_tokens = [1]\n")], &["firstboot_tokens must be a string array"]),
+            ("bound-image-store", "no Quadlet", &[(CORE, GONE)], &["no system or user Quadlet image definitions found"]),
+            // A directory stands in for a file that opens but cannot be read, also as root.
+            ("bound-image-store", "unreadable Quadlet", &[(CORE, GONE), ("usr/share/containers/systemd/core.container/x", "")], &["cannot run: @/usr/share/containers/systemd/core.container: Is a directory (os error 21)"]),
+            ("bound-image-store", "store missing or misplaced", &[
+                ("etc/containers/systemd/core.container", UNSTORED),
+                (BIG, "[Container]\nImage=example/big\nGlobalArgs=--storage-opt=additionalimagestore=/store\n"),
+                ("usr/share/containers/systemd/users/u.container", STORED),
+                ("usr/share/containers/systemd/q.container", "[Container]\nImage=example/q\nGlobalArgs='open\n"),
+                ("usr/share/containers/systemd/none.image", UNSTORED),
+                (STORAGE, "[storage.options]\nadditionalimagestores = ['/store']\n"),
+                ("usr/share/containers/storage.conf.d/1.conf", "\u{feff}"),
+            ], &[
                 "big.container: firstboot or user-scope image must not use bootc's image store",
                 "core.container: expected one additionalimagestore=/store argument",
                 "etc/containers/storage.conf: bootc store must not be enabled globally",
                 "none.image: expected one nonempty Image= value",
                 "q.container: invalid GlobalArgs quoting: No closing quotation",
                 "u.container: firstboot or user-scope image must not use bootc's image store",
-            ]
-        );
-    }
+                "usr/share/containers/storage.conf.d/1.conf: cannot inspect storage config: @/usr/share/containers/storage.conf.d/1.conf: starts with a byte-order mark",
+            ]),
+            ("bound-image-store", "the host's Quadlet wins", &[(CORE, UNSTORED), ("etc/containers/systemd/core.container", STORED)], &[]),
+            ("bound-image-store", "baked directory without bindings", &[(GITKEEP, GONE)], &["bound-images.d/core.container: missing bound Quadlet symlink"]),
+            ("bound-image-store", "bound from the image's root", &[(GITKEEP, GONE), (BOUND_CORE, "-> /usr/share/containers/systemd/core.container")], &[]),
+            ("bound-image-store", "bound by the checkout's path", &[(GITKEEP, GONE), (BOUND_CORE, "-> @/usr/share/containers/systemd/core.container")], &[]),
+            ("bound-image-store", "bound by a relative path", &[(GITKEEP, GONE), (BOUND_CORE, "-> ../../../share/containers/systemd/core.container")], &[]),
+            ("bound-image-store", "bound through an aliased directory", &[(GITKEEP, GONE), ("alias", "-> /usr/share/containers/systemd"), (BOUND_CORE, "-> /alias/core.container")], &[WRONG]),
+            ("bound-image-store", "bound to another Quadlet", &[(GITKEEP, GONE), ("other.container", STORED), (BOUND_CORE, "-> @/other.container")], &[WRONG]),
+            ("bound-image-store", "bound to a file only the host has", &[(GITKEEP, GONE), (STORAGE, GONE), ("etc/containers", GONE), (BOUND_CORE, "-> /etc/passwd")], &["bound-images.d/core.container: missing or broken symlink: [Errno 2] No such file or directory: '@/etc/passwd'", WRONG]),
+            ("bound-image-store", "bound to nothing", &[(GITKEEP, GONE), (BOUND_CORE, "-> /usr/share/containers/systemd/missing.container")], &["bound-images.d/core.container: missing or broken symlink: [Errno 2] No such file or directory: '@/usr/share/containers/systemd/missing.container'", WRONG]),
+            ("bound-image-store", "bound through a missing directory", &[(GITKEEP, GONE), (BOUND_CORE, "-> /missing/../usr/share/containers/systemd/core.container")], &["bound-images.d/core.container: missing or broken symlink: [Errno 2] No such file or directory: '@/missing'"]),
+            ("bound-image-store", "bound to a directory", &[(GITKEEP, GONE), (BOUND_CORE, "-> /usr/share/containers/systemd")], &["bound-images.d/core.container: missing or broken symlink: target is not a Quadlet file", WRONG]),
+            ("bound-image-store", "bound outside the tree", &[(GITKEEP, GONE), (BOUND_CORE, "-> ../../../../../escape")], &["bound-images.d/core.container: missing or broken symlink: symlink target escapes the checkout root"]),
+            ("bound-image-store", "bound to itself", &[(GITKEEP, GONE), (BOUND_CORE, "-> core.container")], &["bound-images.d/core.container: missing or broken symlink: symlink cycle or excessive indirection", WRONG]),
+            ("bound-image-store", "copied, firstboot and unknown entries", &[
+                (BIG, "[Container]\nImage=example/big\n"),
+                (BOUND_CORE, STORED),
+                ("usr/lib/bootc/bound-images.d/big.container", "-> /usr/share/containers/systemd/big.container"),
+                ("usr/lib/bootc/bound-images.d/x.container", "-> /usr/share/containers/systemd/core.container"),
+            ], &[
+                "bound-images.d/big.container: not a declared bound Quadlet",
+                "bound-images.d/core.container: missing or broken symlink",
+                "bound-images.d/x.container: not a declared bound Quadlet",
+            ]),
 
-    #[test]
-    fn bindings_resolve_inside_the_image() {
-        let tmp = bound_tree();
-        let bound = tmp.path().join(BOUND_IMAGES);
-        std::fs::remove_file(bound.join(".gitkeep")).unwrap();
-        let missing = "bound-images.d/core.container: missing bound Quadlet symlink";
-        assert_eq!(findings("bound-image-store", tmp.path()), [missing]);
-
-        let link = bound.join("core.container");
-        let broken = "bound-images.d/core.container: missing or broken symlink: ";
-        let wrong = "bound-images.d/core.container: symlink targets wrong Quadlet";
-        let no_file = format!(
-            "{broken}[Errno 2] No such file or directory: '{}'",
-            tmp.path().join("etc").display()
-        );
-        let escape = format!("{broken}symlink target escapes the checkout root");
-        let cycle = format!("{broken}symlink cycle or excessive indirection");
-        for (target, want) in [
-            ("/usr/share/containers/systemd/core.container", vec![]),
-            ("../../../share/containers/systemd/core.container", vec![]),
-            ("/etc/passwd", vec![no_file.as_str(), wrong]),
-            ("../../../../../escape", vec![&escape]),
-            ("core.container", vec![&cycle, wrong]),
-        ] {
-            symlink(target, &link).unwrap();
-            assert_eq!(findings("bound-image-store", tmp.path()), want, "{target}");
-            std::fs::remove_file(&link).unwrap();
-        }
+            ("v2v-import-ssot", "sound tree", &[], &[]),
+            ("v2v-import-ssot", "no SSOT", &[(SSOT, GONE)], &[V2V_GONE]),
+            ("v2v-import-ssot", "no wrapper", &[(V2V_WRAPPER, GONE)], &[V2V_GONE]),
+            ("v2v-import-ssot", "no format declared", &[(SSOT, "[virt.v2v]\n")], &["[virt.v2v].output_format is absent, so the wrapper has no SSOT value to resolve"]),
+            ("v2v-import-ssot", "another format fixed", &[(V2V_WRAPPER, "echo -os negprobe-pool -of qcow2\n")], &["mios-v2v-import --dry-run output does not contain expected '-of raw' from SSOT", FIXED_FORMAT]),
+            ("v2v-import-ssot", "the declared format fixed", &[(V2V_WRAPPER, "echo -os negprobe-pool -of raw\n")], &[FIXED_FORMAT]),
+            ("v2v-import-ssot", "storage ignored", &[(V2V_WRAPPER, "echo -os pool -of raw -of negprobe-fmt >&2\n")], &["mios-v2v-import ignores [virt.v2v].output_storage: a probe SSOT set it to 'negprobe-pool' and '-os negprobe-pool' never appeared"]),
+            ("v2v-import-ssot", "unreadable plan", &[(V2V_WRAPPER, "printf '\\377 -of raw -of negprobe-fmt -os negprobe-pool'\n")], &["cannot run: @/usr/libexec/mios/mios-v2v-import: unreadable plan: invalid utf-8 sequence of 1 bytes from index 0"]),
+        ];
+        verify(CHECKS, base, rows);
     }
 
     #[test]
     fn words_split_as_a_posix_shell_splits_them() {
-        let words = shell_words(r#"a\ b 'c \d' "e \"f\" \g" '' h"i"j"#).unwrap();
-        assert_eq!(words, ["a b", r"c \d", r#"e "f" \g"#, "", "hij"]);
-        assert_eq!(shell_words("a\\"), Err("No escaped character"));
-        assert_eq!(shell_words("\"a"), Err("No closing quotation"));
-    }
-
-    #[test]
-    fn the_import_wrapper_reads_its_ssot() {
-        let reading = "f=$(sed -n 's/^output_format = \"\\(.*\\)\"/\\1/p' \"$MIOS_TOML\")\n\
-                       s=$(sed -n 's/^output_storage = \"\\(.*\\)\"/\\1/p' \"$MIOS_TOML\")\n\
-                       echo \"virt-v2v -os $s -of $f\"\n";
-        let tmp = tree(&[
-            (SSOT, "[virt.v2v]\noutput_format = \"raw\"\n"),
-            (V2V_WRAPPER, reading),
-        ]);
-        assert!(findings("v2v-import-ssot", tmp.path()).is_empty());
-
-        write(
-            tmp.path(),
-            V2V_WRAPPER,
-            "echo -os negprobe-pool -of qcow2\n",
-        );
-        assert_eq!(
-            findings("v2v-import-ssot", tmp.path()),
-            [
-                "mios-v2v-import --dry-run output does not contain expected '-of raw' from SSOT",
-                "mios-v2v-import ignores [virt.v2v].output_format: a probe SSOT set it to 'negprobe-fmt' and '-of negprobe-fmt' never appeared",
-            ]
-        );
-
-        write(
-            tmp.path(),
-            V2V_WRAPPER,
-            "printf '\\377 -of raw -of negprobe-fmt -os negprobe-pool'\n",
-        );
-        assert!(v2v_import_ssot(tmp.path()).is_err());
+        let rows: [(&str, Result<&[&str], &str>); 5] = [
+            (r"a\ b 'c \d'", Ok(&["a b", r"c \d"])),
+            (r#""e \"f\" \g" '' h"i"j"#, Ok(&[r#"e "f" \g"#, "", "hij"])),
+            ("a\\", Err("No escaped character")),
+            ("\"a", Err("No closing quotation")),
+            ("'a", Err("No closing quotation")),
+        ];
+        let failed: Vec<_> = rows
+            .iter()
+            .map(|(text, want)| (text, shell_words(text), want))
+            .filter(|(_, got, want)| match (got, want) {
+                (Ok(got), Ok(want)) => got != want,
+                (got, want) => got.as_ref().err() != want.as_ref().err(),
+            })
+            .collect();
+        assert!(failed.is_empty(), "text, got, want: {failed:#?}");
     }
 }

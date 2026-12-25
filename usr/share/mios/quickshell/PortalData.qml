@@ -14,7 +14,8 @@
 // + redirect handling). Call login(password) once; the resulting token is
 // held in memory only (never written to disk) and sent as
 // 'Authorization: Bearer <token>' on every subsequent request. On a 401
-// (session expired) `authed` flips back to false so the UI can re-prompt.
+// (session expired) `authed` flips back to false and `expired` is set: the dock asks for the password
+// again once a Portal page is in view (DockExpanded.qml).
 //
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py
 // usr/share/mios/quickshell/PortalLoginPopup.qml, usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Theme.qml,
@@ -55,6 +56,8 @@ QtObject {
     readonly property string loginPath: "/portal/login"
     property string token: ""
     property bool authed: false
+    property bool expired: false   // the session ended by itself; cleared once somebody was asked, signed in or signed out
+    onAuthedChanged: if (authed) expired = false
     property bool loading: false
     property string lastError: ""
 
@@ -63,13 +66,13 @@ QtObject {
     property var stats: ({})
     property var services: []
     property var swarmNodes: []
+    property var serviceDetail: null   // what the server says about the one service that is unfolded
     readonly property var nativeViews: ["ServicesView", "SwarmView"]
 
     property int refreshIntervalMs: 15000
 
     signal loginSucceeded()
     signal loginFailed(string reason)
-    signal sessionExpired()
 
     property Timer _poll: Timer {
         interval: portal.refreshIntervalMs
@@ -115,7 +118,7 @@ QtObject {
                     portal.lastError = portal._parseError(xhr.responseText, "Invalid password")
                 } else {
                     portal.lastError = portal._parseError(xhr.responseText, "session expired -- sign in again")
-                    if (wasAuthed) portal.sessionExpired()
+                    if (wasAuthed) { portal.expired = true; portal.serviceDetail = null }
                 }
                 if (onErr) onErr(portal.lastError)
                 return
@@ -183,15 +186,20 @@ QtObject {
             })
     }
 
-    function restartService(serviceId) {
-        if (!portal.authed || !serviceId) return
-        _request("POST", "/portal/service/" + encodeURIComponent(String(serviceId)), "",
-            function () { portal.refresh() })
+    // Unfolds the service on this port (state, container, last log lines), or folds it when it is the one shown.
+    function toggleService(port) {
+        const wasShown = portal.serviceDetail && portal.serviceDetail.port === port
+        portal.serviceDetail = null
+        if (!portal.authed || !(port > 0) || wasShown) return
+        _request("GET", "/portal/service/" + port, undefined,
+            function (json) { if (portal.authed && json.port === port) portal.serviceDetail = json })
     }
 
     function logout() {
         token = ""
         authed = false
+        expired = false
+        serviceDetail = null
         loading = false
         lastError = ""
         stats = ({})

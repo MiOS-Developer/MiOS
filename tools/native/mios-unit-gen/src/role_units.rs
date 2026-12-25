@@ -52,7 +52,11 @@ pub fn with_derived_wants(ssot_toml: &str) -> Result<String, UnitGenError> {
         };
         let mut wants: Vec<String> = match unit_sec.get("Wants") {
             Some(Value::String(s)) => s.split_whitespace().map(str::to_owned).collect(),
-            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             _ => Vec::new(),
         };
         for u in units {
@@ -69,7 +73,9 @@ pub fn with_derived_wants(ssot_toml: &str) -> Result<String, UnitGenError> {
 pub fn render_role_units(ssot_toml: &str) -> Result<String, UnitGenError> {
     let doc: Value = toml::from_str(ssot_toml)?;
     let map = role_members(&doc);
-    Ok(serde_json::to_string_pretty(&map)
-        .map_err(|e| UnitGenError::GoldenMaster(e.to_string()))?
-        + "\n")
+    Ok(
+        serde_json::to_string_pretty(&map)
+            .map_err(|e| UnitGenError::GoldenMaster(e.to_string()))?
+            + "\n",
+    )
 }

@@ -4,7 +4,7 @@
 
 > Mentioned in `llms.txt` as part of MiOS's operational stack. Packaged via
 > `usr/share/mios/mios.toml` `[packages.updater]` (`greenboot`,
-> `greenboot-default-health-checks`); wired by `automation/46-greenboot.sh`.
+> `greenboot-default-health-checks`); wired by `automation/78-greenboot.sh`.
 
 ## Purpose within MiOS
 
@@ -76,7 +76,7 @@ admin-only overrides.
 ## How MiOS uses it — the checks
 
 The check scripts live in `usr/lib/greenboot/check/` (vendor-shipped; made
-executable by `automation/46-greenboot.sh`).
+executable by `automation/78-greenboot.sh`).
 
 ### Required checks (fatal → count toward rollback)
 
@@ -144,4 +144,4 @@ against.
 - `usr/share/doc/mios/upstream/bootc.md` — the upgrade/rollback mechanism greenboot guards
 - `usr/share/doc/mios/80-security.md` — image-signing + trusted-boot posture
 - `usr/libexec/mios/verify-root.sh` — early composefs/ostree integrity check
-- `automation/46-greenboot.sh` — service-wiring (enablement + chmod) for the checks
+- `automation/78-greenboot.sh` — service-wiring (enablement + chmod) for the checks

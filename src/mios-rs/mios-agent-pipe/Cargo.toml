@@ -1,0 +1,49 @@
+# AI-hint: Library crate: the agent-pipe AI gateway, its portal and the opencode gateway, ported from Python; mios-agent-relay links it (no binary of its own).
+# AI-related: tools/native/mios-agent-relay/src/main.rs, src/mios-rs/mios-runtime/Cargo.toml, usr/lib/mios/agent-pipe/server.py
+[package]
+name = "mios-agent-pipe"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mios-runtime = { path = "../mios-runtime" }
+ab_glyph = "0.2"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form", "json"] }
+base64 = "0.22"
+chrono.workspace = true
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
+fancy-regex = "0.14"
+flate2 = "1"
+futures-util = "0.3"
+hmac = "0.12"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-graceful", "service"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+jsonschema = { version = "0.33", default-features = false }
+libc.workspace = true
+# The grammar engine behind custom tools' lark and regex formats, at the version the Python used.
+llguidance = { version = "=1.9.1", default-features = false, features = ["lark", "referencing"] }
+minijinja = { version = "2", features = ["json", "loader"] }
+# Pure Rust and only the encoder: the page of a new code app draws its own picture.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rand = "0.8"
+regex.workspace = true
+# No TLS here: `http` sends https through curl, so the static musl binary carries no C crypto.
+reqwest = { version = "0.12", default-features = false, features = ["stream", "json", "gzip", "deflate"] }
+serde.workspace = true
+# Values keep insertion order, as the Python dicts they replace do, and floats survive a round trip: audit records are hashed.
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+# TLS for the shared login database only: a login never travels without it, and the server is checked against the listed certificates of the machines.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# TOTP codes are HMAC-SHA-1 in every authenticator app.
+sha1 = "0.10"
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-postgres-rustls = "0.13"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-chrono-0_4"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+toml.workspace = true
+tower = { version = "0.5", features = ["util"] }
+# Python compares identifiers in NFKC.
+unicode-normalization = "0.1"

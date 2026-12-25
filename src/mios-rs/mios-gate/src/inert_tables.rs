@@ -11,7 +11,7 @@ const CHECK: &str = "no-inert-ssot-tables";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const CODE_EXT: [&str; 7] = [".py", ".sh", ".ps1", ".rs", ".js", ".ts", ".mjs"];
 const NON_CONSUMER_DIRS: [&str; 3] = ["docs/", "usr/share/doc/", "usr/share/mios/reference/"];
-/// concat! so the contiguous marker never appears here (task_945).
+/// concat! so the contiguous marker never appears here.
 const GENERATED: &str = concat!("# GENERATED IN FULL", " from usr/share/mios/mios.toml");
 
 fn report(ok: bool, summary: String, findings: Vec<String>) -> Report {
@@ -64,12 +64,6 @@ fn occurrences(hay: &str, needle: &str) -> Vec<usize> {
         from = e;
     }
     out
-}
-
-/// `needle` appearing in `hay` on identifier boundaries.
-#[cfg(test)]
-fn word_in(hay: &str, needle: &str) -> bool {
-    !occurrences(hay, needle).is_empty()
 }
 
 /// How far a bracket scan may run: one statement, not the file.
@@ -148,7 +142,7 @@ enum Hop {
 
 /// Walk the postfix chain that starts at `at` (just past a value that IS the
 /// parsed SSOT) and report its FIRST descent. `d["a"]["b"]` reads [a]; the
-/// second subscript indexes a sub-table and is never looked at (task_945).
+/// second subscript indexes a sub-table and is never looked at.
 /// A value passed as an argument (`f(d)["a"]`) keeps its chain past the call.
 fn chain(text: &str, at: usize, re: &Res) -> Hop {
     let b = text.as_bytes();
@@ -308,7 +302,7 @@ fn expr(text: &str, start: usize, end: usize, re: &Res) -> Expr {
 
 /// Does `e` evaluate to the WHOLE parse? Any reference that descends
 /// (`data["logging"]`, `load().get("x")`) makes it a sub-table instead, so the
-/// name bound from it is not an SSOT holder (task_945).
+/// name bound from it is not an SSOT holder.
 fn is_root(
     text: &str,
     e: &Expr,
@@ -408,7 +402,7 @@ fn defs(text: &str, re: &Res) -> Vec<Def> {
 
 /// Names holding the WHOLE parsed SSOT, and the helpers returning it, closed
 /// transitively: through bindings, through `return`, and through a parameter
-/// a caller in this file fills with the parse (task_945).
+/// a caller in this file fills with the parse.
 fn ssot_names(text: &str, re: &Res) -> (BTreeSet<String>, BTreeSet<String>) {
     let b = text.as_bytes();
     // Scan bindings ONCE: the fixpoint must not re-scan (quadratic).
@@ -474,7 +468,7 @@ fn ssot_names(text: &str, re: &Res) -> (BTreeSet<String>, BTreeSet<String>) {
 }
 
 /// Table names this file reads OUT OF the SSOT: a subscript counts only when what
-/// it indexes IS the whole parse, or a name bound to it (task_945).
+/// it indexes IS the whole parse, or a name bound to it.
 fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
     let (names, loaders) = ssot_names(text, re);
     let b = text.as_bytes();
@@ -487,16 +481,28 @@ fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
             }
         }
     }
-    for c in re.value.captures_iter(text) {
+    for c in [&re.value, &re.section]
+        .into_iter()
+        .flat_map(|accessor| accessor.captures_iter(text))
+    {
         if names.contains(c.get(1).map(|m| m.as_str()).unwrap_or("")) {
             if let Some(key) = c.get(2) {
                 keys.insert(key.as_str().to_string());
             }
         }
     }
+    // The closure's parameter is the root in that closure alone: the next one may
+    // reuse its name for a sub-table.
+    for c in re.closure.captures_iter(text) {
+        let [_, holder, param, read, key] =
+            std::array::from_fn(|i| c.get(i).map_or("", |m| m.as_str()));
+        if param == read && names.contains(holder) {
+            keys.insert(key.to_string());
+        }
+    }
     // Load-and-read in one expression: only the FIRST descent after the load
     // indexes the SSOT itself, so `load(..)["a"].get("b")` credits [a], never
-    // top-level [b] (task_945).
+    // top-level [b].
     for m in re.load.find_iter(text) {
         if m.as_str().starts_with("_toml_section") {
             continue;
@@ -526,7 +532,7 @@ fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
 
 /// Blank comments (`#`, `//`, `/* */`) and Python docstrings, keeping string
 /// literals, offsets and newlines, so a comment naming an access shape credits
-/// nothing (task_945). Slash comments reuse `rust_trivia`.
+/// nothing. Slash comments reuse `rust_trivia`.
 fn strip_trivia(text: &str, rel: &str) -> String {
     let b = text.as_bytes();
     let py = rel.ends_with(".py");
@@ -777,6 +783,8 @@ struct Res {
     lit: Regex,
     sub: Regex,
     value: Regex,
+    section: Regex,
+    closure: Regex,
     ctx: Regex,
     test_path: Regex,
 }
@@ -784,12 +792,12 @@ struct Res {
 fn build_res() -> Option<Res> {
     // .ok()? not expect(): CI runs clippy -D warnings.
     Some(Res {
-        // Seeds for "yields the SSOT"; full path only (task_945). resolve_merged is
+        // Seeds for "yields the SSOT"; full path only. resolve_merged is
         // the native resolver's twin of load_merged; operator_view / base_view are what
         // root code reads (vendor + host, plus only the operator tier's credential values
-        // and enable toggles).
+        // and enable toggles). support::config is the runtime crate's own load of it.
         load: Regex::new(
-            r"(?:tomllib|toml|rtoml|tomlkit)\.loads?\(|toml::from_str|parse::<toml::(?:Table|Value)>|(?:load|resolve)_merged|_toml_section|mios_toml\.(?:load|resolve|operator_view|base_view)|load_mios_toml|MIOS_TOML|usr/share/mios/mios\.toml|\b_?ssot(?:_root)?\s*\(|\bload_ssot\s*\(",
+            r"(?:tomllib|toml|rtoml|tomlkit)\.loads?\(|toml::from_str|parse::<toml::(?:Table|Value)>|(?:load|resolve)_merged|_toml_section|mios_toml\.(?:load|resolve|operator_view|base_view)|load_mios_toml|support::config\s*\(|MIOS_TOML|usr/share/mios/mios\.toml|\b_?ssot(?:_root)?\s*\(|\bload_ssot\s*\(",
         )
         .ok()?,
         bind: Regex::new(r"(?m)^[^\S\n]*([A-Za-z_]\w*)[^\S\n]*(?::[^=\n]+)?=[^\S\n]*(.*)$").ok()?,
@@ -812,7 +820,15 @@ fn build_res() -> Option<Res> {
             .ok()?,
         value: Regex::new(r#"\bconfig_value\(\s*&?([A-Za-z_]\w*)\s*,\s*"root"\s*,\s*"(\w+)"\s*\)"#)
             .ok()?,
-        ctx: Regex::new(r"mios\.toml|mios_toml|_toml_section|(?:load|resolve)_merged|MIOS_TOML")
+        // the native accessors' `section(root, "table.key")`
+        section: Regex::new(r#"\bsection\(\s*&?([A-Za-z_]\w*)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
+            .ok()?,
+        // `root.and_then(|all| all.get("table")`
+        closure: Regex::new(
+            r#"\b([A-Za-z_]\w*)\s*(?:\.as_ref\(\)\s*)?\.(?:and_then|map)\(\s*\|([A-Za-z_]\w*)[^\S\n]*(?::[^|\n]*)?\|\s*\{?\s*([A-Za-z_]\w*)\s*\.get\(\s*"([\w-]+)""#,
+        )
+        .ok()?,
+        ctx: Regex::new(r"mios\.toml|mios_toml|_toml_section|(?:load|resolve)_merged|support::config\b|MIOS_TOML")
             .ok()?,
         test_path: Regex::new(r"(^|/)tests?/|(^|/)test[-_]").ok()?,
     })
@@ -848,6 +864,17 @@ fn anywhere_patterns(table: &str, keys: &[String]) -> Vec<Regex> {
     out
 }
 
+/// A tracked path that has no text of its own to read: deleted from the tree, a
+/// submodule, or a link that dangles or names a directory. Any other path that
+/// will not read is a consumer the gate did not see.
+fn holds_no_source(path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => !meta.is_file(),
+        Err(e) => matches!(e.kind(), NotFound | NotADirectory),
+    }
+}
+
 pub fn check(root: &Path) -> Report {
     let ssot = root.join(SSOT);
     let raw = match std::fs::read_to_string(&ssot) {
@@ -866,11 +893,14 @@ pub fn check(root: &Path) -> Report {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files"])
+        .args(["ls-files", "-z"])
         .output();
     let listing = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) if o.status.success() => o.stdout,
         _ => return cannot_run("git ls-files failed -- the consumer corpus is unknown"),
+    };
+    let Ok(listing) = String::from_utf8(listing) else {
+        return cannot_run("a tracked path is not UTF-8 -- the consumer corpus is incomplete");
     };
 
     let Some(re) = build_res() else {
@@ -922,7 +952,7 @@ pub fn check(root: &Path) -> Report {
         }
     }
 
-    for rel in listing.lines() {
+    for rel in listing.split_terminator('\0') {
         if pending.is_empty() {
             break;
         }
@@ -935,7 +965,12 @@ pub fn check(root: &Path) -> Report {
         let path = root.join(rel);
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
-            Err(_) => continue,
+            Err(_) if holds_no_source(&path) => continue,
+            Err(e) => {
+                return cannot_run(format!(
+                    "{rel} could not be read ({e}) -- the consumer corpus is incomplete"
+                ))
+            }
         };
         let is_code = CODE_EXT.iter().any(|e| rel.ends_with(e)) || bytes.starts_with(b"#!");
         if !is_code {
@@ -946,7 +981,7 @@ pub fn check(root: &Path) -> Report {
         if full[..full.floor_char_boundary(head_len)].contains(GENERATED) {
             continue;
         }
-        // Comments and docstrings credit nothing (task_945).
+        // Comments and docstrings credit nothing.
         let text = strip_trivia(&full, rel);
         // Whether the file deals with the SSOT at all is asked of the RAW text: a
         // header naming mios.toml credits no table, it only admits the file's
@@ -1112,183 +1147,133 @@ pub fn check(root: &Path) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::artifact::tests::{verdict, Table};
 
-    fn keys(src: &str) -> BTreeSet<String> {
-        ssot_keys(src, &build_res().unwrap_or_else(|| unreachable!()))
+    fn re() -> Res {
+        build_res().unwrap()
     }
 
-    /// THE DEFECT (task_945): a local dict must not credit a table.
+    fn sorted(set: BTreeSet<String>) -> Vec<String> {
+        set.into_iter().collect()
+    }
+
+    /// Which tables one source text credits. Every row wants the exact set.
     #[test]
-    fn local_dict_subscript_is_not_ssot_evidence() {
-        let src = "# reads usr/share/mios/mios.toml elsewhere\np = _offline_posture()\nif p[\"offline\"]:\n    pass\n";
-        assert!(
-            !keys(src).contains("offline"),
-            "a subscript of an unrelated dict must not credit a table"
+    fn what_counts_as_reading_a_table() {
+        let mut failed = Vec::new();
+        let mut rows = 0;
+        let mut row = |name: &str, got: Vec<String>, want: &[&str]| {
+            rows += 1;
+            if got != want {
+                failed.push(format!("[{name}] credited {got:?}, want {want:?}"));
+            }
+        };
+
+        // subscripts and accessors: only a value that IS the whole parse credits
+        let window = "def f():\n    return tomllib.load(fh)\n";
+        let window = format!(
+            "{window}{}\u{270e}\n_S = f()\nv = _S[\"tbl\"]\n",
+            "#".repeat(2005 - window.len())
         );
-    }
-
-    /// The other side: a real read must still credit.
-    #[test]
-    fn a_subscript_on_the_parse_itself_is_evidence() {
-        let src = "ceiling = tomllib.load(fh)[\"tests\"][\"max_checks_without_negative\"]\n";
         assert!(
-            keys(src).contains("tests"),
-            "a read off the parse must credit"
+            !window.is_char_boundary("def f(".len() + 2000),
+            "the scan window must end inside the char"
         );
-    }
-
-    #[test]
-    fn a_name_bound_from_the_parse_is_evidence() {
-        let src = "with open(p, \"rb\") as f:\n    data = tomllib.load(f)\ncfg = data.get(\"cockpit\", {})\n";
-        assert!(
-            keys(src).contains("cockpit"),
-            "a name bound from the parse must credit"
-        );
-    }
-
-    #[test]
-    fn native_root_accessor_on_parsed_ssot_is_evidence() {
-        let src = "let doc: toml::Value = toml::from_str(ssot)?;\nlet config = config_value(&doc, \"root\", \"cockpit\")?;\n";
-        assert!(keys(src).contains("cockpit"));
-    }
-
-    #[test]
-    fn native_accessor_on_unrelated_or_nested_value_is_not_root_evidence() {
-        let unrelated = "let doc = unrelated_config();\nlet config = config_value(&doc, \"root\", \"cockpit\")?;\n";
-        let nested = "let doc: toml::Value = toml::from_str(ssot)?;\nlet config = config_value(&doc, \"identity\", \"cockpit\")?;\n";
-        assert!(!keys(unrelated).contains("cockpit"));
-        assert!(!keys(nested).contains("cockpit"));
-    }
-
-    /// The native layered resolver yields the SSOT exactly as load_merged does;
-    /// generators ported to Rust read their tables off it.
-    #[test]
-    fn native_resolve_merged_binding_is_evidence() {
-        let src = "let doc = mios_resolver::resolve_merged(Some(root), false)?;\nlet networks = doc\n    .get(\"networks\")\n    .and_then(|v| v.as_table());\n";
-        let re = build_res().unwrap_or_else(|| unreachable!());
-        assert!(
-            re.ctx.is_match(src),
-            "the file must be scanned as an SSOT reader"
-        );
-        assert!(keys(src).contains("networks"));
-        let unrelated =
-            "let doc = other::resolve(Some(root))?;\nlet networks = doc\n    .get(\"networks\");\n";
-        assert!(!re.ctx.is_match(unrelated));
-        assert!(!keys(unrelated).contains("networks"));
-    }
-
-    /// Root code reads the operator view (vendor + host, plus only the operator tier's
-    /// credential values and toggles) through a helper: that binding credits too.
-    #[test]
-    fn the_operator_view_through_a_helper_is_evidence() {
-        let src = "def _load_data() -> dict:\n    return mios_toml.operator_view()[0]\n\n\ndef _load_config(data=None):\n    data = _load_data() if data is None else data\n    ts = data.get(\"tailscale\", {})\n";
-        assert!(
-            keys(src).contains("tailscale"),
-            "the operator view must credit"
-        );
-        let base = "base = mios_toml.derive_ports(mios_toml.base_view())\nts = base.get(\"tailscale\", {})\n";
-        assert!(
-            keys(base).contains("tailscale"),
-            "the base view must credit"
-        );
-        let other = "def _load_data() -> dict:\n    return mios_toml.other_view()[0]\n\n\ndef _load_config(data=None):\n    data = _load_data() if data is None else data\n    ts = data.get(\"tailscale\", {})\n";
-        assert!(
-            !keys(other).contains("tailscale"),
-            "an unrelated view must not credit"
-        );
-    }
-
-    /// One indirection through a loader helper must still credit.
-    #[test]
-    fn a_helper_that_parses_makes_its_callers_binding_evidence() {
-        let src = "def _ssot_root():\n    return tomllib.load(open(P, 'rb'))\n_SSOT = _ssot_root()\n_DB = _SSOT.get(\"database\") or {}\n";
-        assert!(
-            keys(src).contains("database"),
-            "one indirection must still credit"
-        );
-    }
-
-    /// THE SUB-TABLE HOLE (task_945): a name bound from `[x]` is not the SSOT,
-    /// so reading `[x].y` off it must not credit top-level `[y]`.
-    #[test]
-    fn a_name_bound_from_a_sub_table_is_not_a_holder() {
-        for src in [
-            "data = tomllib.load(f)\nlg = data[\"logging\"]\np = lg.get(\"pipeline\")\n",
-            "data = tomllib.load(f)\nlg = data.get(\"logging\", {})\np = lg[\"pipeline\"]\n",
-            "lg = tomllib.load(f)[\"logging\"]\np = lg.get(\"pipeline\")\n",
-            "lg = _toml_section(\"logging\")\np = lg.get(\"pipeline\")\n",
-            "def _lg():\n    return tomllib.load(f)[\"logging\"]\nlg = _lg()\np = lg.get(\"pipeline\")\n",
-            "p = tomllib.load(f)[\"logging\"].get(\"pipeline\")\n",
-            "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc\n    .get(\"logging\");\nlet p = lg.get(\"pipeline\");\n",
+        for (name, src, want) in [
+            ("a local dict", "# reads usr/share/mios/mios.toml elsewhere\np = _offline_posture()\nif p[\"offline\"]:\n    pass\n", &[] as &[&str]),
+            ("the parse itself", "ceiling = tomllib.load(fh)[\"tests\"][\"max_checks_without_negative\"]\n", &["tests"]),
+            ("a name bound from the parse", "with open(p, \"rb\") as f:\n    data = tomllib.load(f)\ncfg = data.get(\"cockpit\", {})\n", &["cockpit"]),
+            ("the native root accessor", "let doc: toml::Value = toml::from_str(ssot)?;\nlet config = config_value(&doc, \"root\", \"cockpit\")?;\n", &["cockpit"]),
+            ("the native accessor on another value", "let doc = unrelated_config();\nlet config = config_value(&doc, \"root\", \"cockpit\")?;\n", &[]),
+            ("the native accessor on a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet config = config_value(&doc, \"identity\", \"cockpit\")?;\n", &[]),
+            ("the native layered resolver", "let doc = mios_resolver::resolve_merged(Some(root), false)?;\nlet networks = doc\n    .get(\"networks\")\n    .and_then(|v| v.as_table());\n", &["networks"]),
+            ("another resolver", "let doc = other::resolve(Some(root))?;\nlet networks = doc\n    .get(\"networks\");\n", &[]),
+            ("the operator view through a helper", "def _load_data() -> dict:\n    return mios_toml.operator_view()[0]\n\n\ndef _load_config(data=None):\n    data = _load_data() if data is None else data\n    ts = data.get(\"tailscale\", {})\n", &["tailscale"]),
+            ("the base view", "base = mios_toml.derive_ports(mios_toml.base_view())\nts = base.get(\"tailscale\", {})\n", &["tailscale"]),
+            ("an unrelated view", "def _load_data() -> dict:\n    return mios_toml.other_view()[0]\n\n\ndef _load_config(data=None):\n    data = _load_data() if data is None else data\n    ts = data.get(\"tailscale\", {})\n", &[]),
+            ("a helper that parses", "def _ssot_root():\n    return tomllib.load(open(P, 'rb'))\n_SSOT = _ssot_root()\n_DB = _SSOT.get(\"database\") or {}\n", &["database"]),
+            ("[a].b by subscript then get", "data = tomllib.load(f)\nlg = data[\"logging\"]\np = lg.get(\"pipeline\")\n", &["logging"]),
+            ("[a].b by get then subscript", "data = tomllib.load(f)\nlg = data.get(\"logging\", {})\np = lg[\"pipeline\"]\n", &["logging"]),
+            ("[a].b off the load", "lg = tomllib.load(f)[\"logging\"]\np = lg.get(\"pipeline\")\n", &["logging"]),
+            ("[a].b off a section helper", "lg = _toml_section(\"logging\")\np = lg.get(\"pipeline\")\n", &[]),
+            ("[a].b off a local helper", "def _lg():\n    return tomllib.load(f)[\"logging\"]\nlg = _lg()\np = lg.get(\"pipeline\")\n", &["logging"]),
+            ("[a].b in one expression", "p = tomllib.load(f)[\"logging\"].get(\"pipeline\")\n", &["logging"]),
+            ("[a].b in Rust", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc\n    .get(\"logging\");\nlet p = lg.get(\"pipeline\");\n", &["logging"]),
+            ("a parameter a caller fills with the parse", "def check(data, mt):\n    return set(data.get(\"namespace_bijection\", {}))\n\ndef main():\n    errs = check(tomllib.load(fh), mt)\n", &["namespace_bijection"]),
+            ("a parameter a caller fills with something else", "def check(data, mt):\n    return set(data.get(\"namespace_bijection\", {}))\n\ndef main():\n    errs = check(other(), mt)\n", &[]),
+            ("Rust's fallible binding", "if let Ok(doc) = text.parse::<toml::Table>() {\n    if let Some(t) = doc.get(\"tune\").and_then(|v| v.as_table()) {\n", &["tune"]),
+            ("a hyphenated table and its sub-key", "d = tomllib.load(f)\nmf = d.get(\"mios-find\", {}).get(\"aliases\", {})\n", &["mios-find"]),
+            ("the parse wrapped in a call", "base = derive(tomllib.load(f))\nts = base.get(\"tailscale\")\n", &["tailscale"]),
+            ("the runtime's own loader", "let config = support::config().unwrap_or_else(|why| {\n    Value::Table(Default::default())\n});\nlet setting = |key: &str| config.get(\"eval\").and_then(|table| table.get(key));\n", &["eval"]),
+            ("a closure over the parse", "let merged = mios_resolver::resolve_merged_readable(None, false)\n    .ok();\nlet cfg = merged\n    .and_then(|all: Value| all.get(\"shell_session\").cloned())\n", &["shell_session"]),
+            ("a closure over a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc.get(\"logging\");\nlet p = lg.and_then(|t| t.get(\"pipeline\"));\n", &["logging"]),
+            ("a closure parameter reused for a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet p = doc.as_ref().and_then(|t| t.get(\"logging\")).and_then(|t| t.get(\"pipeline\"));\n", &["logging"]),
+            ("a closure over the parse that reads another value", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = other();\nlet p = doc.as_ref().map(|_t| lg.get(\"pipeline\"));\n", &[]),
+            ("the native section accessor", "let doc: toml::Value = toml::from_str(ssot)?;\nlet a = section(&doc, \"template_exclude\")?;\nlet b = section(&doc, \"build.bake\")?;\n", &["build", "template_exclude"]),
+            ("the section accessor on a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc.get(\"logging\");\nlet p = section(lg, \"pipeline\")?;\n", &["logging"]),
+            ("a scan window ending inside a character", window.as_str(), &["tbl"]),
         ] {
-            let k = keys(src);
-            assert!(!k.contains("pipeline"), "[logging].pipeline credited [pipeline]: {src}");
+            row(name, sorted(ssot_keys(src, &re())), want);
         }
-        // the other side: the table actually read off the parse still credits
-        let k = keys("data = tomllib.load(f)\nlg = data[\"logging\"]\np = lg.get(\"pipeline\")\n");
-        assert!(k.contains("logging"), "{k:?}");
-        let k = keys("p = tomllib.load(f)[\"logging\"].get(\"pipeline\")\n");
-        assert!(k.contains("logging"), "{k:?}");
-    }
-
-    /// A whole parse handed on stays a holder: through a call, a tuple slot,
-    /// a parameter a caller fills, and Rust's fallible binding.
-    #[test]
-    fn the_whole_parse_stays_a_holder_through_indirection() {
-        let param = "def check(data, mt):\n    return set(data.get(\"namespace_bijection\", {}))\n\ndef main():\n    errs = check(tomllib.load(fh), mt)\n";
-        assert!(keys(param).contains("namespace_bijection"));
-        let unfilled = "def check(data, mt):\n    return set(data.get(\"namespace_bijection\", {}))\n\ndef main():\n    errs = check(other(), mt)\n";
-        assert!(!keys(unfilled).contains("namespace_bijection"));
-        let iflet = "if let Ok(doc) = text.parse::<toml::Table>() {\n    if let Some(t) = doc.get(\"tune\").and_then(|v| v.as_table()) {\n";
-        assert!(keys(iflet).contains("tune"));
-        let hyphen = "d = tomllib.load(f)\nmf = d.get(\"mios-find\", {}).get(\"aliases\", {})\n";
-        let k = keys(hyphen);
-        assert!(k.contains("mios-find") && !k.contains("aliases"), "{k:?}");
-        let wrapped = "base = derive(tomllib.load(f))\nts = base.get(\"tailscale\")\n";
-        assert!(keys(wrapped).contains("tailscale"));
-    }
-
-    /// A hand parser comparing a line with the header reads that table; the
-    /// header inside a message does not.
-    #[test]
-    fn a_header_comparison_is_evidence_and_a_message_is_not() {
-        let pats = anywhere_patterns("namespace_census", &[]);
-        let hit = |s: &str| pats.iter().any(|p| p.is_match(s));
-        assert!(hit("in_sec = t == \"[namespace_census]\";"));
-        assert!(!hit(
-            "eprintln!(\"list it in [namespace_census].allow_orphans\");"
-        ));
-    }
-
-    /// REGRESSION: the binder must not cross newlines (task_945).
-    #[test]
-    fn the_binder_does_not_cross_newlines() {
-        let src = "try:\n    with open(p, 'rb') as f:\n        data = tomllib.load(f)\n    x = data[\"kargs\"]\n";
-        let (names, _) = ssot_names(src, &build_res().unwrap_or_else(|| unreachable!()));
-        assert!(
-            names.contains("data"),
-            "the real binding must survive: {names:?}"
+        let split = "try:\n    with open(p, 'rb') as f:\n        data = tomllib.load(f)\n    x = data[\"kargs\"]\n";
+        row(
+            "a binding does not cross a newline",
+            sorted(ssot_names(split, &re()).0),
+            &["data"],
         );
-        assert!(!names.contains("try"), "`try` is not a binding: {names:?}");
-    }
 
-    /// REGRESSION: the 2000-byte loader window ended inside a multi-byte char
-    /// in mios.toml-reading code and panicked the whole gate.
-    #[test]
-    fn the_loader_window_never_splits_a_multibyte_char() {
-        let head = "def f():\n    return tomllib.load(fh)\n";
-        let pad = "#".repeat(2005 - head.len());
-        let src = format!("{head}{pad}\u{270e}\n_S = f()\nv = _S[\"tbl\"]\n");
-        assert!(
-            !src.is_char_boundary("def f(".len() + 2000),
-            "the fixture must put the window edge inside the char"
-        );
-        assert!(keys(&src).contains("tbl"), "the loader must still credit");
-    }
+        // the pattern hits: whether a file is an SSOT reader, header comparisons, identifier boundaries
+        let header = anywhere_patterns("namespace_census", &[]);
+        for (name, hit, want) in [
+            (
+                "the native resolver marks an SSOT reader",
+                re().ctx
+                    .is_match("let doc = mios_resolver::resolve_merged(Some(root), false)?;"),
+                true,
+            ),
+            (
+                "another resolver does not",
+                re().ctx.is_match("let doc = other::resolve(Some(root))?;"),
+                false,
+            ),
+            (
+                "a line compared with the header",
+                header
+                    .iter()
+                    .any(|p| p.is_match("in_sec = t == \"[namespace_census]\";")),
+                true,
+            ),
+            (
+                "the header inside a message",
+                header.iter().any(|p| {
+                    p.is_match("eprintln!(\"list it in [namespace_census].allow_orphans\");")
+                }),
+                false,
+            ),
+            (
+                "a whole identifier",
+                !occurrences("a = cfg.get('x')", "cfg").is_empty(),
+                true,
+            ),
+            (
+                "an identifier's prefix",
+                !occurrences("a = cfgx.get('x')", "cfg").is_empty(),
+                false,
+            ),
+            (
+                "an identifier's suffix",
+                !occurrences("a = mycfg", "cfg").is_empty(),
+                false,
+            ),
+        ] {
+            row(
+                name,
+                vec![hit.to_string()],
+                &[if want { "true" } else { "false" }],
+            );
+        }
 
-    type FixtureResult<T> = Result<T, Box<dyn std::error::Error>>;
-
-    fn pointer_hits(src: &str) -> FixtureResult<BTreeSet<String>> {
+        // literal JSON pointers in Rust
         let data: toml::Value = r#"
 [mios_pointer_fixture]
 rows = ["one"]
@@ -1298,133 +1283,246 @@ rows = ["one"]
 "rows/~" = 1
 "rows~1" = 2
 "#
-        .parse()?;
-        let top = data.as_table().ok_or("pointer fixture is not a table")?;
-        Ok(json_pointer_tables(src, top))
-    }
-
-    #[test]
-    fn json_pointer_literal_calls_credit_real_keys() -> FixtureResult<()> {
-        for src in [
-            r#"let rows = value.pointer("/mios_pointer_fixture/rows");"#,
-            "let rows = value\n .pointer(\n \"/mios_pointer_fixture/rows\"\n);",
-            r##"let rows = value.pointer(r#"/mios_pointer_fixture/rows"#);"##,
-            r#"let rows = value. /* method */ pointer(/* path */ "/mios_pointer_fixture/rows");"#,
-            r#"let quote = '"'; let rows = value.pointer("/mios_pointer_fixture/rows/0");"#,
-            r#"let rows = value.pointer("/mios_pointer_fixture/slash\\key");"#,
-            r#"let rows = value.pointer("/mios_pointer_fixture/quoted\"key");"#,
+        .parse()
+        .unwrap();
+        const FIXTURE: &[&str] = &["mios_pointer_fixture"];
+        const ESCAPED: &[&str] = &["mios/pointer~fixture"];
+        for (src, want) in [
+            (
+                r#"let rows = value.pointer("/mios_pointer_fixture/rows");"#,
+                FIXTURE,
+            ),
+            (
+                "let rows = value\n .pointer(\n \"/mios_pointer_fixture/rows\"\n);",
+                FIXTURE,
+            ),
+            (
+                r##"let rows = value.pointer(r#"/mios_pointer_fixture/rows"#);"##,
+                FIXTURE,
+            ),
+            (
+                r#"let rows = value. /* method */ pointer(/* path */ "/mios_pointer_fixture/rows");"#,
+                FIXTURE,
+            ),
+            (
+                r#"let quote = '"'; let rows = value.pointer("/mios_pointer_fixture/rows/0");"#,
+                FIXTURE,
+            ),
+            (
+                r#"let rows = value.pointer("/mios_pointer_fixture/slash\\key");"#,
+                FIXTURE,
+            ),
+            (
+                r#"let rows = value.pointer("/mios_pointer_fixture/quoted\"key");"#,
+                FIXTURE,
+            ),
+            (r#"v.pointer("/mios~1pointer~0fixture/rows~1~0")"#, ESCAPED),
+            (r#"v.pointer("/mios~1pointer~0fixture/rows~01")"#, ESCAPED),
+            // keys the SSOT does not hold, and broken escapes
+            (r#"v.pointer("/mios_pointer_fixture_extra/rows")"#, &[]),
+            (r#"v.pointer("/mios_pointer_fixture/rows_extra")"#, &[]),
+            (r#"v.pointer("/mios_pointer_fixture/missing")"#, &[]),
+            (r#"v.pointer("/unknown/rows")"#, &[]),
+            (r#"v.pointer("/mios_pointer_fixture")"#, &[]),
+            (r#"v.pointer("mios_pointer_fixture/rows")"#, &[]),
+            (r#"v.pointer("/mios_pointer_fixture/rows/~2")"#, &[]),
+            (r#"v.pointer("/mios_pointer_fixture/rows/~")"#, &[]),
+            (r#"v.pointer("/mios~2pointer~0fixture/rows~1~0")"#, &[]),
+            // text, comments and quoted code
+            (r#"let path = "/mios_pointer_fixture/rows";"#, &[]),
+            (
+                r#"let message = "read /mios_pointer_fixture/rows here";"#,
+                &[],
+            ),
+            (r#"// v.pointer("/mios_pointer_fixture/rows");"#, &[]),
+            (
+                r#"/* outer /* nested */ v.pointer("/mios_pointer_fixture/rows"); */"#,
+                &[],
+            ),
+            (
+                r#"let code = "v.pointer(\"/mios_pointer_fixture/rows\")";"#,
+                &[],
+            ),
+            (
+                r###"let code = r##"v.pointer("/mios_pointer_fixture/rows")"##;"###,
+                &[],
+            ),
+            (
+                r#"let code = b"v.pointer(\"/mios_pointer_fixture/rows\")";"#,
+                &[],
+            ),
+            (
+                r###"let code = br##"v.pointer("/mios_pointer_fixture/rows")"##;"###,
+                &[],
+            ),
+            // anything but one literal argument to that method
+            (r#"v.pointer(path)"#, &[]),
+            (r#"pointer("/mios_pointer_fixture/rows")"#, &[]),
+            (r#"v.pointer_mut("/mios_pointer_fixture/rows")"#, &[]),
+            (r#"v.my_pointer("/mios_pointer_fixture/rows")"#, &[]),
+            (r#"v.pointer_extra("/mios_pointer_fixture/rows")"#, &[]),
+            (r#"v.pointer("/mios_pointer_fixture/rows", other)"#, &[]),
+            (
+                r#"v.pointer(concat!("/mios_pointer_fixture", "/rows"))"#,
+                &[],
+            ),
+            (r#"v.pointer("/mios_pointer_fixture/rows\q")"#, &[]),
+            (r#"v.pointer("\u002fmios_pointer_fixture/rows")"#, &[]),
+            (r#"v.pointer("\u{2f}mios_pointer_fixture/rows")"#, &[]),
         ] {
-            assert!(pointer_hits(src)?.contains("mios_pointer_fixture"), "{src}");
+            row(
+                src,
+                sorted(json_pointer_tables(src, data.as_table().unwrap())),
+                want,
+            );
         }
-        Ok(())
+        assert!(
+            failed.is_empty(),
+            "{} of {rows} rows failed:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
     }
 
-    #[test]
-    fn json_pointer_segments_require_real_keys_and_valid_escapes() -> FixtureResult<()> {
-        let escaped = r#"v.pointer("/mios~1pointer~0fixture/rows~1~0")"#;
-        assert!(pointer_hits(escaped)?.contains("mios/pointer~fixture"));
-        let once = r#"v.pointer("/mios~1pointer~0fixture/rows~01")"#;
-        assert!(pointer_hits(once)?.contains("mios/pointer~fixture"));
-        for path in [
-            "/mios_pointer_fixture_extra/rows",
-            "/mios_pointer_fixture/rows_extra",
-            "/mios_pointer_fixture/missing",
-            "/unknown/rows",
-            "/mios_pointer_fixture",
-            "mios_pointer_fixture/rows",
-            "/mios_pointer_fixture/rows/~2",
-            "/mios_pointer_fixture/rows/~",
-            "/mios~2pointer~0fixture/rows~1~0",
-        ] {
-            let src = format!("v.pointer({path:?})");
-            assert!(pointer_hits(&src)?.is_empty(), "{src}");
+    fn tree(ssot: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, text) in files.iter().copied().chain([(SSOT, ssot)]) {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
-        Ok(())
+        dir
     }
 
-    #[test]
-    fn json_pointer_text_comments_and_quoted_code_do_not_credit() -> FixtureResult<()> {
-        for src in [
-            r#"let path = "/mios_pointer_fixture/rows";"#,
-            r#"let message = "read /mios_pointer_fixture/rows here";"#,
-            r#"// v.pointer("/mios_pointer_fixture/rows");"#,
-            r#"/* outer /* nested */ v.pointer("/mios_pointer_fixture/rows"); */"#,
-            r#"let code = "v.pointer(\"/mios_pointer_fixture/rows\")";"#,
-            r###"let code = r##"v.pointer("/mios_pointer_fixture/rows")"##;"###,
-            r#"let code = b"v.pointer(\"/mios_pointer_fixture/rows\")";"#,
-            r###"let code = br##"v.pointer("/mios_pointer_fixture/rows")"##;"###,
-        ] {
-            assert!(pointer_hits(src)?.is_empty(), "{src}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn json_pointer_requires_a_single_literal_method_argument() -> FixtureResult<()> {
-        for src in [
-            r#"v.pointer(path)"#,
-            r#"pointer("/mios_pointer_fixture/rows")"#,
-            r#"v.pointer_mut("/mios_pointer_fixture/rows")"#,
-            r#"v.my_pointer("/mios_pointer_fixture/rows")"#,
-            r#"v.pointer_extra("/mios_pointer_fixture/rows")"#,
-            r#"v.pointer("/mios_pointer_fixture/rows", other)"#,
-            r#"v.pointer(concat!("/mios_pointer_fixture", "/rows"))"#,
-            r#"v.pointer("/mios_pointer_fixture/rows\q")"#,
-            r#"v.pointer("\u002fmios_pointer_fixture/rows")"#,
-            r#"v.pointer("\u{2f}mios_pointer_fixture/rows")"#,
-        ] {
-            assert!(pointer_hits(src)?.is_empty(), "{src}");
-        }
-        Ok(())
-    }
-
-    fn pointer_gate(sources: &[(&str, &str)]) -> FixtureResult<Report> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        let ssot = root.join(SSOT);
-        std::fs::create_dir_all(ssot.parent().ok_or("fixture SSOT has no parent")?)?;
-        std::fs::write(
-            ssot,
-            "[mios_pointer_fixture]\nrows = ['one']\n[ssot_tables]\nunconsumed = []\nmax_unconsumed = 0\n",
-        )?;
-        let register_reader = "import tomllib\nwith open('usr/share/mios/mios.toml', 'rb') as fh:\n    data = tomllib.load(fh)\nlimit = data['ssot_tables']['max_unconsumed']\n";
-        for (path, text) in
-            std::iter::once(("register.py", register_reader)).chain(sources.iter().copied())
-        {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().ok_or("fixture source has no parent")?)?;
-            std::fs::write(path, text)?;
-        }
+    fn track(root: &Path) {
         for args in [["init", "-q"], ["add", "--all"]] {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(args)
-                .status()?;
-            if !status.success() {
-                return Err(format!("fixture Git {args:?} failed: {status}").into());
-            }
+            let git = Command::new("git").arg("-C").arg(root).args(args).status();
+            assert!(git.unwrap().success(), "fixture git {args:?}");
         }
-        Ok(check(root))
     }
 
+    /// The gate over small checkouts whose `[beta]` nothing reads and the register says so.
     #[test]
-    fn json_pointer_call_is_seen_without_a_local_loader_binding() -> FixtureResult<()> {
-        let result = pointer_gate(&[(
-            "src/project.rs",
-            r#"pub fn project(doc: &serde_json::Value) {
-    let _rows = doc.pointer("/mios_pointer_fixture/rows");
-}"#,
-        )])?;
-        assert!(result.ok, "{:?}", result.findings);
-        Ok(())
-    }
+    fn the_gate_over_a_checkout() {
+        const PLAIN: &str = "[alpha]\nk = 1\n\n[beta]\nj = 2\n\n[ssot_tables]\nmax_unconsumed = 1\nunconsumed = [\"beta\"]\n";
+        const READER: &str = "#!/usr/bin/env python3\nimport tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\nx = d[\"alpha\"]\nr = d[\"ssot_tables\"]\n";
+        let credited = &["entry `beta` has a consumer now"][..];
+        let mut t = Table::default();
 
-    #[test]
-    fn json_pointer_corpus_exclusions_remain_non_consumers() -> FixtureResult<()> {
+        // what a second reader adds
+        for (name, file, text, want) in [
+            ("no other reader", "usr/libexec/r.txt", "", &[] as &[&str]),
+            ("a comment and a docstring", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\n# example: d.get(\"beta\") and \"beta.j\" and _toml_section(\"beta\")\n\"\"\"d[\"beta\"]\"\"\"\ndef f():\n    \"\"\"Reads d[\"beta\"] and d.get(\"beta\").\"\"\"\n", &[]),
+            ("a real read", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ny = d[\"beta\"]\n", credited),
+            ("a real read under a non-ASCII name", "usr/libexec/caf\u{e9}.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ny = d[\"beta\"]\n", credited),
+            ("a read of [alpha].beta", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ny = d[\"alpha\"][\"beta\"]\nz = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))[\"alpha\"].get(\"beta\")\nw = d.get(\"alpha\", {}).get(\"beta\")\n", &[]),
+            ("a name bound from [alpha]", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\na = d[\"alpha\"]\ny = a.get(\"beta\")\nb = d.get(\"alpha\", {})\nz = b[\"beta\"]\n", &[]),
+            ("the parse passed as an argument", "usr/libexec/r.py", "import tomllib\nd = tomllib.load(open(\"usr/share/mios/mios.toml\",\"rb\"))\ndef use(cfg):\n    return cfg.get(\"beta\")\n\nuse(d)\n", credited),
+        ] {
+            let dir = tree(PLAIN, &[("usr/libexec/reader.py", READER), (file, text)]);
+            track(dir.path());
+            t.row(name, verdict(check(dir.path())), Ok(want));
+        }
+
+        // the register
+        let decoy = ("usr/libexec/decoy.py", "#!/usr/bin/env python3\n\"\"\"Reads usr/share/mios/mios.toml elsewhere.\"\"\"\nd = compute()\nif d[\"probe\"]:\n    pass\n");
+        let probe = "[ssot_tables]";
+        let list = "unconsumed = [\"beta\"]";
+        for (name, from, to, want) in [
+            (
+                "a table nothing reads",
+                probe,
+                "[probe]\nunused_key = \"x\"\n[ssot_tables]",
+                &["SSOT table [probe] has no access-shaped consumer"] as &[&str],
+            ),
+            (
+                "a raised ceiling",
+                "max_unconsumed = 1",
+                "max_unconsumed = 999",
+                &["max_unconsumed = 999 exceeds the 1 registered entries"],
+            ),
+            (
+                "a register over its ceiling",
+                "max_unconsumed = 1",
+                "max_unconsumed = 0",
+                &["unconsumed holds 1 entries, over the ratchet ceiling max_unconsumed = 0"],
+            ),
+            (
+                "a consumed table padding the register",
+                list,
+                "unconsumed = [\"alpha\"]",
+                &[
+                    "entry `alpha` has a consumer now",
+                    "SSOT table [beta] has no access-shaped consumer",
+                ],
+            ),
+            (
+                "an entry dropped",
+                "max_unconsumed = 1\nunconsumed = [\"beta\"]",
+                "max_unconsumed = 0\nunconsumed = []",
+                &["SSOT table [beta] has no access-shaped consumer"],
+            ),
+            (
+                "an entry listed twice",
+                "max_unconsumed = 1\nunconsumed = [\"beta\"]",
+                "max_unconsumed = 2\nunconsumed = [\"beta\", \"beta\"]",
+                &["unconsumed lists a table twice: beta"],
+            ),
+            (
+                "an entry for no table, out of order",
+                "max_unconsumed = 1\nunconsumed = [\"beta\"]",
+                "max_unconsumed = 2\nunconsumed = [\"gone\", \"beta\"]",
+                &[
+                    "unconsumed is not sorted",
+                    "entry `gone` names a table the SSOT no longer declares",
+                ],
+            ),
+            (
+                "no ceiling",
+                "max_unconsumed = 1\n",
+                "",
+                &["max_unconsumed is unset"],
+            ),
+            (
+                "no unconsumed key",
+                list,
+                "",
+                &[
+                    "declares no `unconsumed` key",
+                    "max_unconsumed = 1 exceeds the 0 registered entries",
+                    "SSOT table [beta]",
+                ],
+            ),
+            (
+                "no register",
+                "[ssot_tables]\nmax_unconsumed = 1\nunconsumed = [\"beta\"]\n",
+                "",
+                &["[ssot_tables] is absent", "SSOT table [beta]"],
+            ),
+            (
+                "a dotfiles registry section",
+                probe,
+                "[dotfiles.registry.x]\nsection = \"beta\"\n[ssot_tables]",
+                &["entry `beta` has a consumer now", "SSOT table [dotfiles]"],
+            ),
+        ] {
+            let dir = tree(
+                &PLAIN.replacen(from, to, 1),
+                &[("usr/libexec/reader.py", READER), decoy],
+            );
+            track(dir.path());
+            t.row(name, verdict(check(dir.path())), Ok(want));
+        }
+
+        // JSON pointers: seen without a loader in the file, never in tests, docs, references, other languages,
+        // generated files or strings
+        let pointer_ssot = "[mios_pointer_fixture]\nrows = ['one']\n[ssot_tables]\nunconsumed = []\nmax_unconsumed = 0\n";
+        let register = ("register.py", "import tomllib\nwith open('usr/share/mios/mios.toml', 'rb') as fh:\n    data = tomllib.load(fh)\nlimit = data['ssot_tables']['max_unconsumed']\n");
         let call = r#"let rows = doc.pointer("/mios_pointer_fixture/rows");"#;
+        let project = format!("pub fn project(doc: &serde_json::Value) {{\n    {call}\n}}");
         let generated = format!("// {GENERATED}\n{call}");
-        let result = pointer_gate(&[
+        let excluded = [
+            register,
             ("tests/project.rs", call),
             ("docs/project.rs", call),
             ("usr/share/doc/project.rs", call),
@@ -1436,17 +1534,79 @@ rows = ["one"]
                 "src/message.rs",
                 r#"let message = "doc.pointer(\"/mios_pointer_fixture/rows\")";"#,
             ),
-        ])?;
-        assert!(!result.ok);
-        assert_eq!(result.findings.len(), 1, "{:?}", result.findings);
-        assert!(result.findings[0].contains("[mios_pointer_fixture]"));
-        Ok(())
-    }
+        ];
+        for (name, files, want) in [
+            (
+                "a pointer call",
+                &[register, ("src/project.rs", project.as_str())] as &[_],
+                &[] as &[&str],
+            ),
+            (
+                "pointer calls outside the corpus",
+                &excluded,
+                &["SSOT table [mios_pointer_fixture] has no access-shaped consumer"],
+            ),
+        ] {
+            let dir = tree(pointer_ssot, files);
+            track(dir.path());
+            t.row(name, verdict(check(dir.path())), Ok(want));
+        }
 
-    #[test]
-    fn word_boundaries_are_respected() {
-        assert!(word_in("a = cfg.get('x')", "cfg"));
-        assert!(!word_in("a = cfgx.get('x')", "cfg"));
-        assert!(!word_in("a = mycfg", "cfg"));
+        // a corpus the gate did not get
+        let bare = tree(PLAIN, &[]);
+        t.row(
+            "not a checkout",
+            verdict(check(bare.path())),
+            Err("git ls-files failed"),
+        );
+        std::fs::write(bare.path().join(".git"), "gitdir: nowhere\n").unwrap();
+        t.row(
+            "a checkout git refuses to list",
+            verdict(check(bare.path())),
+            Err("git ls-files failed"),
+        );
+        std::fs::remove_file(bare.path().join(".git")).unwrap();
+        track(bare.path());
+        t.row(
+            "no consumer at all",
+            verdict(check(bare.path())),
+            Ok(&[
+                "SSOT table [alpha]",
+                "SSOT table [ssot_tables]",
+                "no consumption evidence found for ANY table",
+            ]),
+        );
+        std::fs::write(bare.path().join(SSOT), "not = [toml").unwrap();
+        t.row(
+            "an SSOT that does not parse",
+            verdict(check(bare.path())),
+            Err("does not parse"),
+        );
+        std::fs::remove_file(bare.path().join(SSOT)).unwrap();
+        t.row(
+            "no SSOT",
+            verdict(check(bare.path())),
+            Err("mios.toml unreadable"),
+        );
+        let absent: Vec<String> = ["gone.py", "usr", "usr/share/mios", "kept.py/below"]
+            .iter()
+            .chain(&["kept.py"])
+            .map(|rel| {
+                std::fs::write(bare.path().join("kept.py"), "x").unwrap();
+                format!("{rel}: {}", holds_no_source(&bare.path().join(rel)))
+            })
+            .collect();
+        t.row(
+            "only a regular file must be read",
+            Ok(absent),
+            Ok(&[
+                "gone.py: true",
+                "usr: true",
+                "usr/share/mios: true",
+                "kept.py/below: true",
+                "kept.py: false",
+            ]),
+        );
+        t.finish();
     }
 }

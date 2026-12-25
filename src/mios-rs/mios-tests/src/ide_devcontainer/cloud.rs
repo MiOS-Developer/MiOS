@@ -758,12 +758,33 @@ fn codespace_checkouts() -> Check {
 }
 
 fn cloud_scripts() -> Check {
-    for name in ["bootstrap", "claude-code-cloud", "codex-cloud"] {
+    for name in [
+        "bootstrap",
+        "claude-code-cloud",
+        "codex-cloud",
+        "agent-environment",
+    ] {
         let path = format!(".devcontainer/cloud-shell/{name}.sh");
         run("bash").args(["-n", &path]).ok()?;
         lacks(text(&path), &[want(&["image", "ref"]), "machine-os"])
             .map_err(|e| format!("{path}: {e}"))?;
     }
+    Ok(())
+}
+
+fn agent_environment() -> Check {
+    let named: Value = serde_json::from_str(text(".agents/environment.json"))?;
+    let script = ".devcontainer/cloud-shell/agent-environment.sh";
+    assert_eq!(named["install"], format!("bash {script} install"));
+    let odd = run("bash").args([script, "no-such-mode"]).done()?;
+    assert_eq!(odd.code, 2, "{}", odd.err);
+    let bare = tempfile::tempdir()?;
+    for tool in ["bash", "dirname", "readlink"] {
+        let found = run("sh").args(["-c", &format!("command -v {tool}")]).ok()?;
+        std::os::unix::fs::symlink(found.trim(), bare.path().join(tool))?;
+    }
+    let check = run(bare.path().join("bash")).args([script, "check"]);
+    check.env("PATH", bare.path()).refused("missing: cargo")?;
     Ok(())
 }
 
@@ -1812,6 +1833,10 @@ const CASES: &[Case] = &[
     (
         "the cloud scripts parse and name no image themselves",
         cloud_scripts,
+    ),
+    (
+        "the hosted sandbox setup is the named script, and its check misses no tool",
+        agent_environment,
     ),
     (
         "the preflight picks the image the container store can hold",

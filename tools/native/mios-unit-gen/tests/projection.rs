@@ -1,318 +1,688 @@
 // AI-hint: Tests systemd unit projection against the shipped units in usr/lib/systemd/system.
 
 //! The projection contract: `[units.*]` in the SSOT must RENDER the units the
-//! tree ships. What replaced `golden_master.rs`, which diffed
-//! `usr/lib/systemd/system` against `tests/golden/` -- a byte copy of that same
-//! tree. It could only fail when someone forgot to update the copy, which is
-//! what eventually happened, and it never once called the renderer.
+//! tree ships, and every deployment projection writes only what it validated.
+#![allow(clippy::panic, clippy::unwrap_used)]
 
 use mios_unit_gen::{
-    drift_register, project, project_deployment, render_blade_dropins, render_blade_karg,
-    render_cockpit, render_ha_backend_preset, render_ipa_enroll, render_uki_cmdline,
-    DeploymentKind, OperatorProjection, BLADE_KARG, COCKPIT_CONF, HA_BACKEND_PRESET,
-    IPA_ENROLL_ENV, OPERATOR_DROPIN, OPERATOR_IDENTITY_HEADER, OPERATOR_UNIT, UKI_CMDLINE,
+    drift_register, project, project_deployment, project_operator_identity, render_blade_dropins,
+    render_blade_karg, render_cockpit, render_ha_backend_preset, render_ipa_enroll,
+    render_uki_cmdline, unexpandable_placeholders, DeploymentKind, OperatorProjection, Projection,
+    BLADE_KARG, COCKPIT_CONF, HA_BACKEND_PRESET, IPA_ENROLL_ENV, OPERATOR_DROPIN,
+    OPERATOR_IDENTITY_HEADER, OPERATOR_UNIT, UKI_CMDLINE,
 };
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::LazyLock;
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+const SSOT_PATH: &str = "usr/share/mios/mios.toml";
+const SYSTEM_UNITS: &str = "usr/lib/systemd/system";
+const USER_UNITS: &str = "usr/lib/systemd/user";
+
+static ROOT: LazyLock<PathBuf> =
+    LazyLock::new(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+static SSOT: LazyLock<String> = LazyLock::new(|| shipped(SSOT_PATH));
+static DOC: LazyLock<toml::Value> = LazyLock::new(|| SSOT.parse().expect("SSOT parses"));
+/// The shipped tree against its declarations: system units, then user units.
+static SHIPPED: LazyLock<[Projection; 2]> = LazyLock::new(|| {
+    [project(&ROOT), mios_unit_gen::project_user(&ROOT)].map(|p| p.expect("projection runs"))
+});
+
+fn shipped(relative: &str) -> String {
+    fs::read_to_string(ROOT.join(relative)).expect(relative)
 }
 
-fn ssot() -> String {
-    std::fs::read_to_string(root().join("usr/share/mios/mios.toml")).expect("SSOT is readable")
+fn has_line(body: &str, wanted: &str) -> bool {
+    body.lines().any(|line| line == wanted)
 }
 
+/// A scratch root the projections read and write.
+struct Tree(tempfile::TempDir);
+
+impl Tree {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let tree = Tree(tempfile::tempdir().expect("scratch root"));
+        for (relative, body) in files {
+            tree.write(relative, body);
+        }
+        tree
+    }
+
+    fn with_ssot(ssot: &str) -> Self {
+        Self::new(&[(SSOT_PATH, ssot)])
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn write(&self, relative: &str, body: &str) {
+        let path = self.path().join(relative);
+        fs::create_dir_all(path.parent().expect("a file path")).expect("fixture directory");
+        fs::write(path, body).expect("fixture file");
+    }
+
+    fn append(&self, relative: &str, text: &str) {
+        self.write(relative, &(self.read(relative) + text));
+    }
+
+    fn read(&self, relative: &str) -> String {
+        fs::read_to_string(self.path().join(relative)).expect(relative)
+    }
+
+    fn exists(&self, relative: &str) -> bool {
+        self.path().join(relative).exists()
+    }
+
+    /// `project_deployment` in write or check mode, its error as text.
+    fn deploy(&self, kind: DeploymentKind, check: bool) -> Result<usize, String> {
+        project_deployment(self.path(), kind, check, None).map_err(|e| e.to_string())
+    }
+
+    fn deploy_error(&self, kind: DeploymentKind, check: bool) -> String {
+        self.deploy(kind, check)
+            .expect_err("the projection must refuse")
+    }
+
+    fn identity(&self, write: bool) -> Option<(usize, usize)> {
+        project_operator_identity(self.path(), write)
+            .ok()
+            .map(|OperatorProjection { projected, removed }| (projected, removed))
+    }
+}
+
+fn cli<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>, cwd: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("the generator runs")
+}
+
+// --- The shipped tree -------------------------------------------------------
+
+/// Every shipped unit and drop-in, system and user, is declared and renders
+/// faithfully: the drift register is drained, the undeclared count sits at its
+/// shrink-only ceiling, and neither comparison ran over an empty set.
 #[test]
-fn test_declared_units_render_or_are_registered() {
-    let p = project(&root()).expect("projection runs");
-    let register = drift_register(&ssot()).expect("register parses");
-
-    let unexpected: Vec<&String> = p.drifted.iter().filter(|f| !register.contains(f)).collect();
-    assert!(
-        unexpected.is_empty(),
-        "[units.*] no longer renders these units, and they are not in \
-         [unit_projection].drift -- either fix the declaration or register the debt: {unexpected:#?}"
+fn the_shipped_tree_is_exactly_its_projection() {
+    let register = drift_register(&SSOT).unwrap();
+    let ceiling = |key| mios_unit_gen::projection_ceiling(&SSOT, key).unwrap();
+    let mut wrong = Vec::new();
+    let mut expect = |holds: bool, why: String| {
+        if !holds {
+            wrong.push(why);
+        }
+    };
+    expect(
+        register.is_empty() && ceiling("max_drift") == Some(0),
+        format!("[unit_projection].drift is drained; keep it so: {register:?}"),
     );
-}
-
-#[test]
-fn path_units_are_byte_identical_and_drift_or_unregistered_units_are_reported() {
-    const PATH_UNITS: [&str; 5] = [
-        "hermes-worker.path",
-        "mios-additionalimagestores-perms.path",
-        "mios-bootc-switch.path",
-        "mios-libexec-perms.path",
-        "mios-wsl-flatpak-export-sync.path",
-    ];
-    let source_root = root();
-    let source = ssot();
-    let generated = mios_unit_gen::project_units(&source).unwrap();
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), "usr/share/mios/mios.toml", &source);
-    for name in PATH_UNITS {
-        let expected = generated
-            .get(name)
-            .unwrap_or_else(|| panic!("{name} missing from projection"));
-        let shipped = fs::read(source_root.join("usr/lib/systemd/system").join(name)).unwrap();
-        assert_eq!(
-            shipped.as_slice(),
-            expected.as_bytes(),
-            "{name} is byte-identical to its [units.*.Path] projection"
+    for (p, scope, ceiling_key) in [
+        (&SHIPPED[0], "units", "max_undeclared"),
+        (&SHIPPED[1], "user_units", "max_undeclared_user"),
+    ] {
+        expect(
+            !p.faithful.is_empty(),
+            format!("[{scope}.*]: not one unit renders faithfully"),
         );
-        write_fixture(
-            temp.path(),
-            &format!("usr/lib/systemd/system/{name}"),
-            expected,
+        let new: Vec<_> = p.drifted.iter().filter(|f| !register.contains(f)).collect();
+        expect(
+            new.is_empty(),
+            format!("[{scope}.*] no longer renders these units; fix the declaration: {new:#?}"),
         );
-    }
-    let clean = project(temp.path()).unwrap();
-    for name in PATH_UNITS {
-        assert!(
-            clean.faithful.iter().any(|p| p == name),
-            "{name}: {clean:?}"
+        expect(
+            p.missing.is_empty(),
+            format!(
+                "[{scope}.*] declares units the tree does not ship: {:#?}",
+                p.missing
+            ),
+        );
+        expect(
+            Some(p.undeclared.len()) == ceiling(ceiling_key) && p.undeclared.is_empty(),
+            format!(
+                "undeclared {scope}, [unit_projection].{ceiling_key}: {:#?}",
+                p.undeclared
+            ),
         );
     }
-
-    let drifted = "mios-bootc-switch.path";
-    let path = temp.path().join("usr/lib/systemd/system").join(drifted);
-    let mut body = fs::read_to_string(&path).unwrap();
-    body.push_str("# planted drift\n");
-    fs::write(&path, body).unwrap();
-    let result = project(temp.path()).unwrap();
-    assert!(result.drifted.iter().any(|p| p == drifted), "{result:?}");
-
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/mios-negtest-unregistered.path",
-        "[Path]\nPathExists=/tmp/mios-negtest\n",
-    );
-    let result = project(temp.path()).unwrap();
-    assert!(
-        result
-            .undeclared
-            .iter()
-            .any(|p| p == "mios-negtest-unregistered.path"),
-        "unregistered .path unit was not rejected: {result:?}"
-    );
-}
-
-#[test]
-fn mount_units_are_byte_identical_to_ssot_projection() {
-    const MOUNT_UNITS: [&str; 4] = [
-        "var-home.mount",
-        "var-lib-containers.mount",
-        "var-lib-machines.mount",
-        "var-lib-nfs-rpc_pipefs.mount",
-    ];
-    let generated = mios_unit_gen::project_units(&ssot()).unwrap();
-    for name in MOUNT_UNITS {
-        let expected = generated
-            .get(name)
-            .unwrap_or_else(|| panic!("{name} missing from [units.*.Mount] projection"));
-        let shipped = fs::read(root().join("usr/lib/systemd/system").join(name)).unwrap();
-        assert_eq!(
-            shipped.as_slice(),
-            expected.as_bytes(),
-            "{name} is not byte-identical to its generated unit"
-        );
-    }
-
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), "usr/share/mios/mios.toml", &ssot());
-    for name in MOUNT_UNITS {
-        let shipped = root().join("usr/lib/systemd/system").join(name);
-        let target = temp.path().join("usr/lib/systemd/system").join(name);
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::copy(shipped, target).unwrap();
-    }
-    let clean = project(temp.path()).unwrap();
-    for name in MOUNT_UNITS {
-        assert!(
-            clean.faithful.iter().any(|p| p == name),
-            "{name}: {clean:?}"
-        );
-    }
-
-    let drifted = "var-lib-machines.mount";
-    let path = temp.path().join("usr/lib/systemd/system").join(drifted);
-    let mut body = fs::read_to_string(&path).unwrap();
-    body.push_str("# planted mount drift\n");
-    fs::write(&path, body).unwrap();
-    let result = project(temp.path()).unwrap();
-    assert!(result.drifted.iter().any(|p| p == drifted), "{result:?}");
-
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/mios-negtest-unregistered.mount",
-        "[Mount]\nWhat=/tmp/mios-negtest\nWhere=/mnt/mios-negtest\nType=tmpfs\n",
-    );
-    let result = project(temp.path()).unwrap();
-    assert!(
-        result
-            .undeclared
-            .iter()
-            .any(|p| p == "mios-negtest-unregistered.mount"),
-        "unregistered .mount unit was not rejected: {result:?}"
-    );
-}
-
-#[test]
-fn test_the_register_only_shrinks() {
-    let p = project(&root()).expect("projection runs");
-    let register = drift_register(&ssot()).expect("register parses");
-
-    let stale: Vec<&String> = register.iter().filter(|f| !p.drifted.contains(f)).collect();
-    assert!(
+    let stale: Vec<_> = register
+        .iter()
+        .filter(|f| !SHIPPED[0].drifted.contains(f))
+        .collect();
+    expect(
         stale.is_empty(),
-        "these units render faithfully now -- drop them from [unit_projection].drift. \
-         A register that keeps entries it no longer needs stops measuring the debt \
-         and starts hiding the next one: {stale:#?}"
+        format!("registered as drifting, yet faithful: {stale:#?}"),
     );
+    for name in [
+        "mios-shell.service",
+        "mios-desktop.target",
+        "mios-wallpaper.service",
+    ] {
+        expect(
+            SHIPPED[1].faithful.iter().any(|f| f == name),
+            format!("{name} is not faithful"),
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The committed preset rosters equal what `--emit-preset` renders, and a unit
+/// the layout does not place, or one with an unknown scope, is refused.
 #[test]
-fn test_every_declared_unit_exists_on_disk() {
-    let p = project(&root()).expect("projection runs");
+fn preset_rosters_match_the_ssot_and_place_every_unit() {
+    use mios_unit_gen::preset::render_presets;
+    for (scope, text) in render_presets(&SSOT).expect("rosters render") {
+        let committed = shipped(&format!("usr/lib/systemd/{scope}-preset/90-mios.preset"));
+        assert_eq!(
+            committed, text,
+            "{scope} preset drifted from [units.*].enable"
+        );
+    }
+    let layout = "[presets.system]\norder = []\n[presets.user]\norder = []\n[units.\"a.service\"]\nenable = true\n";
+    for unit in ["", "scope = \"galaxy\"\n"] {
+        assert!(
+            render_presets(&format!("{layout}{unit}")).is_err(),
+            "accepted {unit:?}"
+        );
+    }
+}
+
+/// `--emit-preset` writes what the settings say, and its check refuses anything else.
+#[test]
+fn the_rosters_follow_the_settings_and_check_refuses_a_changed_one() {
+    let roster = "[packages.ha]\nenable = false\n[presets.system]\norder = [\"a.service\"]\n[presets.user]\norder = [\"b.service\"]\n[units.\"a.service\"]\nenable = true\n[units.\"b.service\"]\nenable = true\nscope = \"user\"\n[user_units.\"b.service\".Install]\nWantedBy = \"default.target\"\n";
+    let tree = Tree::with_ssot(roster);
+    let run = |mode: &str| {
+        let root = tree.path().as_os_str();
+        let args = [
+            "--emit-preset".as_ref(),
+            "--root".as_ref(),
+            root,
+            mode.as_ref(),
+        ];
+        let done = cli(args, tree.path());
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        (done.status.success(), said)
+    };
+    let (write, check) = (|| run("--write").0, || run("--check").0);
+    assert!(write() && check());
+    for (scope, unit) in [("system", "a"), ("user", "b")] {
+        let preset = format!("usr/lib/systemd/{scope}-preset/90-mios.preset");
+        let written = tree.read(&preset);
+        assert!(
+            has_line(&written, &format!("enable {unit}.service")),
+            "{written}"
+        );
+        for broken in [written.replace("enable", "disable"), String::new()] {
+            tree.write(&preset, &broken);
+            assert!(!check(), "{scope}");
+        }
+        tree.write(&preset, &written);
+        assert!(check());
+    }
+    tree.write(
+        SSOT_PATH,
+        &roster.replacen("enable = true", "enable = false", 1),
+    );
+    assert!(!check() && write());
+    let system = tree.read("usr/lib/systemd/system-preset/90-mios.preset");
     assert!(
-        p.missing.is_empty(),
-        "[units.*] declares units the tree does not ship: {:#?}",
-        p.missing
+        has_line(&system, "disable a.service") && !system.contains("enable a"),
+        "{system}"
     );
-}
 
-/// The gate must not be able to pass over an empty set. `[units.*]` covering
-/// nothing would make every other assertion here vacuously true.
-#[test]
-fn test_the_projection_is_not_empty() {
-    let p = project(&root()).expect("projection runs");
-    let declared = p.faithful.len() + p.drifted.len() + p.missing.len();
-    assert!(declared > 0, "[units.*] declares no units at all");
-    assert!(
-        !p.faithful.is_empty(),
-        "not one declared unit renders faithfully -- the renderer is broken, not the SSOT"
-    );
-}
-
-#[test]
-fn test_undeclared_unit_inventory_includes_only_top_level_units() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        "[units.\"declared.service\".Service]\nExecStart = \"/bin/true\"\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/declared.service",
+    // What the user manager could never start.
+    for (from, to, why) in [
+        (
+            "default.target",
+            "multi-user.target",
+            "\"b.service\"] installs into multi-user.target",
+        ),
+        (
+            "[user_units.\"b",
+            "[user_units.\"c",
+            "\"b.service\"] is enabled for users, but ships no file",
+        ),
+    ] {
+        tree.write(SSOT_PATH, &roster.replace(from, to));
+        for mode in ["--write", "--check"] {
+            let (accepted, said) = run(mode);
+            assert!(!accepted && said.contains(why), "{said}");
+        }
+    }
+    tree.write(
+        &format!("{USER_UNITS}/b.service"),
         "[Service]\nExecStart=/bin/true\n",
     );
-    let names = [
-        "authored.mount",
-        "authored.service",
-        "authored.slice",
-        "authored.socket",
-        "authored.target",
-        "authored.timer",
-        "authored.path",
-    ];
-    for name in names {
-        write_fixture(
-            temp.path(),
-            &format!("usr/lib/systemd/system/{name}"),
-            "authored\n",
+    assert!(write(), "a unit the tree ships needs no declaration");
+}
+
+/// Nothing the projection ships carries a placeholder systemd leaves
+/// unexpanded, and the strict-without-a-writable-path lists are exact.
+#[test]
+fn rendered_units_leave_no_placeholder_and_list_their_missing_write_grants() {
+    for (rendered, key) in [
+        (mios_unit_gen::render_units(&SSOT), "strict_no_write"),
+        (
+            mios_unit_gen::render_user_units(&SSOT),
+            "strict_no_write_user",
+        ),
+    ] {
+        let rendered = rendered.unwrap();
+        for (name, body) in &rendered {
+            assert_eq!(unexpandable_placeholders(body), [], "{name}");
+        }
+        let mut listed = mios_unit_gen::projection_list(&SSOT, key).unwrap();
+        listed.sort();
+        let measured = mios_unit_gen::strict_without_write_grant(&rendered);
+        assert_eq!(measured, listed, "[unit_projection].{key}");
+    }
+}
+
+/// The importer is the renderer's inverse: re-importing a faithful unit yields
+/// a declaration that renders the same file.
+#[test]
+fn every_faithful_unit_reimports_to_itself() {
+    for (p, table, dir) in [
+        (&SHIPPED[0], "units", SYSTEM_UNITS),
+        (&SHIPPED[1], "user_units", USER_UNITS),
+    ] {
+        for name in &p.faithful {
+            let body = shipped(&format!("{dir}/{name}"));
+            if let Err(e) = mios_unit_gen::import_unit(&DOC, table, name, &body) {
+                panic!("{name}: {e}");
+            }
+        }
+    }
+}
+
+/// `.path` and `.mount` units are byte-identical to their projection; a planted
+/// edit is drift and a unit nobody declared is reported, for each type.
+#[test]
+fn path_and_mount_units_are_exact_and_strays_and_edits_are_reported() {
+    let generated = mios_unit_gen::project_units(&SSOT).unwrap();
+    for (names, edited, stray, stray_body) in [
+        (
+            &[
+                "hermes-worker.path",
+                "mios-additionalimagestores-perms.path",
+                "mios-bootc-switch.path",
+                "mios-libexec-perms.path",
+                "mios-wsl-flatpak-export-sync.path",
+            ][..],
+            "mios-bootc-switch.path",
+            "mios-negtest-unregistered.path",
+            "[Path]\nPathExists=/tmp/mios-negtest\n",
+        ),
+        (
+            &[
+                "var-home.mount",
+                "var-lib-containers.mount",
+                "var-lib-machines.mount",
+                "var-lib-nfs-rpc_pipefs.mount",
+            ][..],
+            "var-lib-machines.mount",
+            "mios-negtest-unregistered.mount",
+            "[Mount]\nWhat=/tmp/mios-negtest\nWhere=/mnt/mios-negtest\nType=tmpfs\n",
+        ),
+    ] {
+        let tree = Tree::with_ssot(&SSOT);
+        for &name in names {
+            let expected = generated
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} is not declared"));
+            let unit = format!("{SYSTEM_UNITS}/{name}");
+            assert_eq!(
+                &shipped(&unit),
+                expected,
+                "{name} is not its generated unit"
+            );
+            tree.write(&unit, expected);
+        }
+        let clean = project(tree.path()).unwrap();
+        for name in names {
+            assert!(
+                clean.faithful.iter().any(|f| f == name),
+                "{name}: {clean:?}"
+            );
+        }
+        tree.append(&format!("{SYSTEM_UNITS}/{edited}"), "# planted drift\n");
+        tree.write(&format!("{SYSTEM_UNITS}/{stray}"), stray_body);
+        let dirty = project(tree.path()).unwrap();
+        assert!(dirty.drifted.iter().any(|f| f == edited), "{dirty:?}");
+        assert!(dirty.undeclared.iter().any(|f| f == stray), "{dirty:?}");
+    }
+}
+
+/// `--write` renders the whole declaration without drift, a hand edit turns the
+/// check red, and writing again restores exactly the edited file.
+#[test]
+fn a_hand_edited_unit_is_drift_and_writing_restores_it() {
+    let tree = Tree::with_ssot(&SSOT);
+    assert!(!mios_unit_gen::write_projection(tree.path(), false)
+        .unwrap()
+        .is_empty());
+    let p = project(tree.path()).unwrap();
+    let register = drift_register(&SSOT).unwrap();
+    assert!(
+        p.drifted.iter().all(|d| register.contains(d)),
+        "{:#?}",
+        p.drifted
+    );
+    let victim = p.faithful.first().expect("a faithful unit");
+    tree.append(&format!("{SYSTEM_UNITS}/{victim}"), "# hand edit\n");
+    let p = project(tree.path()).unwrap();
+    assert!(
+        p.drifted.contains(victim),
+        "a hand edit of {victim} was not drift"
+    );
+    let written = mios_unit_gen::write_projection(tree.path(), false).unwrap();
+    assert_eq!(written, [victim.as_str()]);
+    assert!(project(tree.path()).unwrap().faithful.contains(victim));
+}
+
+/// Top-level units and `.conf` drop-ins are inventoried; other files are not.
+#[test]
+fn the_undeclared_inventory_holds_units_and_drop_ins_only() {
+    let tree = Tree::with_ssot("[units.\"declared.service\".Service]\nExecStart = \"/bin/true\"\n");
+    let unit = |name: &str, body: &str| tree.write(&format!("{SYSTEM_UNITS}/{name}"), body);
+    unit("declared.service", "[Service]\nExecStart=/bin/true\n");
+    let mut expected: Vec<String> = [
+        "mount", "path", "service", "slice", "socket", "target", "timer",
+    ]
+    .map(|ext| format!("authored.{ext}"))
+    .to_vec();
+    // A drop-in changes what boots as much as its unit.
+    expected.push("authored.service.d/10-authored.conf".into());
+    expected.sort();
+    for name in &expected {
+        unit(name, "authored\n");
+    }
+    for ignored in [
+        "ignored.conf",
+        "nested/ignored.service",
+        "authored.service.d/README",
+    ] {
+        unit(ignored, "not a unit\n");
+    }
+    let p = project(tree.path()).unwrap();
+    assert_eq!((p.undeclared, p.missing), (expected, vec![]));
+    assert_eq!(p.faithful, ["declared.service"]);
+}
+
+#[test]
+fn the_check_names_up_to_ten_undeclared_units_and_counts_the_rest() {
+    for (user, table, folder) in [(false, "units", "system"), (true, "user_units", "user")] {
+        for (extra, named, rest) in [(0, 0, None), (3, 3, None), (14, 10, Some("and 4 more"))] {
+            let ssot = format!(
+                "[{table}.\"a.service\".Service]\nExecStart = \"/bin/true\"\n[unit_projection]\nmax_undeclared = 0\nmax_undeclared_user = 0\n"
+            );
+            let tree = Tree::with_ssot(&ssot);
+            let unit = "[Service]\nExecStart=/bin/true\n";
+            let names = (0..extra).map(|i| format!("zz-{i:02}")).chain(["a".into()]);
+            for name in names {
+                let path = format!("usr/lib/systemd/{folder}/{name}.service");
+                tree.write(&path, unit);
+            }
+            let mut args = vec![
+                "--check".as_ref(),
+                "--root".as_ref(),
+                tree.path().as_os_str(),
+            ];
+            args.extend(user.then_some(OsStr::new("--user")));
+            let done = cli(args, tree.path());
+            let said = String::from_utf8_lossy(&done.stderr);
+            assert_eq!(done.status.success(), extra == 0, "{folder}: {said}");
+            assert_eq!(said.matches("UNDECLARED zz-").count(), named, "{said}");
+            let more = said.lines().find(|l| l.contains("more not named"));
+            assert_eq!(more.is_some(), rest.is_some(), "{said}");
+            assert!(more.unwrap_or_default().contains(rest.unwrap_or_default()));
+        }
+    }
+}
+
+/// User services must never be projected into the system manager's directory.
+#[test]
+fn user_units_are_projected_apart_from_system_units() {
+    let doc = "[units.\"same.service\".Service]\nExecStart = \"/bin/system\"\n[user_units.\"same.service\".Service]\nExecStart = \"/bin/user\"\n[user_units.\"session.target\".Unit]\nWants = \"same.service\"\n";
+    let tree = Tree::with_ssot(doc);
+    let user = || mios_unit_gen::project_user(tree.path()).unwrap();
+    tree.write(
+        &format!("{SYSTEM_UNITS}/same.service"),
+        "[Service]\nExecStart=/bin/system\n",
+    );
+    let rendered = mios_unit_gen::render_user_units(doc).unwrap();
+    assert!(rendered["same.service"].contains("ExecStart=/bin/user"));
+    assert_eq!(user().missing, ["same.service", "session.target"]);
+    for (name, body) in &rendered {
+        tree.write(&format!("{USER_UNITS}/{name}"), body);
+    }
+    assert_eq!((user().faithful.len(), user().drifted), (2, vec![]));
+    tree.write(
+        &format!("{USER_UNITS}/same.service"),
+        "[Service]\nExecStart=/bin/wrong\n",
+    );
+    assert_eq!(user().drifted, ["same.service"]);
+    assert_eq!(project(tree.path()).unwrap().faithful, ["same.service"]);
+}
+
+/// A directive systemd cannot expand that is the same fact as another key names that key; the
+/// generator bakes the value the resolver emits for it. A bare Exec*= reference stays for systemd,
+/// and an unknown name is left as written, so the UNEXPANDABLE gate reports it.
+#[test]
+fn a_directive_that_names_another_key_is_baked_from_it() {
+    let doc = r#"
+[user_units."tool.service".Unit]
+Documentation = "file:///usr/libexec/mios/tool"
+ConditionFileIsExecutable = "${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}"
+[user_units."tool.service".Service]
+ExecStart = "/usr/libexec/mios/tool"
+ExecStartPost = "/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}"
+[user_units."tool.timer".Unit]
+Documentation = "${MIOS_USER_UNITS_TOOL_SERVICE_UNIT_DOCUMENTATION}"
+ConditionPathExists = "${MIOS_NO_SUCH_KEY}"
+"#;
+    let rendered = mios_unit_gen::render_user_units(doc).unwrap();
+    for (unit, line) in [
+        (
+            "tool.service",
+            "ConditionFileIsExecutable=/usr/libexec/mios/tool",
+        ),
+        (
+            "tool.service",
+            "ExecStartPost=/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}",
+        ),
+        ("tool.timer", "Documentation=file:///usr/libexec/mios/tool"),
+        ("tool.timer", "ConditionPathExists=${MIOS_NO_SUCH_KEY}"),
+    ] {
+        assert!(
+            has_line(&rendered[unit], line),
+            "{line} in {}",
+            rendered[unit]
         );
     }
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/ignored.conf",
-        "not a unit\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/nested/ignored.service",
-        "not top level\n",
-    );
-    // A drop-in changes what boots as much as its unit: it is inventoried as
-    // `<unit>.d/<name>.conf`; a non-.conf file in the .d directory is not.
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/authored.service.d/10-authored.conf",
-        "[Service]\nNice=5\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/authored.service.d/README",
-        "not a drop-in\n",
-    );
-    let projection = project(temp.path()).unwrap();
-    let mut expected = names.map(str::to_owned).to_vec();
-    expected.push("authored.service.d/10-authored.conf".to_owned());
-    expected.sort();
-    assert_eq!(projection.undeclared, expected);
-    assert_eq!(projection.faithful, ["declared.service"]);
-    assert!(projection.missing.is_empty());
+    assert_eq!(unexpandable_placeholders(&rendered["tool.timer"]).len(), 1);
 }
+
+/// The launcher runs for the configured operator's uid only; a missing or
+/// invalid uid stays an unexpandable placeholder.
+#[test]
+fn the_launcher_condition_is_the_configured_operator_uid() {
+    let mut source = DOC.clone();
+    for (username, uid) in [("renamed-operator", 1000), ("alternate-operator", 1107)] {
+        source["identity"]["username"] = username.into();
+        source["remote"]["rdp"]["operator_uid"] = uid.into();
+        let rendered =
+            mios_unit_gen::render_user_units(&toml::to_string(&source).unwrap()).unwrap();
+        let unit = &rendered["mios-launcher.service"];
+        assert!(has_line(unit, &format!("ConditionUser={uid}")));
+        for other in ["root", "user", username, "0", "820", "828"] {
+            assert!(
+                !has_line(unit, &format!("ConditionUser={other}")),
+                "{other}"
+            );
+        }
+        assert_eq!(unexpandable_placeholders(unit), []);
+    }
+    for uid in ["", "0", "-1", "4294967295", "\"1000\""] {
+        let field = if uid.is_empty() {
+            String::new()
+        } else {
+            format!("operator_uid = {uid}")
+        };
+        let source = format!("[remote.rdp]\n{field}\n[user_units.\"mios-launcher.service\".Unit]\nConditionUser = \"${{MIOS_REMOTE_RDP_OPERATOR_UID}}\"\n");
+        let rendered = mios_unit_gen::render_user_units(&source).unwrap();
+        assert!(
+            !unexpandable_placeholders(&rendered["mios-launcher.service"]).is_empty(),
+            "{field}"
+        );
+    }
+}
+
+/// One native proxy serves both configured listeners: no container, enabled by
+/// the presets, bound to the service-plane capability.
+#[test]
+fn cockpit_is_one_native_proxy_with_both_configured_listeners() {
+    assert!(DOC["containers"].get("mios-cockpit-link").is_none());
+    assert!(DOC["quadlets"]["enable"].get("mios-cockpit-link").is_none());
+    assert!(!ROOT
+        .join("usr/share/containers/systemd/mios-cockpit-link.container")
+        .exists());
+    assert!(
+        !shipped("usr/share/mios/configurator/mios.html").contains("name: \"mios-cockpit-link\"")
+    );
+    assert_eq!(
+        DOC["blade"]["requires"]["mios-cockpit-link"][0].as_str(),
+        Some("service-plane")
+    );
+    let preset = shipped("usr/lib/systemd/system-preset/90-mios.preset");
+    for unit in [
+        "cockpit.socket",
+        "mios-cockpit-link.socket",
+        "mios-cockpit-link.service",
+    ] {
+        assert!(has_line(&preset, &format!("enable {unit}")), "{unit}");
+    }
+    let mut doc = DOC.clone();
+    doc["ports"]["cockpit"] = 18110.into();
+    doc["ports"]["cockpit_link"] = 18120.into();
+    doc["ports"]["cockpit_internal"] = 19090.into();
+    doc["ports"]["categories"]["admin"]["pinned"]["cockpit_internal"] = 19090.into();
+    doc["network"]["loopback"] = "127.0.0.2".into();
+    for stack in [0, 1] {
+        doc["ports"]["stack_id"] = stack.into();
+        let units = mios_unit_gen::render_units(&toml::to_string(&doc).unwrap()).unwrap();
+        let listeners: Vec<_> = units["mios-cockpit-link.socket"]
+            .lines()
+            .filter(|line| line.contains("ListenStream="))
+            .collect();
+        let expected =
+            [18110, 18120].map(|port| format!("ListenStream=0.0.0.0:{}", port + stack * 10000));
+        assert_eq!(listeners, expected);
+        assert_eq!(
+            units["cockpit.socket.d/listen.conf"],
+            "[Socket]\nListenStream=\nListenStream=0.0.0.0:19090\nFreeBind=yes\nReusePort=yes\n"
+        );
+        let service = &units["mios-cockpit-link.service"];
+        for wanted in [
+            "ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.2:19090",
+            "Requires=cockpit.socket mios-cockpit-link.socket",
+            "DynamicUser=yes",
+            "NoNewPrivileges=yes",
+        ] {
+            assert!(service.contains(wanted), "{wanted}");
+        }
+        for unwanted in ["${", "podman"] {
+            assert!(!service.contains(unwanted), "{unwanted}");
+        }
+    }
+}
+
+#[test]
+fn forgejo_floats_only_at_the_bake_and_ships_as_the_locally_built_image() {
+    let forge = &DOC["services"]["forge"];
+    let float = "codeberg.org/forgejo/forgejo:latest";
+    let reference = "${MIOS_SERVICES_FORGE_IMAGE}";
+    for (value, expected) in [
+        (&DOC["versions"]["forgejo"], "latest"),
+        (&forge["base_image"], float),
+        (
+            &forge["source_url"],
+            "https://codeberg.org/forgejo/forgejo.git",
+        ),
+        (&forge["image"], "localhost/mios-forge:latest"),
+        (
+            &DOC["containers"]["mios-forge"]["Container"]["Image"],
+            reference,
+        ),
+        (&DOC["image"]["sidecars"]["forge"], reference),
+    ] {
+        assert_eq!(value.as_str(), Some(expected));
+    }
+    assert_eq!(
+        SSOT.matches(float).count(),
+        1,
+        "only the bake base image may name the float tag"
+    );
+    // The bake resolves the float once to a stable release and pins what it
+    // resolved, so the shipped image never depends on a moving tag.
+    let bake = shipped("usr/libexec/mios/57-mios-sys-build.sh");
+    for anchor in [
+        "/usr/bin/mios-bake-plan latest-git",
+        "/usr/bin/mios-bake-plan latest-image",
+        "[[ \"$_forge_ref\" =~ ^v?[0-9]+(\\.[0-9]+)*$ ]]",
+        "Forgejo source and official image release differ",
+        "[[ \"$_forge_commit\" =~ ^[0-9a-f]{40}$",
+        "--build-arg \"BASE_IMAGE=${_forge_base}@${_forge_base_digest}\"",
+        "--build-arg \"SOURCE_COMMIT=$_forge_commit\"",
+        // The receipt records every pinned input beside the image it produced.
+        "payload={\"source_ref\":ref,\"source_commit\":commit,\"base_image\":base,\"base_digest\":base_digest,\"builder_image\":builder,\"builder_digest\":builder_digest,\"patch_sha256\":patch,\"image_digest\":digest,",
+        "_write_forge_receipt \"$_forge_receipt\" \"$_forge_ref\" \"$_forge_commit\" \"$_forge_base\" \"$_forge_base_digest\" \"$_forge_builder\" \"$_forge_builder_digest\" \"$_forge_patch_sha\" \"$_forge_digest\"",
+    ] {
+        assert!(bake.contains(anchor), "the Forgejo bake no longer pins its inputs: {anchor}");
+    }
+    assert!(ROOT
+        .join("usr/share/mios/forge/password-stdin.patch")
+        .is_file());
+}
+
+// --- Blade kernel argument and capability drop-ins --------------------------
 
 fn blade_ssot(kind: &str) -> String {
     format!("[blade]\ntype = {kind:?}\n[blade.archetypes]\nhybrid = []\nendpoint = []\n")
 }
 
 #[test]
-fn blade_karg_is_a_single_bare_array_and_marks_its_producer() {
+fn the_blade_karg_is_one_bare_array_the_resolver_reads() {
     let body = render_blade_karg(&blade_ssot("endpoint")).unwrap();
-    let doc: toml::Value = body.parse().unwrap();
-    assert_eq!(doc.as_table().unwrap().len(), 1);
-    assert_eq!(
-        doc["kargs"].as_array().unwrap(),
-        &[toml::Value::String("mios.blade=endpoint".into())]
-    );
-    assert!(body.contains("DO NOT EDIT"));
-    assert!(body.contains("mios-unit-gen blade-karg"));
-}
-
-#[test]
-fn blade_karg_rejects_empty_missing_or_undeclared_type() {
+    let doc: toml::Table = body.parse().unwrap();
+    assert_eq!(doc, toml::toml! { kargs = ["mios.blade=endpoint"] });
+    assert!(body.contains("DO NOT EDIT") && body.contains("mios-unit-gen blade-karg"));
     for input in [
-        "".to_owned(),
-        "[blade.archetypes]\nhybrid = []\n".to_owned(),
+        String::new(),
+        "[blade.archetypes]\nhybrid = []\n".into(),
         blade_ssot(""),
         blade_ssot("   "),
         blade_ssot("nosucharchetype"),
     ] {
         assert!(render_blade_karg(&input).is_err(), "accepted {input:?}");
     }
+    let body = render_blade_karg(&SSOT).unwrap();
+    assert_eq!(shipped(BLADE_KARG).replace("\r\n", "\n"), body);
+    let kind = DOC["blade"]["type"].as_str().unwrap();
+    assert!(body.contains(&format!("mios.blade={kind}")));
+    let resolver = shipped("usr/lib/mios/blade.sh");
+    assert!(resolver.contains("_cmdline_tok mios.blade") && resolver.contains("\"${key}=\"*)"));
+    assert!(shipped("usr/libexec/mios/role-apply").contains("blade.sh"));
 }
 
 #[test]
-fn committed_blade_karg_matches_ssot_and_reader_contract() {
-    let body = render_blade_karg(&ssot()).unwrap();
-    assert_eq!(
-        fs::read_to_string(root().join(BLADE_KARG))
-            .unwrap()
-            .replace("\r\n", "\n"),
-        body
-    );
-    let doc: toml::Value = ssot().parse().unwrap();
-    assert!(body.contains(&format!(
-        "mios.blade={}",
-        doc["blade"]["type"].as_str().unwrap()
-    )));
-    let resolver = fs::read_to_string(root().join("usr/lib/mios/blade.sh")).unwrap();
-    assert!(resolver.contains("_cmdline_tok mios.blade"));
-    assert!(resolver.contains("\"${key}=\"*)"));
-    assert!(
-        fs::read_to_string(root().join("usr/libexec/mios/role-apply"))
-            .unwrap()
-            .contains("blade.sh")
-    );
-}
-
-#[test]
-fn capability_projection_preserves_selectors_tolerations_and_and_rules() {
-    let input = "[blade.requires]\nzed = [\" gpu-serving \", \"service-plane\", \"\"]\nalpha = \"controller\"\nempty = []\n";
-    let out = render_blade_dropins(input).unwrap();
+fn blade_capabilities_and_hardware_roles_become_start_conditions() {
+    let out = render_blade_dropins("[blade.requires]\nzed = [\" gpu-serving \", \"service-plane\", \"\"]\nalpha = \"controller\"\nempty = []\n").unwrap();
     assert_eq!(out.len(), 5);
     assert!(out["usr/share/mios/dropins/blade-gpu-serving.conf"]
         .contains("ConditionPathExists=/etc/mios/blade.d/gpu-serving"));
@@ -325,685 +695,501 @@ fn capability_projection_preserves_selectors_tolerations_and_and_rules() {
         "zed rule score=100 mios-cap-gpu-serving eq true and mios-cap-service-plane eq true"
     ));
     assert!(!rules.contains("location empty"));
-}
 
-#[test]
-fn hardware_role_units_get_both_start_conditions_on_the_unit_itself() {
-    // The marker path is the SSOT key, wherever it points.
-    let roles = "[blade.hardware_roles]\nmios-hostapd = \"radio\"\n";
-    let out = render_blade_dropins(&format!("[blade]\nbare_metal_marker = \"/etc/x/marker\"\n{roles}")).unwrap();
+    // A hardware role puts both conditions on the unit itself, with the marker the SSOT names. It
+    // is not a capability: nothing lands under the capability markers, and none implies a role.
+    let out = render_blade_dropins(
+        "[blade]\nbare_metal_marker = \"/etc/x/marker\"\n[blade.hardware_roles]\nmios-hostapd = \"radio\"\n",
+    )
+    .unwrap();
     let dropin = &out["usr/lib/systemd/system/mios-hostapd.service.d/50-blade-hardware-role.conf"];
-    assert!(dropin.contains("[Unit]\nConditionPathExists=/etc/x/marker\nConditionVirtualization=no\n"));
-    for marker in ["", "bare_metal_marker = \"relative/marker\"\n", "bare_metal_marker = \"/a b\"\n"] {
-        assert!(render_blade_dropins(&format!("[blade]\n{marker}{roles}")).is_err(), "accepted {marker:?}");
-    }
-    // The marker is not a capability: nothing lands under the capability markers.
+    assert!(
+        dropin.contains("[Unit]\nConditionPathExists=/etc/x/marker\nConditionVirtualization=no\n")
+    );
     assert!(!dropin.contains("/etc/mios/blade.d/"));
-    assert_eq!(render_blade_dropins("[blade.requires]\nx = \"controller\"\n").unwrap().keys()
-        .filter(|k| k.contains("hardware-role")).count(), 0);
+    let out = render_blade_dropins("[blade.requires]\nx = \"controller\"\n").unwrap();
+    assert!(!out.keys().any(|k| k.contains("hardware-role")));
+
+    let role =
+        |marker: &str, role: &str| format!("[blade]\n{marker}\n[blade.hardware_roles]\n{role}\n");
+    let marker = "bare_metal_marker = \"/m\"";
     for input in [
-        "[blade]\nbare_metal_marker = \"/m\"\n[blade.hardware_roles]\nx = [\"radio\", \"wan-gateway\"]",
-        "[blade]\nbare_metal_marker = \"/m\"\n[blade.hardware_roles]\nx = []",
-        "[blade]\nbare_metal_marker = \"/m\"\n[blade.hardware_roles]\n\"../x\" = \"radio\"",
+        role("", "x = \"radio\""),
+        role("bare_metal_marker = \"relative/marker\"", "x = \"radio\""),
+        role("bare_metal_marker = \"/a b\"", "x = \"radio\""),
+        role(marker, "x = [\"radio\", \"wan-gateway\"]"),
+        role(marker, "x = []"),
+        role(marker, "\"../x\" = \"radio\""),
+        "[blade.requires]\nx = [42]".into(),
+        "[blade.requires]\nx = false".into(),
+        "[blade.requires]\nx = [\"../../outside\"]".into(),
     ] {
-        assert!(render_blade_dropins(input).is_err(), "accepted {input:?}");
+        assert!(render_blade_dropins(&input).is_err(), "accepted {input:?}");
     }
 }
 
 #[test]
-fn capability_projection_rejects_paths_and_non_string_values() {
-    for input in [
-        "[blade.requires]\nx = [42]",
-        "[blade.requires]\nx = false",
-        "[blade.requires]\nx = [\"../../outside\"]",
-    ] {
-        assert!(render_blade_dropins(input).is_err(), "accepted {input:?}");
-    }
-}
-
-fn write_fixture(root: &Path, relative: &str, body: &str) {
-    let path = root.join(relative);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
+fn role_members_join_the_role_target_and_the_map() {
+    use mios_unit_gen::role_units::{render_role_units, with_derived_wants};
+    let plain = "[units.\"mios-desktop.target\".Unit]\nWants = \"x.service\"\n";
+    assert_eq!(with_derived_wants(plain).unwrap(), plain);
+    assert_eq!(render_role_units(plain).unwrap(), "{}\n");
+    let roles = format!("{plain}[units.\"a.service\"]\nroles = [\"desktop\"]\n");
+    let derived: toml::Value = toml::from_str(&with_derived_wants(&roles).unwrap()).unwrap();
+    let target = &derived["units"]["mios-desktop.target"]["Unit"]["Wants"];
+    assert_eq!(target.as_str(), Some("x.service a.service"));
+    let map = render_role_units(&roles).unwrap();
+    assert_eq!(map, "{\n  \"desktop\": [\n    \"a.service\"\n  ]\n}\n");
 }
 
 #[test]
-fn deployment_check_names_mutated_and_missing_files_without_writing() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &blade_ssot("endpoint"),
+fn every_shipped_capability_gets_its_drop_in_and_upstream_units_no_file() {
+    let doc = &*DOC;
+    let dropins = render_blade_dropins(&SSOT).unwrap();
+    let gates = doc["blade"]["requires"].as_table().unwrap().values();
+    for cap in gates
+        .flat_map(|caps| caps.as_array().unwrap())
+        .filter_map(toml::Value::as_str)
+    {
+        let dropin = &dropins[&format!("usr/share/mios/dropins/blade-{cap}.conf")];
+        assert!(
+            dropin.contains(&format!("ConditionPathExists=/etc/mios/blade.d/{cap}\n")),
+            "{dropin}"
+        );
+    }
+    let listed = cli(
+        ["--list".as_ref(), "--root".as_ref(), ROOT.as_os_str()],
+        &ROOT,
     );
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let listed: Vec<_> = listed.lines().collect();
+    assert!(listed.contains(&"mios-ai-firstboot.service"));
+    for unit in ["sshd.service", "podman.socket"] {
+        assert!(
+            doc["units"].get(unit).is_some() && !listed.contains(&unit),
+            "{unit}"
+        );
+    }
     assert_eq!(
-        project_deployment(temp.path(), DeploymentKind::BladeKarg, false, None).unwrap(),
-        1
+        doc["units"]["mios-ai-firstboot.service"]["enable"].as_bool(),
+        Some(true)
     );
-    project_deployment(temp.path(), DeploymentKind::BladeKarg, true, None).unwrap();
-    write_fixture(temp.path(), BLADE_KARG, "kargs = [\"mios.blade=wrong\"]\n");
-    let err = project_deployment(temp.path(), DeploymentKind::BladeKarg, true, None)
-        .unwrap_err()
-        .to_string();
+}
+
+// --- Deployment projections: library and command line -----------------------
+
+#[test]
+fn a_deployment_check_reports_and_never_writes() {
+    let tree = Tree::with_ssot(&blade_ssot("endpoint"));
+    assert_eq!(tree.deploy(DeploymentKind::BladeKarg, false), Ok(1));
+    assert_eq!(tree.deploy(DeploymentKind::BladeKarg, true), Ok(1));
+    let wrong = "kargs = [\"mios.blade=wrong\"]\n";
+    tree.write(BLADE_KARG, wrong);
+    let err = tree.deploy_error(DeploymentKind::BladeKarg, true);
     assert!(err.contains(BLADE_KARG) && err.contains("drifted"), "{err}");
-    assert!(fs::read_to_string(temp.path().join(BLADE_KARG))
-        .unwrap()
-        .contains("wrong"));
-    fs::remove_file(temp.path().join(BLADE_KARG)).unwrap();
-    let err = project_deployment(temp.path(), DeploymentKind::BladeKarg, true, None)
-        .unwrap_err()
-        .to_string();
+    assert_eq!(tree.read(BLADE_KARG), wrong);
+    fs::remove_file(tree.path().join(BLADE_KARG)).unwrap();
+    let err = tree.deploy_error(DeploymentKind::BladeKarg, true);
     assert!(
         err.contains(BLADE_KARG) && err.contains("cannot read"),
         "{err}"
     );
-}
 
-#[test]
-fn deployment_output_root_and_ssot_input_are_independent() {
-    let input = tempfile::tempdir().unwrap();
-    let output = tempfile::tempdir().unwrap();
-    write_fixture(
-        input.path(),
-        "choice.toml",
-        "[blade.requires]\nx = [\"controller\"]\n",
-    );
-    let path = input.path().join("choice.toml");
-    assert_eq!(
-        project_deployment(
-            output.path(),
-            DeploymentKind::BladeDropins,
-            false,
-            Some(&path)
-        )
-        .unwrap(),
-        3
-    );
-    project_deployment(
-        output.path(),
-        DeploymentKind::BladeDropins,
-        true,
-        Some(&path),
-    )
-    .unwrap();
-    assert!(!input.path().join("usr/share/mios/dropins").exists());
-}
-
-#[test]
-fn uki_cmdline_preserves_filename_and_token_order_including_duplicates() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/20-role.toml",
-        "kargs = [\"mios.blade=endpoint\", \"quiet\"]\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-base.toml",
-        "kargs = [\n    \"quiet\", \"mios.blade=hybrid\",\n    \"randomize_kstack_offset=on\", \"pti=on\", \"vsyscall=none\", \"spectre_v2=on\", \"spectre_bhi=on\", \"spec_store_bypass_disable=on\", \"l1tf=full,force\", \"gather_data_sampling=force\", \"tsx=off\", \"kvm.nx_huge_pages=force\"\n]\n",
-    );
-    write_fixture(temp.path(), "usr/lib/bootc/kargs.d/ignored.txt", "not toml");
-    assert_eq!(
-        render_uki_cmdline(temp.path()).unwrap(),
-        "quiet mios.blade=hybrid randomize_kstack_offset=on pti=on vsyscall=none spectre_v2=on spectre_bhi=on spec_store_bypass_disable=on l1tf=full,force gather_data_sampling=force tsx=off kvm.nx_huge_pages=force mios.blade=endpoint quiet\n"
-    );
-    project_deployment(temp.path(), DeploymentKind::UkiCmdline, false, None).unwrap();
-    project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None).unwrap();
-}
-
-#[test]
-fn invalid_uki_input_never_erases_the_existing_cmdline() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), UKI_CMDLINE, "known-good\n");
-    for input in ["kargs = [", "kargs = false", "kargs = [42]"] {
-        write_fixture(temp.path(), "usr/lib/bootc/kargs.d/01-bad.toml", input);
-        let err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, false, None)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("01-bad.toml"), "{err}");
+    // The output root and the SSOT it is rendered from are independent.
+    let input = Tree::new(&[("choice.toml", "[blade.requires]\nx = [\"controller\"]\n")]);
+    let choice = input.path().join("choice.toml");
+    let output = Tree::new(&[]);
+    for check in [false, true] {
+        let kind = DeploymentKind::BladeDropins;
         assert_eq!(
-            fs::read_to_string(temp.path().join(UKI_CMDLINE)).unwrap(),
-            "known-good\n"
+            project_deployment(output.path(), kind, check, Some(&choice)).unwrap(),
+            3
+        );
+    }
+    assert!(!input.exists("usr/share/mios/dropins"));
+    for kind in [DeploymentKind::Cockpit, DeploymentKind::IpaEnroll] {
+        assert_eq!(
+            project_deployment(&ROOT, kind, true, None).unwrap(),
+            1,
+            "the committed file"
         );
     }
 }
 
+/// Each mode writes, checks, and names the file on one line when the output is
+/// corrupt or its SSOT moved on.
 #[test]
-fn ten_cpu_mitigations_survive_clean_uki_cmdline_render() {
-    let temp = tempfile::tempdir().unwrap();
-    let hardening = r#"kargs = [
-    "slab_nomerge",
-    "randomize_kstack_offset=on",
-    "pti=on",
-    "vsyscall=none",
-    "spectre_v2=on",
-    "spectre_bhi=on",
-    "spec_store_bypass_disable=on",
-    "l1tf=full,force",
-    "gather_data_sampling=force",
-    "tsx=off",
-    "kvm.nx_huge_pages=force"
-]
-match-architectures = ["x86_64"]
-"#;
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-mios-hardening.toml",
-        hardening,
-    );
-    let rendered = render_uki_cmdline(temp.path()).unwrap();
-    let policy = mios_unit_gen::load_cpu_mitigations_policy(temp.path(), None).unwrap();
-    for mitigation in &policy.required {
-        assert!(
-            rendered.contains(mitigation),
-            "expected rendered cmdline to contain mitigation argument {mitigation}"
-        );
-    }
-    project_deployment(temp.path(), DeploymentKind::UkiCmdline, false, None).unwrap();
-    project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None).unwrap();
-}
-
-#[test]
-fn corrupt_uki_dropin_fails_check_mode() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), UKI_CMDLINE, "known-good\n");
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-bad.toml",
-        "kargs = [ unclosed",
-    );
-    let err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("01-bad.toml"), "{err}");
-}
-
-#[test]
-fn uki_cmdline_rejects_contradictory_lockdown_and_iommu_modes() {
-    let mitigations = r#"
-    "randomize_kstack_offset=on", "pti=on", "vsyscall=none", "spectre_v2=on",
-    "spectre_bhi=on", "spec_store_bypass_disable=on", "l1tf=full,force",
-    "gather_data_sampling=force", "tsx=off", "kvm.nx_huge_pages=force"
-    "#;
-
-    // Negative 1: contradictory lockdown= values fail closed and do not overwrite cmdline.
-    let temp_lock = tempfile::tempdir().unwrap();
-    write_fixture(temp_lock.path(), UKI_CMDLINE, "known-good\n");
-    write_fixture(
-        temp_lock.path(),
-        "usr/lib/bootc/kargs.d/01-base.toml",
-        &format!("kargs = [{mitigations}, \"lockdown=integrity\"]\n"),
-    );
-    write_fixture(
-        temp_lock.path(),
-        "usr/lib/bootc/kargs.d/30-sec.toml",
-        "kargs = [\"lockdown=confidentiality\"]\n",
-    );
-    let err = project_deployment(temp_lock.path(), DeploymentKind::UkiCmdline, false, None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("lockdown"), "{err}");
-    assert_eq!(
-        fs::read_to_string(temp_lock.path().join(UKI_CMDLINE)).unwrap(),
-        "known-good\n"
-    );
-
-    // Negative 2: iommu=pt alongside iommu=force or iommu.passthrough=0 fails closed.
-    let temp_iommu = tempfile::tempdir().unwrap();
-    write_fixture(temp_iommu.path(), UKI_CMDLINE, "known-good\n");
-    write_fixture(
-        temp_iommu.path(),
-        "usr/lib/bootc/kargs.d/01-vfio.toml",
-        &format!("kargs = [{mitigations}, \"iommu=pt\"]\n"),
-    );
-    write_fixture(
-        temp_iommu.path(),
-        "usr/lib/bootc/kargs.d/31-ext.toml",
-        "kargs = [\"iommu=force\", \"iommu.passthrough=0\"]\n",
-    );
-    let err = render_uki_cmdline(temp_iommu.path())
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("IOMMU"), "{err}");
-    // Check mode also detects conflict already written on disk.
-    write_fixture(
-        temp_iommu.path(),
-        "usr/lib/bootc/kargs.d/31-ext.toml",
-        "kargs = [\"page_poison=1\"]\n",
-    );
-    write_fixture(
-        temp_iommu.path(),
-        UKI_CMDLINE,
-        "randomize_kstack_offset=on pti=on vsyscall=none spectre_v2=on spectre_bhi=on spec_store_bypass_disable=on l1tf=full,force gather_data_sampling=force tsx=off kvm.nx_huge_pages=force iommu=pt iommu.passthrough=0\n",
-    );
-    let check_err = project_deployment(temp_iommu.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(check_err.contains("IOMMU"), "{check_err}");
-
-    // Negative 3: iommu=pt alongside iommu.strict=1 fails closed in both render and --check
-    // without touching the destination file.
-    let temp_strict = tempfile::tempdir().unwrap();
-    write_fixture(temp_strict.path(), UKI_CMDLINE, "known-good\n");
-    write_fixture(
-        temp_strict.path(),
-        "usr/lib/bootc/kargs.d/01-vfio.toml",
-        &format!("kargs = [{mitigations}, \"iommu=pt\"]\n"),
-    );
-    write_fixture(
-        temp_strict.path(),
-        "usr/lib/bootc/kargs.d/31-ext.toml",
-        "kargs = [\"iommu.strict=1\"]\n",
-    );
-    let strict_err =
-        project_deployment(temp_strict.path(), DeploymentKind::UkiCmdline, false, None)
-            .unwrap_err()
-            .to_string();
-    assert!(strict_err.contains("iommu.strict=1"), "{strict_err}");
-    assert_eq!(
-        fs::read_to_string(temp_strict.path().join(UKI_CMDLINE)).unwrap(),
-        "known-good\n"
-    );
-    write_fixture(
-        temp_strict.path(),
-        "usr/lib/bootc/kargs.d/31-ext.toml",
-        "kargs = [\"page_poison=1\"]\n",
-    );
-    write_fixture(
-        temp_strict.path(),
-        UKI_CMDLINE,
-        "randomize_kstack_offset=on pti=on vsyscall=none spectre_v2=on spectre_bhi=on spec_store_bypass_disable=on l1tf=full,force gather_data_sampling=force tsx=off kvm.nx_huge_pages=force iommu=pt iommu.strict=1\n",
-    );
-    let strict_check_err =
-        project_deployment(temp_strict.path(), DeploymentKind::UkiCmdline, true, None)
-            .unwrap_err()
-            .to_string();
-    assert!(
-        strict_check_err.contains("iommu.strict=1"),
-        "{strict_check_err}"
-    );
-    assert!(fs::read_to_string(temp_strict.path().join(UKI_CMDLINE))
-        .unwrap()
-        .contains("iommu.strict=1"));
-
-    // Positive: non-contradictory lockdown=integrity + iommu=pt passes render & check.
-    let temp_ok = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp_ok.path(),
-        "usr/lib/bootc/kargs.d/01-vfio.toml",
-        &format!("kargs = [{mitigations}, \"iommu=pt\"]\n"),
-    );
-    write_fixture(
-        temp_ok.path(),
-        "usr/lib/bootc/kargs.d/30-sec.toml",
-        "kargs = [\"lockdown=integrity\"]\n",
-    );
-    project_deployment(temp_ok.path(), DeploymentKind::UkiCmdline, false, None).unwrap();
-    project_deployment(temp_ok.path(), DeploymentKind::UkiCmdline, true, None).unwrap();
-}
-
-#[test]
-fn missing_cpu_mitigations_fail_check_mode() {
-    let temp = tempfile::tempdir().unwrap();
-    let hardening = r#"kargs = [
-    "slab_nomerge",
-    "randomize_kstack_offset=on"
-]
-"#;
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-mios-hardening.toml",
-        hardening,
-    );
-    write_fixture(
-        temp.path(),
-        UKI_CMDLINE,
-        "slab_nomerge randomize_kstack_offset=on\n",
-    );
-    let err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("missing required CPU mitigation"), "{err}");
-}
-
-#[test]
-fn custom_dropin_with_contradictory_mitigation_fails_closed() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), UKI_CMDLINE, "known-good\n");
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/02-custom-hardening.toml",
-        "kargs = [\"pti=off\"]\n",
-    );
-    let err = render_uki_cmdline(temp.path()).unwrap_err().to_string();
-    assert!(
-        err.contains("contradictory CPU mitigation argument forbidden: pti=off"),
-        "{err}"
-    );
-    let deploy_err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, false, None)
-        .unwrap_err()
-        .to_string();
-    assert!(deploy_err.contains("pti=off"), "{deploy_err}");
-    assert_eq!(
-        fs::read_to_string(temp.path().join(UKI_CMDLINE)).unwrap(),
-        "known-good\n"
-    );
-    let check_err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(check_err.contains("pti=off"), "{check_err}");
-}
-
-#[test]
-fn renamed_dropin_missing_mitigations_fails_check_mode() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/02-custom.toml",
-        "kargs = [\"slab_nomerge\"]\n",
-    );
-    write_fixture(temp.path(), UKI_CMDLINE, "slab_nomerge\n");
-    let err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("missing required CPU mitigation"), "{err}");
-}
-
-#[test]
-fn override_dropin_with_contradictory_mitigation_fails_closed() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-mios-hardening.toml",
-        "kargs = [\"randomize_kstack_offset=on\", \"pti=on\", \"vsyscall=none\", \"spectre_v2=on\", \"spectre_bhi=on\", \"spec_store_bypass_disable=on\", \"l1tf=full,force\", \"gather_data_sampling=force\", \"tsx=off\", \"kvm.nx_huge_pages=force\"]\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/99-override.toml",
-        "kargs = [\"spectre_v2=off\"]\n",
-    );
-    let err = render_uki_cmdline(temp.path()).unwrap_err().to_string();
-    assert!(err.contains("spectre_v2=off"), "{err}");
-    let check_err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(check_err.contains("spectre_v2=off"), "{check_err}");
-}
-
-#[test]
-fn dropin_with_nospectre_v2_alias_fails_closed() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-mios-hardening.toml",
-        "kargs = [\"randomize_kstack_offset=on\", \"pti=on\", \"vsyscall=none\", \"spectre_v2=on\", \"spectre_bhi=on\", \"spec_store_bypass_disable=on\", \"l1tf=full,force\", \"gather_data_sampling=force\", \"tsx=off\", \"kvm.nx_huge_pages=force\"]\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/99-override.toml",
-        "kargs = [\"nospectre_v2\"]\n",
-    );
-    let err = render_uki_cmdline(temp.path()).unwrap_err().to_string();
-    assert!(
-        err.contains("contradictory CPU mitigation argument forbidden: nospectre_v2"),
-        "{err}"
-    );
-    let check_err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(check_err.contains("nospectre_v2"), "{check_err}");
-}
-
-#[test]
-fn override_dropin_with_last_value_tampering_fails_closed() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/01-mios-hardening.toml",
-        "kargs = [\"randomize_kstack_offset=on\", \"pti=on\", \"vsyscall=none\", \"spectre_v2=on\", \"spectre_bhi=on\", \"spec_store_bypass_disable=on\", \"l1tf=full,force\", \"gather_data_sampling=force\", \"tsx=off\", \"kvm.nx_huge_pages=force\"]\n",
-    );
-    write_fixture(
-        temp.path(),
-        "usr/lib/bootc/kargs.d/99-override.toml",
-        "kargs = [\"spectre_v2=auto\"]\n",
-    );
-    let err = render_uki_cmdline(temp.path()).unwrap_err().to_string();
-    assert!(
-        err.contains("contradictory CPU mitigation argument forbidden: spectre_v2=auto"),
-        "{err}"
-    );
-    let check_err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
-        .unwrap_err()
-        .to_string();
-    assert!(check_err.contains("spectre_v2=auto"), "{check_err}");
-}
-
-#[test]
-fn deployment_cli_writes_then_checks_the_requested_root() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &blade_ssot("endpoint"),
-    );
-    let invoke = |check: bool| {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"));
-        cmd.args(["blade-karg", "--root"]).arg(temp.path());
-        if check {
-            cmd.arg("--check");
+fn the_cli_writes_then_checks_the_requested_root() {
+    let ha = |enable: bool| format!("[packages.ha]\nenable = {enable}\n");
+    let roster = "# AI-hint: fixture\n\ndisable pacemaker.service\n";
+    for (mode, ssot, output, before, moved_on) in [
+        ("blade-karg", blade_ssot("endpoint"), BLADE_KARG, None, None),
+        ("cockpit", service_ssot().into(), COCKPIT_CONF, None, None),
+        (
+            "ipa-enroll",
+            service_ssot().into(),
+            IPA_ENROLL_ENV,
+            None,
+            None,
+        ),
+        (
+            "ha-backend-preset",
+            ha(true),
+            HA_BACKEND_PRESET,
+            Some(roster),
+            Some(ha(false)),
+        ),
+    ] {
+        // The SSOT under the root itself, or named with --toml from elsewhere.
+        for named in [false, true] {
+            let source = Tree::with_ssot(&ssot);
+            let elsewhere = Tree::new(&[]);
+            let out = if named { &elsewhere } else { &source };
+            if let Some(body) = before {
+                out.write(output, body);
+            }
+            let invoke = |check: bool| {
+                let mut args = vec![mode.into(), "--root".into(), out.path().to_path_buf()];
+                if named {
+                    args.extend(["--toml".into(), source.path().join(SSOT_PATH)]);
+                }
+                if check {
+                    args.push("--check".into());
+                }
+                cli(args, elsewhere.path())
+            };
+            let refused = || {
+                let result = invoke(true);
+                assert!(!result.status.success(), "{mode} accepted a wrong {output}");
+                let err = String::from_utf8_lossy(&result.stderr).into_owned();
+                assert!(err.contains(output), "{mode}: {err}");
+            };
+            assert!(invoke(false).status.success(), "{mode}");
+            assert!(invoke(true).status.success(), "{mode}");
+            if let Some(ssot) = &moved_on {
+                source.write(SSOT_PATH, ssot);
+                refused();
+                assert!(invoke(false).status.success(), "{mode}");
+                assert!(invoke(true).status.success(), "{mode}");
+            } else {
+                out.write(output, "corrupt\n");
+                refused();
+                assert_eq!(out.read(output), "corrupt\n", "{mode}");
+            }
         }
-        cmd.output().unwrap()
-    };
-    assert!(invoke(false).status.success());
-    assert!(invoke(true).status.success());
-    write_fixture(temp.path(), BLADE_KARG, "corrupt\n");
-    let result = invoke(true);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains(BLADE_KARG));
+    }
 }
 
 #[test]
-fn deployment_cli_advertises_modes_and_rejects_incomplete_options() {
-    let binary = env!("CARGO_BIN_EXE_mios-unit-gen");
-    let advertised = std::process::Command::new(binary)
-        .arg("--list-projections")
-        .output()
-        .unwrap();
+fn the_cli_advertises_its_modes_and_rejects_incomplete_options() {
+    let scratch = Tree::new(&[]);
+    let advertised = cli(["--list-projections"], scratch.path());
     assert!(advertised.status.success());
     assert_eq!(
         String::from_utf8(advertised.stdout).unwrap(),
-        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\n"
+        "blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units\n"
     );
-    let temp = tempfile::tempdir().unwrap();
-    for options in [vec!["--root"], vec!["--toml", "--check"], vec!["--unknown"]] {
-        let result = std::process::Command::new(binary)
-            .arg("blade-karg")
-            .args(&options)
-            .current_dir(temp.path())
-            .output()
-            .unwrap();
+    for options in [&["--root"][..], &["--toml", "--check"], &["--unknown"]] {
+        let result = cli([&["blade-karg"], options].concat(), scratch.path());
         assert!(!result.status.success(), "accepted {options:?}");
         assert!(String::from_utf8_lossy(&result.stderr).contains(options[0]));
-        assert!(!temp.path().join(BLADE_KARG).exists());
+        assert!(!scratch.exists(BLADE_KARG));
     }
 }
 
 #[test]
-fn ha_backend_preset_follows_ssot_without_enabling_cluster_membership() {
+fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
+    let unit = "[units.\"line-ending.service\"]\ncomment = \"\"\"# line 1\n# line 2\"\"\"\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
+    let ssot = format!("{unit}{}", unit.replace("units.", "user_units."));
+    let tree = Tree::with_ssot(&ssot.replace('\n', "\r\n"));
+    let render = |unit: &str, scope: &[&str]| {
+        let root = tree.path().to_str().unwrap();
+        cli(
+            [&["--root", root, "--render", unit], scope].concat(),
+            tree.path(),
+        )
+    };
+    for scope in [&[][..], &["--user"]] {
+        let rendered = render("line-ending.service", scope);
+        let said = String::from_utf8_lossy(&rendered.stderr);
+        assert!(rendered.status.success(), "{said}");
+        assert_eq!(
+            String::from_utf8_lossy(&rendered.stdout),
+            "# line 1\n# line 2\n\n[Service]\nExecStart=/usr/bin/true\n"
+        );
+    }
+    let invalid = render("missing.service", &[]);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr)
+        .contains("[units.\"missing.service\"] is not declared in the SSOT"));
+}
+
+// --- HA backend preset ------------------------------------------------------
+
+#[test]
+fn the_ha_backend_preset_follows_the_ssot_and_never_enables_membership() {
     let roster = "# AI-hint: fixture\n\n# Role and operator policy\ndisable corosync.service\ndisable pacemaker.service\ndisable mios-ha-bootstrap.service\nenable operator-owned.service\n";
     let enabled = "[packages.ha]\nenable = true\n";
     let rendered = render_ha_backend_preset(enabled, roster).unwrap();
     assert!(rendered.starts_with("# AI-hint: fixture\n\n"));
-    assert!(rendered.lines().any(|line| line == "enable pcsd.service"));
-    assert!(!rendered
-        .lines()
-        .any(|line| line == "enable pcsd-ruby.service"));
     assert!(rendered.ends_with(&roster[roster.find("# Role").unwrap()..]));
+    assert!(has_line(&rendered, "enable pcsd.service"));
+    assert!(!has_line(&rendered, "enable pcsd-ruby.service"));
     assert_eq!(
         render_ha_backend_preset(enabled, &rendered).unwrap(),
         rendered
     );
     let disabled = render_ha_backend_preset("[packages.ha]\nenable = false\n", &rendered).unwrap();
-    assert!(disabled.lines().any(|line| line == "disable pcsd.service"));
-    assert!(!disabled.lines().any(|line| line == "enable pcsd.service"));
-    for member in [
-        "corosync.service",
-        "pacemaker.service",
-        "mios-ha-bootstrap.service",
-    ] {
-        assert!(disabled
-            .lines()
-            .any(|line| line == format!("disable {member}")));
-    }
-}
-
-#[test]
-fn ha_backend_preset_rejects_ambiguous_policy_before_writing() {
-    let enabled = "[packages.ha]\nenable = true\n";
-    for roster in [
-        "disable pcsd.service\n",
-        "# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n",
-        "# MIOS-GEN: HA-BACKEND-PRESET END\n# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n",
-        "prefix # MIOS-GEN: HA-BACKEND-PRESET BEGIN\n# MIOS-GEN: HA-BACKEND-PRESET END\n",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        write_fixture(temp.path(), "usr/share/mios/mios.toml", enabled);
-        write_fixture(temp.path(), HA_BACKEND_PRESET, roster);
+    assert!(!has_line(&disabled, "enable pcsd.service"));
+    for unit in ["pcsd", "corosync", "pacemaker", "mios-ha-bootstrap"] {
         assert!(
-            project_deployment(temp.path(), DeploymentKind::HaBackendPreset, false, None).is_err()
+            has_line(&disabled, &format!("disable {unit}.service")),
+            "{unit}"
         );
-        assert_eq!(
-            fs::read_to_string(temp.path().join(HA_BACKEND_PRESET)).unwrap(),
-            roster
-        );
+    }
+
+    // An ambiguous roster is refused and stays as it was.
+    let (begin, end) = (
+        "# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n",
+        "# MIOS-GEN: HA-BACKEND-PRESET END\n",
+    );
+    for roster in [
+        "disable pcsd.service\n".into(),
+        begin.into(),
+        format!("{end}{begin}"),
+        format!("prefix {begin}{end}"),
+    ] {
+        let tree = Tree::new(&[(SSOT_PATH, enabled), (HA_BACKEND_PRESET, &roster)]);
+        tree.deploy_error(DeploymentKind::HaBackendPreset, false);
+        assert_eq!(tree.read(HA_BACKEND_PRESET), roster);
     }
     for ssot in ["[packages.ha]\nenable = 'yes'\n", "[packages]\n"] {
-        assert!(render_ha_backend_preset(ssot, "").is_err());
+        assert!(
+            render_ha_backend_preset(ssot, "").is_err(),
+            "accepted {ssot:?}"
+        );
     }
 }
 
-#[test]
-fn ha_backend_preset_cli_projects_checks_and_detects_profile_drift() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        "[packages.ha]\nenable = true\n",
-    );
-    write_fixture(
-        temp.path(),
-        HA_BACKEND_PRESET,
-        "# AI-hint: fixture\n\ndisable pacemaker.service\n",
-    );
-    let invoke = |check: bool| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"));
-        command
-            .args(["ha-backend-preset", "--root"])
-            .arg(temp.path());
-        if check {
-            command.arg("--check");
-        }
-        command.output().unwrap()
-    };
-    assert!(invoke(false).status.success());
-    assert!(invoke(true).status.success());
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        "[packages.ha]\nenable = false\n",
-    );
-    let drift = invoke(true);
-    assert!(!drift.status.success());
-    assert!(String::from_utf8_lossy(&drift.stderr).contains(HA_BACKEND_PRESET));
-    assert!(invoke(false).status.success());
-    assert!(invoke(true).status.success());
+// --- Kernel command line ----------------------------------------------------
+
+/// The CPU mitigations every accepted command line carries.
+const MITIGATIONS: &str = "randomize_kstack_offset=on pti=on vsyscall=none spectre_v2=on spectre_bhi=on spec_store_bypass_disable=on l1tf=full,force gather_data_sampling=force tsx=off kvm.nx_huge_pages=force";
+
+fn kargs(line: &str) -> String {
+    format!(
+        "kargs = {:?}\n",
+        line.split_whitespace().collect::<Vec<_>>()
+    )
 }
+
+/// A root whose kargs.d holds each `(file name, content)`.
+fn kargs_tree(dropins: &[(&str, String)]) -> Tree {
+    let tree = Tree::new(&[]);
+    for (name, body) in dropins {
+        tree.write(&format!("usr/lib/bootc/kargs.d/{name}"), body);
+    }
+    tree
+}
+
+/// Tokens keep file-name order, then file order, duplicates included.
+#[test]
+fn the_uki_cmdline_joins_every_drop_in_in_order() {
+    let hardening = format!(
+        "{}match-architectures = [\"x86_64\"]\n",
+        kargs(&format!("slab_nomerge {MITIGATIONS}"))
+    );
+    for (dropins, expected) in [
+        (
+            vec![
+                ("20-role.toml", kargs("mios.blade=endpoint quiet")),
+                (
+                    "01-base.toml",
+                    kargs(&format!("quiet mios.blade=hybrid {MITIGATIONS}")),
+                ),
+                ("ignored.txt", "not toml".into()),
+            ],
+            format!("quiet mios.blade=hybrid {MITIGATIONS} mios.blade=endpoint quiet\n"),
+        ),
+        (
+            vec![("01-mios-hardening.toml", hardening)],
+            format!("slab_nomerge {MITIGATIONS}\n"),
+        ),
+        (
+            // Lockdown and IOMMU modes that do not contradict each other.
+            vec![
+                ("01-vfio.toml", kargs(&format!("{MITIGATIONS} iommu=pt"))),
+                ("30-sec.toml", kargs("lockdown=integrity")),
+            ],
+            format!("{MITIGATIONS} iommu=pt lockdown=integrity\n"),
+        ),
+    ] {
+        let tree = kargs_tree(&dropins);
+        assert_eq!(render_uki_cmdline(tree.path()).unwrap(), expected);
+        let policy = mios_unit_gen::load_cpu_mitigations_policy(tree.path(), None).unwrap();
+        for mitigation in &policy.required {
+            assert!(expected.contains(mitigation), "{mitigation}");
+        }
+        for check in [false, true] {
+            tree.deploy(DeploymentKind::UkiCmdline, check).unwrap();
+        }
+    }
+}
+
+/// Malformed input, a contradictory mode, a weakened or a missing mitigation:
+/// rendering refuses it, the check names it, and the last good file stays.
+#[test]
+fn the_uki_cmdline_refuses_bad_and_contradictory_drop_ins() {
+    let forbidden = "contradictory CPU mitigation argument forbidden: ";
+    let base = |extra: &str| ("01-base.toml", kargs(&format!("{MITIGATIONS} {extra}")));
+    let over = |line: &str| ("99-override.toml", kargs(line));
+    let bad = |body: &str| ("01-bad.toml", body.to_owned());
+    for (dropins, reason) in [
+        (vec![bad("kargs = [")], "01-bad.toml".to_owned()),
+        (vec![bad("kargs = [ unclosed")], "01-bad.toml".into()),
+        (vec![bad("kargs = false")], "01-bad.toml".into()),
+        (vec![bad("kargs = [42]")], "01-bad.toml".into()),
+        (
+            vec![base("lockdown=integrity"), over("lockdown=confidentiality")],
+            "lockdown".into(),
+        ),
+        (
+            vec![base("iommu=pt"), over("iommu=force iommu.passthrough=0")],
+            "IOMMU".into(),
+        ),
+        (
+            vec![base("iommu=pt"), over("iommu.strict=1")],
+            "iommu.strict=1".into(),
+        ),
+        (
+            vec![("02-custom-hardening.toml", kargs("pti=off"))],
+            format!("{forbidden}pti=off"),
+        ),
+        (
+            vec![base(""), over("spectre_v2=off")],
+            "spectre_v2=off".into(),
+        ),
+        (
+            vec![base(""), over("nospectre_v2")],
+            format!("{forbidden}nospectre_v2"),
+        ),
+        (
+            vec![base(""), over("spectre_v2=auto")],
+            format!("{forbidden}spectre_v2=auto"),
+        ),
+    ] {
+        let tree = kargs_tree(&dropins);
+        tree.write(UKI_CMDLINE, "known-good\n");
+        for err in [
+            render_uki_cmdline(tree.path())
+                .expect_err(&reason)
+                .to_string(),
+            tree.deploy_error(DeploymentKind::UkiCmdline, false),
+            tree.deploy_error(DeploymentKind::UkiCmdline, true),
+        ] {
+            assert!(err.contains(&reason), "{reason}: {err}");
+        }
+        assert_eq!(tree.read(UKI_CMDLINE), "known-good\n", "{reason}");
+    }
+
+    // The check also reads the command line already on disk.
+    let missing = "missing required CPU mitigation";
+    let sound = kargs(&format!("{MITIGATIONS} iommu=pt page_poison=1"));
+    for (name, dropin, on_disk, reason) in [
+        (
+            "01-vfio.toml",
+            &sound,
+            format!("{MITIGATIONS} iommu=pt iommu.passthrough=0\n"),
+            "IOMMU",
+        ),
+        (
+            "01-vfio.toml",
+            &sound,
+            format!("{MITIGATIONS} iommu=pt iommu.strict=1\n"),
+            "iommu.strict=1",
+        ),
+        (
+            "01-mios-hardening.toml",
+            &kargs("slab_nomerge randomize_kstack_offset=on"),
+            "slab_nomerge randomize_kstack_offset=on\n".into(),
+            missing,
+        ),
+        (
+            "02-custom.toml",
+            &kargs("slab_nomerge"),
+            "slab_nomerge\n".into(),
+            missing,
+        ),
+    ] {
+        let tree = kargs_tree(&[(name, dropin.clone())]);
+        tree.write(UKI_CMDLINE, &on_disk);
+        let err = tree.deploy_error(DeploymentKind::UkiCmdline, true);
+        assert!(err.contains(reason), "{reason}: {err}");
+        assert_eq!(tree.read(UKI_CMDLINE), on_disk);
+    }
+}
+
+// --- Cockpit, directory enrolment and installer settings --------------------
 
 fn service_ssot() -> &'static str {
     "[cockpit]\nallow_unencrypted = false\nlogin_to = true\nidle_timeout = 15\n\n[identity.ipa]\nenabled = true\nrealm = 'EXAMPLE.INTERNAL'\nserver = 'ipa.example.internal'\ndomain = 'example.internal'\nenroll_principal = 'admin'\notp_file = '/etc/mios/secrets.env'\notp_key = 'MIOS_IPA_OTP'\n"
 }
 
+/// `service_ssot` with one setting replaced; the setting must exist.
+fn service_ssot_with(from: &str, to: &str) -> String {
+    assert!(service_ssot().contains(from), "{from}");
+    service_ssot().replace(from, to)
+}
+
 #[test]
-fn cockpit_projects_every_declared_setting() {
+fn cockpit_and_enrolment_settings_are_projected_whole() {
     let body = render_cockpit(service_ssot()).unwrap();
     assert!(body.contains(
         "[WebService]\nAllowUnencrypted = false\nLoginTo = true\n\n[Session]\nIdleTimeout = 15\n"
     ));
     assert!(body.contains("regenerate with mios-unit-gen cockpit"));
-}
 
-#[test]
-fn cockpit_rejects_missing_malformed_and_wrongly_typed_settings() {
-    for input in [
-        String::new(),
-        "[cockpit".into(),
-        service_ssot().replace("allow_unencrypted = false", "allow_unencrypted = 'false'"),
-        service_ssot().replace("idle_timeout = 15", "idle_timeout = -1"),
-        service_ssot().replace("idle_timeout = 15", "idle_timeout = '15'"),
-        service_ssot().replace("login_to = true\n", ""),
-    ] {
-        assert!(
-            render_cockpit(&input).is_err(),
-            "accepted invalid input: {input}"
-        );
-    }
-}
-
-#[test]
-fn ipa_projects_all_enrollment_fields_without_a_credential_value() {
-    let body = render_ipa_enroll(service_ssot()).unwrap();
-    for line in [
-        "MIOS_IPA_ENABLED=\"true\"",
-        "MIOS_IPA_REALM=\"EXAMPLE.INTERNAL\"",
-        "MIOS_IPA_SERVER=\"ipa.example.internal\"",
-        "MIOS_IPA_DOMAIN=\"example.internal\"",
-        "MIOS_IPA_ENROLL_PRINCIPAL=\"admin\"",
-        "MIOS_IPA_OTP_FILE=\"/etc/mios/secrets.env\"",
-        "MIOS_IPA_OTP_KEY=\"MIOS_IPA_OTP\"",
-    ] {
-        assert!(body.lines().any(|s| s == line), "missing {line}");
-    }
-    assert!(!body.contains("MIOS_IPA_PASSWORD="));
-}
-
-#[test]
-fn ipa_otp_file_that_names_the_secrets_file_projects_its_path() {
-    let input = format!(
+    // The one-time password's place is projected, never a password.
+    let named = format!(
         "{}\n[remote.gnome]\ncredentials_file = '/etc/mios/secrets.env'\n",
-        service_ssot().replace(
+        service_ssot_with(
             "otp_file = '/etc/mios/secrets.env'",
             "otp_file = '${MIOS_REMOTE_GNOME_CREDENTIALS_FILE}'"
         )
     );
-    let body = render_ipa_enroll(&input).unwrap();
-    assert!(
-        body.lines()
-            .any(|s| s == "MIOS_IPA_OTP_FILE=\"/etc/mios/secrets.env\""),
-        "{body}"
-    );
-    let unknown = input.replace("MIOS_REMOTE_GNOME_CREDENTIALS_FILE", "MIOS_NO_SUCH_FILE");
+    for input in [service_ssot(), &named] {
+        let body = render_ipa_enroll(input).unwrap();
+        for (key, value) in [
+            ("ENABLED", "true"),
+            ("REALM", "EXAMPLE.INTERNAL"),
+            ("SERVER", "ipa.example.internal"),
+            ("DOMAIN", "example.internal"),
+            ("ENROLL_PRINCIPAL", "admin"),
+            ("OTP_FILE", "/etc/mios/secrets.env"),
+            ("OTP_KEY", "MIOS_IPA_OTP"),
+        ] {
+            assert!(
+                has_line(&body, &format!("MIOS_IPA_{key}=\"{value}\"")),
+                "{key}: {body}"
+            );
+        }
+        assert!(!body.contains("MIOS_IPA_PASSWORD="));
+    }
+    let unknown = named.replace("MIOS_REMOTE_GNOME_CREDENTIALS_FILE", "MIOS_NO_SUCH_FILE");
     assert!(render_ipa_enroll(&unknown).is_err());
-}
 
-#[test]
-fn ipa_values_roundtrip_through_bash_without_expanding_shell_syntax() {
+    // Shell syntax in a value reaches the enrolment script as text.
     let realm = "quote\" slash\\ dollar$HOME $(printf injected) `printf injected`";
-    let input = service_ssot().replace(
-        "realm = 'EXAMPLE.INTERNAL'",
-        &format!("realm = {}", toml::Value::String(realm.into())),
-    );
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "enroll.env",
-        &render_ipa_enroll(&input).unwrap(),
-    );
-    let result = std::process::Command::new("bash")
+    let quoted = format!("realm = {}", toml::Value::String(realm.into()));
+    let input = service_ssot_with("realm = 'EXAMPLE.INTERNAL'", &quoted);
+    let tree = Tree::new(&[("enroll.env", &render_ipa_enroll(&input).unwrap())]);
+    let result = Command::new("bash")
         .args([
             "-c",
             "source \"$1\"; printf '%s' \"$MIOS_IPA_REALM\"",
             "mios-test",
         ])
-        .arg(temp.path().join("enroll.env"))
+        .arg(tree.path().join("enroll.env"))
         .output()
         .unwrap();
     assert!(
@@ -1015,573 +1201,136 @@ fn ipa_values_roundtrip_through_bash_without_expanding_shell_syntax() {
 }
 
 #[test]
-fn invalid_service_settings_do_not_overwrite_existing_outputs() {
-    let temp = tempfile::tempdir().unwrap();
+fn invalid_service_settings_never_replace_the_existing_output() {
+    use DeploymentKind::{Cockpit, IpaEnroll};
+    let with = service_ssot_with;
     for (kind, path, input) in [
+        (Cockpit, COCKPIT_CONF, String::new()),
+        (Cockpit, COCKPIT_CONF, "[cockpit".into()),
         (
-            DeploymentKind::Cockpit,
+            Cockpit,
             COCKPIT_CONF,
-            service_ssot().replace("idle_timeout = 15", "idle_timeout = false"),
+            with("allow_unencrypted = false", "allow_unencrypted = 'false'"),
         ),
         (
-            DeploymentKind::IpaEnroll,
-            IPA_ENROLL_ENV,
-            service_ssot().replace("otp_key = 'MIOS_IPA_OTP'", "otp_key = 'bad-key'"),
+            Cockpit,
+            COCKPIT_CONF,
+            with("idle_timeout = 15", "idle_timeout = -1"),
         ),
         (
-            DeploymentKind::IpaEnroll,
-            IPA_ENROLL_ENV,
-            service_ssot().replace("enabled = true", "enabled = 1"),
+            Cockpit,
+            COCKPIT_CONF,
+            with("idle_timeout = 15", "idle_timeout = '15'"),
         ),
         (
-            DeploymentKind::IpaEnroll,
+            Cockpit,
+            COCKPIT_CONF,
+            with("idle_timeout = 15", "idle_timeout = false"),
+        ),
+        (Cockpit, COCKPIT_CONF, with("login_to = true\n", "")),
+        (
+            IpaEnroll,
             IPA_ENROLL_ENV,
-            service_ssot().replace("realm = 'EXAMPLE.INTERNAL'", "realm = \"bad\\nrealm\""),
+            with("otp_key = 'MIOS_IPA_OTP'", "otp_key = 'bad-key'"),
         ),
         (
-            DeploymentKind::IpaEnroll,
+            IpaEnroll,
             IPA_ENROLL_ENV,
-            service_ssot().replace("domain = 'example.internal'\n", ""),
+            with("enabled = true", "enabled = 1"),
+        ),
+        (
+            IpaEnroll,
+            IPA_ENROLL_ENV,
+            with("realm = 'EXAMPLE.INTERNAL'", "realm = \"bad\\nrealm\""),
+        ),
+        (
+            IpaEnroll,
+            IPA_ENROLL_ENV,
+            with("domain = 'example.internal'\n", ""),
         ),
     ] {
-        write_fixture(temp.path(), path, "known-good\n");
-        write_fixture(temp.path(), "usr/share/mios/mios.toml", &input);
-        assert!(project_deployment(temp.path(), kind, false, None).is_err());
-        assert_eq!(
-            fs::read_to_string(temp.path().join(path)).unwrap(),
-            "known-good\n"
-        );
-    }
-}
-
-#[test]
-fn service_cli_projects_independent_roots_and_checks_corruption() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), "source.toml", service_ssot());
-    for (mode, path) in [("cockpit", COCKPIT_CONF), ("ipa-enroll", IPA_ENROLL_ENV)] {
-        let invoke = |check: bool| {
-            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"));
-            command
-                .arg(mode)
-                .arg("--root")
-                .arg(temp.path().join("output"))
-                .arg("--toml")
-                .arg(temp.path().join("source.toml"));
-            if check {
-                command.arg("--check");
-            }
-            command.output().unwrap()
-        };
-        assert!(invoke(false).status.success());
-        assert!(invoke(true).status.success());
-        write_fixture(&temp.path().join("output"), path, "corrupt\n");
-        let result = invoke(true);
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains(path));
-        assert_eq!(
-            fs::read_to_string(temp.path().join("output").join(path)).unwrap(),
-            "corrupt\n"
-        );
-    }
-}
-
-#[test]
-fn committed_service_configs_match_ssot() {
-    for kind in [DeploymentKind::Cockpit, DeploymentKind::IpaEnroll] {
-        assert_eq!(project_deployment(&root(), kind, true, None).unwrap(), 1);
-    }
-}
-
-#[test]
-fn bootc_install_config_projects_install_and_rejects_unknown_filesystems() {
-    let ok =
-        mios_unit_gen::render_bootc_install("[bootc_install]\nroot_fs_type = \"btrfs\"\n").unwrap();
-    assert!(ok.contains("[install]\nroot-fs-type = \"btrfs\"\n"), "{ok}");
-    assert!(
-        mios_unit_gen::render_bootc_install("[bootc_install]\nroot_fs_type = \"zfs\"\n").is_err()
-    );
-    assert!(mios_unit_gen::render_bootc_install("[image]\nref = \"x\"\n").is_err());
-    let repart = mios_unit_gen::render_repart_root(
-        "[bootc_install]\nroot_fs_type = \"xfs\"\nroot_min_gb = 90\nroot_padding_gb = 2\n",
-    )
-    .unwrap();
-    assert!(
-        repart.contains("SizeMinBytes=90G\nPaddingMinBytes=2G\nFormat=xfs\n"),
-        "{repart}"
-    );
-    assert!(mios_unit_gen::render_repart_root(
-        "[bootc_install]\nroot_fs_type = \"xfs\"\nroot_min_gb = 0\nroot_padding_gb = 2\n"
-    )
-    .is_err());
-}
-
-/// User services must never be projected into the system manager's directory.
-#[test]
-fn user_scope_isolated_and_detects_missing_and_drift() {
-    use mios_unit_gen::{project_user, render_user_units};
-    let temp = tempfile::tempdir().unwrap();
-    let doc = r#"
-[units."same.service".Service]
-ExecStart = "/bin/system"
-[user_units."same.service".Service]
-ExecStart = "/bin/user"
-[user_units."session.target".Unit]
-Wants = "same.service"
-"#;
-    write_fixture(temp.path(), "usr/share/mios/mios.toml", doc);
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/system/same.service",
-        "[Service]\nExecStart=/bin/system\n",
-    );
-    let rendered = render_user_units(doc).unwrap();
-    assert!(rendered["same.service"].contains("ExecStart=/bin/user"));
-    let missing = project_user(temp.path()).unwrap();
-    assert_eq!(missing.missing, ["same.service", "session.target"]);
-    for (name, body) in &rendered {
-        write_fixture(temp.path(), &format!("usr/lib/systemd/user/{name}"), body);
-    }
-    let good = project_user(temp.path()).unwrap();
-    assert_eq!(good.faithful.len(), 2);
-    assert!(good.drifted.is_empty());
-    write_fixture(
-        temp.path(),
-        "usr/lib/systemd/user/same.service",
-        "[Service]\nExecStart=/bin/wrong\n",
-    );
-    assert_eq!(project_user(temp.path()).unwrap().drifted, ["same.service"]);
-    assert_eq!(project(temp.path()).unwrap().faithful, ["same.service"]);
-}
-
-/// A directive systemd cannot expand that is the same fact as another key names that key; the
-/// generator bakes the value the resolver emits for it. A bare Exec*= reference stays for systemd.
-#[test]
-fn a_directive_that_names_another_key_is_baked_from_it() {
-    use mios_unit_gen::render_user_units;
-    let doc = r#"
-[user_units."tool.service".Unit]
-Documentation = "file:///usr/libexec/mios/tool"
-ConditionFileIsExecutable = "${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}"
-[user_units."tool.service".Service]
-ExecStart = "/usr/libexec/mios/tool"
-ExecStartPost = "/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}"
-[user_units."tool.timer".Unit]
-Documentation = "${MIOS_USER_UNITS_TOOL_SERVICE_UNIT_DOCUMENTATION}"
-ConditionPathExists = "${MIOS_NO_SUCH_KEY}"
-"#;
-    let rendered = render_user_units(doc).unwrap();
-    let service = &rendered["tool.service"];
-    assert!(
-        service.contains("\nConditionFileIsExecutable=/usr/libexec/mios/tool\n"),
-        "{service}"
-    );
-    assert!(
-        service.contains(
-            "\nExecStartPost=/bin/echo ${MIOS_USER_UNITS_TOOL_SERVICE_SERVICE_EXECSTART}\n"
-        ),
-        "a runtime Exec*= reference is systemd's: {service}"
-    );
-    let timer = &rendered["tool.timer"];
-    assert!(
-        timer.contains("\nDocumentation=file:///usr/libexec/mios/tool\n"),
-        "{timer}"
-    );
-    // An unknown name is left as written, so the UNEXPANDABLE gate reports it.
-    assert!(
-        timer.contains("\nConditionPathExists=${MIOS_NO_SUCH_KEY}\n"),
-        "{timer}"
-    );
-    assert_eq!(
-        mios_unit_gen::unexpandable_placeholders(timer).len(),
-        1,
-        "{timer}"
-    );
-}
-
-#[test]
-fn shipped_user_session_units_match_ssot() {
-    let p = mios_unit_gen::project_user(&root()).unwrap();
-    assert!(p.missing.is_empty(), "{:?}", p.missing);
-    assert!(p.drifted.is_empty(), "{:?}", p.drifted);
-    assert!(p.faithful.contains(&"mios-shell.service".into()));
-    assert!(p.faithful.contains(&"mios-desktop.target".into()));
-    assert!(p.faithful.contains(&"mios-wallpaper.service".into()));
-}
-
-/// Coverage ratchet: every shipped unit and drop-in is declared, or the count
-/// of those that are not sits exactly at its shrink-only ceiling.
-#[test]
-fn test_undeclared_units_sit_at_their_ceiling() {
-    let ssot = ssot();
-    for (user, key) in [(false, "max_undeclared"), (true, "max_undeclared_user")] {
-        let p = if user {
-            mios_unit_gen::project_user(&root())
-        } else {
-            project(&root())
-        }
-        .unwrap();
-        let max = mios_unit_gen::projection_ceiling(&ssot, key).unwrap();
-        assert_eq!(
-            Some(p.undeclared.len()),
-            max,
-            "[unit_projection].{key} must equal the undeclared count (it only comes down): {:#?}",
-            p.undeclared
-        );
-        if user {
-            assert!(
-                p.drifted.is_empty(),
-                "[user_units.*] drifted: {:#?}",
-                p.drifted
-            );
-            assert!(
-                p.missing.is_empty(),
-                "[user_units.*] missing: {:#?}",
-                p.missing
-            );
-        }
-    }
-}
-
-/// XW51B8MG / 43B32AST: nothing the projection ships carries a placeholder
-/// systemd leaves unexpanded.
-#[test]
-fn test_projected_units_carry_no_unexpandable_placeholder() {
-    let ssot = ssot();
-    for rendered in [
-        mios_unit_gen::render_units(&ssot).unwrap(),
-        mios_unit_gen::render_user_units(&ssot).unwrap(),
-    ] {
-        for (name, body) in &rendered {
-            let found = mios_unit_gen::unexpandable_placeholders(body);
-            assert!(found.is_empty(), "{name}: {found:?}");
-        }
-    }
-}
-
-/// 6S2G69Q2: the strict-without-a-writable-path list is exactly the measured set.
-#[test]
-fn test_strict_no_write_list_is_exact() {
-    let ssot = ssot();
-    for (user, key) in [(false, "strict_no_write"), (true, "strict_no_write_user")] {
-        let rendered = if user {
-            mios_unit_gen::render_user_units(&ssot)
-        } else {
-            mios_unit_gen::render_units(&ssot)
-        }
-        .unwrap();
-        let mut listed = mios_unit_gen::projection_list(&ssot, key).unwrap();
-        listed.sort();
-        assert_eq!(
-            mios_unit_gen::strict_without_write_grant(&rendered),
-            listed,
-            "[unit_projection].{key}"
-        );
-    }
-}
-
-/// The gate goes red on a hand-edited projected unit, and `--write` (the
-/// generator) is what puts it back. Run on a scratch copy of the real SSOT.
-#[test]
-fn test_hand_edited_projected_unit_is_drift_and_write_restores_it() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(temp.path(), "usr/share/mios/mios.toml", &ssot());
-    let written = mios_unit_gen::write_projection(temp.path(), false).unwrap();
-    assert!(!written.is_empty());
-    let p = project(temp.path()).unwrap();
-    assert!(
-        p.drifted
-            .iter()
-            .all(|d| drift_register(&ssot()).unwrap().contains(d)),
-        "{:#?}",
-        p.drifted
-    );
-    let victim = p.faithful.first().expect("a faithful unit").clone();
-    let path = temp.path().join("usr/lib/systemd/system").join(&victim);
-    let mut body = fs::read_to_string(&path).unwrap();
-    body.push_str("# hand edit\n");
-    fs::write(&path, &body).unwrap();
-    let p = project(temp.path()).unwrap();
-    assert!(
-        p.drifted.contains(&victim),
-        "a hand edit of {victim} was not drift"
-    );
-    assert_eq!(
-        mios_unit_gen::write_projection(temp.path(), false).unwrap(),
-        vec![victim.clone()]
-    );
-    assert!(project(temp.path()).unwrap().faithful.contains(&victim));
-}
-
-/// Every shipped unit's declaration is the importer's inverse: re-importing a
-/// faithful unit yields a declaration that renders the same file.
-#[test]
-fn test_reimport_of_every_faithful_unit_round_trips() {
-    let ssot = ssot();
-    for (user, table, dir) in [
-        (false, "units", "usr/lib/systemd/system"),
-        (true, "user_units", "usr/lib/systemd/user"),
-    ] {
-        let p = if user {
-            mios_unit_gen::project_user(&root())
-        } else {
-            project(&root())
-        }
-        .unwrap();
-        for name in &p.faithful {
-            let body = fs::read_to_string(root().join(dir).join(name)).unwrap();
-            mios_unit_gen::import_unit(&ssot, table, name, &body)
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
-        }
-    }
-}
-
-/// The projection is complete: every shipped unit and drop-in, system and
-/// user, is declared and renders faithfully -- the register is drained.
-#[test]
-fn test_the_whole_unit_tree_is_projected() {
-    let ssot = ssot();
-    assert!(
-        drift_register(&ssot).unwrap().is_empty(),
-        "[unit_projection].drift is drained; keep it so"
-    );
-    assert_eq!(
-        mios_unit_gen::projection_ceiling(&ssot, "max_drift").unwrap(),
-        Some(0)
-    );
-    for user in [false, true] {
-        let p = if user {
-            mios_unit_gen::project_user(&root())
-        } else {
-            project(&root())
-        }
-        .unwrap();
+        let tree = Tree::new(&[(SSOT_PATH, &input), (path, "known-good\n")]);
+        tree.deploy_error(kind, false);
+        assert_eq!(tree.read(path), "known-good\n", "{input}");
         assert!(
-            p.drifted.is_empty() && p.undeclared.is_empty() && p.missing.is_empty(),
-            "{p:#?}"
+            !matches!(kind, Cockpit) || render_cockpit(&input).is_err(),
+            "{input}"
         );
     }
 }
 
 #[test]
-fn launcher_condition_uses_the_configured_operator_uid() {
-    let mut source: toml::Value = toml::from_str(&ssot()).unwrap();
-    for (username, uid) in [("renamed-operator", 1000), ("alternate-operator", 1107)] {
-        source["identity"]["username"] = username.into();
-        source["remote"]["rdp"]["operator_uid"] = uid.into();
-        let rendered =
-            mios_unit_gen::render_user_units(&toml::to_string(&source).unwrap()).unwrap();
-        let unit = &rendered["mios-launcher.service"];
-        assert!(unit.contains(&format!("ConditionUser={uid}\n")));
-        for other in ["root", "user", username, "0", "820", "828"] {
-            assert!(!unit
-                .lines()
-                .any(|line| line == format!("ConditionUser={other}")));
-        }
-        assert!(mios_unit_gen::unexpandable_placeholders(unit).is_empty());
-    }
-}
-
-#[test]
-fn launcher_condition_rejects_missing_or_invalid_operator_uid() {
-    for field in [
-        "",
-        "operator_uid = 0",
-        "operator_uid = -1",
-        "operator_uid = 4294967295",
-        "operator_uid = \"1000\"",
-    ] {
-        let source = format!(
-            r#"[remote.rdp]
-{field}
-[user_units."mios-launcher.service".Unit]
-ConditionUser = "${{MIOS_REMOTE_RDP_OPERATOR_UID}}"
-"#
-        );
-        let rendered = mios_unit_gen::render_user_units(&source).unwrap();
-        assert!(
-            !mios_unit_gen::unexpandable_placeholders(&rendered["mios-launcher.service"])
-                .is_empty(),
-            "{field}"
-        );
-    }
-}
-
-#[test]
-fn cockpit_is_one_native_proxy_with_both_configured_listeners() {
-    let mut doc: toml::Value = toml::from_str(&ssot()).expect("SSOT parses");
-    assert!(doc["containers"].get("mios-cockpit-link").is_none());
-    assert!(doc["quadlets"]["enable"].get("mios-cockpit-link").is_none());
-    assert!(!root()
-        .join("usr/share/containers/systemd/mios-cockpit-link.container")
-        .exists());
-    let ui = fs::read_to_string(root().join("usr/share/mios/configurator/mios.html")).unwrap();
-    assert!(!ui.contains("name: \"mios-cockpit-link\""));
-    for stack in [0, 1] {
-        doc["ports"]["stack_id"] = toml::Value::Integer(stack);
-        doc["ports"]["cockpit"] = toml::Value::Integer(18110);
-        doc["ports"]["cockpit_link"] = toml::Value::Integer(18120);
-        doc["ports"]["cockpit_internal"] = toml::Value::Integer(19090);
-        doc["ports"]["categories"]["admin"]["pinned"]["cockpit_internal"] =
-            toml::Value::Integer(19090);
-        doc["network"]["loopback"] = toml::Value::String("127.0.0.2".into());
-        let units = mios_unit_gen::render_units(&toml::to_string(&doc).unwrap()).unwrap();
-        let socket = &units["mios-cockpit-link.socket"];
-        let listeners: String = socket
-            .lines()
-            .filter(|line| line.starts_with("ListenStream="))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        let expected_listeners = format!(
-            "ListenStream=0.0.0.0:{}\nListenStream=0.0.0.0:{}\n",
-            18110 + stack * 10000,
-            18120 + stack * 10000
-        );
-        assert_eq!(listeners.as_bytes(), expected_listeners.as_bytes());
-        assert_eq!(socket.matches("ListenStream=").count(), 2);
-        let cockpit_dropin = &units["cockpit.socket.d/listen.conf"];
-        assert_eq!(
-            cockpit_dropin.as_bytes(),
-            b"[Socket]\nListenStream=\nListenStream=0.0.0.0:19090\nFreeBind=yes\nReusePort=yes\n"
-        );
-        let service = &units["mios-cockpit-link.service"];
-        assert!(
-            service.contains("ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.2:19090")
-        );
-        assert!(!service.contains("${"));
-        assert!(!service.contains("podman"));
-        assert!(service.contains("Requires=cockpit.socket mios-cockpit-link.socket"));
-        assert!(service.contains("DynamicUser=yes"));
-        assert!(service.contains("NoNewPrivileges=yes"));
-    }
-}
-
-#[test]
-fn cockpit_projection_respects_native_presets_and_service_plane_role() {
-    let doc: toml::Value = toml::from_str(&ssot()).unwrap();
-    assert_eq!(
-        doc["blade"]["requires"]["mios-cockpit-link"][0].as_str(),
-        Some("service-plane")
+fn installer_settings_reject_unknown_filesystems_and_empty_roots() {
+    use mios_unit_gen::{render_bootc_install, render_repart_root};
+    let repart = |fs: &str, min: u32| {
+        format!(
+            "[bootc_install]\nroot_fs_type = {fs:?}\nroot_min_gb = {min}\nroot_padding_gb = 2\n"
+        )
+    };
+    let install = render_bootc_install("[bootc_install]\nroot_fs_type = \"btrfs\"\n").unwrap();
+    assert!(
+        install.contains("[install]\nroot-fs-type = \"btrfs\"\n"),
+        "{install}"
     );
-    let preset =
-        fs::read_to_string(root().join("usr/lib/systemd/system-preset/90-mios.preset")).unwrap();
-    for unit in [
-        "cockpit.socket",
-        "mios-cockpit-link.socket",
-        "mios-cockpit-link.service",
-    ] {
-        assert!(preset.lines().any(|line| line == format!("enable {unit}")));
-    }
-}
-
-#[test]
-fn forgejo_floats_only_at_the_bake_and_ships_as_the_locally_built_image() {
-    let doc: toml::Value = toml::from_str(&ssot()).unwrap();
-    let forge = &doc["services"]["forge"];
-    // The SSOT floats the upstream tag. Only the bake input may name it.
-    assert_eq!(doc["versions"]["forgejo"].as_str(), Some("latest"));
-    assert_eq!(
-        forge["base_image"].as_str(),
-        Some("codeberg.org/forgejo/forgejo:latest")
+    let root = render_repart_root(&repart("xfs", 90)).unwrap();
+    assert!(
+        root.contains("SizeMinBytes=90G\nPaddingMinBytes=2G\nFormat=xfs\n"),
+        "{root}"
     );
-    assert_eq!(
-        forge["source_url"].as_str(),
-        Some("https://codeberg.org/forgejo/forgejo.git")
-    );
-    assert_eq!(forge["image"].as_str(), Some("localhost/mios-forge:latest"));
-    for image in [
-        doc["containers"]["mios-forge"]["Container"]["Image"].as_str(),
-        doc["image"]["sidecars"]["forge"].as_str(),
-    ] {
-        assert_eq!(image, Some("${MIOS_SERVICES_FORGE_IMAGE}"));
-    }
-    assert_eq!(
-        ssot()
-            .matches("codeberg.org/forgejo/forgejo:latest")
-            .count(),
-        1,
-        "only the bake base image may name the upstream float tag"
-    );
-    // The bake resolves the float once to a stable release and pins what it
-    // resolved, so the shipped image never depends on a moving tag.
-    let bake = fs::read_to_string(root().join("usr/libexec/mios/57-mios-sys-build.sh")).unwrap();
-    for anchor in [
-        "/usr/bin/mios-bake-plan latest-git",
-        "/usr/bin/mios-bake-plan latest-image",
-        "[[ \"$_forge_ref\" =~ ^v?[0-9]+(\\.[0-9]+)*$ ]]",
-        "Forgejo source and official image release differ",
-        "[[ \"$_forge_commit\" =~ ^[0-9a-f]{40}$",
-        "--build-arg \"BASE_IMAGE=${_forge_base}@${_forge_base_digest}\"",
-        "--build-arg \"SOURCE_COMMIT=$_forge_commit\"",
-        "keys=(\"source_ref\",\"source_commit\",\"base_image\",\"base_digest\",\"builder_image\",\"builder_digest\",\"patch_sha256\",\"image_digest\")",
+    assert!(render_repart_root(&repart("xfs", 0)).is_err());
+    for refused in [
+        "[bootc_install]\nroot_fs_type = \"zfs\"\n",
+        "[image]\nref = \"x\"\n",
     ] {
         assert!(
-            bake.contains(anchor),
-            "the Forgejo bake no longer pins its inputs: {anchor}"
+            render_bootc_install(refused).is_err(),
+            "accepted {refused:?}"
         );
     }
-    assert!(root()
-        .join("usr/share/mios/forge/password-stdin.patch")
-        .is_file());
 }
 
-fn operator_ssot(user: &str) -> String {
-    format!("[identity]\nusername = {user:?}\n[units.\"fixture.service\".Service]\nUser = '${{MIOS_IDENTITY_USERNAME}}'\nGroup = '${{MIOS_IDENTITY_USERNAME}}'\n[units.\"dedicated.service\".Service]\nUser='mios-ai'\n")
+// --- Operator identity ------------------------------------------------------
+
+/// `unit` runs as the operator account; dedicated.service never does.
+fn operator_ssot(user: &str, unit: &str) -> String {
+    format!("[identity]\nusername = {user:?}\n[units.\"{unit}\".Service]\nUser = '${{MIOS_IDENTITY_USERNAME}}'\nGroup = '${{MIOS_IDENTITY_USERNAME}}'\n[units.\"dedicated.service\".Service]\nUser='mios-ai'\n")
 }
 
-const ONE_PROJECTED: OperatorProjection = OperatorProjection {
-    projected: 1,
-    removed: 0,
-};
-
-fn selected_operator_ssot(unit: &str) -> String {
-    format!("[identity]\nusername = 'operator'\n[units.\"{unit}\".Service]\nUser = '${{MIOS_IDENTITY_USERNAME}}'\nGroup = '${{MIOS_IDENTITY_USERNAME}}'\n")
+fn dropin_of(unit: &str) -> String {
+    format!("etc/systemd/system/{unit}.d/{OPERATOR_DROPIN}")
 }
 
 #[test]
 fn operator_identity_uses_protected_host_layers_and_actual_primary_group() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &operator_ssot("vendoruser"),
-    );
-    write_fixture(
-        temp.path(),
-        "etc/mios/mios.toml",
-        "[identity]\nusername='hostuser'\n",
-    );
-    write_fixture(
-        temp.path(),
-        "etc/mios/mios.d/90-operator.toml",
-        "[identity]\nusername='actualuser'\n",
-    );
-    let output = temp
-        .path()
-        .join("etc/systemd/system/fixture.service.d/20-mios-operator.conf");
-    assert!(mios_unit_gen::project_operator_identity(temp.path(), false).is_err());
+    let tree = Tree::new(&[
+        (SSOT_PATH, &operator_ssot("vendoruser", "fixture.service")),
+        ("etc/mios/mios.toml", "[identity]\nusername='hostuser'\n"),
+        (
+            "etc/mios/mios.d/90-operator.toml",
+            "[identity]\nusername='actualuser'\n",
+        ),
+    ]);
     assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        ONE_PROJECTED
+        tree.identity(false),
+        None,
+        "a check cannot pass before the first write"
     );
-    let first = fs::read_to_string(&output).unwrap();
+    assert_eq!(tree.identity(true), Some((1, 0)));
+    let first = tree.read(&dropin_of("fixture.service"));
     assert!(first.contains("User=actualuser\nGroup=\n"), "{first}");
-    assert!(!temp
-        .path()
-        .join("etc/systemd/system/dedicated.service.d")
-        .exists());
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), false).unwrap(),
-        ONE_PROJECTED
-    );
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        ONE_PROJECTED
-    );
-    assert_eq!(fs::read_to_string(output).unwrap(), first);
+    assert!(!tree.exists("etc/systemd/system/dedicated.service.d"));
+    for write in [false, true] {
+        assert_eq!(tree.identity(write), Some((1, 0)));
+    }
+    assert_eq!(tree.read(&dropin_of("fixture.service")), first);
 }
 
 #[test]
-fn operator_identity_rejects_root_controls_specifiers_and_traversal() {
+fn operator_identity_refuses_unsafe_names_files_and_parents() {
+    let refused = |user: &str, unit: &str| {
+        let result = mios_unit_gen::render_operator_identity(&operator_ssot(user, unit));
+        assert!(result.is_err(), "accepted {user:?} for {unit:?}");
+    };
     for user in [
         "root",
         "",
@@ -1591,242 +1340,135 @@ fn operator_identity_rejects_root_controls_specifiers_and_traversal() {
         "../name",
         "bad:name",
     ] {
-        assert!(
-            mios_unit_gen::render_operator_identity(&operator_ssot(user)).is_err(),
-            "{user:?}"
-        );
+        refused(user, "fixture.service");
     }
-    let traversing = operator_ssot("operator").replace("fixture.service", "../fixture.service");
-    assert!(mios_unit_gen::render_operator_identity(&traversing).is_err());
-}
+    refused("operator", "../fixture.service");
 
-#[test]
-fn operator_identity_preserves_administrator_file_and_fails_before_other_writes() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &operator_ssot("operator"),
-    );
-    let relative = "etc/systemd/system/fixture.service.d/20-mios-operator.conf";
-    write_fixture(
-        temp.path(),
-        relative,
-        "# Admin owned\n[Service]\nUser=other\n",
-    );
-    assert!(mios_unit_gen::project_operator_identity(temp.path(), true).is_err());
-    assert_eq!(
-        fs::read_to_string(temp.path().join(relative)).unwrap(),
-        "# Admin owned\n[Service]\nUser=other\n"
-    );
-}
+    // A file an administrator owns is neither overwritten nor followed by other writes.
+    let ssot = operator_ssot("operator", "fixture.service");
+    let administrator = "# Admin owned\n[Service]\nUser=other\n";
+    let tree = Tree::new(&[
+        (SSOT_PATH, &ssot),
+        (&dropin_of("fixture.service"), administrator),
+    ]);
+    assert_eq!(tree.identity(true), None);
+    assert_eq!(tree.read(&dropin_of("fixture.service")), administrator);
 
-#[cfg(unix)]
-#[test]
-fn operator_identity_refuses_symlinks_and_shared_writable_parents() {
+    // Neither is a symbolic link or a directory everybody may write to.
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &operator_ssot("operator"),
-    );
-    let outside = tempfile::tempdir().unwrap();
-    let parent = temp.path().join("etc/systemd/system");
-    fs::create_dir_all(parent.parent().unwrap()).unwrap();
+    let tree = Tree::with_ssot(&ssot);
+    let outside = Tree::new(&[]);
+    let parent = tree.path().join("etc/systemd/system");
+    fs::create_dir_all(tree.path().join("etc/systemd")).unwrap();
     symlink(outside.path(), &parent).unwrap();
-    assert!(mios_unit_gen::project_operator_identity(temp.path(), true).is_err());
+    assert_eq!(tree.identity(true), None);
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     fs::remove_file(&parent).unwrap();
     fs::create_dir_all(&parent).unwrap();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
-    assert!(mios_unit_gen::project_operator_identity(temp.path(), true).is_err());
+    assert_eq!(tree.identity(true), None);
 }
 
+/// A later release runs a unit as a dedicated account. The old drop-in would
+/// still force the operator account, so it goes; what an administrator put at
+/// the same place, and anything behind a symbolic link, stays.
 #[test]
-fn operator_identity_removes_owned_drop_ins_for_units_the_ssot_no_longer_selects() {
-    let temp = tempfile::tempdir().unwrap();
-    let vendor = "usr/share/mios/mios.toml";
-    let system = "etc/systemd/system";
-    write_fixture(
-        temp.path(),
-        vendor,
-        &selected_operator_ssot("fixture.service"),
-    );
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        ONE_PROJECTED
-    );
-    let retired = format!("{system}/fixture.service.d/{OPERATOR_DROPIN}");
-    assert!(temp.path().join(&retired).is_file());
-
-    // A later release runs fixture.service as a dedicated account. Its old
-    // drop-in would still force the operator account, so it must not survive.
-    write_fixture(
-        temp.path(),
-        vendor,
-        &selected_operator_ssot("moved.service"),
-    );
-    assert!(mios_unit_gen::project_operator_identity(temp.path(), false).is_err());
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        OperatorProjection {
-            projected: 1,
-            removed: 1
+fn operator_identity_retires_only_the_drop_ins_it_owns() {
+    let administrator = "# Administrator owned\n[Service]\nUser=other\n";
+    let kept = "etc/systemd/system/fixture.service.d/50-administrator.conf";
+    for beside in [None, Some(kept)] {
+        let tree = Tree::with_ssot(&operator_ssot("operator", "fixture.service"));
+        assert_eq!(tree.identity(true), Some((1, 0)));
+        assert!(tree.exists(&dropin_of("fixture.service")));
+        if let Some(path) = beside {
+            tree.write(path, "[Service]\nEnvironment=KEEP=1\n");
         }
-    );
-    assert!(!temp.path().join(&retired).exists());
-    assert!(!temp
-        .path()
-        .join(format!("{system}/fixture.service.d"))
-        .exists());
-    assert!(temp
-        .path()
-        .join(format!("{system}/moved.service.d/{OPERATOR_DROPIN}"))
-        .is_file());
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), false).unwrap(),
-        ONE_PROJECTED
-    );
-}
+        tree.write(SSOT_PATH, &operator_ssot("operator", "moved.service"));
+        assert_eq!(
+            tree.identity(false),
+            None,
+            "a stale drop-in fails the check"
+        );
+        assert_eq!(tree.identity(true), Some((1, 1)));
+        assert!(!tree.exists(&dropin_of("fixture.service")));
+        assert!(tree.exists(&dropin_of("moved.service")));
+        assert_eq!(
+            tree.exists("etc/systemd/system/fixture.service.d"),
+            beside.is_some()
+        );
+        assert_eq!(tree.exists(kept), beside.is_some());
+        assert_eq!(tree.identity(false), Some((1, 0)));
+    }
 
-#[test]
-fn operator_identity_leaves_administrator_content_at_a_retired_path_alone() {
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &selected_operator_ssot("moved.service"),
-    );
-    let administrator = format!("etc/systemd/system/fixture.service.d/{OPERATOR_DROPIN}");
-    let body = "# Administrator owned\n[Service]\nUser=other\n";
-    write_fixture(temp.path(), &administrator, body);
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        ONE_PROJECTED
-    );
-    assert_eq!(
-        fs::read_to_string(temp.path().join(administrator)).unwrap(),
-        body
-    );
-}
+    let moved = operator_ssot("operator", "moved.service");
+    let tree = Tree::new(&[
+        (SSOT_PATH, &moved),
+        (&dropin_of("fixture.service"), administrator),
+    ]);
+    assert_eq!(tree.identity(true), Some((1, 0)));
+    assert_eq!(tree.read(&dropin_of("fixture.service")), administrator);
 
-#[test]
-fn operator_identity_keeps_a_retired_directory_holding_administrator_drop_ins() {
-    let temp = tempfile::tempdir().unwrap();
-    let vendor = "usr/share/mios/mios.toml";
-    let system = "etc/systemd/system";
-    write_fixture(
-        temp.path(),
-        vendor,
-        &selected_operator_ssot("fixture.service"),
-    );
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        ONE_PROJECTED
-    );
-    let kept = format!("{system}/fixture.service.d/50-administrator.conf");
-    write_fixture(temp.path(), &kept, "[Service]\nEnvironment=KEEP=1\n");
-    write_fixture(
-        temp.path(),
-        vendor,
-        &selected_operator_ssot("moved.service"),
-    );
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        OperatorProjection {
-            projected: 1,
-            removed: 1
-        }
-    );
-    assert!(temp.path().join(kept).is_file());
-    assert!(!temp
-        .path()
-        .join(format!("{system}/fixture.service.d/{OPERATOR_DROPIN}"))
-        .exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn operator_identity_never_removes_through_a_symbolic_link() {
-    use std::os::unix::fs::symlink;
-    let temp = tempfile::tempdir().unwrap();
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &selected_operator_ssot("moved.service"),
-    );
-    let outside = tempfile::tempdir().unwrap();
     let linked = format!("{OPERATOR_IDENTITY_HEADER}[Service]\nUser=old\n");
-    fs::write(outside.path().join(OPERATOR_DROPIN), &linked).unwrap();
-    let system = temp.path().join("etc/systemd/system");
+    let outside = Tree::new(&[(OPERATOR_DROPIN, &linked)]);
+    let tree = Tree::with_ssot(&moved);
+    let system = tree.path().join("etc/systemd/system");
     fs::create_dir_all(&system).unwrap();
-    symlink(outside.path(), system.join("fixture.service.d")).unwrap();
-    assert_eq!(
-        mios_unit_gen::project_operator_identity(temp.path(), true).unwrap(),
-        ONE_PROJECTED
-    );
-    assert_eq!(
-        fs::read_to_string(outside.path().join(OPERATOR_DROPIN)).unwrap(),
-        linked
-    );
+    std::os::unix::fs::symlink(outside.path(), system.join("fixture.service.d")).unwrap();
+    assert_eq!(tree.identity(true), Some((1, 0)));
+    assert_eq!(outside.read(OPERATOR_DROPIN), linked);
 }
 
+/// Exactly the services that select the operator account require its projection
+/// and start after it, and the projection covers exactly those.
 #[test]
 fn operator_units_require_the_identity_projection_and_are_ordered_after_it() {
-    let doc: toml::Value = toml::from_str(&ssot()).unwrap();
-    let units = doc["units"].as_table().expect("units table");
-    let ordered: Vec<&str> = units[OPERATOR_UNIT]["Unit"]["Before"]
+    let units = DOC["units"].as_table().unwrap();
+    let ordered: BTreeSet<&str> = units[OPERATOR_UNIT]["Unit"]["Before"]
         .as_str()
         .expect("the identity unit orders itself before the operator services")
         .split_whitespace()
         .collect();
+    let user = |unit: &toml::Value| {
+        unit.get("Service")
+            .and_then(|s| s.get("User"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
     let selected: BTreeSet<&str> = units
         .iter()
-        .filter(|(_, unit)| {
-            unit.get("Service")
-                .and_then(|service| service.get("User"))
-                .and_then(toml::Value::as_str)
-                == Some("${MIOS_IDENTITY_USERNAME}")
-        })
+        .filter(|(_, unit)| user(unit).as_deref() == Some("${MIOS_IDENTITY_USERNAME}"))
         .map(|(name, _)| name.as_str())
         .collect();
     assert!(!selected.is_empty());
+    assert_eq!(
+        ordered, selected,
+        "the Before list of {OPERATOR_UNIT} (left)"
+    );
     for &name in &selected {
         assert_eq!(
             units[name]["Unit"]["Requires"].as_str(),
             Some(OPERATOR_UNIT),
-            "{name} selects the operator account without requiring its projection"
-        );
-        assert!(
-            ordered.contains(&name),
-            "{name} is missing from the Before list of {OPERATOR_UNIT}"
+            "{name}"
         );
     }
-    for name in ordered {
-        assert!(
-            selected.contains(&name),
-            "{name} no longer selects the operator account"
+    for (key, value) in [
+        ("Type", "oneshot"),
+        (
+            "ExecStart",
+            "/usr/bin/mios-unit-gen operator-identity --root / --write",
+        ),
+        ("ExecStartPost", "/usr/bin/systemctl daemon-reload"),
+        ("ReadWritePaths", "/etc/systemd/system"),
+        ("ProtectSystem", "strict"),
+        ("NoNewPrivileges", "yes"),
+    ] {
+        assert_eq!(
+            units[OPERATOR_UNIT]["Service"][key].as_str(),
+            Some(value),
+            "{key}"
         );
     }
-    let service = &units[OPERATOR_UNIT]["Service"];
-    assert_eq!(service["Type"].as_str(), Some("oneshot"));
-    assert_eq!(
-        service["ExecStart"].as_str(),
-        Some("/usr/bin/mios-unit-gen operator-identity --root / --write")
-    );
-    assert_eq!(
-        service["ExecStartPost"].as_str(),
-        Some("/usr/bin/systemctl daemon-reload")
-    );
-    assert_eq!(
-        service["ReadWritePaths"].as_str(),
-        Some("/etc/systemd/system")
-    );
-    assert_eq!(service["ProtectSystem"].as_str(), Some("strict"));
-    assert_eq!(service["NoNewPrivileges"].as_str(), Some("yes"));
-    // The projection covers exactly the services that select the account.
-    let rendered = mios_unit_gen::render_operator_identity(&ssot()).unwrap();
+    let rendered = mios_unit_gen::render_operator_identity(&SSOT).unwrap();
     let projected: BTreeSet<&str> = rendered
         .keys()
         .map(|path| {
@@ -1836,46 +1478,4 @@ fn operator_units_require_the_identity_projection_and_are_ordered_after_it() {
         })
         .collect();
     assert_eq!(projected, selected);
-}
-
-#[test]
-fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
-    let temp = tempfile::tempdir().unwrap();
-    let ssot = "[units.\"line-ending.service\".Unit]\nDescription = \"Offline line-ending fixture\"\n\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
-    write_fixture(
-        temp.path(),
-        "usr/share/mios/mios.toml",
-        &ssot.replace('\n', "\r\n"),
-    );
-
-    let binary = env!("CARGO_BIN_EXE_mios-unit-gen");
-    let rendered = std::process::Command::new(binary)
-        .args(["--root"])
-        .arg(temp.path())
-        .args(["--render", "line-ending.service"])
-        .output()
-        .unwrap();
-    assert!(
-        rendered.status.success(),
-        "render failed: {}",
-        String::from_utf8_lossy(&rendered.stderr)
-    );
-    assert!(rendered.stdout.contains(&b'\n'));
-    assert!(
-        !rendered.stdout.contains(&b'\r'),
-        "--render emitted carriage-return bytes: {:?}",
-        rendered.stdout
-    );
-    assert!(rendered.stdout.ends_with(b"ExecStart=/usr/bin/true\n"));
-
-    let invalid = std::process::Command::new(binary)
-        .args(["--root"])
-        .arg(temp.path())
-        .args(["--render", "missing.service"])
-        .output()
-        .unwrap();
-    assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr)
-        .contains("[units.\"missing.service\"] is not declared in the SSOT"));
-    assert!(invalid.stdout.is_empty());
 }

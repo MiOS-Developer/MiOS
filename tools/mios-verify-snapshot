@@ -8,15 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 repo=${MIOS_VERIFY_REPO:-$here}
 toml=$here/usr/share/mios/mios.toml
-cfg() { python3 -I - "$toml" "$1" "$2" <<'PY'
-import sys, tomllib
-try:
-    d = tomllib.load(open(sys.argv[1], "rb")).get("verify_snapshot", {})
-except Exception:
-    d = {}
-print(d.get(sys.argv[2], sys.argv[3]))
-PY
-}
+cfg() { "$here/tools/lib/native.sh" mios-toml-get --from "$toml" --value "verify_snapshot.$1" "$2" || printf '%s\n' "$2"; }
 root=${MIOS_VERIFY_ROOT:-$(cfg root /var/tmp/mios-verify)}
 cmd=${1:-}; shift || true
 case $cmd in

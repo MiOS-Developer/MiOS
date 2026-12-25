@@ -2,8 +2,22 @@
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
 use crate::support::*;
 
-const CASES: &[Case] = &[];
+mod cdi;
+mod gpu;
+mod hardware;
+mod sound_and_camera;
+mod virtual_machines;
+
 #[test]
 fn audio_video_gpu() {
-    table(CASES);
+    table(
+        &[
+            cdi::CASES,
+            gpu::CASES,
+            hardware::CASES,
+            sound_and_camera::CASES,
+            virtual_machines::CASES,
+        ]
+        .concat(),
+    );
 }

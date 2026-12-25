@@ -1,7 +1,6 @@
 // AI-hint: Checks ported from the Python gate scripts: the table mios-gate falls back to when no built-in check has the name.
 // AI-related: src/mios-rs/mios-gate/src/main.rs, src/mios-rs/mios-gate/src/port/support.rs
 mod artifact_tools;
-mod build_catalog;
 mod ci_suites;
 mod cross_repo;
 mod data_safety;
@@ -21,11 +20,13 @@ mod registrations;
 mod registry_checks;
 mod release_checks;
 mod resolver_checks;
+mod rollout_preflight;
 mod runtime_exec;
 mod runtime_images;
 mod runtime_provision;
-mod runtime_resolver_twin;
 mod runtime_units;
+mod small_projections;
+mod source_sweeps;
 mod ssot_blades;
 mod ssot_formats;
 mod ssot_keys;
@@ -35,9 +36,9 @@ mod ssot_roles;
 mod ssot_units;
 mod storage_tiers;
 pub mod support;
-mod surface_scan;
 mod tasks;
 mod unit_files;
+mod unit_literals;
 mod value_keys;
 mod verb_surface;
 
@@ -50,7 +51,6 @@ pub type Tool = (&'static str, fn(&[String]) -> i32);
 
 const CHECKS: &[&[Named]] = &[
     artifact_tools::CHECKS,
-    build_catalog::CHECKS,
     ci_suites::CHECKS,
     cross_repo::CHECKS,
     data_safety::CHECKS,
@@ -70,11 +70,13 @@ const CHECKS: &[&[Named]] = &[
     registry_checks::CHECKS,
     release_checks::CHECKS,
     resolver_checks::CHECKS,
+    rollout_preflight::CHECKS,
     runtime_exec::CHECKS,
     runtime_images::CHECKS,
     runtime_provision::CHECKS,
-    runtime_resolver_twin::CHECKS,
     runtime_units::CHECKS,
+    small_projections::CHECKS,
+    source_sweeps::CHECKS,
     ssot_blades::CHECKS,
     ssot_formats::CHECKS,
     ssot_keys::CHECKS,
@@ -83,15 +85,14 @@ const CHECKS: &[&[Named]] = &[
     ssot_roles::CHECKS,
     ssot_units::CHECKS,
     storage_tiers::CHECKS,
-    surface_scan::CHECKS,
     tasks::CHECKS,
     unit_files::CHECKS,
+    unit_literals::CHECKS,
     value_keys::CHECKS,
     verb_surface::CHECKS,
 ];
 const TOOLS: &[&[Tool]] = &[
     artifact_tools::TOOLS,
-    build_catalog::TOOLS,
     ci_suites::TOOLS,
     cross_repo::TOOLS,
     data_safety::TOOLS,
@@ -111,10 +112,10 @@ const TOOLS: &[&[Tool]] = &[
     registry_checks::TOOLS,
     release_checks::TOOLS,
     resolver_checks::TOOLS,
+    rollout_preflight::TOOLS,
     runtime_exec::TOOLS,
     runtime_images::TOOLS,
     runtime_provision::TOOLS,
-    runtime_resolver_twin::TOOLS,
     runtime_units::TOOLS,
     ssot_blades::TOOLS,
     ssot_formats::TOOLS,
@@ -124,7 +125,6 @@ const TOOLS: &[&[Tool]] = &[
     ssot_roles::TOOLS,
     ssot_units::TOOLS,
     storage_tiers::TOOLS,
-    surface_scan::TOOLS,
     tasks::TOOLS,
     unit_files::TOOLS,
     value_keys::TOOLS,

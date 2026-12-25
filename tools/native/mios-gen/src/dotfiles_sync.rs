@@ -1,14 +1,11 @@
-// AI-hint: Native dotfiles.projection stage (`mios-gen sync-dotfiles`): syncs the .dotfiles VS Code / code-server settings SSOT to its byte copies, the skeleton and HOME profiles, renders the [theme.edge] and [keybindings] keys into the sources, and merges the ADR-0024 client-portable subset plus the [dotfiles.devcontainer]/[workspace] owned keys into every devcontainer.json / *.code-workspace -- the Rust port of the retired tools/sync-dotfiles.py, held to the golden that leg recorded.
-// AI-related: tools/test_sync-dotfiles.py, tests/test-sync-dotfiles-native.py, tests/golden/sync-dotfiles/scenarios.json, .devcontainer/boot-mios-systems.sh, usr/share/mios/mios.toml, mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge], automation/98-drift-checks.sh (check_dotfiles_projection), tools/native/mios-gen/src/pyfmt.rs, tests/golden/README.md (sync-dotfiles)
+// AI-hint: Native dotfiles.projection stage (`mios-gen sync-dotfiles`): syncs the .dotfiles VS Code / code-server settings SSOT to its byte copies, the skeleton and HOME profiles, renders the [theme.edge] and [keybindings] keys into the sources, and merges the ADR-0024 client-portable subset plus the [dotfiles.devcontainer]/[workspace] owned keys into every devcontainer.json / *.code-workspace.
+// AI-related: tools/test_sync-dotfiles.py, src/mios-rs/mios-tests/src/theme_and_apps/session.rs, .devcontainer/boot-mios-systems.sh, usr/share/mios/mios.toml, mios.toml [dotfiles.vscode] [dotfiles.devcontainer] [workspace] [theme.edge], automation/98-drift-checks.sh (check_dotfiles_projection), tools/native/mios-gen/src/pyfmt.rs, tests/golden/README.md (sync-dotfiles)
 // AI-functions: run, Outcome, devcontainer_projection, project_edge_settings, load_policy, project_json_merges, write_atomic
 //
-// The Python adapter was the reference leg until this port matched it byte for
-// byte; ADR-0021 then retired it. Its last runs are the regression golden
-// tests/test-sync-dotfiles-native.py holds this stage to, and
-// tools/test_sync-dotfiles.py runs the hermetic fixture suite against it.
+// The fixtures and rows are in src/mios-rs/mios-tests/src/ssot_and_config/sync.rs.
 // Messages quote values the way Python's repr() does (pyfmt), and comparisons
-// are Python's == (1 == 1.0 == True, dicts unordered), because the golden was
-// written under those rules and a rewrite decision taken on a different
+// are Python's == (1 == 1.0 == True, dicts unordered), because the
+// tree was written under those rules and a rewrite decision taken on a different
 // equality writes different bytes.
 //
 // One deliberate difference: the adapter read its sources and SSOT from

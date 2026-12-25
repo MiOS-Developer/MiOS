@@ -271,81 +271,123 @@ fn validate_kargs(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn tree(body: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join(DEFAULT_DIRS[1]);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("10-a.toml"), body).unwrap();
-        tmp
-    }
-
     #[test]
-    fn a_valid_tree_is_clean_and_a_space_only_warns() {
-        let good =
-            tree("kargs = [\"quiet\", \"console=tty0 x\", \"a b\"]\nmatch-architectures = [\"x86_64\", \"mips\"]\n");
-        assert_eq!(run(good.path(), &[], false, false), Ok(true));
-        let raw = text(&good.path().join(DEFAULT_DIRS[1]).join("10-a.toml")).unwrap();
-        let found: Vec<_> = issues_in(&raw).into_iter().map(|i| i.msg).collect();
-        assert_eq!(
-            found,
-            [
-                "kargs[2] 'a b' contains a space. Each kernel argument should be its own list entry.",
-                "match-architectures: 'mips' is not a known Rust target_arch value (aarch64, arm, ppc64le, riscv64, s390x, x86_64).",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_broken_drop_in_fails_with_every_finding() {
-        let raw = "Delete = 1\nkargs = [1]\nmatch-architectures = [true]\n[extra]\n";
-        assert_eq!(run(tree(raw).path(), &[], false, false), Ok(false));
-        let found: Vec<_> = issues_in(raw)
-            .into_iter()
-            .map(|i| (i.line, i.msg))
-            .collect();
-        let expected = [
-            (Some(4), "[section] header found -- bootc forbids table headers in kargs.d"),
-            (None, "'Delete' is an invalid parameter -- bootc has no delete mechanism in kargs.d drop-ins. Remove it."),
-            (None, "Unknown top-level key 'extra'. Only 'kargs' and 'match-architectures' are allowed."),
-            (None, "kargs[0] is int, expected string."),
-            (None, "match-architectures entry True is not a string."),
-        ];
-        assert_eq!(found, expected.map(|(n, m)| (n, m.to_owned())));
-        let broken = issues_in("kargs = []\nkargs = []\n");
-        assert_eq!(broken.len(), 1);
-        assert!(broken[0].error && broken[0].msg.starts_with("TOML parse error: "));
-        assert!(broken[0].msg.ends_with("(at line 2, column 1)"));
-    }
-
-    #[test]
-    fn a_wrong_shape_is_an_error() {
-        for (raw, wanted) in [
-            ("", "Missing required 'kargs' key."),
-            ("kargs = \"a\"", "'kargs' must be a list, got str."),
+    fn every_fault_in_a_drop_in_is_found() {
+        const HEADER: &str = "[section] header found -- bootc forbids table headers in kargs.d";
+        const SPACE: &str =
+            "kargs[2] 'a b' contains a space. Each kernel argument should be its own list entry.";
+        const ARCH: &str = "match-architectures: 'mips' is not a known Rust target_arch value (aarch64, arm, ppc64le, riscv64, s390x, x86_64).";
+        // Case, drop-in, its issues: line, whether it is an error, message.
+        type Issues = &'static [(Option<usize>, bool, &'static str)];
+        let rows: &[(&str, &str, Issues)] = &[
+            ("valid", "kargs = [\"quiet\"]\n", &[]),
             (
+                "a space or an unknown architecture only warns",
+                "kargs = [\"quiet\", \"console=tty0 x\", \"a b\"]\nmatch-architectures = [\"x86_64\", \"mips\"]\n",
+                &[(None, false, SPACE), (None, false, ARCH)],
+            ),
+            (
+                "every fault at once",
+                "Delete = 1\nkargs = [1]\nmatch-architectures = [true]\n[extra]\n",
+                &[
+                    (Some(4), true, HEADER),
+                    (None, true, "'Delete' is an invalid parameter -- bootc has no delete mechanism in kargs.d drop-ins. Remove it."),
+                    (None, true, "Unknown top-level key 'extra'. Only 'kargs' and 'match-architectures' are allowed."),
+                    (None, true, "kargs[0] is int, expected string."),
+                    (None, true, "match-architectures entry True is not a string."),
+                ],
+            ),
+            (
+                "a key given twice",
+                "kargs = []\nkargs = []\n",
+                &[(None, true, "TOML parse error: duplicate key `kargs` in document root (at line 2, column 1)")],
+            ),
+            ("empty", "", &[(None, true, "Missing required 'kargs' key.")]),
+            (
+                "kargs is no list",
+                "kargs = \"a\"",
+                &[(None, true, "'kargs' must be a list, got str.")],
+            ),
+            (
+                "match-architectures is no list",
                 "kargs = []\nmatch-architectures = 1",
-                "'match-architectures' must be a list, got int.",
+                &[(None, true, "'match-architectures' must be a list, got int.")],
             ),
             (
+                "a byte-order mark",
                 "\u{feff}kargs = []",
-                "TOML parse error: Invalid statement (at line 1, column 1)",
+                &[(None, true, "TOML parse error: Invalid statement (at line 1, column 1)")],
             ),
-        ] {
+            (
+                "a header after a unit separator",
+                "kargs = []\n\x1f[x",
+                &[(Some(2), true, HEADER), (None, true, "TOML parse error: invalid key (at line 2, column 1)")],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (case, raw, want) in rows {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join(DEFAULT_DIRS[1]);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("10-a.toml"), raw).unwrap();
             let found = issues_in(raw);
-            assert_eq!(found.len(), 1, "{raw}");
-            assert!(found[0].error);
-            assert_eq!(found[0].msg, wanted);
+            let got: Vec<_> = found.iter().map(|i| (i.line, i.error, &*i.msg)).collect();
+            if got != *want {
+                failed.push(format!("{case}: got {got:#?}, want {want:#?}"));
+            }
+            let passes = Ok(!want.iter().any(|(_, error, _)| *error));
+            let ran = run(tmp.path(), &[], false, false);
+            if ran != passes {
+                failed.push(format!("{case}: the run gave {ran:?}, want {passes:?}"));
+            }
         }
-        assert_eq!(issues_in("kargs = []\n\x1f[x")[0].line, Some(2));
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]
     fn a_missing_subject_is_not_clean_but_an_empty_directory_is() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(run(tmp.path(), &[], false, false).is_err());
-        let gone = tmp.path().join("gone").to_string_lossy().into_owned();
-        assert!(run(tmp.path(), &[&gone], false, false).is_err());
-        let empty = tmp.path().to_string_lossy().into_owned();
-        assert_eq!(run(tmp.path(), &[&empty], false, false), Ok(true));
+        for file in ["note.txt", "bad/10-a.toml", "bad/note.txt"] {
+            let path = tmp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "kargs = 1").unwrap();
+        }
+        std::fs::create_dir(tmp.path().join("empty")).unwrap();
+        // Case, operands below the tree, verdict; None when nothing could be examined.
+        let rows: &[(&str, &[&str], Option<bool>)] = &[
+            ("no operand and no kargs.d", &[], None),
+            ("a path that is not there", &["gone"], None),
+            ("a drop-in that is not there", &["gone.toml"], None),
+            (
+                "a path that is not there after one that is",
+                &["empty", "gone"],
+                None,
+            ),
+            ("a file that is no drop-in", &["note.txt"], None),
+            ("an empty directory", &["empty"], Some(true)),
+            (
+                "a directory with a bad drop-in",
+                &["empty", "bad"],
+                Some(false),
+            ),
+            ("a bad drop-in by name", &["bad/10-a.toml"], Some(false)),
+        ];
+        let mut failed = Vec::new();
+        for (case, operands, want) in rows {
+            let paths: Vec<_> = operands
+                .iter()
+                .map(|p| tmp.path().join(p).to_string_lossy().into_owned())
+                .collect();
+            let got = run(tmp.path(), &paths.iter().collect::<Vec<_>>(), false, false);
+            if got.as_ref().ok() != want.as_ref() {
+                failed.push(format!("{case}: got {got:?}, want {want:?}"));
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let shipped = run(&root, &[], false, false);
+        if shipped != Ok(true) {
+            failed.push(format!("the shipped drop-ins pass: got {shipped:?}"));
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }

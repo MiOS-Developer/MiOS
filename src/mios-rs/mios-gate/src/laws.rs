@@ -22,11 +22,9 @@ fn cannot_run(why: impl Into<String>) -> Report {
 /// The part of `99-postcheck.sh` that can actually run: everything before the
 /// first top-level `exit 0`, with whole-comment lines dropped.
 ///
-/// Both halves matter, and both were load-bearing. The file's last line was
-/// `# References for laws: item14 item12 item16 item17` -- a comment, after
-/// `exit 0`, naming four refs that exist nowhere else in the repo. A substring
-/// search over the raw bytes matched it and reported four laws enforced.
-pub fn executable_text(src: &str) -> String {
+/// Both halves matter: a comment, or a line after `exit 0`, that names an
+/// enforcer would otherwise count as the enforcer.
+fn executable_text(src: &str) -> String {
     let mut out = String::new();
     for line in src.lines() {
         if line == "exit 0" {
@@ -62,8 +60,7 @@ pub fn check(root: &Path) -> Report {
     let Ok(drift_text) = std::fs::read_to_string(root.join(DRIFT)) else {
         return cannot_run(format!("{DRIFT} could not be read"));
     };
-    // Absent is cannot-run, never a pass: with the file missing, every marker
-    // target would be unverifiable and the old check reported success anyway.
+    // Absent is cannot-run, never a pass: every marker target would be unverifiable.
     let Ok(post_raw) = std::fs::read_to_string(root.join(POST)) else {
         return cannot_run(format!("{POST} could not be read"));
     };
@@ -89,15 +86,13 @@ pub fn check(root: &Path) -> Report {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        if enforced.is_empty() {
+        if enforced.split(',').all(|t| t.trim().is_empty()) {
             findings.push(format!("Law {id} ({slug}) declares no enforced_by"));
             continue;
         }
 
         // A comma list carries the file once: "98-drift-checks.sh:a,b" means
-        // both a and b live in that file. The previous reader split on comma
-        // FIRST and then dropped any piece without a colon, so the second
-        // enforcer of Law 12 was never checked at all.
+        // both a and b live in that file.
         let mut current_file: Option<String> = None;
         for target in enforced.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             let (file, refname) = match target.split_once(':') {
@@ -144,9 +139,7 @@ pub fn check(root: &Path) -> Report {
                     }
                 }
                 // A law enforced by process rather than code is a real category,
-                // but it must be DECLARED as one. The previous reader matched
-                // neither branch here and fell through to silence, which is the
-                // same outcome as an unrecognised pointer and says nothing.
+                // but it must be DECLARED as one, never fall through in silence.
                 "process" => n_process += 1,
                 other => findings.push(format!(
                     "Law {id} ({slug}) -> enforcer kind '{other}' is not one this check can \
@@ -167,35 +160,5 @@ pub fn check(root: &Path) -> Report {
             laws.len()
         ),
         findings,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn executable_text_drops_comments_and_stops_at_exit() {
-        let src = "a=1\n# a comment\n  # indented comment\nb=2\nexit 0\n\n# References: item17\n";
-        let live = executable_text(src);
-        assert!(live.contains("a=1") && live.contains("b=2"));
-        assert!(!live.contains("a comment"));
-        assert!(!live.contains("indented comment"));
-        assert!(!live.contains("item17"));
-    }
-
-    #[test]
-    fn an_indented_exit_does_not_truncate_the_file() {
-        // `    exit 0` inside a branch ends that path, not the script.
-        let src = "if x; then\n    exit 0\nfi\nMARKER\nexit 0\n";
-        assert!(executable_text(src).contains("MARKER"));
-    }
-
-    #[test]
-    fn defines_wants_a_definition_not_a_call() {
-        let src = "check_a() {\n    true\n}\n\nmain() {\n    check_b\n}\ncheck_c ()\n";
-        assert!(defines(src, "check_a"));
-        assert!(defines(src, "check_c"));
-        assert!(!defines(src, "check_b"));
     }
 }

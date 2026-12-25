@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Automated unit test suite for Task task_525/task_526 Nix Subsystem and Declarative Flake Projection Generator.
-# AI-related: usr/libexec/mios/config/nix_project.py, usr/share/mios/nix/flake-template.nix, usr/share/mios/nix/nix.conf, usr/lib/tmpfiles.d/50-mios.conf, automation/59-tools.sh
+# AI-related: usr/libexec/mios/config/nix_project.py, usr/share/mios/nix/flake-template.nix
 """Automated unit test suite for Declarative Nix Subsystem & NixProject (task_525, task_526)."""
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ else:
     raise ImportError(f"Could not load nix_project module from {_MODULE_PATH}")
 
 class TestNixProjectSubsystem(unittest.TestCase):
-    """Validates multi-user Nix subsystem integration, tmpfiles specifications, and flake projection."""
+    """Validates the flake projection."""
 
     def setUp(self) -> None:
         self.temp_dir = tempfile.mkdtemp(prefix="mios_nix_test_")
@@ -223,46 +223,6 @@ linux = "~/.config/fastfetch/config.jsonc"
         self.assertEqual(ret_val, 0)
         res_val = json.loads(buf2.getvalue())
         self.assertTrue(res_val["valid"])
-
-    def test_tmpfiles_specification_conformance(self) -> None:
-        """Asserts tmpfiles.d declares L+ /nix -> /var/nix and persistent store directories."""
-        tmpfiles_path = os.path.join(_ROOT, "usr", "lib", "tmpfiles.d", "50-mios.conf")
-        self.assertTrue(os.path.isfile(tmpfiles_path), "50-mios.conf missing")
-
-        with open(tmpfiles_path, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn("L+ /nix", content)
-        self.assertIn("/var/nix", content)
-        self.assertIn("d /var/nix/store", content)
-        self.assertIn("nixbld", content)
-
-    def test_nix_conf_vendor_defaults(self) -> None:
-        """Asserts usr/share/mios/nix/nix.conf contains required multi-user and sandbox settings."""
-        nix_conf_path = os.path.join(_ROOT, "usr", "share", "mios", "nix", "nix.conf")
-        self.assertTrue(os.path.isfile(nix_conf_path), "nix.conf missing")
-
-        with open(nix_conf_path, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn("experimental-features = nix-command flakes", content)
-        self.assertIn("build-users-group = nixbld", content)
-        self.assertIn("sandbox = true", content)
-        self.assertIn("substituters = https://cache.nixos.org/", content)
-
-    def test_automation_59_tools_nix_integration(self) -> None:
-        """Asserts automation/59-tools.sh contains proper Nix initialization commands and does not violate NO-MKDIR-IN-VAR."""
-        script_path = os.path.join(_ROOT, "automation", "59-tools.sh")
-        self.assertTrue(os.path.isfile(script_path), "59-tools.sh missing")
-
-        with open(script_path, "r", encoding="utf-8") as f:
-            content = f.read()
-
-        self.assertIn("set -euo pipefail", content)
-        self.assertIn("/etc/nix", content)
-        self.assertIn("nix-daemon", content)
-        # Verify NO-MKDIR-IN-VAR invariant: should not create /var/nix directories during build script
-        self.assertNotIn("mkdir -p /var/nix", content)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1232,6 +1232,9 @@ impl Server {
     /// panel (else the plan would try the next-nearest mode and blank the screen again) until confirm-mode --reset.
     fn expire_pending(&mut self) {
         let Some(p) = self.pending.take() else { return };
+        if self.hypr.is_none() {
+            self.connect_hypr();
+        }
         log(&format!("{}: {} not confirmed within the deadline: restoring {}; no more automatic modesets on this panel", p.output, p.mode, p.previous));
         if let Some(h) = self.hypr.as_ref() {
             if let Err(e) = h.eval(&p.restore_lua) {
@@ -1256,6 +1259,9 @@ impl Server {
     /// Stopping (or the policy disabled): every display mode the daemon changed goes back -- a modeset still waiting
     /// for its answer first, then each output's baseline (the mode it showed before the first switch).
     fn restore_modes(&mut self) {
+        if self.hypr.is_none() {
+            self.connect_hypr();
+        }
         let Some(h) = self.hypr.as_ref() else { return };
         if let Some(p) = self.pending.take() {
             log(&format!(
@@ -1391,8 +1397,9 @@ async fn serve() -> Result<(), String> {
                     dirty.get_or_insert(Instant::now() + debounce);
                 }
             }
+            // The daemon asks through a connection of its own, so the compositor may still answer: keep it until the
+            // reconnect after the debounce, or a stop in between could not put the screen modes back.
             Ok(Some(Ev::HyprLost)) => {
-                srv.hypr = None;
                 force = true;
                 dirty.get_or_insert(Instant::now() + debounce);
             }

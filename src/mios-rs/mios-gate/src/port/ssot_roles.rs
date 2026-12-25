@@ -208,10 +208,9 @@ fn check_conflicts(root: &Path, arche: &Archetypes) -> Vec<String> {
     }
     for unit in &targets {
         // A missing or unreadable unit is reported by check_targets or check_unit_aliases.
-        let body = read(&root.join(UNIT_DIR).join(unit)).unwrap_or_default();
-        if body.is_empty() {
+        let Ok(body) = read(&root.join(UNIT_DIR).join(unit)) else {
             continue;
-        }
+        };
         let line = body.lines().find_map(|l| l.strip_prefix("Conflicts="));
         let have: BTreeSet<_> = line.unwrap_or_default().split_whitespace().collect();
         let want: BTreeSet<_> = targets
@@ -419,9 +418,10 @@ fn role_ssot(ctx: &Ctx) -> Check {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ssot_nodes::fixture::{shipped, Table, CLEAN, DIR, GONE};
     use super::*;
 
-    const CLEAN: &str = r#"
+    const SSOT_TEXT: &str = r#"
 [blade]
 type = "hybrid"
 fallback = "headless"
@@ -441,124 +441,233 @@ device_node = "/dev/dxg"
 lib_dir = "/usr/lib/wsl"
 libcuda = "libcuda.so.1"
 "#;
+    const HYBRID: &str = "usr/lib/systemd/system/mios-hybrid.target";
+    const HEADLESS: &str = "usr/lib/systemd/system/mios-headless.target";
+    const DESKTOP: &str = "usr/lib/systemd/system/mios-desktop.target";
+    /// Mentions of every archetype that are not roles, and three targets that conflict pairwise.
+    const FILES: [(&str, &str); 4] = [
+        (HYBRID, "[Unit]\nConflicts=mios-headless.target mios-desktop.target\n[Install]\nAlias=mios-x.target\n"),
+        (HEADLESS, "[Unit]\nConflicts=mios-hybrid.target mios-desktop.target\n"),
+        (DESKTOP, "[Unit]\nConflicts=mios-headless.target mios-hybrid.target\n"),
+        (
+            BLADE_CODE[0],
+            "x=$(gen remote-desktop) # hybrid\n\"$gen\" remote-desktop provisioners --root /\necho a.hybrid [ai].headless\npython3 - <<'PY'\nheadless\nPY\n",
+        ),
+    ];
 
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn tree(toml: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        put(tmp.path(), super::super::support::SSOT, toml);
-        for (unit, others) in [
-            ("hybrid", "mios-headless.target mios-desktop.target"),
-            ("headless", "mios-hybrid.target mios-desktop.target"),
-            ("desktop", "mios-headless.target mios-hybrid.target"),
-        ] {
-            let body = format!("[Unit]\nConflicts={others}\n[Install]\nAlias=mios-x.target\n");
-            put(tmp.path(), &format!("{UNIT_DIR}/mios-{unit}.target"), &body);
-        }
-        let code =
-            "x=$(gen remote-desktop) # hybrid\necho a.hybrid\npython3 - <<'PY'\nheadless\nPY\n";
-        put(tmp.path(), BLADE_CODE[0], code);
-        tmp
-    }
-
-    fn run(root: &Path) -> Check {
-        role_ssot(&Ctx {
-            root: root.to_owned(),
-            args: Vec::new(),
-        })
+    fn literal(at: &str, role: &str) -> String {
+        format!("{at} spells the archetype '{role}' as a literal -- the archetype table is [blade.archetypes], not code (Law 7)")
     }
 
     #[test]
-    fn a_role_stated_once_is_clean() {
-        let check = run(tree(CLEAN).path());
-        assert_eq!((check.findings, check.cannot_run), (vec![], None));
-        assert_eq!(check.summary, "3 archetype(s), each with a shipped target and a complete conflict graph; 1 alias(es); seat(s): desktop; [blade].type=hybrid");
-    }
+    fn role_ssot_rows() {
+        let mut table = Table::default();
+        let mut row =
+            |case: &str, edits: &[(&str, &str)], files: &[(&str, &str)], want: &[&str]| {
+                let mut toml = SSOT_TEXT.to_owned();
+                for (from, to) in edits {
+                    assert!(toml.contains(from), "{case}: no {from}");
+                    toml = toml.replacen(from, to, 1);
+                }
+                table.row(case, role_ssot, &toml, &[&FILES, files].concat(), want);
+            };
+        let no_archetype = "is not an archetype (declared: desktop, headless, hybrid)";
+        let keep = "the retired [profile] keys must not be resurrected by a keep-list";
+        let no_gpu = |key: &str| {
+            format!("[blade].wsl_gpu_fallback is set but [llamacpp.heavy_wsl].{key} is empty -- the sniff can never prove a GPU")
+        };
 
-    #[test]
-    fn an_illegal_ssot_is_reported_in_full() {
-        let toml = CLEAN
-            .replace("type = \"hybrid\"", "type = \"developer\"")
-            .replace("wsl_gpu_fallback = \"hybrid\"", "wsl_gpu_fallback = \"desktop\"")
-            .replace("k3s = \"hybrid\"", "hybrid = \"nope\"")
-            .replace("web = [\"svc\"]", "")
-            .replace("/usr/lib/wsl", " ")
-            + "[profile]\nRole = \"developer\"\nfeatures = []\n[generation.walk]\nemit_keep = [\"MIOS_PROFILE_ROLE\"]\n";
-        assert_eq!(run(tree(&toml).path()).findings, [
-            "[blade].type is 'developer', which is not an archetype (declared: desktop, headless, hybrid)",
-            "[blade].wsl_gpu_fallback 'desktop' does not grant gpu-serving -- the exemption exists to keep the GPU lanes",
-            "[blade].wsl_gpu_fallback 'desktop' drops svc, which [blade].fallback 'headless' grants -- a GPU must never shrink the service plane",
-            "[blade].wsl_gpu_fallback is set but [llamacpp.heavy_wsl].lib_dir is empty -- the sniff can never prove a GPU",
-            "capability 'svc' is granted by an archetype but required by NO unit -- an archetype that grants only it is a duplicate of one that grants nothing",
-            "[blade.role_aliases].hybrid points at 'nope', which is not an archetype",
-            "[blade.role_aliases].hybrid shadows an archetype of the same name -- one spelling, one meaning (Law 9)",
-            "[profile].Role is 'developer', which is not a legal [blade].type (declared: desktop, headless, hybrid)",
-            "[profile].features is retired -- blade capabilities are a closed set; grant one with `mios blade add-capability`",
-            "[generation.walk].emit_keep still lists MIOS_PROFILE_ROLE -- the retired [profile] keys must not be resurrected by a keep-list",
+        row("a role stated once", &[], &[], &[
+            "clean: 3 archetype(s), each with a shipped target and a complete conflict graph; 1 alias(es); seat(s): desktop; [blade].type=hybrid",
         ]);
-    }
-
-    #[test]
-    fn names_that_reach_no_archetype_are_reported() {
-        let found = |from: &str, to: &str| run(tree(&CLEAN.replacen(from, to, 1)).path()).findings;
-        for (from, to, want) in [
-            ("type = \"hybrid\"", "type = \" \"", "[blade].type is empty -- the image would have no archetype"),
-            ("fallback = \"headless\"", "fallback = \"x\"", "[blade].fallback is 'x', which is not an archetype (declared: desktop, headless, hybrid)"),
-            ("fallback = \"headless\"", "", "[blade].wsl_gpu_fallback is set but [blade].fallback is empty -- with no fallback the sniff never demotes, so the GPU exemption would be dead"),
-            ("gpu_fallback = \"hybrid\"", "gpu_fallback = \"x\"", "[blade].wsl_gpu_fallback is 'x', which is not an archetype (declared: desktop, headless, hybrid)"),
+        let (gpu, plain) = ("wsl_gpu_fallback = \"hybrid\"", "\nfallback = \"headless\"");
+        for (case, from, to, want) in [
+            ("no type", "type = \"hybrid\"", "type = \" \"", "[blade].type is empty -- the image would have no archetype".to_owned()),
+            ("an unknown type", "type = \"hybrid\"", "type = \"developer\"", format!("[blade].type is 'developer', which {no_archetype}")),
+            ("an unknown fallback", plain, "\nfallback = \"x\"", format!("[blade].fallback is 'x', which {no_archetype}")),
+            ("no fallback", plain, "", "[blade].wsl_gpu_fallback is set but [blade].fallback is empty -- with no fallback the sniff never demotes, so the GPU exemption would be dead".to_owned()),
+            ("an unknown GPU fallback", gpu, "wsl_gpu_fallback = \"x\"", format!("[blade].wsl_gpu_fallback is 'x', which {no_archetype}")),
+            ("a GPU fallback without the service plane", "[\"gpu-serving\", \"svc\"]", "[\"gpu-serving\"]", "[blade].wsl_gpu_fallback 'hybrid' drops svc, which [blade].fallback 'headless' grants -- a GPU must never shrink the service plane".to_owned()),
+            ("no GPU library directory", "/usr/lib/wsl", " ", no_gpu("lib_dir")),
+            ("a decorative capability", "\"svc\"]\nheadless", "\"svc\", \"shiny\"]\nheadless", "capability 'shiny' is granted by an archetype but required by NO unit -- an archetype that grants only it is a duplicate of one that grants nothing".to_owned()),
+            ("an alias to nothing", "k3s = \"hybrid\"", "k3s = \"nope\"", "[blade.role_aliases].k3s points at 'nope', which is not an archetype".to_owned()),
+            ("an alias that shadows", "k3s = ", "headless = ", "[blade.role_aliases].headless shadows an archetype of the same name -- one spelling, one meaning (Law 9)".to_owned()),
+            ("an illegal profile role", "[llamacpp", "[profile]\nrole = \"developer\"\n[llamacpp", "[profile].role is 'developer', which is not a legal [blade].type (declared: desktop, headless, hybrid)".to_owned()),
+            ("profile features", "[llamacpp", "[profile]\nfeatures = [\"ai\"]\n[llamacpp", "[profile].features is retired -- blade capabilities are a closed set; grant one with `mios blade add-capability`".to_owned()),
+            ("a retired name in the SSOT keep-list", "[llamacpp", "[generation.walk]\nemit_keep = [\"MIOS_AI_ENDPOINT\", \"MIOS_PROFILE_FEATURES\"]\n[llamacpp", format!("[generation.walk].emit_keep still lists MIOS_PROFILE_FEATURES -- {keep}")),
         ] {
-            assert_eq!(found(from, to), [want]);
+            row(case, &[(from, to)], &[], &[&want]);
         }
-        let stem = "archetype 'B' is not a legal unit-name stem -- it derives mios-B.target";
-        assert!(found("desktop = []", "desktop = []\nB = []").contains(&stem.to_owned()));
-        let bare = run(tree("[blade]\ntype = \"hybrid\"\n").path()).findings;
-        assert_eq!(
-            bare,
-            ["[blade.archetypes] is empty -- the gate would pass vacuously"]
+        for (case, from, to) in [
+            ("no GPU exemption", gpu, "wsl_gpu_fallback = \"\""),
+            (
+                "a legal profile role",
+                "[llamacpp",
+                "[profile]\nrole = \"hybrid\"\n[llamacpp",
+            ),
+            (
+                "a keep-list of live names",
+                "[llamacpp",
+                "[generation.walk]\nemit_keep = [\"MIOS_AI_ENDPOINT\"]\n[llamacpp",
+            ),
+        ] {
+            row(case, &[(from, to)], &[], CLEAN);
+        }
+        row(
+            "an unknown fallback and no GPU exemption",
+            &[(plain, "\nfallback = \"x\""), (gpu, "")],
+            &[],
+            &[&format!("[blade].fallback is 'x', which {no_archetype}")],
         );
+        row(
+            "only the GPU device declared",
+            &[
+                ("lib_dir = \"/usr/lib/wsl\"", ""),
+                ("libcuda = \"libcuda.so.1\"", ""),
+            ],
+            &[],
+            &[&no_gpu("lib_dir"), &no_gpu("libcuda")],
+        );
+        row(
+            "a name that is no unit stem",
+            &[("desktop = []", "desktop = []\nB = []")],
+            &[],
+            &[
+                "archetype 'B' is not a legal unit-name stem -- it derives mios-B.target",
+                "archetype 'B' derives mios-B.target, which is not a shipped unit -- role-apply would set-default a target that does not exist",
+                "mios-desktop.target does not conflict with mios-B.target -- switching away from it would leave it active",
+                "mios-headless.target does not conflict with mios-B.target -- switching away from it would leave it active",
+                "mios-hybrid.target does not conflict with mios-B.target -- switching away from it would leave it active",
+            ],
+        );
+        row(
+            "every declaration illegal at once",
+            &[
+                ("type = \"hybrid\"", "type = \"developer\""),
+                (gpu, "wsl_gpu_fallback = \"desktop\""),
+                ("k3s = \"hybrid\"", "hybrid = \"nope\""),
+                ("web = [\"svc\"]", ""),
+                ("/usr/lib/wsl", " "),
+                ("[llamacpp", "[profile]\nRole = \"developer\"\nfeatures = []\n[generation.walk]\nemit_keep = [\"MIOS_PROFILE_ROLE\"]\n[llamacpp"),
+            ],
+            &[],
+            &[
+                &format!("[blade].type is 'developer', which {no_archetype}"),
+                "[blade].wsl_gpu_fallback 'desktop' does not grant gpu-serving -- the exemption exists to keep the GPU lanes",
+                "[blade].wsl_gpu_fallback 'desktop' drops svc, which [blade].fallback 'headless' grants -- a GPU must never shrink the service plane",
+                &no_gpu("lib_dir"),
+                "capability 'svc' is granted by an archetype but required by NO unit -- an archetype that grants only it is a duplicate of one that grants nothing",
+                "[blade.role_aliases].hybrid points at 'nope', which is not an archetype",
+                "[blade.role_aliases].hybrid shadows an archetype of the same name -- one spelling, one meaning (Law 9)",
+                "[profile].Role is 'developer', which is not a legal [blade].type (declared: desktop, headless, hybrid)",
+                "[profile].features is retired -- blade capabilities are a closed set; grant one with `mios blade add-capability`",
+                &format!("[generation.walk].emit_keep still lists MIOS_PROFILE_ROLE -- {keep}"),
+            ],
+        );
+
+        let alone = "mios-hybrid.target does not conflict with mios-desktop.target, mios-headless.target -- switching away from it would leave it active";
+        row(
+            "a target that conflicts with nothing",
+            &[],
+            &[(HYBRID, "[Unit]\n")],
+            &[alone],
+        );
+        row("an empty target", &[], &[(HYBRID, "")], &[alone]);
+        row(
+            "broken units, a private keep-list and restated roles",
+            &[],
+            &[
+                (HYBRID, "Conflicts=mios-headless.target rescue.target\r\nAlias=default.target.mios-hybrid\n"),
+                (DESKTOP, GONE),
+                (BLADE_CODE[1], "case $R in\nhybrid) x=remote-desktop ;;\nk-remote-desktop) ;;\nx) desktop ;;\n"),
+                (KEEP_LISTS[0], "KEEP = {'MIOS_PROFILE_FEATURES'}\n"),
+                (KEEP_LISTS[1], "MIOS_PROFILE_ROLE"),
+            ],
+            &[
+                "archetype 'desktop' derives mios-desktop.target, which is not a shipped unit -- role-apply would set-default a target that does not exist",
+                "mios-hybrid.target does not conflict with mios-desktop.target -- switching away from it would leave it active",
+                "mios-hybrid.target conflicts with rescue.target, which is not a role target",
+                "mios-hybrid.target declares Alias=default.target.mios-hybrid -- an alias must carry the same suffix (.target) as its unit, so systemd cannot install it",
+                &format!("{} still references MIOS_PROFILE_FEATURES -- {keep}", KEEP_LISTS[0]),
+                &format!("{} still references MIOS_PROFILE_ROLE -- {keep}", KEEP_LISTS[1]),
+                &literal("usr/libexec/mios/role-apply:2", "hybrid"),
+                &literal("usr/libexec/mios/role-apply:3", "desktop"),
+                &literal("usr/libexec/mios/role-apply:4", "desktop"),
+            ],
+        );
+        for (code, line, role) in [
+            (
+                "case \"$ROLE\" in\n  desktop) TARGET=x ;;\nesac\n",
+                2,
+                "desktop",
+            ),
+            (
+                "python3 - <<'PY'\nprint('x')\nPY\ncase $R in\n  headless) T=x ;;\nesac\n",
+                5,
+                "headless",
+            ),
+            ("cat <<-EOF\nx\n\tEOF\nheadless\n", 4, "headless"),
+            ("systemctl start mios-desktop.target\n", 1, "desktop"),
+            ("echo remote-headless\n", 1, "headless"),
+            ("echo remote-hybrid\n", 1, "hybrid"),
+            ("echo foo-remote-desktop\n", 1, "desktop"),
+        ] {
+            let want = literal(&format!("{}:{line}", BLADE_CODE[0]), role);
+            row(code, &[], &[(BLADE_CODE[0], code)], &[&want]);
+        }
+
+        row(
+            "blade code and a keep-list that cannot be read",
+            &[],
+            &[(BLADE_CODE[2], DIR), (KEEP_LISTS[1], DIR)],
+            &[
+                &format!(
+                    "{} could not be read (Is a directory (os error 21)), so it was never checked",
+                    KEEP_LISTS[1]
+                ),
+                &format!(
+                    "{} could not be read (Is a directory (os error 21)), so it was never checked",
+                    BLADE_CODE[2]
+                ),
+            ],
+        );
+        row(
+            "tracked blade code that is gone",
+            &[],
+            &[(BLADE_CODE[1], GONE)],
+            &[&format!("{0}: blade code listed in BLADE_CODE is TRACKED but could not be read ([Errno 2] No such file or directory: '<root>/{0}'), so it was never checked for a restated archetype", BLADE_CODE[1])],
+        );
+
+        for (toml, want) in [
+            ("[blade]\ntype = \"hybrid\"\n", "[blade.archetypes] is empty -- the gate would pass vacuously"),
+            ("blade = 3\n", "cannot run: blade is 3, not a table"),
+            ("[blade]\narchetypes = 3\n", "cannot run: archetypes is 3, not a table"),
+            ("[blade]\narchetypes.a = 3\n", "cannot run: [blade.archetypes].a is 3, not a list"),
+            ("blade = { type = 'desktop', archetypes.desktop = [] }", "clean: 1 archetype(s), each with a shipped target and a complete conflict graph; 0 alias(es); seat(s): desktop; [blade].type=desktop"),
+            (GONE, "cannot run: <root>/usr/share/mios/mios.toml: No such file or directory (os error 2)"),
+        ] {
+            table.row(toml, role_ssot, toml, &FILES[..3], &[want]);
+        }
+        table.finish();
     }
 
     #[test]
-    fn broken_units_and_restated_roles_are_reported() {
-        let tmp = tree(CLEAN);
-        let root = tmp.path();
-        put(
-            root,
-            &format!("{UNIT_DIR}/mios-hybrid.target"),
-            "Conflicts=mios-headless.target rescue.target\r\nAlias=default.target.mios-hybrid\n",
+    fn shipped_declarations() {
+        let (_, data) = shipped();
+        let mut table = Table::default();
+        let blade = data["blade"].as_table().unwrap();
+        let arche = capabilities(blade, "archetypes").unwrap();
+        let seats: Vec<_> = arche.iter().filter(|(_, c)| c.is_empty()).collect();
+        table.same(
+            "the only seat",
+            seats,
+            vec![(&"endpoint".to_owned(), &Vec::new())],
         );
-        std::fs::remove_file(root.join(UNIT_DIR).join("mios-desktop.target")).unwrap();
-        put(
-            root,
-            BLADE_CODE[1],
-            "case $R in\nhybrid) x=remote-desktop ;;\nk-remote-desktop) ;;\nx) desktop ;;\n",
-        );
-        put(root, KEEP_LISTS[0], "KEEP = {'MIOS_PROFILE_FEATURES'}\n");
-        assert_eq!(run(root).findings, [
-            "archetype 'desktop' derives mios-desktop.target, which is not a shipped unit -- role-apply would set-default a target that does not exist",
-            "mios-hybrid.target does not conflict with mios-desktop.target -- switching away from it would leave it active",
-            "mios-hybrid.target conflicts with rescue.target, which is not a role target",
-            "mios-hybrid.target declares Alias=default.target.mios-hybrid -- an alias must carry the same suffix (.target) as its unit, so systemd cannot install it",
-            "usr/lib/mios/mios_toml.py still references MIOS_PROFILE_FEATURES -- the retired [profile] keys must not be resurrected by a keep-list",
-            "usr/libexec/mios/role-apply:2 spells the archetype 'hybrid' as a literal -- the archetype table is [blade.archetypes], not code (Law 7)",
-            "usr/libexec/mios/role-apply:3 spells the archetype 'desktop' as a literal -- the archetype table is [blade.archetypes], not code (Law 7)",
-            "usr/libexec/mios/role-apply:4 spells the archetype 'desktop' as a literal -- the archetype table is [blade.archetypes], not code (Law 7)",
-        ]);
-    }
-
-    #[test]
-    fn an_unreadable_subject_is_never_clean() {
-        let tmp = tree(CLEAN);
-        std::fs::create_dir_all(tmp.path().join(BLADE_CODE[2])).unwrap();
-        std::fs::create_dir_all(tmp.path().join(KEEP_LISTS[1])).unwrap();
-        assert_eq!(run(tmp.path()).findings.len(), 2);
-        assert!(run(&tmp.path().join("nowhere")).cannot_run.is_some());
-        assert!(run(tree("[blade]\narchetypes = 3\n").path())
-            .cannot_run
-            .is_some());
+        for (key, want) in [("fallback", false), ("wsl_gpu_fallback", true)] {
+            let granted = &arche[&word(blade, key)];
+            table.same(key, granted.iter().any(|c| c == "gpu-serving"), want);
+        }
+        table.same("one WSL GPU table", at(&data, "gpu.wsl"), None);
+        table.finish();
     }
 }

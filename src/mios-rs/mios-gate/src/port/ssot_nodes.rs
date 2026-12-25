@@ -394,87 +394,197 @@ fn fleet(root: &Path) -> Result<Check, String> {
     Ok(Check::of(findings, summary))
 }
 
+/// The planted trees and the row runner the four SSOT declaration modules share.
+#[cfg(test)]
+pub(super) mod fixture {
+    use super::super::support::{ssot, Check, Ctx, SSOT};
+    use std::fmt::Debug;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// As a file's body: a directory of that name.
+    pub const DIR: &str = "\0dir";
+    /// As a file's body: tracked, or for `.git` the whole repository, then removed.
+    pub const GONE: &str = "\0gone";
+    /// The outcome wanted of a clean check whose summary does not matter.
+    pub const CLEAN: &[&str] = &[];
+
+    /// A repository tracking `files`, of which a later one replaces an earlier one.
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (rel, body) in files {
+            let path = root.join(rel);
+            if *body == DIR {
+                fs::create_dir_all(path).unwrap();
+            } else if *body != GONE || (*rel != ".git" && !path.exists()) {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, body).unwrap();
+            }
+        }
+        for args in [&["init", "-q"][..], &["add", "-A"]] {
+            let git = Command::new("git").arg("-C").arg(root).args(args).status();
+            assert!(git.unwrap().success());
+        }
+        for (rel, _) in files.iter().filter(|(_, body)| *body == GONE) {
+            let path = root.join(rel);
+            if path.is_dir() {
+                fs::remove_dir_all(path).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        tmp
+    }
+
+    /// The findings, or why the check could not run, or its summary when it is clean.
+    fn outcome(check: Check, root: &Path) -> Vec<String> {
+        let root = root.to_string_lossy();
+        if let Some(why) = check.cannot_run {
+            return vec![format!("cannot run: {}", why.replace(&*root, "<root>"))];
+        }
+        if check.findings.is_empty() {
+            return vec![format!("clean: {}", check.summary)];
+        }
+        let found = check.findings.iter();
+        found.map(|f| f.replace(&*root, "<root>")).collect()
+    }
+
+    /// The rows of one table that did not come out as wanted.
+    #[derive(Default)]
+    pub struct Table(Vec<String>);
+
+    impl Table {
+        /// Runs `check` over `toml` and `files`. A wanted line ending in `*` is a prefix.
+        pub fn row<S: AsRef<str> + Debug>(
+            &mut self,
+            case: &str,
+            check: fn(&Ctx) -> Check,
+            toml: &str,
+            files: &[(&str, &str)],
+            want: &[S],
+        ) {
+            let tmp = tree(&[&[(SSOT, toml)], files].concat());
+            let args = Vec::new();
+            let root = tmp.path().to_path_buf();
+            let got = outcome(check(&Ctx { root, args }), tmp.path());
+            let agrees = |(got, want): (&String, &S)| match want.as_ref().strip_suffix('*') {
+                Some(prefix) => got.starts_with(prefix),
+                None => got == want.as_ref(),
+            };
+            let same = if want.is_empty() {
+                got[0].starts_with("clean: ")
+            } else {
+                got.len() == want.len() && got.iter().zip(want).all(agrees)
+            };
+            if !same {
+                let row = format!("{case}\n   got {got:#?}\n  want {want:#?}");
+                self.0.push(row);
+            }
+        }
+
+        pub fn same<T: PartialEq + Debug>(&mut self, case: &str, got: T, want: T) {
+            if got != want {
+                self.0
+                    .push(format!("{case}\n   got {got:?}\n  want {want:?}"));
+            }
+        }
+
+        pub fn finish(self) {
+            let (count, rows) = (self.0.len(), self.0.join("\n"));
+            assert!(count == 0, "{count} row(s) failed:\n{rows}");
+        }
+    }
+
+    /// This checkout and its SSOT.
+    pub fn shipped() -> (PathBuf, toml::Value) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let data = ssot(&root).unwrap();
+        (root, data)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixture::{shipped, Table, CLEAN, DIR, GONE};
     use super::*;
 
-    fn run(check: fn(&Ctx) -> Check, files: &[(&str, &str)]) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        for (rel, body) in files {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        check(&Ctx {
-            root: tmp.path().to_path_buf(),
-            args: Vec::new(),
-        })
-    }
-
-    const TOML: &str = super::super::support::SSOT;
     const K3S: &str = "usr/share/containers/systemd/mios-k3s.container";
+    const SERVER: (&str, &str) = (K3S, "[Container]\n# K3S_URL\nExec=server --x\n");
+    const HA: &str = "usr/libexec/mios/ha";
+    const UNFENCED: (&str, &str) = (HA, "# stonith-enabled=false\npcs stonith-enabled = false\n");
 
     #[test]
-    fn a_pool_of_distinct_movable_lanes_is_clean() {
-        let check = run(
-            node_pool,
-            &[(
-                TOML,
-                r#"
-dispatch.lane_priority = "gpu:8, cpu:7,_default:5"
-blades.b1 = {}
-[nodes]
+    fn node_pool_rows() {
+        let mut table = Table::default();
+        let mut pool = |case: &str, nodes: &str, want: &[&str]| {
+            let toml = format!(
+                "dispatch.lane_priority = 'gpu:8, cpu:7,_default:5'\nblades.b1 = {{}}\n[nodes]\n{nodes}"
+            );
+            table.row(case, node_pool, &toml, &[], want);
+        };
+        pool(
+            "distinct, movable, remote and inert nodes",
+            r#"
 a = { endpoint = "http://localhost:${PORT}/v1", model = "m", lane = "gpu", blade = "b1" }
 b = { endpoint = "http://b1.mesh:8520/v1", model = "m", lane = "cpu" }
-c = { endpoint = "", lane = "cpu" }
-d = { lane = "cpu" }
+c = { endpoint = "", model = "i", lane = "cpu" }
+d = { endpoint = "", model = "i", lane = "cpu" }
+e = { endpoint = "http://localhost:${PORT}/v1", model = "n", lane = "gpu" }
+f = { lane = "cpu" }
 "#,
-            )],
+            &["clean: 6 node(s) over 2 distinct endpoint(s); lanes cpu/gpu; 3 declared inert"],
         );
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(
-            check.summary,
-            "4 node(s) over 2 distinct endpoint(s); lanes cpu/gpu; 2 declared inert"
-        );
-    }
-
-    #[test]
-    fn every_dishonest_node_is_named() {
-        let check = run(
-            node_pool,
-            &[(
-                TOML,
-                r#"
-dispatch.lane_priority = "gpu:8,cpu:7"
-[nodes]
+        pool(
+            "every kind of dishonest node",
+            r#"
 a = { endpoint = "http://x/v1", model = "m", lane = "gpu" }
 b = { endpoint = "http://x/v1/", model = "m", lane = "gpu" }
 c = { endpoint = "http://x/v1", model = "n", lane = "quantum", blade = "b9" }
 d = { endpoint = "http://127.0.0.1:8520/v1", lane = "cpu" }
+e = { endpoint = "http://localhost:8521/v1", lane = "cpu" }
 "#,
-            )],
-        );
-        assert_eq!(
-            check.findings,
-            [
+            &[
                 "[nodes].b duplicates [nodes].a exactly (http://x/v1) -- the fan-out counts one backend as two lanes",
                 "endpoint http://x/v1 is declared as gpu/quantum by a, b, c -- one endpoint, one lane",
                 "[nodes].c declares lane 'quantum', which [dispatch].lane_priority does not budget (legal: cpu, gpu)",
                 "[nodes].c names blade 'b9', which [blades] does not declare",
                 "[nodes].d bakes port 8520 into its endpoint -- an /etc/mios overlay cannot move it, so the node can never be offloaded",
-            ]
+                "[nodes].e bakes port 8521 into its endpoint -- an /etc/mios overlay cannot move it, so the node can never be offloaded",
+            ],
         );
-    }
+        pool(
+            "one endpoint in two budgeted lanes",
+            "a = { endpoint = 'x', model = 'm', lane = 'gpu' }\nb = { endpoint = 'x', model = 'n', lane = 'cpu' }",
+            &["endpoint x is declared as cpu/gpu by a, b -- one endpoint, one lane"],
+        );
+        let empty =
+            "[nodes] declares no compute node -- the gate would pass vacuously over an empty pool";
+        pool("an empty pool", "", &[empty]);
 
-    #[test]
-    fn an_empty_pool_or_a_missing_ssot_is_not_clean() {
-        let empty = run(node_pool, &[(TOML, "dispatch.lane_priority = 'gpu:8'")]);
-        assert_eq!(
-            empty.findings,
-            ["[nodes] declares no compute node -- the gate would pass vacuously over an empty pool"]
+        let mut raw = |case: &str, toml: &str, want: &str| {
+            table.row(case, node_pool, toml, &[], &[want]);
+        };
+        raw("no pool", "dispatch.lane_priority = 'gpu:8'", empty);
+        raw(
+            "a blade named where none are declared",
+            "dispatch.lane_priority = 'gpu:8'\nnodes.a = { endpoint = 'x', blade = 'b9' }",
+            "[nodes].a names blade 'b9', which [blades] does not declare",
         );
-        assert!(run(node_pool, &[]).cannot_run.is_some());
-        assert!(run(fleet_safety, &[]).cannot_run.is_some());
+        for lanes in ["''", "'_default:5'", "[]", "0.0", "{}"] {
+            raw(
+                &format!("lane_priority = {lanes}"),
+                &format!("dispatch.lane_priority = {lanes}\nnodes.a.endpoint = 'x'"),
+                "[dispatch].lane_priority declares no lanes -- the gate would pass vacuously",
+            );
+        }
+        raw(
+            "no SSOT",
+            GONE,
+            "cannot run: cannot read <root>/usr/share/mios/mios.toml: No such file or directory (os error 2)",
+        );
+        table.finish();
     }
 
     fn fleet_toml(max_nodes: i64, hazards: &str) -> String {
@@ -492,116 +602,261 @@ archetypes = {{ a = ["controller", "x"], b = "controller", seat = [] }}
         )
     }
 
+    /// The finding for a hazard that reproduces and is not registered.
+    fn unregistered(hazard: &str, max_nodes: i64) -> String {
+        format!("{hazard}. Fix it, or accept it in [blades.hazards].accepted with a justification -- [blades].max_nodes is {max_nodes}")
+    }
+
+    fn multi_server(count: usize, grantors: &str) -> String {
+        format!("k3s-multi-server: {count} archetypes grant what mios-k3s requires ({grantors}) and the unit runs `k3s server` with no K3S_URL -- each would stand up its OWN control plane")
+    }
+
+    fn no_fencing(at: &str) -> String {
+        format!("pacemaker-unfenced: fencing is disabled ({at}) -- safe on one node, and how split-brain corrupts data on more")
+    }
+
     #[test]
-    fn registered_hazards_are_silent_and_unregistered_ones_are_not() {
-        let unit = (K3S, "[Container]\n# K3S_URL\nExec=server --x\n");
-        let ha = (
-            "usr/libexec/mios/ha",
-            "# stonith-enabled=false\npcs stonith-enabled = false\n",
-        );
+    fn fleet_safety_rows() {
+        let mut table = Table::default();
+        let none = "accepted = [], max_accepted = 0";
         let both = "accepted = ['k3s-multi-server', 'pacemaker-unfenced'], max_accepted = 2";
-        let check = run(fleet_safety, &[(TOML, &fleet_toml(6, both)), unit, ha]);
-        assert_eq!(check.findings, [""; 0]);
-        assert_eq!(
-            check.summary,
-            "fleet is 1-6 nodes (typical 3); 2 above-one-node hazard(s) accepted (ceiling 2)."
+        let retired = |id: &str| {
+            format!("[blades.hazards].accepted carries '{id}', which no longer reproduces -- drop it; the register only shrinks")
+        };
+        let k3s = unregistered(&multi_server(2, "a, b"), 6);
+        let gone =
+            format!("cannot run: cannot read <root>/{K3S}: No such file or directory (os error 2)");
+
+        let mut fleet = |case: &str, max, hazards: &str, files: &[(&str, &str)], want: &[&str]| {
+            table.row(case, fleet_safety, &fleet_toml(max, hazards), files, want);
+        };
+        fleet(
+            "both hazards registered",
+            6,
+            both,
+            &[SERVER, UNFENCED],
+            &["clean: fleet is 1-6 nodes (typical 3); 2 above-one-node hazard(s) accepted (ceiling 2)."],
         );
-
-        let none = "accepted = [], max_accepted = 0";
-        let check = run(fleet_safety, &[(TOML, &fleet_toml(6, none)), unit, ha]);
-        assert_eq!(
-            check.findings,
-            [
-                "k3s-multi-server: 2 archetypes grant what mios-k3s requires (a, b) and the unit runs `k3s server` with no K3S_URL -- each would stand up its OWN control plane. Fix it, or accept it in [blades.hazards].accepted with a justification -- [blades].max_nodes is 6",
-                "pacemaker-unfenced: fencing is disabled (usr/libexec/mios/ha:2) -- safe on one node, and how split-brain corrupts data on more. Fix it, or accept it in [blades.hazards].accepted with a justification -- [blades].max_nodes is 6",
-            ]
+        fleet(
+            "both hazards unregistered",
+            6,
+            none,
+            &[SERVER, UNFENCED],
+            &[&k3s, &unregistered(&no_fencing(&format!("{HA}:2")), 6)],
         );
-        let standalone = run(fleet_safety, &[(TOML, &fleet_toml(1, none)), unit, ha]);
-        assert_eq!(standalone.findings, [""; 0]);
-    }
-
-    #[test]
-    fn a_k3s_unit_that_is_not_there_is_not_clean() {
-        let none = "accepted = [], max_accepted = 0";
-        let check = run(fleet_safety, &[(TOML, &fleet_toml(6, none))]);
-        assert!(check.cannot_run.unwrap().contains(K3S));
-    }
-
-    #[test]
-    fn the_fleet_and_its_register_must_be_declared() {
-        let one = "max_nodes = 6, hazards = { accepted = ['k3s-multi-server']";
-        for (blades, unit, expected) in [
-            ("min_nodes = 1", "", "[blades].max_nodes is unset"),
-            ("max_nodes = 6", "", "[blades.hazards] is absent"),
+        fleet(
+            "standalone by declaration",
+            1,
+            none,
+            &[SERVER, UNFENCED],
+            CLEAN,
+        );
+        fleet(
+            "two nodes re-arm the hazard",
+            2,
+            none,
+            &[SERVER],
+            &[&unregistered(&multi_server(2, "a, b"), 2)],
+        );
+        for (case, body) in [
             (
+                "a server commented out",
+                "[Container]\n#Exec=server\nExec=/bin/true\n",
+            ),
+            ("a join path", "Environment=K3S_URL=x\nExec=server\n"),
+            ("an agent that joins", "Environment=K3S_URL=x\nExec=agent\n"),
+        ] {
+            fleet(case, 6, none, &[(K3S, body)], CLEAN);
+        }
+        fleet(
+            "fencing off in a unit",
+            6,
+            none,
+            &[
+                (K3S, ""),
+                (
+                    "usr/lib/systemd/system/ha.service",
+                    "ExecStart=pcs property set stonith-enabled=false\n",
+                ),
+            ],
+            &[&unregistered(
+                &no_fencing("usr/lib/systemd/system/ha.service:1"),
+                6,
+            )],
+        );
+        fleet(
+            "fencing only in a comment",
+            6,
+            none,
+            &[(K3S, ""), (HA, " # stonith-enabled=false\ntrue\n")],
+            CLEAN,
+        );
+        fleet(
+            "an unregistered k3s unit that is not there",
+            6,
+            none,
+            &[],
+            &[&gone],
+        );
+        fleet(
+            "a registered k3s unit that is not there",
+            6,
+            "accepted = ['k3s-multi-server'], max_accepted = 1",
+            &[],
+            &[&retired("k3s-multi-server")],
+        );
+        fleet(
+            "a tracked program directory that is gone",
+            6,
+            none,
+            &[(K3S, ""), UNFENCED, ("usr/libexec/mios", GONE)],
+            &["cannot run: usr/libexec/mios is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass"],
+        );
+        fleet(
+            "a k3s unit that cannot be read",
+            6,
+            none,
+            &[(K3S, DIR)],
+            &[&format!(
+                "cannot run: cannot read <root>/{K3S}: Is a directory (os error 21)"
+            )],
+        );
+        fleet(
+            "an unsorted, repeated, unknown and overfull register",
+            6,
+            "accepted = ['pacemaker-unfenced', 'ghost', 'ghost'], max_accepted = 2",
+            &[(K3S, "")],
+            &[
+                "[blades.hazards].accepted lists a hazard twice: ghost",
+                "[blades.hazards].accepted is not sorted -- an unsorted register hides an addition inside a reordering",
+                "[blades.hazards].accepted names 'ghost', which no detector produces -- it can never be retired",
+                &retired("pacemaker-unfenced"),
+                "[blades.hazards].accepted holds 3, over the ratchet ceiling max_accepted = 2. The ceiling only comes DOWN",
+            ],
+        );
+
+        let one = "max_nodes = 6, hazards = { accepted = ['k3s-multi-server']";
+        for (case, blades, unit, want) in [
+            (
+                "no fleet size",
+                "min_nodes = 1",
+                "",
+                "[blades].max_nodes is unset -- the fleet has no declared size, so nothing can tell a standalone-only config from a broken one",
+            ),
+            (
+                "no hazard table",
+                "max_nodes = 6",
+                "",
+                "[blades.hazards] is absent -- nothing bounds how many above-one-node hazards the tree may carry",
+            ),
+            (
+                "no register",
                 "max_nodes = 6, hazards = { max_accepted = 0 }",
                 "",
-                "[blades.hazards] declares no `accepted` key",
+                "[blades.hazards] declares no `accepted` key -- an implied empty register is indistinguishable from a forgotten one",
             ),
             (
+                "a register that is no list",
+                "max_nodes = 6, hazards = { accepted = 'x' }",
+                "",
+                "cannot run: [blades.hazards].accepted is not a list",
+            ),
+            (
+                "no ceiling",
                 &format!("{one} }}"),
                 "Exec=server",
-                "[blades.hazards].max_accepted is unset",
+                "[blades.hazards].max_accepted is unset -- without a ceiling the register absorbs new hazards as fast as they appear",
             ),
             (
+                "a ceiling below the register",
+                &format!("{one}, max_accepted = 0 }}"),
+                "Exec=server",
+                "[blades.hazards].accepted holds 1, over the ratchet ceiling max_accepted = 0. The ceiling only comes DOWN",
+            ),
+            (
+                "a ceiling left high",
                 &format!("{one}, max_accepted = 9 }}"),
                 "Exec=server",
-                "[blades.hazards].accepted holds 1 but max_accepted is 9 -- lower it to 1 ",
+                "[blades.hazards].accepted holds 1 but max_accepted is 9 -- lower it to 1 so the ground gained is held",
             ),
             (
+                "a registered hazard with a join path",
                 &format!("{one}, max_accepted = 1 }}"),
                 "Environment=K3S_URL=x\nExec=server",
-                "[blades.hazards].accepted carries 'k3s-multi-server', which no longer",
+                &retired("k3s-multi-server"),
             ),
         ] {
             let toml = format!(
                 "blades = {{ {blades} }}\nblade = {{ requires.mios-k3s = 'c', archetypes = {{ a = 'c', b = 'c' }} }}"
             );
-            let check = run(fleet_safety, &[(TOML, &toml), (K3S, unit)]);
-            assert_eq!(check.findings.len(), 1, "{blades}: {check:?}");
-            assert!(check.findings[0].starts_with(expected), "{check:?}");
+            table.row(case, fleet_safety, &toml, &[(K3S, unit)], &[want]);
         }
+
+        let no_list = "cannot run: 5 is not a list of capabilities";
+        let three = unregistered(&multi_server(3, "a, b, c"), 6);
+        for (blade, want) in [
+            ("blade = 'x'", "cannot run: [blade] is not a table"),
+            (
+                "blade.requires = 'x'",
+                "cannot run: [blade.requires] is not a table",
+            ),
+            (
+                "blade.archetypes = ['x']",
+                "cannot run: [blade.archetypes] is not a table",
+            ),
+            ("blade.requires.mios-k3s = 5", no_list),
+            (
+                "blade = { requires.mios-k3s = 'c', archetypes.a = 5 }",
+                no_list,
+            ),
+            (
+                "blade = { requires.mios-k3s = 'c', archetypes = { a = { c = 1 }, b = 'c' } }",
+                &k3s,
+            ),
+            (
+                "blade = { requires.mios-k3s = ['c'], archetypes = { a = 'c', b = 'c', c = 'c' } }",
+                &three,
+            ),
+            (
+                "blade = { requires.mios-k3s = 'c', archetypes = { a = 'c', b = 'x' } }",
+                "",
+            ),
+            (
+                "blade = { requires.mios-k3s = [], archetypes = { a = 'c', b = 'c' } }",
+                "",
+            ),
+            ("blade.archetypes = { a = 'c', b = 'c' }", ""),
+        ] {
+            let toml = format!("blades = {{ max_nodes = 6, hazards = {{ {none} }} }}\n{blade}");
+            let want = if want.is_empty() { CLEAN } else { &[want] };
+            table.row(blade, fleet_safety, &toml, &[SERVER], want);
+        }
+        table.row(
+            "no SSOT",
+            fleet_safety,
+            GONE,
+            &[],
+            &["cannot run: cannot read <root>/usr/share/mios/mios.toml: No such file or directory (os error 2)"],
+        );
+        table.finish();
     }
 
     #[test]
-    fn a_malformed_declaration_is_not_clean() {
-        for lanes in ["[]", "0.0", "{}"] {
-            let toml = format!("dispatch.lane_priority = {lanes}\nnodes.a.endpoint = 'x'");
-            assert_eq!(
-                run(node_pool, &[(TOML, &toml)]).findings,
-                ["[dispatch].lane_priority declares no lanes -- the gate would pass vacuously"]
+    fn shipped_declarations() {
+        let (_, data) = shipped();
+        let mut table = Table::default();
+        let nodes = nodes(&data);
+        table.same("a cpu lane", nodes.iter().any(|n| n.lane == "cpu"), true);
+        let live = nodes.iter().map(|n| &n.endpoint).filter(|e| !e.is_empty());
+        let distinct: BTreeSet<_> = live.clone().collect();
+        table.same("one node per endpoint", distinct.len(), live.count());
+        for (key, want) in [("min_nodes", 1), ("typical_nodes", 3), ("max_nodes", 6)] {
+            table.same(
+                key,
+                integer(at(&data, &format!("blades.{key}"))),
+                Some(want),
             );
         }
-        let blades = "blades = { max_nodes = 6, hazards = { accepted = [], max_accepted = 0 } }\n";
-        for blade in [
-            "blade = 'x'",
-            "blade.requires = 'x'",
-            "blade.archetypes = ['x']",
-            "blade.requires.mios-k3s = 5",
-            "blade = { requires.mios-k3s = 'c', archetypes.a = 5 }",
-        ] {
-            let check = run(fleet_safety, &[(TOML, &format!("{blades}{blade}"))]);
-            assert!(check.cannot_run.is_some(), "{blade}");
-        }
-        let keyed = "blade = { requires.mios-k3s = 'c', archetypes = { a = { c = 1 }, b = 'c' } }";
-        let files = [(TOML, &*format!("{blades}{keyed}")), (K3S, "Exec=server\n")];
-        assert_eq!(run(fleet_safety, &files).findings.len(), 1);
-    }
-
-    #[test]
-    fn the_register_only_shrinks() {
-        let hazards = "accepted = ['pacemaker-unfenced', 'ghost', 'ghost'], max_accepted = 2";
-        let unit = (K3S, "[Container]\n#Exec=server\n");
-        let check = run(fleet_safety, &[(TOML, &fleet_toml(6, hazards)), unit]);
-        assert_eq!(
-            check.findings,
-            [
-                "[blades.hazards].accepted lists a hazard twice: ghost",
-                "[blades.hazards].accepted is not sorted -- an unsorted register hides an addition inside a reordering",
-                "[blades.hazards].accepted names 'ghost', which no detector produces -- it can never be retired",
-                "[blades.hazards].accepted carries 'pacemaker-unfenced', which no longer reproduces -- drop it; the register only shrinks",
-                "[blades.hazards].accepted holds 3, over the ratchet ceiling max_accepted = 2. The ceiling only comes DOWN",
-            ]
-        );
+        table.finish();
     }
 }

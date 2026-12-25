@@ -521,6 +521,9 @@ fn motion_query(config: &toml::Value) -> Result<Vec<String>, String> {
         format!("n={}", fmt(num(motion, "emitters", 1.0, 24.0)?.round())),
         format!("nsim={}", fmt(num(native, "sim_scale", 0.02, 2.0)?)),
     ];
+    if native.get("remote_fps").is_some() {
+        q.push(format!("rfps={}", fmt(num(native, "remote_fps", 0.0, 240.0)?)));
+    }
     let weights = motion
         .get("weights")
         .and_then(toml::Value::as_array)
@@ -822,6 +825,33 @@ mod shared_wallpaper_tests {
         for slot in 0..16 {
             assert!(linux.contains(&format!("a{slot}={slot:06X}")));
         }
+        assert!(linux.contains("&bg=123456&fg=ABCDEF"), "{linux}");
+        // The shipped settings fill every slot, each from its own key.
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Value =
+            toml::from_str(&std::fs::read_to_string(shipped).unwrap()).unwrap();
+        let names = [
+            "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+        ];
+        let mut slots = Vec::new();
+        for slot in 0..16 {
+            let kind = if slot < 8 { "" } else { "bright_" };
+            let key = format!("ansi_{slot}_{kind}{}", names[slot % 8]);
+            slots.push((format!("a{slot}"), key));
+        }
+        slots.extend(["bg", "fg"].map(|role| (role.to_string(), role.to_string())));
+        for windows in [true, false] {
+            let url = wallpaper_url(&shipped, windows).unwrap();
+            let query: Vec<&str> = url.split_once('?').unwrap().1.split('&').collect();
+            for (slot, key) in &slots {
+                let color = shipped["colors"][key].as_str().unwrap();
+                let pair = format!("{slot}={}", color.trim_start_matches('#'));
+                assert!(query.contains(&pair.as_str()), "{pair} not in {url}");
+            }
+        }
     }
     #[test]
     fn motion_contract_is_shared_and_validated() {
@@ -849,6 +879,23 @@ mod shared_wallpaper_tests {
                 "{key} missing from {windows}"
             );
         }
+        assert!(!linux.contains("rfps="));
+        let mut remote = fixture();
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(2));
+        assert!(wallpaper_url(&remote, false).unwrap().contains("&rfps=2"));
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(0));
+        assert!(wallpaper_url(&remote, false).unwrap().contains("&rfps=0"));
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(-1));
+        assert!(wallpaper_url(&remote, false).unwrap_err().contains("remote_fps"));
         // Negative controls: a missing table, a short weight list, an out-of-range value, too many emitters.
         let mut doc = fixture();
         doc["theme"]["wallpaper"]

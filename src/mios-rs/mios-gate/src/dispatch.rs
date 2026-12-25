@@ -20,6 +20,75 @@ fn cannot_run(why: impl Into<String>) -> Report {
     }
 }
 
+/// Where the SSOT installs each program of `[build.native.categories]`.
+fn installed(ssot: &toml::Value) -> BTreeMap<String, Vec<String>> {
+    let words = |table: &toml::Value, key: &str| -> Vec<String> {
+        let list = table.get(key).and_then(|v| v.as_array());
+        list.into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let categories = ssot
+        .get("build")
+        .and_then(|b| b.get("native"))
+        .and_then(|n| n.get("categories"))
+        .and_then(|c| c.as_table());
+    for table in categories.into_iter().flat_map(|c| c.values()) {
+        let mut dirs = words(table, "compat_dirs");
+        dirs.extend(
+            table
+                .get("install_dir")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+        );
+        if table.get("expose_bin").and_then(|v| v.as_bool()) == Some(true) {
+            dirs.push("/usr/bin".to_string());
+        }
+        for binary in words(table, "binaries") {
+            out.entry(binary).or_default().extend(dirs.iter().cloned());
+        }
+    }
+    out
+}
+
+/// The directories `binary` ships to: a builder COPY names either one directory
+/// or a whole tree, under which the SSOT says where each program is installed.
+fn ships_to(
+    binary: &str,
+    copied: &[String],
+    installed: &BTreeMap<String, Vec<String>>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for dest in copied {
+        let under: Vec<&String> = installed
+            .get(binary)
+            .into_iter()
+            .flatten()
+            .filter(|d| Path::new(d).starts_with(dest) && *d != dest)
+            .collect();
+        if under.is_empty() {
+            out.insert(dest.clone());
+        }
+        out.extend(under.into_iter().cloned());
+    }
+    out
+}
+
+fn on_shipped_path(dir: &str) -> bool {
+    SHIPPED_PATH_DIRS.contains(&dir.trim_start_matches('/'))
+}
+
+/// Whether a PATH value names `dir` itself, not a directory below or beside it.
+fn on_path(value: &str, dir: &str) -> bool {
+    let in_name = |c: char| c.is_alphanumeric() || "_.-/".contains(c);
+    value.match_indices(dir).any(|(at, _)| {
+        let rest = value[at + dir.len()..].trim_start_matches('/');
+        !value[..at].ends_with(in_name) && !rest.starts_with(in_name)
+    })
+}
+
 fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
@@ -92,18 +161,29 @@ pub fn check(root: &Path) -> Report {
         libs.sort();
         path_sources.extend(libs);
     }
-    let Ok(path_re) = regex::Regex::new(r"(?:export\s+)?PATH=([^\n]*)") else {
+    // An assignment to PATH itself: not X_PATH, nor PATH= inside another value.
+    let Ok(path_re) = regex::Regex::new(r#"(?:^|[\s;&|(])PATH\+?=("[^"]*"|'[^']*'|\S*)"#) else {
         return cannot_run("the PATH pattern did not compile");
     };
+    let catalog = installed(&ssot_val);
+    let off_path: BTreeSet<&String> = install_dirs
+        .iter()
+        .chain(catalog.values().flatten())
+        .filter(|d| !on_shipped_path(d))
+        .collect();
     let mut added = BTreeSet::new();
     for src in &path_sources {
-        let Some(text) = read(src) else { continue };
-        for c in path_re.captures_iter(&text) {
-            let Some(rhs) = c.get(1) else { continue };
-            for d in &install_dirs {
-                if rhs.as_str().contains(d.as_str()) {
-                    added.insert(d.clone());
-                }
+        if !src.exists() {
+            continue;
+        }
+        let Some(text) = read(src) else {
+            return cannot_run(format!("{} could not be read", src.display()));
+        };
+        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            for c in path_re.captures_iter(line) {
+                let Some(rhs) = c.get(1) else { continue };
+                let named = off_path.iter().filter(|d| on_path(rhs.as_str(), d));
+                added.extend(named.map(|d| d.to_string()));
             }
         }
     }
@@ -146,7 +226,7 @@ pub fn check(root: &Path) -> Report {
     for name in &names {
         let rel = format!("automation/{name}");
         let Some(text) = read(&adir.join(name)) else {
-            continue;
+            return cannot_run(format!("{rel} could not be read"));
         };
         for (lineno, line) in text.lines().enumerate() {
             // A comment naming the lookup is not a dispatch gate. Mention is not
@@ -159,9 +239,11 @@ pub fn check(root: &Path) -> Report {
                 let Some(bin) = c.get(1).map(|m| m.as_str()) else {
                     continue;
                 };
-                if SHIPPED_PATH_DIRS
-                    .iter()
-                    .any(|d| root.join(d).join(bin).exists())
+                let dirs = ships_to(bin, &install_dirs, &catalog);
+                if dirs.iter().any(|d| on_shipped_path(d))
+                    || SHIPPED_PATH_DIRS
+                        .iter()
+                        .any(|d| root.join(d).join(bin).exists())
                 {
                     continue; // reachable without a PATH edit
                 }
@@ -173,7 +255,7 @@ pub fn check(root: &Path) -> Report {
                     bin,
                     bin,
                     bin,
-                    install_dirs.join(", ")
+                    dirs.into_iter().collect::<Vec<_>>().join(", ")
                 ));
             }
         }

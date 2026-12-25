@@ -107,32 +107,19 @@ mod adversarial_m1_test {
 
         let ciphertext_with_tag = chacha20_poly1305_encrypt(&key, &nonce, aad, plaintext);
 
-        // 1. Bit-flip every single byte in the ciphertext payload
-        for byte_idx in 0..(ciphertext_with_tag.len() - 16) {
-            let mut tampered = ciphertext_with_tag.clone();
-            tampered[byte_idx] ^= 0x01; // flip 1 bit
-            let res = chacha20_poly1305_decrypt(&key, &nonce, aad, &tampered);
-            assert!(
-                res.is_err(),
-                "Bit-flip at ciphertext offset {} must fail decryption",
-                byte_idx
-            );
+        // 1. Every single bit of the ciphertext and of the 16-byte MAC tag
+        for byte_idx in 0..ciphertext_with_tag.len() {
+            for bit in 0..8 {
+                let mut tampered = ciphertext_with_tag.clone();
+                tampered[byte_idx] ^= 1 << bit;
+                assert!(
+                    chacha20_poly1305_decrypt(&key, &nonce, aad, &tampered).is_err(),
+                    "Flipped bit {bit} of byte {byte_idx} must fail decryption"
+                );
+            }
         }
 
-        // 2. Bit-flip every single byte in the 16-byte Poly1305 MAC tag
-        for tag_offset in 0..16 {
-            let mut tampered = ciphertext_with_tag.clone();
-            let idx = ciphertext_with_tag.len() - 16 + tag_offset;
-            tampered[idx] ^= 0x80;
-            let res = chacha20_poly1305_decrypt(&key, &nonce, aad, &tampered);
-            assert!(
-                res.is_err(),
-                "Bit-flip at MAC tag offset {} must fail decryption",
-                tag_offset
-            );
-        }
-
-        // 3. Bit-flip in AAD
+        // 2. Bit-flip in AAD
         for aad_idx in 0..aad.len() {
             let mut tampered_aad = aad.to_vec();
             tampered_aad[aad_idx] ^= 0x02;
@@ -144,14 +131,12 @@ mod adversarial_m1_test {
             );
         }
 
-        // 4. Truncated payloads (shorter than tag size 16)
-        for len in 0..16 {
+        // 3. Cut short anywhere, inside the tag or before it
+        for len in 0..ciphertext_with_tag.len() {
             let truncated = &ciphertext_with_tag[..len];
-            let res = chacha20_poly1305_decrypt(&key, &nonce, aad, truncated);
             assert!(
-                res.is_err(),
-                "Payload of length {} must be rejected (< 16)",
-                len
+                chacha20_poly1305_decrypt(&key, &nonce, aad, truncated).is_err(),
+                "The first {len} bytes alone must be refused"
             );
         }
     }
@@ -271,9 +256,11 @@ mod adversarial_m1_test {
         );
 
         // 5. I2C Register Address Wrapping Arithmetic
-        mock.set_mock_i2c_register(1, 0x68, 255, 0xAA);
-        mock.set_mock_i2c_register(1, 0x68, 0, 0xBB);
-        mock.set_mock_i2c_register(1, 0x68, 1, 0xCC);
+        assert_eq!(
+            controller.mios_sys_i2c_transfer(1, 0x68, &[255, 0xAA, 0xBB, 0xCC], &mut []),
+            Ok(0)
+        );
+        assert_eq!(mock.get_mock_i2c_register(1, 0x68, 0), Some(0xBB));
 
         let mut wrap_read = [0u8; 3];
         let start_at_255 = [255u8];
@@ -1145,9 +1132,9 @@ mod m2_deep_adversarial_stress_test {
     use mios_node::overlay::{HysteresisConfig, MultiTransportRouter, TransportType};
     use mios_node::protocol::{Frame, MessageType};
     use mios_node::scheduler::{ScheduledTarget, TaskItem, TaskPriority, WorkStealingScheduler};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::thread;
 
     // =========================================================================
@@ -1254,10 +1241,12 @@ mod m2_deep_adversarial_stress_test {
 
         // Consumers (Workers 0..8) draining tasks
         let executed_count = Arc::new(AtomicUsize::new(0));
+        let executed_ids = Arc::new(Mutex::new(HashSet::new()));
         let worker_handles: Vec<_> = (0..8)
             .map(|w_idx| {
                 let s = Arc::clone(&scheduler);
                 let ec = Arc::clone(&executed_count);
+                let ids = Arc::clone(&executed_ids);
                 thread::spawn(move || {
                     let mut local_drained = 0;
                     let mut empty_spins = 0;
@@ -1266,11 +1255,11 @@ mod m2_deep_adversarial_stress_test {
                             ec.fetch_add(1, Ordering::SeqCst);
                             local_drained += 1;
                             empty_spins = 0;
-
-                            // Check invariant: if task was stolen (by another worker), it must not be pinned to other nodes
-                            if task.pinned_hardware {
-                                // Pinned hardware tasks should only be processed locally
-                            }
+                            assert!(
+                                ids.lock().unwrap().insert(task.task_id),
+                                "Task {} ran twice",
+                                task.task_id
+                            );
                         } else {
                             empty_spins += 1;
                             thread::yield_now();
@@ -1664,6 +1653,15 @@ mod m2_deep_adversarial_stress_test {
         assert!(TransportType::WireGuard < TransportType::Tailscale);
         assert!(TransportType::Tailscale < TransportType::DirectTcp);
 
+        assert_eq!(
+            [
+                TransportType::LanBroadcast as u8,
+                TransportType::WireGuard as u8,
+                TransportType::Tailscale as u8,
+                TransportType::DirectTcp as u8
+            ],
+            [1, 2, 3, 4]
+        );
         assert_eq!(TransportType::LanBroadcast.as_str(), "lan_broadcast");
         assert_eq!(TransportType::WireGuard.as_str(), "wireguard");
         assert_eq!(TransportType::Tailscale.as_str(), "tailscale");

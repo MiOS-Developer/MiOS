@@ -104,8 +104,9 @@ class Nested:
                 d = json.loads(path.read_text())
             except (OSError, ValueError):
                 d = None
-            if d and d.get('instance') and d.get('wayland_display') and d.get('compositor_pid'):
-                self.desc = d
+            inst = (d or {}).get('instance') or {}
+            if inst.get('instance') and inst.get('wl_socket') and inst.get('pid'):
+                d = self.desc = dict(d, instance=inst['instance'], wayland_display=inst['wl_socket'], compositor_pid=inst['pid'])
                 self.env = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'MIOS_TOML')}
                 self.env.update(XDG_RUNTIME_DIR=d['runtime'], HYPRLAND_INSTANCE_SIGNATURE=d['instance'], WAYLAND_DISPLAY=d['wayland_display'])
                 if self.ctl('-j', 'monitors').returncode == 0:

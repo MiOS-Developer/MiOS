@@ -102,8 +102,8 @@ compatible runtime. To ingest the KB elsewhere, change only the endpoint (and
 model name) and re-run recipe A steps 3–5 unchanged:
 
 ```bash
-# vLLM (from `vllm serve <model>` on default port) — same engine MiOS uses for
-# its gated heavy lane (mios-llm-heavy)
+# vLLM (from `vllm serve <model>` on default port) — optional engine of
+# mios-llm-heavy ([ai].heavy_engine = "vllm"; default "auto" uses llama.cpp)
 export MIOS_AI_ENDPOINT=http://localhost:8000/v1
 export MIOS_AI_MODEL=meta-llama/Llama-3.1-70B-Instruct
 

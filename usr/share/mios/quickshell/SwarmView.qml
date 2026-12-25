@@ -7,7 +7,7 @@
 // AI-related: usr/share/mios/quickshell/PortalData.qml,
 // usr/share/mios/quickshell/ServicesView.qml, usr/share/mios/quickshell/Theme.qml,
 // usr/share/mios/quickshell/Glass.qml, usr/share/mios/quickshell/GlassSurface.qml,
-// tests/test-task-211-uishell-services-swarm.py
+// src/mios-rs/mios-tests/src/dock_and_shell_qml/hud.rs
 import QtQuick
 
 GlassSurface {
@@ -29,7 +29,7 @@ GlassSurface {
         const name = String(src.name || src.label || src.agent_id || id)
         const role = String(src.role || src.kind || "worker").toLowerCase()
         const lane = String(src.lane || src.slot || src.session_name || "default")
-        const status = String(src.status || src.state || "idle").toLowerCase()
+        const status = String(src.status || src.state || (src.reachable === true ? "online" : src.reachable === false ? "offline" : "idle")).toLowerCase()
         const load = src.load !== undefined ? String(src.load) : ""
         return ({ id: id, name: name, role: role, lane: lane, status: status, load: load })
     }

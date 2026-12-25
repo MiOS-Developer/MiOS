@@ -267,15 +267,23 @@ function Disable-ConsoleQuickEdit {
 Disable-ConsoleQuickEdit
 
 # Import MiOS.Build sub-modules
-$buildModuleDir = Join-Path $PSScriptRoot 'automation\lib\MiOS.Build'
+# A fetched script runs as a script block: it has no folder of its own, and its settings reader is fetched too.
+$Script:MiosEntryRoot = if ($PSScriptRoot) { $PSScriptRoot } else { $PSHOME }
+$buildModuleDir = Join-Path $Script:MiosEntryRoot 'automation\lib\MiOS.Build'
 if (Test-Path $buildModuleDir) {
     Get-ChildItem -Path $buildModuleDir -Filter '*.psm1' -ErrorAction SilentlyContinue | ForEach-Object {
         Import-Module $_.FullName -Force -ErrorAction SilentlyContinue
     }
 }
 
-Import-Module (Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1') -Force -DisableNameChecking -ErrorAction Stop
-$script:MiosTomlSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1'))   # compiled into the elevated worker
+$_tomlModule = Join-Path $Script:MiosEntryRoot 'automation\lib\MiOS.Toml.psm1'
+$Script:MiosTomlSource = if (Test-Path -LiteralPath $_tomlModule -PathType Leaf) { [IO.File]::ReadAllText($_tomlModule) }
+else {
+    [string](Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/mios-developer/MiOS/main/automation/lib/MiOS.Toml.psm1' `
+        -Headers @{ 'Cache-Control' = 'no-cache' } -ErrorAction Stop)
+}
+if ($Script:MiosTomlSource -notmatch '(?m)^function Get-MiosTomlValue\b') { throw 'The MiOS settings reader could not be fetched.' }
+New-Module -Name 'MiOS.Toml' -ScriptBlock ([scriptblock]::Create($Script:MiosTomlSource)) | Import-Module -Force -DisableNameChecking -ErrorAction Stop
 $script:_MiosTomlCache = @{}
 function Resolve-MiosTomlLayers {
     if ($script:_MiosTomlCache.ContainsKey('_layers')) { return $script:_MiosTomlCache['_layers'] }
@@ -805,20 +813,22 @@ function Write-Log {
 function Start-MiosBuildMonitor {
     if ($env:MIOS_NO_MONITOR -in @('1','true','yes','on') -or
         $env:MIOS_HEADLESS -in @('1','true','yes','on')) { return }
-    $launcher = Join-Path (Get-MiosInstalledLayout).NativeBin 'mios-launch.exe'
-    $monitorScript = @($env:MIOS_MONITOR_SCRIPT,
-        (Join-Path $PSScriptRoot 'usr\libexec\mios\mios-mon.py'),
-        'C:\MiOS\usr\libexec\mios\mios-mon.py') |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty Source
-    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf) -or -not $monitorScript -or -not $python) {
-        Write-Warning 'Native SSOT monitor requires the installed Rust launcher, Python and monitor asset.'
+    $bin = (Get-MiosInstalledLayout).NativeBin
+    # Both arrive with the same native install. The first install has neither yet: it goes on without a monitor.
+    $missing = @('mios-mon.exe', 'mios-launch.exe') | ForEach-Object { Join-Path $bin $_ } |
+        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if ($missing) {
+        if ($script:MiosMonitorNoted) { return }
+        $script:MiosMonitorNoted = $true
+        $log = @($env:MIOS_BUILD_LOG, $env:MIOS_UNIFIED_LOG) | Where-Object { $_ } | Select-Object -First 1
+        $where = if ($log) { " The build log is $log." } else { '' }
+        Write-Warning "MiOS monitor is not installed yet ($missing).$where"
         return
     }
-    # Rust resolves layered SSOT and renders/spawns WT with structured arguments.
-    & $launcher --build-monitor --python $python --monitor-script $monitorScript
-    if ($LASTEXITCODE -ne 0) { Write-Warning "Native SSOT monitor failed (exit $LASTEXITCODE)" }
+    # The launcher resolves the layered SSOT, opens the window and prints its own errors. Never wait for it:
+    # -Wait would also wait for the window it opened.
+    try { Start-Process -FilePath (Join-Path $bin 'mios-launch.exe') -ArgumentList '--build-monitor' -ErrorAction Stop }
+    catch { Write-Warning "MiOS monitor did not start: $($_.Exception.Message)" }
 }
 
 
@@ -4174,10 +4184,10 @@ if ($ImportWsl) {
     if (-not $archive) {
         $candidates = @(
             (Join-Path $script:MiosDistroDir "artifacts\mios-wsl2.tar"),
-            (Join-Path $PSScriptRoot "artifacts\mios-wsl2.tar"),
-            (Join-Path $PSScriptRoot "output\disk.wsl2"),
-            (Join-Path $PSScriptRoot "output\disk.vhdx"),
-            (Join-Path $PSScriptRoot "build\artifacts\mios-wsl2.tar"),
+            (Join-Path $Script:MiosEntryRoot "artifacts\mios-wsl2.tar"),
+            (Join-Path $Script:MiosEntryRoot "output\disk.wsl2"),
+            (Join-Path $Script:MiosEntryRoot "output\disk.vhdx"),
+            (Join-Path $Script:MiosEntryRoot "build\artifacts\mios-wsl2.tar"),
             "M:\MiOS-images\mios-wsl2.tar"
         )
         foreach ($cand in $candidates) {
@@ -4647,7 +4657,7 @@ function Set-MiosWslConfig {
     $lines    = (Get-Content $wslCfg)
     $inWsl2   = $false
     $patched  = [System.Collections.Generic.List[string]]::new()
-    $inserted = [System.Collections.Generic.HashSet[string]]::new()
+    $inserted = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $effectiveRam = "${RamGB}GB"
     $effectiveCpus = "$Cpus"
     $effectiveNetMode = $targetNetMode
@@ -6541,7 +6551,7 @@ if (`$args.Count -eq 0) {
 "@ -Encoding UTF8
 
     $userTomlHelperPath = @(
-        (Join-Path $PSScriptRoot 'Get-MiOS.ps1')
+        (Join-Path $Script:MiosEntryRoot 'Get-MiOS.ps1')
         (Join-Path $MiosBootstrapShadow 'Get-MiOS.ps1')
         (Join-Path $MiosRepoDir 'Get-MiOS.ps1')
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
@@ -6999,19 +7009,25 @@ if (-not (Test-Path -LiteralPath $entry)) { throw 'MiOS native terminal entrypoi
     $monPath = Join-Path $MiosBinDir 'mios-mon.ps1'
     $monScript = @'
 # <MiOSRoot>\bin\mios-mon.ps1 -- the `mios mon` verb.
-param([Parameter(ValueFromRemainingArguments)] $Args)
-$py = if (Get-Command python.exe -ErrorAction SilentlyContinue) { 'python.exe' } else { 'python3' }
-$mon = @('C:\usr\libexec\mios\mios-mon.py','C:\MiOS\usr\libexec\mios\mios-mon.py','M:\usr\libexec\mios\mios-mon.py','M:\MiOS\repo\mios\usr\libexec\mios\mios-mon.py') | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($mon) {
-    if ($Args.Count -eq 0) {
-        & $py $mon --monitor
-    } else {
-        & $py $mon @Args
-    }
-} else {
-    Write-Host "  [!] mios mon: mios-mon.py not found on C:\ or M:\" -ForegroundColor Yellow
+param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments)
+if (-not $Arguments) { $Arguments = @('--monitor') }
+$bins = @($env:MIOS_NATIVE_BIN, $PSScriptRoot, "$env:SystemDrive\MiOS\bin", "$env:LOCALAPPDATA\MiOS\bin") | Where-Object { $_ }
+# By full path: the bare name would find this script again.
+$mon = $bins | ForEach-Object { Join-Path $_ 'mios-mon.exe' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if ($mon) { & $mon @Arguments; exit $LASTEXITCODE }
+# Not installed yet: the monitor inside the MiOS distro, when that runs already. It is never started for this. Without
+# a binding it is the distro this script was written for.
+$binding = $bins | ForEach-Object { Join-Path $_ 'native-binding.json' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+$guest = if ($binding) { Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json } else { [pscustomobject]@{ distro = '@DISTRO@'; linuxUser = '@LOGIN@' } }
+$running = @(& wsl.exe --list --running --quiet) -replace "`0", '' | ForEach-Object { $_.Trim() }
+if ($guest.distro -and $guest.linuxUser -and $running -contains $guest.distro) {
+    & wsl.exe -d $guest.distro -u $guest.linuxUser -- /usr/bin/mios mon @Arguments
+    exit $LASTEXITCODE
 }
+Write-Host "  [!] MiOS monitor is not installed yet ($($bins[0])\mios-mon.exe)." -ForegroundColor Yellow
+exit 1
 '@
+    $monScript = $monScript.Replace('@DISTRO@', (Resolve-MiosBuilderDistribution $DevDistro)).Replace('@LOGIN@', $miosLogin)
     Set-Content -Path $monPath -Value $monScript -Encoding UTF8
 
     $monitorPath = Join-Path $MiosBinDir 'mios-monitor.ps1'

@@ -1,6 +1,7 @@
 // AI-hint: Law-11 extension gate: fails any credential literal baked into a world-readable unit this tree owns (git-tracked or not ignored; every file outside a checkout) whose exact path:KEY=value is not on the shrink-only register.
 // AI-related: usr/share/mios/mios.toml, usr/share/containers/systemd, usr/lib/systemd/system, tools/native/mios-gen/src/pod_quadlets.rs
 
+use crate::protected_refs::unquoted_words;
 use crate::Report;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -62,20 +63,19 @@ fn is_literal(val: &str) -> bool {
 /// `Environment=` is the declarative surface. `--env KEY=VALUE` on an Exec line
 /// is the OTHER one, and scanning only the first measured the wrong property:
 /// mios-agents.service hands its container a password as
-/// `--env PASSWORD=${MIOS_IDENTITY_DEFAULT_PASSWORD}` on an ExecStart continuation, so a
-/// plain literal planted there passed this gate at rc=0 while the identical
-/// literal on an `Environment=` line failed it. Both controls were run.
+/// `--env PASSWORD=${MIOS_IDENTITY_DEFAULT_PASSWORD}` on an ExecStart continuation.
+///
+/// Both carry several pairs per line and quote them (`Environment="K=v w" X=1`),
+/// so they are read as systemd words: a quoted literal is still a literal.
 ///
 /// Bare `-e` is deliberately NOT matched: it collides with ordinary flags such
 /// as `bash -e`, and nothing in the corpus uses it to pass an environment pair.
-fn credential_pairs(line: &str) -> Vec<(&str, &str)> {
+fn credential_pairs(line: &str) -> Vec<(String, String)> {
     let trimmed = line.trim();
-    let mut out = Vec::new();
+    let mut words = Vec::new();
 
     if let Some(rest) = trimmed.strip_prefix("Environment=") {
-        if let Some(pair) = rest.split_once('=') {
-            out.push(pair);
-        }
+        words = unquoted_words(rest);
     }
 
     // A single Exec line can carry several `--env` flags, so walk them all
@@ -86,31 +86,29 @@ fn credential_pairs(line: &str) -> Vec<(&str, &str)> {
         hay = after;
         // `--env KEY=V` and `--env=KEY=V` both occur in podman invocations.
         let after = after.strip_prefix('=').unwrap_or(after);
-        // Whitespace-split drops the trailing line-continuation backslash.
-        let Some(token) = after.split_whitespace().next() else {
-            continue;
-        };
-        if let Some(pair) = token.split_once('=') {
-            out.push(pair);
-        }
+        words.extend(unquoted_words(after).into_iter().next());
     }
 
-    out
+    words
+        .iter()
+        .filter_map(|w| w.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut entries = std::fs::read_dir(dir)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort();
     for p in entries {
         if p.is_dir() {
-            walk(&p, out);
+            walk(&p, out)?;
         } else if p.is_file() {
             out.push(p);
         }
     }
+    Ok(())
 }
 
 /// The unit files this tree owns.
@@ -128,8 +126,8 @@ fn owned_unit_files(root: &Path) -> Result<(usize, Vec<PathBuf>), String> {
     let present = UNIT_DIRS.iter().filter(|d| root.join(d).is_dir()).count();
     if !root.join(".git").exists() {
         let mut files = Vec::new();
-        for d in UNIT_DIRS {
-            walk(&root.join(d), &mut files);
+        for d in UNIT_DIRS.iter().filter(|d| root.join(d).is_dir()) {
+            walk(&root.join(d), &mut files).map_err(|e| format!("cannot list {d}: {e}"))?;
         }
         return Ok((present, files));
     }
@@ -202,8 +200,9 @@ pub fn check(root: &Path) -> Report {
 
     let mut found: BTreeSet<String> = BTreeSet::new();
     for path in &files {
-        let Ok(body) = std::fs::read_to_string(path) else {
-            continue;
+        let body = match std::fs::read(path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => return cannot_run(format!("{} could not be read: {e}", path.display())),
         };
         // Forward slashes always: a backslash spelling made every entry read as
         // NEW on one host and as removed on the other, for an identical tree.
@@ -220,7 +219,7 @@ pub fn check(root: &Path) -> Report {
                 {
                     continue;
                 }
-                if !is_credential_key(key, &explicit_secrets) {
+                if !is_credential_key(&key, &explicit_secrets) {
                     continue;
                 }
                 let value = value.trim();
@@ -299,55 +298,72 @@ pub fn check(root: &Path) -> Report {
 mod tests {
     use super::*;
 
-    /// The surface that was unscanned. mios-agents.service passes its container
-    /// a password as `--env PASSWORD=...` on an ExecStart continuation; before
-    /// credential_pairs, a plain literal there passed the gate at rc=0 while the
-    /// identical literal on an `Environment=` line failed it.
+    /// Every pair a unit line carries, and whether its value is a baked literal.
     #[test]
-    fn exec_env_flag_is_a_credential_surface() {
-        assert_eq!(
-            credential_pairs("  --env PASSWORD=hunter2 \\"),
-            vec![("PASSWORD", "hunter2")]
-        );
-        assert_eq!(
-            credential_pairs("  --env=PASSWORD=hunter2 \\"),
-            vec![("PASSWORD", "hunter2")]
-        );
-    }
-
-    #[test]
-    fn environment_lines_still_parse() {
-        assert_eq!(
-            credential_pairs("Environment=PASSWORD=hunter2"),
-            vec![("PASSWORD", "hunter2")]
-        );
-    }
-
-    /// One Exec line can carry many flags; taking only the first would leave
-    /// every later pair unscanned.
-    #[test]
-    fn every_env_flag_on_a_line_is_extracted() {
-        let pairs =
-            credential_pairs("ExecStart=/usr/bin/podman run --env A=1 --env PASSWORD=x --env B=2");
-        assert_eq!(pairs, vec![("A", "1"), ("PASSWORD", "x"), ("B", "2")]);
-    }
-
-    /// Indirection is not a literal -- this is what keeps the shipped
-    /// `--env PASSWORD=${MIOS_IDENTITY_DEFAULT_PASSWORD}` from being reported.
-    #[test]
-    fn indirected_values_are_not_literals() {
-        let pairs = credential_pairs("  --env PASSWORD=${MIOS_IDENTITY_DEFAULT_PASSWORD} \\");
-        assert_eq!(
-            pairs,
-            vec![("PASSWORD", "${MIOS_IDENTITY_DEFAULT_PASSWORD}")]
-        );
-        assert!(!is_literal(pairs[0].1));
-        assert!(is_literal("hunter2"));
-    }
-
-    /// A bare `-e` is an ordinary flag (`bash -e`), not an environment pair.
-    #[test]
-    fn bare_dash_e_is_not_matched() {
-        assert!(credential_pairs("ExecStart=/bin/bash -e PASSWORD=x").is_empty());
+    fn a_unit_line_yields_exactly_these_pairs() {
+        type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str, bool)]);
+        let rows: &[Row] = &[
+            (
+                "an --env flag",
+                "  --env PASSWORD=hunter2 \\",
+                &[("PASSWORD", "hunter2", true)],
+            ),
+            (
+                "an --env= flag",
+                "  --env=PASSWORD=hunter2 \\",
+                &[("PASSWORD", "hunter2", true)],
+            ),
+            (
+                "an Environment= line",
+                "Environment=PASSWORD=hunter2",
+                &[("PASSWORD", "hunter2", true)],
+            ),
+            (
+                "every --env flag on a line",
+                "ExecStart=/usr/bin/podman run --env A=1 --env PASSWORD=x --env B=2",
+                &[
+                    ("A", "1", false),
+                    ("PASSWORD", "x", true),
+                    ("B", "2", false),
+                ],
+            ),
+            (
+                "every assignment on an Environment= line, quoted or not",
+                "Environment=\"A_TOKEN=x y\" PASSWORD='hunter2' B=\"z\"",
+                &[
+                    ("A_TOKEN", "x y", true),
+                    ("PASSWORD", "hunter2", true),
+                    ("B", "z", true),
+                ],
+            ),
+            (
+                "a quoted --env pair",
+                "ExecStart=podman run --env \"PASSWORD=hunter2\" image",
+                &[("PASSWORD", "hunter2", true)],
+            ),
+            (
+                "an indirected value is not a literal",
+                "  --env PASSWORD=${MIOS_IDENTITY_DEFAULT_PASSWORD} \\",
+                &[("PASSWORD", "${MIOS_IDENTITY_DEFAULT_PASSWORD}", false)],
+            ),
+            // `bash -e` is an ordinary flag, not an environment pair.
+            (
+                "a bare -e is not matched",
+                "ExecStart=/bin/bash -e PASSWORD=x",
+                &[],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, line, want) in rows {
+            let pairs = credential_pairs(line);
+            let got: Vec<_> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str(), is_literal(v)))
+                .collect();
+            if got != *want {
+                failed.push(format!("{name}: want {want:?}, got {got:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

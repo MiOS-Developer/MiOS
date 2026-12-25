@@ -357,7 +357,14 @@ const CASES: &[Case] = &[
         let commands = ["mios.home", "mios.terminal", "mios.newTerminal"];
         for (row, command) in keys.as_array().unwrap().iter().zip(commands) {
             let want = json!({"command": command, "key": row["key"].as_str()});
-            assert!(skel.as_array().unwrap().contains(&want), "{want}");
+            // The global row leads; a later one only steps in while the workspace is not ready.
+            let same_key = |other: &&Value| other["key"] == row["key"];
+            let mut rows = skel.as_array().unwrap().iter().filter(same_key);
+            assert_eq!(rows.next(), Some(&want));
+            assert!(
+                rows.all(|later| later["when"] == "!mios.workspaceReady"),
+                "{want}"
+            );
             let mut own = want.clone();
             own["when"] = json!("mios.workspaceReady");
             assert!(shipped.as_array().unwrap().contains(&own), "{own}");

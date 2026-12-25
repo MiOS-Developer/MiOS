@@ -88,7 +88,13 @@ pub fn canonical_key(path: &str) -> String {
     let body: String = path
         .to_uppercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if body.starts_with("MIOS_") {
         body
@@ -99,7 +105,11 @@ pub fn canonical_key(path: &str) -> String {
 
 fn walk_into(table: &toml::Table, prefix: &str, out: &mut Vec<String>) {
     for (k, v) in table {
-        let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        let path = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
         match v {
             Value::Table(child) => walk_into(child, &path, out),
             _ => out.push(path),
@@ -161,13 +171,17 @@ pub fn merge_dropins(base: &Value, dropins: &[(String, Value)]) -> Value {
 /// Section path the walk never descends into (mios_toml.walk).
 pub const WALK_SKIP_PATH: &str = "routing.domains";
 
-/// Flatten `data` into `(dotted_path, leaf)` pairs, in table order, skipping
+/// Flatten `data` into `(dotted_path, leaf)` pairs, in document order, skipping
 /// the `routing.domains` subtree. Twin of mios_toml.walk(); a non-table input
 /// yields nothing.
 pub fn walk(data: &Value) -> Vec<(String, Value)> {
     fn go(t: &toml::Table, prefix: &str, out: &mut Vec<(String, Value)>) {
         for (k, v) in t {
-            let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+            let path = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
             if path == WALK_SKIP_PATH {
                 continue;
             }
@@ -242,7 +256,11 @@ pub fn parse_alias_table(tsv: &str) -> Vec<(String, String)> {
 /// Alias stem of `[ports]` key `key` in `tsv` (the later row wins, as in the
 /// Python reader), or None when the key has no legacy aliases.
 pub fn alias_lookup(tsv: &str, key: &str) -> Option<String> {
-    parse_alias_table(tsv).into_iter().rev().find(|(k, _)| k == key).map(|(_, s)| s)
+    parse_alias_table(tsv)
+        .into_iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, s)| s)
 }
 
 /// The vendor alias table compiled in.
@@ -255,24 +273,38 @@ mod tests {
 
     #[test]
     fn walk_flattens_and_skips_routing_domains() {
-        let v: Value = toml::from_str("[a]\nx=1\n[a.b]\ny='s'\n[routing.domains.d]\nz=1\n[routing]\nr=2\n").unwrap();
+        let v: Value =
+            toml::from_str("[a]\nx=1\n[a.b]\ny='s'\n[routing.domains.d]\nz=1\n[routing]\nr=2\n")
+                .unwrap();
         let p: Vec<String> = walk(&v).into_iter().map(|(k, _)| k).collect();
-        assert_eq!(p, ["a.b.y", "a.x", "routing.r"]);
+        assert_eq!(p, ["a.x", "a.b.y", "routing.r"]);
         assert!(walk(&Value::Integer(1)).is_empty());
     }
 
     #[test]
     fn process_val_rules() {
         let i = |n| Value::Integer(n);
-        assert_eq!(process_val("x.y", &Value::Boolean(true), 0), Value::String("true".into()));
+        assert_eq!(
+            process_val("x.y", &Value::Boolean(true), 0),
+            Value::String("true".into())
+        );
         assert_eq!(process_val("ports.http", &i(8080), 10000), i(18080));
         assert_eq!(process_val("ports.dns", &i(53), 10000), i(53));
         assert_eq!(process_val("ports.stack_id", &i(1), 10000), i(1));
-        assert_eq!(process_val("ports.s", &Value::String("80".into()), 5), i(85));
-        assert_eq!(process_val("ports.s", &Value::String("abc".into()), 5), Value::String("abc".into()));
+        assert_eq!(
+            process_val("ports.s", &Value::String("80".into()), 5),
+            i(85)
+        );
+        assert_eq!(
+            process_val("ports.s", &Value::String("abc".into()), 5),
+            Value::String("abc".into())
+        );
         assert_eq!(process_val("ai.n", &i(8080), 10000), i(8080));
         let l: Value = toml::from_str("a=['x', 7, true]").unwrap();
-        assert_eq!(process_val("k", &l["a"], 0), Value::String("x,7,true".into()));
+        assert_eq!(
+            process_val("k", &l["a"], 0),
+            Value::String("x,7,true".into())
+        );
     }
 
     #[test]
@@ -280,9 +312,15 @@ mod tests {
         let rows = parse_alias_table(VENDOR_ALIAS_TSV);
         assert!(rows.len() >= 10);
         for (k, stem) in &rows {
-            assert_eq!(alias_lookup(VENDOR_ALIAS_TSV, k).as_deref(), Some(stem.as_str()));
+            assert_eq!(
+                alias_lookup(VENDOR_ALIAS_TSV, k).as_deref(),
+                Some(stem.as_str())
+            );
         }
-        assert_eq!(alias_lookup(VENDOR_ALIAS_TSV, "guacamole_web").as_deref(), Some("GUACAMOLE"));
+        assert_eq!(
+            alias_lookup(VENDOR_ALIAS_TSV, "guacamole_web").as_deref(),
+            Some("GUACAMOLE")
+        );
         assert_eq!(alias_lookup(VENDOR_ALIAS_TSV, "no_such_port"), None);
         assert_eq!(alias_lookup("# c\nonly\nk\tS\n", "only"), None);
     }
@@ -293,7 +331,9 @@ mod tests {
         for (k, stem) in parse_alias_table(VENDOR_ALIAS_TSV) {
             let line = names
                 .lines()
-                .find(|l| l.starts_with(&format!("ports.{k}\t")) || l.starts_with(&format!("ports.{k}  ")))
+                .find(|l| {
+                    l.starts_with(&format!("ports.{k}\t")) || l.starts_with(&format!("ports.{k}  "))
+                })
                 .unwrap_or_else(|| panic!("ports.{k} missing"));
             assert!(line.contains(&format!("MIOS_PORT_{stem}")), "{line}");
         }
@@ -370,9 +410,12 @@ mod tests {
 
         fn reversed(v: &Value) -> Value {
             match v {
-                Value::Table(t) => {
-                    Value::Table(t.iter().rev().map(|(k, x)| (k.clone(), reversed(x))).collect())
-                }
+                Value::Table(t) => Value::Table(
+                    t.iter()
+                        .rev()
+                        .map(|(k, x)| (k.clone(), reversed(x)))
+                        .collect(),
+                ),
                 x => x.clone(),
             }
         }
@@ -437,7 +480,10 @@ mod tests {
 
         #[test]
         fn a_colliding_generator_fails_and_shrinks_to_two_leaves() {
-            let mut runner = TestRunner::new(Config { failure_persistence: None, ..Config::default() });
+            let mut runner = TestRunner::new(Config {
+                failure_persistence: None,
+                ..Config::default()
+            });
             let r = runner.run(&tree(WILD), |v| {
                 prop_assert!(key_collisions(&v).is_empty());
                 Ok(())

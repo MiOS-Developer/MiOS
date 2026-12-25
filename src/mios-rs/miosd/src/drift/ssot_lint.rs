@@ -1,4 +1,4 @@
-// AI-hint: SSOT lint equivalence checks using native mios-ssot-lint.
+// AI-hint: SSOT lint checks: the gate script and native mios-ssot-lint agree, and the linter names a planted orphan.
 // AI-related: tools/native/mios-ssot-lint, automation/97-ssot-lint.sh
 
 use super::{Check, DriftCtx, Verdict};
@@ -13,14 +13,19 @@ impl Check for SSOTLintEquivalenceCheck {
         "check_ssot_lint_equivalence"
     }
     fn describe(&self) -> &'static str {
-        "Assert native mios-ssot-lint output matches legacy 97-ssot-lint.sh"
+        "Assert native mios-ssot-lint matches 97-ssot-lint.sh and still names a planted orphan"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::verdict(
-            native_lint(ctx, std::env::var_os("MIOS_SSOT_LINT_BIN"))
-                .and_then(|native| equivalence(ctx, &native)),
-        )
+        check(ctx, std::env::var_os("MIOS_SSOT_LINT_BIN"))
     }
+}
+
+fn check(ctx: &DriftCtx, override_path: Option<OsString>) -> Verdict {
+    super::audit::verdict(native_lint(ctx, override_path).and_then(|native| {
+        let agreed = equivalence(ctx, &native)?;
+        still_detects_orphans(ctx, &native)?;
+        Ok(format!("{agreed}; it names a planted orphan placeholder"))
+    }))
 }
 
 const LEGACY_LINT: &str = "automation/97-ssot-lint.sh";
@@ -105,6 +110,45 @@ fn equivalence(ctx: &DriftCtx, native: &Path) -> super::audit::Audit {
         native.display(),
         bash_lines.lines().count()
     ))
+}
+
+/// The gate script runs the native linter, so agreement alone cannot tell a
+/// working linter from one that reports nothing. A Quadlet placeholder no SSOT
+/// tier emits goes into a private copy of the linter's inputs, never into the
+/// tree under test, and the linter must refuse it by name.
+fn still_detects_orphans(ctx: &DriftCtx, native: &Path) -> Result<(), String> {
+    const UNITS: &str = "usr/share/containers/systemd";
+    let scratch = super::regen::Scratch::new()?;
+    let copied = |path: &str, result: std::io::Result<()>| {
+        result.map_err(|e| format!("{path}: cannot copy a lint input: {e}"))
+    };
+    for file in [
+        "tools/lib/userenv.sh",
+        "usr/share/mios/reference/env-baseline.txt",
+    ] {
+        let to = scratch.path().join(file);
+        copied(
+            file,
+            to.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::copy(ctx.root.join(file), &to).map(|_| ())),
+        )?;
+    }
+    let units = scratch.path().join(UNITS);
+    copied(UNITS, super::regen::copy_dir(&ctx.root.join(UNITS), &units))?;
+    // Assembled so that no scan of this source reads it as a variable in use.
+    let probe = ["MIOS", "ORPHAN", "PROBE"].join("_");
+    std::fs::write(
+        units.join("zz-probe.container"),
+        format!("[Container]\nEnvironment=PROBE=${{{probe}}}\n"),
+    )
+    .map_err(|e| format!("cannot plant an orphan placeholder: {e}"))?;
+    let (status, output) = merged(Command::new(native), scratch.path())
+        .map_err(|e| format!("{}: {e}", native.display()))?;
+    if status.success() || !output.contains(&probe) {
+        return Err(format!("mios-ssot-lint passed a Quadlet placeholder no SSOT tier emits ({status}) -- the linter no longer detects orphans"));
+    }
+    Ok(())
 }
 
 /// Run with stdout and stderr on ONE pipe, so interleaving is preserved exactly
@@ -198,82 +242,101 @@ fn normalize(text: &str, root: &Path) -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::regen::testkit::{put, text, tree, Edit, Misses};
     use super::*;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-
-    const LEGACY: &str = "echo \"[97-ssot-lint] userenv: $MIOS_SSOT_LINT_ROOT/tools/lib/userenv.sh\"\necho '[97-ssot-lint] ERROR: dead key' >&2\necho '[97-ssot-lint] checked 1'\nexit 1\n";
-
-    fn native(dir: &Path, body: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let path = dir.join("mios-ssot-lint");
-        fs::write(&path, format!("#!/bin/sh\n{body}"))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        Ok(path)
-    }
 
     #[test]
-    fn twins_must_agree_on_exit_code_and_merged_output_after_root_normalisation(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let tools = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        let missing = tools.path().join("absent-mios-ssot-lint");
-        assert!(native_lint(&ctx, Some(missing.clone().into()))
-            .is_err_and(|e| e.contains("required native mios-ssot-lint unavailable")));
-        let twin = native(tools.path(), LEGACY)?;
-        assert_eq!(native_lint(&ctx, Some(twin.clone().into()))?, twin);
-        assert!(equivalence(&ctx, &twin)
-            .is_err_and(|e| e.contains("automation/97-ssot-lint.sh is missing")));
-        fs::create_dir_all(root.join("automation"))?;
-        fs::write(root.join(LEGACY_LINT), LEGACY)?;
-        let pass = equivalence(&ctx, &twin)?;
-        assert!(
-            pass.contains("byte-identical") && pass.contains("exit 1, 3 line(s)"),
-            "{pass}"
-        );
-        // The same root printed in Windows spelling still matches.
-        let windows = native(
-            tools.path(),
-            &LEGACY.replace(
-                "echo \"[97-ssot-lint] userenv: $MIOS_SSOT_LINT_ROOT/tools/lib/userenv.sh\"",
-                "w=$(printf %s \"$MIOS_SSOT_LINT_ROOT\" | tr / '\\\\')\nprintf '%s\\n' \"[97-ssot-lint] userenv: $w\\\\tools\\\\lib\\\\userenv.sh\"",
-            ),
-        )?;
-        assert!(
-            equivalence(&ctx, &windows).is_ok(),
-            "{:?}",
-            equivalence(&ctx, &windows)
-        );
-        let code = native(tools.path(), &LEGACY.replace("exit 1", "exit 0"))?;
-        assert!(equivalence(&ctx, &code).is_err_and(
-            |e| e.contains("exit code (0) differs from bash automation/97-ssot-lint.sh (1)")
+    fn the_linter_must_agree_with_the_gate_script_and_name_an_orphan() {
+        const LINT: &str = "stubs/mios-ssot-lint";
+        const PRINT_ROOT: &str =
+            "echo \"[97-ssot-lint] userenv: $MIOS_SSOT_LINT_ROOT/tools/lib/userenv.sh\"\n";
+        const ERROR: &str = "echo '[97-ssot-lint] ERROR: dead key' >&2\n";
+        const REST: &str = "echo '[97-ssot-lint] checked 1'\ngrep -rhs ORPHAN \"$MIOS_SSOT_LINT_ROOT/usr/share/containers/systemd\"\nexit 1\n";
+        const DUMP: &str = "[97-ssot-lint] userenv: ROOT/tools/lib/userenv.sh\n[97-ssot-lint] ERROR: dead key\n[97-ssot-lint] checked 1\n";
+        const DIFFERS: &str = "[FAIL] mios-ssot-lint output differs from bash automation/97-ssot-lint.sh (exit codes both 1); first difference at output line";
+        const BLIND: &str = "[FAIL] mios-ssot-lint passed a Quadlet placeholder no SSOT tier emits";
+        const PASS: &str = "[PASS] mios-ssot-lint (ROOT/stubs/mios-ssot-lint) byte-identical to bash automation/97-ssot-lint.sh after root normalisation: exit 1, 3 line(s); it names a planted orphan placeholder";
+        let script = [PRINT_ROOT, ERROR, REST].concat();
+        let native = |body: &str| format!("#!/bin/sh\n{body}");
+        let windows = native(&script.replace(
+            PRINT_ROOT,
+            "w=$(printf %s \"$MIOS_SSOT_LINT_ROOT\" | tr / '\\\\')\nprintf '%s\\n' \"[97-ssot-lint] userenv: $w\\\\tools\\\\lib\\\\userenv.sh\"\n",
         ));
-        let order = native(tools.path(), "echo '[97-ssot-lint] ERROR: dead key' >&2\necho \"[97-ssot-lint] userenv: $MIOS_SSOT_LINT_ROOT/tools/lib/userenv.sh\"\necho '[97-ssot-lint] checked 1'\nexit 1\n")?;
-        assert!(equivalence(&ctx, &order)
-            .is_err_and(|e| e.contains("exit codes both 1); first difference at output line 1")));
-        let text = native(tools.path(), &LEGACY.replace("checked 1", "checked 2"))?;
-        let differs = equivalence(&ctx, &text).err().unwrap_or_default();
-        assert!(
-            differs.contains("output line 3") && differs.contains("rust: [97-ssot-lint] checked 2"),
-            "{differs}"
-        );
-        Ok(())
+        let blind = script.replace("ORPHAN", "NOTHING");
+        let green = script.replace("exit 1", "exit 0");
+        let twin = native(&script);
+        let base: [Edit; 5] = [
+            (LEGACY_LINT, Some(&script)),
+            (LINT, Some(&twin)),
+            ("tools/lib/userenv.sh", Some("")),
+            ("usr/share/mios/reference/env-baseline.txt", Some("")),
+            (
+                "usr/share/containers/systemd/users/a.container",
+                Some("[Container]\n"),
+            ),
+        ];
+        let rows: &[(&str, &[Edit], &str)] = &[
+            ("twins agree", &[], PASS),
+            ("the root in Windows spelling", &[(LINT, Some(&windows))], PASS),
+            ("native linter missing", &[(LINT, None)],
+             "[FAIL] required native mios-ssot-lint unavailable (set MIOS_SSOT_LINT_BIN or install the SSOT release catalog), so its equivalence to automation/97-ssot-lint.sh is unverified"),
+            ("gate script missing", &[(LEGACY_LINT, None)],
+             "[FAIL] automation/97-ssot-lint.sh is missing, so mios-ssot-lint has nothing to be equivalent to"),
+            ("exit codes differ", &[(LINT, Some(&native(&green)))],
+             &format!("[FAIL] mios-ssot-lint exit code (0) differs from bash automation/97-ssot-lint.sh (1)\n--- bash\n{DUMP}\n--- mios-ssot-lint\n{DUMP}")),
+            ("lines in another order", &[(LINT, Some(&native(&[ERROR, PRINT_ROOT, REST].concat())))],
+             &format!("{DIFFERS} 1:\n  bash: [97-ssot-lint] userenv: /ROOT/tools/lib/userenv.sh\n  rust: [97-ssot-lint] ERROR: dead key")),
+            ("one line differs", &[(LINT, Some(&native(&script.replace("checked 1", "checked 2"))))],
+             &format!("{DIFFERS} 3:\n  bash: [97-ssot-lint] checked 1\n  rust: [97-ssot-lint] checked 2")),
+            ("output ends early", &[(LINT, Some(&native(&script.replace("echo '[97-ssot-lint] checked 1'", ":"))))],
+             &format!("{DIFFERS} 3:\n  bash: [97-ssot-lint] checked 1\n  rust: <end of output>")),
+            ("linter killed by a signal", &[(LINT, Some("#!/bin/sh\nkill -9 $$\n"))],
+             "[FAIL] a lint was killed by a signal (bash automation/97-ssot-lint.sh exit status: 1, mios-ssot-lint signal: 9 (SIGKILL))"),
+            ("both fail without naming the orphan", &[(LEGACY_LINT, Some(&blind)), (LINT, Some(&native(&blind)))],
+             &format!("{BLIND} (exit status: 1) -- the linter no longer detects orphans")),
+            ("both name the orphan and pass it", &[(LEGACY_LINT, Some(&green)), (LINT, Some(&native(&green)))],
+             &format!("{BLIND} (exit status: 0) -- the linter no longer detects orphans")),
+            ("lint input missing", &[("tools/lib/userenv.sh", None)],
+             "[FAIL] tools/lib/userenv.sh: cannot copy a lint input: OS ERROR"),
+        ];
+        let mut misses = Misses::default();
+        for (name, edits, want) in rows {
+            let (temp, ctx) = tree(&base);
+            for edit in *edits {
+                put(temp.path(), *edit);
+            }
+            let verdict = check(&ctx, Some(temp.path().join(LINT).into()));
+            misses.check(name, &text(&verdict, temp.path()), want);
+        }
+        misses.finish();
     }
 
     #[test]
     fn normalisation_maps_every_spelling_of_the_actual_root() {
-        let wsl = Path::new("/mnt/c/Work/MiOS");
-        let text = "a /mnt/c/Work/MiOS/x\nb C:\\Work\\MiOS\\x\nc c:/Work/MiOS/x\n\n";
-        assert_eq!(normalize(text, wsl), "a /ROOT/x\nb /ROOT/x\nc /ROOT/x");
-        assert_eq!(
-            normalize("D:\\MiOS\\y and /mnt/d/MiOS/y", Path::new("D:\\MiOS")),
-            "/ROOT/y and /ROOT/y"
-        );
-        assert_eq!(
-            normalize("/mnt/c/MiOS/y", Path::new("/var/tmp/other")),
-            "/mnt/c/MiOS/y"
-        );
-        assert_eq!(normalize("/a/b\n", Path::new("/")), "/a/b");
+        let mut misses = Misses::default();
+        for (name, root, output, want) in [
+            (
+                "WSL root",
+                "/mnt/c/Work/MiOS",
+                "a /mnt/c/Work/MiOS/x\nb C:\\Work\\MiOS\\x\nc c:/Work/MiOS/x\n\n",
+                "a /ROOT/x\nb /ROOT/x\nc /ROOT/x",
+            ),
+            (
+                "Windows root",
+                "D:\\MiOS",
+                "D:\\MiOS\\y and /mnt/d/MiOS/y",
+                "/ROOT/y and /ROOT/y",
+            ),
+            (
+                "another root is left alone",
+                "/var/tmp/other",
+                "/mnt/c/MiOS/y",
+                "/mnt/c/MiOS/y",
+            ),
+            ("bare slash has no spelling", "/", "/a/b\n", "/a/b"),
+        ] {
+            misses.check(name, &normalize(output, Path::new(root)), want);
+        }
+        misses.finish();
     }
 }

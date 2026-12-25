@@ -634,10 +634,13 @@ echo "$MIOS_PGVECTOR_USER@$MIOS_PGVECTOR_HOST:$MIOS_PG_PORT:$MIOS_PORTS_PGVECTOR
         assert!(log.contains("u@127.0.0.7:32109:32109/d 60 "));
         assert!(log.ends_with("u@127.0.0.7:32109:32109/d 600 REINDEX INDEX CONCURRENTLY i1;\n"));
 
-        let (done, log) = optimize("--dry-run --tables a", "");
-        assert!(done.unwrap().0.contains("Table 'a': dry_run"));
+        let rows = r#"case "$sql" in *pg_index*) printf 'i1\ta\thnsw\n';; esac"#;
+        let (done, log) = optimize("--dry-run --tables a", rows);
+        let (text, _) = done.unwrap();
+        assert!(text.contains("Table 'a': dry_run"), "{text}");
+        assert!(text.contains("Index 'i1' (hnsw) on 'a': dry_run"), "{text}");
         assert_eq!(log.matches("SELECT schemaname").count(), 1);
-        assert!(!log.contains("VACUUM"));
+        assert!(!log.contains("VACUUM") && !log.contains("REINDEX"), "{log}");
 
         let (done, log) = optimize("--tables a", "exit 7");
         let why = done.unwrap_err().to_string();
@@ -645,7 +648,6 @@ echo "$MIOS_PGVECTOR_USER@$MIOS_PGVECTOR_HOST:$MIOS_PG_PORT:$MIOS_PORTS_PGVECTOR
         assert!(!log.contains("VACUUM"));
 
         // The whole log: each statement reaches the shared client once, as its input and never as an argument.
-        let rows = r#"case "$sql" in *pg_index*) printf 'i1\ta\thnsw\n';; esac"#;
         let (done, log) = optimize("--tables a", rows);
         assert!(done.unwrap().1);
         let login = "u@127.0.0.7:32109:32109/d";

@@ -64,6 +64,14 @@ pub fn check(root: &Path) -> Report {
     let Some(want) = newest_stable(streams) else {
         return cannot_run(format!("{FACTS} lists no stable release of {repo}"));
     };
+    // A newer release whose stream the registry did not say may be the stable one.
+    if let Some((unknown, _)) = streams.iter().find(|(t, s)| {
+        s.as_str().is_none_or(str::is_empty) && version(t).is_some_and(|v| Some(v) > version(&want))
+    }) {
+        return cannot_run(format!(
+            "{FACTS} gives no stream for {repo}:{unknown}, which is newer than {want}"
+        ));
+    }
 
     let mut findings = Vec::new();
     if tag != want {
@@ -105,90 +113,132 @@ pub fn check(root: &Path) -> Report {
 mod tests {
     use super::*;
 
-    fn tree(tag: &str, facts: &str) -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
-        std::fs::create_dir_all(d.path().join(".artifacts")).unwrap();
-        let img = format!("quay.io/podman/machine-os:{tag}");
-        std::fs::write(
-            d.path().join(SSOT),
-            format!(
-                "[image]\nmachine_os_repo = \"quay.io/podman/machine-os\"\nmachine_os_tag = \"{tag}\"\n\
-                 [bootstrap.dev_vm]\nbase_image = \"{img}\"\n[ci.fedora]\nimage = \"{img}\"\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(d.path().join(FACTS), facts).unwrap();
-        d
-    }
+    const REPO: &str = "quay.io/podman/machine-os";
+    const MIRROR: &str = "ghcr.io/mios-dev/machine-os";
 
-    const FACTS_NEXT: &str = r#"{"quay.io/podman/machine-os":{"6.0":"stable","6.1":"stable","6.2":"next","next":"next"}}"#;
-    const FACTS_STABLE: &str =
-        r#"{"quay.io/podman/machine-os":{"6.0":"stable","6.1":"stable","6.2":"stable"}}"#;
+    /// (case, pinned tag, mirror and the container pin beside it, facts file, wanted):
+    /// Ok = clean, or every finding; Err = why the check could not run.
+    type Row = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        Result<&'static [&'static str], &'static str>,
+    );
 
     #[test]
-    fn a_prerelease_newer_tag_does_not_count() {
-        assert!(check(tree("6.1", FACTS_NEXT).path()).ok);
-    }
-
-    #[test]
-    fn a_newer_stable_tag_fails_every_pin() {
-        let r = check(tree("6.1", FACTS_STABLE).path());
-        assert!(!r.ok);
-        assert_eq!(r.findings.len(), 3, "{:?}", r.findings);
-    }
-
-    #[test]
-    fn versions_compare_numerically() {
-        let f = r#"{"quay.io/podman/machine-os":{"6.9":"stable","6.10":"stable"}}"#;
-        let r = check(tree("6.9", f).path());
-        assert!(
-            r.findings.iter().any(|x| x.contains("6.10")),
-            "{:?}",
-            r.findings
+    fn pins_against_registry_facts() {
+        const NEXT: Option<&str> = Some(
+            r#"{"quay.io/podman/machine-os":{"6.0":"stable","6.1":"stable","6.2":"next","next":"next"}}"#,
         );
-    }
-
-    fn with_mirror(tag: &str, ci_image: &str) -> tempfile::TempDir {
-        let d = tree(tag, FACTS_NEXT);
-        let p = d.path().join(SSOT);
-        let text = std::fs::read_to_string(&p).unwrap();
-        let text = text
-            .replace(
-                "[image]\n",
-                "[image]\nmachine_os_mirror = \"ghcr.io/mios-dev/machine-os\"\n",
-            )
-            .replace(
-                &format!("[ci.fedora]\nimage = \"quay.io/podman/machine-os:{tag}\""),
-                &format!("[ci.fedora]\nimage = \"{ci_image}\""),
+        let rows: &[Row] = &[
+            ("a newer prerelease does not count", "6.1", None, NEXT, Ok(&[])),
+            (
+                "a newer stable release fails every pin",
+                "6.1",
+                None,
+                Some(r#"{"quay.io/podman/machine-os":{"6.0":"stable","6.1":"stable","6.2":"stable"}}"#),
+                Ok(&[
+                    "[image].machine_os_tag is 6.1 but the newest stable quay.io/podman/machine-os is 6.2",
+                    "[bootstrap.dev_vm].base_image is quay.io/podman/machine-os:6.1, not quay.io/podman/machine-os:6.2",
+                    "[ci.fedora].image is quay.io/podman/machine-os:6.1, not quay.io/podman/machine-os:6.2",
+                ]),
+            ),
+            (
+                "releases compare as numbers",
+                "6.9",
+                None,
+                Some(r#"{"quay.io/podman/machine-os":{"6.9":"stable","6.10":"stable"}}"#),
+                Ok(&[
+                    "[image].machine_os_tag is 6.9 but the newest stable quay.io/podman/machine-os is 6.10",
+                    "[bootstrap.dev_vm].base_image is quay.io/podman/machine-os:6.9, not quay.io/podman/machine-os:6.10",
+                    "[ci.fedora].image is quay.io/podman/machine-os:6.9, not quay.io/podman/machine-os:6.10",
+                ]),
+            ),
+            ("the container pin names the mirror", "6.1", Some("ghcr.io/mios-dev/machine-os:6.1"), NEXT, Ok(&[])),
+            (
+                "with a mirror the upstream container pin fails",
+                "6.1",
+                Some("quay.io/podman/machine-os:6.1"),
+                NEXT,
+                Ok(&["[ci.fedora].image is quay.io/podman/machine-os:6.1, not ghcr.io/mios-dev/machine-os:6.1"]),
+            ),
+            (
+                "a stale mirror tag",
+                "6.1",
+                Some("ghcr.io/mios-dev/machine-os:6.0"),
+                NEXT,
+                Ok(&["[ci.fedora].image is ghcr.io/mios-dev/machine-os:6.0, not ghcr.io/mios-dev/machine-os:6.1"]),
+            ),
+            (
+                "no facts",
+                "6.1",
+                None,
+                None,
+                Err(".artifacts/image-facts.json is absent -- run tools/fetch-image-facts.sh; no registry facts is not a pass"),
+            ),
+            ("facts that are not JSON", "6.1", None, Some("<html>"), Err(".artifacts/image-facts.json is not JSON")),
+            (
+                "facts of another image",
+                "6.1",
+                None,
+                Some(r#"{"other":{"6.1":"stable"}}"#),
+                Err(".artifacts/image-facts.json holds no tags for quay.io/podman/machine-os"),
+            ),
+            (
+                "no stable release listed",
+                "6.1",
+                None,
+                Some(r#"{"quay.io/podman/machine-os":{"6.1":"next"}}"#),
+                Err(".artifacts/image-facts.json lists no stable release of quay.io/podman/machine-os"),
+            ),
+            (
+                "a newer release of unknown stream",
+                "6.1",
+                None,
+                Some(r#"{"quay.io/podman/machine-os":{"5.0":"","6.1":"stable","6.2":""}}"#),
+                Err(".artifacts/image-facts.json gives no stream for quay.io/podman/machine-os:6.2, which is newer than 6.1"),
+            ),
+            ("no pinned tag", "", None, NEXT, Err("[image].machine_os_repo/machine_os_tag are not set")),
+        ];
+        let mut failed = Vec::new();
+        for (name, tag, mirrored, facts, want) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            for sub in ["usr/share/mios", ".artifacts"] {
+                std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            }
+            let pin = format!("{REPO}:{tag}");
+            let mut ssot = format!("[image]\nmachine_os_repo = \"{REPO}\"\n");
+            if !tag.is_empty() {
+                ssot += &format!("machine_os_tag = \"{tag}\"\n");
+            }
+            if mirrored.is_some() {
+                ssot += &format!("machine_os_mirror = \"{MIRROR}\"\n");
+            }
+            ssot += &format!(
+                "[bootstrap.dev_vm]\nbase_image = \"{pin}\"\n[ci.fedora]\nimage = \"{}\"\n",
+                mirrored.unwrap_or(&pin)
             );
-        std::fs::write(&p, text).unwrap();
-        d
-    }
-
-    #[test]
-    fn the_container_pin_names_the_mirror_when_one_is_set() {
-        let r = check(with_mirror("6.1", "ghcr.io/mios-dev/machine-os:6.1").path());
-        assert!(r.ok, "{:?}", r.findings);
-    }
-
-    #[test]
-    fn with_a_mirror_the_upstream_container_pin_fails() {
-        let r = check(with_mirror("6.1", "quay.io/podman/machine-os:6.1").path());
-        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
-        assert!(r.findings[0].contains("ghcr.io/mios-dev/machine-os:6.1"));
-    }
-
-    #[test]
-    fn a_stale_mirror_tag_fails() {
-        let r = check(with_mirror("6.1", "ghcr.io/mios-dev/machine-os:6.0").path());
-        assert!(!r.ok);
-    }
-
-    #[test]
-    fn missing_facts_cannot_pass() {
-        let d = tree("6.1", FACTS_NEXT);
-        std::fs::remove_file(d.path().join(FACTS)).unwrap();
-        assert!(check(d.path()).could_not_run.is_some());
+            std::fs::write(dir.path().join(SSOT), ssot).unwrap();
+            if let Some(facts) = facts {
+                std::fs::write(dir.path().join(FACTS), facts).unwrap();
+            }
+            let report = check(dir.path());
+            let met = match want {
+                Ok(findings) => {
+                    report.could_not_run.is_none()
+                        && report.findings == *findings
+                        && report.ok == findings.is_empty()
+                }
+                Err(why) => report.could_not_run.as_deref() == Some(*why),
+            };
+            if !met {
+                failed.push(format!(
+                    "{name}: {:?} {:#?}",
+                    report.could_not_run, report.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }

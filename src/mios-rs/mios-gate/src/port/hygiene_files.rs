@@ -153,6 +153,11 @@ fn negatives_registered(root: &Path) -> Result<Check, String> {
     let defined: BTreeSet<_> = captures(r"(?m)^(test_[a-z0-9_]+)\(\)", &harness)?
         .into_iter()
         .collect();
+    if defined.is_empty() {
+        return failed(vec![format!(
+            "{HARNESS} defines no negative test -- the subject of this check is missing"
+        )]);
+    }
     let mut invoked = captures(r"(?m)^\s*_run_test\s+(test_[a-z0-9_]+)\s*$", &harness)?;
     invoked.extend(captures(r"(?m)^\s*(test_[a-z0-9_]+)\s*$", &harness)?);
     let orphans: Vec<_> = defined.iter().filter(|t| !invoked.contains(t)).collect();
@@ -243,9 +248,8 @@ fn tracked_readable(root: &Path) -> Result<Check, String> {
     if total == 0 {
         return Ok(Check::pass("every tracked file is present and readable"));
     }
-    missing.truncate(20);
-    unreadable.truncate(20);
     missing.append(&mut unreadable);
+    missing.truncate(20);
     if total > 20 {
         missing.push(format!("... and {} more", total - 20));
     }
@@ -398,7 +402,13 @@ fn native_install_paths(root: &Path) -> Result<BTreeSet<String>, String> {
     let targets = mios_build::native_target_plan(root, "linux").map_err(failed)?;
     // The plan also reads the host layer, which must not move what the vendor policy installs.
     let layered = mios_resolver::resolve_projection(root).map_err(|e| failed(e.to_string()))?;
-    for key in ["workspaces", "windows_only", "categories", "aliases"] {
+    for key in [
+        "workspaces",
+        "windows_only",
+        "categories",
+        "aliases",
+        "folded",
+    ] {
         if native.get(key) != at(&layered, "build.native").and_then(|n| n.get(key)) {
             return Err(format!(
                 "inconsistent native installation metadata: the host layer changes [build.native].{key}"
@@ -417,170 +427,589 @@ fn native_install_paths(root: &Path) -> Result<BTreeSet<String>, String> {
                 paths.insert(format!("{dir}/{name}"));
             }
         }
+        paths.extend(target.folded_links);
     }
     Ok(paths)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::support::fixture::{none_differ, verify, Do, Do::*, Row};
     use super::*;
-    use std::process::Command;
-
-    fn write(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn link(root: &Path, rel: &str, target: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let _ = std::fs::remove_file(&path);
-        std::os::unix::fs::symlink(target, path).unwrap();
-    }
-
-    fn git(root: &Path, args: &[&str]) {
-        let out = Command::new("git").arg("-C").arg(root).args(args).output();
-        assert!(out.unwrap().status.success());
-    }
-
-    fn run(name: &str, root: &Path) -> Check {
-        let check = CHECKS.iter().find(|c| c.0 == name).unwrap().1;
-        check(&Ctx {
-            root: root.to_owned(),
-            args: Vec::new(),
-        })
-    }
 
     #[test]
-    fn injected_fixtures_and_backups_count_against_the_ceiling() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        git(root, &["init", "-q"]);
-        write(root, SSOT, "[tests]\nmax_leaked_fixtures = 0\n");
-        write(root, HARNESS, MARKER);
-        write(root, "a.txt", "one\n");
-        git(root, &["add", "-A"]);
-        let clean = run("leaked-fixtures", root);
-        assert_eq!(clean.summary, "0/0 leaked fixture(s) in the tracked tree");
-        assert!(clean.findings.is_empty() && clean.cannot_run.is_none());
-
-        write(root, "a.txt", &format!("one\r\n  # mios-{MARKER}-x  \n"));
-        write(root, "b.orig", "");
-        git(root, &["add", "-A"]);
-        assert_eq!(
-            run("leaked-fixtures", root).findings,
-            [
-                format!("a.txt:2: carries an injected test fixture: # mios-{MARKER}-x"),
-                "b.orig: a backup file is tracked; a negative test left it behind".into(),
-                "leaked fixtures 2 > ceiling 0".into(),
-            ]
+    fn leaks_unrun_tests_and_unreadable_files_are_named() {
+        const LEAKS: &str = "leaked-fixtures";
+        const NONE_ALLOWED: Do = Write(SSOT, "[tests]\nmax_leaked_fixtures = 0\n");
+        const LEAK: Do = Write(
+            "a.txt",
+            concat!("one\r\n  # mios-", "neg", "test-x  \nthree\n"),
         );
-        write(root, SSOT, "");
-        assert!(run("leaked-fixtures", root).findings[0].contains("an absent ceiling"));
-        std::fs::remove_dir_all(root.join(".git")).unwrap();
-        assert!(run("leaked-fixtures", root).cannot_run.is_some());
-    }
-
-    #[test]
-    fn every_negative_test_runs_and_enough_checks_have_one() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let checks: String = (10..60).map(|n| format!("    check_c{n}\n")).collect();
-        write(root, GATE, &format!("main() {{\n{checks}}}\n"));
-        write(root, SSOT, "[tests]\nmax_checks_without_negative = 49\n");
-        let harness = "test_a() {\n    _neg_gate check_c10\n}\n_run_test test_a\n";
-        write(root, HARNESS, harness);
-        let clean = run("negatives-registered", root);
-        assert_eq!(
-            clean.summary,
-            "1 negative test(s), all invoked; 49/49 dispatched check(s) have none"
+        const A_LEAKS: &str = concat!(
+            "a.txt:2: carries an injected test fixture: # mios-",
+            "neg",
+            "test-x"
         );
-        assert!(clean.findings.is_empty() && clean.cannot_run.is_none());
-
-        write(root, SSOT, "[tests]\nmax_checks_without_negative = 48\n");
-        let over = run("negatives-registered", root).findings;
-        assert_eq!(over.len(), 16);
-        assert_eq!(over[0], "drift checks with no negative test: 49 > ceiling 48 (write one, then lower [tests].max_checks_without_negative)");
-        assert_eq!(over[1], "  check_c11");
-
-        write(root, HARNESS, &format!("{harness}test_b() {{\n:\n}}\n"));
-        assert_eq!(
-            run("negatives-registered", root).findings,
-            [
-                "negative test(s) defined but never invoked -- coverage that is not:",
-                "  test_b"
-            ]
+        let many: String = (0..22).map(|_| format!("{MARKER}\n")).collect();
+        let mut many_leaks: Vec<_> = (1..=20)
+            .map(|n| format!("a.txt:{n}: carries an injected test fixture: {MARKER}"))
+            .collect();
+        many_leaks.extend([
+            "... and 2 more".into(),
+            "leaked fixtures 22 > ceiling 0".into(),
+        ]);
+        let long_line = format!("{MARKER}{}", "x".repeat(200));
+        let cut_line = format!(
+            "a.txt:1: carries an injected test fixture: {}",
+            &long_line[..90]
         );
-        write(root, HARNESS, harness);
-        std::fs::remove_file(root.join(SSOT)).unwrap();
-        let gone = run("negatives-registered", root).findings;
-        assert!(gone[0]
-            .starts_with("cannot read the gate or [tests].max_checks_without_negative: [Errno 2]"));
-        std::fs::remove_file(root.join(HARNESS)).unwrap();
-        let gone = run("negatives-registered", root).findings;
-        assert!(gone[0].starts_with(&format!(
-            "{HARNESS} unreadable: [Errno 2] No such file or directory: '"
-        )));
+
+        const NEGATIVES: &str = "negatives-registered";
+        const TESTS: &str = "test_a() {\n    _neg_gate check_c10\n    bash \"x.sh\" check_c11\n    \"$GATE\" check_c12\n}\ntest_b() {\n    :\n}\n_run_test test_a\n    test_b\n";
+        let calls: String = (10..60)
+            .map(|n| format!("    {}check_c{n}\n", ["", "_run_check "][n % 2]))
+            .collect();
+        let gate = format!("main() {{\n{calls}}}\n");
+        let (gate, uncalled) = (Write(GATE, &gate), format!("{TESTS}test_c() {{\n:\n}}\n"));
+        let many_uncalled: String = (10..27).map(|n| format!("test_x{n}() {{\n")).collect();
+        let mut many_orphans =
+            vec!["negative test(s) defined but never invoked -- coverage that is not:".to_owned()];
+        many_orphans.extend((10..25).map(|n| format!("  test_x{n}")));
+        many_orphans.push("  ... and 2 more".into());
+        let mut uncovered = vec!["drift checks with no negative test: 47 > ceiling 46 (write one, then lower [tests].max_checks_without_negative)".to_owned()];
+        uncovered.extend((13..28).map(|n| format!("  check_c{n}")));
+        const AT_47: Do = Write(SSOT, "[tests]\nmax_checks_without_negative = 47\n");
+
+        const READABLE: &str = "tracked-readable";
+        const ALL_READ: &str = "clean: every tracked file is present and readable";
+        const ONE_GONE: &str = "1 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean";
+        const TREE: &[Do] = &[
+            Write("data/a.txt", "x"),
+            Write("plain.txt", "x"),
+            Write("odd:part\\name.txt", "x"),
+            Link("dir", "data"),
+            Link("etc/systemd/system/off.service", "/dev/null"),
+            Link("docs/overlay/usr/lib/systemd/user/off.socket", "/dev/null"),
+            Link("from-root", "/data/a.txt"),
+            Link("from-checkout", "<root>/data/a.txt"),
+            Link("lib/up", "../data/a.txt"),
+            Link("through-dir", "/dir/a.txt"),
+            Link("odd", "/odd:part\\name.txt"),
+        ];
+        let long = "x".repeat(300);
+        let long_error = format!("tracked but unreadable: etc/systemd/system/off.service ([Errno 36] File name too long: '<root>/etc/systemd/system/{long}')");
+        let names: Vec<_> = (10..32).map(|n| format!("f{n}")).collect();
+        let written: Vec<_> = names.iter().map(|n| Write(n, "x")).collect();
+        let mut spoiled: Vec<_> = names.iter().map(|n| Remove(n)).collect();
+        spoiled.push(Write("f10/x", ""));
+        let mut many_gone: Vec<_> = names[1..21]
+            .iter()
+            .map(|n| format!("tracked but absent from the worktree: {n}"))
+            .collect();
+        many_gone.push("... and 2 more".into());
+        many_gone.push(ONE_GONE.replacen('1', "22", 1));
+
+        const NATIVE: &[Do] = &[
+            Write(
+                SSOT,
+                r#"[build.native]
+workspaces = ["tools/native"]
+windows_only = ["win-only"]
+[build.native.linux]
+jobs = 1
+targets = { x86_64 = "x86_64-unknown-linux-musl" }
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]
+pie = { x86_64 = true }
+[build.native.categories.cli]
+binaries = ["tool"]
+install_dir = "/usr/bin"
+expose_bin = false
+compat_dirs = ["/usr/libexec/mios"]
+[build.native.categories.apps]
+binaries = ["win-only"]
+install_dir = "/usr/bin"
+expose_bin = false
+compat_dirs = []
+[build.native.categories.services]
+binaries = []
+install_dir = "/usr/libexec/mios"
+expose_bin = false
+compat_dirs = []
+[build.native.categories.daemons]
+binaries = ["miosd", "inside"]
+install_dir = "/usr/libexec/mios"
+expose_bin = true
+compat_dirs = []
+[build.native.folded]
+miosd = ["inside"]
+[build.native.aliases.observe]
+binary = "miosd"
+command = "build-status"
+platform = "linux"
+"#,
+            ),
+            Write(
+                "tools/native/Cargo.toml",
+                r#"[package]
+name = "fixture"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[[bin]]
+name = "tool"
+path = "main.rs"
+[[bin]]
+name = "win-only"
+path = "main.rs"
+[[bin]]
+name = "miosd"
+path = "main.rs"
+[[bin]]
+name = "inside"
+path = "main.rs"
+"#,
+            ),
+            Write(
+                "tools/native/Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"fixture\"\nversion = \"0.0.0\"\n",
+            ),
+            Write("tools/native/main.rs", "fn main() {}\n"),
+            Link("bin/alias", "/usr/libexec/mios/observe"),
+            Link("bin/daemon", "../usr/bin/miosd"),
+            Link("bin/folded", "/usr/bin/inside"),
+            Link("bin/tool", "/usr/libexec/mios/tool"),
+        ];
+
+        let rows: &[Row] = &[
+            (
+                "the harness may name its fixtures; links to directories hold none",
+                LEAKS,
+                &[&[
+                    NONE_ALLOWED,
+                    Write(HARNESS, MARKER),
+                    Write("a.txt", "one\n"),
+                    Write("data/b.txt", ""),
+                    Link("dir", "data"),
+                ]],
+                &[Write("untracked.bak", MARKER)],
+                &["clean: 0/0 leaked fixture(s) in the tracked tree"],
+            ),
+            (
+                "an injected marker and a backup",
+                LEAKS,
+                &[&[NONE_ALLOWED, LEAK, Write("b.orig", "")]],
+                &[],
+                &[
+                    A_LEAKS,
+                    "b.orig: a backup file is tracked; a negative test left it behind",
+                    "leaked fixtures 2 > ceiling 0",
+                ],
+            ),
+            (
+                "a marker split by a byte that is not text",
+                LEAKS,
+                &[&[
+                    NONE_ALLOWED,
+                    Bytes("a.bin", concat!("neg", "\u{1}", "test").as_bytes()),
+                    Bytes("b.bin", b"neg\xfftest"),
+                ]],
+                &[],
+                &[
+                    concat!(
+                        "b.bin:1: carries an injected test fixture: ",
+                        "neg",
+                        "test"
+                    ),
+                    "leaked fixtures 1 > ceiling 0",
+                ],
+            ),
+            (
+                "every name a hidden file is given",
+                LEAKS,
+                &[&[
+                    NONE_ALLOWED,
+                    Write("a.bak", ""),
+                    Write("b.ps1.negbak", ""),
+                    Write("c.rej", ""),
+                    Write("d.softtest.bak", ""),
+                    Write("e.md.neg-hidden", ""),
+                    Write("f.neg-bak", ""),
+                    Write("g.negtmp", ""),
+                ]],
+                &[],
+                &[
+                    "a.bak: a backup file is tracked; a negative test left it behind",
+                    "b.ps1.negbak: a backup file is tracked; a negative test left it behind",
+                    "c.rej: a backup file is tracked; a negative test left it behind",
+                    "d.softtest.bak: a backup file is tracked; a negative test left it behind",
+                    "e.md.neg-hidden: a backup file is tracked; a negative test left it behind",
+                    "f.neg-bak: a backup file is tracked; a negative test left it behind",
+                    "g.negtmp: a backup file is tracked; a negative test left it behind",
+                    "leaked fixtures 7 > ceiling 0",
+                ],
+            ),
+            (
+                "the first twenty leaks are shown",
+                LEAKS,
+                &[&[NONE_ALLOWED, Write("a.txt", &many)]],
+                &[],
+                &many_leaks.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            (
+                "a long line is cut",
+                LEAKS,
+                &[&[NONE_ALLOWED, Write("a.txt", &long_line)]],
+                &[],
+                &[&cut_line, "leaked fixtures 1 > ceiling 0"],
+            ),
+            (
+                "leaks up to the ceiling",
+                LEAKS,
+                &[&[Write(SSOT, "[tests]\nmax_leaked_fixtures = 1\n"), LEAK]],
+                &[],
+                &["clean: 1/1 leaked fixture(s) in the tracked tree"],
+            ),
+            (
+                "no ceiling on leaks",
+                LEAKS,
+                &[&[Write(SSOT, "")]],
+                &[],
+                &["mios.toml has no [tests].max_leaked_fixtures -- an absent ceiling is a broken ratchet, not an open one"],
+            ),
+            (
+                "no mios.toml for the leaks",
+                LEAKS,
+                &[&[NONE_ALLOWED]],
+                &[Remove(SSOT)],
+                &["mios.toml has no [tests].max_leaked_fixtures -- an absent ceiling is a broken ratchet, not an open one"],
+            ),
+            (
+                "a leak ceiling that is not a number",
+                LEAKS,
+                &[&[Write(SSOT, "[tests]\nmax_leaked_fixtures = \"0\"\n")]],
+                &[],
+                &["cannot run: [tests].max_leaked_fixtures is not an integer"],
+            ),
+            (
+                "a file that cannot be scanned",
+                LEAKS,
+                &[&[NONE_ALLOWED, Link("loop", "loop")]],
+                &[],
+                &["cannot run: loop cannot be scanned: Too many levels of symbolic links (os error 40)"],
+            ),
+            (
+                "no checkout to list",
+                LEAKS,
+                &[&[NONE_ALLOWED]],
+                &[Remove(".git")],
+                &["cannot run: git ls-files failed in <root> (exit 128): fatal: not a git repository*"],
+            ),
+            (
+                "every test invoked, each way a check is covered",
+                NEGATIVES,
+                &[&[gate, AT_47, Write(HARNESS, TESTS)]],
+                &[],
+                &["clean: 2 negative test(s), all invoked; 47/47 dispatched check(s) have none"],
+            ),
+            (
+                "more uncovered checks than the ceiling",
+                NEGATIVES,
+                &[&[gate, Write(SSOT, "[tests]\nmax_checks_without_negative = 46\n"), Write(HARNESS, TESTS)]],
+                &[],
+                &uncovered.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            (
+                "a test nothing invokes",
+                NEGATIVES,
+                &[&[gate, AT_47, Write(HARNESS, &uncalled)]],
+                &[],
+                &[
+                    "negative test(s) defined but never invoked -- coverage that is not:",
+                    "  test_c",
+                ],
+            ),
+            (
+                "the first fifteen of them are shown",
+                NEGATIVES,
+                &[&[Write(HARNESS, &many_uncalled)]],
+                &[],
+                &many_orphans.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            (
+                "a harness without a test",
+                NEGATIVES,
+                &[&[gate, Write(SSOT, "[tests]\nmax_checks_without_negative = 99\n"), Write(HARNESS, "")]],
+                &[],
+                &["tests/drift-gate-negatives.sh defines no negative test -- the subject of this check is missing"],
+            ),
+            (
+                "no harness",
+                NEGATIVES,
+                &[&[gate, AT_47]],
+                &[],
+                &["tests/drift-gate-negatives.sh unreadable: [Errno 2] No such file or directory: '<root>/tests/drift-gate-negatives.sh'"],
+            ),
+            (
+                "no gate",
+                NEGATIVES,
+                &[&[AT_47, Write(HARNESS, TESTS)]],
+                &[],
+                &["cannot read the gate or [tests].max_checks_without_negative: [Errno 2] No such file or directory: '<root>/automation/98-drift-checks.sh'"],
+            ),
+            (
+                "no mios.toml for the ceiling",
+                NEGATIVES,
+                &[&[gate, Write(HARNESS, TESTS)]],
+                &[],
+                &["cannot read the gate or [tests].max_checks_without_negative: [Errno 2] No such file or directory: '<root>/usr/share/mios/mios.toml'"],
+            ),
+            (
+                "no [tests]",
+                NEGATIVES,
+                &[&[gate, Write(SSOT, ""), Write(HARNESS, TESTS)]],
+                &[],
+                &["cannot read the gate or [tests].max_checks_without_negative: 'tests'"],
+            ),
+            (
+                "no ceiling on uncovered checks",
+                NEGATIVES,
+                &[&[gate, Write(SSOT, "[tests]\n"), Write(HARNESS, TESTS)]],
+                &[],
+                &["cannot read the gate or [tests].max_checks_without_negative: 'max_checks_without_negative'"],
+            ),
+            (
+                "that ceiling is not a number",
+                NEGATIVES,
+                &[&[gate, Write(SSOT, "[tests]\nmax_checks_without_negative = \"9\"\n"), Write(HARNESS, TESTS)]],
+                &[],
+                &["cannot run: [tests].max_checks_without_negative is not an integer"],
+            ),
+            (
+                "a gate without main()",
+                NEGATIVES,
+                &[&[AT_47, Write(GATE, "check_a\n"), Write(HARNESS, TESTS)]],
+                &[],
+                &["could not locate main() in automation/98-drift-checks.sh -- the dispatch list is the subject"],
+            ),
+            (
+                "a gate that dispatches next to nothing",
+                NEGATIVES,
+                &[&[AT_47, Write(GATE, "main() {\n    check_a\n    # check_b\n}\n"), Write(HARNESS, TESTS)]],
+                &[],
+                &["only 1 dispatched checks parsed from main() -- the subject list is wrong"],
+            ),
+            (
+                "links resolve inside the image root, and a mask is no source",
+                READABLE,
+                &[TREE],
+                &[],
+                &[ALL_READ],
+            ),
+            (
+                "a host path never stands in for a checkout one",
+                READABLE,
+                &[TREE],
+                &[
+                    Remove("plain.txt"),
+                    Link("dir", "dir"),
+                    Link("from-root", "/etc/passwd"),
+                    Link("etc/systemd/system/off.service", "../../../../up"),
+                    Remove("through-dir"),
+                ],
+                &[
+                    "tracked but absent from the worktree: from-root",
+                    "tracked but absent from the worktree: plain.txt",
+                    "tracked but absent from the worktree: through-dir",
+                    "tracked but unreadable: dir (symlink cycle or excessive indirection)",
+                    "tracked but unreadable: etc/systemd/system/off.service (symlink target escapes the checkout root)",
+                    "5 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+            (
+                "nodes of the wrong kind and links the system refuses",
+                READABLE,
+                &[TREE],
+                &[
+                    Remove("plain.txt"),
+                    Write("plain.txt/x", ""),
+                    Write("from-root", "x"),
+                    Link("lib/up", "../data/a.txt/deeper"),
+                    Link("etc/systemd/system/off.service", &long),
+                ],
+                &[
+                    &long_error,
+                    "tracked but unreadable: from-root (tracked symlink was replaced by a non-link node)",
+                    "tracked but unreadable: lib/up (<root>/data/a.txt)",
+                    "tracked but unreadable: plain.txt (tracked source target is not a regular file)",
+                    "4 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+            (
+                "/dev/null outside a unit's own name, and a gap before ..",
+                READABLE,
+                &[&[
+                    Write("data/a.txt", "x"),
+                    Link("etc/systemd/system/m.service.wants/w.service", "/dev/null"),
+                    Link("gap", "/missing/../data/a.txt"),
+                    Link("usr/lib/mios/source.py", "/dev/null"),
+                ]],
+                &[],
+                &[
+                    "tracked but absent from the worktree: etc/systemd/system/m.service.wants/w.service",
+                    "tracked but absent from the worktree: gap",
+                    "tracked but absent from the worktree: usr/lib/mios/source.py",
+                    "3 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+            (
+                "a control character in a name",
+                READABLE,
+                &[&[Write("a\nb", "x")]],
+                &[],
+                &["tracked but unreadable: a\nb (control character in tracked source path)", ONE_GONE],
+            ),
+            (
+                "a submodule is a directory",
+                READABLE,
+                &[&[Write("a", "x")]],
+                &[
+                    Git(&["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,here"]),
+                    Git(&["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,gone"]),
+                    Write("here/x", ""),
+                ],
+                &["tracked but absent from the worktree: gone", ONE_GONE],
+            ),
+            (
+                "the first twenty nodes are shown, absent ones before unreadable ones",
+                READABLE,
+                &[&written],
+                &spoiled,
+                &many_gone.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            (
+                "a tree that is no checkout",
+                READABLE,
+                &[TREE],
+                &[Remove(".git")],
+                &["cannot run: tracked node root is not a Git checkout"],
+            ),
+            (
+                "a checkout with nothing tracked",
+                READABLE,
+                &[],
+                &[],
+                &["cannot run: git listed no tracked nodes"],
+            ),
+            (
+                "what the native build installs may be absent, aliases and folded programs too",
+                READABLE,
+                &[NATIVE],
+                &[],
+                &[ALL_READ],
+            ),
+            (
+                "a link to anything else may not, nor may the link itself",
+                READABLE,
+                &[NATIVE, &[Link("bin/unknown", "/usr/bin/unknown"), Link("bin/windows", "/usr/bin/win-only")]],
+                &[Remove("bin/tool")],
+                &[
+                    "tracked but absent from the worktree: bin/tool",
+                    "tracked but absent from the worktree: bin/unknown",
+                    "tracked but absent from the worktree: bin/windows",
+                    "3 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+            (
+                "a tree without a native catalog declares nothing",
+                READABLE,
+                &[&[Write(SSOT, ""), Link("tool", "/usr/bin/tool")]],
+                &[],
+                &["tracked but absent from the worktree: tool", ONE_GONE],
+            ),
+            (
+                "a policy that is not TOML",
+                READABLE,
+                &[&[Write(SSOT, "[build.native"), Link("tool", "/usr/bin/tool")]],
+                &[],
+                &["tracked but unreadable: tool (cannot read native installation policy: <root>/usr/share/mios/mios.toml: *", ONE_GONE],
+            ),
+            (
+                "a policy the planner refuses",
+                READABLE,
+                &[&[Write(SSOT, "[build.native]\nworkspaces = []\ncategories = \"bad\"\n"), Link("tool", "/usr/bin/tool")]],
+                &[],
+                &["tracked but unreadable: tool (native installation metadata failed: *", ONE_GONE],
+            ),
+            (
+                "a policy that cannot be resolved",
+                READABLE,
+                &[&[Link("usr/share/mios", "/usr/share/mios"), Link("tool", "/usr/bin/tool")]],
+                &[],
+                &[
+                    "tracked but unreadable: tool (cannot resolve native installation policy: symlink cycle or excessive indirection)",
+                    "tracked but unreadable: usr/share/mios (symlink cycle or excessive indirection)",
+                    "2 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+            (
+                "a host layer that moves what the vendor policy installs",
+                READABLE,
+                &[NATIVE],
+                &[
+                    Remove("bin/alias"),
+                    Remove("bin/daemon"),
+                    Remove("bin/tool"),
+                    Write("etc/mios/mios.toml", "[build.native]\nwindows_only = []\n"),
+                ],
+                &[
+                    "tracked but absent from the worktree: bin/alias",
+                    "tracked but absent from the worktree: bin/daemon",
+                    "tracked but absent from the worktree: bin/tool",
+                    "tracked but unreadable: bin/folded (inconsistent native installation metadata: the host layer changes [build.native].windows_only)",
+                    "4 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+            (
+                "a host layer that unfolds a program",
+                READABLE,
+                &[NATIVE],
+                &[Write("etc/mios/mios.toml", "[build.native.folded]\nmiosd = []\n")],
+                &[
+                    "tracked but unreadable: bin/alias (inconsistent native installation metadata: the host layer changes [build.native].folded)",
+                    "tracked but unreadable: bin/daemon (inconsistent native installation metadata: the host layer changes [build.native].folded)",
+                    "tracked but unreadable: bin/folded (inconsistent native installation metadata: the host layer changes [build.native].folded)",
+                    "tracked but unreadable: bin/tool (inconsistent native installation metadata: the host layer changes [build.native].folded)",
+                    "4 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
+                ],
+            ),
+        ];
+        verify(CHECKS, rows);
     }
 
     #[test]
-    fn tracked_nodes_are_read_inside_the_image_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        git(root, &["init", "-q"]);
-        write(root, "data/a.txt", "x");
-        write(root, "plain.txt", "x");
-        link(root, "dir", "data");
-        link(root, "etc/systemd/system/off.service", "/dev/null");
-        link(root, "from-root", "/data/a.txt");
-        git(root, &["add", "-A"]);
-        let clean = run("tracked-readable", root);
-        assert_eq!(clean.summary, "every tracked file is present and readable");
-        assert!(clean.findings.is_empty() && clean.cannot_run.is_none());
-
-        std::fs::remove_file(root.join("plain.txt")).unwrap();
-        link(root, "dir", "dir");
-        link(root, "from-root", "/etc/passwd");
-        link(root, "etc/systemd/system/off.service", "../../../../up");
-        assert_eq!(
-            run("tracked-readable", root).findings,
-            [
-                "tracked but absent from the worktree: from-root",
-                "tracked but absent from the worktree: plain.txt",
-                "tracked but unreadable: dir (symlink cycle or excessive indirection)",
-                "tracked but unreadable: etc/systemd/system/off.service (symlink target escapes the checkout root)",
-                "4 tracked file(s) cannot be read, so every corpus-scanning gate silently drops them and still reports clean",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_declared_output_resolves_while_absent_and_no_other_path_does() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = &absolute(tmp.path()).unwrap();
-        link(root, "usr/libexec/mios/worker", "/usr/bin/worker");
-        let declared = BTreeSet::from(["/usr/bin/worker".to_owned()]);
-        let resolve = |d: &BTreeSet<String>| rooted_resolve(root, "usr/libexec/mios/worker", d);
-        assert_eq!(resolve(&declared).unwrap(), root.join("usr/bin/worker"));
-        let gone = resolve(&BTreeSet::new()).unwrap_err();
-        assert_eq!(gone.kind(), ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn the_native_catalog_declares_linux_outputs_and_their_aliases_only() {
+    fn the_shipped_catalog_and_the_image_root_are_read_as_installed() {
         let root = absolute(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap();
         let paths = native_install_paths(&root).unwrap();
-        for declared in [
-            "/usr/bin/mios-gate",
-            "/usr/libexec/mios/mios-gate",
-            "/usr/bin/mios-build-tail",
+        let mut failed = Vec::new();
+        for (path, declared) in [
+            ("/usr/bin/mios-gate", true),
+            ("/usr/libexec/mios/mios-gate", true),
+            ("/usr/bin/mios-build-tail", true),
+            ("/usr/bin/mios-resolver", true),
+            ("/usr/bin/mios-launch", false),
         ] {
-            assert!(paths.contains(declared), "{declared}");
+            if paths.contains(path) != declared {
+                failed.push(format!("[{path}] declared: {}", !declared));
+            }
         }
-        assert!(!paths.contains("/usr/bin/mios-launch"));
-        assert!(native_install_paths(Path::new("/nonexistent"))
-            .unwrap()
-            .is_empty());
+        // `/` is an image root like any other: nothing is stripped from a path below it.
+        let target = "/usr/share/containers/systemd/core.container";
+        let checkout = format!("/checkout{target}");
+        let inside = image_path(Path::new("/checkout"), &checkout).unwrap();
+        if image_path(Path::new("/"), target).unwrap() != inside {
+            failed.push(format!("[/] {target} is not {inside:?}"));
+        }
+        none_differ(failed);
     }
 }

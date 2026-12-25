@@ -1,13 +1,10 @@
 // AI-hint: AI-plane lint, hint coverage, and manifest integrity checks for miosd drift runner.
-// AI-related: tools/native/mios-aiplane-lint, usr/lib/mios/agent-pipe/, usr/libexec/mios/mios-ai-tag, usr/share/mios/ai/v1/, usr/share/mios/skills/, usr/share/containers/systemd/
+// AI-related: tools/native/mios-aiplane-lint, usr/lib/mios/agent-pipe/, src/mios-rs/mios-runtime/src/port/ai_tag.rs, usr/share/mios/ai/v1/, usr/share/mios/skills/, usr/share/containers/systemd/
 
 use super::{audit, Check, DriftCtx, Verdict};
 use regex::Regex;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
-use std::path::Path;
-use std::process::Command;
 
 const SSOT: &str = "usr/share/mios/mios.toml";
 
@@ -33,38 +30,16 @@ impl Check for VLLMNameCanonicalCheck {
         "Assert canonical MIOS_AI_VLLM_* environment variable naming"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::verdict((|| {
-            let pattern =
-                regex::Regex::new(r"\bMIOS_AI_(?:VLLM|SGLANG)_").map_err(|e| e.to_string())?;
-            let mut errors = Vec::new();
-            let mut count = 0;
-            for directory in ["automation", "usr/lib/mios"] {
-                for path in super::audit::files(&ctx.root, directory)? {
-                    if path == "automation/98-drift-checks.sh" {
-                        continue;
-                    }
-                    let bytes =
-                        std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
-                    // A zero-byte file holds nothing to scan: it is not a
-                    // subject, so an all-empty tree reaches finish() with 0.
-                    if bytes.is_empty() || bytes.contains(&0) {
-                        continue;
-                    }
-                    let Ok(text) = std::str::from_utf8(&bytes) else {
-                        continue;
-                    };
-                    count += 1;
-                    for (line, text) in text.lines().enumerate() {
-                        if pattern.is_match(text) {
-                            errors.push(format!(
-                                "{path}:{}: legacy long-form inference variable",
-                                line + 1
-                            ));
-                        }
-                    }
-                }
-            }
-            super::audit::finish(count, errors, "canonical inference variable scan")
+        audit::verdict((|| {
+            let pattern = Regex::new(r"MIOS_AI_(?:VLLM|SGLANG)_").map_err(|e| e.to_string())?;
+            audit::scan(
+                ctx,
+                &["automation", "usr/lib/mios"],
+                |path| path == "automation/98-drift-checks.sh",
+                |line| pattern.is_match(line),
+                "legacy long-form inference variable",
+                "canonical inference variable scan",
+            )
         })())
     }
 }
@@ -99,238 +74,105 @@ fn ssot_at(text: &str, table: &str, key: Option<&str>) -> String {
     SSOT.to_owned()
 }
 
-// Ported from usr/libexec/mios/mios-ai-hint-coverage, which deliberately does not
-// define taggability: it imports mios-ai-tag and reuses walk()/existing_hint(). The
-// tagger's tables are read from its syntax tree here for the same reason, so this
-// gate and the tool that writes the headers cannot disagree about which files need
-// one. Only literals are evaluated; no tagger code runs.
-const TAGGER: &str = "usr/libexec/mios/mios-ai-tag";
-const TAGGABILITY: &str = r#"import ast,json,sys
-p=sys.argv[1];o={}
-for n in ast.parse(open(p,'rb').read(),p).body:
-    if not(isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)):continue
-    k,v=n.targets[0].id,n.value
-    if k in('EXT','BASENAMES','JSON_EXT'):o[k]=sorted(ast.literal_eval(v))
-    elif k in('SKIP_DIR','SKIP_SUFFIX','AI_LINE_RE','AI_HINT_TXT_RE') and isinstance(v,ast.Call) and ast.unparse(v.func)=='re.compile' and v.args:o[k]=[ast.literal_eval(v.args[0])]+[ast.unparse(a) for a in v.args[1:]+v.keywords]
-print(json.dumps(o))"#;
+/// The tagger that writes the headers also says here which files need one, so this check and
+/// that tool cannot disagree.
+#[cfg(unix)]
+mod hints {
+    use super::super::{audit, DriftCtx};
+    use mios_runtime::port::ai_tag::Tagger;
+    use std::collections::BTreeMap;
+    use std::io::{ErrorKind, Read};
+    use std::path::Path;
 
-struct Taggability {
-    ext: BTreeSet<String>,
-    basenames: BTreeSet<String>,
-    json_ext: BTreeSet<String>,
-    skip_dir: Regex,
-    skip_suffix: Regex,
-    ai_line: Regex,
-    ai_hint: Regex,
-    continuation: Regex,
-    indent: Regex,
-}
+    /// The tagger looks for a header in this many characters, and for a NUL in the first bytes.
+    const HEAD_CHARS: usize = 8192;
+    const BINARY_PROBE: usize = 2048;
 
-fn taggability(ctx: &DriftCtx, config: &toml::Value) -> Result<Taggability, String> {
-    let python = audit::at(config, "drift.lint.python")?
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or("Invalid SSOT drift.lint.python")?;
-    let tagger = ctx.root.join(TAGGER);
-    if !tagger.is_file() {
-        return Err(format!("{TAGGER}: missing; it defines which files are taggable, so coverage cannot be measured -- restore it"));
+    /// The start of a file; None when there is no regular file at `path`.
+    fn start(path: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        let mut bytes = Vec::new();
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{rel}: {e}")),
+        }
+        // A character is at most four bytes.
+        std::fs::File::open(path)
+            .and_then(|file| file.take(4 * HEAD_CHARS as u64).read_to_end(&mut bytes))
+            .map_err(|e| format!("{rel}: {e}"))?;
+        Ok(Some(bytes))
     }
-    let output = Command::new(python)
-        .args(["-I", "-c", TAGGABILITY])
-        .arg(&tagger)
-        .current_dir(&ctx.root)
-        .output()
-        .map_err(|e| format!("Python syntax parser {python}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{TAGGER}: Python AST {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+
+    fn binary(bytes: &[u8]) -> bool {
+        bytes.iter().take(BINARY_PROBE).any(|byte| *byte == 0)
     }
-    let tables: BTreeMap<String, Vec<String>> = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("{TAGGER}: invalid taggability receipt: {e}"))?;
-    let table = |name: &str| {
-        tables.get(name).ok_or_else(|| format!("{TAGGER}: no literal {name} table; the tagger's taggability rules moved, port them here"))
-    };
-    let set =
-        |name: &str| table(name).map(|values| values.iter().cloned().collect::<BTreeSet<_>>());
-    let pattern = |name: &str| -> Result<Regex, String> {
-        let (source, flags) = table(name)?
-            .split_first()
-            .ok_or_else(|| format!("{TAGGER}: {name} has no pattern"))?;
-        let mut prefix = "";
-        for flag in flags {
-            match flag.as_str() {
-                "re.I" | "re.IGNORECASE" => prefix = "(?i)",
-                other => {
-                    return Err(format!(
-                        "{TAGGER}: {name} uses regex flag {other}, which this gate does not port"
-                    ))
-                }
+
+    /// Every file of a tree without git. A symlinked directory is listed, never entered.
+    fn walk(
+        root: &Path,
+        under: &str,
+        tagger: &Tagger,
+        out: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let at = |e: std::io::Error| format!("{under}: {e}");
+        for entry in std::fs::read_dir(root.join(under)).map_err(at)? {
+            let entry = entry.map_err(at)?;
+            let name = entry.file_name();
+            let rel = Path::new(under).join(name).to_string_lossy().into_owned();
+            if !entry.file_type().map_err(at)?.is_dir() {
+                out.push(rel);
+            } else if !tagger.skip_dir.is_match(&rel) {
+                walk(root, &rel, tagger, out)?;
             }
         }
-        Regex::new(&format!("{prefix}{source}"))
-            .map_err(|e| format!("{TAGGER}: {name} is not a portable pattern: {e}"))
-    };
-    let code = |source: &str| Regex::new(source).map_err(|e| e.to_string());
-    Ok(Taggability {
-        ext: set("EXT")?,
-        basenames: set("BASENAMES")?,
-        json_ext: set("JSON_EXT")?,
-        skip_dir: pattern("SKIP_DIR")?,
-        skip_suffix: pattern("SKIP_SUFFIX")?,
-        ai_line: pattern("AI_LINE_RE")?,
-        ai_hint: pattern("AI_HINT_TXT_RE")?,
-        // existing_hint()'s wrapped-continuation patterns are code, not tables.
-        continuation: code(r"^[#/<!;\-*\s]*\s{2,}\S")?,
-        indent: code(r"^[#/<!;\-*\s]*\s{2,}")?,
-    })
-}
-
-fn prefix(path: &Path, limit: u64, rel: &str) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(limit).read_to_end(&mut bytes))
-        .map_err(|e| format!("{rel}: {e}"))?;
-    Ok(bytes)
-}
-
-/// Python's `os.path.splitext` extension: leading dots of a name are not one.
-fn extension(base: &str) -> &str {
-    match base.rfind('.') {
-        Some(dot) if !base[..dot].chars().all(|c| c == '.') => &base[dot..],
-        _ => "",
+        Ok(())
     }
-}
 
-fn indexable(rules: &Taggability, path: &Path, rel: &str) -> Result<bool, String> {
-    if rules.skip_suffix.is_match(rel) {
-        return Ok(false);
-    }
-    let base = rel.rsplit('/').next().unwrap_or(rel);
-    let ext = extension(base).to_lowercase();
-    if rules.json_ext.contains(&ext) {
-        return Ok(false);
-    }
-    if rules.ext.contains(&ext) || rules.basenames.contains(base) {
-        return Ok(true);
-    }
-    Ok(ext.is_empty() && prefix(path, 2, rel)? == b"#!")
-}
-
-/// The tagger's non-git fallback walk: SKIP_DIR prunes directories; directory
-/// symlinks are listed but never descended (os.walk followlinks=False).
-fn walk(
-    root: &Path,
-    under: &str,
-    rules: &Taggability,
-    out: &mut Vec<String>,
-) -> Result<(), String> {
-    for entry in std::fs::read_dir(root.join(under)).map_err(|e| format!("{under}: {e}"))? {
-        let entry = entry.map_err(|e| format!("{under}: {e}"))?;
-        let name = entry.file_name();
-        let rel = if under.is_empty() {
-            name.to_string_lossy().into_owned()
+    /// Every taggable file, and whether it carries a hint: its own, or for a compiled program
+    /// the one `[aihints.<tool>]` holds. Paths are matched relative to the root, so the name of
+    /// a parent directory cannot hide the tree.
+    pub fn census(ctx: &DriftCtx, config: &toml::Value) -> Result<BTreeMap<String, bool>, String> {
+        let tagger = Tagger::new(config).map_err(|e| e.to_string())?;
+        let sidecars = tagger.sidecars(&ctx.root.to_string_lossy());
+        let mut candidates = Vec::new();
+        if ctx.git_ok {
+            candidates = audit::tracked(ctx)?;
+            candidates.retain(|rel| !tagger.skip_dir.is_match(rel));
         } else {
-            format!("{under}/{}", name.to_string_lossy())
-        };
-        if entry
-            .file_type()
-            .map_err(|e| format!("{rel}: {e}"))?
-            .is_dir()
-        {
-            if !rules.skip_dir.is_match(&rel) {
-                walk(root, &rel, rules, out)?;
+            walk(&ctx.root, "", &tagger, &mut candidates)?;
+        }
+        let mut found = BTreeMap::new();
+        for rel in candidates {
+            let path = ctx.root.join(&rel);
+            let Some(bytes) = start(&path, &rel)?.filter(|bytes| !binary(bytes)) else {
+                continue;
+            };
+            if tagger.indexable(&path.to_string_lossy()) {
+                let text = String::from_utf8_lossy(&bytes);
+                let head: String = text.chars().take(HEAD_CHARS).collect();
+                let hinted = !tagger.existing_hint(&head).is_empty() || sidecars.contains_key(&rel);
+                found.insert(rel, hinted);
             }
-        } else {
-            out.push(rel);
         }
+        for rel in sidecars.into_keys() {
+            if start(&ctx.root.join(&rel), &rel)?.is_some_and(|bytes| binary(&bytes)) {
+                found.insert(rel, true);
+            }
+        }
+        Ok(found)
     }
-    Ok(())
 }
 
-/// mios-ai-tag walk(): the tracked set in a checkout (the legacy tool's gitignore
-/// filter is a no-op there, since check-ignore never reports a tracked path), the
-/// filesystem otherwise. Selection is root-relative; the legacy matched SKIP_DIR
-/// against absolute paths, so a root under e.g. `/srv/dist/` scanned nothing.
-fn taggable(ctx: &DriftCtx, rules: &Taggability) -> Result<Vec<String>, String> {
-    let candidates = if ctx.git_ok {
-        audit::tracked(ctx)?
-    } else {
-        let mut out = Vec::new();
-        walk(&ctx.root, "", rules, &mut out)?;
-        out
-    };
-    let mut selected = Vec::new();
-    for rel in candidates {
-        if ctx.git_ok && rules.skip_dir.is_match(&rel) {
-            continue;
-        }
-        let path = ctx.root.join(&rel);
-        if path.is_file()
-            && indexable(rules, &path, &rel)?
-            && !prefix(&path, 2048, &rel)?.contains(&0)
-        {
-            selected.push(rel);
-        }
-    }
-    selected.sort();
-    selected.dedup();
-    Ok(selected)
-}
+/// The tagger is part of the Unix runtime tools only.
+#[cfg(not(unix))]
+mod hints {
+    use super::super::DriftCtx;
+    use std::collections::BTreeMap;
 
-/// The tagger reads 8192 universal-newline characters and Python-splitlines them.
-fn head(path: &Path, rel: &str) -> Result<String, String> {
-    let text = String::from_utf8_lossy(&prefix(path, 8192 * 4 + 4, rel)?)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    Ok(text.chars().take(8192).collect())
-}
-
-fn splitlines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for (index, c) in text.char_indices() {
-        if matches!(
-            c,
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        ) {
-            lines.push(&text[start..index]);
-            start = index + c.len_utf8();
-        }
+    pub fn census(_: &DriftCtx, _: &toml::Value) -> Result<BTreeMap<String, bool>, String> {
+        Err("AI-hint coverage cannot be measured on this system: run it on Linux".into())
     }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
-}
-
-/// mios-ai-tag existing_hint(): the first AI-hint line within 40 lines, plus its
-/// wrapped continuation, is a header only if text survives `_clean` (whitespace
-/// and surrounding quotes stripped) -- `AI-hint: ""` is no hint.
-fn hinted(rules: &Taggability, head: &str) -> bool {
-    let trim = |s: &str| s.trim().trim_end_matches(['-', '>']).trim().to_owned();
-    let lines: Vec<&str> = splitlines(head).into_iter().take(40).collect();
-    let Some((index, hint)) = lines
-        .iter()
-        .enumerate()
-        .find_map(|(i, line)| rules.ai_hint.captures(line).map(|c| (i, c)))
-    else {
-        return false;
-    };
-    let mut text = trim(hint.get(1).map_or("", |m| m.as_str()));
-    for line in lines.iter().skip(index + 1) {
-        if rules.ai_line.is_match(line) || !rules.continuation.is_match(line) {
-            break;
-        }
-        text.push(' ');
-        text.push_str(&trim(
-            rules.indent.find(line).map_or(*line, |m| &line[m.end()..]),
-        ));
-    }
-    text.chars()
-        .any(|c| !(c == '"' || c == '\'' || c.is_whitespace()))
 }
 
 fn coverage(ctx: &DriftCtx) -> audit::Audit {
@@ -339,14 +181,12 @@ fn coverage(ctx: &DriftCtx) -> audit::Audit {
         .as_integer()
         .and_then(|n| usize::try_from(n).ok())
         .ok_or("SSOT ai_tag.max_untagged must be a non-negative integer")?;
-    let rules = taggability(ctx, &config)?;
-    let files = taggable(ctx, &rules)?;
-    let mut missing = Vec::new();
-    for rel in &files {
-        if !hinted(&rules, &head(&ctx.root.join(rel), rel)?) {
-            missing.push(rel.as_str());
-        }
-    }
+    let files = hints::census(ctx, &config)?;
+    let missing: Vec<&String> = files
+        .iter()
+        .filter(|(_, hinted)| !**hinted)
+        .map(|(rel, _)| rel)
+        .collect();
     let untagged = missing.len();
     let at = || {
         audit::read(&ctx.root, SSOT)
@@ -1092,464 +932,702 @@ fn capabilities(ctx: &DriftCtx) -> audit::Audit {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
+    use super::super::audit::table::{self, Plant::*};
     use super::*;
-    use std::fs;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-    fn write(root: &Path, rel: &str, text: &str) -> Outcome {
-        let path = root.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, text)?;
-        Ok(())
-    }
-
-    // No shebang and no extension: the fixture tagger is not itself taggable.
-    #[cfg(unix)]
-    const TAGGER_FIXTURE: &str = r#"import re
-EXT = {".sh", ".md"}
-BASENAMES = {"Justfile"}
-JSON_EXT = {".json"}
-SKIP_DIR = re.compile(r"(^|/)(\.git|target)(/|$)")
-SKIP_SUFFIX = re.compile(r"\.(png|lock)$", re.I)
-AI_LINE_RE = re.compile(r"^[#/<!;\-*\s]*AI-(?:hint|related|functions):.*?(-->)?\s*$", re.I)
-AI_HINT_TXT_RE = re.compile(r"AI-hint:\s*(.+?)\s*(?:-->)?\s*$", re.I)
-"#;
-    #[cfg(unix)]
-    const HINT_POLICY: &str = "[drift.lint]\npython='python3'\n[ai_tag]\nmax_untagged=1\n";
-
-    #[cfg(unix)]
-    #[test]
-    fn hint_coverage_applies_tagger_rules_against_the_ssot_ceiling() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(root, SSOT, HINT_POLICY)?;
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(coverage(&ctx).is_err_and(|e| e.contains(TAGGER)));
-        write(root, TAGGER, TAGGER_FIXTURE)?;
-        assert!(coverage(&ctx).is_err_and(|e| e.contains("no subjects examined")));
-        write(root, "a.sh", "#!/bin/sh\n# AI-hint: tagged script\n")?;
-        write(root, "doc.md", "<!-- AI-hint: tagged doc -->\n")?;
-        write(
-            root,
+    const HINTS: &[(&str, &str)] = &[
+        (SSOT, "# AI-hint: settings\n[ai_tag]\nmax_untagged = 1\n"),
+        ("a.sh", "#!/bin/sh\n# AI-hint: tagged script\n"),
+        ("doc.md", "<!-- AI-hint: tagged doc -->\n"),
+        (
             "wrapped.sh",
             "# AI-hint: \"\n#     the wrapped continuation carries it\n",
-        )?;
-        write(
-            root,
+        ),
+        (
             "tool",
-            "#!/usr/bin/env python3\n# AI-hint: shebang tool\n",
-        )?;
-        write(root, "prompt.md", "header-free prompt\n")?;
-        write(root, "data.json", "{}\n")?;
-        write(root, "target/build.sh", "echo\n")?;
-        write(root, "image.png", "x")?;
-        fs::write(root.join("blob.sh"), b"\0binary")?;
-        assert!(coverage(&ctx).is_ok_and(|m| m.contains("4 of 5 taggable")));
-        write(root, "empty.sh", "# AI-hint: \"\"\n")?;
-        assert!(coverage(&ctx).is_err_and(|e| e.contains("empty.sh:1:")
-            && e.contains("prompt.md:1:")
-            && e.contains("2 untagged > [ai_tag].max_untagged 1")));
-        write(
-            root,
-            "empty.sh",
-            &format!("{}# AI-hint: past the 40-line window\n", "\n".repeat(40)),
-        )?;
-        assert!(coverage(&ctx).is_err_and(|e| e.contains("empty.sh:1:")));
-        fs::remove_file(root.join("empty.sh"))?;
-        write(root, SSOT, "[drift.lint]\npython='python3'\n")?;
-        assert!(coverage(&ctx).is_err_and(|e| e.contains("ai_tag.max_untagged")));
-        write(root, SSOT, HINT_POLICY)?;
-        write(
-            root,
-            TAGGER,
-            &TAGGER_FIXTURE.replace("re.I)\nAI_LINE_RE", "re.M)\nAI_LINE_RE"),
-        )?;
-        assert!(coverage(&ctx).is_err_and(|e| e.contains("re.M")));
-        Ok(())
-    }
+            "#!/usr/bin/env python3\n# AI-hint: tool without an extension\n",
+        ),
+        ("prompt.md", "header-free prompt\n"),
+        ("LICENSE", "no shebang\n"),
+        ("data.json", "{}\n"),
+        ("target/build.sh", "echo\n"),
+        ("image.png", "x"),
+        ("blob.sh", "\0binary"),
+    ];
+    const UNTAGGED: &str = ":1: taggable file has no AI-hint header in its first 40 lines";
 
-    #[cfg(unix)]
+    const NAMES: &[(&str, &str)] = &[
+        ("automation/10-a.sh", "echo ok\n"),
+        ("usr/lib/mios/b.sh", "MIOS_VLLM_X=1\n"),
+    ];
+
     #[test]
-    fn hint_coverage_ratchet_is_exact_over_the_tracked_set() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(
-            root,
-            SSOT,
-            &HINT_POLICY.replace("max_untagged=1", "max_untagged=3"),
-        )?;
-        write(root, TAGGER, TAGGER_FIXTURE)?;
-        write(root, "a.sh", "# AI-hint: tagged\n")?;
-        write(root, "b.md", "untagged\n")?;
-        for args in [vec!["init", "-q"], vec!["add", "."]] {
-            assert!(Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(args)
-                .status()?
-                .success());
-        }
-        write(
-            root,
-            "scratch.md",
-            "untracked scratch is not shipped coverage\n",
-        )?;
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(coverage(&ctx)
-            .is_err_and(|e| e.contains("2 file(s) of slack") && e.contains("lower it to 1")));
-        write(root, SSOT, HINT_POLICY)?;
-        assert!(coverage(&ctx).is_ok_and(|m| m.contains("1 of 2 taggable")));
-        Ok(())
-    }
-
-    fn structured_ssot() -> String {
-        let mut ssot = String::from("[ports]\nllm_light = 8500\ncpu_node = 8510\n[nodes.local-light]\nendpoint = \"http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1\"\n[nodes.remote]\nendpoint = \"http://peer.tailnet:9000/v1\"\n[nodes.inert]\nendpoint = \"\"\n[observability]\nsurface_default = \"clean\"\n[observability.channels]\n");
-        for channel in [
-            "thinking",
-            "plan",
-            "tool_call",
-            "tool_result",
-            "source",
-            "content",
-        ] {
-            ssot.push_str(&format!("{channel} = true\n"));
-        }
-        for lane in ["light", "sglang", "vllm"] {
-            ssot.push_str(&format!("[lanes.{lane}]\nstream_thinking = true\ntool_call_parser = \"hermes\"\nreasoning_parser = \"qwen3\"\nconstrained_tools = true\n"));
-        }
-        ssot.push_str(
-            "[agent_pipe]\ntool_loop_limit = 8\nreflexion_limit = 2\nreflexion_enable = true\n",
+    fn source_checks_report_exactly_what_each_tree_deserves() {
+        let late = format!("{}# AI-hint: past the window\n", "\n".repeat(40));
+        let mut wrong = table::run(
+            &HintCoverageCheck,
+            HINTS,
+            &[
+                ("at the ceiling", &[], Ok("5 of 6 taggable file(s) tagged, 1 untagged, ceiling [ai_tag].max_untagged 1")),
+                (
+                    "a file over the ceiling",
+                    &[Put("planted.md", "another header-free doc\n")],
+                    Err(&[
+                        &format!("planted.md{UNTAGGED}"),
+                        &format!("prompt.md{UNTAGGED}"),
+                        "mios.toml:3: 2 untagged > [ai_tag].max_untagged 1; tag them with mios-ai-tag",
+                    ]),
+                ),
+                (
+                    "the ceiling is the SSOT's",
+                    &[Swap(SSOT, "= 1", "= 0")],
+                    Err(&["prompt.md:1:", "1 untagged > [ai_tag].max_untagged 0"]),
+                ),
+                (
+                    "an empty hint is none",
+                    &[Put("empty.sh", "# AI-hint: \"\"\n")],
+                    Err(&["empty.sh:1:", "prompt.md:1:", "2 untagged >"]),
+                ),
+                (
+                    "a hint after 40 lines is none",
+                    &[Put("late.sh", &late)],
+                    Err(&["late.sh:1:", "prompt.md:1:", "2 untagged >"]),
+                ),
+                (
+                    "a compiled program with a registered hint",
+                    &[
+                        Put("usr/bin/tool", "\x7fELF\0"),
+                        Add(SSOT, "[aihints.tool]\npath = '/usr/bin/tool'\nhint = 'Compiled.'\n"),
+                    ],
+                    Ok("6 of 7 taggable"),
+                ),
+                ("a compiled program without one", &[Put("usr/bin/tool", "\x7fELF\0")], Ok("5 of 6 taggable")),
+                (
+                    "a compiled program registered with an empty hint",
+                    &[
+                        Put("usr/bin/tool", "\x7fELF\0"),
+                        Add(SSOT, "[aihints.tool]\npath = 'usr/bin/tool'\nhint = ''\n"),
+                    ],
+                    Ok("5 of 6 taggable"),
+                ),
+                (
+                    "a registered program that is not in the tree",
+                    &[Add(SSOT, "[aihints.tool]\npath = 'usr/bin/tool'\nhint = 'x'\n")],
+                    Ok("5 of 6 taggable"),
+                ),
+                (
+                    "a registered hint covers a text file",
+                    &[Add(SSOT, "[aihints.prompt]\npath = 'prompt.md'\nhint = 'x'\n")],
+                    Ok("6 of 6 taggable"),
+                ),
+                (
+                    "slack in a repository, where untracked files do not count",
+                    &[Swap(SSOT, "= 1", "= 3"), Git("."), Put("scratch.md", "untracked\n")],
+                    Err(&["mios.toml:3: [ai_tag].max_untagged 3 leaves 2 file(s) of slack over the measured 1 untagged; lower it to 1"]),
+                ),
+                ("a repository at its ceiling", &[Git("."), Put("scratch.md", "untracked\n")], Ok("5 of 6 taggable")),
+                ("slack is not measured without a repository", &[Swap(SSOT, "= 1", "= 3")], Ok("5 of 6")),
+                ("nor in an incomplete tree", &[Git("."), Drop("prompt.md")], Ok("5 of 5 taggable")),
+                ("no taggable file", &[Git("data.json")], Err(&["no subjects examined"])),
+                ("an unreadable file", &[Link("x.sh", "/proc/self/mem")], Err(&["x.sh: Input/output error"])),
+                ("a link to nothing", &[Link("x.sh", "gone")], Ok("5 of 6 taggable")),
+                (
+                    "no ceiling",
+                    &[Swap(SSOT, "max_untagged", "other")],
+                    Err(&["SSOT ai_tag.max_untagged is missing"]),
+                ),
+                (
+                    "a ceiling that is no count",
+                    &[Swap(SSOT, "= 1", "= -1")],
+                    Err(&["SSOT ai_tag.max_untagged must be a non-negative integer"]),
+                ),
+                ("no SSOT", &[Drop(SSOT)], Err(&["usr/share/mios/mios.toml: No such file"])),
+            ],
         );
-        ssot
-    }
-
-    #[test]
-    fn structured_resolves_floated_ports_ssot_contract_and_manifest_references() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let base = structured_ssot();
-        write(root, SSOT, &base)?;
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(structured(&ctx).is_err());
-        write(
-            root,
-            "usr/share/containers/systemd/light.container",
-            "[Container]\nExec=--listen 0.0.0.0:${MIOS_PORTS_LLM_LIGHT}\n",
-        )?;
-        write(
-            root,
-            "usr/share/mios/ai/v1/tools.json",
-            r#"{"data":[{"name":"t","chat_completions":"/usr/lib/mios/tools/t.json","schema_output":null}]}"#,
-        )?;
-        write(root, "usr/lib/mios/tools/t.json", "{}")?;
-        assert!(structured(&ctx).is_ok_and(
-            |m| m.contains("1 localhost lane(s)") && m.contains("1 tools.json reference")
+        wrong.extend(table::run(
+            &VLLMNameCanonicalCheck,
+            NAMES,
+            &[
+                ("short names", &[], Ok("scan: 2 subject(s) examined")),
+                (
+                    "both long names, also inside a longer one",
+                    &[
+                        Add(
+                            "automation/10-a.sh",
+                            "MIOS_AI_VLLM_NAME=1\nMIOS_AI_SGLANG_NAME=1\n",
+                        ),
+                        Put("usr/lib/mios/deep/c.py", "OLD_MIOS_AI_VLLM_NAME = 1\n"),
+                    ],
+                    Err(&[
+                        "automation/10-a.sh:2: legacy long-form inference variable",
+                        "automation/10-a.sh:3: legacy long-form inference variable",
+                        "usr/lib/mios/deep/c.py:1: legacy long-form inference variable",
+                    ]),
+                ),
+                (
+                    "the gate script names them to forbid them",
+                    &[Put("automation/98-drift-checks.sh", "MIOS_AI_VLLM_\n")],
+                    Ok("2 subject"),
+                ),
+                (
+                    "text that is not UTF-8 is still read",
+                    &[Raw("usr/lib/mios/b.sh", b"\xe9 MIOS_AI_VLLM_X\n")],
+                    Err(&["usr/lib/mios/b.sh:1: "]),
+                ),
+                (
+                    "a binary is no subject",
+                    &[Put("usr/lib/mios/b.sh", "\0MIOS_AI_VLLM_X")],
+                    Ok("1 subject"),
+                ),
+                (
+                    "zero-byte files are no subjects",
+                    &[Put("automation/10-a.sh", ""), Put("usr/lib/mios/b.sh", "")],
+                    Err(&["no subjects examined"]),
+                ),
+                (
+                    "a directory is gone",
+                    &[Drop("usr/lib/mios")],
+                    Err(&["required source directory usr/lib/mios is missing"]),
+                ),
+            ],
         ));
-        write(root, SSOT, &format!("{base}[nodes.local-cpu]\nendpoint = \"http://127.0.0.1:${{MIOS_PORTS_CPU_NODE}}/v1\"\n"))?;
-        assert!(
-            structured(&ctx).is_err_and(|e| e.contains("[nodes.local-cpu]")
-                && e.contains("localhost:8510")
-                && e.contains("dangling"))
-        );
-        write(
-            root,
-            "usr/lib/systemd/system/cpu.service",
-            "[Service]\nExecStart=/usr/bin/server --port ${MIOS_PORTS_CPU_NODE:-1}\n",
-        )?;
-        assert!(structured(&ctx).is_ok_and(|m| m.contains("2 localhost lane(s)")));
-        // A Windows-host lane is served by its declared host config, which must
-        // listen on the lane's port; a missing or mismatched config fails.
-        let host = format!("{base}[nodes.local-host]\nendpoint = \"http://127.0.0.1:${{MIOS_PORTS_CPU_NODE}}/v1\"\nhost_served = \"usr/share/mios/windows/host.cfg\"\n");
-        fs::remove_file(root.join("usr/lib/systemd/system/cpu.service"))?;
-        write(root, SSOT, &host)?;
-        assert!(structured(&ctx)
-            .is_err_and(|e| e.contains("host_served usr/share/mios/windows/host.cfg")));
-        write(
-            root,
-            "usr/share/mios/windows/host.cfg",
-            "-File srv.ps1 -Mode Server -Port 9999\n",
-        )?;
-        assert!(structured(&ctx).is_err_and(|e| e.contains("does not listen on localhost:8510")));
-        write(
-            root,
-            "usr/share/mios/windows/host.cfg",
-            "-File srv.ps1 -Mode Server -Port 8510\n",
-        )?;
-        assert!(structured(&ctx).is_ok_and(|m| m.contains("2 localhost lane(s)")));
-        write(
-            root,
-            "usr/lib/systemd/system/cpu.service",
-            "[Service]\nExecStart=/usr/bin/server --port ${MIOS_PORTS_CPU_NODE:-1}\n",
-        )?;
-        write(root, SSOT, &format!("{base}[nodes.local-typo]\nendpoint = \"http://localhost:${{MIOS_PORTS_NOPE}}/v1\"\n"))?;
-        assert!(structured(&ctx).is_err_and(
-            |e| e.contains("[nodes.local-typo]") && e.contains("not an SSOT [ports] key")
+        let tool = "tools/mios-aiplane-lint";
+        wrong.extend(table::run(
+            &AgentPipeBudgetsCheck,
+            &[],
+            &[
+                (
+                    "the tool passes",
+                    &[Link(tool, "/bin/echo")],
+                    Ok("mios-aiplane-lint [] exit 0: --root /"),
+                ),
+                (
+                    "the tool fails",
+                    &[Link(tool, "/bin/false")],
+                    Err(&["mios-aiplane-lint [] exit status: 1"]),
+                ),
+                (
+                    "the tool is absent",
+                    &[],
+                    Err(&["required native mios-aiplane-lint unavailable"]),
+                ),
+            ],
         ));
-        write(root, SSOT, &base)?;
-        write(root, "usr/share/mios/ai/v1/broken.json", "{")?;
-        assert!(
-            structured(&ctx).is_err_and(|e| e.contains("broken.json:1: does not parse as JSON"))
-        );
-        fs::remove_file(root.join("usr/share/mios/ai/v1/broken.json"))?;
-        fs::remove_file(root.join("usr/lib/mios/tools/t.json"))?;
-        assert!(
-            structured(&ctx).is_err_and(|e| e.contains("/usr/lib/mios/tools/t.json is missing"))
-        );
-        write(root, "usr/lib/mios/tools/t.json", "{}")?;
-        write(
-            root,
-            SSOT,
-            &base.replace("surface_default = \"clean\"", "surface_default = \"loud\""),
-        )?;
-        assert!(structured(&ctx).is_err_and(|e| e.contains("surface_default \"loud\"")));
-        write(
-            root,
-            SSOT,
-            &base
-                .replace("reflexion_enable = true\n", "")
-                .replace("plan = true\n", "")
-                .replacen("reasoning_parser = \"qwen3\"\n", "", 1)
-                .replace("[lanes.vllm]", "[lanes.other]"),
-        )?;
-        assert!(
-            structured(&ctx).is_err_and(|e| e.contains("[agent_pipe].reflexion_enable")
-                && e.contains("[observability.channels] key 'plan' is missing")
-                && e.contains("[lanes.light].reasoning_parser is missing")
-                && e.contains("[lanes.vllm] section is missing"))
-        );
-        write(
-            root,
-            SSOT,
-            &base.replace("localhost:${MIOS_PORTS_LLM_LIGHT}", "peer:9001"),
-        )?;
-        assert!(structured(&ctx)
-            .is_err_and(|e| e.contains("no [nodes.*] endpoint resolves to a localhost lane")));
-        Ok(())
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    const LIGHT: &str = "usr/share/containers/systemd/light.container";
+    const CPU: &str = "usr/lib/systemd/system/cpu.service";
+    const HOST: &str = "usr/share/mios/windows/host.cfg";
+    const TOOLS: &str = "usr/share/mios/ai/v1/tools.json";
+    const TOOL: &str = "usr/lib/mios/tools/t.json";
+    /// Nodes only: every other key the check asks for is absent.
+    const LANES: &str = "[ports]
+llm_light = 8500
+cpu_node = 8510
+llm_pool = 8530
+[nodes.local-light]
+endpoint = 'http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1'
+[nodes.remote]
+endpoint = 'http://peer.tailnet:9000/v1'
+[nodes.inert]
+endpoint = ''
+";
+    const SURFACE: &str = "[observability]
+surface_default = 'clean'
+[observability.channels]
+thinking = true
+plan = true
+tool_call = true
+tool_result = true
+source = true
+content = true
+[agent_pipe]
+tool_loop_limit = 8
+reflexion_limit = 2
+reflexion_enable = true
+";
+    const ENGINES: &str = "[lanes.light]
+stream_thinking = true
+tool_call_parser = 'a'
+reasoning_parser = 'b'
+constrained_tools = true
+[lanes.sglang]
+stream_thinking = true
+tool_call_parser = 'a'
+reasoning_parser = 'c'
+constrained_tools = true
+[lanes.vllm]
+stream_thinking = true
+tool_call_parser = 'a'
+reasoning_parser = 'c'
+constrained_tools = true
+";
+    /// Units the SSOT declares: an engine container, and a program that reads its own port.
+    const ENGINE: &str = "[ai]
+engine = 'gpu'
+[containers.mios-llm-light.Container]
+Image = 'x'
+[containers.mios-llm-light.engine]
+select = 'ai.engine'
+[containers.mios-llm-light.engine.gpu.Container]
+Exec = ['--port ${MIOS_PORTS_LLM_LIGHT}']
+";
+    const POOL_NODE: &str =
+        "[nodes.pool]\nendpoint = 'http://127.0.0.1:${MIOS_PORTS_LLM_POOL}/v1'\n";
+    const POOL: &str = "[units.'mios-llm-pool.service'.Service]\nExecStart = '/usr/bin/serve'\n";
+    const CPU_NODE: &str =
+        "[nodes.local-cpu]\nendpoint = 'http://127.0.0.1:${MIOS_PORTS_CPU_NODE}/v1'\n";
+    const CPU_UNIT: &str =
+        "[Service]\nExecStart=/usr/bin/server --port ${MIOS_PORTS_CPU_NODE:-1}\n";
+    const HOSTED: &str = "host_served = 'usr/share/mios/windows/host.cfg'\n";
+
+    const CAPS_SSOT: &str = "[ai]
+permission_tiers = ['read', 'write', 'interactive']
+[verbs.alpha]
+section = 'Core'
+permission = 'write'
+[verbs.button]
+desc = 'configurator button, not an agent verb'
+[verbs.root]
+section = 'Core'
+permission = 'admin'
+[recipes.list]
+linux = 'ls'
+windows = ''
+";
+    const COMMITTED: &str = r#"{"object":"mios.capability.manifest","data":[
+{"name":"list","kind":"recipe","tier":"read","platforms":["linux"]},
+{"name":"flow","kind":"skill","tier":"write","uses":["alpha"]},
+{"name":"alpha","kind":"verb","tier":"write"}]}"#;
+    const FLOW: &str = "usr/share/mios/skills/flow.json";
+    const DANGLING: &str = "usr/share/mios/skills/dangling.json";
+    const STALE: &str = "stale against usr/share/mios/mios.toml [verbs.*]+[recipes.*] and usr/share/mios/skills/*.json; regenerate with mios-ai-capabilities-gen";
+
     #[test]
-    fn structured_counts_ssot_declared_units_as_shipped() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(
-            root,
-            "usr/share/mios/ai/v1/tools.json",
-            r#"{"data":[{"name":"t","responses":"/usr/lib/t.json"}]}"#,
-        )?;
-        write(root, "usr/lib/t.json", "{}")?;
-        let base = structured_ssot()
-            .replace("[ports]\n", "[ports]\nllm_pool = 8530\n")
-            + "[ai]\nengine = \"gpu\"\n[nodes.pool]\nendpoint = \"http://127.0.0.1:${MIOS_PORTS_LLM_POOL}/v1\"\n";
-        let light = "[containers.mios-llm-light.Container]\nImage = \"x\"\n[containers.mios-llm-light.engine]\nselect = \"ai.engine\"\n[containers.mios-llm-light.engine.gpu.Container]\nExec = [\"--port ${MIOS_PORTS_LLM_LIGHT}\"]\n";
-        // This one's program reads [ports] itself, so only its name ties it to the lane.
-        let pool = "[units.\"mios-llm-pool.service\".Service]\nExecStart = \"/usr/bin/serve\"\n";
-        let check = |ssot: String| -> Result<audit::Audit, Box<dyn std::error::Error>> {
-            write(root, SSOT, &ssot)?;
-            Ok(structured(&DriftCtx::new(root.into(), false)))
+    fn manifest_checks_report_exactly_what_each_tree_deserves() {
+        let ssot = [LANES, SURFACE, ENGINES].concat();
+        let tree = [
+            (SSOT, &*ssot),
+            (
+                LIGHT,
+                "[Container]\nExec=--listen 0.0.0.0:${MIOS_PORTS_LLM_LIGHT}\n",
+            ),
+            (
+                TOOLS,
+                r#"{"data":[{"name":"t","chat_completions":"/usr/lib/mios/tools/t.json","schema_output":null}]}"#,
+            ),
+            (TOOL, "{}"),
+        ];
+        let hosted = [CPU_NODE, HOSTED].concat();
+        let mut wrong = table::run(
+            &StructuredAIManifestCheck,
+            &tree,
+            &[
+                (
+                    "a served lane",
+                    &[],
+                    Ok("1 localhost lane(s) served by 1 shipped unit(s), SSOT observability/lanes/agent_pipe keys present, 1 ai/v1 manifest(s) parsed, 1 tools.json reference(s) resolved"),
+                ),
+                (
+                    "a lane no unit serves",
+                    &[Add(SSOT, CPU_NODE)],
+                    Err(&["[nodes.local-cpu] endpoint http://127.0.0.1:${MIOS_PORTS_CPU_NODE}/v1 -> localhost:8510 is served by no shipped unit (dangling lane)"]),
+                ),
+                ("a second lane with its service", &[Add(SSOT, CPU_NODE), Put(CPU, CPU_UNIT)], Ok("2 localhost lane(s) served by 2")),
+                (
+                    "a lane and a unit with plain port numbers",
+                    &[
+                        Add(SSOT, "[nodes.plain]\nendpoint = 'http://host.containers.internal:9100/v1'\n"),
+                        Put("etc/containers/systemd/p.container", "[Container]\nPublishPort=9100\n"),
+                    ],
+                    Ok("2 localhost lane(s) served by 2"),
+                ),
+                (
+                    "a host lane without its config",
+                    &[Add(SSOT, &hosted)],
+                    Err(&["[nodes.local-cpu] host_served usr/share/mios/windows/host.cfg: No such file"]),
+                ),
+                (
+                    "a host config on another port",
+                    &[Add(SSOT, &hosted), Put(HOST, "-File srv.ps1 -Mode Server -Port 9999\n")],
+                    Err(&["host_served usr/share/mios/windows/host.cfg does not listen on localhost:8510"]),
+                ),
+                (
+                    "a host config on the lane's port",
+                    &[Add(SSOT, &hosted), Put(HOST, "-File srv.ps1 -Mode Server -Port 8510\n")],
+                    Ok("2 localhost lane(s) served by 1"),
+                ),
+                (
+                    "a host config that names an address",
+                    &[Add(SSOT, &hosted), Put(HOST, "listen 0.0.0.0:8510\n")],
+                    Ok("2 localhost lane(s) served by 1"),
+                ),
+                (
+                    "node keys that are not text",
+                    &[
+                        Add(SSOT, "[nodes.a]\nendpoint = 1\n[nodes.b]\nendpoint = 'http://localhost:8500'\nhost_served = 1\n"),
+                    ],
+                    Err(&["[nodes.a] endpoint must be a string", "[nodes.b] host_served must be a repo path"]),
+                ),
+                (
+                    "a port variable the SSOT does not have",
+                    &[Add(SSOT, "[nodes.local-typo]\nendpoint = 'http://localhost:${MIOS_PORTS_NOPE}/v1'\n")],
+                    Err(&["[nodes.local-typo] endpoint http://localhost:${MIOS_PORTS_NOPE}/v1 names a port variable that is not an SSOT [ports] key"]),
+                ),
+                (
+                    "no local lane",
+                    &[Swap(SSOT, "localhost:${MIOS_PORTS_LLM_LIGHT}", "peer:9001")],
+                    Err(&["no [nodes.*] endpoint resolves to a localhost lane"]),
+                ),
+                (
+                    "no unit",
+                    &[Drop(LIGHT)],
+                    Err(&["no .container/.service unit found", "localhost:8500 is served by no shipped unit"]),
+                ),
+                (
+                    "a tracked unit directory is gone",
+                    &[Put(CPU, CPU_UNIT), Git("."), Drop("usr/share/containers")],
+                    Err(&[
+                        "usr/share/containers/systemd: tracked directory is missing from the tree",
+                        "localhost:8500 is served by no shipped unit",
+                    ]),
+                ),
+                (
+                    "a manifest that does not parse",
+                    &[Put("usr/share/mios/ai/v1/broken.json", "{")],
+                    Err(&["usr/share/mios/ai/v1/broken.json:1: does not parse as JSON"]),
+                ),
+                (
+                    "a manifest that cannot be read",
+                    &[Put("usr/share/mios/ai/v1/dir.json/x", "")],
+                    Err(&["usr/share/mios/ai/v1/dir.json: unreadable: "]),
+                ),
+                ("other files beside the manifests", &[Put("usr/share/mios/ai/v1/note.txt", "{")], Ok("1 ai/v1 manifest(s)")),
+                (
+                    "a reference to a file that is gone",
+                    &[Drop(TOOL)],
+                    Err(&["tools.json: \"t\" chat_completions -> /usr/lib/mios/tools/t.json is missing from the tree"]),
+                ),
+                (
+                    "each kind of reference",
+                    &[Put(TOOLS, r#"{"data":["x",{"name":"a","responses":"/usr/a"},{"schema_output":"/usr/b"},{"name":"c","responses":"/usr/../c"},{"responses":"/opt/d"}]}"#)],
+                    Err(&["\"a\" responses -> /usr/a is missing", "null schema_output -> /usr/b is missing", "\"c\" responses -> /usr/../c escapes /usr"]),
+                ),
+                (
+                    "a tool list without entries",
+                    &[Put(TOOLS, "{}")],
+                    Err(&["tools.json: data must be an array", "tools.json: declares no /usr/ reference"]),
+                ),
+                (
+                    "no tool list",
+                    &[Drop(TOOLS), Put("usr/share/mios/ai/v1/x.json", "{}")],
+                    Err(&["ai/v1/tools.json: missing, so no tool reference was resolved"]),
+                ),
+                (
+                    "no manifest",
+                    &[Drop(TOOLS), Put("usr/share/mios/ai/v1/x", "")],
+                    Err(&["ai/v1: no *.json manifest found", "ai/v1/tools.json: missing"]),
+                ),
+                ("no manifest directory", &[Drop("usr/share/mios/ai")], Err(&["the ai/v1 manifest directory is required"])),
+                (
+                    "an unknown surface",
+                    &[Swap(SSOT, "'clean'", "'loud'")],
+                    Err(&["[observability] surface_default \"loud\" must be 'clean' or 'inline'"]),
+                ),
+                ("the other surface", &[Swap(SSOT, "'clean'", "'inline'")], Ok("1 localhost lane(s)")),
+                (
+                    "some required keys are gone",
+                    &[
+                        Swap(SSOT, "reflexion_enable = true\n", ""),
+                        Swap(SSOT, "plan = true\n", ""),
+                        Swap(SSOT, "reasoning_parser = 'b'\n", ""),
+                        Swap(SSOT, "[lanes.vllm]", "[lanes.other]"),
+                    ],
+                    Err(&[
+                        "[observability.channels] key 'plan' is missing",
+                        "[lanes.light].reasoning_parser is missing",
+                        "[lanes.vllm] section is missing",
+                        "[agent_pipe].reflexion_enable is missing",
+                    ]),
+                ),
+                (
+                    "every required section is gone",
+                    &[Put(SSOT, LANES)],
+                    Err(&[
+                        "[observability] surface_default is missing",
+                        "[observability.channels] key 'thinking' is missing",
+                        "[observability.channels] key 'plan' is missing",
+                        "[observability.channels] key 'tool_call' is missing",
+                        "[observability.channels] key 'tool_result' is missing",
+                        "[observability.channels] key 'source' is missing",
+                        "[observability.channels] key 'content' is missing",
+                        "[lanes.light] section is missing",
+                        "[lanes.sglang] section is missing",
+                        "[lanes.vllm] section is missing",
+                        "[agent_pipe].tool_loop_limit is missing",
+                        "[agent_pipe].reflexion_limit is missing",
+                        "[agent_pipe].reflexion_enable is missing",
+                    ]),
+                ),
+                (
+                    "a lane section without its keys",
+                    &[Put(SSOT, &[LANES, SURFACE, "[lanes.light]\n[lanes.sglang]\n[lanes.vllm]\n"].concat())],
+                    Err(&[
+                        "[lanes.light].stream_thinking is missing",
+                        "[lanes.light].tool_call_parser is missing",
+                        "[lanes.light].reasoning_parser is missing",
+                        "[lanes.light].constrained_tools is missing",
+                        "[lanes.sglang].stream_thinking is missing",
+                        "[lanes.sglang].tool_call_parser is missing",
+                        "[lanes.sglang].reasoning_parser is missing",
+                        "[lanes.sglang].constrained_tools is missing",
+                        "[lanes.vllm].stream_thinking is missing",
+                        "[lanes.vllm].tool_call_parser is missing",
+                        "[lanes.vllm].reasoning_parser is missing",
+                        "[lanes.vllm].constrained_tools is missing",
+                    ]),
+                ),
+                ("no SSOT", &[Drop(SSOT)], Err(&["usr/share/mios/mios.toml: No such file"])),
+                ("a tracked SSOT is gone", &[Git("."), Drop("usr")], Err(&["usr/share/mios/mios.toml: No such file"])),
+            ],
+        );
+
+        let ssot = [&*ssot, ENGINE, POOL_NODE].concat();
+        let tree = [(SSOT, &*ssot), tree[2], tree[3]];
+        const POOL_DANGLES: &str = "localhost:8530 is served by no shipped unit";
+        wrong.extend(table::run(
+            &StructuredAIManifestCheck,
+            &tree,
+            &[
+                (
+                    "units the SSOT declares",
+                    &[Add(SSOT, POOL)],
+                    Ok("2 localhost lane(s) served by 2"),
+                ),
+                (
+                    "an engine that is not selected ships nothing",
+                    &[Add(SSOT, POOL), Swap(SSOT, "engine.gpu", "engine.cpu")],
+                    Err(&["localhost:8500 is served by no shipped unit"]),
+                ),
+                (
+                    "a declared unit on another port",
+                    &[Add(SSOT, POOL), Swap(SSOT, "/serve", "/serve --port 9999")],
+                    Err(&[POOL_DANGLES]),
+                ),
+                (
+                    "a policy table declares no unit",
+                    &[Add(
+                        SSOT,
+                        "[units.'mios-llm-pool.service']\nenable = true\n",
+                    )],
+                    Err(&[POOL_DANGLES]),
+                ),
+            ],
+        ));
+
+        let tree = [
+            (SSOT, CAPS_SSOT),
+            (CAPS, COMMITTED),
+            (
+                FLOW,
+                r#"{"name":"flow","body":{"steps":[{"verb":"alpha"}]}}"#,
+            ),
+            (DANGLING, r#"{"body":{"steps":[{"verb":"missing"}]}}"#),
+        ];
+        // Tier "?" and no platforms, so every entry of the projection shows in the findings.
+        let unknown = |names: &[&str]| {
+            let entry = |name: &&str| {
+                let (kind, name) = name.split_once(':').unwrap();
+                format!(r#"{{"kind":"{kind}","name":"{name}","tier":"?"}}"#)
+            };
+            format!(
+                r#"{{"data":[{}]}}"#,
+                names.iter().map(entry).collect::<Vec<_>>().join(",")
+            )
         };
-        let verdict = check(format!("{base}{light}{pool}"))?;
-        assert!(
-            verdict
-                .as_ref()
-                .is_ok_and(|m| m.contains("2 localhost lane(s) served by 2")),
-            "{verdict:?}"
-        );
-        // An engine that is declared but not selected ships nothing.
-        let other = light.replace("engine.gpu", "engine.cpu");
-        assert!(check(format!("{base}{other}{pool}"))?
-            .is_err_and(|e| e.contains("localhost:8500 is served by no shipped unit")));
-        // A unit that names some other port does not serve the lane, whatever its name.
-        let moved = pool.replace("/serve", "/serve --port 9999");
-        assert!(check(format!("{base}{light}{moved}"))?
-            .is_err_and(|e| e.contains("localhost:8530 is served by no shipped unit")));
-        // A per-unit policy table without a [Service] section declares no unit.
-        let policy = "[units.\"mios-llm-pool.service\"]\nenable = true\n";
-        assert!(check(format!("{base}{light}{policy}"))?
-            .is_err_and(|e| e.contains("localhost:8530 is served by no shipped unit")));
-        Ok(())
-    }
-
-    const CAPS_SSOT: &str = "[ai]\npermission_tiers = ['read', 'write', 'interactive']\n[verbs.alpha]\nsection = 'Core'\npermission = 'write'\n[verbs.button]\ndesc = 'configurator button, not an agent verb'\n[verbs.root]\nsection = 'Core'\npermission = 'admin'\n[recipes.list]\nlinux = 'ls'\nwindows = ''\n";
-
-    fn committed(tier: &str, platforms: &str) -> String {
-        format!(
-            r#"{{"object":"mios.capability.manifest","ceiling":"interactive","data":[{{"name":"list","kind":"recipe","tier":"read","platforms":{platforms}}},{{"name":"flow","kind":"skill","tier":"write","uses":["alpha"]}},{{"name":"alpha","kind":"verb","tier":"{tier}"}}]}}"#
-        )
-    }
-
-    #[test]
-    fn capability_manifest_reprojects_verbs_recipes_and_skills() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(root, SSOT, CAPS_SSOT)?;
-        write(
-            root,
-            &format!("{SKILLS}/flow.json"),
-            r#"{"name":"flow","body":{"steps":[{"verb":"alpha"}]}}"#,
-        )?;
-        write(
-            root,
-            &format!("{SKILLS}/dangling.json"),
-            r#"{"body":{"steps":[{"verb":"missing"}]}}"#,
-        )?;
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(capabilities(&ctx).is_err_and(|e| e.contains(CAPS)));
-        write(root, CAPS, &committed("write", r#"["linux"]"#))?;
-        assert!(capabilities(&ctx).is_ok_and(|m| m.contains("3 SSOT capabilities")));
-        write(root, CAPS, &committed("read", r#"["linux"]"#))?;
-        assert!(capabilities(&ctx)
-            .is_err_and(|e| e.contains("~ verb:alpha tier \"read\" -> \"write\"")
-                && e.contains("mios-ai-capabilities-gen")));
-        write(root, CAPS, &committed("write", r#"["linux","windows"]"#))?;
-        assert!(capabilities(&ctx).is_err_and(|e| e.contains("~ recipe:list platforms")));
-        write(root, CAPS, &committed("write", r#"["linux"]"#))?;
-        write(
-            root,
-            SSOT,
-            &format!("{CAPS_SSOT}[verbs.beta]\nsection = 'Core'\n"),
-        )?;
-        assert!(capabilities(&ctx)
-            .is_err_and(|e| e.contains("+ verb:beta (in SSOT, missing from committed)")));
-        write(
-            root,
-            SSOT,
-            &CAPS_SSOT.replace("permission = 'write'", "permission = 'admin'"),
-        )?;
-        assert!(capabilities(&ctx)
-            .is_err_and(|e| e.contains("- verb:alpha") && e.contains("- skill:flow")));
-        write(root, &format!("{SKILLS}/again.json"), r#"{"name":"flow"}"#)?;
-        assert!(capabilities(&ctx).is_err_and(|e| e.contains("more than one file")));
-        fs::remove_file(root.join(format!("{SKILLS}/again.json")))?;
-        fs::remove_file(root.join(format!("{SKILLS}/flow.json")))?;
-        fs::remove_file(root.join(format!("{SKILLS}/dangling.json")))?;
-        write(
-            root,
-            SSOT,
-            "[ai]\npermission_tiers = ['read', 'write', 'interactive']\n",
-        )?;
-        write(root, CAPS, r#"{"data":[]}"#)?;
-        assert!(capabilities(&ctx).is_err_and(|e| e.contains("no subjects examined")));
-        Ok(())
-    }
-
-    // The registered checks, not only their helpers: each fixture is a Pass
-    // and each planted defect a Fail through `Check::run`, so a check whose
-    // run() stopped calling its audit cannot keep these tests green.
-
-    fn run_verdict(check: &dyn Check, root: &Path) -> Verdict {
-        check.run(&DriftCtx::new(root.into(), false))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn hint_coverage_check_passes_under_the_ceiling_and_fails_a_planted_untagged_file() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(root, SSOT, HINT_POLICY)?;
-        write(root, TAGGER, TAGGER_FIXTURE)?;
-        write(root, "a.sh", "#!/bin/sh\n# AI-hint: tagged script\n")?;
-        write(root, "prompt.md", "header-free prompt\n")?;
-        let verdict = run_verdict(&HintCoverageCheck, root);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 of 2 taggable")),
-            "{verdict:?}"
-        );
-        write(root, "planted.md", "another header-free doc\n")?;
-        let verdict = run_verdict(&HintCoverageCheck, root);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("planted.md:1:")
-                && t.contains("2 untagged > [ai_tag].max_untagged 1")),
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn structured_check_passes_a_served_lane_and_fails_a_planted_missing_reference() -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(root, SSOT, &structured_ssot())?;
-        write(
-            root,
-            "usr/share/containers/systemd/light.container",
-            "[Container]\nExec=--listen 0.0.0.0:${MIOS_PORTS_LLM_LIGHT}\n",
-        )?;
-        write(
-            root,
-            "usr/share/mios/ai/v1/tools.json",
-            r#"{"data":[{"name":"t","chat_completions":"/usr/lib/mios/tools/t.json"}]}"#,
-        )?;
-        write(root, "usr/lib/mios/tools/t.json", "{}")?;
-        let verdict = run_verdict(&StructuredAIManifestCheck, root);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("1 localhost lane(s)")),
-            "{verdict:?}"
-        );
-        fs::remove_file(root.join("usr/lib/mios/tools/t.json"))?;
-        let verdict = run_verdict(&StructuredAIManifestCheck, root);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("/usr/lib/mios/tools/t.json is missing")),
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn capability_manifest_check_passes_a_matching_projection_and_fails_a_planted_tier_drift(
-    ) -> Outcome {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        write(root, SSOT, CAPS_SSOT)?;
-        write(
-            root,
-            &format!("{SKILLS}/flow.json"),
-            r#"{"name":"flow","body":{"steps":[{"verb":"alpha"}]}}"#,
-        )?;
-        write(root, CAPS, &committed("write", r#"["linux"]"#))?;
-        let verdict = run_verdict(&CapabilityManifestCheck, root);
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("3 SSOT capabilities")),
-            "{verdict:?}"
-        );
-        write(root, CAPS, &committed("read", r#"["linux"]"#))?;
-        let verdict = run_verdict(&CapabilityManifestCheck, root);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("~ verb:alpha tier \"read\" -> \"write\"")),
-            "{verdict:?}"
-        );
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod empty_subject_tests {
-    use super::*;
-    use std::path::Path;
-
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn passes(check: &dyn Check, root: &Path) -> bool {
-        matches!(
-            check.run(&DriftCtx::new(root.into(), false)),
-            Verdict::Pass(_)
-        )
-    }
-
-    #[test]
-    fn zero_byte_files_are_not_scanned_subjects() {
-        let temp = tempfile::tempdir().unwrap();
-        put(temp.path(), "automation/10-a.sh", "");
-        put(temp.path(), "usr/lib/mios/b.sh", "");
-        assert!(!passes(&VLLMNameCanonicalCheck, temp.path()));
-        put(temp.path(), "usr/lib/mios/b.sh", "echo ok\n");
-        assert!(passes(&VLLMNameCanonicalCheck, temp.path()));
+        let all = unknown(&[
+            "recipe:both",
+            "recipe:bare",
+            "recipe:win",
+            "skill:deep",
+            "skill:idle",
+            "skill:loop1",
+            "skill:loop2",
+            "skill:mixed",
+            "skill:peek",
+            "verb:key",
+            "verb:look",
+            "verb:plain",
+            "verb:shell",
+        ]);
+        let mut cases = "[ai]\npermission_tiers = ['read', 'write', 'interactive']\n".to_owned();
+        for (name, body) in [
+            (
+                "verbs.look",
+                "section = 'x'\npermission = 'READ'\ntier = 'common'",
+            ),
+            ("verbs.plain", "section = 'x'"),
+            ("verbs.key", "section = 'x'\npermission = 'write'"),
+            ("verbs.shell", "section = 'x'\npermission = 'interactive'"),
+            ("verbs.weird", "section = 'x'\npermission = 'superuser'"),
+            ("verbs.blank", "section = 'x'\npermission = ''"),
+            (
+                "recipes.both",
+                "permission = 'read'\nwindows = 'explorer'\nlinux = 'xdg-open'",
+            ),
+            (
+                "recipes.win",
+                "permission = 'interactive'\nwindows = 'shutdown'",
+            ),
+            ("recipes.bare", ""),
+            ("recipes.weird", "permission = 'superuser'\nlinux = 'x'"),
+        ] {
+            cases.push_str(&format!("[{name}]\n{body}\n"));
+        }
+        let steps = |verbs: &[&str]| {
+            let steps: Vec<_> = verbs
+                .iter()
+                .map(|verb| serde_json::json!({"verb": verb}))
+                .collect();
+            serde_json::json!({"body": {"steps": steps}}).to_string()
+        };
+        let skill = |name: &str| format!("{SKILLS}/{name}.json");
+        wrong.extend(table::run(
+            &CapabilityManifestCheck,
+            &tree,
+            &[
+                (
+                    "in step",
+                    &[],
+                    Ok("capability manifest: 3 SSOT capabilities match"),
+                ),
+                (
+                    "another tier",
+                    &[Swap(
+                        CAPS,
+                        r#""verb","tier":"write""#,
+                        r#""verb","tier":"read""#,
+                    )],
+                    Err(&["~ verb:alpha tier \"read\" -> \"write\"", STALE]),
+                ),
+                (
+                    "another platform",
+                    &[Swap(CAPS, r#"["linux"]"#, r#"["linux","windows"]"#)],
+                    Err(&[
+                        "~ recipe:list platforms [\"linux\", \"windows\"] -> [\"linux\"]",
+                        STALE,
+                    ]),
+                ),
+                (
+                    "a verb that is not committed",
+                    &[Add(SSOT, "[verbs.beta]\nsection = 'Core'\n")],
+                    Err(&["+ verb:beta (in SSOT, missing from committed)", STALE]),
+                ),
+                (
+                    "a verb the lattice no longer admits, and the skill that uses it",
+                    &[Swap(SSOT, "permission = 'write'", "permission = 'admin'")],
+                    Err(&[
+                        "- skill:flow (committed, no longer in SSOT)",
+                        "- verb:alpha (committed, no longer in SSOT)",
+                        STALE,
+                    ]),
+                ),
+                (
+                    "the tier and platforms of every kind of entry",
+                    &[
+                        Put(SSOT, &cases),
+                        Put(CAPS, &all),
+                        Drop(FLOW),
+                        Put(&skill("deep"), &steps(&["look", "mixed"])),
+                        Put(&skill("mixed"), &steps(&["key", "look"])),
+                        Put(&skill("peek"), &steps(&["look"])),
+                        Put(&skill("idle"), &steps(&[])),
+                        Put(&skill("loop1"), &steps(&["loop2"])),
+                        Put(&skill("loop2"), &steps(&["loop1"])),
+                    ],
+                    Err(&[
+                        "~ recipe:bare tier \"?\" -> \"read\"",
+                        "~ recipe:both tier \"?\" -> \"read\"",
+                        "~ recipe:both platforms [] -> [\"linux\", \"windows\"]",
+                        "~ recipe:win tier \"?\" -> \"interactive\"",
+                        "~ recipe:win platforms [] -> [\"windows\"]",
+                        "~ skill:deep tier \"?\" -> \"write\"",
+                        "~ skill:idle tier \"?\" -> \"read\"",
+                        "~ skill:loop1 tier \"?\" -> \"interactive\"",
+                        "~ skill:loop2 tier \"?\" -> \"interactive\"",
+                        "~ skill:mixed tier \"?\" -> \"write\"",
+                        "~ skill:peek tier \"?\" -> \"READ\"",
+                        "~ verb:key tier \"?\" -> \"write\"",
+                        "~ verb:look tier \"?\" -> \"READ\"",
+                        "~ verb:plain tier \"?\" -> \"read\"",
+                        "~ verb:shell tier \"?\" -> \"interactive\"",
+                        STALE,
+                    ]),
+                ),
+                (
+                    "one skill in two files",
+                    &[Put(&skill("again"), r#"{"name":"flow"}"#)],
+                    Err(&["skills/flow.json: skill flow is declared by more than one file"]),
+                ),
+                (
+                    "a skill that does not parse",
+                    &[Put(FLOW, "{")],
+                    Err(&["skills/flow.json:1: does not parse as JSON"]),
+                ),
+                (
+                    "steps that are no list",
+                    &[Put(FLOW, r#"{"body":{"steps":1}}"#)],
+                    Err(&["skills/flow.json: body.steps must be an array"]),
+                ),
+                (
+                    "no skill directory",
+                    &[Drop(SKILLS)],
+                    Err(&["the structured skills directory is required"]),
+                ),
+                (
+                    "an entry committed twice",
+                    &[Swap(
+                        CAPS,
+                        "[\n{",
+                        "[{\"name\":\"flow\",\"kind\":\"skill\"},\n{",
+                    )],
+                    Err(&["duplicate entry skill:flow", STALE]),
+                ),
+                (
+                    "no manifest",
+                    &[Drop(CAPS)],
+                    Err(&["capabilities.generated.json: No such file"]),
+                ),
+                (
+                    "a truncated manifest",
+                    &[Put(CAPS, "{")],
+                    Err(&["capabilities.generated.json:1: does not parse as JSON"]),
+                ),
+                (
+                    "a manifest without a list",
+                    &[Put(CAPS, r#"{"data":1}"#)],
+                    Err(&["capabilities.generated.json: data must be an array"]),
+                ),
+                (
+                    "no lattice",
+                    &[Swap(SSOT, "['read', 'write', 'interactive']", "[]")],
+                    Err(&["SSOT ai.permission_tiers must be a non-empty lattice"]),
+                ),
+                (
+                    "nothing declared and nothing committed",
+                    &[
+                        Put(SSOT, "[ai]\npermission_tiers = ['read']\n"),
+                        Put(CAPS, r#"{"data":[]}"#),
+                        Drop(FLOW),
+                        Drop(DANGLING),
+                    ],
+                    Err(&["no subjects examined"]),
+                ),
+            ],
+        ));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

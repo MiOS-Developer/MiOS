@@ -5,293 +5,210 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_mios-gate")
-}
+const PROBE: &str = "usr/share/containers/systemd/probe.container";
+const SSOT: &str = "usr/share/mios/mios.toml";
+const PIN: &str = "usr/share/containers/systemd/probe.container:POSTGRES_PASSWORD=mios";
+const PINNED: &str = "Environment=POSTGRES_PASSWORD=mios";
+/// An RPM's unit, installed next to MiOS's when this tree is a live root.
+const FOREIGN: &str = "usr/lib/systemd/system/virtsecretd.service";
+const FOREIGN_TEXT: &str = "[Service]\nEnvironment=VIRTSECRETD_ARGS=\"--timeout 120\"\n";
+const NEW: &str = "NEW credential literal baked into a world-readable unit: ";
+const GONE: &str = "grandfathered entry no longer present (shrink the list): ";
 
-/// A minimal tree: one Quadlet with whatever Environment= lines the caller
-/// asks for, plus the register.
-fn tree(dir: &Path, unit_lines: &[&str], register: &[&str]) {
-    fs::create_dir_all(dir.join("usr/share/containers/systemd")).unwrap();
-    fs::create_dir_all(dir.join("usr/lib/systemd/system")).unwrap();
-    fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
-    let body = format!(
-        "[Unit]\nDescription=probe\n[Service]\n{}\n",
-        unit_lines.join("\n")
+/// One Quadlet with these lines, one empty unit, and the register.
+fn tree(dir: &Path, unit_lines: &str, register: &[&str], secret_keys: &str) {
+    write(
+        dir,
+        PROBE,
+        &format!("[Unit]\nDescription=probe\n[Service]\n{unit_lines}\n"),
     );
-    fs::write(
-        dir.join("usr/share/containers/systemd/probe.container"),
-        body,
-    )
-    .unwrap();
-    fs::write(dir.join("usr/lib/systemd/system/other.service"), "[Unit]\n").unwrap();
-    let rows: String = register.iter().map(|r| format!("  \"{r}\",\n")).collect();
-    fs::write(
-        dir.join("usr/share/mios/mios.toml"),
-        format!("[security.credential_literals]\ngrandfathered = [\n{rows}]\n"),
-    )
-    .unwrap();
+    write(dir, "usr/lib/systemd/system/other.service", "[Unit]\n");
+    write(
+        dir,
+        SSOT,
+        &format!("[security.credential_literals]\ngrandfathered = {register:?}\n{secret_keys}"),
+    );
 }
 
-fn run(dir: &Path) -> (i32, String) {
-    let out = Command::new(bin())
+fn write(dir: &Path, rel: &str, text: &str) {
+    fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+    fs::write(dir.join(rel), text).unwrap();
+}
+
+/// The exit code and the output, the check's name stripped from each line.
+fn run(dir: &Path) -> (i32, Vec<String>) {
+    let out = Command::new(env!("CARGO_BIN_EXE_mios-gate"))
         .args(["credential-literals", "--root"])
         .arg(dir)
         .output()
         .unwrap();
-    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    (out.status.code().unwrap_or(-1), text)
+    let text = [out.stdout, out.stderr].concat();
+    let lines = String::from_utf8_lossy(&text)
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches("[credential-literals] ")
+                .to_string()
+        })
+        .collect();
+    (out.status.code().unwrap_or(-1), lines)
 }
 
-const PIN: &str = "usr/share/containers/systemd/probe.container:POSTGRES_PASSWORD=mios";
-
-#[test]
-fn a_pinned_placeholder_is_clean() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["Environment=POSTGRES_PASSWORD=mios"], &[PIN]);
-    let (code, out) = run(d.path());
-    assert_eq!(code, 0, "{out}");
-}
-
-/// The defect this port exists for. A key-only register grandfathers the KEY,
-/// so an operator's real password baked in by a build-environment variable
-/// reads as the same entry and the gate stays green.
-#[test]
-fn a_changed_value_on_a_grandfathered_key_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["Environment=POSTGRES_PASSWORD=NOT-A-REAL-PASSWORD-negative-test"],
-        &[PIN],
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("NOT-A-REAL-PASSWORD-negative-test"), "{out}");
-    assert!(
-        out.contains("shrink the list"),
-        "the old pin must also read as gone: {out}"
-    );
+/// What is wrong with a run that wanted these findings, or this reason not to run.
+fn misses(dir: &Path, want: &Result<Vec<String>, &str>) -> Option<String> {
+    let (code, lines) = run(dir);
+    let good = match want {
+        Ok(findings) if findings.is_empty() => code == 0,
+        Ok(findings) => code == 1 && lines == *findings,
+        Err(why) => code == 2 && lines.iter().any(|l| l.contains(why)),
+    };
+    (!good).then(|| format!("want {want:?}, got {code} {lines:?}"))
 }
 
 #[test]
-fn a_new_credential_literal_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &[
-            "Environment=POSTGRES_PASSWORD=mios",
-            "Environment=SOME_API_KEY=abcd1234",
-        ],
-        &[PIN],
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("SOME_API_KEY=abcd1234"), "{out}");
-}
-
-/// A register entry that pins no value is the hole itself, so it is a finding.
-#[test]
-fn a_key_only_register_entry_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["Environment=POSTGRES_PASSWORD=mios"],
-        &["usr/share/containers/systemd/probe.container:POSTGRES_PASSWORD"],
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("pins no value"), "{out}");
-}
-
-#[test]
-fn a_stale_register_entry_must_be_shrunk() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["Environment=POSTGRES_PASSWORD=mios"],
-        &[
-            PIN,
-            "usr/share/containers/systemd/gone.container:GONE_TOKEN=x",
-        ],
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("GONE_TOKEN"), "{out}");
-}
-
-/// Indirection through an env var or a systemd specifier is the sanctioned
-/// pattern and must stay clean, or the gate pushes people back to literals.
-#[test]
-fn indirected_values_are_not_literals() {
-    for v in ["${MIOS_PGVECTOR_PASS}", "%d/pgpass", ""] {
+fn a_literal_is_clean_only_when_its_exact_value_is_registered() {
+    let new = |entry: &str| format!("{NEW}{PROBE}:{entry}");
+    let gone = |entry: &str| format!("{GONE}{entry}");
+    let min_two = "[security.secret_keys]\nmin_keys = 3\nkeys = [\"A\", \"B\"]\n";
+    let grant = "[security.secret_keys]\nmin_keys = 1\nkeys = [\"CUSTOM_DISPATCH_GRANT\"]\n";
+    let key_only: &[&str] = &[PIN.trim_end_matches("=mios")];
+    type Row<'a> = (&'a str, &'a str, &'a [&'a str], &'a str, Vec<String>);
+    let rows: Vec<Row> = vec![
+        ("a pinned placeholder", PINNED, &[PIN], "", vec![]),
+        // A key-only register would read an operator's real password, baked in
+        // by a build-environment variable, as the same entry.
+        ("a changed value on a pinned key", "Environment=POSTGRES_PASSWORD=NOT-A-REAL-PASSWORD-negative-test", &[PIN], "",
+            vec![new("POSTGRES_PASSWORD=NOT-A-REAL-PASSWORD-negative-test"), gone(PIN)]),
+        ("a new literal", "Environment=POSTGRES_PASSWORD=mios\nEnvironment=SOME_API_KEY=abcd1234", &[PIN], "",
+            vec![new("SOME_API_KEY=abcd1234")]),
+        ("a new literal inside quotes, after another assignment", "Environment=A=1 \"SOME_API_KEY=ab cd\"", &[], "",
+            vec![new("SOME_API_KEY=ab cd")]),
+        ("a register entry that pins no value", PINNED, key_only, "", vec![
+            format!("{}: register entry pins no value -- write it as path:KEY=value so a changed credential is a \
+                     new finding rather than a silent pass", key_only[0]),
+            new("POSTGRES_PASSWORD=mios"),
+        ]),
+        ("a stale register entry", PINNED, &[PIN, "usr/share/containers/systemd/gone.container:GONE_TOKEN=x"], "",
+            vec![gone("usr/share/containers/systemd/gone.container:GONE_TOKEN=x")]),
+        ("a value from the environment", "Environment=SOME_SECRET=${MIOS_PGVECTOR_PASS}", &[], "", vec![]),
+        ("a value from a systemd specifier", "Environment=SOME_SECRET=%d/pgpass", &[], "", vec![]),
+        ("an empty value", "Environment=SOME_SECRET=", &[], "", vec![]),
+        ("counters and flags, however they are spelled", "Environment=MAX_TOKENS=4096\nEnvironment=CONTEXT_TOKENS=8192\n\
+            Environment=ENABLE_SECRET_ROTATION=true\nEnvironment=TOKEN_LIMIT=10\nEnvironment=NUM_TOKEN_BUCKETS=4", &[], "", vec![]),
+        ("the same names with values that are literals", "Environment=MAX_TOKENS=4k\nEnvironment=CONTEXT_TOKENS=8k\n\
+            Environment=ENABLE_SECRET_ROTATION=yes\nEnvironment=SECRET_ROTATION_ENABLED=yes\nEnvironment=TOKEN_LIMIT=1k\n\
+            Environment=NUM_TOKEN_BUCKETS=few", &[], "", vec![]),
+        ("an empty register and no literal", "Environment=LOG_LEVEL=debug", &[], "", vec![]),
+        ("fewer secret keys than the floor", "Environment=LOG_LEVEL=debug", &[], min_two,
+            vec!["[security.secret_keys] declares 2 keys, below min_keys floor of 3".into()]),
+        ("a declared secret key of any spelling", "Environment=CUSTOM_DISPATCH_GRANT=supersecret123", &[], grant,
+            vec![new("CUSTOM_DISPATCH_GRANT=supersecret123")]),
+    ];
+    let mut failed = Vec::new();
+    for (name, lines, register, secret_keys, want) in rows {
         let d = tempfile::tempdir().unwrap();
-        tree(d.path(), &[&format!("Environment=SOME_SECRET={v}")], &[]);
-        let (code, out) = run(d.path());
-        assert_eq!(code, 0, "value {v:?} should not be a literal: {out}");
+        tree(d.path(), lines, register, secret_keys);
+        failed.extend(misses(d.path(), &Ok(want)).map(|m| format!("{name}: {m}")));
     }
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
 }
 
-/// Counters and feature flags are not credentials however they are spelled.
+/// Which units are this tree's own: in a checkout what git tracks or would track,
+/// elsewhere every file. A scan of nothing is not a clean one.
 #[test]
-fn counters_and_flags_are_not_credentials() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &[
-            "Environment=MAX_TOKENS=4096",
-            "Environment=CONTEXT_TOKENS=8192",
-            "Environment=ENABLE_SECRET_ROTATION=true",
-            "Environment=TOKEN_LIMIT=10",
-            "Environment=NUM_TOKEN_BUCKETS=4",
-        ],
-        &[],
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 0, "{out}");
-}
-
-/// Empty-Set Pass guard: a tree with no unit directories must not report
-/// "no credential literals", it must report that it scanned nothing.
-#[test]
-fn an_empty_scan_cannot_run() {
-    let d = tempfile::tempdir().unwrap();
-    fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
-    fs::write(
-        d.path().join("usr/share/mios/mios.toml"),
-        "[security.credential_literals]\ngrandfathered = []\n",
-    )
-    .unwrap();
-    let (code, out) = run(d.path());
-    assert_eq!(code, 2, "{out}");
-    assert!(out.contains("nothing was compared"), "{out}");
-}
-
-#[test]
-fn a_missing_or_malformed_ssot_cannot_run() {
-    let d = tempfile::tempdir().unwrap();
-    let (code, _) = run(d.path());
-    assert_eq!(code, 2);
-
-    let d2 = tempfile::tempdir().unwrap();
-    tree(d2.path(), &["Environment=A=b"], &[]);
-    fs::write(d2.path().join("usr/share/mios/mios.toml"), "[unclosed\n").unwrap();
-    let (code2, out2) = run(d2.path());
-    assert_eq!(code2, 2, "{out2}");
-}
-
-/// A register with no entries is legitimately clean when nothing is found --
-/// that is different from a register that could not be read.
-#[test]
-fn an_empty_register_with_no_literals_is_clean() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["Environment=LOG_LEVEL=debug"], &[]);
-    let (code, out) = run(d.path());
-    assert_eq!(code, 0, "{out}");
-}
-
-#[test]
-fn secret_keys_below_min_floor_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["Environment=LOG_LEVEL=debug"], &[]);
-    fs::write(
-        d.path().join("usr/share/mios/mios.toml"),
-        "[security.credential_literals]\ngrandfathered = []\n\n[security.secret_keys]\nmin_keys = 3\nkeys = [\"A\", \"B\"]\n",
-    )
-    .unwrap();
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("below min_keys floor"), "{out}");
-}
-
-#[test]
-fn secret_keys_explicit_key_is_caught_as_literal() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["Environment=CUSTOM_DISPATCH_GRANT=supersecret123"],
-        &[],
-    );
-    fs::write(
-        d.path().join("usr/share/mios/mios.toml"),
-        "[security.credential_literals]\ngrandfathered = []\n\n[security.secret_keys]\nmin_keys = 1\nkeys = [\"CUSTOM_DISPATCH_GRANT\"]\n",
-    )
-    .unwrap();
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(
-        out.contains("CUSTOM_DISPATCH_GRANT=supersecret123"),
-        "{out}"
-    );
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let ok = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .status()
-        .unwrap()
-        .success();
-    assert!(ok, "git {args:?} failed");
-}
-
-const FOREIGN: &str = "[Service]\nEnvironment=VIRTSECRETD_ARGS=\"--timeout 120\"\n";
-
-/// This tree is also a live root, so an RPM's unit sits next to MiOS's under
-/// usr/lib/systemd/system. In a checkout the gate scans what git owns: the
-/// ignored foreign unit is not MiOS's surface, while a new MiOS unit that is
-/// untracked but not ignored still is.
-#[test]
-fn in_a_checkout_only_owned_units_are_scanned() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["Environment=POSTGRES_PASSWORD=mios"], &[PIN]);
-    fs::write(
-        d.path().join(".gitignore"),
-        "usr/lib/systemd/system/*\n!usr/lib/systemd/system/mios-*.service\n",
-    )
-    .unwrap();
-    fs::write(
-        d.path().join("usr/lib/systemd/system/virtsecretd.service"),
-        FOREIGN,
-    )
-    .unwrap();
-    git(d.path(), &["init", "-q"]);
-    git(d.path(), &["add", "."]);
-    let (code, out) = run(d.path());
-    assert_eq!(
-        code, 0,
-        "an ignored foreign unit must not be scanned: {out}"
-    );
-
-    fs::write(
-        d.path().join("usr/lib/systemd/system/mios-new.service"),
-        "[Service]\nEnvironment=MIOS_API_KEY=abcd1234\n",
-    )
-    .unwrap();
-    let (code, out) = run(d.path());
-    assert_eq!(
-        code, 1,
-        "an untracked, non-ignored MiOS unit must be scanned: {out}"
-    );
-    assert!(
-        out.contains("mios-new.service:MIOS_API_KEY=abcd1234"),
-        "{out}"
-    );
-}
-
-/// Outside a checkout there is no ownership record, so every unit is scanned:
-/// the same foreign line is a finding there (the false positive's mechanism).
-#[test]
-fn outside_a_checkout_every_unit_is_scanned() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["Environment=POSTGRES_PASSWORD=mios"], &[PIN]);
-    fs::write(
-        d.path().join("usr/lib/systemd/system/virtsecretd.service"),
-        FOREIGN,
-    )
-    .unwrap();
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("VIRTSECRETD_ARGS"), "{out}");
+fn every_unit_the_tree_owns_is_scanned() {
+    fn repo(dir: &Path) {
+        write(
+            dir,
+            ".gitignore",
+            "usr/lib/systemd/system/*\n!usr/lib/systemd/system/mios-*.service\n",
+        );
+        write(dir, FOREIGN, FOREIGN_TEXT);
+        for args in [["init", "-q"], ["add", "."]] {
+            let ran = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ran.success(), "git {args:?} failed");
+        }
+    }
+    type Row<'a> = (&'a str, fn(&Path), Result<Vec<String>, &'a str>);
+    let rows: Vec<Row> = vec![
+        ("an ignored foreign unit in a checkout", repo, Ok(vec![])),
+        (
+            "an untracked MiOS unit in a checkout",
+            |d| {
+                repo(d);
+                write(
+                    d,
+                    "usr/lib/systemd/system/mios-new.service",
+                    "[Service]\nEnvironment=MIOS_API_KEY=abcd1234\n",
+                );
+            },
+            Ok(vec![format!(
+                "{NEW}usr/lib/systemd/system/mios-new.service:MIOS_API_KEY=abcd1234"
+            )]),
+        ),
+        (
+            "outside a checkout the foreign unit counts",
+            |d| write(d, FOREIGN, FOREIGN_TEXT),
+            Ok(vec![format!(
+                "{NEW}{FOREIGN}:VIRTSECRETD_ARGS=--timeout 120"
+            )]),
+        ),
+        (
+            "a checkout git refuses",
+            |d| fs::create_dir(d.join(".git")).unwrap(),
+            Err("the owned unit corpus is unknown"),
+        ),
+        (
+            "an unreadable unit",
+            |d| {
+                std::os::unix::fs::symlink(
+                    "/proc/self/mem",
+                    d.join("usr/lib/systemd/system/x.service"),
+                )
+                .unwrap();
+            },
+            Err("x.service could not be read"),
+        ),
+        (
+            "a unit that is not UTF-8 text throughout",
+            |d| {
+                let text = b"# \xe9\n[Service]\nEnvironment=MIOS_API_KEY=abcd1234\n";
+                fs::write(d.join("usr/lib/systemd/system/x.service"), text).unwrap();
+            },
+            Ok(vec![format!(
+                "{NEW}usr/lib/systemd/system/x.service:MIOS_API_KEY=abcd1234"
+            )]),
+        ),
+        (
+            "no unit directory",
+            |d| {
+                fs::remove_dir_all(d.join("usr/share/containers")).unwrap();
+                fs::remove_dir_all(d.join("usr/lib")).unwrap();
+            },
+            Err("nothing was compared"),
+        ),
+        (
+            "no SSOT",
+            |d| fs::remove_file(d.join(SSOT)).unwrap(),
+            Err("is missing"),
+        ),
+        (
+            "a malformed SSOT",
+            |d| write(d, SSOT, "[unclosed\n"),
+            Err("did not parse"),
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (name, plant, want) in rows {
+        let d = tempfile::tempdir().unwrap();
+        tree(d.path(), PINNED, &[PIN], "");
+        plant(d.path());
+        failed.extend(misses(d.path(), &want).map(|m| format!("{name}: {m}")));
+    }
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
 }

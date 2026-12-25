@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- AI-hint: Draws a small Portal window under each panel sheet in every window state, Firefox's own fullscreen rules first, and writes what is visible as JSON. -->
+<!-- AI-related: usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl, src/mios-rs/mios-tests/src/portal/product_pages.rs -->
+<template><style>
+html, body { margin: 0; width: 1280px; height: 800px; }
+.page { position: absolute; inset: 0; }
+.tabbrowser-tab { height: 28px; }
+</style><style>
+/* Firefox's fullscreen-and-pointerlock.css, word for word. */
+:root[inDOMFullscreen] #navigator-toolbox,
+:root[inDOMFullscreen] #fullscr-toggler,
+:root[inDOMFullscreen] #sidebar-container,
+:root[fullscreenNavToolboxHidden] #sidebar-launcher-splitter,
+:root[inDOMFullscreen] #sidebar-box,
+:root[inDOMFullscreen] #sidebar-splitter,
+:root[inFullscreen]:not([macOSNativeFullscreen]) toolbar:not([fullscreentoolbar="true"]) {
+  visibility: collapse;
+}
+:root[fullscreenNavToolboxHidden]:not([inDOMFullscreen]) #sidebar-container {
+  content-visibility: hidden;
+  flex-basis: 0;
+  min-width: 0;
+}
+</style><style id="sheet"></style>
+<div id="browser"><div class="mios-ground left"></div><div class="mios-ground left around"></div>
+<div id="tabbrowser-tabbox"><div class="page">Page</div></div>
+<div id="sidebar-container" mios-side="left"><sidebar-main><div id="vertical-tabs">
+<div class="tabbrowser-tab" id="tab">MiOS Portal</div><div class="tabbrowser-tab">Open WebUI</div>
+</div></sidebar-main></div></div></template>
+<pre></pre>
+<script>
+const sheets = @SHEETS@;
+// The root's attributes as Firefox and the panels set them: "over" floats over the page, "beside" is pinned.
+const full = { sizemode: 'fullscreen', inFullscreen: 'true' }, slid = { ...full, fullscreenNavToolboxHidden: '' };
+const states = {
+  maximized: { sizemode: 'maximized', 'mios-left': 'over' }, maximizedPinned: { sizemode: 'maximized', 'mios-left': 'beside' },
+  shown: { ...slid, 'mios-left': 'over' }, revealed: { ...full, 'mios-left': 'over' }, hidden: slid,
+  pinned: { ...slid, 'mios-left': 'beside' }, video: { ...slid, inDOMFullscreen: 'true', 'mios-left': 'over' },
+};
+const probe = async (sheet, attrs) => {
+  const frame = document.createElement('iframe');
+  Object.assign(frame, { width: 1280, height: 800, srcdoc: '<!DOCTYPE html>' + document.querySelector('template').innerHTML });
+  await new Promise(done => { frame.onload = done; document.body.append(frame); });
+  const doc = frame.contentDocument, root = doc.documentElement, style = node => frame.contentWindow.getComputedStyle(node);
+  doc.getElementById('sheet').textContent = sheet;
+  for (const [name, value] of Object.entries(attrs)) root.setAttribute(name, value);
+  // A 300 px panel, 100 px below the top and 8 px from the edge, hidden 316 px away.
+  const shown = 'mios-left' in attrs, beside = attrs['mios-left'] === 'beside';
+  for (const [name, value] of Object.entries({ inset: beside ? '108px 980px 108px 16px' : '100px 972px 100px 8px',
+    ground: '100px 972px 100px 8px', away: shown ? 'none' : '-316px 0px' })) root.style.setProperty('--mios-left-' + name, value);
+  root.style.setProperty('--mios-page-inset', beside ? '0px 0px 0px 300px' : '0px 0px 0px 0px');
+  for (const moving of doc.getAnimations()) moving.finish();
+  const panel = doc.getElementById('sidebar-container'), tab = doc.getElementById('tab'), at = tab.getBoundingClientRect();
+  const page = doc.getElementById('tabbrowser-tabbox').getBoundingClientRect();
+  return { panel: [style(panel).display, style(panel).visibility, style(panel).contentVisibility], away: panel.getBoundingClientRect().right <= 0,
+    tab: tab.checkVisibility({ visibilityProperty: true }) && doc.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === tab,
+    ground: style(doc.querySelector('.mios-ground.left:not(.around)')).display, page: [page.left, page.width] };
+};
+(async () => {
+  const out = await Promise.all(sheets.map(async sheet => Object.fromEntries(await Promise.all(
+    Object.entries(states).map(async ([name, attrs]) => [name, await probe(sheet, attrs)])))));
+  document.querySelector('pre').textContent = JSON.stringify(out);
+})().catch(error => { document.querySelector('pre').textContent = String(error); });
+</script>

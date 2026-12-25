@@ -23,7 +23,7 @@ Exec=python /app/mios-crawl4ai-service.py
 Group=0
 Image=localhost/mios-crawl4ai-slim:latest
 Label=org.opencontainers.image.title=mios-webtools-crawl4ai
-Label=io.podman_desktop.openInBrowser=http://localhost:11235/healthz
+Label=io.podman_desktop.openInBrowser=http://127.0.0.1:11235/healthz
 Pod=mios-webtools.pod
 User=0
 Volume=/usr/lib/mios/crawl4ai/mios-crawl4ai-service.py:/app/mios-crawl4ai-service.py:ro
@@ -34,6 +34,7 @@ WantedBy=multi-user.target default.target
 [Service]
 Delegate=yes
 EnvironmentFile=/etc/mios/install.env
+NFTSet=cgroup:inet:mios_isolation:svc_webtools_crawl4ai
 Restart=on-failure
 RestartSec=10s
 TimeoutStartSec=120s

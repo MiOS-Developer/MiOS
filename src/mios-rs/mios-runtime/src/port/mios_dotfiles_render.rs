@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/mios_theme_bridge.py, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml [dotfiles.registry]
 use crate::{
     shared::mios_people,
-    support::{at, float_repr, run, standard_flags, Json},
+    support::{at, float_repr, repr, run, standard_flags, Json},
 };
 use mios_resolver::{emit, expand, layers, palette, ports, stack_offset_of};
 use regex::Regex;
@@ -263,33 +263,6 @@ fn surfaces(merged: &Value) -> Res<Vec<Surface>> {
     if out.is_empty() {
         return fatal!(3, "mios.toml [dotfiles.registry.*] is empty/absent -- no surface can be projected. If you just added the registry, ensure the `registry = \"\"` scalar stub was DELETED (a scalar cannot also be the parent table of [dotfiles.registry.*]).");
     }
-    Ok(out)
-}
-
-/// Python's repr() of a text: a line of a drift report shows its quotes, backslashes and unprintable characters.
-fn repr(text: &str) -> Res<String> {
-    let mark = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let hidden = Regex::new(r"[\p{C}\p{Z}--\x20]")?;
-    let mut out = String::from(mark);
-    for c in text.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ if c == '\\' || c == mark => out.extend(['\\', c]),
-            _ if hidden.is_match(c.encode_utf8(&mut [0; 4])) => out.push_str(&match c as u32 {
-                code @ ..=0xff => format!("\\x{code:02x}"),
-                code @ ..=0xffff => format!("\\u{code:04x}"),
-                code => format!("\\U{code:08x}"),
-            }),
-            _ => out.push(c),
-        }
-    }
-    out.push(mark);
     Ok(out)
 }
 
@@ -1814,24 +1787,39 @@ mod tests {
     #[test]
     fn surfaces_render_check_capture_and_merge_as_registered() {
         let nowhere = Path::new("/nonexistent");
-        for (label, registry) in [
-            ("unknown kind", surface("kind = \"wat\"")),
-            ("json-merge alone", surface("kind = \"json-merge\"")),
-            ("mode-select alone", surface("kind = \"mode-select\"")),
-            ("unknown literals", surface("literals = \"x\"")),
-            ("edge without props", surface("edge = true")),
+        for (label, why, registry) in [
+            ("unknown kind", "unknown kind 'wat'", "kind = \"wat\""),
+            (
+                "json-merge alone",
+                "MUST declare fixture.base + fixture.expected",
+                "kind = \"json-merge\"",
+            ),
+            (
+                "mode-select alone",
+                "MUST declare mode_key",
+                "kind = \"mode-select\"",
+            ),
+            ("unknown literals", "literals='x'", "literals = \"x\""),
+            ("edge without props", "non-empty edge_props", "edge = true"),
             (
                 "edge prop without a group",
-                surface("edge = true\nedge_props.a = \"no group\""),
+                "s] edge = true edge_props.a",
+                "edge = true\nedge_props.a = \"no group\"",
             ),
             (
                 "edge prop with a look-behind",
-                surface("edge = true\nedge_props.a = \"(?<!x)(y)\""),
+                "s] edge = true edge_props.a",
+                "edge = true\nedge_props.a = \"(?<!x)(y)\"",
             ),
-            ("no surfaces", String::new()),
+            ("no surfaces", "is empty/absent", ""),
         ] {
-            let refused = tool(nowhere, &registry).err().unwrap().0;
-            assert_eq!(refused, 3, "registry: {label}");
+            let registry = match registry {
+                "" => String::new(),
+                more => surface(more),
+            };
+            let Fail(code, said) = tool(nowhere, &registry).err().unwrap();
+            assert_eq!(code, 3, "registry: {label}");
+            assert!(said.contains(why), "registry: {label}: {said}");
         }
 
         let every = "@MIOS:bg_alpha@ @MIOS:accent.hex@ @MIOS:git_pager@ @MIOS:git.pager@ @MIOS:edge.left_px@ \
@@ -2134,7 +2122,7 @@ chrome = { scope = 'term', props = 'left' }"#;
                     "MIOS_BOOTSTRAP_ROOT",
                     "MIOS_GEN",
                 ]
-                .map(|name| (name, "/nonexistent")),
+                .map(|name| (name, root.join("missing"))),
             )
             .envs(more.iter().copied())
             .env("MIOS_TEST_ARGS", args.join("\n"))

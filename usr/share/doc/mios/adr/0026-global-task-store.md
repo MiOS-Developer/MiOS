@@ -1,5 +1,5 @@
 <!-- AI-hint: ADR-0026 makes one strict-schema JSONL file the canonical record of every MiOS task (T-, AGY-, MON-, F-, M-, CODE-, G- ids), merged losslessly from every task list with verbatim provenance; the pure task lists it absorbed are deleted and can be rebuilt byte-for-byte with `mios-task source`. -->
-<!-- AI-related: /usr/share/doc/mios/adr/README.md, /usr/lib/mios/schemas/task-record.schema.json, TASKS.jsonl, /usr/share/mios/mios.toml [tasks], tools/native/mios-task, ROADMAP.md, tools/check-tasks.py -->
+<!-- AI-related: /usr/share/doc/mios/adr/README.md, /usr/lib/mios/schemas/task-record.schema.json, TASKS.jsonl, /usr/share/mios/mios.toml [tasks], tools/native/mios-task, ROADMAP.md, src/mios-rs/mios-gate/src/port/tasks.rs -->
 ---
 adr: 0026
 title: One canonical task store, merged losslessly from every task list
@@ -111,7 +111,7 @@ Defects the census proved:
 7. **Absorbed lists:** a deleted list is declared `absorbed = true` in `[tasks.store].sources`. `migrate`
    rebuilds its bytes from the store instead of reading a file, and `check-lossless` fails `REAPPEARED` if the
    file exists again, so the master list cannot grow a second copy or a redirect. The task gates in
-   `tools/check-tasks.py` keep their logic and read each absorbed list through the same rebuild.
+   `mios-gate` task checks keep their logic and read each absorbed list through the same rebuild.
 8. **Writes (phase 2, separate change):** `mios-task add/set` becomes the only way to change a task.
 
 ### Parsing
@@ -170,7 +170,7 @@ Costs:
 - The sibling repositories' lists become generated there only when their owners regenerate them.
 - The typed-field parsers are best-effort by design; `extra[]` and `sources[]` carry whatever they miss.
 - The store quotes history verbatim, so scans that read the tree as live configuration skip it exactly as
-  they already skip `TASKS.md` and `AGY-TASKS.md`: the unbound-port register (`tools/check-ssot.py`) and the
+  they already skip `TASKS.md` and `AGY-TASKS.md`: the unbound-port register (`mios-gate`) and the
   schema-consumer register (`tools/check-testhygiene.py`). At the root it is also outside the port-fallback
   sweep, which only walks `automation/`, `usr/`, `etc/` and `tools/`; under `usr/` that sweep rewrote a quoted
   `${MIOS_PORT_*:-N}` inside task_1630's history and broke its slice hash.

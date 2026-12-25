@@ -19,10 +19,11 @@ fi
 # If running outside an interactive terminal (e.g. desktop launch) and stdout/stderr are pipes,
 # protect child processes from closed pipe signals (EPIPE / SIGPIPE).
 if [ -z "${TERM:-}" ] && [ "${MIOS_KEEP_STDIO:-0}" != "1" ]; then
-    if [ -p /dev/fd/1 ] 2>/dev/null || [ -p /proc/self/fd/1 ] 2>/dev/null; then
+    if [ -p /dev/fd/1 ] || [ -p /proc/self/fd/1 ]; then
         exec 1>/dev/null
     fi
-    if [ -p /dev/fd/2 ] 2>/dev/null || [ -p /proc/self/fd/2 ] 2>/dev/null; then
+    # No redirect on these tests: they would then look at /dev/null instead of the pipe.
+    if [ -p /dev/fd/2 ] || [ -p /proc/self/fd/2 ]; then
         exec 2>/dev/null
     fi
 fi
@@ -48,6 +49,13 @@ for _ini in "${HOME:-}"/.var/app/*/.zen/profiles.ini; do
             "$_here/mios-theme-render" --web --flatpak "$_app" >/dev/null || : ;;
     esac
 done
+
+# A WSL guest has no usable Vulkan device and GTK4 apps crash on it. profile.d/50-mios.sh sets these for login shells;
+# apps the session manager starts (the guest's desktop, the dock) read no profile, so they get the same defaults here.
+if grep -qiE 'microsoft|wsl' "${MIOS_PROC_VERSION:-/proc/version}" 2>/dev/null && [ "${MIOS_GPU_HARDWARE:-0}" != "1" ]; then
+    export GSK_RENDERER="${GSK_RENDERER:-cairo}" LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+    export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
+fi
 
 # Shared native boundary retains runtime/API and explicit operator values while
 # removing unneeded generated configuration. The resolver remains available on demand.

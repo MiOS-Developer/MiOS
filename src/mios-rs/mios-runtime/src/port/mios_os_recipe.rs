@@ -441,6 +441,9 @@ mod tests {
         assert_eq!(lex("echo 'x"), None);
         let plain = build("echo -n {x}", HOSTILE, false);
         assert_eq!(plain, ["echo", "-n", HOSTILE]);
+        // A semicolon needs no space before it to mean a second command.
+        let two = build("systemctl is-active {x}; systemctl show {x}", "u", false);
+        assert_eq!(two[..2], ["/bin/bash", "-c"]);
 
         let undeclared = "template contains undeclared placeholder(s): b,b";
         for (template, why) in [

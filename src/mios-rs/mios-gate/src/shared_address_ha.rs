@@ -1,5 +1,5 @@
 // AI-hint: Asserts every shared svc: name in [tailscale.services] declares one availability mode in [tailscale.availability], that the records its mode needs exist, and that the pending list is exactly the names whose mode is not delivered yet.
-// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, tests/test-shared-address-ha-coverage.py, docs/design/doc-k3s-fleet-conversion.md
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh, docs/design/doc-k3s-fleet-conversion.md
 
 use crate::Report;
 use std::collections::BTreeSet;
@@ -36,13 +36,24 @@ fn words(table: &Value, key: &str) -> Vec<String> {
     table
         .get(key)
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// The record of `table` that belongs to `name`: the one whose `name_key` field holds the
 /// name, or, when the mode names no such field, the one keyed by the name.
-fn record<'a>(ssot: &'a Value, table: &str, name: &str, name_key: Option<&str>) -> Option<(&'a str, &'a Value)> {
+fn record<'a>(
+    ssot: &'a Value,
+    table: &str,
+    name: &str,
+    name_key: Option<&str>,
+) -> Option<(&'a str, &'a Value)> {
     let records = at(ssot, table)?.as_table()?;
     records
         .iter()
@@ -55,23 +66,37 @@ fn record<'a>(ssot: &'a Value, table: &str, name: &str, name_key: Option<&str>) 
 }
 
 /// The findings for one name in its mode, and whether the mode is delivered for it.
-fn judge(ssot: &Value, name: &str, service: &Value, mode_name: &str, mode: &Value, out: &mut Vec<String>) -> bool {
+fn judge(
+    ssot: &Value,
+    name: &str,
+    service: &Value,
+    mode_name: &str,
+    mode: &Value,
+    out: &mut Vec<String>,
+) -> bool {
     let name_key = text(mode, "name_key");
     let mut found = None;
     if let Some(table) = text(mode, "record") {
         found = record(ssot, table, name, name_key);
         if found.is_none() {
-            out.push(format!("svc:{name} is {mode_name} but has no [{table}] record"));
+            out.push(format!(
+                "svc:{name} is {mode_name} but has no [{table}] record"
+            ));
         }
     }
     if let Some(table) = text(mode, "no_record") {
         if let Some((key, _)) = record(ssot, table, name, name_key) {
-            out.push(format!("svc:{name} is {mode_name} but [{table}.{key}] is a record for it"));
+            out.push(format!(
+                "svc:{name} is {mode_name} but [{table}.{key}] is a record for it"
+            ));
         }
     }
-    if let (Some((key, rec)), Some(field), Some(floor_path), Some(table)) =
-        (found, text(mode, "replicas_key"), text(mode, "replicas_above"), text(mode, "record"))
-    {
+    if let (Some((key, rec)), Some(field), Some(floor_path), Some(table)) = (
+        found,
+        text(mode, "replicas_key"),
+        text(mode, "replicas_above"),
+        text(mode, "record"),
+    ) {
         match (rec.get(field).and_then(Value::as_integer), at(ssot, floor_path).and_then(Value::as_integer)) {
             (Some(have), Some(floor)) if have > floor => {}
             (have, Some(floor)) => out.push(format!(
@@ -80,6 +105,12 @@ fn judge(ssot: &Value, name: &str, service: &Value, mode_name: &str, mode: &Valu
             )),
             (_, None) => out.push(format!("{floor_path} is not a number, so svc:{name} has no replica floor")),
         }
+    }
+    // Half a floor is no floor: the pair is read together, so a lone key would check nothing.
+    if mode.get("replicas_key").is_some() != mode.get("replicas_above").is_some() {
+        out.push(format!(
+            "[{TABLE}.modes].{mode_name} sets only one of replicas_key and replicas_above, so svc:{name} has no replica floor"
+        ));
     }
     let data = text(service, DATA).unwrap_or("");
     words(mode, "delivered_data").iter().any(|d| d == data)
@@ -96,11 +127,17 @@ pub fn check(root: &Path) -> Report {
         return cannot_run(format!("{SSOT} did not parse"));
     };
     let shared: Vec<(&str, &Value)> = match at(&ssot, SHARED).and_then(Value::as_table) {
-        Some(t) => t.iter().filter(|(_, v)| v.is_table()).map(|(k, v)| (k.as_str(), v)).collect(),
+        Some(t) => t
+            .iter()
+            .filter(|(_, v)| v.is_table())
+            .map(|(k, v)| (k.as_str(), v))
+            .collect(),
         None => return cannot_run(format!("[{SHARED}] is not a table")),
     };
     if shared.is_empty() {
-        return cannot_run(format!("[{SHARED}] holds no shared name -- nothing to check is not a pass"));
+        return cannot_run(format!(
+            "[{SHARED}] holds no shared name -- nothing to check is not a pass"
+        ));
     }
     let Some(table) = at(&ssot, TABLE) else {
         return cannot_run(format!("[{TABLE}] is not set"));
@@ -109,7 +146,9 @@ pub fn check(root: &Path) -> Report {
         table.get("names").and_then(Value::as_table),
         table.get("modes").and_then(Value::as_table),
     ) else {
-        return cannot_run(format!("[{TABLE}.names] and [{TABLE}.modes] must both be tables"));
+        return cannot_run(format!(
+            "[{TABLE}.names] and [{TABLE}.modes] must both be tables"
+        ));
     };
     if modes.is_empty() {
         return cannot_run(format!("[{TABLE}.modes] declares no mode"));
@@ -121,11 +160,15 @@ pub fn check(root: &Path) -> Report {
     let mut delivered = 0usize;
     for (name, service) in &shared {
         let Some(mode_name) = names.get(*name).and_then(Value::as_str) else {
-            findings.push(format!("svc:{name} declares no availability mode in [{TABLE}.names]"));
+            findings.push(format!(
+                "svc:{name} declares no availability mode in [{TABLE}.names]"
+            ));
             continue;
         };
         let Some(mode) = modes.get(mode_name) else {
-            findings.push(format!("svc:{name} names the mode {mode_name}, which [{TABLE}.modes] does not define"));
+            findings.push(format!(
+                "svc:{name} names the mode {mode_name}, which [{TABLE}.modes] does not define"
+            ));
             continue;
         };
         if judge(&ssot, name, service, mode_name, mode, &mut findings) {
@@ -155,7 +198,9 @@ pub fn check(root: &Path) -> Report {
         if !seen.insert(entry) {
             findings.push(format!("pending entry {entry} is listed twice"));
         } else if !shared.iter().any(|(s, _)| s == entry) {
-            findings.push(format!("pending entry {entry} is no longer needed: it is not a [{SHARED}] name"));
+            findings.push(format!(
+                "pending entry {entry} is no longer needed: it is not a [{SHARED}] name"
+            ));
         }
     }
 
@@ -217,77 +262,95 @@ name_key = "front"
 delivered_data = ["per-host"]
 "#;
 
-    fn run(edit: impl Fn(&str) -> String) -> Report {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
-        std::fs::write(d.path().join(SSOT), edit(BASE)).unwrap();
-        check(d.path())
-    }
-
-    fn fails_naming(edit: impl Fn(&str) -> String, words: &[&str]) {
-        let r = run(edit);
-        assert!(!r.ok && r.could_not_run.is_none(), "{:?}", r.findings);
-        assert!(
-            r.findings.iter().any(|f| words.iter().all(|w| f.contains(w))),
-            "{words:?} not in {:?}",
-            r.findings
+    /// One declaration per shared name, the records its mode needs, and a pending
+    /// list that is exactly the undelivered names.
+    #[test]
+    fn every_shared_name_is_judged_by_its_mode() {
+        type Want = Result<&'static [&'static str], &'static str>;
+        type Row = (&'static str, &'static [(&'static str, &'static str)], Want);
+        const STATELESS: (&str, &str) = (
+            "[tailscale.services.web]\ndata = \"per-host\"",
+            "[tailscale.services.web]\ndata = \"stateless\"",
         );
-    }
-
-    #[test]
-    fn the_base_tree_is_clean() {
-        let r = run(|s| s.to_string());
-        assert!(r.ok, "{:?} {:?}", r.findings, r.could_not_run);
-        assert!(r.summary.contains("1 delivered, 2 pending (git, web)"), "{}", r.summary);
-    }
-
-    #[test]
-    fn a_name_with_no_mode_fails() {
-        fails_naming(|s| s.replace("desk = \"each\"\n", ""), &["svc:desk", "no availability mode"]);
-        fails_naming(|s| s.replace("desk = \"each\"", "desk = \"other\""), &["svc:desk", "other"]);
-    }
-
-    #[test]
-    fn a_replicated_name_needs_a_record_above_the_floor() {
-        fails_naming(|s| s.replace("front = \"web\"", "front = \"x\""), &["svc:web", "no [work] record"]);
-        fails_naming(|s| s.replace("replicas = 2", "replicas = 1"), &["svc:web", "[work.w1].replicas = 1", "floor.min = 1"]);
-        fails_naming(|s| s.replace("min = 1", "min = 2"), &["svc:web", "not above"]);
-    }
-
-    #[test]
-    fn a_pinned_name_needs_a_stateful_record() {
-        fails_naming(|s| s.replace("[state.git]", "[state.other]"), &["svc:git", "no [state] record"]);
-    }
-
-    #[test]
-    fn a_per_host_name_may_not_have_a_workload_record() {
-        fails_naming(|s| s.replace("front = \"web\"", "front = \"desk\""), &["svc:desk", "[work.w1] is a record for it"]);
-    }
-
-    #[test]
-    fn the_pending_list_is_exactly_the_undelivered_names() {
-        fails_naming(|s| s.replace("[\"web\", \"git\"]", "[\"web\", \"git\", \"desk\"]"), &["pending entry desk", "no longer needed"]);
-        fails_naming(|s| s.replace("[\"web\", \"git\"]", "[\"web\"]"), &["svc:git", "not in [tailscale.availability].pending"]);
-        fails_naming(|s| s.replace("[\"web\", \"git\"]", "[\"web\", \"git\", \"gone\"]"), &["pending entry gone", "not a [tailscale.services] name"]);
-        // Delivered: the data choice matches and the record renders, so the entry must go.
-        let delivered = |s: &str| {
-            s.replace("[tailscale.services.web]\ndata = \"per-host\"", "[tailscale.services.web]\ndata = \"stateless\"")
-                .replace("image = \"\"", "image = \"x\"")
-        };
-        fails_naming(delivered, &["pending entry web", "delivered as many"]);
-        // The data choice alone does not deliver a name whose record does not render.
-        assert!(run(|s| s.replace("[tailscale.services.web]\ndata = \"per-host\"", "[tailscale.services.web]\ndata = \"stateless\"")).ok);
-    }
-
-    #[test]
-    fn a_mode_for_a_name_that_is_not_shared_fails() {
-        fails_naming(|s| s.replace("desk = \"each\"", "desk = \"each\"\nghost = \"each\""), &["names].ghost", "not a [tailscale.services] name"]);
-    }
-
-    #[test]
-    fn a_missing_table_cannot_pass() {
-        let cut = |s: &str| s.split("[tailscale.availability]").next().unwrap().to_string();
-        assert!(run(cut).could_not_run.is_some());
-        assert!(run(|_| "[tailscale.services]\nenabled = true\n".to_string()).could_not_run.is_some());
+        let rows: &[Row] = &[
+            ("the base tree is clean", &[], Ok(&[])),
+            ("a name with no mode", &[("desk = \"each\"\n", "")],
+                Ok(&["svc:desk declares no availability mode in [tailscale.availability.names]"])),
+            ("a name with an undefined mode", &[("desk = \"each\"", "desk = \"other\"")],
+                Ok(&["svc:desk names the mode other, which [tailscale.availability.modes] does not define"])),
+            ("a replicated name with no workload record", &[("front = \"web\"", "front = \"x\"")],
+                Ok(&["svc:web is many but has no [work] record"])),
+            ("replicas at the floor", &[("replicas = 2", "replicas = 1")],
+                Ok(&["svc:web is many but [work.w1].replicas = 1 is not above floor.min = 1"])),
+            ("the floor raised to the replicas", &[("min = 1", "min = 2")],
+                Ok(&["svc:web is many but [work.w1].replicas = 2 is not above floor.min = 2"])),
+            ("replicas unset", &[("replicas = 2\n", "")],
+                Ok(&["svc:web is many but [work.w1].replicas = unset is not above floor.min = 1"])),
+            ("a floor that is not a number", &[("min = 1", "min = \"1\"")],
+                Ok(&["floor.min is not a number, so svc:web has no replica floor"])),
+            ("a mode with half a floor", &[("replicas_above = \"floor.min\"\n", "")],
+                Ok(&["[tailscale.availability.modes].many sets only one of replicas_key and replicas_above, so svc:web has no replica floor"])),
+            ("a pinned name with no stateful record", &[("[state.git]", "[state.other]")],
+                Ok(&["svc:git is pin but has no [state] record"])),
+            ("a per-host name with a workload record", &[("front = \"web\"", "front = \"desk\"")], Ok(&[
+                "svc:web is many but has no [work] record", "svc:desk is each but [work.w1] is a record for it",
+            ])),
+            ("a delivered name still pending", &[("[\"web\", \"git\"]", "[\"web\", \"git\", \"desk\"]")],
+                Ok(&["pending entry desk is no longer needed: svc:desk is delivered as each -- remove it from [tailscale.availability].pending"])),
+            ("an undelivered name not pending", &[("[\"web\", \"git\"]", "[\"web\"]")],
+                Ok(&["svc:git is declared pin but [tailscale.services.git].data = \"per-host\" does not deliver it, and it is not in [tailscale.availability].pending"])),
+            ("a pending name that is not shared", &[("[\"web\", \"git\"]", "[\"web\", \"git\", \"gone\"]")],
+                Ok(&["pending entry gone is no longer needed: it is not a [tailscale.services] name"])),
+            ("a pending name listed twice", &[("[\"web\", \"git\"]", "[\"web\", \"git\", \"web\"]")],
+                Ok(&["pending entry web is listed twice"])),
+            ("the data choice and a record that renders deliver a name", &[STATELESS, ("image = \"\"", "image = \"x\"")],
+                Ok(&["pending entry web is no longer needed: svc:web is delivered as many -- remove it from [tailscale.availability].pending"])),
+            ("the data choice alone does not", &[STATELESS], Ok(&[])),
+            ("a mode for a name that is not shared", &[("desk = \"each\"", "desk = \"each\"\nghost = \"each\"")],
+                Ok(&["[tailscale.availability.names].ghost is not a [tailscale.services] name"])),
+            ("no availability table", &[("[tailscale.availability", "[tailscale.elsewhere")], Err("[tailscale.availability] is not set")),
+            ("no names table", &[("[tailscale.availability.names]", "[elsewhere]")], Err("must both be tables")),
+            ("no mode declared", &[
+                ("[tailscale.availability.modes.", "[elsewhere."), ("[floor]", "[tailscale.availability.modes]\n[floor]"),
+            ], Err("declares no mode")),
+            ("no shared name", &[("[tailscale.services.", "[elsewhere.")], Err("holds no shared name")),
+            ("no shared table", &[("[tailscale.services", "[elsewhere")], Err("[tailscale.services] is not a table")),
+            ("an SSOT that does not parse", &[("[floor]", "[floor")], Err("did not parse")),
+            ("no SSOT", &[(BASE, "")], Err("could not be read")),
+        ];
+        let mut failed = Vec::new();
+        for (name, edits, want) in rows {
+            let mut text = BASE.to_string();
+            for (from, to) in *edits {
+                assert!(text.contains(from), "{name}: the plant changed nothing");
+                text = text.replace(from, to);
+            }
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
+            if !text.is_empty() {
+                std::fs::write(d.path().join(SSOT), text).unwrap();
+            }
+            let mut r = check(d.path());
+            r.findings.sort();
+            let good = match want {
+                Ok(findings) => {
+                    let mut findings = findings.to_vec();
+                    findings.sort_unstable();
+                    r.could_not_run.is_none()
+                        && r.findings == findings
+                        && r.ok == findings.is_empty()
+                }
+                Err(why) => !r.ok && r.could_not_run.as_ref().is_some_and(|w| w.contains(why)),
+            };
+            if !good
+                || (edits.is_empty() && !r.summary.contains("1 delivered, 2 pending (git, web)"))
+            {
+                failed.push(format!(
+                    "{name}: want {want:?}, got {:?} {:?} {}",
+                    r.could_not_run, r.findings, r.summary
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

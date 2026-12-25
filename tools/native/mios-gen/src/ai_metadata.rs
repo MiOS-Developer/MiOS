@@ -1,12 +1,11 @@
-// AI-hint: Native AI header metadata catalog (usr/share/mios/ai/v1/metadata.json): the AI-hint/AI-related/AI-functions/AI-doc headers of every tracked regular file, rendered byte-identically to the Python adapter it replaces on the generation path (json.dumps indent=2, ensure_ascii).
-// AI-related: usr/libexec/mios/mios-ai-metadata.py, usr/lib/mios/mios_comments.py (tracked_file_modes), usr/share/mios/ai/v1/metadata.json, usr/share/mios/mios.toml [generation.sync], automation/98-drift-checks.sh (check_ai_metadata_fresh), tests/test-ai-metadata-native-parity.py, tests/golden/README.md, tools/native/mios-gen/src/pyfmt.rs
+// AI-hint: Native AI header metadata catalog (usr/share/mios/ai/v1/metadata.json): the AI-hint/AI-related/AI-functions/AI-doc headers of every tracked regular file in the bytes of Python's json.dumps (indent=2, ensure_ascii).
+// AI-related: usr/lib/mios/mios_comments.py (tracked_file_modes), usr/share/mios/ai/v1/metadata.json, usr/share/mios/mios.toml [generation.sync], automation/98-drift-checks.sh (check_ai_metadata_fresh), tests/golden/README.md, tools/native/mios-gen/src/pyfmt.rs
 // AI-functions: tracked_file_modes, extract, catalog, render, diff_entries, run
 //
-// Every reading rule is the Python leg's, restated: the first 8192 characters
+// The reading rules: the first 8192 characters
 // after universal-newline translation, str.splitlines() boundaries, the first
 // 60 lines, Python's `\s` and str.strip() whitespace set, and the json module's
-// ASCII escaping. tests/test-ai-metadata-native-parity.py diffs the two over
-// the real tree and over planted edge cases.
+// ASCII escaping.
 
 use regex::Regex;
 use serde_json::Value;
@@ -505,5 +504,211 @@ mod tests {
             committed,
             "check-fresh wrote the catalog"
         );
+    }
+
+    /// Every reading rule at once, in a standalone tree; what is not listed must not be read.
+    #[test]
+    fn a_standalone_tree_is_read_rule_by_rule() {
+        let late = format!(
+            "{}# AI-hint: on line 60\n# AI-related: line 61\n",
+            "\n".repeat(59)
+        );
+        let cut = format!(
+            "{}\n# AI-hint: past the 8192nd character\n",
+            "x".repeat(8180)
+        );
+        let files: &[(&str, &[u8])] = &[
+            (".dotdir/skipped.rs", b"// AI-hint: in a dot dir\n"),
+            (".hidden.md", b"<!-- AI-hint: dotfile ext -->\n"),
+            ("UPPER.QML", b"// ai-hint: case folded tag\n"),
+            (
+                "arrow.html",
+                b"<!-- AI-hint: trailing arrow   -->   \n<!-- AI-related: x -->\n",
+            ),
+            (
+                "bad-utf8.sql",
+                b"-- AI-hint: invalid \xff\xfe bytes \xe2\x82 here\n",
+            ),
+            ("bom.md", b"\xef\xbb\xbf<!-- AI-hint: bom first -->\n"),
+            (
+                "crlf.sh",
+                b"#!/bin/sh\r\n# AI-hint: crlf header \r\n# AI-related: a,b\r\n",
+            ),
+            ("cut.cfg", cut.as_bytes()),
+            (
+                "first-wins.sh",
+                b"# AI-hint: first\n# AI-hint: second\n# AI-related: \n# AI-related: r2\n",
+            ),
+            ("late.sh", late.as_bytes()),
+            (
+                "lonecr.py",
+                b"# AI-hint: lone cr\r# AI-functions: f, g ,, h\r",
+            ),
+            (
+                "sep.ini",
+                "; AI-hint: before\u{2028}; AI-related: after sep\n\x1c; AI-doc: fs-sep \x1c\n"
+                    .as_bytes(),
+            ),
+            ("target/skipped.rs", b"// AI-hint: in a skipped dir\n"),
+            (
+                "unicode.rs",
+                "// AI-hint: café \u{1F600} \u{7f} tab\there\n// AI-doc: döc.md\n".as_bytes(),
+            ),
+        ];
+        let dir = fixture(&[]);
+        for (rel, body) in files {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        #[cfg(unix)]
+        for (link, to) in [
+            ("link.sh", "crlf.sh"),
+            ("dangling.sh", "nowhere.sh"),
+            ("dirlink", "target"),
+        ] {
+            std::os::unix::fs::symlink(to, dir.path().join(link)).unwrap();
+        }
+        let catalog = catalog(dir.path()).unwrap();
+        let read: Vec<Value> = catalog["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_object().unwrap().values().cloned().collect())
+            .collect();
+        assert_eq!(
+            Value::from(read),
+            serde_json::json!([
+                [".hidden.md", "dotfile ext", [], [], null, "xml", false],
+                ["UPPER.QML", "case folded tag", [], [], null, "slash", false],
+                [
+                    "arrow.html",
+                    "trailing arrow",
+                    ["x"],
+                    [],
+                    null,
+                    "xml",
+                    false
+                ],
+                [
+                    "bad-utf8.sql",
+                    "invalid \u{fffd}\u{fffd} bytes \u{fffd} here",
+                    [],
+                    [],
+                    null,
+                    "dash",
+                    false
+                ],
+                ["crlf.sh", "crlf header", ["a", "b"], [], null, "hash", true],
+                ["first-wins.sh", "first", ["r2"], [], null, "hash", false],
+                ["late.sh", "on line 60", [], [], null, "hash", false],
+                [
+                    "lonecr.py",
+                    "lone cr",
+                    [],
+                    ["f", "g", "h"],
+                    null,
+                    "hash",
+                    false
+                ],
+                [
+                    "sep.ini",
+                    "before",
+                    ["after sep"],
+                    [],
+                    "fs-sep",
+                    "semi",
+                    false
+                ],
+                [
+                    "unicode.rs",
+                    "café \u{1F600} \u{7f} tab\there",
+                    [],
+                    [],
+                    "döc.md",
+                    "slash",
+                    false
+                ]
+            ])
+        );
+    }
+
+    /// A checkout is read by its index: a link checked out as a plain file, an untracked file, an unfinished merge.
+    #[test]
+    fn a_checkout_is_read_by_its_index() {
+        let dir = fixture(&[
+            ("canonical.conf", "# AI-hint: Canonical source.\n"),
+            ("alias.conf", "# AI-hint: Alias must not be indexed.\n"),
+        ]);
+        let git = |args: &[&str], input: &str| {
+            let mut git = Command::new("git");
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_") {
+                    git.env_remove(key);
+                }
+            }
+            let mut git = git
+                .args(args)
+                .current_dir(dir.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut git.stdin.take().unwrap(), input.as_bytes()).unwrap();
+            let out = git.wait_with_output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"], "");
+        git(&["add", "canonical.conf"], "");
+        let oid = git(&["hash-object", "-w", "--stdin"], "canonical.conf");
+        let link = format!("120000,{oid},alias.conf");
+        git(&["update-index", "--add", "--cacheinfo", &link], "");
+        let before = catalog(dir.path()).unwrap();
+        assert_eq!(before["total_files_scanned"], 2);
+        assert_eq!(before["total_metadata_entries"], 1);
+        assert_eq!(before["entries"][0]["path"], "canonical.conf");
+        fs::write(dir.path().join("untracked.conf"), "# AI-hint: Private.\n").unwrap();
+        #[cfg(unix)]
+        {
+            fs::remove_file(dir.path().join("alias.conf")).unwrap();
+            std::os::unix::fs::symlink("canonical.conf", dir.path().join("alias.conf")).unwrap();
+        }
+        assert_eq!(catalog(dir.path()).unwrap(), before);
+
+        let unmerged = format!(
+            "0 {}\talias.conf\0120000 {oid} 1\talias.conf\0",
+            "0".repeat(40)
+        );
+        git(&["update-index", "-z", "--index-info"], &unmerged);
+        assert_eq!(
+            catalog(dir.path()).unwrap_err(),
+            "unmerged source index entry: alias.conf"
+        );
+        fs::write(dir.path().join(".git/index"), "no index").unwrap();
+        assert_eq!(
+            catalog(dir.path()).unwrap_err(),
+            "cannot read the tracked source index"
+        );
+    }
+
+    #[test]
+    fn a_stale_catalog_names_what_came_went_and_was_reformatted() {
+        let dir = fixture(&[("a.sh", "# AI-hint: x\n")]);
+        run(dir.path(), None, false).unwrap();
+        run(dir.path(), None, false).unwrap();
+        let path = dir.path().join(CATALOG);
+        let tidy = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{tidy}\n")).unwrap();
+        let stale = run(dir.path(), None, true).unwrap_err();
+        assert!(stale.contains("formatting drift"), "{stale}");
+        fs::rename(dir.path().join("a.sh"), dir.path().join("b.sh")).unwrap();
+        let stale = run(dir.path(), None, true).unwrap_err();
+        for line in [
+            "entry b.sh: has an AI header but is missing from the tracked file",
+            "entry a.sh: in the tracked file",
+        ] {
+            assert!(stale.contains(line), "{line}: {stale}");
+        }
     }
 }

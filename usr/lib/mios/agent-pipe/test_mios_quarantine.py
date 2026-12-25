@@ -199,6 +199,37 @@ def t_enforce_proceeds_non_bite() -> None:
     res3 = _run_inner("zq_senread", {"k": "v"})
     _check("enforce: untainted+sensitive-read -> NOT blocked", not res3.get("quarantine_blocked"), str(res3))
 
+def t_what_a_chat_read_counts_without_a_session() -> None:
+    """The chat's own tool calls name no session: the conversation stands in for it."""
+    import mios_firewall
+    raw = mios_dispatch._dispatch_mios_verb_inner_raw
+
+    async def web_search(tool, args, **_kw):
+        return {"success": True, "output": "x", "tainted": True, "taint_reason": "web_search_external"}
+
+    def kinds(mode, conversation, *, searched="conv-web"):
+        created = _configure(mode, tainted=False)
+        mios_firewall._CHAT_UNTRUSTED.clear()
+        for key, tool in ((searched, "web_search"), (conversation, "zq_plainwr")):
+            token = _conv.set(key)
+            try:
+                if tool == "web_search":
+                    mios_dispatch._dispatch_mios_verb_inner_raw = web_search
+                    asyncio.run(mios_dispatch._dispatch_mios_verb_inner(tool, {}))
+                    mios_dispatch._dispatch_mios_verb_inner_raw = raw
+                else:
+                    asyncio.run(mios_dispatch._quarantine_gate(tool, {"k": "v"}))
+            finally:
+                mios_dispatch._dispatch_mios_verb_inner_raw = raw
+                _conv.reset(token)
+        return [row["kind"] for table, row in created if table == "event" and "quarantine" in row["kind"]]
+    _check("chat: a web search then a write is recorded", kinds("audit", "conv-web") == ["quarantine_audit"])
+    _check("chat: and stopped in enforce", kinds("enforce", "conv-web") == ["quarantine_block"])
+    _check("chat: also when a helper agent writes for it", kinds("audit", "conv-web#fork:x") == ["quarantine_audit"])
+    _check("chat: another conversation is not touched", kinds("enforce", "conv-other") == [])
+    _check("chat: no conversation, no record", kinds("enforce", "", searched="") == [])
+    mios_firewall._CHAT_UNTRUSTED.clear()
+
 def t_audit_non_blocking() -> None:
     _evspy["n"] = 0
     created = _configure("audit", tainted=True)
@@ -307,7 +338,7 @@ def main() -> int:
               t_evaluate_action_matrix, t_evaluate_total, t_to_dict, t_seam_stub,
               t_decide_quarantine,
               t_enforce_blocks_tainted_sensitive, t_enforce_blocks_tainted_write,
-              t_enforce_proceeds_non_bite, t_audit_non_blocking, t_off_byte_identical,
+              t_enforce_proceeds_non_bite, t_what_a_chat_read_counts_without_a_session, t_audit_non_blocking, t_off_byte_identical,
               t_approval_downgrade, t_degrade_open, t_soundness_no_bypass,
               t_semantic_firewall_t33):
         t()
