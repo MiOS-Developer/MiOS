@@ -918,7 +918,7 @@ pub mod planted {
     use std::path::Path;
     use std::process::Command;
 
-    /// One change to the base tree. All but the last three are made before git's index is built.
+    /// One change to the base tree. All but the last four are made before git's index is built.
     pub enum Do<'a> {
         Write(&'a str, &'a str),
         Append(&'a str, &'a str),
@@ -930,6 +930,8 @@ pub mod planted {
         Untracked(&'a str, &'a str),
         /// Tracked, but gone from the worktree; "" is the whole tree.
         Gone(&'a str),
+        /// The index as built, committed.
+        Committed,
         /// The check's operands, `<root>` being the tree.
         Args(&'a [&'a str]),
     }
@@ -972,19 +974,25 @@ pub mod planted {
                     };
                     write(&root.join(rel), &body);
                 }
-                Untracked(..) | Gone(_) | Args(_) => {}
+                Untracked(..) | Gone(_) | Committed | Args(_) => {}
             }
         }
-        for args in [&["init", "-q"][..], &["add", "-A"]] {
+        let git = |args: &[&str]| {
             let git = Command::new("git").args(args).current_dir(root).output();
-            assert!(git.unwrap().status.success());
-        }
+            assert!(git.unwrap().status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
         let shown = root.to_string_lossy();
         let mut args = Vec::new();
         for change in changes {
             match change {
                 Untracked(rel, body) => write(&root.join(rel), body),
                 Gone(rel) => remove(&root.join(rel)),
+                Committed => {
+                    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+                    git(&[&who[..], &["commit", "-q", "--no-gpg-sign", "-m", "t"]].concat());
+                }
                 Args(given) => args.extend(given.iter().map(|a| a.replace("<root>", &shown))),
                 Write(..) | Append(..) | Swap(..) | Without(_) => {}
             }

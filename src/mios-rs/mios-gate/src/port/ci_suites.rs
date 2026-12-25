@@ -81,7 +81,7 @@ fn rx(pattern: &str) -> Res<Regex> {
     Regex::new(pattern).map_err(|e| e.to_string())
 }
 
-fn truthy(value: &Value) -> bool {
+pub(super) fn truthy(value: &Value) -> bool {
     match value {
         Value::String(s) => !s.is_empty(),
         Value::Integer(i) => *i != 0,
@@ -94,7 +94,7 @@ fn truthy(value: &Value) -> bool {
 }
 
 /// The value at `key` unless it is absent, empty or zero.
-fn set<'a>(table: &'a Table, key: &str) -> Option<&'a Value> {
+pub(super) fn set<'a>(table: &'a Table, key: &str) -> Option<&'a Value> {
     table.get(key).filter(|v| truthy(v))
 }
 

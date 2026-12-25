@@ -28,7 +28,7 @@ pub const CHECKS: &[super::Named] = &[
 pub const TOOLS: &[super::Tool] = &[];
 
 const UNITS: &str = "usr/lib/systemd/system";
-const QUADLETS: &str = "usr/share/containers/systemd";
+pub(super) const QUADLETS: &str = "usr/share/containers/systemd";
 
 /// `dotted` in `doc`: None when absent, an error when a parent is not a table.
 fn field<'a>(doc: &'a Value, dotted: &str) -> Result<Option<&'a Value>, String> {
@@ -52,7 +52,7 @@ fn string(value: &Value) -> String {
         .map_or_else(|| support::repr(value), str::to_owned)
 }
 
-fn list(doc: &Value, dotted: &str) -> Result<Vec<String>, String> {
+pub(super) fn list(doc: &Value, dotted: &str) -> Result<Vec<String>, String> {
     match field(doc, dotted)? {
         None => Ok(Vec::new()),
         Some(Value::Array(items)) => Ok(items.iter().map(string).collect()),
@@ -61,7 +61,7 @@ fn list(doc: &Value, dotted: &str) -> Result<Vec<String>, String> {
 }
 
 /// Sorted entry names of a directory; empty when this tree never had it.
-fn names(root: &Path, rel: &str) -> Result<Vec<String>, String> {
+pub(super) fn names(root: &Path, rel: &str) -> Result<Vec<String>, String> {
     let dir = root.join(rel);
     if !support::present(root, &dir)? {
         return Ok(Vec::new());

@@ -115,6 +115,7 @@
 [98-drift-checks] all PowerShell scripts (.ps1, .psm1) parse without syntax errors
 [98-drift-checks] PowerShell script signature headers and execution policies are clean
 [98-drift-checks] vendored Windows executables carry valid origin provenance metadata
+[98-drift-checks]   skipped: this tree has no usr/share/mios/windows
 [98-drift-checks] no unpinned network fetches exist in runtime execution paths
 [secret-handling] no secret shape or plaintext temp secret found
 [98-drift-checks]   secret handling gate verified clean end-to-end
@@ -361,10 +362,7 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_resolver_twin_equivalence: resolver twin equivalence check failed -- userenv.sh and mios_toml.py have drifted
 [98-drift-checks]   SKIP: resolver differential proptest needs cargo (interactive run)
-Traceback (most recent call last):
-  File "<stdin>", line 3, in <module>
-FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
-[98-drift-checks] VIOLATION: check_langx_shim_retirement could not evaluate mios.toml [langx]
+[98-drift-checks] VIOLATION: check_langx_shim_retirement: langx shim retirement: could not evaluate mios.toml [langx]: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_template_conformance: check-template-conformance not found -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_doc_metric_derivation:     [check-doc-metrics] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 <SCRIPT>: <ROOT>/tools/lib/miosd.sh: No such file or directory
@@ -511,7 +509,7 @@ python3: can't open file '<ROOT>/tools/check-runtime.py': [Errno 2] No such file
 [98-drift-checks] VIOLATION: check_no_adhoc_httpx_client:     [no-adhoc-httpx-client] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_install_uninstall_symmetry:     [install-uninstall-symmetry] Uninstall-MiOS.ps1 is missing; the Windows install has no uninstaller
 [98-drift-checks] VIOLATION:     [ps-port-fallback-ssot] check_ps_port_fallback_ssot: a required SSOT file is missing, so nothing was compared
-[98-drift-checks] VIOLATION: check_github_slug_casing: cannot read the org from [image].name
+[98-drift-checks] VIOLATION: check_github_slug_casing: cannot read the org from [image].name: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_unit_dependency_closure:     [unit-dependency-closure] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_docs_ratchet:     [docs-ratchet] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_header_integrity:     [header-integrity] cannot enumerate the tree (git ls-files failed in <ROOT> (exit 128): fatal: not a git repository (or any of the parent directories): .git), so no file header was inspected
@@ -529,9 +527,7 @@ awk: cannot open "<ROOT>/usr/share/mios/mios.toml" (No such file or directory)
 [98-drift-checks] VIOLATION: check_no_pending_snapshots:   File "<stdin>", line 3, in <module>
 [98-drift-checks] VIOLATION: check_no_pending_snapshots: FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
 [98-drift-checks] VIOLATION: check_legacy_archive:     [legacy-archive] [archive] cannot_run: mios.toml declares no [legibility.archive] table
-[98-drift-checks] VIOLATION: check_cat_ssot: Traceback (most recent call last):
-  File "<stdin>", line 2, in <module>
-FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_cat_ssot: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_no_blocking_in_async: python3: can't open file '<ROOT>/tools/check-no-blocking-in-async.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_codemode_no_dynamic_exec: Traceback (most recent call last):
 [98-drift-checks] VIOLATION: check_codemode_no_dynamic_exec:   File "<string>", line 4, in <module>
@@ -687,9 +683,7 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 [98-drift-checks] VIOLATION: check_verify_images:     [verify-images] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_temp_fixture_cleanup: python3: can't open file '<ROOT>/tools/check-testhygiene.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_negatives_registered:     [negatives-registered] tests/drift-gate-negatives.sh unreadable: [Errno 2] No such file or directory: '<ROOT>/tests/drift-gate-negatives.sh'
-[98-drift-checks] VIOLATION: check_rust_quality: [drift.rust_quality] unreadable in mios.toml: Traceback (most recent call last):
-  File "<stdin>", line 2, in <module>
-FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_rust_quality: [drift.rust_quality] unreadable in mios.toml: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_registrations:     [check-registrations] cannot read [tests.registration] from usr/share/mios/mios.toml: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_tracked_readable:     [tracked-readable] tracked node root is not a Git checkout
 [98-drift-checks] VIOLATION: check_leaked_fixtures:     [leaked-fixtures] git ls-files failed in <ROOT> (exit 128): fatal: not a git repository (or any of the parent directories): .git

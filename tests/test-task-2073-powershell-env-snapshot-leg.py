@@ -19,16 +19,12 @@ def snapshot(globals_path):
 
 
 def run_gate(globals_path, path_override=None):
-    """Run check_ps_env_parity alone, extracted from 98-drift-checks.sh."""
-    src = CHECKS.read_text()
-    m = re.search(r"^check_ps_env_parity\(\) \{.*?^\}\n", src, re.S | re.M)
-    assert m, "check_ps_env_parity not defined"
-    need = re.search(r"^_need_python\(\) \{.*?^\}\n", src, re.S | re.M).group(0)
-    script = (f'ROOT="{ROOT}"\n_violation() {{ echo "VIOLATION: $*"; }}\n{need}{m.group(0)}check_ps_env_parity\n')
-    env = dict(ENV, MIOS_PS_ENV_PARITY_GLOBALS=str(globals_path))
+    """Run check_ps_env_parity alone."""
+    env = dict(os.environ, MIOS_PS_ENV_PARITY_GLOBALS=str(globals_path), MIOS_DRIFT_REQUIRE_TOOLS="0")
     if path_override is not None:
         env["PATH"] = path_override
-    return subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True, timeout=600)
+    return subprocess.run(["/bin/bash", str(CHECKS), "check_ps_env_parity"], env=env,
+                          capture_output=True, text=True, timeout=600)
 
 
 @unittest.skipUnless(PWSH, "pwsh absent")
@@ -67,18 +63,18 @@ class PsSnapshot(unittest.TestCase):
         self.assertNotEqual(drifted, text)
         bad.write_text(drifted, encoding="utf-8")
         r = run_gate(bad)
-        self.assertIn("VIOLATION", r.stdout)
+        self.assertIn("VIOLATION", r.stderr)
         self.assertIn("MIOS_FORGE_UID", r.stdout + r.stderr)
 
     def test_gate_skips_open_without_pwsh(self):
         empty = self.tmp / "bin"
         empty.mkdir(exist_ok=True)
-        for t in ("env", "mktemp", "rm", "head", "python3"):
+        for t in ("cat", "dirname", "git", "env", "mktemp", "rm", "head", "python3"):
             p = shutil.which(t)
             if p:
                 (empty / t).symlink_to(p)
         r = run_gate(GLOBALS, path_override=str(empty))
-        self.assertNotIn("VIOLATION", r.stdout)
+        self.assertNotIn("VIOLATION", r.stdout + r.stderr)
         self.assertIn("skipped", r.stdout)
 
 

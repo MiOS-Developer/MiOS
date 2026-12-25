@@ -121,7 +121,7 @@ pub fn strings(value: &toml::Value, dotted: &str) -> Vec<String> {
 }
 
 /// What `git ls-files` prints for `args`.
-fn ls_files(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+pub fn ls_files(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
