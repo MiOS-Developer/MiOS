@@ -460,6 +460,12 @@ pub(crate) mod tests {
         app
     }
 
+    /// A file of the image, by its path in this tree.
+    pub(crate) fn shipped(path: &str) -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        std::fs::read_to_string(root.join(path)).unwrap()
+    }
+
     #[test]
     fn commands_are_those_of_the_python_builder() {
         let app = app_with_every_field(
@@ -468,7 +474,11 @@ pub(crate) mod tests {
             _defaults.section = "Test"
             web_search.cmd = "mios-web-search -n {limit=5} {query!}"
             open_app = {cmd = "mios-launch {name!}", cmd_args = "mios-launch {name!}{args*}"}
+            launch_app = {cmd = "mios-launch {name!}", cmd_args = "mios-launch {name!}{args*}"}
             mios_apps.cmd = "mios-apps"
+            apps.cmd = "mios-apps"
+            open_url.cmd = "mios-open-url {url!}"
+            knowledge_search.cmd = "mios-knowledge {query!}"
             window_op = {cmd = "win {op!}", cmd_positioned = "win at {position!}", cmd_pixel = "win to {x!} {y!}", cmd_resize = "win size {width!} {height!}"}
             winget_install.cmd = "winget-install {id!}"
             flatpak_search.cmd = "flatpak-search {query!}"
@@ -481,7 +491,24 @@ pub(crate) mod tests {
                             "work_dir": " C:\\x ", "elevate": true});
         for (tool, args, wanted) in [
             ("web_search", json!({"query": "it's"}), Some(r#"mios-web-search -n 5 'it'"'"'s'"#)),
+            ("web_search", json!({"query": "hello world"}), Some("mios-web-search -n 5 'hello world'")),
+            ("web_search", json!({"query": "hello world", "limit": 3}), Some("mios-web-search -n 3 'hello world'")),
             ("web_search", json!({}), None),
+            ("open_url", json!({"url": ""}), None),
+            ("open_url", json!({"url": "https://x.test"}), Some("mios-open-url https://x.test")),
+            ("knowledge_search", json!({"query": "q", "url": "https://x.test"}), Some("mios-knowledge q")),
+            ("open_app", json!({"name": "/usr/bin/code"}), Some("mios-launch code")),
+            ("open_app", json!({"name": "/usr/share/applications/firefox.desktop"}), Some("mios-launch firefox")),
+            ("open_app", json!({"name": "/mnt/c/Windows/notepad.exe"}), Some("mios-launch notepad")),
+            ("open_app", json!({"name": "C:\\Windows\\notepad.exe"}), Some("mios-launch notepad")),
+            ("open_app", json!({"name": "/usr/bin/app"}), Some("mios-launch app")),
+            ("open_app", json!({"name": "apps"}), None),
+            ("open_app", json!({"name": "ms-settings:display"}), Some("mios-launch ms-settings:display")),
+            ("open_app", json!({"name": "shell:appsFolder\\Pkg!App"}), Some("mios-launch 'shell:appsFolder\\Pkg!App'")),
+            ("launch_app", json!({"name": "epiphany"}), Some("mios-launch epiphany")),
+            ("launch_app", json!({"name": "x", "args": ["a b"]}), Some("mios-launch x 'a b'")),
+            ("launch_app", json!({"name": "mios_apps"}), None),
+            ("launch_app", json!({}), None),
             ("open_app", json!({"name": "C:\\Program Files\\Notepad.EXE"}), Some("mios-launch Notepad")),
             ("open_app", json!({"name": "/usr/bin/mios-apps/"}), Some("mios-launch mios-apps")),
             ("open_app", json!({"name": "mios-apps"}), None),
@@ -513,6 +540,11 @@ pub(crate) mod tests {
                 Some("mios-os-recipe --json --os linux disk path='a b' n=2"),
             ),
             ("pc_key", json!({"key": "\u{1f}Ctrl+S "}), Some("mios-pc-control key-combo Ctrl+S")),
+            ("pc_key", json!({"key": "Ctrl+S"}), Some("mios-pc-control key-combo Ctrl+S")),
+            ("pc_key", json!({"key": "Enter"}), Some("mios-pc-control key Enter")),
+            ("pc_key", json!({"key": "a"}), Some("mios-pc-control key a")),
+            ("pc_click", json!({"x": 10, "y": 20, "button": "left"}), Some("mios-pc-control click 10 20 left")),
+            ("pc_click", json!({"x": 1, "y": 2}), Some("mios-pc-control click 1 2 left")),
             ("pc_click", json!({"x": "10", "y": 2.9, "button": "paw"}), Some("mios-pc-control click 10 2 left")),
             (
                 "text_create",
@@ -564,10 +596,44 @@ pub(crate) mod tests {
         let mut run = script;
         build_dispatch_cmd(&app, "powershell_run", &mut run).unwrap();
         assert_eq!(run["script"], "podman exec -i mios-agents true\nls");
-    }
 
-    #[test]
-    fn container_commands_fit_this_host_and_never_wait_for_a_shell() {
+        // The verbs of the image hand the session and every argument on as they came.
+        let image = app_with_every_field(&shipped("usr/share/mios/mios.toml"), &[]);
+        let session = "registered session; touch /must-not-run";
+        for (tool, args, wanted) in [
+            (
+                "open_app",
+                json!({"name": "Recorder", "session": session, "args": ["a file", "$(touch /must-not-run)"]}),
+                Some(
+                    "MIOS_EXECUTION_SESSION='registered session; touch /must-not-run' MIOS_LAUNCH_POSITION=default \
+                     mios-launch Recorder 'a file' '$(touch /must-not-run)'",
+                ),
+            ),
+            (
+                "open_app",
+                json!({"name": "Recorder"}),
+                Some("MIOS_EXECUTION_SESSION='' MIOS_LAUNCH_POSITION=default mios-launch Recorder"),
+            ),
+            (
+                "open_app",
+                json!({"path": "/usr/bin/code", "position": "left"}),
+                Some("MIOS_EXECUTION_SESSION='' MIOS_LAUNCH_POSITION=left mios-launch code"),
+            ),
+            (
+                "cu_window_list",
+                json!({"session": session}),
+                Some(
+                    "MIOS_EXECUTION_SESSION='registered session; touch /must-not-run' \
+                     mios-computer-use window-list --json",
+                ),
+            ),
+            ("launch_app", json!({"name": "epiphany"}), None),
+        ] {
+            let cmd = build_dispatch_cmd(&image, tool, &mut args.clone()).unwrap();
+            assert_eq!(cmd.as_deref(), wanted, "{tool} {args}");
+        }
+
+        // Container commands fit this host and never wait for a shell.
         for (script, wanted) in [
             ("docker.exe exec -T c sh", "podman exec c true"),
             ("podman exec --TTY c true", "podman exec c true"),
@@ -584,18 +650,75 @@ pub(crate) mod tests {
                 "podman exec -i c bash -c 'ls'",
             ),
             ("dockerd run; my-docker ps", "dockerd run; my-podman ps"),
+            (
+                "docker exec -it my-container bash",
+                "podman exec -i my-container true",
+            ),
+            ("docker exec -i c bash", "podman exec -i c true"),
+            (
+                "podman exec -it code-server bash",
+                "podman exec -i mios-agents true",
+            ),
+            (
+                "podman exec -it mios-agents bash",
+                "podman exec -i mios-agents true",
+            ),
+            (
+                "podman exec --tty mios-agents bash",
+                "podman exec mios-agents true",
+            ),
+            (
+                "podman exec -i mios-agents bash",
+                "podman exec -i mios-agents true",
+            ),
+            (
+                "podman exec -i mios-agents /bin/bash",
+                "podman exec -i mios-agents true",
+            ),
+            (
+                "docker exec -it code-server bash\nWrite-Output 'hello'",
+                "podman exec -i mios-agents true\nWrite-Output 'hello'",
+            ),
+            ("podman exec -it c true", "podman exec -i c true"),
+            ("podman exec mios-forge sh", "podman exec mios-forge true"),
+            (
+                "podman exec -e FOO=bar mios-x zsh -l",
+                "podman exec -e FOO=bar mios-x true",
+            ),
+            (
+                "podman exec --workdir /srv mios-y /bin/sh",
+                "podman exec --workdir /srv mios-y true",
+            ),
+            ("echo hello", "echo hello"),
         ] {
-            assert_eq!(normalize_container_exec(script), wanted);
+            assert_eq!(normalize_container_exec(script), wanted, "{script}");
         }
         // A pattern that backtracks would need minutes for this.
         let long = format!("podman exec {}!", "-- ".repeat(20_000));
         let started = std::time::Instant::now();
         assert_eq!(normalize_container_exec(&long), long);
         assert!(started.elapsed().as_secs() < 2);
+
+        // The program behind `open_url` refuses what a browser would run instead of open.
+        let program =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/libexec/mios/mios-open-url");
+        for url in [
+            "   ",
+            "javascript:alert(1)",
+            "  java\tscript:alert(1)",
+            "vbscript:msgbox(1)",
+            "data:text/html,hi",
+        ] {
+            let ended = std::process::Command::new("bash")
+                .arg(&program)
+                .arg(url)
+                .output();
+            assert_eq!(ended.unwrap().status.code(), Some(64), "{url:?}");
+        }
     }
 
     #[tokio::test]
-    async fn only_a_verb_that_asks_for_it_is_confined() {
+    async fn a_verb_that_asks_is_confined_and_a_session_has_its_own_directory() {
         let toml = r#"
             [verbs]
             _defaults.section = "Test"
@@ -609,6 +732,7 @@ pub(crate) mod tests {
         for (app, tool, cmd, confined) in [
             (&on, "own", "echo hi | tee y", true),
             (&on, "own", "x mios-coderun", true),
+            (&on, "own", "echo mios-coderun | tee out; mios-run x", true),
             (&on, "coderun", "mios-coderun hi", false),
             (&on, "bare", "mios-coderun hi", false),
             (&on, "bare", "echo mios-coderun", true),
@@ -627,10 +751,41 @@ pub(crate) mod tests {
             }
         }
         assert!(sandbox_profile(&on, "no such verb").tier == "read");
-    }
 
-    #[tokio::test]
-    async fn a_session_gets_a_runtime_directory_no_id_can_steer() {
+        // In the image every verb that runs code or changes files asks for it, and none that only reads.
+        let image = App::for_test(&shipped("usr/share/mios/mios.toml"), &[]);
+        let catalog = image.part::<VerbCatalog>();
+        let mut asking = Vec::new();
+        for (name, verb) in catalog.verbs.as_object().unwrap() {
+            if verb.get("sandbox_profile").is_some() {
+                assert!(sandbox_profile(&image, name).confined(), "{name}");
+                assert_ne!(
+                    py::str(&verb["permission"]).to_lowercase(),
+                    "read",
+                    "{name}"
+                );
+                asking.push(name.as_str());
+            }
+        }
+        let declared = image.test_toml().unwrap()["verbs"].as_object().unwrap();
+        for (name, verb) in declared {
+            let asks = verb.get("sandbox_profile").is_some();
+            assert_eq!(asks, asking.contains(&name.as_str()), "{name}");
+        }
+        for name in [
+            "run_code",
+            "coderun",
+            "code_mode",
+            "text_create",
+            "text_str_replace",
+            "text_insert",
+            "file_edit",
+            "powershell_run",
+        ] {
+            assert!(asking.contains(&name), "{name}");
+        }
+
+        // A session gets a runtime directory no id can steer.
         let folder = tempfile::tempdir().unwrap();
         let stub = folder.path().join("systemd-run");
         let calls = folder.path().join("calls");
