@@ -67,9 +67,15 @@ QtObject {
     readonly property real refFps: num("ref", num("fps", 30, 1, 240), 1, 240)
     property real fps: num("fps", 30, 1, 240)
     // A desktop without a screen is watched over a network: each step changes the whole picture, so every step is a whole
-    // frame for the viewer. There the field takes at most `rfps` steps a second (it evolves the same per second).
+    // frame for the viewer. There the field takes at most `rfps` steps a second (it evolves the same per second); with 0
+    // it plays its intro and then holds that picture until the screen's size changes.
     readonly property bool remoteOnly: Qt.application.screens.length > 0 && Array.from(Qt.application.screens).every(s => String(s.name).startsWith("HEADLESS-"))
-    readonly property real rate: remoteOnly && fixedSteps === 0 ? Math.min(fps, num("rfps", 2, 1, 240)) : fps
+    readonly property real remoteFps: num("rfps", 0, 0, 240)
+    readonly property bool still: remoteOnly && fixedSteps === 0 && remoteFps === 0
+    readonly property real rate: remoteOnly && fixedSteps === 0 ? Math.min(fps, still ? 5 : remoteFps) : fps
+    property bool settling: true
+    function settle() { settling = true; settled.restart() }
+    property Timer settled: Timer { interval: host.introMs + 1000; running: true; onTriggered: host.settling = false }
     readonly property string ctl: query["ctl"] || ""
     readonly property real speed: num("speed", 0.40, 0, 10)
     readonly property real introMs: num("intro", 3500, 0, 60000)
@@ -92,7 +98,7 @@ QtObject {
     property Timer clock: Timer {
         interval: Math.max(1, Math.round(1000 / host.rate))
         repeat: true
-        running: host.fixedSteps === 0 && !host.paced
+        running: host.fixedSteps === 0 && !host.paced && (!host.still || host.settling)
         triggeredOnStart: true
         onTriggered: host.tick(host.simTime())
     }
@@ -262,6 +268,8 @@ QtObject {
                         Qt.quit()
                 })
             }
+            onWidthChanged: host.settle()
+            onHeightChanged: host.settle()
             onVisibleChanged: if (visible && host.fixedSteps > 0) fixedStartTimer.start()
             property Timer fixedStartTimer: Timer { interval: 200; onTriggered: win.fixedStep() }
         }
