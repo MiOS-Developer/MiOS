@@ -160,8 +160,8 @@ mod tests {
     use super::*;
     use tower::ServiceExt;
 
-    #[test]
-    fn only_addresses_and_known_names_pass() {
+    #[tokio::test]
+    async fn only_addresses_and_known_names_reach_the_routes() {
         let known = Allowed {
             names: ["localhost", "blade"].map(String::from).into(),
             suffixes: vec![".ts.net".into()],
@@ -203,9 +203,9 @@ mod tests {
             "localhost.",
         ] {
             let want = format!("Host '{host}' is outside [security].allowlist_hosts");
-            assert_eq!(why(Some(host), None), Some(want));
+            assert_eq!(why(Some(host), None), Some(want), "{host}");
         }
-        assert_eq!(why(None, None), None);
+        assert_eq!(why(None, None), None, "neither header");
         for origin in [
             "",
             "https://localhost:1",
@@ -217,14 +217,12 @@ mod tests {
         }
         for origin in ["https://evil.example", "a://b://localhost"] {
             let want = format!("Origin '{origin}' is outside [security].allowlist_hosts");
-            assert_eq!(why(Some("localhost"), Some(origin)), Some(want));
+            assert_eq!(why(Some("localhost"), Some(origin)), Some(want), "{origin}");
         }
         let null = why(Some("localhost"), Some("null"));
         assert_eq!(null.as_deref(), Some("Origin 'null' is not allowed"));
-    }
 
-    #[test]
-    fn only_false_turns_the_guard_off() {
+        // Only false turns the guard off.
         assert!(allowed(&json!({"host_guard": false})).is_none());
         let set = allowed(&json!({"host_guard": 0, "allowlist_hosts": ["A", 3],
             "host_guard_extra_hosts": ["B"], "host_guard_suffixes": [".TS.net"]}))
@@ -233,37 +231,32 @@ mod tests {
             .iter()
             .all(|name| set.names.contains(*name)));
         assert_eq!(set.suffixes, [".ts.net"]);
-    }
 
-    #[tokio::test]
-    async fn a_refused_request_does_not_reach_the_routes() {
         let app = App::for_test("[security]\nallowlist_hosts = ['localhost']", &[]);
         let routes = axum::Router::new()
             .route("/", axum::routing::get(|| async { "in" }))
             .layer(axum::middleware::from_fn_with_state(app, host_guard_mw));
-        let ask = |host: &str, scope: auth::Scope| {
-            let mut request = Request::builder().uri("/").header("host", host);
-            request.extensions_mut().unwrap().insert(scope);
-            let answer = routes
-                .clone()
-                .oneshot(request.body(axum::body::Body::empty()).unwrap());
-            async {
-                let (parts, body) = answer.await.unwrap().into_parts();
-                let body = axum::body::to_bytes(body, 9999).await.unwrap();
-                (
-                    parts.status.as_u16(),
-                    String::from_utf8(body.into()).unwrap(),
-                )
-            }
-        };
-        let tcp = auth::Scope::default;
-        assert_eq!(ask("localhost:1", tcp()).await, (200, "in".into()));
         let refused = r#"{"error":{"message":"Host 'evil.example' is outside [security].allowlist_hosts","type":"host_guard","code":403}}"#;
-        assert_eq!(ask("evil.example", tcp()).await, (403, refused.into()));
-        let unix = auth::Scope {
-            is_unix_socket: true,
-            ..tcp()
-        };
-        assert_eq!(ask("evil.example", unix).await.0, 200);
+        for (host, is_unix_socket, want) in [
+            ("localhost:1", false, (200, "in")),
+            ("evil.example", false, (403, refused)),
+            ("evil.example", true, (200, "in")),
+        ] {
+            let scope = auth::Scope {
+                is_unix_socket,
+                ..Default::default()
+            };
+            let request = Request::builder().uri("/").header("host", host);
+            let request = request.extension(scope).body(axum::body::Body::empty());
+            let answer = routes.clone().oneshot(request.unwrap()).await.unwrap();
+            let status = answer.status().as_u16();
+            let body = axum::body::to_bytes(answer.into_body(), 9999).await;
+            let got = (status, String::from_utf8(body.unwrap().into()).unwrap());
+            assert_eq!(
+                (got.0, got.1.as_str()),
+                want,
+                "{host}, unix socket: {is_unix_socket}"
+            );
+        }
     }
 }

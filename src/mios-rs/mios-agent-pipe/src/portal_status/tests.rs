@@ -137,13 +137,16 @@ fn source<'a>(body: &'a Value, name: &str) -> (&'a str, &'a str) {
     )
 }
 
-fn each(rows: &Value, keys: &[&str]) -> Value {
-    let cut = |row: &Value| keys.iter().map(|key| row[key].clone()).collect::<Value>();
-    self::rows(rows).iter().map(cut).collect()
+/// These columns of the rows, as JSON text.
+fn each(table: &Value, keys: &str) -> String {
+    let cut = |row: &Value| keys.split(' ').map(|key| row[key].clone()).collect();
+    let cut: Vec<Value> = rows(table).iter().map(cut).collect();
+    Value::from(cut).to_string()
 }
 
+/// The view over planted files, publishers and programs; the expected values are the Python view's.
 #[test]
-fn a_planted_tree_reads_as_in_python() {
+fn the_view_shows_what_can_be_trusted_and_says_what_cannot() {
     let tree = Tree::new();
     tree.program("systemctl", r"printf 'active\rodd\r\n'; exit 3");
     tree.program(
@@ -151,151 +154,121 @@ fn a_planted_tree_reads_as_in_python() {
         r#"case "$1" in next) echo '[{"id":"task_9","number":9,"priority":"P0"},4]';; *) echo '{"overrides":3}'; exit 1;; esac"#,
     );
     let ledger = [
-        json!({"id": "b", "status": "in_progress", "number": 3, "priority": "P2"}),
-        json!({"id": "a", "status": "in_progress", "priority": "P2"}),
-        json!({"id": "c", "status": "in_progress", "priority": "P10"}),
-        json!({"id": "d", "status": "in_progress", "number": 9, "priority": "P0"}),
-        json!({"id": "e", "status": "strange"}),
+        r#"{"id": "b", "status": "in_progress", "number": 3, "priority": "P2"}"#,
+        r#"{"id": "a", "status": "in_progress", "priority": "P2"}"#,
+        r#"{"id": "c", "status": "in_progress", "priority": "P10"}"#,
+        r#"{"id": "d", "status": "in_progress", "number": 9, "priority": "P0"}"#,
+        r#"{"id": "e", "status": "strange"}"#,
     ];
-    let ledger: String = ledger.iter().map(|row| format!("{row}\n\n")).collect();
-    tree.put("repo/tasks.jsonl", &ledger);
+    tree.put("repo/tasks.jsonl", &(ledger.join("\n\n") + "\n\n"));
     tree.put("repo/.devloop/GOALS-x.md", "intro\r# X goal\n\n| ID | Condition |\n|--|--|\n| SC-1 | **First.** a \\| b | e |\u{2028}| SC-2 | |\n| SC-\u{663} | c |\n");
-    tree.put("repo/.devloop/goal_state.json", &json!({"objective": "Ship", "criteria": [
-        {"id": "1", "passed": false, "details": null}, {"id": "2", "passed": true, "details": "ok"}, 5], "non_goals": ["n", 5]}).to_string());
+    tree.put("repo/.devloop/goal_state.json", r#"{"objective": "Ship", "criteria": [
+        {"id": "1", "passed": false, "details": null}, {"id": "2", "passed": true, "details": "ok"}, 5], "non_goals": ["n", 5]}"#);
     let body = tree.body();
-
-    let agents = &body["agents"];
-    assert_eq!(
-        each(
-            &agents["rows"],
-            &["agent_id", "online", "node", "source", "parent_agent_id"]
-        ),
-        json!([
-            ["far", true, null, "peer-b", null],
-            ["head", true, "blade-a", "local", null],
-            ["cached", null, null, "peer-u", null],
-            ["ghost", null, null, "unknown", null],
-            ["pane:%7", null, null, "local", "pane:%1"],
-            ["worker", false, null, "local", "head"]
-        ])
+    let spec = format!(
+        r#"[["blade-a",true,"stale","{SHA}","main",2,"booted","~/image",200,"9.8.7"],["zed",false,"unknown",null,null,null,"unknown",null,null,null],["peer-b",false,"unknown",null,null,null,"unknown",null,null,null],["peer-u",false,"unknown",null,null,null,"unknown",null,null,null]]"#
     );
-    assert_eq!(
-        each(&json!([agents]), &["state", "total", "online", "pending"]),
-        json!([["ok", 5, 2, 2]])
-    );
-    assert_eq!(
-        each(&agents["sources"], &["source", "presence"]),
-        json!([
-            ["local", "local"],
-            ["peer-b", "reachable"],
-            ["peer-u", "unknown"],
-            ["peer-x", "unknown"]
-        ])
-    );
-    assert!(!body.to_string().contains("private") && !body.to_string().contains("/home/"));
-
-    assert_eq!(
-        each(
-            &body["nodes"],
-            &[
-                "name",
-                "local",
-                "state",
-                "git_head",
-                "git_branch",
-                "git_dirty",
-                "bootc_state",
-                "booted_image",
-                "spec_age_s",
-                "mios_version"
-            ]
-        ),
-        json!([
-            ["blade-a", true, "stale", SHA, "main", 2, "booted", "~/image", 200, "9.8.7"],
-            ["zed", false, "unknown", null, null, null, "unknown", null, null, null],
-            ["peer-b", false, "unknown", null, null, null, "unknown", null, null, null],
-            ["peer-u", false, "unknown", null, null, null, "unknown", null, null, null]
-        ])
-    );
-    assert_eq!(
-        each(&body["goal"]["criteria"], &["id", "passed"]),
-        json!([["1", null], ["2", true]])
-    );
-    assert_eq!(body["goal"]["non_goals"], json!(["n"]));
-    assert_eq!(
-        body["goals"],
-        json!([{"path": ".devloop/GOALS-x.md", "title": "X goal", "conditions": [
-            {"id": "SC-1", "condition": "First. a | b"}, {"id": "SC-\u{663}", "condition": "c"}]}])
-    );
-    let tasks = &body["tasks"];
-    assert_eq!(
-        each(&tasks["in_progress"], &["id"]),
-        json!([["d"], ["b"], ["a"], ["c"]])
-    );
-    assert_eq!(
-        each(&tasks["ready"], &["id", "number"]),
-        json!([["task_9", 9]])
-    );
-    assert_eq!(
+    for (at, keys, want) in [
+        ("/agents/rows", "agent_id online node source parent_agent_id",
+         r#"[["far",true,null,"peer-b",null],["head",true,"blade-a","local",null],["cached",null,null,"peer-u",null],["ghost",null,null,"unknown",null],["pane:%7",null,null,"local","pane:%1"],["worker",false,null,"local","head"]]"#),
+        ("/agents/sources", "source presence",
+         r#"[["local","local"],["peer-b","reachable"],["peer-u","unknown"],["peer-x","unknown"]]"#),
+        ("/nodes", "name local state git_head git_branch git_dirty bootc_state booted_image spec_age_s mios_version", &spec),
+        ("/goal/criteria", "id passed", r#"[["1",null],["2",true]]"#),
+        ("/tasks/in_progress", "id", r#"[["d"],["b"],["a"],["c"]]"#),
+        ("/tasks/ready", "id number", r#"[["task_9",9]]"#),
+        ("/services", "name unit active", r#"[["agent-pipe","agent.socket","active"],["db","mios-db.service","unknown"]]"#),
+    ] {
+        assert_eq!(each(body.pointer(at).unwrap(), keys), want, "{at}");
+    }
+    for (at, want) in [
+        ("/agents/state", json!("ok")),
+        ("/agents/total", json!(5)),
+        ("/agents/online", json!(2)),
+        ("/agents/pending", json!(2)),
+        ("/goal/non_goals", json!(["n"])),
         (
-            &tasks["total"],
-            &tasks["overrides"],
-            &tasks["by_status"]["other"]
+            "/goals",
+            json!([{"path": ".devloop/GOALS-x.md", "title": "X goal", "conditions": [
+            {"id": "SC-1", "condition": "First. a | b"}, {"id": "SC-\u{663}", "condition": "c"}]}]),
         ),
-        (&json!(5), &json!(3), &json!(1))
-    );
-    assert_eq!(
-        each(&body["services"], &["name", "unit", "active"]),
-        json!([
-            ["agent-pipe", "agent.socket", "active"],
-            ["db", "mios-db.service", "unknown"]
-        ])
-    );
-    assert_eq!(source(&body, "spec"), ("stale", D_STALE));
-    assert_eq!(source(&body, "tasks"), ("ok", D_READ));
-    assert_eq!(source(&body, "services"), ("ok", D_READ));
-}
+        ("/tasks/total", json!(5)),
+        ("/tasks/overrides", json!(3)),
+        ("/tasks/by_status/other", json!(1)),
+    ] {
+        assert_eq!(body.pointer(at), Some(&want), "{at}");
+    }
+    for (name, state) in [
+        ("spec", ("stale", D_STALE)),
+        ("tasks", ("ok", D_READ)),
+        ("services", ("ok", D_READ)),
+    ] {
+        assert_eq!(source(&body, name), state, "{name}");
+    }
+    for hidden in ["private", "/home/"] {
+        assert!(!body.to_string().contains(hidden), "{hidden}");
+    }
 
-#[test]
-fn snapshots_that_cannot_be_trusted_are_refused() {
-    type Spoil = fn(&Tree);
-    let cases: [(Spoil, &str, &str); 9] = [
-        (|t| t.mode(&t.agents(), 0o646), "refused", D_WORLD),
-        (|t| t.mode(&t.agents(), 0o660), "refused", D_GROUP),
+    // Snapshots of agents that cannot be trusted.
+    type Spoil = fn(&Tree, &str);
+    let cases: [(&str, Spoil, &str, &str); 9] = [
         (
-            |t| std::fs::rename(t.at(&t.agents()), t.at("status/agents-9999999999.json")).unwrap(),
+            "anyone writes",
+            |t, own| t.mode(own, 0o646),
+            "refused",
+            D_WORLD,
+        ),
+        (
+            "a group writes",
+            |t, own| t.mode(own, 0o660),
+            "refused",
+            D_GROUP,
+        ),
+        (
+            "another owner",
+            |t, own| std::fs::rename(t.at(own), t.at("status/agents-9999999999.json")).unwrap(),
             "refused",
             D_OWNER,
         ),
         (
-            |t| {
-                std::fs::rename(t.at(&t.agents()), t.at("real")).unwrap();
-                symlink(t.at("real"), t.at(&t.agents())).unwrap();
+            "a link",
+            |t, own| {
+                std::fs::rename(t.at(own), t.at("real")).unwrap();
+                symlink(t.at("real"), t.at(own)).unwrap();
             },
             "refused",
             D_NOT_FILE,
         ),
         (
-            |t| t.put(&t.agents(), &" ".repeat(4194305)),
+            "too long",
+            |t, own| t.put(own, &" ".repeat(4194305)),
             "refused",
             D_OVERSIZE,
         ),
-        (|t| t.put(&t.agents(), "{no"), "corrupt", D_UNREADABLE),
         (
-            |t| t.put(&t.agents(), r#"{"ts": 1.5}"#),
+            "no JSON",
+            |t, own| t.put(own, "{no"),
+            "corrupt",
+            D_UNREADABLE,
+        ),
+        (
+            "another schema",
+            |t, own| t.put(own, r#"{"ts": 1.5}"#),
             "corrupt",
             D_SCHEMA,
         ),
         (
-            |t| t.put(&t.agents(), &frame(NOW - 121).to_string()),
+            "old",
+            |t, own| t.put(own, &frame(NOW - 121).to_string()),
             "stale",
             D_STALE,
         ),
         (
-            |t| {
+            "a squatter",
+            |t, own| {
                 symlink(
                     "none",
-                    t.at(&t.agents().replace(".json", "-0123456789abcdef.json")),
+                    t.at(&own.replace(".json", "-0123456789abcdef.json")),
                 )
                 .unwrap()
             },
@@ -303,19 +276,16 @@ fn snapshots_that_cannot_be_trusted_are_refused() {
             D_SQUAT,
         ),
     ];
-    for (spoil, state, detail) in cases {
+    for (case, spoil, state, detail) in cases {
         let tree = Tree::new();
-        spoil(&tree);
+        spoil(&tree, &tree.agents());
         let body = tree.body();
-        assert_eq!(source(&body, "agents"), (state, detail));
-        assert_eq!(body["agents"]["state"], state);
-        assert_eq!(
-            rows(&body["agents"]["rows"]).is_empty(),
-            !matches!(state, "ok" | "stale")
-        );
-        if state == "stale" {
-            assert_eq!(body["agents"]["online"], 0);
-        }
+        let agents = &body["agents"];
+        assert_eq!(source(&body, "agents"), (state, detail), "{case}");
+        assert_eq!(agents["state"], state, "{case}");
+        let shown = matches!(state, "ok" | "stale");
+        assert_eq!(!rows(&agents["rows"]).is_empty(), shown, "{case}");
+        assert!(state != "stale" || agents["online"] == 0, "{case}");
     }
     // Another user's spec.json says nothing about this machine.
     let tree = Tree::new();
@@ -327,10 +297,8 @@ fn snapshots_that_cannot_be_trusted_are_refused() {
     let (body, _) = aggregate(&app, &mut Held::default(), "blade-a", NOW);
     assert_eq!(source(&body, "spec"), ("refused", D_OWNER));
     assert_eq!(body["nodes"][0]["bootc_state"], "unknown");
-}
 
-#[test]
-fn an_untrusted_publisher_invents_no_peers() {
+    // A publisher that is not trusted invents no peers.
     let frames = [Frame {
         uid: 7,
         doc: frame(NOW),
@@ -338,145 +306,124 @@ fn an_untrusted_publisher_invents_no_peers() {
     }];
     let seen = project_agents(&frames, 2, &HashSet::from([0]));
     assert!(seen.contributors.is_empty());
+    let view = &seen.view;
     assert_eq!(
-        seen.view["sources"],
+        view["sources"],
         json!([{"source": "local", "presence": "local"}])
     );
     assert_eq!(
-        each(
-            &seen.view["rows"],
-            &["agent_id", "online", "node", "source"]
-        ),
-        json!([
-            ["cached", null, null, "unknown"],
-            ["far", null, null, "unknown"]
-        ])
+        each(&view["rows"], "agent_id online node source"),
+        r#"[["cached",null,null,"unknown"],["far",null,null,"unknown"]]"#
     );
-    assert_eq!(
-        (&seen.view["total"], &seen.view["online"]),
-        (&json!(5), &json!(0))
-    );
-}
+    assert_eq!((&view["total"], &view["online"]), (&json!(5), &json!(0)));
 
-#[test]
-fn missing_sources_and_settings_degrade() {
+    // Missing sources and settings.
     let mut tree = Tree::new();
     tree.program("systemctl", "echo active");
     // The tool's answer is text already, where a byte order mark is an error.
     tree.program("mios-task", r#"printf '\357\273\277{"overrides":3}'"#);
     tree.put("repo/tasks.jsonl", "bad\n");
     let body = tree.body();
-    assert_eq!(source(&body, "services"), ("unavailable", D_NO_SYSTEMCTL));
-    assert_eq!(source(&body, "goal"), ("absent", D_NO_GOAL));
-    assert_eq!(source(&body, "goals"), ("absent", D_NO_DOCS));
-    assert_eq!(source(&body, "tasks"), ("corrupt", D_INVALID));
+    for (name, state) in [
+        ("services", ("unavailable", D_NO_SYSTEMCTL)),
+        ("goal", ("absent", D_NO_GOAL)),
+        ("goals", ("absent", D_NO_DOCS)),
+        ("tasks", ("corrupt", D_INVALID)),
+    ] {
+        assert_eq!(source(&body, name), state, "{name}");
+    }
     assert_eq!(body["tasks"]["overrides"], Value::Null);
-
     std::fs::remove_file(tree.at("repo/tasks.jsonl")).unwrap();
     symlink("tasks.jsonl", tree.at("repo/tasks.jsonl")).unwrap();
-    assert_eq!(source(&tree.body(), "tasks"), ("unavailable", D_FAILED));
-
-    tree.toml = tree
-        .toml
-        .replace("refresh_s = 15\ncache_s", "refresh_s = 0\ncache_s");
+    assert_eq!(
+        source(&tree.body(), "tasks"),
+        ("unavailable", D_FAILED),
+        "a link to itself"
+    );
+    let valid = "refresh_s = 15\ncache_s";
+    tree.toml = tree.toml.replace(valid, "refresh_s = 0\ncache_s");
     let body = tree.body();
     assert_eq!(
         (&body["refresh_s"], &body["nodes"]),
         (&json!(0), &json!([]))
     );
-    assert!(SOURCES
-        .iter()
-        .all(|name| source(&body, name) == ("unavailable", D_CONFIG)));
+    for name in SOURCES {
+        assert_eq!(source(&body, name), ("unavailable", D_CONFIG), "{name}");
+    }
     assert_eq!(poll_s(&tree.app()), 0);
 }
 
 #[test]
-fn a_program_that_hangs_is_cut_off() {
+fn programs_files_and_patterns_are_read_as_in_python() {
+    // A program that hangs is cut off.
     let tree = Tree::new();
     let limit = Duration::from_millis(300);
-    let ask = |script: &str| {
+    for (script, said) in [
+        ("exec /bin/sleep 5", None),
+        ("/bin/sleep 5; echo late", None),
+        ("exec >&-; exec /bin/sleep 5", None),
+        ("echo out; echo no >&2; exit 4", Some("out\n")),
+    ] {
         tree.program("slow", script);
         let from = Instant::now();
-        (output(&tree.at("bin/slow"), &[], limit), from.elapsed())
-    };
-    for script in [
-        "exec /bin/sleep 5",
-        "/bin/sleep 5; echo late",
-        "exec >&-; exec /bin/sleep 5",
-    ] {
-        let (text, took) = ask(script);
-        assert_eq!(text, None, "{script}");
-        assert!(
-            took >= limit && took < Duration::from_secs(3),
-            "{script}: {took:?}"
-        );
+        let text = output(&tree.at("bin/slow"), &[], limit);
+        let took = from.elapsed();
+        assert_eq!(text.as_deref(), said, "{script}");
+        let cut = took >= limit && took < Duration::from_secs(3);
+        assert!(said.is_some() || cut, "{script}: {took:?}");
     }
-    assert_eq!(
-        ask("echo out; echo no >&2; exit 4").0.as_deref(),
-        Some("out\n")
-    );
-}
 
-#[test]
-fn answers_and_tool_runs_are_reused_until_something_changes() {
-    let tree = Tree::new();
+    // Answers and tool runs are used again until something changes.
     let log = tree.at("log");
     tree.program(
         "mios-task",
         &format!("echo run >> {}; echo '[]'", log.display()),
     );
-    tree.put("repo/tasks.jsonl", "{}\n");
-    let runs = || read_to_string(&log).unwrap().lines().count();
     let (app, mut held) = (tree.app(), Held::default());
-    aggregate(&app, &mut held, "n", NOW);
-    aggregate(&app, &mut held, "n", NOW);
-    assert_eq!(runs(), 2, "next and check, once");
-    tree.put("repo/TASKS.md", "x");
-    aggregate(&app, &mut held, "n", NOW);
-    assert_eq!(runs(), 4);
-    tree.put("repo/tasks.jsonl", "{}\n{}\n");
-    let (body, _) = aggregate(&app, &mut held, "n", NOW);
-    assert_eq!((runs(), &body["tasks"]["total"]), (6, &json!(2)));
-
+    for (case, file, text, runs) in [
+        ("next and check", "repo/tasks.jsonl", "{}\n", 2),
+        ("the same again", "log2", "", 2),
+        ("another document", "repo/TASKS.md", "x", 4),
+        ("another ledger", "repo/tasks.jsonl", "{}\n{}\n", 6),
+    ] {
+        tree.put(file, text);
+        let (body, _) = aggregate(&app, &mut held, "n", NOW);
+        let seen = read_to_string(&log).unwrap().lines().count();
+        assert_eq!(seen, runs, "{case}");
+        assert_eq!(
+            body["tasks"]["total"],
+            if runs == 6 { 2 } else { 1 },
+            "{case}"
+        );
+    }
     let first = cached_status(&app, |_| "n".into());
-    assert!(Arc::ptr_eq(
-        &first,
-        &cached_status(&app, |_| "other".into())
-    ));
-}
+    let second = cached_status(&app, |_| "other".into());
+    assert!(Arc::ptr_eq(&first, &second));
 
-#[test]
-fn git_state_is_read_without_git() {
-    let tree = Tree::new();
-    let root = tree.at("repo");
+    // The state of a work tree, without git.
+    let head = |at: &str| git_head(&tree.at(at));
     let main = |sha: Option<&str>| (sha.map(str::to_owned), Some("main".to_owned()));
-    assert_eq!(git_head(&root), main(Some(SHA)));
+    assert_eq!(head("repo"), main(Some(SHA)));
     std::fs::remove_file(tree.at("repo/.git/refs/heads/main")).unwrap();
-    assert_eq!(git_head(&root), main(None));
-    tree.put(
-        "repo/.git/packed-refs",
-        &format!("# pack-refs\n{SHA} refs/heads/main\n"),
-    );
-    assert_eq!(git_head(&root), main(Some(SHA)));
-    // A linked work tree.
+    assert_eq!(head("repo"), main(None));
+    let packed = format!("# pack-refs\n{SHA} refs/heads/main\n");
+    tree.put("repo/.git/packed-refs", &packed);
+    assert_eq!(head("repo"), main(Some(SHA)), "packed");
     create_dir_all(tree.at("repo/.git/worktrees/w")).unwrap();
     create_dir_all(tree.at("w")).unwrap();
     tree.put("repo/.git/worktrees/w/HEAD", "ref: refs/heads/main\n");
     tree.put("repo/.git/worktrees/w/commondir", "../..\n");
     tree.put("w/.git", "gitdir: ../repo/.git/worktrees/w\n");
-    assert_eq!(git_head(&tree.at("w")), main(Some(SHA)));
-    for (head, want) in [
+    assert_eq!(head("w"), main(Some(SHA)), "a linked work tree");
+    for (text, want) in [
         (SHA, Some(SHA.to_owned())),
         ("ref: refs/heads/../../x", None),
         ("junk", None),
     ] {
-        tree.put("repo/.git/HEAD", head);
-        assert_eq!(git_head(&root), (want, None));
+        tree.put("repo/.git/HEAD", text);
+        assert_eq!(head("repo"), (want, None), "{text}");
     }
-}
 
-#[test]
-fn shell_patterns_match_as_in_python() {
     for (part, name, matches) in [
         ("GOALS*.md", "GOALS-x.md", true),
         ("GOALS*.md", "XGOALS.md", false),
@@ -492,19 +439,12 @@ fn shell_patterns_match_as_in_python() {
         assert_eq!(name_matches(part, name), matches, "{part} {name}");
     }
     assert_eq!(cells(r"| a | b \| c | |"), ["a", r"b \| c", ""]);
-    let tree = Tree::new();
     tree.put("repo/.devloop/GOALS.md", "");
-    assert_eq!(
-        glob(&tree.at("repo"), "./.dev*//GOALS*"),
-        [".devloop/GOALS.md"]
-    );
-}
+    let found = glob(&tree.at("repo"), "./.dev*//GOALS*");
+    assert_eq!(found, [".devloop/GOALS.md"]);
 
-#[test]
-fn the_script_carries_the_configured_cadence() {
+    // Only the first mark takes the configured cadence.
     let script = "a;var RETRY_MAX_S=0;b;var RETRY_MAX_S=0;";
-    assert_eq!(
-        status_js(script, 15),
-        "a;var RETRY_MAX_S=15;b;var RETRY_MAX_S=0;"
-    );
+    let want = "a;var RETRY_MAX_S=15;b;var RETRY_MAX_S=0;";
+    assert_eq!(status_js(script, 15), want);
 }
