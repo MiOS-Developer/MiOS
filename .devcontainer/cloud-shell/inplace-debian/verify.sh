@@ -4,7 +4,8 @@ set -euo pipefail
 bundle="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 p=/workspace/mios-inplace-dev
 r=/workspace/MiOS
-python3 "$bundle/test_bundle.py" -v
+MIOS_CASE='Debian bundle' CARGO_TARGET_DIR="$p/target" "$p/env" \
+    cargo test --locked --manifest-path "$r/src/mios-rs/Cargo.toml" -p mios-tests cloud
 for script in install.sh resume.sh rollback.sh setup-field.sh verify.sh; do
     bash -n "$bundle/$script"
 done
