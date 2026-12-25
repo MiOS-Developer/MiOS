@@ -2,7 +2,10 @@
 // AI-related: src/mios-rs/mios-node/src/main.rs, src/mios-rs/mios-node/src/wire.rs
 //! MiOS Micro-Node Daemon & Network Peer Manager
 
-use crate::capabilities::{probe_node_capabilities, CapabilityRegistry, NodeAnnouncePayload};
+use crate::capabilities::{
+    extract_overlay_endpoints, is_tailscale_ip, probe_node_capabilities_with_transports,
+    CapabilityRegistry, NodeAnnouncePayload,
+};
 use crate::executor::ExecutionEngine;
 use crate::heartbeat::HeartbeatMonitor;
 use crate::overlay::{HysteresisConfig, MultiTransportRouter, TransportType};
@@ -102,6 +105,8 @@ pub struct NodeConfig {
     pub route_recovery_strikes: u32,
     pub proc_stat_path: PathBuf,
     pub proc_meminfo_path: PathBuf,
+    pub overlay_endpoints: HashMap<TransportType, SocketAddr>,
+    pub probe_local_overlay: bool,
 }
 
 impl NodeConfig {
@@ -126,6 +131,8 @@ impl NodeConfig {
             route_recovery_strikes: require_positive_u32("MIOS_NODE_ROUTE_RECOVERY_STRIKES")?,
             proc_stat_path: PathBuf::from("/proc/stat"),
             proc_meminfo_path: PathBuf::from("/proc/meminfo"),
+            overlay_endpoints: HashMap::new(),
+            probe_local_overlay: true,
         })
     }
 }
@@ -219,6 +226,112 @@ impl CpuSampler {
     }
 }
 
+/// Outcome emitted when sweeping a peer's LAN heartbeat liveness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteSweepEvent {
+    FailedOver {
+        peer_id: u32,
+        transport: TransportType,
+        endpoint: String,
+    },
+    PartitionedNoOverlay {
+        peer_id: u32,
+    },
+}
+
+/// Checks every registered peer's LAN heartbeat age, records missed heartbeats when overdue,
+/// and reports failover strictly when the active route actually switches off `LanBroadcast`.
+pub fn sweep_peer_routes(
+    router: &MultiTransportRouter,
+    hb_interval_ms: u64,
+    now_ms: u64,
+) -> Vec<RouteSweepEvent> {
+    let mut events = Vec::new();
+    for peer_id in router.registered_peers() {
+        if let Some(last_success_ms) =
+            router.transport_last_success_ms(peer_id, TransportType::LanBroadcast)
+        {
+            if now_ms.saturating_sub(last_success_ms) >= hb_interval_ms {
+                let was_partitioned = router.is_peer_partitioned(peer_id);
+                let prev_transport = router.select_route(peer_id).ok().map(|(t, _)| t);
+                router.record_missed_heartbeat(peer_id, TransportType::LanBroadcast, now_ms);
+                let now_partitioned = router.is_peer_partitioned(peer_id);
+                let next_route = router.select_route(peer_id).ok();
+                if prev_transport == Some(TransportType::LanBroadcast) {
+                    if let Some((t, ep)) = next_route {
+                        if t != TransportType::LanBroadcast {
+                            events.push(RouteSweepEvent::FailedOver {
+                                peer_id,
+                                transport: t,
+                                endpoint: ep,
+                            });
+                            continue;
+                        }
+                    }
+                    if !was_partitioned && now_partitioned {
+                        events.push(RouteSweepEvent::PartitionedNoOverlay { peer_id });
+                    }
+                }
+            }
+        }
+    }
+    events
+}
+
+/// Sends a framed message to `peer_id` using the active route in `router`.
+pub async fn send_to_peer_via(
+    router: &MultiTransportRouter,
+    peer_id: u32,
+    socket: &UdpSocket,
+    frame: &Frame,
+) -> Result<TransportType> {
+    let (transport, endpoint) = router.select_route(peer_id)?;
+    let target: SocketAddr = endpoint.parse().with_context(|| {
+        format!("invalid endpoint {endpoint:?} for peer {peer_id} ({transport:?})")
+    })?;
+    let encoded = frame.encode()?;
+    socket.send_to(&encoded, target).await?;
+    Ok(transport)
+}
+
+/// Sends a framed message to every registered peer whose active route is an overlay transport.
+async fn send_to_overlay_peers(router: &MultiTransportRouter, socket: &UdpSocket, frame: &Frame) {
+    for peer_id in router.registered_peers() {
+        if let Ok((transport, _)) = router.select_route(peer_id) {
+            if transport != TransportType::LanBroadcast {
+                let _ = send_to_peer_via(router, peer_id, socket, frame).await;
+            }
+        }
+    }
+}
+
+/// Sends a reply through `router` when `peer_id` is a registered peer whose known endpoint
+/// matches `fallback_addr`; otherwise replies straight to `fallback_addr` (preserving probes
+/// with `node_id = 0` and ephemeral CLI/client sockets).
+async fn send_reply_via(
+    router: &MultiTransportRouter,
+    peer_id: u32,
+    fallback_addr: SocketAddr,
+    socket: &UdpSocket,
+    frame: &Frame,
+) -> Result<()> {
+    let fallback_str = fallback_addr.to_string();
+    if peer_id != 0
+        && router.has_peer(peer_id)
+        && router
+            .match_transport_for_endpoint(peer_id, &fallback_str)
+            .is_some()
+        && send_to_peer_via(router, peer_id, socket, frame)
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
+    let encoded = frame.encode()?;
+    socket.send_to(&encoded, fallback_addr).await?;
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct PeerInfo {
     pub node_id: u32,
@@ -308,13 +421,7 @@ impl MiOSNode {
         socket: &UdpSocket,
         frame: &Frame,
     ) -> Result<TransportType> {
-        let (transport, endpoint) = self.router.select_route(peer_id)?;
-        let target: SocketAddr = endpoint.parse().with_context(|| {
-            format!("invalid endpoint {endpoint:?} for peer {peer_id} ({transport:?})")
-        })?;
-        let encoded = frame.encode()?;
-        socket.send_to(&encoded, target).await?;
-        Ok(transport)
+        send_to_peer_via(&self.router, peer_id, socket, frame).await
     }
 
     pub async fn run(&self) -> Result<()> {
@@ -342,13 +449,14 @@ impl MiOSNode {
         }
         let mut _bg_tasks = TaskAbortGuard(Vec::new());
 
-        // 1. Spawn Heartbeat broadcast task
+        // 1. Spawn Heartbeat broadcast task (plus overlay unicast for partitioned peers)
         let node_id = self.node_id;
         let broadcast_hb = self.config.broadcast_addr;
         let heartbeat_interval = self.config.heartbeat_interval;
         let proc_stat_path = self.config.proc_stat_path.clone();
         let proc_meminfo_path = self.config.proc_meminfo_path.clone();
         let active_tasks_hb = self.active_tasks.clone();
+        let router_hb = self.router.clone();
         let socket_hb = socket.clone();
         _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(heartbeat_interval);
@@ -366,6 +474,7 @@ impl MiOSNode {
                     if let Ok(encoded) = frame.encode() {
                         let _ = socket_hb.send_to(&encoded, broadcast_hb).await;
                     }
+                    send_to_overlay_peers(&router_hb, &socket_hb, &frame).await;
                 }
             }
         }));
@@ -387,23 +496,23 @@ impl MiOSNode {
                     let mut monitor = monitor_sweep.lock().unwrap_or_else(|e| e.into_inner());
                     monitor.sweep(now_secs)
                 };
-                for peer_id in router_sweep.registered_peers() {
-                    if let Some(last_success_ms) =
-                        router_sweep.transport_last_success_ms(peer_id, TransportType::LanBroadcast)
-                    {
-                        if now_ms.saturating_sub(last_success_ms) >= hb_interval_ms {
-                            let was_partitioned = router_sweep.is_peer_partitioned(peer_id);
-                            router_sweep.record_missed_heartbeat(
-                                peer_id,
-                                TransportType::LanBroadcast,
-                                now_ms,
+                for event in sweep_peer_routes(&router_sweep, hb_interval_ms, now_ms) {
+                    match event {
+                        RouteSweepEvent::FailedOver {
+                            peer_id,
+                            transport,
+                            endpoint,
+                        } => {
+                            println!(
+                                "🔀 [MiOS Node {}] Peer {} LAN partitioned; failed over to overlay ({:?} -> {})",
+                                node_id, peer_id, transport, endpoint
                             );
-                            if !was_partitioned && router_sweep.is_peer_partitioned(peer_id) {
-                                println!(
-                                    "🔀 [MiOS Node {}] Peer {} LAN partitioned; failed over to overlay",
-                                    node_id, peer_id
-                                );
-                            }
+                        }
+                        RouteSweepEvent::PartitionedNoOverlay { peer_id } => {
+                            println!(
+                                "⚠️ [MiOS Node {}] Peer {} LAN partitioned; no overlay route registered",
+                                node_id, peer_id
+                            );
                         }
                     }
                 }
@@ -442,33 +551,46 @@ impl MiOSNode {
             }
         }));
 
-        // 2b. Spawn Periodic Capability Announce broadcast task
+        // 2b. Spawn Periodic Capability Announce broadcast task (plus overlay unicast)
         let announce_interval = self.config.announce_interval;
         let broadcast_announce = self.config.broadcast_addr;
+        let router_announce = self.router.clone();
+        let probe_local_overlay = self.config.probe_local_overlay;
+        let overlay_endpoints = self.config.overlay_endpoints.clone();
+        let announce_port = local_addr.port();
         let socket_announce = socket.clone();
         _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(announce_interval);
             let hostname = read_local_hostname(node_id);
             loop {
                 interval.tick().await;
-                let caps = tokio::task::spawn_blocking(probe_node_capabilities)
-                    .await
-                    .ok();
+                let extra_overlay = overlay_endpoints.clone();
+                let caps = tokio::task::spawn_blocking(move || {
+                    probe_node_capabilities_with_transports(
+                        announce_port,
+                        probe_local_overlay,
+                        &extra_overlay,
+                    )
+                })
+                .await
+                .ok();
                 if let Some(caps) = caps {
                     let payload = NodeAnnouncePayload::new(node_id, hostname.clone(), caps);
                     if let Ok(frame) = payload.to_frame() {
                         if let Ok(encoded) = frame.encode() {
                             let _ = socket_announce.send_to(&encoded, broadcast_announce).await;
                         }
+                        send_to_overlay_peers(&router_announce, &socket_announce, &frame).await;
                     }
                 }
             }
         }));
 
-        // 3. Spawn Anti-Entropy State Gossip task
+        // 3. Spawn Anti-Entropy State Gossip task (plus overlay unicast for partitioned peers)
         let state_store_gossip = self.state_store.clone();
         let socket_gossip = socket.clone();
         let broadcast_gossip = self.config.broadcast_addr;
+        let router_gossip = self.router.clone();
         let gossip_interval = self.config.gossip_interval;
         _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(gossip_interval);
@@ -489,6 +611,7 @@ impl MiOSNode {
                         if let Ok(encoded) = frame.encode() {
                             let _ = socket_gossip.send_to(&encoded, broadcast_gossip).await;
                         }
+                        send_to_overlay_peers(&router_gossip, &socket_gossip, &frame).await;
                     }
                 }
             }
@@ -535,6 +658,7 @@ impl MiOSNode {
             let scheduler_w = self.scheduler.clone();
             let engine_w = self.execution_engine.clone();
             let replies_w = self.pending_replies.clone();
+            let router_w = self.router.clone();
             let notify_w = self.task_notify.clone();
             let active_w = self.active_tasks.clone();
             let socket_w = socket.clone();
@@ -545,7 +669,8 @@ impl MiOSNode {
                     notified.as_mut().enable();
 
                     if let Some(item) = scheduler_w.pop_task(worker_id) {
-                        let reply_key = item.origin_node_id.map(|src| (src, item.task_id));
+                        let origin_node_id = item.origin_node_id;
+                        let reply_key = origin_node_id.map(|src| (src, item.task_id));
                         let reply_addr = reply_key.and_then(|key| {
                             replies_w
                                 .lock()
@@ -573,13 +698,20 @@ impl MiOSNode {
                         let _ = active_w.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                             Some(v.saturating_sub(1))
                         });
-                        if let (Ok(result), Some(addr)) = (exec_result, reply_addr) {
+                        if let (Ok(result), Some(src_node), Some(addr)) =
+                            (exec_result, origin_node_id, reply_addr)
+                        {
                             if let Ok(result_bytes) = serde_json::to_vec(&result) {
                                 let resp_frame =
                                     Frame::new(MessageType::TaskResult, node_id, result_bytes);
-                                if let Ok(encoded) = resp_frame.encode() {
-                                    let _ = socket_w.send_to(&encoded, addr).await;
-                                }
+                                let _ = send_reply_via(
+                                    &router_w,
+                                    src_node,
+                                    addr,
+                                    &socket_w,
+                                    &resp_frame,
+                                )
+                                .await;
                             }
                         }
                         continue;
@@ -616,24 +748,22 @@ impl MiOSNode {
                     let now_ms =
                         u64::try_from(self.start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let src_str = src_addr.to_string();
-                    if self.router.has_peer(frame.header.node_id) {
-                        let transport = self
-                            .router
-                            .match_transport_for_endpoint(frame.header.node_id, &src_str)
-                            .unwrap_or(TransportType::LanBroadcast);
-                        self.router
-                            .record_heartbeat(frame.header.node_id, transport, 0, now_ms);
-                    } else {
-                        let mut endpoints = HashMap::new();
-                        endpoints.insert(TransportType::LanBroadcast, src_str);
-                        self.router.register_peer(frame.header.node_id, endpoints);
-                        self.router.record_heartbeat(
-                            frame.header.node_id,
-                            TransportType::LanBroadcast,
-                            0,
-                            now_ms,
-                        );
-                    }
+                    let transport = self
+                        .router
+                        .match_transport_for_endpoint(frame.header.node_id, &src_str)
+                        .unwrap_or_else(|| {
+                            if is_tailscale_ip(src_addr.ip()) {
+                                TransportType::Tailscale
+                            } else {
+                                TransportType::LanBroadcast
+                            }
+                        });
+                    let mut endpoints = HashMap::new();
+                    endpoints.insert(transport, src_str);
+                    self.router
+                        .upsert_peer_endpoints(frame.header.node_id, endpoints);
+                    self.router
+                        .record_heartbeat(frame.header.node_id, transport, 0, now_ms);
                     {
                         let mut monitor = self
                             .heartbeat_monitor
@@ -674,6 +804,31 @@ impl MiOSNode {
                     }
                     let peer_id = payload.node_id;
                     let hostname = payload.hostname.clone();
+                    let mut endpoints = extract_overlay_endpoints(&payload.capabilities.transports);
+                    let src_str = src_addr.to_string();
+                    let src_is_overlay = endpoints.values().any(|ep| ep == &src_str);
+                    if !self.router.has_peer(peer_id) && !src_is_overlay {
+                        let src_transport = if is_tailscale_ip(src_addr.ip()) {
+                            TransportType::Tailscale
+                        } else {
+                            TransportType::LanBroadcast
+                        };
+                        endpoints.insert(src_transport, src_str);
+                    }
+                    let prev_transport = self.router.select_route(peer_id).ok().map(|(t, _)| t);
+                    if !endpoints.is_empty() {
+                        self.router.upsert_peer_endpoints(peer_id, endpoints);
+                        if prev_transport == Some(TransportType::LanBroadcast) {
+                            if let Ok((next_t, next_ep)) = self.router.select_route(peer_id) {
+                                if next_t != TransportType::LanBroadcast {
+                                    println!(
+                                        "🔀 [MiOS Node {}] Peer {} LAN partitioned; failed over to overlay ({:?} -> {})",
+                                        self.node_id, peer_id, next_t, next_ep
+                                    );
+                                }
+                            }
+                        }
+                    }
                     let now_utc = current_unix_secs();
                     self.capability_registry.register_announce(payload, now_utc);
                     println!(
@@ -700,7 +855,14 @@ impl MiOSNode {
                     };
                     if let Ok(ack_bytes) = serde_json::to_vec(&ack) {
                         let ack_frame = Frame::new(MessageType::StateAck, self.node_id, ack_bytes);
-                        let _ = socket.send_to(&ack_frame.encode()?, src_addr).await;
+                        let _ = send_reply_via(
+                            &self.router,
+                            frame.header.node_id,
+                            src_addr,
+                            socket,
+                            &ack_frame,
+                        )
+                        .await;
                     }
                 }
             }

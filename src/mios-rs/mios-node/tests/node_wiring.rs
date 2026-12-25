@@ -3,7 +3,9 @@
 
 use chrono::Utc;
 use mios_node::heartbeat::PeerHealth;
-use mios_node::node::{parse_proc_meminfo_available_kb, MiOSNode, NodeConfig};
+use mios_node::node::{
+    parse_proc_meminfo_available_kb, sweep_peer_routes, MiOSNode, NodeConfig, RouteSweepEvent,
+};
 use mios_node::overlay::TransportType;
 use mios_node::protocol::{
     Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
@@ -14,7 +16,7 @@ use mios_node::state_sync::{StateElement, VectorClock};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
@@ -47,6 +49,8 @@ fn test_config(
         route_recovery_strikes: 3,
         proc_stat_path: PathBuf::from("/proc/stat"),
         proc_meminfo_path: PathBuf::from("/proc/meminfo"),
+        overlay_endpoints: HashMap::new(),
+        probe_local_overlay: false,
     }
 }
 
@@ -799,14 +803,218 @@ async fn multi_transport_router_fails_over_lan_to_tailscale_over_loopback() {
     let dir_b = tempfile::tempdir().unwrap();
     let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    let dead_lan_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    // Toggleable LAN broadcast relays: drop all packets when `lan_up` is false.
+    let lan_a_to_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let lan_b_to_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+
     let addr_a = sock_a.local_addr().unwrap();
     let addr_b = sock_b.local_addr().unwrap();
-    let dead_lan_addr = dead_lan_sock.local_addr().unwrap();
+    let lan_a_to_b_addr = lan_a_to_b.local_addr().unwrap();
+    let lan_b_to_a_addr = lan_b_to_a.local_addr().unwrap();
+
+    let lan_up = Arc::new(AtomicBool::new(true));
+    let proxy_1 = {
+        let sock = lan_a_to_b.clone();
+        let up = lan_up.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65535];
+            while let Ok((len, from)) = sock.recv_from(&mut buf).await {
+                if !up.load(Ordering::Acquire) {
+                    continue;
+                }
+                let dst = if from == addr_a { addr_b } else { addr_a };
+                let _ = sock.send_to(&buf[..len], dst).await;
+            }
+        })
+    };
+    let proxy_2 = {
+        let sock = lan_b_to_a.clone();
+        let up = lan_up.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65535];
+            while let Ok((len, from)) = sock.recv_from(&mut buf).await {
+                if !up.load(Ordering::Acquire) {
+                    continue;
+                }
+                let dst = if from == addr_b { addr_a } else { addr_b };
+                let _ = sock.send_to(&buf[..len], dst).await;
+            }
+        })
+    };
 
     let mut cfg_a = test_config(
         addr_a,
-        dead_lan_addr,
+        lan_a_to_b_addr,
+        dir_a
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_a.heartbeat_interval = Duration::from_millis(60);
+    cfg_a.announce_interval = Duration::from_millis(60);
+    cfg_a.gossip_interval = Duration::from_millis(60);
+    cfg_a.route_fail_strikes = 3;
+    cfg_a
+        .overlay_endpoints
+        .insert(TransportType::Tailscale, addr_a);
+
+    let mut cfg_b = test_config(
+        addr_b,
+        lan_b_to_a_addr,
+        dir_b
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_b.heartbeat_interval = Duration::from_millis(60);
+    cfg_b.announce_interval = Duration::from_millis(60);
+    cfg_b.gossip_interval = Duration::from_millis(60);
+    cfg_b.route_fail_strikes = 3;
+    cfg_b
+        .overlay_endpoints
+        .insert(TransportType::Tailscale, addr_b);
+
+    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
+    let node_b = Arc::new(MiOSNode::with_config(202, cfg_b).unwrap());
+
+    // No manual register_peer call: both nodes must discover LAN + Tailscale endpoints on the wire.
+    let task_a = {
+        let n = node_a.clone();
+        let s = sock_a.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+    let task_b = {
+        let n = node_b.clone();
+        let s = sock_b.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    let learn_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_a.router.has_overlay_route(202)
+            && matches!(
+                node_a.router.select_route(202),
+                Ok((TransportType::LanBroadcast, ref ep)) if ep == &lan_b_to_a_addr.to_string()
+            )
+            && node_b.router.has_overlay_route(101)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < learn_deadline,
+            "timed out waiting for automatic LAN + Tailscale route discovery via Heartbeat/NodeAnnounce"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Cut the LAN path completely.
+    lan_up.store(false, Ordering::Release);
+
+    let failover_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_a.router.is_peer_partitioned(202) {
+            break;
+        }
+        assert!(
+            Instant::now() < failover_deadline,
+            "timed out waiting for peer 202 LAN failover to Tailscale"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let (failover_transport, failover_ep) = node_a.router.select_route(202).unwrap();
+    assert_eq!(failover_transport, TransportType::Tailscale);
+    assert_eq!(failover_ep, addr_b.to_string());
+
+    // Without calling send_to_peer from the test, Node A's own daemon gossip loop must deliver
+    // state mutations to Node B over the discovered Tailscale endpoint.
+    node_a
+        .state_store
+        .lock()
+        .unwrap()
+        .set("k.failover-gossip".to_string(), b"via-overlay".to_vec());
+
+    let gossip_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let got = node_b
+            .state_store
+            .lock()
+            .unwrap()
+            .get("k.failover-gossip")
+            .cloned();
+        if got.as_deref() == Some(b"via-overlay".as_slice()) {
+            break;
+        }
+        assert!(
+            Instant::now() < gossip_deadline,
+            "timed out waiting for daemon gossip over Tailscale after LAN cut (got {got:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Node A's own Heartbeat loop must also reach Node B directly over Tailscale (src == addr_a).
+    let hb_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let on_overlay = node_b
+            .routing_table
+            .lock()
+            .unwrap()
+            .get(&101)
+            .is_some_and(|p| p.addr == addr_a);
+        if on_overlay {
+            break;
+        }
+        assert!(
+            Instant::now() < hb_deadline,
+            "timed out waiting for Node A Heartbeat directly over Tailscale endpoint"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    task_a.abort();
+    task_b.abort();
+    proxy_1.abort();
+    proxy_2.abort();
+}
+
+#[tokio::test]
+async fn lan_partition_without_overlay_route_does_not_fail_over() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let lan_relay = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_a = sock_a.local_addr().unwrap();
+    let addr_b = sock_b.local_addr().unwrap();
+    let relay_addr = lan_relay.local_addr().unwrap();
+
+    let lan_up = Arc::new(AtomicBool::new(true));
+    let proxy = {
+        let sock = lan_relay.clone();
+        let up = lan_up.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65535];
+            while let Ok((len, from)) = sock.recv_from(&mut buf).await {
+                if !up.load(Ordering::Acquire) {
+                    continue;
+                }
+                let dst = if from == addr_b { addr_a } else { addr_b };
+                let _ = sock.send_to(&buf[..len], dst).await;
+            }
+        })
+    };
+
+    let mut cfg_a = test_config(
+        addr_a,
+        relay_addr,
         dir_a
             .path()
             .join("state.json")
@@ -817,32 +1025,22 @@ async fn multi_transport_router_fails_over_lan_to_tailscale_over_loopback() {
     cfg_a.heartbeat_interval = Duration::from_millis(60);
     cfg_a.route_fail_strikes = 3;
 
-    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
-    let node_b = Arc::new(
-        MiOSNode::with_config(
-            202,
-            test_config(
-                addr_b,
-                addr_b,
-                dir_b
-                    .path()
-                    .join("state.json")
-                    .to_str()
-                    .unwrap()
-                    .to_string(),
-            ),
-        )
-        .unwrap(),
+    let mut cfg_b = test_config(
+        addr_b,
+        relay_addr,
+        dir_b
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
     );
+    cfg_b.heartbeat_interval = Duration::from_millis(60);
+    cfg_b.announce_interval = Duration::from_millis(60);
+    // Node B has no overlay endpoints configured and local overlay probing is disabled.
 
-    let mut endpoints = HashMap::new();
-    endpoints.insert(TransportType::LanBroadcast, dead_lan_addr.to_string());
-    endpoints.insert(TransportType::Tailscale, addr_b.to_string());
-    node_a.router.register_peer(202, endpoints);
-
-    let (init_transport, init_ep) = node_a.router.select_route(202).unwrap();
-    assert_eq!(init_transport, TransportType::LanBroadcast);
-    assert_eq!(init_ep, dead_lan_addr.to_string());
+    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
+    let node_b = Arc::new(MiOSNode::with_config(202, cfg_b).unwrap());
 
     let task_a = {
         let n = node_a.clone();
@@ -859,52 +1057,59 @@ async fn multi_transport_router_fails_over_lan_to_tailscale_over_loopback() {
         })
     };
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let learn_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if node_a.router.has_peer(202) && node_a.capability_registry.get_announce(202).is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < learn_deadline,
+            "timed out waiting for peer 202 LAN heartbeat and NodeAnnounce"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(!node_a.router.has_overlay_route(202));
+    lan_up.store(false, Ordering::Release);
+
+    let part_deadline = Instant::now() + Duration::from_secs(3);
     loop {
         if node_a.router.is_peer_partitioned(202) {
             break;
         }
         assert!(
-            Instant::now() < deadline,
-            "timed out waiting for peer 202 LAN failover to Tailscale"
+            Instant::now() < part_deadline,
+            "timed out waiting for peer 202 LAN partition detection"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let (failover_transport, failover_ep) = node_a.router.select_route(202).unwrap();
-    assert_eq!(failover_transport, TransportType::Tailscale);
-    assert_eq!(failover_ep, addr_b.to_string());
-
-    // Send a real StateSync frame through Node A's router-selected route using a reply socket
-    // and verify Node B answers with StateAck over the Tailscale loopback endpoint.
-    let reply_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let sync = StateSyncPayload {
-        vector_clock: VectorClock::new(),
-        mutations: vec![],
-    };
-    let frame = Frame::new(
-        MessageType::StateSync,
-        101,
-        serde_json::to_vec(&sync).unwrap(),
+    assert_eq!(
+        node_a.router.select_route(202).unwrap(),
+        (TransportType::LanBroadcast, relay_addr.to_string())
     );
-    let chosen = node_a
-        .send_to_peer(202, &reply_sock, &frame)
-        .await
-        .expect("send_to_peer over failed-over route");
-    assert_eq!(chosen, TransportType::Tailscale);
 
-    let mut buf = vec![0u8; 4096];
-    let (len, _) = tokio::time::timeout(Duration::from_secs(2), reply_sock.recv_from(&mut buf))
-        .await
-        .expect("timed out waiting for StateAck over failover route")
-        .unwrap();
-    let ack_frame = Frame::decode(&buf[..len]).expect("valid StateAck frame");
-    assert_eq!(ack_frame.header.msg_type, MessageType::StateAck);
-    let ack: StateAckPayload = serde_json::from_slice(&ack_frame.payload).unwrap();
-    assert_eq!(ack.node_id, 202);
+    // Direct check of sweep_peer_routes: emits PartitionedNoOverlay, never FailedOver.
+    let router =
+        mios_node::overlay::MultiTransportRouter::new(Some(mios_node::overlay::HysteresisConfig {
+            fail_strikes_threshold: 2,
+            recovery_dwell_ms: 1000,
+            recovery_strikes_threshold: 2,
+        }));
+    let mut lan_only = HashMap::new();
+    lan_only.insert(TransportType::LanBroadcast, relay_addr.to_string());
+    router.register_peer(303, lan_only);
+    router.record_heartbeat(303, TransportType::LanBroadcast, 0, 10);
+    assert!(sweep_peer_routes(&router, 60, 100).is_empty());
+    let events = sweep_peer_routes(&router, 60, 200);
+    assert_eq!(
+        events,
+        vec![RouteSweepEvent::PartitionedNoOverlay { peer_id: 303 }]
+    );
 
     task_a.abort();
     task_b.abort();
+    proxy.abort();
 }
 
 #[tokio::test]

@@ -602,6 +602,37 @@ pub mod overlay {
             map.insert(node_id, PeerRoute::new(node_id, endpoints));
         }
 
+        /// Inserts or updates endpoints for a peer without resetting existing partition or health
+        /// telemetry. If the peer is already LAN-partitioned and had no overlay route, switches
+        /// `active_transport` to the highest-priority overlay transport now available.
+        pub fn upsert_peer_endpoints(
+            &self,
+            node_id: u32,
+            endpoints: HashMap<TransportType, String>,
+        ) {
+            if endpoints.is_empty() {
+                return;
+            }
+            let mut map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(peer) = map.get_mut(&node_id) {
+                for (transport, ep) in endpoints {
+                    peer.endpoints.insert(transport, ep);
+                    peer.transport_health.entry(transport).or_default();
+                }
+                if peer.is_lan_partitioned && peer.active_transport == TransportType::LanBroadcast {
+                    if peer.endpoints.contains_key(&TransportType::WireGuard) {
+                        peer.active_transport = TransportType::WireGuard;
+                    } else if peer.endpoints.contains_key(&TransportType::Tailscale) {
+                        peer.active_transport = TransportType::Tailscale;
+                    } else if peer.endpoints.contains_key(&TransportType::DirectTcp) {
+                        peer.active_transport = TransportType::DirectTcp;
+                    }
+                }
+            } else {
+                map.insert(node_id, PeerRoute::new(node_id, endpoints));
+            }
+        }
+
         /// Records a successful heartbeat received from a peer on a given transport.
         pub fn record_heartbeat(
             &self,
@@ -724,6 +755,15 @@ pub mod overlay {
         pub fn has_peer(&self, node_id: u32) -> bool {
             let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
             map.contains_key(&node_id)
+        }
+
+        pub fn has_overlay_route(&self, node_id: u32) -> bool {
+            let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&node_id).is_some_and(|peer| {
+                peer.endpoints.contains_key(&TransportType::WireGuard)
+                    || peer.endpoints.contains_key(&TransportType::Tailscale)
+                    || peer.endpoints.contains_key(&TransportType::DirectTcp)
+            })
         }
 
         pub fn match_transport_for_endpoint(

@@ -13,6 +13,7 @@ pub mod capabilities {
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
     use std::fs;
+    use std::net::{IpAddr, SocketAddr};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
@@ -276,9 +277,181 @@ pub mod capabilities {
         None
     }
 
-    /// Probes the local operating environment for hardware, VRAM, and peripheral interfaces.
-    /// Parity twin: usr/libexec/mios/node/capabilities.py (probe_node_capabilities)
-    pub fn probe_node_capabilities() -> NodeCapabilities {
+    /// Returns true if `ip` belongs to the Tailscale CGNAT (`100.64.0.0/10`) or ULA
+    /// (`fd7a:115c:a1e0::/48`) ranges.
+    pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                o[0] == 100 && (o[1] & 0xC0) == 64
+            }
+            IpAddr::V6(v6) => {
+                let s = v6.segments();
+                s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+            }
+        }
+    }
+
+    fn is_routable_overlay_ip(ip: IpAddr) -> bool {
+        if ip.is_loopback() || ip.is_unspecified() {
+            return false;
+        }
+        match ip {
+            IpAddr::V4(v4) => !v4.is_link_local(),
+            IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+        }
+    }
+
+    /// Parses `ip -o addr show` output into overlay endpoints (`WireGuard` / `Tailscale`),
+    /// preferring IPv4 over IPv6 per transport and skipping loopback, link-local, and
+    /// unspecified addresses.
+    pub fn parse_ip_addr_show_overlay(
+        output: &str,
+        port: u16,
+    ) -> HashMap<crate::overlay::TransportType, String> {
+        let mut found: HashMap<crate::overlay::TransportType, (bool, String)> = HashMap::new();
+        if port == 0 {
+            return HashMap::new();
+        }
+        for line in output.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let iface = parts[1].split('@').next().unwrap_or(parts[1]);
+            let family = parts[2];
+            if family != "inet" && family != "inet6" {
+                continue;
+            }
+            let addr_token = parts[3].split('/').next().unwrap_or(parts[3]);
+            let Ok(ip) = addr_token.parse::<IpAddr>() else {
+                continue;
+            };
+            if !is_routable_overlay_ip(ip) {
+                continue;
+            }
+            let transport = if iface.starts_with("tailscale") || is_tailscale_ip(ip) {
+                crate::overlay::TransportType::Tailscale
+            } else if iface.starts_with("wg") {
+                crate::overlay::TransportType::WireGuard
+            } else {
+                continue;
+            };
+            let is_v4 = ip.is_ipv4();
+            let ep = SocketAddr::new(ip, port).to_string();
+            match found.get(&transport) {
+                Some((true, _)) => {}
+                Some((false, _)) if !is_v4 => {}
+                _ => {
+                    found.insert(transport, (is_v4, ep));
+                }
+            }
+        }
+        found.into_iter().map(|(t, (_, ep))| (t, ep)).collect()
+    }
+
+    /// Probes local overlay network interfaces (`tailscale*`, `wg*`, Tailscale IP ranges)
+    /// without blocking on `tailscaled`. Returns an empty map if `ip` is unavailable or fails.
+    pub fn probe_local_overlay_endpoints(
+        port: u16,
+    ) -> HashMap<crate::overlay::TransportType, String> {
+        if port == 0 {
+            return HashMap::new();
+        }
+        let Ok(output) = std::process::Command::new("ip")
+            .args(["-o", "addr", "show"])
+            .output()
+        else {
+            return HashMap::new();
+        };
+        if !output.status.success() {
+            return HashMap::new();
+        }
+        let Ok(stdout) = std::str::from_utf8(&output.stdout) else {
+            return HashMap::new();
+        };
+        parse_ip_addr_show_overlay(stdout, port)
+    }
+
+    /// Formats a transport endpoint string for `ActiveTransports::endpoints`.
+    pub fn format_transport_endpoint(
+        transport: crate::overlay::TransportType,
+        endpoint: &str,
+    ) -> String {
+        let scheme = match transport {
+            crate::overlay::TransportType::LanBroadcast => "lan",
+            crate::overlay::TransportType::WireGuard => "wireguard",
+            crate::overlay::TransportType::Tailscale => "tailscale",
+            crate::overlay::TransportType::DirectTcp => "direct_tcp",
+        };
+        format!("{scheme}://{endpoint}")
+    }
+
+    /// Extracts validated overlay endpoints (`WireGuard`, `Tailscale`, `DirectTcp`) from a
+    /// peer's announced [`ActiveTransports`]. Rejects unparseable addresses, port `0`, and
+    /// unspecified (`0.0.0.0` / `::`) addresses.
+    pub fn extract_overlay_endpoints(
+        transports: &ActiveTransports,
+    ) -> HashMap<crate::overlay::TransportType, String> {
+        let mut out = HashMap::new();
+        for raw in &transports.endpoints {
+            let entry = raw.trim();
+            let (transport, addr_str) = if let Some(rest) = entry.strip_prefix("wireguard://") {
+                (crate::overlay::TransportType::WireGuard, rest)
+            } else if let Some(rest) = entry.strip_prefix("tailscale://") {
+                (crate::overlay::TransportType::Tailscale, rest)
+            } else if let Some(rest) = entry.strip_prefix("direct_tcp://") {
+                (crate::overlay::TransportType::DirectTcp, rest)
+            } else if entry.starts_with("lan://") {
+                continue;
+            } else {
+                let Ok(addr) = entry.parse::<SocketAddr>() else {
+                    continue;
+                };
+                if addr.port() == 0 || addr.ip().is_unspecified() {
+                    continue;
+                }
+                if is_tailscale_ip(addr.ip()) {
+                    out.insert(crate::overlay::TransportType::Tailscale, addr.to_string());
+                } else if transports.wireguard && !transports.tailscale && !addr.ip().is_loopback()
+                {
+                    out.insert(crate::overlay::TransportType::WireGuard, addr.to_string());
+                }
+                continue;
+            };
+            let Ok(addr) = addr_str.parse::<SocketAddr>() else {
+                continue;
+            };
+            if addr.port() == 0 || addr.ip().is_unspecified() {
+                continue;
+            }
+            out.insert(transport, addr.to_string());
+        }
+        out
+    }
+
+    fn apply_overlay_endpoints(
+        caps: &mut NodeCapabilities,
+        overlay: HashMap<crate::overlay::TransportType, String>,
+    ) {
+        let mut ordered: Vec<(crate::overlay::TransportType, String)> =
+            overlay.into_iter().collect();
+        ordered.sort_by_key(|(t, _)| *t);
+        for (transport, ep) in ordered {
+            match transport {
+                crate::overlay::TransportType::WireGuard => caps.transports.wireguard = true,
+                crate::overlay::TransportType::Tailscale => caps.transports.tailscale = true,
+                crate::overlay::TransportType::DirectTcp => caps.transports.direct_tcp = true,
+                crate::overlay::TransportType::LanBroadcast => continue,
+            }
+            let tagged = format_transport_endpoint(transport, &ep);
+            if !caps.transports.endpoints.contains(&tagged) {
+                caps.transports.endpoints.push(tagged);
+            }
+        }
+    }
+
+    fn probe_base_node_capabilities() -> NodeCapabilities {
         let mut caps = NodeCapabilities::default();
 
         // 1. Probe CPU frequency & RAM via /sys and /proc if on Linux
@@ -326,6 +499,42 @@ pub mod capabilities {
             }
         }
 
+        caps
+    }
+
+    /// Probes the local operating environment for hardware, VRAM, peripheral interfaces, and
+    /// overlay transport endpoints (using `MIOS_PORTS_NODE` when set).
+    /// Parity twin: usr/libexec/mios/node/capabilities.py (probe_node_capabilities)
+    pub fn probe_node_capabilities() -> NodeCapabilities {
+        let mut caps = probe_base_node_capabilities();
+        if let Some(port) = crate::ssot::get("MIOS_PORTS_NODE").and_then(|p| p.parse::<u16>().ok())
+        {
+            if port > 0 {
+                let overlay = probe_local_overlay_endpoints(port);
+                apply_overlay_endpoints(&mut caps, overlay);
+            }
+        }
+        caps
+    }
+
+    /// Probes local node capabilities with explicit overlay transport configuration.
+    pub fn probe_node_capabilities_with_transports(
+        port: u16,
+        probe_local_overlay: bool,
+        extra_overlay: &HashMap<crate::overlay::TransportType, SocketAddr>,
+    ) -> NodeCapabilities {
+        let mut caps = probe_base_node_capabilities();
+        let mut overlay = if probe_local_overlay {
+            probe_local_overlay_endpoints(port)
+        } else {
+            HashMap::new()
+        };
+        for (&transport, &addr) in extra_overlay {
+            if addr.port() > 0 && !addr.ip().is_unspecified() {
+                overlay.insert(transport, addr.to_string());
+            }
+        }
+        apply_overlay_endpoints(&mut caps, overlay);
         caps
     }
 
@@ -496,6 +705,83 @@ pub mod capabilities {
             let sixteen_gib = format!("{}\n", 16u64 * 1024 * 1024 * 1024);
             assert_eq!(parse_drm_vram_bytes_to_mb(&sixteen_gib), Some(16384));
             assert_eq!(parse_drm_vram_bytes_to_mb("bad"), None);
+        }
+
+        #[test]
+        fn test_parse_ip_addr_show_overlay() {
+            use crate::overlay::TransportType;
+            let sample = "\
+1: lo    inet 127.0.0.1/8 scope host lo\n\
+2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\n\
+3: tailscale0    inet6 fd7a:115c:a1e0::1/128 scope global\n\
+3: tailscale0    inet6 fe80::1234/64 scope link\n\
+3: tailscale0    inet 100.64.0.42/32 scope global tailscale0\n\
+4: wg0    inet 10.77.0.5/24 scope global wg0\n\
+4: wg0    inet 0.0.0.0/32 scope global wg0\n";
+            let parsed = parse_ip_addr_show_overlay(sample, 8650);
+            assert_eq!(
+                parsed.get(&TransportType::Tailscale).map(String::as_str),
+                Some("100.64.0.42:8650")
+            );
+            assert_eq!(
+                parsed.get(&TransportType::WireGuard).map(String::as_str),
+                Some("10.77.0.5:8650")
+            );
+            assert_eq!(parsed.len(), 2);
+            assert!(parse_ip_addr_show_overlay(sample, 0).is_empty());
+
+            // IPv6-only Tailscale ULA is accepted when no IPv4 is present.
+            let v6_only = "3: tailscale0    inet6 fd7a:115c:a1e0::9/128 scope global\n";
+            let parsed_v6 = parse_ip_addr_show_overlay(v6_only, 8650);
+            assert_eq!(
+                parsed_v6.get(&TransportType::Tailscale).map(String::as_str),
+                Some("[fd7a:115c:a1e0::9]:8650")
+            );
+        }
+
+        #[test]
+        fn test_extract_overlay_endpoints() {
+            use crate::overlay::TransportType;
+            let transports = ActiveTransports {
+                lan_broadcast: true,
+                direct_tcp: true,
+                tailscale: true,
+                wireguard: true,
+                ble_mesh: false,
+                endpoints: vec![
+                    "lan://192.168.1.50:8650".to_string(),
+                    "tailscale://127.0.0.1:41001".to_string(),
+                    "wireguard://10.77.0.8:8650".to_string(),
+                    "direct_tcp://0.0.0.0:8650".to_string(),
+                    "tailscale://100.64.0.99:0".to_string(),
+                    "tailscale://not-an-addr".to_string(),
+                ],
+            };
+            let extracted = extract_overlay_endpoints(&transports);
+            assert_eq!(
+                extracted.get(&TransportType::Tailscale).map(String::as_str),
+                Some("127.0.0.1:41001")
+            );
+            assert_eq!(
+                extracted.get(&TransportType::WireGuard).map(String::as_str),
+                Some("10.77.0.8:8650")
+            );
+            assert!(!extracted.contains_key(&TransportType::DirectTcp));
+            assert_eq!(extracted.len(), 2);
+
+            // Bare Tailscale IP without scheme is accepted as Tailscale.
+            let bare_ts = ActiveTransports {
+                endpoints: vec!["100.64.0.12:8650".to_string(), "127.0.0.1:8650".to_string()],
+                ..Default::default()
+            };
+            let bare_extracted = extract_overlay_endpoints(&bare_ts);
+            assert_eq!(
+                bare_extracted
+                    .get(&TransportType::Tailscale)
+                    .map(String::as_str),
+                Some("100.64.0.12:8650")
+            );
+            assert_eq!(bare_extracted.len(), 1);
         }
     }
 }
