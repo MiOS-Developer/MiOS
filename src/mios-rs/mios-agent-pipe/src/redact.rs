@@ -1,43 +1,53 @@
 // AI-hint: Replaces API keys, e-mail addresses, passwords and other secrets in text with [REDACTED...] marks.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/redact.py, src/mios-rs/mios-agent-pipe/src/memory/pg.rs
 use crate::py;
-use regex::Regex;
+use regex::{Captures, Match, Regex};
 use serde_json::Value;
 use std::sync::LazyLock;
 
-/// Applied in this order, each to what the ones before it left.
+/// Applied in this order, each to what the ones before it left. The groups `name` and `equals` stay in front of the
+/// mark, `after` behind it.
 static RULES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    let any_case = py::ignore_case;
     [
-        (r"\b(sk-[a-zA-Z0-9_-]{32,})\b", "[REDACTED_API_KEY]"),
-        (r"\b(hf_[a-zA-Z0-9]{34,})\b", "[REDACTED_API_KEY]"),
-        (r"\b(ghp_[a-zA-Z0-9]{36,})\b", "[REDACTED_API_KEY]"),
+        (r"\bsk-[a-zA-Z0-9_-]{32,}\b".into(), "[REDACTED_API_KEY]"),
+        (r"\bhf_[a-zA-Z0-9]{34,}\b".into(), "[REDACTED_API_KEY]"),
+        (r"\bghp_[a-zA-Z0-9]{36,}\b".into(), "[REDACTED_API_KEY]"),
         (
-            r"(?i)\b(Bearer\s+[a-zA-Z0-9\-._~+/]+=*)\b",
+            any_case(r"\bBearer\s+[a-zA-Z0-9\-._~+/]+=*\b"),
             "[REDACTED_API_KEY]",
         ),
         (
-            r"\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b",
+            r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b".into(),
             "[REDACTED_EMAIL]",
         ),
         (
-            r#"(?i)\b(MIOS_[A-Z0-9_]*(?:PASS|SECRET|KEY|TOKEN|AUTH))\s*=\s*['"]?([^'"\s]+)['"]?"#,
-            "${1}=[REDACTED_SECRET]",
+            any_case(
+                r#"\b(?<name>MIOS_[A-Z0-9_]*(?:PASS|SECRET|KEY|TOKEN|AUTH))\s*=\s*['"]?[^'"\s]+['"]?"#,
+            ),
+            "=[REDACTED_SECRET]",
         ),
         // the password in a connection address
         (
-            r"([a-zA-Z0-9+.-]+://[^:\s@]+:)([^@\s]+)(@[^\s]+)",
-            "${1}[REDACTED_SECRET]${3}",
+            r"(?<name>[a-zA-Z0-9+.-]+://[^:\s@]+:)[^@\s]+(?<after>@[^\s]+)".into(),
+            "[REDACTED_SECRET]",
+        ),
+        // `password: x` and the like
+        (
+            any_case(
+                r#"\b(?<name>api[_-]?key|secret|password|passwd|pass|token|passphrase|access[_-]?key)\s*(?<equals>[:=])\s*['"]?(?<value>[^\s'"]+)['"]?"#,
+            ),
+            "[REDACTED_SECRET]",
         ),
     ]
-    .map(|(pattern, mark)| (regex(pattern), mark))
+    .map(|(pattern, mark)| (regex(&pattern), mark))
     .into()
 });
 
-static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r#"(?i)\b(api[_-]?key|secret|password|passwd|pass|token|passphrase|access[_-]?key)\s*([:=])\s*['"]?([^\s'"]+)['"]?"#,
-    )
-});
+/// What Rust reads otherwise than Python: marks, joiners and connectors, which end a word there, and four control
+/// characters, which are spaces there.
+static OTHERWISE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"[\w--[\p{L}\p{N}_]]|(?<space>[\x1c-\x1f])"));
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
@@ -48,32 +58,38 @@ pub fn redact(text: &str) -> (String, bool) {
     let mut text = text.to_owned();
     let mut found = false;
     for (pattern, mark) in RULES.iter() {
-        if pattern.is_match(&text) {
-            text = pattern.replace_all(&text, *mark).into_owned();
-            found = true;
+        if let Some(clean) = replaced(&text, pattern, mark) {
+            (text, found) = (clean, true);
         }
     }
-    match named_values(&text) {
-        Some(clean) => (clean, true),
-        None => (text, found),
-    }
+    (text, found)
 }
 
-/// `password: x` and the like, except where the value is already a mark. A mark may have text after it that holds
-/// the next name, so the search goes on right behind the name and not behind the value.
-fn named_values(text: &str) -> Option<String> {
+/// `text` with the pattern's matches marked, found in a copy where words and spaces end as in Python. The copy has every
+/// character at the same place, and what is kept comes from the text itself.
+fn replaced(text: &str, pattern: &Regex, mark: &str) -> Option<String> {
+    let read = OTHERWISE.replace_all(text, |c: &Captures| {
+        let other = if c.name("space").is_some() { " " } else { "!" };
+        other.repeat(c[0].len())
+    });
     let mut out = String::new();
     let (mut kept, mut from) = (0, 0);
-    while let Some(found) = NAMED.captures_at(text, from) {
-        let (whole, name) = (found.get_match(), &found[1]);
-        if found[3].to_ascii_uppercase().starts_with("[REDACTED") {
-            from = whole.start() + name.len();
+    while let Some(found) = pattern.captures_at(&read, from) {
+        let whole = found.get_match();
+        let marked = |value: Match| {
+            let value = value.as_str().to_ascii_uppercase();
+            value.starts_with("[REDACTED")
+        };
+        // A mark may have text after it that holds the next name: go on right behind this name, not behind the value.
+        if let (Some(name), true) = (found.name("name"), found.name("value").is_some_and(marked)) {
+            from = name.end();
             continue;
         }
+        let part = |group| found.name(group).map_or("", |m: Match| &text[m.range()]);
         out.push_str(&text[kept..whole.start()]);
-        out.push_str(name);
-        out.push_str(&found[2]);
-        out.push_str("[REDACTED_SECRET]");
+        for piece in [part("name"), part("equals"), mark, part("after")] {
+            out.push_str(piece);
+        }
         (kept, from) = (whole.end(), whole.end());
     }
     (kept > 0).then(|| out + &text[kept..])
@@ -205,5 +221,53 @@ mod tests {
             redact("sk-short, compass=n"),
             ("sk-short, compass=n".into(), false)
         );
+    }
+
+    #[test]
+    fn words_and_spaces_end_where_python_ends_them() {
+        let key = "aB3_".repeat(9);
+        let (warning, joiner) = ("\u{26a0}\u{fe0f}", "\u{200d}");
+        for (text, clean) in [
+            (
+                format!("{warning}password: hunter2 {warning}\u{200d}pass=\u{301}y"),
+                format!("{warning}password:[REDACTED_SECRET] {warning}\u{200d}pass=[REDACTED_SECRET]"),
+            ),
+            (
+                format!("{warning}sk-{key}{warning}"),
+                format!("{warning}[REDACTED_API_KEY]{warning}"),
+            ),
+            (
+                format!("{warning}ghp_{0} hf_{0}{joiner}", "a1".repeat(20)),
+                format!("{warning}[REDACTED_API_KEY] [REDACTED_API_KEY]{joiner}"),
+            ),
+            (
+                format!("{warning}Bearer abc.def-123\u{301}, Bearer\u{1c}abc.def"),
+                format!("{warning}[REDACTED_API_KEY]\u{301}, [REDACTED_API_KEY]"),
+            ),
+            (
+                format!("{warning}bob@example.test{warning}"),
+                format!("{warning}[REDACTED_EMAIL]{warning}"),
+            ),
+            (
+                format!("x{joiner}token=a \u{6cc}\u{200c}secret=b e\u{301}passwd=c a\u{203f}pass=d \u{24d0}pass=e"),
+                format!("x{joiner}token=[REDACTED_SECRET] \u{6cc}\u{200c}secret=[REDACTED_SECRET] e\u{301}passwd=[REDACTED_SECRET] a\u{203f}pass=[REDACTED_SECRET] \u{24d0}pass=[REDACTED_SECRET]"),
+            ),
+            (
+                format!("db://u\u{301}:p@h{warning}"),
+                format!("db://u\u{301}:[REDACTED_SECRET]@h{warning}"),
+            ),
+            (
+                "password\u{1c}=\u{1f}hunter2\u{1d}x".into(),
+                "password=[REDACTED_SECRET]\u{1d}x".into(),
+            ),
+            (
+                "m\u{131}os_token=a ap\u{131}_key=b ap\u{130}-key=c".into(),
+                "m\u{131}os_token=[REDACTED_SECRET] ap\u{131}_key=[REDACTED_SECRET] ap\u{130}-key=[REDACTED_SECRET]".into(),
+            ),
+            // Letters and digits of any script still join a word.
+            ("\u{e9}password=x \u{663}token=y".into(), "\u{e9}password=x \u{663}token=y".into()),
+        ] {
+            assert_eq!(redact(&text).0, clean);
+        }
     }
 }
