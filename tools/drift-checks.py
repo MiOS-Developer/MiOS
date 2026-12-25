@@ -253,12 +253,20 @@ def check_test_hermeticity() -> int:
             elif isinstance(n, ast.Assign):
                 if any(isinstance(t, ast.Name) and t.id in loopback_names for t in n.targets):
                     fixture_calls.add(id(n.value))
+        # A test that skips itself is guarded, and only that test: not the function around it.
+        skipping, functions = set(), (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        for f in ast.walk(tree):
+            own = list(ast.iter_child_nodes(f)) if isinstance(f, functions) else []
+            for n in own:
+                own.extend(() if isinstance(n, functions) else ast.iter_child_nodes(n))
+            if any(isinstance(n, ast.Call) and dotted(n.func, {}) == "self.skipTest" for n in own):
+                skipping.update(map(id, ast.walk(f)))
         sites = []
         for n in ast.walk(tree):
             if not isinstance(n, ast.Call):
                 continue
             name = dotted(n.func, aliases)
-            if name not in live_calls or id(n) in fixture_calls:
+            if name not in live_calls or id(n) in fixture_calls or id(n) in skipping:
                 continue
             if name == "socket.socket":
                 family = n.args[0] if n.args else next(
@@ -266,6 +274,9 @@ def check_test_hermeticity() -> int:
                 if family is not None and dotted(family, aliases) in ("socket.AF_UNIX", "AF_UNIX"):
                     continue    # a private AF_UNIX fixture, not the network
             if name == "socket.create_connection" and n.args and is_loopback_addr(n.args[0]):
+                continue
+            if (name.startswith("http.client.") and n.args and isinstance(n.args[0], ast.Constant)
+                    and n.args[0].value in loopback):
                 continue
             sites.append((n.lineno, name))
         return sites

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Task 3565: one WSL exporter writes mios.wsl; the gate fails on a kernel, resolv.conf or missing [oobe]."""
-import importlib.machinery, importlib.util, io, os, subprocess, sys, tarfile, tempfile, tomllib, unittest
+import importlib.machinery, importlib.util, io, os, shutil, subprocess, sys, tarfile, tempfile, tomllib, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXP = os.path.join(ROOT, "usr/libexec/mios/mios-wsl-export")
@@ -18,6 +18,7 @@ def mktar(path, files, mode="w"):
 class T(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         self.rootfs = os.path.join(self.d, "rootfs.tar")
         self.out = os.path.join(self.d, "mios.wsl")
 

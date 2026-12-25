@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """task 2041: wsl-theme-bridge reads [theme.wsl_bridge] and re-projects on a light/dark flip."""
-import os, stat, subprocess, tempfile, unittest
+import os, shutil, stat, subprocess, tempfile, unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 BRIDGE = os.path.join(ROOT, "usr/libexec/mios/wsl-theme-bridge.sh")
@@ -16,6 +16,7 @@ def _exe(path, body):
 class Bridge(unittest.TestCase):
     def run_bridge(self, toml, regval="0x1", wslg=True, env_extra=None):
         d = tempfile.mkdtemp(prefix="t2041-")
+        self.addCleanup(shutil.rmtree, d, True)
         bindir = os.path.join(d, "bin"); os.mkdir(bindir)
         log = os.path.join(d, "log")
         _exe(os.path.join(bindir, "gsettings"), 'echo "gsettings $*" >> "%s"\n' % log)

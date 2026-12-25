@@ -4,7 +4,7 @@
 """Run: python3 tests/test-task-1699-port-eight-tool-mios.py
 Parity cases need the built binary: set MIOS_FLATPAK_NATIVE_BIN, or build
 `cargo build -p mios-flatpak` into /var/tmp/mios-lane-x570-t1699/target."""
-import os, stat, subprocess, tempfile, unittest
+import os, shutil, stat, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +47,7 @@ class Parity(unittest.TestCase):
         if not self.nb:
             self.fail("native mios-flatpak binary not built (set MIOS_FLATPAK_NATIVE_BIN)")
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         stub = Path(self.d, "flatpak"); stub.write_text(STUB); stub.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.d}:/usr/bin:/bin", MIOS_FLATPAK_NATIVE="/nonexistent",
                         MIOS_FLATPAK_SSOT="/nonexistent", MIOS_FLATPAK_DEFAULT_SCOPE="user")

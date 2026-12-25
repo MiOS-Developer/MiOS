@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: task_1644 - phase 77 is a toggle shim over `miosd seal-composefs` (+ --check).
 """Shim contract test; run as `python3 tests/test-task-1644-port-composefs-verity-miosd.py`."""
-import os, pathlib, subprocess, tempfile, unittest
+import os, pathlib, shutil, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "automation" / "77-composefs-verity.sh"
@@ -11,6 +11,7 @@ TOML = ROOT / "usr" / "share" / "mios" / "mios.toml"
 class Shim(unittest.TestCase):
     def run_phase(self, native, args=(), stub=True, rc=0):
         d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         log = d / "calls.log"
         toml = d / "mios.toml"
         toml.write_text('[security]\ncomposefs_mode = "verity"\ncomposefs_native = %s\n' % native)
@@ -68,6 +69,7 @@ class Native(unittest.TestCase):
         if not MIOSD.is_file():
             self.skipTest("miosd not built (set MIOSD_BIN)")
         self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
         (self.d / "mios.toml").write_text('[security]\ncomposefs_mode = "verity"\nmask_systemd_remount_fs = true\n')
         self.conf = self.d / "prepare-root.conf"
         self.sd = self.d / "sd"

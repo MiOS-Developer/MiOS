@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """task_2070: namespace census (orphan-consumer / dead-key) in mios-ssot-lint."""
-import os, pathlib, subprocess, tempfile, unittest
+import os, pathlib, shutil, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TARGET = os.environ.get("CARGO_TARGET_DIR", "/var/tmp/mios-lane-x570-t2070/target")
@@ -23,6 +23,7 @@ class Census(unittest.TestCase):
 
     def tree(self, refs, resolved, allow=""):
         d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         m = d / "usr/share/mios"
         (m / "reference").mkdir(parents=True)
         (m / "referenced_names.txt").write_text("\n".join(refs) + "\n")

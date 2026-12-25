@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2279 test -- the comment census is computed once per file state, shared in-process and across processes.
 """Census-once behaviour of usr/lib/mios/mios_comments.py."""
-import os, sys, tempfile, unittest
+import os, shutil, sys, tempfile, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,6 +12,7 @@ import mios_comments as mc
 class CensusOnce(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         self.f = os.path.join(self.d, "a.sh")
         with open(self.f, "w") as fh:
             fh.write("#!/bin/sh\n# AI-hint: x\n\n# a narrative comment line.\necho hi\n")

@@ -925,7 +925,7 @@ _adopt("task_2037", _section_task_2037())
 # ---- cases moved unchanged from tests/test-task-2052-inert-migration-toggle-table.py ----
 def _section_task_2052():
     """Task 2052: inert [migration] toggles and check_migration_toggles."""
-    import os, subprocess, tempfile, tomllib, unittest
+    import os, shutil, subprocess, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -960,6 +960,7 @@ def _section_task_2052():
 
         def _mutated(self, fn):
             d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
             p = Path(d) / "m.toml"
             p.write_text(fn(TOML.read_text()))
             return p
@@ -1252,7 +1253,7 @@ def _section_task_2148():
 Run: python3 tests/test-task-2148-no-curl-pipe-sh.py
 Stub curl/git/install first on PATH log their argv; nothing is downloaded or installed.
 """
-    import hashlib, io, os, subprocess, tarfile, tempfile, tomllib, unittest
+    import hashlib, io, os, shutil, subprocess, tarfile, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -1338,7 +1339,7 @@ Stub curl/git/install first on PATH log their argv; nothing is downloaded or ins
 
         def run_stage(self, tamper=False):
             tmp = Path(tempfile.mkdtemp(prefix="mios-t2148-"))
-            self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
+            self.addCleanup(shutil.rmtree, tmp, True)
             bio = io.BytesIO()
             with tarfile.open(fileobj=bio, mode="w:gz") as tf:
                 data = b"#!/bin/sh\necho syft\n"

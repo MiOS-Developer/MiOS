@@ -86,18 +86,18 @@ pub const FAULTS: &[Fault] = &[
                 &[Swap(
                     SSOT,
                     "\n[nodes.local-heavy]\n",
-                    "\n[nodes.local-negtest]\nendpoint = \"http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1\"\nmodel = \"mios-heavy\"\nlane = \"gpu\"\napi = \"llamacpp\"\nhealth_gate = true\n[nodes.local-heavy]\n",
+                    "\n[nodes.local-planted]\nendpoint = \"http://localhost:${MIOS_PORTS_LLM_HEAVY}/v1\"\nmodel = \"mios-heavy\"\nlane = \"gpu\"\napi = \"llamacpp\"\nhealth_gate = true\n[nodes.local-heavy]\n",
                 )],
-                &["[nodes].local-negtest duplicates [nodes].local-heavy exactly"],
+                &["[nodes].local-planted duplicates [nodes].local-heavy exactly"],
             ),
             (
                 "a lane without a budget",
                 &[Swap(
                     SSOT,
                     "lane        = \"gpu\"  ",
-                    "lane        = \"negtest-quantum\"  ",
+                    "lane        = \"planted-quantum\"  ",
                 )],
-                &["[nodes].local-heavy declares lane 'negtest-quantum', which [dispatch].lane_priority does not budget"],
+                &["[nodes].local-heavy declares lane 'planted-quantum', which [dispatch].lane_priority does not budget"],
             ),
             (
                 "a port that no overlay can move",
@@ -145,9 +145,9 @@ pub const FAULTS: &[Fault] = &[
                 &[Swap(
                     SSOT,
                     "\nendpoint   = []\n",
-                    "\nendpoint   = []\nnegtest    = [\"negtest-decorative-cap\"]\n",
+                    "\nendpoint   = []\nplanted    = [\"planted-decorative-cap\"]\n",
                 )],
-                &["capability 'negtest-decorative-cap' is granted by an archetype but required by NO unit"],
+                &["capability 'planted-decorative-cap' is granted by an archetype but required by NO unit"],
             ),
         ],
     },
@@ -158,7 +158,7 @@ pub const FAULTS: &[Fault] = &[
         rows: &[
             (
                 "a hand-edited blade type",
-                &[Swap(KARG, "mios.blade=hybrid", "mios.blade=negtesthandedited")],
+                &[Swap(KARG, "mios.blade=hybrid", "mios.blade=plantedhandedited")],
                 &["usr/lib/bootc/kargs.d/05-mios-blade.toml: drifted from SSOT"],
             ),
             (
@@ -187,9 +187,9 @@ pub const FAULTS: &[Fault] = &[
                 &[Swap(
                     SSOT,
                     "\nmios-llm-heavy     = [\"gpu-serving\", \"service-plane\"]",
-                    "\nmios-llm-heavy     = [\"mios-negtest-uncapability\"]",
+                    "\nmios-llm-heavy     = [\"mios-planted-uncapability\"]",
                 )],
-                &["capability 'mios-negtest-uncapability' (required by mios-llm-heavy) is granted by NO archetype"],
+                &["capability 'mios-planted-uncapability' (required by mios-llm-heavy) is granted by NO archetype"],
             ),
             (
                 "a seat-side unit that only a gated unit dials",

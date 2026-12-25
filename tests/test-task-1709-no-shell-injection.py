@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Task 1709: mios-v2v-import never passes values through a shell."""
-import os, pathlib, stat, subprocess, tempfile, unittest
+import os, pathlib, shutil, stat, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 V2V = ROOT / "usr/libexec/mios/mios-v2v-import"
@@ -17,6 +17,7 @@ class StaticChecks(unittest.TestCase):
 class V2VLive(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t1709-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.marker = self.tmp / "PWNED"
         self.argv_log = self.tmp / "argv.log"
         bindir = self.tmp / "bin"

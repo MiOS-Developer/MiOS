@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task_3660 -- kargs.d / dracut.conf.d fold keeps the effective kernel cmdline and dracut config byte-identical and lowers the data-domain ceilings.
-import hashlib, os, tempfile, tomllib, unittest
+import hashlib, os, shutil, tempfile, tomllib, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # sha256 of effective_text() on the folded tree incl. the 30-security.toml karg added on main (19 kargs files, 5 dracut files).
 GOLDEN = "53d88b9693a5e3f67d7eab6a3e24e1c5540c2a6bd58b9100ddd75e248e7e5b73"
@@ -51,6 +51,7 @@ class Fold(unittest.TestCase):
 
     def _scratch(self):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
         for sub in ("usr/lib/bootc/kargs.d", "usr/lib/dracut/dracut.conf.d"):
             os.makedirs(os.path.join(d, sub))
             for f in os.listdir(os.path.join(ROOT, sub)):

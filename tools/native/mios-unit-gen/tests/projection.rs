@@ -85,15 +85,15 @@ fn path_units_are_byte_identical_and_drift_or_unregistered_units_are_reported() 
 
     write_fixture(
         temp.path(),
-        "usr/lib/systemd/system/mios-negtest-unregistered.path",
-        "[Path]\nPathExists=/tmp/mios-negtest\n",
+        "usr/lib/systemd/system/mios-planted-unregistered.path",
+        "[Path]\nPathExists=/tmp/mios-planted\n",
     );
     let result = project(temp.path()).unwrap();
     assert!(
         result
             .undeclared
             .iter()
-            .any(|p| p == "mios-negtest-unregistered.path"),
+            .any(|p| p == "mios-planted-unregistered.path"),
         "unregistered .path unit was not rejected: {result:?}"
     );
 }
@@ -145,15 +145,15 @@ fn mount_units_are_byte_identical_to_ssot_projection() {
 
     write_fixture(
         temp.path(),
-        "usr/lib/systemd/system/mios-negtest-unregistered.mount",
-        "[Mount]\nWhat=/tmp/mios-negtest\nWhere=/mnt/mios-negtest\nType=tmpfs\n",
+        "usr/lib/systemd/system/mios-planted-unregistered.mount",
+        "[Mount]\nWhat=/tmp/mios-planted\nWhere=/mnt/mios-planted\nType=tmpfs\n",
     );
     let result = project(temp.path()).unwrap();
     assert!(
         result
             .undeclared
             .iter()
-            .any(|p| p == "mios-negtest-unregistered.mount"),
+            .any(|p| p == "mios-planted-unregistered.mount"),
         "unregistered .mount unit was not rejected: {result:?}"
     );
 }

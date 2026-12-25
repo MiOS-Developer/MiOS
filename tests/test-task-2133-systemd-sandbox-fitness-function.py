@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2133 -- the sandbox lint exists, the SSOT declares its floor, and a bare new unit fails it.
-import os, shutil, subprocess, tempfile, unittest, tomllib
+import os, shutil, subprocess, tempfile, unittest, tomllib, atexit
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("MIOS_UNIT_SANDBOX_LINT") or next((p for p in (
     os.path.join(os.environ.get("CARGO_TARGET_DIR", "/var/tmp/mios-lane-x570-t2133/target"), "x86_64-unknown-linux-musl/debug/mios-unit-sandbox-lint"),
@@ -10,6 +10,7 @@ GOOD = "[Service]\nExecStart=/bin/true\nNoNewPrivileges=true\nProtectSystem=stri
 
 def scratch(extra):
     d = tempfile.mkdtemp(prefix="mios-sbx-")
+    atexit.register(shutil.rmtree, d, True)
     os.makedirs(f"{d}/usr/share/mios")
     shutil.copytree(f"{ROOT}/usr/lib/systemd/system", f"{d}/usr/lib/systemd/system")
     shutil.copy(f"{ROOT}/usr/share/mios/mios.toml", f"{d}/usr/share/mios/mios.toml")

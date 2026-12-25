@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task 3414 - VFIO group preflight refuses partial assignment; display never implies compute.
-import json, os, subprocess, sys, tempfile, tomllib, unittest
+import json, os, shutil, subprocess, sys, tempfile, tomllib, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VAL = os.path.join(ROOT, "usr", "libexec", "mios", "hw", "iommu_validator.py")
@@ -24,6 +24,7 @@ def run(root, assigned, tmp):
 class T(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = os.path.join(self.tmp, "g")
         mkgroup(self.root, "1", {"0000:01:00.0": "0x030000", "0000:01:00.1": "0x040300",
                                  "0000:00:01.1": "0x060400"})

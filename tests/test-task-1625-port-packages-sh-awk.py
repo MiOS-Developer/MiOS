@@ -10,6 +10,7 @@ resolvers (MIOS_PACKAGES_NATIVE=0 = awk, =1 = binary).
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +62,7 @@ class Differential(unittest.TestCase):
     def setUp(self):
         self.bin = find_bin()
         self.home = tempfile.mkdtemp(prefix="mios-pkg-home-")
+        self.addCleanup(shutil.rmtree, self.home, True)
 
     def compare(self, toml, sections):
         awk = batch(sections, toml, False, self.bin, self.home)

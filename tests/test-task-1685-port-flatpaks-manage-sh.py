@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: golden test: Rust mios-flatpaks must issue the same flatpak argv as the original flatpaks-manage.sh body (task 1685).
-import os, stat, subprocess, tempfile, unittest
+import os, shutil, stat, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +27,7 @@ class Golden(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="t1685-"))
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
         stubs = cls.tmp / "bin"; stubs.mkdir()
         cls.log = cls.tmp / "log"
         def stub(name, body):

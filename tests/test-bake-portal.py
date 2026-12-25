@@ -37,10 +37,6 @@ def setUpModule():
         raise unittest.SkipTest("mios-portal-tree needs miosd: cd src/mios-rs && cargo build -p miosd")
 
 
-def tearDownModule():
-    shutil.rmtree(Fixture.shared or "", ignore_errors=True)
-
-
 def sha256(path):
     with open(path, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
@@ -84,6 +80,7 @@ class Fixture:
         os.makedirs(self.run_dir)
         if not Fixture.shared:
             shared = tempfile.mkdtemp(prefix="mp3-stage-")
+            unittest.addModuleCleanup(shutil.rmtree, shared, True)
             self.stage_into(os.path.join(shared, "stage"))
             Fixture.shared = shared
         self.stage = os.path.join(Fixture.shared, "stage")

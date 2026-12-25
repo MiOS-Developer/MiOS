@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Task 2094: webtools/searxng quadlets float loopback host and crawl4ai healthz port."""
-import os, re, shutil, subprocess, tempfile, unittest
+import atexit, os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,6 +14,7 @@ def _render_outputs():
         return QD
     gen = os.environ.get("MIOS_GEN") or shutil.which("mios-gen") or "/usr/bin/mios-gen"
     out = Path(tempfile.mkdtemp(prefix="mios-quadlets-"))
+    atexit.register(shutil.rmtree, out, True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
     env["MIOS_POD_OUT"] = str(out)
     p = subprocess.run([gen, "pod-quadlets", "--root", str(ROOT)], env=env, text=True,

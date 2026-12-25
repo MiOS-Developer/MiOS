@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Task 2149: enforce_module_signing fails the bake on unsigned out-of-tree modules."""
-import re, subprocess, tempfile, unittest
+import re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +21,9 @@ def run_verify(root, enforce):
 
 class T(unittest.TestCase):
     def tree(self, signed, unsigned):
-        d = Path(tempfile.mkdtemp()) / "extra"
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        d = Path(tmp) / "extra"
         (d / "kvmfr").mkdir(parents=True)
         for n in signed:
             (d / "kvmfr" / n).write_bytes(b"\x7fELF" + b"0" * 64 + MAGIC)

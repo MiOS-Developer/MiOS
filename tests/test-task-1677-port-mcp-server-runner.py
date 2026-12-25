@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """task_1677: mcp-server-runner hands off to the native Rust launcher behind [migration]."""
-import os, stat, subprocess, tempfile, unittest
+import atexit, os, shutil, stat, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,7 +59,9 @@ def _build():
         return Path(os.environ["MIOS_MCP_RUNNER_BIN"])
     tc = "/usr/lib/mios/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin"
     env = dict(os.environ, PATH=tc + ":" + os.environ["PATH"])
-    tgt = env.setdefault("CARGO_TARGET_DIR", tempfile.mkdtemp(prefix="mcp-runner-target-"))
+    tmp = tempfile.mkdtemp(prefix="mcp-runner-target-")
+    atexit.register(shutil.rmtree, tmp, True)
+    tgt = env.setdefault("CARGO_TARGET_DIR", tmp)
     subprocess.run(["cargo", "build", "-q", "-p", "mios-mcp-runner"], cwd=ROOT / "tools/native", env=env, check=True)
     hits = sorted(Path(tgt).glob("*/debug/mios-mcp-runner")) + [Path(tgt) / "debug/mios-mcp-runner"]
     return next(h for h in hits if h.exists())

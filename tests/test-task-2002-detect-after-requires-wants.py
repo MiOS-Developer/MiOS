@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2002: mios-unit-gen fails on After/Before cycles and self-dependencies and emits a topo order.
-import os, subprocess, tempfile, unittest
+import atexit, os, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +19,7 @@ def run(root, *args):
 
 def fixture(units):
     d = Path(tempfile.mkdtemp())
+    atexit.register(shutil.rmtree, d, True)
     (d / "usr/share/mios").mkdir(parents=True)
     body = "".join(f'[units."{n}".Unit]\n{u}\n' for n, u in units)
     (d / "usr/share/mios/mios.toml").write_text(body)

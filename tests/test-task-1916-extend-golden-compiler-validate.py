@@ -9,6 +9,7 @@ MIOS_TEMPLATE_COMPILE_BIN names a prebuilt compiler; otherwise it is built
 import os
 import shutil
 import subprocess
+import atexit
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,7 +27,10 @@ def binary():
     if env:
         _BIN = env
         return _BIN
-    target = os.environ.get("CARGO_TARGET_DIR") or tempfile.mkdtemp(prefix="mios-t1916-target-")
+    target = os.environ.get("CARGO_TARGET_DIR")
+    if not target:
+        target = tempfile.mkdtemp(prefix="mios-t1916-target-")
+        atexit.register(shutil.rmtree, target, True)
     e = dict(os.environ, CARGO_TARGET_DIR=target, PATH=RUSTBIN + os.pathsep + os.environ["PATH"])
     e.setdefault("CARGO_BUILD_JOBS", "4")
     subprocess.run(["cargo", "build", "--offline", "-p", "mios-template-compile"],

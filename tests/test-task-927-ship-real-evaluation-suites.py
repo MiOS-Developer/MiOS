@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task_927 -- scored frozen-suite gate: `mios-bench eval` fails on a regression below the recorded baseline; estimators are per-task.
-import json, math, os, subprocess, sys, tempfile, unittest
+import json, math, os, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios/agent-pipe"))
@@ -21,6 +21,7 @@ class T(unittest.TestCase):
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
         self.w = lambda name, obj: (json.dump(obj, open(os.path.join(self.d, name), "w")), os.path.join(self.d, name))[1]
         self.suite = self.w("suite.json", [{"task": "a"}, {"task": "b"}])
         self.good = self.w("good.json", trials({"a": (4, 4), "b": (4, 2)}))

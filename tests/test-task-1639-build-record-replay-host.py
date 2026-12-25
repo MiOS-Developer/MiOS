@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """task_1639: host-tool record/replay seam (mios_hostshim_install in automation/lib/common.sh)."""
-import os, subprocess, tempfile, unittest, stat
+import os, subprocess, tempfile, unittest, stat, shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +16,7 @@ def bash(script, env=None, cwd=None):
 class HostShim(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="hostshim-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.real = self.tmp / "real"; self.real.mkdir()
         tool = self.real / "semanage"
         tool.write_text('#!/bin/bash\necho "out:$*:$(cat)"; echo err >&2; exit 3\n')

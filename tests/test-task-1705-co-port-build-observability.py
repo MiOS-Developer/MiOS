@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """task 1705: `miosd build-log-copy` replaces copy-build-log.sh as the unit ExecStart."""
-import os, re, subprocess, tempfile, unittest
+import os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +37,7 @@ class Behaviour(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="t1705-")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
         h = Path(cls.tmp) / "h.rs"
         h.write_text(
             '#[path = "%s"] mod b;\nfn main(){let a:Vec<String>=std::env::args().collect();'

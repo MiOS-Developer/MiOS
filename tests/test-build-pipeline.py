@@ -170,7 +170,7 @@ _adopt("task_2066", _section_task_2066())
 # ---- cases moved unchanged from tests/test-task-2147-verify-digest-pin-base.py ----
 def _section_task_2147():
     """Task 2147: the bake digest-pins and signature-verifies the base image."""
-    import os, stat, subprocess, tempfile, unittest
+    import os, shutil, stat, subprocess, tempfile, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -182,6 +182,7 @@ def _section_task_2147():
     class PinBase(unittest.TestCase):
         def setUp(self):
             self.t = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, self.t, True)
             self.sbom = self.t / "sbom"; self.sbom.mkdir()
             (self.sbom / "bound-images.tsv").write_text(
                 TSV_HEAD + "ghcr.io/ublue-os/ucore-hci:stable-nvidia\tunpinned\tbase\t1.0\n")

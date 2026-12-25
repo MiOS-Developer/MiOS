@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """task 1684: `miosd tune` ports tune-performance.sh's mutation set; --dry-run parity and checked apply."""
-import os, pathlib, shutil, stat, subprocess, tempfile, unittest
+import atexit, os, pathlib, shutil, stat, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "usr/libexec/mios/tune-performance.sh"
@@ -12,6 +12,7 @@ ARGS = ["--isolated", "8-9,12", "--host", "0-7", "--method", "both"]
 
 def fixture(kind="grub"):
     d = pathlib.Path(tempfile.mkdtemp(prefix="tune1684-"))
+    atexit.register(shutil.rmtree, d, True)
     (d / "etc/systemd").mkdir(parents=True)
     (d / "etc/systemd/system.conf").write_text("[Manager]\n#CPUAffinity=\n")
     (d / "usr/share/mios").mkdir(parents=True)
@@ -28,6 +29,7 @@ def fixture(kind="grub"):
 
 def stubs():
     b = pathlib.Path(tempfile.mkdtemp(prefix="tune1684-bin-"))
+    atexit.register(shutil.rmtree, b, True)
     for n in ("bootctl", "grub-mkconfig", "systemctl"):
         (b / n).write_text("#!/bin/sh\necho %s \"$@\" >> \"$STUBLOG\"\n" % n)
         (b / n).chmod(0o755)

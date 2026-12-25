@@ -8,6 +8,8 @@ import time
 import math
 import os
 import sys
+import atexit
+import shutil
 import tempfile
 import types
 
@@ -34,6 +36,7 @@ def _embed_stub(text, prefix=None, **_kw):
     return _inner()
 
 _TMP = tempfile.mkdtemp(prefix='mios-ts-test-')
+atexit.register(shutil.rmtree, _TMP, True)
 
 def _reset(*, verb_emb=None, mcp_emb=None, catalog=None, mcp_tools=None,
            embed_one=_embed_stub):
