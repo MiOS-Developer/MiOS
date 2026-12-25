@@ -736,6 +736,8 @@ function mount(container,o){o=o||{};
     active={b:b,p:ev.pointerId};b.classList.add("down");eng.down(b.getAttribute("data-k"));});
   function finish(ev){if(!active||ev.pointerId!==active.p)return;active.b.classList.remove("down");active=null;eng.up();}
   el.addEventListener("pointerup",finish);el.addEventListener("pointercancel",finish);el.addEventListener("lostpointercapture",finish,true);
+  // The rest of a tap must not reach what lies under a keyboard that has just closed: the stream would take the focus.
+  el.addEventListener("touchend",function(ev){if(ev.cancelable)ev.preventDefault();},{passive:false});
   el.addEventListener("contextmenu",function(ev){ev.preventDefault();});
   el.addEventListener("dblclick",function(ev){ev.preventDefault();});
   function onResize(){if(!el.hidden)layout();}
