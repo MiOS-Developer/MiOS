@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15135 keys.
+Registry total: 15167 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 237 | `MIOS_SECURITY_` |
+| `security` | 238 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -170,7 +170,7 @@ Registry total: 15135 keys.
 | `ide` | 61 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
-| `keybindings` | 590 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 593 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
@@ -183,7 +183,7 @@ Registry total: 15135 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 282 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 827 | `MIOS_CONTAINERS_` |
+| `containers` | 828 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 59 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -191,7 +191,7 @@ Registry total: 15135 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1311 | `MIOS_DESKTOP_` |
+| `desktop` | 1321 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -202,7 +202,7 @@ Registry total: 15135 keys.
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
 | `orchestration` | 3 | `MIOS_ORCHESTRATION_` |
 | `virt` | 5 | `MIOS_VIRT_` |
-| `gaming` | 14 | `MIOS_GAMING_` |
+| `gaming` | 18 | `MIOS_GAMING_` |
 | `boot` | 38 | `MIOS_BOOT_` |
 | `sbom` | 8 | `MIOS_SBOM_` |
 | `ports` | 174 | `MIOS_PORTS_` |
@@ -225,7 +225,7 @@ Registry total: 15135 keys.
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 58 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 558 | `MIOS_THEME_` |
+| `theme` | 559 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
@@ -267,7 +267,7 @@ Registry total: 15135 keys.
 | `tasks` | 12 | `MIOS_TASKS_` |
 | `hostshim` | 2 | `MIOS_HOSTSHIM_` |
 | `namespace_census` | 1 | `MIOS_NAMESPACE_CENSUS_` |
-| `docs` | 73 | `MIOS_DOCS_` |
+| `docs` | 71 | `MIOS_DOCS_` |
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
 | `ci` | 118 | `MIOS_CI_` |
@@ -287,7 +287,7 @@ Registry total: 15135 keys.
 | `mons` | 121 | `MIOS_MONS_` |
 | `mons_verify` | 6 | `MIOS_MONS_VERIFY_` |
 | `mons_persistence` | 9 | `MIOS_MONS_PERSISTENCE_` |
-| `node` | 1 | `MIOS_NODE_` |
+| `node` | 13 | `MIOS_NODE_` |
 | `open_terminal` | 9 | `MIOS_OPEN_TERMINAL_` |
 | `windows_quadlets` | 29 | `MIOS_WINDOWS_QUADLETS_` |
 | `testlib` | 3 | `MIOS_TESTLIB_` |
@@ -307,7 +307,7 @@ Registry total: 15135 keys.
 | `presets` | 4 | `MIOS_PRESETS_` |
 | `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
 | `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 559 | `MIOS_USER_UNITS_` |
+| `user_units` | 561 | `MIOS_USER_UNITS_` |
 | `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->

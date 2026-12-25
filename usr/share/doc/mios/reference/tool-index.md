@@ -33,7 +33,6 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-agents-firstboot.sh` | Build-if-missing bootstrap for the mios-agents A2O war-room image (tmux war room + the agent CLIs + mios-a2o). It seeds no editor state: code-server is the IDE's (mios-ide, `miosd ide prepare`). |
 | `usr/libexec/mios/mios-ai-clear` | Executes a Day-0 global reset of the MiOS AI stack by purging all transient runtime states, Hermes cron jobs, OWUI data, and pgvector agent caches while preserving core identities and configurations. |
 | `usr/libexec/mios/mios-ai-firstboot` | Provisioning script that checks the baked hermes-agent Python venv and fetches llama.cpp GGUF models, vLLM weights and firstboot-tier images (unless [ai].firstboot_pulls is false), creating a... |
-| `usr/libexec/mios/mios-ai-metadata.py` | Extracts, aggregates, and validates native MiOS AI header metadata (hint, related, functions, doc) across all tracked source files and units into strict OpenAI-compatible schemas. |
 | `usr/libexec/mios/mios-ai-reset` | Wipes all non-persistent AI state (chat history, kanban, memory, and browser profiles) while preserving core configs and models to provide a clean slate for testing or new sessions. |
 | `usr/libexec/mios/mios-ai-tag` | CLI wrapper for the codebase AI-header tagger; the implementation is the importable module mios_tools.ai_tag in usr/lib/mios/mios_tools. |
 | `usr/libexec/mios/mios-ai-terminal` | Mobile text frontend for the existing MiOS AI CLI; reads prompts literally and delegates to mios without shell evaluation. |
@@ -133,7 +132,6 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-pgvector-major-upgrade` | Boot-time guard that lets the pgvector image float across PostgreSQL MAJORS without stranding the agent datastore -- detects a PG_VERSION/image-tag major mismatch, logical-dumps the old cluster with... |
 | `usr/libexec/mios/mios-portal-build` | Off-image MiOS-Portal builder: under the heavy-build lock and a systemd-run scope (MemoryMax, no swap) builds localhost/mios-portal-build and runs Surfer + mach in it; output is... |
 | `usr/libexec/mios/mios-portal-icons` | Writes (or with --check verifies) the baked MiOS Portal app icons usr/share/mios/portal/icon-192.png and icon-512.png from portal_assets.icon_png, the PNG twin of the Portal's SVG mark in the vendor... |
-| `usr/libexec/mios/mios-portal-probe` | MiOS-Portal live probe: launches an isolated headless MiOS-Portal (temporary profile, its own memory-capped user scope, Marionette) and checks (layout) the sketch layout against... |
 | `usr/libexec/mios/mios-powershell` | Executes PowerShell scripts on Windows via pwsh.exe or powershell.exe, providing a first-class `powershell_run` verb for agents to interact with Windows cmdlets, registry, and COM objects with... |
 | `usr/libexec/mios/mios-ps` | Displays a list of all MiOS containers by reading the root-owned podman-ps.json snapshot, allowing non-root users to view container status and images without direct podman socket access. |
 | `usr/libexec/mios/mios-rdp` | [remote.rdp] consumer -- RDP (Windows App / mstsc / FreeRDP) into the operator's LIVE Hyprland session. `render` writes xrdp.ini + sesman.ini to /run/mios/rdp and creates the TLS host cert once;... |
@@ -183,13 +181,12 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-windows` | Provides a bridge for the agent to execute Windows-side commands, launch GUI applications, or run elevated PowerShell scripts via WSL interop or Tailscale SSH from within the WSL2 environment. |
 | `usr/libexec/mios/mios-winget` | Wraps winget.exe via WSL interop to provide a unified JSON-structured interface for MiOS agents to search, install, upgrade, and manage Windows-side packages from the Linux-side agent stack. |
 | `usr/libexec/mios/mios-workspace-guard` | Pre-tool workspace-only execution guard, native CLI harness capability inventory, and read-only live pane classifier for MiOS AI Workspace supervision. |
-| `usr/libexec/mios/mios-wsl-export` | The one WSL exporter: turns an exported rootfs tar into mios.wsl (gzip tar) with /etc/wsl-distribution.conf rendered from [wsl2.distribution], and gates an archive (no kernel, no resolv.conf, [oobe]... |
 | `usr/libexec/mios/mios-wsl-flatpak-export-sync.sh` | Mirror flatpak's `.desktop` + icon exports into the system XDG dirs so |
 | `usr/libexec/mios/mios-wsl-flatpak-heal` | Ensures the flatpak-portal and xdg-desktop-portal services are active and responsive on the user bus to prevent sandbox credential failures in WSL2 environments. |
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 159 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 156 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
@@ -209,9 +206,12 @@ is generated, its generator is here.
 | `tools/compile-dashboard-binary.py` | MiOS dashboard binary compiler |
 | `tools/dev/journal-sync.py` | Parses legacy Markdown-based memory logs and synchronizes them into structured JSONL format for the MiOS memory system, extracting timestamps, agent IDs, thoughts, and actions. |
 | `tools/dev/refresh-env.py` | Syncs .ai-environment.json with .vscode/settings.json to synchronize editor font preferences and update the environment's last_refresh timestamp for consistent UI/UX across tools. |
-| `tools/drift-checks.py` | The drift checks whose subject is Python itself: resolver parity, served surface, test hermeticity and config history. |
+| `tools/drift-checks.py` | The drift checks whose subject is Python itself: resolver parity, served surface and test hermeticity. |
 | `tools/lib/generate-build-scripts.py` | Generates a consolidated markdown reference of all build scripts in execution order, used by agents to map the MiOS build pipeline, i... |
 | `tools/lib/generate-sbom.py` | Parses mios.toml to generate MiOS-SBOM.csv, aggregating package metadata, Quadlet image references, and environment defaults to provide a comp... |
+| `tools/mios-agent-apps-build.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
+| `tools/mios-agent-apps-launch.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
+| `tools/mios-agent-apps-plan.py` | Opt-in private graphical agent app image, canonical agent_cli.desktop_apps. |
 | `tools/mios-owui-migration/plan.py` | Pure, fail-closed manifest planner for Open WebUI consolidation. |
 | `tools/mios-owui-migration/sqlite_inventory.py` | Read-only Open WebUI SQLite inventory for consolidation planning; opens the DB read-only and the CLI emits aggregate counts, never records or credentials. |
 | `tools/mios-owui-migration/test_plan.py` | Synthetic checks for fail-closed Open WebUI consolidation planning. |
@@ -230,12 +230,13 @@ is generated, its generator is here.
 | `tools/render-ios-portal-themes.py` | Generate iOS MiOS Portal SSOT theme, glass physics, brand constants, Asset Catalog colorsets, and AppIcon from mios.toml via the shared Android resolver. |
 | `tools/resolver-differential-oracle.py` | Differential oracle for one mios.toml: resolves it with mios-resolver --emit=json, mios_toml.py and userenv.sh and prints every disagreement. |
 | `tools/sync-bootstrap.py` | Compatibility CLI for native mios-gen bootstrap-sync; no Python mirror or silent fallback. |
+| `tools/test_mios_access_shared.py` | Tests that the people (account rows) come from the shared login database when the machines share one, this machine's own copy first, and from the local pgvector otherwise. |
 | `tools/test_mios_tracked.py` | Tests of the path resolution and native install paths of mios_tracked.py; its listing is tested through tools/check-testhygiene.py. |
 | `tools/test_monitor_ports.py` | mios-mon service dots read the procfs LISTEN table instead of connecting to every [ports] service each refresh (a connect probe made xrdp fork and log a failed handshake every 3 s). |
 | `tools/test_monitor_runtime.py` | Verify actual monitor lifecycle restores caller signal handlers before launching another terminal client, including real Linux Textual stale-handler failure. |
 | `tools/test_routing_security.py` | Execute actual relay handler bodies with faulting clients to prove exception details remain server-side while success responses remain intact; pin the names the resolver exports for SSOT... |
 
-<!-- derived from the AI-hint headers of 34 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 38 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -774,6 +775,7 @@ is generated, its generator is here.
 | `usr/lib/mios/mios_oscontrol_client.py` | Shared layered SSOT endpoint and fail-closed HTTP verdict contract for Windows OS-control clients. |
 | `usr/lib/mios/mios_owui_accounts.py` | Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's... |
 | `usr/lib/mios/mios_people.py` | The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No... |
+| `usr/lib/mios/mios_public_web.py` | Keeps the web readers (web_extract, crawl, web_scrape) on the public web: a page, a search result or a prompt can name an address inside this machine or its networks, and it is refused, also when a... |
 | `usr/lib/mios/mios_sign_in.py` | ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it... |
 | `usr/lib/mios/mios_theme_bridge.py` | bridge.* tokens for mios-dotfiles-render (registry surfaces theme-bridge-json, theme-bridge-css); the geometry is the |
 | `usr/lib/mios/mios_toml.py` | The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh. |
@@ -789,7 +791,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_owner_password.py` | Tests that no build path of an image passes or bakes a password: the owner's login is made locked, and mios-owner-password fills it at runtime. |
 | `usr/lib/mios/test_mios_people.py` | Tests what scripts do for the people of mios.toml: a refused entry does not stop an installation, the first start adds nobody, and a person's own tier cannot add anyone. The Rust tests check... |
 
-<!-- derived from the AI-hint headers of 545 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 546 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs
