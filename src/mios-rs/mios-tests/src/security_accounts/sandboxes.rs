@@ -2,7 +2,7 @@
 // AI-related: usr/libexec/mios/mios-sandbox-exec, usr/libexec/mios/mios-seccomp-filter, etc/fapolicyd/fapolicyd.rules, usr/share/containers/systemd/users/mios-coderun-sandbox@.container, usr/share/mios/mios.toml
 use crate::support::*;
 use regex::Regex;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, io::Read, path::Path};
 
 const WRAPPER: &str = "usr/libexec/mios/mios-sandbox-exec";
 const TOML: &str = "usr/share/mios/mios.toml";
@@ -95,6 +95,11 @@ fn perimeter(rules: &str) -> Check {
                 return Err(format!("uid {uid} {perm} {file:?}: {got}, not {want}").into());
             }
         }
+    }
+    // The uids and callers above are samples, so no caller at all may start just anything.
+    let open = Regex::new(r"(?m)^\s*allow\s+perm=(any|execute)\b[^:\n]*:\s*all\b.*").unwrap();
+    if let Some(rule) = open.find(rules) {
+        return Err(format!("starts anything: {}", rule.as_str()).into());
     }
     let (_, after) = rules
         .split_once("\ndeny_audit perm=execute all : all\n")
@@ -456,6 +461,14 @@ const CASES: &[Case] = &[
                 format!("{rules}\nallow perm=execute all : dir=/tmp/\n"),
                 "after the refusal",
             ),
+            (
+                format!("allow perm=execute dir=/var/lib/mios/ai/ : all\n{rules}"),
+                "starts anything",
+            ),
+            (
+                format!("allow perm=any uid=974 : all\n{rules}"),
+                "starts anything",
+            ),
             (rules.replace(end, "\n"), "no rule"),
             (rules.replace(": trust=1", ": trust=0"), "/usr/bin/python3"),
         ] {
@@ -467,9 +480,12 @@ const CASES: &[Case] = &[
         for dir in ["/var/home/", "/home/", "/run/media/"] {
             let file = format!("{dir}x");
             for (caller, want) in [("0", "deny"), ("1", "no rule")] {
-                for perm in ["open", "execute"] {
-                    let got = verdict(homes, (1000, caller), perm, (&file, "0"));
-                    assert_eq!(got, want, "{perm} {file}, caller trust {caller}");
+                for (uid, perm) in [0, 1000, 1234]
+                    .into_iter()
+                    .flat_map(|uid| [(uid, "open"), (uid, "execute")])
+                {
+                    let got = verdict(homes, (uid, caller), perm, (&file, "0"));
+                    assert_eq!(got, want, "uid {uid} {perm} {file}, caller trust {caller}");
                 }
             }
         }
@@ -537,8 +553,15 @@ const CASES: &[Case] = &[
             assert!(bad("run(line, shell=True)") && !bad("run(argv)  # never shell=True"));
             let programs = files("^usr/libexec/mios/(.*/)?[^/]*$");
             assert!(programs.len() > 100);
+            // On a MiOS host many of these are links to miosd, too big to read once each.
+            let compiled = |path: &str| {
+                let mut head = Vec::new();
+                let file = fs::File::open(repo().join(path)).unwrap();
+                file.take(4).read_to_end(&mut head).unwrap();
+                head == b"\x7fELF"
+            };
             for path in programs {
-                if repo().join(path).is_file() && !path.contains("/test_") {
+                if repo().join(path).is_file() && !path.contains("/test_") && !compiled(path) {
                     assert!(!bad(text(path)), "{path} starts a shell");
                 }
             }

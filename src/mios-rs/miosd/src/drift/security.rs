@@ -4,7 +4,7 @@
 use super::audit;
 use super::{Check, DriftCtx, Verdict};
 use regex::Regex;
-use std::process::Command;
+use std::{io::Read, process::Command};
 
 fn compiler_lint(ctx: &DriftCtx, python: bool) -> audit::Audit {
     let config = audit::ssot(ctx)?;
@@ -235,12 +235,17 @@ fn eval_safety(ctx: &DriftCtx) -> audit::Audit {
     let (mut shells, mut files, mut errors) = (0, 0, Vec::new());
     for path in walk(ctx, VERB_DIR, true)? {
         let name = path.rsplit('/').next().unwrap_or_default();
-        let bytes = std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
+        let at = |e: std::io::Error| format!("{path}: {e}");
+        let mut file = std::fs::File::open(ctx.root.join(&path)).map_err(at)?;
+        let mut bytes = Vec::new();
+        file.by_ref().take(4).read_to_end(&mut bytes).map_err(at)?;
         // A zero-byte file holds nothing to scan: it is neither a shell backend
         // nor a TD-2 subject, so an emptied tree cannot satisfy the floor.
-        if bytes.is_empty() {
+        // On a MiOS host many verbs are links to miosd, whose embedded strings are not code.
+        if bytes.is_empty() || bytes == b"\x7fELF" {
             continue;
         }
+        file.read_to_end(&mut bytes).map_err(at)?;
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().collect();
         // Comment-only lines are skipped; a trailing comment is cut at the first '#'.
@@ -405,6 +410,10 @@ mod eval_tests {
         )?;
         std::fs::write(dir.join("test_safety.py"), "import os\nos.system('ls')\n")?;
         std::fs::write(dir.join(".cache/stale.py"), "import os\nos.system('ls')\n")?;
+        std::fs::write(
+            dir.join("native.sh"),
+            "\x7fELF\neval \"$1\"\nos.system('ls')\n",
+        )?;
         assert!(eval_safety(&ctx)?.contains(&format!("{MIN_SHELL_BACKENDS} shell verb backend(s)")));
         std::fs::write(
             dir.join("verb-03"),
