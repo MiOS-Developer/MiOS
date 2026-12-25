@@ -584,11 +584,20 @@ pub fn local_callers(inner: Router) -> Router {
 async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let (mut conn, body) = request.into_parts();
     let scope = conn.extensions.get::<Scope>().cloned();
+    // Of several headers each holds.
+    let held = conn.headers.get_all(mios_callers::WITHOUT);
+    let held: Vec<_> = held.iter().map(latin1).collect();
+    let without = (!held.is_empty()).then(|| held.join(","));
     if scope.as_ref().is_some_and(|scope| scope.tailnet)
         || conn.uri.path() == "/portal/session"
         || dock_pins::DESKTOP_PATHS.contains(&conn.uri.path())
     {
-        return next.run(Request::from_parts(conn, body)).await;
+        // Another MiOS machine says what its caller may not do. It only takes away, so anyone may say it.
+        let work = async move {
+            without.map(|without| ctx::set(Without(without)));
+            next.run(Request::from_parts(conn, body)).await
+        };
+        return ctx::scope(work).await;
     }
     let websocket = is_websocket(&conn.headers);
     let refused = move |why: Refusal| {
@@ -636,8 +645,6 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
         answer: mios_callers::ANSWER,
         grace: Duration::ZERO,
     };
-    let without = conn.headers.get_all(mios_callers::WITHOUT);
-    let without = without.iter().next_back().map(latin1);
     // `while_held` gives it a context of its own.
     let work = async move {
         if let Some(without) = without {

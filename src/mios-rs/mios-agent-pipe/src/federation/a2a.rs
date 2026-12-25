@@ -948,6 +948,7 @@ async fn passport_public_key(
 mod tests {
     use super::*;
     use crate::{
+        dispatch::Without,
         federation::{
             agentcard_sign::verify_agent_card_signature,
             payload_negotiation::{frame_configuration, frame_part},
@@ -988,7 +989,7 @@ mod tests {
         (sent, events.collect())
     }
 
-    /// A loopback server that keeps (path, authorization, body) of what it gets and gives one answer.
+    /// A loopback server that keeps (path, authorization and limits, body) of what it gets and gives one answer.
     type Seen = Arc<std::sync::Mutex<Vec<(String, String, Value)>>>;
     async fn server(status: u16, answer: Value) -> (String, Seen) {
         let seen = Seen::default();
@@ -996,7 +997,10 @@ mod tests {
         let answers = Router::new().fallback(move |request: Request| async move {
             let (parts, body) = request.into_parts();
             let auth = parts.headers.get(header::AUTHORIZATION);
-            let auth = auth.map_or("", |auth| auth.to_str().unwrap()).to_owned();
+            let mut auth = auth.map_or("", |auth| auth.to_str().unwrap()).to_owned();
+            if let Some(without) = parts.headers.get("mios-without") {
+                auth += &format!(" without {}", without.to_str().unwrap());
+            }
             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
             let (path, body) = (parts.uri.path().to_owned(), parse_json(&body).unwrap());
             kept.lock().unwrap().push((path, auth, body));
@@ -1175,6 +1179,25 @@ mod tests {
             json!([got.0, message["parts"][0]["text"], message["contextId"]]),
             json!(["/a2a", "hi", "c"])
         );
+        // What a caller may not do goes along to the peer, and to the chat route that answers a message.
+        let (chats, asked) = server(200, chat()).await;
+        for (without, want) in [(None, ""), (Some("desktop"), " without desktop")] {
+            let (app, _dir) = node("", &[("MIOS_PORTS_AGENT_PIPE", &chats)]);
+            with_peers(&app, json!(format!("http://127.0.0.1:{port}")));
+            let params = json!({"message": {"parts": [{"text": "hi"}]}});
+            ctx::scope(async {
+                without.map(|without| ctx::set(Without(without.into())));
+                call(&app, "POST /v1/a2a/dispatch", body).await;
+                ask(&app, &params).await;
+            })
+            .await;
+            let limits = |seen: &Seen| {
+                let seen = std::mem::take(&mut *seen.lock().unwrap());
+                seen.into_iter().map(|(_, limits, _)| limits)
+            };
+            assert_eq!(limits(&seen).collect::<Vec<_>>(), [want], "{without:?}");
+            assert_eq!(limits(&asked).collect::<Vec<_>>(), [want; 2], "{without:?}");
+        }
 
         let env = [
             ("MIOS_PORTS_AGENT_PIPE", "8700"),

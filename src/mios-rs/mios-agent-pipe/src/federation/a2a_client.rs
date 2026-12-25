@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_client.py, src/mios-rs/mios-agent-pipe/src/federation/a2a.rs
 use crate::{
     app::{App, Part},
+    dispatch::on_behalf,
     federation::{
         a2a::{self, A2a},
         payload_negotiation as pn,
@@ -668,6 +669,7 @@ async fn post_message(
         .body(body.to_string())
         .headers(headers.to_vec())
         .timeout(SEND_TIMEOUT_S);
+    let request = on_behalf(request);
     let failed = |error: String| Reply {
         value: json!({"error": error, "peer_id": peer_id}),
         kept: None,
