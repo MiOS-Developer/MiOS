@@ -3,6 +3,7 @@
 //! MiOS Micro-Node Daemon & Network Peer Manager
 
 use crate::executor::ExecutionEngine;
+use crate::heartbeat::HeartbeatMonitor;
 use crate::protocol::{
     Frame, HeartbeatPayload, MessageType, StateAckPayload, StateSyncPayload, TaskOffloadPayload,
     TaskResultPayload,
@@ -37,6 +38,8 @@ pub struct NodeConfig {
     pub broadcast_addr: SocketAddr,
     pub heartbeat_interval: Duration,
     pub gossip_interval: Duration,
+    pub degraded_threshold: Duration,
+    pub eviction_threshold: Duration,
 }
 
 impl NodeConfig {
@@ -46,6 +49,8 @@ impl NodeConfig {
             broadcast_addr: SocketAddr::from(([255, 255, 255, 255], port)),
             heartbeat_interval: require_positive_duration_secs("MIOS_NODE_HEARTBEAT_INTERVAL_S")?,
             gossip_interval: require_positive_duration_secs("MIOS_NODE_GOSSIP_INTERVAL_S")?,
+            degraded_threshold: require_positive_duration_secs("MIOS_NODE_DEGRADED_THRESHOLD_S")?,
+            eviction_threshold: require_positive_duration_secs("MIOS_NODE_EVICTION_THRESHOLD_S")?,
         })
     }
 }
@@ -148,9 +153,11 @@ pub struct MiOSNode {
     pub node_id: u32,
     pub port: u16,
     pub config: NodeConfig,
+    start_instant: Instant,
     pub active_tasks: Arc<AtomicU16>,
     pub state_store: Arc<Mutex<StateStore>>,
     pub execution_engine: Arc<ExecutionEngine>,
+    pub heartbeat_monitor: Arc<Mutex<HeartbeatMonitor>>,
     pub routing_table: Arc<Mutex<HashMap<u32, PeerInfo>>>,
 }
 
@@ -162,15 +169,23 @@ impl MiOSNode {
     pub fn with_config(node_id: u32, config: NodeConfig) -> Result<Self> {
         let state_store = Arc::new(Mutex::new(StateStore::new(node_id)));
         let execution_engine = Arc::new(ExecutionEngine::new(state_store.clone()));
+        let heartbeat_monitor = Arc::new(Mutex::new(HeartbeatMonitor::with_thresholds(
+            node_id,
+            config.heartbeat_interval.as_secs().max(1),
+            config.degraded_threshold.as_secs().max(1),
+            config.eviction_threshold.as_secs().max(1),
+        )));
         let routing_table = Arc::new(Mutex::new(HashMap::new()));
 
         Ok(Self {
             node_id,
             port: config.bind_addr.port(),
             config,
+            start_instant: Instant::now(),
             active_tasks: Arc::new(AtomicU16::new(0)),
             state_store,
             execution_engine,
+            heartbeat_monitor,
             routing_table,
         })
     }
@@ -188,7 +203,17 @@ impl MiOSNode {
             self.node_id, local_addr
         );
 
-        let start_instant = Instant::now();
+        let start_instant = self.start_instant;
+
+        struct TaskAbortGuard(Vec<tokio::task::JoinHandle<()>>);
+        impl Drop for TaskAbortGuard {
+            fn drop(&mut self) {
+                for handle in self.0.drain(..) {
+                    handle.abort();
+                }
+            }
+        }
+        let mut _bg_tasks = TaskAbortGuard(Vec::new());
 
         // 1. Spawn Heartbeat broadcast task
         let node_id = self.node_id;
@@ -196,7 +221,7 @@ impl MiOSNode {
         let heartbeat_interval = self.config.heartbeat_interval;
         let active_tasks_hb = self.active_tasks.clone();
         let socket_hb = socket.clone();
-        tokio::spawn(async move {
+        _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(heartbeat_interval);
             let mut cpu_sampler = CpuSampler::new();
             loop {
@@ -214,14 +239,53 @@ impl MiOSNode {
                     }
                 }
             }
-        });
+        }));
 
-        // 2. Spawn Anti-Entropy State Gossip task
+        // 2. Spawn Peer Health Sweep task
+        let monitor_sweep = self.heartbeat_monitor.clone();
+        let routing_sweep = self.routing_table.clone();
+        _bg_tasks.0.push(tokio::spawn(async move {
+            let mut interval = time::interval(heartbeat_interval);
+            loop {
+                interval.tick().await;
+                let now_secs = start_instant.elapsed().as_secs();
+                let sweep = {
+                    let mut monitor = monitor_sweep.lock().unwrap_or_else(|e| e.into_inner());
+                    monitor.sweep(now_secs)
+                };
+                if !sweep.healthy_peers.is_empty()
+                    || !sweep.degraded_peers.is_empty()
+                    || !sweep.evicted_peers.is_empty()
+                {
+                    let mut table = routing_sweep.lock().unwrap_or_else(|e| e.into_inner());
+                    for id in &sweep.healthy_peers {
+                        if let Some(peer) = table.get_mut(id) {
+                            peer.is_degraded = false;
+                        }
+                    }
+                    for id in &sweep.degraded_peers {
+                        if let Some(peer) = table.get_mut(id) {
+                            peer.is_degraded = true;
+                        }
+                        println!("⚠️ [MiOS Node {}] Peer {} marked DEGRADED", node_id, id);
+                    }
+                    for notice in &sweep.evicted_peers {
+                        table.remove(&notice.node_id);
+                        println!(
+                            "🗑️ [MiOS Node {}] Peer {} EVICTED ({})",
+                            node_id, notice.node_id, notice.reason
+                        );
+                    }
+                }
+            }
+        }));
+
+        // 3. Spawn Anti-Entropy State Gossip task
         let state_store_gossip = self.state_store.clone();
         let socket_gossip = socket.clone();
         let broadcast_gossip = self.config.broadcast_addr;
         let gossip_interval = self.config.gossip_interval;
-        tokio::spawn(async move {
+        _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(gossip_interval);
             loop {
                 interval.tick().await;
@@ -243,7 +307,7 @@ impl MiOSNode {
                     }
                 }
             }
-        });
+        }));
 
         // Main UDP Receive Loop
         let mut buf = vec![0u8; 65535];
@@ -267,13 +331,28 @@ impl MiOSNode {
         match frame.header.msg_type {
             MessageType::Heartbeat => {
                 if let Ok(payload) = serde_json::from_slice::<HeartbeatPayload>(&frame.payload) {
+                    let now_secs = self.start_instant.elapsed().as_secs();
+                    {
+                        let mut monitor = self
+                            .heartbeat_monitor
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        monitor.record_heartbeat(
+                            frame.header.node_id,
+                            src_addr,
+                            payload.uptime_secs,
+                            payload.cpu_load_pct,
+                            payload.mem_available_kb,
+                            now_secs,
+                        );
+                    }
                     let mut table = self.routing_table.lock().unwrap_or_else(|e| e.into_inner());
                     table.insert(
                         frame.header.node_id,
                         PeerInfo {
                             node_id: frame.header.node_id,
                             addr: src_addr,
-                            last_seen_secs: payload.uptime_secs,
+                            last_seen_secs: now_secs,
                             uptime_secs: payload.uptime_secs,
                             cpu_load_pct: payload.cpu_load_pct,
                             mem_available_kb: payload.mem_available_kb,
