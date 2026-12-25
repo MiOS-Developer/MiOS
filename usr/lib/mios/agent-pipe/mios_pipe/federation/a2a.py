@@ -20,6 +20,7 @@ from mios_config import MCP_SERVER_PORT, PORT, _toml_section
 import mios_callers
 import mios_capreg
 import mios_interop
+import mios_public_web
 import mios_crl
 import mios_a2a_principal as _a2a_pp
 from mios_pipe.federation import a2a_msg as _msg, payload_negotiation as _pn
@@ -485,6 +486,8 @@ async def _a2a_fire_push_notifications(task: dict) -> None:
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         try:
+            if await asyncio.to_thread(mios_public_web.on_this_machine, url):
+                raise PermissionError("another machine may not have this one post to its own local services")
             await client.post(url, json=task_redacted, headers=headers, timeout=10.0)
         except Exception as e:  # noqa: BLE001
             log.warning("a2a push notification to %s failed: %s", url, e)
