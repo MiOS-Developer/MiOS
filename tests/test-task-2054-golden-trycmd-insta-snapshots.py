@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2054 -- checks the mios-resolver four-layer-scenario goldens exist, are distinct and carry the tier-precedence values; negative cases prove the checks bite.
-# AI-related: tools/native/mios-resolver/tests/golden_scenarios.rs, tools/native/mios-resolver/tests/golden/
+# AI-related: tools/native/mios-resolver/tests/emit.rs, tools/native/mios-resolver/tests/golden/
 import unittest
 from pathlib import Path
 
@@ -24,7 +24,7 @@ def golden(name):
 
 class Goldens(unittest.TestCase):
     def test_harness_and_fixtures_exist(self):
-        self.assertTrue((CRATE / "golden_scenarios.rs").is_file())
+        self.assertTrue((CRATE / "emit.rs").is_file())
         for f in ["host.toml", "user.toml", "vendor.d/10-fragment.toml"]:
             self.assertTrue((CRATE / "fixtures/golden" / f).is_file(), f)
 

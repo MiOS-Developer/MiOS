@@ -411,8 +411,7 @@ const CASES: &[Case] = &[
         for name in ["mios-ukify-stage", "10-uki-promote"] {
             assert_eq!(files(name), [""; 0]);
             assert_eq!(naming(name), [""; 0], "{name}");
-            // [scripts] is a register of file names; it starts nothing.
-            for (key, value) in settings().iter().filter(|(key, _)| *key != "scripts") {
+            for (key, value) in settings() {
                 lacks(&value.to_string(), &[name]).map_err(|e| format!("[{key}]: {e}"))?;
             }
         }

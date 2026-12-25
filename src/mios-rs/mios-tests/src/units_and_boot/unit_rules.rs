@@ -24,9 +24,6 @@ const ROLES: [&str; 7] = [
     "hybrid",
     "k3s-master",
 ];
-/// Rendered units that the roster of privileged containers still lacks. Only remove names here.
-const UNLISTED: [&str; 2] = ["mios-agent-bridge.container", "mios-llm-igpu.container"];
-
 /// Every string in a settings table with its path, comments left out.
 fn strings(value: &toml::Value, path: String, found: &mut Vec<(String, String)>) {
     match value {
@@ -491,10 +488,33 @@ const CASES: &[Case] = &[
             lacks(unit, &["Environment=MIOS_FRONTIER_LANE_B_MODEL="])?;
             let file = "/run/mios-agents-frontier.env";
             let reads = unit_values(unit, "Service", "ExecStartPre");
-            assert!(reads
-                .iter()
-                .any(|c| c.contains("mios-toml-get frontier lane_b_model")
-                    && c.contains(&format!("> {file}"))));
+            let write = reads.iter().find(|c| c.contains(file)).unwrap();
+            // As systemd starts it: %% is a percent sign, any other % is a specifier, and
+            // the tools of MiOS are not on the PATH.
+            assert!(!write.replace("%%", "").contains('%'), "{write}");
+            let dir = tempfile::tempdir()?;
+            let out = dir.path().join("env");
+            let script = write
+                .strip_prefix("/bin/sh -c '")
+                .and_then(|c| c.strip_suffix('\''));
+            let script = script
+                .unwrap()
+                .replace("%%", "%")
+                .replace(file, out.to_str().unwrap())
+                .replace(
+                    "/usr/libexec/mios/",
+                    &format!("{}/usr/libexec/mios/", repo().display()),
+                );
+            run("sh")
+                .args(["-c", &script])
+                .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin")
+                .env("MIOS_TOML_ROOT", repo())
+                .ok()?;
+            let model = setting(&["frontier", "lane_b_model"]);
+            assert_eq!(
+                fs::read_to_string(out)?,
+                format!("MIOS_FRONTIER_LANE_B_MODEL={model}\n")
+            );
             assert!(unit_values(unit, "Service", "EnvironmentFile")
                 .contains(&format!("-{file}").as_str()));
             Ok(())
@@ -509,15 +529,7 @@ const CASES: &[Case] = &[
                     .args(["privileged-quadlets", "--root"])
                     .args([dir.path()])
             };
-            let found = check().done()?.out;
-            let unlisted: Vec<&str> = found
-                .lines()
-                .filter(|l| l.contains("VIOLATION") && !UNLISTED.iter().any(|u| l.contains(u)))
-                .collect();
-            assert!(unlisted.is_empty(), "{unlisted:?}");
-            UNLISTED
-                .iter()
-                .for_each(|unit| fs::remove_file(dir.path().join(QUADLETS).join(unit)).unwrap());
+            check().ok()?;
             for (body, refused) in [
                 ("User=900\nGroup=900\nPodmanArgs=--privileged", true),
                 ("User=900\nAddCapability=CAP_SYS_ADMIN", true),

@@ -4,7 +4,7 @@
 StartLimitIntervalSec=900
 StartLimitBurst=5
 Description='MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)
-Documentation=https://github.com/mios-dev/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md
+Documentation=https://github.com/mios-developer/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md
 After=network-online.target podman.socket
 Wants=network-online.target
 ConditionPathExists=/usr/share/mios/agents/Containerfile
@@ -25,7 +25,7 @@ EnvironmentFile=-/run/mios-agents-frontier.env
 TimeoutStartSec=1200s
 # Build the local war-room image on first deploy (idempotent no-op after). The IDE and
 # its login are mios-ide's ([ide]): this container serves no editor and no port.
-ExecStartPre=/bin/sh -c 'printf "MIOS_FRONTIER_LANE_B_MODEL=\"%s\"\n" "$(mios-toml-get frontier lane_b_model)" > /run/mios-agents-frontier.env'
+ExecStartPre=/bin/sh -c 'printf "MIOS_FRONTIER_LANE_B_MODEL=\"%%s\"\n" "$(/usr/libexec/mios/mios-toml-get frontier lane_b_model)" > /run/mios-agents-frontier.env'
 ExecStartPre=/usr/libexec/mios/mios-agents-firstboot.sh
 # Run it in the foreground under systemd (auto-restart + auto-start every boot). Its main
 # process is the war room's tmux server (tmux -D); --init reaps what `podman exec` leaves.

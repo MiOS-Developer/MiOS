@@ -829,6 +829,10 @@ print(*mios_toml._tier_dirs({'MIOS_VENDOR_TOML': '/usr/share/mios/mios.toml', 'X
                 assert_eq!(value("DefaultMemoryPressureLimit"), ["50%"], "{file}");
                 assert_eq!(value("DefaultMemoryPressureDurationSec"), ["5s"], "{file}");
             }
+            // systemd reads OOMScoreAdjust only in units that start a process.
+            for unit in files(r"^usr/lib/systemd/.*\.(slice|scope|target)(\.d/.*\.conf)?$") {
+                lacks(text(unit), &["\nOOMScoreAdjust="]).map_err(|e| format!("{unit}: {e}"))?;
+            }
             for (unit, section, key, value) in [
                 (
                     "system.slice.d/10-oom-protect.conf",

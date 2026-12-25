@@ -1,5 +1,5 @@
-// AI-hint: Integration tests for the mios-resolver emit bindings: characterization snapshots over vendor and host fixtures, and a proptest differential over arbitrary [ports] tables.
-// AI-related: tools/native/mios-resolver/src/emit.rs, tools/check-runtime.py
+// AI-hint: Integration tests for the mios-resolver emit bindings: characterization snapshots over vendor and host fixtures, a proptest differential over arbitrary [ports] tables, the CLI goldens of the four layer scenarios, and a typed round trip through the MIOS_* exports.
+// AI-related: tools/native/mios-resolver/src/emit.rs, tools/native/mios-resolver/src/names.rs, tools/native/mios-resolver/tests/golden/, tools/check-runtime.py, tests/test-task-2054-golden-trycmd-insta-snapshots.py, tests/test-task-2174-proptest-round-trip-typed.py
 
 mod cli {
     use mios_resolver::emit_json::emit_json;
@@ -180,36 +180,31 @@ mod cli {
     }
 
     #[test]
-    fn test_cli_emit_shell_snapshot() {
-        let val: toml::Value = toml::from_str(
-            r#"
-[identity]
-role = "mini"
-"#,
-        )
-        .unwrap();
-        let shell_out = emit_shell(&val, 0, None);
-        // shlex_quote leaves a bare-safe word UNQUOTED, matching Python's
-        // shlex.quote("mini") == "mini" (and emit_shell's own test_shlex_quote,
-        // which asserts shlex_quote("simple") == "simple"). The previous
-        // assertion demanded 'mini' and could never pass.
-        assert!(
-            shell_out.contains("export MIOS_IDENTITY_ROLE=mini"),
-            "got: {shell_out}"
-        );
-    }
-
-    #[test]
-    fn test_cli_emit_json_snapshot() {
-        let val: toml::Value = toml::from_str(
-            r#"
-[identity]
-role = "mini"
-"#,
-        )
-        .unwrap();
-        let json_out = emit_json(&val, 0);
-        assert!(json_out.contains("\"role\": \"mini\""));
+    fn emitters_print_the_values_of_a_document() {
+        let role = "[identity]\nrole = \"mini\"\n";
+        // A bare-safe word stays unquoted, as Python's shlex.quote leaves it.
+        let cases: [(&str, &str, &[&str]); 3] = [
+            ("shell", role, &["export MIOS_IDENTITY_ROLE=mini"]),
+            ("json", role, &["\"role\": \"mini\""]),
+            (
+                "shell",
+                include_str!("fixtures/vendor_only.toml"),
+                &[
+                    "export MIOS_IDENTITY_ROLE=mini",
+                    "export MIOS_PORTS_HERMES=8080",
+                ],
+            ),
+        ];
+        for (format, text, expected) in cases {
+            let doc: toml::Value = toml::from_str(text).unwrap();
+            let out = match format {
+                "shell" => emit_shell(&doc, 0, None),
+                _ => emit_json(&doc, 0),
+            };
+            for want in expected {
+                assert!(out.contains(want), "{format}: {want} missing from {out}");
+            }
+        }
     }
 
     #[test]
@@ -222,15 +217,6 @@ role = "mini"
         let display_str = format!("{}", err);
         assert!(display_str.contains("Invalid hex color format"));
         assert!(display_str.contains("accent"));
-    }
-
-    #[test]
-    fn test_characterization_fixtures() {
-        let vendor_only_content = include_str!("fixtures/vendor_only.toml");
-        let val: toml::Value = toml::from_str(vendor_only_content).unwrap();
-        let shell_out = emit_shell(&val, 0, None);
-        assert!(shell_out.contains("export MIOS_IDENTITY_ROLE=mini"));
-        assert!(shell_out.contains("export MIOS_PORTS_HERMES=8080"));
     }
 }
 
@@ -252,5 +238,218 @@ mod differential {
             let json_out = emit_json(&val, stack_id * 10000);
             prop_assert!(json_out.contains("\"ssh\":"));
         }
+    }
+}
+
+/// The CLI output (stdout and exit code) of the four layer scenarios against
+/// tests/golden/. Accept an intended change with
+/// `MIOS_GOLDEN_ACCEPT=1 cargo test -p mios-resolver --test emit golden_scenarios`.
+mod golden_scenarios {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    /// Run the CLI with every tier pinned explicitly; `None` leaves a tier absent.
+    fn run(
+        format: &str,
+        vendor: &Path,
+        vendor_d: Option<&Path>,
+        host: Option<&Path>,
+        user: Option<&Path>,
+    ) -> (i32, String) {
+        let scratch = tempfile::tempdir().unwrap();
+        let absent = scratch.path().join("absent");
+        let out = Command::new(env!("CARGO_BIN_EXE_mios-resolver"))
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("MIOS_VENDOR_TOML", vendor)
+            .env("MIOS_VENDOR_TOML_D", vendor_d.unwrap_or(&absent))
+            .env("MIOS_HOST_TOML", host.unwrap_or(&absent))
+            .env("MIOS_HOST_TOML_D", &absent)
+            .env("MIOS_USER_TOML", user.unwrap_or(&absent))
+            .env("MIOS_USER_TOML_D", &absent)
+            .arg(format!("--emit={format}"))
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    }
+
+    fn check(name: &str, code: i32, stdout: &str) {
+        assert_eq!(code, 0, "{name}: resolver exited {code}");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(format!("{name}.txt"));
+        if std::env::var_os("MIOS_GOLDEN_ACCEPT").is_some() {
+            std::fs::write(&golden, stdout).unwrap();
+            return;
+        }
+        let want = std::fs::read_to_string(&golden).unwrap_or_else(|_| {
+            panic!(
+                "missing golden {}; accept with MIOS_GOLDEN_ACCEPT=1",
+                golden.display()
+            )
+        });
+        assert_eq!(
+            stdout,
+            want,
+            "{name}: output deviates from {}",
+            golden.display()
+        );
+    }
+
+    fn scenarios() -> Vec<(&'static str, (i32, String))> {
+        let f = fixtures();
+        let g = f.join("golden");
+        let vendor = f.join("vendor_only.toml");
+        let (host, user) = (g.join("host.toml"), g.join("user.toml"));
+        let vendor_d = g.join("vendor.d");
+        let mut all = Vec::new();
+        for fmt in ["install-env", "json"] {
+            let tag = fmt.replace('-', "_");
+            all.push((
+                leak(format!("s1_vendor_only_{tag}")),
+                run(fmt, &vendor, None, None, None),
+            ));
+            all.push((
+                leak(format!("s2_host_{tag}")),
+                run(fmt, &vendor, None, Some(&host), None),
+            ));
+            all.push((
+                leak(format!("s3_host_user_{tag}")),
+                run(fmt, &vendor, None, Some(&host), Some(&user)),
+            ));
+            all.push((
+                leak(format!("s4_fragment_{tag}")),
+                run(fmt, &vendor, Some(&vendor_d), None, None),
+            ));
+        }
+        all
+    }
+
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
+    }
+
+    #[test]
+    fn four_layer_scenarios_match_their_goldens() {
+        for (name, (code, stdout)) in scenarios() {
+            check(name, code, &stdout);
+        }
+    }
+
+    #[test]
+    fn overlay_tiers_change_the_result_in_precedence_order() {
+        let all = scenarios();
+        let get = |n: &str| all.iter().find(|(k, _)| *k == n).unwrap().1 .1.clone();
+        let s1 = get("s1_vendor_only_install_env");
+        assert!(s1.contains("8080") && !s1.contains("8081"));
+        assert!(get("s2_host_install_env").contains("8081"));
+        // user wins over host, host over vendor
+        let s3 = get("s3_host_user_install_env");
+        assert!(s3.contains("8082") && !s3.contains("8081"));
+        assert!(get("s4_fragment_install_env").contains("8090"));
+    }
+}
+
+/// A typed config survives TOML -> MIOS_* shell exports -> typed config.
+mod roundtrip {
+    use mios_resolver::emit::emit_shell::emit_shell;
+    use mios_resolver::names::canonical_name;
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    /// Typed model of one section. Empty strings are excluded on purpose: the
+    /// projection drops empty values (an empty field means "unset").
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Svc {
+        label: String,
+        port: i64,
+        enabled: bool,
+        ratio: i64,
+    }
+
+    const SECTION: &str = "rtrip";
+
+    fn svc_strategy() -> impl Strategy<Value = Svc> {
+        (
+            // quotes, spaces, unicode and shell metacharacters, but no `${MIOS_`
+            // reference (that is deliberately expanded) and no control characters.
+            r#"[A-Za-z0-9 _.:/@'"\\;&|<>*?#~%^-]{1,24}|é[a-z]{1,6}|[a-z]+ [a-z]+"#,
+            0i64..=65535,
+            any::<bool>(),
+            -1_000_000i64..=1_000_000,
+        )
+            .prop_map(|(label, port, enabled, ratio)| Svc {
+                label,
+                port,
+                enabled,
+                ratio,
+            })
+    }
+
+    fn to_env(cfg: &Svc) -> BTreeMap<String, String> {
+        let mut table = toml::map::Map::new();
+        table.insert(SECTION.into(), toml::Value::try_from(cfg).unwrap());
+        let merged = toml::Value::Table(table);
+        let shell = emit_shell(&merged, 0, None);
+        let mut env = BTreeMap::new();
+        for line in shell.lines() {
+            let rest = line.strip_prefix("export ").expect("export line");
+            let words = shlex::split(rest).expect("quoted value must parse");
+            assert_eq!(words.len(), 1, "one word per export: {line}");
+            let (k, v) = words[0].split_once('=').expect("NAME=value");
+            env.insert(k.to_string(), v.to_string());
+        }
+        env
+    }
+
+    fn from_env(env: &BTreeMap<String, String>) -> Result<Svc, String> {
+        let get = |f: &str| {
+            let name = canonical_name(&format!("{SECTION}.{f}"));
+            env.get(&name).cloned().ok_or(format!("{name} missing"))
+        };
+        Ok(Svc {
+            label: get("label")?,
+            port: get("port")?.parse().map_err(|e| format!("port: {e}"))?,
+            enabled: get("enabled")?
+                .parse()
+                .map_err(|e| format!("enabled: {e}"))?,
+            ratio: get("ratio")?.parse().map_err(|e| format!("ratio: {e}"))?,
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn typed_config_survives_the_mios_env_projection(cfg in svc_strategy()) {
+            let env = to_env(&cfg);
+            let back = from_env(&env).map_err(TestCaseError::fail)?;
+            // Field-wise first so a failure shrinks to and names the minimal field.
+            prop_assert_eq!(&back.label, &cfg.label, "field label degraded");
+            prop_assert_eq!(back.port, cfg.port, "field port degraded");
+            prop_assert_eq!(back.enabled, cfg.enabled, "field enabled degraded");
+            prop_assert_eq!(back.ratio, cfg.ratio, "field ratio degraded");
+            prop_assert_eq!(back, cfg);
+        }
+    }
+
+    #[test]
+    fn a_degraded_projection_is_detected() {
+        let cfg = Svc {
+            label: "a b".into(),
+            port: 1,
+            enabled: true,
+            ratio: 0,
+        };
+        let mut env = to_env(&cfg);
+        env.insert(canonical_name(&format!("{SECTION}.label")), "a_b".into());
+        assert_ne!(from_env(&env).unwrap(), cfg);
+        env.remove(&canonical_name(&format!("{SECTION}.port")));
+        assert!(from_env(&env).is_err());
     }
 }

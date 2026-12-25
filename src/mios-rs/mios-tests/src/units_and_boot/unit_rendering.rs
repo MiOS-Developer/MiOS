@@ -190,6 +190,7 @@ const CASES: &[Case] = &[
         || {
             for unit in [
                 "hermes-worker.service",
+                "hermes-dashboard.service",
                 "mios-hermes-browser.service",
                 "mios-hermes-browser-worker.service",
                 "mios-opencode-gateway.service",

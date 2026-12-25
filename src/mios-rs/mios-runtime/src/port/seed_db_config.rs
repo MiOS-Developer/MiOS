@@ -41,7 +41,7 @@ pub const SECTIONS: &str = "\
     supply_chain system tailscale tasks template_exclude template_gate template_registry \
     template_script_rules template_validation templates templates_parity terminal testing \
     testlib tests theme tools ttyd tune typing uki unit_bases unit_projection unit_templates \
-    units updates urls user user_preset user_units variants verify_snapshot verity versions vfio \
+    units updates urls user user_units variants verify_snapshot verity versions vfio \
     virt vm web_research windows windows_quadlets worker_tools workspace wsl2";
 
 /// The sections also kept in system_config, one row per key.
