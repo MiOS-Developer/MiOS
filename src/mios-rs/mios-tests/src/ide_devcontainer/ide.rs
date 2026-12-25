@@ -116,6 +116,8 @@ const vscode = {
 const load = Module._load
 Module._load = (name, ...rest) => name === 'vscode' ? vscode : load(name, ...rest)
 const packageJSON = require(extension + '/package.json')
+if (!vscode.workspace.isTrusted && packageJSON.capabilities?.untrustedWorkspaces?.supported !== true)
+  throw new Error('an untrusted workspace switches the extension off')
 const context = {subscriptions: [], extension: {packageJSON}, asAbsolutePath: f => path.join(extension, f)}
 Promise.resolve(require(extension + '/extension.js').activate(context)).then(async () => {
   await click?.('head:grok')
@@ -797,6 +799,40 @@ const CASES: &[Case] = &[
         },
     ),
     (
+        "the installed native agents start and are the pinned versions",
+        || {
+            let cli = setting(&["agent_cli"]);
+            let native_dir = Path::new(cli["linux_prefix"].as_str().unwrap()).join("native");
+            let agents = ["grok", "cursor-agent"];
+            // A broken link counts as installed, and one of the two alone is a failure.
+            if !agents
+                .iter()
+                .any(|a| native_dir.join(a).symlink_metadata().is_ok())
+            {
+                return skip(format!("no agents in {}", native_dir.display()));
+            }
+            for name in agents {
+                let dir = tempfile::tempdir()?;
+                let run = native("mios-agent-relay")
+                    .args([
+                        "run",
+                        "mios-mcp-server",
+                        "--launch-agent",
+                        name,
+                        "--version",
+                    ])
+                    .env("MIOS_TOML_ROOT", repo())
+                    .limit(90);
+                let done = tiers(run, dir.path(), "", "").done()?;
+                assert_eq!(done.code, 0, "{name}: {done:?}");
+                let version = &cli["native_assets"][name]["version"];
+                has(&(done.out + &done.err), &[version.as_str().unwrap()])
+                    .map_err(|e| format!("{name}: {e}"))?;
+            }
+            Ok(())
+        },
+    ),
+    (
         "the remote engine forwards what the devcontainers forward",
         || {
             let port = |name| setting(&["ports", name]).as_integer().unwrap();
@@ -941,6 +977,12 @@ const CASES: &[Case] = &[
             let line = "tofu plan -var env=dev --dry-run";
             let done = rde(dir.path(), &own, "", line).done()?;
             assert_eq!((done.code, done.out.trim()), (5, line));
+            // Without OpenTofu the call is only shown.
+            let none = dir.path().join("no-tofu");
+            let own = format!("[rde.opentofu]\nbinary_path = {none:?}\n");
+            let shown = rde(dir.path(), &own, "", line).ok()?;
+            let call = line.replacen("tofu", none.to_str().unwrap(), 1);
+            has(&shown, &["Simulated", &call])?;
             Ok(())
         },
     ),
@@ -949,7 +991,9 @@ const CASES: &[Case] = &[
         || {
             let booted = setting(&["devcontainer", "booted"]);
             let path = |key: &str| booted[key].as_str().unwrap();
+            assert_ne!(path("config"), path("default_config"));
             let file = jsonc(path("config"));
+            assert_eq!(booted["privileged"].as_bool(), Some(true));
             assert_eq!(
                 (&file["privileged"], &file["overrideCommand"]),
                 (&json!(true), &json!(false))
