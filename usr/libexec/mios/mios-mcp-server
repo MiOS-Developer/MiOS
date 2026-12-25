@@ -3396,6 +3396,31 @@ def _is_opencode_v2_banner(version: str) -> bool:
     return bool(re.fullmatch(r"\s*(?:opencode\s+)?v?2\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?\s*", version))
 
 
+def _agy_mcp_entry(entry, previous):
+    """Make core bound coordination tools eager using AGY's native MCP schema.
+
+    Retain explicit server/tool visibility and per-tool settings. Eager loading
+    affects declaration, not approval, identity, or relay authentication.
+    """
+    if not isinstance(previous, dict):
+        raise ValueError("Invalid Antigravity mios-control server settings")
+    result = dict(entry)
+    for key in ("disabled", "enabledTools", "disabledTools", "timeoutSeconds"):
+        if key in previous:
+            result[key] = previous[key]
+    tools = previous.get("tools", {})
+    if not isinstance(tools, dict):
+        raise ValueError("Invalid Antigravity mios-control tool settings")
+    tools = dict(tools)
+    for name in sorted(mios_worker_launch.WORKER_MAIL | {mios_worker_launch.SELF}):
+        policy = tools.get(name, {})
+        if not isinstance(policy, dict):
+            raise ValueError("Invalid Antigravity coordination tool settings")
+        tools[name] = {**policy, "eager": True}
+    result["tools"] = tools
+    return result
+
+
 def _project_agent_clients(home=None):
     """Refresh only our server entry in the caller's client files, without credentials."""
     cfg = mios_toml.load_merged()["mcp"]
@@ -3425,7 +3450,10 @@ def _project_agent_clients(home=None):
         path = home / relative
         prior = path.read_text() if path.exists() else ""
         data = json.loads(prior) if prior.strip() else {}  # an empty client file is a fresh one
-        data.setdefault(key, {})["mios-control"] = value
+        servers = data.setdefault(key, {})
+        if relative in (".gemini/config/mcp_config.json", ".gemini/antigravity-cli/mcp_config.json"):
+            value = _agy_mcp_entry(value, servers.get("mios-control", {}))
+        servers["mios-control"] = value
         if relative == ".claude.json":
             env = data.setdefault("env", {})
             env["OPENAI_BASE_URL"] = endpoint
