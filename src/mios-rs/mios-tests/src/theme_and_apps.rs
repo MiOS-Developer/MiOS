@@ -5,6 +5,7 @@ use crate::support::table;
 mod apps;
 mod flatpak;
 mod mons;
+mod portal;
 mod session;
 mod theme;
 mod ux;
@@ -16,6 +17,7 @@ fn theme_and_apps() {
             apps::CASES,
             flatpak::CASES,
             mons::CASES,
+            portal::CASES,
             session::CASES,
             theme::CASES,
             ux::CASES,
