@@ -1336,7 +1336,7 @@ fn image_size() -> Check {
 
 #[test]
 fn packages() {
-    table(&[
+    const CASES: &[Case] = &[
         ("a section brings what it requires", section_closures),
         ("a strict install is complete or fails", strict_install),
         ("the toolchain stays by default", toolchain_retention),
@@ -1351,11 +1351,12 @@ fn packages() {
         ("the build's own repos check them", written_repos),
         ("the Fedora signing key is recorded", signing_key),
         ("switched-off COPR repos go", switched_off_coprs),
-    ]);
+    ];
+    table(CASES);
 }
 #[test]
 fn images_and_inputs() {
-    table(&[
+    const CASES: &[Case] = &[
         ("bound images are recorded by digest", bound_images),
         ("registry images need a real digest", registry_images),
         ("the first boot fetches the rest", first_boot_images),
@@ -1368,5 +1369,6 @@ fn images_and_inputs() {
         ("the native build hands over to miosd", native_build),
         ("secrets stay out of logs", log_masking),
         ("the image stays small", image_size),
-    ]);
+    ];
+    table(CASES);
 }

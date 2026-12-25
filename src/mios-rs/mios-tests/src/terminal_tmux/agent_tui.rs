@@ -861,9 +861,7 @@ const CASES: &[Case] = &[
             t.shows(&["Line 200"], &["Line 199"])?;
             t.wheel(true, 10, 100, 30)?;
             let held = top(
-                &t.until("the wheel moves the log", |s| {
-                    *top(s, "Line") > *"Line 210"
-                })?,
+                &t.until("the wheel moves the log", |s| *top(s, "Line") > *"Line 210")?,
                 "Line",
             );
             sleep(Duration::from_millis(500));

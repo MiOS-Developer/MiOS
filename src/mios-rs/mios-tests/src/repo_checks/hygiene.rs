@@ -316,6 +316,7 @@ fn version_lint() -> Check {
         }
     }
     Ok(())
+}
 
 /// Prose about an upstream program, whose version is not MiOS's.
 const THIRD_PARTY: &str = "tools/patches/guacamole/README.md";
@@ -366,4 +367,3 @@ pub const GATES: &[Case] = &[
         gate.env("MIOS_DRIFT_ROOT", repo()).ok().map(drop)
     }),
 ];
-}
