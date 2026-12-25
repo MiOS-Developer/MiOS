@@ -640,10 +640,11 @@ fn twelve_workers_run_at_once_most_of_them_out_of_view() -> Check {
         assert_eq!(told(&opened)["slot"], slot);
         if slot == 5 {
             let stored = format!("mios-workspace-{}", &head[1..]);
-            let workers = desk.panes(&format!("-s -t ={stored}"), "#{@mios-workspace-worker}")?;
+            let seen = "#{@mios-workspace-worker} #{@mios-workspace-storage-for} #{?@mios-mcp-owner,used,empty}";
+            let workers = desk.panes(&format!("-s -t ={stored}"), seen)?;
             assert!(
-                workers.contains(&head),
-                "the fifth worker is stored: {workers:?}"
+                workers.contains(&format!("{head} {head} used")),
+                "one worker is stored: {workers:?}"
             );
         }
     }
@@ -712,24 +713,27 @@ fn a_workspace_in_a_bare_session_follows_its_clients() -> Check {
     let new = "new-session -d -s bare -e TMUXOS_SESSION_BARE=1 -x 240 -y 60 -P -F #{pane_id}";
     let bare = desk.tmux(new, &["sleep 300"])?;
     let ambient = desk.show(&bare, "#{socket_path},#{pid},#{session_id}")?;
-    let hook = |pane: &str, args: &[&str]| -> Check {
+    // The observer's program is not installed here; its pane must stay, or an adoption would undo itself.
+    desk.tmux("set-option -g remain-on-exit on", &[])?;
+    let call = |pane: &str, args: &[&str]| {
         let run = desk.within(run(desk.path("relay"))).args(args);
         run.env("TMUX", &ambient)
             .env("TMUX_PANE", pane)
             .env("SSH_TTY", "/dev/pts/test")
-            .ok()?;
-        Ok(())
     };
-    let untouched = || -> Check {
-        for ensure in [
-            &["--workspace-hook", "ensure"][..],
-            &["run", "mios-mcp-server", "--workspace-ensure"],
-        ] {
-            hook(&bare, ensure)?;
-            let seen = desk.show(&bare, "#{window_panes} [#{@mios-workspace-head}]")?;
-            assert_eq!(seen, "1 []", "{ensure:?}");
-        }
-        Ok(())
+    let hook = |pane: &str, event: &str| call(pane, &["--workspace-hook", event]).ok().map(drop);
+    let untouched = || {
+        let seen = desk.show(&bare, "#{window_panes} [#{@mios-workspace-head}]");
+        seen.map(|seen| assert_eq!(seen, "1 []"))
+    };
+    hook(&bare, "ensure")?;
+    untouched()?;
+    // The server hands the same event to the installed program.
+    let installed = "/usr/libexec/mios/mios-agent-relay";
+    let ensure = call(&bare, &["run", "mios-mcp-server", "--workspace-ensure"]);
+    match Path::new(installed).exists() {
+        true => ensure.ok()?,
+        false => ensure.refused(installed)?,
     };
     untouched()?;
     let head = desk.tmux("new-window -P -F #{pane_id}", &["sleep 300"])?;
@@ -780,12 +784,13 @@ fn a_workspace_in_a_bare_session_follows_its_clients() -> Check {
             &format!("resize-window -t {window} -x {width} -y {height}"),
             &[],
         )?;
-        hook(&head, &["--workspace-hook", "resize"])?;
+        hook(&head, "resize")?;
         let seen =
             "#{@mios-workspace-viewport} #{@mios-workspace-view} #{window_width}x#{window_height}";
         let seen = desk.show(&head, seen)?;
         let (seen, real) = seen.rsplit_once(' ').unwrap();
         assert_eq!(seen, format!("{real} auto"), "{size}");
+        assert_eq!(desk.show(&head, "#{window_id}")?, window, "{size}");
         let now = desk.show(&worker, "#{window_id} #{pane_pid}")?;
         let (at, runs) = now.split_once(' ').unwrap();
         assert_eq!((at == window, runs), (visible, &pid[..]), "{size}");
@@ -794,7 +799,14 @@ fn a_workspace_in_a_bare_session_follows_its_clients() -> Check {
             assert_eq!(layout, "workers_expanded");
         }
     }
-    untouched()
+    hook(&bare, "ensure")?;
+    untouched()?;
+    // The same event does adopt a session without that mark.
+    let new = "new-session -d -s plain -x 240 -y 60 -P -F #{pane_id}";
+    let plain = desk.tmux(new, &["sleep 300"])?;
+    hook(&plain, "ensure")?;
+    assert_eq!(desk.show(&plain, "#{@mios-workspace-head}")?, plain);
+    Ok(())
 }
 
 fn a_head_is_woken_once_and_only_when_it_can_listen() -> Check {
@@ -1001,6 +1013,9 @@ fn a_peer_lookup_gets_no_input_and_ends_in_time() -> Check {
     let head = json!({"expires": expires, "runtime_pid": pid, "runtime_start": start_time(&pid.to_string())});
     let state = json!({"agents": {"head-node-11111111": head}, "messages": []});
     write(&folder.path().join("state.json"), &state.to_string());
+    let resolve = miosd("mios-workspace-peer").args(["--resolve", "head-node-11111111"]);
+    let found = resolve.env("MIOS_AGENT_RELAY_STATE", folder.path()).ok()?;
+    assert_eq!(found, "head-node-11111111\n");
     run("mkfifo").args([folder.path().join("in")]).ok()?;
     // Both ends of the pipe stay open, so a lookup that shared this input would never see its end.
     let open = r#"exec 3<>"$1/in"; exec bash tools/lib/miosd.sh mios-workspace-peer head-node-11111111 head-peer-00000000 --connect user@node --ssh "$2" <&3 3>&-"#;
@@ -1053,15 +1068,27 @@ fn a_lane_is_shown_without_touching_it() -> Check {
         folder.join(name)
     };
     let user = |text: &str| json!({"type": "user", "message": {"content": text}}).to_string();
-    let first = transcript("a.jsonl", "not json\n{broken\n\0\u{ff}\n[1,2]\n");
-    let written = || fs::metadata(&first).unwrap().modified().unwrap();
-    let before = written();
-    view(&["--once", "lane-a"]).ok()?;
-    assert_eq!(
-        (written(), fs::read_dir(&folder)?.count()),
-        (before, 1),
-        "it only reads"
-    );
+    let garbage = "not json\n{broken\n\0\n[1,2]\n".to_owned();
+    let first = transcript("a.jsonl", &(garbage + &user("a \u{1b}[31mred\u{7}") + "\n"));
+    OpenOptions::new()
+        .append(true)
+        .open(&first)?
+        .write_all(b"\xff\n")?;
+    let everything = || {
+        run("find")
+            .args([&top])
+            .args(["-printf", "%p %s %T@\n"])
+            .ok()
+    };
+    let before = everything()?;
+    // By its name, then by its folder.
+    for name in ["lane-a", lane.to_str().unwrap()] {
+        let shown = view(&["--once", name]).ok()?;
+        assert!(shown.starts_with("lane-a "), "{shown}");
+        has(&shown, &["▶ a [31mred\n"])?;
+        lacks(&shown, &["\u{1b}", "\u{7}"])?;
+    }
+    assert_eq!(everything()?, before, "it only reads");
 
     // The viewer runs until it is interrupted. A background job ignores that signal, so it gets the default back.
     transcript("a.jsonl", &(user("do the thing") + "\n"));
