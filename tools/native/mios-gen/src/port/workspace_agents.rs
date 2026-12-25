@@ -419,6 +419,16 @@ mod tests {
         put(root, ".agents/agents/lead.md", lead);
         assert_eq!(run(root, false).unwrap(), "12 MiOS agent assets projected");
         assert_eq!(run(root, true).unwrap(), "12 MiOS agent assets verified");
+        for shim in [
+            ".claude/agents/probe.md",
+            ".codex/agents/mios-workspace.toml",
+            ".gemini/agents/mios-workspace.md",
+            ".opencode/agents/mios-workspace.md",
+            ".opencode/commands/agent.md",
+            ".vibe/agents/mios-workspace.toml",
+        ] {
+            assert!(root.join(shim).is_file(), "{shim}");
+        }
         assert_eq!(
             fs::read_to_string(root.join(".claude/agents/lead.md")).unwrap(),
             "---\nname: \"lead\"\ndescription: \"Leads\"\nmodel: \"big\"\n---\n\
