@@ -369,8 +369,7 @@ impl HeaderSettings {
     }
 
     fn lines(&self, engine: &TmuxThemeEngine) -> Vec<String> {
-        let ascii_mode = engine.glyph_mode == "ascii"
-            || (engine.glyph_mode == "auto" && !engine.font.to_lowercase().contains("nerd"));
+        let ascii_mode = engine.glyph_mode == "ascii";
         let mut lines = Vec::new();
         let mut set =
             |key: &str, value: &str| lines.push(format!("set -g @mios-{key} \"{value}\""));
@@ -737,6 +736,16 @@ pub fn is_remote_terminal() -> bool {
     .any(|k| env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false))
 }
 
+/// The status line and the pane headers draw with the same glyphs: "auto" is ASCII on a remote client or a plain font.
+fn client_glyphs(mode: &str, remote: bool, font: &str) -> &'static str {
+    let plain = remote || !font.to_lowercase().contains("nerd");
+    if mode == "ascii" || (mode == "auto" && plain) {
+        "ascii"
+    } else {
+        "nerd"
+    }
+}
+
 impl TmuxThemeEngine {
     pub fn from_toml(
         doc: &toml::Value,
@@ -831,10 +840,9 @@ impl TmuxThemeEngine {
             .unwrap_or("GeistMono Nerd Font Mono")
             .to_string();
 
+        let mode = client_glyphs(&mode, remote, &font_family).to_string();
         let mut final_style = initial_style;
-        if mode == "ascii"
-            || (mode == "auto" && (remote || !font_family.to_lowercase().contains("nerd")))
-        {
+        if mode == "ascii" {
             final_style = "minimal".to_string();
         }
 
@@ -2329,6 +2337,20 @@ mod remote_status_tests {
             surface, p["fg"]
         )));
         assert!(config.contains(&format!("set -g popup-border-style \"fg={}\"", p["subtle"])));
+    }
+
+    #[test]
+    fn automatic_glyphs_are_ascii_on_a_remote_client_or_a_plain_font() {
+        for (mode, remote, font, wanted) in [
+            ("auto", false, "Any Nerd Font", "nerd"),
+            ("auto", true, "Any Nerd Font", "ascii"),
+            ("auto", false, "Plain Mono", "ascii"),
+            ("nerd", true, "Plain Mono", "nerd"),
+            ("ascii", false, "Any Nerd Font", "ascii"),
+        ] {
+            let glyphs = client_glyphs(mode, remote, font);
+            assert_eq!(glyphs, wanted, "{mode} {remote} {font}");
+        }
     }
 
     #[test]

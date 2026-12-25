@@ -694,7 +694,7 @@ fn custom_dropin_with_contradictory_mitigation_fails_closed() {
 }
 
 #[test]
-fn renamed_dropin_missing_mitigations_fails_check_mode() {
+fn renamed_dropin_missing_mitigations_fails_check_and_render() {
     let temp = tempfile::tempdir().unwrap();
     write_fixture(
         temp.path(),
@@ -705,6 +705,8 @@ fn renamed_dropin_missing_mitigations_fails_check_mode() {
     let err = project_deployment(temp.path(), DeploymentKind::UkiCmdline, true, None)
         .unwrap_err()
         .to_string();
+    assert!(err.contains("missing required CPU mitigation"), "{err}");
+    let err = render_uki_cmdline(temp.path()).unwrap_err().to_string();
     assert!(err.contains("missing required CPU mitigation"), "{err}");
 }
 
@@ -798,7 +800,9 @@ fn deployment_cli_writes_then_checks_the_requested_root() {
     write_fixture(temp.path(), BLADE_KARG, "corrupt\n");
     let result = invoke(true);
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains(BLADE_KARG));
+    // The error is wrapped to 80 columns with a border, also inside a path.
+    let said = String::from_utf8_lossy(&result.stderr).replace(['│', '\n', ' '], "");
+    assert!(said.contains(BLADE_KARG), "{said}");
 }
 
 #[test]
@@ -1113,6 +1117,37 @@ fn bootc_install_config_projects_install_and_rejects_unknown_filesystems() {
         "[bootc_install]\nroot_fs_type = \"xfs\"\nroot_min_gb = 0\nroot_padding_gb = 2\n"
     )
     .is_err());
+}
+
+#[test]
+fn the_check_names_up_to_ten_undeclared_units_and_counts_the_rest() {
+    for (user, table, folder) in [(false, "units", "system"), (true, "user_units", "user")] {
+        for (extra, named, rest) in [(0, 0, None), (3, 3, None), (14, 10, Some("and 4 more"))] {
+            let temp = tempfile::tempdir().unwrap();
+            let ssot = format!(
+                "[{table}.\"a.service\".Service]\nExecStart = \"/bin/true\"\n[unit_projection]\nmax_undeclared = 0\nmax_undeclared_user = 0\n"
+            );
+            write_fixture(temp.path(), "usr/share/mios/mios.toml", &ssot);
+            let unit = "[Service]\nExecStart=/bin/true\n";
+            let names = (0..extra).map(|i| format!("zz-{i:02}")).chain(["a".into()]);
+            for name in names {
+                let path = format!("usr/lib/systemd/{folder}/{name}.service");
+                write_fixture(temp.path(), &path, unit);
+            }
+            let done = std::process::Command::new(env!("CARGO_BIN_EXE_mios-unit-gen"))
+                .args(["--check", "--root"])
+                .arg(temp.path())
+                .args(user.then_some("--user"))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stderr);
+            assert_eq!(done.status.success(), extra == 0, "{folder}: {said}");
+            assert_eq!(said.matches("UNDECLARED zz-").count(), named, "{said}");
+            let more = said.lines().find(|l| l.contains("more not named"));
+            assert_eq!(more.is_some(), rest.is_some(), "{said}");
+            assert!(more.unwrap_or_default().contains(rest.unwrap_or_default()));
+        }
+    }
 }
 
 /// User services must never be projected into the system manager's directory.
@@ -1841,7 +1876,8 @@ fn operator_units_require_the_identity_projection_and_are_ordered_after_it() {
 #[test]
 fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
     let temp = tempfile::tempdir().unwrap();
-    let ssot = "[units.\"line-ending.service\".Unit]\nDescription = \"Offline line-ending fixture\"\n\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
+    let unit = "[units.\"line-ending.service\"]\ncomment = \"\"\"# line 1\n# line 2\"\"\"\n[units.\"line-ending.service\".Service]\nExecStart = \"/usr/bin/true\"\n";
+    let ssot = format!("{unit}{}", unit.replace("units.", "user_units."));
     write_fixture(
         temp.path(),
         "usr/share/mios/mios.toml",
@@ -1849,24 +1885,24 @@ fn render_cli_emits_lf_only_from_crlf_ssot_fixture() {
     );
 
     let binary = env!("CARGO_BIN_EXE_mios-unit-gen");
-    let rendered = std::process::Command::new(binary)
-        .args(["--root"])
-        .arg(temp.path())
-        .args(["--render", "line-ending.service"])
-        .output()
-        .unwrap();
-    assert!(
-        rendered.status.success(),
-        "render failed: {}",
-        String::from_utf8_lossy(&rendered.stderr)
-    );
-    assert!(rendered.stdout.contains(&b'\n'));
-    assert!(
-        !rendered.stdout.contains(&b'\r'),
-        "--render emitted carriage-return bytes: {:?}",
-        rendered.stdout
-    );
-    assert!(rendered.stdout.ends_with(b"ExecStart=/usr/bin/true\n"));
+    for scope in [&[][..], &["--user"]] {
+        let rendered = std::process::Command::new(binary)
+            .args(["--root"])
+            .arg(temp.path())
+            .args(["--render", "line-ending.service"])
+            .args(scope)
+            .output()
+            .unwrap();
+        assert!(
+            rendered.status.success(),
+            "render failed: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&rendered.stdout),
+            "# line 1\n# line 2\n\n[Service]\nExecStart=/usr/bin/true\n"
+        );
+    }
 
     let invalid = std::process::Command::new(binary)
         .args(["--root"])

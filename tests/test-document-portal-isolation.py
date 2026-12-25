@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-# AI-hint: Regression test for the operator's flatpak document portal dying (exit 21) during agent live tests: a second xdg-document-portal started with the operator's XDG_RUNTIME_DIR lazily unmounts $XDG_RUNTIME_DIR/doc at startup (its stale-mount cleanup) and kills the primary instance. Proves the mechanism in scratch runtime dirs on private buses, guards every test/tool that starts an activating private bus to pass its own environment, and checks the restart drop-in.
-# AI-related: usr/lib/systemd/user/xdg-document-portal.service.d/10-mios-restart.conf, tests/test-shell-appmenu-live.py, tests/test-quickshell-candidate-live.py
+# AI-hint: Shows on a machine with the document portal why a second xdg-document-portal must not share a runtime directory: it unmounts $XDG_RUNTIME_DIR/doc and the first one exits 21. With MIOS_LIVE=1 also reads the installed restart drop-in.
+# AI-related: usr/lib/systemd/user/xdg-document-portal.service.d/10-mios-restart.conf, src/mios-rs/mios-tests/src/theme_and_apps/flatpak.rs
 # Never touches the operator's runtime dir, session bus or portal: every portal here runs on its own private bus with
 # a scratch XDG_RUNTIME_DIR, and every mount it makes is lazily unmounted in tearDown.
-# MIOS_PORTAL_PRE_FIX=<rev> names the commit whose tests/test-shell-appmenu-live.py is the static guard's negative control.
-import configparser, os, re, shutil, subprocess, tempfile, time, unittest
+import os, shutil, subprocess, tempfile, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTAL = '/usr/libexec/xdg-document-portal'
 DROPIN = ROOT / 'usr/lib/systemd/user/xdg-document-portal.service.d/10-mios-restart.conf'
-PRE_FIX = os.environ.get('MIOS_PORTAL_PRE_FIX', '62614f8c1')  # app-menu test still starts its bus with the host env
-SCAN = ['tests', 'tools', 'usr/libexec/mios', 'src/mios-rs']
 
 
 def mounted(path):
@@ -100,66 +97,7 @@ class Mechanism(unittest.TestCase):
         self.assertTrue(mounted(rt + '/doc'))
 
 
-# A bus that activates the standard session services: dbus-daemon --session (session.conf) or dbus-run-session.
-ACTIVATING = re.compile(r"""(['"])dbus-daemon\1\s*,\s*(['"])--session\2|(?<!which\()(['"])dbus-run-session\3""")
-
-
-def unsafe_bus_launches(text):
-    """Call statements that start an activating private bus without passing an explicit env=."""
-    lines, bad = text.splitlines(), []
-    for i, line in enumerate(lines):
-        if not ACTIVATING.search(line):
-            continue
-        stmt, depth = '', 0
-        for j in range(i, min(i + 8, len(lines))):
-            stmt += lines[j] + '\n'
-            depth += lines[j].count('(') + lines[j].count('[') - lines[j].count(')') - lines[j].count(']')
-            if depth <= 0:
-                break
-        if not re.search(r'\benv\s*=', stmt):
-            bad.append((i + 1, line.strip()))
-    return bad
-
-
-class BusLaunchGuard(unittest.TestCase):
-    """Every activating private bus a test or tool starts carries an explicit environment (its own runtime dir)."""
-
-    def test_tree_has_no_activating_bus_on_the_inherited_environment(self):
-        findings = []
-        for top in SCAN:
-            for p in sorted((ROOT / top).rglob('*.py')) if (ROOT / top).is_dir() else []:
-                if p.name == Path(__file__).name:
-                    continue
-                try:
-                    text = p.read_text(errors='replace')
-                except OSError:
-                    continue
-                findings += [f'{p.relative_to(ROOT)}:{n}: {s}' for n, s in unsafe_bus_launches(text)]
-        self.assertEqual(findings, [], 'activating private buses started with the inherited (operator) environment')
-
-    def test_guard_flags_the_pre_fix_app_menu_test(self):
-        r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{PRE_FIX}:tests/test-shell-appmenu-live.py'],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            self.skipTest(f'{PRE_FIX} not reachable from this checkout')
-        self.assertTrue(unsafe_bus_launches(r.stdout), 'negative control: the pre-fix bus launch must be flagged')
-
-    def test_guard_accepts_an_explicit_env_across_lines(self):
-        ok = "p = subprocess.Popen(['dbus-run-session', '--', 'bwrap',\n    '--bind', '/', '/'],\n    env=renv)\n"
-        bad = "r = sh(['dbus-daemon', '--session', '--fork',\n        '--address=unix:path=x'])\n"
-        self.assertEqual(unsafe_bus_launches(ok), [])
-        self.assertEqual(len(unsafe_bus_launches(bad)), 1)
-
-
-class RestartDropin(unittest.TestCase):
-    def test_dropin_restarts_on_failure_only(self):
-        c = configparser.ConfigParser(strict=True, interpolation=None)
-        c.optionxform = str
-        c.read_string(DROPIN.read_text())
-        self.assertEqual(c.sections(), ['Service'])
-        self.assertEqual(c['Service'].get('Restart'), 'on-failure')
-        self.assertGreaterEqual(float(c['Service'].get('RestartSec', '0')), 1)
-
+class InstalledDropin(unittest.TestCase):
     def test_installed_manager_uses_it(self):
         if os.environ.get('MIOS_LIVE') != '1':
             self.skipTest('set MIOS_LIVE=1 to read the running user manager (read-only)')

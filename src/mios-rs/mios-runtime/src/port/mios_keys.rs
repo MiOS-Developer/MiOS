@@ -3157,7 +3157,7 @@ mod tests {
         // Asked over the socket, it wakes, whether it can still answer or not.
         let wake = || {
             if let Ok(mut conn) = UnixStream::connect(&socket) {
-                conn.write_all(b"{}").unwrap();
+                let _ = conn.write_all(b"{}");
                 let _ = conn.read_to_end(&mut Vec::new());
             }
         };

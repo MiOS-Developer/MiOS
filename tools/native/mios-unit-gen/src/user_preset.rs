@@ -114,5 +114,21 @@ mod tests {
         assert_eq!(user_scope_violations(bad, None).unwrap().len(), 1);
         let ok = "[user_units.\"x.service\".Install]\nWantedBy = \"default.target\"\n";
         assert!(user_scope_violations(ok, None).unwrap().is_empty());
+        let empty = tempfile::tempdir().unwrap();
+        let missing = user_scope_violations(SSOT, Some(empty.path())).unwrap();
+        assert!(
+            missing.len() == 2 && missing[0].contains("enables a.service, which ships no file"),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn the_shipped_user_units_stay_in_the_user_scope() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let ssot = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        assert_eq!(
+            user_scope_violations(&ssot, Some(&root)).unwrap(),
+            Vec::<String>::new()
+        );
     }
 }
