@@ -510,14 +510,18 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         let golden = "5yegKwdXcmt75LXMXyKQ1dmA2v1iacsQDEMTaeL5NR/G/I/xPw5l0hX1uIYBBuOH1TtULmxAy2TDNqfLM1DrDg==";
         let key = passport_load_priv(&app).unwrap();
         let signature = key.sign(signed_text("a", "ts", "n", "sha256:x").as_bytes());
-        assert_eq!(STANDARD.encode(signature.to_bytes()), golden);
+        assert_eq!(
+            STANDARD.encode(signature.to_bytes()),
+            golden,
+            "golden signature"
+        );
         let bare =
             json!({"agent": "a", "ts": "ts", "nonce": "n", "op_hash": "sha256:x", "sig": golden});
 
         let ours = passport_sign(&app, "tbl", &fields).unwrap();
-        assert_eq!(ours["op_hash"], envelope["op_hash"]);
-        assert_eq!(ours["kid"], "agent-pipe-v3");
-        assert_ne!(ours["nonce"], envelope["nonce"]);
+        assert_eq!(ours["op_hash"], envelope["op_hash"], "our digest");
+        assert_eq!(ours["kid"], "agent-pipe-v3", "our key id");
+        assert_ne!(ours["nonce"], envelope["nonce"], "our nonce");
 
         let reason = |envelope: &Value, name: &str, value: &str| {
             let mut changed = envelope.clone();
@@ -575,10 +579,11 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             "agent": "agent-pipe", "principal": "ann", "peer": "peer1", "context": "",
             "text_sha256": "8809efd2a3b2b35e8c390ba948022ffb28eff1fb9eda12f0b6a172b343930c97",
         });
-        assert_eq!(block["claims"], claims);
+        assert_eq!(block["claims"], claims, "delegation claims");
         assert_eq!(
             block["passport"]["op_hash"],
-            "sha256:5abf0037d194baaf0b236c5fec059c879902186997815b844cc63a1d6dac64c7"
+            "sha256:5abf0037d194baaf0b236c5fec059c879902186997815b844cc63a1d6dac64c7",
+            "delegation digest"
         );
         let mut forged = block.clone();
         forged["claims"]["principal"] = json!("mallory");
@@ -686,14 +691,18 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
         // Without a key the claims go out unsigned, and are refused.
         let dir = tempfile::tempdir().unwrap();
         let app = app_with(dir.path(), &[]);
-        assert_eq!(passport_kid(&app), "agent-pipe-v1");
+        assert_eq!(passport_kid(&app), "agent-pipe-v1", "no key id on file");
         let block = build_metadata(&app, "", "p", Some("c"), "t");
         assert_eq!(
             (&block["claims"]["context"], &block["passport"]),
             (&json!("c"), &Value::Null)
         );
         let (verdict, reason, _) = verify(&app, Some(&json!({METADATA_KEY: block})), "t");
-        assert_eq!((verdict, reason.as_str()), (Some(false), "unsigned"));
+        assert_eq!(
+            (verdict, reason.as_str()),
+            (Some(false), "unsigned"),
+            "no key"
+        );
 
         let own = dir.path().join("agent-pipe");
         std::fs::create_dir(&own).unwrap();

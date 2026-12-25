@@ -866,11 +866,19 @@ mod tests {
 
         let body = b"\xef\xbb\xbf{\"none\": null, \"blank\": \" \\u001f\\u00a0\", \"params\": [], \"session_id\": 5}";
         let body = json_object(body).unwrap();
-        assert_eq!(text_field(&body, "none"), "None");
-        assert_eq!(text_field(&body, "blank"), "");
-        assert_eq!(object_field(&body, "params"), Some(json!({})));
-        assert_eq!(session_field(&body).as_deref(), Some("5"));
-        assert_eq!(session_field(&Map::new()), None);
+        assert_eq!(text_field(&body, "none"), "None", "null as text");
+        assert_eq!(text_field(&body, "blank"), "", "blank text");
+        assert_eq!(
+            object_field(&body, "params"),
+            Some(json!({})),
+            "empty list as object"
+        );
+        assert_eq!(
+            session_field(&body).as_deref(),
+            Some("5"),
+            "a number as session"
+        );
+        assert_eq!(session_field(&Map::new()), None, "no session");
     }
 
     /// A model server, embeddings backend and SQL endpoint in one.
@@ -1145,7 +1153,11 @@ mod tests {
             odd.part::<A2aPeers>().lock().peers.insert(id.into(), peer);
         }
         let error = r#"{"object":"mios.peer.digest","error":"the heartbeat of peer c is no number","peers":[]}"#;
-        assert_eq!(call(&odd, "GET /v1/peers").await, (200, error.into()));
+        assert_eq!(
+            call(&odd, "GET /v1/peers").await,
+            (200, error.into()),
+            "an unreadable peer"
+        );
 
         let id = "[owui]\nmodel_id = 'mios-ai'\n";
         let name = "[ai]\nagent_model = 'Local'\n";
