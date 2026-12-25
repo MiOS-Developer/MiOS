@@ -29,14 +29,14 @@ jobs:
           command: |
             set -euo pipefail
             command -v timeout
-            timeout 600 dnf install -y --setopt=install_weak_deps=False git-core python3
+            timeout --kill-after=5s 600 dnf install -y --setopt=install_weak_deps=False git-core python3
       - run:
           name: Fetch the exact public commit without checkout credentials
           command: |
             set -euo pipefail
             [[ "$CIRCLE_SHA1" =~ ^[0-9a-f]{40}$ ]]
             git init -q .
-            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 600 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=5s 600 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
             git checkout --detach FETCH_HEAD
             test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
             git rev-parse HEAD
@@ -49,7 +49,7 @@ jobs:
             df -h . /tmp
             grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
             if test -r /sys/fs/cgroup/memory.max; then cat /sys/fs/cgroup/memory.max; fi
-            timeout 180 python3 tools/ci-suites.py --require-host-cpus
+            timeout --kill-after=5s 180 python3 tools/ci-suites.py --require-host-cpus
             expected_fedora="$(python3 -c 'import tomllib; print(tomllib.load(open("usr/share/mios/mios.toml","rb"))["versions"]["fedora"])')"
             canonical_image="$(python3 tools/ci-suites.py --fedora-image)"
             test -n "$expected_fedora"
@@ -59,7 +59,7 @@ jobs:
             test "$VERSION_ID" = "$expected_fedora"
             printf 'Source-only fallback: Fedora %s; canonical CI image: %s (not exercised)\n' "$VERSION_ID" "$canonical_image"
             bash -n usr/libexec/mios/mios-build-driver
-            timeout 120 python3 tests/test-build-driver-source.py
+            timeout --kill-after=5s 120 python3 tests/test-build-driver-source.py
             git diff --exit-code
             test -z "$(git status --porcelain)"
       - run:
@@ -67,7 +67,7 @@ jobs:
           command: |
             set -euo pipefail
             export PYTHONDONTWRITEBYTECODE=1
-            timeout 180 python3 tools/ci-suites.py --check
+            timeout --kill-after=5s 180 python3 tools/ci-suites.py --check
             git diff --exit-code
             test -z "$(git status --porcelain)"
 
@@ -102,14 +102,14 @@ jobs:
             cat /proc/self/cgroup
             test -S "$runtime/bus" || { echo "No existing user systemd bus; cannot request delegated cgroups without privileged policy changes"; exit 1; }
             test "$(stat -c %u "$runtime")" = "$uid"
-            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" timeout 10 systemctl --user show --property=Version --value
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" timeout --kill-after=5s 10 systemctl --user show --property=Version --value
             echo "Existing user bus reachable; delegated service will be verified before container execution."
             git init -q .
             GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout --kill-after=5s 60 git -c credential.helper= fetch --no-tags --depth=1 https://github.com/MiOS-Developer/MiOS.git "$CIRCLE_SHA1"
             timeout --kill-after=5s 20 git checkout --detach FETCH_HEAD
             test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
             export PYTHONDONTWRITEBYTECODE=1
-            timeout 30 python3 tools/ci-suites.py --require-host-cpus
+            timeout --kill-after=5s 30 python3 tools/ci-suites.py --require-host-cpus
             python3 -c 'import shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=min(shutil.disk_usage(".").free,shutil.disk_usage(__import__("os").environ["HOME"]).free); print(f"available bytes={free}; source working floor={floor} GB (not full-image admission)"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
             test -z "$(git status --porcelain)"
       - run:
@@ -131,14 +131,14 @@ jobs:
             apt_args=(-o "Dir::Etc::sourcelist=$source_list" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false -o APT::Update::Error-Mode=any -o Acquire::Retries=0 -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o Acquire::Check-Valid-Until=true -o APT::Get::AllowUnauthenticated=false)
             sudo -n timeout --kill-after=5s 90 apt-get "${apt_args[@]}" update
             for pkg in podman buildah fuse-overlayfs uidmap slirp4netns; do
-              timeout 5 apt-cache "${apt_args[@]}" policy "$pkg"
+              timeout --kill-after=5s 5 apt-cache "${apt_args[@]}" policy "$pkg"
             done
             sudo -n env DEBIAN_FRONTEND=noninteractive timeout --kill-after=5s 135 apt-get "${apt_args[@]}" install -y --no-install-recommends --no-remove podman buildah fuse-overlayfs uidmap slirp4netns
             dpkg-query -W podman buildah fuse-overlayfs uidmap slirp4netns
             for tool in podman buildah fuse-overlayfs; do command -v "$tool"; done
-            timeout 10 podman --version
-            timeout 10 buildah --version
-            timeout 10 fuse-overlayfs --version
+            timeout --kill-after=5s 10 podman --version
+            timeout --kill-after=5s 10 buildah --version
+            timeout --kill-after=5s 10 fuse-overlayfs --version
             test -c /dev/fuse || { echo "FUSE character device unavailable"; exit 1; }
             python3 -c 'import os; fd=os.open("/dev/fuse",os.O_RDWR|os.O_CLOEXEC); os.close(fd); print("FUSE device opened by unprivileged user")'
             python3 -c 'import os,shutil,tomllib; c=tomllib.load(open("usr/share/mios/mios.toml","rb")); floor=c["preflight"]["build"]["min_disk_free_gb"]; free=min(shutil.disk_usage(".").free,shutil.disk_usage(os.environ["HOME"]).free); print(f"after package installation available bytes={free}; source working floor={floor} GB"); raise SystemExit(0 if free >= floor*1024**3 else "insufficient pilot disk headroom")'
