@@ -40124,6 +40124,8 @@ order = [
   "mios-edge-vm-tuning.service",
   "mios-secret-init.service",
   "mios-self-heal.service",
+  "mios-sign-in.socket",
+  "mios-sign-in-helper.socket",
   "mios-ssh-ca.service",
   "mios-ssh-host-cert.service",
   "mios-ssh-mesh-identity.service",
