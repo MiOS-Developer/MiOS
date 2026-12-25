@@ -775,70 +775,62 @@ mod conversation;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::grounding::ClientEnv;
+    use std::sync::Mutex;
 
-    fn settings(toml: &str) -> Arc<Settings> {
-        App::for_test(toml, &[]).part()
-    }
+    const AGE_COUNTS: &str = "[knowledge]\nrank_age = 0.3\n";
 
     #[test]
-    fn the_guard_mode_is_the_variable_then_the_file() {
-        let mode = |toml: &str, env: &[(&str, &str)]| guard_mode(&App::for_test(toml, env));
+    fn answers_are_ranked_shown_sourced_and_expired_as_by_python() {
+        let settings = |toml: &str| App::for_test(toml, &[]).part::<Settings>();
+        let mode = |toml: &str, env: &[(&str, &str)]| json!(guard_mode(&App::for_test(toml, env)));
         let file = "[pgvector]\nmemory_guard_mode = ' Reject '\n";
-        assert_eq!(mode("", &[]), "log");
-        assert_eq!(mode(file, &[("MIOS_MEMORY_GUARD_MODE", "")]), "reject");
-        assert_eq!(mode(file, &[("MIOS_MEMORY_GUARD_MODE", "Off")]), "off");
-        assert_eq!(mode("[pgvector]\nmemory_guard_mode = 3\n", &[]), "log");
-    }
-
-    #[test]
-    fn a_question_about_the_person_may_match_less_closely() {
+        let set = |mode| [("MIOS_MEMORY_GUARD_MODE", mode)];
         let floor = |env: &[(&str, &str)], query: &str| {
-            let app = App::for_test("[routing]\nrecall_possessives = ['my', 'your']\n", env);
-            recall_floor(&app.part(), query)
+            let toml = "[routing]\nrecall_possessives = ['my', 'your']\n";
+            json!(recall_floor(&App::for_test(toml, env).part(), query))
         };
-        assert_eq!(floor(&[], "what is the capital of France"), 0.62);
-        assert_eq!(floor(&[], "what is My favorite editor"), 0.50);
         let strict = [("MIOS_KNOWLEDGE_RECALL_PREF_MIN_SCORE", "0.99")];
-        assert_eq!(floor(&strict, "what is my editor"), 0.62);
-    }
+        let mult = |toml: &str, days: f64| recency_mult(&settings(toml), Some(days * 86400.0));
+        let order = |toml: &str, floor: f64, rows: &Value| -> Value {
+            let hits = ranked(&settings(toml), rows.as_array().unwrap().clone(), floor);
+            hits.iter().map(|(_, row)| row["id"].clone()).collect()
+        };
+        let ago = |days: f64| py::now() - days * 86400.0;
 
-    #[test]
-    fn rank_blends_score_outcome_tier_and_use() {
+        let rows = json!([
+            {"id": 2, "score": 0.705, "satisfied": false, "tier": "warm", "access_count": 0},
+            {"id": 1, "score": 0.70, "satisfied": true, "tier": "hot", "access_count": 10},
+            {"id": 4, "score": 0.655},
+            {"id": 5, "score": 0.655},
+            {"id": 3, "score": 0.1},
+        ]);
+        let same_score = json!([
+            {"id": "cold", "score": 0.70, "satisfied": false, "tier": "warm", "access_count": 0},
+            {"id": "hot", "score": 0.70, "satisfied": true, "tier": "hot", "access_count": 10},
+        ]);
+        let facts = json!([
+            {"id": "stale", "score": 0.80, "scope": "global", "ts": ago(60.0)},
+            {"id": "fresh", "score": 0.80, "scope": "global", "ts": ago(0.0)},
+        ]);
+        let used = json!([
+            {"id": "unused", "score": 0.80, "ts": ago(7.0)},
+            {"id": "used", "score": 0.80, "ts": ago(60.0), "last_access": ago(0.0)},
+        ]);
+
+        let saved = json!([
+            {"fact": "blixfap lives on port wibble", "score": 0.77, "scope": "devbox"},
+            {"fact": "the zqxw codeword is vorpaline", "score": 0.91, "scope": "global"},
+            {"fact": "below-floor noise", "score": 0.10, "scope": "global"},
+        ]);
         let s = settings("");
-        let rows = vec![
-            json!({"id": 2, "score": 0.705, "satisfied": false, "tier": "warm", "access_count": 0}),
-            json!({"id": 1, "score": 0.70, "satisfied": true, "tier": "hot", "access_count": 10}),
-            json!({"id": 4, "score": 0.655}),
-            json!({"id": 5, "score": 0.655}),
-            json!({"id": 3, "score": 0.1}),
-        ];
-        assert_eq!(blend_rank(&s, 0.705, &rows[0]), 0.6549999999999999);
-        assert_eq!(blend_rank(&s, 0.70, &rows[1]), 0.8279579054559675);
-        let order: Vec<_> = ranked(&s, rows, 0.62)
-            .iter()
-            .map(|(_, row)| row["id"].clone())
-            .collect();
-        assert_eq!(order, [1, 4, 5, 2]);
-    }
+        let saved = ranked(
+            &s,
+            saved.as_array().unwrap().clone(),
+            s.agent_memory_recall_min_score,
+        );
+        let block = facts_block(&saved);
 
-    #[test]
-    fn age_lowers_a_rank_only_when_switched_on() {
-        assert_eq!(recency_mult(&settings(""), Some(1e9)), 1.0);
-        let s = settings("[knowledge]\nrank_age = 0.3\n");
-        let at = |days: f64| recency_mult(&s, Some(days * 86400.0));
-        assert_eq!((at(0.0), at(7.0)), (1.0, 0.85));
-        assert!((at(60.0) - 0.7007886133941).abs() < 1e-9);
-        assert_eq!(recency_mult(&s, None), 1.0);
-    }
-
-    #[test]
-    fn scores_print_as_python_rounds_them() {
-        let shown = [0.125, 0.375, 0.625, 0.705, 1.0].map(round2);
-        assert_eq!(shown, ["0.12", "0.38", "0.62", "0.7", "1.0"]);
-    }
-
-    #[test]
-    fn sources_name_each_tool_and_address_once() {
         let history = [
             json!({"tool": "web_search", "success": 1,
                    "args": {"url": "https://a.example/x?q=é", "n": 1},
@@ -847,92 +839,266 @@ mod tests {
             json!("junk"),
             json!({"tool": " ", "args": null, "result_preview": "http://c.example."}),
         ];
-        assert_eq!(
-            json!(knowledge_sources(&settings(""), &history)),
-            json!([
-                {"type": "tool", "ref": "web_search", "success": true},
-                {"type": "url", "ref": "https://a.example/x?q=\\u00e9"},
-                {"type": "url", "ref": "https://b.example/y"},
-                {"type": "url", "ref": "http://c.example"},
-            ])
-        );
         let many: Vec<_> = (0..30).map(|n| json!({"tool": format!("t{n}")})).collect();
-        assert_eq!(knowledge_sources(&settings(""), &many).len(), 24);
-    }
 
-    #[test]
-    fn facts_carry_their_score_and_scope() {
-        let hits = [
-            (
-                0.91,
-                json!({"fact": "codeword is vorpaline", "scope": "global"}),
-            ),
-            (0.77, json!({"fact": "lives on wibble", "scope": "devbox"})),
-        ];
-        let block = facts_block(&hits);
-        assert_eq!(
-            block.strip_prefix(FACTS_INTRO),
-            Some("\n  - [0.91] codeword is vorpaline\n  - [0.77] lives on wibble (devbox)")
-        );
-    }
-
-    #[test]
-    fn the_first_row_with_an_app_wins() {
         let answer = json!([
             {"result": [{"phrase": "ignored", "apps": [{"app_id": "x"}]}]},
             {"result": [{"phrase": "none", "apps": null}, {"phrase": "hit", "apps": [{"app_id": "a"}]}]},
         ]);
-        let found = first_app(&result_rows(Some(answer)));
-        assert_eq!(found, Some((json!("hit"), json!({"app_id": "a"}))));
-        assert!(result_rows(None).is_empty());
-        assert!(result_rows(Some(json!([]))).is_empty());
-    }
+        let no_rows: [Value; 0] = [];
 
-    /// Reaching the database or the embedding lane here would fail the test.
-    #[tokio::test]
-    async fn a_volatile_turn_neither_stores_nor_recalls() {
-        let app = App::for_test("", &[]);
-        ctx::scope(async {
-            ctx::set(TurnVolatile(true));
-            store_knowledge(&app, "weather now?", "sunny", None, &[]);
-            assert_eq!(recall_knowledge(&app, "weather now?").await, "");
-        })
-        .await;
-        store_knowledge(&app, "  ", "answer", None, &[]);
-        assert_eq!(recall_knowledge(&app, " \n").await, "");
-        assert_eq!(recall_agent_memory(&app, "off by default").await, "");
-        assert_eq!(kg_lookup(&app, "  ").await, None);
-    }
+        for (case, got, want) in [
+            ("guard: default", mode("", &[]), json!("log")),
+            ("guard: an empty variable leaves the file", mode(file, &set("")), json!("reject")),
+            ("guard: the variable wins", mode(file, &set("Off")), json!("off")),
+            ("guard: not a text", mode("[pgvector]\nmemory_guard_mode = 3\n", &[]), json!("log")),
+            ("floor: general", floor(&[], "what is the capital of France"), json!(0.62)),
+            ("floor: the person's own", floor(&[], "what is My favorite editor"), json!(0.50)),
+            ("floor: never above the general one", floor(&strict, "what is my editor"), json!(0.62)),
+            ("rank: unsatisfied", json!(blend_rank(&s, 0.705, &rows[0])), json!(0.6549999999999999)),
+            ("rank: hot, used, satisfied", json!(blend_rank(&s, 0.70, &rows[1])), json!(0.8279579054559675)),
+            ("rank: the order, without the row below the floor", order("", 0.62, &rows), json!([1, 4, 5, 2])),
+            ("rank: equal scores", order("", 0.62, &same_score), json!(["hot", "cold"])),
+            ("age: off", json!(mult("", 1e9 / 86400.0)), json!(1.0)),
+            ("age: new", json!(mult(AGE_COUNTS, 0.0)), json!(1.0)),
+            ("age: one half-life", json!(mult(AGE_COUNTS, 7.0)), json!(0.85)),
+            ("age: old", json!((mult(AGE_COUNTS, 60.0) - 0.7007886133941).abs() < 1e-9), json!(true)),
+            ("age: unknown", json!(recency_mult(&settings(AGE_COUNTS), None)), json!(1.0)),
+            ("age: unknown, of a row", json!(blend_rank(&settings(AGE_COUNTS), 0.5, &json!({}))), json!(0.5)),
+            ("age: equal facts, newest first", order(AGE_COUNTS, 0.45, &facts), json!(["fresh", "stale"])),
+            ("age: equal facts, off", order("", 0.45, &facts), json!(["stale", "fresh"])),
+            ("age: counts from the last use", order(AGE_COUNTS, 0.45, &used), json!(["used", "unused"])),
+            (
+                "scores are rounded as Python does",
+                json!([0.125, 0.375, 0.625, 0.705, 1.0].map(round2)),
+                json!(["0.12", "0.38", "0.62", "0.7", "1.0"]),
+            ),
+            (
+                "facts: above the floor, with score and a scope that is not global",
+                json!(block.strip_prefix(FACTS_INTRO)),
+                json!("\n  - [0.91] the zqxw codeword is vorpaline\n  - [0.77] blixfap lives on port wibble (devbox)"),
+            ),
+            (
+                "sources: each tool and address once",
+                json!(knowledge_sources(&s, &history)),
+                json!([
+                    {"type": "tool", "ref": "web_search", "success": true},
+                    {"type": "url", "ref": "https://a.example/x?q=\\u00e9"},
+                    {"type": "url", "ref": "https://b.example/y"},
+                    {"type": "url", "ref": "http://c.example"},
+                ]),
+            ),
+            ("sources: at most 24", json!(knowledge_sources(&s, &many).len()), json!(24)),
+            (
+                "apps: the first row that has one, of the last statement",
+                json!(first_app(&result_rows(Some(answer)))),
+                json!(["hit", {"app_id": "a"}]),
+            ),
+            ("apps: no answer", json!(result_rows(None)), json!(no_rows)),
+            ("apps: no statement", json!(result_rows(Some(json!([])))), json!(no_rows)),
+        ] {
+            assert_eq!(got, want, "{case}");
+        }
 
-    #[tokio::test]
-    async fn a_bad_compression_level_evicts_nothing() {
-        let env = [
-            ("MIOS_KNOWLEDGE_EVICT", "1"),
-            ("MIOS_CONVERGE_MEMORY_COLD_ZSTD_LEVEL", "high"),
-        ];
-        assert!(evict_knowledge(&App::for_test("", &env)).await.is_err());
-    }
-
-    #[test]
-    fn only_old_evicted_files_are_deleted() {
+        // Of the files of evicted rows only the old ones go, and nothing behind a link.
         let dir = tempfile::tempdir().unwrap();
         let deep = dir.path().join("2026/01-02");
         std::fs::create_dir_all(&deep).unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let file = |path: &Path, age_days: u64| {
-            let at = std::time::SystemTime::now() - Duration::from_secs(age_days * 86400);
-            let file = std::fs::File::create(path).unwrap();
-            file.set_modified(at).unwrap();
-        };
-        file(&deep.join("old.jsonl.zst"), 31);
-        file(&deep.join("new.jsonl.zst"), 29);
-        file(&deep.join("old.txt"), 31);
-        file(&outside.path().join("kept.jsonl.zst"), 31);
         std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        let files = [
+            (deep.join("old.jsonl.zst"), 31, false),
+            (deep.join("new.jsonl.zst"), 29, true),
+            (deep.join("old.txt"), 31, true),
+            (outside.path().join("kept.jsonl.zst"), 31, true),
+        ];
+        for (path, age_days, _) in &files {
+            let at = std::time::SystemTime::now() - Duration::from_secs(age_days * 86400);
+            std::fs::File::create(path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
         let cutoff = py::now() - 30.0 * 86400.0;
-        assert_eq!(delete_old_files(dir.path(), cutoff), 1);
-        assert!(deep.join("new.jsonl.zst").exists() && deep.join("old.txt").exists());
-        assert!(outside.path().join("kept.jsonl.zst").exists());
+        let deleted = delete_old_files(dir.path(), cutoff);
+        assert_eq!(deleted, 1, "old files of evicted rows");
+        for (path, _, stays) in &files {
+            assert_eq!(path.exists(), *stays, "{path:?}");
+        }
         assert_eq!(delete_old_files(&dir.path().join("absent"), cutoff), 0);
+    }
+
+    /// The older store and the embedding lane, and what they were asked. "unrelated" texts match no row.
+    async fn store() -> (String, Arc<Mutex<Vec<String>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let answer = move |uri: axum::http::Uri, body: String| {
+            let log = log.clone();
+            async move {
+                let sql = body.strip_prefix("USE NS mios DB mios; ").unwrap_or(&body);
+                log.lock().unwrap().push(sql.to_owned());
+                let row = |id: &str, q: &str, answer: &str, x: f64| {
+                    json!({"id": id, "q": q, "answer": answer, "emb": [x, (1.0 - x * x).sqrt()],
+                           "ts": "9999-12-31 00:00:00"})
+                };
+                let rows = if uri.path() == "/v1/embeddings" {
+                    let vector = if body.contains("unrelated") {
+                        [0, -1]
+                    } else {
+                        [1, 0]
+                    };
+                    return axum::Json(json!({"data": [{"embedding": vector}]}));
+                } else if sql.starts_with("SELECT id, q, answer, emb") {
+                    let mut rows = [
+                        row("knowledge:2", "COLD question", "a2", 0.70),
+                        row("knowledge:1", "HOT question", "a1", 0.70),
+                        row("knowledge:9", "far question", "a9", 0.10),
+                    ];
+                    rows[0]["satisfied"] = false.into();
+                    rows[1]["satisfied"] = true.into();
+                    json!(rows)
+                } else if sql.contains("FROM alias WHERE phrase = 'wibblephrase'") {
+                    json!([{"phrase": "wibblephrase", "apps": [vorpal()]}])
+                } else {
+                    json!([])
+                };
+                axum::Json(json!([{ "result": rows }]))
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = axum::Router::new().fallback(answer);
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        (url, asked)
+    }
+
+    fn vorpal() -> Value {
+        json!({"short_name": "vorpalapp", "app_id": "wz1", "source": "winget",
+               "label": "Vorpal", "launch_hint": "vorpal://"})
+    }
+
+    /// The statements that begin with `verb`, once there are as many as wanted: they are sent in the background.
+    async fn sent(asked: &Mutex<Vec<String>>, verb: &str, wanted: usize) -> Vec<String> {
+        for _ in 0..1000 {
+            let mut found = asked.lock().unwrap().clone();
+            found.retain(|sql| sql.starts_with(verb));
+            if found.len() >= wanted {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{verb}: {:?}", asked.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_turn_stores_recalls_and_looks_up_only_what_it_may() {
+        let (url, asked) = store().await;
+        let embed = format!("{url}/v1/embeddings");
+        let reach = [
+            ("MIOS_DB_URL", url.as_str()),
+            ("MIOS_VERB_EMBED_URL", &embed),
+            ("MIOS_AGENT_MEMORY_RECALL", "1"),
+        ];
+        let app = App::for_test("[pgvector]\nenable = false\n", &reach);
+        // Agent memory is off by default, also when PostgreSQL is there.
+        let off = App::for_test("", &reach[..2]);
+
+        ctx::scope(async {
+            ctx::set(TurnVolatile(true));
+            store_knowledge(&app, "weather now?", "sunny", None, &[]);
+            assert_eq!(recall_knowledge(&app, "weather now?").await, "", "volatile");
+        })
+        .await;
+        store_knowledge(&app, "  ", "answer", None, &[]);
+        store_knowledge(&app, "question", " ", None, &[]);
+        for (case, got) in [
+            ("recall: no question", recall_knowledge(&app, " \n").await),
+            (
+                "facts: off by default",
+                recall_agent_memory(&off, "facts while off").await,
+            ),
+            (
+                "facts: no PostgreSQL",
+                recall_agent_memory(&app, "facts without PostgreSQL").await,
+            ),
+            (
+                "app: no phrase",
+                py::str_or_empty(&json!(kg_lookup(&app, "  ").await)),
+            ),
+        ] {
+            assert_eq!(got, "", "{case}");
+        }
+        let nothing: [&str; 0] = [];
+        assert_eq!(*asked.lock().unwrap(), nothing, "nothing was to be asked");
+
+        let shown = "\n  - [match 0.7 · as of 0s ago] Q: HOT question\n    A: a1\
+                     \n  - [match 0.7 · as of 0s ago] Q: COLD question\n    A: a2";
+        for (question, want) in [
+            ("an unrelated question", String::new()),
+            ("any question", format!("{KNOWLEDGE_INTRO}{shown}")),
+        ] {
+            assert_eq!(recall_knowledge(&app, question).await, want, "{question}");
+        }
+        let mut uses = sent(&asked, "UPDATE", 2).await;
+        uses.sort();
+        let count_use = |id: &str| {
+            format!(
+                "UPDATE {id} SET access_count = (access_count ?? 0) + 1, recall_hits = (recall_hits ?? 0) + 1, \
+                 last_access = time::now(), tier = IF (access_count ?? 0) >= 5 THEN 'hot' ELSE (tier ?? 'warm') END;"
+            )
+        };
+        assert_eq!(uses, ["knowledge:1", "knowledge:2"].map(count_use));
+
+        for (phrase, want) in [
+            (
+                "wibblephrase",
+                json!({"source": "alias", "phrase": "wibblephrase", "app": vorpal()}),
+            ),
+            ("nothere", Value::Null),
+            ("", Value::Null),
+        ] {
+            assert_eq!(json!(kg_lookup(&app, phrase).await), want, "app {phrase:?}");
+        }
+
+        store_knowledge(&app, " weather then? ", "rainy", Some("chat-1"), &[]);
+        let kept = sent(&asked, "CREATE knowledge", 1).await;
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(
+            kept[0].contains(r#"q = "weather then?", answer = "rainy","#)
+                && kept[0].ends_with(", session = chat-1;"),
+            "{kept:?}"
+        );
+
+        let enforce = "[pgvector]\nrls_mode = 'enforce'\n";
+        for (case, toml, person, want) in [
+            ("off", "", json!({"user_name": "zqxprincipal"}), None),
+            (
+                "on",
+                enforce,
+                json!({"user_name": "zqxprincipal"}),
+                Some("zqxprincipal"),
+            ),
+            ("on, nobody named", enforce, json!({}), None),
+            (
+                "on, by address",
+                enforce,
+                json!({"user_email": "wbz@vorp"}),
+                Some("wbz@vorp"),
+            ),
+        ] {
+            let app = App::for_test(toml, &[]);
+            let owner = ctx::scope(async {
+                ctx::set(ClientEnv(person));
+                rls_owner(&app)
+            });
+            assert_eq!(owner.await.as_deref(), want, "owner: {case}");
+        }
+
+        let bad_level = [
+            ("MIOS_KNOWLEDGE_EVICT", "1"),
+            ("MIOS_CONVERGE_MEMORY_COLD_ZSTD_LEVEL", "high"),
+        ];
+        let evicted = evict_knowledge(&App::for_test("", &bad_level)).await;
+        assert!(evicted.is_err(), "a bad compression level evicts nothing");
     }
 }

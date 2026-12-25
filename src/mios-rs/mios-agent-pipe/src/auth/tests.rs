@@ -1447,14 +1447,25 @@ async fn a_damaged_settings_file_signs_no_program_in() {
     let router = router().with_state(app);
     let good = json!({"host": AI, "sign_in": ORIGIN, "backends": {"/mcp": ""}}).to_string();
     let wide: Vec<u8> = good.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    for (text, status) in [
+    // On purpose stricter than Python, which puts a value of the wrong kind into an address and answers 200.
+    let mistyped = [
+        json!({"host": AI, "sign_in": 7, "backends": {"/mcp": ""}}),
+        json!({"host": AI, "sign_in": [ORIGIN], "backends": {"/mcp": ""}}),
+        json!({"host": null, "sign_in": ORIGIN, "backends": {"/mcp": ""}}),
+        json!({"host": 7, "sign_in": ORIGIN, "backends": {"/mcp": ""}}),
+        json!({"host": AI, "sign_in": ORIGIN, "backends": ["/mcp"]}),
+        json!({"host": AI, "sign_in": ORIGIN, "backends": "/mcp"}),
+    ]
+    .map(|settings| (settings.to_string().into_bytes(), 503));
+    let texts = [
         (good.clone().into_bytes(), 200),
         (good.replacen('{', "{\"x\": NaN, ", 1).into_bytes(), 200),
         (format!("\u{feff}{good}").into_bytes(), 503),
         (wide, 503),
         (good.replace(ORIGIN, "").into_bytes(), 503),
         (b"{".to_vec(), 503),
-    ] {
+    ];
+    for (text, status) in texts.into_iter().chain(mistyped) {
         std::fs::write(&file, &text).unwrap();
         let asked = Request::get("/.well-known/oauth-authorization-server");
         let asked = asked.body(Body::empty()).unwrap();

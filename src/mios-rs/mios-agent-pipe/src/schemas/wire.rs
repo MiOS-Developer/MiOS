@@ -73,7 +73,7 @@ impl LoraLoadRequest {
 }
 
 /// application/json or application/*+json
-fn declared_json(headers: &HeaderMap) -> bool {
+pub fn declared_json(headers: &HeaderMap) -> bool {
     let kind = headers.get(header::CONTENT_TYPE);
     let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
     let kind = kind.split(';').next().unwrap_or_default();
@@ -84,7 +84,7 @@ fn declared_json(headers: &HeaderMap) -> bool {
 
 /// The reason and character position in "reason: line 1 column 2 (char 1)"; None when the text was not JSON for
 /// another reason, such as its encoding.
-fn syntax_error(why: &str) -> Option<(&str, usize)> {
+pub fn syntax_error(why: &str) -> Option<(&str, usize)> {
     let (why, place) = why.rsplit_once(": line ")?;
     let (_, at) = place.strip_suffix(')')?.rsplit_once("(char ")?;
     Some((why, at.parse().ok()?))
@@ -121,85 +121,67 @@ pub struct AgentDirectoryResponse {
 mod tests {
     use super::*;
 
-    fn declared(kind: &'static str) -> HeaderMap {
-        HeaderMap::from_iter([(header::CONTENT_TYPE, kind.parse().unwrap())])
-    }
+    #[tokio::test]
+    async fn a_load_request_is_read_or_its_faults_are_named() {
+        let json = Some("application/json");
+        let whole = r#"{"lora_name":"a","lora_path":"b"}"#;
+        let faults = |status: u16, faults: &str| Err((status, format!(r#"{{"detail":{faults}}}"#)));
+        let missing = r#"[{"type":"missing","loc":["body"],"msg":"Field required","input":null}]"#;
+        let no_object = |input: &str| {
+            faults(
+                422,
+                &format!(
+                    r#"[{{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":{input}}}]"#
+                ),
+            )
+        };
+        let no_json = |at: usize, why: &str| {
+            faults(
+                422,
+                &format!(
+                    r#"[{{"type":"json_invalid","loc":["body",{at}],"msg":"JSON decode error","input":{{}},"ctx":{{"error":"{why}"}}}}]"#
+                ),
+            )
+        };
+        let undeclared = || no_object(&json!(whole).to_string());
+        #[rustfmt::skip]
+        let cases = [
+            ("with what else it holds", json, r#"{"lora_name":"a","lora_path":"","z":1}"#.as_bytes(), Ok(("a", ""))),
+            ("capitals and a charset", Some("APPLICATION/JSON; charset=utf-8"), whole.as_bytes(), Ok(("a", "b"))),
+            ("a kind of JSON", Some("application/vnd.a+json"), whole.as_bytes(), Ok(("a", "b"))),
+            ("no type", None, whole.as_bytes(), undeclared()),
+            ("an empty type", Some(""), whole.as_bytes(), undeclared()),
+            ("text", Some("text/plain"), whole.as_bytes(), undeclared()),
+            ("almost JSON", Some("application/json-x"), whole.as_bytes(), undeclared()),
+            ("empty", json, b"", faults(422, missing)),
+            ("null", json, b"null", faults(422, missing)),
+            ("a list", json, b"[]", no_object("[]")),
+            ("wrong fields", json, br#"{"lora_name":1}"#, faults(422, r#"[{"type":"string_type","loc":["body","lora_name"],"msg":"Input should be a valid string","input":1},{"type":"missing","loc":["body","lora_path"],"msg":"Field required","input":{"lora_name":1}}]"#)),
+            ("open", json, b"{", no_json(1, "Expecting property name enclosed in double quotes")),
+            ("no colon", json, "{\"\u{e9}\"\n 1}".as_bytes(), no_json(6, "Expecting ':' delimiter")),
+            ("no value", json, b"{\"a\":}", no_json(5, "Expecting value")),
+            ("blank", json, b"  ", no_json(2, "Expecting value")),
+            ("no text", json, b"\xff", faults(400, r#""There was an error parsing the body""#)),
+        ];
+        for (label, kind, body, expected) in cases {
+            let kind = kind.map(|kind| (header::CONTENT_TYPE, kind.parse().unwrap()));
+            let got = match LoraLoadRequest::from_body(&HeaderMap::from_iter(kind), body) {
+                Ok(read) => Ok((read.lora_name, read.lora_path)),
+                Err(reply) => {
+                    let status = reply.status().as_u16();
+                    let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+                    Err((status, String::from_utf8(bytes.into()).unwrap()))
+                }
+            };
+            let expected = expected.map(|(name, path)| (name.to_owned(), path.to_owned()));
+            assert_eq!(got, expected, "{label}");
+        }
 
-    #[test]
-    fn a_name_that_is_no_valid_text_is_noticed() {
         for (name, altered) in [("\\ud800", true), ("\\ufffd", false), ("\u{fffd}", false)] {
             let body = format!(r#"{{"lora_name": "{name}", "lora_path": "p"}}"#);
-            let read = read_json(body.as_bytes()).unwrap();
-            assert_eq!(read.is_altered(body.as_bytes()), altered, "{body}");
-        }
-    }
-
-    fn read_json(body: &[u8]) -> Result<LoraLoadRequest, Response> {
-        LoraLoadRequest::from_body(&declared("application/json"), body)
-    }
-
-    #[tokio::test]
-    async fn a_wrong_load_request_names_its_fields() {
-        let read = |body: &'static str| async move {
-            let reply = read_json(body.as_bytes()).unwrap_err();
-            assert_eq!(reply.status(), 422);
-            let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
-            String::from_utf8(bytes.into()).unwrap()
-        };
-        let missing =
-            r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":null}]}"#;
-        assert_eq!(read("").await, missing);
-        assert_eq!(read("null").await, missing);
-        assert_eq!(
-            read("[]").await,
-            r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":[]}]}"#
-        );
-        assert_eq!(
-            read(r#"{"lora_name":1}"#).await,
-            r#"{"detail":[{"type":"string_type","loc":["body","lora_name"],"msg":"Input should be a valid string","input":1},{"type":"missing","loc":["body","lora_path"],"msg":"Field required","input":{"lora_name":1}}]}"#
-        );
-        for (body, at) in [
-            ("{", 1),
-            ("{\"\u{e9}\"\n 1}", 6),
-            ("{\"a\":}", 5),
-            ("  ", 2),
-        ] {
-            let detail: Value = serde_json::from_str(&read(body).await).unwrap();
-            let error = &detail["detail"][0];
-            assert_eq!(error["type"], "json_invalid");
-            assert_eq!(error["loc"], json!(["body", at]), "{body}");
-        }
-        let broken = read_json(b"\xff").unwrap_err();
-        assert_eq!(broken.status(), 400);
-    }
-
-    #[test]
-    fn a_whole_load_request_is_read_with_what_else_it_holds() {
-        let body = br#"{"lora_name":"a","lora_path":"","z":1}"#;
-        assert_eq!(
-            read_json(body).unwrap(),
-            LoraLoadRequest {
-                lora_name: "a".into(),
-                lora_path: String::new()
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn only_a_body_declared_as_json_is_read() {
-        let body = br#"{"lora_name":"a","lora_path":"b"}"#;
-        for kind in ["APPLICATION/JSON; charset=utf-8", "application/vnd.a+json"] {
-            assert!(LoraLoadRequest::from_body(&declared(kind), body).is_ok());
-        }
-        let others = ["", "text/plain", "application/json-x"].map(declared);
-        for headers in others.iter().chain([&HeaderMap::new()]) {
-            let reply = LoraLoadRequest::from_body(headers, body).unwrap_err();
-            assert_eq!(reply.status(), 422);
-            let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
-            assert_eq!(
-                bytes,
-                r#"{"detail":[{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from","input":"{\"lora_name\":\"a\",\"lora_path\":\"b\"}"}]}"#
-            );
+            let headers = [(header::CONTENT_TYPE, "application/json".parse().unwrap())];
+            let read = LoraLoadRequest::from_body(&HeaderMap::from_iter(headers), body.as_bytes());
+            assert_eq!(read.unwrap().is_altered(body.as_bytes()), altered, "{body}");
         }
     }
 }

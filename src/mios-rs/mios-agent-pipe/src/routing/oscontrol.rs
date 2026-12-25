@@ -37,9 +37,10 @@ use crate::{
 use axum::{http::StatusCode, response::IntoResponse, response::Response, Json};
 use futures_util::{future::BoxFuture, StreamExt};
 use serde_json::{json, Map, Value};
+#[cfg(not(test))]
+use std::path::Path;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    path::Path,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };

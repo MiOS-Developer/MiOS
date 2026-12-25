@@ -39,8 +39,14 @@ mod tests {
 
     #[test]
     fn halves_round_as_in_python() {
-        let rounded = [(0.125, 2), (0.375, 2), (2.0005, 3), (2.675, 2), (1e22, 3)]
-            .map(|(value, digits)| round(value, digits));
-        assert_eq!(rounded, [0.12, 0.38, 2.001, 2.67, 1e22]);
+        for (value, digits, rounded) in [
+            (0.125, 2, 0.12),
+            (0.375, 2, 0.38),
+            (2.0005, 3, 2.001),
+            (2.675, 2, 2.67),
+            (1e22, 3, 1e22),
+        ] {
+            assert_eq!(round(value, digits), rounded, "{value} to {digits}");
+        }
     }
 }

@@ -25,33 +25,37 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_well_formed_tool_is_kept_with_its_extras() {
-        for raw in [
-            json!({"name": "x", "inputSchema": {}, "outputSchema": {}, "annotations": {"a": 1}}),
-            json!({"name": "x", "inputSchema": {}, "description": null, "outputSchema": null}),
+    fn only_a_well_formed_tool_is_kept() {
+        for (raw, name) in [
+            (
+                json!({"name": "x", "inputSchema": {}, "outputSchema": {}, "annotations": {"a": 1}}),
+                Some("x"),
+            ),
+            (
+                json!({"name": "x", "inputSchema": {}, "description": null, "outputSchema": null}),
+                Some("x"),
+            ),
+            (json!(null), None),
+            (json!([]), None),
+            (json!("x"), None),
+            (json!({"inputSchema": {}}), None),
+            (json!({"name": "", "inputSchema": {}}), None),
+            (json!({"name": " x", "inputSchema": {}}), None),
+            (json!({"name": "x\u{1f}", "inputSchema": {}}), None),
+            (json!({"name": 5, "inputSchema": {}}), None),
+            (json!({"name": "x"}), None),
+            (json!({"name": "x", "inputSchema": null}), None),
+            (json!({"name": "x", "inputSchema": []}), None),
+            (
+                json!({"name": "x", "inputSchema": {}, "outputSchema": "s"}),
+                None,
+            ),
+            (
+                json!({"name": "x", "inputSchema": {}, "description": 7}),
+                None,
+            ),
         ] {
-            assert_eq!(validate_tool_manifest(&raw), Some("x"), "{raw}");
-        }
-    }
-
-    #[test]
-    fn a_malformed_tool_is_rejected() {
-        for raw in [
-            json!(null),
-            json!([]),
-            json!("x"),
-            json!({"inputSchema": {}}),
-            json!({"name": "", "inputSchema": {}}),
-            json!({"name": " x", "inputSchema": {}}),
-            json!({"name": "x\u{1f}", "inputSchema": {}}),
-            json!({"name": 5, "inputSchema": {}}),
-            json!({"name": "x"}),
-            json!({"name": "x", "inputSchema": null}),
-            json!({"name": "x", "inputSchema": []}),
-            json!({"name": "x", "inputSchema": {}, "outputSchema": "s"}),
-            json!({"name": "x", "inputSchema": {}, "description": 7}),
-        ] {
-            assert_eq!(validate_tool_manifest(&raw), None, "{raw}");
+            assert_eq!(validate_tool_manifest(&raw), name, "{raw}");
         }
     }
 }

@@ -352,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn the_core_tools_come_first_and_stay_in_the_domain() {
+    fn core_tools_come_first_and_external_ones_can_be_switched_off() {
         let all = ["apps", "recipe", "launch", "read"];
         let own = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
         let core = own(&["apps", "recipe"]);
@@ -367,6 +367,17 @@ mod tests {
             split(&["apps", "launch"], 4, 5),
             (own(&["apps"]), own(&["launch"]), 4)
         );
+        let set = "MIOS_WORKER_MCP_TOOLS";
+        let off = "[dispatch]\nworker_mcp_tools = false";
+        for (toml, env, offered) in [
+            ("", vec![], true),
+            (off, vec![], false),
+            (off, vec![(set, "on")], true),
+            ("", vec![(set, "No")], false),
+        ] {
+            let offers = offers_mcp_tools(&App::for_test(toml, &env));
+            assert_eq!(offers, offered, "{toml:?} {env:?}");
+        }
     }
 
     #[tokio::test]
@@ -375,17 +386,8 @@ mod tests {
         let surface = tools(&["a", "b", "c"]);
         for (cap, kept) in [(2, 2), (0, 3), (-1, 3), (9, 3)] {
             let chosen = select_child_tools(&app, &surface, "read a file", cap).await;
-            assert_eq!(chosen, surface[..kept]);
+            assert_eq!(chosen, surface[..kept], "cap {cap}");
         }
         assert_eq!(tool_pref_block(&app, "read a file").await, "");
-    }
-
-    #[test]
-    fn external_tools_are_offered_unless_switched_off() {
-        let offers = |toml, env: &[_]| offers_mcp_tools(&App::for_test(toml, env));
-        let off = "[dispatch]\nworker_mcp_tools = false";
-        assert!(offers("", &[]) && !offers(off, &[]));
-        assert!(offers(off, &[("MIOS_WORKER_MCP_TOOLS", "on")]));
-        assert!(!offers("", &[("MIOS_WORKER_MCP_TOOLS", "No")]));
     }
 }

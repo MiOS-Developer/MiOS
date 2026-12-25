@@ -771,8 +771,12 @@ pub fn put_test_tool(app: &Arc<App>, key: &str, info: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::mcp_schema::mcp_tool_to_openai_tool;
-    use axum::{body::Body, http::Request};
+    use crate::transport::{
+        mcp_schema::mcp_tool_to_openai_tool,
+        mcp_transport::tests::{data, rows},
+    };
+    use axum::{body::Body, http::HeaderMap, http::Request};
+    use std::sync::OnceLock;
     use tower::ServiceExt;
 
     async fn ask(app: &Arc<App>, method: &str, path: &str, body: &str) -> (u16, Value) {
@@ -793,417 +797,565 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
 
-    #[test]
-    fn later_layers_replace_whole_servers() {
-        let app = App::for_test(
-            r#"
-            [mcp.servers.a]
-            command = "run"
-            args = ["-x", 1]
-            env = {K = true}
-            tier = "rare"
-            [mcp.servers.w]
-            server_url = "http://w/"
-            enabled = 0
-            server_label = "W"
-            headers = {H = "${T}"}
-            allowed_tools = ["x"]
-            examples = ["e"]
-            note = "n"
-            cwd = ""
-            "#,
-            &[],
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let file = |name: &str, text: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            path
-        };
-        let paths = [
-            file(
-                "vendor.json",
-                r#"{"servers": [{"id": "a", "url": "http://v"},
-                    {"server_label": " b ", "url": "http://b", "note": NaN}, 7, {"url": "x"}]}"#,
-            ),
-            file("broken.json", "{"),
-            dir.path().join("absent.json"),
-            file(
-                "user.json",
-                r#"{"servers": [{"id": "b", "enabled": false}]}"#,
-            ),
-        ];
-        // Captured from _mcp_load_registry with the same files and tables.
-        let expected = r#"[{"id": "a", "transport": "stdio", "enabled": true, "tier": "rare", "namespace": "", "taint": "", "command": "run", "args": ["-x", "1"], "env": {"K": "True"}, "label": "a"}, {"id": "b", "enabled": false}, {"id": "W", "transport": "http", "enabled": false, "tier": "common", "namespace": "", "taint": "", "url": "http://w/", "headers": {"H": "${T}"}, "allowed_tools": ["x"], "label": "W", "examples": ["e"], "note": "n"}]"#;
-        assert_eq!(
-            py::dumps(&Value::Array(load_registry(&app, &paths))),
-            expected
-        );
-    }
-
-    #[test]
-    fn a_registry_keeps_what_json_has_no_value_for() {
-        let read = |fields: &str| {
-            let text = format!(r#"{{"servers": [5, {{{fields}}}]}}"#);
-            servers_of(&text).pop().unwrap_or_default()
-        };
-        let (id, server) = read(
-            r#""id": NaN, "label": 123456789012345678901234567890, "allowed_tools": NaN, "cwd": -Infinity, "enabled": NaN,
-            "headers": {"A": NaN, "B": -Infinity, "C": 123456789012345678901234567890, "D": 18446744073709551615, "E": -0,
-            "F": 1e999, "G": 1e16}, "env": {"V": "\ud800"}, "args": [NaN], "url": NaN"#,
-        );
-        assert_eq!(id, "nan");
-        let sent =
-            ["A", "B", "C", "D", "E", "F", "G"].map(|name| py::str(&server["headers"][name]));
-        let (big, unsigned) = ("123456789012345678901234567890", "18446744073709551615");
-        assert_eq!(sent, ["nan", "-inf", big, unsigned, "0", "inf", "1e+16"]);
-        assert_eq!(server["label"], big);
-        assert_eq!(server["env"]["V"], "\0");
-        for name in ["allowed_tools", "cwd", "url"] {
-            assert!(server[name].is_number(), "{name}");
-        }
-        assert!(server["args"][0].is_number() && enabled(&server));
-        assert!(!names_tools(&server["allowed_tools"]));
-        for (allowed, usable) in [
-            (json!([["echo"]]), false),
-            (json!(true), false),
-            (json!([null, 5, "echo"]), true),
-            (json!("echo"), true),
-            (json!(0), true),
-            (json!(null), true),
-        ] {
-            assert_eq!(names_tools(&allowed), usable, "{allowed}");
-        }
-        assert!(servers_of("[1]").is_empty() && servers_of(r#"{"servers": 5}"#).is_empty());
-    }
-
-    /// `list_inventory` over fixed pages, the first for no cursor and the rest for "opaque".
-    async fn inventory(first: Value, rest: Value) -> Option<Vec<Value>> {
-        list_inventory(|cursor| {
-            let page = match cursor.as_deref() {
-                None => first.clone(),
-                Some("opaque") => rest.clone(),
-                Some(other) => panic!("{other}"),
-            };
-            async move { page }
-        })
-        .await
-    }
-
-    #[tokio::test]
-    async fn an_inventory_is_whole_or_nothing() {
-        let tool = |name: &str| json!({"name": name, "inputSchema": {}});
-        let first = json!({"result": {"tools": [tool("a")], "nextCursor": "opaque"}});
-        let second = json!({"name": "b", "inputSchema": {}, "outputSchema": {"type": "object"}});
-        assert_eq!(
-            inventory(first.clone(), json!({"result": {"tools": [second]}})).await,
-            Some(vec![tool("a"), second.clone()])
-        );
-        let many: Vec<_> = (0..MAX_INVENTORY_TOOLS)
-            .map(|n| tool(&n.to_string()))
-            .collect();
-        for bad in [
-            json!({"error": {"message": "failed"}}),
-            json!({"result": {"tools": [tool("a")]}}),
-            json!({"result": {"tools": [], "nextCursor": "opaque"}}),
-            json!({"result": {"tools": [], "nextCursor": ""}}),
-            json!({"result": {"tools": [], "nextCursor": "x".repeat(MAX_CURSOR_LENGTH + 1)}}),
-            json!({"result": {"tools": [{"name": "b"}]}}),
-            json!({"result": {"tools": many}}),
-            json!({"result": {}}),
-            json!(null),
-        ] {
-            assert_eq!(inventory(first.clone(), bad.clone()).await, None, "{bad}");
-        }
-        let endless = |cursor: Option<String>| async move {
-            let next = cursor.unwrap_or_default() + "x";
-            json!({"result": {"tools": [], "nextCursor": next}})
-        };
-        assert_eq!(list_inventory(endless).await, None);
-    }
-
-    #[test]
-    fn small_projections_are_kept_with_their_tool() {
-        let key = "mcp.scope.x".to_owned();
-        let info = |text: &str| json!({"description": text, "inputSchema": {"type": "object"}});
-        let mut items = [
-            (key.clone(), info("old é")),
-            (key, info(&"x".repeat(17000))),
-        ];
-        stash_projections(&mut items, "scope");
-        let text = r#"{"type":"function","function":{"name":"mcp.scope.x","description":"old é","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},"x-mios-mcp-server":"scope"}"#;
-        assert_eq!(
-            items[0].1["_mios_openai_projection"],
-            json!(["mcp.scope.x", text])
-        );
-        assert!(items[1].1.get("_mios_openai_projection").is_none());
-
-        let size = json!({"type": "integer", "minimum": i64::MIN, "maximum": u64::MAX});
-        let schema = json!({"type": "object", "properties": {"n": size}, "required": ["n"]});
-        let mut items = [("k".to_owned(), json!({"inputSchema": schema}))];
-        stash_projections(&mut items, "scope");
-        let tool = mcp_tool_to_openai_tool("k", &items[0].1);
-        assert_eq!(tool["function"]["parameters"]["properties"]["n"], size);
-    }
-
-    #[test]
-    fn only_the_newest_probe_registers_and_only_allowed_tools() {
-        let app = App::for_test("", &[]);
-        let clients = app.part::<McpClients>();
-        let (old, new) = (Status::default(), Status::default());
-        clients.held().servers.push(("s".into(), new.clone()));
-        put_test_tool(&app, "mcp.s.gone", json!({"server_id": "s"}));
-        put_test_tool(&app, "mcp.other.t", json!({"server_id": "other"}));
-        let cfg = json!({"url": "http://s/", "allowed_tools": ["t"], "taint": "ro"});
-        let tools = vec![
-            json!({"name": "t", "inputSchema": {}, "outputSchema": {}}),
-            json!({"name": "u", "inputSchema": {}}),
-        ];
-        assert_eq!(register(&app, &cfg, "s", "http", &old, tools.clone()), None);
-        assert!(mcp_client_tool(&app, "mcp.s.gone").is_some());
-        // A limit that is not a list allows nothing, whatever it says about a tool.
-        let odd = json!({"allowed_tools": {"t": false}});
-        assert_eq!(
-            register(&app, &odd, "s", "http", &new, tools.clone()),
-            Some(0)
-        );
-        assert_eq!(register(&app, &cfg, "s", "http", &new, tools), Some(1));
-        let keys: Vec<_> = mcp_client_tools(&app).into_iter().map(|t| t.0).collect();
-        assert_eq!(keys, ["mcp.other.t", "mcp.s.t"]);
-        let mut info = (*mcp_client_tool(&app, "mcp.s.t").unwrap()).clone();
+    /// A registry entry without its projection.
+    fn bare(info: &Value) -> String {
+        let mut info = info.clone();
         info.as_object_mut()
             .unwrap()
             .shift_remove("_mios_openai_projection");
+        py::dumps(&info)
+    }
+
+    fn keys(app: &Arc<App>) -> Vec<String> {
+        mcp_client_tools(app).into_iter().map(|t| t.0).collect()
+    }
+
+    /// Everything that needs no server. The expected texts are those of the Python.
+    #[tokio::test]
+    async fn registries_listings_and_replies_are_read_like_the_python() {
+        let dir = tempfile::tempdir().unwrap();
+        for (label, toml, files, expected) in [
+            (
+                "every layer",
+                r#"
+                [mcp.servers.a]
+                command = "run"
+                args = ["-x", 1]
+                env = {K = true}
+                tier = "rare"
+                [mcp.servers.w]
+                server_url = "http://w/"
+                enabled = 0
+                server_label = "W"
+                headers = {H = "${T}"}
+                allowed_tools = ["x"]
+                examples = ["e"]
+                note = "n"
+                cwd = ""
+                "#,
+                [
+                    r#"{"servers": [{"id": "a", "url": "http://v"},
+                        {"server_label": " b ", "url": "http://b", "note": NaN}, 7, {"url": "x"}]}"#,
+                    "{",
+                    r#"{"servers": [{"id": "b", "enabled": false}]}"#,
+                ],
+                r#"[{"id": "a", "transport": "stdio", "enabled": true, "tier": "rare", "namespace": "", "taint": "", "command": "run", "args": ["-x", "1"], "env": {"K": "True"}, "label": "a"}, {"id": "b", "enabled": false}, {"id": "W", "transport": "http", "enabled": false, "tier": "common", "namespace": "", "taint": "", "url": "http://w/", "headers": {"H": "${T}"}, "allowed_tools": ["x"], "label": "W", "examples": ["e"], "note": "n"}]"#,
+            ),
+            (
+                "files only",
+                "",
+                [
+                    r#"{"servers": [{"id": "a", "url": "http://v"}, {"id": "b", "url": "http://b"}]}"#,
+                    "[1]",
+                    r#"{"servers": [{"id": "a", "enabled": false}]}"#,
+                ],
+                r#"[{"id": "a", "enabled": false}, {"id": "b", "url": "http://b"}]"#,
+            ),
+            ("no server", "", ["[1]", r#"{"servers": 5}"#, "{}"], "[]"),
+        ] {
+            let mut paths = vec![dir.path().join("absent.json")];
+            for (at, text) in files.iter().enumerate() {
+                paths.push(dir.path().join(at.to_string()));
+                std::fs::write(&paths[at + 1], text).unwrap();
+            }
+            let read = load_registry(&App::for_test(toml, &[]), &paths);
+            assert_eq!(py::dumps(&Value::Array(read)), expected, "{label}");
+        }
+
+        let odd = r#"{"servers": [5, {"id": NaN, "label": 123456789012345678901234567890, "allowed_tools": NaN,
+            "cwd": -Infinity, "enabled": NaN, "headers": {"A": NaN, "B": -Infinity, "C": 123456789012345678901234567890,
+            "D": 18446744073709551615, "E": -0, "F": 1e999, "G": 1e16}, "env": {"V": "\ud800"}, "args": [NaN], "url": NaN}]}"#;
+        let (id, server) = servers_of(odd).pop().unwrap();
+        assert_eq!(id, "nan");
+        let big = "123456789012345678901234567890";
+        let sent = server["headers"].as_object().unwrap().values().map(py::str);
+        let sent = sent.collect::<Vec<_>>().join(" ");
         assert_eq!(
-            py::dumps(&info),
+            sent,
+            format!("nan -inf {big} 18446744073709551615 0 inf 1e+16")
+        );
+        assert_eq!([&server["label"], &server["env"]["V"]], [big, "\0"]);
+        for at in ["/allowed_tools", "/cwd", "/url", "/args/0"] {
+            assert!(server.pointer(at).is_some_and(Value::is_number), "{at}");
+        }
+        assert!(enabled(&server));
+        assert!(!names_tools(&server["allowed_tools"]));
+        for [allowed, usable] in rows(
+            r#"[["echo"]] | false
+            true | false
+            [null, 5, "echo"] | true
+            "echo" | true
+            0 | true
+            null | true"#,
+        ) {
+            assert_eq!(names_tools(&data(allowed)).to_string(), usable, "{allowed}");
+        }
+
+        // The page after a first one that holds the tool "a" and the cursor "opaque".
+        let many: Vec<_> = (0..MAX_INVENTORY_TOOLS)
+            .map(|n| json!({"name": n.to_string(), "inputSchema": {}}))
+            .collect();
+        let many = json!({"result": {"tools": many}}).to_string();
+        let long =
+            json!({"result": {"tools": [], "nextCursor": "x".repeat(MAX_CURSOR_LENGTH + 1)}});
+        let long = long.to_string();
+        let first = data(
+            r#"{"result": {"tools": [{"name": "a", "inputSchema": {}}], "nextCursor": "opaque"}}"#,
+        );
+        let table = r#"
+            whole | {"result": {"tools": [{"name": "b", "inputSchema": {}, "outputSchema": {"type": "object"}}]}}
+            an error | {"error": {"message": "failed"}}
+            a name twice | {"result": {"tools": [{"name": "a", "inputSchema": {}}]}}
+            a cursor twice | {"result": {"tools": [], "nextCursor": "opaque"}}
+            an empty cursor | {"result": {"tools": [], "nextCursor": ""}}
+            no schema | {"result": {"tools": [{"name": "b"}]}}
+            no tools | {"result": {}}
+            nothing | null"#;
+        let sizes = [["too many", &many], ["a long cursor", &long]];
+        for [label, page] in rows(table).into_iter().chain(sizes) {
+            let page = data(page);
+            let asked = Mutex::new(Vec::new());
+            let read = list_inventory(|cursor| {
+                let page = if cursor.is_none() { &first } else { &page };
+                asked.lock().unwrap().push(cursor);
+                std::future::ready(page.clone())
+            });
+            let all = json!([first["result"]["tools"][0], page["result"]["tools"][0]]);
+            let expected = (label == "whole").then_some(all);
+            assert_eq!(read.await.map(Value::from), expected, "{label}");
+            assert_eq!(
+                *asked.lock().unwrap(),
+                [None, Some("opaque".to_owned())],
+                "{label}"
+            );
+        }
+        let pages = Mutex::new(0);
+        let endless = |cursor: Option<String>| {
+            *pages.lock().unwrap() += 1;
+            let next = cursor.unwrap_or_default() + "x";
+            async move { json!({"result": {"tools": [], "nextCursor": next}}) }
+        };
+        assert_eq!(list_inventory(endless).await, None, "endless");
+        assert_eq!(*pages.lock().unwrap(), MAX_TOOL_PAGES, "endless");
+
+        // Each projection belongs to its own row, also when the key is the same.
+        let key = "mcp.scope.x";
+        let empty =
+            r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#;
+        let large = "x".repeat(17000);
+        let plain = r#"{"type":"object"}"#;
+        let sized = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":-9223372036854775808,"maximum":18446744073709551615}},"required":["n"]}"#;
+        let strict = &sized.replace("]}", r#"],"additionalProperties":false}"#);
+        let shown = [
+            ("old é", plain, empty, true),
+            ("new", plain, empty, true),
+            (&large, plain, empty, false),
+            ("sized", sized, strict, true),
+        ];
+        let mut items = shown.map(|(description, schema, ..)| {
+            (
+                key.to_owned(),
+                json!({"description": description, "inputSchema": data(schema)}),
+            )
+        });
+        stash_projections(&mut items, "scope");
+        for ((description, _, schema, kept), (_, info)) in shown.iter().zip(&items) {
+            let label = py::head(description, 9);
+            let text = json!([
+                key,
+                format!(
+                    r#"{{"type":"function","function":{{"name":"{key}","description":"{description}","strict":true,"parameters":{schema}}},"x-mios-mcp-server":"scope"}}"#
+                )
+            ]);
+            assert_eq!(
+                info.get("_mios_openai_projection"),
+                kept.then_some(&text),
+                "{label}"
+            );
+            let tool = &mcp_tool_to_openai_tool(key, info)["function"];
+            assert_eq!(
+                [&tool["description"], &tool["parameters"]],
+                [&json!(description), &data(schema)],
+                "{label}"
+            );
+        }
+
+        let registered = |cfg: Value, newest: bool| {
+            let app = App::for_test("", &[]);
+            let status = [Status::default(), Status::default()];
+            let clients = app.part::<McpClients>();
+            clients.held().servers.push(("s".into(), status[1].clone()));
+            put_test_tool(&app, "mcp.s.gone", json!({"server_id": "s"}));
+            put_test_tool(&app, "mcp.other.t", json!({"server_id": "other"}));
+            let tools = vec![
+                json!({"name": "t", "inputSchema": {}, "outputSchema": {}}),
+                json!({"name": "u", "inputSchema": {}}),
+            ];
+            let status = &status[usize::from(newest)];
+            let count = register(&app, &cfg, "s", "http", status, tools);
+            (count, keys(&app), mcp_client_tool(&app, "mcp.s.t"))
+        };
+        let cfg = r#"{"url": "http://s/", "allowed_tools": ["t"], "taint": "ro"}"#;
+        let table = format!(
+            r#"false | {cfg} | None | mcp.s.gone mcp.other.t
+            true | {cfg} | Some(1) | mcp.other.t mcp.s.t
+            true | {{"allowed_tools": {{"t": false}}}} | Some(0) | mcp.other.t
+            true | {{}} | Some(2) | mcp.other.t mcp.s.t mcp.s.u"#
+        );
+        for [newest, cfg, count, expected] in rows(&table) {
+            let (registered, keys, _) = registered(data(cfg), newest == "true");
+            let done = [format!("{registered:?}"), keys.join(" ")];
+            assert_eq!(done, [count, expected], "newest: {newest} {cfg}");
+        }
+        assert_eq!(
+            bare(&registered(data(cfg), true).2.unwrap()),
             r#"{"server_id": "s", "tool": "t", "description": null, "inputSchema": {}, "outputSchema": {}, "url": "http://s", "headers_template": {}, "transport": "http", "namespace": "", "tier": "common", "taint": "ro", "examples": []}"#
         );
+
+        for [label, reply, expected] in rows(
+            r#"a result | {"result": {"a": 1}} | {"a": 1}
+            no result | {"result": null} | {}
+            an error | {"error": {"code": -32000, "message": "m"}} | {"error": "m", "code": -32000, "tool": "mcp.s.t"}
+            an unknown outcome | {"error": {"code": -32001, "message": "m", "outcome": "unknown_effect"}} | {"error": "m", "code": -32001, "tool": "mcp.s.t", "outcome": "unknown_effect"}
+            replaced | {"result": {"content": ["stale"]}} | {"error": "MCP inventory changed after dispatch; operation outcome unknown", "code": -32001, "tool": "mcp.s.t", "outcome": "unknown_effect"}"#,
+        ) {
+            let app = App::for_test("", &[]);
+            put_test_tool(&app, "mcp.s.t", json!({"server_id": "s"}));
+            let mut called = mcp_client_tool(&app, "mcp.s.t").unwrap();
+            if label == "replaced" {
+                called = Arc::new((*called).clone());
+            }
+            assert_eq!(
+                call_result(&app, "mcp.s.t", &called, data(reply)),
+                data(expected),
+                "{label}"
+            );
+        }
     }
 
-    #[test]
-    fn a_reply_is_flattened_unless_its_tool_was_replaced() {
-        let app = App::for_test("", &[]);
-        put_test_tool(&app, "mcp.s.t", json!({"server_id": "s"}));
-        let called = mcp_client_tool(&app, "mcp.s.t").unwrap();
-        let reply = |value| call_result(&app, "mcp.s.t", &called, value);
-        assert_eq!(reply(json!({"result": {"a": 1}})), json!({"a": 1}));
-        assert_eq!(reply(json!({"result": null})), json!({}));
-        assert_eq!(
-            reply(json!({"error": {"code": -32000, "message": "m"}})),
-            json!({"error": "m", "code": -32000, "tool": "mcp.s.t"})
+    /// An MCP server on loopback that is also the embedding lane, and notes what it is asked.
+    #[derive(Clone, Default)]
+    struct Peer {
+        protocol: String,
+        tools: Value,
+        /// Method and arguments, or "embed" and the text.
+        seen: Arc<Mutex<Vec<(String, Value)>>>,
+        /// Whose registry a call of the tool "swap" empties.
+        app: Arc<OnceLock<Arc<App>>>,
+        url: String,
+    }
+
+    impl Peer {
+        fn got(&self, method: &str) -> Vec<Value> {
+            let seen = self.seen.lock().unwrap();
+            let of_method = seen.iter().filter(|(asked, _)| asked == method);
+            of_method.map(|(_, noted)| noted.clone()).collect()
+        }
+    }
+
+    async fn answer(
+        State(peer): State<Peer>,
+        headers: HeaderMap,
+        Json(call): Json<Value>,
+    ) -> Response {
+        let method = call["method"].as_str().unwrap_or("embed").to_owned();
+        let (id, params) = (&call["id"], &call["params"]);
+        let mut noted = params["arguments"].clone();
+        if method == "embed" {
+            noted = call["input"].clone();
+        } else {
+            assert_eq!(headers["authorization"], "Bearer sekret");
+        }
+        peer.seen.lock().unwrap().push((method.clone(), noted));
+        let modern = peer.protocol == "2026-07-28";
+        let result = match (method.as_str(), params["name"].as_str()) {
+            ("embed", _) => return Json(json!({"data": [{"embedding": [1.0]}]})).into_response(),
+            ("server/discover", _) if modern => {
+                json!({"supportedVersions": [peer.protocol], "capabilities": {}})
+            }
+            ("initialize", _) => {
+                json!({"protocolVersion": peer.protocol, "capabilities": {"tools": {}},
+                "serverInfo": {"name": "srv", "version": "1"}})
+            }
+            ("tools/list", _) => {
+                json!({"tools": peer.tools, "resultType": "complete", "ttlMs": 0, "cacheScope": "private"})
+            }
+            ("tools/call", Some("fails")) => {
+                return (StatusCode::BAD_GATEWAY, "private details must not leak").into_response();
+            }
+            ("tools/call", name) => {
+                if name == Some("swap") {
+                    let clients = peer.app.get().unwrap().part::<McpClients>();
+                    clients.held().tools.clear();
+                }
+                json!({"content": [{"type": "text", "text": "ok"}]})
+            }
+            _ if id.is_null() => return StatusCode::ACCEPTED.into_response(),
+            _ => {
+                let error = json!({"code": -32601, "message": "unknown method"});
+                return Json(json!({"jsonrpc": "2.0", "id": id, "error": error})).into_response();
+            }
+        };
+        Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+    }
+
+    /// The app after its startup with one server, `duck`, configured.
+    async fn started(protocol: &str, tools: Value) -> (Arc<App>, Peer, tempfile::TempDir) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lane = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("{lane}/mcp");
+        let peer = Peer {
+            protocol: protocol.into(),
+            tools,
+            url,
+            ..Peer::default()
+        };
+        let routes = Router::new()
+            .fallback(post(answer))
+            .with_state(peer.clone());
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let text = format!(
+            "[mcp.servers.duck]\nurl = \"{}\"\nheaders = {{Authorization = \"Bearer ${{TOKEN}}\"}}\n\
+             namespace = \"duckdb_\"\ntier = \"rare\"\ntaint = \"ro\"\nexamples = [\"select 1\"]",
+            peer.url
         );
-        assert_eq!(
-            reply(json!({"error": {"code": -32001, "message": "m", "outcome": "unknown_effect"}}))
-                ["outcome"],
-            "unknown_effect"
+        let home = tempfile::tempdir().unwrap();
+        let at = home.path().to_str().unwrap();
+        let cache = format!("{at}/embeddings.json");
+        let app = App::for_test(
+            &text,
+            &[
+                ("TOKEN", "sekret"),
+                ("HOME", at),
+                ("MIOS_VERB_EMBED_URL", &lane),
+                ("MIOS_MCP_EMBED_PERSIST", &cache),
+            ],
         );
-        app.part::<McpClients>().held().tools.clear();
-        put_test_tool(&app, "mcp.s.t", json!({"server_id": "s"}));
-        let lost = reply(json!({"result": {"content": ["stale"]}}));
-        assert_eq!(lost["outcome"], "unknown_effect");
-        assert!(lost.get("content").is_none());
+        let _ = peer.app.set(app.clone());
+        // Kept from now on, until a probe says that it is out of date.
+        assert_eq!(offered(&app).await, [""; 0]);
+        mcp_client_startup(&app).await;
+        (app, peer, home)
+    }
+
+    async fn offered(app: &Arc<App>) -> Vec<String> {
+        let tools = toolsurface::worker_tools_surface_async(app, 0, "").await;
+        let names = tools.iter().map(|tool| py::str(&tool["function"]["name"]));
+        names.filter(|name| name.starts_with("mcp.")).collect()
     }
 
     #[tokio::test]
-    async fn unusable_servers_are_reported_and_not_contacted() {
+    async fn servers_are_probed_listed_and_called_only_as_configured() {
+        // From "h" on: not used without the credentials or the folder meant for it.
+        let table = r#"
+            {"id": "off", "enabled": false, "url": "http://127.0.0.1:1"} | disabled | http | null
+            {"id": "nourl", "command": "run"} | config-error | http | "missing url"
+            {"id": "nocmd", "transport": "STDIO", "label": "L"} | config-error | stdio | "missing 'command' for stdio transport"
+            {"id": "odd", "transport": "ws"} | unsupported-transport | ws | "unsupported transport 'ws' (http/sse/stdio only)"
+            {"id": "h", "url": "http://127.0.0.1:1", "headers": ["Authorization: x"]} | config-error | http | "'headers' must be an object"
+            {"id": "e", "transport": "stdio", "command": "sh", "env": "TOKEN=x"} | config-error | stdio | "'env' must be an object"
+            {"id": "u", "url": 5} | config-error | http | "'url' must be text"
+            {"id": "t", "url": "http://127.0.0.1:1", "transport": ["http"]} | config-error | ['http'] | "'transport' must be text"
+            {"id": "c", "transport": "stdio", "command": "true", "cwd": false} | init-failed | stdio | {"code": -32000, "message": "'cwd' must be text"}"#;
         let app = App::for_test("", &[]);
-        for cfg in [
-            json!({"id": "off", "enabled": false, "url": "http://127.0.0.1:1"}),
-            json!({"id": "nourl", "command": "run"}),
-            json!({"id": "nocmd", "transport": "STDIO", "label": "L"}),
-            json!({"id": "odd", "transport": "ws"}),
-            json!({"id": " "}),
-        ] {
+        probe_server(&app, &json!({"id": " "})).await;
+        let mut servers = Vec::new();
+        for [cfg, status, transport, error] in rows(table) {
+            let (cfg, error) = (data(cfg), data(error));
             probe_server(&app, &cfg).await;
-        }
-        let (status, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-        assert_eq!(status, 200);
-        // Captured from mcp_clients_logic after the same probes.
-        assert_eq!(py::dumps(&body), CLIENTS);
-    }
-    const CLIENTS: &str = r#"{"object": "mios.mcp.clients", "servers": [{"id": "off", "url": "http://127.0.0.1:1", "status": "disabled", "protocolVersion": null, "tools_count": 0, "label": "off", "transport": "http"}, {"id": "nourl", "url": null, "status": "config-error", "protocolVersion": null, "tools_count": 0, "label": "nourl", "transport": "http", "error": "missing url"}, {"id": "nocmd", "url": null, "status": "config-error", "protocolVersion": null, "tools_count": 0, "label": "L", "transport": "stdio", "error": "missing 'command' for stdio transport"}, {"id": "odd", "url": null, "status": "unsupported-transport", "protocolVersion": null, "tools_count": 0, "label": "odd", "transport": "ws", "error": "unsupported transport 'ws' (http/sse/stdio only)"}], "tools_total": 0}"#;
-
-    #[tokio::test]
-    async fn a_server_is_not_used_without_the_credentials_meant_for_it() {
-        let app = App::for_test("", &[]);
-        for cfg in [
-            json!({"id": "h", "url": "http://127.0.0.1:1", "headers": ["Authorization: x"]}),
-            json!({"id": "e", "transport": "stdio", "command": "sh", "env": "TOKEN=x"}),
-        ] {
-            probe_server(&app, &cfg).await;
-        }
-        let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-        for (at, name) in ["headers", "env"].iter().enumerate() {
-            let server = &body["servers"][at];
-            assert_eq!(server["status"], "config-error");
-            assert_eq!(server["error"], format!("'{name}' must be an object"));
-        }
-        for (cfg, status, error) in [
-            (
-                json!({"url": 5}),
-                "config-error",
-                json!("'url' must be text"),
-            ),
-            (
-                json!({"url": "http://127.0.0.1:1", "transport": ["http"]}),
-                "config-error",
-                json!("'transport' must be text"),
-            ),
-            (
-                json!({"transport": "stdio", "command": "true", "cwd": false}),
-                "init-failed",
-                json!({"code": -32000, "message": "'cwd' must be text"}),
-            ),
-        ] {
-            let mut cfg = cfg;
-            cfg["id"] = json!("odd");
-            probe_server(&app, &cfg).await;
-            let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-            assert_eq!(body["servers"][2]["status"], status);
-            assert_eq!(body["servers"][2]["error"], error);
+            let label = setting(&cfg, "label", cfg["id"].clone());
+            let mut server = json!({"id": cfg["id"], "url": cfg["url"], "status": status, "protocolVersion": null,
+                                    "tools_count": 0, "label": label, "transport": transport});
+            if !error.is_null() {
+                server["error"] = error;
+            }
+            servers.push(server);
+            let expected =
+                json!({"object": "mios.mcp.clients", "servers": servers, "tools_total": 0});
+            let (status, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
+            assert_eq!(
+                (status, py::dumps(&body)),
+                (200, py::dumps(&expected)),
+                "{cfg}"
+            );
         }
         let clients = app.part::<McpClients>();
         assert!(clients.held().http.is_empty() && clients.held().stdio.is_empty());
-    }
 
-    #[tokio::test]
-    async fn the_routes_refuse_what_they_cannot_forward() {
+        for (switch, servers) in [(" TRUE ", 0), ("1", 0), ("yes", 0), ("on", 1)] {
+            let env = [("MIOS_MCP_CLIENT_DISABLED", switch)];
+            let app = App::for_test("[mcp.servers.x]\ntransport = \"ws\"", &env);
+            mcp_client_startup(&app).await;
+            assert_eq!(
+                app.part::<McpClients>().held().servers.len(),
+                servers,
+                "{switch}"
+            );
+        }
+
         let app = App::for_test("", &[]);
         let info = json!({"server_id": "s", "tool": "t", "description": "d",
                           "inputSchema": {"type": "object"}, "taint": "ro"});
         put_test_tool(&app, "mcp.s.t", info);
         assert_eq!(
-            ask(&app, "GET", "/v1/mcp/tools", "").await.1,
-            json!({"object": "mios.mcp.tools", "tools": [{"name": "mcp.s.t", "description": "d",
-                   "inputSchema": {"type": "object"}, "server_id": "s"}]})
-        );
-        for (body, status, error) in [
-            ("{", 400, "invalid json"),
-            ("[]", 400, "request must be an object"),
-            (r#"{"tool": " "}"#, 400, "missing 'tool'"),
-            ("\u{feff}{\"tool\": \"\\u001c \"}", 400, "missing 'tool'"),
-            (r#"{"tool": "mcp.x.y"}"#, 200, "unknown MCP tool: mcp.x.y"),
-            (r#"{"tool": NaN}"#, 200, "unknown MCP tool: nan"),
+            ask(&app, "GET", "/v1/mcp/tools", "").await,
             (
-                r#"{"name": " mcp.s.t "}"#,
                 200,
-                "MCP client unavailable: mcp.s.t",
-            ),
-        ] {
+                json!({"object": "mios.mcp.tools", "tools": [{"name": "mcp.s.t", "description": "d",
+                         "inputSchema": {"type": "object"}, "server_id": "s"}]})
+            )
+        );
+        let table = r#"
+            { | 400 | invalid json
+            [] | 400 | request must be an object
+            {} | 400 | missing 'tool'
+            {"tool": " "} | 400 | missing 'tool'
+            BOM{"tool": "\u001c "} | 400 | missing 'tool'
+            {"tool": "mcp.nope.x"} | 200 | unknown MCP tool: mcp.nope.x
+            {"tool": NaN} | 200 | unknown MCP tool: nan
+            {"name": " mcp.s.t "} | 200 | MCP client unavailable: mcp.s.t"#;
+        for [body, status, error] in rows(table) {
+            let body = &body.replace("BOM", "\u{feff}");
             let reply = ask(&app, "POST", "/v1/mcp/dispatch", body).await;
-            assert_eq!((reply.0, &reply.1["error"]), (status, &json!(error)));
+            assert_eq!(
+                (reply.0.to_string(), &reply.1["error"]),
+                (status.to_owned(), &json!(error)),
+                "{body}"
+            );
         }
-    }
 
-    /// A one-tool MCP server on loopback that records what it is asked.
-    async fn mcp_server(seen: Arc<Mutex<Vec<Value>>>) -> String {
-        let answer = move |headers: axum::http::HeaderMap, Json(call): Json<Value>| {
-            let seen = seen.clone();
-            async move {
-                assert_eq!(headers["authorization"], "Bearer sekret");
-                let result = match call["method"].as_str().unwrap_or_default() {
-                    "initialize" => {
-                        json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                                           "serverInfo": {"name": "srv", "version": "1"}})
-                    }
-                    "tools/list" => json!({"tools": [{"name": "query", "description": "run SQL",
-                        "inputSchema": {"type": "object", "properties": {"q": {"type": "string"},
-                            "n": {"type": "integer"}}, "required": ["q"]}}]}),
-                    "tools/call" => {
-                        seen.lock()
-                            .unwrap()
-                            .push(call["params"]["arguments"].clone());
-                        json!({"content": [{"type": "text", "text": "ok"}]})
-                    }
-                    _ if call.get("id").is_none() => return StatusCode::ACCEPTED.into_response(),
-                    _ => {
-                        let error = json!({"code": -32601, "message": "unknown method"});
-                        return Json(json!({"jsonrpc": "2.0", "id": call["id"], "error": error}))
-                            .into_response();
-                    }
-                };
-                Json(json!({"jsonrpc": "2.0", "id": call["id"], "result": result})).into_response()
+        let plain = |name: &str| json!({"name": name, "description": "run SQL", "inputSchema": {"type": "object"}});
+        let table = "a current server | 2026-07-28 | query ping | ready | query ping
+            an older server | 2025-06-18 | t | ready | t
+            a tool twice | 2025-06-18 | t t | tools-list-failed | -";
+        for [label, protocol, tools, status, names] in rows(table) {
+            let tools = tools.split(' ').map(plain).collect();
+            let names: Vec<_> = names.split(' ').filter(|name| *name != "-").collect();
+            let (app, peer, _home) = started(protocol, tools).await;
+            let expected: Vec<_> = names
+                .iter()
+                .map(|name| format!("mcp.duck.{name}"))
+                .collect();
+            assert_eq!(keys(&app), expected, "{label}");
+            let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
+            let server = &body["servers"][0];
+            assert_eq!(
+                json!([
+                    server["id"],
+                    server["status"],
+                    server["protocolVersion"],
+                    server["tools_count"],
+                    body["tools_total"]
+                ]),
+                json!(["duck", status, protocol, names.len(), names.len()]),
+                "{label}: {body}"
+            );
+            let offered: HashSet<_> = offered(&app).await.into_iter().collect();
+            assert_eq!(offered, expected.into_iter().collect(), "{label}");
+            for (key, info) in mcp_client_tools(&app) {
+                let tool = &key["mcp.duck.".len()..];
+                let expected = format!(
+                    r#"{{"server_id": "duck", "tool": "{tool}", "description": "run SQL", "inputSchema": {{"type": "object"}}, "url": "{}", "headers_template": {{"Authorization": "Bearer sekret"}}, "transport": "http", "namespace": "duckdb_", "tier": "rare", "taint": "ro", "examples": ["select 1"]}}"#,
+                    peer.url
+                );
+                assert_eq!(bare(&info), expected, "{label}");
             }
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        let routes = Router::new().route("/mcp", post(answer));
-        tokio::spawn(async move { axum::serve(listener, routes).await });
-        url
-    }
+            let text = |name: &&str| {
+                format!("search_document: duckdb_{name}: run SQL\nExample requests: select 1")
+            };
+            assert_eq!(
+                peer.got("embed"),
+                names.iter().map(text).collect::<Vec<_>>(),
+                "{label}"
+            );
+        }
 
-    #[tokio::test]
-    async fn a_configured_server_is_discovered_and_called() {
-        let seen = Arc::default();
-        let url = mcp_server(Arc::clone(&seen)).await;
-        let text = format!(
-            "[mcp.servers.duck]\nurl = \"{url}\"\nheaders = {{Authorization = \"Bearer ${{TOKEN}}\"}}"
+        let tools = data(
+            r#"[{"name": "query", "inputSchema": {"type": "object", "properties": {"q": {"type": "string"},
+                "n": {"type": "integer"}}, "required": ["q"]}},
+            {"name": "pick", "inputSchema": {"type": "object", "properties": {"choice": {"type": "string", "enum": ["a"]},
+                "nullable": {"type": ["string", "null"]}, "needed": {"type": "string"}},
+                "required": ["needed"], "additionalProperties": false}},
+            {"name": "remote", "inputSchema": {"type": "object", "$ref": "https://example.invalid/blocked.json"}},
+            {"name": "swap", "inputSchema": {"type": "object"}}, {"name": "fails", "inputSchema": {"type": "object"}}]"#,
         );
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path().to_str().unwrap();
-        let app = App::for_test(&text, &[("TOKEN", "sekret"), ("HOME", home)]);
-        mcp_client_startup(&app).await;
-
-        let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-        let server = &body["servers"][0];
-        assert_eq!(
-            (
-                &server["status"],
-                &server["tools_count"],
-                &server["protocolVersion"]
-            ),
-            (&json!("ready"), &json!(1), &json!("2025-06-18")),
-            "{body}"
-        );
-
-        let key = "mcp.duck.query";
-        let args = json!({"q": "select 1", "n": null});
-        assert_eq!(mcp_call_tool(&app, key, &args, false).await["code"], -32602);
-        assert!(seen.lock().unwrap().is_empty());
-        let reply = mcp_call_tool(&app, key, &args, true).await;
-        assert_eq!(reply["content"][0]["text"], "ok", "{reply}");
-        assert_eq!(*seen.lock().unwrap(), [json!({"q": "select 1"})]);
-
         // Arguments that cannot be passed on as sent are refused; such a number elsewhere in the body does no harm.
-        for (args, elsewhere, arrives) in [
-            (r#"{"q": "a", "n": 18446744073709551616}"#, "1", false),
-            (r#"{"q": "a", "x": NaN}"#, "1", false),
-            (r#"{"q": "\ud800"}"#, "1", false),
-            (
-                r#"{"q": "a", "n": 18446744073709551615}"#,
-                "[NaN, 18446744073709551616]",
-                true,
-            ),
-        ] {
-            seen.lock().unwrap().clear();
-            let body = format!(r#"{{"tool": "{key}", "args": {args}, "note": {elsewhere}}}"#);
-            let (status, reply) = ask(&app, "POST", "/v1/mcp/dispatch", &body).await;
-            assert_eq!(status, 200);
-            assert_eq!(reply["code"] == -32602, !arrives, "{reply}");
-            assert_eq!(seen.lock().unwrap().len(), usize::from(arrives));
+        // The last column is what the server was sent; a reply other than its own is an error.
+        let table = r#"
+            query | {"q": "select 1", "n": null} | route | refused | []
+            query | {"q": "select 1", "n": null} | model | ok | [{"q": "select 1"}]
+            query | {"q": "a", "n": 18446744073709551616} | route | refused | []
+            query | {"q": "a", "x": NaN} | route | refused | []
+            query | {"q": "\ud800"} | route | refused | []
+            query | {"q": "a", "n": 18446744073709551615}, "note": [NaN, 18446744073709551616] | route | ok | [{"q": "a", "n": 18446744073709551615}]
+            pick | {"choice": null, "nullable": null, "needed": "ok"} | route | refused | []
+            pick | {"choice": null, "nullable": null, "needed": "ok"} | model | ok | [{"nullable": null, "needed": "ok"}]
+            pick | {"choice": "b", "needed": "ok"} | route | refused | []
+            pick | {"needed": null} | route | refused | []
+            pick | {"needed": null} | model | refused | []
+            remote | {} | route | refused | []
+            hidden | {} | route | hidden | []
+            swap | {} | route | replaced | [{}]
+            fails | {} | route | unknown | [{}]"#;
+        for [tool, args, from, outcome, arrived] in rows(table) {
+            let (app, peer, _home) = started("2025-06-18", tools.clone()).await;
+            let label = format!("{tool} {args} {from}");
+            let key = format!("mcp.duck.{tool}");
+            let reply = if from == "model" {
+                mcp_call_tool(&app, &key, &data(args), true).await
+            } else {
+                let body = format!(r#"{{"tool": "{key}", "args": {args}}}"#);
+                let (status, reply) = ask(&app, "POST", "/v1/mcp/dispatch", &body).await;
+                assert_eq!(status, 200, "{label}");
+                reply
+            };
+            let lost = |error: &str| json!({"error": error, "code": -32001, "tool": key, "outcome": "unknown_effect"});
+            let expected = match outcome {
+                "ok" => {
+                    json!({"content": [{"type": "text", "text": "ok"}], "isError": false, "resultType": "complete"})
+                }
+                "refused" => {
+                    json!({"error": "MCP arguments or admitted input schema failed validation",
+                                    "code": -32602, "tool": key})
+                }
+                "replaced" => {
+                    lost("MCP inventory changed after dispatch; operation outcome unknown")
+                }
+                "unknown" => lost("MCP call outcome unknown; reconcile before retrying"),
+                _ => json!({"error": "unknown MCP tool: mcp.duck.hidden"}),
+            };
+            assert_eq!(reply, expected, "{label}");
+            assert_eq!(
+                Value::from(peer.got("tools/call")),
+                data(arrived),
+                "{label}"
+            );
         }
 
         // The same settings use the open connection again; another credential may not.
-        let mut cfg =
-            json!({"id": "duck", "url": url, "headers": {"Authorization": "Bearer sekret"}});
-        probe_server(&app, &cfg).await;
-        assert!(mcp_client_tool(&app, key).is_some());
-        cfg["headers"]["Authorization"] = json!("Bearer other");
-        probe_server(&app, &cfg).await;
-        assert!(mcp_client_tools(&app).is_empty());
-        let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-        assert_eq!(body["servers"][0]["status"], "transport-scope-changed");
-        mcp_client_shutdown(&app).await;
-    }
-
-    #[tokio::test]
-    async fn the_client_can_be_switched_off() {
-        let toml = "[mcp.servers.x]\ntransport = \"ws\"";
-        for (switch, servers) in [(" TRUE ", 0), ("on", 1)] {
-            let app = App::for_test(toml, &[("MIOS_MCP_CLIENT_DISABLED", switch)]);
-            mcp_client_startup(&app).await;
+        let (app, peer, _home) = started("2025-06-18", json!([plain("t")])).await;
+        for (secret, status, tools) in [
+            ("sekret", "ready", 1),
+            ("other", "transport-scope-changed", 0),
+        ] {
+            let headers = json!({"Authorization": format!("Bearer {secret}")});
+            probe_server(
+                &app,
+                &json!({"id": "duck", "url": peer.url, "headers": headers}),
+            )
+            .await;
             let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-            assert_eq!(body["servers"].as_array().unwrap().len(), servers);
+            assert_eq!(body["servers"][0]["status"], status, "{secret}");
+            assert_eq!(
+                (keys(&app).len(), offered(&app).await.len()),
+                (tools, tools),
+                "{status}"
+            );
         }
+        let reply = mcp_call_tool(&app, "mcp.duck.t", &json!({}), false).await;
+        assert_eq!(reply, json!({"error": "unknown MCP tool: mcp.duck.t"}));
+        let count = ["initialize", "tools/list", "tools/call"].map(|method| peer.got(method).len());
+        assert_eq!(count, [1, 2, 0]);
+        mcp_client_shutdown(&app).await;
     }
 }

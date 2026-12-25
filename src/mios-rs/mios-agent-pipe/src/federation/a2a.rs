@@ -221,6 +221,10 @@ pub fn a2a_verify_principal(app: &Arc<App>, in_msg: &Value) -> (Option<bool>, St
     let text = a2a_text_from_message(in_msg, app.part::<A2a>().payload_semantic_frame);
     let (verdict, reason, claims) = principal::verify(app, in_msg.get("metadata"), &text);
     if verdict == Some(true) {
+        if ctx::get() == Some(ChangedBlock(true)) {
+            let why = "verify_error:a value cannot be read exactly";
+            return (Some(false), why.into(), claims);
+        }
         let revoked = load_crl(app);
         let agent = py::str_or_empty(&claims["agent"]);
         let kid = principal::agent_kid(app, &agent);
@@ -475,11 +479,6 @@ fn json_response(text: String) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], text).into_response()
 }
 
-/// The body as JSON, of any size, as the Python reads it.
-async fn json_body(body: Body) -> Option<Value> {
-    parse_json(&axum::body::to_bytes(body, usize::MAX).await.ok()?)
-}
-
 /// `json.loads` of bytes.
 pub(super) fn parse_json(bytes: &[u8]) -> Option<Value> {
     py::loads_bytes(bytes).ok()
@@ -515,32 +514,73 @@ async fn jsonrpc(State(app): State<Arc<App>>, body: Body) -> Response {
         let reply = a2a_rpc_err(&Value::Null, code, why, None, &[]);
         (StatusCode::BAD_REQUEST, Json(reply)).into_response()
     };
-    let Some(call) = json_body(body).await else {
+    let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
+    let Some((call, raw)) = raw.and_then(|raw| Some((parse_json(&raw)?, raw))) else {
         return refused(-32700, "parse error");
     };
     if !call.is_object() && !call.is_array() {
         return refused(-32600, "invalid request");
     }
+    let mut changed = changed_blocks(&call, &raw);
     if app.part::<A2a>().stream_enabled && call["method"] == "message/stream" {
-        return stream(&app, call);
+        return stream(&app, call, changed.pop().unwrap_or_default());
     }
     let reply = to_the_end(async move {
-        let Value::Array(calls) = &call else {
-            return jsonrpc_dispatch(&app, &call).await;
-        };
         let mut replies = Vec::new();
-        for call in calls.iter().filter(|call| call.is_object()) {
-            replies.push(jsonrpc_dispatch(&app, call).await);
+        for (call, changed) in calls_in(&call).iter().zip(changed) {
+            if call.is_object() {
+                ctx::set(changed);
+                replies.push(jsonrpc_dispatch(&app, call).await);
+            }
         }
-        Value::Array(replies)
+        match call {
+            Value::Array(_) => Value::Array(replies),
+            _ => replies.pop().unwrap_or_default(),
+        }
     });
     reply.await.map(Json).into_response()
 }
 
+/// Whether reading this call's message changed what its delegation block signs: a `Value` turns NaN into null, a whole
+/// number beyond 64 bits into a float and a lone surrogate into U+FFFD, so an altered block could match its signature.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct ChangedBlock(bool);
+
+/// The calls of a batch, or the one call.
+fn calls_in(body: &Value) -> &[Value] {
+    match body {
+        Value::Array(calls) => calls,
+        call => std::slice::from_ref(call),
+    }
+}
+
+fn changed_blocks(body: &Value, raw: &[u8]) -> Vec<ChangedBlock> {
+    fn message(call: &Value) -> &Value {
+        &call["params"]["message"]
+    }
+    let block = |call: &Value| !message(call)["metadata"][principal::METADATA_KEY].is_null();
+    let calls = calls_in(body);
+    // Reading twice is only worth it for a block.
+    let kept = calls.iter().any(block).then(|| py::Kept::whole(raw).ok());
+    let changed = |(at, call): (usize, &Value)| {
+        let same = kept.iter().flatten().any(|kept| {
+            let (held, read) = (message(&calls_in(&kept.value)[at]), message(call));
+            kept.exact(&held["parts"], &read["parts"])
+                && kept.exact(
+                    &held["metadata"][principal::METADATA_KEY],
+                    &read["metadata"][principal::METADATA_KEY],
+                )
+        });
+        ChangedBlock(block(call) && !same)
+    };
+    calls.iter().enumerate().map(changed).collect()
+}
+
 /// `message/stream`: the working task, then the finished one, as server-sent events.
-fn stream(app: &Arc<App>, call: Value) -> Response {
+fn stream(app: &Arc<App>, call: Value, changed: ChangedBlock) -> Response {
     let app = app.clone();
     let events = ctx::stream(move |out| async move {
+        ctx::set(changed);
         let event = |reply: Value| format!("data: {}\n\n", py::dumps(&reply));
         let (id, params) = (&call["id"], &call["params"]);
         let in_msg = &params["message"];
@@ -933,7 +973,8 @@ mod tests {
             let (parts, body) = request.into_parts();
             let auth = parts.headers.get(header::AUTHORIZATION);
             let auth = auth.map_or("", |auth| auth.to_str().unwrap()).to_owned();
-            let body = json_body(body).await.unwrap();
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            let body = parse_json(&body).unwrap();
             kept.lock()
                 .unwrap()
                 .push((parts.uri.path().to_owned(), auth, body));
@@ -1421,6 +1462,47 @@ mod tests {
             }
         }
         assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
+    }
+
+    #[tokio::test]
+    async fn a_signed_block_that_reading_changes_is_refused() {
+        let (port, seen) = server(200, chat_reply()).await;
+        let port = port.to_string();
+        let (app, _dir) = with_key(&[
+            ("MIOS_PORTS_AGENT_PIPE", &port),
+            ("MIOS_A2A_PRINCIPAL_MODE", "enforce"),
+        ]);
+        let text = "hi \u{fffd}";
+        let mut block = a2a_principal_metadata(&app, text, "peer", None).unwrap();
+        block["claims"]["n"] = json!([null, 1e30, "\u{fffd}"]);
+        let signed = principal::passport_sign(&app, "a2a_delegation", &block["claims"]);
+        block["passport"] = signed.unwrap();
+        let message = json!({"parts": [{"text": text}], "metadata": {"mios_principal": block}});
+        let mut call = json!({"id": 1, "method": "SendMessage", "params": {"message": message}});
+        // What nothing signs may hold anything.
+        let sent = call
+            .to_string()
+            .replacen('{', "{\"\\ud800\":1,\"x\":\"\\ud800\",", 1);
+        let why = "signed principal required: verify_error:a value cannot be read exactly";
+        for (part, other) in [
+            ("[null,", "[NaN,"),
+            ("1e+30", "1000000000000000000000000000000"),
+            (",\"\u{fffd}\"", ",\"\\ud800\""),
+            ("hi \u{fffd}", "hi \\ud800"),
+        ] {
+            assert!(sent.contains(part), "{sent}");
+            let altered = sent.replace(part, other);
+            // A batch checks each message for itself.
+            let (_, reply) = post(&app, "/a2a", &format!("[{altered},7,{sent}]")).await;
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply[0]["error"]["message"], why, "{other}");
+            assert!(reply[1]["result"].is_object(), "{reply}");
+        }
+        call["method"] = "message/stream".into();
+        let altered = call.to_string().replace("[null,", "[NaN,");
+        let (_, events) = post(&app, "/a2a", &altered).await;
+        assert!(events.contains(why), "{events}");
+        assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]

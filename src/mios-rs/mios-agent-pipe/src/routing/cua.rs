@@ -739,8 +739,47 @@ mod tests {
         json!({"success": true, "output": format!("saved to {} ok", path.display())})
     }
 
-    #[test]
-    fn verdicts_and_endings_match_python() {
+    #[tokio::test]
+    async fn answers_pictures_and_points_are_read_as_python_reads_them() {
+        for (action, windows, linux) in [
+            (
+                "screenshot",
+                "windows_desktop_screenshot",
+                "linux_desktop_screenshot",
+            ),
+            ("click", "windows_desktop_click", "linux_desktop_click"),
+            (
+                "type",
+                "windows_desktop_type_text",
+                "linux_desktop_type_text",
+            ),
+            (
+                "key",
+                "windows_desktop_press_key",
+                "linux_desktop_press_key",
+            ),
+            (
+                "find_element",
+                "windows_desktop_find_element_by_name",
+                "linux_desktop_find_element_by_name",
+            ),
+            (
+                "click_element",
+                "windows_desktop_click_element",
+                "linux_desktop_click",
+            ),
+            (
+                "list_windows",
+                "windows_desktop_list_elements",
+                "linux_desktop_window_list",
+            ),
+        ] {
+            let verbs = ["windows", "linux", "macos", ""].map(|on| resolve_verb(action, on));
+            assert_eq!(verbs, [Some(windows), Some(linux), None, None], "{action}");
+        }
+        for (action, platform) in [("teleport", "windows"), ("", "")] {
+            assert_eq!(resolve_verb(action, platform), None, "{action:?}");
+        }
         for (text, done) in [
             (r#"{"done": true, "reason": "ok"}"#, true),
             (r#"{"done": false}"#, false),
@@ -749,24 +788,36 @@ mod tests {
             ("status done: yes", true),
             ("uhhh maybe?", false),
             ("", false),
+            ("the task is NOT_DONE yet, done soon", false),
             ("the task is NOT_DONE yet, done: yes", false),
             (r#"{"done": true, "why": {}}"#, false),
         ] {
             assert_eq!(says_done(text), done, "{text}");
         }
-        assert_eq!(ending(9, 10, true, 5), Some(GOAL_REACHED));
-        assert_eq!(ending(10, 10, false, 0), Some(MAX_STEPS));
-        assert_eq!(ending(3, 10, false, 2), Some(STALLED));
-        assert_eq!(ending(2, 10, false, 1), None);
-        assert_eq!(resolve_verb("teleport", "windows"), None);
-        assert_eq!(resolve_verb("click", "macos"), None);
-        let path = |text: &str| png_path(&json!({ "output": text }));
-        assert_eq!(path("saved to /tmp/shot.png ok").unwrap(), "/tmp/shot.png");
-        assert_eq!(
-            path(r"wrote C:\Users\m\a.png done").unwrap(),
-            r"C:\Users\m\a.png"
-        );
-        assert_eq!(path("nothing here"), None);
+        for (step, done, stalls, end) in [
+            (9, true, 5, Some(GOAL_REACHED)),
+            (10, true, 9, Some(GOAL_REACHED)),
+            (10, false, 0, Some(MAX_STEPS)),
+            (3, false, 2, Some(STALLED)),
+            (2, false, 1, None),
+        ] {
+            assert_eq!(ending(step, 10, done, stalls), end, "{step} {done}");
+        }
+        for (result, path) in [
+            (
+                json!({"output": "saved to /tmp/shot.png ok"}),
+                Some("/tmp/shot.png"),
+            ),
+            (
+                json!({"output": r"wrote C:\Users\m\a.png done"}),
+                Some(r"C:\Users\m\a.png"),
+            ),
+            (json!({"output": "nothing here"}), None),
+            (json!({}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(png_path(&result).as_deref(), path, "{result}");
+        }
         for (bounds, holds) in [
             (json!([900, 400, 1000, 450]), true),
             (json!([900, 400, 100, 50]), true),
@@ -786,182 +837,279 @@ mod tests {
         ] {
             assert_eq!(bounds_contain(&bounds, 983.0, 415.0), holds, "{bounds}");
         }
+
+        let dir = tempfile::tempdir().unwrap();
+        let blank = json!({"success": true, "output": "screenshot taken but no path here"});
+        let (one, two) = (png(&dir, 1, 800, 600), png(&dir, 2, 800, 600));
+        let shots = json!({"windows_desktop_screenshot": [one, one, two, blank]});
+        let app = app(shots, json!([]), json!([]));
+        let mut looks = Vec::new();
+        for platform in ["windows", "windows", "windows", "windows", "macos"] {
+            looks.push(look(&app, platform, None).await.unwrap());
+        }
+        assert!(looks[0].image.is_some() && !looks[0].differs(&looks[1]));
+        assert!(looks[1].differs(&looks[2]));
+        for (at, mark) in [(3, "screenshot taken but no path here"), (4, "")] {
+            assert_eq!((&looks[at].image, looks[at].mark.as_str()), (&None, mark));
+        }
+
+        // The resizer sets the scale, and without it the picture's own size is read.
+        let raw = std::fs::read(dir.path().join("1.png")).unwrap();
+        let run = |name: &str, script: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join(name);
+            if !script.is_empty() {
+                std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+                std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+            }
+            path.display().to_string()
+        };
+        let sizes = r#"cat >/dev/null; printf small; echo '{"W_tensor": 28, "H_tensor": 56, "W_orig": 80}' >&2"#;
+        app.part::<Screen>().set_geometry(Geometry {
+            tensor: (1000.0, 1000.0),
+            original: (1920.0, 1080.0),
+        });
+        for (resizer, given, kept, tensor, original) in [
+            (
+                run("none", ""),
+                raw.clone(),
+                raw.clone(),
+                (1000.0, 1000.0),
+                (800.0, 600.0),
+            ),
+            (
+                run("ok", sizes),
+                vec![7; 1 << 20],
+                b"small".to_vec(),
+                (28.0, 56.0),
+                (80.0, 600.0),
+            ),
+            (
+                run("refuses", "echo no >&2; exit 1"),
+                raw.clone(),
+                raw,
+                (28.0, 56.0),
+                (80.0, 600.0),
+            ),
+        ] {
+            assert!(fit(&app, &resizer, given).await == kept, "{resizer}");
+            let now = app.part::<Screen>().geometry();
+            assert_eq!(now, Geometry { tensor, original }, "{resizer}");
+        }
     }
 
     #[tokio::test]
-    async fn a_click_goes_to_the_element_or_the_scaled_point() {
-        let args = json!({"x": 512, "y": 384}).as_object().cloned().unwrap();
+    async fn a_goal_is_worked_on_until_an_honest_ending() {
+        // A click goes to the element under the point, or else to the point on the real screen.
+        let verb = "windows_desktop_click";
         let elements = json!({"elements": [
-            {"name": "Window", "bounds": [0, 0, 1900, 1000]},
+            {"name": "Window", "bounds": [200, 200, 1900, 1000]},
             {"name": "Save", "bounds": [900, 400, 1000, 450]},
         ]});
-        let listed = json!([{"success": true, "output": elements.to_string()}]);
-        let one = app(
-            json!({"windows_desktop_list_elements": listed}),
-            json!([]),
-            json!([]),
-        );
-        let verb = "windows_desktop_click";
-        click(&one, verb, &args, "windows", None).await.unwrap();
-        assert_eq!(
-            calls(&one)[1..],
-            [(
-                "windows_desktop_click_element".into(),
-                json!({"name": "Save"})
-            )]
-        );
-        for (model, x, y) in [("qwen3-vl", 983, 415), ("other", 768, 576)] {
-            let app = app_with(model, json!({}), json!([]), json!([]));
+        let listed = json!({"windows_desktop_list_elements": [{"success": true, "output": elements.to_string()}]});
+        let by_name = ("windows_desktop_click_element", json!({"name": "Save"}));
+        for (model, tools, x, y, clicked) in [
+            ("qwen3-vl", &listed, 512, 384, by_name),
+            (
+                "qwen3-vl",
+                &listed,
+                100,
+                100,
+                (verb, json!({"x": 192, "y": 108})),
+            ),
+            (
+                "qwen3-vl",
+                &json!({}),
+                512,
+                384,
+                (verb, json!({"x": 983, "y": 415})),
+            ),
+            (
+                "qwen2.5-vl",
+                &json!({}),
+                512,
+                384,
+                (verb, json!({"x": 768, "y": 576})),
+            ),
+        ] {
+            let app = app_with(model, tools.clone(), json!([]), json!([]));
             app.part::<Screen>().set_geometry(Geometry {
                 tensor: (1280.0, 720.0),
                 original: (1920.0, 1080.0),
             });
+            let args = json!({"x": x, "y": y}).as_object().cloned().unwrap();
             click(&app, verb, &args, "windows", None).await.unwrap();
-            assert_eq!(calls(&app)[1], (verb.into(), json!({"x": x, "y": y})));
+            let list = ("windows_desktop_list_elements".to_owned(), json!({}));
+            let clicked = (clicked.0.to_owned(), clicked.1);
+            assert_eq!(calls(&app), [list, clicked], "{model} {x}");
+            let bad = json!({"x": "left"}).as_object().cloned().unwrap();
+            assert!(click(&app, verb, &bad, "windows", None).await.is_err());
         }
-        let bad = json!({"x": "left"}).as_object().cloned().unwrap();
-        assert!(click(&one, verb, &bad, "windows", None).await.is_err());
-    }
 
-    #[tokio::test]
-    async fn the_resizer_sets_the_scale_and_its_absence_reads_the_picture() {
-        use std::os::unix::fs::PermissionsExt;
-        let app = app(json!({}), json!([]), json!([]));
-        let dir = tempfile::tempdir().unwrap();
-        let stub = |name: &str, script: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path.display().to_string()
-        };
-        png(&dir, 1, 800, 600);
-        let raw = std::fs::read(dir.path().join("1.png")).unwrap();
-        let geometry = || {
-            let g = app.part::<Screen>().geometry();
-            (g.tensor, g.original)
-        };
-        let gone = dir.path().join("none").display().to_string();
-        assert_eq!(fit(&app, &gone, raw.clone()).await, raw);
-        assert_eq!(geometry(), ((1000.0, 1000.0), (800.0, 600.0)));
-        let ok = stub(
-            "ok",
-            r#"cat >/dev/null; printf small; echo '{"W_tensor": 28, "H_tensor": 56, "W_orig": 80}' >&2"#,
-        );
-        assert_eq!(fit(&app, &ok, vec![7; 1 << 20]).await, b"small");
-        assert_eq!(geometry(), ((28.0, 56.0), (80.0, 600.0)));
-        let refuses = stub("refuses", "echo no >&2; exit 1");
-        assert_eq!(fit(&app, &refuses, raw.clone()).await, raw);
-        assert_eq!(geometry(), ((28.0, 56.0), (80.0, 600.0)));
-    }
-
-    #[tokio::test]
-    async fn the_route_refuses_when_off_and_reports_the_steps() {
         let off = App::for_test("", &[]);
         let (status, body) = ask_route(&off, r#"{"goal": "x"}"#).await;
         assert_eq!((status, &body["enabled"]), (200, &json!(false)));
+        assert!(body.get("error").is_none() && calls(&off).is_empty());
 
         let dir = tempfile::tempdir().unwrap();
-        let shots = [1, 2, 3].map(|mark| png(&dir, mark, 1920, 1080));
-        let app = app(
-            json!({"linux_desktop_screenshot": shots}),
-            json!([{"action": "key", "args": {"key": "super"}}, {"action": "nap"}]),
-            json!([{"done": false}, {"done": true}]),
-        );
-        for body in ["not json", r#"{"goal": "  "}"#] {
-            assert_eq!(
-                ask_route(&app, body).await,
-                (
-                    400,
-                    json!({"object": "mios.computer_use", "error": "missing 'goal'"})
-                )
-            );
-        }
-        // One key press, then two steps without a usable plan.
-        let (status, body) =
-            ask_route(&app, r#"{"goal": "open settings", "platform": " Linux"}"#).await;
-        assert_eq!(status, 200);
-        assert_eq!(
-            body,
+        let shot = |mark| png(&dir, mark, 1920, 1080);
+        let linux = |marks: &[u8]| {
+            let shots: Vec<_> = marks.iter().map(|mark| shot(*mark)).collect();
+            json!({"linux_desktop_screenshot": shots})
+        };
+        let windows = |answer: Value| json!({"windows_desktop_screenshot": [answer]});
+        let click_at = |x| json!({"action": "click", "args": {"x": x, "y": 1}});
+        let step = |action: &str, verb: &str, changed: bool| json!({"action": action, "verb": verb, "ok": true, "changed": changed});
+        let ended = |platform: &str, goal: &str, status: &str, steps: Value| {
             json!({
-                "object": "mios.computer_use", "enabled": true, "platform": "linux",
-                "goal": "open settings", "status": "stalled", "n_steps": 1,
-                "steps": [{"action": "key", "verb": "linux_desktop_press_key", "ok": true, "changed": true}],
-                "reached": false,
+                "object": "mios.computer_use", "enabled": true, "platform": platform, "goal": goal,
+                "status": status, "n_steps": steps.as_array().unwrap().len(), "steps": steps,
+                "reached": status == "goal_reached",
             })
-        );
-        let desk = app.part::<Desk>();
-        let asked = desk.asked.lock().unwrap();
-        assert_eq!(asked[0].url, "http://vision/v1/chat/completions");
-        assert!(asked[0]
-            .headers
-            .contains(&("authorization".into(), "Bearer secret".into())));
-    }
+        };
+        let failed = |why: &str| json!({"object": "mios.computer_use", "error": why});
+        let (press, tap) = ("linux_desktop_press_key", "linux_desktop_click");
+        for (label, request, tools, plans, verdicts, status, answer) in [
+            (
+                "no JSON",
+                "not json",
+                json!({}),
+                json!([]),
+                json!([]),
+                400,
+                failed("missing 'goal'"),
+            ),
+            (
+                "a blank goal",
+                r#"{"goal": "   "}"#,
+                json!({}),
+                json!([]),
+                json!([]),
+                400,
+                failed("missing 'goal'"),
+            ),
+            (
+                "a goal of separators",
+                r#"{"goal": "\u001c"}"#,
+                json!({}),
+                json!([]),
+                json!([]),
+                400,
+                failed("missing 'goal'"),
+            ),
+            (
+                "one key press, then two steps without a usable plan",
+                r#"{"goal": "open settings", "platform": " Linux"}"#,
+                linux(&[1, 2, 3]),
+                json!([{"action": "key", "args": {"key": "super"}}, {"action": "nap"}]),
+                json!([{"done": false}, {"done": true}]),
+                200,
+                ended(
+                    "linux",
+                    "open settings",
+                    "stalled",
+                    json!([step("key", press, true)]),
+                ),
+            ),
+            (
+                "three steps to the goal, the last without a change",
+                r#"{"goal": "open settings and toggle wifi", "platform": "linux", "max_steps": 9}"#,
+                linux(&[1, 2, 2, 3, 3]),
+                json!([{"action": "key"}, click_at(1), {"action": "type"}]),
+                json!([{"done": false}, {"done": false}, {"done": true}]),
+                200,
+                ended(
+                    "linux",
+                    "open settings and toggle wifi",
+                    "goal_reached",
+                    json!([
+                        step("key", press, true),
+                        step("click", tap, true),
+                        step("type", "linux_desktop_type_text", false)
+                    ]),
+                ),
+            ),
+            (
+                "the budget spent",
+                r#"{"goal": "x", "platform": "linux", "max_steps": 1}"#,
+                linux(&[1, 2]),
+                json!([{"action": "key"}]),
+                json!([{"done": false}]),
+                200,
+                ended("linux", "x", "max_steps", json!([step("key", press, true)])),
+            ),
+            (
+                "already done",
+                r#"{"goal": "x"}"#,
+                windows(shot(1)),
+                json!([{"done": true}]),
+                json!([{"done": true}]),
+                200,
+                ended(
+                    "windows",
+                    "x",
+                    "goal_reached",
+                    json!([{"action": "verify", "verb": null, "ok": true, "changed": false}]),
+                ),
+            ),
+            (
+                "nothing to see",
+                r#"{"goal": "x"}"#,
+                windows(json!({"success": true, "output": "no path"})),
+                json!([]),
+                json!([]),
+                200,
+                ended(
+                    "windows",
+                    "x",
+                    "stalled",
+                    json!([{"action": "screenshot", "verb": "windows_desktop_screenshot", "ok": false, "changed": false}]),
+                ),
+            ),
+            (
+                "clicks without effect need a person",
+                r#"{"goal": "x", "max_steps": 5}"#,
+                windows(shot(1)),
+                json!([click_at(1)]),
+                json!([{}]),
+                200,
+                failed("HITL escalation: 3 click retries exhausted without state change"),
+            ),
+            (
+                "a broken tool",
+                r#"{"goal": "x"}"#,
+                windows(json!({"raise": "boom"})),
+                json!([]),
+                json!([]),
+                200,
+                failed("boom"),
+            ),
+        ] {
+            let app = app(tools, plans, verdicts);
+            assert_eq!(ask_route(&app, request).await, (status, answer), "{label}");
+            let clicks = calls(&app).iter().filter(|call| call.0 == verb).count();
+            let stuck = label.starts_with("clicks without");
+            assert_eq!(clicks, if stuck { 3 } else { 0 }, "{label}");
+            for asked in app.part::<Desk>().asked.lock().unwrap().iter() {
+                assert_eq!(asked.url, "http://vision/v1/chat/completions");
+                let key = ("authorization".into(), "Bearer secret".into());
+                assert!(asked.headers.contains(&key), "{label}");
+            }
+        }
 
-    #[tokio::test]
-    async fn requests_and_plans_are_read_as_python_reads_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let shots = [1, 2].map(|mark| png(&dir, mark, 10, 10));
+        // The byte order mark, separators as space, an empty session, pairs as arguments and NaN are Python's.
         let app = app(
-            json!({"linux_desktop_screenshot": shots}),
+            linux(&[1, 2]),
             json!([{"action": "\u{1c}type", "args": [["text", "hi"]]}]),
             json!(["{\"done\": true, \"sure\": NaN}"]),
         );
         let body = "\u{feff}{\"goal\": \"\\u001cg\\u001f\", \"platform\": \"linux\\u001f\", \"session_id\": \"\"}";
-        let (_, answer) = ask_route(&app, body).await;
-        assert_eq!(
-            (&answer["goal"], &answer["status"]),
-            (&json!("g"), &json!("goal_reached"))
-        );
+        let steps = json!([step("type", "linux_desktop_type_text", true)]);
+        let answer = ended("linux", "g", "goal_reached", steps);
+        assert_eq!(ask_route(&app, body).await, (200, answer));
         let typed = ("linux_desktop_type_text".into(), json!({"text": "hi"}));
         assert_eq!(calls(&app)[1], typed);
         let sessions = app.part::<Desk>().sessions.lock().unwrap().clone();
         assert_eq!(sessions[1].as_deref(), Some(""));
-        assert_eq!(ask_route(&app, r#"{"goal": "\u001c"}"#).await.0, 400);
-    }
-
-    #[tokio::test]
-    async fn clicks_without_effect_need_a_person_and_failures_are_told() {
-        let dir = tempfile::tempdir().unwrap();
-        let same = json!({"windows_desktop_screenshot": [png(&dir, 1, 10, 10)]});
-        let plan = json!([{"action": "click", "args": {"x": 1, "y": 1}}]);
-        let stuck = app(same.clone(), plan, json!([{}]));
-        let (status, body) = ask_route(&stuck, r#"{"goal": "x"}"#).await;
-        assert_eq!(status, 200);
-        assert!(body["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("HITL escalation"));
-        let clicks = calls(&stuck);
-        let clicks = clicks.iter().filter(|c| c.0 == "windows_desktop_click");
-        assert_eq!(clicks.count(), 3);
-
-        let reached = app(same, json!([{"done": true}]), json!([{"done": true}]));
-        let (_, body) = ask_route(&reached, r#"{"goal": "x"}"#).await;
-        assert_eq!(
-            (&body["status"], &body["reached"]),
-            (&json!("goal_reached"), &json!(true))
-        );
-
-        let blind = app(
-            json!({"windows_desktop_screenshot": [{"success": true, "output": "no path"}]}),
-            json!([]),
-            json!([]),
-        );
-        let (_, body) = ask_route(&blind, r#"{"goal": "x"}"#).await;
-        assert_eq!(
-            (&body["status"], &body["n_steps"]),
-            (&json!("stalled"), &json!(1))
-        );
-
-        let broken = app(
-            json!({"windows_desktop_screenshot": [{"raise": "boom"}]}),
-            json!([]),
-            json!([]),
-        );
-        let (_, body) = ask_route(&broken, r#"{"goal": "x"}"#).await;
-        assert_eq!(
-            body,
-            json!({"object": "mios.computer_use", "error": "boom"})
-        );
     }
 }

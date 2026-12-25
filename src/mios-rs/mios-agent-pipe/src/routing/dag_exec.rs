@@ -1335,6 +1335,85 @@ mod tests {
             let got = substitute_refs(&args, &results);
             assert_eq!(got, Ok(json!({"k": filled, "e": 5})), "{label}");
         }
+        // Longer outputs, and arguments of other kinds.
+        let lines = concat!(
+            r#"{"category":"linux-flatpak","name":"devel","description":"Files (org.gnome.Nautilus.Devel)","launch":"mios-gui devel"}"#,
+            "\n",
+            r#"{"category":"linux-rpm-gui","name":"org.gnome.Nautilus.Devel_flatpak","description":"Files","launch":"mios-gui org.gnome.Nautilus.Devel_flatpak"}"#,
+            "\n"
+        );
+        let found: HashMap<String, Value> = [
+            ("lines", lines.to_owned()),
+            (
+                "object",
+                r#"{"name":"chrome","launch":"mios-gui chrome","desc":"Chromium"}"#.into(),
+            ),
+            ("n1", "Kingdom Come: Deliverance II".into()),
+            ("n2", "Steam".into()),
+            ("long", "a".repeat(2000)),
+            (
+                "words",
+                "long output that exceeds the per-ref cap ".repeat(50),
+            ),
+        ]
+        .map(|(id, output)| (id.to_owned(), json!({"output": output, "success": true})))
+        .into();
+        let cap = "long output that exceeds the per-ref cap ".repeat(50);
+        for (case, args, want) in [
+            (
+                "lines: the first one's name",
+                json!({"name": "#Elines"}),
+                json!({"name": "devel"}),
+            ),
+            (
+                "lines: a field",
+                json!({"name": "#Elines.launch"}),
+                json!({"name": "mios-gui devel"}),
+            ),
+            (
+                "lines: another field",
+                json!({"label": "#Elines.description"}),
+                json!({"label": "Files (org.gnome.Nautilus.Devel)"}),
+            ),
+            (
+                "one object",
+                json!({"name": "#Eobject"}),
+                json!({"name": "chrome"}),
+            ),
+            (
+                "plain text",
+                json!({"name": "#En1"}),
+                json!({"name": "Kingdom Come: Deliverance II"}),
+            ),
+            (
+                "two in one text",
+                json!({"query": "launch #En1 via #En2"}),
+                json!({"query": "launch Kingdom Come: Deliverance II via Steam"}),
+            ),
+            (
+                "cut to 1024 characters",
+                json!({"name": "#Elong"}),
+                json!({"name": "a".repeat(1024)}),
+            ),
+            (
+                "cut to 1024 characters, words",
+                json!({"x": "#Ewords"}),
+                json!({"x": cap[..1024]}),
+            ),
+            (
+                "an unknown node",
+                json!({"name": "#Enmissing"}),
+                json!({"name": "#Enmissing"}),
+            ),
+            (
+                "no text",
+                json!({"count": 5, "alive": true, "tags": ["a", "b"]}),
+                json!({"count": 5, "alive": true, "tags": ["a", "b"]}),
+            ),
+            ("no arguments", json!({}), json!({})),
+        ] {
+            assert_eq!(substitute_refs(&args, &found).unwrap(), want, "{case}");
+        }
         assert_eq!(substitute_refs(&Value::Null, &results), Ok(json!({})));
         assert!(substitute_refs(&json!(["x"]), &results).is_err());
 

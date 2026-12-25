@@ -485,9 +485,19 @@ mod tests {
     const FILE: &str = "Content-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\
                         Content-Type: audio/x\r\n\r\n";
 
+    fn fault(message: &str, kind: &str, code: &str) -> String {
+        let mut error = json!({"message": message, "type": kind});
+        if !code.is_empty() {
+            error["code"] = code.into();
+        }
+        json!({ "error": error }).to_string()
+    }
+
     #[tokio::test]
-    async fn recordings_are_forwarded_as_a_new_form() {
+    async fn recordings_are_forwarded_as_a_new_form_or_refused() {
         let (app, seen) = services().await;
+        let path = "/v1/audio/transcriptions";
+        let form = "multipart/form-data; boundary=B";
         let part = |head: &str| format!("Content-Disposition: form-data; {head}\r\n\r\n");
         let cases = [
             (
@@ -523,114 +533,117 @@ mod tests {
             ),
         ];
         for (body, kind, answer, language, file) in cases {
-            let reply = send(
-                &app,
-                "/v1/audio/transcriptions",
-                "multipart/form-data; boundary=B",
-                body.into(),
-            )
-            .await;
-            assert_eq!(reply, (200, kind.into(), answer.into()));
+            let reply = send(&app, path, form, body.into()).await;
+            assert_eq!(reply, (200, kind.into(), answer.into()), "{file}");
             assert_eq!(
                 seen.lock().unwrap().pop().unwrap(),
                 format!(
                     "hear --MARK\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson{language}\
                      \r\n--MARK\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file}\r\n--MARK--\r\n"
-                )
+                ),
+                "{file}"
             );
         }
-    }
 
-    #[tokio::test]
-    async fn bad_forms_are_refused_as_the_python_does() {
-        let (app, seen) = services().await;
-        let form = "multipart/form-data; boundary=B";
         let malformed = "multipart/form-data body is required";
         let missing = "'file' upload field is required";
         let field = "--B\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n";
-        for (kind, body, message) in [
+        #[rustfmt::skip]
+        let bad = [
             (form, format!("--B\r\n{FILE}\r\n--B--"), "empty audio file"),
             (form, format!("--B\r\n{FILE}--B--"), "empty audio file"),
             (form, format!("{field}S\r\n--B--"), missing),
             (form, format!("--B\r\n{FILE}SOUND"), missing),
             (form, "--B\r\nContent-Dis".into(), missing),
             (form, String::new(), missing),
-            (
-                form,
-                "--B\r\nContent-Disposition: form-data\r\n\r\nS\r\n--B--".into(),
-                malformed,
-            ),
+            (form, "--B\r\nContent-Disposition: form-data\r\n\r\nS\r\n--B--".into(), malformed),
             (form, format!("--C\r\n{FILE}S\r\n--C--"), malformed),
             (form, "hello".into(), malformed),
-            (
-                form,
-                format!("{field}{}\r\n--B--", "a".repeat(MAX_FIELD_BYTES + 1)),
-                malformed,
-            ),
-            (
-                form,
-                format!("--B\r\n{}{FILE}S\r\n--B--", "a: b\r\n".repeat(8)),
-                malformed,
-            ),
-            (
-                form,
-                format!("--B\r\nA b: c\r\n{FILE}S\r\n--B--"),
-                malformed,
-            ),
-            (
-                form,
-                format!("--B\r\nA: b\rc\r\n{FILE}S\r\n--B--"),
-                malformed,
-            ),
-            (
-                "multipart/form-data",
-                format!("--B\r\n{FILE}S\r\n--B--"),
-                malformed,
-            ),
+            (form, format!("{field}{}\r\n--B--", "a".repeat(MAX_FIELD_BYTES + 1)), malformed),
+            (form, format!("--B\r\n{}{FILE}S\r\n--B--", "a: b\r\n".repeat(8)), malformed),
+            (form, format!("--B\r\nA b: c\r\n{FILE}S\r\n--B--"), malformed),
+            (form, format!("--B\r\nA: b\rc\r\n{FILE}S\r\n--B--"), malformed),
+            ("multipart/form-data", format!("--B\r\n{FILE}S\r\n--B--"), malformed),
             ("application/json", "{}".into(), missing),
-        ] {
-            let reply = send(&app, "/v1/audio/transcriptions", kind, body.into()).await;
-            let error = json!({"error": {"message": message, "type": "invalid_request_error"}});
-            assert_eq!(
-                (reply.0, reply.2),
-                (400, error.to_string()),
-                "{kind} {message}"
-            );
+        ];
+        for (kind, body, message) in bad {
+            let start = py::head(&body, 60).to_owned();
+            let reply = send(&app, path, kind, body.into()).await;
+            let expected = fault(message, "invalid_request_error", "");
+            assert_eq!((reply.0, reply.2), (400, expected), "{kind} {start:?}");
         }
         assert!(seen.lock().unwrap().is_empty());
+
+        let failing = format!("{}/absent", service_url(&app, "", "", "whisper").unwrap());
+        #[rustfmt::skip]
+        let down = [
+            ("no port", "", 503, "Local Whisper STT service port is not configured in SSOT", "stt_unavailable"),
+            ("down", "http://127.0.0.1:1", 502, "Local Whisper STT service is unavailable", "stt_unavailable"),
+            ("failing", &failing, 502, "Local Whisper STT failed (HTTP 404)", "stt_failed"),
+        ];
+        for (label, url, status, message, code) in down {
+            let app = App::for_test("", &[("MIOS_WHISPER_URL", url)]);
+            let body = format!("--B\r\n{FILE}S\r\n--B--");
+            let reply = send(&app, path, form, body.into()).await;
+            assert_eq!(
+                (reply.0, reply.2),
+                (status, fault(message, "server_error", code)),
+                "{label}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn speech_picks_the_voice_and_reports_failures() {
-        let (app, seen) = services().await;
-        for (body, sent) in [
-            (
-                r#"{"input": " hi ", "voice": "alloy"}"#,
-                r#"{"text":"hi","voice":"en_US-x"}"#,
-            ),
-            (
-                "\u{feff}{\"text\": \"\\u001chi\\u001f\", \"voice\": \"de_DE-y\"}",
-                r#"{"text":"hi","voice":"de_DE-y"}"#,
-            ),
-        ] {
-            let reply = send(&app, "/v1/audio/speech", "application/json", body.into()).await;
-            assert_eq!(reply, (200, "audio/wav".into(), "RIFFdata".into()));
-            let got = seen.lock().unwrap().pop().unwrap();
-            assert_eq!(got, format!("speak {sent}"));
+    async fn speech_finds_its_service_and_voice_and_reports_failures() {
+        let hosted = "[network]\nloopback = '127.0.0.9'\n[ports]\nwhisper = 81";
+        let port = ("MIOS_PORTS_WHISPER", "18178");
+        let host = ("MIOS_NETWORK_LOOPBACK", "localhost");
+        let url = |url: &'static str| ("MIOS_WHISPER_URL", url);
+        #[rustfmt::skip]
+        let places = [
+            (hosted, &[port][..], Some("http://127.0.0.9:18178")),
+            (hosted, &[port, host], Some("http://localhost:18178")),
+            (hosted, &[], Some("http://127.0.0.9:81")),
+            ("", &[port], Some("http://127.0.0.1:18178")),
+            (hosted, &[port, host, url("http://127.0.0.1:19001")], Some("http://127.0.0.1:19001")),
+            (hosted, &[url(" http://127.0.0.1:19001/ ")], Some("http://127.0.0.1:19001")),
+            ("", &[], None),
+        ];
+        for (toml, env, expected) in places {
+            let app = App::for_test(toml, env);
+            let got = service_url(&app, "MIOS_WHISPER_URL", "MIOS_PORTS_WHISPER", "whisper");
+            assert_eq!(got.as_deref(), expected, "{toml} {env:?}");
         }
-        let off = App::for_test("", &[]);
-        let down = App::for_test("", &[("MIOS_PIPER_URL", "http://127.0.0.1:1/")]);
+
+        let (app, seen) = services().await;
+        let failing = format!("{}/absent", service_url(&app, "", "", "piper").unwrap());
+        let served = |url: &str| App::for_test("", &[("MIOS_PIPER_URL", url)]);
+        let (off, down) = (served(""), served("http://127.0.0.1:1/"));
+        let failing = served(&failing);
         let hi = r#"{"input": "hi"}"#;
-        for (app, body, status, part) in [
-            (&app, "null", 400, "'input' text is required"),
-            (&app, "{", 400, "invalid JSON body"),
-            (&app, "[1]", 500, "Internal Server Error"),
-            (&off, hi, 503, "not configured in SSOT"),
-            (&down, hi, 502, "Local Piper TTS service is unavailable"),
-        ] {
+        let refused = |message| fault(message, "invalid_request_error", "");
+        let failed = |message, code| fault(message, "server_error", code);
+        let sound = || "RIFFdata".to_owned();
+        #[rustfmt::skip]
+        let cases = [
+            (&app, r#"{"input": " hi ", "voice": "alloy"}"#, 200, sound(), Some(r#"{"text":"hi","voice":"en_US-x"}"#)),
+            (&app, "\u{feff}{\"text\": \"\\u001chi\\u001f\", \"voice\": \"de_DE-y\"}", 200, sound(), Some(r#"{"text":"hi","voice":"de_DE-y"}"#)),
+            (&app, r#"{"input": "Hello there.", "voice": "en_US-lessac-medium"}"#, 200, sound(), Some(r#"{"text":"Hello there.","voice":"en_US-lessac-medium"}"#)),
+            (&app, "null", 400, refused("'input' text is required"), None),
+            (&app, r#"{"input": ""}"#, 400, refused("'input' text is required"), None),
+            (&app, r#"{"input": "   \n\t  "}"#, 400, refused("'input' text is required"), None),
+            (&app, "{", 400, refused("invalid JSON body"), None),
+            (&app, "[1]", 500, "Internal Server Error".to_owned(), None),
+            (&off, hi, 503, failed("Local Piper TTS service port is not configured in SSOT", "tts_unavailable"), None),
+            (&down, hi, 502, failed("Local Piper TTS service is unavailable", "tts_unavailable"), None),
+            (&failing, hi, 502, failed("Local Piper TTS synthesis failed (HTTP 404)", "tts_failed"), None),
+        ];
+        for (app, body, status, answer, sent) in cases {
             let reply = send(app, "/v1/audio/speech", "application/json", body.into()).await;
-            assert_eq!(reply.0, status, "{body}");
-            assert!(reply.2.contains(part), "{reply:?}");
+            assert_eq!((reply.0, reply.2), (status, answer), "{body}");
+            assert_eq!(reply.1 == "audio/wav", status == 200, "{body}");
+            let got = seen.lock().unwrap().pop();
+            assert_eq!(got, sent.map(|sent| format!("speak {sent}")), "{body}");
         }
     }
 }
