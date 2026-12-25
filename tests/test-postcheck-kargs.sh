@@ -21,6 +21,19 @@ grep -q '^mios_postcheck_expired_password()' "$PC" || die "99-postcheck.sh defin
 grep -q '^\[\[ "${BASH_SOURCE\[0\]}" == "$0" \]\] || return 0' "$PC" \
     || die "99-postcheck.sh has no source guard"
 
+# The programs the gates start: this checkout's, or the ones on PATH.
+if [ -z "${MIOS_MIOSD_BIN:-}" ]; then
+    (cd "$ROOT/src/mios-rs" && cargo build -q -p miosd) || die "cannot build miosd"
+    MIOS_MIOSD_BIN="$ROOT/src/mios-rs/target/debug/miosd"
+fi
+for MIOS_TOML_GET in "${MIOS_NATIVE_BIN_DIR:-}/mios-toml-get" \
+    "$ROOT"/tools/native/target/{,x86_64-unknown-linux-musl/,aarch64-unknown-linux-musl/}{release,debug}/mios-toml-get \
+    "$(type -P mios-toml-get || true)"; do
+    [ ! -x "$MIOS_TOML_GET" ] || break
+done
+export MIOS_MIOSD_BIN MIOS_TOML_GET
+"$MIOS_TOML_GET" --from - --value . <<<'{}' >/dev/null || die "no native mios-toml-get: cargo build -p mios-toml-get in tools/native"
+
 fix="$(mktemp -d)"
 trap 'rm -rf "$fix"' EXIT
 
@@ -130,16 +143,19 @@ if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed with no SSO
 grep -q "SSOT $pw_root/usr/share/mios/mios.toml is missing or unreadable" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the missing SSOT"; }
 printf 'not toml [[[\n' > "$pw_root/usr/share/mios/mios.toml"
 if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on a vendor SSOT that does not parse"; fi
-grep -q "$pw_root/usr/share/mios/mios.toml: does not parse as TOML" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the unparsable vendor SSOT"; }
+grep -q "$pw_root/usr/share/mios/mios.toml:.*does not parse as TOML" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the unparsable vendor SSOT"; }
 cp "$ROOT/usr/share/mios/mios.toml" "$pw_root/usr/share/mios/mios.toml"
 mkdir -p "$pw_root/etc/mios"
 printf 'not toml [[[\n' > "$pw_root/etc/mios/mios.toml"
 if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on a host overlay that does not parse"; fi
-grep -q "$pw_root/etc/mios/mios.toml: does not parse as TOML" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the unparsable host overlay"; }
+grep -q "$pw_root/etc/mios/mios.toml:.*does not parse as TOML" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the unparsable host overlay"; }
 rm -f "$pw_root/etc/mios/mios.toml"
 printf '[bootc_install]\nroot_fs_type = "btrfs"\n' > "$pw_root/usr/share/mios/mios.toml"
 if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on an SSOT with no [identity].username"; fi
-grep -q 'username is missing or empty' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the missing username"; }
+grep -q "identity.username' is missing or empty" "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the missing username"; }
+printf '[identity]\nusername = true\n' > "$pw_root/usr/share/mios/mios.toml"
+if pwgate; then cat "$fix/out_pw" >&2; die "case 7c: the gate passed on a username that is not text"; fi
+grep -q 'is not a Linux account name' "$fix/out_pw" || { cat "$fix/out_pw" >&2; die "case 7c: failure does not name the wrong username"; }
 
 log "Case 8: shipped kargs.d and usr/lib/kernel/cmdline carry conflict-free lockdown=integrity and iommu=pt"
 CMDLINE_SRC="$ROOT/usr/lib/kernel/cmdline"

@@ -194,7 +194,11 @@ EOF
 chmod +x "$quadlets/resolver"
 cat > "$quadlets/toml-get" <<'TOML'
 #!/usr/bin/env bash
-printf '{"digest_mirrors":{"docker.io":"mirror.example"}}\n'
+case "$*" in
+    '--lines build.float.digest_mirrors?') echo docker.io ;;
+    'build.float.digest_mirrors docker.io') echo mirror.example ;;
+    *) exit 2 ;;
+esac
 TOML
 chmod +x "$quadlets/toml-get"
 chmod +x "$stub_bin/skopeo"

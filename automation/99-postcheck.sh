@@ -11,6 +11,10 @@ _mios_postcheck_owner_input="${MIOS_IDENTITY_USERNAME:-}"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/repo-hygiene.sh"
 
+# The installed programs, started directly: a bash launcher needs a second to load what common.sh exports.
+_toml_get() { "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" "$@"; }
+_miosd_run() { "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run "$@"; }
+
 # Gate: kargs.d under root $1 holds at least one *.toml, and each parses with
 # a kargs array of strings. A rootflags= karg carrying the btrfs-only
 # discard=async is rejected unless the SSOT [bootc_install].root_fs_type
@@ -18,35 +22,25 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/repo-hygiene.sh"
 # mount option and the root never mounts. tests/test-postcheck-kargs.sh
 # sources this.
 mios_postcheck_kargs() {
-    local dir="${1:-}/usr/lib/bootc/kargs.d" err
+    local dir="${1:-}/usr/lib/bootc/kargs.d" err="" root_fs="" file name list karg
     local ssot="${1:-}/usr/share/mios/mios.toml"
     [[ -d "$dir" ]] || die "Kargs.d missing: $dir"
     compgen -G "$dir/*.toml" >/dev/null || die "Kargs.d has no *.toml: $dir"
-    err="$(python3 - "$dir" "$ssot" <<'PY'
-import pathlib, sys, tomllib
-ssot = pathlib.Path(sys.argv[2])
-root_fs = ""
-if ssot.is_file():
-    try:
-        root_fs = str(tomllib.loads(ssot.read_text(encoding="utf-8"))
-                      .get("bootc_install", {}).get("root_fs_type", ""))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        print(f"{ssot}: {exc}")
-for f in sorted(pathlib.Path(sys.argv[1]).glob("*.toml")):
-    try:
-        k = tomllib.loads(f.read_text(encoding="utf-8")).get("kargs")
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        print(f"{f.name}: {exc}"); continue
-    if not isinstance(k, list) or not all(isinstance(v, str) for v in k):
-        print(f"{f.name}: kargs must be an array of strings"); continue
-    for v in k:
-        opts = v[len("rootflags="):].split(",") if v.startswith("rootflags=") else []
-        if "discard=async" in opts and root_fs != "btrfs":
-            print(f"{f.name}: {v} carries btrfs-only discard=async but "
-                  f"[bootc_install].root_fs_type is {root_fs or 'unset'!r}")
-PY
-)" || die "Kargs.d validator failed to run"
-    [[ -z "$err" ]] || die "Kargs.d invalid: $err"
+    if [[ -f "$ssot" ]]; then
+        root_fs="$(_toml_get --from "$ssot" --value bootc_install.root_fs_type "")" || die "Kargs.d invalid: cannot read $ssot"
+    fi
+    for file in "$dir"/*.toml; do
+        name="${file##*/}"
+        list="$(_toml_get --from "$file" --value kargs 2>&1)" || { err+="$name: $list"$'\n'; continue; }
+        # Without its strings a JSON list of strings is brackets and commas.
+        [[ "$(sed -E 's/"([^"\\]|\\.)*"//g' <<<"$list")" =~ ^\[,*\]$ ]] || { err+="$name: kargs must be an array of strings"$'\n'; continue; }
+        list="$(_toml_get --from "$file" --lines kargs)" || die "Kargs.d validator failed to run"
+        while IFS= read -r karg; do
+            [[ "$karg" == rootflags=* && ",${karg#rootflags=}," == *,discard=async,* && "$root_fs" != btrfs ]] || continue
+            err+="$name: $karg carries btrfs-only discard=async but [bootc_install].root_fs_type is '${root_fs:-unset}'"$'\n'
+        done <<<"$list"
+    done
+    [[ -z "$err" ]] || die "Kargs.d invalid: ${err%$'\n'}"
     mios_ok "Kargs.d: $(compgen -G "$dir/*.toml" | wc -l) files valid"
 }
 
@@ -55,8 +49,8 @@ PY
 # join (#242, Kabu 12 December: images bake no credentials). This replaces ruling Q5's expired
 # baked hash. The account is the one automation/11-user.sh made: the caller's MIOS_IDENTITY_USERNAME
 # build input, else [identity].username from the layered SSOT of root $1 (vendor + mios.d < host < user,
-# mios_toml.load_strict). There is no literal fallback: an SSOT that is missing, unreadable or names
-# no account fails the gate, naming the file. tests/test-postcheck-kargs.sh sources this.
+# mios-credential username, as in that phase). There is no literal fallback: an SSOT that is missing,
+# unreadable or names no account fails the gate, naming the file. tests/test-postcheck-kargs.sh sources this.
 mios_postcheck_expired_password() {
     local root="${1:-}"
     local shadow="${root}/etc/shadow"
@@ -70,31 +64,13 @@ mios_postcheck_expired_password() {
             host="${MIOS_HOST_TOML:-$host}"
         fi
         [[ -f "$vendor" && -r "$vendor" ]] || die "Owner login gate: SSOT $vendor is missing or unreadable; cannot resolve [identity].username (no literal fallback)"
-        local lib="" c out
-        for c in "${root}/usr/lib/mios" "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios" /usr/lib/mios; do
-            [[ -f "$c/mios_toml.py" ]] && { lib="$c"; break; }
-        done
-        [[ -n "$lib" ]] || die "Owner login gate: mios_toml not found; cannot resolve [identity].username from $vendor"
-        # load_strict, not the merged load: a layer that exists but does not parse fails, naming it.
-        out=$(MIOS_TOML_ROOT="$root" MIOS_VENDOR_TOML="$vendor" MIOS_VENDOR_TOML_D="$vendor_d" MIOS_HOST_TOML="$host" \
-            MIOS_HOST_TOML_D="${host%/*}/mios.d" python3 - "$lib" 2>&1 <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import mios_toml
-try:
-    data = mios_toml.load_strict(mios_toml.layer_paths())
-except mios_toml.LayerError as exc:
-    sys.exit(f"SSOT layer {exc}")
-ident = data.get("identity")
-name = ident.get("username") if isinstance(ident, dict) else None
-if not isinstance(name, str) or not name.strip():
-    sys.exit("[identity].username is missing or empty in every layer")
-print(name.strip())
-PY
-        ) || die "Owner login gate: cannot resolve [identity].username from the layered SSOT (vendor $vendor): ${out}"
-        owner="$out"
+        # Every layer must parse: the program names the one that does not.
+        owner=$(MIOS_TOML_ROOT="$root" MIOS_VENDOR_TOML="$vendor" MIOS_VENDOR_TOML_D="$vendor_d" MIOS_HOST_TOML="$host" \
+            MIOS_HOST_TOML_D="${host%/*}/mios.d" _miosd_run mios-credential username 2>&1) \
+            || die "Owner login gate: cannot resolve [identity].username from the layered SSOT (vendor $vendor): ${owner}"
     fi
-    [[ "$owner" =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ ]] || die "Owner login gate: [identity].username is not a Linux account name"
+    # true and false come from a setting that is not text.
+    [[ "$owner" =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ && "$owner" != @(true|false) ]] || die "Owner login gate: [identity].username is not a Linux account name"
     local line
     line=$(grep -E "^${owner//./\\.}:" "$shadow" 2>/dev/null || true)
     if [[ -n "$line" ]]; then
@@ -117,6 +93,30 @@ mios_postcheck_unit_execs() {
     done
     [[ -n "$miosd" ]] || die "Unit exec gate: native miosd is missing"
     "$miosd" unit-exec-check --root "$root" || die "Unit exec gate: an enabled unit names a program the image does not carry"
+}
+
+# Gate: no [agents.*] endpoint in settings file $1 names the port of the orchestrator ([ai].endpoint)
+# or of the gateway ([ports].hermes): a dispatch target must be a real worker, never the way in.
+mios_postcheck_agent_loops() {
+    local toml="$1" port=':([0-9]+)' orch="" gw rows agents name endpoint label bad=0
+    [[ -f "$toml" ]] || { echo "SKIP: $toml not found"; return 0; }
+    # A settings file whose [ai] is not a table names no way in, so it fails here.
+    _toml_get --from "$toml" --lines 'ai?' >/dev/null && endpoint="$(_toml_get --from "$toml" --value ai.endpoint "")" \
+        && gw="$(_toml_get --from "$toml" --value ports.hermes "")" \
+        && rows="$(_toml_get --from "$toml" --rows 'agents?' @ 'endpoint?')" \
+        && agents="$(_toml_get --from "$toml" --lines 'agents?')" || return 1
+    [[ "$endpoint" =~ $port ]] && orch="${BASH_REMATCH[1]}"
+    while IFS=$'\t' read -r name endpoint; do
+        [[ "$endpoint" =~ $port ]] || continue
+        case "${BASH_REMATCH[1]}" in "$gw") label=thin-gateway ;; "$orch") label=orchestrator ;; *) continue ;; esac
+        echo "  [agents.$name] endpoint $endpoint loops to the $label (:${BASH_REMATCH[1]})" >&2
+        bad=1
+    done <<<"$rows"
+    if ((bad)); then
+        echo "  a dispatch target must be a real worker ingress / model lane, never :$orch (orchestrator) / :$gw (gateway)" >&2
+        return 1
+    fi
+    echo "orchestrator=:$orch gateway=:$gw agents=$(grep -c . <<<"$agents" || true) clean"
 }
 
 # Publish-only gate for the artifacts generated during bake. 90-generate-sbom
@@ -248,27 +248,8 @@ if [[ -f /etc/wsl.conf ]]; then
         die "/etc/wsl.conf contains CRLF line endings"
     fi
     mios_log "Pure LF line endings"
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -c '
-import configparser, sys
-p = configparser.ConfigParser(strict=True, interpolation=None)
-try:
-    with open("/etc/wsl.conf") as f:
-        p.read_file(f)
-except Exception as e:
-    sys.stderr.write(f"wsl.conf parse failed: {e}\n"); sys.exit(1)
-required = {"boot": ["systemd"], "user": ["default"]}
-for section, keys in required.items():
-    if not p.has_section(section):
-        sys.stderr.write(f"wsl.conf missing required [section]: {section}\n"); sys.exit(1)
-    for k in keys:
-        if not p.has_option(section, k):
-            sys.stderr.write(f"wsl.conf missing required key: {section}.{k}\n"); sys.exit(1)
-print("  /etc/wsl.conf parses cleanly with all required sections/keys")
-' || die "/etc/wsl.conf failed parse/required-keys validation"
-    else
-        mios_skip "python3 unavailable -- wsl.conf parse (post-build only)"
-    fi
+    _miosd_run mios-build-step ini-check /etc/wsl.conf boot.systemd user.default \
+        || die "/etc/wsl.conf failed parse/required-keys validation"
     if [[ -f /usr/lib/wsl.conf ]]; then
         if ! cmp -s /etc/wsl.conf /usr/lib/wsl.conf; then
             die "/etc/wsl.conf drifted from /usr/lib/wsl.conf reference at build time"
@@ -492,58 +473,9 @@ fi
 mios_ok "No retired :11434 lane in active config"
 
 mios_log "Validate UNIFIED-AI-REDIRECTS: no [agents.*] dispatch target loops to the orchestrator/gateway"
-if command -v python3 >/dev/null 2>&1; then
-    if _recursion_out=$(python3 - <<'PYEOF'
-import os, re, sys
-try:
-    import tomllib
-except ImportError:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        print("SKIP: no tomllib"); sys.exit(0)
-toml = "/usr/share/mios/mios.toml"
-if not os.path.exists(toml):
-    print("SKIP: %s not found" % toml); sys.exit(0)
-with open(toml, "rb") as f:
-    d = tomllib.load(f)
-def _port(u):
-    m = re.search(r":(\d+)", str(u or ""))
-    return m.group(1) if m else ""
-ai = d.get("ai") or {}
-ports = d.get("ports") or {}
-orch = _port(ai.get("endpoint"))
-gw = str(ports.get("hermes") or "").strip()
-label = {}
-if orch:
-    label[orch] = "orchestrator"
-if gw:
-    label[gw] = "thin-gateway"
-bad = []
-for name, cfg in (d.get("agents") or {}).items():
-    if not isinstance(cfg, dict):
-        continue
-    ep = str(cfg.get("endpoint") or "").strip()
-    if not ep:
-        continue
-    p = _port(ep)
-    if p and p in label:
-        bad.append("  [agents.%s] endpoint %s loops to the %s (:%s)" % (name, ep, label[p], p))
-if bad:
-    sys.stderr.write("\n".join(bad) + "\n")
-    sys.stderr.write("  a dispatch target must be a real worker ingress / model lane, "
-                     "never :%s (orchestrator) / :%s (gateway)\n" % (orch, gw))
-    sys.exit(1)
-print("orchestrator=:%s gateway=:%s agents=%d clean" % (orch, gw, len(d.get("agents") or {})))
-PYEOF
-    ); then
-        mios_log "$_recursion_out"
-    else
-        die "UNIFIED-AI-REDIRECTS: an [agents.*] dispatch target loops back to the orchestrator/gateway"
-    fi
-else
-    mios_skip "python3 unavailable -- agent-recursion guard"
-fi
+_recursion_out="$(mios_postcheck_agent_loops /usr/share/mios/mios.toml)" \
+    || die "UNIFIED-AI-REDIRECTS: an [agents.*] dispatch target loops back to the orchestrator/gateway"
+mios_log "$_recursion_out"
 
 # Laws 3 and 6 have one definition: miosd's native check_bound_images /
 # check_quadlet_privilege, reached through the drift runner's [laws] dispatch
@@ -576,30 +508,9 @@ for _law in "6:UNPRIVILEGED-QUADLETS:every Quadlet declares User=" "3:BOUND-IMAG
 done
 
 mios_log "Run build-time capability benchmark"
-if command -v python3 >/dev/null 2>&1; then
-    python3 -c '
-import http.server, json, threading
-class MockHandler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps({
-            "choices": [{"message": {"content": "42 Paris"}}]
-        }).encode())
-server = http.server.HTTPServer(("127.0.0.1", 8649), MockHandler)
-server.serve_forever()
-' &
-    MOCK_PID=$!
-    sleep 0.5
-
-    /usr/libexec/mios/mios-bench run --suite gaia-lite --endpoint http://127.0.0.1:8649/v1 --k 1
-
-    kill "$MOCK_PID" || true
-    mios_ok "Benchmark harness executed"
-else
-    mios_skip "python3 missing -- benchmark run"
-fi
+_miosd_run mios-build-step chat-stub "42 Paris" /usr/libexec/mios/mios-bench run --suite gaia-lite --k 1 \
+    || die "Benchmark harness failed"
+mios_ok "Benchmark harness executed"
 
 mios_log "Validate BARE-SAFE-ENV: system-sync-env"
 _sync_env="/usr/libexec/mios/system-sync-env.sh"
