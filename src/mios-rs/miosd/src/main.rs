@@ -4699,10 +4699,14 @@ fi
         assert!(layer
             .args
             .contains(&format!("MIOS_CODE_SERVER_VERSION={tag}")));
-        assert!(layer.args.contains(&format!(
-            "MIOS_IDE_SYSTEM_ROOT={}",
-            doc["ide"]["system_root"].as_str().unwrap()
-        )));
+        for (arg, section, key) in [
+            ("MIOS_IDE_SYSTEM_ROOT", "ide", "system_root"),
+            ("CODE_SERVER_SCROLLBAR_PX", "theme.edge", "code_server_scrollbar_px"),
+            ("CODE_SERVER_PERIMETER_PX", "theme.edge", "code_server_perimeter_px"),
+        ] {
+            let want = format!("{arg}={}", vendor_get(section, key).unwrap());
+            assert!(layer.args.contains(&want), "{want}");
+        }
         assert!(layer
             .args
             .windows(2)
