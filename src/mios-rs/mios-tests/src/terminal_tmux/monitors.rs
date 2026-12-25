@@ -337,7 +337,7 @@ fn starts_app(clients: usize, other: bool, refusal: Option<&str>) -> Check {
         .out
         .contains("[-T");
     let user = format!(
-        "[terminal.popups]\nenabled={floats}\n[keybindings]\nsocket_name='mios-elsewhere'\n[keybindings.tmux.desktop]\nbinary='{}'\n\
+        "[terminal.popups]\nenabled=true\n[keybindings]\nsocket_name='mios-elsewhere'\n[keybindings.tmux.desktop]\nbinary='{}'\n\
         [terminal]\nsocket_root='{}'\n[[terminal.tuis]]\nid='fixture-game'\nlabel='Private game'\n\
         section='mios'\nmode='window'\nvt_ok=true\nargv=['{game}']\n",
         real.trim(),
