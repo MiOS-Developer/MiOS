@@ -25,8 +25,11 @@ type Row = Vec<(char, Style)>;
 const BLANK: (char, Style) = (' ', Style::new());
 
 fn text(text: &str, style: Style) -> Row {
-    let shown = text.chars().filter(|c| !c.is_control());
-    shown.map(|c| (c, style)).collect()
+    let shown = text.chars().map(|c| if c == '\t' { ' ' } else { c });
+    shown
+        .filter(|c| !c.is_control())
+        .map(|c| (c, style))
+        .collect()
 }
 fn columns(row: &[(char, Style)]) -> usize {
     row.iter()
@@ -693,21 +696,17 @@ fn size() -> (usize, usize) {
     (pick("COLUMNS", real.0, 80), pick("LINES", real.1, 24))
 }
 /// Prints the compact view, or the WHOLE dashboard. Its probes run at the same time, each with its own limit.
-pub fn show(whole: bool) {
-    let Ok((_stop, halt)) = sys::stop_signal() else {
-        return;
-    };
-    let Ok(own) = halt.try_clone() else {
-        return;
-    };
-    let mut collector = Collector::new(own, Default::default(), &Value::Null, false);
+pub fn show(whole: bool) -> io::Result<()> {
+    let (_stop, halt) = sys::stop_signal()?;
+    let mut collector = Collector::new(halt.try_clone()?, Default::default(), &Value::Null, false);
     let config = collector.config.clone();
     let depth = Depth::detect(io::stdout().is_terminal());
+    // A console that takes escape sequences takes every colour, and says neither in the environment.
     #[cfg(windows)]
-    let depth = if crossterm::ansi_support::supports_ansi() {
-        depth
-    } else {
-        Depth::Plain
+    let depth = match depth {
+        _ if !crossterm::ansi_support::supports_ansi() => Depth::Plain,
+        Depth::Ansi if std::env::var_os("TERM").is_none() => Depth::Full,
+        depth => depth,
     };
     let pen = Pen {
         theme: Theme::resolve(&config, false),
@@ -722,6 +721,7 @@ pub fn show(whole: bool) {
     };
     // A reader such as head may close the pipe early.
     let _ = io::stdout().write_all(pen.print(&rows).as_bytes());
+    Ok(())
 }
 fn page(halt: &Halt, config: &toml::Value, mut collector: Collector) -> Page {
     let vendor = mios_resolver::layers::resolve_tier_dirs(sys::root().as_deref()).0;
@@ -891,13 +891,13 @@ mod tests {
         // What the system does not tell is neither up nor down; a missing relay leaves its panel out.
         page.services[1].up = None;
         page.git = "Branch: main...origin/main [ahead 1] | [dim]0 untracked[/]".into();
-        page.fetched = vec!["CPU  one".into()];
+        page.fetched = vec!["CPU\tone".into()];
         let relay = page.relay.take();
         let shown = plain.print(&dash(&plain, &page, GlyphMode::Unicode, (76, 20)));
         for (part, there) in [
             (" ?   ", true),
             ("[ahead 1] | 0 untracked", true),
-            ("CPU  one", true),
+            ("CPU one", true),
             ("Kernel", false),
             ("RELAY", false),
         ] {
@@ -912,6 +912,126 @@ mod tests {
         }
         let foot = mini(&plain, &page.services, "vm", (60, 9));
         assert!(plain.print(&foot).contains(" 1 UP | 1 DOWN | 1 UNKNOWN "));
+
+        // The first agents and panes, the last messages, and the narrow headings at the bottom of their row.
+        let numbered = |key: &str, name: &str| {
+            let rows = (1..9).map(|i| json!({ key: format!("{name}{i}") }));
+            rows.collect::<Value>()
+        };
+        page.relay = Some(json!([
+            numbered("id", "agent"),
+            numbered("message_id", "message"),
+            numbered("pane", "pane"),
+        ]));
+        let shown = plain.print(&dash(&plain, &page, GlyphMode::Unicode, (90, 20)));
+        for (part, there) in [
+            ("agent6", true),
+            ("agent7", false),
+            ("pane4", true),
+            ("pane5", false),
+            ("message4", false),
+            ("message5", true),
+        ] {
+            assert_eq!(shown.contains(part), there, "{part}: {shown}");
+        }
+        let shown = plain.print(&dash(&plain, &page, GlyphMode::Unicode, (30, 20)));
+        let line = |part: &str| shown.lines().position(|l| l.contains(part)).unwrap();
+        assert_eq!(line(" PID "), line(" Slot ") + 2, "{shown}");
+
+        // Two columns need the width, and a screen that is not taller than wide.
+        for (cols, rows, small, whole) in [
+            (59, 20, 1, 1),
+            (60, 60, 2, 1),
+            (60, 61, 1, 1),
+            (74, 20, 2, 1),
+            (75, 75, 2, 2),
+            (75, 76, 1, 1),
+        ] {
+            let mini = mini(&plain, &page.services, "vm", (cols, rows));
+            let dash = dash(&plain, &page, GlyphMode::Unicode, (cols, rows));
+            for (view, count) in [(mini, small), (dash, whole)] {
+                let text = plain.print(&view);
+                let first = text.lines().find(|l| l.contains(" web ")).unwrap();
+                let shown = 1 + usize::from(first.contains("a_long"));
+                assert_eq!(shown, count, "{cols}x{rows}: {first}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by the test below as its own process"]
+    fn printed() {
+        show(true).unwrap();
+    }
+    /// The dashboard of a prepared host: settings in their own order, a server that listens, podman and git.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_is_shown_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = server.local_addr().unwrap().port();
+        let settings = format!("[ports]\nstack_id = 1\nzeta = {}\ndns = 53\nalpha = 40000\n[identity]\nusername = 'op'\n[colors]\nsuccess = '#010203'\n", i64::from(open) - 10000);
+        fs::write(at("mios.toml"), settings).unwrap();
+        fs::create_dir_all(at("cwd/.git")).unwrap();
+        for (name, body) in [
+            ("podman", "echo '{\"host\": {\"arch\": \"x\"}}'"),
+            ("git", "sleep 0.2; echo '## main'; echo ' M a'"),
+            ("fastfetch", "echo half; exit 1"),
+        ] {
+            fs::write(at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(at(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let shown = |colour: &str| {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "snapshot::tests::printed",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .current_dir(at("cwd"))
+                .env_clear()
+                .envs(
+                    [
+                        "HOME",
+                        "XDG_RUNTIME_DIR",
+                        "MIOS_HOST_TOML",
+                        "MIOS_VENDOR_TOML_D",
+                    ]
+                    .map(|k| (k, at("none"))),
+                )
+                .env("MIOS_VENDOR_TOML", at("mios.toml"))
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .envs([
+                    ("COLUMNS", "70"),
+                    ("COLORTERM", "truecolor"),
+                    ("FORCE_COLOR", colour),
+                ])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let plain = shown("");
+        assert!(!plain.contains('\x1b'), "{plain}");
+        let mut lines = plain.lines().map(|l| l.replace(['│', ' '], ""));
+        for wanted in [
+            "Kernel".into(),
+            "ServicePortStatus".into(),
+            format!("zeta{open}*"),
+            "dns53".into(),
+            "alpha50000x".into(),
+            "wsl-engine-".into(),
+            "podman-machine-*".into(),
+            "loginop".into(),
+            "Tree:Branch:main|0staged|1mod|0untracked".into(),
+        ] {
+            assert!(lines.any(|l| l.starts_with(&wanted)), "{wanted}: {plain}");
+        }
+        let colour = shown("1");
+        assert!(colour.contains("\x1b[1;38;2;1;2;3m*\x1b[0m"), "{colour}");
     }
 
     #[test]

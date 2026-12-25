@@ -69,6 +69,7 @@ mod tests {
     fn the_width_and_the_glyphs_shape_the_list() {
         use GlyphMode::{Ascii, Nerd, Unicode};
         let wide = format!("▌Apps ›{}‹ 2\n▌ one\n  two\n  pick\n", " ".repeat(69));
+        let long = "x".repeat(73);
         for (cols, mode, title, items, footer, shown) in [
             (80, Unicode, "Apps", "one\n\n \ntwo\n", "pick", &*wide),
             (79, Nerd, "Apps", "one", "", "▌Apps \u{e0b0}\n▌ one\n"),
@@ -82,6 +83,16 @@ mod tests {
                 "|Laun~\n| abc~\n  foo~\n",
             ),
             (1, Unicode, "日本", "ab", "", "…\n▌ …\n"),
+            // The count needs a free column on both sides.
+            (
+                80,
+                Ascii,
+                &long[..72],
+                "",
+                "",
+                &format!("|{} > < 0\n", &long[..72]),
+            ),
+            (80, Ascii, &long, "", "", &format!("|{long} >\n")),
         ] {
             assert_eq!(list(title, items, cols, footer, mode), shown, "{cols}");
         }

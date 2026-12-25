@@ -188,8 +188,13 @@ pub fn main(args: &[String]) -> u8 {
             return 0;
         }
         Ok((View::Static(dash), _)) => {
-            snapshot::show(dash);
-            return 0;
+            return match snapshot::show(dash) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("mios-mon: {e}");
+                    1
+                }
+            };
         }
         Ok(parsed) => parsed,
         Err((code, text)) => {
