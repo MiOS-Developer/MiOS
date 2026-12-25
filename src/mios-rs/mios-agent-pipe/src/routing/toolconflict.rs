@@ -222,13 +222,13 @@ mod tests {
                 Err::<(), _>("boom")
             }));
             let done = tokio::time::timeout(Duration::from_secs(5), all).await;
-            assert_eq!(done.unwrap().len(), verbs.len());
+            assert_eq!(done.map(|all| all.len()), Ok(verbs.len()), "{verbs:?}");
             let most = runs.iter().filter(|runs| **runs).count();
             assert_eq!(peak.into_inner(), most, "{verbs:?}");
             assert_eq!(gate.stats()["in_flight"], idle, "{verbs:?}");
         }
         let gate = ConflictGate::from_catalog(&catalog);
-        let _held = gate.guard("focus").now_or_never().unwrap();
+        let _held = ["focus", "search"].map(|verb| gate.guard(verb).now_or_never().unwrap());
         let mut waiter = gate.guard("open_app");
         assert!((&mut waiter).now_or_never().is_none());
         assert_eq!(
@@ -238,7 +238,7 @@ mod tests {
                 "verb_limits": {"focus": 1, "one": 1, "search": 2},
                 "groups": ["audio", "ui"],
                 "verb_groups": {"open_app": "ui", "focus": "ui", "play": "audio"},
-                "in_flight": {"verbs": {"focus": 1}, "groups": {"ui": 1}},
+                "in_flight": {"verbs": {"focus": 1, "search": 1}, "groups": {"ui": 1}},
                 "waiting": {"verbs": {}, "groups": {"ui": 1}},
             })
         );

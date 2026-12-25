@@ -386,7 +386,7 @@ mod tests {
         let surface = tools(&["a", "b", "c"]);
         for (cap, kept) in [(2, 2), (0, 3), (-1, 3), (9, 3)] {
             let chosen = select_child_tools(&app, &surface, "read a file", cap).await;
-            assert_eq!(chosen, surface[..kept]);
+            assert_eq!(chosen, surface[..kept], "cap {cap}");
         }
         assert_eq!(tool_pref_block(&app, "read a file").await, "");
     }
