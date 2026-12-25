@@ -1,9 +1,4 @@
-// AI-hint: Tests of k3s and high availability, as one table of cases.
+// AI-hint: Tests of k3s and high availability, one table of cases per topic.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
-use crate::support::*;
-
-const CASES: &[Case] = &[];
-#[test]
-fn k3s_and_ha() {
-    table(CASES);
-}
+mod blades_and_roles;
+mod cluster;

@@ -452,8 +452,9 @@ impl Run {
                 py::str(&node["prompt"])
             )
             .into();
-            node["_base_query"] = query.as_str().into();
+            // In the order the statements for the older store list them.
             node["_grounding"] = grounding.into();
+            node["_base_query"] = query.as_str().into();
             node
         });
         if let Some(emit) = emit {
@@ -1616,6 +1617,9 @@ mod tests {
                 run.refined.as_ref(),
                 "shared: {shared}"
             );
+            let names: Vec<_> = node.as_object().unwrap().keys().collect();
+            let added = ["_grounding", "_base_query", "_refined"];
+            assert_eq!(names[4..], added, "the order of the stored statement");
         }
     }
 }

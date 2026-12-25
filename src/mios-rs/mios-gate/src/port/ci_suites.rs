@@ -53,6 +53,30 @@ const USAGE: &str = "usage: ci-suites.py --tier <name> | --matrix | --check | --
 
 type Res<T> = Result<T, String>;
 
+/// What the program prints and returns.
+#[derive(Default)]
+struct Reply {
+    code: i32,
+    out: Option<String>,
+    err: Option<String>,
+}
+
+impl Reply {
+    fn ok(out: impl Into<String>) -> Reply {
+        Reply {
+            out: Some(out.into()),
+            ..Reply::default()
+        }
+    }
+    fn fail(code: i32, err: impl Into<String>) -> Reply {
+        Reply {
+            code,
+            err: Some(err.into()),
+            ..Reply::default()
+        }
+    }
+}
+
 fn rx(pattern: &str) -> Res<Regex> {
     Regex::new(pattern).map_err(|e| e.to_string())
 }
@@ -241,19 +265,23 @@ fn registry(root: &Path, ci: &Table) -> Res<Registry> {
     })
 }
 
-fn list_tier(root: &Path, ci: &Table, tier: &str) -> Res<i32> {
+fn list_tier(root: &Path, ci: &Table, tier: &str) -> Res<Reply> {
     let reg = registry(root, ci)?;
     let known = reg.tiers.iter().any(|(t, _)| t == tier)
         || reg.globs.iter().any(|g| g.tier.as_deref() == Some(tier));
     if !known {
-        eprintln!("unknown tier: {tier}");
-        return Ok(2);
+        return Ok(Reply::fail(2, format!("unknown tier: {tier}")));
     }
-    for (path, _) in reg.suites.iter().filter(|(_, t)| *t == tier) {
+    let suites = reg.suites.iter().filter(|(_, t)| *t == tier);
+    let lines = suites.map(|(path, _)| {
         let python = path.ends_with(".py");
-        println!("{}\t{path}", if python { "python3" } else { "bash" });
-    }
-    Ok(0)
+        format!("{}\t{path}", if python { "python3" } else { "bash" })
+    });
+    let lines: Vec<_> = lines.collect();
+    Ok(Reply {
+        out: (!lines.is_empty()).then(|| lines.join("\n")),
+        ..Reply::default()
+    })
 }
 
 fn matrix_violations(ci: &Table) -> Res<Vec<String>> {
@@ -289,11 +317,10 @@ fn matrix_violations(ci: &Table) -> Res<Vec<String>> {
     Ok(out)
 }
 
-fn matrix(ci: &Table) -> Res<i32> {
+fn matrix(ci: &Table) -> Res<Reply> {
     let bad = matrix_violations(ci)?;
     if !bad.is_empty() {
-        eprintln!("{}", bad.join("\n"));
-        return Ok(1);
+        return Ok(Reply::fail(1, bad.join("\n")));
     }
     let ci = Value::Table(ci.clone());
     let rows: Vec<_> = strings(&ci, "tier_matrix.order")
@@ -307,8 +334,7 @@ fn matrix(ci: &Table) -> Res<i32> {
             )
         })
         .collect();
-    println!("{{\"include\":[{}]}}", rows.join(","));
-    Ok(0)
+    Ok(Reply::ok(format!("{{\"include\":[{}]}}", rows.join(","))))
 }
 
 // ---- Coverage ----
@@ -1195,13 +1221,21 @@ fn effective_cpus() -> Res<Cpus> {
     let usable = std::thread::available_parallelism()
         .map_err(|e| format!("cannot establish host CPU capacity: {e}"))?;
     let usable = i64::try_from(usable.get()).map_err(|e| e.to_string())?;
-    // `usable` is the affinity, or a smaller quota rounded down: then the quota itself is exact.
-    Ok(quota
-        .filter(|(quota, period)| quota / period <= usable)
-        .unwrap_or((usable, 1)))
+    Ok(capacity(quota, usable))
 }
 
-fn admit(root: &Path, requested: Option<&str>) -> Res<String> {
+fn capacity(quota: Option<Cpus>, usable: i64) -> Cpus {
+    // `usable` is the affinity, or a smaller quota rounded down: then the quota itself is exact.
+    quota
+        .filter(|(quota, period)| quota / period <= usable)
+        .unwrap_or((usable, 1))
+}
+
+fn admit(
+    root: &Path,
+    requested: Option<&str>,
+    available: impl FnOnce() -> Res<Cpus>,
+) -> Res<String> {
     let minimum = cpu_minimum(root)?;
     if let Some(requested) = requested {
         if !rx(r"^[0-9]+(?:\.[0-9]+)?$")?.is_match(requested) {
@@ -1215,7 +1249,7 @@ fn admit(root: &Path, requested: Option<&str>) -> Res<String> {
             ));
         }
     }
-    let available = effective_cpus()?;
+    let available = available()?;
     if below(available, (minimum, 1)) {
         return Err(format!(
             "effective host CPU capacity {} is below required minimum {minimum}",
@@ -1230,33 +1264,27 @@ fn admit(root: &Path, requested: Option<&str>) -> Res<String> {
 }
 
 /// Rejects an invalid allocation before a caller creates a container or VM.
-fn require_cpus(root: &Path, requested: Option<&str>) -> i32 {
-    match admit(root, requested) {
-        Ok(line) => {
-            println!("{line}");
-            0
-        }
-        Err(e) => {
-            eprintln!("CPU admission rejected: {e}");
-            1
-        }
-    }
+fn require_cpus(root: &Path, requested: Option<&str>) -> Reply {
+    admit(root, requested, effective_cpus).map_or_else(
+        |e| Reply::fail(1, format!("CPU admission rejected: {e}")),
+        Reply::ok,
+    )
 }
 
 // ---- The program ----
 
 /// The image tags CI publishes, from [image.streams].
-fn tag_plan(ssot: &Table, date: Option<&String>) -> Res<i32> {
+fn tag_plan(ssot: &Table, date: Option<&String>) -> Res<Reply> {
     const STREAMS: [&str; 3] = ["testing", "stable", "dated"];
     let streams = sub(&sub(ssot, "image")?, "streams")?;
     let tag = |stream: &str| set(streams.get(stream)?.as_table()?, "tag");
     let missing: Vec<_> = STREAMS.into_iter().filter(|s| tag(s).is_none()).collect();
     if !missing.is_empty() {
-        eprintln!(
+        let why = format!(
             "[image.streams] lacks {}: the tag plan needs testing, stable and dated streams",
             missing.join(", ")
         );
-        return Ok(1);
+        return Ok(Reply::fail(1, why));
     }
     let day = match date.filter(|d| !d.is_empty()) {
         Some(date) => date.clone(),
@@ -1277,16 +1305,31 @@ fn tag_plan(ssot: &Table, date: Option<&String>) -> Res<i32> {
         let tag = tag.as_str().ok_or("[image.streams] tag must be a string")?;
         Ok(tag.replace("{date}", &day))
     });
-    println!("{}", tags.collect::<Res<Vec<_>>>()?.join("\n"));
-    Ok(0)
+    Ok(Reply::ok(tags.collect::<Res<Vec<_>>>()?.join("\n")))
 }
 
-fn run(root: &Path, args: &[String]) -> Res<i32> {
+fn run(root: &Path, args: &[String]) -> Res<Reply> {
     let given = |flag: &str| args.iter().any(|a| a == flag);
+    match args {
+        [only] if only == "--require-host-cpus" => return Ok(require_cpus(root, None)),
+        _ if given("--require-host-cpus") => {
+            return Ok(Reply::fail(2, "usage: ci-suites.py --require-host-cpus"));
+        }
+        [flag, requested] if flag == "--require-cpus" => {
+            return Ok(require_cpus(root, Some(requested)));
+        }
+        _ if given("--require-cpus") => {
+            let usage = "usage: ci-suites.py --require-cpus <allocation>";
+            return Ok(Reply::fail(2, usage));
+        }
+        _ => {}
+    }
     let (ssot, ci) = load(root)?;
     if ci.is_empty() {
-        println!("{NO_REGISTRY}");
-        return Ok(1);
+        return Ok(Reply {
+            code: 1,
+            ..Reply::ok(NO_REGISTRY)
+        });
     }
     if given("--matrix") {
         return matrix(&ci);
@@ -1296,36 +1339,32 @@ fn run(root: &Path, args: &[String]) -> Res<i32> {
     }
     if given("--check") {
         let (found, summary) = coverage(root, &ssot, &ci)?;
-        println!("{}", found.join("\n"));
-        if found.is_empty() {
-            eprintln!("[ci-suites] {summary}");
-        }
-        return Ok(i32::from(!found.is_empty()));
+        return Ok(Reply {
+            code: i32::from(!found.is_empty()),
+            out: Some(found.join("\n")),
+            err: found.is_empty().then(|| format!("[ci-suites] {summary}")),
+        });
     }
     if given("--python-packages") {
         let python = sub(&ci, "python")?;
         let files = list(&python, "requirements")?;
         let mut out: Vec<_> = files.iter().map(|f| format!("-r {f}")).collect();
         out.extend(list(&python, "packages")?);
-        println!("{}", out.join(" "));
-        return Ok(0);
+        return Ok(Reply::ok(out.join(" ")));
     }
     if let Some(option) = FEDORA_OPTIONS.into_iter().find(|o| given(o)) {
         let out = fedora_arguments(&ssot, &ci, option).map_err(|e| format!("{option}: {e}"))?;
-        println!("{}", out.join(" "));
-        return Ok(0);
+        return Ok(Reply::ok(out.join(" ")));
     }
     if given("--suite-timeout") {
         let seconds = positive(ci.get("suite_timeout_s"))
             .ok_or("[ci].suite_timeout_s is absent or not a positive integer")?;
-        println!("{seconds}");
-        return Ok(0);
+        return Ok(Reply::ok(seconds.to_string()));
     }
     if given("--tool-skips") {
         let skips = sub(&ci, "tool_skips")?;
         let skips: Vec<_> = sorted(&skips).into_keys().map(String::as_str).collect();
-        println!("{}", skips.join("\n"));
-        return Ok(0);
+        return Ok(Reply::ok(skips.join("\n")));
     }
     for (i, arg) in args.iter().enumerate() {
         let tier = match args.get(i + 1) {
@@ -1336,8 +1375,11 @@ fn run(root: &Path, args: &[String]) -> Res<i32> {
             return list_tier(root, &ci, tier);
         }
     }
-    eprintln!("{USAGE}");
-    Ok(2)
+    Ok(Reply::fail(2, USAGE))
+}
+
+fn reply(root: &Path, args: &[String]) -> Reply {
+    run(root, args).unwrap_or_else(|e| Reply::fail(1, e))
 }
 
 fn tool(args: &[String]) -> i32 {
@@ -1347,36 +1389,30 @@ fn tool(args: &[String]) -> i32 {
         .find(|root| !root.is_empty())
         .map(PathBuf::from);
     let root = named.or_else(|| std::env::current_dir().ok());
-    let root = root.unwrap_or_else(|| PathBuf::from("."));
-    let given = |flag: &str| args.iter().any(|a| a == flag);
-    match args {
-        [only] if only == "--require-host-cpus" => return require_cpus(&root, None),
-        _ if given("--require-host-cpus") => {
-            eprintln!("usage: ci-suites.py --require-host-cpus");
-            return 2;
-        }
-        [flag, requested] if flag == "--require-cpus" => {
-            return require_cpus(&root, Some(requested));
-        }
-        _ if given("--require-cpus") => {
-            eprintln!("usage: ci-suites.py --require-cpus <allocation>");
-            return 2;
-        }
-        _ => {}
+    let reply = reply(&root.unwrap_or_else(|| PathBuf::from(".")), args);
+    if let Some(out) = reply.out {
+        println!("{out}");
     }
-    run(&root, args).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        1
-    })
+    if let Some(err) = reply.err {
+        eprintln!("{err}");
+    }
+    reply.code
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::registrations::fixture::*;
+    use crate::port::support::SSOT;
 
     const CI: &str = r#"
 [image]
 ref = "example/os:1"
+[image.streams]
+dated_format = "day"
+testing = { tag = "testing" }
+stable = { tag = "stable" }
+dated = { tag = "{date}" }
 [build.images.os]
 tag_key = "tag"
 [build.images.devcontainer.build_args]
@@ -1399,197 +1435,781 @@ unit = ["tests/test-a.sh"]
 [ci.globs.tools]
 dir = "tools"
 glob = "test_*.py"
+[ci.smoke]
+build_timeout_minutes = 8
 [ci.job_timeout_minutes]
 drift-gate = 9
+[ci.python]
+requirements = ["requirements.txt"]
+packages = ["pyflakes"]
 [ci.fedora]
 image = "example/ci:1"
 repos = []
 package_sets = ["dev"]
 packages = ["jq"]
+[ci.fedora.repo_excludepkgs]
+vendor-prod = ["sdk*", "rt*", "sdk*"]
+alpha = ["x"]
 "#;
     const WORKFLOW: &str = "jobs:
+  caller:
+    uses: ./.github/workflows/other.yml
   drift-gate:
     container:
       image: example/ci:1
     timeout-minutes: 9
     steps:
       - name: suites
+        timeout-minutes: 5
         run: |
+          options=\"$(python3 ./tools/ci-suites.py --dnf-options)\"
+          dnf install -y $options $packages
+          # bash tests/run-suites.sh lint
           bash tests/run-suites.sh unit
 ";
+    const CONTAINERFILE: &str = "# comment: dnf install in a comment is fine
+ARG MIOS_IMAGE_REF=example/os:1
+FROM ${MIOS_IMAGE_REF}
+RUN set -e; \\
+    systemd-tmpfiles --create; \\
+    # dnf install here too
+    install -d -m 0755 /workspaces
+ENV MIOS_DEVCONTAINER=1
+";
 
-    fn tree(ssot: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let containerfile = "ARG MIOS_IMAGE_REF=example/os:1\nFROM ${MIOS_IMAGE_REF}\n";
-        for (path, body) in [
-            ("usr/share/mios/mios.toml", ssot),
+    fn base() -> tempfile::TempDir {
+        tree(&[
+            (SSOT, CI),
             (GITHUB_CI, WORKFLOW),
             (FORGEJO_CI, WORKFLOW),
-            (DEV_CONTAINERFILE, containerfile),
+            (DEV_CONTAINERFILE, CONTAINERFILE),
             ("tests/run-suites.sh", "python3 tools/ci-suites.py\n"),
             ("tests/test-a.sh", ""),
             ("tools/test_b.py", ""),
-        ] {
-            write(tmp.path(), path, body);
-        }
-        git(tmp.path(), &["init", "-q"]);
-        tmp
+        ])
     }
 
-    fn write(root: &Path, path: &str, body: &str) {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
+    /// Name, planted changes, what the check says.
+    type Row = (
+        &'static str,
+        &'static [Edit<'static>],
+        &'static [&'static str],
+    );
 
-    fn git(root: &Path, args: &[&str]) {
-        let git = Command::new("git").arg("-C").arg(root).args(args).status();
-        assert!(git.unwrap().success());
-    }
+    const CLEAN: &str = "ok: 2 suite(s) registered across 1 tier(s); 0/0 exempt";
+    const B_UNCLAIMED: &str = "tools/test_b.py is a tracked test file that no tier or glob claims and is not in [ci.exempt] or [ci.unclaimed]";
+    const LINT_GITHUB: &str = ".github/workflows/mios-ci.yml never runs the 'lint' tier";
+    const LINT_FORGEJO: &str = ".forgejo/workflows/build-mios.yml never runs the 'lint' tier";
+    const UNAPPLIED: &str = "[ci.fedora.repo_excludepkgs] is set but mios-ci.yml never applies ci-suites.py --dnf-options to the package transaction";
+    const NO_FEDORA: [&str; 4] = [
+        "--dnf-repos: mios.toml has no [ci.fedora] table",
+        "--dnf-options: mios.toml has no [ci.fedora] table",
+        "--dnf-packages: mios.toml has no [ci.fedora] table",
+        "--fedora-image: mios.toml has no [ci.fedora] table",
+    ];
 
-    fn checked(root: &Path) -> Check {
-        git(root, &["add", "-A"]);
-        check(&Ctx {
-            root: root.to_owned(),
-            args: Vec::new(),
-        })
-    }
-
-    #[test]
-    fn a_registered_tree_is_clean() {
-        let tmp = tree(CI);
-        let found = checked(tmp.path());
-        assert_eq!(found.findings, [""; 0]);
-        assert_eq!(found.cannot_run, None);
-        assert_eq!(
-            found.summary,
-            "2 suite(s) registered across 1 tier(s); 0/0 exempt"
-        );
-    }
-
-    #[test]
-    fn unregistered_misdeclared_and_unrun_suites_are_named() {
-        let tmp = tree(
-            &CI.replace("\"tests/test-a.sh\"]", "\"tests/gone.sh\"]")
-                .replace("gcc\", \"make\"]", "gcc\"]\nenable = false")
-                .replace("drift-gate = 9", "drift-gate = 8\nold = 1"),
-        );
-        write(tmp.path(), "usr/lib/test_hidden.py", "");
-        let off = WORKFLOW.replace("- name: suites", "- if: false");
-        write(tmp.path(), FORGEJO_CI, &off);
-        assert_eq!(
-            checked(tmp.path()).findings,
-            [
+    const SUITES: &[Row] = &[
+        ("a registered tree", &[], &[CLEAN]),
+        (
+            "a listed suite that is gone, and the one it replaced",
+            &[Swap(SSOT, "\"tests/test-a.sh\"", "\"tests/gone.sh\"")],
+            &[
                 "[ci.tiers].unit lists tests/gone.sh, which does not exist",
                 "tests/test-a.sh is tracked but runs in no tier and is not exempt",
+            ],
+        ),
+        (
+            "a test file outside the scanned directories",
+            &[Put("usr/lib/test_hidden.py", ""), Put("web/home.test.ts", ""), Put("tests/fixtures/test_data.py", "")],
+            &[
                 "usr/lib/test_hidden.py is a tracked test file that no tier or glob claims and is not in [ci.exempt] or [ci.unclaimed]",
+                "web/home.test.ts is a tracked test file that no tier or glob claims and is not in [ci.exempt] or [ci.unclaimed]",
+            ],
+        ),
+        (
+            "a suite in two tiers, one of which no publisher runs",
+            &[
+                Swap(SSOT, "[ci.tiers]", "[ci.tiers]\nlint = [\"tests/test-a.sh\"]"),
+                Swap(SSOT, "order = [\"unit\"]\ntimeout_minutes = { unit = 5 }", "order = [\"lint\", \"unit\"]\ntimeout_minutes = { lint = 1, unit = 5 }"),
+            ],
+            &[
+                "tests/test-a.sh is registered in both lint and unit",
+                "tests/test-a.sh is claimed by 2 tiers/globs ([ci.tiers].lint, [ci.tiers].unit) -- it must be claimed exactly once",
+                LINT_GITHUB,
+                LINT_FORGEJO,
+            ],
+        ),
+        (
+            "a suite a tier and a glob both claim",
+            &[Swap(SSOT, "[ci.smoke]", "[ci.globs.t]\ndir = \"tests\"\nglob = \"test-*.sh\"\ntier = \"unit\"\n[ci.smoke]")],
+            &["tests/test-a.sh is claimed by 2 tiers/globs ([ci.tiers].unit, [ci.globs.t]) -- it must be claimed exactly once"],
+        ),
+        ("no tier order", &[Swap(SSOT, "order = [\"unit\"]\n", "")], &["[ci.tier_matrix].order is absent: no tier matrix"]),
+        (
+            "a tier missing from the order",
+            &[Swap(SSOT, "order = [\"unit\"]", "order = [\"lint\"]")],
+            &[
+                "[ci.tier_matrix].order ['lint'] must name each [ci.tiers] tier ['unit'] once",
+                "[ci.tier_matrix].timeout_minutes.lint is not a positive integer: ci suite timeout",
+            ],
+        ),
+        (
+            "a tier the order names twice",
+            &[Swap(SSOT, "order = [\"unit\"]", "order = [\"unit\", \"unit\"]")],
+            &["[ci.tier_matrix].order ['unit', 'unit'] must name each [ci.tiers] tier ['unit'] once"],
+        ),
+        ("a tier without a timeout", &[Swap(SSOT, "{ unit = 5 }", "{ unit = 0 }")], &["[ci.tier_matrix].timeout_minutes.unit is not a positive integer: ci suite timeout"]),
+        (
+            "a number in the order names no tier",
+            &[
+                Swap(SSOT, "[ci.tiers]", "[ci.tiers]\n1 = []"),
+                Swap(SSOT, "order = [\"unit\"]\ntimeout_minutes = { unit = 5 }", "order = [1, \"unit\"]\ntimeout_minutes = { 1 = 5, unit = 5 }"),
+            ],
+            &[
+                "[ci.tier_matrix].order [1, 'unit'] must name each [ci.tiers] tier ['1', 'unit'] once",
+                "[ci.tier_matrix].timeout_minutes.1 is not a positive integer: ci suite timeout",
+                ".github/workflows/mios-ci.yml never runs the '1' tier",
+                ".forgejo/workflows/build-mios.yml never runs the '1' tier",
+            ],
+        ),
+        (
+            "a glob whose directory is gone",
+            &[Swap(SSOT, "dir = \"tools\"", "dir = \"tool\"")],
+            &[
+                "[ci.globs.tools] dir 'tool' is not a directory -- a renamed dir registers zero suites and says nothing",
+                B_UNCLAIMED,
+            ],
+        ),
+        (
+            "a glob that matches nothing",
+            &[Swap(SSOT, "test_*.py", "check_*.py")],
+            &[
+                "[ci.globs.tools] 'tools/check_*.py' matches no file -- an empty glob removes every suite it used to supply without moving a count anything watches",
+                B_UNCLAIMED,
+            ],
+        ),
+        (
+            "a glob member skipped with a reason and unclaimed with one",
+            &[
+                Put("tools/test_c.py", ""),
+                Swap(SSOT, "glob = \"test_*.py\"", "glob = \"test_*.py\"\nskip = [\"test_c.py\"]\nskip_reason = \"needs a database\"\n[ci.unclaimed]\n\"tools/test_c.py\" = \"needs a database\""),
+                Swap(SSOT, "max_unclaimed_suites = 0", "max_unclaimed_suites = 1"),
+            ],
+            &[CLEAN],
+        ),
+        (
+            "a stale skip without a reason",
+            &[Swap(SSOT, "glob = \"test_*.py\"", "glob = \"test_*.py\"\nskip = [\"test_gone.py\"]\nskip_reason = \" \"")],
+            &[
+                "[ci.globs.tools] skips 1 suite(s) with no skip_reason -- a skip is an exemption",
+                "[ci.globs.tools] skip 'test_gone.py' names no tools/test_*.py file -- a stale skip would silently exempt the next suite given that name",
+            ],
+        ),
+        (
+            "a runner that is gone and one that never reads the registry",
+            &[
+                Swap(SSOT, "runners = [", "runners = [\"tests/gone.sh\", "),
+                Put("tests/run-suites.sh", "true\n"),
+            ],
+            &[
+                "[ci].runners lists tests/gone.sh, which does not exist",
+                "[ci].runners tests/run-suites.sh never reads the suite registry, so it is not a harness -- a suite listed here runs nowhere and never touches [ci].max_exempt_suites",
+            ],
+        ),
+        (
+            "a fixture helper of a registered suite",
+            &[
+                Put("tests/fixtures/rdp/meter.sh", "seconds=$1\n"),
+                Swap(SSOT, "[ci.smoke]", "[ci.fixture_helpers]\n\"tests/fixtures/rdp/meter.sh\" = \"tests/test-a.sh\"\n[ci.smoke]"),
+            ],
+            &[CLEAN],
+        ),
+        (
+            "fixture helpers that are none",
+            &[
+                Put("tests/fixtures/meter.sh", ""),
+                Put("tests/fixtures/test-x.sh", ""),
+                Swap(SSOT, "[ci.smoke]", "[ci.fixture_helpers]\n\"tests/fixtures/meter.sh\" = \"tests/not-registered.py\"\n\"tests/test-a.sh\" = \"tests/test-a.sh\"\n\"tests/fixtures/gone.sh\" = \"tests/test-a.sh\"\n\"tests/fixtures/test-x.sh\" = \"tests/test-a.sh\"\n\"tests/fixtures/../run-suites.sh\" = \"tests/test-a.sh\"\n[ci.smoke]"),
+            ],
+            &[
+                "[ci.fixture_helpers] tests/fixtures/../run-suites.sh is not a fixture helper",
+                "[ci.fixture_helpers] tests/fixtures/gone.sh does not exist",
+                "[ci.fixture_helpers] tests/fixtures/meter.sh owner tests/not-registered.py runs in no tier",
+                "[ci.fixture_helpers] tests/fixtures/test-x.sh is not a fixture helper",
+                "[ci.fixture_helpers] tests/test-a.sh is not a fixture helper",
+                "[ci.fixture_helpers] tests/test-a.sh has conflicting classifications",
+            ],
+        ),
+        (
+            "an exemption that names its task",
+            &[
+                Put("tests/b.sh", ""),
+                Swap(SSOT, "max_exempt_suites = 0", "max_exempt_suites = 1"),
+                Swap(SSOT, "[ci.smoke]", "[ci.exempt]\n\"tests/b.sh\" = \"task_7 returns it\"\n[ci.smoke]"),
+            ],
+            &["ok: 2 suite(s) registered across 1 tier(s); 1/1 exempt"],
+        ),
+        (
+            "exemptions over the ceiling, without a reason or a task, and of a registered suite",
+            &[Swap(SSOT, "[ci.smoke]", "[ci.exempt]\na = \"\"\nb = \"   \"\nc = \"needs an image\"\nd = \"see subtask_12x for why\"\n\"tests/test-a.sh\" = \"task_7\"\n[ci.smoke]")],
+            &[
+                "[ci.exempt] a carries no reason",
+                "[ci.exempt] b carries no reason",
+                "[ci.exempt] c names no owning task_NNNN -- an exemption is temporary, so its reason must name the task that returns it to a tier or retires it",
+                "[ci.exempt] d names no owning task_NNNN -- an exemption is temporary, so its reason must name the task that returns it to a tier or retires it",
+                "tests/test-a.sh is both exempt and registered in unit",
+                "exempt suites 5 > ceiling 0",
+            ],
+        ),
+        (
+            "no ceilings",
+            &[Swap(SSOT, "max_exempt_suites = 0\nmax_unclaimed_suites = 0\n", "")],
+            &[
+                "[ci] has no max_unclaimed_suites -- an absent ceiling is a broken ratchet",
+                "[ci] has no max_exempt_suites -- an absent ceiling is a broken ratchet, not an open one",
+            ],
+        ),
+        (
+            "unclaimed entries that are claimed, stale, without a reason and over the ceiling",
+            &[Swap(SSOT, "[ci.smoke]", "[ci.unclaimed]\n\"gone/test_c.py\" = \" \"\n\"tools/test_b.py\" = \"r\"\n[ci.smoke]")],
+            &[
+                "[ci.unclaimed] tools/test_b.py is now claimed; remove the entry",
+                "[ci.unclaimed] gone/test_c.py is not a tracked test file outside the scan; stale entry",
+                "[ci.unclaimed] gone/test_c.py carries no reason",
+                "unclaimed test files 2 > ceiling 0",
+            ],
+        ),
+        (
+            "a registered suite that may skip",
+            &[
+                Swap(SSOT, "suite_timeout_s", "max_tool_skips = 1\nsuite_timeout_s"),
+                Swap(SSOT, "[ci.smoke]", "[ci.tool_skips]\n\"tests/test-a.sh\" = \"mktool: no package\"\n[ci.smoke]"),
+            ],
+            &[CLEAN],
+        ),
+        (
+            "tool skips of no suite, for no tool and over no ceiling",
+            &[Swap(SSOT, "[ci.smoke]", "[ci.tool_skips]\n\"tests/none.sh\" = \"mktool\"\n\"tests/test-a.sh\" = \"  \"\n[ci.smoke]")],
+            &[
+                "[ci.tool_skips] tests/none.sh runs in no tier -- only a registered suite may skip",
+                "[ci.tool_skips] tests/test-a.sh names no missing tool",
+                "tool-skipping suites 2 > ceiling 0",
+            ],
+        ),
+        (
+            "a publisher that is gone",
+            &[Del(FORGEJO_CI)],
+            &[".forgejo/workflows/build-mios.yml is missing -- both publishers must run the tiers"],
+        ),
+        (
+            "a publisher whose step is switched off",
+            &[Swap(FORGEJO_CI, "- name: suites", "- if: false")],
+            &[
                 ".forgejo/workflows/build-mios.yml has no live 'run:' step at all -- parity is read off executed commands, not off the file's text",
                 ".forgejo/workflows/build-mios.yml never runs the 'unit' tier",
-                "--dnf-packages: [ci.fedora] requires disabled [packages.dev]",
-                ".github/workflows/mios-ci.yml job 'drift-gate' timeout-minutes 9 differs from [ci.job_timeout_minutes].drift-gate = 8",
+            ],
+        ),
+        (
+            "a publisher whose tier is commented out",
+            &[Swap(FORGEJO_CI, "bash tests/run-suites.sh unit", "true # bash tests/run-suites.sh unit")],
+            &[".forgejo/workflows/build-mios.yml never runs the 'unit' tier"],
+        ),
+        ("a tree git cannot list", &[Del(".git")], &["cannot enumerate tracked suites: git ls-files failed in ROOT (exit 128): *", "cannot enumerate test files: git ls-files failed in ROOT (exit 128): *"]),
+        ("no registry", &[Put(SSOT, "")], &[NO_REGISTRY]),
+        ("a registry that is no table", &[Put(SSOT, "ci = 1")], &["cannot run: ci must be a table"]),
+        ("an SSOT that does not parse", &[Put(SSOT, "ci = [")], &["cannot run: mios.toml unreadable: ROOT/usr/share/mios/mios.toml: *"]),
+        // Provisioning.
+        ("a disabled package section", &[Swap(SSOT, "requires_sections", "enable = false\nrequires_sections")], &["--dnf-packages: [ci.fedora] requires disabled [packages.dev]"]),
+        ("a missing package section", &[Swap(SSOT, "[packages.dev]", "[packages.other]")], &["--dnf-packages: [ci.fedora] names missing [packages.dev]"]),
+        ("a missing required section", &[Swap(SSOT, "= [\"base\"]", "= [\"gone\"]")], &["--dnf-packages: [ci.fedora] names missing [packages.gone]"]),
+        ("package sections in a circle", &[Swap(SSOT, "\"git\"]", "\"git\"]\nrequires_sections = [\"dev\"]")], &["--dnf-packages: cyclic package section dependency: dev -> base -> dev"]),
+        ("an empty package section", &[Swap(SSOT, "[\"make\", \"git\"]", "[]")], &["--dnf-packages: [packages.base].pkgs is empty"]),
+        (
+            "no package at all",
+            &[Swap(SSOT, "package_sets = [\"dev\"]\npackages = [\"jq\"]", "package_sets = []\npackages = []")],
+            &["--dnf-packages: [ci.fedora] resolves no DNF packages"],
+        ),
+        (
+            "a provisioning table without its keys",
+            &[Swap(SSOT, "image = \"example/ci:1\"\nrepos = []\npackage_sets = [\"dev\"]", "")],
+            &[
+                "--dnf-repos: [ci.fedora].repos must be a list of non-empty argument tokens",
+                "--dnf-packages: [ci.fedora].package_sets must be a list of non-empty argument tokens",
+                "--fedora-image: [ci.fedora].image must be a list of non-empty argument tokens",
+            ],
+        ),
+        ("no provisioning table", &[Swap(SSOT, "[ci.fedora", "[other")], &NO_FEDORA),
+        ("a provisioning table of another type", &[Swap(SSOT, "[ci.fedora", "[other"), Swap(SSOT, "[ci]", "[ci]\nfedora = \"wrong type\"")], &NO_FEDORA),
+        ("excludes the workflow never reads", &[Swap(GITHUB_CI, "--dnf-options", "--dnf-gone")], &[UNAPPLIED]),
+        ("excludes the workflow never applies", &[Swap(GITHUB_CI, "$options $packages", "$packages")], &[UNAPPLIED]),
+        (
+            "nothing to exclude and nothing applied",
+            &[
+                Swap(SSOT, "vendor-prod = [\"sdk*\", \"rt*\", \"sdk*\"]\nalpha = [\"x\"]", ""),
+                Swap(GITHUB_CI, "$options $packages", "$packages"),
+            ],
+            &[CLEAN],
+        ),
+        ("another CI image", &[Swap(SSOT, "example/ci:1", "example/ci:2")], &["drift-gate container differs from [ci.fedora].image"]),
+        // The dev container.
+        (
+            "an image written into FROM",
+            &[Swap(DEV_CONTAINERFILE, "FROM ${MIOS_IMAGE_REF}", "FROM example/os:1")],
+            &["devcontainer 'FROM example/os:1' is not FROM ${MIOS_IMAGE_REF}"],
+        ),
+        (
+            "FROM another spelling",
+            &[Swap(DEV_CONTAINERFILE, "FROM ${MIOS_IMAGE_REF}", "FROM $MIOS_IMAGE_REF")],
+            &["devcontainer 'FROM $MIOS_IMAGE_REF' is not FROM ${MIOS_IMAGE_REF}"],
+        ),
+        (
+            "a stale image default",
+            &[Swap(DEV_CONTAINERFILE, "example/os:1", "example/os:0")],
+            &["devcontainer ARG MIOS_IMAGE_REF default 'example/os:0' differs from [image].ref 'example/os:1'"],
+        ),
+        (
+            "no image default",
+            &[Swap(DEV_CONTAINERFILE, "ARG MIOS_IMAGE_REF=example/os:1\n", "")],
+            &["devcontainer ARG MIOS_IMAGE_REF default None differs from [image].ref 'example/os:1'"],
+        ),
+        (
+            "a second stage",
+            &[Swap(DEV_CONTAINERFILE, "ARG", "FROM example/builder AS b\nRUN true\nARG")],
+            &[
+                "devcontainer Containerfile has 2 FROM lines; it must be one stage, FROM ${MIOS_IMAGE_REF}",
+                "devcontainer ARG MIOS_IMAGE_REF default None differs from [image].ref 'example/os:1'",
+            ],
+        ),
+        (
+            "every kind of install",
+            &[Swap(
+                DEV_CONTAINERFILE,
+                "ENV",
+                "RUN set -e; \\\n  # why\n  dnf -y install jq
+RUN dnf install -y git
+RUN dnf5 -y install ripgrep
+RUN rpm -Uvh x.rpm
+RUN python3 -m pip install fastapi
+RUN pip3 install x
+RUN npm install -g x
+RUN rustup-init -y
+RUN cargo install just
+RUN curl -fsSL https://x -o x
+RUN git clone https://x
+RUN flatpak install -y x
+RUN bash automation/55-native-build.sh
+RUN python3 /usr/libexec/mios/mios-mcp-server --agent-cli --install
+ENV",
+            )],
+            &[
+                "devcontainer RUN installs 'dnf -y install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'dnf install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'dnf5 -y install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'rpm -U'; install it in the OS image pipeline",
+                "devcontainer RUN installs '-m pip install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'pip3 install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'npm install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'rustup-init'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'cargo install'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'curl'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'git clone'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'flatpak install'; install it in the OS image pipeline",
+                "devcontainer RUN installs '55-native-build.sh'; install it in the OS image pipeline",
+                "devcontainer RUN installs 'mios-mcp-server'; install it in the OS image pipeline",
+            ],
+        ),
+        (
+            "files brought into the image",
+            &[Swap(DEV_CONTAINERFILE, "ENV", "COPY usr/ /usr/\nADD a /a\nENV")],
+            &[
+                "devcontainer brings files into the image ('COPY usr/ /usr/'); it adds only wiring",
+                "devcontainer brings files into the image ('ADD a /a'); it adds only wiring",
+            ],
+        ),
+        ("a continuation of nothing", &[Swap(DEV_CONTAINERFILE, "ENV", "\\\n\nENV")], &["devcontainer Containerfile has a continuation with no instruction"]),
+        ("no dev Containerfile", &[Del(DEV_CONTAINERFILE)], &[".devcontainer/Containerfile is missing"]),
+        ("no image to be", &[Swap(SSOT, "ref = \"example/os:1\"", "ref = \"\"")], &["[image].ref is empty -- the dev container has no image to be"]),
+        (
+            "a dev build on a registry image",
+            &[Swap(SSOT, "= \"build.images.os\"", "= \"image.ref\"")],
+            &["[build.images.devcontainer].build_args.MIOS_IMAGE_REF 'image.ref' does not name the os target (build.images.os, which carries its tag): a local dev build would not layer on the image it built"],
+        ),
+        (
+            "a dev build on an os target without a tag",
+            &[Swap(SSOT, "tag_key = \"tag\"", "")],
+            &["[build.images.devcontainer].build_args.MIOS_IMAGE_REF 'build.images.os' does not name the os target (build.images.os, which carries its tag): a local dev build would not layer on the image it built"],
+        ),
+        // Job timeouts.
+        (
+            "a job only its step bounds",
+            &[Swap(GITHUB_CI, "    timeout-minutes: 9\n", "")],
+            &[".github/workflows/mios-ci.yml job 'drift-gate' has no timeout-minutes -- a hung job burns GitHub's 360-minute default"],
+        ),
+        (
+            "a job timeout other than the SSOT's",
+            &[Swap(GITHUB_CI, "timeout-minutes: 9", "timeout-minutes: 20")],
+            &[".github/workflows/mios-ci.yml job 'drift-gate' timeout-minutes 20 differs from [ci.job_timeout_minutes].drift-gate = 9"],
+        ),
+        (
+            "an unlisted job and a stale entry",
+            &[Swap(SSOT, "drift-gate = 9", "old = 1")],
+            &[
+                ".github/workflows/mios-ci.yml job 'drift-gate' is not in [ci.job_timeout_minutes]",
                 "[ci.job_timeout_minutes].old names no workflow job",
-            ]
-        );
-    }
+            ],
+        ),
+        (
+            "a caller of a reusable workflow with a timeout",
+            &[Swap(GITHUB_CI, "other.yml\n", "other.yml\n    timeout-minutes: 30\n")],
+            &[".github/workflows/mios-ci.yml job 'caller' calls a reusable workflow and cannot take timeout-minutes"],
+        ),
+        ("a workflow without a job", &[Put(".github/workflows/x.yaml", "name: x\n")], &[".github/workflows/x.yaml declares no job the timeout gate can read"]),
+        (
+            "no job timeouts",
+            &[Swap(SSOT, "drift-gate = 9", "")],
+            &["[ci.job_timeout_minutes] is missing -- every workflow job needs a timeout from the SSOT, not GitHub's 360-minute default"],
+        ),
+        (
+            "a smoke job that ends before its build",
+            &[
+                Swap(SSOT, "drift-gate = 9", "drift-gate = 9\nsmoke-test = 8"),
+                Put(".github/workflows/smoke.yml", "jobs:\n  smoke-test:\n    timeout-minutes: 8\n"),
+            ],
+            &["[ci.job_timeout_minutes].smoke-test must exceed [ci.smoke].build_timeout_minutes (8) so the cache store steps still run after the build step stops"],
+        ),
+    ];
 
-    #[test]
-    fn a_number_in_the_matrix_order_names_no_tier() {
-        let ci = "tiers.1 = []\ntier_matrix = { order = [1], timeout_minutes = { 1 = 5 } }";
-        assert_eq!(
-            matrix_violations(&ci.parse().unwrap()).unwrap(),
-            [
-                "[ci.tier_matrix].order [1] must name each [ci.tiers] tier ['1'] once",
-                "[ci.tier_matrix].timeout_minutes.1 is not a positive integer: ci suite timeout",
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unreadable_registry_or_index_is_not_clean() {
-        let tmp = tree("ci = [");
-        assert!(checked(tmp.path()).cannot_run.is_some());
-        let tmp = tree(CI);
-        std::fs::remove_dir_all(tmp.path().join(".git")).unwrap();
-        let found = check(&Ctx {
+    /// What the check says about the clean tree with `edits`.
+    fn checked(edits: &[Edit]) -> Vec<String> {
+        let tmp = base();
+        run_git(tmp.path(), &["init", "-q"]);
+        plant(tmp.path(), edits);
+        if tmp.path().join(".git").exists() {
+            run_git(tmp.path(), &["add", "-A"]);
+        }
+        let ctx = Ctx {
             root: tmp.path().to_owned(),
             args: Vec::new(),
-        });
-        assert!(found.findings[0].starts_with("cannot enumerate tracked suites: git ls-files"));
+        };
+        said(check(&ctx), tmp.path())
     }
 
     #[test]
-    fn packages_resolve_dependency_first_and_once() {
-        let ssot: Table = CI.parse().unwrap();
-        let ci = sub(&ssot, "ci").unwrap();
-        assert_eq!(
-            fedora_arguments(&ssot, &ci, "--dnf-packages").unwrap(),
-            ["make", "git", "gcc", "jq"]
-        );
-        let ssot: Table = CI
-            .replace("\"git\"]", "\"git\"]\nrequires_sections = [\"dev\"]")
-            .parse()
-            .unwrap();
-        assert_eq!(
-            fedora_arguments(&ssot, &ci, "--dnf-packages").unwrap_err(),
-            "cyclic package section dependency: dev -> base -> dev"
-        );
+    fn ci_suites_names_every_breach_of_the_registry() {
+        let mut table = Rows::default();
+        for (name, edits, want) in SUITES {
+            table.row(name, &checked(edits), want);
+        }
+        for bad in [
+            "",
+            "suite_timeout_s = 0",
+            "suite_timeout_s = -5",
+            "suite_timeout_s = \"900\"",
+            "suite_timeout_s = true",
+        ] {
+            let said = checked(&[Swap(SSOT, "suite_timeout_s = 60", bad)]);
+            table.row(&format!("suite timeout: {bad:?}"), &said, &["[ci].suite_timeout_s must be a positive integer -- without it one hung suite wedges the whole tier"]);
+        }
+        for bad in ["0", "-1", "\"9\"", "true"] {
+            let said = checked(&[Swap(SSOT, "drift-gate = 9", &format!("drift-gate = {bad}"))]);
+            let differs = format!(".github/workflows/mios-ci.yml job 'drift-gate' timeout-minutes 9 differs from [ci.job_timeout_minutes].drift-gate = {}", if bad == "true" { "True" } else { bad });
+            let mut want = vec!["[ci.job_timeout_minutes].drift-gate must be a positive integer"];
+            if bad != "\"9\"" {
+                want.push(&differs);
+            }
+            table.row(&format!("job timeout: {bad}"), &said, &want);
+        }
+        for bad in [
+            "\"\"",
+            "\"two packages\"",
+            "\"line\\nbreak\"",
+            "\"--nogpgcheck\"",
+            "42",
+        ] {
+            let said = checked(&[Swap(SSOT, "\"gcc\"", bad)]);
+            table.row(&format!("package {bad}"), &said, &["--dnf-packages: [packages.dev].pkgs must be a list of non-empty argument tokens"]);
+        }
+        for (bad, why) in [
+            (
+                "[ci.fedora]\nrepo_excludepkgs = \"dotnet*\"",
+                "[ci.fedora.repo_excludepkgs] must be a table",
+            ),
+            (
+                "[ci.fedora.repo_excludepkgs]\n\"bad id\" = [\"x\"]\n[ci.fedora]",
+                "[ci.fedora.repo_excludepkgs] has invalid repo id 'bad id'",
+            ),
+            (
+                "[ci.fedora.repo_excludepkgs]\n-r = [\"x\"]\n[ci.fedora]",
+                "[ci.fedora.repo_excludepkgs] has invalid repo id '-r'",
+            ),
+            (
+                "[ci.fedora.repo_excludepkgs]\nr = []\n[ci.fedora]",
+                "[ci.fedora.repo_excludepkgs].r must list comma-free package patterns",
+            ),
+            (
+                "[ci.fedora.repo_excludepkgs]\nr = [\"a,b\"]\n[ci.fedora]",
+                "[ci.fedora.repo_excludepkgs].r must list comma-free package patterns",
+            ),
+            (
+                "[ci.fedora.repo_excludepkgs]\nr = [\"a=b\"]\n[ci.fedora]",
+                "[ci.fedora.repo_excludepkgs].r must list comma-free package patterns",
+            ),
+            (
+                "[ci.fedora.repo_excludepkgs]\nr = \"dotnet*\"\n[ci.fedora]",
+                "[ci.fedora.repo_excludepkgs].r must be a list of non-empty argument tokens",
+            ),
+        ] {
+            let said = checked(&[
+                Swap(SSOT, "[ci.fedora.repo_excludepkgs]", "[other]"),
+                Swap(SSOT, "[ci.fedora]", bad),
+            ]);
+            table.row(
+                &format!("excludes: {bad}"),
+                &said,
+                &[&format!("--dnf-options: {why}")],
+            );
+        }
+        table.done();
     }
 
-    #[test]
-    fn a_dev_container_is_the_image_plus_wiring() {
-        let body = "ARG MIOS_IMAGE_REF=other\nFROM ${MIOS_IMAGE_REF}\nCOPY a /a\nRUN set -e; \\\n  # why\n  dnf -y install jq\n";
-        assert_eq!(
-            devcontainer_violations(body, "example/os:1").unwrap(),
-            [
-                "devcontainer ARG MIOS_IMAGE_REF default 'other' differs from [image].ref 'example/os:1'",
-                "devcontainer brings files into the image ('COPY a /a'); it adds only wiring",
-                "devcontainer RUN installs 'dnf -y install'; install it in the OS image pipeline",
-            ]
-        );
-    }
+    /// Name, planted changes, arguments, exit status, standard output and standard error.
+    type Run = (
+        &'static str,
+        &'static [Edit<'static>],
+        &'static [&'static str],
+        i32,
+        Option<&'static str>,
+        Option<&'static str>,
+    );
+
+    const NO_MINIMUM: Option<&str> = Some(
+        "CPU admission rejected: bootstrap.dev_vm.minimum_cpus must be an integer of at least four",
+    );
+
+    const RUNS: &[Run] = &[
+        ("the suites of a tier", &[], &["--tier", "unit"], 0, Some("bash\ttests/test-a.sh\npython3\ttools/test_b.py"), None),
+        ("a tier joined to its flag", &[], &["--tier=unit"], 0, Some("bash\ttests/test-a.sh\npython3\ttools/test_b.py"), None),
+        ("a tier with no suite", &[Swap(SSOT, "[ci.tiers]", "[ci.tiers]\nlint = []")], &["--tier", "lint"], 0, None, None),
+        ("an unknown tier", &[], &["--tier", "nope"], 2, None, Some("unknown tier: nope")),
+        (
+            "the job matrix, in its declared order",
+            &[Swap(SSOT, "order = [\"unit\"]\ntimeout_minutes = { unit = 5 }", "order = [\"unit\", \"lint\"]\ntimeout_minutes = { lint = 1, unit = 5 }"), Swap(SSOT, "[ci.tiers]", "[ci.tiers]\nlint = []")],
+            &["--matrix"],
+            0,
+            Some("{\"include\":[{\"tier\":\"unit\",\"timeout_minutes\":5},{\"tier\":\"lint\",\"timeout_minutes\":1}]}"),
+            None,
+        ),
+        ("a job matrix without an order", &[Swap(SSOT, "order = [\"unit\"]", "")], &["--matrix"], 1, None, Some("[ci.tier_matrix].order is absent: no tier matrix")),
+        ("the tags of a day", &[], &["--tag-plan", "20300102"], 0, Some("testing\nstable\n20300102"), None),
+        ("the tags of today", &[], &["--tag-plan"], 0, Some("testing\nstable\nday"), None),
+        ("no testing stream", &[Swap(SSOT, "testing = {", "x = {")], &["--tag-plan"], 1, None, Some("[image.streams] lacks testing: the tag plan needs testing, stable and dated streams")),
+        ("no stable stream", &[Swap(SSOT, "stable = {", "x = {")], &["--tag-plan"], 1, None, Some("[image.streams] lacks stable: the tag plan needs testing, stable and dated streams")),
+        ("no dated stream", &[Swap(SSOT, "dated = {", "x = {")], &["--tag-plan"], 1, None, Some("[image.streams] lacks dated: the tag plan needs testing, stable and dated streams")),
+        ("packages, dependency first and once", &[], &["--dnf-packages"], 0, Some("make git gcc jq"), None),
+        ("no extra repository", &[], &["--dnf-repos"], 0, Some(""), None),
+        ("excludes per repository, once each", &[], &["--dnf-options"], 0, Some("--setopt=alpha.excludepkgs=x --setopt=vendor-prod.excludepkgs=sdk*,rt*"), None),
+        ("the CI image", &[], &["--fedora-image"], 0, Some("example/ci:1"), None),
+        ("no repository list", &[Swap(SSOT, "repos = []", "")], &["--dnf-repos"], 1, None, Some("--dnf-repos: [ci.fedora].repos must be a list of non-empty argument tokens")),
+        ("no package list", &[Swap(SSOT, "packages = [\"jq\"]", "")], &["--dnf-packages"], 1, None, Some("--dnf-packages: [ci.fedora].packages must be a list of non-empty argument tokens")),
+        ("no image", &[Swap(SSOT, "image = \"example/ci:1\"", "")], &["--fedora-image"], 1, None, Some("--fedora-image: [ci.fedora].image must be a list of non-empty argument tokens")),
+        ("an unusable exclude", &[Swap(SSOT, "alpha = [\"x\"]", "alpha = [\"a,b\"]")], &["--dnf-options"], 1, None, Some("--dnf-options: [ci.fedora.repo_excludepkgs].alpha must list comma-free package patterns")),
+        ("the Python packages", &[], &["--python-packages"], 0, Some("-r requirements.txt pyflakes"), None),
+        ("the suite timeout", &[], &["--suite-timeout"], 0, Some("60"), None),
+        ("no suite timeout", &[Swap(SSOT, "suite_timeout_s = 60", "")], &["--suite-timeout"], 1, None, Some("[ci].suite_timeout_s is absent or not a positive integer")),
+        ("the suites that may skip", &[Swap(SSOT, "[ci.smoke]", "[ci.tool_skips]\nb = \"x\"\na = \"y\"\n[ci.smoke]")], &["--tool-skips"], 0, Some("a\nb"), None),
+        ("a clean check", &[], &["--check"], 0, Some(""), Some("[ci-suites] 2 suite(s) registered across 1 tier(s); 0/0 exempt")),
+        ("a failed check", &[Swap(SSOT, "suite_timeout_s = 60", "")], &["--check"], 1, Some("[ci].suite_timeout_s must be a positive integer -- without it one hung suite wedges the whole tier"), None),
+        ("no registry", &[Put(SSOT, "")], &["--check"], 1, Some(NO_REGISTRY), None),
+        ("nothing asked", &[], &[], 2, None, Some(USAGE)),
+        ("an allocation without its value", &[], &["--require-cpus"], 2, None, Some("usage: ci-suites.py --require-cpus <allocation>")),
+        ("a host check with a value", &[], &["--require-host-cpus", "4"], 2, None, Some("usage: ci-suites.py --require-host-cpus")),
+        ("no CPU minimum", &[], &["--require-host-cpus"], 1, None, NO_MINIMUM),
+        ("a CPU minimum of true", &[Swap(SSOT, "[ci]", "[bootstrap.dev_vm]\nminimum_cpus = true\n[ci]")], &["--require-host-cpus"], 1, None, NO_MINIMUM),
+        ("a quoted CPU minimum", &[Swap(SSOT, "[ci]", "[bootstrap.dev_vm]\nminimum_cpus = \"4\"\n[ci]")], &["--require-host-cpus"], 1, None, NO_MINIMUM),
+        ("a CPU minimum of three", &[Swap(SSOT, "[ci]", "[bootstrap.dev_vm]\nminimum_cpus = 3\n[ci]")], &["--require-host-cpus"], 1, None, NO_MINIMUM),
+        ("a fractional CPU minimum", &[Swap(SSOT, "[ci]", "[bootstrap.dev_vm]\nminimum_cpus = 4.5\n[ci]")], &["--require-host-cpus"], 1, None, NO_MINIMUM),
+    ];
 
     #[test]
-    fn the_strictest_visible_ancestor_quota_counts_and_a_hidden_one_is_an_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        write(tmp.path(), "cpu.max", "250000 100000\n");
-        write(tmp.path(), "a/b/cpu.max", "max 100000\n");
-        let mount = format!("1 0 0:1 / {} rw - cgroup2 cgroup2 rw", tmp.path().display());
-        assert_eq!(cgroup_quota("0::/a/b", &mount), Ok(Some((250000, 100000))));
-        assert_eq!(general((250000, 100000)), "2.5");
-        write(tmp.path(), "v 1/job/cpu.cfs_quota_us", "350000\n");
-        write(tmp.path(), "v 1/job/cpu.cfs_period_us", "100000\n");
-        let v1 = format!(
-            "1 0 0:1 /outer {}/v\\0401 rw - cgroup cgroup rw,cpu,cpuacct",
-            tmp.path().display()
-        );
-        assert_eq!(
-            cgroup_quota("4:cpu,cpuacct:/outer/job", &v1),
-            Ok(Some((350000, 100000)))
-        );
-        write(tmp.path(), "a/cpu.max", "0 100000\n");
-        assert_eq!(
-            cgroup_quota("0::/a", &mount).unwrap_err(),
-            format!(
-                "cannot establish CPU quota at {}/a: CPU quota and period must be positive",
-                tmp.path().display()
-            )
-        );
-        assert_eq!(
-            cgroup_quota("0::/a", "").unwrap_err(),
-            "CPU cgroup limits are not visible; cannot verify the minimum allocation"
-        );
+    fn the_program_prints_and_returns_what_its_callers_read() {
+        let mut table = Rows::default();
+        for (name, edits, args, code, out, err) in RUNS {
+            let tmp = base();
+            plant(tmp.path(), edits);
+            run_git(tmp.path(), &["init", "-q"]);
+            run_git(tmp.path(), &["add", "-A"]);
+            let args: Vec<_> = args.iter().map(|a| (*a).to_owned()).collect();
+            let got = reply(tmp.path(), &args);
+            let got = format!("{} {:?} {:?}", got.code, got.out, got.err);
+            table.row(name, &[got], &[&format!("{code} {out:?} {err:?}")]);
+        }
+        let tmp = base();
+        plant(tmp.path(), &[Swap(SSOT, "dated_format = \"day\"\n", "")]);
+        let today = reply(tmp.path(), &["--tag-plan".to_owned()]).out;
+        let today = today.unwrap().rsplit('\n').next().unwrap().to_owned();
+        let digits = today.replace(|c: char| c.is_ascii_digit(), "9");
+        table.row("the date without a format", &[digits], &["99999999"]);
+        table.done();
     }
 
+    /// Name, whether the hierarchy is unified, the process's cgroup, the mounted root, the limit
+    /// files, and the CPUs left of eight or why there is no answer.
+    type Quota = (
+        &'static str,
+        bool,
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+    );
+
+    const QUOTAS: &[Quota] = &[
+        ("a parent's quota under a larger child's", true, "/job/child", "/", &[("cpu.max", "max 100000"), ("job/cpu.max", "200000 100000"), ("job/child/cpu.max", "800000 100000")], "2"),
+        ("a parent's quota over an unlimited child", true, "/a/b", "/", &[("cpu.max", "250000 100000\n"), ("a/b/cpu.max", "max 100000\n")], "2.5"),
+        ("a fraction is kept", true, "/job", "/", &[("job/cpu.max", "350000 100000")], "3.5"),
+        ("an affinity under the quota", true, "/job", "/", &[("job/cpu.max", "900000 100000")], "8"),
+        ("no limit at all", true, "/job", "/", &[("job/other", "")], "8"),
+        ("version one, unlimited at the top", false, "/job", "/", &[("cpu.cfs_quota_us", "-1"), ("cpu.cfs_period_us", "100000"), ("job/cpu.cfs_quota_us", "250000"), ("job/cpu.cfs_period_us", "100000")], "2.5"),
+        ("version one below another root", false, "/outer/job", "/outer", &[("job/cpu.cfs_quota_us", "350000\n"), ("job/cpu.cfs_period_us", "100000\n")], "3.5"),
+        ("a mount of the process's own subtree", true, "/visible/child", "/visible", &[("cpu.max", "400000 100000"), ("child/cpu.max", "max 100000")], "4"),
+        ("a quota that is no pair", true, "/job", "/", &[("job/cpu.max", "bad")], "cannot establish CPU quota at ROOT/cgroup v/job: cpu.max must contain quota and period"),
+        ("a quota of zero", true, "/job", "/", &[("job/cpu.max", "0 100000")], "cannot establish CPU quota at ROOT/cgroup v/job: CPU quota and period must be positive"),
+        ("a period of zero", true, "/job", "/", &[("job/cpu.max", "400000 0")], "cannot establish CPU quota at ROOT/cgroup v/job: CPU period must be positive"),
+        ("a quota that is no number", true, "/job", "/", &[("job/cpu.max", "nan 100000")], "cannot establish CPU quota at ROOT/cgroup v/job: invalid literal for int() with base 10: 'nan'"),
+        ("a quota that cannot be read", true, "/job", "/", &[("job/cpu.max/x", "")], "cannot establish CPU quota at ROOT/cgroup v/job: Is a directory (os error 21)"),
+        ("version one without a period", false, "/job", "/", &[("job/cpu.cfs_quota_us", "200000")], "cannot establish CPU quota at ROOT/cgroup v/job: CPU quota exists but its period is missing"),
+        ("a cgroup directory that is gone", true, "/gone", "/", &[("job/x", "")], "CPU cgroup directory is unavailable: ROOT/cgroup v/gone"),
+        ("a controller mounted elsewhere", true, "/job", "/other", &[("job/x", "")], "CPU cgroup limits are not visible; cannot verify the minimum allocation"),
+        ("a cgroup outside the root", true, "/../escape", "/", &[("job/x", "")], "CPU cgroup membership is not a rooted kernel path"),
+    ];
+
+    /// The vendor minimum, the allocation asked for, the CPUs the host has and the answer.
+    const ADMISSIONS: &[(i64, Option<&str>, Cpus, &str)] = &[
+        (
+            4,
+            Some("4"),
+            (8, 1),
+            "[ci-cpu] minimum=4 requested=4 effective_host=8",
+        ),
+        (
+            4,
+            Some("5.5"),
+            (13, 2),
+            "[ci-cpu] minimum=4 requested=5.5 effective_host=6.5",
+        ),
+        (
+            4,
+            None,
+            (4, 1),
+            "[ci-cpu] minimum=4 requested=host-only effective_host=4",
+        ),
+        (
+            6,
+            Some("6"),
+            (8, 1),
+            "[ci-cpu] minimum=6 requested=6 effective_host=8",
+        ),
+        (
+            6,
+            Some("5.5"),
+            (8, 1),
+            "CPU allocation 5.5 is below required minimum 6",
+        ),
+        (
+            4,
+            Some("2"),
+            (8, 1),
+            "CPU allocation 2 is below required minimum 4",
+        ),
+        (
+            4,
+            Some("3.999"),
+            (8, 1),
+            "CPU allocation 3.999 is below required minimum 4",
+        ),
+        (
+            4,
+            Some("nan"),
+            (8, 1),
+            "CPU allocation must be a finite positive number",
+        ),
+        (
+            4,
+            Some("-4"),
+            (8, 1),
+            "CPU allocation must be a finite positive number",
+        ),
+        (
+            4,
+            Some("4;not-a-command"),
+            (8, 1),
+            "CPU allocation must be a finite positive number",
+        ),
+        (
+            4,
+            Some(""),
+            (8, 1),
+            "CPU allocation must be a finite positive number",
+        ),
+        (
+            4,
+            Some("4"),
+            (2, 1),
+            "effective host CPU capacity 2 is below required minimum 4",
+        ),
+        (
+            4,
+            None,
+            (3, 1),
+            "effective host CPU capacity 3 is below required minimum 4",
+        ),
+        (
+            4,
+            None,
+            (3999, 1000),
+            "effective host CPU capacity 3.999 is below required minimum 4",
+        ),
+    ];
+
     #[test]
-    fn an_allocation_below_the_vendor_minimum_is_rejected() {
-        let tmp = tree("[bootstrap.dev_vm]\nminimum_cpus = 4\n");
-        assert_eq!(
-            admit(tmp.path(), Some("3.99")).unwrap_err(),
-            "CPU allocation 3.99 is below required minimum 4"
+    fn cpu_admission_counts_the_strictest_quota_and_fails_on_a_hidden_one() {
+        let mut table = Rows::default();
+        for (name, unified, member, mounted, limits, want) in QUOTAS {
+            let tmp = tree(&[]);
+            for (path, body) in *limits {
+                write(tmp.path(), &format!("cgroup v/{path}"), body);
+            }
+            let root = tmp.path().to_str().unwrap();
+            let (cgroup, kind) = match unified {
+                true => (format!("0::{member}"), "cgroup2 cgroup rw"),
+                false => (
+                    format!("4:cpu,cpuacct:{member}"),
+                    "cgroup cgroup rw,cpu,cpuacct",
+                ),
+            };
+            let mounts = format!("junk\n1 0 0:1 / /tmp rw - tmpfs tmpfs rw\n42 35 0:29 {mounted} {root}/cgroup\\040v rw - {kind}\n");
+            let got = cgroup_quota(&cgroup, &mounts);
+            let got = got.map_or_else(|e| e, |quota| general(capacity(quota, 8)));
+            table.row(name, &[got.replace(root, "ROOT")], &[want]);
+        }
+        let unseen = cgroup_quota("0::/a", "").unwrap_err();
+        table.row(
+            "no mount at all",
+            &[unseen],
+            &["CPU cgroup limits are not visible; cannot verify the minimum allocation"],
         );
-        assert_eq!(
-            admit(tmp.path(), Some("-4")).unwrap_err(),
-            "CPU allocation must be a finite positive number"
+        let torn = cgroup_quota("0:", "").unwrap_err();
+        table.row(
+            "a torn membership",
+            &[torn],
+            &["cannot establish CPU cgroup membership: malformed line '0:'"],
         );
+        for (minimum, requested, host, want) in ADMISSIONS {
+            let ssot = format!("[bootstrap.dev_vm]\nminimum_cpus = {minimum}\n");
+            let tmp = tree(&[(SSOT, &ssot)]);
+            let got = admit(tmp.path(), *requested, || Ok(*host)).unwrap_or_else(|e| e);
+            table.row(&format!("{requested:?} of {host:?}"), &[got], &[want]);
+        }
+        table.done();
     }
 }

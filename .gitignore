@@ -1157,7 +1157,6 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/udev/rules.d/70-mios-input.rules
 !/usr/lib/systemd/user/mios-inputd.service
 !/tests/test-mios-inputd.py
-!/tests/test-keybind-collisions.py
 # ADR-0033: the sign-in second factor (off by default, [security.sign_in])
 !/tests/test-sign-in-pam.py
 !/tests/fixtures/pam/pam-converse.c

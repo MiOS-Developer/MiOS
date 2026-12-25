@@ -2,6 +2,8 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Sets executable permissions for the core mios- CLI tools, bakes the SSOT-selected native code-server (its [build.pins.code_server] digest, no REST call) with its verified workbench patches and the newest digest-verified Satty release (mios-shot's annotation editor, falling back to [build.pins.satty] by name when GitHub answers empty), and installs auxiliary scripts like mios-toggle-headless.
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# mios_pinned_asset sets the mios_pin_* variables.
+# shellcheck disable=SC2154
 set -euo pipefail
 # shellcheck disable=SC1090  # log.sh resolves at runtime: build ctx or installed
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done

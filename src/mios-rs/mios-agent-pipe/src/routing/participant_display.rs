@@ -67,13 +67,17 @@ fn facts(app: &Arc<App>) -> Arc<Facts> {
         .get("debug_headings")
         .cloned()
         .unwrap_or_else(|| json!("auto"));
-    let in_full = match setting.as_str() {
-        Some("auto") => machines.role == "dev",
-        _ => setting == json!("on") || setting == json!(true),
-    };
+    let in_full = shows_all(&setting, &machines.role);
     let facts = Arc::new(Facts { machines, in_full });
     *held() = Some((config, facts.clone()));
     facts
+}
+
+fn shows_all(setting: &Value, role: &str) -> bool {
+    match setting.as_str() {
+        Some("auto") => role == "dev",
+        _ => *setting == json!("on") || *setting == json!(true),
+    }
 }
 
 /// The first look at the machine runs a command: other requests go on meanwhile.
@@ -229,6 +233,8 @@ struct Display {
     waiting: Vec<(String, Vec<Piece>)>,
     /// When the first of them came.
     since: Instant,
+    /// The longest time that they wait.
+    hold: Duration,
     /// The model that speaks.
     live: Option<String>,
     /// The last heading that was sent, and whose it was.
@@ -242,6 +248,7 @@ impl Display {
             ready: VecDeque::new(),
             waiting: Vec::new(),
             since: Instant::now(),
+            hold: HOLD,
             live: None,
             heading: None,
         }
@@ -302,7 +309,7 @@ impl Display {
         } else {
             self.send(piece);
         }
-        if self.live.is_none() || now.saturating_duration_since(self.since) >= HOLD {
+        if self.live.is_none() || now.saturating_duration_since(self.since) >= self.hold {
             self.release();
         }
     }
@@ -351,87 +358,216 @@ pub(crate) mod tests {
     use super::*;
     use crate::routing::sse::{sse_chunk, sse_participant, Chunk, EventParts, ParticipantStream};
 
-    /// An App that knows its machine without looking at the one the test runs on.
-    pub(crate) fn app_on(role: &str, debug_headings: Option<&str>) -> Arc<App> {
+    /// An App that knows its machines without looking at the one the test runs on.
+    fn app_with(machines: Machines, setting: &Value) -> Arc<App> {
         let app = App::for_test("", &[]);
-        let facts = Facts {
-            machines: machines(),
-            in_full: debug_headings.map_or(role == "dev", |setting| setting == "on"),
-        };
-        let held = Some((config::merged(&app), Arc::new(facts)));
+        let in_full = shows_all(setting, &machines.role);
+        let held = Some((config::merged(&app), Arc::new(Facts { machines, in_full })));
         assert!(app.preset(Headings(Mutex::new(held))));
         app
     }
 
-    fn machines() -> Machines {
+    pub(crate) fn app_on(role: &str) -> Arc<App> {
+        app_with(machines(role), &json!("auto"))
+    }
+
+    fn machines(role: &str) -> Machines {
         Machines {
             this: json!({"arch": "x86_64", "type": "MiOS-DEV", "machine": "here"}),
-            others: json!({"far": {"arch": "ARM", "type": null, "machine": "far"}}),
-            role: "dev".into(),
+            others: json!({
+                "far": {"arch": "ARM", "type": "MiOS Blade", "machine": "far"},
+                "bare": {"arch": "ARM", "type": null, "machine": "bare"}}),
+            role: role.into(),
         }
     }
 
-    fn text_event(who: &mut ParticipantStream, app: &Arc<App>, text: &str) -> Value {
+    fn event(who: &mut ParticipantStream, app: &Arc<App>, kind: &str, text: &str) -> Value {
         let parts = EventParts {
             text: Some(text),
             ..EventParts::default()
         };
-        who.event(app, "content", parts)
+        who.event(app, kind, parts)
     }
 
-    fn reasoning(chunk: &[u8]) -> String {
-        let frame = frame(std::str::from_utf8(chunk).unwrap()).unwrap();
-        py::str_or_empty(&frame.delta()["reasoning_content"])
+    fn framed(event: &Value) -> String {
+        sse_participant(event, "c", "mios-ai")
+    }
+
+    fn payload(chunk: &[u8]) -> Value {
+        frame(std::str::from_utf8(chunk).unwrap()).unwrap().payload
+    }
+
+    fn reasoning(chunk: &[u8]) -> Option<String> {
+        let delta = payload(chunk)["choices"][0]["delta"].clone();
+        assert_eq!(delta["reasoning"], delta["reasoning_content"]);
+        delta["reasoning"].as_str().map(str::to_owned)
+    }
+
+    /// What these frames look like when no text waits for another model.
+    fn at_once(app: &Arc<App>, frames: impl IntoIterator<Item = String>) -> Vec<Bytes> {
+        let mut display = Display::new(app);
+        display.hold = Duration::ZERO;
+        for frame in frames {
+            display.take(frame.into(), Instant::now());
+        }
+        display.release();
+        display.ready.into()
     }
 
     #[test]
-    fn an_address_tells_its_processor_and_machine() {
+    fn a_heading_names_the_processor_and_on_request_everything() {
+        // ---- the hardware behind an address
         let agents = json!({
             "mios-daemon-agent": {"lane": "cpu", "endpoint": "http://localhost:8520/v1"},
             "node:local-heavy": {"lane": "gpu", "endpoint": "http://localhost:8520/v1"},
             "node:far-cpu": {"lane": "cpu", "endpoint": "http://far:8510/v1", "blade": "far"},
-            "node:npu": {"lane": "npu", "endpoint": "http://lost:1/v1", "blade": "lost"},
+            "node:bare": {"lane": "cpu", "endpoint": "http://bare:8510/v1", "blade": "bare"},
+            "node:npu": {"lane": "npu", "endpoint": "http://far:1/v1"},
+            "node:tpu": {"lane": "tpu", "endpoint": "http://far:2/v1"},
+            "node:lost": {"lane": "npu", "endpoint": "http://lost:1/v1", "blade": "lost"},
         });
-        let seen = |endpoint: &str, lane: &str| {
-            let agents = agents.as_object().unwrap();
-            Value::Object(hardware_in(agents, &machines(), endpoint, lane)).to_string()
-        };
+        let agents = agents.as_object().unwrap();
         let here = r#""arch":"x86_64","type":"MiOS-DEV","machine":"here"}"#;
-        assert_eq!(
-            seen("http://127.0.0.1:8520", "backend"),
-            format!(r#"{{"processor":"GPU",{here}"#)
-        );
-        assert_eq!(seen("", "verb"), format!(r#"{{"processor":"CPU",{here}"#));
-        assert_eq!(
-            seen("http://far:8510", ""),
-            r#"{"processor":"CPU","arch":"ARM","machine":"far"}"#
-        );
-        assert_eq!(
-            seen("http://lost:1/v1", ""),
-            r#"{"processor":"NPU","machine":"lost"}"#
-        );
-        assert_eq!(seen("http://unknown:9/v1", "backend"), "{}");
-    }
+        for (endpoint, lane, wanted) in [
+            (
+                "http://127.0.0.1:8520",
+                "backend",
+                &*format!(r#"{{"processor":"GPU",{here}"#),
+            ),
+            ("", "verb", &format!(r#"{{"processor":"CPU",{here}"#)),
+            (
+                "http://far:8510",
+                "",
+                r#"{"processor":"CPU","arch":"ARM","type":"MiOS Blade","machine":"far"}"#,
+            ),
+            (
+                "http://bare:8510",
+                "",
+                r#"{"processor":"CPU","arch":"ARM","machine":"bare"}"#,
+            ),
+            ("http://far:1/v1", "backend", r#"{"processor":"NPU"}"#),
+            ("http://far:2/v1", "backend", r#"{"processor":"TPU"}"#),
+            (
+                "http://lost:1/v1",
+                "",
+                r#"{"processor":"NPU","machine":"lost"}"#,
+            ),
+            ("http://unknown:9/v1", "backend", "{}"),
+        ] {
+            let found = hardware_in(agents, &machines("dev"), endpoint, lane);
+            assert_eq!(
+                Value::Object(found).to_string(),
+                wanted,
+                "{endpoint:?} on {lane:?}"
+            );
+        }
 
-    #[test]
-    fn a_heading_is_short_unless_the_setting_or_the_machine_says_otherwise() {
+        // ---- who sees everything, and how the speakers of one stream are then headed
         let who = json!({"processor": "GPU", "arch": "x86_64", "machine": "here", "lane": "backend",
             "stage": "council", "model": " a \n b", "agent": "node:x", "kind": "content"});
-        assert_eq!(label(&app_on("blade", None), &who), "GPU");
-        assert_eq!(label(&app_on("dev", Some("off")), &who), "GPU");
-        assert_eq!(
-            label(&app_on("dev", None), &who),
-            "GPU · x86_64 · here · backend · council · a b · node:x · content"
+        let short = ["GPU", "", "CPU", "NPU", "TPU", "CPU"];
+        let far = "CPU · ARM · MiOS Blade · far · backend";
+        let full = [
+            "GPU · x86_64 · MiOS-DEV · here · backend · primary · m · primary · reasoning",
+            "GPU · x86_64 · MiOS-DEV · here · backend · primary · m · primary · content",
+            &format!("{far} · council · m · node:far-cpu · content"),
+            "NPU · backend · council · m · node:npu · content",
+            "TPU · backend · council · m · node:tpu · content",
+            &format!("{far} · primary · m · primary · content"),
+        ];
+        for (role, setting, in_full) in [
+            ("dev", json!("auto"), true),
+            ("blade", json!("auto"), false),
+            ("dev", json!("off"), false),
+            ("dev", json!(false), false),
+            ("blade", json!("on"), true),
+            ("blade", json!(true), true),
+        ] {
+            let label_of = format!("{setting} on {role}");
+            let app = app_with(machines(role), &setting);
+            assert_eq!(label(&app, &json!({})), "unknown processor", "{label_of}");
+            let wanted = if in_full {
+                "GPU · x86_64 · here · backend · council · a b · node:x · content"
+            } else {
+                "GPU"
+            };
+            assert_eq!(label(&app, &who), wanted, "{label_of}");
+
+            for (name, cfg) in agents {
+                app.part::<AgentRegistry>().insert(name, cfg.clone());
+            }
+            let mut people = [
+                ("primary", "primary", "http://127.0.0.1:8520/v1"),
+                ("node:far-cpu", "council", "http://far:8510"),
+                ("node:npu", "council", "http://far:1/v1"),
+                ("node:tpu", "council", "http://far:2/v1"),
+            ]
+            .map(|(name, stage, at)| {
+                ParticipantStream::new(&app, "t", name, "m", "backend", stage, at)
+            });
+            let moved = EventParts {
+                text: Some("d"),
+                endpoint: Some("http://far:8510/v1"),
+                ..EventParts::default()
+            };
+            let frames = [
+                event(&mut people[0], &app, "reasoning", "a"),
+                event(&mut people[0], &app, "content", "b"),
+                event(&mut people[1], &app, "content", "c"),
+                event(&mut people[2], &app, "content", "c"),
+                event(&mut people[3], &app, "content", "c"),
+                people[0].event(&app, "content", moved),
+            ];
+            let got = at_once(&app, frames.iter().map(framed));
+            let got: Vec<_> = got.iter().map(|chunk| reasoning(chunk).unwrap()).collect();
+            let headings = if in_full { full } else { short };
+            let wanted: Vec<_> = headings
+                .iter()
+                .zip(["a", "b", "c", "c", "c", "d"])
+                .map(|(heading, text)| match *heading {
+                    "" => text.to_owned(),
+                    heading => format!("\n[{heading}] {text}"),
+                })
+                .collect();
+            assert_eq!(got, wanted, "{label_of}");
+        }
+
+        // ---- the shipped setting, and its place on the settings page
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
         );
+        let shipped: toml::Table = std::fs::read_to_string(shipped).unwrap().parse().unwrap();
         assert_eq!(
-            label(&app_on("blade", None), &json!({})),
-            "unknown processor"
+            shipped["observability"]["debug_headings"].as_str(),
+            Some("auto")
         );
+        let control = shipped["settings_page"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"].as_str() == Some("observability.debug_headings"));
+        let options: Vec<_> = control.unwrap()["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(json!(options), json!(["auto", "on", "off"]));
     }
 
-    #[test]
-    fn many_models_speak_in_turns() {
-        let app = app_on("blade", None);
+    async fn shown(app: &Arc<App>, chunks: &[Result<String, &'static str>]) -> Vec<Option<String>> {
+        let source = futures_util::stream::iter(chunks.to_vec());
+        participant_display(app, Body::from_stream(source))
+            .into_data_stream()
+            .map(|chunk| Some(String::from_utf8(chunk.ok()?.into()).unwrap()))
+            .collect()
+            .await
+    }
+
+    #[tokio::test]
+    async fn models_that_think_at_once_are_told_apart_and_none_waits_long() {
+        // ---- many models speak in turns
+        let app = app_on("blade");
         let mut people: Vec<_> = (0..8)
             .map(|n| ParticipantStream::new(&app, "turn", &format!("{n}"), "m", "cpu", "c", ""))
             .collect();
@@ -445,61 +581,153 @@ pub(crate) mod tests {
         };
         for who in &mut people {
             let event = who.event(&app, "start", EventParts::default());
-            pass(&mut display, sse_participant(&event, "c", "mios-ai"), now);
+            pass(&mut display, framed(&event), now);
         }
         for word in 0..40 {
             for who in &mut people {
                 now += Duration::from_millis(50);
                 sent.push(now);
-                let event = text_event(who, &app, &format!("w{word} "));
-                pass(&mut display, sse_participant(&event, "c", "mios-ai"), now);
+                let event = event(who, &app, "content", &format!("w{word} "));
+                pass(&mut display, framed(&event), now);
             }
         }
         for who in &mut people {
             let event = who.event(&app, "done", EventParts::default());
-            pass(&mut display, sse_participant(&event, "c", "mios-ai"), now);
+            pass(&mut display, framed(&event), now);
         }
-        let answer = Chunk {
-            content: Some("The answer."),
-            ..Chunk::default()
+        let answer = |text| {
+            let chunk = Chunk {
+                content: Some(text),
+                ..Chunk::default()
+            };
+            sse_chunk(chunk, "c", "mios-ai")
         };
-        let answer = sse_chunk(answer, "c", "mios-ai");
-        pass(&mut display, answer.clone(), now);
-        assert_eq!(got.pop().unwrap().1, answer);
-
+        let done = "data: [DONE]\n\n";
+        let the_answer = answer("The answer.");
+        for last in [the_answer.clone(), done.to_owned()] {
+            pass(&mut display, last, now);
+        }
+        assert_eq!(got.pop().unwrap().1, done);
+        assert_eq!(got.pop().unwrap().1, the_answer);
         let mut order = vec![Vec::new(); 8];
         let mut headings = 0;
         for (at, chunk) in &got {
-            let frame = frame(std::str::from_utf8(chunk).unwrap()).unwrap();
-            let who = &frame.payload["mios_participant"];
+            let who = &payload(chunk)["mios_participant"];
             let agent: usize = who["agent"].as_str().unwrap().parse().unwrap();
             let sequence = who["sequence"].as_u64().unwrap() as usize;
-            order[agent].push(sequence);
-            let text = reasoning(chunk);
-            headings += usize::from(text.starts_with("\n[CPU] "));
-            if !text.is_empty() {
-                assert!(text.ends_with(&format!("w{} ", sequence - 1)), "{text}");
+            order[agent].push((sequence, py::str(&who["kind"])));
+            if let Some(text) = reasoning(chunk) {
+                let word = format!("w{} ", sequence - 1);
+                let heading = text.strip_suffix(&word).expect("each word once");
+                assert!(matches!(heading, "" | "\n[CPU] "), "{text}");
+                headings += usize::from(!heading.is_empty());
                 let waited = *at - sent[(sequence - 1) * 8 + agent];
                 assert!(waited <= HOLD + Duration::from_millis(100), "{waited:?}");
             }
         }
-        assert!(order.iter().all(|one| *one == Vec::from_iter(0..42)));
+        let whole: Vec<_> = (0..42)
+            .map(|n| {
+                (
+                    n,
+                    ["start", "content", "done"][usize::from(n > 0) + n / 41].to_owned(),
+                )
+            })
+            .collect();
+        assert!(order.iter().all(|one| *one == whole), "{order:?}");
         // 320 words in 16 seconds: one heading for each block, not for each word.
         assert!((8..=80).contains(&headings), "{headings}");
-    }
 
-    async fn shown(app: &Arc<App>, chunks: &[Result<String, &'static str>]) -> Vec<Option<String>> {
-        let source = futures_util::stream::iter(chunks.to_vec());
-        participant_display(app, Body::from_stream(source))
-            .into_data_stream()
-            .map(|chunk| Some(String::from_utf8(chunk.ok()?.into()).unwrap()))
-            .collect()
-            .await
-    }
+        // ---- two turns of one chat at the same time, each with its own headings
+        let nowhere = Machines {
+            this: json!({}),
+            others: json!({}),
+            role: String::new(),
+        };
+        let app = app_with(nowhere, &json!("on"));
+        let turn = || {
+            let new = |agent, model, lane, stage| {
+                ParticipantStream::new(&app, "same", agent, model, lane, stage, "")
+            };
+            let mut a = new("a", "model-a", "cpu", "council");
+            let mut b = new("b", "model-b", "gpu", "dag");
+            let mut events = vec![
+                a.event(&app, "start", EventParts::default()),
+                event(&mut a, &app, "reasoning", ""),
+                event(&mut a, &app, "reasoning", "first"),
+                event(&mut a, &app, "reasoning", " second"),
+                event(&mut b, &app, "reasoning", "other"),
+                event(&mut a, &app, "reasoning", "return"),
+                event(&mut a, &app, "content", "channel"),
+            ];
+            a.stage = "refine".into();
+            events.push(event(&mut a, &app, "content", "stage"));
+            a.model = "model-new".into();
+            events.push(event(&mut a, &app, "content", "model"));
+            a.lane = "gpu".into();
+            events.push(event(&mut a, &app, "content", "lane"));
+            events
+        };
+        let status = json!({"label": "metadata only", "done": false});
+        let status = Chunk {
+            mios_status: Some(&status),
+            ..Chunk::default()
+        };
+        let stop = Chunk {
+            content: Some(""),
+            finish_reason: Some("stop"),
+            ..Chunk::default()
+        };
+        let rest = [
+            answer("Clean final."),
+            sse_chunk(stop, "c", "mios-ai"),
+            done.to_owned(),
+        ];
+        let turns = [turn(), turn()];
+        let mut displays = turns.each_ref().map(|_| Display::new(&app));
+        let mut frames = turns.each_ref().map(|events| {
+            let mut frames: Vec<_> = events.iter().map(framed).collect();
+            frames.insert(3, sse_chunk(status, "c", "mios-ai"));
+            frames.extend(rest.clone());
+            frames.into_iter()
+        });
+        while let [Some(one), Some(two)] = [frames[0].next(), frames[1].next()] {
+            for (display, frame) in displays.iter_mut().zip([one, two]) {
+                display.hold = Duration::ZERO;
+                display.take(frame.into(), Instant::now());
+            }
+        }
+        for (turn, (display, events)) in displays.iter_mut().zip(&turns).enumerate() {
+            let mut got = Vec::from(std::mem::take(&mut display.ready));
+            assert_eq!(got.split_off(11), rest, "turn {turn}");
+            let passed = payload(&got.remove(3));
+            assert_eq!(passed["mios_status"]["label"], "metadata only", "{turn}");
+            let texts: Vec<_> = got.iter().map(|chunk| reasoning(chunk)).collect();
+            let texts: Vec<_> = texts.iter().map(Option::as_deref).collect();
+            assert_eq!(
+                texts,
+                [
+                    None,
+                    Some(""),
+                    Some("\n[CPU · cpu · council · model-a · a · reasoning] first"),
+                    Some(" second"),
+                    Some("\n[GPU · gpu · dag · model-b · b · reasoning] other"),
+                    Some("\n[CPU · cpu · council · model-a · a · reasoning] return"),
+                    Some("\n[CPU · cpu · council · model-a · a · content] channel"),
+                    Some("\n[CPU · cpu · refine · model-a · a · content] stage"),
+                    Some("\n[CPU · cpu · refine · model-new · a · content] model"),
+                    Some("\n[CPU · gpu · refine · model-new · a · content] lane"),
+                ],
+                "turn {turn}"
+            );
+            for (chunk, event) in got.iter().zip(events) {
+                let mut event = event.clone();
+                event.as_object_mut().unwrap().remove("text");
+                assert_eq!(payload(chunk)["mios_participant"], event, "turn {turn}");
+            }
+        }
 
-    #[tokio::test]
-    async fn other_frames_pass_unchanged_and_end_a_heading() {
-        let app = app_on("blade", None);
+        // ---- what is no frame of a model passes as it is, and ends a heading
+        let app = app_on("blade");
         let unknown = [
             ": keepalive\n\n",
             "data: {\"not\":\"a managed frame\"}\n\n",
@@ -510,54 +738,66 @@ pub(crate) mod tests {
             "data: {}\n\ndata: {}\n\n",
         ];
         let mut who = ParticipantStream::new(&app, "t", "a", "m", "cpu", "council", "");
-        let mut say = |text| sse_participant(&text_event(&mut who, &app, text), "c", "mios-ai");
+        let mut say = |text| framed(&event(&mut who, &app, "content", text));
         let aggregate = Chunk {
             reasoning: Some("aggregate"),
             ..Chunk::default()
         };
-        let sent: Vec<_> = unknown
-            .iter()
-            .map(|text| text.to_string())
-            .chain([
-                say("one"),
-                unknown[0].to_string(),
-                say("two"),
-                sse_chunk(aggregate, "c", "mios-ai"),
-                say("three"),
-                unknown[1].to_string(),
-                say("four"),
-            ])
-            .collect();
-        let got = shown(&app, &sent.iter().cloned().map(Ok).collect::<Vec<_>>()).await;
+        let mut sent: Vec<_> = unknown.map(|text| (text.to_owned(), None)).into();
+        sent.extend([
+            (say("one"), Some("\n[CPU] one")),
+            (unknown[0].into(), None),
+            (say("two"), None),
+            (sse_chunk(aggregate, "c", "mios-ai"), None),
+            (say("three"), Some("\n[CPU] three")),
+            (unknown[1].into(), None),
+            (say("four"), Some("\n[CPU] four")),
+            (unknown[6].into(), None),
+            (say("five"), Some("\n[CPU] five")),
+        ]);
+        let chunks: Vec<_> = sent.iter().map(|(chunk, _)| Ok(chunk.clone())).collect();
+        let got = shown(&app, &chunks).await;
         assert_eq!(got.len(), sent.len());
-        for (at, (got, sent)) in got.iter().zip(&sent).enumerate() {
+        for (got, (sent, headed)) in got.iter().zip(&sent) {
             let got = got.as_ref().unwrap();
-            match at {
-                7 => assert_eq!(reasoning(got.as_bytes()), "\n[CPU] one"),
-                11 => assert_eq!(reasoning(got.as_bytes()), "\n[CPU] three"),
-                13 => assert_eq!(reasoning(got.as_bytes()), "\n[CPU] four"),
-                _ => assert_eq!(got, sent),
+            match headed {
+                Some(text) => assert_eq!(reasoning(got.as_bytes()).as_deref(), Some(*text)),
+                None => assert_eq!(got, sent),
             }
         }
-    }
 
-    #[tokio::test]
-    async fn a_failing_source_breaks_the_stream_and_a_finished_one_empties_it() {
-        let app = app_on("blade", None);
-        let mut a = ParticipantStream::new(&app, "t", "a", "m", "cpu", "council", "");
+        // ---- the end of the source
         let mut b = ParticipantStream::new(&app, "t", "b", "m", "gpu", "council", "");
-        let one = sse_participant(&text_event(&mut a, &app, "one"), "c", "mios-ai");
-        let two = sse_participant(&text_event(&mut b, &app, "two"), "c", "mios-ai");
-        let mut sent = vec![Ok(one), Ok(two)];
-        let got = shown(&app, &sent).await;
-        let texts: Vec<_> = got
-            .iter()
-            .map(|chunk| reasoning(chunk.as_ref().unwrap().as_bytes()))
-            .collect();
-        assert_eq!(texts, ["\n[CPU] one", "\n[GPU] two"]);
-        sent.push(Err("lost"));
-        let got = shown(&app, &sent).await;
-        assert_eq!(got.len(), 2);
-        assert!(got[0].is_some() && got[1].is_none());
+        let two = framed(&event(&mut b, &app, "content", "two"));
+        let one = say("one");
+        for (label, last, wanted) in [
+            ("a finished source empties the queue", None, None),
+            (
+                "the answer goes after what waits",
+                Some(Ok(the_answer.clone())),
+                Some(Some(the_answer)),
+            ),
+            (
+                "a failing source breaks the stream",
+                Some(Err("lost")),
+                Some(None),
+            ),
+        ] {
+            let failed = wanted == Some(None);
+            let sent: Vec<_> = [Ok(one.clone()), Ok(two.clone())]
+                .into_iter()
+                .chain(last)
+                .collect();
+            let mut got = shown(&app, &sent).await;
+            if wanted.is_some() {
+                assert_eq!(got.pop(), wanted, "{label}");
+            }
+            let texts: Vec<_> = got
+                .iter()
+                .map(|chunk| reasoning(chunk.as_ref().unwrap().as_bytes()).unwrap())
+                .collect();
+            let waited = ["\n[CPU] one", "\n[GPU] two"];
+            assert_eq!(texts, waited[..2 - usize::from(failed)], "{label}");
+        }
     }
 }

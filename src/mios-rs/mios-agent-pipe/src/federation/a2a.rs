@@ -962,9 +962,11 @@ mod tests {
     /// Status, content type and body for a request such as `GET /path token`.
     async fn call(app: &Arc<App>, line: &str, body: impl Into<Body>) -> (u16, String, String) {
         let words: Vec<_> = line.split(' ').collect();
-        let token = format!("Bearer {}", words.get(2).unwrap_or(&""));
-        let request = Call::builder().method(words[0]).uri(words[1]);
-        let request = request.header("Authorization", token).body(body.into());
+        let mut request = Call::builder().method(words[0]).uri(words[1]);
+        if let Some(token) = words.get(2) {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let request = request.body(body.into());
         let service = router().with_state(app.clone());
         let reply = service.oneshot(request.unwrap()).await.unwrap();
         let kind = reply.headers().get(header::CONTENT_TYPE);
@@ -1228,7 +1230,7 @@ mod tests {
             (&unsigned, None, "unsigned"),
         ] {
             let checked = verify_agent_card_signature(card, &public);
-            assert_eq!(checked, (verdict, reason.to_owned()));
+            assert_eq!(checked, (verdict, reason.to_owned()), "{reason}");
         }
         assert_eq!(unsigned.get("signatures"), None);
         let manifest = read("GET /v1/agntcy/manifest").await;
@@ -1321,9 +1323,11 @@ mod tests {
                 "{row}"
             );
             let told = std::mem::take(&mut *told.lock().unwrap());
+            let message = redacted(&hooked["history"][0]);
             for ((path, auth, task), state) in told.iter().zip([&json!(TS_WORKING), state]) {
-                let got = (&**path, &**auth, &task["status"]["state"]);
-                assert_eq!(got, ("/hook", "Bearer tok", state), "{row}");
+                let got = json!([path, auth, task["status"]["state"], task["history"][0]]);
+                let want = json!(["/hook", "Bearer tok", state, message]);
+                assert_eq!(got, want, "{row}");
             }
             assert_eq!(told.len(), 2, "{row}");
             assert!(!format!("{told:?}").contains("hunter2"), "{told:?}");
@@ -1401,6 +1405,7 @@ mod tests {
             {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":18446744073709551617}"#, "reason": "op_hash_mismatch"},
             {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":18446744073709551616.0}"#, "reason": "op_hash_mismatch"},
             {"hash": whole, "ts": "\"1\"", "fields": r#"{"a":"18446744073709551616"}"#, "reason": "op_hash_mismatch"},
+            {"hash": whole, "ts": r#""\ud800""#, "fields": r#"{"a":18446744073709551616}"#, "reason": "verify_error:a value cannot be read exactly"},
             {"hash": odd, "ts": "\"1\"", "fields": r#"{"z":[NaN,-Infinity,1e400,"x\ud800\u00e9\n"],"a":{"n":-123456789012345678901234567890}}"#, "reason": "ok"},
             {"hash": face, "ts": "\"1\"", "fields": "{\"a\":\"\u{ed}\u{a0}\u{bd}\u{ed}\u{b8}\u{80}\"}", "reason": "ok"},
             {"hash": face, "ts": "\"1\"", "fields": "{\"a\":\"\u{f0}\u{9f}\u{98}\u{80}\"}", "reason": "ok"},
@@ -1409,7 +1414,8 @@ mod tests {
         for row in rows.as_array().unwrap() {
             let [hash, ts, fields, reason] =
                 ["hash", "ts", "fields", "reason"].map(|key| row[key].as_str().unwrap());
-            let signed = format!("agent-pipe\n{}\nn\n{hash}", ts.trim_matches('"'));
+            let ts_read = ts.trim_matches('"').replace("\\ud800", "\u{fffd}");
+            let signed = format!("agent-pipe\n{ts_read}\nn\n{hash}");
             let sig = key.sign(signed.as_bytes()).to_bytes();
             let sig = base64::engine::general_purpose::STANDARD.encode(sig);
             let body = format!(
@@ -1487,7 +1493,8 @@ mod tests {
                 json!({"parts": [{"text": text}], "metadata": {"mios_principal": signed}});
             let (reply, events) = ask(&strict, &json!({"message": message})).await;
             let Some(why) = refused else {
-                assert_eq!(events[1]["result"]["task"]["status"]["state"], TS_COMPLETED);
+                let done = &events[1]["result"]["task"]["status"]["state"];
+                assert_eq!(done, TS_COMPLETED, "{text}");
                 continue;
             };
             assert_eq!(reply, refusal(why), "{why}");

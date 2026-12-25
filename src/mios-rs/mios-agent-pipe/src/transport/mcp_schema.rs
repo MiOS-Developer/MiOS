@@ -1972,7 +1972,40 @@ mod tests {
 
     #[tokio::test]
     async fn a_callers_tools_go_out_flat_and_come_back() {
-        tokio::join!(check_requests(), check_replies());
+        if std::env::var_os(LOG_ONLY).is_some() {
+            let app = App::for_test("", &[]);
+            for _ in 0..2 {
+                let made = ClientToolProjection::project(&app, &twins()).await;
+                made.unwrap().unwrap();
+            }
+            return;
+        }
+        tokio::join!(check_requests(), check_replies(), check_log());
+    }
+
+    /// Set for the process whose log `check_log` reads.
+    const LOG_ONLY: &str = "MIOS_TEST_PROJECTION_LOG";
+
+    /// The log goes to standard output, so a second process of this test projects one catalog twice.
+    async fn check_log() {
+        let done = tokio::process::Command::new("/proc/self/exe")
+            .args(["--exact", "--nocapture"])
+            .arg("transport::mcp_schema::tests::a_callers_tools_go_out_flat_and_come_back")
+            .env(LOG_ONLY, "1")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+        let text = String::from_utf8(done.stdout).unwrap();
+        let logged = text
+            .lines()
+            .filter_map(|line| line.split_once(" INFO Client tool projection inventory: "));
+        let logged: Vec<&str> = logged.map(|(_, record)| record).collect();
+        let tools = project("", &twins()).await.unwrap().catalog.tools;
+        let record = LoggedInventories::default().record(&tools, &json!("auto"));
+        assert_eq!(logged, [record.unwrap()], "logged once");
+        assert!(!text.contains("PRIVATE_"), "{text}");
     }
 
     async fn check_requests() {
@@ -2062,7 +2095,11 @@ mod tests {
             "the log is bounded"
         );
 
-        // All grammars and earlier inputs of a request go to one check; plain text needs none.
+        // All grammars and earlier inputs of a request go to one check; plain text needs none, not even a child, which
+        // could not start in so little memory.
+        let text = with(mixed(), "/tools/1/tools/0/format", json!({"type": "text"}));
+        let refused = project("[agent_pipe]\nclient_grammar_memory_mb = 1", &text).await;
+        assert_eq!(refused.err(), None, "plain text starts no child");
         let calls = (0..30).map(|n| {
             json!({"type": "custom", "custom": {"name": format!("t{}", n % 3), "input": format!("x{n}")}})
         });
@@ -2301,6 +2338,14 @@ mod tests {
                 Some(BAD_GRAMMAR),
             ),
         ];
+        // One child, and so one time limit, for all grammars of a request.
+        let second = "client_grammar_cpu_seconds = 1";
+        for (case, count, expected) in [
+            ("one small grammar", 1, None),
+            ("16384 small grammars", 16384, Some(BAD_GRAMMAR)),
+        ] {
+            limits.push((case, second, vec!["a".into(); count], expected));
+        }
         // Only a positive whole number is a limit.
         for unset in [
             "client_grammar_max_bytes = 0",

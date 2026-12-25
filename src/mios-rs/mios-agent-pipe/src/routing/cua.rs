@@ -856,7 +856,11 @@ mod tests {
         assert!(looks[0].image.is_some() && !looks[0].differs(&looks[1]));
         assert!(looks[1].differs(&looks[2]));
         for (at, mark) in [(3, "screenshot taken but no path here"), (4, "")] {
-            assert_eq!((&looks[at].image, looks[at].mark.as_str()), (&None, mark));
+            assert_eq!(
+                (&looks[at].image, looks[at].mark.as_str()),
+                (&None, mark),
+                "{at}"
+            );
         }
 
         // The resizer sets the scale, and without it the picture's own size is read.
@@ -946,7 +950,8 @@ mod tests {
             let clicked = (clicked.0.to_owned(), clicked.1);
             assert_eq!(calls(&app), [list, clicked], "{model} {x}");
             let bad = json!({"x": "left"}).as_object().cloned().unwrap();
-            assert!(click(&app, verb, &bad, "windows", None).await.is_err());
+            let refused = click(&app, verb, &bad, "windows", None).await;
+            assert!(refused.is_err(), "{model} {x}");
         }
 
         let off = App::for_test("", &[]);
@@ -1094,7 +1099,7 @@ mod tests {
             let stuck = label.starts_with("clicks without");
             assert_eq!(clicks, if stuck { 3 } else { 0 }, "{label}");
             for asked in app.part::<Desk>().asked.lock().unwrap().iter() {
-                assert_eq!(asked.url, "http://vision/v1/chat/completions");
+                assert_eq!(asked.url, "http://vision/v1/chat/completions", "{label}");
                 let key = ("authorization".into(), "Bearer secret".into());
                 assert!(asked.headers.contains(&key), "{label}");
             }

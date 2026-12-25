@@ -135,186 +135,168 @@ impl Check for SoftModeNotCommittedCheck {
     }
 }
 
-#[cfg(test)]
-mod empty_subject_tests {
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::regen::testkit::{run_rows, Edit};
     use super::*;
-    use std::path::Path;
-
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn passes(check: &dyn Check, root: &Path) -> bool {
-        matches!(
-            check.run(&DriftCtx::new(root.into(), false)),
-            Verdict::Pass(_)
-        )
-    }
-
-    #[test]
-    fn zero_byte_workflows_are_not_scanned_subjects() {
-        let temp = tempfile::tempdir().unwrap();
-        put(temp.path(), "automation/build.sh", "");
-        put(temp.path(), "Justfile", "");
-        put(temp.path(), ".github/workflows/ci.yml", "");
-        assert!(!passes(&SoftModeNotCommittedCheck, temp.path()));
-        put(temp.path(), "Justfile", "build:\n\tjust lint\n");
-        assert!(passes(&SoftModeNotCommittedCheck, temp.path()));
-    }
 
     #[test]
     fn committed_soft_mode_is_found_in_every_scanned_source() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        put(
-            root,
-            "automation/build.sh",
-            "#!/bin/bash
-set -eu
-",
-        );
-        put(root, "Justfile", "build:\n\tjust lint\n");
-        put(root, ".github/workflows/ci.yml", "on: push\n");
-        put(root, ".forgejo/workflows/ci.yaml", "on: push\n");
-        put(
-            root,
-            ".github/workflows/notes.txt",
-            "MIOS_DRIFT_CHECK_SOFT=1\n",
-        );
-        let verdict = SoftModeNotCommittedCheck.run(&DriftCtx::new(root.into(), false));
-        // A non-YAML file under workflows is not a subject: 4 examined, clean.
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("4 subject")),
-            "{verdict:?}"
-        );
-        for (path, planted, line) in [
+        const BUILD: &str = "automation/build.sh";
+        const CI: &str = ".github/workflows/ci.yml";
+        const FORGE: &str = ".forgejo/workflows/ci.yaml";
+        const EMPTY: &str = "[FAIL] CI/build hard enforcement: no subjects examined";
+        let clean =
+            |count: usize| format!("[PASS] CI/build hard enforcement: {count} subject(s) examined");
+        let found = |at: &str| format!("[FAIL] {at}: committed soft-mode override");
+        let zero: [Edit; 4] = [
+            (BUILD, Some("")),
+            ("Justfile", Some("")),
+            (CI, Some("")),
+            (FORGE, Some("")),
+        ];
+        let rows: Vec<(&str, Vec<Edit>, String)> = vec![
+            // A non-YAML file under workflows is not a subject.
+            ("clean, with the override in a note", vec![], clean(4)),
             (
-                "automation/build.sh",
-                "#!/bin/bash\nexport MIOS_DRIFT_CHECK_SOFT=1\n",
-                2,
+                "exported in the build script",
+                vec![(BUILD, Some("#!/bin/bash\nexport MIOS_DRIFT_CHECK_SOFT=1\n"))],
+                found("automation/build.sh:2"),
             ),
             (
-                "Justfile",
-                "lint:\n\tMIOS_SSOT_LINT_SOFT=1 miosd ssot-lint\n",
-                2,
+                "before a Justfile command",
+                vec![(
+                    "Justfile",
+                    Some("lint:\n\tMIOS_SSOT_LINT_SOFT=1 miosd ssot-lint\n"),
+                )],
+                found("Justfile:2"),
             ),
             (
-                ".github/workflows/ci.yml",
-                "env:\n  MIOS_DRIFT_CHECK_SOFT: \"1\"\n",
-                2,
+                "workflow env map",
+                vec![(CI, Some("env:\n  MIOS_DRIFT_CHECK_SOFT: \"1\"\n"))],
+                found(".github/workflows/ci.yml:2"),
             ),
             (
-                ".forgejo/workflows/ci.yaml",
-                "env:\n  MIOS_SSOT_LINT_SOFT: '1'\n",
-                2,
+                "shell assignment in a workflow",
+                vec![(CI, Some("on: push\nMIOS_DRIFT_CHECK_SOFT=1\n"))],
+                found(".github/workflows/ci.yml:2"),
             ),
-        ] {
-            let before = std::fs::read_to_string(root.join(path)).unwrap();
-            put(root, path, planted);
-            let verdict = SoftModeNotCommittedCheck.run(&DriftCtx::new(root.into(), false));
-            let want = format!("{path}:{line}: committed soft-mode override");
-            assert!(
-                matches!(verdict, Verdict::Fail(ref t) if t.contains(&want)),
-                "{want}: {verdict:?}"
-            );
-            put(root, path, &before);
-        }
-        // Soft mode explicitly OFF is not an override.
-        put(
-            root,
-            "Justfile",
-            "drift:\n\tMIOS_DRIFT_CHECK_SOFT=0 miosd drift-check\n",
+            (
+                "second forge's env map",
+                vec![(FORGE, Some("env:\n  MIOS_SSOT_LINT_SOFT: '1'\n"))],
+                found(".forgejo/workflows/ci.yaml:2"),
+            ),
+            (
+                "explicitly off",
+                vec![(
+                    "Justfile",
+                    Some("drift:\n\tMIOS_DRIFT_CHECK_SOFT=0 miosd drift-check\n"),
+                )],
+                clean(4),
+            ),
+            (
+                "required source missing",
+                vec![(BUILD, None)],
+                "[FAIL] automation/build.sh: OS ERROR".into(),
+            ),
+            ("every source zero bytes", zero.to_vec(), EMPTY.into()),
+            (
+                "one source not zero bytes",
+                [&zero[..1], &zero[2..]].concat(),
+                clean(1),
+            ),
+            (
+                "no workflow directories",
+                vec![(".github", None), (".forgejo", None)],
+                clean(2),
+            ),
+        ];
+        // Justfile assignment syntax commits soft mode as surely as `VAR=1 cmd`;
+        // an assignment to 0, empty or false does not.
+        let assigned = [
+            ("export MIOS_SSOT_LINT_SOFT := '1'", true),
+            ("export MIOS_DRIFT_CHECK_SOFT := \"1\"", true),
+            ("MIOS_SSOT_LINT_SOFT := \"1\"", true),
+            ("MIOS_DRIFT_CHECK_SOFT := 1", true),
+            ("MIOS_SSOT_LINT_SOFT:='1'", true),
+            ("export MIOS_SSOT_LINT_SOFT := '0'", false),
+            ("export MIOS_DRIFT_CHECK_SOFT := \"\"", false),
+            ("MIOS_SSOT_LINT_SOFT := ''", false),
+            ("MIOS_DRIFT_CHECK_SOFT := 0", false),
+            ("MIOS_SSOT_LINT_SOFT := \"false\"", false),
+            ("export MIOS_DRIFT_CHECK_SOFT := 'false'", false),
+        ]
+        .map(|(line, soft)| {
+            let want = if soft { found("Justfile:2") } else { clean(4) };
+            (
+                line,
+                format!("set export\n{line}\nlint:\n\tjust lint\n"),
+                want,
+            )
+        });
+        let assigned: Vec<(&str, Vec<Edit>, String)> = assigned
+            .iter()
+            .map(|(line, body, want)| {
+                (*line, vec![("Justfile", Some(body.as_str()))], want.clone())
+            })
+            .collect();
+        let rows: Vec<_> = rows
+            .iter()
+            .chain(&assigned)
+            .map(|(name, edits, want)| (*name, edits.as_slice(), want.as_str()))
+            .collect();
+        run_rows(
+            &SoftModeNotCommittedCheck,
+            &[
+                (BUILD, Some("#!/bin/bash\nset -eu\n")),
+                ("Justfile", Some("build:\n\tjust lint\n")),
+                (CI, Some("on: push\n")),
+                (FORGE, Some("on: push\n")),
+                (
+                    ".github/workflows/notes.txt",
+                    Some("MIOS_DRIFT_CHECK_SOFT=1\n"),
+                ),
+            ],
+            &rows,
         );
-        assert!(passes(&SoftModeNotCommittedCheck, root));
-        // A missing required source is could-not-run.
-        std::fs::remove_file(root.join("automation/build.sh")).unwrap();
-        assert!(!passes(&SoftModeNotCommittedCheck, root));
-    }
-
-    /// Justfile assignment syntax (`:=`) commits soft mode as surely as
-    /// `VAR=1 cmd`; assignments to 0, empty or false do not.
-    #[test]
-    fn justfile_assignment_soft_mode_is_found() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        put(root, "automation/build.sh", "#!/bin/bash\nset -eu\n");
-        put(root, "Justfile", "build:\n\tjust lint\n");
-        assert!(passes(&SoftModeNotCommittedCheck, root));
-        for planted in [
-            "export MIOS_SSOT_LINT_SOFT := '1'",
-            "export MIOS_DRIFT_CHECK_SOFT := \"1\"",
-            "MIOS_SSOT_LINT_SOFT := \"1\"",
-            "MIOS_DRIFT_CHECK_SOFT := 1",
-            "MIOS_SSOT_LINT_SOFT:='1'",
-        ] {
-            put(
-                root,
-                "Justfile",
-                &format!("set export\n{planted}\nlint:\n\tjust lint\n"),
-            );
-            let verdict = SoftModeNotCommittedCheck.run(&DriftCtx::new(root.into(), false));
-            assert!(
-                matches!(verdict, Verdict::Fail(ref t) if t.contains("Justfile:2: committed soft-mode override")),
-                "{planted}: {verdict:?}"
-            );
-        }
-        for off in [
-            "export MIOS_SSOT_LINT_SOFT := '0'",
-            "export MIOS_DRIFT_CHECK_SOFT := \"\"",
-            "MIOS_SSOT_LINT_SOFT := ''",
-            "MIOS_DRIFT_CHECK_SOFT := 0",
-            "MIOS_SSOT_LINT_SOFT := \"false\"",
-            "export MIOS_DRIFT_CHECK_SOFT := 'false'",
-        ] {
-            put(
-                root,
-                "Justfile",
-                &format!("set export\n{off}\nlint:\n\tjust lint\n"),
-            );
-            assert!(passes(&SoftModeNotCommittedCheck, root), "{off}");
-        }
     }
 
     #[test]
     fn every_defined_check_needs_a_negative_test_or_an_exemption() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let defs = "check_alpha() {\n  :\n}\ncheck_beta()  {\n  :\n}\nmain() {\n  _run_check check_alpha\n}\n";
-        let roster = |max: &str, exempt: &str| {
-            format!("[testing.negative_coverage_exempt]\n{max}exempt = [{exempt}]\n")
+        const TOML: &str = "usr/share/mios/mios.toml";
+        const PASS: &str = "[PASS] defined drift checks with a negative test or an exemption: 2 subject(s) examined";
+        const NO_CEILING: &str = "[FAIL] [testing.negative_coverage_exempt].max_exempt is missing; the exemption roster needs a shrink-only ceiling";
+        let roster = |exempt: &str| {
+            format!("[testing.negative_coverage_exempt]\nmax_exempt = 1\nexempt = [{exempt}]\n")
         };
-        let run = |checks: &str, negatives: &str, toml: &str| {
-            put(root, CHECKS_SH, checks);
-            put(root, NEGATIVES_SH, negatives);
-            put(root, "usr/share/mios/mios.toml", toml);
-            NegativeTestCoverageCheck.run(&DriftCtx::new(root.into(), false))
-        };
-        let one = "max_exempt = 1\n";
-        for (negatives, exempt) in [
-            ("check_alpha\ncheck_beta\n", ""),
-            ("check_alpha\n", "\"check_beta\""),
-        ] {
-            let verdict = run(defs, negatives, &roster(one, exempt));
-            assert!(
-                matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
-                "{verdict:?}"
-            );
-        }
-        let both = "\"check_alpha\", \"check_beta\"";
-        for (checks, negatives, toml, want) in [
-            // check_beta is defined but never dispatched, and check_beta_x is another name.
-            (defs, "check_alpha\ncheck_beta_x\n", roster(one, ""), "Required check 'check_beta' has no negative test in tests/drift-gate-negatives.sh and is not exempt"),
-            (defs, "", roster(one, both), "exemption roster holds 2 checks, above its shrink-only ceiling max_exempt=1"),
-            (defs, "check_alpha check_beta", roster("", ""), "[testing.negative_coverage_exempt].max_exempt is missing; the exemption roster needs a shrink-only ceiling"),
-            (defs, "check_alpha check_beta", roster(one, "\"check_gone\""), "exempt entry 'check_gone' is not a defined check; remove it from the roster"),
-            ("echo\n", "check_alpha\n", roster(one, ""), "no check_*() definitions found in automation/98-drift-checks.sh; an empty required set proves nothing"),
-        ] {
-            let verdict = run(checks, negatives, &toml);
-            assert!(matches!(verdict, Verdict::Fail(ref t) if t == want), "{want}: {verdict:?}");
-        }
-        std::fs::remove_file(root.join(NEGATIVES_SH)).unwrap();
-        assert!(!passes(&NegativeTestCoverageCheck, root));
+        run_rows(
+            &NegativeTestCoverageCheck,
+            &[
+                (CHECKS_SH, Some("check_alpha() {\n  :\n}\ncheck_beta()  {\n  :\n}\nmain() {\n  _run_check check_alpha\n}\n")),
+                (NEGATIVES_SH, Some("test_a() {\n check_alpha\n check_beta\n}\n")),
+                (TOML, Some(&roster(""))),
+            ],
+            &[
+                ("every check has a negative test", &[], PASS),
+                ("the uncovered check is exempt",
+                 &[(NEGATIVES_SH, Some("check_alpha\n")), (TOML, Some(&roster("\"check_beta\"")))], PASS),
+                // check_beta is defined but never dispatched, and check_beta_x is another name.
+                ("uncovered and not exempt", &[(NEGATIVES_SH, Some("check_alpha\ncheck_beta_x\n"))],
+                 "[FAIL] Required check 'check_beta' has no negative test in tests/drift-gate-negatives.sh and is not exempt"),
+                ("roster above its ceiling",
+                 &[(NEGATIVES_SH, Some("")), (TOML, Some(&roster("\"check_alpha\", \"check_beta\"")))],
+                 "[FAIL] exemption roster holds 2 checks, above its shrink-only ceiling max_exempt=1"),
+                ("ceiling missing", &[(TOML, Some(&roster("").replace("max_exempt = 1\n", "")))], NO_CEILING),
+                ("ceiling is not a number", &[(TOML, Some(&roster("").replace("= 1", "= \"1\"")))], NO_CEILING),
+                ("no exemption table", &[(TOML, Some("[meta]\n"))], NO_CEILING),
+                ("exempt entry is no check", &[(TOML, Some(&roster("\"check_gone\"")))],
+                 "[FAIL] exempt entry 'check_gone' is not a defined check; remove it from the roster"),
+                ("no definitions", &[(CHECKS_SH, Some("echo\n"))],
+                 "[FAIL] no check_*() definitions found in automation/98-drift-checks.sh; an empty required set proves nothing"),
+                ("negative tests missing", &[(NEGATIVES_SH, None)], "[FAIL] tests/drift-gate-negatives.sh: OS ERROR"),
+                ("gate script missing", &[(CHECKS_SH, None)], "[FAIL] automation/98-drift-checks.sh: OS ERROR"),
+                ("SSOT missing", &[(TOML, None)], "[FAIL] usr/share/mios/mios.toml: OS ERROR"),
+            ],
+        );
     }
 }
