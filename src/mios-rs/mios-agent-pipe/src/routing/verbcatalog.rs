@@ -858,11 +858,19 @@ sig = "name"
 desc = "Open an application by name"
 permission = "write"
 model_name = "launch_application"
+sandbox_profile = "workspace"
 hidden_aliases = ["start_app", "open_application"]
 [verbs.open_app.params.name]
 type = "string"
 desc = "application name"
-aliases = ["query", "app"]
+aliases = ["query", "title", "app", "target", "program", "path", "file", "binary", "exe"]
+[verbs.recall]
+section = "Memory"
+sig = "query"
+desc = "Recall a stored fact"
+sensitive = true
+params.query = { type = "string", desc = "what to recall", default = "" }
+params.limit = { type = "integer", default = 30, aliases = ["top_k", "n"] }
 [verbs.odd]
 section = " Misc "
 sig = ""
@@ -886,119 +894,182 @@ description = "Show a desktop toast"
 args = ["message"]
 "#;
 
-    fn strict(env: &[(&str, &str)]) -> Arc<VerbCatalog> {
-        App::for_test(SETTINGS, env).part::<VerbCatalog>()
+    fn row(value: Value) -> Row {
+        value.as_object().unwrap().clone()
     }
 
-    // The expected rows, texts and tools are what the Python gives for the same settings.
+    // Every expected text is what the Python gives for the same settings.
     #[test]
-    fn rows_are_put_in_one_form() {
-        let catalog = strict(&[]);
-        assert_eq!(
-            py::dumps(&catalog.verbs["odd"]),
-            r#"{"section": "Misc", "sig": null, "desc": null, "tier": "destructive", "permission": "read", "params": {"w": {"type": "integer", "default": 2, "enum": null}, "x": {"desc": "d", "enum": ["a", "b"], "default": true}, "y": {"type": "boolean", "default": true, "required": false}}, "cmd": "7", "max_result_chars": 0, "model_name": "open_app", "examples": ["a", "b"], "hidden": true, "hidden_aliases": ["odd", "odd2", "start_app"], "parallel_limit": 2, "conflict_group": null}"#
-        );
-        assert!(catalog.verbs.get("ui_button").is_none());
-        assert_eq!(
-            catalog.verb_arg_synonyms,
-            json!({"open_app": {"name": ["app", "query"]}})
-        );
-        let line = "  open_app(name)                                -- Open an application by name";
-        assert!(catalog.rendered.contains(line));
-        assert!(catalog
-            .rendered
-            .ends_with("  -- Misc --\n  odd(None)                                     -- None"));
-    }
-
-    #[test]
-    fn names_collide_loudly_only_in_strict_mode() {
-        let catalog = strict(&[]);
-        assert_eq!(
-            catalog.model_name_to_verb,
-            json!({"launch_application": "open_app", "open_application": "open_app",
-                   "start_app": "open_app", "odd2": "odd"})
-        );
-        assert!(catalog.check().is_ok());
-        let refused = strict(&[("MIOS_STRICT_VERB_ALIASES", "true")]).check();
-        assert_eq!(
-            refused.unwrap_err(),
-            "verb model_name alias collisions (2): alias 'open_app' (verb 'odd') == a real verb key; \
-             hidden_alias 'start_app' claimed by both 'open_app' and 'odd'"
-        );
+    fn settings_become_rows_texts_and_tools() {
         let app = App::for_test(SETTINGS, &[]);
-        for (name, verb) in [("start_app", "open_app"), ("odd", "odd"), ("nope", "nope")] {
-            assert_eq!(resolve_verb_key(&app, name), verb);
-        }
-    }
-
-    #[test]
-    fn a_bad_row_ends_the_load_or_the_start() {
-        let settings = "[verbs.a]\nsection = 'S'\n[verbs.b]\nsection = 'S'\nparallel_limit = 'x'\n\
-                        [verbs.c]\nsection = 'S'\n[recipes.r]\nargs = 5";
-        let app = App::for_test(settings, &[]);
-        let loaded = load_verb_catalog(&app).unwrap();
-        assert_eq!(loaded.as_object().unwrap().len(), 1);
-        assert!(app.part::<RecipeCatalog>().check().is_ok());
-        let app = App::for_test(settings, &[("MIOS_CATALOG_FAIL_MODE", "Fail")]);
-        assert!(app.part::<VerbCatalog>().check().is_err());
-        assert!(app.part::<RecipeCatalog>().check().is_err());
-    }
-
-    #[test]
-    fn verbs_and_recipes_become_strict_tools() {
-        let catalog = strict(&[]);
-        assert_eq!(
-            py::dumps(&verb_to_openai_tool("odd", &catalog.verbs["odd"])),
-            r#"{"type": "function", "function": {"name": "open_app", "description": null, "strict": true, "parameters": {"type": "object", "properties": {"w": {"type": ["integer", "null"]}, "x": {"description": "d", "enum": ["a", "b", null], "type": ["string", "null"]}, "y": {"type": ["boolean", "null"]}}, "required": ["w", "x", "y"], "additionalProperties": false}}, "x-mios-verb": "odd", "x-mios-permission": "read", "x-mios-section": "Misc", "x-mios-destructive": true, "x-mios-read-only": true}"#
-        );
-        let recipes = App::for_test(SETTINGS, &[]).part::<RecipeCatalog>();
-        assert_eq!(
-            recipes.rendered,
-            "  -- OS recipes (run via os_recipe(name=..., params={...})) --\n  \
-             a-b.c(x,)                       --  [write]\n  \
-             toast(message)                  -- Show a desktop toast"
-        );
-        assert_eq!(
-            py::dumps(&recipe_to_openai_tool("a-b.c", &recipes.recipes["a-b.c"])),
-            r#"{"type": "function", "function": {"name": "mios_recipe__a_b_c", "description": "MiOS OS recipe a-b.c", "strict": true, "parameters": {"type": "object", "properties": {"x": {"type": ["string", "null"]}, "os": {"type": ["string", "null"], "description": "Target OS; defaults to host"}}, "required": ["x", "os"], "additionalProperties": false}}, "x-mios-recipe": "a-b.c", "x-mios-permission": "write"}"#
-        );
-        let detailed =
+        let catalog = app.part::<VerbCatalog>();
+        let recipes = app.part::<RecipeCatalog>();
+        let verb = |name: &str| py::dumps(&catalog.verbs[name]);
+        let verb_tool = |name: &str| py::dumps(&verb_to_openai_tool(name, &catalog.verbs[name]));
+        let recipe_tool = |name: &str, row: &Value| py::dumps(&recipe_to_openai_tool(name, row));
+        let rich = json!({"description": "Rich toast", "permission": "read", "args": {
+            "message": {"type": "string", "description": "the message"},
+            "duration": {"type": "integer", "description": "duration in seconds"}}});
+        let choice =
             json!({"args": {"n": {"type": "integer", "description": "how long", "enum": [1]}}});
-        let tool = recipe_to_openai_tool("toast", &detailed);
-        assert_eq!(
-            tool["function"]["parameters"]["properties"]["n"],
-            json!({"type": ["integer", "null"], "description": "how long", "enum": [1, null]})
-        );
-    }
-
-    #[test]
-    fn large_defaults_and_control_characters_come_out_as_python_writes_them() {
-        let row = json!({
-            "model_name": "\u{1c}name\u{1f}",
-            "desc": "\u{1d} d \u{1e}",
-            "examples": ["\u{1c}b", "\u{1f}"],
+        // Database defaults and control characters are cleaned as Python cleans them.
+        let cleaned = normalized(row(json!({
+            "model_name": "\u{1c}name\u{1f}", "desc": "\u{1d} d \u{1e}", "examples": ["\u{1c}b", "\u{1f}"],
             "params": {
                 "a": {"type": "integer", "default": 1e19},
                 "b": {"type": "number", "default": "18446744073709551615"},
                 "c": {"type": "number", "default": "1.5"},
-                "d": {"type": "integer", "default": "many"},
-            },
-        });
-        let verb = normalized(row.as_object().unwrap().clone()).unwrap();
-        assert_eq!(
-            json!([verb["model_name"], verb["desc"], verb["examples"]]),
-            json!(["name", "d", ["b"]])
-        );
-        let defaults = ["a", "b", "c", "d"].map(|name| verb["params"][name]["default"].clone());
-        assert_eq!(
-            json!(defaults),
-            json!([10000000000000000000u64, u64::MAX, 1.5, "many"])
-        );
+                "d": {"type": "integer", "default": "many"}}})))
+        .unwrap();
+        let defaults = ["a", "b", "c", "d"].map(|name| &cleaned["params"][name]["default"]);
+        for (case, got, expected) in [
+            (
+                "verb with a model name",
+                verb("open_app"),
+                r#"{"section": "Window / app launch", "sig": "name", "desc": "Open an application by name", "tier": "common", "permission": "write", "params": {"name": {"type": "string", "desc": "application name", "aliases": ["app", "binary", "exe", "file", "path", "program", "query", "target", "title"]}}, "cmd": null, "max_result_chars": 0, "model_name": "launch_application", "examples": null, "hidden": false, "hidden_aliases": ["open_application", "start_app"], "parallel_limit": 0, "conflict_group": null, "sandbox_profile": "workspace"}"#,
+            ),
+            (
+                "sensitive verb",
+                verb("recall"),
+                r#"{"section": "Memory", "sig": "query", "desc": "Recall a stored fact", "tier": "common", "permission": "read", "params": {"limit": {"type": "integer", "default": 30, "aliases": ["n", "top_k"]}, "query": {"type": "string", "desc": "what to recall", "default": ""}}, "cmd": null, "max_result_chars": 0, "model_name": null, "examples": null, "hidden": false, "hidden_aliases": null, "parallel_limit": 0, "conflict_group": null, "sensitive": true}"#,
+            ),
+            (
+                "untidy verb",
+                verb("odd"),
+                r#"{"section": "Misc", "sig": null, "desc": null, "tier": "destructive", "permission": "read", "params": {"w": {"type": "integer", "default": 2, "enum": null}, "x": {"desc": "d", "enum": ["a", "b"], "default": true}, "y": {"type": "boolean", "default": true, "required": false}}, "cmd": "7", "max_result_chars": 0, "model_name": "open_app", "examples": ["a", "b"], "hidden": true, "hidden_aliases": ["odd", "odd2", "start_app"], "parallel_limit": 2, "conflict_group": null}"#,
+            ),
+            ("table without a section", verb("ui_button"), "null"),
+            (
+                "control characters",
+                py::dumps(&json!([cleaned["model_name"], cleaned["desc"], cleaned["examples"]])),
+                r#"["name", "d", ["b"]]"#,
+            ),
+            (
+                "large defaults",
+                json!(defaults).to_string(),
+                r#"[10000000000000000000,18446744073709551615,1.5,"many"]"#,
+            ),
+            (
+                "argument synonyms",
+                py::dumps(&catalog.verb_arg_synonyms),
+                r#"{"open_app": {"name": ["app", "binary", "exe", "file", "path", "program", "query", "target", "title"]}, "recall": {"limit": ["n", "top_k"]}}"#,
+            ),
+            (
+                "names",
+                py::dumps(&catalog.model_name_to_verb),
+                r#"{"launch_application": "open_app", "open_application": "open_app", "start_app": "open_app", "odd2": "odd"}"#,
+            ),
+            (
+                "verb text",
+                catalog.rendered.clone(),
+                "  -- Window / app launch --\n  open_app(name)                                -- Open an application by name\n\n  \
+                 -- Memory --\n  recall(query)                                 -- Recall a stored fact\n\n  \
+                 -- Misc --\n  odd(None)                                     -- None",
+            ),
+            (
+                "recipe text",
+                recipes.rendered.clone(),
+                "  -- OS recipes (run via os_recipe(name=..., params={...})) --\n  \
+                 a-b.c(x,)                       --  [write]\n  \
+                 toast(message)                  -- Show a desktop toast",
+            ),
+            (
+                "tool under its model name",
+                verb_tool("open_app"),
+                r#"{"type": "function", "function": {"name": "launch_application", "description": "Open an application by name", "strict": true, "parameters": {"type": "object", "properties": {"name": {"description": "application name", "type": "string"}}, "required": ["name"], "additionalProperties": false}}, "x-mios-verb": "open_app", "x-mios-permission": "write", "x-mios-section": "Window / app launch"}"#,
+            ),
+            (
+                "tool with optional parameters",
+                verb_tool("recall"),
+                r#"{"type": "function", "function": {"name": "recall", "description": "Recall a stored fact", "strict": true, "parameters": {"type": "object", "properties": {"limit": {"type": ["integer", "null"]}, "query": {"description": "what to recall", "type": ["string", "null"]}}, "required": ["limit", "query"], "additionalProperties": false}}, "x-mios-verb": "recall", "x-mios-permission": "read", "x-mios-section": "Memory", "x-mios-read-only": true}"#,
+            ),
+            (
+                "destructive tool",
+                verb_tool("odd"),
+                r#"{"type": "function", "function": {"name": "open_app", "description": null, "strict": true, "parameters": {"type": "object", "properties": {"w": {"type": ["integer", "null"]}, "x": {"description": "d", "enum": ["a", "b", null], "type": ["string", "null"]}, "y": {"type": ["boolean", "null"]}}, "required": ["w", "x", "y"], "additionalProperties": false}}, "x-mios-verb": "odd", "x-mios-permission": "read", "x-mios-section": "Misc", "x-mios-destructive": true, "x-mios-read-only": true}"#,
+            ),
+            (
+                "recipe tool",
+                recipe_tool("a-b.c", &recipes.recipes["a-b.c"]),
+                r#"{"type": "function", "function": {"name": "mios_recipe__a_b_c", "description": "MiOS OS recipe a-b.c", "strict": true, "parameters": {"type": "object", "properties": {"x": {"type": ["string", "null"]}, "os": {"type": ["string", "null"], "description": "Target OS; defaults to host"}}, "required": ["x", "os"], "additionalProperties": false}}, "x-mios-recipe": "a-b.c", "x-mios-permission": "write"}"#,
+            ),
+            (
+                "described recipe tool",
+                recipe_tool("toast", &recipes.recipes["toast"]),
+                r#"{"type": "function", "function": {"name": "mios_recipe__toast", "description": "Show a desktop toast", "strict": true, "parameters": {"type": "object", "properties": {"message": {"type": ["string", "null"]}, "os": {"type": ["string", "null"], "description": "Target OS; defaults to host"}}, "required": ["message", "os"], "additionalProperties": false}}, "x-mios-recipe": "toast", "x-mios-permission": "read"}"#,
+            ),
+            (
+                "recipe tool with detailed arguments",
+                recipe_tool("toast_rich", &rich),
+                r#"{"type": "function", "function": {"name": "mios_recipe__toast_rich", "description": "Rich toast", "strict": true, "parameters": {"type": "object", "properties": {"message": {"type": ["string", "null"], "description": "the message"}, "duration": {"type": ["integer", "null"], "description": "duration in seconds"}, "os": {"type": ["string", "null"], "description": "Target OS; defaults to host"}}, "required": ["message", "duration", "os"], "additionalProperties": false}}, "x-mios-recipe": "toast_rich", "x-mios-permission": "read"}"#,
+            ),
+            (
+                "recipe tool with a choice",
+                recipe_tool("toast", &choice),
+                r#"{"type": "function", "function": {"name": "mios_recipe__toast", "description": "MiOS OS recipe toast", "strict": true, "parameters": {"type": "object", "properties": {"n": {"type": ["integer", "null"], "description": "how long", "enum": [1, null]}, "os": {"type": ["string", "null"], "description": "Target OS; defaults to host"}}, "required": ["n", "os"], "additionalProperties": false}}, "x-mios-recipe": "toast", "x-mios-permission": "read"}"#,
+            ),
+            (
+                "identity",
+                identity_answer(&app),
+                "I'm **MiOS-Agent**, the local AI assistant built into MiOS. I'm not just a chatbot: I run on a local model and can act on this system through a live tool surface, and I answer from real tool results, the web, and facts you've asked me to remember -- not guesswork.\n\nHere's my actual capability surface on this system, by area:\n\n- Window / app launch: launch_application\n- Memory: recall\n- Misc: open_app\n\nJust ask in plain English and I'll pick the right tools to do it.",
+            ),
+            ("identity without verbs", identity_answer(&App::for_test("", &[])), ""),
+        ] {
+            assert_eq!(got, expected, "{case}");
+        }
+        for (name, verb) in [
+            ("launch_application", "open_app"),
+            ("start_app", "open_app"),
+            ("open_app", "open_app"),
+            ("odd", "odd"),
+            ("nope", "nope"),
+            ("", ""),
+        ] {
+            assert_eq!(resolve_verb_key(&app, name), verb, "resolving {name:?}");
+        }
+
+        let bad_row = "[verbs.a]\nsection = 'S'\n[verbs.b]\nsection = 'S'\nparallel_limit = 'x'\n\
+                       [verbs.c]\nsection = 'S'\n[recipes.r]\nargs = 5";
+        let collisions = "verb model_name alias collisions (2): alias 'open_app' (verb 'odd') == a real verb key; \
+                          hidden_alias 'start_app' claimed by both 'open_app' and 'odd'";
+        let bad_verb = "verb catalog load failed: b: parallel_limit: 'x' is not a number";
+        let bad_recipe = "recipe catalog load failed: r: 5 is not a list";
+        for (case, settings, env, rows, verbs, recipes) in [
+            ("collisions", SETTINGS, ("", ""), 3, Ok(()), Ok(())),
+            (
+                "strict names",
+                SETTINGS,
+                ("MIOS_STRICT_VERB_ALIASES", "true"),
+                3,
+                Err(collisions),
+                Ok(()),
+            ),
+            ("bad row", bad_row, ("", ""), 1, Ok(()), Ok(())),
+            (
+                "bad row, fail mode",
+                bad_row,
+                ("MIOS_CATALOG_FAIL_MODE", "Fail"),
+                0,
+                Err(bad_verb),
+                Err(bad_recipe),
+            ),
+        ] {
+            let app = App::for_test(settings, &[env]);
+            let catalog = app.part::<VerbCatalog>();
+            let owned = |found: Result<(), &str>| found.map_err(str::to_owned);
+            assert_eq!(catalog.verbs.as_object().unwrap().len(), rows, "{case}");
+            assert_eq!(catalog.check(), owned(verbs), "{case}");
+            assert_eq!(
+                app.part::<RecipeCatalog>().check(),
+                owned(recipes),
+                "{case}"
+            );
+        }
     }
 
     #[test]
-    fn database_rows_replace_or_overlay_the_settings() {
-        let rows = json!([
+    fn database_rows_and_protection_marks() {
+        let rows: Vec<Row> = serde_json::from_value(json!([
             {"name": "new", "is_active": true, "section": "DB", "sig": "", "desc_default": "",
              "tier": "common", "permission": "read", "params": null, "examples": ["z", " a "]},
             {"name": "odd", "is_active": false, "section": "Misc", "sig": "x"},
@@ -1006,84 +1077,115 @@ args = ["message"]
              "desc_default": "Open", "tier": "common", "permission": "write",
              "params": {"name": {"type": "string"}},
              "i18n": {"fr": {"desc": "Ouvrir", "params": {"name": "nom"}}}},
-        ]);
-        let rows: Vec<Row> = serde_json::from_value(rows).unwrap();
-        let defaults = json!({"sensitive": "no", "aliases": ["d"]});
-        let defaults = stored_defaults(Some(&json!({"value": defaults}))).unwrap();
+        ]))
+        .unwrap();
+        let defaults = json!({"value": {"sensitive": "no", "aliases": ["d"]}});
+        let defaults = stored_defaults(Some(&defaults)).unwrap();
         let stored = stored_catalog(&rows, &defaults, "fr").unwrap();
-        assert_eq!(
-            Value::Object(stored.clone()),
-            json!({"new": {"sensitive": false, "section": "DB", "sig": null, "desc": null,
-                "tier": "common", "permission": "read", "params": null, "cmd": null,
-                "max_result_chars": 0, "model_name": null, "examples": ["a", "z"],
-                "hidden": false, "hidden_aliases": ["d"], "parallel_limit": 0,
-                "conflict_group": null}})
-        );
-        let (mut catalog, _) = toml_catalog(&App::for_test(SETTINGS, &[]));
-        let differing = differences(&catalog, &stored);
-        assert_eq!(
-            json!(differing),
-            json!(["verbs.new", "verbs.odd", "verbs.open_app"])
-        );
-        overlay(&mut catalog, &rows, "fr");
-        assert!(!catalog.contains_key("odd"));
-        assert_eq!(catalog["open_app"]["desc"], "Ouvrir");
-        assert_eq!(catalog["open_app"]["params"]["name"]["desc"], "nom");
-        assert_eq!(catalog["open_app"]["model_name"], "launch_application");
-        assert_eq!(catalog["new"]["section"], "Misc");
-        assert!(stored_defaults(Some(&json!({"value": 3}))).is_err());
-    }
+        let (settings, _) = toml_catalog(&App::for_test(SETTINGS, &[]));
+        let mut laid_over = settings.clone();
+        overlay(&mut laid_over, &rows, "fr");
+        let open = &laid_over["open_app"];
 
-    #[test]
-    fn protection_marks_come_from_the_settings_only() {
-        let toml = r#"
+        let (marked, read) = toml_catalog(&App::for_test(
+            r#"
             [verbs]
             _defaults.section = "Test"
             guarded = {cmd = "x", cmd_args = "x {args*}", sensitive = "yes", sandbox_profile = "strict"}
             open = {cmd = "x", sensitive = false, sandbox_profile = ""}
-        "#;
-        let (catalog, read) = toml_catalog(&App::for_test(toml, &[]));
+            "#,
+            &[],
+        ));
         read.unwrap();
-        assert_eq!(catalog["guarded"]["sensitive"], true);
-        assert_eq!(catalog["guarded"]["sandbox_profile"], "strict");
-        assert!(catalog["guarded"].get("cmd_args").is_none());
-        for mark in POLICY_FIELDS {
-            assert!(catalog["open"].get(mark).is_none());
-        }
-        let rows = json!([
-            {"name": "guarded", "is_active": true, "section": "Test", "cmd": "x"},
-            {"name": "open", "is_active": true, "section": "Test", "cmd": "x"},
-        ]);
-        let rows: Vec<Row> = serde_json::from_value(rows).unwrap();
-        let stored = stored_catalog(&rows, &Row::new(), "en").unwrap();
-        assert_eq!(differences(&catalog, &stored).len(), 1);
-        assert!(differences(&catalog, &with_policy(stored, &catalog)).is_empty());
-    }
+        let [guarded, plain] = ["guarded", "open"].map(|name| &marked[name]);
+        let plain_rows = ["guarded", "open"].map(|name| {
+            row(json!({"name": name, "is_active": true, "section": "Test", "cmd": "x"}))
+        });
+        let unmarked = stored_catalog(&plain_rows, &Row::new(), "en").unwrap();
+        let own = row(json!({"recall": {"cmd": "x"}, "only_in_db": {}}));
 
-    #[test]
-    fn every_shipped_protection_mark_reaches_the_catalog() {
+        for (case, got, expected) in [
+            (
+                "a usable database catalog",
+                json!(stored),
+                json!({"new": {"sensitive": false, "section": "DB", "sig": null, "desc": null,
+                    "tier": "common", "permission": "read", "params": null, "cmd": null,
+                    "max_result_chars": 0, "model_name": null, "examples": ["a", "z"],
+                    "hidden": false, "hidden_aliases": ["d"], "parallel_limit": 0,
+                    "conflict_group": null}}),
+            ),
+            (
+                "what differs",
+                json!(differences(&settings, &stored)),
+                json!(["verbs.new", "verbs.odd", "verbs.open_app", "verbs.recall"]),
+            ),
+            (
+                "rows laid over the settings",
+                json!([
+                    laid_over.contains_key("odd"),
+                    open["desc"],
+                    open["params"]["name"]["desc"],
+                    open["model_name"],
+                    laid_over["new"]["section"]
+                ]),
+                json!([false, "Ouvrir", "nom", "launch_application", "Misc"]),
+            ),
+            (
+                "defaults that are not an object",
+                json!(stored_defaults(Some(&json!({"value": 3}))).is_err()),
+                json!(true),
+            ),
+            (
+                "marks of the settings",
+                json!([
+                    guarded["sensitive"],
+                    guarded["sandbox_profile"],
+                    guarded.get("cmd_args"),
+                    plain.get("sensitive"),
+                    plain.get("sandbox_profile")
+                ]),
+                json!([true, "strict", null, null, null]),
+            ),
+            (
+                "rows without marks differ",
+                json!(differences(&marked, &unmarked)),
+                json!(["verbs.guarded"]),
+            ),
+            (
+                "rows with the marks do not",
+                json!(differences(&marked, &with_policy(unmarked, &marked))),
+                json!([]),
+            ),
+            (
+                "marks go by name",
+                json!(with_policy(own, &settings)),
+                json!({"recall": {"cmd": "x", "sensitive": true}, "only_in_db": {}}),
+            ),
+        ] {
+            assert_eq!(got, expected, "{case}");
+        }
+
+        // Every mark in the shipped file reaches the catalog.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
         let mut table: toml::Table = text.parse().unwrap();
         table.retain(|name, _| name == "verbs");
-        let (catalog, read) = toml_catalog(&App::for_test(&table.to_string(), &[]));
+        let (shipped, read) = toml_catalog(&App::for_test(&table.to_string(), &[]));
         read.unwrap();
-        let declared = py::from_toml(&table["verbs"]);
+        let declared = row(py::from_toml(&table["verbs"]));
         for mark in POLICY_FIELDS {
             let marked = |rows: &Row| -> Row {
-                rows.iter()
-                    .filter(|(_, row)| py::truthy(&row[mark]))
+                let marked = rows.iter().filter(|(_, row)| py::truthy(&row[mark]));
+                marked
                     .map(|(name, row)| (name.clone(), row[mark].clone()))
                     .collect()
             };
-            let wanted = marked(declared.as_object().unwrap());
+            let wanted = marked(&declared);
             assert!(wanted.len() > 5, "{mark}");
-            assert_eq!(marked(&catalog), wanted, "{mark}");
+            assert_eq!(marked(&shipped), wanted, "{mark}");
         }
-    }
 
-    #[test]
-    fn a_failed_database_is_not_asked_again() {
+        // A database that failed once is not asked again.
         let app = App::for_test("", &[]);
         let db = app.part::<CatalogDb>();
         shadow_compare(&db, Err("no login".into()), &Row::new(), "en");
