@@ -11,7 +11,8 @@ import logging
 import time
 from typing import Optional
 
-from mios_config import _AUTH_HOSTPORTS, _DISPATCH_TOML, _toml_section
+import mios_callers
+from mios_config import _AUTH_HOSTPORTS, _DISPATCH_TOML, _HERMES_WORKER_ENDPOINT, _toml_section
 import os
 from mios_pipe.kernel.config import env_str   # noqa: E402
 KV_SLOTS_DIR = (env_str("MIOS_KV_SLOTS_DIR", "")
@@ -534,6 +535,15 @@ async def _call_agent_complete_inner(name: str, cfg: dict, body: dict,
 
 READ_ONLY = {"X-MiOS-Read-Only": "1"}  # for a helper agent with tools of its own (the opencode gateway)
 
+def _helper_binding(cfg: dict, engine) -> tuple:
+    """Where a helper agent is reached: nowhere, when this caller may not have everything done for
+    it and the agent is Hermes. Hermes has MiOS tools of its own and never hears of the limit."""
+    ep, model = _agent_binding(cfg, engine)
+    hermes = _HERMES_WORKER_ENDPOINT.split("://")[-1].split("/")[0]
+    if mios_callers.without.get() and str(ep or "").split("://")[-1].split("/")[0] == hermes:
+        return "", model
+    return ep, model
+
 async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
                                headers: dict, client,
                                *, prefer_cpu: bool = True,
@@ -541,7 +551,7 @@ async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
     _dispatch_agent_var.set(name)  # WS-A9: scope the dispatching agent for the PDP gate
     headers = {**(headers or {}), **READ_ONLY}
     _eng = _agent_offload_engine(cfg) if prefer_cpu else None
-    ep, _mdl = _agent_binding(cfg, _eng)
+    ep, _mdl = _helper_binding(cfg, _eng)
     async def _try_failover(reason: str) -> tuple:
         if _failover_depth >= 3:
             return name, ""
@@ -696,7 +706,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
     _dispatch_agent_var.set(name)
     headers = {**(headers or {}), **READ_ONLY}
     engine = _agent_offload_engine(cfg) if prefer_cpu else None
-    ep, served_model = _agent_binding(cfg, engine)
+    ep, served_model = _helper_binding(cfg, engine)
     lane = str(cfg.get("_stream_lane") or cfg.get("lane") or engine or "")
 
     async def publish(tag, value):
