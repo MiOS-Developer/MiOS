@@ -696,6 +696,22 @@ async fn who_may_sign_in_and_how_often() {
         .await;
     assert!(status == 429 && body.contains("<p>Too many attempts. Try again in 15 minutes.</p>"));
     assert!(!too_many_attempts(&pipe.app, "100.64.0.2"), "others go on");
+    let old = Instant::now()
+        .checked_sub(Duration::from_secs(ATTEMPTS_S - 60))
+        .unwrap();
+    for (what, tried, want) in [
+        ("14 minutes", old, true),
+        ("15 minutes", old - Duration::from_secs(60), false),
+    ] {
+        let tries = vec![tried; MAX_ATTEMPTS];
+        let part = pipe.app.part::<SignIn>();
+        part.attempts
+            .lock()
+            .unwrap()
+            .insert("100.64.4.9".into(), tries);
+        let spent = too_many_attempts(&pipe.app, "100.64.4.9");
+        assert_eq!(spent, want, "attempts of {what} ago");
+    }
 
     assert_eq!(
         local_admin_login(&pipe.app, "owner", "own pässword")
