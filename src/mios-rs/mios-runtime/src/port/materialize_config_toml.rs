@@ -862,7 +862,7 @@ fn options(args: &[String]) -> Result<Option<[Option<String>; 3]>, String> {
 
 /// A server gets three seconds for the whole sign-in: the driver's own limit ends once it is reached, so
 /// one that accepts and then says nothing would hold this program for ever.
-fn connect(login: &mios_db_login::Login) -> Outcome<Client> {
+pub(crate) fn connect(login: &mios_db_login::Login) -> Outcome<Client> {
     let config: postgres::Config = mios_db_login::url(login).parse()?;
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {

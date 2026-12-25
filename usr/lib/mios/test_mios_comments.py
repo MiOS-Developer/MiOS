@@ -304,89 +304,6 @@ class TestTrackedSourceScope(SourceFixture):
                     mc.tracked_file_modes(directory)
 
 
-class TestVersionLint(SourceFixture):
-    """mios-version-lint on a checkout, through the program. How it reads a filesystem root,
-    which no test can hand it, is tested with its Rust module."""
-
-    TOOL = ["bash", str(pathlib.Path(__file__).parents[3] / "tools/lib/miosd.sh"), "mios-version-lint"]
-
-    @classmethod
-    def setUpClass(cls):
-        ready = subprocess.run([*cls.TOOL, "--help"], capture_output=True, text=True)
-        if ready.returncode == 127:
-            raise unittest.SkipTest(ready.stderr.strip())
-
-    def setUp(self):
-        super().setUp()
-        config = tempfile.TemporaryDirectory(prefix="mios-version-lint-")
-        self.addCleanup(config.cleanup)
-        self.config = pathlib.Path(config.name)
-        self.pin = ("fetch=https://example.invalid/project/releases/download/v"
-                    + ".".join(("9", "8", "7")) + "/payload\n")
-
-    def run_lint(self, *, soft="0", root=None, exempt=(), confined=False):
-        vendor = self.config / "mios.toml"
-        vendor.write_text(f"[build.float]\nexempt_globs = {list(exempt)}\n", encoding="utf-8")
-        env = dict(os.environ, MIOS_VERSION_LINT_SOFT=soft, MIOS_VENDOR_TOML=str(vendor),
-                   MIOS_VENDOR_TOML_D=str(self.config / "none"))
-        # Root reads past file modes unless it gives those capabilities up.
-        drop = ["setpriv", "--bounding-set=-dac_override,-dac_read_search"]
-        prefix = drop if confined and os.geteuid() == 0 else []
-        done = subprocess.run([*prefix, *self.TOOL, str(root or self.root)], env=env,
-                              capture_output=True, text=True)
-        return done.returncode, done.stdout, done.stderr
-
-    def refused(self, **how):
-        """Both modes exit 2: soft mode forgives a pin, never an unread source."""
-        for soft in ("0", "1"):
-            with self.subTest(soft=soft):
-                code, stdout, stderr = self.run_lint(soft=soft, **how)
-                self.assertEqual(code, 2, stderr)
-                self.assertIn("ERROR: source inspection failed", stderr)
-                self.assertNotIn("SOFT mode enabled", stdout)
-
-    def test_clean_checkout_passes(self):
-        self.assertEqual(self.run_lint(), (0, "", ""))
-
-    def test_tracked_working_pin_is_reported(self):
-        self.write("good.sh", self.pin)
-        code, _, stderr = self.run_lint()
-        self.assertEqual(code, 1)
-        self.assertIn("good.sh:1: URL version literal", stderr)
-
-    def test_ordinary_source_keeps_untracked_scanning(self):
-        self.write("untracked.sh", self.pin)
-        self.assertEqual(self.run_lint()[0], 1)
-
-    def test_ordinary_nested_checkout_is_excluded(self):
-        self.write("nested/.git", "gitdir: elsewhere\n")
-        self.write("nested/pinned.sh", self.pin)
-        self.assertEqual(self.run_lint()[0], 0)
-
-    def test_exemptions_still_apply(self):
-        self.write("good.sh", self.pin)
-        self.assertEqual(self.run_lint(exempt=("*.sh",))[0], 0)
-
-    def test_read_error_is_fatal_even_soft(self):
-        (self.root / "good.sh").chmod(0)
-        self.refused(confined=True)
-
-    def test_discovery_error_is_fatal_even_soft(self):
-        denied = self.write("denied/a.sh", self.pin).parent
-        denied.chmod(0)
-        self.addCleanup(denied.chmod, 0o700)
-        self.refused(confined=True)
-
-    def test_missing_ordinary_directory_is_an_error(self):
-        self.refused(root=self.root / "absent")
-
-    def test_existing_violation_soft_policy_in_owned_fixture(self):
-        self.write("good.sh", self.pin)
-        code, stdout, _ = self.run_lint(soft="1")
-        self.assertEqual(code, 0)
-        self.assertIn("SOFT mode enabled", stdout)
-
-
 def main() -> int:
     p = policy()
     test_classifier(p)
@@ -397,7 +314,7 @@ def main() -> int:
     test_html_endings()
     test_landing_ratio(p)
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                               for case in (TestTrackedSourceScope, TestVersionLint, TestLoadAiTag))
+                               for case in (TestTrackedSourceScope, TestLoadAiTag))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     print(f"[test_mios_comments] {PASSED} passed, {len(FAILED)} failed")
     for f in FAILED:

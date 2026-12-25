@@ -137,7 +137,7 @@ QS.PanelWindow {
                     sourceSize.height: height
                     Accessible.ignored: true
                     layer.enabled: visible
-                    layer.effect: MultiEffect {
+                    layer.effect: MultiEffect {   // design-exempt: tints the icon, draws no shadow
                         colorization: 1.0
                         colorizationColor: searchWindow.theme.subtle
                     }

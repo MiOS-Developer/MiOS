@@ -419,6 +419,16 @@ mod tests {
         put(root, ".agents/agents/lead.md", lead);
         assert_eq!(run(root, false).unwrap(), "12 MiOS agent assets projected");
         assert_eq!(run(root, true).unwrap(), "12 MiOS agent assets verified");
+        for shim in [
+            ".claude/agents/probe.md",
+            ".codex/agents/mios-workspace.toml",
+            ".gemini/agents/mios-workspace.md",
+            ".opencode/agents/mios-workspace.md",
+            ".opencode/commands/agent.md",
+            ".vibe/agents/mios-workspace.toml",
+        ] {
+            assert!(root.join(shim).is_file(), "{shim}");
+        }
         assert_eq!(
             fs::read_to_string(root.join(".claude/agents/lead.md")).unwrap(),
             "---\nname: \"lead\"\ndescription: \"Leads\"\nmodel: \"big\"\n---\n\
@@ -440,6 +450,46 @@ mod tests {
         assert_eq!(entry["aliases"], json!(["p"]));
         assert_eq!(entry["enable_write_tools"], true);
         assert_eq!(entry["enable_subagent_tools"], false);
+    }
+
+    /// Every shipped role reaches its CLI in a form that CLI can read.
+    #[test]
+    fn the_shipped_roles_are_projected() {
+        let shipped = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let read = |root: &Path, name: &str| fs::read_to_string(root.join(name)).unwrap();
+        let mut roles = markdown_files(&shipped.join(ROLE_DIR));
+        assert!(!roles.is_empty());
+        let count = 10 + roles.len();
+        roles.extend([shipped.join(ROLE), shipped.join(SYSTEM)]);
+        for path in &roles {
+            let name = path.strip_prefix(shipped).unwrap().to_str().unwrap();
+            put(root, name, &read(shipped, name));
+        }
+        let done = |word| Ok(format!("{count} MiOS agent assets {word}"));
+        assert_eq!(run(root, false), done("projected"));
+        assert_eq!(run(root, true), done("verified"));
+        let agent = read(root, ".agents/agents/mios-workspace/agent.md");
+        for part in [
+            "name: \"mios-workspace\"",
+            "subagent: true",
+            "mainAgent: true",
+            "# MiOS Workspace agent",
+            "## Worker role",
+            "## Head role (only when explicitly assigned)",
+            ROUTING_HEADING,
+        ] {
+            assert!(agent.contains(part), "{part}");
+        }
+        let table = |cli: &str| -> toml::Table {
+            let name = format!(".{cli}/agents/mios-workspace.toml");
+            read(root, &name).parse().unwrap()
+        };
+        assert_eq!(table("codex")["name"].as_str(), Some("mios-workspace"));
+        let vibe = table("vibe");
+        assert!(!vibe.contains_key("name"));
+        assert_eq!(vibe["display_name"].as_str(), Some("MiOS Workspace"));
     }
 
     #[test]

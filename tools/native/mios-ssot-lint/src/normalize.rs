@@ -18,7 +18,9 @@ pub fn defects(text: &str) -> Vec<&'static str> {
 
 /// Text with a leading BOM and CR-before-LF removed.
 pub fn ingest(text: &str) -> String {
-    text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n")
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
 }
 
 #[cfg(test)]
@@ -28,7 +30,10 @@ mod tests {
     #[test]
     fn flags_each_defect_and_ingest_repairs_it() {
         assert!(defects("a\n").is_empty());
-        assert_eq!(defects("\u{feff}a\r\nb"), ["leading BOM", "CRLF line endings", "no trailing newline"]);
+        assert_eq!(
+            defects("\u{feff}a\r\nb"),
+            ["leading BOM", "CRLF line endings", "no trailing newline"]
+        );
         assert_eq!(ingest("\u{feff}a\r\nb\r\n"), "a\nb\n");
     }
 }

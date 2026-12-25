@@ -134,93 +134,54 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn json_stays_json_and_clean_text_stays_as_it_is() {
-        for same in [
+    fn secrets_become_the_marks_python_writes_and_json_stays_json() {
+        let key = "a".repeat(40);
+        #[rustfmt::skip]
+        let cases = [
+            (format!("key sk-ant-{key} end"), "key [REDACTED_API_KEY] end"),
+            (format!("ghp_{key}, hf_{key}"), "[REDACTED_API_KEY], [REDACTED_API_KEY]"),
+            ("authorization: bearer ab.c-d/e==".into(), "authorization: [REDACTED_API_KEY]=="),
+            ("mail jo.e+x@example.org now".into(), "mail [REDACTED_EMAIL] now"),
+            ("export mios_db_pass = 'p w'".into(), "export mios_db_pass=[REDACTED_SECRET] w'"),
+            ("postgresql://u:p:q@h:1/d".into(), "postgresql://u:[REDACTED_SECRET]@h:1/d"),
+            (r#"Password : "x" and pass=y"#.into(), "Password:[REDACTED_SECRET] and pass=[REDACTED_SECRET]"),
+            ("token=[REDACTED_X],secret=z é".into(), "token=[REDACTED_X],secret=[REDACTED_SECRET] é"),
+            ("pass:1".into(), "pass:[REDACTED_SECRET]"),
+            ("token = \"[REDACTED_X]\"".into(), "token = \"[REDACTED_X]\""),
+            ("token = [REDACTED_X]".into(), "token = [REDACTED_X]"),
+            ("sk-short, compass=n".into(), "sk-short, compass=n"),
+        ];
+        for (text, clean) in cases {
+            assert_eq!(redact(&text), (clean.into(), clean != text), "{text}");
+        }
+
+        #[rustfmt::skip]
+        let cases = [
+            (json!(r#" {"é pass=y": ["é pass=x", 1e-7, "{\"k\": \"token=z\"}"]}"#),
+                json!(r#"{"\u00e9 pass=y": ["\u00e9 pass=[REDACTED_SECRET]", 1e-07, "{\"k\": \"token=[REDACTED_SECRET]\"}"]}"#)),
+            (json!({"n": [1, "a@example.com", {"x": "say \"token: hunter2\""}]}),
+                json!({"n": [1, "[REDACTED_EMAIL]", {"x": "say \"token:[REDACTED_SECRET]"}]})),
+            // A huge number keeps its digits.
+            (json!(r#"["pass=x", 123456789012345678901234]"#),
+                json!(r#"["pass=[REDACTED_SECRET]", "123456789012345678901234"]"#)),
+            (json!(r#"{"cmd": "psql password=hunter2"}"#), json!(r#"{"cmd": "psql password=[REDACTED_SECRET]"}"#)),
+            (json!("[note] password=x"), json!("[note] password=[REDACTED_SECRET]")),
+        ];
+        let same = [
             json!(r#"{"b": 1,  "a": [2]}"#),
             json!("[0.1,0.25]"),
             json!("{not json"),
             json!(""),
+            json!("plain"),
             json!({"password=x": [1, null, true, "plain"]}),
             json!(r#"{"password": "x", "é": "token=[REDACTED_SECRET]"}"#),
-        ] {
-            let mut value = same.clone();
-            assert!(!redact_value(&mut value));
-            assert_eq!(value, same);
+        ];
+        let same = same.map(|value| (value.clone(), value));
+        for (value, clean) in cases.into_iter().chain(same) {
+            let mut got = value.clone();
+            let changed = redact_value(&mut got);
+            assert_eq!((&got, changed), (&clean, clean != value), "{value}");
         }
-        for (mut value, clean) in [
-            (
-                json!(r#" {"é pass=y": ["é pass=x", 1e-7, "{\"k\": \"token=z\"}"]}"#),
-                json!(
-                    r#"{"\u00e9 pass=y": ["\u00e9 pass=[REDACTED_SECRET]", 1e-07, "{\"k\": \"token=[REDACTED_SECRET]\"}"]}"#
-                ),
-            ),
-            (
-                json!({"n": [1, "a@example.com", {"x": "say \"token: hunter2\""}]}),
-                json!({"n": [1, "[REDACTED_EMAIL]", {"x": "say \"token:[REDACTED_SECRET]"}]}),
-            ),
-            // A huge number keeps its digits.
-            (
-                json!(r#"["pass=x", 123456789012345678901234]"#),
-                json!(r#"["pass=[REDACTED_SECRET]", "123456789012345678901234"]"#),
-            ),
-            (
-                json!("[note] password=x"),
-                json!("[note] password=[REDACTED_SECRET]"),
-            ),
-        ] {
-            assert!(redact_value(&mut value));
-            assert_eq!(value, clean);
-        }
-    }
-
-    #[test]
-    fn secrets_become_the_marks_python_writes() {
-        let key = "a".repeat(40);
-        for (text, clean) in [
-            (
-                format!("key sk-ant-{key} end"),
-                "key [REDACTED_API_KEY] end",
-            ),
-            (
-                format!("ghp_{key}, hf_{key}"),
-                "[REDACTED_API_KEY], [REDACTED_API_KEY]",
-            ),
-            (
-                "authorization: bearer ab.c-d/e==".into(),
-                "authorization: [REDACTED_API_KEY]==",
-            ),
-            (
-                "mail jo.e+x@example.org now".into(),
-                "mail [REDACTED_EMAIL] now",
-            ),
-            (
-                "export mios_db_pass = 'p w'".into(),
-                "export mios_db_pass=[REDACTED_SECRET] w'",
-            ),
-            (
-                "postgresql://u:p:q@h:1/d".into(),
-                "postgresql://u:[REDACTED_SECRET]@h:1/d",
-            ),
-            (
-                r#"Password : "x" and pass=y"#.into(),
-                "Password:[REDACTED_SECRET] and pass=[REDACTED_SECRET]",
-            ),
-            (
-                "token=[REDACTED_X],secret=z é".into(),
-                "token=[REDACTED_X],secret=[REDACTED_SECRET] é",
-            ),
-            (
-                "token = \"[REDACTED_X]\"".into(),
-                "token = \"[REDACTED_X]\"",
-            ),
-        ] {
-            assert_eq!(redact(&text).0, clean);
-        }
-        assert!(!redact("token = [REDACTED_X]").1 && redact("pass:1").1);
-        assert_eq!(
-            redact("sk-short, compass=n"),
-            ("sk-short, compass=n".into(), false)
-        );
     }
 
     #[test]

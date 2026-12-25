@@ -184,28 +184,15 @@ def load_servers_from_toml(toml_data: Union[dict, str, bytes]) -> List[McpServer
     parsed: dict = {}
     if isinstance(toml_data, (str, bytes)):
         content = toml_data.decode("utf-8") if isinstance(toml_data, bytes) else toml_data
-        if isinstance(content, str) and os.path.isfile(content):
-            try:
-                import tomllib
+        try:
+            import tomllib
+            if os.path.isfile(content):
                 with open(content, "rb") as f:
-                    parsed = tomllib.load(f) or {}
-            except Exception:
-                try:
-                    import tomli as tomllib  # type: ignore
-                    with open(content, "rb") as f:
-                        parsed = tomllib.load(f) or {}
-                except Exception:
-                    parsed = {}
-        else:
-            try:
-                import tomllib
-                parsed = tomllib.loads(content) or {}
-            except Exception:
-                try:
-                    import tomli as tomllib  # type: ignore
-                    parsed = tomllib.loads(content) or {}
-                except Exception:
-                    parsed = {}
+                    parsed = tomllib.load(f)
+            else:
+                parsed = tomllib.loads(content)
+        except Exception:
+            parsed = {}
     elif isinstance(toml_data, dict):
         parsed = toml_data
 

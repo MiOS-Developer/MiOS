@@ -92,8 +92,7 @@ point of shipping the OS as one image.
 The code-side naming refactor (Phases 1–2) is complete (verified: zero rename
 targets remain). This is the same convention that retired the old **CloudWS** project
 name (every `cloudws-*` artifact is now `mios-<component>`) and renamed the inference
-units to function-based identities (`mios-llm-light`, `mios-llm-heavy`,
-`mios-llm-heavy-alt`); upstream tool/image names (e.g. `mios-llm-light`) and the
+units to function-based identities (`mios-llm-light`, `mios-llm-heavy`); upstream tool/image names (e.g. `mios-llm-light`) and the
 OpenAI/Ollama-compatible API are kept as legitimate external references.
 
 Phase-3 reconciles the `[services.*]` user/UID SSOT vs reality (e.g.
@@ -128,8 +127,8 @@ Architectural Law 5):
 - **MiOS-LLM-Light** (port key `llm_light`) — primary local inference (llama.cpp behind the
   `mios-llm-light` proxy image), multi-model auto-swap + KV-cache paging; also serves
   embeddings (`nomic-embed-text`, OpenAI-compat `/v1/embeddings`) and the
-  `mios-opencode` coder model. **MiOS-LLM-Heavy** (vLLM, port key `vllm`) and
-  **MiOS-LLM-Heavy-Alt** (SGLang) are gated/off-by-default (VRAM).
+  `mios-opencode` coder model. **MiOS-LLM-Heavy** (port key `llm_heavy`, `8520`) is the one gated heavy lane;
+  `[ai].heavy_engine` selects `"auto"` (`llama.cpp` default), `"llamacpp"`, `"llamacpp-vulkan"`, `"vllm"`, or `"sglang"`.
 - **MiOS-PGVector** (`:5432`) — PostgreSQL + pgvector, the unified agent datastore
   (agent_memory, event, tool_call, session, skill, scratch, knowledge, sys_env,
   kanban, …); accessed via `mios-pg-query` / `mios-db --pg`. **MiOS-Search** (SearXNG,

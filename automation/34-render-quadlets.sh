@@ -58,8 +58,7 @@ for rel in ("usr/share/mios/mios.toml", "etc/mios/mios.toml"):
             d = tomllib.load(f).get("build", {}).get("quadlet_render", {})
     except (OSError, ValueError):
         continue
-    if "generated_mode" in d:
-        mode, marker, dirs = d["generated_mode"], d.get("generated_marker", ""), d.get("generated_dirs", [])
+    mode, marker, dirs = d.get("generated_mode", mode), d.get("generated_marker", marker), d.get("generated_dirs", dirs)
 print("%s\t%s\t%s" % (mode, marker, ":".join(dirs)))
 PY
 )"

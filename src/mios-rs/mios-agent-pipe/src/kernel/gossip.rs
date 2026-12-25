@@ -63,39 +63,50 @@ pub fn merge_peer_set(
 mod tests {
     use super::*;
 
-    fn peer(id: &str, endpoint: &str, heartbeat: i64) -> Peer {
-        Peer {
+    #[test]
+    fn a_round_asks_the_python_services_peers_and_merges_trusted_newer_rumors() {
+        let ids: Vec<String> = "abcdefgha".chars().map(String::from).collect();
+        for (fanout, seed, asked) in [(3, 1, "dga"), (3, 2, "hce"), (0, 1, ""), (-1, 1, "")] {
+            let got = select_gossip_peers(&ids, fanout, seed).concat();
+            assert_eq!(got, asked, "{fanout} of round {seed}");
+        }
+        let mut all = select_gossip_peers(&ids, 99, 1);
+        all.sort();
+        assert_eq!(all.concat(), "abcdefgh", "more than there are");
+
+        let peer = |(id, endpoint, heartbeat): (&str, &str, i64)| Peer {
             id: id.into(),
             endpoint: endpoint.into(),
             heartbeat,
+        };
+        let trust = |id: &str| match id {
+            "rogue" => 0.1,
+            "revoked" => 0.0,
+            "just" => 0.5,
+            _ => 0.9,
+        };
+        let known = [peer(("p1", "u1", 1))];
+        let (mut one_by_one, mut rumors) = (known.to_vec(), Vec::new());
+        for (label, rumor, accepted) in [
+            ("the same heartbeat", ("p1", "other", 1), 0),
+            ("an older heartbeat", ("p1", "other", 0), 0),
+            ("too little trust", ("rogue", "r", 9), 0),
+            ("no trust at all", ("revoked", "r", 1), 0),
+            ("no name", ("", "x", 9), 0),
+            ("a new peer", ("p2", "u2", 1), 1),
+            ("just enough trust", ("just", "j", 1), 1),
+            ("newer, without an address", ("p1", "", 2), 1),
+            ("newer, at another address", ("p2", "u3", 2), 1),
+        ] {
+            let rumor = peer(rumor);
+            let got = merge_peer_set(&mut one_by_one, std::slice::from_ref(&rumor), 0.5, &trust);
+            assert_eq!(got, accepted, "{label}");
+            rumors.push(rumor);
         }
-    }
-
-    #[test]
-    fn a_round_asks_the_same_peers_as_the_python_service() {
-        let ids: Vec<String> = ["a", "b", "c", "d", "e", "f", "g", "h", "a"]
-            .map(String::from)
-            .into();
-        assert_eq!(select_gossip_peers(&ids, 3, 1), ["d", "g", "a"]);
-        assert_eq!(select_gossip_peers(&ids, 3, 2), ["h", "c", "e"]);
-        assert_eq!(select_gossip_peers(&ids, 99, 1).len(), 8);
-        assert!(select_gossip_peers(&ids, -1, 1).is_empty());
-    }
-
-    #[test]
-    fn only_trusted_and_newer_rumors_are_merged() {
-        let mut local = vec![peer("p1", "u1", 1)];
-        let trust = |id: &str| if id == "rogue" { 0.1 } else { 0.9 };
-        let rumors = [
-            peer("p1", "other", 1),
-            peer("p1", "other", 0),
-            peer("rogue", "r", 9),
-            peer("", "x", 9),
-            peer("p2", "u2", 1),
-            peer("p1", "", 2),
-            peer("p2", "u3", 2),
-        ];
-        assert_eq!(merge_peer_set(&mut local, &rumors, 0.5, &trust), 3);
-        assert_eq!(local, [peer("p1", "u1", 2), peer("p2", "u3", 2)]);
+        let merged = [("p1", "u1", 2), ("p2", "u3", 2), ("just", "j", 1)].map(peer);
+        assert_eq!(one_by_one, merged);
+        let mut at_once = known.to_vec();
+        assert_eq!(merge_peer_set(&mut at_once, &rumors, 0.5, &trust), 4);
+        assert_eq!(at_once, merged);
     }
 }

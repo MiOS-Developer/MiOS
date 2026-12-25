@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description=MiOS root source: activate verified image Git seed and local Forge remote
-Documentation=https://github.com/mios-dev/mios
+Documentation=https://github.com/mios-developer/mios
 # The image provides the exact release objects locally. Existing worktrees,
 # history and remotes are preserved; an idempotent check adds the configured
 # Forge remote after firstboot has provisioned its repository.

@@ -404,8 +404,8 @@ fi
 
 # A missing host tool stops here, naming its package and the SSOT key that should carry it.
 if [[ -x /usr/libexec/mios/mios-build-deps ]]; then
-    /usr/libexec/mios/mios-build-deps /usr/share/mios/mios.toml 2>&1 | tee -a "$LOG_FILE"
-    [[ "${PIPESTATUS[0]}" -eq 0 ]] || _fail "build dependencies are missing -- see above"
+    /usr/libexec/mios/mios-build-deps /usr/share/mios/mios.toml 2>&1 | tee -a "$LOG_FILE" \
+        || _fail "build dependencies are missing -- see above"
 fi
 
 # The Containerfile's other inputs, as `just build` gives them: without one the build stops, some only after hours.

@@ -147,9 +147,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.104"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approx"
@@ -3180,6 +3180,7 @@ version = "0.3.0"
 dependencies = [
  "crossterm 0.28.1",
  "mios-inputd",
+ "mios-mon",
  "mios-resolver",
  "ratatui 0.29.0",
  "rustix 0.38.44",
@@ -3300,7 +3301,6 @@ dependencies = [
 name = "mios-hardcode-lint"
 version = "0.3.0"
 dependencies = [
- "proptest",
  "regex",
  "tempfile",
  "toml",
@@ -3370,6 +3370,22 @@ dependencies = [
 [[package]]
 name = "mios-mcp-runner"
 version = "0.3.0"
+
+[[package]]
+name = "mios-mon"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "crossterm 0.29.0",
+ "mios-resolver",
+ "ratatui 0.30.2",
+ "rustix 1.1.4",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "mios-mons"
@@ -3453,6 +3469,7 @@ dependencies = [
  "bcrypt",
  "chrono",
  "ed25519-dalek",
+ "flate2",
  "hmac 0.12.1",
  "image",
  "libc",
@@ -3463,6 +3480,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tiny_http",
  "tokio",
@@ -3479,7 +3497,6 @@ dependencies = [
 name = "mios-service-core"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "libc",
  "mios-resolver",
  "mios-unit-gen",
@@ -3533,6 +3550,7 @@ dependencies = [
 name = "mios-ssot-lint"
 version = "0.3.0"
 dependencies = [
+ "tempfile",
  "trycmd",
 ]
 
@@ -3615,6 +3633,7 @@ dependencies = [
 name = "mios-unit-sandbox-lint"
 version = "0.3.0"
 dependencies = [
+ "tempfile",
  "toml",
 ]
 

@@ -460,11 +460,10 @@ fn text(config: &Value, path: &str) -> Result<String, String> {
 }
 
 /// All policy (backend, window, geometry, profile, theme and mode) comes from
-/// the resolver. The caller supplies only the discovered executable/assets.
+/// the resolver. The caller supplies only the MONITOR command and the shell.
 pub fn render_monitor(
     config: &Value,
-    python: &str,
-    script: &str,
+    monitor: &[&str],
     shell: &str,
     portrait: bool,
 ) -> Result<Vec<String>, String> {
@@ -516,7 +515,10 @@ pub fn render_monitor(
     let scheme = text(config, "/theme/terminal/scheme_name")?;
     let title = text(config, "/terminal/monitor/title")?;
     let shell = argument(shell)?;
-    let monitor = vec![argument(python)?, argument(script)?, "--pipeline".into()];
+    let monitor = monitor
+        .iter()
+        .map(|part| argument(part))
+        .collect::<Result<Vec<_>, _>>()?;
     let pane = |args: &mut Vec<String>, command: &[String], label: &str| {
         args.extend([
             "--profile".into(),
@@ -656,23 +658,29 @@ mod tests {
     }
     #[test]
     fn landscape_portrait_and_fullscreen_keep_existing_panes() {
+        const MONITOR: [&str; 2] = [r"C:\MiOS\bin\mon.exe", "--pipeline"];
         let config = fixture();
-        let landscape =
-            render_monitor(&config, "python.exe", "monitor.py", "cmd.exe", false).unwrap();
+        let landscape = render_monitor(&config, &MONITOR, "cmd.exe", false).unwrap();
         assert_eq!(landscape.iter().filter(|a| *a == "--title").count(), 2);
         assert!(landscape
             .windows(4)
             .any(|w| w == ["split-pane", "-V", "-s", "0.62"]));
-        let portrait =
-            render_monitor(&config, "python.exe", "monitor.py", "cmd.exe", true).unwrap();
+        let portrait = render_monitor(&config, &MONITOR, "cmd.exe", true).unwrap();
         assert!(portrait
             .windows(4)
             .any(|w| w == ["split-pane", "-H", "-s", "0.38"]));
         let mut config = config;
         config["theme"]["launch_mode"] = json!("fullscreen");
-        let full = render_monitor(&config, "python.exe", "monitor.py", "cmd.exe", false).unwrap();
+        let full = render_monitor(&config, &MONITOR, "cmd.exe", false).unwrap();
         assert_eq!(full.iter().filter(|a| *a == "--title").count(), 5);
-        assert_eq!(full.iter().filter(|a| *a == "monitor.py").count(), 1);
+        for args in [&landscape, &portrait, &full] {
+            assert_eq!(
+                args.windows(3)
+                    .filter(|w| w[0] == "--" && w[1..] == MONITOR)
+                    .count(),
+                1
+            );
+        }
     }
     #[test]
     fn invalid_config_and_command_separators_fail_before_launch() {
@@ -682,15 +690,17 @@ mod tests {
         assert!(terminal_config(&config, "", true).is_err());
         let mut config = fixture();
         config["mcp"]["tmux"]["workspace"]["head_percent"] = json!(100);
-        assert!(render_monitor(&config, "python.exe", "monitor.py", "cmd.exe", false).is_err());
-        assert!(render_monitor(
-            &fixture(),
-            "python.exe",
-            "monitor.py; new-tab cmd.exe",
-            "cmd.exe",
-            false
-        )
-        .is_err());
+        assert!(render_monitor(&config, &["mon.exe"], "cmd.exe", false).is_err());
+        for bad in [
+            &["mon.exe; new-tab cmd.exe"][..],
+            &["mon.exe", "--pipeline\n"],
+            &["mon.exe", ""],
+        ] {
+            assert!(
+                render_monitor(&fixture(), bad, "cmd.exe", false).is_err(),
+                "{bad:?}"
+            );
+        }
         config = fixture();
         config["terminal"]["windows"]["socket_name"] = json!("bad socket");
         assert!(host_tmux_args(&config, "host.conf").is_err());

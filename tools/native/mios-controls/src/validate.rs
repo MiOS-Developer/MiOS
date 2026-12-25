@@ -14,6 +14,10 @@ use toml::Value;
 pub struct Outcome {
     pub findings: Vec<String>,
     pub baseline: BTreeSet<String>,
+    /// Baseline findings that only say a row's `controller` / `console.native` column disagrees with the controller
+    /// tables of the layers as they are (a hand-edited tier moved a button). mios-inputd follows the tables, so
+    /// `check` prints these as notes; a draft that adds one is still refused (it is a new finding).
+    pub stale_columns: BTreeSet<String>,
     pub summary: String,
     /// the compositor session rendered for the draft (the editor shows its binds)
     pub lua: Option<String>,
@@ -160,12 +164,16 @@ impl Validator {
         layers: &Layers,
         user_text: &str,
         check_tmux: bool,
-    ) -> Result<(Vec<String>, String, String), String> {
+    ) -> Result<(Vec<String>, String, String, BTreeSet<String>), String> {
         let user = crate::model::parse_value(user_text)?;
         let merged = layers.merged_with(user);
         let lua = self.render_lua(layers, user_text)?;
         let a = crate::keybinds::analyze(&merged, Some(&lua))?;
+        // The Dock rule (Guide tap = Dock) binds the vendor defaults, which `mios-gate keybind-collisions` audits;
+        // a host or user tier may move or unbind the Guide tap.
         let mut findings = a.findings;
+        findings.retain(|f| !a.vendor_rule.contains(f));
+        let claims: BTreeSet<String> = a.column_claims.into_iter().collect();
         findings.extend(controller_findings(&merged));
         findings.extend(inputd_findings(&merged));
         if check_tmux {
@@ -179,15 +187,20 @@ impl Validator {
             a.lua_literal,
             findings.len()
         );
-        Ok((findings, summary, lua))
+        Ok((findings, summary, lua, claims))
     }
 
     /// Validate `draft_text` (the projected user tier) against the current user tier as the baseline.
     pub fn run(&self, layers: &Layers, draft_text: &str) -> Result<Outcome, String> {
-        let (baseline, _, base_lua) = self.analyze(layers, &layers.user_text, false)?;
-        let (findings, summary, lua) = if draft_text == layers.user_text {
-            let s = format!("{} finding(s) (no changes)", baseline.len());
-            (baseline.clone(), s, base_lua)
+        let (baseline, _, base_lua, stale) = self.analyze(layers, &layers.user_text, false)?;
+        let stale_columns: BTreeSet<String> =
+            stale.into_iter().filter(|f| baseline.contains(f)).collect();
+        let (findings, summary, lua, _) = if draft_text == layers.user_text {
+            let s = format!(
+                "{} finding(s) (no changes)",
+                baseline.len() - stale_columns.len()
+            );
+            (baseline.clone(), s, base_lua, BTreeSet::new())
         } else {
             let tmux_changed = crate::model::parse_value(draft_text)
                 .ok()
@@ -198,6 +211,7 @@ impl Validator {
         Ok(Outcome {
             findings,
             baseline: baseline.into_iter().collect(),
+            stale_columns,
             summary,
             lua: Some(lua),
         })
@@ -511,6 +525,7 @@ mod tests {
         let o = Outcome {
             findings: vec!["old".into(), "new".into()],
             baseline: ["old".to_string()].into_iter().collect(),
+            stale_columns: BTreeSet::new(),
             summary: String::new(),
             lua: None,
         };

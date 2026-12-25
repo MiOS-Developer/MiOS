@@ -62,6 +62,7 @@ mod node_mesh_test {
             input_data: b"temperature=22.4".to_vec(),
             signature: None,
             public_key: None,
+            priority: None,
         };
 
         let result = engine.execute_task(&task_payload);
@@ -98,6 +99,7 @@ mod node_mesh_test {
             input_data: Vec::new(),
             signature: Some(signature.to_bytes().to_vec()),
             public_key: Some(verifying_key.to_bytes().to_vec()),
+            priority: None,
         };
 
         let valid_result = engine.execute_task(&valid_payload);
@@ -116,6 +118,7 @@ mod node_mesh_test {
             input_data: Vec::new(),
             signature: Some(signature.to_bytes().to_vec()),
             public_key: Some(verifying_key.to_bytes().to_vec()),
+            priority: None,
         };
 
         let invalid_result = engine.execute_task(&invalid_payload);
@@ -209,7 +212,12 @@ mod parity_stubs_test {
     #[test]
     fn test_parity_capabilities_stubs() {
         // Parity twin: usr/libexec/mios/node/capabilities.py (probe_node_capabilities, get_announce)
+        std::env::set_var("MIOS_PORTS_NODE", "8650");
         let caps = probe_node_capabilities();
+        assert!(!caps.hardware.cpu_arch.is_empty() && caps.hardware.cpu_cores > 0);
+        assert!(caps.hardware.ram_total_kb > 0);
+        assert!(caps.engines.wasm_tier && caps.engines.native_tier);
+        assert_eq!(caps.transports.endpoints, ["127.0.0.1:8650"]);
         let registry = CapabilityRegistry::new();
         let announce = NodeAnnouncePayload::new(42, "node-42".to_string(), caps);
         registry.register_announce(announce.clone(), 1000);
@@ -261,8 +269,11 @@ mod parity_stubs_test {
         assert_eq!(strikes, 2);
 
         let eviction = monitor.evict_peer(2, "manual eviction", 150);
-        assert!(eviction.is_some());
-        assert_eq!(eviction.unwrap().node_id, 2);
+        let eviction = eviction.expect("a known peer is evicted");
+        assert_eq!(
+            (eviction.node_id, &eviction.reason[..]),
+            (2, "manual eviction")
+        );
         assert_eq!(monitor.active_peers().len(), 0);
     }
 

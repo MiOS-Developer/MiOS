@@ -2,7 +2,7 @@
 # AI-doc: usr/share/doc/mios/manual/system.md
 [Unit]
 Description='MiOS' first-boot MOK enrollment for Secure Boot UKI trust
-Documentation=https://github.com/mios-dev/mios
+Documentation=https://github.com/mios-developer/mios
 # Idempotency sentinel (ANDed): once we have queued/confirmed enrollment the
 # unit self-disables until the sentinel is removed.
 ConditionPathExists=!/var/lib/mios/.mok-enrolled

@@ -33,7 +33,7 @@ the `mios` CLI) into agent-pipe, which **refines** it, **routes** it, **fans it
 out** across a council/swarm, dispatches tool/verb calls, and **polishes** the
 answer. **MiOS-Hermes** (port key `hermes`) is the OpenAI-compatible gateway and
 tool-loop agent; **mios-llm-light** (port key `llm_light`) does the generation and
-embeddings (heavy lanes `mios-llm-heavy`/`mios-llm-heavy-alt` are gated on VRAM);
+embeddings (the heavy lane `mios-llm-heavy` on port key `llm_heavy` is gated on VRAM);
 **pgvector** (`:5432`) is the unified agent memory and knowledge substrate;
 **MCP** exposes the tool surface and **A2A** federates peer agents.
 

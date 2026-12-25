@@ -13,6 +13,7 @@ import { appLinks, DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, joinPath, nan
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopLaunch, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
+import { applicationGlyph } from "../../usr/lib/mios/ts/portal/application-glyphs-generated.ts";
 import { homeCss, styleOf, styleVars, withVendorStyle } from "../../usr/lib/mios/ts/portal/styles.ts";
 import { aggregate, answerState, embedHref, gb, keepOf, meshCss, nextLive, renderBand, parseStats, renderLiveDesktops, renderMachineCard, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf, STATS_OBJECT } from "../../usr/lib/mios/ts/portal/mesh.ts";
 import type { HostLive, MeshStats } from "../../usr/lib/mios/ts/portal/mesh.ts";
@@ -895,7 +896,8 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.match(phone, /\.mh-side\{position:fixed;[^}]*transform:translateX\(-100%\)/);
   assert.match(phone, /\.mh-shell\[data-nav-open="true"\] \.mh-side\{transform:none/);
   assert.match(phone, /\.mh-burger\{display:inline-flex\}/);
-  assert.ok(css.includes(".mh-burger::before{") && css.includes(".mh-caret{flex:none"), "menu icons need no special font");
+  assert.match(applicationGlyph("menu"), /^<svg /, "the menu icon needs no special font");
+  assert.ok(css.includes(".mh-caret{flex:none"));
   assert.ok(phone.includes(':is(.mh-top,.mh-main){filter:blur(var(--mh-inset))}'), "no legible text through the open drawer");
   assert.match(phone, /min-height:var\(--mh-touch\)/, "touch targets are the SSOT touch size");
   assert.match(css, /--mh-touch:44px;/, "... which is at least 44px");

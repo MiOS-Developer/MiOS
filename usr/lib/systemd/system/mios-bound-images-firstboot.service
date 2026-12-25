@@ -8,8 +8,9 @@ ConditionPathExists=!/var/lib/mios/.bound-images-firstboot-done
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/mios/install.env
 ExecStart=/usr/libexec/mios/mios-bound-images-firstboot
-RemainAfterExit=yes
+RemainAfterExit=no
 TimeoutStartSec=10800
 SuccessExitStatus=0 1 2 3
 
