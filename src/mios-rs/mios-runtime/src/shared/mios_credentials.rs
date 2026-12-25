@@ -4110,6 +4110,7 @@ service.svc_user = "svc"
             ("http://fixop:a@b@c@127.0.0.1:8400/fixop/mios.git", mios),
             ("http://fixop:a:b@127.0.0.1:8400/fixop/mios.git", mios),
             ("http://fixop:a?b#c@127.0.0.1:8400/fixop/mios.git", mios),
+            ("http://fixop:a%2Fb@127.0.0.1:8400/fixop/mios.git", mios),
             ("http://fixop:x/y@z@127.0.0.1:8400/fixop/mios.git", mios),
             ("http://fixop:pw@localhost:8400", "http://localhost:8400"),
             ("git@host:x/y.git", "clean"),
@@ -4355,6 +4356,8 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }
             let on = |flag: &str| flags.iter().any(|given| given == flag);
             let options = Apply {
                 check: on("--check"),
+                verify: on("--verify"),
+                bootstrap: on("--bootstrap"),
                 no_restart: on("--no-restart"),
                 ..Default::default()
             };
@@ -5258,5 +5261,497 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }
         site.applies("forge", 0, "forge: skipped (forge not reachable)");
         site.put(HOST_TIER, "network.loopback = \"10.0.0.9\"\n", 0o644);
         site.applies("forge", 1, "*must be a loopback address*");
+    }
+
+    /// The forge's admin CLI: its accounts are the files the web side below reads.
+    const FORGE_CLI: &str = r#"f="${0%/bin/*}/forge"
+case "$*" in
+*--help) [ -e "$f/no-stdin" ] || echo --password-stdin ;;
+*" stat "*) cat "$f/storage" ;;
+*" user list") [ -e "$f/no-list" ] && exit 125
+    echo "ID Username Email IsActive IsAdmin"; [ ! -s "$f/id" ] || echo "$(cat "$f/id") fixop a@b.invalid true true" ;;
+*--password-stdin*) read -r a; read -r b; echo >>"$f/attempts"
+    case "$*" in *" create "*) [ ! -s "$f/id" ] || exit 1 ;; esac
+    if [ -e "$f/refuse" ] || [ "$a" != "$b" ]; then echo "rejected password: $a" >&2; exit 1; fi
+    printf %s "$a" >"$f/password"; [ -s "$f/id" ] || printf 1001 >"$f/id" ;;
+*) exit 9 ;;
+esac"#;
+
+    /// One answer of the forge's web side.
+    fn forge_answers(site: &Path, request: tiny_http::Request) {
+        let at = |name: &str| site.join("forge").join(name);
+        let read = |name: &str| fs::read_to_string(at(name)).unwrap_or_default();
+        let asked = format!("{} {}", request.method(), request.url());
+        fs::write(at("requests"), format!("{}{asked}\n", read("requests"))).unwrap();
+        let login = format!("fixop:{}", read("password"));
+        let login = format!("Basic {}", base64::prelude::BASE64_STANDARD.encode(login));
+        let sent = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Authorization"));
+        let known = !read("id").is_empty() && sent.is_some_and(|h| h.value.as_str() == login);
+        let id: i64 = read("id").parse().unwrap_or(0);
+        let owner = read("repo");
+        let (status, body) = match asked.as_str() {
+            "GET /api/v1/version" => (200, json!({})),
+            _ if !known => (401, json!({})),
+            "GET /api/v1/user" => (200, json!({"id": id, "login": "fixop", "is_admin": true})),
+            "GET /api/v1/users/fixop/tokens" => {
+                (200, serde_json::from_str(&read("tokens")).unwrap())
+            }
+            "DELETE /api/v1/users/fixop/tokens/7" => {
+                fs::write(at("tokens"), r#"[{"id": 8, "name": "laptop"}]"#).unwrap();
+                (204, json!({}))
+            }
+            "GET /api/v1/repos/fixop/mios" if !owner.is_empty() => (
+                200,
+                json!({"name": "mios", "owner": {"login": owner}, "permissions": {"push": true}}),
+            ),
+            "POST /api/v1/user/repos" if !at("no-repo").exists() => {
+                fs::write(at("repo"), "fixop").unwrap();
+                (201, json!({}))
+            }
+            "POST /api/v1/user/repos" => (500, json!({})),
+            _ => (404, json!({})),
+        };
+        let reply = tiny_http::Response::from_string(body.to_string());
+        request.respond(reply.with_status_code(status)).unwrap();
+    }
+
+    #[test]
+    fn the_forge_follows_its_operator_and_adopts_no_other_account() {
+        let site = Site(tempfile::tempdir().unwrap(), Default::default());
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        // A host whose forge holds these files: "id" is the account, "password" its password, "repo" who owns it.
+        let fresh = |operator: &str, held: &[(&str, &str)]| {
+            site.reset(operator);
+            site.stub("podman", FORGE_CLI);
+            let own = format!(
+                "identity.email = \"a@b.invalid\"\nports.forge_http = {port}\nunits.forge = \"mios-forge.service\"\n\
+                 [services.forge]\nready_timeout_s = 5\ninitial_repo = \"mios\"\ninitial_branch = \"main\"\n\
+                 initial_repo_private = true\ndatabase_path = \"/data/f.db\"\nhome = \"/data\"\napp_ini = \"/data/app.ini\"\n"
+            );
+            site.put(HOST_TIER, &own, 0o644);
+            let tokens =
+                r#"[{"id": 7, "name": "mios-credential-apply-111"}, {"id": 8, "name": "laptop"}]"#;
+            for (name, content) in [("storage", "1:1001"), ("tokens", tokens)]
+                .iter()
+                .chain(held)
+            {
+                site.put(&format!("forge/{name}"), content, 0o644);
+            }
+        };
+        let forge = |name: &str| site.read(&format!("forge/{name}"));
+        let attempts = || forge("attempts").len();
+        let tier = |password: &str| site.tier(&format!("{PASSWORD} = \"{password}\"\n"));
+        let checks = || {
+            // Without an operator's credential the admin keeps its own password.
+            fresh("", &[("id", "1001"), ("password", "theirs")]);
+            site.applies("forge", 0, "forge: skipped (no operator-set credential: *");
+            site.applies(
+                "--bootstrap forge",
+                1,
+                "forge: failed (*requires an operator-set*",
+            );
+            assert_eq!(forge("requests") + &forge("attempts"), "");
+
+            // An absent account is made with the first credential, over stdin alone.
+            fresh(OWN, &[]);
+            let log = site.applies("forge", 0, "forge: changed*");
+            says(&log, "*revoked 1 mios-credential-apply-* token(s)*");
+            says(&log, "*initial repository created and verified*");
+            assert_eq!(forge("password"), "own secret");
+            assert!(!forge("tokens").contains("111") && forge("tokens").contains("laptop"));
+            let told = site.calls("podman").join("\n");
+            assert!(told.contains(" create ") && !told.contains("generate-access-token"));
+            assert!(![&told, &log, &forge("requests")]
+                .iter()
+                .any(|t| t.contains("own secret")));
+            site.applies("forge", 0, "forge: unchanged");
+            assert_eq!(site.calls("podman"), [""; 0]);
+            // Somebody changed it in the forge: --verify puts it back.
+            site.put("forge/password", "elsewhere", 0o644);
+            site.applies("--verify forge", 0, "forge: changed*");
+            assert_eq!((forge("password").as_str(), attempts()), ("own secret", 2));
+            tier("second");
+            site.applies("--check forge", 1, "forge: drift");
+            assert_eq!(attempts(), 2);
+
+            // A value the forge refuses waits; another one does not.
+            site.put("forge/refuse", "", 0o644);
+            let log = site.applies("forge", 1, "forge: failed (Forgejo change-password failed*");
+            assert!(!log.contains("second"), "{log}");
+            site.applies("forge", 1, "*retried after*");
+            assert_eq!(attempts(), 3);
+            fs::remove_file(site.at("forge/refuse")).unwrap();
+            tier("third");
+            site.applies("forge", 0, "forge: changed*");
+
+            // Another account, database or receipt than the one verified before is not touched.
+            let receipt = "var/ledger/forge-account.json";
+            let forged = {
+                let mut held: serde_json::Value =
+                    serde_json::from_str(&site.read(receipt)).unwrap();
+                held["proof"] = "forged".into();
+                held.to_string()
+            };
+            for (path, other) in [
+                ("forge/id", "2002"),
+                ("forge/storage", "1:2002"),
+                (receipt, &forged),
+            ] {
+                let held = site.read(path);
+                site.put(path, other, 0o600);
+                tier(&format!("next {path}"));
+                site.applies("forge", 1, "*provenance*");
+                assert_eq!(forge("password"), "third", "{path}");
+                site.put(path, &held, 0o600);
+            }
+            tier("");
+            site.applies(
+                "shadow forge",
+                3,
+                "refusing to move forge from the operator's*",
+            );
+            fs::remove_file(site.at(TIER)).unwrap();
+            site.applies(
+                "shadow forge",
+                3,
+                "refusing to move forge from the operator's*",
+            );
+            assert_eq!(forge("password"), "third");
+            site.calls("podman");
+            tier(RANDOM_OPT_IN);
+            site.applies("forge", 1, "forge: failed (*honoured only by owui*");
+            assert_eq!(site.calls("podman"), [""; 0]);
+            tier("fourth");
+            site.applies("forge", 0, "forge: changed*");
+            assert_eq!(forge("password"), "fourth");
+
+            // What stops the bootstrap leaves the forge as it was, and is not recorded as applied.
+            let theirs = [("id", "1001"), ("password", "theirs")];
+            let ours = |owner| [("id", "1001"), ("password", "own secret"), ("repo", owner)];
+            for (held, why) in [
+                (&theirs[..], "*existing account preserved*"),
+                (
+                    &[("no-stdin", "")],
+                    "*lacks verified stdin-password support*",
+                ),
+                (&[("no-list", "")], "*account inventory failed*"),
+                (&ours("somebody"), "*repository verification failed*"),
+            ] {
+                fresh(OWN, held);
+                site.applies("--bootstrap forge", 1, why);
+                assert!(
+                    attempts() == 0 && !forge("requests").contains("POST"),
+                    "{why}"
+                );
+                assert_eq!(forge("id").is_empty(), held.len() == 1, "{why}");
+                assert!(site.state().get("forge").is_none(), "{why}");
+            }
+            fresh(OWN, &[("no-repo", "")]);
+            site.applies(
+                "--bootstrap forge",
+                1,
+                "*repository creation failed (HTTP 500)*",
+            );
+            assert!(site.state().get("forge").is_none());
+            fresh(OWN, &ours("fixop"));
+            site.applies(
+                "--bootstrap forge",
+                0,
+                "forge: *existing content preserved*",
+            );
+            assert!(attempts() == 0 && !forge("requests").contains("POST"));
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for request in server.incoming_requests() {
+                    forge_answers(site.0.path(), request);
+                }
+            });
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(checks));
+            server.unblock();
+            done.unwrap_or_else(|why| std::panic::resume_unwind(why));
+        });
+    }
+
+    #[test]
+    fn a_run_checks_what_it_applied_and_waits_its_turn() {
+        let site = Site(tempfile::tempdir().unwrap(), Default::default());
+        let names = |dir: &str| -> Vec<_> {
+            let held = fs::read_dir(site.at(dir))
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            let mut held: Vec<_> = held
+                .map(|path| {
+                    (
+                        fs::read(&path).unwrap_or_default(),
+                        path.metadata().unwrap().modified().unwrap(),
+                        path,
+                    )
+                })
+                .collect();
+            held.sort();
+            held
+        };
+
+        // The IDE's file is judged as a whole: another login way, another hash or a second password is drift.
+        site.reset(OWN);
+        site.put(
+            IDE_CONFIG,
+            "bind-addr: 127.0.0.1:8080\nauth: none\npassword: plain\ncert: false\n",
+            0o644,
+        );
+        site.applies("--check code_server", 1, "code_server: drift");
+        assert!(!site.at("var").exists() && site.read(IDE_CONFIG).contains("plain"));
+        site.applies("code_server", 0, "code_server: changed");
+        let config = site.read(IDE_CONFIG);
+        says(&config, "bind-addr: 127.0.0.1:8080\ncert: false\nauth: password\nhashed-password: \"$argon2id$*\"\n");
+        let phc: Vec<_> = config.split('"').nth(1).unwrap().split('$').collect();
+        let raw = |text: &str| {
+            base64::prelude::BASE64_STANDARD_NO_PAD
+                .decode(text)
+                .unwrap()
+        };
+        let (salt, sum) = (raw(phc[4]), raw(phc[5]));
+        assert_eq!((phc[3], salt.len()), ("m=65536,t=3,p=4", 16));
+        assert_eq!(crypt::argon2id(b"own secret", &salt, 3, 65536, 4), sum);
+        let line = config.lines().last().unwrap();
+        for bad in [
+            config.replace("auth: password", "auth: none"),
+            config.replace(line, "hashed-password: \"another\""),
+            format!("{config}password: extra\n"),
+        ] {
+            site.put(IDE_CONFIG, &bad, 0o600);
+            site.applies("--check code_server", 1, "code_server: drift");
+            assert_eq!(site.read(IDE_CONFIG), bad, "--check repaired it");
+        }
+        let bad = config.replace("auth: password", "auth: none") + "password: extra\n";
+        site.put(
+            IDE_CONFIG,
+            &bad.replace(line, "hashed-password: \"another\""),
+            0o600,
+        );
+        site.applies("code_server", 0, "code_server: changed");
+        let mended = site.read(IDE_CONFIG);
+        assert!(!mended.contains(phc[4]), "a repair takes a new salt");
+        let rest = config.replace(line, "");
+        says(
+            &mended,
+            &format!("{rest}hashed-password: \"$argon2id$*\"\n").replace("\n\n", "\n"),
+        );
+        // A link or a pipe in its place is refused, is not opened, and stops no later surface.
+        site.put("victim", "untouched", 0o600);
+        fs::remove_file(site.at(IDE_CONFIG)).unwrap();
+        site.link("victim", IDE_CONFIG);
+        tier_and(
+            &site,
+            "linked",
+            "code_server portal",
+            "code_server: failed (refusing*portal: changed*",
+        );
+        assert!(site.at(IDE_CONFIG).is_symlink() && site.read("victim") == "untouched");
+        fs::remove_file(site.at(IDE_CONFIG)).unwrap();
+        let pipe = c_path(&site.at(IDE_CONFIG).to_string_lossy()).unwrap();
+        // SAFETY: `pipe` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        tier_and(
+            &site,
+            "piped",
+            "code_server portal",
+            "code_server: failed (refusing*portal: changed*",
+        );
+        let kind = fs::symlink_metadata(site.at(IDE_CONFIG))
+            .unwrap()
+            .file_type();
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+        // The web UI's admin counts as applied only once it was reconciled; --verify asks again.
+        site.reset(OWN);
+        let own = format!(
+            "paths.libexec_dir = \"{}\"\nsecurity.credential_apply.retry_backoff_s = 0\nsecurity.credential_apply.surfaces = [\"owui\", \"shadow\"]\n",
+            site.at("bin").display()
+        );
+        site.put(HOST_TIER, &own, 0o644);
+        let tool = "mios-owui-bootstrap-admin";
+        let recreated = "echo 'admin user created (role=admin)' >&2";
+        for (script, args, code, want, asked) in [
+            (
+                "exit 4",
+                "owui",
+                1,
+                "owui: failed (no Open WebUI admin matches*",
+                &[""][..],
+            ),
+            ("", "owui", 0, "owui: changed", &[""]),
+            ("", "owui", 0, "owui: unchanged", &[]),
+            ("", "--verify owui", 0, "owui: unchanged", &["--verify"]),
+            (
+                recreated,
+                "--verify owui",
+                0,
+                "*owui: --verify re-created the admin*",
+                &["--verify"],
+            ),
+        ] {
+            site.stub(tool, script);
+            site.applies(args, code, want);
+            assert_eq!(site.calls(tool), asked, "{script} {args}");
+        }
+
+        // --check leaves the ledger as it found it, also a key that is too short.
+        site.applies("shadow", 0, "shadow: changed");
+        site.put("var/ledger/key", "short", 0o600);
+        let before = names("var/ledger");
+        site.apply("--check shadow");
+        assert_eq!(names("var/ledger"), before);
+
+        // The command removes the stale copy and reads the inbox first; with --check it leaves both.
+        let (_, command) = crate::port::mios_credential::TOOLS[0];
+        let apply = |args: &str| command(&args.split(' ').map(String::from).collect::<Vec<_>>());
+        site.reset(OWN);
+        site.put(
+            "etc/secrets.env",
+            "MIOS_IDENTITY_DEFAULT_PASSWORD=rotated\n",
+            0o600,
+        );
+        site.queue("0001.toml", &[(PASSWORD, Value::from("forged"))], "a guess");
+        assert_eq!(apply("apply --check shadow"), 1);
+        assert!(site.read("etc/secrets.env").contains("rotated") && !site.queued().is_empty());
+        assert_eq!(apply("apply shadow"), 0);
+        assert!(site.queued().is_empty() && !site.read(TIER).contains("forged"));
+        assert_eq!(
+            site.read("etc/secrets.env").contains("rotated"),
+            euid() != 0
+        );
+
+        // A second run waits for the first one's lock.
+        site.tier(&format!("{PASSWORD} = \"while locked\"\n"));
+        site.calls("chpasswd");
+        let held = File::open(site.at("var/ledger/lock")).unwrap();
+        held.lock().unwrap();
+        let waiter = format!(":{} 0 EOF", held.metadata().unwrap().ino());
+        let (calls, ended) = (
+            site.at("bin/chpasswd.calls"),
+            std::sync::atomic::AtomicBool::new(false),
+        );
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let waits = || {
+                    let locks = fs::read_to_string("/proc/locks").unwrap();
+                    let mut lines = locks.lines();
+                    lines.any(|line| line.contains("-> FLOCK") && line.ends_with(&waiter))
+                };
+                while !waits() {
+                    if ended.load(std::sync::atomic::Ordering::Relaxed) || Instant::now() > deadline
+                    {
+                        held.unlock().unwrap();
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let untouched = !calls.exists();
+                held.unlock().unwrap();
+                untouched
+            });
+            let code = apply("apply shadow");
+            ended.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(first.join().unwrap(), "a run did not wait for the lock");
+            assert_eq!(code, 0);
+        });
+        assert_eq!(site.calls("chpasswd"), ["-e"]);
+        // Where no lock can be had, nothing changes.
+        site.reset(OWN);
+        site.link("absent/var", "var");
+        assert_eq!(apply("apply code_server shadow"), 3);
+        assert!(!site.at("ide/.config").exists() && !site.at("absent").exists());
+        assert!(site.calls("chpasswd").is_empty());
+    }
+
+    /// A new credential, one failed run over `args` with this log.
+    #[track_caller]
+    fn tier_and(site: &Site, password: &str, args: &str, want: &str) {
+        site.tier(&format!("{PASSWORD} = \"{password}\"\n"));
+        site.applies(args, 1, want);
+    }
+
+    #[test]
+    fn a_password_comes_from_no_other_source_and_a_default_is_never_baked() {
+        let site = Site(tempfile::tempdir().unwrap(), Default::default());
+        site.reset(&format!(
+            "{OWN}[portal]\npassword = \"portal key\"\n[ttyd]\nauth_pass = \"ttyd key\"\n"
+        ));
+        let data = operator_load().unwrap().data;
+        let login = |surface: &str| {
+            surface_password(surface, &data)
+                .map_or_else(|why| format!("refused: {why}"), |got| got.value)
+        };
+        let secrets = |content: &str| site.put("etc/secrets.env", content, 0o600);
+        for (surface, want) in [
+            ("portal", "portal key"),
+            ("ttyd", "ttyd key"),
+            ("code_server", "own secret"),
+        ] {
+            assert_eq!(login(surface), want);
+        }
+        secrets("MIOS_OPERATOR_PASSWORD=first\nMIOS_FORGE_ADMIN_PASSWORD=second\n");
+        assert_eq!(login("forge"), "first");
+        secrets(&format!("MIOS_OPERATOR_PASSWORD={RANDOM_OPT_IN}\n"));
+        says(login("forge"), "refused: *honoured only by owui*");
+        // Neither the rotated copy nor the readable install.env is a source.
+        secrets("MIOS_IDENTITY_DEFAULT_PASSWORD=rotated\n");
+        let bridge = "MIOS_IDENTITY_DEFAULT_PASSWORD=stale\nMIOS_FORGE_ADMIN_PASSWORD=leaked\n";
+        site.put("install.env", bridge, 0o644);
+        env("MIOS_FORGE_ADMIN_PASSWORD", "leaked");
+        assert_eq!(login("forge"), "own secret");
+        for (written, want) in [
+            ("\"ending'\"", "ending'"),
+            ("'ending\"'", "ending\""),
+            ("bare'", "bare'"),
+            ("bare\"", "bare\""),
+            ("\" spaces \"", " spaces "),
+        ] {
+            secrets(&format!("MIOS_OPERATOR_PASSWORD={written}\n"));
+            assert_eq!(login("forge"), want, "{written}");
+        }
+        fs::rename(site.at("etc/secrets.env"), site.at("etc/real.env")).unwrap();
+        site.link("etc/real.env", "etc/secrets.env");
+        says(login("forge"), "refused: *");
+
+        // An image takes no password of the host tier, no default and no hash that it cannot judge.
+        site.reset("");
+        site.put(
+            HOST_TIER,
+            "identity.default_password = \"of the host\"\n",
+            0o644,
+        );
+        let refused = failure(bake_password_hash());
+        says(&refused, "*no operator credential*mios.html*");
+        assert!(
+            !refused.contains("of the host") && !refused.contains("published"),
+            "{refused}"
+        );
+        for default in ["published", "of the host", "mios"] {
+            site.tier(&format!("{PASSWORD} = \"{default}\"\n"));
+            says(
+                failure(bake_password_hash()),
+                "*equals a vendor/host or retired default*(D0)*",
+            );
+            env("MIOS_PASSWORD_HASH", &sha512_crypt(default).unwrap());
+            says(
+                failure(bake_password_hash()),
+                "MIOS_PASSWORD_HASH is the hash of*",
+            );
+            env("MIOS_PASSWORD_HASH", "");
+        }
+        site.tier(OWN);
+        env("MIOS_PASSWORD_HASH", "not-a-hash");
+        says(failure(bake_password_hash()), "*not a sha512-crypt*");
+        let supplied = sha512_crypt("own secret").unwrap();
+        env("MIOS_USER_PASSWORD_HASH", &supplied);
+        assert_eq!(bake_password_hash().unwrap(), supplied);
     }
 }
