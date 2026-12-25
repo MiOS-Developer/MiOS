@@ -1627,6 +1627,13 @@ mod tests {
             ),
             ("", "", "x $5", ""),
             ("", "A $9. B $8. C $1.", "1", "A $9. B $8. C $1."),
+            // A number that is no percentage does not support one.
+            (
+                "",
+                "Up 5%. Down 40%.",
+                "rose 5 percent in 40 days",
+                "Up 5%.",
+            ),
             ("", fares, paid, "Final price $184 today."),
             (zzz, fares, paid, "Items etc. Final price $184 today."),
         ] {
@@ -1704,9 +1711,9 @@ mod tests {
             {"label": "a reply that is a number", "replies": [42]},
             {"label": "queries that are not text", "refined": {"intended_outcome": "x", "hint_tools": ["web_search"]},
              "replies": [{"queries": ["never searched"]}, "Done."], "answer": "Done."},
-            {"label": "the draft's claims are searched", "raw": "draft", "user": " fare? ",
+            {"label": "the draft's claims are searched, not a thought's", "raw": "draft", "user": " fare? ",
              "refined": {"intended_outcome": "a price", "hint_tools": ["Web_Search "]},
-             "replies": ["<think>x</think>{\"queries\": [\"fare price\", \" \", \"b\", \"c\"]}", "Costs $184. Or $999."],
+             "replies": ["<think>x</think>{\"queries\": [\"fare price\", \" \", \"b\", \"c\"]}<think>{\"queries\": [\"a guess\"]}</think>", "Costs $184. Or $999."],
              "answer": "Costs $184.", "checks": ["fare price", "b"],
              "prompt_start": "User's ORIGINAL message (reply in THIS exact language, one language only):\nfare?\n\n\
                               Tools the agent ACTUALLY invoked this turn: (none)\n\nLIVE FACT-CHECK",
@@ -1980,6 +1987,14 @@ mod tests {
                 &[late],
             ),
             (day("2026-11-02", "../UTC", "day"), None, undated, &[late]),
+            // Files that exist: one outside the zone folder's own names, one that is no zone.
+            (
+                day("2026-11-02", "../zoneinfo/UTC", "day"),
+                None,
+                undated,
+                &[late],
+            ),
+            (day("2026-11-02", "zone.tab", "day"), None, undated, &[late]),
             (
                 day("2026-11-02", "", "month"),
                 None,
@@ -2002,9 +2017,15 @@ mod tests {
                             "published_date": expect, "published_at": late,
                             "publication_timezone": "America/New_York", "fetched_at": "2026-11-03T03:00:00Z",
                             "modified_date": "", "event_dates": ["2026-10-10"], "excerpt": "word word wo",
-                            "evidence_kind": "dated-article-excerpt"})
+                            "evidence_kind": "dated-article-excerpt"}),
+                        "{published:?} {}",
+                        search.timezone
                     ),
-                    Ok(record) => assert_eq!(record["published_date"], expect, "{published:?}"),
+                    Ok(record) => assert_eq!(
+                        record["published_date"], expect,
+                        "{published:?} {}",
+                        search.timezone
+                    ),
                     Err(why) => assert_eq!(why, expect, "{published:?} {}", search.timezone),
                 }
             }
