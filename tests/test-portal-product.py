@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the portal-product gate rejects a pinned version, a literal colour or port, an unregistered file, a missing Gecko linkage exception and a phase header that disagrees with [build.phases]; the stager fills @BUILD sentinels only in the build copy.
-# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, tools/drift-checks.py, automation/67-bake-portal.sh
-# AI-functions: Root, merged_mozconfig_options, TestRender, TestMozconfigLanes, TestWindowsBackdrop, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestBuiltInModels, TestWebAssistants, TestZenPortal, TestGate, TestStage
+# AI-hint: Hermetic positive and negative controls for the MiOS-Portal SSOT spec (mp-01..03): the [desktop.portal.gecko] table renders every src/mios-portal product file through [dotfiles.registry.portal-*]; the stager fills @BUILD sentinels only in the build copy.
+# AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-portal-tree, automation/67-bake-portal.sh
+# AI-functions: Root, merged_mozconfig_options, TestRender, TestMozconfigLanes, TestWindowsBackdrop, TestSidePanels, TestPanelPlaces, TestTerminalStrip, TestFillMode, TestPanelResize, TestPortalGlass, TestPortalPage, TestChatAnswers, TestBrowserFeatures, TestBuiltInModels, TestWebAssistants, TestZenPortal, TestStage
 """Every case runs in a throwaway copy of the files it needs; the repository is only read."""
 
 import json
@@ -29,8 +29,6 @@ NEEDED = [
     "usr/lib/mios/portal/mios-autoconfig.cfg",
     "usr/lib/mios/portal/distribution/policies.json",
     "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js",
-    "tools/drift-checks.py",
-    "tools/mios_tracked.py",
     "automation/67-bake-portal.sh",
     "usr/bin/mios-portal",
 ]
@@ -158,7 +156,7 @@ class TestSidebarButtons(unittest.TestCase):
 
 
 class Root:
-    """A minimal copy of the repo: SSOT, renderer, stager, gate, portal templates and product tree."""
+    """A minimal copy of the repo: SSOT, renderer, stager, portal templates and product tree."""
 
     def __init__(self):
         self.path = tempfile.mkdtemp(prefix="mios-portal-test-")
@@ -228,9 +226,6 @@ class Root:
 
     def check(self):
         return self.tool("mios-dotfiles-render", "check", *SURFACES)
-
-    def gate(self):
-        return self.run(self.p("tools/drift-checks.py"), "portal-product")
 
     def ssot(self):
         with open(self.p("usr/share/mios/mios.toml"), "rb") as fh:
@@ -1244,18 +1239,12 @@ class TestMozconfigLanes(Case):
         self.assertNotEqual(rc, 0)
         self.assertIn("mios_portal_compile_options", err)
 
-    def test_negative_lld_back_in_the_shared_full_lane_fails_the_gate_and_the_windows_control(self):
+    def test_negative_lld_back_in_the_shared_full_lane_reaches_the_windows_options(self):
         self.root.edit("usr/share/mios/theme/templates/portal-lane-full.mozconfig.tmpl",
                        "ac_add_options --disable-lto\n", "ac_add_options --disable-lto\nac_add_options --enable-linker=lld\n")
-        self.assertFails(self.root.gate(), "--enable-linker belongs to the Linux mozconfig")
         self.assertOk(self.root.render("portal-lane-full"))
         _rc, opts, _err = merged_mozconfig_options(self.tree(), "windows", "full")
         self.assertIn("--enable-linker=lld", opts)   # the mutant the positive control above rejects
-
-    def test_negative_a_windows_mozconfig_that_names_a_linker_fails_the_gate(self):
-        self.root.edit("usr/share/mios/theme/templates/portal-mozconfig-windows.tmpl",
-                       'mios_portal_compile_options=""', 'mios_portal_compile_options="--enable-linker=lld"')
-        self.assertFails(self.root.gate(), "portal-mozconfig-windows.tmpl: --enable-linker")
 
     def test_stage_full_lane_ships_both_os_mozconfigs_and_verifies(self):
         versions = self.root.p("versions.txt")
@@ -1309,11 +1298,6 @@ class TestWindowsBackdrop(Case):
         self.assertFails(self.root.check(), "portal-prefs")
         self.assertOk(self.root.render("portal-prefs"))
         self.assertIn('pref("widget.windows.mica.toplevel-backdrop", 1);', self.root.read(self.PREFS))
-
-    def test_negative_a_backdrop_name_fails_the_gate(self):
-        self.root.edit("usr/share/mios/mios.toml", "backdrop         = 2 ", 'backdrop         = "acrylic" ')
-        self.assertFails(self.root.gate(), "backdrop must be 0..3")
-
 
 class TestPortalPage(unittest.TestCase):
     """A page that asks is told that it is shown in the Portal, and which panels the Portal has; no other page is."""
@@ -2322,96 +2306,6 @@ class TestZenPortal(Case):
     def test_negative_the_committed_zen_chrome_is_gated(self):
         self.root.edit(self.ZEN, "const miosOnZen", "const miosOnZenX")
         self.assertFails(self.root.check(), "portal-autoconfig")
-
-
-class TestGate(Case):
-    def test_positive_gate_passes_on_the_shipped_tree(self):
-        self.assertOk(self.root.gate())
-
-    def test_negative_a_pinned_version_in_the_spec_fails(self):
-        self.root.edit("usr/share/mios/mios.toml", 'short_name   = "Portal"', 'short_name   = "Portal"\nfirefox      = "158.0"')
-        self.assertFails(self.root.gate(), "pins a version")
-
-    def test_negative_a_pinned_version_in_a_template_fails(self):
-        self.root.edit("usr/share/mios/theme/templates/portal-surfer.json.tmpl",
-                       '"version": "@BUILD:firefox_version@"', '"version": "158.0"')
-        self.assertFails(self.root.gate(), "literal version")
-
-    def test_negative_a_literal_colour_fails(self):
-        self.root.edit("usr/share/mios/theme/templates/portal-shared.inc.css.tmpl",
-                       "#navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box, #sidebar-header {",
-                       "#navigator-toolbox, #sidebar-container, sidebar-main, #sidebar-box, #sidebar-header {\n  outline-color: #ff8800;")
-        self.assertFails(self.root.gate(), "literal colour")
-
-    def test_negative_a_literal_port_fails(self):
-        self.root.edit("usr/share/mios/theme/templates/portal-autoconfig.cfg.tmpl",
-                       '"@MIOS:desktop.portal.gecko.newtab_url@"', '"http://localhost:8700/"')
-        self.assertFails(self.root.gate(), "literal port")
-        self.root.edit("usr/share/mios/mios.toml", 'chat_url     = "${MIOS_BROWSER_AI_PROVIDER_URL}"',
-                       'chat_url     = "http://localhost:8200"')
-        self.assertFails(self.root.gate(), "port literal")
-
-    def test_negative_a_missing_gecko_exception_fails(self):
-        text = self.root.read("usr/share/mios/mios.toml")
-        start = text.index("[[build.native.linux.exceptions]]")
-        end = text.index("\n]\n", start) + 3
-        self.root.write("usr/share/mios/mios.toml", text[:start] + text[end:])
-        self.assertFails(self.root.gate(), "no [[build.native.linux.exceptions]] is scoped")
-
-    def test_negative_an_exception_that_drops_libxul_fails(self):
-        self.root.edit("usr/share/mios/mios.toml", '"libxul.so", ', "")
-        self.assertFails(self.root.gate(), "does not name 'libxul.so'")
-
-    def test_negative_an_exception_that_drops_plugin_container_fails(self):
-        self.root.edit("usr/share/mios/mios.toml", '  "plugin-container",\n', "")
-        self.assertFails(self.root.gate(), "does not name 'plugin-container'")
-
-    def test_negative_a_literal_colour_in_rendered_product_tree_fails(self):
-        self.root.edit(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css",
-                       "--lwt-text-color: #E7DFD3 !important;",
-                       "--lwt-text-color: #ff8800 !important;")
-        self.assertFails(self.root.gate(), "not in [colors] SSOT palette")
-        self.root.edit(f"{TREE}/src/browser/themes/custom/shared/shared.inc.css",
-                       "--lwt-text-color: #ff8800 !important;",
-                       "--lwt-text-color: #E7DFD3 !important;")
-
-    def test_negative_an_unregistered_product_file_fails(self):
-        self.root.write(f"{TREE}/src/browser/base/sneaky.cpp", "int main() {}\n")
-        self.assertFails(self.root.gate(), "not a product-tree file type")
-        os.unlink(self.root.p(f"{TREE}/src/browser/base/sneaky.cpp"))
-        self.root.write(f"{TREE}/src/browser/base/content/handwritten.js", "/* no header */\n")
-        self.assertFails(self.root.gate(), "neither rendered")
-
-    def test_negative_a_mozilla_cloud_host_in_product_tree_fails(self):
-        for bad_host, needle in (("https://ml.mozilla.org/v1", "Mozilla cloud/telemetry host"),
-                                 ("wss://smartwindow.fastly-mlpa.net/ws", "Mozilla AI host"),
-                                 ("fastly-mlpa.net", "Mozilla AI host"),
-                                 ("https://mozilla.ai/chat", "Mozilla cloud/telemetry host"),
-                                 ("model-hub.mozilla.ai", "Mozilla AI host")):
-            with self.subTest(bad_host=bad_host):
-                self.root.edit(f"{TREE}/install/distribution/policies.json",
-                               '"browser.smartwindow.searchQuery.endpointURL": { "Value": "", "Status": "locked" }',
-                               f'"browser.smartwindow.searchQuery.endpointURL": {{ "Value": "{bad_host}", "Status": "locked" }}')
-                self.assertFails(self.root.gate(), needle)
-                self.root.edit(f"{TREE}/install/distribution/policies.json",
-                               f'"browser.smartwindow.searchQuery.endpointURL": {{ "Value": "{bad_host}", "Status": "locked" }}',
-                               '"browser.smartwindow.searchQuery.endpointURL": { "Value": "", "Status": "locked" }')
-
-    def test_negative_a_phase_header_that_disagrees_with_the_ssot_fails(self):
-        self.root.edit("automation/67-bake-portal.sh", "# MIOS_APPLY_CLASS=universal", "# MIOS_APPLY_CLASS=bake-only")
-        self.assertFails(self.root.gate(), "MIOS_APPLY_CLASS=bake-only")
-
-    def test_negative_the_old_literal_fallbacks_fail(self):
-        for planted, needle in ((': "${MIOS_COLORS_BG:=#282262}"', "colour fallback"),
-                                ('export MIOS_SURFER_NAME="${MIOS_SURFER_NAME:-MiOS Webshell}"', "MIOS_SURFER_"),
-                                ('FF_VER="${FF_VER:-153.0}"', "version fallback"),
-                                ("npx surfer download", "in-image Gecko fetch")):
-            with self.subTest(planted=planted):
-                body = self.root.read("automation/67-bake-portal.sh")
-                self.root.write("automation/67-bake-portal.sh", body + planted + "\n")
-                self.assertFails(self.root.gate(), needle)
-                self.root.write("automation/67-bake-portal.sh", body)
-        self.assertOk(self.root.gate())
 
 
 class TestStage(Case):

@@ -53,7 +53,7 @@ def resolve_miosd_bin() -> str | None:
 
 
 class TestFhsSyncE2E(unittest.TestCase):
-    """End-to-end verification for mios-fhs-sync native daemon, service layers, and standing gates."""
+    """End-to-end verification for mios-fhs-sync native daemon and service layers."""
 
     @classmethod
     def setUpClass(cls):
@@ -234,17 +234,6 @@ class TestFhsSyncE2E(unittest.TestCase):
 
             self.assertLess(elapsed_ms, 10.0, f"Event propagation latency {elapsed_ms:.3f}ms exceeded 10ms SLA")
             self.assertTrue(os.path.isfile(heartbeat_file))
-
-    def test_standing_gate_fhs_overlay(self):
-        """Verifies cargo test -p mios-gate fhs_overlay standing gate passes 100% clean."""
-        res = subprocess.run(["cargo", "test", "-p", "mios-gate", "fhs_overlay"],
-                             cwd=_CARGO_DIR, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, f"Gate failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
-        self.assertIn("6 passed", res.stdout)
-        self.assertIn("fhs_overlay_positive_control_passes ... ok", res.stdout)
-        self.assertIn("fhs_overlay_planted_missing_git_fails ... ok", res.stdout)
-        self.assertIn("fhs_overlay_planted_missing_fhs_dir_fails ... ok", res.stdout)
-        self.assertIn("fhs_overlay_planted_missing_namespace_fails ... ok", res.stdout)
 
 
 def main() -> int:

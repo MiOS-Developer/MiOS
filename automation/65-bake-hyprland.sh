@@ -2,6 +2,8 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Installs Hyprland tiling compositor, XWayland, window routing helpers, and constructs the base layout configuration inside...
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# mios_pinned_asset sets the mios_pin_* variables.
+# shellcheck disable=SC2154
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done

@@ -135,11 +135,17 @@ fn shellcheck(
         .map_err(|_| format!("required ShellCheck is unavailable: {tool}"))?;
     match out.status.code() {
         Some(0) => Ok(Vec::new()),
-        Some(1) => Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| format!("{severity}: {l}"))
-            .collect()),
+        Some(1) => {
+            let findings: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| format!("{severity}: {l}"))
+                .collect();
+            if findings.is_empty() {
+                return Err("ShellCheck failed (exit 1) but printed no finding".to_string());
+            }
+            Ok(findings)
+        }
         code => Err(format!("ShellCheck could not run (exit {code:?})")),
     }
 }
@@ -221,65 +227,147 @@ pub fn check(root: &Path) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const POLICY: &str = "[drift.lint]\nshellcheck = \"shellcheck\"\nshell_severity = \"error\"\n\
                           shell_changed_severity = \"warning\"\nratchet_bases = [\"HEAD~1\"]\n\
                           shell_directories = [\"\", \"bin\"]\nshell_exclude = [\"bin/skip.sh\"]\n";
+    const BROKEN: &str = "#!/bin/bash\nif [ ; then\n";
+    const UNUSED: &str = "#!/bin/bash\nunused=1\n";
 
-    fn repo(policy: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let r = dir.path();
-        std::fs::create_dir_all(r.join("usr/share/mios"))?;
-        std::fs::create_dir_all(r.join("bin"))?;
-        std::fs::create_dir_all(r.join("other"))?;
-        std::fs::write(r.join("usr/share/mios/mios.toml"), policy)?;
-        std::fs::write(r.join("top.sh"), "#!/bin/bash\necho ok\n")?;
-        std::fs::write(r.join("bin/tool"), "#!/usr/bin/env bash\necho ok\n")?;
-        std::fs::write(r.join("bin/skip.sh"), "#!/bin/bash\nif [ ; then\n")?;
-        std::fs::write(r.join("bin/data.txt"), "not shell\n")?;
-        std::fs::write(r.join("other/elsewhere.sh"), "#!/bin/bash\nif [ ; then\n")?;
-        for args in [
-            &["init", "-q"][..],
-            &["add", "."],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "a",
-            ],
-        ] {
-            Command::new("git").arg("-C").arg(r).args(args).output()?;
-        }
-        Ok(dir)
+    fn git_in(root: &Path, args: &[&str]) {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(who)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
+    fn commit(root: &Path) {
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-qm", "a"]);
+    }
+
+    /// One commit: two shell subjects, and what is excluded, outside or not shell.
+    fn repo(policy: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, body) in [
+            ("usr/share/mios/mios.toml", policy),
+            ("top.sh", "#!/bin/bash\necho ok\n"),
+            ("bin/tool", "#!/usr/bin/env bash\necho ok\n"),
+            ("bin/skip.sh", BROKEN),
+            ("bin/data.txt", "not shell\n"),
+            ("other/elsewhere.sh", BROKEN),
+        ] {
+            put(dir.path(), rel, body);
+        }
+        git_in(dir.path(), &["init", "-q"]);
+        commit(dir.path());
+        dir
+    }
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    /// Ok: each finding starts with the text at its place, and the summary holds the last
+    /// field. Err: the check could not run, for that reason.
+    type Want = Result<(&'static [&'static str], &'static str), &'static str>;
+
     #[test]
-    fn selects_the_ssot_directories_and_rejects_what_it_should(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dir = repo(POLICY)?;
-        let p = policy(dir.path())?;
-        assert_eq!(
-            subjects(dir.path(), &p)?,
-            vec!["bin/tool".to_string(), "top.sh".to_string()]
+    fn selects_the_ssot_subjects_and_names_what_shellcheck_finds() {
+        struct Case(
+            &'static str,
+            (&'static str, &'static str),
+            fn(&Path),
+            Option<&'static str>,
+            Want,
         );
-        let clean = run(dir.path(), None)?;
-        assert!(clean.ok, "{:?}", clean.findings);
-        std::fs::write(dir.path().join("top.sh"), "#!/bin/bash\nif [ ; then\n")?;
-        let broken = run(dir.path(), None)?;
-        assert!(!broken.ok && broken.findings.iter().any(|f| f.contains("top.sh")));
-        assert!(run(dir.path(), Some("no-such-base".into())).is_err());
-        let missing = POLICY.replace(
-            "shellcheck = \"shellcheck\"",
-            "shellcheck = \"missing-mios-shellcheck\"",
-        );
-        assert!(run(repo(&missing)?.path(), None).is_err());
-        let empty = POLICY.replace("[\"\", \"bin\"]", "[\"nowhere\"]");
-        assert!(run(repo(&empty)?.path(), None).is_err());
-        let unconfined = POLICY.replace("[\"\", \"bin\"]", "[\"../outside\"]");
-        assert!(policy(repo(&unconfined)?.path()).is_err());
-        Ok(())
+        const NONE: (&str, &str) = ("", "");
+        const TOOL: &str = "shellcheck = \"shellcheck\"";
+        const DIRS: &str = "[\"\", \"bin\"]";
+        let cases = [
+            Case("two clean subjects, no base", NONE, |_| {}, None, Ok((&[], "2 shell subject(s) clean at error; changed-file pass NOT run: no ratchet base resolves"))),
+            Case("a broken subject", NONE, |r| put(r, "top.sh", BROKEN), None, Ok((&["error: top.sh:2:"], ""))),
+            Case("a broken subject without the .sh name", NONE, |r| put(r, "bin/tool", BROKEN), None, Ok((&["error: bin/tool:2:"], ""))),
+            Case("a warning in an unchanged subject", NONE, |r| { put(r, "top.sh", UNUSED); commit(r) }, Some("HEAD"), Ok((&[], "2 shell subject(s) clean at error; 0 changed since HEAD clean at warning"))),
+            Case("a warning in a changed subject", NONE, |r| put(r, "top.sh", UNUSED), Some("HEAD"), Ok((&["warning: top.sh:2:"], ""))),
+            Case("the first base that resolves", NONE, |r| { put(r, "top.sh", UNUSED); commit(r) }, None, Ok((&["warning: top.sh:2:"], "1 changed since HEAD~1"))),
+            Case("an empty override", NONE, |_| {}, Some(""), Ok((&[], "NOT run"))),
+            Case("an override that names nothing", NONE, |_| {}, Some("no-such-base"), Err("MIOS_RATCHET_BASE=no-such-base does not name a commit in this checkout")),
+            Case("no tool", (TOOL, "shellcheck = \"missing-mios-shellcheck\""), |_| {}, None, Err("required ShellCheck is unavailable: missing-mios-shellcheck")),
+            Case("a tool that fails without a finding", (TOOL, "shellcheck = \"false\""), |_| {}, None, Err("ShellCheck failed (exit 1) but printed no finding")),
+            Case("no subject in the directories", (DIRS, "[\"nowhere\"]"), |_| {}, None, Err("an empty census is not a pass")),
+            Case("a directory outside the tree", (DIRS, "[\"../outside\"]"), |_| {}, None, Err("unconfined [drift.lint] path: ../outside")),
+            Case("an absolute exclusion", ("[\"bin/skip.sh\"]", "[\"/bin/skip.sh\"]"), |_| {}, None, Err("unconfined [drift.lint] path: /bin/skip.sh")),
+            Case("a severity ShellCheck does not know", ("\"warning\"", "\"loud\""), |_| {}, None, Err("[drift.lint] severity \"loud\" is not a ShellCheck level")),
+            Case("an empty tool name", (TOOL, "shellcheck = \" \""), |_| {}, None, Err("[drift.lint].shellcheck is missing or empty")),
+            Case("no list of directories", ("shell_directories", "other"), |_| {}, None, Err("[drift.lint].shell_directories is missing")),
+            Case("a list with a number in it", (DIRS, "[1]"), |_| {}, None, Err("[drift.lint].shell_directories holds a non-string")),
+            Case("no table", ("[drift.lint]", "[other]"), |_| {}, None, Err("mios.toml has no [drift.lint]")),
+            Case("an SSOT that does not parse", ("[drift.lint]", "[[["), |_| {}, None, Err("mios.toml does not parse")),
+            Case("no SSOT", NONE, |r| fs::remove_file(r.join("usr/share/mios/mios.toml")).unwrap(), None, Err("usr/share/mios/mios.toml is unreadable")),
+            Case("a tracked subject that is gone", NONE, |r| fs::remove_file(r.join("top.sh")).unwrap(), None, Err("tracked subject unreadable: top.sh")),
+            Case("no git checkout", NONE, |r| fs::remove_dir_all(r.join(".git")).unwrap(), None, Err("git ls-files -z failed")),
+            #[cfg(unix)]
+            Case("a tracked link", NONE, |r| { std::os::unix::fs::symlink("gone", r.join("bin/link.sh")).unwrap(); commit(r) }, None, Ok((&[], "2 shell subject(s)"))),
+        ];
+        let mut bad = Vec::new();
+        for Case(name, (from, to), plant, base, want) in cases {
+            assert!(POLICY.contains(from), "{name}: {from} is not in the policy");
+            let dir = repo(&POLICY.replacen(from, to, 1));
+            plant(dir.path());
+            let got =
+                run(dir.path(), base.map(str::to_string)).map(|r| (r.ok, r.findings, r.summary));
+            let as_wanted = match (&got, &want) {
+                (Ok((ok, found, summary)), Ok((starts, says))) => {
+                    *ok == starts.is_empty()
+                        && summary.contains(says)
+                        && (found.is_empty() == starts.is_empty())
+                        && found
+                            .iter()
+                            .all(|f| starts.iter().any(|s| f.starts_with(s)))
+                }
+                (Err(why), Err(says)) => why.contains(says),
+                _ => false,
+            };
+            if !as_wanted {
+                bad.push(format!("{name}: want {want:?}, got {got:?}"));
+            }
+        }
+        let dir = repo(POLICY);
+        let chosen = subjects(dir.path(), &policy(dir.path()).unwrap());
+        if chosen != Ok(vec!["bin/tool".to_string(), "top.sh".to_string()]) {
+            bad.push(format!("the subjects of the clean repo: {chosen:?}"));
+        }
+        // The shipped policy reads, and lints every directory that holds the tree's own shell.
+        match policy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")) {
+            Ok(shipped) => {
+                for dir in [
+                    "automation",
+                    "tools",
+                    "installation",
+                    "tests",
+                    "usr/lib/mios",
+                    "usr/libexec/mios",
+                ] {
+                    if !shipped.directories.iter().any(|d| d == dir) {
+                        bad.push(format!("shipped policy: {dir} is not linted"));
+                    }
+                }
+            }
+            Err(why) => bad.push(format!("shipped policy: {why}")),
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 }
