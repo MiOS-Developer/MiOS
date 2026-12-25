@@ -1075,7 +1075,14 @@ mod tests {
         assert_eq!(status("patch", "12"), 0);
         assert_eq!((get(&html), get(&js)), once);
         assert!(once.0.contains("/* changed */") && once.0.matches(BLOCK_START).count() == 1);
-        unpatch(&html, false).unwrap();
+        let undo = |path: &Path, flag: &str| {
+            let line = ["unpatch", "--target", path.to_str().unwrap(), flag];
+            run(&parse(&line.map(String::from)).unwrap().unwrap())
+        };
+        assert_eq!(undo(&root.join("gone.html"), "--verbose"), Ok(1));
+        assert_eq!(undo(&html, "--dry-run"), Ok(0));
+        assert_eq!((get(&html), get(&js)), once);
+        assert_eq!(undo(&html, "--verbose"), Ok(0));
         assert_eq!(get(&js), BUNDLE);
         assert_eq!(get(&html), "<head>\n\n<title>W</title></head>\n");
         assert_eq!(get(&xterm), ".xterm{padding:4px}");
