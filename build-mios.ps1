@@ -805,20 +805,22 @@ function Write-Log {
 function Start-MiosBuildMonitor {
     if ($env:MIOS_NO_MONITOR -in @('1','true','yes','on') -or
         $env:MIOS_HEADLESS -in @('1','true','yes','on')) { return }
-    $launcher = Join-Path (Get-MiosInstalledLayout).NativeBin 'mios-launch.exe'
-    $monitorScript = @($env:MIOS_MONITOR_SCRIPT,
-        (Join-Path $PSScriptRoot 'usr\libexec\mios\mios-mon.py'),
-        'C:\MiOS\usr\libexec\mios\mios-mon.py') |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty Source
-    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf) -or -not $monitorScript -or -not $python) {
-        Write-Warning 'Native SSOT monitor requires the installed Rust launcher, Python and monitor asset.'
+    $bin = (Get-MiosInstalledLayout).NativeBin
+    # Both arrive with the same native install. The first install has neither yet: it goes on without a monitor.
+    $missing = @('mios-mon.exe', 'mios-launch.exe') | ForEach-Object { Join-Path $bin $_ } |
+        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if ($missing) {
+        if ($script:MiosMonitorNoted) { return }
+        $script:MiosMonitorNoted = $true
+        $log = @($env:MIOS_BUILD_LOG, $env:MIOS_UNIFIED_LOG) | Where-Object { $_ } | Select-Object -First 1
+        $where = if ($log) { " The build log is $log." } else { '' }
+        Write-Warning "MiOS monitor is not installed yet ($missing).$where"
         return
     }
-    # Rust resolves layered SSOT and renders/spawns WT with structured arguments.
-    & $launcher --build-monitor --python $python --monitor-script $monitorScript
-    if ($LASTEXITCODE -ne 0) { Write-Warning "Native SSOT monitor failed (exit $LASTEXITCODE)" }
+    # The launcher resolves the layered SSOT, opens the window and prints its own errors. Never wait for it:
+    # -Wait would also wait for the window it opened.
+    try { Start-Process -FilePath (Join-Path $bin 'mios-launch.exe') -ArgumentList '--build-monitor' -ErrorAction Stop }
+    catch { Write-Warning "MiOS monitor did not start: $($_.Exception.Message)" }
 }
 
 
@@ -6999,19 +7001,25 @@ if (-not (Test-Path -LiteralPath $entry)) { throw 'MiOS native terminal entrypoi
     $monPath = Join-Path $MiosBinDir 'mios-mon.ps1'
     $monScript = @'
 # <MiOSRoot>\bin\mios-mon.ps1 -- the `mios mon` verb.
-param([Parameter(ValueFromRemainingArguments)] $Args)
-$py = if (Get-Command python.exe -ErrorAction SilentlyContinue) { 'python.exe' } else { 'python3' }
-$mon = @('C:\usr\libexec\mios\mios-mon.py','C:\MiOS\usr\libexec\mios\mios-mon.py','M:\usr\libexec\mios\mios-mon.py','M:\MiOS\repo\mios\usr\libexec\mios\mios-mon.py') | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($mon) {
-    if ($Args.Count -eq 0) {
-        & $py $mon --monitor
-    } else {
-        & $py $mon @Args
-    }
-} else {
-    Write-Host "  [!] mios mon: mios-mon.py not found on C:\ or M:\" -ForegroundColor Yellow
+param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments)
+if (-not $Arguments) { $Arguments = @('--monitor') }
+$bins = @($env:MIOS_NATIVE_BIN, $PSScriptRoot, "$env:SystemDrive\MiOS\bin", "$env:LOCALAPPDATA\MiOS\bin") | Where-Object { $_ }
+# By full path: the bare name would find this script again.
+$mon = $bins | ForEach-Object { Join-Path $_ 'mios-mon.exe' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if ($mon) { & $mon @Arguments; exit $LASTEXITCODE }
+# Not installed yet: the monitor inside the MiOS distro, when that runs already. It is never started for this. Without
+# a binding it is the distro this script was written for.
+$binding = $bins | ForEach-Object { Join-Path $_ 'native-binding.json' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+$guest = if ($binding) { Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json } else { [pscustomobject]@{ distro = '@DISTRO@'; linuxUser = '@LOGIN@' } }
+$running = @(& wsl.exe --list --running --quiet) -replace "`0", '' | ForEach-Object { $_.Trim() }
+if ($guest.distro -and $guest.linuxUser -and $running -contains $guest.distro) {
+    & wsl.exe -d $guest.distro -u $guest.linuxUser -- /usr/bin/mios mon @Arguments
+    exit $LASTEXITCODE
 }
+Write-Host "  [!] MiOS monitor is not installed yet ($($bins[0])\mios-mon.exe)." -ForegroundColor Yellow
+exit 1
 '@
+    $monScript = $monScript.Replace('@DISTRO@', (Resolve-MiosBuilderDistribution $DevDistro)).Replace('@LOGIN@', $miosLogin)
     Set-Content -Path $monPath -Value $monScript -Encoding UTF8
 
     $monitorPath = Join-Path $MiosBinDir 'mios-monitor.ps1'

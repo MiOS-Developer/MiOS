@@ -4,9 +4,9 @@
 # AI-functions: _alias_resolve, _launch_resolved_desktop, _try_resolved_desktop, _pf_flatpak, _broker_dispatch, _launcher_override
 set -euo pipefail
 
-# Shared Tmux-OS selector rendering (mios_tui_design.py); plain indent fallback when the helper is absent.
+# The list look of mios-mon; plain indent fallback when the helper is absent.
 _mios_tui_list() {
-    python3 -I "$(cd "$(dirname "$0")" && pwd)/../../lib/mios/mios_tui_design.py" --cols "${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}" --selector "$1" "$2" 2>/dev/null \
+    "$(cd "$(dirname "$0")" && pwd)/mios-mon" --selector --cols "${COLUMNS:-$(tput cols 2>/dev/null || echo 80)}" "$1" "$2" 2>/dev/null \
         || { sed 's/^/  /'; [ -n "$2" ] && echo "$2"; }
 }
 
