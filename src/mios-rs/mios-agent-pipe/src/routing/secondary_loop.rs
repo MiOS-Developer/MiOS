@@ -939,6 +939,7 @@ mod tests {
         let streams = replies.iter().filter(|reply| reply.is_array()).count();
         let expected = replies.len();
 
+        let row = label.to_string();
         let (log, sent, over) = (asked.clone(), events.clone(), closed.clone());
         let model = move |body: String| async move {
             let body: Value = serde_json::from_str(&body).unwrap();
@@ -950,7 +951,7 @@ mod tests {
                 let whole = json!({"choices": [{"message": says("No."), "finish_reason": "stop"}]});
                 return (StatusCode::SERVICE_UNAVAILABLE, whole.to_string()).into_response();
             };
-            assert_eq!(streamed, reply.is_array(), "{reply}");
+            assert_eq!(streamed, reply.is_array(), "{row}: streamed");
             let Value::Array(pieces) = reply else {
                 if reply.get("choices").is_none() && !reply.is_string() {
                     let finish =
@@ -1096,6 +1097,12 @@ mod tests {
         let replan = format!("user: {REPLAN_NUDGE}");
         let diagnosed =
             format!("{replan}\n\nMONITOR DIAGNOSIS (a second perspective): Try another path.");
+        let asks_monitor = format!(
+            "You are the MiOS pipeline MONITOR. A step just FAILED.\nUser goal: go\nFailed step result: {}\nIn 1-2 \
+             sentences: WHY did it likely fail, and what DIFFERENT, concrete tool action should be tried next to \
+             fulfil the goal? Be specific and actionable. If it genuinely cannot succeed, say so plainly.",
+            BAD.replacen("tool 1: ", "", 1)
+        );
         let written = "<tool_call>{\"name\":\"look\",\"arguments\":{\"q\":1}}</tool_call>";
         let example = format!("Literal syntax: `{written}`");
         let escaped =
@@ -1112,7 +1119,9 @@ mod tests {
                 [look("1", "bad"), says("I stop."), says("Try another path."), says("<think> t </think>Done.")],
                 {"answer": "<think> t </think>Done.", "commands": ["look bad"],
                  "added": ["assistant +1: ", BAD, "assistant: I stop.", diagnosed],
-                 "notes": [" \u{1f501}1", " \u{1fa7a}", "\n\n\u{1f916} m thinking:\nt\n"]}],
+                 "notes": [" \u{1f501}1", " \u{1fa7a}", "\n\n\u{1f916} m thinking:\nt\n"],
+                 "asked": {"2": {"model": "d", "messages": [user(asks_monitor)], "stream": false, "max_tokens": 220,
+                    "chat_template_kwargs": {"enable_thinking": false}}}}],
             ["another try without a diagnosis, once", "reflexion_enable = false\nreplan_max = 1", {"diagnose": false},
                 [look("1", "bad"), says("I stop."), look("1", "bad too"), says("It failed.")],
                 {"answer": "It failed.", "commands": ["look bad", "look 'bad too'"], "notes": [" \u{1f501}1"],
@@ -1165,6 +1174,7 @@ mod tests {
             ["a blank answer is none", "", {}, [says(" ")], {}],
             ["a refused request", "", {}, [null], {"finish": null, "failed": true}],
             ["a reply that is no completion", "", {}, ["no"], {"finish": null, "failed": true}],
+            ["an answer that is no text", "", {}, [{"content": ["A"]}], {"failed": true}],
         ]);
         let mut rows = whole.as_array().unwrap().clone();
         for finish in [
@@ -1294,6 +1304,13 @@ mod tests {
             (r#"{"success": false}"#, true),
             ("dispatch error: text_not_delivered", true),
             (r#"{"error": null}"#, true),
+            ("Dispatch Error", true),
+            ("text_not_delivered", true),
+            ("text_mismatch", true),
+            ("it is not verified", true),
+            ("no_verifiable_target", true),
+            ("tool_execution_failed", true),
+            (r#"log: "success" : false"#, true),
             (r#"{"success": true, "data": []}"#, false),
             ("", false),
         ] {
@@ -1305,6 +1322,7 @@ mod tests {
         }
         for (text, expected) in [
             ("I cannot find that, no data available.", true),
+            ("NO DATA", true),
             ("Here is the concrete answer you asked for.", false),
             ("", false),
         ] {
@@ -1338,9 +1356,11 @@ mod tests {
         let limits = Limits::of(&app, at, 0).unwrap();
         assert_eq!(
             (limits.rounds, limits.replans, limits.reflexion),
-            (2, 0, false)
+            (2, 0, false),
+            "a processor lane's lookup"
         );
-        assert_eq!(Limits::of(&app, at, 1).unwrap().rounds, 9);
+        let action = Limits::of(&app, at, 1).unwrap();
+        assert_eq!(action.rounds, 9, "a processor lane's action");
         for (round, ran, last_failed, offers) in [
             (0, false, false, true),
             (0, true, false, true),
@@ -1357,11 +1377,17 @@ mod tests {
                 "{label}"
             );
         }
+        for (keep, thinks) in [(false, json!(false)), (true, Value::Null)] {
+            turn.keep_thinking = keep;
+            let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
+            let set = &body["chat_template_kwargs"]["enable_thinking"];
+            assert_eq!(*set, thinks, "thinking kept: {keep}");
+        }
         turn.tools = &[];
         for asked in [json!(300), json!(1.5), json!("12"), json!([])] {
             turn.max_tokens = Some(asked.clone());
             let (body, _) = round_body(&app, &turn, &limits, &messages, 0, false, false);
-            assert_eq!(body["max_tokens"], asked);
+            assert_eq!(body["max_tokens"], asked, "the caller's limit {asked}");
         }
     }
 }

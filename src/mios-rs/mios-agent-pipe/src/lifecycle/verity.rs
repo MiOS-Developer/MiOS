@@ -1713,7 +1713,7 @@ mod tests {
              "replies": [{"queries": ["never searched"]}, "Done."], "answer": "Done."},
             {"label": "the draft's claims are searched, not a thought's", "raw": "draft", "user": " fare? ",
              "refined": {"intended_outcome": "a price", "hint_tools": ["Web_Search "]},
-             "replies": ["<think>x</think>{\"queries\": [\"fare price\", \" \", \"b\", \"c\"]}<think>{\"queries\": [\"a guess\"]}</think>", "Costs $184. Or $999."],
+             "replies": ["<think>{\"queries\": [\"a guess\", \"x\"]}</think>{\"queries\": [\"fare price\", \" \", \"b\", \"c\"]}", "Costs $184. Or $999."],
              "answer": "Costs $184.", "checks": ["fare price", "b"],
              "prompt_start": "User's ORIGINAL message (reply in THIS exact language, one language only):\nfare?\n\n\
                               Tools the agent ACTUALLY invoked this turn: (none)\n\nLIVE FACT-CHECK",
