@@ -320,7 +320,10 @@ mod tests {
         let guard =
             |answer: &str, corpus: &str| guard_entity_grounding(answer, corpus, 3, 0.34, "(note)");
         let kept = guard(&both, corpus);
-        assert!(kept.contains("Eiyuden Chronicle") && kept.ends_with("(note)"));
+        assert!(
+            kept.contains("Eiyuden Chronicle") && kept.ends_with("(note)"),
+            "a section without a source: {kept}"
+        );
         assert!(
             !kept.contains("Starfield") && !kept.contains("FIFA 26"),
             "{kept}"
