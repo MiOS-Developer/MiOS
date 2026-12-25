@@ -233,6 +233,7 @@ fn account_step() -> String {
     step["\nRUN ".len()..].replace("\\\n", " ")
 }
 /// Runs that step for `wanted` on an image whose own account is IMAGE; `had` is its passwd entry, if any.
+/// Its group has the account's name unless the settings give a GROUP.
 fn provision(wanted: &str, had: &str, settings: &str) -> (Room, Done) {
     let room = Room::new();
     fs::create_dir(room.at("sudoers.d")).unwrap();
@@ -247,16 +248,22 @@ fn provision(wanted: &str, had: &str, settings: &str) -> (Room, Done) {
         step = step.replace(&format!("/etc/{file}"), &room.name(file));
     }
     let mut run = room.bash(&step).env("MIOS_IDENTITY_USERNAME", wanted);
-    for setting in format!("IMAGE=user DECLARED=1 FAIL= {settings}").split_whitespace() {
+    let settings = format!("IMAGE=user DECLARED=1 FAIL= {settings}");
+    let mut group = had.split(':').next().unwrap();
+    for setting in settings.split_whitespace() {
         let (name, value) = setting.split_once('=').unwrap();
         run = run.env(name, value);
         if name == "IMAGE" {
             room.put("subuid", &format!("{value}:100000:65536\n"));
         }
+        if name == "GROUP" {
+            group = value;
+        }
     }
-    let group = had.split_once(':');
-    let group = group.map(|(name, _)| format!("{name}:x:1000:\n"));
-    room.put("group", &group.unwrap_or_default());
+    room.put("group", "");
+    if !had.is_empty() {
+        room.put("group", &format!("{group}:x:1000:\n"));
+    }
     room.put("passwd", had);
     let done = run.done().unwrap();
     (room, done)
@@ -640,6 +647,8 @@ const CASES: &[Case] = &[
         has(&setup("install").ok()?, &[reported, "went on"])
     }),
     ("the editor serves this machine only, on its port", || {
+        let literal = regex::Regex::new(r"\b(8900|8080)\b")?;
+        assert!(!literal.is_match(text(BOOT)), "a port number in {BOOT}");
         let room = Room::new();
         let step = part(text(BOOT), "\n    MIOS_TOML_GET=", "\n    bash /workspaces");
         let step = step.split("\n    fi\n").next().unwrap().to_owned() + "\n    fi";
@@ -710,6 +719,10 @@ const CASES: &[Case] = &[
             let ran = calls.lines().map(|line| line.split(' ').next().unwrap());
             let ran = ran.collect::<Vec<_>>().join(" ");
             assert_eq!(ran, steps, "{fault}: {}", done.err);
+            if steps.ends_with("rm") {
+                // It removes the container it created and no other.
+                assert_eq!(calls.lines().last(), Some("rm --force fixture-id"));
+            }
             assert_eq!(done.code == 0, fault.is_empty(), "{fault}: {}", done.err);
             has(&done.err, &[why])?;
             let receipt = room.read("state/verified-account.txt");
@@ -795,6 +808,7 @@ const CASES: &[Case] = &[
         let old = &entry("image-user", "/var/home");
         let kept = &entry("developer", "/home");
         let undeclared = "IMAGE=image-user DECLARED=0";
+        let own_group = "IMAGE=image-user DECLARED=0 GROUP=custom-group";
         for (wanted, had, settings, made) in [
             ("user", "", "", &entry("user", "/var/home")),
             ("", "", "", &entry("user", "/var/home")),
@@ -816,18 +830,19 @@ const CASES: &[Case] = &[
                 undeclared,
                 &entry("developer", "/var/home"),
             ),
-            ("developer", kept, undeclared, kept),
+            ("developer", kept, own_group, kept),
         ] {
             let (room, done) = provision(wanted, had, settings);
             assert_eq!(done.code, 0, "{}", done.err);
             assert_eq!(&room.read("passwd"), made);
             let user = made.split(':').next().unwrap();
-            assert_eq!(room.read("group"), format!("{user}:x:1000:\n"));
+            let group = if had == kept { "custom-group" } else { user };
+            assert_eq!(room.read("group"), format!("{group}:x:1000:\n"));
             has(&room.read("subuid"), &[&format!("{user}:")])?;
             let calls = room.read("calls");
             assert!(calls.ends_with("\nsetpriv\n"), "tried last: {calls}");
             if had == kept {
-                lacks(&calls, &["usermod", "systemd-sysusers"])?;
+                lacks(&calls, &["usermod", "groupmod", "systemd-sysusers"])?;
             }
         }
         Ok(())
@@ -886,6 +901,9 @@ const CASES: &[Case] = &[
     ("a container of another account wants a rebuild", || {
         let renamed = "runs as user (UID 1000), but [identity].username is fx-user (UID 1000).\n[devcontainer:account] The account is created when the image is built: rebuild the container";
         for mode in ["create", "start"] {
+            let arm = part(text(BOOT), &format!("\n    {mode})\n"), ";;");
+            let first = arm.lines().nth(2).map(str::trim);
+            assert_eq!(first, Some("mios_account_guard \"$PWD\""), "{mode}");
             guard(mode, "fx-user", "1000", "", "")?;
             guard(mode, "user", "1000", "", renamed)?;
         }
@@ -926,21 +944,24 @@ const CASES: &[Case] = &[
             }
             room.put("devcontainer.json", &profile);
             let run = room.bash(&up).env("IMAGE", image).env("ACCOUNT_UID", uid);
-            if why.is_empty() {
-                run.ok()?;
-                assert_eq!(room.read("hooks"), "postCreateCommand\npostStartCommand\n");
-                assert!(room.has("state/lifecycle.created"));
-                let build = "--build-arg MIOS_IMAGE_REF=registry.invalid/mios:latest --build-arg MIOS_IDENTITY_USERNAME=user ";
-                has(&room.read("calls"), &[build, "exec -u user box id -u"])?;
-                continue;
-            }
-            run.refused(why)?;
-            assert!(!room.has("hooks") && !room.has("state/lifecycle.created"));
+            let done = run.done()?;
+            assert_eq!(done.code == 0, why.is_empty(), "{why}: {}", done.err);
+            has(&done.err, &[why])?;
             // Nothing stops or removes the container that is there, and an old one is not started.
             let calls = room.read("calls");
             assert_eq!(calls.is_empty(), user != "user", "{calls}");
-            lacks(&calls, &["\nrm ", "\nstop ", "\nrename ", "exec -u root"])?;
-            assert!(image == "current" || !calls.contains("\nstart "), "{calls}");
+            let harm = |word| ["rm", "stop", "rename"].contains(&word);
+            assert!(!calls.split_whitespace().any(harm), "{calls}");
+            lacks(&calls, &["exec -u root"])?;
+            assert!(image == "current" || !calls.contains("start "), "{calls}");
+            if !why.is_empty() {
+                assert!(!room.has("hooks") && !room.has("state/lifecycle.created"));
+                continue;
+            }
+            assert_eq!(room.read("hooks"), "postCreateCommand\npostStartCommand\n");
+            assert!(room.has("state/lifecycle.created"));
+            let build = "--build-arg MIOS_IMAGE_REF=registry.invalid/mios:latest --build-arg MIOS_IDENTITY_USERNAME=user ";
+            has(&calls, &[build, "exec -u user box id -u"])?;
         }
         Ok(())
     }),
