@@ -69,41 +69,105 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_own_name_wins_then_the_first_alias_with_a_value() {
+    fn values_are_found_and_refused_in_the_python_words() {
+        let verbs = json!({
+            "v": {"params": {
+                "n": {"type": "integer"},
+                "mode": {"enum": ["foo", "it's", 2]},
+                "level": {"enum": ["1", "2"]},
+                "note": "free",
+            }},
+            "net": {"params": {"proto": {"enum": ["tcp", "udp"]}}},
+        });
         let synonyms = json!({"v": {"mode": ["m", "type"]}});
-        let get = |args: Value| lookup(&synonyms, "v", "mode", &args);
-        assert_eq!(get(json!({"type": "c", "m": "b", "mode": "a"})), "a");
-        assert_eq!(get(json!({"mode": " \x1f", "m": [], "type": 1.0})), "1.0");
-        assert_eq!(get(json!({"mode": null, "m": [1, ""]})), json!([1, ""]));
-        assert_eq!(get(json!({"mode": false})), "False");
-        assert_eq!(get(json!({"other": "x"})), "");
-        assert_eq!(lookup(&synonyms, "w", "mode", &json!({"m": "b"})), "");
-    }
-
-    #[test]
-    fn a_value_outside_the_enum_is_refused_in_the_python_words() {
-        let verbs = json!({"v": {"params": {"n": {"type": "integer"},
-            "mode": {"enum": ["foo", "it's", 2]}, "note": "free"}}});
-        let synonyms = json!({"v": {"mode": ["m"]}});
-        let check = |tool: &str, args: Value| refusal(&verbs, &synonyms, tool, &args);
-        assert_eq!(
-            check("v", json!({"m": "baz"})).unwrap(),
-            "verb 'v' arg 'mode'='baz' is not allowed (mios.toml [verbs.v.params.mode].enum). \
-             Re-issue with one of: ['foo', \"it's\", '2']."
-        );
-        // A list is never one of the allowed values, even when each element is.
-        assert!(check("v", json!({"mode": ["foo"]}))
-            .unwrap()
-            .contains("'mode'=['foo'] is not"));
-        for fine in [
-            json!({"mode": 2}),
-            json!({"mode": ""}),
-            json!({"n": 9}),
-            json!({}),
-            json!([1]),
+        for (tool, args, found) in [
+            ("v", json!({"type": "c", "m": "b", "mode": "a"}), json!("a")),
+            ("v", json!({"m": "bar"}), json!("bar")),
+            ("v", json!({"type": "foo"}), json!("foo")),
+            (
+                "v",
+                json!({"mode": " \x1f", "m": [], "type": 1.0}),
+                json!("1.0"),
+            ),
+            ("v", json!({"mode": null, "m": [1, ""]}), json!([1, ""])),
+            ("v", json!({"mode": false}), json!("False")),
+            ("v", json!({"other": "x"}), json!("")),
+            ("w", json!({"m": "b"}), json!("")),
         ] {
-            assert_eq!(check("v", fine.clone()), None, "{fine}");
+            assert_eq!(
+                lookup(&synonyms, tool, "mode", &args),
+                found,
+                "{tool} {args}"
+            );
         }
-        assert_eq!(check("unknown", json!({"mode": "baz"})), None);
+
+        let refused = |arg: &str, allowed: &str| {
+            let (tool, name) = if arg.starts_with("'proto'") {
+                ("net", "proto")
+            } else {
+                ("v", arg.split('\'').nth(1).unwrap())
+            };
+            Some(format!(
+                "verb '{tool}' arg {arg} is not allowed (mios.toml [verbs.{tool}.params.{name}].enum). \
+                 Re-issue with one of: {allowed}."
+            ))
+        };
+        let modes = r#"['foo', "it's", '2']"#;
+        for (tool, args, refusal) in [
+            (
+                "v",
+                json!({"mode": "restart"}),
+                refused("'mode'='restart'", modes),
+            ),
+            ("v", json!({"m": "baz"}), refused("'mode'='baz'", modes)),
+            ("v", json!({"type": "baz"}), refused("'mode'='baz'", modes)),
+            (
+                "v",
+                json!({"mode": "it's ok"}),
+                refused("'mode'=\"it's ok\"", modes),
+            ),
+            // A list is never one of the allowed values, even when each element is.
+            (
+                "v",
+                json!({"mode": ["foo"]}),
+                refused("'mode'=['foo']", modes),
+            ),
+            (
+                "v",
+                json!({"mode": ["foo", "x"]}),
+                refused("'mode'=['foo', 'x']", modes),
+            ),
+            (
+                "v",
+                json!({"level": 3}),
+                refused("'level'='3'", "['1', '2']"),
+            ),
+            (
+                "v",
+                json!({"level": true}),
+                refused("'level'='True'", "['1', '2']"),
+            ),
+            (
+                "net",
+                json!({"proto": "icmp\n"}),
+                refused(r"'proto'='icmp\n'", "['tcp', 'udp']"),
+            ),
+            ("net", json!({"proto": "tcp"}), None),
+            ("net", json!({"proto": "  "}), None),
+            ("v", json!({"mode": "foo"}), None),
+            ("v", json!({"mode": 2}), None),
+            ("v", json!({"mode": ""}), None),
+            ("v", json!({"n": 9}), None),
+            ("v", json!({"note": "whatever"}), None),
+            ("v", json!({}), None),
+            ("v", json!([1]), None),
+            ("unknown", json!({"mode": "baz"}), None),
+        ] {
+            assert_eq!(
+                super::refusal(&verbs, &synonyms, tool, &args),
+                refusal,
+                "{tool} {args}"
+            );
+        }
     }
 }

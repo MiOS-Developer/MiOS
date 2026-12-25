@@ -224,9 +224,13 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared_login::{
-        fake::{self, Does},
-        SharedLogin,
+    use crate::{
+        account_identity::tests::{page, shipped, PEER},
+        routing::portal_home::home_config,
+        shared_login::{
+            fake::{self, Does},
+            SharedLogin,
+        },
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{
@@ -235,7 +239,7 @@ mod tests {
     };
 
     #[test]
-    fn a_service_keeps_its_launcher_and_an_odd_address_is_left_out() {
+    fn names_come_from_the_settings_and_each_person_sees_their_own() {
         let route = |path: &str, front: bool, upstream: &str| json!({"proto": "https", "path": path, "front_door": front, "upstream": upstream});
         let ssot = json!({
             "serve": {"routes": {
@@ -267,17 +271,84 @@ mod tests {
         ]);
         let got = named_rows(&merged, &ssot, &json!({"suffix": "T.ts.net."}));
         assert_eq!(Value::from(got), wanted);
-        for tailnet in [
-            Value::Null,
-            json!({"suffix": "evil.example.com/@"}),
-            json!({"suffix": "ts.net"}),
+
+        // What is shipped: one row for each id, with the addresses all machines share.
+        let app = App::for_test(&shipped(), &[]);
+        let shipped = app.test_toml().unwrap();
+        let facts = ssot_facts(&app, shipped, &home_config(&app, shipped).unwrap());
+        let all = named_rows(shipped, &facts, &json!({"suffix": "tail-test.ts.net"}));
+        let ids: HashSet<_> = all.iter().map(|row| str_of(&row["id"])).collect();
+        assert_eq!(ids.len(), all.len());
+        let one = |service: &str| all.iter().find(|row| row["service"] == service);
+        for (service, page) in [
+            ("code-server", ""),
+            ("guacamole", "guacamole/"),
+            ("agent-share", "share/"),
         ] {
-            assert!(named_rows(&merged, &ssot, &tailnet).is_empty(), "{tailnet}");
+            let href = format!("https://{service}.tail-test.ts.net/{page}");
+            assert_eq!(one(service).unwrap()["href"], href, "{service}");
+        }
+        for key in ["id", "local_id"] {
+            assert_eq!(
+                one("code-server").unwrap()[key],
+                "mios-svc-code-server",
+                "{key}"
+            );
+        }
+        assert_eq!(one("rdp-gnome"), None);
+        let apps = remote_apps(shipped);
+        let order: Vec<_> = apps.iter().map(|app| app["service"].clone()).collect();
+        assert_eq!(shipped["remote"]["apps"]["order"], Value::from(order));
+        assert!(!apps.is_empty() && apps.iter().all(|app| app["kind"] == "remote-app"));
+        for (merged, ssot) in [(&merged, &ssot), (shipped, &facts)] {
+            for suffix in [Value::Null, "evil.example.com/@".into(), "ts.net".into()] {
+                let tailnet = json!({ "suffix": suffix });
+                assert_eq!(
+                    named_rows(merged, ssot, &tailnet),
+                    [Value::Null; 0],
+                    "{tailnet}"
+                );
+            }
+        }
+        assert!(named_rows(&merged, &ssot, &Value::Null).is_empty());
+
+        let service = |name: &str, state: &str| json!({"kind": "service", "service": name, "href": "https://x", "state": state});
+        let found = [
+            service("open-webui", "online"),
+            service("forge", "online"),
+            service("ai", "offline"),
+            json!({"kind": "remote-app", "service": "ide", "href": "", "state": "unknown"}),
+        ];
+        let seen = |person: Value| -> Vec<String> {
+            let seen = offered(&person, &found);
+            let shown =
+                |row: &Value| format!("{}{}", str_of(&row["service"]), str_of(&row["href"]));
+            rows(&seen["services"]).iter().map(shown).collect()
+        };
+        for (uid, meta, want) in [
+            (
+                2000,
+                json!({"services": ["open-webui", "ai"]}),
+                &["open-webuihttps://x", "ai", "ide"][..],
+            ),
+            (2000, json!({"services": ["ai"]}), &["ai", "ide"]),
+            (2000, Value::Null, &["ide"]),
+            (
+                1000,
+                json!({}),
+                &["open-webuihttps://x", "forgehttps://x", "ai", "ide"],
+            ),
+        ] {
+            assert_eq!(
+                seen(json!({"uid": uid, "meta": meta})),
+                want,
+                "{uid} {meta}"
+            );
         }
     }
 
     #[tokio::test]
-    async fn only_a_page_that_answers_well_is_online() {
+    async fn a_search_is_shared_and_ends_with_a_second_look_at_the_person() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -296,6 +367,8 @@ mod tests {
             ("302", "online"),
             ("401", "online"),
             ("403", "offline"),
+            ("404", "offline"),
+            ("503", "offline"),
             ("502", "offline"),
         ] {
             let row = json!({"href": format!("http://{address}/{page}")});
@@ -303,41 +376,42 @@ mod tests {
         }
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr();
         let row = json!({"href": format!("http://{}/", closed.unwrap())});
-        assert_eq!(asked(row, 3.0).await["state"], "offline");
-    }
+        assert_eq!(asked(row, 3.0).await["state"], "offline", "nobody listens");
 
-    #[test]
-    fn a_person_sees_what_they_may_open_and_an_address_only_while_it_answers() {
-        let service = |name: &str, state: &str| json!({"kind": "service", "service": name, "href": "https://x", "state": state});
-        let found = [
-            service("open-webui", "online"),
-            service("forge", "online"),
-            service("ai", "offline"),
-            json!({"kind": "remote-app", "service": "ide", "href": "", "state": "unknown"}),
-        ];
-        let seen = |person: Value| -> Vec<String> {
-            let seen = offered(&person, &found);
-            let shown =
-                |row: &Value| format!("{}{}", str_of(&row["service"]), str_of(&row["href"]));
-            rows(&seen["services"]).iter().map(shown).collect()
+        // One search for all who ask within cache_s, then a new one. No service is named, so no machine is asked.
+        let mut toml: toml::Table = shipped().parse().unwrap();
+        toml.remove("tailscale");
+        let app = App::for_test(&toml.to_string(), &[]);
+        let (first, second) = tokio::join!(discover(&app), discover(&app));
+        assert!(Arc::ptr_eq(&first, &second), "asked at the same moment");
+        let plant = |age: u64| {
+            let row = json!({"kind": "service", "service": "old", "state": "online"});
+            let at = Instant::now() - std::time::Duration::from_secs(age);
+            let cache = app.part::<Found>();
+            *cache.0.try_lock().unwrap() = Some((at, vec![row].into()));
         };
-        let member = json!({"uid": 2000, "meta": {"services": ["open-webui", "ai"]}});
-        assert_eq!(seen(member), ["open-webuihttps://x", "ai", "ide"]);
-        assert_eq!(seen(json!({"uid": 2000, "meta": null})), ["ide"]);
-        assert_eq!(seen(json!({"uid": 1000, "meta": {}})).len(), 4);
-    }
+        plant(0);
+        assert_eq!(discover(&app).await[0]["service"], "old", "within cache_s");
+        plant(3600);
+        assert_eq!(discover(&app).await, first, "after cache_s");
 
-    #[tokio::test]
-    async fn whoever_the_database_forgets_during_the_search_gets_nothing() {
         let toml = "[remote.apps]\norder = ['ide', 'half', 1, 'order']\nide = {label = 'IDE', transport = 'code-server'}\nhalf = {label = 'x'}";
-        // The fake server looks its rows up several times for one question, so a first round counts how often.
+        let ide = r#"{"services":[{"id":"mios-app-ide","kind":"remote-app","service":"ide","name":"IDE","icon":"applications-internet","href":"","transport":"code-server","local_id":"","local_port":0,"state":"unknown"}]}"#;
+        let unknown = r#"{"error":"the login database does not know this person"}"#;
+        let outage = r#"{"error":"temporarily_unavailable"}"#;
+        // The fake server looks its rows up several times for one question, so the first round counts how often.
         let mut known_for = usize::MAX;
-        for status in [200, 403] {
+        for (case, does, status, body, questions) in [
+            ("known", Does::SayYes, 200, ide, 2),
+            ("forgotten during the search", Does::SayYes, 403, unknown, 2),
+            ("never known", Does::SayYes, 403, unknown, 1),
+            ("outage", Does::HaveEnded, 503, outage, 0),
+        ] {
             let looked = Arc::new(AtomicUsize::new(0));
             let count = looked.clone();
-            let server = fake::server(&[Does::SayYes], move |_| {
+            let server = fake::server(&[does], move |_| {
                 let known = count.fetch_add(1, Ordering::SeqCst) < known_for;
-                let person = json!({"uid": 1000, "meta": null});
+                let person = json!({"uid": PEER.0, "meta": null});
                 known.then_some(person).into_iter().collect()
             })
             .await;
@@ -345,15 +419,16 @@ mod tests {
             assert!(app.preset(SharedLogin {
                 servers: vec![server.url.clone()].into(),
             }));
-            let (got, body) = read(&app, &(1000, "owner".into())).await.unwrap();
-            assert_eq!(got, status);
-            let ide = json!({"services": [{"id": "mios-app-ide", "kind": "remote-app", "service": "ide", "name": "IDE",
-                "icon": ICON, "href": "", "transport": "code-server", "local_id": "", "local_port": 0, "state": "unknown"}]});
-            assert_eq!(body, (status == 200).then_some(ide));
+            let got = page(&app, router(), PATH).await;
+            assert_eq!(got, (status, body.to_owned()), "{case}");
             let asked = server.asked.lock().unwrap().clone();
-            let questions = asked.iter().filter(|sql| sql.contains("FROM account"));
-            assert_eq!(questions.count(), 2);
-            known_for = looked.load(Ordering::SeqCst) / 2;
+            let asked = asked.iter().filter(|sql| sql.contains("FROM account"));
+            assert_eq!(asked.count(), questions, "{case}");
+            known_for = if case == "known" {
+                looked.load(Ordering::SeqCst) / 2
+            } else {
+                0
+            };
         }
     }
 }

@@ -18,7 +18,7 @@ use mios_runtime::shared::mios_callers::{Refusal, Seal};
 use std::path::Path;
 
 /// A stub MCP server: a call replies with its "reply" argument, a listing with its cursor.
-const SERVER: &str = r#####"
+pub(in crate::transport) const SERVER: &str = r#####"
 import json, os, sys, time
 modern = sys.argv[1] == "modern"
 def out(message):

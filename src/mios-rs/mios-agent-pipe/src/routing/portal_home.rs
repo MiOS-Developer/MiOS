@@ -506,7 +506,27 @@ pub(crate) async fn read_home(app: &Arc<App>) -> (Value, Option<Value>) {
     .await
 }
 
-/// The /portal/home.json payload; the projection and the probes are shared for [portal.home].cache_s.
+/// The settings' projection and the probes, shared for [portal.home].cache_s.
+async fn probed(app: &Arc<App>, merged: &Value, home: &Value) -> Probed {
+    let at = py::now();
+    let cache = app.part::<Cache>();
+    let hit = held(&cache.facts).clone();
+    if let Some(hit) = hit.filter(|hit| fresh(hit.at, home, "cache_s")) {
+        return hit;
+    }
+    let ssot = ssot_facts(app, merged, home);
+    let timeout = home["probe_timeout_s"].as_f64().unwrap_or_default();
+    let probes = probes::collect(app, merged, &ssot, timeout).await;
+    let probed = Probed {
+        at,
+        ssot: ssot.into(),
+        probes: probes.into(),
+    };
+    *held(&cache.facts) = Some(probed.clone());
+    probed
+}
+
+/// The /portal/home.json payload.
 async fn collect_facts(
     app: &Arc<App>,
     request: &Parts,
@@ -517,23 +537,7 @@ async fn collect_facts(
 ) -> Value {
     let (host, scheme) = request_origin(request);
     let now = py::now();
-    let cache = app.part::<Cache>();
-    let hit = held(&cache.facts).clone();
-    let probed = match hit.filter(|hit| fresh(hit.at, home, "cache_s")) {
-        Some(hit) => hit,
-        None => {
-            let ssot = ssot_facts(app, merged, home);
-            let timeout = home["probe_timeout_s"].as_f64().unwrap_or_default();
-            let probes = probes::collect(app, merged, &ssot, timeout).await;
-            let probed = Probed {
-                at: now,
-                ssot: ssot.into(),
-                probes: probes.into(),
-            };
-            *held(&cache.facts) = Some(probed.clone());
-            probed
-        }
-    };
+    let probed = probed(app, merged, home).await;
     proxy_ports.sort_unstable();
     json!({"object": FACTS_OBJECT, "ts": now as i64, "user": user, "request": {"host": host, "scheme": scheme},
            "proxy_ports": proxy_ports, "ssot": *probed.ssot, "probes": *probed.probes})
@@ -647,6 +651,70 @@ pub fn origin_allowed(app: &Arc<App>, origin: &str, host_header: &str) -> bool {
                 .strip_suffix(suffix.as_str())
                 .is_some_and(|machine| machine.ends_with('.')),
         })
+}
+
+// ---- who may show this machine's desktop --------------------------------------------------------------
+
+/// The https origins of the mesh's own Portals, which may show this machine's desktop on top of their page: the names of
+/// the Tailscale Services that carry the portal route (also one only other machines serve), and each machine with a
+/// [tailscale.services].host_tags tag. Never a wildcard: a phone, a guest or an untagged device of the tailnet is not in
+/// it. Empty when the tailnet is unknown.
+fn portal_origins(ssot: &Value, tailnet: &Value) -> Vec<String> {
+    let suffix = py::str_or_empty(&tailnet["suffix"]);
+    let suffix = suffix.trim_matches('.').to_lowercase();
+    if suffix.matches('.').count() < 2 || !suffix.ends_with(".ts.net") || !is_dns_name(&suffix) {
+        return Vec::new();
+    }
+    let services = entries(&ssot["services"]["items"])
+        .filter(|(_, service)| rows(&service["routes"]).iter().any(|r| r == "portal"))
+        .map(|(label, _)| format!("{label}.{suffix}"));
+    let tags = rows(&ssot["host_tags"]);
+    let machines = std::iter::once(&tailnet["self"])
+        .chain(rows(&tailnet["peers"]))
+        .filter(|host| rows(&host["tags"]).iter().any(|tag| tags.contains(tag)))
+        .map(|host| py::str_or_empty(&host["dns_name"]))
+        .map(|dns| dns.trim_end_matches('.').to_lowercase())
+        .filter(|dns| dns.ends_with(&format!(".{suffix}")));
+    let names: BTreeSet<_> = services.chain(machines).collect();
+    let names = names.iter().filter(|name| is_dns_name(name));
+    names.map(|name| format!("https://{name}")).collect()
+}
+
+/// Where /portal/desktop?own=1 is.
+pub(super) struct Place {
+    /// What this machine is called.
+    pub names: BTreeSet<String>,
+    /// `portal_origins`
+    pub parents: Vec<String>,
+}
+
+/// From the cached facts, whatever their age; asked for once when there are none yet. No answer is no origin: the page is
+/// then shown by this Portal alone.
+pub(super) async fn desktop_place(app: &Arc<App>, merged: &Value) -> Place {
+    let mut hit = held(&app.part::<Cache>().facts).clone();
+    if !hit
+        .as_ref()
+        .is_some_and(|hit| py::truthy(&hit.probes["tailnet"]["suffix"]))
+    {
+        if let (merged, Some(home)) = read_home(app).await {
+            hit = Some(probed(app, &merged, &home).await);
+        }
+    }
+    let tailnet = hit.as_ref().map_or(&Value::Null, |h| &h.probes["tailnet"]);
+    let me = &tailnet["self"];
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let first = |dns: &str| dns.split('.').next().unwrap_or_default().to_owned();
+    let mut names = BTreeSet::from([
+        py::str_or_empty(&merged["guacamole"]["self_name"]).to_lowercase(),
+        py::str_or_empty(&me["name"]).to_lowercase(),
+        first(&py::str_or_empty(&me["dns_name"])).to_lowercase(),
+        first(host.trim_end_matches('\n')).to_lowercase(),
+    ]);
+    names.remove("");
+    let parents = hit
+        .as_ref()
+        .map_or_else(Vec::new, |hit| portal_origins(&hit.ssot, tailnet));
+    Place { names, parents }
 }
 
 /// Lets a page that `origin_allowed` admitted read the answer with the person's session.

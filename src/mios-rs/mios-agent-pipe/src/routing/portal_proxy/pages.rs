@@ -451,54 +451,156 @@ pub fn render_v1_chat_html(fg: &str, bg: &str, cursor: &str, model: &str, glass:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        app::App,
+        auth,
+        routing::{portal, portal_glass::tests::node},
+    };
+    use axum::{body::Body, http::Request, Extension};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+    use tower::ServiceExt;
 
-    #[test]
-    fn pages_are_the_ones_the_python_rendered() {
-        let hash = |page: String| format!("{:x}", Sha256::digest(page));
+    /// A page without a browser: it gets a stream with an event split across two reads, and is asked two questions.
+    const BEFORE: &str = r#"
+const sent = [], els = {}, children = [];
+const el = () => ({ textContent: "", value: "", on: {}, addEventListener(n, f) { this.on[n] = f; }, focus() {},
+  appendChild(c) { children.push(c); }, remove() { children.splice(children.indexOf(this), 1); },
+  requestSubmit() { this.done = this.on.submit({ preventDefault() {} }); } });
+globalThis.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: el };
+globalThis.fetch = async (url, o) => {
+  sent.push(JSON.parse(o.body));
+  const line = (delta) => "data: " + JSON.stringify({ choices: [{ delta }] }) + "\n\n";
+  const raw = line({ reasoning_content: "refining" }) + line({ content: "Os" }) + line({ content: "lo." }) + "data: [DONE]\n\n";
+  const cut = raw.indexOf("content\":\"lo") + 4;
+  return new Response(new ReadableStream({ start(c) { const e = new TextEncoder();
+    c.enqueue(e.encode(raw.slice(0, cut))); c.enqueue(e.encode(raw.slice(cut))); c.close(); } }));
+};
+"#;
+    const AFTER: &str = r#"
+(async () => {
+  for (const q of ["capital of Norway?", "and its river?"]) {
+    els["mios-chat-input"].value = q;
+    await els["mios-chat-form"].on.submit({ preventDefault() {} });
+  }
+  console.log(JSON.stringify({ sent, shown: children.map((c) => c.textContent) }));
+})();
+"#;
+    /// The same page in a frame: another origin and another window ask it, then the page around it.
+    const FRAME: &str = r#"
+const told = [];
+let hear;
+globalThis.location = { origin: "https://here" };
+globalThis.parent = { postMessage: (data, to) => told.push([data, to]) };
+globalThis.addEventListener = (name, f) => { if (name === "message") hear = f; };
+"#;
+    const ASKED: &str = r#"
+(async () => {
+  const data = { mios: "chat", ask: "capital of Norway?", turns: [{ role: "user", content: "hi" }, { role: "system", content: "no" }] };
+  hear({ origin: "https://other", source: parent, data });
+  hear({ origin: "https://here", source: {}, data });
+  const refused = sent.length;
+  hear({ origin: "https://here", source: parent, data });
+  await els["mios-chat-form"].done;
+  console.log(JSON.stringify({ refused, sent, told }));
+})();
+"#;
+
+    #[tokio::test]
+    async fn pages_are_the_ones_the_python_rendered_and_the_chat_answers() {
         let colours = json!({"fg": "#E7DFD3", "bg": "#282262", "cursor": "red",
                              "ansi_1_red": "#DC271B", "ansi_15_bright_white": "#ffffff"});
-        let mut timers = json!({"heartbeat_ms": 15000, "dead_ms": 40000, "retry_min_ms": 500,
-                                "retry_max_ms": 10000, "redraw_ms": 60});
-        let glass = "<style>g</style>";
-        let title = "__SCRIPT__ <b>'\"&";
-        assert_eq!(
-            hash(render_terminal_html(
-                8310,
-                title,
-                &colours,
-                glass,
-                13.5,
-                Some(&timers)
-            )),
-            "b6745a99522fd6c749b0c0621bfa263a5c24aaeef7391d69093efc2e59623d2e"
+        let timers = |dead: i64| {
+            json!({"heartbeat_ms": 15000, "dead_ms": dead, "retry_min_ms": 500,
+                                "retry_max_ms": 10000, "redraw_ms": 60})
+        };
+        let (glass, title) = ("<style>g</style>", "__SCRIPT__ <b>'\"&");
+        let (good, bad) = (timers(40000), timers(0));
+        for (row, page, hash) in [
+            (
+                "terminal",
+                render_terminal_html(8310, title, &colours, glass, 13.5, Some(&good)),
+                "b6745a99522fd6c749b0c0621bfa263a5c24aaeef7391d69093efc2e59623d2e",
+            ),
+            (
+                "terminal without settings",
+                render_terminal_html(8310, "", &Value::Null, "", 0.0, Some(&bad)),
+                "4fb106c7cad4c8d0d31efca13e425dcd167a1efa8db826d0a29f9b2b27742d1a",
+            ),
+            (
+                "chat",
+                render_v1_chat_html("#fff", "#000", "#f00", "m</script>é", glass),
+                "b30b7f69ed605add880f8bcbdf3190f8ed94dff412f4df1d6673fca07b35eeab",
+            ),
+        ] {
+            assert_eq!(format!("{:x}", Sha256::digest(page)), hash, "{row}");
+        }
+        for (size, text) in [(13.0, "13"), (13.333333, "13.3333"), (7.25, "7.25")] {
+            assert_eq!(short_number(size), text, "font size {size}");
+        }
+
+        // The routes put the settings in them.
+        let app = App::for_test(
+            "[colors]\nfg = '#010203'\nbg = '#040506'\ncursor = '#070809'\n[owui]\nmodel_id = 'mios-asked'\n",
+            &[("MIOS_PORTAL_REQUIRE_LOGIN", "0")],
         );
-        timers["dead_ms"] = 0.into();
+        app.preset(portal::PortalServices(vec![
+            json!({"name": "Bash", "port": 9305, "kind": "terminal"}),
+        ]));
+        let routes = portal::router()
+            .layer(Extension(auth::Scope::default()))
+            .with_state(app);
+        let get = |path: &'static str| {
+            let answer = routes
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap());
+            async move {
+                let answer = answer.await.unwrap();
+                assert_eq!(answer.status(), 200, "{path}");
+                let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
+                String::from_utf8(body.await.unwrap().to_vec()).unwrap()
+            }
+        };
+        let (terminal, chat) = (get("/portal/terminal/9305").await, get("/v1").await);
+        for (row, page, part) in [
+            ("terminal", &terminal, "src=\"/portal/xterm.js\""),
+            ("terminal", &terminal, "\"/portal/term/9305\""),
+            ("chat", &chat, "--fg: #010203;"),
+            ("chat", &chat, "--bg: #040506;"),
+            ("chat", &chat, "--accent: #070809;"),
+        ] {
+            assert!(page.contains(part), "{row}: {part}");
+        }
+
+        let (_, script) = chat.rsplit_once("<script>").unwrap();
+        let (script, _) = script.split_once("</script>").unwrap();
+        let run =
+            |before: &str, after| node(&[before, BEFORE, script, after].concat(), &json!(null));
+        let (Some(got), Some(framed)) = (run("", AFTER), run(FRAME, ASKED)) else {
+            return;
+        };
+        let first = json!({"role": "user", "content": "capital of Norway?"});
+        let answer = json!({"role": "assistant", "content": "Oslo."});
+        let second = json!({"role": "user", "content": "and its river?"});
+        let asked =
+            |turns: Value| json!({"model": "mios-asked", "stream": true, "messages": turns});
         assert_eq!(
-            hash(render_terminal_html(
-                8310,
-                "",
-                &Value::Null,
-                "",
-                0.0,
-                Some(&timers)
-            )),
-            "4fb106c7cad4c8d0d31efca13e425dcd167a1efa8db826d0a29f9b2b27742d1a"
+            got["sent"],
+            json!([asked(json!([first])), asked(json!([first, answer, second]))]),
+            "chat page: the advertised model is asked, with the conversation"
         );
         assert_eq!(
-            hash(render_v1_chat_html(
-                "#fff",
-                "#000",
-                "#f00",
-                "m</script>é",
-                glass
-            )),
-            "b30b7f69ed605add880f8bcbdf3190f8ed94dff412f4df1d6673fca07b35eeab"
+            got["shown"],
+            json!(["capital of Norway?", "Oslo.", "and its river?", "Oslo."]),
+            "chat page: answers are shown, progress is not"
         );
+        let hello = json!({"role": "user", "content": "hi"});
+        let whole = json!([hello, first, answer]);
         assert_eq!(
-            [13.0, 13.333333, 7.25].map(short_number),
-            ["13", "13.3333", "7.25"]
+            framed,
+            json!({"refused": 0, "sent": [asked(json!([hello, first]))],
+                   "told": [[{"mios": "turns", "turns": whole}, "https://here"]]}),
+            "chat page in the Portal: only that page asks, and it gets the conversation back"
         );
     }
 }
