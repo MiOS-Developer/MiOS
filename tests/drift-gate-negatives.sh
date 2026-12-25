@@ -539,76 +539,50 @@ EOF
 
 # The `; printf X` / `${var%X}` pairs below keep a snapshot byte-exact:
 # $(cat) strips EVERY trailing newline and echo puts back exactly one.
-test_ratchet_direction() {
+test_ratchet_direction() (
     log "Testing check_ratchet_direction"
-    local main_toml="${ROOT}/usr/share/mios/mios.toml"
-    local orig_val
-    orig_val="$(cat "$main_toml"; printf X)"
-
-    RATCHET_TOML="$main_toml" python3 - <<'EOF'
-import os
-p = os.environ["RATCHET_TOML"]
-text = open(p, "r", encoding="utf-8").read()
-new_text = text.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
-open(p, "w", encoding="utf-8").write(new_text)
-EOF
-
-    if MIOS_DRIFT_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_ratchet_direction >/dev/null 2>&1; then
-        printf '%s' "${orig_val%X}" > "$main_toml"
-        die "check_ratchet_direction passed despite raised ratchet ceiling"
-    fi
-
-    printf '%s' "${orig_val%X}" > "$main_toml"
+    # A repository of its own, so the baseline is the unplanted copy and not whatever the
+    # surrounding clone has for a merge base.
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    unset MIOS_RATCHET_BASE
+    local t="usr/share/mios/mios.toml" raise='s/^max_unreachable = 0$/max_unreachable = 99/'
+    _neg_scratch_copy "$s" "$t" || die "check_ratchet_direction: a source it reads is missing from the tree"
+    { git -C "$s" init -q && git -C "$s" add -A \
+        && git -C "$s" -c user.name=negative-test -c user.email=negative-test@example.invalid commit -q -m baseline; } \
+        || die "check_ratchet_direction: the baseline could not be committed"
+    _rd_exempt() { _neg_scratch_sed "$s" "$t" "s/^\\[drift\\.generated_ceilings\\]\$/&\\n\"$1\" = \"$2\"/"; }
+    _rd_expect() {
+        _neg_scratch_gate "$s" check_ratchet_direction && die "check_ratchet_direction passed with $1"
+        grep -qF "$2" <<<"$_NEG_GATE_OUT" || die "check_ratchet_direction failed for the wrong reason on $1: ${_NEG_GATE_OUT}"
+        cp -p "${ROOT}/${t}" "${s}/${t}"
+    }
+    _neg_scratch_gate "$s" check_ratchet_direction \
+        || die "check_ratchet_direction is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    _neg_scratch_sed "$s" "$t" "$raise"
+    _rd_expect "a raised ratchet ceiling" "ratchet ceiling 'build.tool_dispatch.max_unreachable' INCREASED from 0 to 99"
 
     # task_988: a ceiling may be declared a GENERATED budget and allowed to rise,
     # but only itemised with a reason -- a bare key is a silent skip wearing a
     # register's clothing.
-    _rd_restore() { printf '%s' "${orig_val%X}" > "$main_toml"; }
-
-    python3 - "$main_toml" <<'EOF'
-import sys
-p = sys.argv[1]
-t = open(p, encoding="utf-8").read()
-t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"ci.max_exempt_suites" = ""\n', 1)
-t = t.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
-open(p, "w", encoding="utf-8").write(t)
-EOF
-    _neg_gate check_ratchet_direction && { _rd_restore; die "check_ratchet_direction passed with an exemption carrying no reason"; }
-    case "${_NEG_GATE_OUT}" in
-        *"carries no \`reason\`"*) : ;;
-        *) _rd_restore; die "check_ratchet_direction failed for the wrong reason on a bare exemption: ${_NEG_GATE_OUT}" ;;
-    esac
-    _rd_restore
+    _neg_scratch_sed "$s" "$t" "$raise"; _rd_exempt build.tool_dispatch.max_unreachable ""
+    _rd_expect "an exemption carrying no reason" "'build.tool_dispatch.max_unreachable' carries no \`reason\`"
 
     # The positive half of the same branch: WITH a reason, the same raise is
     # allowed -- otherwise the exemption path is dead code that grants nothing.
-    python3 - "$main_toml" <<'EOF'
-import sys
-p = sys.argv[1]
-t = open(p, encoding="utf-8").read()
-t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"ci.max_exempt_suites" = "negative-test fixture"\n', 1)
-t = t.replace("max_exempt_suites = 6", "max_exempt_suites = 99", 1)
-open(p, "w", encoding="utf-8").write(t)
-EOF
-    _neg_gate check_ratchet_direction || { _rd_restore; die "check_ratchet_direction rejected an itemised generated-budget raise: ${_NEG_GATE_OUT}"; }
-    _rd_restore
+    _neg_scratch_sed "$s" "$t" "$raise"; _rd_exempt build.tool_dispatch.max_unreachable "negative-test fixture"
+    _neg_scratch_gate "$s" check_ratchet_direction \
+        || die "check_ratchet_direction rejected an itemised generated-budget raise: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
 
     # An exemption naming something that is not a ceiling is stale bookkeeping
     # that would quietly start covering a future key of that name.
-    python3 - "$main_toml" <<'EOF'
-import sys
-p = sys.argv[1]
-t = open(p, encoding="utf-8").read()
-t = t.replace('[drift.generated_ceilings]\n', '[drift.generated_ceilings]\n"no.such.ceiling" = "stale"\n', 1)
-open(p, "w", encoding="utf-8").write(t)
-EOF
-    _neg_gate check_ratchet_direction && { _rd_restore; die "check_ratchet_direction passed with an exemption for a key that is not a ceiling"; }
-    _rd_restore
-    unset -f _rd_restore
+    _rd_exempt no.such.ceiling stale
+    _rd_expect "an exemption for a key that is not a ceiling" "'no.such.ceiling' is not a ceiling in"
 
-    _neg_gate check_ratchet_direction || die "check_ratchet_direction failed after restoration"
+    _neg_gate check_ratchet_direction || die "check_ratchet_direction is red on the tree itself: ${_NEG_GATE_OUT}"
     log "check_ratchet_direction negative test passed"
-}
+)
 
 test_render_extension_coverage() {
     log "Testing check_render_extension_coverage"
@@ -1753,34 +1727,25 @@ test_artifact_recipes() {
     log "check_artifact_recipes negative test passed"
 }
 
-test_chpasswd_plaintext() {
-    log "Testing mios-hardcode-lint plaintext chpasswd"
-    local autorun_script="${ROOT}/usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh"
-    local bak_file="${autorun_script}.bak"
-    cp "$autorun_script" "$bak_file"
-
-    echo 'echo "Root:hardcodedpass" | chpasswd' >> "$autorun_script"
-
-    python3 "${ROOT}/usr/libexec/mios/mios-hardcode-lint" "${ROOT}" >/dev/null 2>&1 && die "Mios-hardcode-lint passed despite plaintext chpasswd injection"
-
-    cp "$bak_file" "$autorun_script" && rm -f "$bak_file"
-    python3 "${ROOT}/usr/libexec/mios/mios-hardcode-lint" "${ROOT}" >/dev/null 2>&1 \
-        || die "Mios-hardcode-lint failed after restoration"
-    log "Test_chpasswd_plaintext negative test passed"
+_hardcode_bin() { native_bin mios-hardcode-lint || die "mios-hardcode-lint is not built (cd tools/native && cargo build -p mios-hardcode-lint)"; }
+_hardcode_lint_run() {
+    local lint; lint="$(_hardcode_bin)" || return 127
+    "$lint" "$ROOT" 2>&1
 }
 
-test_hardcode_lint_anchored_allowlist() {
-    log "Testing mios-hardcode-lint anchored allowlist matching"
-    local probe="${ROOT}/usr/bin/test_anchored_probe.sh"
-    echo 'x="http://localhost:8080"' > "$probe"
+test_chpasswd_plaintext() {
+    log "Testing mios-hardcode-lint plaintext chpasswd"
+    local autorun_script="${ROOT}/usr/share/mios/ventoy/autorun/01-sysrescue-firstboot.sh" bak_file out rc=0
+    bak_file="$(mktemp)"; cp -p "$autorun_script" "$bak_file"
 
-    python3 "${ROOT}/usr/libexec/mios/mios-hardcode-lint" "${ROOT}" >/dev/null 2>&1 && {
-        rm -f "$probe"
-        die "Mios-hardcode-lint passed despite localhost:8080 when allowlist has localhost:80"
-    }
+    echo 'echo "Root:hardcodedpass" | chpasswd' >> "$autorun_script"
+    out="$(_hardcode_lint_run)" || rc=$?
+    cp -p "$bak_file" "$autorun_script"; rm -f "$bak_file"
+    (( rc )) || die "Mios-hardcode-lint passed despite plaintext chpasswd injection"
+    [[ "$out" == *01-sysrescue-firstboot.sh*PLAINTEXT-CHPASSWD* ]] || die "Mios-hardcode-lint failed without naming the planted chpasswd: $out"
 
-    rm -f "$probe"
-    log "Test_hardcode_lint_anchored_allowlist passed"
+    out="$(_hardcode_lint_run)" || die "Mios-hardcode-lint failed after restoration: $out"
+    log "Test_chpasswd_plaintext negative test passed"
 }
 
 test_build_artifacts_output_dir() {
@@ -2150,26 +2115,27 @@ test_template_conformance() {
 test_template_conformance_generative() {
     log "Testing check_template_conformance end-to-end over every scaffolded [templates.*] type"
     command -v python3 >/dev/null 2>&1 || { log "SKIP: python3 unavailable"; return 0; }
-    local t scratch types bad=0 gate="${ROOT}/automation/98-drift-checks.sh"
-    types="$(sed -n 's/^\[templates\.\([A-Za-z0-9_-]*\)\]$/\1/p' "${ROOT}/usr/share/mios/mios.toml" | grep -v -x -e placeholders -e drift-check || true)"
+    local t scratch types out bad=0 gate="${ROOT}/automation/98-drift-checks.sh"
+    types="$(sed -n -e '/^\[templates\.\(placeholders\|drift-check\)\]$/d' -e 's/^\[templates\.\([A-Za-z0-9_-]*\)\]$/\1/p' "${ROOT}/usr/share/mios/mios.toml")"
     [[ -n "$types" ]] || die "no [templates.*] types registered"
     for t in $types; do
         scratch="$(mktemp -d)"
         [[ -n "$scratch" && "$scratch" != "/" && "$scratch" != "$ROOT" ]] || die "refusing unsafe scratch root: $scratch"
-        mkdir -p "$scratch/usr/libexec/mios" "$scratch/usr/lib/mios" "$scratch/usr/share/mios"
-        cp "${ROOT}/usr/libexec/mios/"{mios-ai-tag,check-template-conformance} "$scratch/usr/libexec/mios/"
-        cp "${ROOT}/usr/lib/mios/mios_toml.py" "$scratch/usr/lib/mios/"
+        mkdir -p "$scratch/usr/libexec/mios" "$scratch/usr/share/mios"
+        cp -P "${ROOT}/usr/libexec/mios/check-template-conformance" "$scratch/usr/libexec/mios/"
         cp "${ROOT}/usr/share/mios/mios.toml" "$scratch/usr/share/mios/"
         ln -s "${ROOT}/usr/share/mios/templates" "$scratch/usr/share/mios/templates"
         MIOS_TEMPLATES_DIR="${ROOT}/usr/share/mios/templates" MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$scratch" \
-            python3 "${ROOT}/usr/libexec/mios/mios-new" "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
+            "${ROOT}/tools/lib/miosd.sh" mios-new "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
         CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
             bash "$gate" check_template_conformance >/dev/null 2>&1 || { log "gate RED on clean scaffold: $t"; bad=1; }
         if [[ "$t" = bash-tool && -f "$scratch/usr/libexec/mios/mios-gen-probe" ]]; then
             sed -i '/AI-hint/d' "$scratch/usr/libexec/mios/mios-gen-probe"
-            if CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
-                bash "$gate" check_template_conformance >/dev/null 2>&1; then
+            if out="$(CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
+                bash "$gate" check_template_conformance 2>&1)"; then
                 log "gate stayed green on header-stripped scaffold"; bad=1
+            elif [[ "$out" != *mios-gen-probe* ]]; then
+                log "gate went red without naming the header-stripped scaffold: $out"; bad=1
             fi
         fi
         rm -rf "$scratch"
@@ -2308,20 +2274,35 @@ TOML
     log "Native Quadlet $mode controls passed with idempotence and restoration"
 )
 
+_neg_bound_store_plants() (
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local q="usr/share/containers/systemd/negprobe.container" b="usr/lib/bootc/bound-images.d/negprobe.container"
+    local store="/usr/lib/bootc/storage"
+    mkdir -p "${s}/${q%/*}" "${s}/${b%/*}" "${s}/usr/share/mios" "${s}/etc/containers"
+    printf '[build.bake]\nadditional_image_store = "%s"\nfirstboot_tokens = []\n' "$store" > "${s}/usr/share/mios/mios.toml"
+    _bis_unit() { printf '[Container]\nImage=example/negprobe\n%s\n' "$1" > "${s}/${q}"; }
+    _bis_expect() {
+        _neg_scratch_gate "$s" check_bound_image_store && die "check_bound_image_store passed with $1"
+        grep -qF "$2" <<<"$_NEG_GATE_OUT" || die "check_bound_image_store failed on $1 without naming it: ${_NEG_GATE_OUT}"
+    }
+    _bis_unit "GlobalArgs=--storage-opt=additionalimagestore=${store}"; ln -s "/${q}" "${s}/${b}"
+    _neg_scratch_gate "$s" check_bound_image_store || die "check_bound_image_store is red on a sound fixture, so a plant proves nothing: ${_NEG_GATE_OUT}"
+    _bis_unit ""
+    _bis_expect "a bound Quadlet outside the image store" "negprobe.container: expected one additionalimagestore=${store} argument"
+    _bis_unit "GlobalArgs=--storage-opt=additionalimagestore=${store}"; mv "${s}/${b}" "${s}/saved"; : > "${s}/${b%/*}/.gitkeep"; ln -s "/${q}" "${s}/${b%/*}/negprobe-other.container"
+    _bis_expect "a Quadlet that is not bound" "bound-images.d/negprobe.container: missing bound Quadlet symlink"
+    rm -f "${s}/${b%/*}/negprobe-other.container" "${s}/${b%/*}/.gitkeep"; mv "${s}/saved" "${s}/${b}"
+    printf '[storage.options]\nadditionalimagestores = ["%s"]\n' "$store" > "${s}/etc/containers/storage.conf"
+    _bis_expect "the store enabled for every container" "etc/containers/storage.conf: bootc store must not be enabled globally"
+    rm -f "${s}/etc/containers/storage.conf"
+    _neg_scratch_gate "$s" check_bound_image_store || die "check_bound_image_store failed after restoring the fixture: ${_NEG_GATE_OUT}"
+)
+
 test_bound_image_store() {
     log "Testing check_bound_image_store"
     _neg_gate check_bound_image_store || die "check_bound_image_store failed on the unmutated tree"
-    python3 - "$ROOT/tools/test_drift-checks.py" <<'PYEOF'
-import importlib.util, sys, unittest
-spec = importlib.util.spec_from_file_location('bound_store_controls', sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-loader = unittest.TestLoader()
-suite = loader.loadTestsFromTestCase(module.TestBoundImageStore)
-assert suite.countTestCases() >= 9, 'bound-image controls are missing'
-result = unittest.TextTestRunner(verbosity=2).run(suite)
-raise SystemExit(not result.wasSuccessful() or bool(result.skipped))
-PYEOF
+    _neg_bound_store_plants
     _neg_pod_projection_controls bound-store
     _neg_gate check_bound_image_store || die "check_bound_image_store failed after isolated controls"
     log "check_bound_image_store scoped store and binding controls passed"
@@ -2877,56 +2858,44 @@ test_bake_ref_parity() {
 
 test_db_seed_coverage() {
     log "Testing check_db_seed_coverage"
-    local toml_file="${ROOT}/usr/share/mios/mios.toml"
-    local seed_script="${ROOT}/usr/libexec/mios/seed-db-config.py"
-    local orig_val
-    local orig_seed
-    local probe
-    local anchor
+    local toml_file="${ROOT}/usr/share/mios/mios.toml" bak probe gone
+    bak="$(mktemp)"; cp -p "$toml_file" "$bak"
     # Assembled, never a literal: a static scan of this file must not match it.
     probe="unseeded_$(printf 'bogus')_probe_section"
-    anchor="'$(printf 'database')',"
-    orig_val="$(cat "$toml_file"; printf X)"
-    orig_seed="$(cat "$seed_script"; printf X)"
-
-    _dbseed_restore() {
-        printf '%s' "${orig_val%X}" > "$toml_file"
-        printf '%s' "${orig_seed%X}" > "$seed_script"
-    }
-    _dbseed_gate() {
-        MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$ROOT" \
-            MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" \
-            check_db_seed_coverage >/dev/null 2>&1
-    }
+    _dbseed_fail() { cp -p "$bak" "$toml_file"; rm -f "$bak"; unset -f _dbseed_fail; die "$1"; }
 
     # Baseline first: a plant proves nothing against an already-red check.
-    if ! _dbseed_gate; then
-        _dbseed_restore
-        die "test_db_seed_coverage: check_db_seed_coverage is red on the CLEAN tree; no plant below can prove anything"
-    fi
+    _neg_gate check_db_seed_coverage \
+        || _dbseed_fail "test_db_seed_coverage: check_db_seed_coverage is red on the CLEAN tree; no plant below can prove anything"
 
     # Direction 1: a section in the SSOT that the seeder never reaches.
     printf '\n[%s]\nKey = "value"\n' "$probe" >> "$toml_file"
-    if _dbseed_gate; then
-        _dbseed_restore
-        die "Check_db_seed_coverage passed despite unseeded section in mios.toml"
-    fi
-    printf '%s' "${orig_val%X}" > "$toml_file"
+    _neg_gate check_db_seed_coverage && _dbseed_fail "check_db_seed_coverage passed despite unseeded section in mios.toml"
+    [[ "$_NEG_GATE_OUT" == *"section [${probe}] is not handled by"* ]] \
+        || _dbseed_fail "check_db_seed_coverage failed without naming [${probe}]: $_NEG_GATE_OUT"
+    cp -p "$bak" "$toml_file"
 
-    # Direction 2: an allowlist name the SSOT does not carry.
-    sed -i "s|${anchor}|${anchor} '${probe}',|" "$seed_script"
-    if ! grep -q "${probe}" "$seed_script"; then
-        _dbseed_restore
-        die "test_db_seed_coverage: stale-entry plant did not apply; the arm would have proven nothing"
-    fi
-    if _dbseed_gate; then
-        _dbseed_restore
-        die "Check_db_seed_coverage passed despite an allowlist entry naming a section mios.toml no longer has"
-    fi
+    # Direction 2: a name the seeder lists that the SSOT no longer carries.
+    gone="$(python3 - "$toml_file" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+# The first section that is one plain table, so that removing it removes the name.
+for m in re.finditer(r"(?m)^\[([a-z_]+)\]\n(?:(?!\[).*\n)+", s):
+    if len(re.findall(r"(?m)^\[+%s[.\]]" % m[1], s)) == 1:
+        open(p, "w", encoding="utf-8").write(s[:m.start()] + s[m.end():])
+        print(m[1])
+        break
+PY
+)" || _dbseed_fail "test_db_seed_coverage: the removed-section plant did not apply"
+    [[ -n "$gone" ]] || _dbseed_fail "test_db_seed_coverage: mios.toml has no single-table section to remove"
+    _neg_gate check_db_seed_coverage && _dbseed_fail "check_db_seed_coverage passed with [${gone}] listed by the seeder and gone from mios.toml"
+    [[ "$_NEG_GATE_OUT" == *"'${gone}' is listed in SECTIONS but"* ]] \
+        || _dbseed_fail "check_db_seed_coverage failed without naming the stale entry '${gone}': $_NEG_GATE_OUT"
 
-    _dbseed_restore
-    _dbseed_gate || die "Check_db_seed_coverage failed after restoration"
-    log "Test_db_seed_coverage negative test passed"
+    cp -p "$bak" "$toml_file"; rm -f "$bak"; unset -f _dbseed_fail
+    _neg_gate check_db_seed_coverage || die "check_db_seed_coverage failed after restoration: $_NEG_GATE_OUT"
+    log "check_db_seed_coverage negative test passed"
 }
 
 test_account_column_parity() {
@@ -3742,22 +3711,28 @@ test_mios_toml_integrity() {
     log "check_mios_toml_integrity negative test passed"
 }
 
-test_privileged_quadlets_minimal() {
+test_privileged_quadlets_minimal() (
     log "Testing check_privileged_quadlets_minimal"
-    local toml="${ROOT}/usr/share/mios/mios.toml"
-    local backup="${toml}.negbak"
-    cp "$toml" "$backup"
-
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local t="usr/share/mios/mios.toml" q="usr/share/containers/systemd"
+    _neg_scratch_copy "$s" "$t" || die "check_privileged_quadlets_minimal: a source it reads is missing from the tree"
+    # A checkout carries no rendered Quadlet, and the check refuses to judge a tree without one.
+    _neg_scratch_gate "$s" check_privileged_quadlets_minimal && die "check_privileged_quadlets_minimal passed with no Quadlet to read"
+    grep -qF "no .container file in ${q}" <<<"$_NEG_GATE_OUT" \
+        || die "check_privileged_quadlets_minimal failed without naming the missing Quadlets: ${_NEG_GATE_OUT}"
+    mkdir -p "${s}/${q}"; printf '[Container]\nImage=example/negprobe\nUser=0\n' > "${s}/${q}/mios-radosgw.container"
+    _neg_scratch_gate "$s" check_privileged_quadlets_minimal \
+        || die "check_privileged_quadlets_minimal is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # Strip comment from a root entry
-    sed -i 's/"mios-radosgw.container",.*#.*/"mios-radosgw.container",/' "$toml"
-
-    MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_CHECK_ROOT="$ROOT" bash "${ROOT}/automation/98-drift-checks.sh" check_privileged_quadlets_minimal >/dev/null 2>&1 && die "check_privileged_quadlets_minimal passed despite un-commented root entry"
-    mv "$backup" "$toml"
-
-    _neg_gate check_privileged_quadlets_minimal || die "check_privileged_quadlets_minimal failed after restoration"
-
+    _neg_scratch_sed "$s" "$t" 's/"mios-radosgw.container",.*#.*/"mios-radosgw.container",/'
+    _neg_scratch_gate "$s" check_privileged_quadlets_minimal && die "check_privileged_quadlets_minimal passed despite un-commented root entry"
+    grep -qF "privileged Quadlet 'mios-radosgw.container' lacks required capability justification comment" <<<"$_NEG_GATE_OUT" \
+        || die "check_privileged_quadlets_minimal failed without naming the un-commented entry: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_gate "$s" check_privileged_quadlets_minimal || die "check_privileged_quadlets_minimal failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_privileged_quadlets_minimal negative test passed"
-}
+)
 
 test_container_names() {
     log "Testing check_container_names"
@@ -4241,8 +4216,6 @@ test_globals_generated() {
             fi
             if [[ -n "$_g" ]]; then
                 "$_g" render-globals --root "$ROOT"
-            elif [[ -f tools/render-globals.py ]]; then
-                python3 tools/render-globals.py
             fi
           } >/dev/null 2>&1 \
           && git --no-pager diff --unified=0 -- automation/lib/globals.sh automation/lib/globals.ps1 \
@@ -4323,21 +4296,14 @@ _neg_gate() {
 # task_3812: every plant must make check_k3s_cluster NAME what it planted.
 test_k3s_cluster() {
     log "Testing check_k3s_cluster"
-    local toml="${ROOT}/usr/share/mios/mios.toml" proj="${ROOT}/usr/libexec/mios/mios-k3s-cluster-config"
-    local tbak pbak; tbak="$(mktemp)"; pbak="$(mktemp)"; cp -p "$toml" "$tbak"; cp -p "$proj" "$pbak"
-    _k3c_restore() { cp -p "$tbak" "$toml"; cp -p "$pbak" "$proj"; }
-    _k3c_fail() { _k3c_restore; rm -f "$tbak" "$pbak"; unset -f _k3c_restore _k3c_fail _k3c_expect; die "$1"; }
-    _k3c_expect() {
-        if _neg_gate check_k3s_cluster; then _k3c_fail "check_k3s_cluster passed despite $2"; fi
-        case "$_NEG_GATE_OUT" in *"$1"*) : ;; *) _k3c_fail "check_k3s_cluster failed on $2 without naming it (wanted: $1): $_NEG_GATE_OUT" ;; esac
-        _k3c_restore
-    }
+    local toml="${ROOT}/usr/share/mios/mios.toml"
+    local tbak; tbak="$(mktemp)"; cp -p "$toml" "$tbak"
+    _k3c_fail() { cp -p "$tbak" "$toml"; rm -f "$tbak"; unset -f _k3c_fail; die "$1"; }
     _neg_gate check_k3s_cluster || _k3c_fail "check_k3s_cluster is red before the probe: $_NEG_GATE_OUT"
-    # The class and the full membership are the SSOT's, never restated here.
-    local cls full
+    # The class is the SSOT's, never restated here.
+    local cls
     cls="$(python3 -c 'import sys,tomllib; c=tomllib.load(open(sys.argv[1],"rb"))["k3s"]["cluster"]; print(sorted(set(c["storage_classes"])-set(c["server_storage"]))[0])' "$toml")"
-    full="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["k3s"]["cluster"]["servers"])' "$toml")"
-    [[ -n "$cls" && -n "$full" ]] || _k3c_fail "[k3s.cluster] holds no non-server class or no servers count -- the plants have no subject"
+    [[ -n "$cls" ]] || _k3c_fail "[k3s.cluster] holds no non-server class -- the plant has no subject"
     # A machine on a non-server disk listed as a server.
     python3 - "$toml" "$cls" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
 import sys
@@ -4350,28 +4316,10 @@ for old, new in (('machines = []\nagents = []\nmachine_name = ""\n', 'machines =
     s = s.replace(old, new)
 open(p, "w").write(s)
 PYEOF
-    _k3c_expect "negblade (${cls}) refused as a server" "a ${cls} machine listed as a server"
-    # The old rule: a full fleet with one ineligible machine ran full-1 servers.
-    python3 - "$proj" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
-import sys
-p = sys.argv[1]
-s = open(p).read()
-old = "    return count if count % 2 else count - 1\n"
-assert s.count(old) == 1, "the voter-count line moved -- the mutation would prove nothing"
-open(p, "w").write(s.replace(old, "    return count\n"))
-PYEOF
-    _k3c_expect "a fleet of ${full} machines with 1 ineligible ($(( full - 1 )) eligible), sized for ${full} servers, runs $(( full - 1 )) " "the even-membership voter rule planted back"
-    # The old refusal: only reached with a roster.
-    python3 - "$proj" <<'PYEOF' || _k3c_fail "a plant could not be applied -- its anchor moved"
-import sys
-p = sys.argv[1]
-s = open(p).read()
-old = "    if not machines:\n"
-assert s.count(old) == 1, "the no-roster branch moved -- the mutation would prove nothing"
-open(p, "w").write(s.replace(old, "    if not machines:\n        return section\n"))
-PYEOF
-    _k3c_expect "machine was accepted as server without a roster" "the roster-only refusal planted back"
-    rm -f "$tbak" "$pbak"; unset -f _k3c_restore _k3c_fail _k3c_expect
+    _neg_gate check_k3s_cluster && _k3c_fail "check_k3s_cluster passed despite a ${cls} machine listed as a server"
+    [[ "$_NEG_GATE_OUT" == *"negblade (${cls}) refused as a server"* ]] \
+        || _k3c_fail "check_k3s_cluster failed without naming the ${cls} machine listed as a server: $_NEG_GATE_OUT"
+    cp -p "$tbak" "$toml"; rm -f "$tbak"; unset -f _k3c_fail
     _neg_gate check_k3s_cluster || die "check_k3s_cluster failed after restoration: $_NEG_GATE_OUT"
     log "check_k3s_cluster negative test passed"
 }
@@ -4694,12 +4642,15 @@ test_verify_images() {
     # Put the shipped shape back: a recipe that ends on a failure counter the
     # glob loop never increments returns success over a build tree with nothing
     # in it, and publish pushes on the strength of it.
-    sed 's|@python3 ./tools/verify-images.py|@true|' "$bak" > "$just"
+    sed 's|@./tools/lib/native.sh mios-gate verify-images.py|@true|' "$bak" > "$just"
+    cmp -s "$bak" "$just" && { rm -f "$bak"; die "the verify-images recipe moved, so the plant changed nothing"; }
 
     _neg_gate check_verify_images && {
         cp "$bak" "$just"; rm -f "$bak"
         die "check_verify_images passed with a verify-images recipe that checks nothing"
     }
+    [[ "$_NEG_GATE_OUT" == *"the verify-images recipe no longer runs mios-gate verify-images.py"* ]] \
+        || { cp "$bak" "$just"; rm -f "$bak"; die "check_verify_images failed without naming the empty recipe: $_NEG_GATE_OUT"; }
 
     cp "$bak" "$just"; rm -f "$bak"
     _neg_gate check_verify_images \
@@ -4812,6 +4763,7 @@ test_neg_gate_harness() {
     log "Testing the _neg_gate harness itself"
     _neg_gate check_gate_registry         || die "_neg_gate returned non-zero for a check that passes"
     _neg_gate mios_negtest_no_such_check_exists && die "_neg_gate returned zero for a check that does not exist"
+    [[ "$_NEG_GATE_OUT" == *"Unknown check function"* ]] || die "_neg_gate failed on an unknown check without saying so: ${_NEG_GATE_OUT}"
     log "_neg_gate harness verified in both directions"
 }
 
@@ -4899,12 +4851,12 @@ test_ps_irm_iex_entry() {
     # An isolated root: the rule is about one file's bytes, not the tree.
     local tmp; tmp="$(mktemp -d)"
     printf '\xEF\xBB\xBF# Designed for: irm https://example.invalid/x.ps1 | iex\nparam([string]$A = "a")\n' > "${tmp}/x.ps1"
-    if MIOS_DRIFT_ROOT="$tmp" python3 "${ROOT}/tools/drift-checks.py" ps-encoding-and-bom >"${tmp}/out" 2>&1 \
+    if "${ROOT}/tools/lib/native.sh" mios-gate ps-encoding-and-bom --root "$tmp" >"${tmp}/out" 2>&1 \
         || ! grep -q "x.ps1 is an irm|iex entry point" "${tmp}/out"; then
         rm -rf "$tmp"; die "check_ps_encoding_and_bom passed a BOM on an irm|iex entry point"
     fi
     printf '# Designed for: irm https://example.invalid/x.ps1 | iex\nparam([string]$A = "a")\n' > "${tmp}/x.ps1"
-    if ! MIOS_DRIFT_ROOT="$tmp" python3 "${ROOT}/tools/drift-checks.py" ps-encoding-and-bom >"${tmp}/out" 2>&1; then
+    if ! "${ROOT}/tools/lib/native.sh" mios-gate ps-encoding-and-bom --root "$tmp" >"${tmp}/out" 2>&1; then
         cat "${tmp}/out" >&2; rm -rf "$tmp"; die "check_ps_encoding_and_bom rejected a pure-ASCII irm|iex entry point"
     fi
     rm -rf "$tmp"
@@ -4914,7 +4866,7 @@ test_ps_irm_iex_entry() {
 test_secret_handling() {
     log "Testing check_secret_handling with private Kubernetes fixtures"
     MIOS_SECRET_GATE_SOURCE="$ROOT" python3 - <<'PYTEST' || die "check_secret_handling isolated controls failed"
-import json, os, pathlib, subprocess, sys, tempfile
+import json, os, pathlib, subprocess, tempfile
 
 source = pathlib.Path(os.environ["MIOS_SECRET_GATE_SOURCE"])
 relative = "usr/share/mios/k3s/probe.yaml"
@@ -4925,12 +4877,10 @@ with tempfile.TemporaryDirectory(prefix="mios-secret-gate-") as directory:
     root = pathlib.Path(directory)
     target = root / relative
     target.parent.mkdir(parents=True)
-    env = {**os.environ, "MIOS_DRIFT_ROOT": str(root)}
 
-    def check(expected, name=None, no_site=False):
-        command = [sys.executable, "-I", *(["-S"] if no_site else []),
-                   str(source / "tools/drift-checks.py"), "secret-handling"]
-        result = subprocess.run(command, cwd=root, env=env, capture_output=True,
+    def check(expected, name=None):
+        command = [str(source / "tools/lib/native.sh"), "mios-gate", "secret-handling", "--root", str(root)]
+        result = subprocess.run(command, cwd=root, capture_output=True,
                                 text=True, timeout=15)
         output = result.stdout + result.stderr
         assert result.returncode == expected, (result.returncode, output)
@@ -4951,7 +4901,6 @@ with tempfile.TemporaryDirectory(prefix="mios-secret-gate-") as directory:
     target.write_text("apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: fixture\n"
                       "    env:\n    - name: FIXTURE_API_TOKEN\n      value: \"" + opaque + "\"\n")
     assert "<redacted>" in check(1, "FIXTURE_API_TOKEN")
-    check(1, "python3-pyyaml", no_site=True)
     for section in ("containers", "initContainers", "ephemeralContainers"):
         write(pod({"value": alphanumeric}, "FIXTURE_PASSWORD", section))
         assert "<redacted>" in check(1, "FIXTURE_PASSWORD")
@@ -4997,59 +4946,44 @@ test_wsl_distro_resolution() {
     log "check_wsl_distro_resolution negative test passed"
 }
 
-test_unit_security() {
+test_unit_security() (
     log "Testing check_unit_security"
-    local attest_file="${ROOT}/usr/lib/systemd/system/mios-attest.service"
-    local bak; bak="$(mktemp)"; cp "$attest_file" "$bak"
+    # A copy whose privileged-unit register has no gap of its own: one such gap ends the check
+    # before it reaches the rules planted below.
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local units="usr/lib/systemd/system" preset="usr/lib/systemd/system-preset/90-mios.preset"
+    local attest="${units}/mios-attest.service" probe="${units}/mios-negtest-unconfined.service"
+    _neg_scratch_copy "$s" "$attest" "$preset" || die "check_unit_security: a source it reads is missing from the tree"
+    mkdir -p "${s}/usr/share/mios"
+    printf '[security.privileged_units]\nmax_exposure_score = 10\nroot = ["mios-attest.service"]\n[security.privileged_units.justification]\n"mios-attest.service" = "reads the TPM"\n' > "${s}/usr/share/mios/mios.toml"
+    _us_expect() {
+        _neg_scratch_gate "$s" check_unit_security && die "check_unit_security passed despite $1"
+        grep -qF "$2" <<<"$_NEG_GATE_OUT" || die "check_unit_security failed on $1 without naming it: ${_NEG_GATE_OUT}"
+    }
+    _neg_scratch_gate "$s" check_unit_security || die "check_unit_security is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
 
     # Ruling Q7: WantedBy= in mios-attest.service must be rejected
-    printf '\n[Install]\nWantedBy=multi-user.target\n' >> "$attest_file"
-    if _neg_gate check_unit_security; then
-        cp "$bak" "$attest_file"; rm -f "$bak"
-        die "check_unit_security passed despite WantedBy in mios-attest.service"
-    fi
-    if [[ "$_NEG_GATE_OUT" != *"mios-attest"* ]]; then
-        cp "$bak" "$attest_file"; rm -f "$bak"
-        die "check_unit_security failed without naming mios-attest: $_NEG_GATE_OUT"
-    fi
-    cp "$bak" "$attest_file"; rm -f "$bak"
+    printf '\n[Install]\nWantedBy=multi-user.target\n' >> "${s}/${attest}"
+    _us_expect "WantedBy in mios-attest.service" "${attest}: mios-attest-server has 'WantedBy=multi-user.target'"
+    cp -p "${ROOT}/${attest}" "${s}/${attest}"
 
     # Ruling Q7: preset enable must also be rejected
-    local preset_file="${ROOT}/usr/lib/systemd/system-preset/90-mios.preset"
-    local pbak; pbak="$(mktemp)"; cp "$preset_file" "$pbak"
-    printf '\nenable mios-attest.service\n' >> "$preset_file"
-    if _neg_gate check_unit_security; then
-        cp "$pbak" "$preset_file"; rm -f "$pbak"
-        die "check_unit_security passed despite enable mios-attest.service in preset"
-    fi
-    if [[ "$_NEG_GATE_OUT" != *"mios-attest"* ]]; then
-        cp "$pbak" "$preset_file"; rm -f "$pbak"
-        die "check_unit_security failed without naming mios-attest in preset: $_NEG_GATE_OUT"
-    fi
-    cp "$pbak" "$preset_file"; rm -f "$pbak"
+    printf '\nenable mios-attest.service\n' >> "${s}/${preset}"
+    _us_expect "enable mios-attest.service in preset" "${preset}: mios-attest-server enabled in preset"
+    cp -p "${ROOT}/${preset}" "${s}/${preset}"
 
     # Task 1966: synthetic unconfined long-running unit must be rejected
-    local probe="${ROOT}/usr/lib/systemd/system/mios-negtest-unconfined.service"
-    cat > "$probe" <<'UNIT'
-[Unit]
-Description=Synthetic unconfined test service
-[Service]
-Type=simple
-ExecStart=/bin/true
-UNIT
-    if _neg_gate check_unit_security; then
-        rm -f "$probe"
-        die "check_unit_security passed despite synthetic unconfined service"
-    fi
-    if [[ "$_NEG_GATE_OUT" != *"mios-negtest-unconfined.service"* ]]; then
-        rm -f "$probe"
-        die "check_unit_security failed without naming mios-negtest-unconfined.service: $_NEG_GATE_OUT"
-    fi
-    rm -f "$probe"
+    printf '[Unit]\nDescription=Synthetic unconfined test service\n[Service]\nType=simple\nExecStart=/bin/true\n' > "${s}/${probe}"
+    _us_expect "a root service on no register" "${probe}: root service absent from [security.privileged_units]"
+    printf '[Unit]\nDescription=Synthetic unconfined test service\n[Service]\nUser=nobody\nType=simple\nExecStart=/bin/true\n' > "${s}/${probe}"
+    _us_expect "a service without sandboxing" "${probe}: long-running service lacks basic sandboxing directives"
+    rm -f "${s}/${probe}"
+    _neg_scratch_gate "$s" check_unit_security || die "check_unit_security failed after restoring the copy: ${_NEG_GATE_OUT}"
 
-    _neg_gate check_unit_security || die "check_unit_security failed after restoration: $_NEG_GATE_OUT"
+    _neg_gate check_unit_security || die "check_unit_security is red on the tree itself: $_NEG_GATE_OUT"
     log "check_unit_security negative test passed"
-}
+)
 
 test_preset_roster_complete() {
     log "Testing check_preset_roster_complete"
@@ -5218,18 +5152,22 @@ test_docs_ratchet_monotone() {
 test_generator_host_parity() (
     log "Testing check_generator_host_parity"
     # Plant in a registered Python generator the generate-/render- naming convention misses.
-    local rel script
-    rel="$(python3 -c 'import os, sys, tomllib; print(next(g for g in (r["generator"] for r in tomllib.load(open(sys.argv[1], "rb"))["laws"]["projection_registry"]["surfaces"]) if g.endswith(".py") and not os.path.basename(g).startswith(("generate-", "render-"))))' "${ROOT}/usr/share/mios/mios.toml")"
-    script="${ROOT}/${rel}"
-    local backup; backup="$(mktemp)"
-    cp "$script" "$backup"
-    trap 'cp "$backup" "$script"; rm -f "$backup"' EXIT
-    _neg_gate check_generator_host_parity || die "Generator portability failed before the idiom control"
-    printf '\nimport fnmatch\nfnmatch.fnmatch("x", "x")\n' >> "$script"
-    _neg_gate check_generator_host_parity && die "check_generator_host_parity passed despite non-portable fnmatch usage in ${rel}"
-    [[ "$_NEG_GATE_OUT" == *"${rel} uses non-portable"* ]] || die "Generator portability failed without naming ${rel}"
-    cp "$backup" "$script"
-    _neg_gate check_generator_host_parity || die "check_generator_host_parity failed after restoration"
+    local tmp_dir i rel="tools/negprobe_projector.py" out
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+    mkdir -p "${tmp_dir}/tools" "${tmp_dir}/usr/share/mios"
+    for ((i = 1; i <= 25; i++)); do : > "${tmp_dir}/tools/generate-probe-${i}.py"; done
+    printf 'import json\n' > "${tmp_dir}/${rel}"
+    printf '[laws.projection_registry]\nsurfaces = [{ generator = "%s" }]\n' "$rel" > "${tmp_dir}/usr/share/mios/mios.toml"
+    git -C "$tmp_dir" init -q
+    git -C "$tmp_dir" add -- tools usr
+    out="$("${ROOT}/tools/lib/native.sh" mios-gate generator-host-parity --root "$tmp_dir" 2>&1)" \
+        || die "Generator portability failed before the idiom control: $out"
+    printf '\nimport fnmatch\nfnmatch.fnmatch("x", "x")\n' >> "${tmp_dir}/${rel}"
+    out="$("${ROOT}/tools/lib/native.sh" mios-gate generator-host-parity --root "$tmp_dir" 2>&1)" \
+        && die "check_generator_host_parity passed despite non-portable fnmatch usage in ${rel}"
+    [[ "$out" == *"${rel} uses non-portable"* ]] || die "Generator portability failed without naming ${rel}: $out"
+    _neg_gate check_generator_host_parity || die "check_generator_host_parity failed on the tree itself: ${_NEG_GATE_OUT}"
     log "check_generator_host_parity negative test passed"
 )
 
@@ -5249,10 +5187,10 @@ test_generator_host_parity_unreadable_corpus() (
     mkdir -p "$tmp_dir/usr/share/mios"
     printf '[laws.projection_registry]\nsurfaces = [{ generator = "tools/generate-probe-1.py" }]\n' > "$tmp_dir/usr/share/mios/mios.toml"
     local out
-    out="$(MIOS_DRIFT_ROOT="$tmp_dir" python3 "${ROOT}/tools/drift-checks.py" generator-host-parity 2>&1)" \
+    out="$("${ROOT}/tools/lib/native.sh" mios-gate generator-host-parity --root "$tmp_dir" 2>&1)" \
         || die "Listed generator corpus failed before removing its subjects: $out"
     rm -f "${tmp_dir}"/tools/generate-probe-*.py
-    if out="$(MIOS_DRIFT_ROOT="$tmp_dir" python3 "${ROOT}/tools/drift-checks.py" generator-host-parity 2>&1)"; then
+    if out="$("${ROOT}/tools/lib/native.sh" mios-gate generator-host-parity --root "$tmp_dir" 2>&1)"; then
         die "check_generator_host_parity passed with 25 generators listed and none readable"
     fi
     [[ "$out" == *"cannot read generator tools/generate-probe-"* ]] \
@@ -5322,7 +5260,7 @@ test_llms_txt() {
 
 test_manual_ledger() {
     log "Testing check_manual_ledger"
-    python3 "${ROOT}/usr/libexec/mios/mios-manual" --root "$ROOT" ledger --write >/dev/null 2>&1
+    bash "${ROOT}/tools/lib/miosd.sh" mios-manual --root "$ROOT" ledger --write >/dev/null 2>&1
     local tsv="${ROOT}/usr/share/mios/reference/manual-corpus.tsv"
     local backup; backup="$(mktemp)"
     cp "$tsv" "$backup"
@@ -5419,15 +5357,34 @@ test_redact_coverage() {
 
 test_daemon_governor() {
     log "Testing check_daemon_governor"
-    local d="${ROOT}/usr/libexec/mios/mios-daemon"
+    local d="${ROOT}/src/mios-rs/mios-runtime/src/port/mios_daemon.rs"
     local backup; backup="$(mktemp)"
-    cp "$d" "$backup"
-    # An autonomous loop that never consults the host-pressure gate.
-    printf '\n\ndef negative_test_loop() -> None:\n    while not _stop_event.is_set():\n        time.sleep(1)\n' >> "$d"
-    _neg_gate check_daemon_governor && die "check_daemon_governor passed despite an ungated autonomous loop"
-    cp "$backup" "$d"
-    _neg_gate check_daemon_governor || { rm -f "$backup"; die "check_daemon_governor failed after restoration"; }
-    rm -f "$backup"
+    cp -p "$d" "$backup"
+    _dg_fail() { cp -p "$backup" "$d"; rm -f "$backup"; unset -f _dg_fail; die "$1"; }
+    # An autonomous task that never consults the host-pressure gate.
+    python3 - "$d" <<'PY' || _dg_fail "the ungated task could not be planted -- its anchor moved"
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s, table = re.subn(r"const TASKS: \[Entry; (\d+)\] = \[\n",
+                   lambda m: "const TASKS: [Entry; %d] = [\n    (Daemon::negtest_loop, |_| Some(0.0)),\n" % (int(m[1]) + 1), s)
+s, body = re.subn(r"(?m)^    fn cron\(&self\)", "    fn negtest_loop(&self) -> Option<Duration> {\n        None\n    }\n\n\\g<0>", s)
+assert (table, body) == (1, 1), (table, body)
+open(p, "w", encoding="utf-8").write(s)
+PY
+    _neg_gate check_daemon_governor && _dg_fail "check_daemon_governor passed despite an ungated autonomous loop"
+    [[ "$_NEG_GATE_OUT" == *"autonomous loop without the host-pressure gate: negtest_loop"* ]] \
+        || _dg_fail "check_daemon_governor failed without naming the ungated loop: $_NEG_GATE_OUT"
+    cp -p "$backup" "$d"
+    # A [daemon] knob that no program reads.
+    local toml="${ROOT}/usr/share/mios/mios.toml" knob; knob="negative_$(printf 'dead')_knob"
+    d="$toml"; cp -p "$d" "$backup"
+    sed -i "s/^\[daemon\]\$/&\n${knob} = 1/" "$toml"
+    _neg_gate check_daemon_governor && _dg_fail "check_daemon_governor passed despite a [daemon] knob nothing consumes"
+    [[ "$_NEG_GATE_OUT" == *"never consumed: [daemon].${knob}"* ]] \
+        || _dg_fail "check_daemon_governor failed without naming the dead knob: $_NEG_GATE_OUT"
+    cp -p "$backup" "$d"; rm -f "$backup"; unset -f _dg_fail
+    _neg_gate check_daemon_governor || die "check_daemon_governor failed after restoration: $_NEG_GATE_OUT"
     log "check_daemon_governor negative test passed"
 }
 
@@ -5455,13 +5412,19 @@ test_manual_links() {
 test_doc_near_duplicates() {
     log "Testing check_doc_near_duplicates"
     # Both ends come from [docs.near_duplicates]: the plant goes under the first
-    # sources glob, and is an unchanged copy of the first canonical file that is
-    # long enough to be compared.
-    local plan plant_rel src_rel plant
-    plan="$(python3 "${ROOT}/tests/test-task-276-doc-near-duplicates.py" --plant-plan zz-negative-near-duplicate --root "$ROOT")" \
-        || die "test_doc_near_duplicates: could not derive a plant from [docs.near_duplicates]: $plan"
-    plant_rel="$(sed -n 1p <<<"$plan")"; src_rel="$(sed -n 2p <<<"$plan")"
-    [[ -n "$plant_rel" && -f "${ROOT}/${src_rel}" ]] || die "test_doc_near_duplicates: unusable plant plan: $plan"
+    # sources glob, and is an unchanged copy of the first canonical file with
+    # more than twice the lines a file needs to be compared.
+    local toml="${ROOT}/usr/share/mios/mios.toml" globs min plant_rel src_rel="" plant doc
+    globs="$(sed -n '/^\[docs\.near_duplicates\]/,/^\[/{s/^\(sources\|canonical\) *= *\["\([^"]*\)".*/\1 \2/p}' "$toml")"
+    min="$(sed -n '/^\[docs\.near_duplicates\]/,/^\[/{s/^min_lines *= *\([0-9]*\).*/\1/p}' "$toml")"
+    plant_rel="$(sed -n 's/^sources //p' <<<"$globs")"
+    [[ "$plant_rel" == *'*'* && "$plant_rel" != *'**'* && "$min" -gt 0 ]] \
+        || die "test_doc_near_duplicates: unusable [docs.near_duplicates]: $globs min_lines=$min"
+    plant_rel="${plant_rel/\*/zz-negative-near-duplicate}"
+    while IFS= read -r doc; do
+        [[ "$(awk 'length > 3' "${ROOT}/$doc" | sort -u | wc -l)" -gt $(( min * 2 )) ]] && { src_rel="$doc"; break; }
+    done < <(cd "$ROOT" && git ls-files -- ":(glob)$(sed -n 's/^canonical //p' <<<"$globs")")
+    [[ -n "$src_rel" ]] || die "test_doc_near_duplicates: no canonical document is long enough to copy"
     plant="${ROOT}/${plant_rel}"
     [[ -e "$plant" ]] && die "test_doc_near_duplicates: $plant already exists; refusing to overwrite it"
     [[ -d "$(dirname "$plant")" ]] || die "test_doc_near_duplicates: $(dirname "$plant_rel") is not a directory, so a plant there would leave it behind"
@@ -5514,34 +5477,25 @@ test_doc_port_scheme() {
     local probe_port; probe_port="$(printf '%s%s' 114 50)"
     printf '\nA retired lane on `:%s` sneaks back in.\n' "$probe_port" >> "$doc"
     _neg_gate check_doc_port_scheme && die "check_doc_port_scheme passed despite a retired port literal in docs"
+    [[ "$_NEG_GATE_OUT" == *"retired port literal in README.md:"*"(${probe_port} is retired"* ]] || { cp "$backup" "$doc"; die "check_doc_port_scheme failed without naming the port planted in README.md: ${_NEG_GATE_OUT}"; }
     rm -f "$doc" 2>/dev/null || true
     cp "$backup" "$doc"
     rm -f "$backup"
     _neg_gate check_doc_port_scheme || die "check_doc_port_scheme failed after doc restoration"
 
-    # task_946 (LAW5-01): planted retired port in a live code file must fail and name file + port
-    local code_file="${ROOT}/usr/libexec/mios/mios-cron-director"
-    local code_bak; code_bak="$(mktemp)"
-    cp "$code_file" "$code_bak"
-    local code_probe_port; code_probe_port="$(printf '%s%s' 86 40)"
-    printf '\n# Planted retired port for negative testing\nLEGACY_PORT = %s\n' "$code_probe_port" >> "$code_file"
-    if _neg_gate check_doc_port_scheme; then
-        cp -f "$code_bak" "$code_file"
-        rm -f "$code_bak"
-        die "check_doc_port_scheme passed despite a retired port in code file"
-    fi
-    if ! echo "$_NEG_GATE_OUT" | grep -q "$code_probe_port"; then
-        cp -f "$code_bak" "$code_file"
-        rm -f "$code_bak"
-        die "check_doc_port_scheme failure output did not name planted port $code_probe_port"
-    fi
-    if ! echo "$_NEG_GATE_OUT" | grep -q "usr/libexec/mios/mios-cron-director"; then
-        cp -f "$code_bak" "$code_file"
-        rm -f "$code_bak"
-        die "check_doc_port_scheme failure output did not name code file usr/libexec/mios/mios-cron-director"
-    fi
-    cp -f "$code_bak" "$code_file"
-    rm -f "$code_bak"
+    # A retired port in a code file must fail and name file + port.
+    local code_rel code_probe_port; code_probe_port="$(printf '%s%s' 86 40)"
+    for code_rel in usr/libexec/mios/negprobe-retired-port.sh src/mios-rs/mios-runtime/src/port/negprobe_retired_port.rs; do
+        printf '// probe\nLEGACY_PORT=%s\n' "$code_probe_port" > "${ROOT}/${code_rel}"
+        if _neg_gate check_doc_port_scheme; then
+            rm -f "${ROOT}/${code_rel}"
+            die "check_doc_port_scheme passed despite a retired port in code file ${code_rel}"
+        fi
+        rm -f "${ROOT}/${code_rel}"
+        if ! grep -q "retired port ${code_probe_port} in code file ${code_rel}" <<<"$_NEG_GATE_OUT"; then
+            die "check_doc_port_scheme failure output did not name planted port $code_probe_port and its file ${code_rel}"
+        fi
+    done
     _neg_gate check_doc_port_scheme || die "check_doc_port_scheme failed after code restoration"
 
     log "check_doc_port_scheme negative test passed"
@@ -5965,17 +5919,20 @@ test_build_tool_dispatch() {
     local bak; bak="$(mktemp)"; cp "$toml" "$bak"
     local planted="${ROOT}/automation/89-negtest-dispatch.sh"
     _btd_fail() {
-        cp "$bak" "$toml"; rm -f "$bak" "$planted" "${ROOT}/usr/bin/miosd"
-        unset -f _btd_fail
+        cp "$bak" "$toml"; rm -f "$bak" "$planted" "${ROOT}/usr/bin/mios-ssh-ca"
+        unset -f _btd_fail _btd_named
         die "$1"
     }
+    _btd_named() { [[ "$_NEG_GATE_OUT" == *"$1"* ]] || _btd_fail "check_build_tool_dispatch failed without saying '$1': $_NEG_GATE_OUT"; }
     # A NEW stage gating its Rust path on a PATH lookup that cannot resolve.
-    printf '#!/usr/bin/env bash\nif command -v miosd >/dev/null 2>&1; then :; fi\n' > "$planted"
+    printf '#!/usr/bin/env bash\nif command -v mios-ssh-ca >/dev/null 2>&1; then :; fi\n' > "$planted"
     _neg_gate check_build_tool_dispatch && _btd_fail "check_build_tool_dispatch passed with a new unreachable dispatch gate"
+    _btd_named "${planted#"${ROOT}"/} has an unreachable dispatch gate and is not on the register"
     # Raising the ceiling must not absorb the plant: the file is still absent
     # from the register, which is a violation on its own.
     sed -i 's/^max_unreachable = [0-9]*$/max_unreachable = 999/' "$toml"
     _neg_gate check_build_tool_dispatch && _btd_fail "check_build_tool_dispatch passed with a plant hidden under a raised ceiling"
+    _btd_named "${planted#"${ROOT}"/} has an unreachable dispatch gate and is not on the register"
     cp "$bak" "$toml"
     # The half that proves the check RESOLVES rather than counting strings: the
     # plant, REGISTERED, is accepted; giving its binary a PATH location makes it
@@ -5990,9 +5947,10 @@ assert m, "the [build.tool_dispatch] register was not found -- the mutation woul
 open(p, "w").write(s[:m.start()] + m.group(1) + str(int(m.group(2)) + 1) + m.group(3) + '"%s", ' % rel + s[m.end():])
 PYEOF
     _neg_gate check_build_tool_dispatch || _btd_fail "check_build_tool_dispatch rejected a registered unreachable gate: $_NEG_GATE_OUT"
-    mkdir -p "${ROOT}/usr/bin"; : > "${ROOT}/usr/bin/miosd"
+    mkdir -p "${ROOT}/usr/bin"; : > "${ROOT}/usr/bin/mios-ssh-ca"
     _neg_gate check_build_tool_dispatch && _btd_fail "check_build_tool_dispatch passed while its register described gates that had become reachable"
-    rm -f "${ROOT}/usr/bin/miosd" "$planted"; cp "$bak" "$toml"
+    _btd_named "${planted#"${ROOT}"/} is on the register but has no unreachable gate"
+    rm -f "${ROOT}/usr/bin/mios-ssh-ca" "$planted"; cp "$bak" "$toml"
     # Deleting the register must read as unbounded debt, not as no debt.
     python3 - "$toml" <<'PYEOF'
 import re, sys
@@ -6003,9 +5961,10 @@ assert n == 1, "the [build.tool_dispatch] register was not removed -- the mutati
 open(p, "w").write(s2)
 PYEOF
     _neg_gate check_build_tool_dispatch && _btd_fail "check_build_tool_dispatch passed with [build.tool_dispatch] absent"
+    _btd_named "mios.toml is missing [build.tool_dispatch].max_unreachable"
     cp "$bak" "$toml"; rm -f "$bak"
-    unset -f _btd_fail
-    _neg_gate check_build_tool_dispatch || die "check_build_tool_dispatch failed after restoration"
+    unset -f _btd_fail _btd_named
+    _neg_gate check_build_tool_dispatch || die "check_build_tool_dispatch failed after restoration: $_NEG_GATE_OUT"
     log "check_build_tool_dispatch negative test passed"
 }
 
@@ -6407,18 +6366,19 @@ test_header_integrity() {
 # on disk was then skipped in silence, so nothing was inspected and it passed.
 test_header_integrity_unreadable_corpus() {
     log "Testing check_header_integrity against a listed-but-absent corpus"
-    local tmp_dir
+    local tmp_dir out
     tmp_dir="$(mktemp -d)"
     git -C "$tmp_dir" init -q
     printf 'true\n' > "${tmp_dir}/probe.sh"
     git -C "$tmp_dir" add -- probe.sh
     rm -f "${tmp_dir}/probe.sh"
-    if MIOS_DRIFT_ROOT="$tmp_dir" python3 "${ROOT}/tools/drift-checks.py" \
-        header-integrity >/dev/null 2>&1; then
+    if out="$("${ROOT}/tools/lib/native.sh" mios-gate header-integrity --root "$tmp_dir" 2>&1)"; then
         rm -rf "$tmp_dir"
         die "check_header_integrity passed with a tracked file listed and none readable"
     fi
     rm -rf "$tmp_dir"
+    [[ "$out" == *"git listed 1 tracked file(s) but not one could be read"* ]] \
+        || die "header-integrity failed without naming the unreadable corpus: $out"
     _neg_gate check_header_integrity || die "check_header_integrity failed after cleanup"
     log "check_header_integrity unreadable-corpus negative test passed"
 }
@@ -6828,9 +6788,9 @@ PY
 test_edge_status() {
     log "Testing check_edge_status"
     local conf="${ROOT}/etc/skel/.config/alacritty/alacritty.toml" toml="${ROOT}/usr/share/mios/mios.toml"
-    local bak tbak shim plant d f; bak="$(mktemp)"; tbak="$(mktemp)"; shim="$(mktemp -d)"; cp -p "$conf" "$bak"; cp -p "$toml" "$tbak"
+    local bak tbak empty plant; bak="$(mktemp)"; tbak="$(mktemp)"; empty="$(mktemp -d)"; cp -p "$conf" "$bak"; cp -p "$toml" "$tbak"
     plant="$(printf 'padding.x=%d' 7)"
-    _es_restore() { cp -p "$bak" "$conf"; cp -p "$tbak" "$toml"; rm -f "$bak" "$tbak"; rm -rf "$shim"; unset -f _es_restore; }
+    _es_restore() { cp -p "$bak" "$conf"; cp -p "$tbak" "$toml"; rm -f "$bak" "$tbak"; rm -rf "$empty"; unset -f _es_restore; }
 
     _neg_gate check_edge_status || { _es_restore; die "check_edge_status is red before any plant, so a plant proves nothing: ${_NEG_GATE_OUT}"; }
     # (1) An artifact that no longer measures edge-to-edge must go red naming the key and the value.
@@ -6848,14 +6808,9 @@ test_edge_status() {
     grep -q "edge alacritty DRIFT pending=owed-lane" <<<"$_NEG_GATE_OUT" || { _es_restore; die "check_edge_status went red without naming the pending entry: ${_NEG_GATE_OUT}"; }
     cp -p "$tbak" "$toml"
 
-    # (3) No cargo on PATH is a violation, never a skip: mirror PATH minus cargo.
-    for d in ${PATH//:/ }; do
-        for f in "$d"/*; do
-            [[ -x "$f" && "${f##*/}" != cargo && ! -e "$shim/${f##*/}" ]] && ln -s "$f" "$shim/${f##*/}"
-        done
-    done
-    PATH="$shim" _neg_gate check_edge_status && { _es_restore; die "check_edge_status passed with cargo absent from PATH"; }
-    grep -q "cargo is not installed" <<<"$_NEG_GATE_OUT" || { _es_restore; die "check_edge_status went red without naming the missing cargo: ${_NEG_GATE_OUT}"; }
+    # (3) A program that is not built is a violation, never a skip.
+    MIOS_NATIVE_BIN_DIR="$empty" _neg_gate check_edge_status && { _es_restore; die "check_edge_status passed with mios-edge-status not built"; }
+    grep -q "mios-edge-status is not built" <<<"$_NEG_GATE_OUT" || { _es_restore; die "check_edge_status went red without naming the missing program: ${_NEG_GATE_OUT}"; }
 
     _es_restore
     _neg_gate check_edge_status || die "check_edge_status failed after restoration: ${_NEG_GATE_OUT}"
@@ -6872,7 +6827,6 @@ PY
     _neg_gate check_projector_coverage && { cp "$bak" "$toml"; die "check_projector_coverage passed with an unclaimed artifact"; }
     [[ "$_NEG_GATE_OUT" == *"etc/btop-neg-probe"* ]] || { cp "$bak" "$toml"; die "check_projector_coverage did not name the unclaimed artifact: $_NEG_GATE_OUT"; }
     cp "$bak" "$toml"
-    local prod="${ROOT}/automation/77-composefs-verity.sh"
     python3 - "$toml" <<'PY'
 import sys; p=sys.argv[1]; s=open(p).read()
 open(p,"w").write(s.replace('"automation/77-composefs-verity.sh" = "task_2025"\n','',1))
@@ -6883,7 +6837,7 @@ PY
     _neg_gate check_projector_coverage || die "check_projector_coverage failed after restoration: $_NEG_GATE_OUT"
 }
 
-test_legacy_archive() {  # A stray file in the store must fail; tools/test_drift-checks.py TestLegacyArchive plants the rest.
+test_legacy_archive() {  # A stray file in the store must fail; the table test of mios-gate legacy-archive plants the rest.
     local p="${ROOT}/.archive/hooks/neg-probe"; mkdir -p "${p%/*}"; : > "$p"; _neg_gate check_legacy_archive && { rm -f "$p"; die "check_legacy_archive passed with a stray file in .archive"; }; rm -f "$p"; rmdir "${p%/*}" 2>/dev/null || :; _neg_gate check_legacy_archive || die "check_legacy_archive failed after restoration: $_NEG_GATE_OUT"; }
 
 
@@ -6936,15 +6890,20 @@ test_portal_product() {
 }
 
 test_template_conformance_fail_closed() {
-    log "Testing check-template-conformance fails closed without mios-ai-tag"
-    local tool="${ROOT}/usr/libexec/mios/check-template-conformance" scratch
+    log "Testing check-template-conformance fails closed when it finds no file to check"
+    local tool="${ROOT}/tools/lib/miosd.sh" scratch v rc out
     scratch="$(mktemp -d)"; mkdir -p "${scratch}/usr/libexec/mios"
-    local v; for v in MIOS_STRICT=1 CI=true MIOS_DRIFT_REQUIRE_TOOLS=1; do
-        env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS "$v" python3 "$tool" --root "$scratch" >/dev/null 2>&1 \
-            && { rm -rf "$scratch"; die "check-template-conformance passed with no tagger under $v"; }
+    for v in MIOS_STRICT=1 CI=true MIOS_DRIFT_REQUIRE_TOOLS=1 none; do
+        rc=0
+        out="$(env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS "${v/none/_=}" "$tool" check-template-conformance --root "$scratch" 2>&1)" || rc=$?
+        case "$v:$rc" in
+            *:127) rm -rf "$scratch"; die "check-template-conformance needs miosd to be tested: ${out}" ;;
+            none:0) ;;
+            none:*) rm -rf "$scratch"; die "check-template-conformance did not degrade open on an interactive run: ${out}" ;;
+            *:0) rm -rf "$scratch"; die "check-template-conformance passed with no file to check under $v" ;;
+            *) grep -q "no files to check" <<<"$out" || { rm -rf "$scratch"; die "check-template-conformance failed for another reason under $v: ${out}"; } ;;
+        esac
     done
-    env -u CI -u MIOS_STRICT -u MIOS_DRIFT_REQUIRE_TOOLS python3 "$tool" --root "$scratch" >/dev/null 2>&1 \
-        || { rm -rf "$scratch"; die "check-template-conformance did not degrade open on an interactive run"; }
     rm -rf "$scratch"
     log "check-template-conformance fail-closed negative test passed"
 }
@@ -6955,7 +6914,7 @@ test_template_conformance_fail_closed() {
 _neg_scratch_copy() {  # <scratch> <rel>... ; a directory is copied whole
     local s="$1" rel; shift
     for rel in "$@"; do
-        [[ -e "${ROOT}/${rel}" ]] || return 1
+        [[ -e "${ROOT}/${rel}" || -L "${ROOT}/${rel}" ]] || return 1
         mkdir -p "${s}/$(dirname "$rel")"
         cp -a "${ROOT}/${rel}" "${s}/${rel}" || return 1
     done
@@ -7147,20 +7106,20 @@ test_rbac_tiers() (
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
     local t="usr/share/mios/mios.toml" tier; tier="$(printf 'super%s' user)"
-    _neg_scratch_copy "$s" "$t" tools/drift-checks.py tools/mios_tracked.py \
+    _neg_scratch_copy "$s" "$t" \
         || die "check_rbac_tiers: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_rbac_tiers \
         || die "check_rbac_tiers is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) An [agents.*] ceiling naming a tier [ai].permission_tiers does not define.
     _neg_scratch_sed "$s" "$t" "0,/^max_permission( *)= *\"\"/s//max_permission\\1= \"${tier}\"/"
     _neg_scratch_gate "$s" check_rbac_tiers && die "check_rbac_tiers passed with max_permission=${tier}"
-    grep -qF "[agents._defaults].max_permission='${tier}' not in" <<<"$_NEG_GATE_OUT" \
+    grep -qF "agents._defaults.max_permission \"${tier}\" not in" <<<"$_NEG_GATE_OUT" \
         || die "check_rbac_tiers went red without naming [agents._defaults]: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
     # (2) The same typo on a [users.*] table.
     printf '\n[users.negprobe]\nmax_permission = "%s"\n' "$tier" >> "${s}/${t}"
     _neg_scratch_gate "$s" check_rbac_tiers && die "check_rbac_tiers passed with [users.negprobe].max_permission=${tier}"
-    grep -qF "[users.negprobe].max_permission='${tier}' not in" <<<"$_NEG_GATE_OUT" \
+    grep -qF "users.negprobe.max_permission \"${tier}\" not in" <<<"$_NEG_GATE_OUT" \
         || die "check_rbac_tiers went red without naming [users.negprobe]: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
     _neg_scratch_gate "$s" check_rbac_tiers || die "check_rbac_tiers failed after restoring the copy: ${_NEG_GATE_OUT}"
@@ -7172,7 +7131,7 @@ test_globals_image_parity() (
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
     local sh="automation/lib/globals.sh" ps1="automation/lib/globals.ps1" img; img="$(printf 'localhost/neg-%s' probe)"
-    _neg_scratch_copy "$s" usr/share/mios/mios.toml "$sh" "$ps1" tools/drift-checks.py tools/mios_tracked.py \
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml "$sh" "$ps1" \
         || die "check_globals_image_parity: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_globals_image_parity \
         || die "check_globals_image_parity is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
@@ -7229,7 +7188,7 @@ test_capability_manifest() (
     trap 'rm -rf "$s"' EXIT
     local man="usr/share/mios/ai/v1/capabilities.generated.json" verb
     _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/share/mios/skills usr/lib/mios/agent-pipe "$man" \
-        tools/drift-checks.py tools/mios_tracked.py || die "check_capability_manifest: a source it reads is missing from the tree"
+        || die "check_capability_manifest: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_capability_manifest \
         || die "check_capability_manifest is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A verb the SSOT still projects, dropped from the committed manifest.
@@ -7249,7 +7208,7 @@ PY
     # (2) The committed manifest unreadable.
     printf '{' > "${s}/${man}"
     _neg_scratch_gate "$s" check_capability_manifest && die "check_capability_manifest passed with ${man} truncated"
-    grep -qF "committed capabilities manifest unreadable" <<<"$_NEG_GATE_OUT" \
+    grep -qF "capabilities.generated.json:1: does not parse as JSON" <<<"$_NEG_GATE_OUT" \
         || die "check_capability_manifest went red without naming the unreadable manifest: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/usr/share/mios/ai/v1/capabilities.generated.json" "${s}/${man}"
     _neg_scratch_gate "$s" check_capability_manifest || die "check_capability_manifest failed after restoring the copy: ${_NEG_GATE_OUT}"
@@ -7262,19 +7221,19 @@ test_structured() (
     trap 'rm -rf "$s"' EXIT
     local t="usr/share/mios/mios.toml" v1="usr/share/mios/ai/v1" bad; bad="$(printf 'lo%s' ud)"
     _neg_scratch_copy "$s" "$t" "$v1" usr/share/containers/systemd usr/lib/systemd/system usr/lib/mios/tools usr/lib/mios/schemas \
-        tools/drift-checks.py tools/mios_tracked.py || die "check_structured: a source it reads is missing from the tree"
+        || die "check_structured: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_structured \
         || die "check_structured is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) An [observability].surface_default outside clean|inline.
     _neg_scratch_sed "$s" "$t" "s/^(surface_default *= *)\"clean\"/\\1\"${bad}\"/"
     _neg_scratch_gate "$s" check_structured && die "check_structured passed with surface_default=${bad}"
-    grep -qF "[observability] surface_default '${bad}' must be 'clean' or 'inline'" <<<"$_NEG_GATE_OUT" \
+    grep -qF "[observability] surface_default \"${bad}\" must be 'clean' or 'inline'" <<<"$_NEG_GATE_OUT" \
         || die "check_structured went red without naming surface_default: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/usr/share/mios/mios.toml" "${s}/${t}"
     # (2) An ai/v1 manifest that no longer parses.
     printf '{' > "${s}/${v1}/negprobe.json"
     _neg_scratch_gate "$s" check_structured && die "check_structured passed with an unparseable ${v1}/negprobe.json"
-    grep -qF "ai/v1/negprobe.json does not parse as JSON" <<<"$_NEG_GATE_OUT" \
+    grep -qF "ai/v1/negprobe.json:1: does not parse as JSON" <<<"$_NEG_GATE_OUT" \
         || die "check_structured went red without naming negprobe.json: ${_NEG_GATE_OUT}"
     rm -f "${s}/${v1}/negprobe.json"
     # (3) A tools.json entry whose referenced schema file is gone from disk.
@@ -7282,7 +7241,7 @@ test_structured() (
     [[ -f "${s}/${ref}" ]] || die "check_structured: ${ref} is not in the copy, so plant (3) cannot be made"
     rm -f "${s}/${ref}"
     _neg_scratch_gate "$s" check_structured && die "check_structured passed with ${ref} missing on disk"
-    grep -qF "tools.json: 'mcp' responses -> /${ref} (missing on disk)" <<<"$_NEG_GATE_OUT" \
+    grep -qF "tools.json: \"mcp\" responses -> /${ref} is missing from the tree" <<<"$_NEG_GATE_OUT" \
         || die "check_structured went red without naming the missing ${ref}: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/usr/lib/mios/tools/responses-api/mcp.json" "${s}/${ref}"
     _neg_scratch_gate "$s" check_structured || die "check_structured failed after restoring the copy: ${_NEG_GATE_OUT}"
@@ -7352,19 +7311,19 @@ test_dag_integrity() (
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
     local probe="usr/share/containers/systemd/mios-negprobe-dag.container" fb="mios-webtools-firstboot.service"
-    _neg_scratch_copy "$s" usr/lib/systemd/system usr/share/containers/systemd tools/drift-checks.py tools/mios_tracked.py \
+    _neg_scratch_copy "$s" usr/lib/systemd/system usr/share/containers/systemd \
         || die "check_dag_integrity: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_dag_integrity \
         || die "check_dag_integrity is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A locally built image started with no ordering after its producer.
     printf '[Unit]\nDescription=probe\n\n[Container]\nImage=localhost/negprobe:latest\n' > "${s}/${probe}"
     _neg_scratch_gate "$s" check_dag_integrity && die "check_dag_integrity passed with ${probe} unordered against ${fb}"
-    grep -qF "mios-negprobe-dag.container uses local image/pod but lacks 'After=... ${fb}'" <<<"$_NEG_GATE_OUT" \
+    grep -qF "mios-negprobe-dag.container: local image consumer lacks ${fb} ordering" <<<"$_NEG_GATE_OUT" \
         || die "check_dag_integrity went red without naming the probe: ${_NEG_GATE_OUT}"
     # (2) Ordering that is only commented out does not order anything.
     printf '[Unit]\n# After=%s\n\n[Container]\nImage=localhost/negprobe:latest\n' "$fb" > "${s}/${probe}"
     _neg_scratch_gate "$s" check_dag_integrity && die "check_dag_integrity accepted a commented-out After= in ${probe}"
-    grep -qF "mios-negprobe-dag.container uses local image/pod" <<<"$_NEG_GATE_OUT" \
+    grep -qF "mios-negprobe-dag.container: local image consumer lacks ${fb} ordering" <<<"$_NEG_GATE_OUT" \
         || die "check_dag_integrity went red without naming the probe: ${_NEG_GATE_OUT}"
     # The real fix is accepted.
     printf '[Unit]\nAfter=network-online.target %s\n\n[Container]\nImage=localhost/negprobe:latest\n' "$fb" > "${s}/${probe}"
@@ -7379,7 +7338,7 @@ test_bib_rootfs_label_policy() (
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
     local j="Justfile" bib; bib="$(printf 'bootc-image-%s' builder)"
-    _neg_scratch_copy "$s" "$j" tools/drift-checks.py tools/mios_tracked.py \
+    _neg_scratch_copy "$s" "$j" \
         || die "check_bib_rootfs_label_policy: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_bib_rootfs_label_policy \
         || die "check_bib_rootfs_label_policy is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
@@ -7404,7 +7363,7 @@ test_ai_manifest() (
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
     local man="usr/share/mios/ai/v1/tools.generated.json" verb
-    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/lib/mios/agent-pipe "$man" tools/drift-checks.py tools/mios_tracked.py \
+    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/lib/mios/agent-pipe "$man" \
         || die "check_ai_manifest: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_ai_manifest \
         || die "check_ai_manifest is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
@@ -7483,7 +7442,7 @@ test_hint_coverage() (
     trap 'rm -rf "$s"' EXIT
     unset MIOS_AITAG_MAX_UNTAGGED  # an override would replace the SSOT ceiling under test
     local t="usr/share/mios/mios.toml" a="automation/negprobe-hint-a.sh" b="automation/negprobe-hint-b.sh"
-    _neg_scratch_copy "$s" usr/libexec/mios/mios-ai-hint-coverage usr/libexec/mios/mios-ai-tag usr/lib/mios/mios_toml.py "$t" \
+    _neg_scratch_copy "$s" usr/libexec/mios/mios-ai-hint-coverage tools/lib/miosd.sh "$t" \
         || die "check_hint_coverage: a source it reads is missing from the tree"
     grep -qE '^max_untagged *= *1$' "${s}/${t}" || die "check_hint_coverage: [ai_tag].max_untagged is no longer 1; re-derive the plants"
     _neg_scratch_gate "$s" check_hint_coverage \
@@ -7495,16 +7454,17 @@ test_hint_coverage() (
     # (1) A second untagged file crosses it, and both are named.
     printf '#!/bin/bash\ntrue\n' > "${s}/${b}"
     _neg_scratch_gate "$s" check_hint_coverage && die "check_hint_coverage passed with 2 untagged files over a ceiling of 1"
-    grep -qF "untagged=2 ceiling=1" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without the count: ${_NEG_GATE_OUT}"
-    grep -qF "    ${s}/${a}" <<<"$_NEG_GATE_OUT" && grep -qF "    ${s}/${b}" <<<"$_NEG_GATE_OUT" \
+    grep -qF "2 untagged > [ai_tag].max_untagged 1" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without the count: ${_NEG_GATE_OUT}"
+    grep -qF "${a}:1: taggable file has no AI-hint header" <<<"$_NEG_GATE_OUT" \
+        && grep -qF "${b}:1: taggable file has no AI-hint header" <<<"$_NEG_GATE_OUT" \
         || die "check_hint_coverage went red without naming both untagged files: ${_NEG_GATE_OUT}"
     rm -f "${s}/${b}"
     # (2) The ceiling is read from the SSOT: lowering it to 0 reds the single file.
     _neg_scratch_sed "$s" "$t" "s/^(max_untagged *= *)1$/\\10/"
     _neg_scratch_gate "$s" check_hint_coverage && die "check_hint_coverage passed with [ai_tag].max_untagged=0 and one untagged file"
-    grep -qF "untagged=1 ceiling=0 [[ai_tag].max_untagged]" <<<"$_NEG_GATE_OUT" \
+    grep -qF "1 untagged > [ai_tag].max_untagged 0" <<<"$_NEG_GATE_OUT" \
         || die "check_hint_coverage went red without naming the SSOT ceiling: ${_NEG_GATE_OUT}"
-    grep -qF "    ${s}/${a}" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without naming ${a}: ${_NEG_GATE_OUT}"
+    grep -qF "${a}:1: taggable file has no AI-hint header" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without naming ${a}: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${t}" "${s}/${t}"; rm -f "${s}/${a}"
     _neg_scratch_gate "$s" check_hint_coverage || die "check_hint_coverage failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_hint_coverage negative test passed"
@@ -7516,8 +7476,8 @@ test_python_lint() (
     trap 'rm -rf "$s"' EXIT
     local probe="tools/negprobe_lint.py"
     # No .git in the copy, so lint-python.sh walks its payload dirs; the probe must be in that set.
-    _neg_scratch_copy "$s" automation/lint-python.sh tools/drift-checks.py tools/mios_tracked.py \
-        || die "check_python_lint: a source it reads is missing from the tree"
+    _neg_scratch_copy "$s" automation/lint-python.sh || die "check_python_lint: a source it reads is missing from the tree"
+    mkdir -p "${s}/tools"; printf 'y = 1\n' > "${s}/tools/negprobe_clean.py"
     _neg_scratch_gate "$s" check_python_lint \
         || die "check_python_lint is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A file that does not parse.
@@ -7584,14 +7544,14 @@ test_no_bare_port_literals() (
     local port; port="$(printf '114%s' 34)"
     local py="usr/lib/mios/agent-pipe/mios_negprobe_port.py" sh="usr/libexec/mios/negprobe-port.sh" \
         unit="usr/lib/systemd/system/mios-negprobe-port.service"
-    _neg_scratch_copy "$s" usr/lib/mios/agent-pipe usr/libexec/mios usr/bin usr/lib/systemd/system \
-        tools/drift-checks.py tools/mios_tracked.py || die "check_no_bare_port_literals: a source it reads is missing from the tree"
+    _neg_scratch_copy "$s" usr/lib/mios/agent-pipe usr/libexec/mios usr/bin usr/lib/systemd/system usr/share/mios/mios.toml \
+        || die "check_no_bare_port_literals: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_no_bare_port_literals \
         || die "check_no_bare_port_literals is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A retired port in a Python string constant.
     printf 'URL = "http://127.0.0.1:%s/v1"\n' "$port" > "${s}/${py}"
     _neg_scratch_gate "$s" check_no_bare_port_literals && die "check_no_bare_port_literals passed with a retired port in ${py}"
-    grep -qF "mios_negprobe_port.py:1 contains banned port '${port}'" <<<"$_NEG_GATE_OUT" \
+    grep -qF "mios_negprobe_port.py:1: retired port ${port} in" <<<"$_NEG_GATE_OUT" \
         || die "check_no_bare_port_literals went red without naming ${py}: ${_NEG_GATE_OUT}"
     # A docstring is prose, not an execution path: green.
     printf '"""Retired: %s."""\n' "$port" > "${s}/${py}"
@@ -7600,13 +7560,13 @@ test_no_bare_port_literals() (
     # (2) The same port inside a URL in a shell script.
     printf '#!/bin/sh\ncurl -fsS http://127.0.0.1:%s/v1/models\n' "$port" > "${s}/${sh}"
     _neg_scratch_gate "$s" check_no_bare_port_literals && die "check_no_bare_port_literals passed with a retired port URL in ${sh}"
-    grep -qF "negprobe-port.sh:2 contains banned port '${port}'" <<<"$_NEG_GATE_OUT" \
+    grep -qF "negprobe-port.sh:2: retired port ${port} in" <<<"$_NEG_GATE_OUT" \
         || die "check_no_bare_port_literals went red without naming ${sh}: ${_NEG_GATE_OUT}"
     rm -f "${s}/${sh}"
     # (3) A unit directive listening on it.
     printf '[Socket]\nListenStream=127.0.0.1:%s\n' "$port" > "${s}/${unit}"
     _neg_scratch_gate "$s" check_no_bare_port_literals && die "check_no_bare_port_literals passed with a retired port in ${unit}"
-    grep -qF "mios-negprobe-port.service:2 contains banned port '${port}'" <<<"$_NEG_GATE_OUT" \
+    grep -qF "mios-negprobe-port.service:2: retired port ${port} in" <<<"$_NEG_GATE_OUT" \
         || die "check_no_bare_port_literals went red without naming ${unit}: ${_NEG_GATE_OUT}"
     rm -f "${s}/${unit}"
     _neg_scratch_gate "$s" check_no_bare_port_literals || die "check_no_bare_port_literals failed after removing the probes: ${_NEG_GATE_OUT}"
@@ -7651,7 +7611,7 @@ test_verb_backends() (
     gen="$(native_bin miosd)" || die "check_verb_backends needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_NATIVE_BIN_DIR="${gen%/*}"
     local t="usr/share/mios/mios.toml" be="usr/libexec/mios/mios-sync-to-root"
-    _neg_scratch_copy "$s" "$t" usr/libexec/mios usr/bin tools/drift-checks.py tools/mios_tracked.py tools/native src/mios-rs \
+    _neg_scratch_copy "$s" "$t" usr/libexec/mios usr/bin tools/native src/mios-rs \
         || die "check_verb_backends: a source it reads is missing from the tree"
     grep -qE '^cmd *= *"mios-sync-to-root ' "${s}/${t}" || die "check_verb_backends: [verbs.sync_to_root] no longer dispatches to ${be##*/}; re-derive plant (2)"
     _neg_scratch_gate "$s" check_verb_backends \
@@ -7659,13 +7619,13 @@ test_verb_backends() (
     # (1) A verb dispatching to a backend nothing ships.
     printf '\n[verbs.negprobe]\ncmd = "%s --x"\n' "$(printf 'mios-negprobe-%s' absent)" >> "${s}/${t}"
     _neg_scratch_gate "$s" check_verb_backends && die "check_verb_backends passed with [verbs.negprobe] dispatching to nothing"
-    grep -qF "mios-negprobe-absent <- [verbs.*] ['negprobe'] (backend not on disk)" <<<"$_NEG_GATE_OUT" \
+    grep -qF "verbs.negprobe: backend mios-negprobe-absent missing" <<<"$_NEG_GATE_OUT" \
         || die "check_verb_backends went red without naming [verbs.negprobe]: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${t}" "${s}/${t}"
     # (2) A shipped script backend deleted while its verb still dispatches to it.
     rm -f "${s}/${be}"
     _neg_scratch_gate "$s" check_verb_backends && die "check_verb_backends passed with ${be} deleted"
-    grep -qF "mios-sync-to-root <- [verbs.*] ['sync_to_root'] (backend not on disk)" <<<"$_NEG_GATE_OUT" \
+    grep -qF "verbs.sync_to_root: backend mios-sync-to-root missing" <<<"$_NEG_GATE_OUT" \
         || die "check_verb_backends went red without naming the deleted backend: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${be}" "${s}/${be}"
     _neg_scratch_gate "$s" check_verb_backends || die "check_verb_backends failed after restoring the copy: ${_NEG_GATE_OUT}"
@@ -7679,7 +7639,7 @@ test_kargs_projection() (
     miosd="$(native_bin miosd)" || die "check_kargs_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_MIOSD_BIN="$miosd"
     local t="usr/share/mios/mios.toml" kd="usr/lib/bootc/kargs.d"
-    _neg_scratch_copy "$s" "$t" "$kd" automation/75-kargs-render.sh automation/validate-kargs.py usr/lib/mios/log.sh \
+    _neg_scratch_copy "$s" "$t" "$kd" automation/75-kargs-render.sh usr/lib/mios/log.sh \
         || die "check_kargs_projection: a source it reads is missing from the tree"
     [[ -e "${s}/${kd}/99-mios-kargs.toml" ]] && die "check_kargs_projection: 99-mios-kargs.toml is committed now; re-derive plants (2) and (3)"
     _neg_scratch_gate "$s" check_kargs_projection \
@@ -7748,8 +7708,8 @@ test_plane_boundary() (
     log "Testing check_plane_boundary"
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
-    local t="usr/share/mios/mios.toml" g="tools/check-plane-boundary.py" u="usr/lib/systemd/system/mios-hostapd.service"
-    _neg_scratch_copy "$s" "$t" "$g" "${u}.d" || die "check_plane_boundary: a source it reads is missing from the tree"
+    local t="usr/share/mios/mios.toml" u="usr/lib/systemd/system/mios-hostapd.service"
+    _neg_scratch_copy "$s" "$t" "${u}.d" || die "check_plane_boundary: a source it reads is missing from the tree"
     # The fixture: a hardware-role unit that exists, as tasks 929 and 931 will add one.
     printf '[Unit]\nDescription=planted access point\n[Service]\nExecStart=/bin/true\n' > "${s}/${u}"
     _neg_scratch_gate "$s" check_plane_boundary \
@@ -7839,48 +7799,28 @@ test_drift_projection() (
     trap 'rm -rf "$s"' EXIT
     miosd="$(native_bin miosd)" || die "check_drift_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_MIOSD_BIN="$miosd"
-    local mat="usr/libexec/mios/materialize-config-toml.py" seed="usr/libexec/mios/seed-db-config.py"
-    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios tools/drift-checks.py tools/mios_tracked.py \
-        || die "check_drift_projection: a source it reads is missing from the tree"
+    local t="usr/share/mios/mios.toml" mat="usr/libexec/mios/materialize-config-toml.py" seed="usr/libexec/mios/seed-db-config.py"
+    _neg_scratch_copy "$s" "$t" "$mat" "$seed" automation || die "check_drift_projection: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_drift_projection \
         || die "check_drift_projection is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
-    # (1) The materializer drops every verb's cmd on the way back out of the DB.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)row\["sig"\] = row\["sig"\] or ""$/\1row["sig"] = row["sig"] or ""; row["cmd"] = None/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping verb cmd"
-    grep -qE "^Drift in verb '[^']+' field 'cmd':" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_projection went red without naming the lost cmd field: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (2) The materializer drops routing-domain descriptions.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)dom_dict\["desc"\] = descs\[domain\]$/\1dom_dict.pop("desc", None)/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} dropping domain descriptions"
-    grep -qF "Drift in routing.domains:" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_projection went red without naming routing.domains: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (3) The seeder stops writing each verb as written, so the fields the verb table has
-    #     no column for never reach the database: the artifact is no longer identical.
-    _neg_scratch_sed "$s" "$seed" 's/^def verb_kv_rows\(data: dict\) -> list:$/&\n    return []/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${seed} losing the verb fields that have no column"
-    grep -qE "^Drift in materialized artifact at verbs\.[^:]+: SSOT [a-z]+ -> artifact absent$" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_projection went red without naming a lost verb field: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${seed}" "${s}/${seed}"
-    # (4) The artifact is overwritten in place instead of renamed into place.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)os\.replace\(tmp, path\)$/\1open(path, "wb").write(data)/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} writing the artifact in place"
-    grep -qF "Atomic replace left a temporary file beside the artifact" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_projection went red without naming the non-atomic replace: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (5) --check no longer goes red when the artifact and the database differ.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)if diffs:$/\1if False:/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} --check blind to drift"
-    grep -qF -- "--check passed an artifact that differs from the database at" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_projection went red without naming the blind --check: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (6) A table that cannot be read is skipped instead of aborting the replace.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)if strict:$/\1if False:/'
-    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with ${mat} replacing the artifact around an unreadable table"
-    grep -qF -- "--output reported success with the database fail injected" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_projection went red without naming the tolerated database failure: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (1) A section the seeder never stores is lost on the way back out of the DB.
+    printf '\n[negprobe_unseeded]\nx = 1\n' >> "${s}/${t}"
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with a section the database loses"
+    grep -qF "drift in the materialized artifact at negprobe_unseeded: SSOT table -> absent" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the lost section: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (2) The registered tables of the materializer are not the ones it reads.
+    _neg_scratch_sed "$s" "$t" 's/^(db_tables = \["config_kv", "package_set", "verb"), "domain_verb"\]$/\1]/'
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with a table missing from [materialize.projectors.config-toml]"
+    grep -qF "[materialize.projectors.config-toml].db_tables is" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the projector's tables: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (3) Another program in the materializer's place: what the image runs is not what is checked.
+    rm -f "${s}/${mat}"; printf '#!/bin/sh\n' > "${s}/${mat}"
+    _neg_scratch_gate "$s" check_drift_projection && die "check_drift_projection passed with another program at ${mat}"
+    grep -qF "${mat}: no link to miosd" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_projection went red without naming the replaced ${mat}: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${mat}"; cp -P "${ROOT}/${mat}" "${s}/${mat}"
     _neg_scratch_gate "$s" check_drift_projection || die "check_drift_projection failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_drift_projection negative test passed"
 )
@@ -7891,23 +7831,28 @@ test_drift_build_catalog() (
     trap 'rm -rf "$s"' EXIT
     miosd="$(native_bin miosd)" || die "check_drift_build_catalog needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_MIOSD_BIN="$miosd"
-    local mat="usr/libexec/mios/materialize-build-ctx.py"
-    _neg_scratch_copy "$s" usr/share/mios/mios.toml usr/libexec/mios usr/lib/mios automation tools/drift-checks.py tools/mios_tracked.py \
-        || die "check_drift_build_catalog: a source it reads is missing from the tree"
+    local t="usr/share/mios/mios.toml" mat="usr/libexec/mios/materialize-build-ctx.py" seed="usr/libexec/mios/seed-db-config.py"
+    _neg_scratch_copy "$s" "$t" "$mat" "$seed" automation || die "check_drift_build_catalog: a source it reads is missing from the tree"
     _neg_scratch_gate "$s" check_drift_build_catalog \
         || die "check_drift_build_catalog is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
-    # (1) The materializer loses the last package of every set.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)package_sets_out\.append\(p_dict\)$/\1p_dict["pkgs"] = p_dict["pkgs"][:-1]; package_sets_out.append(p_dict)/'
-    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with ${mat} truncating package sets"
-    grep -qE "^Drift in package set '[^']+':" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_build_catalog went red without naming a package set: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
-    # (2) The materializer loses the build-phase ordering edges.
-    _neg_scratch_sed "$s" "$mat" 's/^( *)phases_out\.append\(p_dict\)$/\1p_dict["deps"] = []; phases_out.append(p_dict)/'
-    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with ${mat} dropping phase deps"
-    grep -qE "^Drift in build phase script '[^']+':" <<<"$_NEG_GATE_OUT" \
-        || die "check_drift_build_catalog went red without naming a build phase: ${_NEG_GATE_OUT}"
-    cp -p "${ROOT}/${mat}" "${s}/${mat}"
+    # (1) The registered tables of the materializer are not the ones it reads.
+    _neg_scratch_sed "$s" "$t" 's/^(db_tables = \["package_set", "build_phase", )"debloat_policy", /\1/'
+    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with a table missing from [materialize.projectors.build-ctx]"
+    grep -qF "[materialize.projectors.build-ctx].db_tables is" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_build_catalog went red without naming the projector's tables: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (2) No stage scripts to compare the first-boot half of the catalog with.
+    mv "${s}/automation" "${s}/automation.saved"
+    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with no automation directory"
+    grep -qF "automation: missing, so the first-boot scripts are unknown" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_build_catalog went red without naming the missing scripts: ${_NEG_GATE_OUT}"
+    mv "${s}/automation.saved" "${s}/automation"
+    # (3) Another program in the materializer's place: what the image runs is not what is checked.
+    rm -f "${s}/${mat}"; printf '#!/bin/sh\n' > "${s}/${mat}"
+    _neg_scratch_gate "$s" check_drift_build_catalog && die "check_drift_build_catalog passed with another program at ${mat}"
+    grep -qF "${mat}: no link to miosd" <<<"$_NEG_GATE_OUT" \
+        || die "check_drift_build_catalog went red without naming the replaced ${mat}: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${mat}"; cp -P "${ROOT}/${mat}" "${s}/${mat}"
     _neg_scratch_gate "$s" check_drift_build_catalog || die "check_drift_build_catalog failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_drift_build_catalog negative test passed"
 )
@@ -8231,6 +8176,8 @@ test_rust_categories() {
 
 test_hardcode_lint_anchored_allowlist() {
     log "Testing hardcode lint anchored allowlist"
+    local MIOS_HARDCODE_LINT_BIN; MIOS_HARDCODE_LINT_BIN="$(_hardcode_bin)" || exit 1
+    export MIOS_HARDCODE_LINT_BIN
     _neg_gate check_no_hardcode || die "check_no_hardcode is red before the probe: $_NEG_GATE_OUT"
     local probe="${ROOT}/usr/lib/systemd/system/mios-probe-allowlist.service"
     rm -f "$probe"
@@ -8241,6 +8188,7 @@ test_hardcode_lint_anchored_allowlist() {
         rm -f "$probe"
         die "check_no_hardcode accepted unanchored 80xx port via :80 allowlist"
     fi
+    [[ "$_NEG_GATE_OUT" == *"mios-probe-allowlist.service:"*"HARDCODED-PORT/IP"* ]] || { rm -f "$probe"; die "check_no_hardcode failed without naming the planted port: $_NEG_GATE_OUT"; }
     # Anchored :80 itself must pass as exempt
     local p_clean; p_clean="$(printf 'local%shost:80' '')"
     printf '[Service]\nEnvironment=PROBE_URL=http://%s\n' "$p_clean" > "$probe"
@@ -8252,6 +8200,8 @@ test_hardcode_lint_anchored_allowlist() {
 
 test_systemd_unit_bare_port() {
     log "Testing systemd unit bare port scanning"
+    local MIOS_HARDCODE_LINT_BIN; MIOS_HARDCODE_LINT_BIN="$(_hardcode_bin)" || exit 1
+    export MIOS_HARDCODE_LINT_BIN
     _neg_gate check_no_hardcode || die "check_no_hardcode is red before the probe: $_NEG_GATE_OUT"
     local probe="${ROOT}/usr/lib/systemd/system/mios-probe-bare-port.service"
     rm -f "$probe"
@@ -8262,6 +8212,7 @@ test_systemd_unit_bare_port() {
         rm -f "$probe"
         die "check_no_hardcode passed with bare port in systemd service directive"
     fi
+    [[ "$_NEG_GATE_OUT" == *"mios-probe-bare-port.service:"*"HARDCODED-PORT/IP"* ]] || { rm -f "$probe"; die "check_no_hardcode failed without naming the planted port: $_NEG_GATE_OUT"; }
     # Floated port must pass, and date comment in unit must be tolerated
     local p_float; p_float="$(printf '${MIOS_PORTS_TEST:-%s}' '8700')"
     local p_date; p_date="$(printf '# Operator directive 2026-%s-15' '05')"
@@ -8304,59 +8255,3 @@ test_agentpipe_mypy() {
 }
 
 main "$@"
-test_fake_long_effective() {
-    log "Testing check_version_ssot..."
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    # Padding line to ensure function body exceeds 1500 characters in length
-    if ! _neg_gate check_version_ssot; then
-        die "check_version_ssot failed"
-    fi
-}

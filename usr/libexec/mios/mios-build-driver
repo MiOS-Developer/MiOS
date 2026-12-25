@@ -375,14 +375,14 @@ if [[ "$MIOS_REPO" = "/" ]]; then
     for _m in "/usr/libexec/mios/materialize-build-ctx.py" \
               "$BUILD_CTX/usr/libexec/mios/materialize-build-ctx.py" \
               "$(cd "$(dirname "$0")" && pwd)/materialize-build-ctx.py"; do
-        if [ -x "$_m" ] || [ -f "$_m" ]; then
+        if [ -x "$_m" ]; then
             _mat_py="$_m"
             break
         fi
     done
     if [ -n "$_mat_py" ]; then
         _log "invoking materialize-build-ctx.py for DB-driven build context"
-        if MIOS_BUILD_CTX="$BUILD_CTX" python3 "$_mat_py" 2>&1 | tee -a "$LOG_FILE"; then
+        if MIOS_BUILD_CTX="$BUILD_CTX" "$_mat_py" 2>&1 | tee -a "$LOG_FILE"; then
             _log "materialize-build-ctx.py completed successfully"
         else
             _log "WARN: materialize-build-ctx.py exited non-zero; falling back to static config"
@@ -404,8 +404,8 @@ fi
 
 # A missing host tool stops here, naming its package and the SSOT key that should carry it.
 if [[ -x /usr/libexec/mios/mios-build-deps ]]; then
-    /usr/libexec/mios/mios-build-deps /usr/share/mios/mios.toml 2>&1 | tee -a "$LOG_FILE"
-    [[ "${PIPESTATUS[0]}" -eq 0 ]] || _fail "build dependencies are missing -- see above"
+    /usr/libexec/mios/mios-build-deps /usr/share/mios/mios.toml 2>&1 | tee -a "$LOG_FILE" \
+        || _fail "build dependencies are missing -- see above"
 fi
 
 # The Containerfile's other inputs, as `just build` gives them: without one the build stops, some only after hours.

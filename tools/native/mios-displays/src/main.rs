@@ -41,7 +41,7 @@ USAGE:
 
 All commands print one JSON object on stdout; failures also exit 1.";
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match run(args) {
         Ok(v) => println!("{v}"),
@@ -470,7 +470,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     if confirm == 0 {
         clear_pending()?;
     } else {
-        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let exe = mios_resolver::folded::own_path().map_err(|e| e.to_string())?;
         Command::new(exe)
             .args([
                 "revert",

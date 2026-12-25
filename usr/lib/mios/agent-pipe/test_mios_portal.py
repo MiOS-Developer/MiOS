@@ -7,17 +7,32 @@ import asyncio
 import html
 import json
 import sys
+import traceback as _traceback
 import types
 from urllib.parse import urlencode
 
 import mios_portal
 
 _fails = 0
+_failed = []
+
+try:
+    import pytest
+except ImportError:         # run as a script: main() counts
+    pytest = None
+else:
+    @pytest.fixture(autouse=True)
+    def _a_failed_check_fails_its_case():
+        """check() reports and goes on, so every check of a case is seen; the case itself still fails."""
+        before = len(_failed)
+        yield
+        assert not _failed[before:], f"{len(_failed) - before} failed checks: " + "; ".join(_failed[before:])
 
 def check(name, cond, detail=""):
     global _fails
     if not cond:
         _fails += 1
+        _failed.append(name)
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
 
 def _body(resp):
@@ -264,9 +279,10 @@ def test_portal_term_ws_logic():
         (mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal._PORTAL_SERVICES) = saved
 
 def test_portal_login_logic():
-    saved = mios_portal.PORTAL_REQUIRE_LOGIN
+    saved = mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_USER
     try:
-        mios_portal.PORTAL_REQUIRE_LOGIN = True
+        # a machine with an applied login; the test host may have none
+        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_USER = True, "fixture-applied", "fixop"
         bad = asyncio.run(mios_portal.portal_login_logic(
             _ReqBody(b"password=definitely-wrong")))
         check("login wrong pw -> /login?e=1",
@@ -279,7 +295,7 @@ def test_portal_login_logic():
               and good.headers.get("location") == "/"
               and mios_portal.PORTAL_COOKIE in good.headers.get("set-cookie", ""))
     finally:
-        mios_portal.PORTAL_REQUIRE_LOGIN = saved
+        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_USER = saved
 
 def test_portal_local_login_uses_shared_database():
     """The dock signs in on this machine's own address. Images bake no owner password, so with a shared login database
@@ -288,9 +304,11 @@ def test_portal_local_login_uses_shared_database():
     from mios_pipe import auth, shared_login
     admin = {"uid": 1000, "is_admin": False, "meta": {}, "password_hash": "$6$fixture"}
     person = {"uid": 2000, "is_admin": False, "meta": {"services": ["portal"]}, "password_hash": "$6$fixture"}
-    saved = mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD
+    saved = mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_USER
+    asked = []
     def login(rows, shared=True, ok=True, form=None):
         async def db(sql, params=None):
+            asked.append((params or {}).get("user"))
             return rows
         auth._ATTEMPTS.pop("local-sign-in", None)
         with mock.patch.object(shared_login, "enabled", return_value=shared), mock.patch.object(auth, "_db", db), \
@@ -298,8 +316,12 @@ def test_portal_local_login_uses_shared_database():
             body = urlencode(form or {"password": "fixture-shared"}).encode()
             return asyncio.run(mios_portal.portal_login_logic(_ReqBody(body, headers={"accept": "application/json"})))
     try:
-        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD = True, ""
+        # no applied login leaves both empty (mios_credentials.portal_login)
+        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_USER = True, "", ""
         got = login([admin])
+        owner = mios_portal._pcfg("identity", "username")
+        check("local sign-in: a password alone asks for the owner's name, never for an empty one",
+              bool(owner) and asked == [owner] and _body(got).get("user") == owner, asked)
         check("local sign-in: the owner's shared-database password gives a token",
               got.status_code == 200 and mios_portal._portal_token_ok(_body(got).get("token")))
         check("local sign-in: a wrong shared password is refused", login([admin], ok=False).status_code == 401)
@@ -311,7 +333,7 @@ def test_portal_local_login_uses_shared_database():
               login([admin], shared=False).status_code == 401)
         check("local sign-in: an empty password never asks the database", login([admin], form={"password": ""}).status_code == 401)
     finally:
-        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD = saved
+        mios_portal.PORTAL_REQUIRE_LOGIN, mios_portal.PORTAL_PASSWORD, mios_portal.PORTAL_USER = saved
         auth._ATTEMPTS.pop("local-sign-in", None)
 
 def test_portal_unicode_login_logic():
@@ -403,7 +425,7 @@ def test_portal_v1_chat_page():
     html = bytes(page.body).decode("utf-8")
     check("v1 chat page -> HTTP 200", getattr(page, "status_code", 200) == 200)
     check("v1 chat page -> contains SSOT colors",
-          "#E7DFD3" in html and "#282262" in html and "#F35C15" in html)
+          all(str(mios_portal._pcfg("colors", k)) in html for k in ("fg", "bg", "cursor")))
     out = _run_v1_chat_page(html)
     if out is None:
         print("[SKIP] v1 chat page behaviour: node is not installed")
@@ -606,35 +628,56 @@ class _LiveAgentPipe:
                        **{"X_Forwarded_Proto": "https", **headers})         # `tailscale serve` says so
         return got[1].get("set-cookie", "").partition(";")[0] if got[0] == 303 else ""
 
+_TAILSCALE = """#!/bin/sh
+case "$*" in
+  "status --json") echo '{"BackendState": "Running", "MagicDNSSuffix": "tail0000.ts.net", "Self": {"HostName": "blade",
+    "DNSName": "blade.tail0000.ts.net.", "Tags": ["TAG"]}}' ;;
+  "serve status --json" | "debug prefs") echo '{}' ;;
+  *) exit 1 ;;
+esac
+"""
+
+def _published(agent_pipe, portal_tailnet):
+    """What mios-tailscale-sync would publish with the shipped settings and these listeners: (exit code, {service:
+    {port: target}}, log). It only plans, on a node of its own that has nothing published yet."""
+    with _tempfile.TemporaryDirectory() as tmp:
+        cli, host, none = _Path(tmp, "bin/tailscale"), _Path(tmp, "host.toml"), tmp + "/none"
+        cli.parent.mkdir()
+        cli.write_text(_TAILSCALE.replace("TAG", _VENDOR["tailscale"]["services"]["host_tags"][0]))
+        cli.chmod(0o755)
+        # A port comes from its category; the last one by name wins.
+        host.write_text(f"[ports.categories.zz.pinned]\nagent_pipe = {agent_pipe}\nportal_tailnet = {portal_tailnet}\n"
+                        f"[paths]\nvar_tailscale_sync_dir = {json.dumps(none)}\n")
+        env = {k: v for k, v in _os.environ.items() if k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
+        env.update(HOME=tmp, PATH=f"{cli.parent}:/usr/bin:/bin", MIOS_VENDOR_TOML=str(_ROOT / "usr/share/mios/mios.toml"),
+                   MIOS_VENDOR_TOML_D=none, MIOS_HOST_TOML=str(host), MIOS_HOST_TOML_D=none, MIOS_USER_TOML=none,
+                   MIOS_USER_TOML_D=none)
+        done = _subprocess.run([str(_ROOT / "tools/lib/miosd.sh"), "mios-tailscale-sync", "--dry-run"], env=env,
+                               capture_output=True, text=True, timeout=100)
+    if done.returncode == 127:
+        raise _unittest.SkipTest(done.stderr.strip())
+    services = {}
+    for svc, port, target in _re.findall(r"^\S*tailscale serve --bg --service=svc:(\S+) --https=(\d+) \S+ (\S+)$",
+                                         done.stdout, _re.M):
+        services.setdefault(svc, {})[int(port)] = target
+    return done.returncode, services, done.stdout + done.stderr
+
 def test_the_tailnet_signs_in_and_this_machine_does_not():
     """The tailnet listener refuses every anonymous request, websockets included, and the vendor route publishes it;
     the local one keeps serving programs on this machine without a login."""
-    import importlib.machinery
-    import importlib.util
-    import os
-    import tomllib
     from unittest import mock
 
-    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
-    loader = importlib.machinery.SourceFileLoader(
-        "mios_tailscale_sync_rt", os.path.join(root, "usr", "libexec", "mios", "mios-tailscale-sync"))
-    sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(sync)
-    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-        data = tomllib.load(fh)
     reported = ("/v1", "/skills/list", "/dci/schema", "/kg/lookup", "/iostest", "/portal/app/webresearch", "ws:/v1/events/ws")
     local_open = ("/v1", "/dci/schema", "/iostest", "ws:/v1/events/ws")     # no database and no model behind them
     from mios_pipe.routing import portal
     with _LiveAgentPipe() as pipe:
-        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
-        services, errors, _settings = sync.render_services(data)
-        service = next((s for s in services if s["key"] == "portal"), None)
-        check("the Portal has its own tailnet name", service is not None and not errors, errors)
-        route = dict(service["endpoints"][0])
-        why = sync._auth_refusal(route)
-        check("every probed path of the published Portal asks for a login", why == "" and not route["down"], why)
-        why = sync._auth_refusal(dict(route, probes=[u.replace(f":{pipe.tailnet}", f":{pipe.local}") for u in route["probes"]]))
-        check("negative control: the local listener would be refused", "without a login" in why, why)
+        code, services, log = _published(pipe.local, pipe.tailnet)
+        check("the Portal has its own tailnet name", code == 0 and list(services.get("portal", ())) == [443], log)
+        check("every probed path of the published Portal asks for a login",
+              services.get("portal") == {443: f"http://127.0.0.1:{pipe.tailnet}"} and "svc:portal: refused" not in log, log)
+        _code, services, log = _published(pipe.local, pipe.local)
+        check("negative control: the local listener would be refused", "portal" not in services
+              and _re.search(r"svc:portal: refused: portal: .* without a login$", log, _re.M), log)
 
         session = pipe.sign_in()
         for path in reported:
@@ -671,30 +714,17 @@ def test_the_tailnet_signs_in_and_this_machine_does_not():
 def ai_ports():
     """Every port of the tailnet name ai that leads to the Portal, as the shipped settings render it, with the answers to an
     anonymous and a signed-in request: (port, what was asked, anonymous, signed in)."""
-    import importlib.machinery
-    import importlib.util
-    import os
-    import tomllib
-
-    root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))
-    loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync_ai", os.path.join(root, "usr/libexec/mios/mios-tailscale-sync"))
-    sync = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(sync)
-    with open(os.path.join(root, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-        data = tomllib.load(fh)
     rows = []
     with _LiveAgentPipe() as pipe:
-        data["ports"].update(agent_pipe=pipe.local, portal_tailnet=pipe.tailnet)
-        ai = next(s for s in sync.render_services(data)[0] if s["key"] == "ai")
-        for ep in ai["endpoints"]:
-            if ep["upstream"] != pipe.tailnet:
+        for port, target in _published(pipe.local, pipe.tailnet)[1].get("ai", {}).items():
+            if target != f"http://127.0.0.1:{pipe.tailnet}":
                 continue            # /mcp: test_mios_mcp_gateway.py
-            host = f"{pipe.AI}" + ("" if ep["port"] == 443 else f":{ep['port']}")
+            host = f"{pipe.AI}" + ("" if port == 443 else f":{port}")
             via = {"Host": host, "X_Forwarded_For": "100.101.102.103", "X_Forwarded_Proto": "https", "X_Forwarded_Host": host}
             session = pipe.sign_in(**via, Origin=f"https://{host}")
             for path, method in (("/", "GET"), ("/v1", "GET"), ("/v1/chat/completions", "POST"), ("/search", "GET"),
                                  ("/inference", "POST"), ("ws:/v1/events/ws", "GET")):
-                rows.append((ep["port"], f"{method} {path}", pipe.ask(pipe.tailnet, path, method, **via)[0],
+                rows.append((port, f"{method} {path}", pipe.ask(pipe.tailnet, path, method, **via)[0],
                              pipe.ask(pipe.tailnet, path, method, Cookie=session, Origin=f"https://{host}", **via)[0]))
     return rows
 
@@ -960,9 +990,11 @@ def test_the_portal_is_the_login_of_other_services():
         status, answer = allow(client, hosted)
         check("a website signs in with its registered callback", status == 303 and exchange(
             client, answer.get("code", ""), redirect_uri=hosted)[0] == 200, (status, answer))
-        here = json.loads(pipe.ask(pipe.tailnet, "/.well-known/oauth-authorization-server", Host="evil.example")[2])
+        here = json.loads(pipe.ask(pipe.tailnet, "/.well-known/oauth-authorization-server", Host="other.tail0000.ts.net")[2])
         check("the issuer is the configured address, whatever Host the caller sends", here.get("issuer") == pipe.PORTAL
               and here["token_endpoint"] == pipe.PORTAL + "/portal/token" and allow(client)[1].get("iss") == pipe.PORTAL, here)
+        got = pipe.ask(pipe.tailnet, "/.well-known/oauth-authorization-server", Host="evil.example")
+        check("a Host outside the tailnet gets no answer at all", got[0] == 403 and b"issuer" not in got[2], got)
 
         # the exchange
         def code(**changes):
@@ -1581,63 +1613,15 @@ def test_the_ide_opens_only_for_a_signed_in_administrator():
             check("a machine without the IDE has no such door", portal_person.doors() == {})
 
 def main():
-    test_portal_login_reads_the_applied_operator_credential()
-    test_person_home_lists_only_the_persons_services()
-    test_the_tailnet_signs_in_and_this_machine_does_not()
-    test_every_port_of_the_name_ai_asks_for_the_portal_login()
-    test_a_session_lasts_only_while_postgresql_says_so()
-    test_who_may_sign_in_through_the_tailnet()
-    test_the_portal_is_the_login_of_other_services()
-    test_each_service_needs_its_own_token()
-    test_the_shared_login_database_decides_everything()
-    test_a_wider_listener_still_tells_the_tailnet_apart()
-    test_every_route_refuses_an_anonymous_caller_from_another_machine()
-    test_a_wide_bind_refuses_every_other_machine()
-    test_the_ide_opens_only_for_a_signed_in_administrator()
-    test_token_roundtrip()
-    test_authed_flag()
-    test_manifest_shape()
-    test_read_asset_missing()
-    test_portal_assets_reexport()
-    test_host_stats_shape()
-    test_swarm_probe()
-    test_portal_stats_logic()
-    test_portal_service_detail_logic()
-    test_portal_swarm_logic()
-    test_portal_term_ws_logic()
-    test_portal_login_logic()
-    test_portal_local_login_uses_shared_database()
-    test_portal_unicode_login_logic()
-    test_portal_unencodable_login_logic()
-    test_portal_login_page_logic()
-    test_portal_page()
-    test_portal_v1_chat_page()
-    test_portal_status_positive()
-    test_portal_status_ready_from_mios_task()
-    test_portal_status_unauthenticated()
-    test_portal_status_degrades()
-    test_portal_status_no_leak()
-    test_portal_status_js_safe()
-    test_portal_page_status_mount()
-    test_portal_status_write_spec()
-    test_portal_status_git_dirty_runs_as_owner()
-    test_portal_status_git_dirty_skips_unreadable()
-    test_portal_status_ssot_reloads()
-    test_portal_status_user_tier_pins()
-    test_portal_status_federation_peers()
-    test_portal_status_one_live_frame_never_masks_a_dead_one()
-    test_portal_status_services_need_an_answer_per_unit()
-    test_portal_status_producer_units()
-    test_portal_sw_never_caches_status()
-    test_portal_status_cadence_relations()
-    test_portal_status_writer_stays_off_fastapi()
-    test_portal_status_failed_aggregate_keeps_polling()
-    test_portal_status_poll_off_the_loop()
-    test_portal_status_agent_rows_cap()
-    test_portal_status_request_timeout_from_ssot()
-    test_portal_status_untrusted_publisher_invents_no_peers()
-    test_portal_status_same_agent_id_under_two_publishers()
-    test_portal_proxy_and_new_routes()
+    """Every case, also after one that crashed: a crash counts as a failure."""
+    for name, case in [(n, c) for n, c in globals().items() if n.startswith("test_")]:
+        try:
+            case()
+        except _unittest.SkipTest as why:
+            print(f"[SKIP] {name}: {why}")
+        except Exception as crash:  # noqa: BLE001
+            _traceback.print_exc()
+            check(f"{name} runs to its end", False, repr(crash))
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
@@ -1654,6 +1638,7 @@ import subprocess as _subprocess  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
 import time as _time  # noqa: E402
 import tomllib as _tomllib  # noqa: E402
+import unittest as _unittest  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
 from mios_pipe import portal_spec, portal_status  # noqa: E402
@@ -2058,12 +2043,9 @@ def test_portal_page_status_mount():
           'status.src = "/portal/status.js"' in html and "api.mount({" in html and "data-status-grid" in html)
     check("portal page: the build18 literal is gone", "build18" not in html)
     text = (_ROOT / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal.py").read_text()
-    registered = next(row["lines"] for row in _VENDOR["refactor"]["oversize"]
-                      if row["path"] == "mios_pipe/routing/portal.py")
-    check("portal.py source length matches its SSOT shrink-only register",
-          _portal_lines(text) == registered, str(_portal_lines(text)))
-    check("portal.py length check (negative): one planted line exceeds the registered cap",
-          _portal_lines(text + "# x\n") > registered)
+    listed = [row["lines"] for row in _VENDOR["refactor"]["oversize"] if row["path"] == "mios_pipe/routing/portal.py"]
+    check("portal.py is below the SSOT submodule ceiling and no longer in the oversize register",
+          _portal_lines(text) <= _VENDOR["refactor"]["max_lines"] and not listed, f"{_portal_lines(text)} {listed}")
     assets = (_ROOT / "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py").read_text()
     check("portal assets remain below the SSOT submodule ceiling",
           _portal_lines(assets) <= _VENDOR["refactor"]["max_lines"], str(_portal_lines(assets)))
@@ -2317,8 +2299,11 @@ def test_portal_status_user_tier_pins():
         got = (doc["portal"]["status"]["snapshot_dir"], doc["portal"]["status"]["repo_root"],
                doc["units"]["mios-podman-ps.service"]["Service"]["TimeoutStopSec"])
         check(f"pins ({name}): snapshot_dir/repo_root from vendor+host, [units.*] from vendor", got == want, str(got))
-        check(f"pins ({name}): probe_timeout_s=100 against the vendor 60s TimeoutStopSec fails closed",
-              doc["portal"]["status"]["probe_timeout_s"] == 100 and portal_status._cfg(doc) is None)
+    check("pins (writer): probe_timeout_s=100 against the vendor 60s TimeoutStopSec fails closed",
+          views["writer"]["portal"]["status"]["probe_timeout_s"] == 100 and portal_status._cfg(views["writer"]) is None)
+    check("pins (reader): probe_timeout_s is root's ([settings_page].fixed), a user layer does not change it",
+          views["reader"]["portal"]["status"]["probe_timeout_s"] == _VENDOR["portal"]["status"]["probe_timeout_s"]
+          and portal_status._cfg(views["reader"]) is not None)
     check("pins (negative): unpinned, the user layer moves both and the 600s budget is accepted",
           raw["portal"]["status"]["snapshot_dir"] == "/nonexistent/user-dir"
           and raw["units"]["mios-podman-ps.service"]["Service"]["TimeoutStopSec"] == "600s"

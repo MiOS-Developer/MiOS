@@ -1,6 +1,6 @@
 #!/bin/bash
 # MIOS_APPLY_CLASS=universal
-# AI-hint: Installs MiOS-Portal, the Firefox+Surfer build of mios.toml [desktop.portal.gecko], from the off-image builder's artifact into [desktop.portal.gecko].install_dir: provenance from metrics.json, the artifact's stage proven equal to the CURRENT src/mios-portal by mios-portal-tree verify-stage (one implementation with the builder's stage, fail-closed), tarball + the artifact's install-overlay laid in root-owned and world-readable, then proven equal to the artifact by verify-install; strictly zero network and zero compilation (Law 12).
+# AI-hint: Installs MiOS-Portal, the Firefox+Surfer build of mios.toml [desktop.portal.gecko], from the off-image builder's artifact into [desktop.portal.gecko].install_dir: the run, its package and its stage proven a finished build of the CURRENT src/mios-portal by mios-portal-tree verify-run (one implementation with the builder's stage, fail-closed), tarball + the artifact's install-overlay laid in root-owned and world-readable, then proven equal to the artifact by verify-install; strictly zero network and zero compilation (Law 12).
 # AI-doc: usr/share/doc/mios/manual/automation.md
 # AI-related: usr/share/mios/mios.toml, src/mios-portal/install/, usr/libexec/mios/mios-portal-tree, usr/libexec/mios/mios-portal-build, tests/test-bake-portal.py
 set -euo pipefail
@@ -31,9 +31,8 @@ BIN="$MIOS_DESKTOP_PORTAL_GECKO_BINARY"
 DEST="${_INCOMING_DEST:-$MIOS_DESKTOP_PORTAL_GECKO_INSTALL_DIR}"
 # One implementation of the stage (sentinel fill, lane mozconfig, branding icons) for the builder
 # and this phase; it needs the product tree, the SSOT and python3-pillow, and fails without them.
-TREE_TOOL="${SCRIPT_DIR}/../usr/libexec/mios/mios-portal-tree"
-[ -f "$TREE_TOOL" ] || TREE_TOOL=/usr/libexec/mios/mios-portal-tree
-[ -f "$TREE_TOOL" ] || { mios_err "mios-portal-tree is missing; the artifact cannot be verified"; exit 1; }
+TREE_TOOL=/usr/libexec/mios/mios-portal-tree
+[ -x "$TREE_TOOL" ] || { mios_err "mios-portal-tree is missing; the artifact cannot be verified"; exit 1; }
 
 # DEST guard: never allow unconstrained or root deletions
 [ -n "${DEST:-}" ] || { mios_err "DEST is empty"; exit 1; }
@@ -74,51 +73,19 @@ done
 RUN="$(cd "$RUN" && pwd)"
 mios_log "${NAME} artifact: ${RUN}"
 
-# Provenance: the run built the committed tree (staged:), exited 0 and passed its smoke test; the
-# manifest names a package and executable. Missing metrics, stage or overlay fail closed.
-read -r PKG PKG_SHA EXE VERSION < <(python3 -I - "${RUN}" <<'PY'
-import json, os, sys
-run = sys.argv[1]
-def load(name):
-    p = os.path.join(run, name)
-    if not os.path.isfile(p):
-        sys.exit(f"{name} is missing from the artifact")
-    with open(p, encoding="utf-8") as fh:
-        return json.load(fh)
-m, met = load("manifest.json"), load("metrics.json")
-if met.get("exit") != 0:
-    sys.exit(f"builder metrics record exit {met.get('exit')!r}, not 0")
-prod = str(met.get("product", ""))
-if not prod.startswith("staged:"):
-    sys.exit(f"builder metrics record product {prod!r}; only a staged src/mios-portal build is installable")
-if str(met.get("smoke")) != "0":
-    sys.exit(f"builder metrics record smoke {met.get('smoke')!r}; the artifact never passed its smoke test")
-for name in ("stage.json",):
-    if not os.path.isfile(os.path.join(run, name)):
-        sys.exit(f"{name} is missing from the artifact; it cannot be tied to the current tree")
-if not os.path.isdir(os.path.join(run, "install-overlay")):
-    sys.exit("install-overlay/ is missing from the artifact")
-pkg = m["package"]
-fields = (os.path.basename(pkg["file"]), pkg["sha256"], os.path.basename(pkg["executable"]), m["resolved"]["firefox"])
-if not all(isinstance(f, str) and f and " " not in f for f in fields):
-    sys.exit(f"manifest.json fields are incomplete: {fields!r}")
-print(*fields)
-PY
-) || { mios_err "${RUN} provenance check failed"; exit 1; }
-[ -n "${VERSION:-}" ] || { mios_err "${RUN} provenance check failed"; exit 1; }
-
-TARBALL="${RUN}/${PKG}"
-[ -f "$TARBALL" ] || { mios_err "${TARBALL} named by manifest is missing"; exit 1; }
-[ "$(sha256sum "$TARBALL" | cut -d' ' -f1)" = "$PKG_SHA" ] || { mios_err "${TARBALL} sha256 mismatch"; exit 1; }
-
-# The artifact's stage must equal the stage of the CURRENT product tree, and its install overlay
-# the staged install/ (bidirectional; no Pillow, no tree or no stage.json -> fail).
-python3 -I "$TREE_TOOL" verify-stage --stage "${RUN}/stage.json" --overlay "${RUN}/install-overlay" \
-    || { mios_err "Stage hash check failed: ${RUN} was not built from the current src/mios-portal"; exit 1; }
+# The run exited 0, passed its smoke test and built the CURRENT product tree; its package has the
+# recorded sha256 and its overlay is the staged install/. Anything missing fails.
+"$TREE_TOOL" verify-run --run "$RUN" \
+    || { mios_err "Artifact check failed: ${RUN} is not a finished build of the current src/mios-portal"; exit 1; }
+_manifest() { "${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --from "${RUN}/manifest.json" --value "$1"; }
+TARBALL="${RUN}/$(_manifest package.file)"
+EXE="$(_manifest package.executable)"
+EXE="${EXE##*/}"
+VERSION="$(_manifest resolved.firefox)"
 
 ROOT_OWNED=()
 [ "$(id -u)" -ne 0 ] || ROOT_OWNED=(--root-owned)
-_verify_install() { python3 -I "$TREE_TOOL" verify-install --run "$RUN" --dest "$DEST" --binary "$BIN" "${ROOT_OWNED[@]}"; }
+_verify_install() { "$TREE_TOOL" verify-install --run "$RUN" --dest "$DEST" --binary "$BIN" "${ROOT_OWNED[@]}"; }
 # Replacing an identical tree would only make an open browser ask for a restart.
 if [ "${MIOS_LIVE_APPLY:-0}" = 1 ] && [ -d "$DEST" ] && _verify_install >/dev/null 2>&1; then
     mios_ok "${NAME} ${VERSION} is already installed in ${DEST}"
@@ -140,7 +107,7 @@ tar -C "${RUN}/install-overlay" -cf - . | tar -xf - -C "$NEW" --no-same-owner
 [ "$(id -u)" -ne 0 ] || chown -R 0:0 "$NEW"
 chmod -R u+rwX,go+rX,go-w "$NEW"
 chmod 0755 "$NEW"
-[ -x "${NEW}/${EXE}" ] || { mios_err "${EXE} is not executable after unpack"; exit 1; }
+[[ -f "${NEW}/${EXE}" && -x "${NEW}/${EXE}" ]] || { mios_err "${EXE} is not executable after unpack"; exit 1; }
 [ "$EXE" = "$BIN" ] || ln -sfn "$EXE" "${NEW}/${BIN}"
 
 if [ -e "$DEST" ] || [ -L "$DEST" ]; then

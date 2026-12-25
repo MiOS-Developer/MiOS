@@ -170,6 +170,13 @@ jobs:
           # The shipped desktop tmux ([keybindings.tmux.desktop]), from the same source and builder as
           # the image bake, so the relay's float-pane placement test runs against what ships.
           bash ./automation/lib/tmux-desktop.sh . /
+          mios-agent-relay run mios-mcp-server --install-native --source-root .
+          # The MCP server and the desktop terminal start these by their installed paths.
+          for program in mios-gen mios-agent-relay miosd; do
+            ln -sfn "$native_root/usr/libexec/mios/$program" "/usr/libexec/mios/$program"
+          done
+          ln -sfn "$native_root/usr/bin/miosd" /usr/bin/miosd
+          ln -sfn "$native_root/usr/bin/mios-gen" /usr/bin/mios-gen
 
       - name: Base images are the newest stable release
         # Every MiOS image shares [image].machine_os_repo; a newer stable tag fails here.
@@ -219,13 +226,24 @@ jobs:
           git clone --depth 1 --branch "$ref" "$url" "${RUNNER_TEMP}/mios-bootstrap"
           echo "MIOS_BOOTSTRAP_ROOT=${RUNNER_TEMP}/mios-bootstrap" >> "$GITHUB_ENV"
 
+      - name: MiOS repo tests
+        # Every tool a row needs comes from [ci.fedora] and the native catalog, so a skipped row
+        # fails here, except the few that need a machine CI is not (NEEDS_MACHINE in
+        # src/mios-rs/mios-tests/src/support.rs).
+        env:
+          MIOS_TESTS_REQUIRE_TOOLS: "1"
+          MIOS_TEST_ONLINE: "1"
+        run: |
+          # Fedora keeps qmllint and qmltestrunner outside PATH.
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/usr/lib64/qt6/bin:$PATH"
+          export MIOS_NATIVE_BIN_DIR="${RUNNER_TEMP:?}/mios-native/usr/libexec/mios"
+          cargo test --manifest-path ./src/mios-rs/Cargo.toml -p mios-tests --locked -- --nocapture
+
       - name: Static analysis tier
         run: bash ./tests/run-suites.sh lint
 
       - name: Behavioural suite tier
-        run: |
-          python3.13 ./usr/libexec/mios/mios-mcp-server --install-native --source-root .
-          bash ./tests/run-suites.sh unit
+        run: bash ./tests/run-suites.sh unit
 
       - name: Rust format, lint and tests
         run: |
@@ -233,7 +251,7 @@ jobs:
           cd ./src/mios-rs
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
+          cargo test --workspace --exclude mios-tests --locked
           cd ../../tools/native
           cargo fmt --all --check
           cargo clippy --workspace --exclude mios-wallpaperd --all-targets --locked -- -D warnings

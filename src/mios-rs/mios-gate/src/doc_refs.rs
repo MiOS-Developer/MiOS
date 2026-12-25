@@ -1,13 +1,14 @@
 // AI-hint: Asserts every path named in an AI-related/AI-doc header or a markdown link resolves in the repository; the corpus is the TRACKED tree, so the verdict never moves with a developer's untracked working copies.
 // AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/drift-gate-negatives.sh
 
+use crate::port::support::{present, ssot, text, tracked};
 use crate::Report;
 use regex::Regex;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CHECK: &str = "doc-refs-resolve";
-const SSOT: &str = "usr/share/mios/mios.toml";
 const BASELINE_FILE: &str = "usr/share/mios/reference/stale-refs-baseline.tsv";
 const SCAN_EXT: [&str; 16] = [
     ".py",
@@ -75,51 +76,37 @@ struct Res {
 }
 
 impl Res {
-    fn new() -> Option<Res> {
-        Some(Res {
-            header: Regex::new(
+    fn new() -> Result<Res, String> {
+        let regex = |p: &str| Regex::new(p).map_err(|e| e.to_string());
+        Ok(Res {
+            header: regex(
                 r"(?m)^[^\S\n]*(?:#|//)[^\S\n]*AI-(?:related|doc):[^\S\n]*(.+)$|<!--\s*AI-(?:related|doc):\s*(.*?)\s*-->",
-            )
-            .ok()?,
-            link: Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").ok()?,
-            line_suffix: Regex::new(r":\d+.*$").ok()?,
-            parens: Regex::new(r"\s*\([^)]*\)").ok()?,
-            section: Regex::new(r"\s*\[[^\]]*\]\s*$").ok()?,
+            )?,
+            link: regex(r"\[([^\]]+)\]\(([^)]+)\)")?,
+            line_suffix: regex(r":\d+.*$")?,
+            parens: regex(r"\s*\([^)]*\)")?,
+            section: regex(r"\s*\[[^\]]*\]\s*$")?,
         })
     }
 }
 
-/// The tracked corpus. A filesystem walk counted every git worktree checked out
-/// under the repository, reporting one reference once per working copy, and its
-/// skip list matched ".git" as a substring so all of .github/ was never read.
-fn corpus(root: &Path) -> Option<Vec<String>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("ls-files")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+/// The tracked files that can hold a reference. A filesystem walk would read every worktree
+/// checked out under the repository and report one reference once per copy.
+fn corpus(root: &Path) -> Result<Vec<String>, String> {
+    let mut files = tracked(root, &[])?;
+    files.retain(|f| {
+        let base = f.rsplit('/').next().unwrap_or(f);
+        SCAN_EXT.iter().any(|e| f.ends_with(e))
+            && !f.contains(SKIP_SEGMENT)
+            && !SKIP_BASENAME.contains(&base)
+            // A tracked symlink names an image-root path that need not exist on the checking
+            // host; the file it points at is tracked and read under its own path.
+            && !root.join(f).is_symlink()
+    });
+    if files.is_empty() {
+        return Err("the tracked corpus is empty, so this check proved nothing".into());
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    Some(
-        text.lines()
-            .filter(|f| SCAN_EXT.iter().any(|e| f.ends_with(e)))
-            .filter(|f| !f.contains(SKIP_SEGMENT))
-            .filter(|f| {
-                let base = f.rsplit('/').next().unwrap_or(f);
-                !SKIP_BASENAME.contains(&base)
-            })
-            // A tracked symlink (usr/lib/bootc/bound-images.d) names an image-root
-            // path that need not exist on the checking host; the file it points at
-            // is tracked itself and read under its own path.
-            .filter(|f| {
-                !std::fs::symlink_metadata(root.join(f)).is_ok_and(|m| m.file_type().is_symlink())
-            })
-            .map(|f| f.to_string())
-            .collect(),
-    )
+    Ok(files)
 }
 
 /// The candidate roots a reference may be written against, in the order the
@@ -314,142 +301,95 @@ fn extract_markdown_anchors(text: &str) -> Vec<String> {
     anchors
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum RenameSuggestion {
-    None,
-    Exact(String),
-    Ambiguous(Vec<String>),
-}
-
-/// Suggests a replacement for a stale reference using git rename history
-/// (`git log -1 --format=%H` + `git show -M --diff-filter=R --name-status`) and
-/// basename fallback across tracked files. Emits exactly one suggestion when
-/// unambiguous, or lists candidates without guessing when multiple match.
-#[allow(dead_code)]
-pub fn suggest_rename(root: &Path, stale_path: &str) -> RenameSuggestion {
-    let stale = stale_path.trim_start_matches('/');
-
-    // 1. Try git commit rename history
-    if let Ok(out) = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["log", "-1", "--format=%H", "--"])
-        .arg(stale)
-        .output()
-    {
-        if out.status.success() {
-            let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !commit.is_empty() {
-                if let Ok(diff_out) = Command::new("git")
-                    .arg("-C")
-                    .arg(root)
-                    .args([
-                        "show",
-                        "-M",
-                        "--diff-filter=R",
-                        "--name-status",
-                        "--format=",
-                    ])
-                    .arg(&commit)
-                    .output()
-                {
-                    if diff_out.status.success() {
-                        let diff_text = String::from_utf8_lossy(&diff_out.stdout);
-                        let mut rename_targets = Vec::new();
-                        for line in diff_text.lines() {
-                            let parts: Vec<&str> = line.split('\t').collect();
-                            if parts.len() >= 3 && parts[0].starts_with('R') {
-                                let src = parts[1].trim();
-                                let dst = parts[2].trim();
-                                if src == stale {
-                                    rename_targets.push(dst.to_string());
-                                }
-                            }
-                        }
-                        if rename_targets.len() == 1 {
-                            let dst = &rename_targets[0];
-                            if root.join(dst).exists() {
-                                return RenameSuggestion::Exact(dst.clone());
-                            }
-                        } else if rename_targets.len() > 1 {
-                            return RenameSuggestion::Ambiguous(rename_targets);
-                        }
-                    }
-                }
+/// Where `git` says the last commit that touched `stale` moved it.
+fn renamed_to(root: &Path, stale: &str) -> Vec<String> {
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(root).args(args).output();
+        let out = out.ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let commit = git(&["log", "-1", "--format=%H", "--", stale]).unwrap_or_default();
+    if commit.trim().is_empty() {
+        return Vec::new();
+    }
+    let show = [
+        "show",
+        "-M",
+        "--diff-filter=R",
+        "--name-status",
+        "--format=",
+        commit.trim(),
+    ];
+    let moves = git(&show).unwrap_or_default();
+    let moves = moves
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>());
+    moves
+        .filter_map(|fields| match fields[..] {
+            [kind, from, to, ..] if kind.starts_with('R') && from.trim() == stale => {
+                Some(to.trim().to_owned())
             }
-        }
-    }
-
-    // 2. Basename matching fallback across tracked files
-    let base = stale.rsplit('/').next().unwrap_or(stale);
-    if let Some(files) = corpus(root) {
-        let mut matches: Vec<String> = files
-            .into_iter()
-            .filter(|f| {
-                let f_base = f.rsplit('/').next().unwrap_or(f);
-                f_base == base && f.as_str() != stale
-            })
-            .collect();
-        matches.sort();
-
-        if matches.len() == 1 {
-            return RenameSuggestion::Exact(matches.remove(0));
-        } else if matches.len() > 1 {
-            return RenameSuggestion::Ambiguous(matches);
-        }
-        if let Some(only) = matches.pop() {
-            return RenameSuggestion::Exact(only);
-        }
-    }
-
-    RenameSuggestion::None
+            _ => None,
+        })
+        .collect()
 }
 
-fn load_baseline(root: &Path) -> Option<std::collections::HashSet<String>> {
-    let path = root.join(BASELINE_FILE);
-    if !path.is_file() {
-        return None;
+/// The files a stale path may have become: its rename in git, else the corpus files of its name.
+fn successors(root: &Path, files: &[String], stale: &str) -> Vec<String> {
+    let stale = stale.trim_start_matches('/');
+    let renamed = renamed_to(root, stale);
+    let gone_again = renamed.len() == 1 && !root.join(&renamed[0]).exists();
+    if !renamed.is_empty() && !gone_again {
+        return renamed;
     }
-    let text = std::fs::read_to_string(&path).ok()?;
-    let mut set = std::collections::HashSet::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+    let name = |path: &str| path.rsplit('/').next().map(str::to_owned);
+    let mut same: Vec<_> = files
+        .iter()
+        .filter(|f| name(f) == name(stale) && *f != stale)
+        .cloned()
+        .collect();
+    same.sort();
+    same
+}
+
+/// The `file: target` pairs already tolerated; None in a tree without a baseline.
+fn load_baseline(root: &Path) -> Result<Option<HashSet<String>>, String> {
+    let path = root.join(BASELINE_FILE);
+    if !present(root, &path)? {
+        return Ok(None);
+    }
+    let mut set = HashSet::new();
+    for line in text(&path)?.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((f, rest)) = trimmed.split_once('\t') {
+        if let Some((f, rest)) = line.split_once('\t') {
             let tok = rest.split('\t').next().unwrap_or(rest).trim();
             set.insert(format!("{}: {}", f.trim(), tok));
-        } else if let Some((f, tok)) = trimmed.split_once(':') {
+        } else if let Some((f, tok)) = line.split_once(':') {
             set.insert(format!("{}: {}", f.trim(), tok.trim()));
         } else {
-            set.insert(trimmed.to_string());
+            set.insert(line.to_string());
         }
     }
-    Some(set)
+    Ok(Some(set))
 }
 
-/// A `rel: target` finding, with the rename suggest_rename finds for its target appended.
-fn with_rename_hint(root: &Path, finding: &str) -> String {
+/// A `rel: target` finding, naming the target's successor when there is one and every candidate
+/// when there are more.
+fn with_rename_hint(root: &Path, files: &[String], finding: &str) -> String {
     let target = finding.split_once(": ").map_or(finding, |(_, t)| t);
     let target = target.split('#').next().unwrap_or(target);
-    match suggest_rename(root, target) {
-        RenameSuggestion::Exact(dst) => format!("{finding} (renamed: {dst})"),
-        RenameSuggestion::Ambiguous(c) => format!("{finding} (candidates: {})", c.join(", ")),
-        RenameSuggestion::None => finding.to_string(),
+    match &successors(root, files, target)[..] {
+        [] => finding.to_string(),
+        [only] => format!("{finding} (renamed: {only})"),
+        many => format!("{finding} (candidates: {})", many.join(", ")),
     }
 }
 
 /// What both entry points read from [docs]: the ceiling and the allowlist.
 fn docs_policy(root: &Path) -> Result<(i64, Vec<String>), String> {
-    let ssot = root.join(SSOT);
-    let Ok(text) = std::fs::read_to_string(&ssot) else {
-        return Err(format!("{} is unreadable", ssot.display()));
-    };
-    let Ok(data) = text.parse::<toml::Value>() else {
-        return Err(format!("{} did not parse", ssot.display()));
-    };
+    let data = ssot(root)?;
     let docs = data.get("docs").and_then(|d| d.as_table());
     let max_stale = docs
         .and_then(|d| d.get("max_stale_doc_refs"))
@@ -490,34 +430,25 @@ fn header_stale(root: &Path, dir: &Path, body: &str, re: &Res, allow: &[String])
 /// `doc-refs-headers`: every unresolved header path as `rel<TAB>target`, with
 /// no baseline, so the comment census can mark the blocks that name one (R7).
 pub fn headers(root: &Path) -> Report {
-    const NAME: &str = "doc-refs-headers";
-    let named = |mut r: Report| {
-        r.check = NAME.to_string();
-        r
-    };
-    let Some(re) = Res::new() else {
-        return named(cannot_run("the reference patterns did not compile"));
-    };
-    let allowlist = match docs_policy(root) {
-        Ok((_, a)) => a,
-        Err(why) => return named(cannot_run(why)),
-    };
-    // The doc-refs-resolve corpus, so the two verdicts can never disagree.
-    let Some(files) = corpus(root) else {
-        return named(cannot_run("git ls-files failed, so no file was scanned"));
-    };
-    if files.is_empty() {
-        return named(cannot_run(
-            "the tracked corpus is empty, so this check proved nothing",
-        ));
+    let report = unresolved_headers(root).unwrap_or_else(cannot_run);
+    Report {
+        check: "doc-refs-headers".to_string(),
+        ..report
     }
+}
+
+fn unresolved_headers(root: &Path) -> Result<Report, String> {
+    let re = Res::new()?;
+    let (_, allowlist) = docs_policy(root)?;
+    // The doc-refs-resolve corpus, so the two verdicts can never disagree.
+    let files = corpus(root)?;
     let mut findings = Vec::new();
     for rel in &files {
         let fpath = root.join(rel);
         let dir = fpath.parent().unwrap_or(root).to_path_buf();
         let body = match std::fs::read(&fpath) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) => return named(cannot_run(format!("{rel} is unreadable: {e}"))),
+            Err(e) => return Err(format!("{rel} is unreadable: {e}")),
         };
         for t in header_stale(root, &dir, &body, &re, &allowlist) {
             findings.push(format!("{rel}\t{t}"));
@@ -528,24 +459,17 @@ pub fn headers(root: &Path) -> Report {
         findings.len(),
         files.len()
     );
-    named(report(findings.is_empty(), summary, findings))
+    Ok(report(findings.is_empty(), summary, findings))
 }
 
 pub fn check(root: &Path) -> Report {
-    let Some(re) = Res::new() else {
-        return cannot_run("the reference patterns did not compile");
-    };
-    let (max_stale, allowlist) = match docs_policy(root) {
-        Ok(p) => p,
-        Err(why) => return cannot_run(why),
-    };
+    resolve(root).unwrap_or_else(cannot_run)
+}
 
-    let Some(files) = corpus(root) else {
-        return cannot_run("git ls-files failed, so no file was scanned");
-    };
-    if files.is_empty() {
-        return cannot_run("the tracked corpus is empty, so this check proved nothing");
-    }
+fn resolve(root: &Path) -> Result<Report, String> {
+    let re = Res::new()?;
+    let (max_stale, allowlist) = docs_policy(root)?;
+    let files = corpus(root)?;
 
     let mut stale: Vec<String> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
@@ -622,7 +546,10 @@ pub fn check(root: &Path) -> Report {
                         } else {
                             match std::fs::read(&tpath) {
                                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-                                Err(_) => String::new(),
+                                Err(e) => {
+                                    unreadable.push(format!("{}: {e}", tpath.display()));
+                                    continue;
+                                }
                             }
                         };
                         let anchors = extract_markdown_anchors(&target_content);
@@ -647,7 +574,7 @@ pub fn check(root: &Path) -> Report {
     if !unreadable.is_empty() {
         let n = unreadable.len();
         unreadable.truncate(10);
-        return report(
+        return Ok(report(
             false,
             String::new(),
             std::iter::once(format!(
@@ -655,11 +582,11 @@ pub fn check(root: &Path) -> Report {
             ))
             .chain(unreadable)
             .collect(),
-        );
+        ));
     }
 
-    let baseline = load_baseline(root);
-    if let Some(ref base_set) = baseline {
+    let baseline = load_baseline(root)?;
+    if let Some(base_set) = &baseline {
         let new_breaks: Vec<&String> = stale.iter().filter(|f| !base_set.contains(*f)).collect();
         if !new_breaks.is_empty() {
             let mut findings = vec![format!(
@@ -668,27 +595,22 @@ pub fn check(root: &Path) -> Report {
                 BASELINE_FILE
             )];
             for nb in new_breaks {
-                findings.push(with_rename_hint(root, nb));
+                findings.push(with_rename_hint(root, &files, nb));
             }
-            return report(false, String::new(), findings);
+            return Ok(report(false, String::new(), findings));
         }
     }
 
     let n = stale.len() as i64;
-    let allowed_ceiling = if baseline.is_some() {
-        baseline.as_ref().map_or(max_stale, |b| b.len() as i64)
-    } else {
-        max_stale
-    };
+    let allowed_ceiling = baseline.map_or(max_stale, |b| b.len() as i64);
     if n > allowed_ceiling {
         let mut findings = vec![format!(
             "{n} stale reference(s) across {} tracked file(s) (max allowed {allowed_ceiling}):",
             files.len()
         )];
-        // Every one: this list is the backlog someone has to work through, and a
-        // silent cap hid 93 of 103 from the people deciding them (task_999).
-        findings.extend(stale.iter().map(|f| with_rename_hint(root, f)));
-        return report(false, String::new(), findings);
+        // Every one: this list is the backlog someone has to work through.
+        findings.extend(stale.iter().map(|f| with_rename_hint(root, &files, f)));
+        return Ok(report(false, String::new(), findings));
     }
     // The pass line states the count it measured, in the same form as the
     // failure line. Without it a clean tree printed no number, and anything
@@ -700,428 +622,289 @@ pub fn check(root: &Path) -> Report {
     } else {
         "the remainder is tolerated by the ceiling, not resolved"
     };
-    report(
+    Ok(report(
         true,
         format!(
             "{n} stale reference(s) across {} tracked file(s) (max allowed {allowed_ceiling}); {verdict}",
             files.len()
         ),
         Vec::new(),
-    )
+    ))
+}
+/// Planted trees for the tests here and in the documentation checks under `port`.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use crate::Report;
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    pub type Pairs<'a> = &'a [(&'a str, &'a str)];
+
+    /// One planted change to a check's clean tree, and all the check then says.
+    pub struct Row {
+        name: String,
+        check: String,
+        /// Text replaced in the base files.
+        edit: Vec<(String, String)>,
+        files: Vec<(String, String)>,
+        want: String,
+    }
+
+    pub fn row(name: &str, check: &str, edit: Pairs, files: Pairs, want: &str) -> Row {
+        let own = |pairs: Pairs| {
+            let pairs = pairs
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()));
+            pairs.collect()
+        };
+        Row {
+            name: name.to_owned(),
+            check: check.to_owned(),
+            edit: own(edit),
+            files: own(files),
+            want: want.to_owned(),
+        }
+    }
+
+    fn git(root: &Path, args: &[&str], input: &str) {
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=g", "-c", "user.email=g@example.invalid"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(child.wait().unwrap().success(), "git {args:?}");
+    }
+
+    /// Writes `files` below `root` and tracks them. A body may open with a word that makes it
+    /// something else: `raw:` one byte per character, `link:` a symlink, `socket:` a file no read
+    /// can open, `was:OLD` a file renamed from OLD in the last commit, `then:` a file written after
+    /// tracking, `gone:` one removed after it, and `unmerged:` a path a merge left open.
+    pub fn plant<'a>(root: &Path, files: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        let mut later = Vec::new();
+        for (rel, body) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match body.split_once(':') {
+                Some(("raw", bytes)) => {
+                    let bytes: Vec<u8> = bytes.chars().map(|c| u8::try_from(c).unwrap()).collect();
+                    fs::write(path, bytes).unwrap();
+                }
+                Some(("link", to)) => std::os::unix::fs::symlink(to, path).unwrap(),
+                Some(("socket", _)) => {
+                    std::os::unix::net::UnixListener::bind(path).unwrap();
+                }
+                Some(("was", old)) => {
+                    fs::write(root.join(old), "# one\n").unwrap();
+                    later.push((rel, "was", old));
+                }
+                Some(("unmerged", _)) => {
+                    fs::write(path, "").unwrap();
+                    later.push((rel, "unmerged", ""));
+                }
+                Some(("then", text)) => later.push((rel, "then", text)),
+                Some(("gone", text)) => {
+                    if !rel.starts_with(".git") {
+                        fs::write(path, text).unwrap();
+                    }
+                    later.push((rel, "gone", ""));
+                }
+                _ => fs::write(path, body).unwrap(),
+            }
+        }
+        git(root, &["init", "-q"], "");
+        git(root, &["add", "-A"], "");
+        for (rel, what, text) in later {
+            let path = root.join(rel);
+            match what {
+                "was" => {
+                    git(root, &["commit", "-qm", "one"], "");
+                    git(root, &["mv", text, rel], "");
+                    git(root, &["commit", "-qm", "two"], "");
+                }
+                "unmerged" => {
+                    let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+                    let stages = format!(
+                        "0 {empty}\t{rel}\n100644 {empty} 1\t{rel}\n100644 {empty} 2\t{rel}\n"
+                    );
+                    git(root, &["update-index", "--index-info"], &stages);
+                }
+                "then" => fs::write(path, text).unwrap(),
+                _ if path.is_dir() => fs::remove_dir_all(path).unwrap(),
+                _ => {
+                    fs::remove_file(&path).unwrap();
+                    // As git does, leave no empty directory behind.
+                    let mut dir = path.parent();
+                    while let Some(empty) = dir.filter(|d| fs::remove_dir(d).is_ok()) {
+                        dir = empty.parent();
+                    }
+                }
+            }
+        }
+    }
+
+    /// All a report says, with the tree's own path written as ROOT.
+    pub fn said(report: Report, root: &Path) -> String {
+        let text = match report.could_not_run {
+            Some(why) => format!("cannot run: {why}"),
+            None if report.ok => format!("clean: {}", report.summary),
+            None => report.findings.join("\n"),
+        };
+        text.replace(&*root.to_string_lossy(), "ROOT")
+    }
+
+    /// Fails with every `(name, got, want)` that differs; a want ending in `...` is a beginning.
+    pub fn agree(rows: impl IntoIterator<Item = (String, String, String)>) {
+        let mut failed = String::new();
+        for (name, got, want) in rows {
+            let same = match want.strip_suffix("...") {
+                Some(start) => got.starts_with(start),
+                None => got == want,
+            };
+            if !same {
+                failed += &format!("\n--- {name}\ngot:  {got}\nwant: {want}\n");
+            }
+        }
+        assert!(failed.is_empty(), "{failed}");
+    }
+
+    /// Runs each row's check over its base files, edited and added to.
+    pub fn every(bases: &[(&str, Pairs)], rows: &[Row], run: impl Fn(&str, &Path) -> Report) {
+        agree(rows.iter().map(|row| {
+            let base = bases.iter().filter(|(check, _)| *check == row.check);
+            let base = base.flat_map(|(_, files)| *files);
+            let mut files: BTreeMap<&str, String> =
+                base.map(|(rel, body)| (*rel, (*body).to_owned())).collect();
+            let mut idle = String::new();
+            for (from, to) in &row.edit {
+                if !files.values().any(|body| body.contains(from)) {
+                    idle += &format!("no base file holds {from:?}; ");
+                }
+                for body in files.values_mut() {
+                    *body = body.replace(from, to);
+                }
+            }
+            files.extend(row.files.iter().map(|(rel, body)| (&**rel, body.clone())));
+            let tmp = tempfile::tempdir().unwrap();
+            plant(tmp.path(), files.iter().map(|(rel, body)| (*rel, &**body)));
+            let got = said(run(&row.check, tmp.path()), tmp.path());
+            (row.name.clone(), idle + &got, row.want.clone())
+        }));
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    // Test code: a panic here IS the assertion. Scoped so production code stays under the lint.
-    #![allow(clippy::panic)]
-
+    use super::fixture::{every, row, Pairs};
     use super::*;
-    use std::fs;
 
-    /// A failed fixture must FAIL the test, never return early and be counted
-    /// as a pass -- a silently skipped setup is the defect this suite hunts.
-    fn repo() -> tempfile::TempDir {
-        let d = match tempfile::tempdir() {
-            Ok(d) => d,
-            Err(e) => unreachable!("fixture tempdir: {e}"),
+    const RESOLVE: &str = "doc-refs-resolve";
+    const HEADERS: &str = "doc-refs-headers";
+    const SSOT: &str = "usr/share/mios/mios.toml";
+    const POLICY: Pairs = &[(
+        SSOT,
+        "[docs]\nmax_stale_doc_refs = 0\nref_allowlist = [\"some/allowed/path.py\", \"gen-\", \"*.unit\"]\n",
+    )];
+
+    #[test]
+    fn references() {
+        let numbers = || (0..25).map(|i| format!("tools/missing-{i}.py"));
+        let many = format!(
+            "# AI-related: {}\n",
+            numbers().collect::<Vec<_>>().join(", ")
+        );
+        let each: String = numbers().map(|n| format!("\nf.py: {n}")).collect();
+        let clean = |files: usize| {
+            format!("clean: 0 stale reference(s) across {files} tracked file(s) (max allowed 0); every path named in an AI header or a markdown link resolves")
         };
-        let r = d.path().to_path_buf();
-        if let Err(e) = fs::create_dir_all(r.join("usr/share/mios")) {
-            unreachable!("fixture mkdir: {e}");
-        }
-        if let Err(e) = fs::write(
-            r.join(SSOT),
-            "[docs]\nmax_stale_doc_refs = 0\nref_allowlist = [\"some/allowed-token/path.py\"]\n",
-        ) {
-            unreachable!("fixture ssot: {e}");
-        }
-        for a in [
-            vec!["init", "-q"],
-            vec!["config", "user.email", "g@example.invalid"],
-            vec!["config", "user.name", "g"],
-            // The fixture commits; a caller's global signing setup must not reach it.
-            vec!["config", "commit.gpgsign", "false"],
-        ] {
-            match Command::new("git").arg("-C").arg(&r).args(&a).output() {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => unreachable!("fixture git {a:?}: {}", o.status),
-                Err(e) => unreachable!("fixture git {a:?}: {e}"),
-            }
-        }
-        d
-    }
-
-    /// Stage everything, and assert the index is non-empty afterwards: a
-    /// corpus that silently stayed empty would make every arm below vacuous.
-    fn track(r: &Path) {
-        match Command::new("git")
-            .arg("-C")
-            .arg(r)
-            .args(["add", "-A"])
-            .output()
-        {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => unreachable!("fixture git add: {}", o.status),
-            Err(e) => unreachable!("fixture git add: {e}"),
-        }
-        let files = corpus(r).unwrap_or_default();
-        assert!(
-            !files.is_empty(),
-            "fixture staged nothing, so the arm would prove nothing"
+        let stale = |files: usize, found: &str| {
+            let n = found.trim_start().lines().count();
+            format!(
+                "{n} stale reference(s) across {files} tracked file(s) (max allowed 0):\n{}",
+                found.trim_start()
+            )
+        };
+        let row = |name: &str, files: Pairs, want: &str| row(name, RESOLVE, &[], files, want);
+        let baseline = "# file\ttarget\na.py\ttools/gone.py\tdangling\n";
+        let heading = "# Real Heading\n\nContent\n";
+        every(
+            &[(RESOLVE, POLICY)],
+            &[
+                row("a header naming a missing file", &[("a.py", "# AI-related: tools/gone.py\n")], &stale(2, "a.py: tools/gone.py")),
+                row("a header naming a present file", &[("b.py", "# AI-related: a.py\n"), ("a.py", "x = 1\n")], &clean(3)),
+                row("none of 25 is left out", &[("f.py", &many)], &stale(2, &each)),
+                row("a file git does not track", &[("kept.py", "# AI-related: kept.py\n"), ("stray.py", "then:# AI-related: tools/gone.py\n")], &clean(2)),
+                row("a worktree under the repository", &[("a.py", "# AI-related: tools/gone.py\n"), (".worktrees/lane/a.py", "then:# AI-related: tools/gone.py\n")], &stale(2, "a.py: tools/gone.py")),
+                row("allowed by name, prefix and glob", &[("c.py", "# AI-related: some/allowed/path.py, gen-x.py, a/b.unit\n")], &clean(2)),
+                row("a token that only contains an allowed one", &[("d.py", "# AI-related: prefix/some/allowed/path.py/suffix.py\n")], &stale(2, "d.py: prefix/some/allowed/path.py/suffix.py")),
+                row("a link in .github", &[(".github/notes.md", "[x](../tools/gone.py)\n")], &stale(2, ".github/notes.md: ../tools/gone.py")),
+                row("a link to a missing heading", &[("target.md", heading), ("doc.md", "[l](target.md#nonexistent-heading)\n")], &stale(3, "doc.md: target.md#nonexistent-heading")),
+                row("a link to a heading", &[("target.md", heading), ("doc.md", "[l](target.md#real-heading)\n")], &clean(3)),
+                row("a Rust header", &[("lib.rs", "// AI-related: nonexistent/missing.rs\n")], &stale(2, "lib.rs: nonexistent/missing.rs")),
+                row("a TOML header", &[("config.toml", "# AI-related: nonexistent/missing.toml\n")], &stale(2, "config.toml: nonexistent/missing.toml")),
+                row("a unit header", &[("app.service", "# AI-related: nonexistent/missing.service\n")], &stale(2, "app.service: nonexistent/missing.service")),
+                row("a name outside ASCII", &[("\u{e9}.py", "# AI-related: tools/gone.py\n")], &stale(2, "\u{e9}.py: tools/gone.py")),
+                row("one rename", &[("a.py", "# AI-related: old_module.py\n"), ("new_module.py", "was:old_module.py")], &stale(3, "a.py: old_module.py (renamed: new_module.py)")),
+                row("two candidates", &[("a.py", "# AI-related: target.py\n"), ("dir_a/target.py", "# A\n"), ("dir_b/target.py", "# B\n")], &stale(4, "a.py: target.py (candidates: dir_a/target.py, dir_b/target.py)")),
+                row("one tolerated break", &[(BASELINE_FILE, baseline), ("a.py", "# AI-related: tools/gone.py\n")], "clean: 1 stale reference(s) across 2 tracked file(s) (max allowed 1); the remainder is tolerated by the ceiling, not resolved"),
+                row("another break at the same total", &[(BASELINE_FILE, baseline), ("a.py", "# AI-related: present.py\n"), ("present.py", "x = 1\n"), ("b.py", "# AI-related: tools/missing_b.py\n")], "1 new stale reference(s) not in baseline (usr/share/mios/reference/stale-refs-baseline.tsv):\nb.py: tools/missing_b.py"),
+                row("a baseline that cannot be read", &[(BASELINE_FILE, "raw:\u{ff}\n"), ("a.py", "x = 1\n")], "cannot run: ROOT/usr/share/mios/reference/stale-refs-baseline.tsv: invalid utf-8..."),
+                row("a tracked file that is gone", &[("a.py", "x = 1\n"), ("b.py", "gone:x = 1\n")], "1 tracked file(s) unreadable, so their references went unchecked\nb.py: No such file or directory (os error 2)"),
+                row("a link target that cannot be read", &[("a.md", "[l](d.md#x)\n"), ("d.md/x", "")], "1 tracked file(s) unreadable, so their references went unchecked\nROOT/d.md: Is a directory (os error 21)"),
+                row("nothing tracked", &[(".git/index", "gone:")], "cannot run: git ls-files listed no tracked file in ROOT..."),
+                row("nothing to scan", &[(SSOT, "then:[docs]\n"), ("a.txt", "")], "cannot run: the tracked corpus is empty, so this check proved nothing"),
+                row("no SSOT", &[(SSOT, "gone:"), ("a.py", "")], "cannot run: ROOT/usr/share/mios/mios.toml: No such file or directory (os error 2)"),
+            ],
+            |_, root| check(root),
         );
     }
 
     #[test]
-    fn a_header_naming_a_missing_file_is_stale() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("a.py"), "# AI-related: tools/does-not-exist.py\n");
-        track(r);
-        let rep = check(r);
-        assert!(!rep.ok, "a missing target must be reported");
-        assert!(
-            rep.findings.iter().any(|f| f.contains("does-not-exist.py")),
-            "the finding must name the missing target: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn headers_lists_every_unresolved_header() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(
-            r.join("a.py"),
-            "# AI-related: a.py, tools/gone.py
-",
-        );
-        let _ = fs::write(
-            r.join("b.sh"),
-            "# AI-doc: tools/also-gone.sh
-",
-        );
-        track(r);
-        let rep = headers(r);
-        assert_eq!(rep.check, "doc-refs-headers");
-        assert!(!rep.ok, "unresolved headers must be listed");
-        assert_eq!(
-            rep.findings,
-            ["a.py	tools/gone.py", "b.sh	tools/also-gone.sh"]
-        );
-        let _ = fs::write(
-            r.join("a.py"),
-            "# AI-related: a.py
-",
-        );
-        let _ = fs::write(
-            r.join("b.sh"),
-            "true
-",
-        );
-        assert!(headers(r).ok, "resolving headers must list nothing");
-    }
-
-    #[test]
-    fn every_stale_reference_is_listed_not_the_first_ten() {
-        let d = repo();
-        let r = d.path();
-        for i in 0..25 {
-            let _ = fs::write(
-                r.join(format!("f{i}.py")),
-                format!("# AI-related: tools/missing-{i}.py\n"),
-            );
-        }
-        track(r);
-        let rep = check(r);
-        let listed = (0..25)
-            .filter(|i| {
-                rep.findings
-                    .iter()
-                    .any(|f| f.ends_with(&format!("missing-{i}.py")))
-            })
-            .count();
-        assert_eq!(
-            listed, 25,
-            "a capped list hides the rest: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_header_naming_a_present_file_is_clean() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("b.py"), "# AI-related: a.py\n");
-        let _ = fs::write(r.join("a.py"), "x = 1\n");
-        track(r);
-        let rep = check(r);
-        assert!(rep.ok, "a resolving target must not be reported");
-        // The pass states its measurement, so a reader can compare counts.
-        assert!(
-            rep.summary.starts_with("0 stale reference(s) across "),
-            "the pass line must carry the count: {}",
-            rep.summary
-        );
-    }
-
-    #[test]
-    fn an_untracked_file_is_outside_the_corpus() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("kept.py"), "# AI-related: kept.py\n");
-        track(r);
-        // Written AFTER `git add`, so it is on disk but not in the index. A
-        // filesystem walk would read it; the tracked corpus must not.
-        let _ = fs::write(r.join("stray.py"), "# AI-related: tools/absent.py\n");
-        let rep = check(r);
-        assert!(
-            rep.ok,
-            "an untracked file must not move the verdict: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_worktree_copy_does_not_multiply_a_finding() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("a.py"), "# AI-related: tools/absent.py\n");
-        track(r);
-        let before = check(r).findings.len();
-        // A second full copy of the tree under the repo, untracked, is exactly
-        // what a `git worktree` looks like to a filesystem walk.
-        let _ = fs::create_dir_all(r.join(".worktrees/lane"));
-        let _ = fs::write(
-            r.join(".worktrees/lane/a.py"),
-            "# AI-related: tools/absent.py\n",
-        );
-        assert_eq!(
-            before,
-            check(r).findings.len(),
-            "a working copy under the repo must not be counted again"
-        );
-    }
-
-    #[test]
-    fn the_allowlist_exempts_a_matching_token() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("c.py"), "# AI-related: some/allowed-token/path.py\n");
-        track(r);
-        assert!(check(r).ok, "an allowlisted token must be exempt");
-    }
-
-    #[test]
-    fn a_token_merely_containing_an_allowlist_entry_is_stale() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(
-            r.join("d.py"),
-            "# AI-related: prefix/some/allowed-token/path.py/suffix.py\n",
-        );
-        track(r);
-        let rep = check(r);
-        assert!(
-            !rep.ok && rep.findings.iter().any(|f| f.contains("prefix/some/allowed-token/path.py/suffix.py")),
-            "a token merely containing an allowlist entry without matching must be reported stale: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_dot_github_file_is_inside_the_corpus() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::create_dir_all(r.join(".github"));
-        let _ = fs::write(
-            r.join(".github/notes.md"),
-            "[x](../tools/definitely-absent.py)\n",
-        );
-        track(r);
-        let rep = check(r);
-        assert!(
-            !rep.ok && rep.findings.iter().any(|f| f.contains("definitely-absent")),
-            "the old skip list matched '.git' as a substring and hid .github/: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn an_empty_corpus_cannot_run_rather_than_pass() {
-        let d = repo();
-        let r = d.path();
-        // Deliberately NOT calling track(): the index stays empty.
-        let rep = check(r);
-        assert!(
-            rep.could_not_run.is_some(),
-            "an empty corpus must not pass: {:?}",
-            rep.summary
-        );
-    }
-
-    #[test]
-    fn a_link_naming_an_existing_file_with_a_nonexistent_heading_is_stale() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("target.md"), "# Real Heading\n\nContent\n");
-        let _ = fs::write(r.join("doc.md"), "[link](target.md#nonexistent-heading)\n");
-        track(r);
-        let rep = check(r);
-        assert!(
-            !rep.ok
-                && rep
-                    .findings
-                    .iter()
-                    .any(|f| f.contains("nonexistent-heading")),
-            "a link to an existing file with a nonexistent fragment must be reported stale: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_link_naming_an_existing_file_with_an_existing_heading_is_clean() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("target.md"), "# Real Heading\n\nContent\n");
-        let _ = fs::write(r.join("doc.md"), "[link](target.md#real-heading)\n");
-        track(r);
-        let rep = check(r);
-        assert!(
-            rep.ok,
-            "a link to an existing heading must pass: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_rust_file_header_is_scanned() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("lib.rs"), "// AI-related: nonexistent/missing.rs\n");
-        track(r);
-        let rep = check(r);
-        assert!(
-            !rep.ok && rep.findings.iter().any(|f| f.contains("missing.rs")),
-            "a rust file with a stale header ref must be reported stale: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_toml_file_header_is_scanned() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(
-            r.join("config.toml"),
-            "# AI-related: nonexistent/missing.toml\n",
-        );
-        track(r);
-        let rep = check(r);
-        assert!(
-            !rep.ok && rep.findings.iter().any(|f| f.contains("missing.toml")),
-            "a toml file with a stale header ref must be reported stale: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn a_service_file_header_is_scanned() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(
-            r.join("app.service"),
-            "# AI-related: nonexistent/missing.service\n",
-        );
-        track(r);
-        let rep = check(r);
-        assert!(
-            !rep.ok && rep.findings.iter().any(|f| f.contains("missing.service")),
-            "a service file with a stale header ref must be reported stale: {:?}",
-            rep.findings
-        );
-    }
-
-    #[test]
-    fn when_a_stale_path_was_renamed_once_the_system_shall_emit_exactly_one_suggestion() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::write(r.join("old_module.py"), "# Old module\n");
-        track(r);
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(r)
-            .args(["commit", "-m", "init old module"])
-            .output();
-
-        let _ = fs::rename(r.join("old_module.py"), r.join("new_module.py"));
-        track(r);
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(r)
-            .args(["commit", "-m", "rename to new module"])
-            .output();
-
-        let suggestion = suggest_rename(r, "old_module.py");
-        assert_eq!(
-            suggestion,
-            RenameSuggestion::Exact("new_module.py".to_string()),
-            "a renamed path must produce exactly one suggestion: {:?}",
-            suggestion
-        );
-    }
-
-    #[test]
-    fn when_two_or_more_files_match_the_system_shall_emit_no_suggestion_and_list_the_candidates() {
-        let d = repo();
-        let r = d.path();
-        let _ = fs::create_dir_all(r.join("dir_a"));
-        let _ = fs::create_dir_all(r.join("dir_b"));
-        let _ = fs::write(r.join("dir_a/target.py"), "# A\n");
-        let _ = fs::write(r.join("dir_b/target.py"), "# B\n");
-        track(r);
-
-        let suggestion = suggest_rename(r, "target.py");
-        match suggestion {
-            RenameSuggestion::Ambiguous(cands) => {
-                assert_eq!(cands.len(), 2);
-                assert!(cands.contains(&"dir_a/target.py".to_string()));
-                assert!(cands.contains(&"dir_b/target.py".to_string()));
-            }
-            other => panic!("expected Ambiguous candidates, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn when_a_diff_fixes_one_reference_and_introduces_a_different_one_at_the_same_total_the_system_shall_fail_the_gate(
-    ) {
-        let d = repo();
-        let r = d.path();
-        // Setup baseline directory and file containing a known stale ref for a.py
-        let _ = fs::create_dir_all(r.join("usr/share/mios/reference"));
-        let _ = fs::write(
-            r.join(BASELINE_FILE),
-            "a.py\ttools/missing_a.py\tdangling\n",
-        );
-        // a.py is fixed (points to present.py)
-        let _ = fs::write(r.join("present.py"), "x = 1\n");
-        let _ = fs::write(r.join("a.py"), "# AI-related: present.py\n");
-        // b.py introduces a new stale ref (points to tools/missing_b.py)
-        let _ = fs::write(r.join("b.py"), "# AI-related: tools/missing_b.py\n");
-        track(r);
-
-        // Total stale refs count is 1 (equal to baseline count of 1)
-        let rep = check(r);
-        assert!(
-            !rep.ok,
-            "introducing a different reference at the same total must fail the gate: {:?}",
-            rep.findings
-        );
-        assert!(
-            rep.findings
-                .iter()
-                .any(|f| f.contains("not in baseline") || f.contains("missing_b.py")),
-            "the findings must name the new break: {:?}",
-            rep.findings
+    fn unresolved_headers_are_listed_by_file() {
+        let clean = "clean: 0 unresolved AI header reference(s) across 3 tracked file(s)";
+        every(
+            &[(HEADERS, POLICY)],
+            &[
+                row(
+                    "resolving headers",
+                    HEADERS,
+                    &[],
+                    &[("a.py", "# AI-related: a.py\n"), ("b.sh", "true\n")],
+                    clean,
+                ),
+                row(
+                    "two that do not resolve",
+                    HEADERS,
+                    &[],
+                    &[
+                        ("a.py", "# AI-related: a.py, tools/gone.py\n"),
+                        ("b.sh", "# AI-doc: tools/also-gone.sh\n"),
+                    ],
+                    "a.py\ttools/gone.py\nb.sh\ttools/also-gone.sh",
+                ),
+                row(
+                    "not a checkout",
+                    HEADERS,
+                    &[],
+                    &[(".git", "gone:")],
+                    "cannot run: git ls-files failed in ROOT (exit 128)...",
+                ),
+            ],
+            |name, root| {
+                let report = headers(root);
+                assert_eq!(report.check, name);
+                report
+            },
         );
     }
 }

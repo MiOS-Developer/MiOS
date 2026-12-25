@@ -7,6 +7,10 @@ version.workspace = true
 edition.workspace = true
 description = "Expand ${MIOS_*} placeholders from the SSOT with a real parser, preserving systemd runtime references"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
 mios-resolver = { path = "../mios-resolver" }
 toml.workspace = true

@@ -1096,7 +1096,10 @@ fn app(merged: &Value, a: &Args) -> Result<String, String> {
         // Keep the desktop visible when the app's scoped popup cannot start.
         mode = if desktop { Mode::Float } else { Mode::Window };
     }
-    if mode == Mode::Float && tmux(&["list-commands", "new-pane"]).is_err() {
+    // A tmux with floats but without their title option (3.7) refuses the whole command.
+    if mode == Mode::Float
+        && !tmux(&["list-commands", "new-pane"]).is_ok_and(|usage| usage.contains("[-T "))
+    {
         mode = Mode::Window;
     }
     let session = tmux(&["display-message", "-p", "-t", &pane, "#{session_id}"])?;
@@ -1540,9 +1543,12 @@ mod tests {
                 .collect(),
         );
         for page in 0..5 {
-            let menu = menu_page_argv(&data, true, 6, 20, Some("system"), page, |_| true)
-                .unwrap()
-                .expect("every tiny page must fit");
+            // Only the five rows above: terminal apps installed on the test machine join the section.
+            let menu = menu_page_argv(&data, true, 6, 20, Some("system"), page, |bin| {
+                bin == template["argv"][0].as_str().unwrap()
+            })
+            .unwrap()
+            .expect("every tiny page must fit");
             let rows = menu_rows(&menu);
             assert!(rows.len() + 2 <= 6);
             assert!(rows.iter().any(|row| row[0] == format!("Proof {page}")));

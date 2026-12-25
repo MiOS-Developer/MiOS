@@ -599,15 +599,27 @@ def _run_all_folded_web_research_suites():
 
 def test_dated_news_evidence_and_extract_metadata():
     """Publication dates and substantive article bytes govern current-news evidence."""
-    import importlib.machinery
-    import importlib.util
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
     from pathlib import Path
     root = Path(__file__).resolve().parents[4]
-    loader = importlib.machinery.SourceFileLoader("mios_news_extract_fixture",
-        str(root / "usr/libexec/mios/mios-web-extract"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    extract = importlib.util.module_from_spec(spec)
-    loader.exec_module(extract)
+    fixtures = {}
+
+    class Pages(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = fixtures[self.path.rsplit("/", 1)[-1]].encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     today = "2026-11-03"
     prose = ("The fictional research team published a detailed measurement report. "
              "The event described in the report occurred on 2026-10-10. "
@@ -620,9 +632,9 @@ def test_dated_news_evidence_and_extract_metadata():
             schema["about"] = {"@type": "Event", "startDate": event}
         return ('<html><head><script type="application/ld+json">' + json.dumps(schema)
                 + '</script></head><body><article><p>' + body + '</p></article></body></html>')
-    urls = {kind: "https://evidence.invalid/reports/" + kind for kind in
+    urls = {kind: f"http://127.0.0.1:{server.server_port}/reports/{kind}" for kind in
             ("verified", "old", "index", "loading", "event-only", "future")}
-    fixtures = {
+    fixtures |= {
         "verified": article(urls["verified"], today, event="2026-10-10"),
         "old": article(urls["old"], "2024-01-02", modified=today, event=today),
         "index": '<html><head><meta property="og:type" content="website"></head><main><p>'
@@ -635,9 +647,19 @@ def test_dated_news_evidence_and_extract_metadata():
         "future": article(urls["future"], "2026-11-04", event=today),
     }
     documents = {}
-    for kind, raw in fixtures.items():
-        metadata = extract.article_metadata(raw, urls[kind], 3000)
-        documents[kind] = {"content": prose, **metadata}
+    try:
+        for kind, url in urls.items():
+            done = subprocess.run([str(root / "tools/lib/miosd.sh"), "mios-web-extract", "--limit", "3000", url],
+                                  capture_output=True, text=True, timeout=30)
+            if done.returncode == 127:
+                print("SKIP test_dated_news_evidence_and_extract_metadata: " + done.stderr.strip())
+                return
+            documents[kind] = json.loads(done.stdout)
+            # The research stages must reject a page on its metadata, not for lack of text.
+            documents[kind]["content"] = prose
+    finally:
+        server.shutdown()
+        server.server_close()
     assert documents["verified"]["published_date"] == today
     assert documents["verified"]["event_dates"] == ["2026-10-10"]
     assert documents["old"]["published_date"] == "2024-01-02" and documents["old"]["modified_date"] == today

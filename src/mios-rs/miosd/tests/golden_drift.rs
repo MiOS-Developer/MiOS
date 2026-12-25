@@ -4,6 +4,8 @@
 // Review flow (the goldenfile crate's, without the dependency): a mismatch fails
 // with a diff hint; an intentional wording change is `UPDATE_GOLDENFILES=1 cargo
 // test -p miosd --test golden_drift`, then the golden diff is reviewed in the PR.
+// The gate runs the repo's own programs: build them all first (MIOS_NATIVE_BIN_DIR may name
+// their directory), or the output lists each as not built.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +19,19 @@ fn repo_root() -> PathBuf {
         .nth(3)
         .expect("repo root above the crate")
         .to_path_buf()
+}
+
+/// Name a built `mios*` program without the directory this machine built it in.
+fn without_program_dirs(line: &str) -> String {
+    let word = |word: &str| match word.rsplit_once('/') {
+        Some((dir, name))
+            if dir.starts_with('/') && name.starts_with("mios") && Path::new(word).is_file() =>
+        {
+            format!("<BIN>/{name}")
+        }
+        _ => word.to_owned(),
+    };
+    line.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
 
 /// Drop `: line N:` (it moves with every edit to the script) and replace the
@@ -35,7 +50,7 @@ fn normalize(raw: &str, root: &Path, script: &Path) -> String {
                 l = format!("{}:{}", &l[..i], &rest[digits + 1..]);
             }
         }
-        out.push_str(&l);
+        out.push_str(&without_program_dirs(&l));
         out.push('\n');
     }
     out
@@ -45,7 +60,10 @@ fn capture() -> String {
     let repo = repo_root();
     let script = repo.join("automation/98-drift-checks.sh");
     let scratch = tempfile::tempdir().expect("scratch root");
-    let root = scratch.path().canonicalize().expect("canonical scratch root");
+    let root = scratch
+        .path()
+        .canonicalize()
+        .expect("canonical scratch root");
     let out = Command::new("bash")
         .arg(&script)
         .env("MIOS_DRIFT_CHECK_ROOT", &root)
@@ -60,8 +78,15 @@ fn capture() -> String {
     // golden does not depend on pipe interleaving.
     let mut body = normalize(&String::from_utf8_lossy(&out.stdout), &root, &script);
     body.push_str("---- stderr ----\n");
-    body.push_str(&normalize(&String::from_utf8_lossy(&out.stderr), &root, &script));
-    body.push_str(&format!("---- exit {} ----\n", out.status.code().unwrap_or(-1)));
+    body.push_str(&normalize(
+        &String::from_utf8_lossy(&out.stderr),
+        &root,
+        &script,
+    ));
+    body.push_str(&format!(
+        "---- exit {} ----\n",
+        out.status.code().unwrap_or(-1)
+    ));
     body
 }
 
@@ -102,6 +127,15 @@ fn normalize_strips_line_numbers_and_paths() {
         normalize(raw, root, script),
         "<SCRIPT>: <ROOT>/VERSION: No such file\n"
     );
+    let program = env!("CARGO_BIN_EXE_miosd");
+    let built = format!("rebuild with {program} and /no/such/miosd\n");
+    assert_eq!(
+        normalize(&built, root, script),
+        "rebuild with <BIN>/miosd and /no/such/miosd\n"
+    );
     // a dropped or reworded line must change the result
-    assert_ne!(normalize("a\nb\n", root, script), normalize("a\n", root, script));
+    assert_ne!(
+        normalize("a\nb\n", root, script),
+        normalize("a\n", root, script)
+    );
 }

@@ -1,5 +1,5 @@
 // AI-hint: Static lint of every long-running [Service] unit against the [security.unit_sandbox] directive floor; exempt roster, documented deviations and the shrink-only baseline all come from the SSOT.
-// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tests/test-task-2133-systemd-sandbox-fitness-function.py
+// AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tools/native/mios-unit-sandbox-lint/tests/cli.rs
 
 #![forbid(unsafe_code)]
 #![warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -140,7 +140,7 @@ fn run(root: &Path, emit: bool) -> Result<bool, String> {
     Ok(ok)
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let (mut root, mut emit) = (".".to_string(), false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {

@@ -534,7 +534,7 @@ tailnet() {
     fi
     MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" MIOS_HOST_TOML="$dir/no-host.toml" \
     MIOS_HOST_TOML_D="$dir/mios.d" \
-        python3 "$ROOT/usr/libexec/mios/mios-tailscale-sync" --mesh-only "--socket=$sock"
+        "$ROOT/tools/lib/miosd.sh" mios-tailscale-sync --mesh-only "--socket=$sock"
 }
 
 # ssh and ssh-keygen from the distro ([deployment.cloud.ssh] names the package).
@@ -645,7 +645,7 @@ codex() {
         start)
             select_runtime; select_config; up
             "$RT" exec -u "$(dc_user)" "$(container_name)" bash -lc \
-                "bash $(need workspace root)/$(need workspace primary)/.devcontainer/mios-agent-pipe-dev start && /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --project-agent-clients"
+                "bash $(need workspace root)/$(need workspace primary)/.devcontainer/mios-agent-pipe-dev start && /usr/libexec/mios/mios-mcp-server --project-agent-clients"
             codex check ;;
         check)
             select_runtime; select_config
@@ -660,12 +660,10 @@ test -x /usr/libexec/mios/mios-agent-relay
 tmux -V
 oh-my-posh --version
 /usr/libexec/mios/mios-gen render-tmux-theme --runtime "${XDG_CACHE_HOME:-$HOME/.cache}/mios-cloud-theme"
-python3 - <<"PY"
-import json, subprocess
-catalog = json.loads(subprocess.check_output(["mios", "agents"], text=True))
-for row in catalog["agents"]:
-    subprocess.run([row["executable"], "--version"], check=True, timeout=30)
-PY
+agents="$(mios agents | "$WORKSPACE_ROOT/tools/lib/native.sh" mios-toml-get --from - --rows agents @ executable)" || exit 1
+[[ -z "$agents" ]] || while read -r _ program; do
+    timeout -s KILL 30 "$program" --version </dev/null || { echo "$program --version failed" >&2; exit 1; }
+done <<<"$agents"
 bash "$WORKSPACE_ROOT/.devcontainer/mios-agent-pipe-dev" check
 echo "MiOS image userspace, SSOT theme, agent catalog and gateway checks passed."
 ' ;;

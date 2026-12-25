@@ -7,7 +7,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "${1:-}" == --toolchain ]]; then
     fail() { echo "[55-native-build] ERROR: $*" >&2; exit 1; }
-    getter="${MIOS_TOML_GET:-$ROOT_DIR/usr/libexec/mios/mios-toml-get}"
+    getter="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
     [[ -x "$getter" ]] || fail "MiOS TOML getter must be staged before toolchain provisioning"
     get() { MIOS_TOML_ROOT="$ROOT_DIR" "$getter" --vendor "$@"; }
     channel="$(get build.toolchain channel)"
@@ -21,7 +21,7 @@ if [[ "${1:-}" == --toolchain ]]; then
         || fail "[build.toolchain].rustup_home and .cargo_home must be absolute paths"
     export RUSTUP_HOME CARGO_HOME
     set --
-    for c in $(get build.toolchain components | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)))'); do
+    for c in $(get --lines build.toolchain.components); do
         set -- "$@" -c "$c"
     done
     [[ $# -gt 0 ]] || fail "[build.toolchain].components is empty"

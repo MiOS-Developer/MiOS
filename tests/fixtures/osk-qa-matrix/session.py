@@ -21,7 +21,7 @@ import time
 from urllib.parse import unquote
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-HELPER = ROOT / "usr/libexec/mios/mios-osk-focus.py"
+HELPER = ["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-osk-focus.py"]
 LIVE_RUNTIME = pathlib.Path("/run/user") / str(os.getuid())
 
 
@@ -148,7 +148,7 @@ class NestedSession:
         session_addr = "unix:path=" + str(session_path)
         # No dbus-launch with the host DISPLAY, no implicit session activation.
         self._spawn(["dbus-daemon", "--session", "--nofork", "--nopidfile",
-                     "--address=" + session_addr])
+                     "--address=" + session_addr], env=self.env)
         self._wait(session_path.is_socket, 4, "private session bus")
         self.env["DBUS_SESSION_BUS_ADDRESS"] = private_bus_address(session_addr, self.runtime)
         before_x = self._x_sockets()
@@ -335,7 +335,7 @@ class NestedSession:
         return self._private_probe("grab", app_name, "1" if password else "0")
 
     def start_helper(self):
-        proc = self.launch(["python3", str(HELPER)])
+        proc = self.launch(HELPER)
         time.sleep(0.4)
         return proc
 

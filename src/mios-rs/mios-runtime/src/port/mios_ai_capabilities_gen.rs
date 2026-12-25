@@ -1,0 +1,1104 @@
+// AI-hint: Writes or checks the verb and capability manifests projected from mios.toml, measures AI-hint header coverage, and searches the app inventory through agent-pipe.
+// AI-related: usr/libexec/mios/mios-ai-capabilities-gen, usr/libexec/mios/mios-ai-hint-coverage, usr/libexec/mios/mios-ai-manifest-gen, usr/libexec/mios/mios-app-search, src/mios-rs/mios-runtime/src/port/ai_tag.rs
+use super::ai_tag::{start_of, Tagger};
+use crate::support::{self, at, float_repr, Json, Outcome};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
+
+pub const TOOLS: &[crate::Tool] = &[
+    ("mios-ai-capabilities-gen", |args| {
+        exit("mios-ai-capabilities-gen", capabilities_main(args))
+    }),
+    ("mios-ai-hint-coverage", |args| {
+        exit("mios-ai-hint-coverage", coverage_main(args))
+    }),
+    ("mios-ai-manifest-gen", |args| {
+        exit("mios-ai-manifest-gen", manifest_main(args))
+    }),
+    ("mios-app-search", |args| {
+        exit("mios-app-search", search_main(args))
+    }),
+];
+
+fn exit(program: &str, done: Outcome<i32>) -> i32 {
+    done.unwrap_or_else(|e| {
+        eprintln!("{program}: {e}");
+        1
+    })
+}
+
+// ---- argparse ----
+
+#[derive(Debug, Default)]
+struct Args {
+    given: Vec<(&'static str, String)>,
+    words: Vec<String>,
+}
+
+impl Args {
+    fn has(&self, name: &str) -> bool {
+        self.given.iter().any(|row| row.0 == name)
+    }
+    fn all(&self, name: &str) -> Vec<String> {
+        let rows = self.given.iter().filter(|row| row.0 == name);
+        rows.map(|row| row.1.clone()).collect()
+    }
+    fn last(&self, name: &str) -> Option<String> {
+        self.all(name).pop()
+    }
+    fn int(&self, name: &str) -> Result<Option<i64>, String> {
+        let Some(text) = self.last(name) else {
+            return Ok(None);
+        };
+        let bad = |_| format!("argument {name}: invalid int value: {}", quoted(&text));
+        text.trim().parse().map(Some).map_err(bad)
+    }
+}
+
+/// argparse's reading of `args`; `options` says which take a value, `words` whether the tool has positionals.
+fn parse(args: &[String], options: &[(&'static str, bool)], words: bool) -> Result<Args, String> {
+    type Found = (&'static str, bool, Option<String>);
+    let find = |arg: &str| -> Result<Option<Found>, String> {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
+            None => (arg.to_owned(), None),
+        };
+        let name = if name == "-h" { "--help".into() } else { name };
+        let mut near: Vec<_> = options.iter().filter(|o| o.0 == name).collect();
+        if near.is_empty() && name.starts_with("--") && name.len() > 2 {
+            near = options.iter().filter(|o| o.0.starts_with(&name)).collect();
+        }
+        match near[..] {
+            [] => Ok(None),
+            [one] => Ok(Some((one.0, one.1, value))),
+            _ => {
+                let names: Vec<_> = near.iter().map(|o| o.0).collect();
+                Err(format!(
+                    "ambiguous option: {arg} could match {}",
+                    names.join(", ")
+                ))
+            }
+        }
+    };
+    let is_word = |arg: &str| -> Result<bool, String> {
+        let digits = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+        let number = arg.strip_prefix('-').is_some_and(digits) && arg.parse::<f64>().is_ok();
+        Ok(!arg.starts_with('-')
+            || arg.len() == 1
+            || (find(arg)?.is_none() && (number || arg.contains(' '))))
+    };
+    let (mut out, mut extra) = (Args::default(), Vec::new());
+    let (mut rest, mut only_words, mut run) = (args.iter().peekable(), false, true);
+    while let Some(arg) = rest.next() {
+        if only_words || is_word(arg)? {
+            // argparse gives the positional only its first unbroken run of words.
+            if words && (run || out.words.is_empty()) {
+                out.words.push(arg.clone());
+                run = true;
+            } else {
+                extra.push(arg.clone());
+            }
+            continue;
+        }
+        if arg == "--" {
+            only_words = true;
+            continue;
+        }
+        run = false;
+        match find(arg)? {
+            None => extra.push(arg.clone()),
+            Some((name, false, None)) => {
+                out.given.push((name, String::new()));
+                if name == "--help" {
+                    return Ok(out);
+                }
+            }
+            Some((name, false, Some(value))) => {
+                let value = quoted(&value);
+                return Err(format!(
+                    "argument {name}: ignored explicit argument {value}"
+                ));
+            }
+            Some((name, true, Some(value))) => out.given.push((name, value)),
+            Some((name, true, None)) => match rest.peek() {
+                Some(value) if *value != "--" && is_word(value)? => {
+                    out.given.push((name, (*value).clone()));
+                    rest.next();
+                }
+                _ => return Err(format!("argument {name}: expected one argument")),
+            },
+        }
+    }
+    if words && out.words.is_empty() {
+        return Err("the following arguments are required: query".into());
+    }
+    if !extra.is_empty() {
+        return Err(format!("unrecognized arguments: {}", extra.join(" ")));
+    }
+    Ok(out)
+}
+
+/// Exit 2 with the usage paragraph of `help`, as argparse does.
+fn refuse(program: &str, help: &str, message: &str) -> i32 {
+    let usage = help.split("\n\n").next().unwrap_or_default();
+    eprintln!("{usage}\n{program}: error: {message}");
+    2
+}
+
+/// `parse`, with `-h`/`--help` and refusals already answered as an exit code.
+fn arguments(
+    program: &str,
+    help: &str,
+    args: &[String],
+    options: &[(&'static str, bool)],
+    words: bool,
+) -> Result<Args, i32> {
+    let options: Vec<_> = [("--help", false)].iter().chain(options).copied().collect();
+    let parsed = parse(args, &options, words).map_err(|e| refuse(program, help, &e))?;
+    if parsed.has("--help") {
+        support::quiet_pipe();
+        println!("{help}");
+        return Err(0);
+    }
+    Ok(parsed)
+}
+
+/// Python's repr() of a string, for messages.
+fn quoted(text: &str) -> String {
+    let mark = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(mark);
+    for c in text.chars() {
+        match c {
+            c if c == mark || c == '\\' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push(mark);
+    out
+}
+
+// ---- projections of mios.toml ----
+
+const CAPABILITIES_DOC: &str =
+    "mios-ai-capabilities-gen -- project mios.toml [verbs.*]+[recipes.*] -> the
+unified, RBAC-filterable capability manifest ai/v1/capabilities.generated.json.
+
+  mios-ai-capabilities-gen          # regenerate the manifest (write)
+  mios-ai-capabilities-gen --check  # verify committed == projection (exit 1 on drift)
+
+The committed artifact is projected at ceiling=interactive (every known-tier
+capability); agent-pipe filters it again per caller at request time.
+Paths override via MIOS_TOML / MIOS_CAPS_OUT.";
+
+const MANIFEST_DOC: &str =
+    "mios-ai-manifest-gen -- project mios.toml [verbs.*] -> ai/v1/tools.generated.json.
+
+Usage:
+  mios-ai-manifest-gen           # regenerate the manifest (write)
+  mios-ai-manifest-gen --check   # verify the committed manifest is in sync (exit 1 on drift)
+  mios-ai-manifest-gen --root DIR  # take every default path from under DIR
+
+The generated manifest is the COMMITTED, diffable projection of the live verb
+catalog (registry_kind=\"verb-catalog\") -- distinct from the file-backed Hermes
+build-tools registry (ai/v1/tools.json, registry_kind=\"hermes-build-tools\").";
+
+/// Permission tiers a capability may have, least privileged first; the committed projection admits all of them.
+const TIERS: [&str; 3] = ["read", "write", "interactive"];
+
+fn env_or(name: &str, default: String) -> String {
+    std::env::var(name).unwrap_or(default)
+}
+
+fn read_toml(path: &str) -> Outcome<toml::Table> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(text
+        .parse()
+        .map_err(|e: toml::de::Error| format!("{path}: {}", e.message()))?)
+}
+
+/// The sub-tables of [`section`].
+fn tables<'a>(
+    doc: &'a toml::Table,
+    section: &str,
+) -> impl Iterator<Item = (&'a String, &'a toml::Table)> {
+    let rows = doc.get(section).and_then(toml::Value::as_table);
+    rows.into_iter()
+        .flatten()
+        .filter_map(|(name, spec)| Some((name, spec.as_table()?)))
+}
+
+/// A verb the agent may call; an entry without `section` is a configurator button.
+fn verbs(doc: &toml::Table) -> impl Iterator<Item = (&String, &toml::Table)> {
+    tables(doc, "verbs").filter(|(_, spec)| spec.contains_key("section"))
+}
+
+fn truthy(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::String(text) => !text.is_empty(),
+        toml::Value::Integer(n) => *n != 0,
+        toml::Value::Float(n) => *n != 0.0,
+        toml::Value::Boolean(yes) => *yes,
+        toml::Value::Array(rows) => !rows.is_empty(),
+        toml::Value::Table(rows) => !rows.is_empty(),
+        toml::Value::Datetime(_) => true,
+    }
+}
+
+/// `str(value)`
+fn text(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => text.clone(),
+        toml::Value::Boolean(yes) => if *yes { "True" } else { "False" }.into(),
+        toml::Value::Float(n) => float_repr(*n),
+        other => other.to_string(),
+    }
+}
+
+/// `int(value)`, None where Python raises.
+fn int(value: &toml::Value) -> Option<i64> {
+    match value {
+        toml::Value::Integer(n) => Some(*n),
+        toml::Value::Boolean(yes) => Some(i64::from(*yes)),
+        toml::Value::Float(n) if n.is_finite() => Some(*n as i64),
+        toml::Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn field(spec: &toml::Table, key: &str, default: &str) -> String {
+    spec.get(key).map_or_else(|| default.into(), text)
+}
+
+/// `str(value)`
+fn json_text(value: &Json) -> String {
+    match value {
+        Json::Str(text) => text.clone(),
+        other => json_repr(other),
+    }
+}
+
+/// `repr(value)`
+fn json_repr(value: &Json) -> String {
+    let joined = |rows: Vec<String>| rows.join(", ");
+    match value {
+        Json::Null => "None".into(),
+        Json::Bool(yes) => if *yes { "True" } else { "False" }.into(),
+        Json::Str(text) => quoted(text),
+        Json::List(rows) => format!("[{}]", joined(rows.iter().map(json_repr).collect())),
+        Json::Dict(rows) => {
+            let row =
+                |(key, value): &(String, Json)| format!("{}: {}", quoted(key), json_repr(value));
+            format!("{{{}}}", joined(rows.iter().map(row).collect()))
+        }
+        number => number.dumps(false, false),
+    }
+}
+
+fn filled(value: Option<&Json>) -> Option<&Json> {
+    value.filter(|v| {
+        !matches!(v, Json::Null | Json::Bool(false) | Json::Int(0))
+            && !matches!(v, Json::Str(s) if s.is_empty())
+            && !matches!(v, Json::List(r) if r.is_empty())
+            && !matches!(v, Json::Dict(r) if r.is_empty())
+    })
+}
+
+fn string(text: impl Into<String>) -> Json {
+    Json::Str(text.into())
+}
+
+fn dict<const N: usize>(rows: [(&str, Json); N]) -> Json {
+    Json::Dict(rows.map(|(key, value)| (key.into(), value)).into())
+}
+
+fn first(text: &str, count: usize) -> String {
+    text.chars().take(count).collect()
+}
+
+struct Skill {
+    description: String,
+    /// The verbs and skills its steps call.
+    uses: Vec<String>,
+}
+
+fn skills(dir: &Path) -> Outcome<BTreeMap<String, Skill>> {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+        })
+        .collect();
+    paths.sort();
+    let mut out = BTreeMap::new();
+    for path in paths {
+        let Some(spec @ Json::Dict(_)) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|body| Json::parse(&body).ok())
+        else {
+            continue;
+        };
+        let body = filled(spec.get("body")).unwrap_or(&spec);
+        let uses = match (body, filled(body.get("steps"))) {
+            (Json::Dict(_), None) => Vec::new(),
+            (Json::Dict(_), Some(Json::List(steps))) => steps
+                .iter()
+                .filter_map(|step| filled(step.get("verb")).map(json_text))
+                .collect(),
+            // Guessing here would rate the skill as safe as one that calls nothing.
+            _ => return Err(format!("{}: body.steps is not a list", path.display()).into()),
+        };
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = filled(spec.get("name")).map_or_else(|| stem.into_owned(), json_text);
+        let description = spec.get("description").map(json_text).unwrap_or_default();
+        out.insert(name, Skill { description, uses });
+    }
+    Ok(out)
+}
+
+fn rank(tier: &str) -> usize {
+    let tier = tier.trim().to_lowercase();
+    let known = TIERS.iter().position(|known| *known == tier);
+    known.unwrap_or(TIERS.len())
+}
+
+/// The highest tier among everything `name` reaches: a cycle takes the strictest tier, an unknown step an unknown one.
+fn skill_tier(
+    name: &str,
+    skills: &BTreeMap<String, Skill>,
+    verbs: &BTreeMap<&str, String>,
+    seen: &mut Vec<String>,
+) -> String {
+    if seen.iter().any(|s| s == name) {
+        return TIERS[TIERS.len() - 1].into();
+    }
+    seen.push(name.into());
+    let mut best: Option<String> = None;
+    for used in skills.get(name).map_or(&[][..], |s| &s.uses) {
+        let tier = if let Some(tier) = verbs.get(used.as_str()) {
+            tier.clone()
+        } else if skills.contains_key(used) {
+            skill_tier(used, skills, verbs, seen)
+        } else {
+            "(unknown)".into()
+        };
+        if best.as_ref().is_none_or(|b| rank(&tier) > rank(b)) {
+            best = Some(tier);
+        }
+    }
+    seen.pop();
+    best.unwrap_or_else(|| "read".into())
+}
+
+fn capabilities(toml_path: &str) -> Outcome<Json> {
+    let doc = read_toml(toml_path)?;
+    let beside = Path::new(toml_path).parent().unwrap_or(Path::new(""));
+    let skills = skills(&beside.join("skills"))?;
+    let row =
+        |name: &str, kind: &str, tier: &str, extra: Option<(&str, Vec<String>)>, about: &str| {
+            let mut row = vec![
+                ("name".into(), string(name)),
+                ("kind".into(), string(kind)),
+                ("tier".into(), string(tier)),
+            ];
+            if let Some((key, items)) = extra {
+                let items = items.into_iter().map(Json::Str).collect();
+                row.push((key.into(), Json::List(items)));
+            }
+            row.push(("description".into(), string(first(about, 200))));
+            Json::Dict(row)
+        };
+    let known = |tier: &str| rank(tier) < TIERS.len();
+    // In (kind, name) order, which is the committed order.
+    let mut data = Vec::new();
+    for (name, spec) in tables(&doc, "recipes").collect::<BTreeMap<_, _>>() {
+        let tier = field(spec, "permission", "read");
+        if known(&tier) {
+            let on = |platform: &&str| spec.get(*platform).is_some_and(truthy);
+            let platforms = ["linux", "windows"].iter().copied().filter(on);
+            let platforms = Some(("platforms", platforms.map(str::to_owned).collect()));
+            let about = field(spec, "description", "");
+            data.push(row(name, "recipe", &tier, platforms, &about));
+        }
+    }
+    let tiers: BTreeMap<_, _> = verbs(&doc)
+        .map(|(name, spec)| (name.as_str(), field(spec, "permission", "read")))
+        .collect();
+    for (name, skill) in &skills {
+        let tier = skill_tier(name, &skills, &tiers, &mut Vec::new());
+        if known(&tier) {
+            let uses = Some(("uses", skill.uses.clone()));
+            data.push(row(name, "skill", &tier, uses, &skill.description));
+        }
+    }
+    for (name, spec) in verbs(&doc).collect::<BTreeMap<_, _>>() {
+        let tier = &tiers[name.as_str()];
+        if known(tier) {
+            let about = spec.get("description").filter(|v| truthy(v));
+            let about = about.map_or_else(|| field(spec, "desc", ""), text);
+            data.push(row(name, "verb", tier, None, &about));
+        }
+    }
+    let count = |key: &str| {
+        let mut rows: Vec<(String, Json)> = Vec::new();
+        for value in data.iter().filter_map(|c| c.get(key)?.as_str()) {
+            match rows.iter_mut().find(|row| row.0 == value) {
+                Some((_, Json::Int(n))) => *n += 1,
+                _ => rows.push((value.into(), Json::Int(1))),
+            }
+        }
+        Json::Dict(rows)
+    };
+    let summary = dict([
+        ("total", Json::Int(data.len() as i64)),
+        ("by_kind", count("kind")),
+        ("by_tier", count("tier")),
+    ]);
+    Ok(dict([
+        ("object", string("mios.capability.manifest")),
+        ("ceiling", string("interactive")),
+        ("summary", summary),
+        ("data", Json::List(data)),
+    ]))
+}
+
+fn rows(doc: &Json) -> &[Json] {
+    match doc.get("data") {
+        Some(Json::List(rows)) => rows,
+        _ => &[],
+    }
+}
+
+fn read_committed(path: &str) -> Outcome<(String, Json)> {
+    let raw = std::fs::read_to_string(path)?;
+    let doc = Json::parse(&raw)?;
+    Ok((raw, doc))
+}
+
+fn capability_diffs(generated: &Json, committed: &Json) -> Vec<String> {
+    let keyed = |doc| {
+        let label = |row: &Json, key| row.get(key).map(json_text).unwrap_or_default();
+        let key = |row| (label(row, "kind"), label(row, "name"));
+        let rows = rows(doc).iter().map(|row| (key(row), row));
+        rows.collect::<BTreeMap<_, _>>()
+    };
+    let (new, old) = (keyed(generated), keyed(committed));
+    let mut diffs = Vec::new();
+    for (kind, name) in new.keys().filter(|key| !old.contains_key(*key)) {
+        diffs.push(format!("+ {kind}:{name} (in SSOT, missing from committed)"));
+    }
+    for (kind, name) in old.keys().filter(|key| !new.contains_key(*key)) {
+        diffs.push(format!("- {kind}:{name} (committed, no longer in SSOT)"));
+    }
+    for (key, now) in &new {
+        let Some(was) = old.get(key) else { continue };
+        for what in ["tier", "platforms"] {
+            let show = |row: &Json| json_repr(row.get(what).unwrap_or(&Json::Null));
+            let sorted = |row: &Json| match row.get(what) {
+                Some(Json::List(items)) => {
+                    let mut items: Vec<_> = items.iter().map(json_text).collect();
+                    items.sort();
+                    items
+                }
+                other => filled(other).map(json_text).into_iter().collect(),
+            };
+            if sorted(now) != sorted(was) {
+                let (was, now) = (show(was), show(now));
+                diffs.push(format!("~ {}:{} {what} {was} -> {now}", key.0, key.1));
+            }
+        }
+    }
+    diffs
+}
+
+fn capabilities_main(args: &[String]) -> Outcome<i32> {
+    support::quiet_pipe();
+    if let Some(code) = support::standard_flags("mios-ai-capabilities-gen", CAPABILITIES_DOC, args)
+    {
+        return Ok(code);
+    }
+    let toml = env_or("MIOS_TOML", "/usr/share/mios/mios.toml".into());
+    let out = env_or(
+        "MIOS_CAPS_OUT",
+        "/usr/share/mios/ai/v1/capabilities.generated.json".into(),
+    );
+    let doc = capabilities(&toml)?;
+    let body = doc.pretty(2, false, false) + "\n";
+    if !args.iter().any(|arg| arg == "--check") {
+        std::fs::write(&out, &body).map_err(|e| format!("{out}: {e}"))?;
+        let count = rows(&doc).len();
+        println!("[caps-gen] wrote {count} capabilities -> {out}");
+        return Ok(0);
+    }
+    let (raw, committed) = match read_committed(&out) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("[caps-gen] committed manifest unreadable ({out}): {e}");
+            return Ok(1);
+        }
+    };
+    let mut diffs = capability_diffs(&doc, &committed);
+    if diffs.is_empty() && raw != body {
+        diffs.push(
+            "bytes differ from what write mode produces (summary/ceiling/formatting drift)".into(),
+        );
+    }
+    if diffs.is_empty() {
+        println!("[caps-gen] capability manifest in sync with SSOT");
+        return Ok(0);
+    }
+    eprintln!("[caps-gen] capabilities.generated.json STALE vs mios.toml:");
+    for diff in diffs.iter().take(30) {
+        eprintln!("    {diff}");
+    }
+    eprintln!("[caps-gen] regenerate with: mios-ai-capabilities-gen");
+    Ok(1)
+}
+
+fn manifest(toml_path: &str) -> Outcome<Json> {
+    let doc = read_toml(toml_path)?;
+    let entry = |(name, spec): (&String, &toml::Table)| {
+        let filled = |key| spec.get(key).filter(|v| truthy(v));
+        let trimmed = |key| filled(key).map(text).unwrap_or_default().trim().to_owned();
+        let mut row = vec![
+            ("name", string(name.as_str())),
+            ("model_name", string(trimmed("model_name"))),
+            ("section", string(field(spec, "section", "Misc"))),
+            ("sig", string(field(spec, "sig", ""))),
+            ("description", string(field(spec, "desc", ""))),
+            ("tier", string(field(spec, "tier", "common"))),
+            ("permission", string(field(spec, "permission", "read"))),
+            ("hidden", Json::Bool(filled("hidden").is_some())),
+        ];
+        let group = trimmed("conflict_group");
+        if !group.is_empty() {
+            row.push(("conflict_group", string(group)));
+        }
+        if let Some(limit) = filled("parallel_limit").and_then(int).filter(|n| *n >= 1) {
+            row.push(("parallel_limit", Json::Int(limit)));
+        }
+        Json::Dict(row.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    };
+    let sorted: BTreeMap<_, _> = verbs(&doc).collect();
+    let data: Vec<_> = sorted.into_iter().map(entry).collect();
+    Ok(dict([
+        ("object", string("mios.verb.catalog")),
+        ("version", string("v1")),
+        ("registry_kind", string("verb-catalog")),
+        ("generated", Json::Bool(true)),
+        ("source", string("/usr/share/mios/mios.toml#[verbs.*]")),
+        ("count", Json::Int(data.len() as i64)),
+        ("data", Json::List(data)),
+    ]))
+}
+
+fn manifest_diffs(generated: &Json, committed: &Json) -> Vec<String> {
+    if !matches!(committed, Json::Dict(_)) {
+        return vec!["committed manifest missing or unparseable".into()];
+    }
+    let named = |doc| {
+        let row = |row: &Json| Some((json_text(filled(row.get("name"))?), row.dumps(true, false)));
+        rows(doc).iter().filter_map(row).collect::<BTreeMap<_, _>>()
+    };
+    let (new, old) = (named(generated), named(committed));
+    let mut diffs = Vec::new();
+    for name in new.keys().filter(|name| !old.contains_key(*name)) {
+        diffs.push(format!(
+            "+ verb '{name}' in SSOT but not in committed manifest"
+        ));
+    }
+    for name in old.keys().filter(|name| !new.contains_key(*name)) {
+        diffs.push(format!(
+            "- verb '{name}' in committed manifest but not in SSOT"
+        ));
+    }
+    for (name, row) in &new {
+        if old.get(name).is_some_and(|was| was != row) {
+            diffs.push(format!("~ verb '{name}' changed (regenerate the manifest)"));
+        }
+    }
+    if committed.get("registry_kind").and_then(Json::as_str) != Some("verb-catalog") {
+        diffs.push("committed manifest registry_kind != 'verb-catalog'".into());
+    }
+    diffs
+}
+
+fn manifest_main(args: &[String]) -> Outcome<i32> {
+    support::quiet_pipe();
+    if let Some(code) = support::standard_flags("mios-ai-manifest-gen", MANIFEST_DOC, args) {
+        return Ok(code);
+    }
+    let named = |(i, arg): (usize, &String)| match arg.strip_prefix("--root") {
+        Some("") => args.get(i + 1).cloned(),
+        Some(rest) => rest.strip_prefix('=').map(str::to_owned),
+        None => None,
+    };
+    let root = args.iter().enumerate().find_map(named);
+    let root = root.unwrap_or_else(|| "/".into());
+    let under = |path: &str| Path::new(&root).join(path).display().to_string();
+    let toml = env_or("MIOS_TOML", under("usr/share/mios/mios.toml"));
+    let out = env_or(
+        "MIOS_VERB_MANIFEST",
+        under("usr/share/mios/ai/v1/tools.generated.json"),
+    );
+    let doc = manifest(&toml)?;
+    let count = rows(&doc).len();
+    let body = doc.pretty(2, true, false) + "\n";
+    if !args.iter().any(|arg| arg == "--check") {
+        std::fs::write(&out, &body).map_err(|e| format!("{out}: {e}"))?;
+        println!("[manifest-gen] wrote {out} ({count} verbs, registry_kind=verb-catalog).");
+        return Ok(0);
+    }
+    let (raw, committed) = match read_committed(&out) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("[manifest-gen] FAIL: cannot read committed manifest {out}: {e}");
+            return Ok(1);
+        }
+    };
+    let mut diffs = manifest_diffs(&doc, &committed);
+    if diffs.is_empty() && raw != body {
+        diffs.push(
+            "bytes differ from what write mode produces (formatting/whitespace drift)".into(),
+        );
+    }
+    if diffs.is_empty() {
+        println!("[manifest-gen] OK: {out} in sync ({count} verbs).");
+        return Ok(0);
+    }
+    eprintln!("[manifest-gen] DRIFT: {out} is stale vs mios.toml [verbs.*]:");
+    for diff in diffs.iter().take(40) {
+        eprintln!("    {diff}");
+    }
+    eprintln!("[manifest-gen] regenerate with: mios-ai-manifest-gen");
+    Ok(1)
+}
+
+// ---- AI-hint coverage ----
+
+const COVERAGE_HELP: &str = "\
+usage: mios-ai-hint-coverage [-h] [--root ROOT] [--max-untagged MAX_UNTAGGED]
+                             [--tagger TAGGER] [--json] [--list]
+
+options:
+  -h, --help            show this help message and exit
+  --root ROOT           repo/system root to scan (repeatable; default: cwd)
+  --max-untagged MAX_UNTAGGED
+                        ratchet ceiling override (max permitted untagged
+                        files)
+  --tagger TAGGER       accepted and ignored: the tagger is built in
+  --json                machine-readable summary
+  --list                always print the untagged file list";
+
+fn joined(root: &str, rel: &str) -> String {
+    Path::new(root).join(rel).to_string_lossy().into_owned()
+}
+
+/// The most untagged files allowed and where that came from: environment, then [ai_tag].max_untagged of the
+/// highest layer that sets it, then no ceiling, so a bare checkout only reports.
+fn ceiling(roots: &[String]) -> (i64, &'static str) {
+    let env = std::env::var("MIOS_AITAG_MAX_UNTAGGED").unwrap_or_default();
+    if let Ok(limit) = env.trim().parse() {
+        return (limit, "env MIOS_AITAG_MAX_UNTAGGED");
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut layers = vec!["/usr/share/mios/mios.toml".to_owned()];
+    layers.extend(roots.iter().map(|r| joined(r, "usr/share/mios/mios.toml")));
+    layers.push("/etc/mios/mios.toml".into());
+    layers.push(format!("{home}/.config/mios/mios.toml"));
+    let set = layers.iter().rev().find_map(|path| {
+        let value = read_toml(path)
+            .ok()?
+            .get("ai_tag")?
+            .get("max_untagged")?
+            .clone();
+        (value.as_str() != Some("")).then_some(value)
+    });
+    match set.as_ref().and_then(int) {
+        Some(limit) => (limit, "[ai_tag].max_untagged"),
+        None => (
+            1_000_000_000,
+            "fallback (report-only: no ceiling configured)",
+        ),
+    }
+}
+
+/// The paths git ignores, which are not shipped; none when git cannot say.
+fn ignored(paths: &[String], root: &str) -> BTreeSet<String> {
+    let argv = ["git", "-C", root, "check-ignore", "-z", "--stdin"];
+    let input = paths.join("\0");
+    match support::run(&argv, Some(input.as_bytes()), Some(Duration::from_secs(20))) {
+        Ok(done) if done.code == 0 => String::from_utf8_lossy(&done.stdout)
+            .split('\0')
+            .map(str::to_owned)
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The first 8192 characters, with every line break as "\n".
+fn read_head(path: &str) -> String {
+    let text = String::from_utf8_lossy(&start_of(path, 2 * 4 * 8192).unwrap_or_default())
+        .replace("\r\n", "\n");
+    first(&text.replace('\r', "\n"), 8192)
+}
+
+/// How many taggable files `roots` hold, and the sorted paths of those without a hint.
+fn untagged(roots: &[String]) -> Outcome<(usize, Vec<String>)> {
+    // Only whether a hint is there counts, so its length cap does not matter.
+    let tagger = Tagger::new(&toml::Value::Table(Default::default()))?;
+    let mut paths = tagger.walk(roots);
+    let skipped = ignored(&paths, &roots[0]);
+    paths.retain(|path| !skipped.contains(path));
+    let sidecars = tagger.sidecars(&roots[0]);
+    let total = paths.len();
+    let mut missing = paths;
+    missing.retain(|path| {
+        let hint = tagger.hint_for(path, &read_head(path), &roots[0], &sidecars);
+        hint.is_empty()
+    });
+    missing.sort();
+    Ok((total, missing))
+}
+
+fn coverage_main(args: &[String]) -> Outcome<i32> {
+    const NAME: &str = "mios-ai-hint-coverage";
+    let options = [
+        ("--root", true),
+        ("--max-untagged", true),
+        ("--tagger", true),
+        ("--json", false),
+        ("--list", false),
+    ];
+    let args = match arguments(NAME, COVERAGE_HELP, args, &options, false) {
+        Ok(args) => args,
+        Err(code) => return Ok(code),
+    };
+    let set = match args.int("--max-untagged") {
+        Ok(set) => set,
+        Err(e) => return Ok(refuse(NAME, COVERAGE_HELP, &e)),
+    };
+    let mut roots = args.all("--root");
+    if roots.is_empty() {
+        roots.push(".".into());
+    }
+    let (total, missing) = untagged(&roots)?;
+    let (ceiling, source) = set.map_or_else(|| ceiling(&roots), |n| (n, "--max-untagged"));
+    let untagged = missing.len();
+    let tagged = total - untagged;
+    let percent = if total > 0 {
+        100.0 * tagged as f64 / total as f64
+    } else {
+        100.0
+    };
+    let over = untagged as i64 > ceiling;
+    support::quiet_pipe();
+    if args.has("--json") {
+        let report = dict([
+            ("tagged", Json::Int(tagged as i64)),
+            ("total", Json::Int(total as i64)),
+            ("untagged", Json::Int(untagged as i64)),
+            (
+                "coverage_pct",
+                Json::Float(format!("{percent:.2}").parse()?),
+            ),
+            ("ceiling", Json::Int(ceiling)),
+            ("ceiling_source", string(source)),
+            ("ok", Json::Bool(!over)),
+            (
+                "missing",
+                Json::List(missing.into_iter().map(Json::Str).collect()),
+            ),
+            ("tagger", string("mios-ai-tag")),
+        ]);
+        println!("{}", report.pretty(2, false, true));
+    } else {
+        println!("[ai-hint-coverage] tagged={tagged}/{total} ({percent:.2}%) untagged={untagged} ceiling={ceiling} [{source}]");
+        if (over || args.has("--list")) && untagged > 0 {
+            println!("[ai-hint-coverage] untagged taggable files:");
+            for path in &missing {
+                println!("    {path}");
+            }
+        }
+    }
+    if over {
+        eprintln!("[ai-hint-coverage] FAIL: {untagged} untagged > ceiling {ceiling}. Tag new files with `mios-ai-tag`, or (only for prompt/data files that must stay header-free) raise [ai_tag].max_untagged.");
+    }
+    Ok(i32::from(over))
+}
+
+// ---- app search ----
+
+const SEARCH_HELP: &str = "\
+usage: mios-app-search [-h] [--limit LIMIT] [--json] query [query ...]
+
+positional arguments:
+  query          natural-language query
+
+options:
+  -h, --help     show this help message and exit
+  --limit LIMIT
+  --json         emit raw JSON";
+
+/// `urllib.parse.quote(text)`
+fn url_quote(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"_.-~/".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn search(query: &str, limit: i64) -> Outcome<Json> {
+    let base = std::env::var("MIOS_AGENT_PIPE_URL").unwrap_or_else(|_| {
+        let config = support::config().ok();
+        let port = config.as_ref().and_then(|c| at(c, "ports.agent_pipe"));
+        format!("http://localhost:{}", port.map_or("8700".into(), text))
+    });
+    let base = base.trim_end_matches('/');
+    let url = format!(
+        "{base}/v1/app-search?query={}&limit={limit}",
+        url_quote(query)
+    );
+    let reply = support::http("GET", &url, &[], None, Duration::from_secs(60))?;
+    if reply.status >= 400 {
+        return Err(format!("HTTP Error {}", reply.status).into());
+    }
+    Json::parse(&String::from_utf8_lossy(&reply.body))
+}
+
+fn hit_line(hit: &Json) -> String {
+    let show = |key| hit.get(key).map(json_text).unwrap_or_default();
+    let score = match hit.get("score") {
+        Some(Json::Float(score)) => *score,
+        Some(Json::Int(score)) => *score as f64,
+        _ => 0.0,
+    };
+    let (category, name) = (show("category"), show("name"));
+    let about = first(&show("description"), 70);
+    format!("  [{category:<14}] {name:<28}  score={score:.3}  {about}")
+}
+
+fn search_main(args: &[String]) -> Outcome<i32> {
+    const NAME: &str = "mios-app-search";
+    let options = [("--limit", true), ("--json", false)];
+    let args = match arguments(NAME, SEARCH_HELP, args, &options, true) {
+        Ok(args) => args,
+        Err(code) => return Ok(code),
+    };
+    let limit = match args.int("--limit") {
+        Ok(limit) => limit.unwrap_or(5),
+        Err(e) => return Ok(refuse(NAME, SEARCH_HELP, &e)),
+    };
+    let query = args.words.join(" ");
+    let data = search(&query, limit).map_err(|e| format!("agent-pipe unreachable: {e}"))?;
+    support::quiet_pipe();
+    if args.has("--json") {
+        println!("{}", data.dumps(false, true));
+        return Ok(0);
+    }
+    if !matches!(data, Json::Dict(_)) {
+        return Err("agent-pipe did not answer with a JSON object".into());
+    }
+    match filled(data.get("hits")) {
+        Some(Json::List(hits)) => hits.iter().for_each(|hit| println!("{}", hit_line(hit))),
+        _ => {
+            let size = data.get("inventory_size").map_or("0".into(), json_text);
+            let query = quoted(&query);
+            eprintln!("{NAME}: no hits for {query} (inventory_size={size})");
+            return Ok(2);
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SSOT: &str = r#"
+[verbs.b]
+section = "s"
+permission = "Write"
+desc = "é"
+hidden = 1
+parallel_limit = "3"
+conflict_group = " g "
+[verbs.button]
+label = "x"
+[verbs.bad]
+section = "s"
+permission = "root"
+[recipes.r]
+windows = "dir"
+linux = ""
+permission = "interactive"
+"#;
+
+    #[test]
+    fn manifests_and_coverage_follow_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str, body: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            path.display().to_string()
+        };
+        let toml = put("mios.toml", SSOT);
+        for (file, body) in [
+            ("1", r#"{"name":"loop1","steps":[{"verb":"loop2"}]}"#),
+            (
+                "2",
+                r#"{"name":"loop2","body":{"steps":[{"verb":"loop1"},{"verb":"b"},4]}}"#,
+            ),
+            ("3", r#"{"steps":[{"verb":"bad"}]}"#),
+            ("4", r#"{"steps":[{"verb":"missing"}]}"#),
+            ("5", "not json"),
+        ] {
+            put(&format!("skills/{file}.json"), body);
+        }
+        let doc = capabilities(&toml).unwrap();
+        assert_eq!(
+            doc.dumps(false, false),
+            r#"{"object": "mios.capability.manifest", "ceiling": "interactive", "summary": {"total": 4, "by_kind": {"recipe": 1, "skill": 2, "verb": 1}, "by_tier": {"interactive": 3, "Write": 1}}, "data": [{"name": "r", "kind": "recipe", "tier": "interactive", "platforms": ["windows"], "description": ""}, {"name": "loop1", "kind": "skill", "tier": "interactive", "uses": ["loop2"], "description": ""}, {"name": "loop2", "kind": "skill", "tier": "interactive", "uses": ["loop1", "b"], "description": ""}, {"name": "b", "kind": "verb", "tier": "Write", "description": "é"}]}"#
+        );
+        assert!(capability_diffs(&doc, &doc).is_empty());
+        let old =
+            r#"{"data":[{"kind":"verb","name":"b","tier":"read"},{"kind":"verb","name":"gone"}]}"#;
+        let diffs = capability_diffs(&doc, &Json::parse(old).unwrap());
+        assert_eq!(diffs.len(), 5);
+        assert_eq!(
+            diffs[3..],
+            [
+                "- verb:gone (committed, no longer in SSOT)",
+                "~ verb:b tier 'read' -> 'Write'",
+            ]
+        );
+        put("skills/6.json", r#"{"steps":7}"#);
+        assert!(capabilities(&toml).is_err(), "steps is not a list");
+        assert!(capabilities("/no/such/mios.toml").is_err());
+
+        let doc = manifest(&toml).unwrap();
+        assert_eq!(
+            doc.dumps(true, false),
+            r#"{"count": 2, "data": [{"conflict_group": "g", "description": "é", "hidden": true, "model_name": "", "name": "b", "parallel_limit": 3, "permission": "Write", "section": "s", "sig": "", "tier": "common"}, {"description": "", "hidden": false, "model_name": "", "name": "bad", "permission": "root", "section": "s", "sig": "", "tier": "common"}], "generated": true, "object": "mios.verb.catalog", "registry_kind": "verb-catalog", "source": "/usr/share/mios/mios.toml#[verbs.*]", "version": "v1"}"#
+        );
+        let old = r#"{"data":[{"name":"b"},{"name":"c"}]}"#;
+        assert_eq!(
+            manifest_diffs(&doc, &Json::parse(old).unwrap()),
+            [
+                "+ verb 'bad' in SSOT but not in committed manifest",
+                "- verb 'c' in committed manifest but not in SSOT",
+                "~ verb 'b' changed (regenerate the manifest)",
+                "committed manifest registry_kind != 'verb-catalog'",
+            ]
+        );
+
+        for (file, body) in [
+            (
+                "usr/share/mios/mios.toml",
+                "# AI-hint: x\n[aihints.foo]\npath = '/usr/lib/foo'\nhint = 'binary'\n",
+            ),
+            ("usr/lib/foo", "ELF\0"),
+            ("dist/skipped.sh", "x"),
+            ("data.json", "{}"),
+        ] {
+            put(&format!("root/{file}"), body);
+        }
+        let root = dir.path().join("root").display().to_string();
+        let run =
+            || coverage_main(&["--root", &root, "--max-untagged=0"].map(String::from)).unwrap();
+        assert_eq!(run(), 0, "all tagged");
+        put("root/new.sh", "x");
+        assert_eq!(run(), 1, "a new untagged file");
+    }
+
+    #[test]
+    fn arguments_and_hits_keep_their_text() {
+        let read = |line: &str| {
+            let args: Vec<_> = line.split('|').map(str::to_owned).collect();
+            parse(&args, &[("--limit", true), ("--json", false)], true)
+        };
+        let args = read("my|app|--lim|-3|--json").unwrap();
+        assert_eq!(args.words, ["my", "app"]);
+        assert_eq!(
+            (args.int("--limit"), args.has("--json")),
+            (Ok(Some(-3)), true)
+        );
+        assert_eq!(read("--|--json").unwrap().words, ["--json"]);
+        for (line, error) in [
+            ("a|--json|b", "unrecognized arguments: b"),
+            (
+                "a|--limit|--json",
+                "argument --limit: expected one argument",
+            ),
+            ("--json", "the following arguments are required: query"),
+            (
+                "a|--json=1",
+                "argument --json: ignored explicit argument '1'",
+            ),
+        ] {
+            assert_eq!(read(line).unwrap_err(), error, "{line}");
+        }
+
+        let hit = r#"{"category":"gui","name":"Némo","score":0.98765,"description":"note"}"#;
+        assert_eq!(
+            hit_line(&Json::parse(hit).unwrap()),
+            "  [gui           ] Némo                          score=0.988  note"
+        );
+        assert_eq!(url_quote("é&/x ?"), "%C3%A9%26/x%20%3F");
+        assert_eq!(quoted("no'ne\n\u{1b}"), "\"no'ne\\n\\x1b\"");
+        let value = Json::parse(r#"[null,true,{"a":"b"},2.5]"#).unwrap();
+        assert_eq!(json_text(&value), "[None, True, {'a': 'b'}, 2.5]");
+    }
+
+    fn write(dir: &Path, rel: &str, body: &str) -> String {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        path.display().to_string()
+    }
+
+    #[test]
+    fn from_test_task_1693_preserve_ai_hint_discoverability() {
+        let row = |hint| format!("[aihints.p]\npath = 'usr/bin/ported'\nhint = '{hint}'\n");
+        for (registry, body, total, untagged) in [
+            (String::new(), "ELF\0", 2, 0),
+            (row("Ported tool"), "ELF\0", 3, 0),
+            (row(""), "ELF\0", 2, 0),
+            (String::new(), "#!/bin/sh\n", 3, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ssot = format!("# AI-hint: fixture\n{registry}");
+            write(dir.path(), "usr/share/mios/mios.toml", &ssot);
+            write(dir.path(), "usr/bin/script", "#!/bin/sh\n# AI-hint: x\n");
+            let ported = write(dir.path(), "usr/bin/ported", body);
+            let missing = vec![ported; untagged];
+            let root = dir.path().display().to_string();
+            assert_eq!(
+                super::untagged(&[root]).unwrap(),
+                (total, missing),
+                "{registry}{body:?}"
+            );
+        }
+    }
+}

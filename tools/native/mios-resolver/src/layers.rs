@@ -5,6 +5,8 @@ use crate::merge::{deep_merge, normalize_mons_layer};
 use figment::providers::Serialized;
 use figment::value::{Dict, Map};
 use figment::{Figment, Metadata, Profile, Provider};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -211,6 +213,91 @@ pub fn merge_readable_layer_files<P: AsRef<Path>>(
     merge_layers(paths, true)
 }
 
+thread_local! {
+    /// The files this resolve has parsed so far; `None` outside [`Reuse`].
+    static PARSED: RefCell<Option<HashMap<PathBuf, toml::Value>>> = const { RefCell::new(None) };
+    static PARSE_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While this lives, a layer counts when it parses, even with a colour or port that `check_layer` refuses: one
+/// wrong value must not take a person's other settings away from a running service.
+pub(crate) struct ParseOnly(());
+
+impl ParseOnly {
+    pub(crate) fn start() -> Self {
+        PARSE_ONLY.set(true);
+        ParseOnly(())
+    }
+}
+
+impl Drop for ParseOnly {
+    fn drop(&mut self) {
+        PARSE_ONLY.set(false);
+    }
+}
+
+/// While this lives, a layer file is read and parsed once. The checks of one resolve read the same files
+/// up to three times, and parsing the vendor file is most of what a resolve costs. Dropping it frees them,
+/// so a service that stays up keeps nothing and the next resolve sees new edits.
+pub(crate) struct Reuse(bool);
+
+impl Reuse {
+    pub(crate) fn start() -> Self {
+        Reuse(PARSED.with_borrow_mut(|parsed| {
+            let outermost = parsed.is_none();
+            parsed.get_or_insert_default();
+            outermost
+        }))
+    }
+}
+
+impl Drop for Reuse {
+    fn drop(&mut self) {
+        if self.0 {
+            PARSED.set(None);
+        }
+    }
+}
+
+enum Unreadable {
+    File(std::io::Error),
+    Layer(ResolverError),
+}
+
+/// One parsed layer file, `None` when it is absent.
+fn layer(path: &Path) -> Result<Option<toml::Value>, Unreadable> {
+    let known = PARSED.with_borrow(|parsed| parsed.as_ref()?.get(path).cloned());
+    if known.is_some() {
+        return Ok(known);
+    }
+    // Reading a pipe would wait for a writer for ever.
+    #[cfg(unix)]
+    if fs::metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) {
+        return Err(Unreadable::File(std::io::ErrorKind::InvalidInput.into()));
+    }
+    let body = match fs::read_to_string(path) {
+        Ok(body) => body,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Unreadable::File(e)),
+    };
+    // A CRLF/BOM checkout must resolve exactly like an LF one.
+    let body = mios_ssot_walk::normalize_text(&body).into_owned();
+    let name = path.display().to_string();
+    let checked = if PARSE_ONLY.get() {
+        crate::diagnose::parse_layer(&name, &body)
+    } else {
+        crate::diagnose::check_layer(&name, &body)
+    };
+    let mut layer = toml::Value::Table(checked.map_err(|e| Unreadable::Layer(e.into()))?);
+    normalize_mons_layer(&mut layer);
+    PARSED.with_borrow_mut(|parsed| {
+        if let Some(parsed) = parsed {
+            parsed.insert(path.to_path_buf(), layer.clone());
+        }
+    });
+    Ok(Some(layer))
+}
+
 fn merge_layers<P: AsRef<Path>>(
     paths: &[P],
     skip_refused: bool,
@@ -219,30 +306,22 @@ fn merge_layers<P: AsRef<Path>>(
     let mut refused = Vec::new();
     for path in paths {
         let path = path.as_ref();
-        let body = match fs::read_to_string(path) {
-            Ok(body) => body,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) if skip_refused && e.kind() == std::io::ErrorKind::PermissionDenied => {
+        let layer = match layer(path) {
+            Ok(Some(layer)) => layer,
+            Ok(None) => continue,
+            Err(Unreadable::File(e))
+                if skip_refused && e.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
                 refused.push(path.to_path_buf());
                 continue;
             }
-            Err(e) => {
+            Err(Unreadable::File(e)) => {
                 return Err(ResolverError::TypeShape {
                     msg: format!("{}: {e}", path.display()),
                 })
             }
+            Err(Unreadable::Layer(e)) => return Err(e),
         };
-        // A CRLF/BOM checkout must resolve exactly like an LF one.
-        let body = mios_ssot_walk::normalize_text(&body).into_owned();
-        crate::diagnose::check_layer(&path.display().to_string(), &body)?;
-        let layer = body
-            .parse::<toml::Table>()
-            .map_err(|source| ResolverError::LayerParse {
-                path: path.display().to_string(),
-                source,
-            })?;
-        let mut layer = toml::Value::Table(layer);
-        normalize_mons_layer(&mut layer);
         deep_merge(&mut merged, layer);
     }
     // After every tier: a person's tier may select a palette the vendor names.
@@ -343,6 +422,16 @@ mod tests {
             normalize_path_str("C:\\MiOS\\usr\\share"),
             "C:/MiOS/usr/share"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_is_refused_instead_of_waited_for() {
+        let dir = tempdir().unwrap();
+        let pipe = dir.path().join("mios.toml");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(merge_layers(&[pipe], true).is_err());
     }
 
     static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -506,6 +595,25 @@ mod tests {
             Some("http://blade:8700/v1")
         );
         assert_eq!(merged["ai"]["extra"].as_str(), Some(""));
+    }
+
+    #[test]
+    fn one_resolve_reads_a_file_once_and_the_next_one_reads_it_again() {
+        let (_dir, paths) = layer_files(&["a = 1\n"]);
+        let read = || {
+            merge_layer_files(&paths)
+                .unwrap()
+                .get("a")
+                .and_then(toml::Value::as_integer)
+        };
+        {
+            let _outer = Reuse::start();
+            assert_eq!(read(), Some(1));
+            fs::write(&paths[0], "a = 2\n").unwrap();
+            drop(Reuse::start());
+            assert_eq!(read(), Some(1), "an inner guard must not end the outer one");
+        }
+        assert_eq!(read(), Some(2));
     }
 
     #[test]

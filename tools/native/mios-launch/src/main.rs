@@ -438,7 +438,11 @@ mod desktop {
         if args.first().is_some_and(|a| {
             matches!(
                 a.as_str(),
-                "--host-terminal" | "--stage-host-terminal" | "--dispatch" | "--tmux"
+                "--host-terminal"
+                    | "--stage-host-terminal"
+                    | "--dispatch"
+                    | "--tmux"
+                    | "--build-monitor"
             )
         }) {
             unsafe {
@@ -647,25 +651,23 @@ mod desktop {
             return Ok(());
         }
         if args.first().is_some_and(|a| a == "--build-monitor") {
-            let value = |flag: &str| {
-                args.iter()
-                    .position(|a| a == flag)
-                    .and_then(|i| args.get(i + 1))
-                    .map(String::as_str)
-                    .ok_or_else(|| format!("{flag} needs a path"))
-            };
-            let python = value("--python")?;
-            let script = value("--monitor-script")?;
-            if !std::path::Path::new(python).is_file() || !std::path::Path::new(script).is_file() {
-                return Err("Build monitor executable or asset missing".into());
+            // Older scripts also name an interpreter and a script file; both are ignored.
+            let program = env::current_exe()
+                .map_err(|e| e.to_string())?
+                .with_file_name("mios-mon.exe");
+            if !program.is_file() {
+                return Err(format!(
+                    "Build monitor program missing: {}",
+                    program.display()
+                ));
             }
+            let program = program.to_str().ok_or("Non-UTF-8 monitor path")?;
             let mut point = POINT { x: 0, y: 0 };
             let _ = unsafe { GetCursorPos(&mut point) };
             let work = monitor(point)?;
             let mut rendered = mios_service_core::launcher::render_monitor(
                 config,
-                python,
-                script,
+                &[program, "--pipeline"],
                 engine,
                 work.height > work.width,
             )?;
@@ -860,7 +862,18 @@ mod desktop {
     }
 }
 
+/// The programs built into this one on Windows ([build.native.folded_windows]).
+#[cfg(windows)]
+const PROGRAMS: &[mios_resolver::folded::Program] = &[("mios-wallpaperd", || {
+    mios_wallpaperd::main();
+    std::process::ExitCode::SUCCESS
+})];
+
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = mios_resolver::folded::run(PROGRAMS) {
+        std::process::exit(i32::from(code != std::process::ExitCode::SUCCESS));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let proof = args
         .first()
@@ -889,6 +902,8 @@ fn main() {
                         | "--stage-host-terminal"
                         | "--dispatch"
                         | "--tmux"
+                        // The build goes on and prints the reason itself.
+                        | "--build-monitor"
                         // A locked or remote session cannot answer a message box.
                         | "--headless"
                 )

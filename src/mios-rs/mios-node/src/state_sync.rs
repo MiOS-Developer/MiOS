@@ -484,8 +484,12 @@ mod tests {
         assert_eq!(node_b.get("config.timeout"), Some(&b"30s".to_vec()));
 
         node_b.set("config.timeout".to_string(), b"60s".to_vec());
-        node_a.merge_remote_store(node_b.vector_clock.clone(), node_b.replicable_elements());
+        node_a.set("config.other".to_string(), b"x".to_vec());
+        let applied =
+            node_a.merge_remote_store(node_b.vector_clock.clone(), node_b.replicable_elements());
+        assert_eq!(applied, 1);
         assert_eq!(node_a.get("config.timeout"), Some(&b"60s".to_vec()));
+        assert_eq!(node_a.vector_clock.clocks, HashMap::from([(1, 2), (2, 1)]));
     }
 
     #[test]

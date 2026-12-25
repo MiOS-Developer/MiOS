@@ -6,5 +6,12 @@ version.workspace = true
 edition.workspace = true
 description = "Fail systemd service units below the SSOT confinement directive floor"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
 toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

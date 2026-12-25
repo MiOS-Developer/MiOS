@@ -403,8 +403,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_select_requires_key_and_string_bodies() {
-        let ok: toml::Value = r#"
+    fn mode_select_needs_a_mode_key_and_merge_kinds_need_fixtures() {
+        let load = |text: &str| Registry::from_section(&text.parse::<toml::Value>().unwrap());
+        let registry = load(
+            r#"
             [prepare-root]
             template = "t"
             target = "t"
@@ -412,39 +414,40 @@ mod tests {
             mode_key = "security.composefs_mode"
             [prepare-root.modes]
             verity = "a\n"
-            "#
-        .parse()
+            "#,
+        )
         .unwrap();
-        let surface = Registry::from_section(&ok).unwrap().get("prepare-root").unwrap().clone();
-        assert_eq!(surface.modes["verity"], "a\n");
-        assert!(!surface.modes.contains_key("off"));
-        let bad: toml::Value = r#"
-            [prepare-root]
-            template = "t"
-            target = "t"
-            kind = "mode-select"
-            "#
-        .parse()
-        .unwrap();
-        assert!(Registry::from_section(&bad).unwrap_err().contains("mode_key"));
-    }
-
-    #[test]
-    fn merge_kinds_require_fixture_pairs() {
-        let fixture: toml::Value = r#"
-            [btop]
-            template = "template.tmpl"
-            target = "target"
-            kind = "template"
-            [git]
-            template = "template.tmpl"
-            target = "target"
-            kind = "ssh-merge"
-            "#
-        .parse()
-        .unwrap();
-        assert!(Registry::from_section(&fixture)
-            .unwrap_err()
-            .contains("[dotfiles.registry.git]"));
+        let modes = &registry.get("prepare-root").unwrap().modes;
+        assert_eq!(modes["verity"], "a\n", "mode body");
+        assert!(!modes.contains_key("off"), "undeclared mode");
+        for (label, text, says) in [
+            (
+                "mode-select without mode_key",
+                r#"
+                [prepare-root]
+                template = "t"
+                target = "t"
+                kind = "mode-select"
+                "#,
+                "mode_key",
+            ),
+            (
+                "ssh-merge without fixture",
+                r#"
+                [btop]
+                template = "template.tmpl"
+                target = "target"
+                kind = "template"
+                [git]
+                template = "template.tmpl"
+                target = "target"
+                kind = "ssh-merge"
+                "#,
+                "[dotfiles.registry.git]",
+            ),
+        ] {
+            let error = load(text).unwrap_err();
+            assert!(error.contains(says), "{label}: {error}");
+        }
     }
 }

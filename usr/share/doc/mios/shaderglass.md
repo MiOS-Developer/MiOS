@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide to the ShaderGlass overlay pane (miosd shaderglass): keys, the baked image tree and its GPL source vs host updates, per-app profiles across 2D/Hypr3D/PiP/nested sessions, the WineCap command channel, resume, the follower, verifying. -->
-<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml, automation/65-bake-hyprland.sh, tests/test-shaderglass.py, tests/test-shaderglass-state.py -->
+<!-- AI-related: src/mios-rs/miosd/src/shaderglass.rs, src/mios-rs/miosd/src/shaderglass/release.rs, src/mios-rs/miosd/src/shaderglass/state.rs, src/mios-rs/miosd/src/shaderglass/follow.rs, usr/share/mios/shaderglass/patches/winecap-mios-portal.patch, usr/bin/mios-shaderglass, usr/share/mios/mios.toml, automation/65-bake-hyprland.sh, src/mios-rs/mios-tests/src/hyprland_and_3d/shaderglass.rs, src/mios-rs/mios-tests/src/hyprland_and_3d/live/shaderglass.rs -->
 
 # ShaderGlass overlay
 
@@ -226,24 +226,15 @@ than its target, or a target resized by one pixel, was then treated as
 ## Verifying
 
 ```
-MIOS_SHADERGLASS_MIOSD=<candidate> python3 tests/test-shaderglass.py   # SSOT/source, install, update, image bake
-python3 tests/test-shaderglass-state.py                       # SSOT/source + glue (positive and negative)
-MIOS_SHADERGLASS_MIOSD=<candidate> MIOS_SHADERGLASS_OLD_MIOSD=/usr/bin/miosd \
-  MIOS_SHADERGLASS_BASE_MIOSD=<previous build> \
-  python3 tests/test-shaderglass-state.py Binary              # real binary, hermetic homes and sandboxed /tmp, /run/user/<uid>
-MIOS_LIVE_NESTED=1 MIOS_SHADERGLASS_MIOSD=<candidate> MIOS_SHADERGLASS_INSTALL_DIR=<private install> \
-  MIOS_SHADERGLASS_PRIVATE_TMP=<dir> bwrap --dev-bind / / --bind <dir> /tmp -- \
-  python3 tests/test-shaderglass-state.py LiveNested          # real ShaderGlass in an owned nested PiP session
-MIOS_LIVE_NESTED=1 MIOS_NESTED_LAUNCHER=<candidate mios-gen> \
-  python3 tests/test-shaderglass-state.py LiveMobile          # the pane rule against the mobile tile rule
+cd src/mios-rs
+cargo test -p mios-tests hyprland_and_3d                          # settings, glue, install, stop and resume of the built miosd
+MIOS_TEST_ONLINE=1 cargo test -p mios-tests hyprland_and_3d_live  # the WineCap patches on their upstream sources (network)
+MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live  # inside a MiOS desktop: real ShaderGlass in nested sessions
 ```
 
-Without `MIOS_SHADERGLASS_PRIVATE_TMP` (and the matching private `/tmp`) the live
-test skips the Hypr3D room / Theatre steps. The installed miosd, the negative
-control, always runs with a private `/tmp` of its own: it writes the primary's
-hand-over files whatever compositor it serves.
+`MIOS_SHADERGLASS_INSTALL_DIR` tests an install that is not the shipped one, and
+`MIOS_SHADERGLASS_SRC` names a checkout to use instead of the network.
 
-The live test never touches the primary compositor, your prefix, state or
-portal. It runs its own nested session, D-Bus, portal stack and Wine prefix, and
-uses the installed miosd + WineCap as its negative control (the choice is lost
-there).
+The live tests never touch the primary compositor, your prefix, state or portal.
+Each runs its own nested session and Wine prefix. They have not yet been run on a
+MiOS desktop since they moved to Rust.

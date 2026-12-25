@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 15143 keys.
+Registry total: 15131 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 235 | `MIOS_SECURITY_` |
+| `security` | 238 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -94,13 +94,13 @@ Registry total: 15143 keys.
 | `mios` | 3 | `MIOS_MIOS_` |
 | `agent_passport` | 1 | `MIOS_AGENT_PASSPORT_` |
 | `repos` | 41 | `MIOS_REPOS_` |
-| `build` | 209 | `MIOS_BUILD_` |
+| `build` | 214 | `MIOS_BUILD_` |
 | `ai_tag` | 3 | `MIOS_AI_TAG_` |
 | `aihints` | 3 | `MIOS_AIHINTS_` |
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 201 | `MIOS_MCP_` |
+| `mcp` | 203 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
@@ -140,7 +140,7 @@ Registry total: 15143 keys.
 | `drift_monitor` | 5 | `MIOS_DRIFT_MONITOR_` |
 | `schema` | 1 | `MIOS_SCHEMA_` |
 | `refactor` | 3 | `MIOS_REFACTOR_` |
-| `debt` | 40 | `MIOS_DEBT_` |
+| `debt` | 12 | `MIOS_DEBT_` |
 | `shell_session` | 10 | `MIOS_SHELL_SESSION_` |
 | `powershell` | 8 | `MIOS_POWERSHELL_` |
 | `consensus` | 7 | `MIOS_CONSENSUS_` |
@@ -190,7 +190,7 @@ Registry total: 15143 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1295 | `MIOS_DESKTOP_` |
+| `desktop` | 1319 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -224,7 +224,7 @@ Registry total: 15143 keys.
 | `host` | 36 | `MIOS_HOST_` |
 | `wsl2` | 58 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
-| `theme` | 558 | `MIOS_THEME_` |
+| `theme` | 559 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
@@ -266,25 +266,25 @@ Registry total: 15143 keys.
 | `tasks` | 12 | `MIOS_TASKS_` |
 | `hostshim` | 2 | `MIOS_HOSTSHIM_` |
 | `namespace_census` | 1 | `MIOS_NAMESPACE_CENSUS_` |
-| `docs` | 74 | `MIOS_DOCS_` |
+| `docs` | 71 | `MIOS_DOCS_` |
 | `legibility` | 67 | `MIOS_LEGIBILITY_` |
 | `eval` | 5 | `MIOS_EVAL_` |
-| `ci` | 146 | `MIOS_CI_` |
+| `ci` | 118 | `MIOS_CI_` |
 | `tests` | 13 | `MIOS_TESTS_` |
 | `determinism` | 7 | `MIOS_DETERMINISM_` |
 | `layers` | 36 | `MIOS_LAYERS_` |
 | `atlas` | 8 | `MIOS_ATLAS_` |
 | `variants` | 67 | `MIOS_VARIANTS_` |
 | `ps5` | 30 | `MIOS_PS5_` |
-| `spec` | 83 | `MIOS_SPEC_` |
+| `spec` | 97 | `MIOS_SPEC_` |
 | `profiles` | 15 | `MIOS_PROFILES_` |
 | `rust` | 110 | `MIOS_RUST_` |
 | `tools` | 3 | `MIOS_TOOLS_` |
 | `generation` | 12 | `MIOS_GENERATION_` |
-| `user_preset` | 2 | `MIOS_USER_PRESET_` |
 | `system` | 3 | `MIOS_SYSTEM_` |
 | `mons_install` | 9 | `MIOS_MONS_INSTALL_` |
-| `mons` | 127 | `MIOS_MONS_` |
+| `mons` | 121 | `MIOS_MONS_` |
+| `mons_verify` | 6 | `MIOS_MONS_VERIFY_` |
 | `mons_persistence` | 9 | `MIOS_MONS_PERSISTENCE_` |
 | `node` | 13 | `MIOS_NODE_` |
 | `open_terminal` | 9 | `MIOS_OPEN_TERMINAL_` |

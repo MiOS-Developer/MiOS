@@ -91,13 +91,8 @@ impl SidebarPolicy {
             [Some("metrics"), Some("chat")] => false,
             _ => return Err("workspace left_roles must contain chat and metrics once".into()),
         };
-        let python = string(doc, "mcp.python")?;
-        if !Path::new(&python).is_absolute() {
-            return Err("mcp.python must be an absolute executable".into());
-        }
         Ok(Some(Self {
             chat_argv: vec![
-                python,
                 "/usr/libexec/mios/mios-mcp-server".into(),
                 "--desktop-chat".into(),
             ],
@@ -3333,7 +3328,7 @@ canvas_help = "Apps: Alt-Space | Window actions: right-click a border"
             .unwrap();
         let policy = SidebarPolicy::read(&doc).unwrap().unwrap();
         assert!(policy.chat_first);
-        assert_eq!(policy.chat_argv[2], "--desktop-chat");
+        assert_eq!(policy.chat_argv[1], "--desktop-chat");
         assert_eq!(
             policy.metrics_command,
             doc["mcp"]["tmux"]["workspace"]["resource_command"]

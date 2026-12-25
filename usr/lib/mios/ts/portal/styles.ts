@@ -114,7 +114,7 @@ export function glassLook(look: GlassTheme, edgePass: number, edgeWidth: number)
   const lightX = Math.sin(lightAngle), lightY = Math.cos(lightAngle);
   const rimX = Math.round(50 - 50 * lightX), rimY = Math.round(50 + 50 * lightY);
   const rimDepth = Math.round(width * 3 * 1e3) / 1e3;
-  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `66% ${rimDepth}px` : `${rimDepth}px 66%`;
+  const rimAxes = Math.abs(lightY) >= Math.abs(lightX) ? `var(--mh-rim-spread) ${rimDepth}px` : `${rimDepth}px var(--mh-rim-spread)`;
   const turn = (real(look.bevel_angle, 0, 360, 0) * Math.PI) / 180;
   const off = (v: number) => Math.round(v * (size / 4) * 1e3) / 1e3 + 0;
   const dx = off(-Math.sin(turn)), dy = off(Math.cos(turn)), soft = Math.round((size / 2) * 1e3) / 1e3;
@@ -259,7 +259,7 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 :root[data-mios-native-dock="true"] .mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-rows:auto minmax(0,1fr);grid-template-areas:"top top" "side main"}
 :root[data-mios-native-dock="true"] .mh-shell[data-portal-dock][data-nav-hidden="true"]:not([data-embed="true"]){grid-template-areas:"top" "main"}
 .mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
-.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:max(44px,var(--mh-touch));min-width:max(44px,var(--mh-touch));padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:var(--mh-touch);min-width:var(--mh-touch);padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
 .mh-portal-dock svg,[data-native-menu] .mh-burger svg{width:var(--mh-fs-icon);height:var(--mh-fs-icon);pointer-events:none}
 .mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
@@ -270,7 +270,7 @@ margin:var(--mh-shell-gap) var(--mh-shell-gap) 0;min-width:0;position:relative;z
 .mh-brand{font-weight:700;font-size:var(--mh-fs-brand);color:var(--c-text);white-space:nowrap;padding-right:var(--mh-sp-4)}
 .mh-brand b{color:var(--accent)}
 .mh-spacer{flex:1}
-[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:max(44px,var(--mh-touch));min-height:max(44px,var(--mh-touch));background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
+[data-native-menu] .mh-burger{display:inline-flex;align-items:center;justify-content:center;min-width:var(--mh-touch);min-height:var(--mh-touch);background:transparent;border:0;border-radius:var(--mh-pill);color:var(--c-text);font-size:var(--mh-fs-icon);cursor:pointer}
 
 .mh-caret{flex:none;width:var(--mh-sp-3);height:var(--mh-sp-3);border-right:var(--mh-focus) solid currentColor;border-bottom:var(--mh-focus) solid currentColor;transform:rotate(45deg)}
 .mh-menu[open]>summary .mh-caret{transform:rotate(225deg)}

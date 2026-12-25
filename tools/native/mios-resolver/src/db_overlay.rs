@@ -11,9 +11,10 @@ pub fn is_db_authoritative() -> bool {
 }
 
 /// If DB mode is authoritative (or requested), shell out to mios_db_config and deep-merge the result.
-pub fn maybe_apply_db_overlay(dst: &mut Value, force_db: bool) {
+/// True when the database gave a layer.
+pub fn maybe_apply_db_overlay(dst: &mut Value, force_db: bool) -> bool {
     if !force_db && !is_db_authoritative() {
-        return;
+        return false;
     }
 
     let python_cmd = "import mios_db_config, json; cfg = mios_db_config.load_db_config() if mios_db_config.is_db_authoritative() else {}; print(json.dumps(cfg or {}))";
@@ -25,12 +26,15 @@ pub fn maybe_apply_db_overlay(dst: &mut Value, force_db: bool) {
             if let Ok(json_str) = String::from_utf8(out.stdout) {
                 if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&json_str) {
                     if let Ok(toml_val) = json_to_toml(&json_val) {
+                        let used = toml_val.as_table().is_some_and(|layer| !layer.is_empty());
                         apply_db_layer(dst, toml_val);
+                        return used;
                     }
                 }
             }
         }
     }
+    false
 }
 
 fn apply_db_layer(dst: &mut Value, mut layer: Value) {

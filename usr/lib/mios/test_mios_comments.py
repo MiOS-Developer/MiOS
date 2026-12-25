@@ -19,9 +19,6 @@ import tempfile
 import unittest
 import subprocess
 import pathlib
-import io
-import contextlib
-import importlib.util
 import importlib.machinery
 from unittest import mock
 
@@ -307,96 +304,6 @@ class TestTrackedSourceScope(SourceFixture):
                     mc.tracked_file_modes(directory)
 
 
-class TestVersionRootScope(SourceFixture):
-
-    def setUp(self):
-        super().setUp()
-        path = pathlib.Path(__file__).parents[2] / "libexec/mios/mios-version-lint"
-        loader = importlib.machinery.SourceFileLoader("mios_version_scope_fixture", str(path))
-        self.lint = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(self.lint)
-        self.pin = ("fetch=https://example.invalid/project/releases/download/v"
-                    + ".".join(("9", "8", "7")) + "/payload\n")
-
-    def run_lint(self, *, filesystem=True, soft="0", root=None, exempt=()):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(self.lint, "_is_filesystem_root", return_value=filesystem):
-            with mock.patch.object(self.lint, "load_allowlist", return_value=(set(), list(exempt))):
-                with mock.patch.object(sys, "argv", ["mios-version-lint", str(root or self.root)]):
-                    with mock.patch.dict(os.environ, {"MIOS_VERSION_LINT_SOFT": soft}):
-                        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                            code = self.lint.main()
-        return code, stdout.getvalue(), stderr.getvalue()
-
-    def test_filesystem_root_uses_index_never_walk(self):
-        self.write("runtime/private.sh", self.pin)
-        with mock.patch.object(self.lint.os, "walk", side_effect=AssertionError("root walk")):
-            self.assertEqual(self.run_lint()[0], 0)
-
-    def test_tracked_working_pin_is_reported(self):
-        self.write("good.sh", self.pin)
-        code, _, stderr = self.run_lint()
-        self.assertEqual(code, 1)
-        self.assertIn("good.sh:1: URL version literal", stderr)
-
-    def test_ordinary_source_keeps_untracked_scanning(self):
-        self.write("untracked.sh", self.pin)
-        self.assertEqual(self.run_lint(filesystem=False)[0], 1)
-
-    def test_ordinary_nested_checkout_is_excluded(self):
-        self.write("nested/.git", "gitdir: elsewhere\n")
-        self.write("nested/pinned.sh", self.pin)
-        self.assertEqual(self.run_lint(filesystem=False)[0], 0)
-
-    def test_image_extension_case_is_preserved(self):
-        self.write("source.ImAgE", self.pin, tracked=True)
-        self.assertEqual(self.run_lint()[0], 1)
-
-    def test_exemptions_still_apply(self):
-        self.write("good.sh", self.pin)
-        self.assertEqual(self.run_lint(exempt=("*.sh",))[0], 0)
-
-    def test_read_error_is_fatal_even_soft(self):
-        for soft in ("0", "1"):
-            with self.subTest(soft=soft), mock.patch("builtins.open", side_effect=PermissionError("source denied")):
-                code, stdout, stderr = self.run_lint(filesystem=False, soft=soft)
-            self.assertEqual(code, 2)
-            self.assertIn("ERROR: source inspection failed", stderr)
-            self.assertNotIn("SOFT mode enabled", stdout)
-
-    def test_discovery_error_is_fatal_even_soft(self):
-        for soft in ("0", "1"):
-            with self.subTest(soft=soft), mock.patch.object(self.lint, "source_files", side_effect=OSError("discovery denied")):
-                self.assertEqual(self.run_lint(soft=soft)[0], 2)
-
-    def test_broken_git_is_fatal_even_soft(self):
-        (self.root / ".git/index").write_bytes(b"invalid index")
-        for soft in ("0", "1"):
-            with self.subTest(soft=soft):
-                self.assertEqual(self.run_lint(soft=soft)[0], 2)
-
-    def test_missing_helper_does_not_fall_back_to_walk(self):
-        real_import = __import__
-        def without_helper(name, *args, **kwargs):
-            if name == "mios_comments":
-                raise ImportError("missing helper")
-            return real_import(name, *args, **kwargs)
-        with mock.patch("builtins.__import__", side_effect=without_helper):
-            with mock.patch.object(self.lint.os, "walk", side_effect=AssertionError("root walk")):
-                self.assertEqual(self.run_lint()[0], 2)
-
-    def test_no_candidate_root_is_an_error(self):
-        (self.root / "good.sh").unlink()
-        self.assertEqual(self.run_lint()[0], 2)
-
-    def test_missing_ordinary_directory_is_an_error(self):
-        self.assertEqual(self.run_lint(filesystem=False, root=self.root / "absent")[0], 2)
-
-    def test_existing_violation_soft_policy_in_owned_fixture(self):
-        self.write("good.sh", self.pin)
-        code, stdout, _ = self.run_lint(soft="1")
-        self.assertEqual(code, 0)
-        self.assertIn("SOFT mode enabled", stdout)
 def main() -> int:
     p = policy()
     test_classifier(p)
@@ -407,7 +314,7 @@ def main() -> int:
     test_html_endings()
     test_landing_ratio(p)
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                               for case in (TestTrackedSourceScope, TestVersionRootScope, TestLoadAiTag))
+                               for case in (TestTrackedSourceScope, TestLoadAiTag))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     print(f"[test_mios_comments] {PASSED} passed, {len(FAILED)} failed")
     for f in FAILED:

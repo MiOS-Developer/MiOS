@@ -7,14 +7,22 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Python-compatible JSON, HTTP and the shared ported modules (callers, wire, translation).
+mios-runtime = { path = "../../../src/mios-rs/mios-runtime" }
 mios-resolver = { path = "../mios-resolver" }
 mios-service-core = { path = "../mios-service-core" }
+regex.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
+tiny_http = "0.12"
+ureq = { version = "3", default-features = false }
 
 # Resettable handlers keep Ctrl-C with the held child (already locked through crossterm).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# The agent-pipe gateway, its Portal and the opencode gateway: `mios-agent-relay run NAME`.
+mios-agent-pipe = { path = "../../../src/mios-rs/mios-agent-pipe" }
 signal-hook = "0.3"

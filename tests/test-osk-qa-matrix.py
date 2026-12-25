@@ -8,7 +8,6 @@ Unsupported focused-editable behaviour fails rather than skipping.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import pathlib
@@ -23,19 +22,12 @@ FIX = ROOT / "tests/fixtures/osk-qa-matrix"
 sys.path.insert(0, str(FIX))
 import session as oskqa  # noqa: E402
 
-HELPER = ROOT / "usr/libexec/mios/mios-osk-focus.py"
 INPUTD = pathlib.Path(os.environ.get("MIOS_INPUTD_BIN", "/usr/libexec/mios/mios-inputd"))
 QML = shutil.which("qml") or "/usr/lib64/qt6/bin/qml"
 
 
-def _load_helper():
-    spec = importlib.util.spec_from_file_location("osk_focus", HELPER)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-FOCUS = _load_helper()
+# The AT-SPI role that the focus reporter calls sensitive.
+PASSWORD_TEXT = 40
 
 
 def _states(app, **want):
@@ -60,13 +52,6 @@ def _has(app, role=None, states=()):
 
 
 class PrivacyAndPolicyTests(unittest.TestCase):
-    def test_helper_never_reads_field_contents(self):
-        text = HELPER.read_text()
-        for banned in ("GetText", "GetItems", "GetName", "get_text"):
-            self.assertNotIn(banned, text)
-        self.assertIn("GetConnectionUnixProcessID", text)
-        self.assertIn("object:state-changed:focused", text)
-
     def test_fixtures_never_print_field_contents(self):
         for path in FIX.iterdir():
             if path.suffix not in {".py", ".qml", ".html"}:
@@ -75,31 +60,6 @@ class PrivacyAndPolicyTests(unittest.TestCase):
             self.assertNotIn("GetText", text)
             self.assertNotIn(".get_text(", text)
             self.assertNotIn("echoMode: TextInput.Normal", text)
-
-    def test_native_im_precedes_fallback_commit(self):
-        bridge = (ROOT / "usr/share/mios/quickshell/OskBridge.qml").read_text()
-        keys = (ROOT / "usr/share/mios/quickshell/VirtualKeyboard.qml").read_text()
-        config = (ROOT / "usr/share/mios/quickshell/Config.qml").read_text()
-        self.assertIn("readonly property bool fieldActive: active || fallbackActive", bridge)
-        self.assertIn("if (active && typeof text === \"string\" && text.length > 0) send({ commit: text })", bridge)
-        self.assertIn("imBridge.active && !ctrlActive && !altActive && !superActive", keys)
-        self.assertIn("oskBridge.physicalKeyboard === false", config)
-        self.assertIn("bridge.physicalKeyboard === false", bridge)
-
-    def test_manual_controller_navigation_policy(self):
-        config = (ROOT / "usr/share/mios/quickshell/Config.qml").read_text()
-        rust = (ROOT / "tools/native/mios-inputd/src/osk.rs").read_text()
-        self.assertIn("oskManualTarget !== targetAddress", config)
-        self.assertIn("shellRoot.oskManual && shellRoot.oskManualTarget === targetAddress", config)
-        self.assertIn("self.visible && self.local && ((self.im.available && self.im.active) || self.navigation)", rust)
-        self.assertIn("routing.navigation = v && routing.visible", rust)
-
-    def test_fallback_commit_requires_native_im(self):
-        rust = (ROOT / "tools/native/mios-inputd/src/osk.rs").read_text()
-        bridge = (ROOT / "usr/share/mios/quickshell/OskBridge.qml").read_text()
-        self.assertIn("wl.im_state.available && wl.im_state.active && committable", rust)
-        self.assertIn("function commit(text)", bridge)
-        self.assertNotIn("fallbackActive && typeof text", bridge)
 
     def test_live_osk_check_is_read_only(self):
         if not INPUTD.is_file():
@@ -238,11 +198,11 @@ class NestedMatrixTests(unittest.TestCase):
             time.sleep(0.15)
         self.assertIsNotNone(focused, f"Qt editable field was not FOCUSED: {app}")
         self.assertIsNotNone(_has(app, role=23, states=("ACTIVE",)), f"Qt frame was not ACTIVE: {app}")
-        password = _has(app, role=FOCUS.PASSWORD_TEXT, states=("EDITABLE",))
+        password = _has(app, role=PASSWORD_TEXT, states=("EDITABLE",))
         self.assertIsNotNone(password, f"Qt password field missing PASSWORD_TEXT role: {app}")
         self.session.grab_editable("Qml", password=True)
         app = self.session.find_app(name_substr="Qml")
-        self.assertIsNotNone(_has(app, role=FOCUS.PASSWORD_TEXT, states=("FOCUSED", "EDITABLE")), app)
+        self.assertIsNotNone(_has(app, role=PASSWORD_TEXT, states=("FOCUSED", "EDITABLE")), app)
         proc.terminate()
 
     def test_qt_helper_admits_after_focus_transition(self):

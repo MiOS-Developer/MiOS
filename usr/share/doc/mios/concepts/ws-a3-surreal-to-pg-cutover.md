@@ -48,8 +48,8 @@ vectors / text bind out-of-band. 36 byte-level wire asserts in
   mode read the retired `:8000` and *never mined a skill*), `mios-day0-reset`
   (bash), and `mios-db` (the `--embed` python-source-injection nit). The
   `mios-knowledge-add`/`-search` tools were already parameterized (sqlite `?`).
-  Adversarial `test_mios_cli_sqlsafety.py` fires a `drop table` / `delete from`
-  payload and asserts it lands **only** in `params`, never in any SQL statement.
+  Adversarial tests in each tool's Rust module send a `drop table` / `delete from`
+  payload and assert it lands **only** in `params`, never in any SQL statement.
 - **mios-daemon** live pg writes parameterized (`_pg_insert`,
   `_pg_replace_directory_entries` — the latter splices filesystem paths + file
   content) via a signature-preserving internal rewrite (zero call-site churn for

@@ -9,6 +9,14 @@ fn tree_lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The settings of this checkout: the machine running the tests may have none, or others.
+fn checkout_settings() {
+    std::env::set_var(
+        "MIOS_TOML_ROOT",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    );
+}
+
 mod dashboard {
     use mios_service_core::dashboard::{catalog, probe, render};
     use serde_json::{json, Value};
@@ -533,6 +541,7 @@ mod test_service_core {
     #[test]
     fn test_require_port_ssot_reading() {
         let _tree = super::tree_lock();
+        super::checkout_settings();
         // Read headscale port from SSOT
         let headscale_port = require_port("headscale").unwrap();
         assert_eq!(headscale_port, 8085);
@@ -544,6 +553,47 @@ mod test_service_core {
         // Read with MIOS_PORT_ prefix format
         let llm_port_prefix = require_port("MIOS_PORTS_LLM_LIGHT").unwrap();
         assert_eq!(llm_port_prefix, 8500);
+
+        assert_eq!(require_port("agent_pipe").unwrap(), 8700);
+    }
+
+    #[test]
+    fn test_require_port_without_readable_settings() {
+        const LAYERS: [&str; 6] = [
+            "MIOS_VENDOR_TOML",
+            "MIOS_VENDOR_TOML_D",
+            "MIOS_HOST_TOML",
+            "MIOS_HOST_TOML_D",
+            "MIOS_USER_TOML",
+            "MIOS_USER_TOML_D",
+        ];
+        /// Puts the caller's settings back, also when an assertion fails.
+        struct Restore([Option<std::ffi::OsString>; 6]);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (name, value) in LAYERS.iter().zip(&self.0) {
+                    match value {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+        let _tree = super::tree_lock();
+        let _restore = Restore(LAYERS.map(std::env::var_os));
+        let dir = tempfile::tempdir().unwrap();
+        for name in LAYERS {
+            std::env::set_var(name, dir.path().join("none").join(name));
+        }
+        let file = dir.path().join("mios.toml");
+        std::env::set_var("MIOS_VENDOR_TOML", &file);
+        let missing = require_port("agent_pipe").unwrap_err();
+        assert!(matches!(missing, ConfigError::NotFound(_)), "{missing:?}");
+        std::fs::write(&file, "this is not toml [unclosed").unwrap();
+        let broken = require_port("agent_pipe").unwrap_err();
+        assert!(matches!(broken, ConfigError::ParseError(_)), "{broken:?}");
+        std::fs::write(&file, "[ports]\nagent_pipe = 8701\n").unwrap();
+        assert_eq!(require_port("agent_pipe").unwrap(), 8701);
     }
 
     #[test]
@@ -633,6 +683,7 @@ mod test_service_core {
     #[test]
     fn test_require_str_reading() {
         let _tree = super::tree_lock();
+        super::checkout_settings();
         let version = require_str("meta.mios_version").unwrap();
         assert_eq!(version, "0.3.0");
     }

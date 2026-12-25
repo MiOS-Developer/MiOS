@@ -3,64 +3,24 @@
 # AI-hint: Installs Ceph client tools and the K3s Kubernetes orchestrator, handling version resolution and offline vendoring to provision ...
 # AI-doc: usr/share/doc/mios/manual/automation.md
 set -euo pipefail
-# shellcheck source=/dev/null
-for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
-source "$(dirname "$0")/lib/common.sh"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/lib/packages.sh"
 
 # Task 2139: render the k3s admission policy (Kyverno verifyImages) from [security.sigstore].
 #   36-ceph-k3s.sh --render-admission <mios.toml> <root> [<out-dir>]
 # <root> prefixes the key_paths (empty for the live system). Disabled = render nothing and remove
 # earlier output; enabled with a missing key = refuse (never an admit-everything policy).
 mios_render_admission() {
-    python3 -I - "$@" <<'PYEOF'
-import sys, os, tomllib, json
-toml_path, root = sys.argv[1], sys.argv[2]
-cfg = tomllib.load(open(toml_path, "rb"))
-sig = cfg["security"]["sigstore"]
-adm = sig.get("admission", {})
-out = sys.argv[3] if len(sys.argv) > 3 else adm.get("output_dir", "")
-names = ("policy.yaml", "kyverno-helmchart.yaml")
-if not adm.get("enabled", False):
-    for n in names:
-        try: os.remove(os.path.join(out, n))
-        except FileNotFoundError: pass
-    print("admission: disabled, nothing rendered"); sys.exit(0)
-rules = []
-for sc in sig.get("scopes", []):
-    if sc.get("type") != "sigstoreSigned": continue
-    keys = []
-    for kp in sc["key_paths"]:
-        f = root.rstrip("/") + kp
-        if not os.path.isfile(f):
-            sys.exit("admission: key %s missing; refusing to render" % kp)
-        keys.append(open(f).read().strip())
-    entries = [{"keys": {"publicKeys": k}} for k in keys]
-    att = [{"type": t, "attestors": [{"count": 1, "entries": entries}]} for t in adm["attestation_types"]]
-    rules.append({"name": "verify-" + sc["scope"].replace("/", "-").replace(".", "-"),
-        "match": {"any": [{"resources": {"kinds": ["Pod"]}}]},
-        "verifyImages": [{"imageReferences": [sc["scope"] + "/*"], "mutateDigest": True, "verifyDigest": True,
-            "required": True, "attestors": [{"count": 1, "entries": entries}], "attestations": att}]})
-if not rules: sys.exit("admission: no sigstoreSigned scope to enforce")
-pol = {"apiVersion": "kyverno.io/v1", "kind": "ClusterPolicy", "metadata": {"name": adm["policy_name"]},
-       "spec": {"validationFailureAction": adm["failure_action"], "background": False,
-                "webhookTimeoutSeconds": 30, "rules": rules}}
-helm = {"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart",
-        "metadata": {"name": "kyverno", "namespace": "kube-system"},
-        "spec": {"repo": adm["kyverno_repo"], "chart": adm["kyverno_chart"], "version": adm["kyverno_version"],
-                 "targetNamespace": adm["kyverno_namespace"], "createNamespace": True}}
-os.makedirs(out, exist_ok=True)
-hdr = "# Rendered by automation/36-ceph-k3s.sh from [security.sigstore.admission]; do not edit.\n"
-for n, d in zip(names, (pol, helm)):
-    open(os.path.join(out, n), "w").write(hdr + json.dumps(d, indent=2) + "\n")  # JSON is valid YAML
-print("admission: rendered %d rule(s) to %s" % (len(rules), out))
-PYEOF
+    "${SCRIPT_DIR}/../tools/lib/miosd.sh" mios-build-step render-admission "$@"
 }
 if [ "${1:-}" = "--render-admission" ]; then
     mios_render_admission "${2:?toml}" "${3-}" "${4:-}"
     exit $?
 fi
+
+# shellcheck source=/dev/null
+for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
+source "$(dirname "$0")/lib/common.sh"
+source "${SCRIPT_DIR}/lib/packages.sh"
 
 mios_log "Ceph client tools + cephadm"
 install_packages "ceph"
@@ -138,7 +98,9 @@ if [[ -n "$K3S_TAG" ]]; then
 
             mios_ok "K3s binary + install script installed"
         else
-            mios_err "K3s binary SHA256 checksum mismatch; skipping"
+            rm -rf /tmp/k3s-dl
+            mios_err "K3s binary SHA256 checksum mismatch; the build stops"
+            exit 1
         fi
         cd - >/dev/null
     else

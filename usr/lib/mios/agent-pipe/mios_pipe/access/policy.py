@@ -155,7 +155,9 @@ def _hitl_block_reason(tool: str, args: Optional[Dict[str, Any]] = None) -> "Opt
 
 _raw_arbiter_url = str((_toml_section("ai") or {}).get("hitl_arbiter_url") or "").strip()
 _default_arbiter_port = int((_toml_section("ports") or {}).get("arbiter", 8760) or 8760)
-_HITL_ARBITER_URL = _raw_arbiter_url if _raw_arbiter_url else f"http://127.0.0.1:{_default_arbiter_port}"
+# The port variable is not in every process's environment. Any other open reference stays: it fails closed.
+_HITL_ARBITER_URL = (_raw_arbiter_url or "http://127.0.0.1:${MIOS_PORTS_ARBITER}").replace(
+    "${MIOS_PORTS_ARBITER}", str(_default_arbiter_port))
 _HITL_ARBITER_FAIL = str((_toml_section("ai") or {}).get("hitl_arbiter_fail")
                          or "closed").strip().lower()
 # Only an explicit "open" lets a dead arbiter permit; any other value (typo, empty) fails closed.

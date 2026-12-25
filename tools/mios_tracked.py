@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules).
-# AI-related: tools/drift-checks.py, tools/check-testhygiene.py, tools/check-docs.py, tools/check-ssot.py, tools/sync-bootstrap.py
-# AI-functions: tracked, walk_tree, tracked_modes, native_install_paths, rooted_target, rooted_resolve
+# AI-related: tools/drift-checks.py, tools/check-testhygiene.py, tools/check-docs.py, tools/ci-suites.py
+# AI-functions: tracked, walk_tree, tracked_modes, native_install_paths, rooted_resolve
 """One enumeration contract for "the files in this tree" (task_2434):
 `tracked()` reads `git ls-files` (tracked surface/ratchets; raises on error or
 empty listing, see f66e6efc); `walk_tree()` walks disk with `WALK_SKIP_DIRS`
@@ -125,6 +125,10 @@ def native_install_paths(root: str) -> dict[str, str]:
                 or route.get("binary") not in expected or route.get("platform") != "linux"
                 or not isinstance(route.get("command"), str) or not route["command"]):
             raise NativeCatalogError("malformed native alias declaration")
+    folded = native.get("folded", {})
+    if (not isinstance(folded, dict) or not set(folded).issubset(expected)
+            or any(not isinstance(names, list) or not set(names).issubset(expected) for names in folded.values())):
+        raise NativeCatalogError("malformed folded native declaration")
     observed, paths = set(), {}
     for row in rows:
         if not isinstance(row, dict):
@@ -155,6 +159,14 @@ def native_install_paths(root: str) -> dict[str, str]:
         for directory in directories:
             for name in [binary, *declared_aliases]:
                 paths[directory + "/" + name] = binary
+        inside = set(folded.get(binary, []))
+        links = row.get("folded_links", [])
+        if (not isinstance(links, list) or {link.rpartition("/")[2] for link in links} != inside
+                or any(link.rpartition("/")[0] not in ("/usr/bin", "/usr/libexec/mios") for link in links)):
+            raise NativeCatalogError(f"inconsistent folded programs for {binary}")
+        observed.update(inside)
+        for link in links:
+            paths[link] = binary
     if observed != expected:
         raise NativeCatalogError("native installation metadata does not cover the declared Linux catalog")
     return paths
@@ -173,26 +185,6 @@ def _root_input(root: str, path: str):
     if os.name == "nt" and re.match(r"^[A-Za-z]:", text):
         raise ValueError("drive-qualified target escapes the checkout root")
     return text.startswith("/"), parts
-
-
-def _root_parts(root: str, path: str, parent=()) -> list[str]:
-    """Lexical image-relative components; reject traversal above the image root."""
-    absolute, incoming = _root_input(root, path)
-    parts = [] if absolute else list(parent)
-    for part in incoming:
-        if part == "..":
-            if not parts:
-                raise ValueError("symlink target escapes the checkout root")
-            parts.pop()
-        else:
-            parts.append(part)
-    return parts
-
-
-def rooted_target(root: str, link: str, target: str) -> Path:
-    """Map a link target into the image root without following host paths."""
-    link_parts = _root_parts(root, link)
-    return Path(os.path.abspath(root)).joinpath(*_root_parts(root, target, link_parts[:-1]))
 
 
 def rooted_resolve(root: str, path: str, declared_paths=()) -> Path:

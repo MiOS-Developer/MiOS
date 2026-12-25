@@ -1,0 +1,16 @@
+# AI-hint: The MiOS repo tests: one Rust module per part of MiOS, each a table of cases. Builds no program and ships nothing.
+# AI-related: src/mios-rs/mios-tests/src/lib.rs, usr/share/mios/mios.toml
+[package]
+name = "mios-tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "MiOS repo tests, one module per part of MiOS"
+
+[dev-dependencies]
+regex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+# The stand-in services for the desktop panel's power profiles.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

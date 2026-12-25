@@ -638,9 +638,11 @@ pub mod capabilities {
             assert_eq!(frame.header.msg_type, MessageType::NodeAnnounce);
             assert_eq!(frame.header.node_id, 42);
 
-            let decoded = NodeAnnouncePayload::from_frame(&frame).unwrap();
+            let received = Frame::decode(&frame.encode().unwrap()).unwrap();
+            let decoded = NodeAnnouncePayload::from_frame(&received).unwrap();
             assert_eq!(decoded.node_id, 42);
             assert_eq!(decoded.hostname, "edge-blade-01");
+            assert_eq!(decoded.capabilities.vram.gpu_vendor, "NVIDIA");
             assert_eq!(decoded.capabilities.vram.vram_total_mb, 12288);
             assert!(decoded.capabilities.has_gpio);
         }
@@ -672,6 +674,11 @@ pub mod capabilities {
             // Find nodes with GPIO support
             let gpio_nodes = registry.find_eligible_nodes(1024, 0, false, false, true, false);
             assert_eq!(gpio_nodes, vec![101]);
+
+            // Find nodes with RAM >= 3GB
+            let ram_nodes =
+                registry.find_eligible_nodes(3 * 1024 * 1024, 0, false, false, false, false);
+            assert_eq!(ram_nodes, vec![102]);
 
             // Test stale eviction at t=1050 with max_age=30s
             let evicted = registry.evict_stale(30, 1050);

@@ -539,20 +539,16 @@ persist_to_postgres() {
     local status="$2"
 
     # Verify if mios-pg-query or psql exists
-    local pg_query_bin=""
+    local -a pg_query=()
     if [[ -x "/usr/libexec/mios/mios-pg-query" ]]; then
-        pg_query_bin="/usr/libexec/mios/mios-pg-query"
-    elif [[ -f "/usr/libexec/mios/mios-pg-query" ]] && command -v python3 >/dev/null 2>&1; then
-        pg_query_bin="python3 /usr/libexec/mios/mios-pg-query"
+        pg_query=("/usr/libexec/mios/mios-pg-query")
     elif [[ -x "/workspaces/MiOS/usr/libexec/mios/mios-pg-query" ]]; then
-        pg_query_bin="/workspaces/MiOS/usr/libexec/mios/mios-pg-query"
-    elif [[ -f "/workspaces/MiOS/usr/libexec/mios/mios-pg-query" ]] && command -v python3 >/dev/null 2>&1; then
-        pg_query_bin="python3 /workspaces/MiOS/usr/libexec/mios/mios-pg-query"
+        pg_query=("/workspaces/MiOS/usr/libexec/mios/mios-pg-query")
     elif command -v psql >/dev/null 2>&1; then
-        pg_query_bin="psql -U postgres -d postgres -c"
+        pg_query=(psql -U postgres -d postgres -c)
     fi
 
-    if [[ -z "$pg_query_bin" ]]; then
+    if [[ ${#pg_query[@]} -eq 0 ]]; then
         log_diag "PostgreSQL wire tool not available; skipping DB inventory record (fail-soft)"
         return 0
     fi
@@ -577,13 +573,13 @@ persist_to_postgres() {
     # Execute query with strict non-blocking timeout and fail-soft behavior
     log_diag "Attempting PostgreSQL event insertion..."
     if command -v timeout >/dev/null 2>&1; then
-        if timeout 2 bash -c "$pg_query_bin \"$sql\"" >/dev/null 2>&1; then
+        if timeout 2 "${pg_query[@]}" "$sql" >/dev/null 2>&1; then
             log_diag "Successfully persisted hardware event to PostgreSQL hardware_events"
         else
             log_diag "PostgreSQL unavailable or connection timed out; skipping persistence (fail-soft)"
         fi
     else
-        if $pg_query_bin "$sql" >/dev/null 2>&1; then
+        if "${pg_query[@]}" "$sql" >/dev/null 2>&1; then
             log_diag "Successfully persisted hardware event to PostgreSQL hardware_events"
         else
             log_diag "PostgreSQL unavailable; skipping persistence (fail-soft)"

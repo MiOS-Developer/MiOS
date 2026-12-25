@@ -64,10 +64,16 @@ impl Graph {
             }
             match key {
                 "After" => {
-                    self.before.entry(t.to_string()).or_default().insert(unit.to_string());
+                    self.before
+                        .entry(t.to_string())
+                        .or_default()
+                        .insert(unit.to_string());
                 }
                 "Before" => {
-                    self.before.entry(unit.to_string()).or_default().insert(t.to_string());
+                    self.before
+                        .entry(unit.to_string())
+                        .or_default()
+                        .insert(t.to_string());
                 }
                 "Requires" | "BindsTo" => {
                     self.requires.insert((unit.to_string(), t.to_string()));
@@ -139,9 +145,7 @@ fn add_quadlets(g: &mut Graph, dir: &Path) {
                 section = s.to_string();
             } else if let Some((k, v)) = line.split_once('=') {
                 let (k, v) = (k.trim(), v.trim());
-                if section == "Unit"
-                    && (k == "After" || k == "Before" || DEP_KEYS.contains(&k))
-                {
+                if section == "Unit" && (k == "After" || k == "Before" || DEP_KEYS.contains(&k)) {
                     g.add(&unit, k, v);
                 } else if section == "Container" && k == "Pod" {
                     if let Some(pod) = v.strip_suffix(".pod") {
@@ -196,7 +200,13 @@ fn analyse(g: Graph) -> OrderingReport {
     }
     for n in g.before.keys() {
         if !state.contains_key(n.as_str()) {
-            dfs(n, &g.before, &mut state, &mut Vec::new(), &mut report.cycles);
+            dfs(
+                n,
+                &g.before,
+                &mut state,
+                &mut Vec::new(),
+                &mut report.cycles,
+            );
         }
     }
     // Kahn, smallest name first.
@@ -206,7 +216,11 @@ fn analyse(g: Graph) -> OrderingReport {
             *indeg.entry(m.as_str()).or_insert(0) += 1;
         }
     }
-    let mut ready: BTreeSet<&str> = indeg.iter().filter(|(_, d)| **d == 0).map(|(k, _)| *k).collect();
+    let mut ready: BTreeSet<&str> = indeg
+        .iter()
+        .filter(|(_, d)| **d == 0)
+        .map(|(k, _)| *k)
+        .collect();
     while let Some(n) = ready.pop_first() {
         report.order.push(n.to_string());
         for m in &g.before[n] {
@@ -223,7 +237,10 @@ fn analyse(g: Graph) -> OrderingReport {
 /// Check `[units.*]` and `[user_units.*]` of an SSOT document, plus Quadlet
 /// files in `quadlet_dir` when given. Each table is its own graph, so a system
 /// unit and a user unit of the same name never alias.
-pub fn check_ordering(ssot_toml: &str, quadlet_dir: Option<&Path>) -> Result<OrderingReport, toml::de::Error> {
+pub fn check_ordering(
+    ssot_toml: &str,
+    quadlet_dir: Option<&Path>,
+) -> Result<OrderingReport, toml::de::Error> {
     let doc: toml::Value = toml::from_str(ssot_toml)?;
     let mut g = Graph::default();
     add_ssot_units(&mut g, &doc, "units");
@@ -276,7 +293,10 @@ mod tests {
 
     #[test]
     fn acyclic_orders() {
-        let t = toml_of(&[("a.service", "After = \"b.service\"\nRequires = \"b.service\"")]);
+        let t = toml_of(&[(
+            "a.service",
+            "After = \"b.service\"\nRequires = \"b.service\"",
+        )]);
         let r = check_ordering(&t, None).unwrap();
         assert!(!r.failed() && r.races.is_empty());
         assert_eq!(r.order, vec!["b.service", "a.service"]);

@@ -4,8 +4,13 @@ name = "mios-ssot-lint"
 version.workspace = true
 edition.workspace = true
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
 # Pure standard library implementation for zero-dependency portability
 
 [dev-dependencies]
+tempfile.workspace = true
 trycmd = "0.14"

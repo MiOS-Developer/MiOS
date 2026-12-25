@@ -2,6 +2,8 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Installs the core GNOME 50 desktop environment, including GDM, Wayland portals, and theme consistency for GTK/Qt, while configurin...
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# mios_pinned_asset sets the mios_pin_* variables.
+# shellcheck disable=SC2154
 set -euo pipefail
 # The log helper is resolved in checkout and installed layouts.
 # shellcheck disable=SC1090
@@ -88,9 +90,9 @@ fi
 mios_log "Flatpaks installed on first boot"
 
 mios_log "Project GTK palette, font and cursor defaults from layered SSOT"
-python3 /usr/libexec/mios/mios-theme-render --gtk --config-root /etc/skel/.config
+/usr/libexec/mios/mios-theme-render --gtk --config-root /etc/skel/.config
 
 mios_log "Name the power modes in GNOME Settings after the MiOS power profiles"
-python3 /usr/libexec/mios/mios-settings-names
+/usr/libexec/mios/mios-settings-names
 
 exit 0

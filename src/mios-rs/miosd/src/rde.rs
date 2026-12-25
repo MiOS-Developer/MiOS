@@ -1041,8 +1041,10 @@ mod tests {
                 path
             })
             .collect();
-        let doc = mios_resolver::layers::merge_layer_files(&paths).expect("layers merge");
-        let applied = derive_ports_checked(doc).and_then(|doc| config.apply_ports(&doc));
+        let applied = mios_resolver::layers::merge_layer_files(&paths)
+            .map_err(|e| e.to_string())
+            .and_then(derive_ports_checked)
+            .and_then(|doc| config.apply_ports(&doc));
         (config, applied)
     }
 
@@ -1210,10 +1212,12 @@ mod tests {
     /// `layers` fail with the error naming `shown`, and nothing is applied.
     fn assert_refused(layers: &[&str], shown: &str) {
         let (config, applied) = resolve_onto(with_user_forward(), layers);
-        assert_eq!(
-            applied,
-            Err(format!("[ports].devpod_agent = {shown} is not a TCP port")),
-            "{layers:?}"
+        // A flat value is refused where its layer is read, a pin where the ports are derived.
+        let said = applied.unwrap_err();
+        assert!(
+            said == format!("[ports].devpod_agent = {shown} is not a TCP port")
+                || said.contains("[ports].devpod_agent must be an integer"),
+            "{layers:?}: {said}"
         );
         assert_eq!(
             config.devpod.agent_port, 8910,

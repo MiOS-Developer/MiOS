@@ -264,7 +264,7 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     Ok(bad)
 }
 
-fn main() {
+pub fn main() {
     let root = find_repo_root();
     match check(&root) {
         Err(e) => {

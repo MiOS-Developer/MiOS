@@ -163,7 +163,10 @@ pub fn backup_raw(dest: &Path, stamp: &str) -> std::io::Result<PathBuf> {
     let bak = PathBuf::from(name);
     fs::copy(dest, &bak)?; // contents + permission bits
     let mtime = fs::metadata(dest)?.modified()?;
-    fs::OpenOptions::new().write(true).open(&bak)?.set_modified(mtime)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&bak)?
+        .set_modified(mtime)?;
     Ok(bak)
 }
 
@@ -249,7 +252,10 @@ pub fn apply_surface(
                 );
             }
             Err(e) => {
-                let _ = writeln!(err, "[mios-dotfiles-render] apply {name}: REFUSED -- backup failed: {e}");
+                let _ = writeln!(
+                    err,
+                    "[mios-dotfiles-render] apply {name}: REFUSED -- backup failed: {e}"
+                );
                 return 2;
             }
         }
@@ -259,10 +265,17 @@ pub fn apply_surface(
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|_| fs::write(&dest, rendered.as_bytes()));
     if let Err(e) = written {
-        let _ = writeln!(err, "[mios-dotfiles-render] apply {name}: REFUSED -- write failed: {e}");
+        let _ = writeln!(
+            err,
+            "[mios-dotfiles-render] apply {name}: REFUSED -- write failed: {e}"
+        );
         return 2;
     }
-    let _ = writeln!(out, "[mios-dotfiles-render] apply {name}: wrote {}", dest.display());
+    let _ = writeln!(
+        out,
+        "[mios-dotfiles-render] apply {name}: wrote {}",
+        dest.display()
+    );
     0
 }
 
@@ -271,47 +284,103 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    fn run(home: &Path, raw: &str, body: &str, dry: bool) -> (i32, String, String) {
-        let (mut o, mut e) = (Vec::new(), Vec::new());
-        let env = |k: &str| (k == "HOME").then(|| home.display().to_string());
-        let rc = apply_surface("s", Some(raw), home, &env, &|_| Ok(body.into()), dry, &mut o, &mut e);
-        (rc, String::from_utf8(o).unwrap(), String::from_utf8(e).unwrap())
-    }
-
     #[test]
-    fn writes_backs_up_and_diffs() {
+    fn apply_surface_writes_with_backup_and_refuses_unsafe_targets() {
         let t = tempfile::tempdir().unwrap();
-        let h = t.path();
-        let (rc, o, _) = run(h, "~/.cfg/a", "new", true);
-        assert_eq!(rc, 0);
-        assert!(o.contains("WOULD-write") && o.contains("[create]"));
-        assert!(!h.join(".cfg/a").exists());
-        run(h, "$HOME/.cfg/a", "one", false);
-        let (_, o, _) = run(h, "~/.cfg/a", "two", false);
-        assert!(o.contains("backed up existing ->") && o.contains("wrote"));
-        assert_eq!(fs::read_to_string(h.join(".cfg/a")).unwrap(), "two");
-        let baks = fs::read_dir(h.join(".cfg")).unwrap().filter(|e| {
-            e.as_ref().unwrap().file_name().to_string_lossy().contains(".mios-bak.")
-        }).count();
-        assert_eq!(baks, 1);
-        assert!(run(h, "~/.cfg/a", "two", false).1.contains("up-to-date"));
-    }
-
-    #[test]
-    fn refuses_unsafe_targets() {
-        let t = tempfile::tempdir().unwrap();
-        let h = t.path().join("home");
-        let outside = t.path().join("outside");
+        let (h, outside) = (t.path().join("home"), t.path().join("outside"));
         fs::create_dir_all(&h).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("f"), "keep").unwrap();
         symlink(outside.join("f"), h.join("link")).unwrap();
         symlink(&outside, h.join("dir")).unwrap();
-        for raw in ["~/link", "~/dir/f", "/etc/x", "~/../outside/f", "$NOPE/x", "~bob/x"] {
-            let (rc, _, e) = run(&h, raw, "pwn", false);
-            assert_eq!(rc, 2, "{raw}");
-            assert!(e.contains("REFUSED --"), "{raw}: {e}");
+        let env = |k: &str| (k == "HOME").then(|| h.display().to_string());
+        let run = |raw: &str, body: &str, dry: bool| {
+            let (mut o, mut e) = (Vec::new(), Vec::new());
+            let derive = |_: Option<&str>| Ok(body.to_string());
+            let rc = apply_surface("s", Some(raw), &h, &env, &derive, dry, &mut o, &mut e);
+            (
+                rc,
+                String::from_utf8(o).unwrap(),
+                String::from_utf8(e).unwrap(),
+            )
+        };
+
+        // Each row starts from the file the row above left.
+        for (label, raw, body, dry, says, live, backups) in [
+            (
+                "dry run",
+                "~/.cfg/a",
+                "new",
+                true,
+                &["WOULD-write", "[create]"][..],
+                None,
+                0,
+            ),
+            (
+                "first write",
+                "$HOME/.cfg/a",
+                "one",
+                false,
+                &[],
+                Some("one"),
+                0,
+            ),
+            (
+                "overwrite",
+                "~/.cfg/a",
+                "two",
+                false,
+                &["backed up existing ->", "wrote"],
+                Some("two"),
+                1,
+            ),
+            (
+                "same body",
+                "~/.cfg/a",
+                "two",
+                false,
+                &["up-to-date"],
+                Some("two"),
+                1,
+            ),
+        ] {
+            let (rc, o, e) = run(raw, body, dry);
+            assert_eq!(rc, 0, "{label}: {e}");
+            assert!(says.iter().all(|s| o.contains(s)), "{label}: {o}");
+            assert_eq!(
+                fs::read_to_string(h.join(".cfg/a")).ok().as_deref(),
+                live,
+                "{label}"
+            );
+            let entries = fs::read_dir(h.join(".cfg")).into_iter().flatten();
+            let baks = entries
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(".mios-bak.")
+                })
+                .count();
+            assert_eq!(baks, backups, "{label}: backups");
         }
-        assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "keep");
+
+        for (raw, why) in [
+            ("~/link", "destination is a symlink"),
+            ("~/dir/f", "resolves outside HOME via a symlink"),
+            ("/etc/x", "resolves outside HOME ("),
+            ("~/../outside/f", "resolves outside HOME ("),
+            ("$NOPE/x", "did not expand"),
+            ("~bob/x", "did not expand"),
+        ] {
+            let (rc, _, e) = run(raw, "pwn", false);
+            assert_eq!(rc, 2, "{raw}");
+            assert!(e.contains("REFUSED --") && e.contains(why), "{raw}: {e}");
+            assert_eq!(
+                fs::read_to_string(outside.join("f")).unwrap(),
+                "keep",
+                "{raw}"
+            );
+        }
     }
 }

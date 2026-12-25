@@ -517,7 +517,7 @@ cmd_vnc() {
     _bridge_json "$rt" "$cfg"
     log "bridge on ${FRONT_SOCK} (mode ${RDP_MODE}$([[ "$RDP_MODE" == own ]] && echo ", output ${RDP_VIRTUAL_OUTPUT}" || echo ", output ${RDP_OUTPUT:-focused}")) in ${WAYLAND_DISPLAY} (${HYPRLAND_INSTANCE_SIGNATURE:-?})"
     umask 077
-    exec python3 -I /usr/libexec/mios/mios-rdp-rfb-bridge --config "$VNC_DIR/bridge.json"
+    exec /usr/libexec/mios/mios-rdp-rfb-bridge --config "$VNC_DIR/bridge.json"
 }
 
 
@@ -764,7 +764,8 @@ cmd_gnome() {
     [[ "$(id -u)" == 0 ]] || { log "gnome: needs root"; exit 1; }
     gnome_ready || { _gnome_unstamp; exit 0; }
     getent passwd "$GNOME_GRD_USER" >/dev/null || { log "gnome: no ${GNOME_GRD_USER} account (GNOME Remote Desktop sysusers)"; exit 1; }
-    local selinux_lib="$(dirname "${BASH_SOURCE[0]}")/../../lib/mios/selinux-rdp.sh"
+    local selinux_lib
+    selinux_lib="$(dirname "${BASH_SOURCE[0]}")/../../lib/mios/selinux-rdp.sh"
     [[ -r "$selinux_lib" ]] || { log "gnome: SELinux port helper missing"; exit 1; }
     # shellcheck disable=SC1090
     source "$selinux_lib"
@@ -842,7 +843,7 @@ bind_dev = "" if (c.get("allow_loopback") or c.get("allow_lan") or e.get("WSL_HO
 c.update(
     listen=listen_addr, bind_device=bind_dev, runtime_dir=e["RT"], stats_path=e["VNC_DIR"] + "/stats.json",
     tls_source="priv", auth="priv", priv_socket="/run/mios-rdp-priv.sock",
-    display_service=["python3", "-I", "/usr/libexec/mios/mios-rdp-rfb-bridge", "--display-service"],
+    display_service=["/usr/libexec/mios/mios-rdp-rfb-bridge", "--display-service"],
     display_config=e["VNC_DIR"] + "/native.json",
     server_binary=e["BIN"],
 )

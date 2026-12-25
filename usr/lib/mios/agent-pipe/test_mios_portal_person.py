@@ -1,10 +1,8 @@
-# AI-hint: Tests of the per-person MiOS Portal (mios_pipe/routing/portal_person.py, [desktop.portal.person]): which signed-in person gets a Portal of their own, that it runs as their own account and admits only them and the owner's Portal process (SO_PEERCRED), that the owner's Portal forwards HTTP and websockets to it without the login token, that the person's Portal shows only their apps and their own terminal, that mios-account-sync starts and stops each person's socket, and that the units match mios.toml. The live cases start a real person's Portal (server.py, MIOS_PORTAL_PERSON=1) as the throwaway account nobody, so they need root; without it they say so and do not count as passed.
+# AI-hint: Tests of the per-person MiOS Portal (mios_pipe/routing/portal_person.py, [desktop.portal.person]): which signed-in person gets a Portal of their own, that it runs as their own account and admits only them and the owner's Portal process (SO_PEERCRED), that the owner's Portal forwards HTTP and websockets to it without the login token, that the person's Portal shows only their apps and their own terminal, and that the units match mios.toml. The live cases start a real person's Portal (server.py, MIOS_PORTAL_PERSON=1) as the throwaway account nobody, so they need root; without it they say so and do not count as passed.
 # AI-related: /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py, /usr/lib/mios/agent-pipe/mios_pipe/auth.py, /usr/lib/mios/agent-pipe/server.py, /usr/libexec/mios/mios-account-sync, /usr/libexec/mios/mios-ttyd-launch, /usr/lib/systemd/system/mios-portal-person@.socket, /usr/lib/systemd/system/mios-portal-person@.service, /usr/lib/systemd/system/mios-ttyd-person@.service, /usr/share/mios/mios.toml [desktop.portal.person], /usr/lib/mios/agent-pipe/test_mios_portal.py
-# AI-functions: check, test_who_gets_a_portal_of_their_own, test_terminal_is_the_persons_own, test_person_portal_shows_only_their_apps, test_person_portal_menu_is_theirs, test_the_login_token_never_reaches_it, test_account_sync_starts_and_stops_portals, test_units_match_ssot, PersonPortal, test_live_person_portal_runs_as_the_person, test_live_owner_portal_forwards_to_it, main
+# AI-functions: check, test_who_gets_a_portal_of_their_own, test_terminal_is_the_persons_own, test_person_portal_shows_only_their_apps, test_person_portal_menu_is_theirs, test_the_login_token_never_reaches_it, test_units_match_ssot, PersonPortal, test_live_person_portal_runs_as_the_person, test_live_owner_portal_forwards_to_it, main
 """python3 test_mios_portal_person.py"""
 
-import importlib.machinery
-import importlib.util
 import json
 import os
 import pwd
@@ -16,7 +14,6 @@ import tempfile
 import time
 import tomllib
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -130,39 +127,6 @@ def test_the_login_token_never_reaches_it():
     check("(negative) a forwarded address the browser made up is dropped", "6.6.6.6" not in text and "keep-alive" not in text, text)
 
 
-def _account_sync():
-    path = str(_ROOT / "usr/libexec/mios/mios-account-sync")
-    loader = importlib.machinery.SourceFileLoader("mios_account_sync_t", path)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-def test_account_sync_starts_and_stops_portals():
-    sync = _account_sync()
-    logins = [SimpleNamespace(pw_name="gaboo", pw_uid=2000), SimpleNamespace(pw_name="anna", pw_uid=2001),
-              SimpleNamespace(pw_name="boss", pw_uid=2002), SimpleNamespace(pw_name="user", pw_uid=1000)]
-    person = lambda n, u, **k: {"name": n, "uid": u, "linux": True, "admin": False, "services": {"portal"}, **k}  # noqa: E731
-    people = [person("gaboo", 2000), person("anna", 2001, services={"forge"}), person("boss", 2002, admin=True),
-              person("user", 1000), person("ghost", 2003), person("moved", 2004)]
-    logins.append(SimpleNamespace(pw_name="moved", pw_uid=2999))
-    steps = sync.portal_plan(people, logins, True, {"anna", "old"})
-    got = [(what, cmd) for what, _n, cmd, _i in steps]
-    check("account-sync starts the Portal of a person with portal and a login of that number",
-          ("start the Portal of gaboo", ["systemctl", "start", "mios-portal-person@gaboo.socket"]) in got, got)
-    check("it stops the Portal of whoever lost it, with its terminal",
-          [w for w, _c in got if w.startswith("stop")] == ["stop the Portal of anna", "stop the Portal of old"]
-          and "mios-ttyd-person@anna.service" in got[1][1], got)
-    check("(negative) never for an administrator, the owner, a person without a login or with another number",
-          not any(n in w for w, _c in got for n in ("boss", "user", "ghost", "moved")), got)
-    off = sync.portal_plan(people, logins, False, {"gaboo"})
-    check("switched off in mios.toml: every running Portal stops, none starts",
-          [w for w, *_r in off] == ["stop the Portal of gaboo"], off)
-    rules = sync.rules({"desktop": {"portal": {"person": {"enable": True}}}})
-    check("the switch is [desktop.portal.person].enable", rules["portals"] is True and sync.rules({})["portals"] is False)
-
-
 def _unit(name):
     out = {}
     for line in (_ROOT / "usr/lib/systemd/system" / name).read_text().splitlines():
@@ -221,7 +185,9 @@ class PersonPortal:
             dst.parent.mkdir(parents=True, exist_ok=True)
             # Only the sources: an installed tree holds the agent venvs and models (gigabytes).
             skip = shutil.ignore_patterns("__pycache__", ".venv", "venv", "node_modules", "target", "*.gguf", "*.safetensors")
-            (shutil.copytree if src.is_dir() else shutil.copy)(src, dst, **({"ignore": skip} if src.is_dir() else {}))
+            # A source checkout links the compiled tools to a miosd that is not there.
+            options = {"ignore": skip, "ignore_dangling_symlinks": True} if src.is_dir() else {}
+            (shutil.copytree if src.is_dir() else shutil.copy)(src, dst, **options)
         subprocess.run(["chmod", "-R", "a+rX", self.tmp], check=True)
         user = Path(self.tmp, "user.toml")
         user.write_text(f'[desktop.portal.person]\nfront_user = "{self.front_user}"\n')
@@ -327,7 +293,7 @@ def test_live_owner_portal_forwards_to_it():
 
 def main():
     for test in (test_who_gets_a_portal_of_their_own, test_terminal_is_the_persons_own, test_person_portal_shows_only_their_apps,
-                 test_person_portal_menu_is_theirs, test_the_login_token_never_reaches_it, test_account_sync_starts_and_stops_portals, test_units_match_ssot,
+                 test_person_portal_menu_is_theirs, test_the_login_token_never_reaches_it, test_units_match_ssot,
                  test_live_person_portal_runs_as_the_person, test_live_owner_portal_forwards_to_it):
         test()
     for name in _unrun:

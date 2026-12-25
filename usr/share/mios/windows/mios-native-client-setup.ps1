@@ -236,10 +236,11 @@ if ($LASTEXITCODE -ne 0 -or $check -notcontains 'native-ready') { throw 'Install
 foreach ($value in $config['colors'].Values) {
     if ($value -notmatch '^#[0-9a-fA-F]{6}$') { throw 'Invalid SSOT terminal color; existing projections preserved' }
 }
-$renderPrompt = 'import sys,json;sys.path.insert(0,"/usr/lib/mios");sys.path.insert(0,"/usr/libexec/mios/ux");import mios_toml,theme_sync;d=mios_toml.load_merged();print(json.dumps({"local":theme_sync.render_prompt(d),"remote":theme_sync.render_prompt(d,remote=True)}))'
-$promptBundle = ((& wsl.exe -d $Distro -u $LinuxUser -- python3 -c $renderPrompt) -join "`n") | ConvertFrom-Json
-$promptJson = $promptBundle.local
+$themeSync = @('-d', $Distro, '-u', $LinuxUser, '--', '/usr/libexec/mios/ux/theme_sync.py', '--render-prompt')
+$promptJson = (& wsl.exe @themeSync) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw 'Could not project the native Oh My Posh theme' }
+$remotePromptJson = (& wsl.exe @themeSync --remote) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw 'Could not project the remote Oh My Posh theme' }
 $null = $promptJson | ConvertFrom-Json
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $changed = [Collections.Generic.List[string]]::new()
@@ -389,7 +390,6 @@ if ($RuntimeOnly -and $binding) {
     $binding.distro = $Distro
     $binding.linuxUser = $LinuxUser
     if ($binding.engine) { $binding.engine = Resolve-MiosNativeEngine $Scope $binding.engine }
-    $binding | Add-Member -NotePropertyName mcpPython -NotePropertyValue $mcpPython -Force
     $binding | Add-Member -NotePropertyName terminalDirectory -NotePropertyValue $config['terminal']['start_directory'] -Force
     $binding | Add-Member -NotePropertyName loginHandoff -NotePropertyValue $loginHandoff -Force
     $binding | Add-Member -NotePropertyName loginHelper -NotePropertyValue $loginHelper -Force
@@ -406,7 +406,7 @@ foreach ($path in @(
 Write-MiosFile (Join-Path $env:LOCALAPPDATA 'MiOS\themes\mios-remote.omp.json') ($promptJson + "`n")
 # Refresh the cache used by sessions opened before the remote-theme migration.
 $legacyRemote = Join-Path $env:LOCALAPPDATA 'MiOS\themes\mios-ascii.omp.json'
-if (Test-Path -LiteralPath $legacyRemote) { Write-MiosFile $legacyRemote $promptBundle.remote }
+if (Test-Path -LiteralPath $legacyRemote) { Write-MiosFile $legacyRemote ($remotePromptJson + "`n") }
 
 # Persist MiOS palette, font, and VT settings to Windows Console registry targets
 # Ensures standard cmd.exe, OpenSSH (ConPTY), and PowerShell sessions default to MiOS SSOT
@@ -501,7 +501,7 @@ switch ($verb) {
     'ai' { & wsl.exe -d $binding.distro -u $binding.linuxUser --cd $directory -- @remote /usr/bin/mios ai @rest; exit $LASTEXITCODE }
     'agent' { & wsl.exe -d $binding.distro -u $binding.linuxUser --cd $directory -- @remote /usr/bin/mios agent @rest; exit $LASTEXITCODE }
     'agents' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- /usr/bin/mios agents @rest; exit $LASTEXITCODE }
-    'mcp' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- $binding.mcpPython /usr/libexec/mios/mios-mcp-server @rest; exit $LASTEXITCODE }
+    'mcp' { & wsl.exe -d $binding.distro -u $binding.linuxUser -- /usr/libexec/mios/mios-mcp-server @rest; exit $LASTEXITCODE }
     'ssh' {
         if (-not $rest.Count) { Write-Error 'Usage: mios ssh [OpenSSH options] user@host'; exit 64 }
         & ssh.exe -t @rest mios terminal
@@ -588,7 +588,7 @@ $nativeDirectory = Join-Path $SourceRoot "tools\native\target\$($windowsBuild['t
     & $nativeManager native-runtime-check --root $SourceRoot --platform windows --bin-dir $BinDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Installed Windows native catalog failed SSOT artifact verification' }
 }
-Save-MiosJson (Join-Path $BinDirectory 'native-binding.json') @{distro=$Distro; linuxUser=$LinuxUser; windowsHub=$hub; engine=$engine; mcpPython=$mcpPython;terminalDirectory=$config['terminal']['start_directory']; loginHandoff=$loginHandoff; loginHelper=$loginHelper; scope=$Scope; profilePath=$ProfilePath}
+Save-MiosJson (Join-Path $BinDirectory 'native-binding.json') @{distro=$Distro; linuxUser=$LinuxUser; windowsHub=$hub; engine=$engine;terminalDirectory=$config['terminal']['start_directory']; loginHandoff=$loginHandoff; loginHelper=$loginHelper; scope=$Scope; profilePath=$ProfilePath}
 if (Test-MiosMachineAction $Scope 'OS-control broker task (mios-oscontrol-server.ps1 -Install)') {
     & (Join-Path $BinDirectory 'mios-oscontrol-server.ps1') -Install
 }
@@ -700,7 +700,7 @@ if (-not $SkipAgentInstall -and (Test-MiosMachineAction $Scope 'agent CLIs (mios
 
 if (-not $SkipClients) {
     $wsl = Join-Path $env:WINDIR 'System32\wsl.exe'
-    $argsMcp = @('-d', $Distro, '-u', $LinuxUser, '--', $mcpPython, '/usr/libexec/mios/mios-mcp-server')
+    $argsMcp = @('-d', $Distro, '-u', $LinuxUser, '--', '/usr/libexec/mios/mios-mcp-server')
     $mcpEntry = @{command=$wsl; args=$argsMcp}
     foreach ($path in @(
         (Join-Path $env:USERPROFILE '.claude.json'),

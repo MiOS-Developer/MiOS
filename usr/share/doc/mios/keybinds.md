@@ -1046,13 +1046,12 @@ and [uinput interface](https://docs.kernel.org/input/uinput.html).
 Run the real executable tests with explicit candidate paths:
 
 ```sh
-MIOS_GATE=/path/to/mios-gate python3 /tests/test-keybind-collisions.py
 MIOS_CONTROLS=/path/to/mios-controls MIOS_GEN=/path/to/mios-gen python3 /tests/test-mios-controls.py
-MIOS_GEN=/path/to/mios-gen python3 /tests/test-keymap-overlay.py          # Super+Escape overlay
+(cd /src/mios-rs && cargo test -p mios-tests hyprland_and_3d)   # Super+Escape overlay
 MIOS_UNIT_GEN=/path/to/mios-unit-gen python3 /tests/test-tmux-menu-alias.py  # mios-menu, VT mouse
 python3 /tests/test-dock-touch-edge.py                                    # touchscreen bottom-edge swipe (needs node)
 MIOSD=/path/to/miosd python3 /tests/test-session-selector-controller.py   # Tab = new session
-MIOS_LIVE_NESTED=1 MIOS_GEN=/path/to/mios-gen python3 /tests/test-generators-g1-live.py
+(cd /src/mios-rs && MIOS_LIVE_NESTED=1 cargo test -p mios-tests hyprland_and_3d_live)   # keys in a nested session
 MIOS_INPUTD_BIN=/path/to/mios-inputd \
   MIOS_INPUTD_SSOT=/usr/share/mios/mios.toml \
   MIOS_INPUTD_UINPUT_TEST=1 python3 /tests/test-mios-inputd.py

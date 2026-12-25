@@ -2,6 +2,8 @@
 # MIOS_APPLY_CLASS=universal
 # AI-hint: Installs Hyprland tiling compositor, XWayland, window routing helpers, and constructs the base layout configuration inside...
 # AI-doc: usr/share/doc/mios/manual/automation.md
+# mios_pinned_asset sets the mios_pin_* variables.
+# shellcheck disable=SC2154
 set -euo pipefail
 # shellcheck source=/dev/null
 for _mlog in "$(dirname "${BASH_SOURCE[0]}")/../usr/lib/mios/log.sh" /usr/lib/mios/log.sh; do [ -r "$_mlog" ] && . "$_mlog" && break; done
@@ -168,7 +170,7 @@ systemctl enable gpm.service mios-console-theme.service mios-boot-display-report
 
 # Render each imperative generator's installed surface from the merged build SSOT (MIOS_VENDOR_TOML), so operator edits ship.
 for _gen in ux/wm_config_gen.py desktop/gpu_terminal.py win/wt_profile_inject.py; do
-    python3 "/usr/libexec/mios/${_gen}" --write-fixture /
+    "/usr/libexec/mios/${_gen}" --write-fixture /
 done
 # The plugins build against the compositor source this run produced.
 if (( _hl_rc == 0 )); then
@@ -301,13 +303,12 @@ done < <(/usr/libexec/mios/mios-unit-gen --root / --user --list)
 /usr/libexec/mios/mios-sync-theme --bridge-only
 /usr/libexec/mios/mios-dotfiles-render render rofi
 install -D -m 0644 /usr/share/mios/rofi/config.rasi /etc/skel/.config/rofi/config.rasi
-python3 /usr/libexec/mios/mios-theme-render --gtk --qt --config-root /etc/skel/.config
+/usr/libexec/mios/mios-theme-render --gtk --qt --config-root /etc/skel/.config
 /usr/libexec/mios/mios-gen render-tmux-theme --write-fixture /
 # The whole merged SSOT: the renderer reads [keybindings] and the tables it names ([theme.tmux.console], ...).
-python3 -c 'import json,sys; sys.path.insert(0,"/usr/lib/mios"); import mios_toml; json.dump(mios_toml.load_merged(),open("/tmp/mios-keybindings-build.json","w"))'
-/usr/libexec/mios/mios-unit-gen keybindings --from-json /tmp/mios-keybindings-build.json --emit-json | \
-    python3 -c 'import json,sys,pathlib; d=json.load(sys.stdin); [(pathlib.Path("/")/p).parent.mkdir(parents=True,exist_ok=True) or (pathlib.Path("/")/p).write_text(v) for p,v in d.items()]'
-rm -f /tmp/mios-keybindings-build.json
+"${MIOS_TOML_GET:-/usr/bin/mios-toml-get}" --value . |
+    /usr/libexec/mios/mios-unit-gen keybindings --from-json /dev/stdin --emit-json |
+    "${MIOS_MIOSD_BIN:-/usr/bin/miosd}" run mios-build-step write-files /
 command -v dconf >/dev/null && dconf update
 mios_ok "Rendered Hyprland, Sway, Alacritty, WSL terminal profile and tmux theme from mios.toml"
 

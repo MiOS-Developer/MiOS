@@ -1019,6 +1019,13 @@ if TEXTUAL_AVAILABLE:
                                force=True, immediate=True)
             return result
 
+    class ViewTabs(TabbedContent):
+        def _on_tab_pane_focused(self, event):
+            # A focus message from an earlier key can arrive after a later key chose another view.
+            focused = self.screen.focused
+            if focused is None or event.tab_pane not in focused.ancestors_with_self:
+                event.prevent_default()
+
     class MiosMonitorApp(App):
         TITLE = "MiOS Unified System & AI Monitor"
         refresh_interval = reactive(2.0)
@@ -1138,7 +1145,7 @@ if TEXTUAL_AVAILABLE:
         #left-pane, #right-pane, #top-right-bar {{
             background: {SCREEN_BACKGROUND};
         }}
-        TabbedContent {{
+        Screen TabbedContent {{
             height: 1fr;
             width: 100%;
         }}
@@ -1441,7 +1448,7 @@ if TEXTUAL_AVAILABLE:
                 with Horizontal(id="panel-overview"):
                     yield AgentView(self.observer, self.ui_request.get("observation_request", {}).get("observation", {}).get("refresh_s", 2), id="agent-view")
                     yield SystemSummary(get_telemetry, get_services, managed=True, id="system-summary")
-                with TabbedContent(initial="tab-" + initial):
+                with ViewTabs(initial="tab-" + initial):
                     with TabPane("Agents", id="tab-agents"):
                         pass
                     with TabPane("System", id="tab-global"):
@@ -1461,7 +1468,7 @@ if TEXTUAL_AVAILABLE:
             mode = "agents" if self.ui_mode == "ai" else self.ui_mode
             tab_choice = "agents" if TAB_CHOICE == "ai" else TAB_CHOICE
             init_tab = f"tab-{mode}" if mode else ("tab-agents" if AI_MODE else ("tab-build" if PIPELINE_MODE else (f"tab-{tab_choice}" if tab_choice else "tab-global")))
-            with TabbedContent(initial=init_tab):
+            with ViewTabs(initial=init_tab):
                 with TabPane("Clients", id="tab-clients"):
                     yield ClientView(self.ui_request.get("agents", []))
                 with TabPane("Agents & AI", id="tab-agents"):
@@ -2927,9 +2934,9 @@ async def run_workspace_monitor(request, binary, system=False, tab=None):
 
 def _monitor_request():
     """Read the server's executable checks without starting a CLI or observation stream."""
-    cmd = [monitor_config().get("mcp", {}).get("python", "python3"), "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
+    cmd = ["/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
     if IS_WINDOWS:
-        cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "python3", *cmd[1:]]
+        cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", *cmd]
     return json.loads(subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True).stdout)
 
 

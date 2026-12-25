@@ -105,7 +105,7 @@ XMLHINT
 else
     echo -e "${RED}[x] PROBLEM: NO content-verified enrolled varstore found.${NC}"
     if [ $unknown_count -gt 0 ]; then
-        echo -e "${YELLOW}($unknown_count varstores could not be parsed - install python3 and python3-cryptography for content verification)${NC}"
+        echo -e "${YELLOW}($unknown_count varstores could not be verified - see the reasons above)${NC}"
     fi
     echo -e "${YELLOW}Blank templates exist but enrolling requires one of:${NC}"
     echo -e "  1. sudo dnf install edk2-ovmf   (modern Fedora ships OVMF_VARS.secboot.fd enrolled)"

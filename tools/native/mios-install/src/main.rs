@@ -23,6 +23,7 @@ const USAGE: &str = "usage: mios-install disk [--target-disk DEV | --auto-select
                          [--answer-file PATH | --no-answer]
                          [--yes] [--force] [--dry-run] [--json]
        mios-install existing-root [--image-ref REF] [--cleanup] [--yes] [--force] [--dry-run] [--json]
+       mios-install run TOOL [ARGS]   (Xbox image and Windows setup tools; no TOOL lists them)
        mios-install mutable VERB [OPTIONS]   (Linux artifact deployment; see deploy-model.md)
 
 The mutable verbs are seal, source-check, inventory, plan, apply, rollback,
@@ -431,7 +432,15 @@ fn run(a: &Args) -> Result<serde_json::Value, String> {
 }
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Read lossily: std::env::args() panics on an argument that is not UTF-8.
+    let mut argv: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    #[cfg(target_os = "linux")]
+    if let Some(code) = mios_install::xbox::dispatch(&argv) {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    argv.drain(..argv.len().min(1));
     if argv.first().is_some_and(|v| v == "mutable") {
         #[cfg(target_os = "linux")]
         return match mios_install::mutable::cli(&argv[1..]) {

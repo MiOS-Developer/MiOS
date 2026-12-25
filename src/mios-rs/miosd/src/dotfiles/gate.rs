@@ -31,7 +31,11 @@ pub fn validate_apply_target(name: &str, platform: &str, path: &str) -> Result<(
 
 /// Check every surface; returns one message per violation (empty = clean).
 /// `tracked` is the set of git-tracked repo-relative paths.
-pub fn validate_tracked(registry: &Registry, root: &Path, tracked: &HashSet<String>) -> Vec<String> {
+pub fn validate_tracked(
+    registry: &Registry,
+    root: &Path,
+    tracked: &HashSet<String>,
+) -> Vec<String> {
     let mut errors = Vec::new();
     for surface in registry.surfaces() {
         let name = &surface.name;
@@ -100,7 +104,10 @@ pub fn run_cli(root: &Path) -> i32 {
                 eprintln!("dotfiles registry: {error}");
             }
             if errors.is_empty() {
-                println!("dotfiles registry: {} surfaces ok", registry.surfaces().len());
+                println!(
+                    "dotfiles registry: {} surfaces ok",
+                    registry.surfaces().len()
+                );
                 0
             } else {
                 1
@@ -114,21 +121,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apply_target_accepts_home_relative_and_hkcu() {
-        for ok in ["~/.a/b", "%APPDATA%/x", "%LOCALAPPDATA%/x", "%USERPROFILE%/x", "HKCU\\Console\\MiOS"] {
-            assert!(validate_apply_target("s", "p", ok).is_ok(), "{ok}");
+    fn apply_targets_and_tracked_paths_are_validated() {
+        for (path, ok) in [
+            ("~/.a/b", true),
+            ("%APPDATA%/x", true),
+            ("%LOCALAPPDATA%/x", true),
+            ("%USERPROFILE%/x", true),
+            ("HKCU\\Console\\MiOS", true),
+            ("/etc/passwd", false),
+            ("C:/Windows/x", false),
+            ("~/../etc", false),
+            ("%APPDATA%/a\\..\\b", false),
+            ("HKLM\\x", false),
+            ("rel/path", false),
+        ] {
+            assert_eq!(validate_apply_target("s", "p", path).is_ok(), ok, "{path}");
         }
-    }
 
-    #[test]
-    fn apply_target_rejects_absolute_and_traversal() {
-        for bad in ["/etc/passwd", "C:/Windows/x", "~/../etc", "%APPDATA%/a\\..\\b", "HKLM\\x", "rel/path"] {
-            assert!(validate_apply_target("s", "p", bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn untracked_and_absent_paths_are_reported() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("t.tmpl"), "x").unwrap();
         let section: toml::Value = r#"
@@ -143,7 +152,12 @@ mod tests {
         let registry = Registry::from_section(&section).unwrap();
         let tracked: HashSet<String> = ["t.tmpl".to_owned(), "gone".to_owned()].into();
         let errors = validate_tracked(&registry, dir.path(), &tracked);
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(validate_tracked(&registry, dir.path(), &HashSet::new()).len() >= 3);
+        assert_eq!(
+            errors.len(),
+            2,
+            "absent target and bad apply target: {errors:?}"
+        );
+        let errors = validate_tracked(&registry, dir.path(), &HashSet::new());
+        assert!(errors.len() >= 3, "nothing tracked: {errors:?}");
     }
 }

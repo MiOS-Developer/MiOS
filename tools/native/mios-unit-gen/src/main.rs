@@ -54,7 +54,16 @@ fn read_ssot(root: &Path) -> String {
     }
 }
 
-fn main() -> miette::Result<()> {
+pub fn main() -> miette::Result<()> {
+    // Never wrapped: a path split over two lines cannot be copied or searched for. A caller that
+    // already chose its own report style keeps it.
+    let _ = miette::set_hook(Box::new(|_| {
+        Box::new(
+            miette::MietteHandlerOpts::new()
+                .width(usize::from(u16::MAX))
+                .build(),
+        )
+    }));
     run().map_err(|e| miette::miette!("{e}"))
 }
 
@@ -129,7 +138,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         for f in &changed {
             eprintln!("  {} {f}", if write { "wrote" } else { "DRIFTED" });
         }
-        println!("[mios-unit-gen] windows-quadlets: {} file(s) {}", changed.len(), if write { "written" } else { "differ" });
+        println!(
+            "[mios-unit-gen] windows-quadlets: {} file(s) {}",
+            changed.len(),
+            if write { "written" } else { "differ" }
+        );
         if !write && !changed.is_empty() {
             std::process::exit(1);
         }
@@ -162,7 +175,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--list-projections") {
-        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nuser-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units");
+        println!("blade-dropins\nblade-karg\nuki-cmdline\ncockpit\nha-backend-preset\nipa-enroll\nbootc-install\nkeybindings\nwindows-quadlets\nrole-units");
         return Ok(());
     }
     let deployment = match args.get(1).map(String::as_str) {
@@ -171,7 +184,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("uki-cmdline") => Some(DeploymentKind::UkiCmdline),
         Some("cockpit") => Some(DeploymentKind::Cockpit),
         Some("ha-backend-preset") => Some(DeploymentKind::HaBackendPreset),
-        Some("user-preset") => Some(DeploymentKind::UserPreset),
         Some("ipa-enroll") => Some(DeploymentKind::IpaEnroll),
         Some("bootc-install") => Some(DeploymentKind::BootcInstall),
         Some("keybindings") => Some(DeploymentKind::Keybindings),
@@ -241,7 +253,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // every registered (drifting) one -- the file on disk is what boots.
     if let Some(i) = args.iter().position(|a| a == "--import") {
         let user = args.iter().any(|a| a == "--user");
-        let ssot = read_ssot(&root);
+        let ssot: toml::Value = toml::from_str(&read_ssot(&root))?;
         let p = if user {
             project_user(&root)?
         } else {
@@ -436,6 +448,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ha-backend-preset | user-preset | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
+    println!("mios-unit-gen: operator-identity [--root DIR] [--check|--write] | --check | --write | --import <unit>|--all | --list | --render <unit> [--user] | blade-dropins | blade-karg | uki-cmdline | cockpit | ha-backend-preset | ipa-enroll | bootc-install [--root DIR] [--toml FILE] [--check]");
     Ok(())
 }

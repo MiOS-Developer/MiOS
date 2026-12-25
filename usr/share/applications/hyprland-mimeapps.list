@@ -1,5 +1,5 @@
 # AI-hint: Default applications of a Hyprland session for text, pictures, PDF, video and sound: the apps mios.toml [mios-find.aliases] names for these file roles. GNOME has its own list, which only a GNOME session reads. Both the old and the new name of a type are listed, because programs report either. ~/.config/mimeapps.list overrides it per user.
-# AI-related: usr/share/mios/mios.toml [desktop].flatpaks [mios-find.aliases], etc/xdg/mimeapps.list (web types), tests/test-default-apps.py
+# AI-related: usr/share/mios/mios.toml [desktop].flatpaks [mios-find.aliases], etc/xdg/mimeapps.list (web types), src/mios-rs/mios-tests/src/theme_and_apps/apps.rs
 [Default Applications]
 application/vnd.microsoft.portable-executable=mios-winapp.desktop
 application/x-ms-dos-executable=mios-winapp.desktop

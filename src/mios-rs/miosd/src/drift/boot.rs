@@ -33,8 +33,8 @@ impl Check for GreenbootEnablementCheck {
     }
 }
 
-// Law 12 scan roots, ported from tools/check-runtime.py fdo_SCAN_GLOBS
-// ("usr/libexec/mios/*firstboot*", "automation/firstboot/*.sh"): (dir, infix, suffix).
+// Law 12 scan roots, "usr/libexec/mios/*firstboot*" and "automation/firstboot/*.sh":
+// (dir, infix, suffix).
 // Both roots are the gate's subject, so a missing one fails instead of shrinking it.
 const FIRSTBOOT_ROOTS: [(&str, &str, &str); 2] = [
     ("usr/libexec/mios", "firstboot", ""),
@@ -49,13 +49,18 @@ fn firstboot_subjects(ctx: &DriftCtx) -> Result<Vec<String>, String> {
         for entry in entries {
             let entry = entry.map_err(|e| format!("{dir}: {e}"))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            // glob '*' never matches a leading dot; isfile() follows symlinks.
+            // glob '*' never matches a leading dot.
             if name.starts_with('.')
                 || !name.contains(infix)
                 || !name.ends_with(suffix)
                 || FIRSTBOOT_SKIP.iter().any(|s| name.ends_with(s))
-                || !entry.path().is_file()
+                || entry.path().is_dir()
             {
+                continue;
+            }
+            // A link to miosd is a compiled tool, not a script this scan can read. Any
+            // other link stays a subject, so a dangling one is reported as unreadable.
+            if std::fs::read_link(entry.path()).is_ok_and(|to| to.ends_with("miosd")) {
                 continue;
             }
             out.push(format!("{dir}/{name}"));
@@ -282,182 +287,88 @@ fn greenboot(ctx: &DriftCtx) -> Audit {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use super::super::laws::table::{run, Edit::*};
     use super::*;
-    use std::fs;
 
-    fn write(
-        root: &std::path::Path,
-        rel: &str,
-        body: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        fs::write(path, body)?;
-        Ok(())
-    }
+    const DEMO: &str = "usr/libexec/mios/demo-firstboot.sh";
+    const SETUP: &str = "automation/firstboot/setup.sh";
+    const CORE: &str = "etc/greenboot/check/required.d/50-core.sh";
 
     #[test]
-    fn logical_lines_join_continuations_and_parenthesised_runs() {
-        let lines = logical_lines("a \\\n  b\n(c\nd)\ne\n");
-        assert_eq!(
-            lines.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            vec![1, 3, 5, 6]
-        );
-        assert!(lines[0].1.starts_with("a ") && lines[0].1.contains('b'));
-        assert!(lines[1].1.contains('c') && lines[1].1.contains("d)"));
-    }
-
-    #[test]
-    fn degrade_open_scopes_the_question_to_each_egress_call(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(degrade_open(&ctx).is_err_and(|e| e.contains("scan root")));
-        fs::create_dir_all(root.join("usr/libexec/mios"))?;
-        fs::create_dir_all(root.join("automation/firstboot"))?;
-        assert!(degrade_open(&ctx).is_err_and(|e| e.contains("no subjects")));
-        let guarded = "#!/bin/bash\nset -euo pipefail\ncurl -fsS https://x || true\nif podman pull img; then :; fi\ngit clone \\\n  https://x/repo dir \\\n  || exit 0\nlog \"curl https://x\"\n# wget https://x\n";
-        write(root, "usr/libexec/mios/forge-firstboot.sh", guarded)?;
-        write(
-            root,
-            "usr/libexec/mios/forge-firstboot.sh.bak",
-            "set -e\ncurl https://x\n",
-        )?;
-        write(
-            root,
-            "automation/firstboot/setup.sh",
-            "#!/bin/bash\ncurl https://x\nset -e\nset +e\nwget https://x\n",
-        )?;
-        write(
-            root,
-            "automation/firstboot/notes.txt",
-            "set -e\ncurl https://x\n",
-        )?;
-        assert!(degrade_open(&ctx).is_ok_and(|m| m.contains("2 subject")));
-        // A file-global '|| true' elsewhere must not certify an unguarded fetch.
-        write(
-            root,
-            "usr/libexec/mios/mios-ai-firstboot",
-            &format!("{guarded}rm -f /tmp/x || true\ndnf install -y pkg\n"),
-        )?;
-        assert!(degrade_open(&ctx).is_err_and(|e| e
-            .contains("usr/libexec/mios/mios-ai-firstboot:11: does not degrade open")
-            && e.contains("dnf install -y pkg")
-            && !e.contains("forge-firstboot")));
-        // An indented 'set +e' (inside a function) does not end top-level errexit.
-        write(
-            root,
-            "usr/libexec/mios/mios-ai-firstboot",
-            "set -e\nf() {\n  set +e\n}\nbootc switch ref\n",
-        )?;
-        assert!(degrade_open(&ctx).is_err_and(|e| e.contains("mios-ai-firstboot:5:")));
-        write(
-            root,
-            "usr/libexec/mios/mios-ai-firstboot",
-            "set -e\nbootc switch ref && true\n",
-        )?;
-        assert!(degrade_open(&ctx).is_ok());
-        Ok(())
-    }
-
-    #[test]
-    fn greenboot_requires_enablement_code_and_executable_scripts(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let ctx = DriftCtx::new(root.into(), false);
-        assert!(greenboot(&ctx).is_err_and(|e| e.contains(GREENBOOT_PHASE)));
+    fn every_boot_check_names_each_plant() {
+        let firstboot = [
+            Put("usr/libexec/mios/forge-firstboot.sh", "#!/bin/bash\nset -euo pipefail\ncurl -fsS https://x || true\nif podman pull img; then :; fi\ngit clone \\\n  https://x/repo dir \\\n  || exit 0\nlog \"curl https://x\"\n# wget https://x\n"),
+            Put("usr/libexec/mios/forge-firstboot.sh.bak", "set -e\ncurl https://x\n"),
+            Put(SETUP, "#!/bin/bash\ncurl https://x\nset -e\nset +e\nwget https://x\n"),
+            Put("automation/firstboot/notes.txt", "set -e\ncurl https://x\n"),
+            // A tool compiled into miosd, whether or not that is installed here.
+            Link("usr/libexec/mios/tool-firstboot", "../../bin/miosd"),
+        ];
+        let at_2: &[&str] = &["usr/libexec/mios/demo-firstboot.sh:2: does not degrade open (Law 12): egress call runs under active set -e with no fallback -- curl -sfL http://x/y -o /tmp/y;"];
         let phase = "set -e\nWANTS=/usr/lib/systemd/system/multi-user.target.wants\nfor unit in greenboot-healthcheck.service greenboot-set-rollback-trigger.service; do\n  ln -sf \"../${unit}\" \"${WANTS}/${unit}\"\ndone\n";
-        write(root, GREENBOOT_PHASE, phase)?;
-        fs::create_dir_all(root.join("etc/greenboot/check/required.d"))?;
-        write(root, "etc/greenboot/greenboot.conf", "x=1\n")?;
-        assert!(greenboot(&ctx).is_err_and(|e| e.contains("no **/*.sh")));
-        write(
-            root,
-            "etc/greenboot/check/required.d/50-core.sh",
-            "#!/bin/sh\n",
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let script = root.join("etc/greenboot/check/required.d/50-core.sh");
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o644))?;
-            assert!(greenboot(&ctx).is_err_and(|e| e.contains("50-core.sh:1: not executable")));
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
-            assert!(greenboot(&ctx).is_ok_and(|m| m.contains("3 subject")));
-            write(
-                root,
-                GREENBOOT_PHASE,
-                &phase.replace(
-                    "greenboot-set-rollback-trigger.service",
-                    "\n# greenboot-set-rollback-trigger.service\n",
-                ),
-            )?;
-            assert!(greenboot(&ctx).is_err_and(
-                |e| e.contains("greenboot-set-rollback-trigger.service is not enabled")
-            ));
-            write(root, GREENBOOT_PHASE, &phase.replace("ln -sf", "echo"))?;
-            assert!(greenboot(&ctx).is_err_and(|e| e.contains("no enablement command")));
-            // A git index entry is authoritative over the working-tree bit.
-            write(root, GREENBOOT_PHASE, phase)?;
-            let git = |args: &[&str]| Command::new("git").arg("-C").arg(root).args(args).output();
-            assert!(git(&["init", "-q"])?.status.success());
-            assert!(git(&["add", "-A"])?.status.success());
-            assert!(git(&[
-                "update-index",
-                "--chmod=-x",
-                "etc/greenboot/check/required.d/50-core.sh"
-            ])?
-            .status
-            .success());
-            let tracked = DriftCtx::new(root.into(), false);
-            assert!(tracked.git_ok);
-            assert!(greenboot(&tracked).is_err_and(|e| e.contains("50-core.sh:1: git mode 100644")));
-            assert!(git(&[
-                "update-index",
-                "--chmod=+x",
-                "etc/greenboot/check/required.d/50-core.sh"
-            ])?
-            .status
-            .success());
-            assert!(greenboot(&tracked).is_ok());
-        }
-        Ok(())
-    }
-}
+        let greenboot = [
+            Put(GREENBOOT_PHASE, phase),
+            Put("etc/greenboot/greenboot.conf", "x=1\n"),
+            Put(CORE, "#!/bin/sh\n"),
+            Mode(CORE, 0o755),
+        ];
 
-#[cfg(test)]
-mod empty_subject_tests {
-    use super::*;
-    use std::path::Path;
-
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn passes(check: &dyn Check, root: &Path) -> bool {
-        matches!(
-            check.run(&DriftCtx::new(root.into(), false)),
-            Verdict::Pass(_)
-        )
+        run(&[
+            (&FirstbootDegradeOpenCheck, &firstboot, &[
+                ("guarded calls, skipped files and a compiled tool", &[], Ok("degrade open (Law 12): 2 subject")),
+                ("unguarded call", &[Put(DEMO, "set -euo pipefail\ncurl -sfL http://x/y -o /tmp/y\n")], Err(at_2)),
+                ("set -e", &[Put(DEMO, "set -e\ncurl -sfL http://x/y -o /tmp/y\n")], Err(at_2)),
+                ("set -o errexit", &[Put(DEMO, "set -o errexit\ncurl -sfL http://x/y -o /tmp/y\n")], Err(at_2)),
+                ("guarded call", &[Put(DEMO, "set -euo pipefail\ncurl -sfL http://x/y -o /tmp/y || true\n")], Ok("3 subject")),
+                ("guarded by && true", &[Put(DEMO, "set -e\nbootc switch ref && true\n")], Ok("3 subject")),
+                ("no errexit", &[Put(DEMO, "curl -sfL http://x/y -o /tmp/y\n")], Ok("3 subject")),
+                ("an unrelated guard before the call", &[Put(DEMO, "set -euo pipefail\nrm -f /tmp/s || true\ncurl -sfL http://x/y -o /tmp/y\n")], Err(&["demo-firstboot.sh:3: does not degrade open"])),
+                ("guards on every line but the call's", &[Put("usr/libexec/mios/mios-ai-firstboot", "set -e\nif podman pull img; then :; fi\ngit clone \\\n  https://x \\\n  || exit 0\nrm -f /tmp/x || true\ndnf install -y pkg\n")], Err(&["usr/libexec/mios/mios-ai-firstboot:7: does not degrade open (Law 12): egress call runs under active set -e with no fallback -- dnf install -y pkg;"])),
+                ("indented set +e is in a function", &[Put(DEMO, "set -e\nf() {\n  set +e\n}\nbootc switch ref\n")], Err(&["demo-firstboot.sh:5: "])),
+                ("set +e at the top level", &[Put(DEMO, "set -euo pipefail\nset +e\ncurl -sfL http://x/y -o /tmp/y\n")], Ok("3 subject")),
+                ("guard after a continuation in parentheses", &[Put(DEMO, "set -euo pipefail\n(curl -sf \\\n    http://x/y) || true\n")], Ok("3 subject")),
+                ("a fetch named in an echo", &[Put(DEMO, "set -euo pipefail\necho \"run: curl -sfL http://x/y\"\n")], Ok("3 subject")),
+                ("a case pattern does not upset the line join", &[Put(DEMO, "set -euo pipefail\ncase $x in\n  *.pyc) ;;\nesac\ncurl -sfL http://x/y -o /tmp/y\n")], Err(&["demo-firstboot.sh:5: "])),
+                ("carriage-return line ends", &[Put(DEMO, "set -e\r\ncurl -sfL http://x/y -o /tmp/y\r\n")], Err(at_2)),
+                ("dangling link to a script", &[Link(DEMO, "gone.sh")], Err(&["demo-firstboot.sh:0: unreadable firstboot script: No such file"])),
+                ("no scripts", &[Gone("usr/libexec/mios"), Dir("usr/libexec/mios"), Gone(SETUP)], Err(&["no subjects examined"])),
+                // A zero-byte script holds no call to judge.
+                ("only zero-byte scripts", &[Put("usr/libexec/mios/forge-firstboot.sh", ""), Put(SETUP, "")], Err(&["no subjects examined"])),
+                ("one zero-byte script", &[Put("usr/libexec/mios/forge-firstboot.sh", "")], Ok("1 subject")),
+                ("no libexec root", &[Gone("usr/libexec/mios")], Err(&["usr/libexec/mios: firstboot scan root unreadable"])),
+                ("no automation root", &[Gone("automation/firstboot")], Err(&["automation/firstboot: firstboot scan root unreadable"])),
+            ]),
+            (&GreenbootEnablementCheck, &greenboot, &[
+                ("enabled and executable", &[], Ok("greenboot unit enablement and health-check script modes: 3 subject")),
+                ("enabled by systemctl", &[Sub(GREENBOOT_PHASE, "ln -sf \"../${unit}\" \"${WANTS}/${unit}\"", "systemctl enable \"$unit\"")], Ok("3 subject")),
+                ("no phase script", &[Gone(GREENBOOT_PHASE)], Err(&["automation/78-greenboot.sh: No such file"])),
+                ("unit named only in a comment", &[Sub(GREENBOOT_PHASE, "greenboot-set-rollback-trigger.service", "\n# greenboot-set-rollback-trigger.service\n")], Err(&["78-greenboot.sh:1: greenboot-set-rollback-trigger.service is not enabled outside comments"])),
+                ("unit replaced by another", &[Sub(GREENBOOT_PHASE, "greenboot-healthcheck.service", "disabled-healthcheck.service")], Err(&["greenboot-healthcheck.service is not enabled outside comments"])),
+                ("nothing enables the units", &[Sub(GREENBOOT_PHASE, "ln -sf", "echo")], Err(&["78-greenboot.sh:1: no enablement command"])),
+                ("no health checks", &[Gone(CORE)], Err(&["etc/greenboot: no **/*.sh health-check scripts"])),
+                ("no health-check directory", &[Gone("etc/greenboot")], Err(&["required source directory etc/greenboot is missing"])),
+                ("health check not executable", &[Mode(CORE, 0o644)], Err(&["50-core.sh:1: not executable (expected mode 0755)"])),
+                // The git index decides over the mode in the worktree.
+                ("not executable in the index", &[Git(&["init", "-q"]), Git(&["add", "-A"]), Git(&["update-index", "--chmod=-x", CORE])], Err(&["50-core.sh:1: git mode 100644 (expected 100755)"])),
+                ("executable in the index only", &[Mode(CORE, 0o644), Git(&["init", "-q"]), Git(&["add", "-A"]), Git(&["update-index", "--chmod=+x", CORE])], Ok("3 subject")),
+            ]),
+        ]);
     }
 
     #[test]
-    fn zero_byte_firstboot_scripts_are_not_subjects() {
-        let temp = tempfile::tempdir().unwrap();
-        put(temp.path(), "usr/libexec/mios/mios-firstboot", "");
-        put(temp.path(), "automation/firstboot/a.sh", "");
-        assert!(!passes(&FirstbootDegradeOpenCheck, temp.path()));
-        put(
-            temp.path(),
-            "automation/firstboot/a.sh",
-            "set -e\ncurl -f x || true\n",
-        );
-        assert!(passes(&FirstbootDegradeOpenCheck, temp.path()));
+    fn logical_lines_join_continuations_and_parentheses() {
+        for (text, want) in [
+            (
+                "a \\\n  b\n(c\nd)\ne\n",
+                &[(1, "a    b"), (3, "(c d)"), (5, "e"), (6, "")][..],
+            ),
+            ("a \\", &[(1, "a  ")]),
+        ] {
+            let got = logical_lines(text);
+            let got: Vec<_> = got.iter().map(|(n, line)| (*n, line.as_str())).collect();
+            assert_eq!(got, want, "{text:?}");
+        }
     }
 }
