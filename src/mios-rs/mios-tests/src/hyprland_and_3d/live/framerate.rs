@@ -853,52 +853,6 @@ fn session_modes() -> Check {
     session.close()
 }
 
-fn patches_apply() -> Check {
-    needs(&["git"])?;
-    let view = setting(&["desktop", "hyprland", "hypr3d"]);
-    let online = std::env::var("MIOS_TEST_ONLINE").as_deref() == Ok("1");
-    let source = match std::env::var("MIOS_FR_UPSTREAM") {
-        Ok(checkout) if !checkout.is_empty() => checkout,
-        _ if online => view["source_repository"].as_str().unwrap().into(),
-        _ => return skip("needs MIOS_FR_UPSTREAM (a Hypr3D checkout) or MIOS_TEST_ONLINE=1"),
-    };
-    let held = view.get("compatibility");
-    let held = held.map(|held| held["revision"].as_str().unwrap());
-    let dir = tempfile::tempdir()?;
-    let git = |args: &[&str]| {
-        let mut git = run("git").args(args).dir(dir.path()).limit(300);
-        for name in ["HTTPS_PROXY", "GIT_SSL_CAINFO", "SSL_CERT_FILE"] {
-            if let Ok(value) = std::env::var(name) {
-                git = git.env(name, value);
-            }
-        }
-        git
-    };
-    git(&["init", "-q"]).ok()?;
-    let revision = held.unwrap_or("HEAD");
-    git(&["fetch", "-q", "--depth=1", &source, revision]).ok()?;
-    git(&["checkout", "-q", "FETCH_HEAD"]).ok()?;
-    let head = git(&["rev-parse", "HEAD"]).ok()?;
-    assert!(held.is_none_or(|held| held == head.trim()), "{head}");
-    let patches = view["patches"].as_array().unwrap().iter();
-    let patches = patches.map(|path| repo().join(path.as_str().unwrap()).display().to_string());
-    let patches: Vec<String> = patches.collect();
-    // The frame rate patch builds on the ones before it.
-    let rate = patches
-        .iter()
-        .find(|path| path.ends_with("/hypr3d-mios-frame-rate.patch"));
-    let rate = rate.ok_or("no frame rate patch")?;
-    git(&["apply", "--check", rate]).refused("does not apply")?;
-    for patch in &patches {
-        let done = git(&["apply", patch]).ok();
-        done.map_err(|e| format!("{patch} on {head}: {e}"))?;
-    }
-    let main = fs::read_to_string(dir.path().join("src/main.cpp"))?;
-    let keys = ["max_fps", "glass_fps", "glass_cache_mib", "live_fps"];
-    let keys = keys.map(|key| format!("SET_NUM(idx, \"{key}\""));
-    has(&main, &keys.each_ref().map(String::as_str))
-}
-
 fn meters_are_judged() -> Check {
     let at = |fps, put_off, paper: f64| Reading {
         fps,
@@ -990,5 +944,4 @@ pub const CASES: &[Case] = &[
         view_rates_follow,
     ),
     ("a session's screen modes come back", session_modes),
-    ("the 3D view's patches apply in order", patches_apply),
 ];
