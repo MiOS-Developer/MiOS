@@ -7370,6 +7370,15 @@ test_dag_integrity() (
     printf '[Unit]\nAfter=network-online.target %s\n\n[Container]\nImage=localhost/negprobe:latest\n' "$fb" > "${s}/${probe}"
     _neg_scratch_gate "$s" check_dag_integrity || die "check_dag_integrity rejected a correctly ordered probe: ${_NEG_GATE_OUT}"
     rm -f "${s}/${probe}"
+    # (3) A systemd ordering cycle between two units must be rejected.
+    local cyc_a="usr/lib/systemd/system/mios-negprobe-cyc-a.service"
+    local cyc_b="usr/lib/systemd/system/mios-negprobe-cyc-b.service"
+    printf '[Unit]\nAfter=mios-negprobe-cyc-b.service\n' > "${s}/${cyc_a}"
+    printf '[Unit]\nAfter=mios-negprobe-cyc-a.service\n' > "${s}/${cyc_b}"
+    _neg_scratch_gate "$s" check_dag_integrity && die "check_dag_integrity accepted a systemd ordering cycle"
+    grep -qF "systemd ordering cycle detected:" <<<"$_NEG_GATE_OUT" \
+        || die "check_dag_integrity went red without naming the ordering cycle: ${_NEG_GATE_OUT}"
+    rm -f "${s}/${cyc_a}" "${s}/${cyc_b}"
     _neg_scratch_gate "$s" check_dag_integrity || die "check_dag_integrity failed after removing the probe: ${_NEG_GATE_OUT}"
     log "check_dag_integrity negative test passed"
 )
