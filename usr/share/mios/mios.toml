@@ -29701,6 +29701,7 @@ forgejo = ".forgejo/workflows/build-mios.yml"
 "Check out mios-bootstrap for the Law 15 parity gate" = "mios-bootstrap"
 "Static analysis tier" = "run-suites.sh lint"
 "Behavioural suite tier" = "run-suites.sh unit"
+"MiOS repo tests" = "-p mios-tests"
 "Rust format, lint and tests" = "cargo clippy"
 "Drift-gate tier" = "run-suites.sh gate"
 
@@ -29738,13 +29739,17 @@ repos = ["https://packages.microsoft.com/config/rhel/9/packages-microsoft-prod.r
 # (desktop-file-utils) builds.
 # mios-ssh-ca's integration test signs real certificates with ssh-keygen (openssh).
 # The shared login is tested against real PostgreSQL servers (postgresql-server).
+# The last two lines are for the rows of src/mios-rs/mios-tests: the greeter and the Dock in a headless compositor,
+# application menus over accessibility, the Windows launcher's C# (mono-core), boot media and portals.
 # .NET is Fedora's current LTS SDK: Fedora ships no 8.0, and Microsoft's repo may
 # not supply it ([ci.fedora.repo_excludepkgs]); pwsh carries its own runtime.
 packages = ["bubblewrap", "composefs", "systemd", "python3-pillow", "dotnet-sdk-10.0", "powershell",
             "systemd-ukify", "systemd-boot-unsigned", "sbsigntools", "lua", "edk2-ovmf",
             "quickshell", "qt6-qtdeclarative-devel", "python3-gobject",
             "perl-hivex", "wimlib-utils", "glib2", "xdg-utils", "desktop-file-utils",
-            "openssh", "postgresql-server"]
+            "openssh", "postgresql-server",
+            "cage", "weston", "xorg-x11-server-Xvfb", "luajit", "glib2-devel", "at-spi2-core", "mono-core",
+            "mtools", "dosfstools", "util-linux-script", "qt6ct", "ibus", "gamemode", "xdg-desktop-portal"]
 
 [ci.fedora.repo_excludepkgs]
 # Per-repository package exclusions, keyed by the repo id the [ci.fedora].repos
@@ -29787,7 +29792,6 @@ unit = [
     "tests/test-osk-qa-matrix.py",
     "tests/test-mios-mon-shared-probe.py",
     "tests/test-mios-vm-bindings.py",
-    "tests/powershell/run-pester.sh",
     "tests/test-baresafe-emit.py",
     "tests/test-sandbox-seccomp.sh",
     "tests/test-powershell-flatten.sh",
