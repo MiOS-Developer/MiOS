@@ -1183,15 +1183,40 @@ pub fn ground_system_read_plan(app: &Arc<App>, plan: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, extract::State, routing::post, Router};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::routing::native_loop_step::{antifab_enable, guard_fabricated_execution};
+    use axum::{
+        body::Body,
+        extract::State,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Router,
+    };
+    use std::{
+        collections::VecDeque,
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use tower::ServiceExt;
 
+    /// One part of a lane's reply.
+    #[derive(Clone)]
+    enum Piece {
+        Text(String),
+        /// Says nothing more and keeps the connection open.
+        Hang,
+        /// Goes on with deltas for ever.
+        Drip,
+        /// Cuts the connection.
+        Cut,
+    }
+    use Piece::*;
+
+    /// A refine model's server.
     #[derive(Clone)]
     struct Lane {
         status: u16,
-        /// The reply, sent piece by piece; `None` keeps the connection open and silent.
-        pieces: Vec<Option<String>>,
-        asked: Arc<Mutex<Vec<Value>>>,
+        pieces: Vec<Piece>,
+        asked: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
         /// Replies whose connection has ended.
         closed: Arc<AtomicUsize>,
     }
@@ -1204,7 +1229,7 @@ mod tests {
     }
 
     impl Lane {
-        fn new(status: u16, pieces: Vec<Option<String>>) -> Lane {
+        fn new(status: u16, pieces: Vec<Piece>) -> Lane {
             Lane {
                 status,
                 pieces,
@@ -1214,82 +1239,117 @@ mod tests {
         }
         fn says(content: &str) -> Lane {
             let reply = json!({"choices": [{"message": {"content": content}}]});
-            Lane::new(200, vec![Some(reply.to_string())])
+            Lane::new(200, vec![Text(reply.to_string())])
         }
         fn requests(&self) -> Vec<Value> {
-            self.asked.lock().unwrap().clone()
+            let asked = self.asked.lock().unwrap();
+            asked.iter().map(|(_, body)| body.clone()).collect()
         }
-        /// An App whose refine model is this lane, with a few verbs, domains and phrases.
-        async fn app(&self, env: &[(&str, &str)]) -> Arc<App> {
+        async fn port(&self) -> u16 {
             async fn reply(
                 State(lane): State<Lane>,
+                headers: HeaderMap,
                 body: String,
-            ) -> (axum::http::StatusCode, Body) {
-                lane.asked
-                    .lock()
-                    .unwrap()
-                    .push(serde_json::from_str(&body).unwrap());
-                let state = (lane.pieces.into_iter(), Closed(lane.closed));
+            ) -> (StatusCode, Body) {
+                let body = serde_json::from_str(&body).unwrap();
+                lane.asked.lock().unwrap().push((headers, body));
+                let state = (VecDeque::from(lane.pieces), Closed(lane.closed));
                 let stream = futures_util::stream::unfold(state, |mut state| async move {
-                    match state.0.next()? {
-                        Some(piece) => Some((Ok::<_, std::io::Error>(piece), state)),
-                        None => std::future::pending().await,
-                    }
+                    let piece = match state.0.front()? {
+                        Drip => Drip,
+                        _ => state.0.pop_front()?,
+                    };
+                    let sent = match piece {
+                        Text(text) => Ok(text),
+                        Hang => std::future::pending().await,
+                        Drip => {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                            let blank =
+                                json!({"choices": [{"index": 0, "delta": {"content": " "}}]});
+                            Ok(format!("data: {blank}\n\n"))
+                        }
+                        Cut => {
+                            // What was said before is on its way by then.
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            Err(std::io::Error::other("cut"))
+                        }
+                    };
+                    Some((sent, state))
                 });
                 (
-                    axum::http::StatusCode::from_u16(lane.status).unwrap(),
+                    StatusCode::from_u16(lane.status).unwrap(),
                     Body::from_stream(stream),
                 )
             }
+            let served = json!({"data": [{"id": "brain", "meta": {"n_ctx": 24576}}]});
             let routes = Router::new()
+                .route("/v1/models", get(|| async { axum::Json(served) }))
                 .route("/v1/chat/completions", post(reply))
                 .with_state(self.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+            let port = listener.local_addr().unwrap().port();
             tokio::spawn(async move { axum::serve(listener, routes).await });
-            app_with(&endpoint, env)
+            port
+        }
+        async fn url(&self) -> String {
+            format!("http://127.0.0.1:{}/v1", self.port().await)
+        }
+        /// An App whose refine model is this lane.
+        async fn app(&self, env: &[(&str, &str)]) -> Arc<App> {
+            app_with(&self.url().await, env, "", &[])
         }
     }
 
-    fn app_with(endpoint: &str, env: &[(&str, &str)]) -> Arc<App> {
+    /// Verbs that only some cases need; the domains name them always.
+    const MORE_VERBS: &str = "[verbs.launch_app]\nsection = 's'\npermission = 'write'\n\
+        [verbs.process_list]\nsection = 's'\npermission = 'read'\n\
+        [verbs.recall]\nsection = 's'\npermission = 'read'\n\
+        [verbs.mios_apps]\nsection = 's'\npermission = 'read'\n\
+        [verbs.untyped_status]\nsection = 's'\npermission = ''\n";
+
+    /// An App with a few verbs, domains and phrases. An `endpoint` of "" leaves the choice to the lanes.
+    fn app_with(endpoint: &str, env: &[(&str, &str)], toml: &str, fast: &[&str]) -> Arc<App> {
         let mut all = vec![
-            ("MIOS_REFINE_ENDPOINT", endpoint),
-            ("MIOS_REFINE_MODEL", "small"),
             ("MIOS_REFINE_ATTEMPTS", "1"),
             ("MIOS_REFINE_TIMEOUT_SECONDS", "5"),
             ("MIOS_PGVECTOR_ENABLE", "false"),
+            ("MIOS_GPU_STATE_FILE", "/nonexistent"),
         ];
+        if !endpoint.is_empty() {
+            all.push(("MIOS_REFINE_ENDPOINT", endpoint));
+            all.push(("MIOS_REFINE_MODEL", "small"));
+        }
         all.extend_from_slice(env);
         let verb = |name: &str, permission: &str| {
             format!("[verbs.{name}]\nsection = 's'\npermission = '{permission}'\n")
         };
         let toml = [
-            "[ports]
-agent_pipe = 8640
-llm_light = 8500
-llm_heavy = 8520
-hermes = 8720
-"
-            .into(),
+            "[ports]\nagent_pipe = 8640\nllm_light = 8500\nllm_heavy = 8520\nhermes = 8720\n"
+                .into(),
             verb("open_url", "write"),
             verb("open_app", "write"),
             verb("remember", "write"),
             verb("web_search", "read"),
-            verb("system_status", "read"),
+            verb("system_status", "read") + "model_name = 'health_alias'\n",
             verb("service_restart", "write"),
+            toml.into(),
         ]
         .concat();
         let app = App::for_test(&toml, &all);
         let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect();
+        let fast = [&["open_url", "remember", "launch_app"], fast].concat();
         app.preset(VerbSets {
-            fastpath: ["open_url", "remember"].map(String::from).into(),
+            fastpath: fast.into_iter().map(String::from).collect(),
             os_control_action: Default::default(),
-            launch_triggers: Default::default(),
+            launch_triggers: ["open".to_owned()].into(),
         });
         app.preset(RoutingDomains {
             domains: json!({
-                "system": {"desc": "", "verbs": ["system_status", "service_restart"]},
-                "web": {"desc": "", "verbs": ["web_search", "open_url", "remember"]},
+                "system": {"desc": "", "verbs": ["system_status", "service_restart", "process_list",
+                    "untyped_status", "unregistered_status"]},
+                "web": {"desc": "", "verbs": ["web_search", "open_url", "remember", "launch_app"]},
+                "memory": {"desc": "", "verbs": ["recall"]},
+                "apps_windows": {"desc": "", "verbs": ["mios_apps"]},
             }),
             enabled: true,
         });
@@ -1311,175 +1371,209 @@ hermes = 8720
         app
     }
 
-    /// The plan for `text` when the model gives `answer`.
-    async fn plan(text: &str, answer: Value) -> Value {
-        let app = Lane::says(&answer.to_string()).app(&[]).await;
-        // The request's domain is known, so nothing is classified.
+    /// `refine_intent` for a request whose domain is known, so that nothing is classified.
+    async fn refined(app: &Arc<App>, text: &str) -> Result<Option<Value>, String> {
         crate::ctx::scope(async {
             crate::ctx::set(enrich::RoutedDomain(Some("web".into())));
-            refine_intent(&app, text, &[], None, None)
-                .await
-                .unwrap()
-                .unwrap()
+            refine_intent(app, text, &[], None, None).await
         })
         .await
     }
 
-    #[tokio::test]
-    async fn guards_correct_the_models_plan() {
+    fn changed(plan: &Value, changes: Value) -> Value {
+        let mut plan = plan.clone();
+        let changes = changes.as_object().unwrap().clone();
+        plan.as_object_mut().unwrap().extend(changes);
+        plan
+    }
+
+    /// The model's answers and the plans made of them.
+    async fn plans() {
         let goal = "find all of my installed games; research all their ratings, review and launch \
                     the highest reviewed game I have installed";
         let chat = json!({"intent": "chat", "refined_text": "r", "reply": "Hi!", "web": false});
-        let mut leak = chat.clone();
-        leak["reply"] = "I was made by IBM".into();
-        let odd_space = json!({"intent": "dispatch", "args": {"x": "a\u{1c}b c d"}});
-        let wordy = json!({"intent": "dispatch", "tool": "open_app",
-            "args": {"name": "the highest reviewed game"}});
-        // The fields to look at; null means absent or null.
-        let cases = [
-            (
-                "hey there",
-                chat.clone(),
-                json!({"intent": "chat", "reply": "Hi!", "domain_type": null,
-                "_model": "small", "news": false, "local_state": false}),
-            ),
-            ("hey there", leak, json!({"intent": "chat", "reply": null})),
-            (
-                "git status",
-                chat.clone(),
-                json!({"intent": "dispatch", "reply": null}),
-            ),
-            (
-                goal,
-                chat.clone(),
-                json!({"intent": "agent", "reply": null}),
-            ),
-            (
-                "click it at https://a.b",
-                chat.clone(),
-                json!({"intent": "agent", "browser_action": true, "domain_type": "external"}),
-            ),
-            (
-                "search for cats on the web",
-                chat.clone(),
-                json!({"intent": "agent", "web": true}),
-            ),
-            (
-                "please remember that Tom is a cat. then open x",
-                chat,
-                json!({"intent": "dispatch", "tool": "remember", "args": {"fact": "Tom is a cat"}}),
-            ),
-            ("play the best", odd_space, json!({"intent": "agent"})),
-            (
-                "play the best",
-                wordy,
-                json!({"intent": "agent", "refined_text": "play the best"}),
-            ),
+        let leak = changed(&chat, json!({"reply": "I was made by IBM"}));
+        let promoted = json!({"intent": "dispatch", "reply": null});
+        let two_words =
+            json!({"intent": "dispatch", "tool": "web_search", "args": {"query": "two words"}});
+        let chrome = json!({"intent": "dispatch", "refined_text": "open chrome", "tool": "launch_app",
+            "args": {"name": "chrome"}});
+        let epiphany = json!({"intent": "dispatch", "refined_text": "open epiphany",
+            "tool": "launch_app", "args": {"name": "epiphany"}});
+        let launch = json!({"intent": "dispatch", "tool": "launch_app"});
+        let news = json!({"intent": "agent", "web": true, "news": "true", "local_state": false});
+        // The request, the model's answer (a string is sent word for word), and the fields to look at in the plan;
+        // null there means absent or null, and for the whole plan none.
+        let mut cases = json!([
+            ["hey there", chat, {"intent": "chat", "reply": "Hi!", "domain_type": null, "_model": "small",
+                "web": false, "news": false, "local_state": false}],
+            ["hey there", leak, {"intent": "chat", "reply": null}],
+            ["git status", chat, promoted],
+            ["mios-open-url https://www.wikipedia.org", chat, promoted],
+            ["https://example.com", chat, promoted],
+            [goal, chat, {"intent": "agent", "reply": null}],
+            [goal, {"intent": "dispatch", "refined_text": goal, "tool": "open_app", "args": {"name": "game"}},
+                {"intent": "agent", "tool": "open_app"}],
+            ["click it at https://a.b", chat,
+                {"intent": "agent", "browser_action": true, "domain_type": "external"}],
+            ["search for cats on the web", chat, {"intent": "agent", "web": true}],
+            ["please remember that Tom is a cat. then open x", chat,
+                {"intent": "dispatch", "tool": "remember", "args": {"fact": "Tom is a cat"}}],
+            ["play the best", {"intent": "dispatch", "args": {"x": "a\u{1c}b c d"}}, {"intent": "agent"}],
+            ["play the best",
+                {"intent": "dispatch", "tool": "open_app", "args": {"name": "the highest reviewed game"}},
+                {"intent": "agent", "refined_text": "play the best"}],
+            ["launch the highest reviewed game",
+                {"intent": "dispatch", "refined_text": "launch the best game", "tool": "open_app",
+                    "args": {"name": "the highest reviewed game on disk"}},
+                {"intent": "agent", "refined_text": "launch the best game",
+                    "args": {"name": "the highest reviewed game on disk"}}],
+            ["save this", two_words, two_words],
+            ["open chrome", chrome, chrome],
             // A fast-path verb's effect is checked later, so its words do not matter.
-            (
-                "open the best search engine",
-                json!({"intent": "dispatch", "tool": "open_url",
-                "args": {"url": "the best search engine today"}}),
-                json!({"intent": "dispatch", "tool": "open_url"}),
-            ),
-            (
-                "open it",
-                json!({"intent": "agent", "refined_text": "As an AI I cannot"}),
-                json!({"refined_text": "open it"}),
-            ),
-            (
-                "several",
-                json!({"intent": "multi_task", "tasks": [{"title": "one"}]}),
-                json!({"intent": "agent", "_multi_step": true, "tasks": null}),
-            ),
-            (
-                "status",
-                json!({"intent": "agent", "local_state": "yes", "news": "true"}),
-                json!({"local_state": true, "news": true, "domain_type": "both"}),
-            ),
-            (
-                "status",
-                json!({"intent": "agent", "domain_type": "external",
-                "hint_tools": ["System-Status", "made_up", 3, "system_status"]}),
-                json!({"hint_tools": ["System-Status", "system_status"], "local_state": true,
-                    "domain_type": "internal"}),
-            ),
-            (
-                "status",
-                json!({"intent": "agent", "hint_tools": ["service_restart"]}),
-                json!({"local_state": false, "domain_type": "external"}),
-            ),
+            ["open the best search engine",
+                {"intent": "dispatch", "tool": "open_url", "args": {"url": "the best search engine today"}},
+                {"intent": "dispatch", "tool": "open_url"}],
+            ["open it", {"intent": "agent", "refined_text": "As an AI I cannot"}, {"refined_text": "open it"}],
+            ["several", {"intent": "multi_task", "tasks": [{"title": "one"}]},
+                {"intent": "agent", "_multi_step": true, "tasks": null}],
+            ["status", {"intent": "agent", "local_state": "yes", "news": "true"},
+                {"local_state": true, "news": true, "domain_type": "both"}],
+            ["what's my cpu", {"intent": "agent", "local_state": true, "web": false, "news": false},
+                {"local_state": true, "domain_type": "internal"}],
+            ["status", {"intent": "agent", "domain_type": "external",
+                    "hint_tools": ["System-Status", "made_up", 3, "system_status"]},
+                {"hint_tools": ["System-Status", "system_status"], "local_state": true, "domain_type": "internal"}],
+            ["status", {"intent": "agent", "hint_tools": ["service_restart"]},
+                {"local_state": false, "domain_type": "external"}],
             // The tool belongs to another domain than the request.
+            ["status", {"intent": "dispatch", "tool": "open_app", "args": {"name": "x"},
+                    "hint_tools": ["open_app"], "web": true, "refined_text": "open x"},
+                {"intent": "agent", "tool": null, "args": null, "hint_tools": null, "web": false,
+                    "refined_text": "status"}],
+            ["Do not inspect this computer; just say hello.",
+                {"intent": "chat", "refined_text": "Say hello only", "reply": "Hello!", "local_state": false,
+                    "web": false, "news": false, "hint_tools": []},
+                {"intent": "chat", "local_state": false, "domain_type": null}],
+            ["latest news on X", format!("```json\n{news}\n```"), {"intent": "agent", "web": true, "news": true}],
+            ["open epiphany", format!("<think>the user wants a launch</think>{epiphany}"), launch],
+            ["open epiphany", epiphany.to_string().trim_end_matches('}'), launch],
+            ["hello", "<think>a {b}</think>\n```json\n{\"intent\": \"chat\"}\n```", {"intent": "chat"}],
+            ["open x", "Sure, here is the plan: {\"intent\":\"dispatch\",\"tool\":\"open_url\",\"args\":{\"url\":\"https://x.com\"}}",
+                {"intent": "dispatch", "tool": "open_url", "args": {"url": "https://x.com"}}],
+            // No plan is made up from a useless answer, and the model is not asked again.
+            ["open discord", "To open Discord I will launch_app(\"Discord\").", null],
+            ["hello", "I'm sorry, I can't help with that.", null],
+            ["hello", "<think>{}</think>", null],
+            ["hello", "", null],
+        ]);
+        let cases = cases.as_array_mut().unwrap();
+
+        // Whether a plan reads this machine is taken from the verbs it names, whatever its flags say.
+        let read = json!({"intent": "agent", "refined_text": "report current CPU and RAM usage",
+            "local_state": false, "web": false, "news": false, "domain_type": "external",
+            "state_scope": "both", "hint_tools": ["system_status"], "tool": "system_status",
+            "args": {"metric": ["cpu", "memory"]},
+            "reply": "CPU usage: 12%, RAM usage: 34% (values will be fetched)."});
+        let here = json!({"local_state": true, "domain_type": "internal", "web": false, "news": false,
+            "hint_tools": ["system_status"], "args": {"metric": ["cpu", "memory"]}, "state_scope": "both"});
+        cases.push(json!(["Show current CPU and RAM usage.", read, here]));
+        let only = |verb: &str| json!({"hint_tools": [verb], "tool": verb});
+        for (changes, local, domain) in [
             (
-                "status",
-                json!({"intent": "dispatch", "tool": "open_app", "args": {"name": "x"},
-                "hint_tools": ["open_app"], "web": true, "refined_text": "open x"}),
-                json!({"intent": "agent", "tool": null, "args": null, "hint_tools": null,
-                    "web": false, "refined_text": "status"}),
+                json!({"hint_tools": [], "tool": "health_alias"}),
+                true,
+                "internal",
             ),
-        ];
-        for (text, answer, wanted) in cases {
-            let got = plan(text, answer.clone()).await;
-            for (key, value) in wanted.as_object().unwrap() {
-                assert_eq!(&got[key], value, "{key} for {text:?} and {answer}: {got}");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_useless_answer_gives_no_plan() {
-        for lane in [
-            Lane::says("I'm sorry, I can't help with that."),
-            Lane::says("<think>{}</think>"),
-            Lane::says(""),
-            Lane::new(200, vec![Some("not json".into())]),
-            Lane::new(200, vec![Some("{}".into())]),
-            // A good answer under an error status.
-            Lane {
-                status: 500,
-                ..Lane::says("{\"intent\": \"chat\"}")
-            },
+            (
+                json!({"hint_tools": ["process_list"], "tool": null}),
+                true,
+                "internal",
+            ),
+            (json!({"web": true}), true, "both"),
+            (json!({"news": true}), true, "both"),
+            (
+                json!({"hint_tools": ["unregistered_status"], "tool": null}),
+                false,
+                "external",
+            ),
+            (
+                changed(&only("web_search"), json!({"web": true})),
+                false,
+                "external",
+            ),
+            (only("recall"), false, "external"),
+            (only("mios_apps"), false, "external"),
+            (only("service_restart"), false, "external"),
+            (
+                json!({"hint_tools": ["untyped_status"], "tool": null}),
+                false,
+                "external",
+            ),
+            (json!({"intent": "chat"}), false, "external"),
+            (json!({"hint_tools": [], "tool": null}), false, "external"),
         ] {
-            let app = lane.app(&[("MIOS_REFINE_ATTEMPTS", "3")]).await;
-            assert_eq!(
-                refine_intent(&app, "hello", &[], None, None).await,
-                Ok(None)
-            );
-            assert_eq!(lane.requests().len(), 1);
+            let answer = changed(&read, changes);
+            let wanted = json!({"local_state": local, "domain_type": domain, "web": answer["web"],
+                "news": answer["news"]});
+            cases.push(json!(["Explain this request.", answer, wanted]));
         }
-        let answer = "<think>a {b}</think>\n```json\n{\"intent\": \"chat\"}\n```";
-        let app = Lane::says(answer).app(&[]).await;
-        let plan = refine_intent(&app, "hello", &[], None, None).await;
-        let plan = plan.unwrap().unwrap();
-        assert_eq!(plan["intent"], "chat");
-        // The rest of the reply does not spoil the plan.
-        let reply = "\u{feff}{\"choices\": [{\"message\": {\"content\": \"{\\\"intent\\\": \\\"chat\\\"}\"}}], \
-                     \"usage\": NaN, \"note\": \"\\ud83d\"}";
-        let app = Lane::new(200, vec![Some(reply.into())]).app(&[]).await;
-        let plan = refine_intent(&app, "hello", &[], None, None).await;
-        assert_eq!(plan.unwrap().unwrap()["intent"], "chat");
-        let lane = Lane::says("{}");
-        let off = lane.app(&[("MIOS_REFINE_ENABLE", "false")]).await;
-        assert_eq!(
-            refine_intent(&off, "hello", &[], None, None).await,
-            Ok(None)
-        );
-        assert!(lane.requests().is_empty());
 
-        // The free prompt names the ports of the lanes: without them the turn fails.
-        let env = [
-            ("MIOS_REFINE_ENDPOINT", "http://127.0.0.1:1/v1"),
-            ("MIOS_REFINE_STRUCTURED", "off"),
-            ("MIOS_PGVECTOR_ENABLE", "false"),
-        ];
-        let bare = App::for_test("[ports]\nagent_pipe = 8640\nllm_light = 8500", &env);
-        let why = refine_intent(&bare, "hello", &[], None, None).await;
-        let why = why.unwrap_err();
-        assert!(why.contains("ports.llm_heavy is missing"), "{why}");
+        // The same with other limits.
+        let short = "[refine]\nchat_chars = 7\ndispatch_chars = 11\npromote_chars = 5\n";
+        let one_word = "[refine]\ndispatch_arg_max_words = 1\n";
+        cases.push(
+            json!(["hey there", {"intent": "chat", "reply": "Hi!"}, {"intent": "agent"}, short]),
+        );
+        cases.push(json!(["save this", two_words, {"intent": "agent"}, one_word]));
+
+        for case in cases {
+            let (text, wanted) = (case[0].as_str().unwrap(), &case[2]);
+            let content = case[1]
+                .as_str()
+                .map_or_else(|| case[1].to_string(), str::to_owned);
+            let toml = format!("{MORE_VERBS}{}", case[3].as_str().unwrap_or_default());
+            let lane = Lane::says(&content);
+            let app = app_with(
+                &lane.url().await,
+                &[("MIOS_REFINE_ATTEMPTS", "3")],
+                &toml,
+                &[],
+            );
+            let got = refined(&app, text).await.unwrap();
+            assert_eq!(lane.requests().len(), 1, "{text:?} and {content}");
+            assert_eq!(got.is_none(), wanted.is_null(), "{text:?} and {content}");
+            let got = got.unwrap_or_default();
+            for (key, value) in wanted.as_object().into_iter().flatten() {
+                assert_eq!(&got[key], value, "{key} for {text:?} and {content}: {got}");
+            }
+            assert_eq!(got["_elapsed_s"].is_number(), !wanted.is_null(), "{text:?}");
+        }
+
+        // The rest of the reply does not spoil the plan.
+        let around = "\u{feff}{\"choices\": [{\"message\": {\"content\": \"{\\\"intent\\\": \\\"chat\\\"}\"}}], \
+                      \"usage\": NaN, \"note\": \"\\ud83d\"}";
+        let good = Lane::says("{\"intent\": \"chat\"}").pieces;
+        for (label, status, pieces, intent) in [
+            ("not JSON", 200, vec![Text("not json".into())], Value::Null),
+            ("no choices", 200, vec![Text("{}".into())], Value::Null),
+            ("an error status", 500, good, Value::Null),
+            ("odd JSON", 200, vec![Text(around.into())], json!("chat")),
+        ] {
+            let lane = Lane::new(status, pieces);
+            let app = lane.app(&[("MIOS_REFINE_ATTEMPTS", "3")]).await;
+            let plan = refine_intent(&app, "hello", &[], None, None).await;
+            assert_eq!(
+                plan.unwrap().unwrap_or_default()["intent"],
+                intent,
+                "{label}"
+            );
+            assert_eq!(lane.requests().len(), 1, "{label}");
+        }
     }
 
-    #[tokio::test]
-    async fn the_request_depends_on_the_lane_and_the_mode() {
+    /// What the lane is sent, and which lane it is.
+    async fn requests() {
         let lane = Lane::says("{\"intent\": \"chat\"}");
         let app = lane.app(&[]).await;
         let history =
@@ -1515,28 +1609,119 @@ hermes = 8720
         let system = free["messages"][0]["content"].as_str().unwrap();
         assert!(system
             .contains("open_app, open_url, remember, service_restart, system_status, web_search"));
-    }
 
-    #[tokio::test]
-    async fn a_plain_action_or_weather_question_asks_no_model() {
-        let lane = Lane::says("{}");
-        let app = lane.app(&[]).await;
-        let text = "what's the weather in Austin, TX?";
-        let plan = refine_intent(
-            &app,
-            text,
-            &[json!({"role": "user", "content": text})],
-            None,
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            (&plan["web"], &plan["_deterministic"]),
-            (&json!(true), &json!(true))
+        // A processor lane gets the smaller schema, and a null text means the request's own.
+        let lane = Lane::says(
+            &json!({"intent": "chat", "refined_text": null, "web": false, "news": false,
+            "local_state": false, "needs_location": false, "hint_tools": [], "tool": null, "args": null,
+            "reply": "OK"})
+            .to_string(),
         );
-        assert!(lane.requests().is_empty());
+        let port = lane.port().await.to_string();
+        let base = format!("http://localhost:{port}");
+        let env = [("MIOS_PORTS_CPU_NODE", &*port)];
+        let app = app_with(&format!("{base}/v1"), &env, "", &[]);
+        let plan = refine_intent(&app, "Reply with OK", &[], None, None).await;
+        let plan = plan.unwrap().unwrap();
+        assert_eq!(
+            (&plan["reply"], &plan["refined_text"]),
+            (&json!("OK"), &json!("Reply with OK"))
+        );
+        let sent = lane.requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]["response_format"]["json_schema"]["name"], "mios_refine_cpu",
+            "the lane of the processor"
+        );
+
+        // The plan names the model and the lane that were used, and the lane gets its own credential only.
+        for (label, pinned, model) in [
+            ("a lane named by the settings", true, "small"),
+            ("the lane that was picked", false, "brain"),
+        ] {
+            let lane = Lane::says("{\"intent\": \"chat\", \"reply\": \"ready\"}");
+            let port = lane.port().await.to_string();
+            let base = format!("http://localhost:{port}");
+            let mut env = vec![
+                ("MIOS_AGENT_PIPE_BACKEND", "http://127.0.0.1:1/v1"),
+                ("MIOS_AGENT_PIPE_BACKEND_KEY", "cpu-secret"),
+            ];
+            let mut endpoint = format!("{base}/v1");
+            if !pinned {
+                endpoint.clear();
+                env.extend([
+                    ("MIOS_PORTS_LLM_LIGHT", &*port),
+                    ("MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "brain"),
+                    ("MIOS_AI_MODEL", "stack"),
+                ]);
+            }
+            let agent = format!(
+                "[agents.stage]\nendpoint = '{base}/v1'\n\
+                 auth.header_template = 'X-Node-Key: stage-secret'\n"
+            );
+            let app = app_with(&endpoint, &env, &agent, &[]);
+            let plan = refine_intent(&app, "hello", &[], None, None).await;
+            let plan = plan.unwrap().unwrap();
+            assert_eq!(
+                (&plan["_model"], &plan["_endpoint"]),
+                (&json!(model), &json!(base)),
+                "{label}"
+            );
+            let asked = lane.asked.lock().unwrap();
+            assert_eq!(asked.len(), 1, "{label}");
+            let (headers, sent) = &asked[0];
+            assert_eq!(sent["model"], model, "{label}");
+            assert_eq!(headers["x-node-key"], "stage-secret", "{label}");
+            assert!(!headers.contains_key("authorization"), "{label}");
+        }
+
+        // Some requests need no model.
+        let weather = "what's the weather in Austin, TX?";
+        let open = json!({"intent": "dispatch", "tool": "open_app", "args": {"name": "OBS"},
+            "_deterministic": true});
+        let off = [("MIOS_REFINE_ENABLE", "false")];
+        for (label, text, env, fast, wanted) in [
+            (
+                "located weather",
+                weather,
+                &[][..],
+                &[][..],
+                deterministic_located_weather_route(weather),
+            ),
+            ("a plain action", "open OBS", &[], &["open_app"], Some(open)),
+            ("switched off", "hello", &off, &[], None),
+        ] {
+            let lane = Lane::says("{}");
+            let endpoint = lane.url().await;
+            let app = app_with(&endpoint, env, "", fast);
+            let history = [json!({"role": "user", "content": text})];
+            let plan = refine_intent(&app, text, &history, None, None).await;
+            assert_eq!(plan, Ok(wanted), "{label}");
+            assert!(lane.requests().is_empty(), "{label}");
+        }
+        // An action whose verb is not on the fast path does need one.
+        for (text, fast) in [
+            ("open OBS", &[][..]),
+            ("explain how to configure OBS", &["open_app"]),
+        ] {
+            let lane = Lane::says("{\"intent\": \"chat\", \"reply\": \"normal path\"}");
+            let endpoint = lane.url().await;
+            refined(&app_with(&endpoint, &[], "", fast), text)
+                .await
+                .unwrap();
+            assert_eq!(lane.requests().len(), 1, "{text}");
+        }
+
+        // The free prompt names the ports of the lanes: without them the turn fails.
+        let env = [
+            ("MIOS_REFINE_ENDPOINT", "http://127.0.0.1:1/v1"),
+            ("MIOS_REFINE_STRUCTURED", "off"),
+            ("MIOS_PGVECTOR_ENABLE", "false"),
+        ];
+        let bare = App::for_test("[ports]\nagent_pipe = 8640\nllm_light = 8500", &env);
+        let why = refine_intent(&bare, "hello", &[], None, None).await;
+        let why = why.unwrap_err();
+        assert!(why.contains("ports.llm_heavy is missing"), "{why}");
     }
 
     /// Everything the sink receives.
@@ -1550,25 +1735,33 @@ hermes = 8720
         (sink, events)
     }
 
-    fn data(value: Value) -> Option<String> {
-        Some(format!("data: {value}\n\n"))
+    fn data(value: Value) -> Piece {
+        Text(format!("data: {value}\n\n"))
     }
 
-    fn delta() -> Option<String> {
+    /// Streamed answers, their events, and the ways a stream ends.
+    async fn streams() {
         let content = "{\"intent\": \"chat\", \"reply\": \"ready\"}";
-        data(json!({"model": "served", "choices": [{"index": 0,
-            "delta": {"reasoning_content": "Because.", "content": content}}]}))
-    }
-
-    #[tokio::test]
-    async fn a_streamed_answer_reports_both_channels_and_its_end() {
+        let delta = data(json!({"model": "served", "choices": [{"index": 0,
+            "delta": {"reasoning_content": "Because.", "content": content}}]}));
         let end = data(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}));
-        let done = Some("data: [DONE]\n\n".to_owned());
+        let done = Text("data: [DONE]\n\n".into());
         let no_thinking = json!({"enable_thinking": false});
-        for (pieces, template, last) in [
-            (vec![delta(), end.clone(), done.clone()], None, "done"),
-            (vec![delta(), end, done.clone()], Some(&no_thinking), "done"),
-            (vec![delta(), done], None, "error"),
+        for (label, pieces, template, last) in [
+            (
+                "thinking shown",
+                vec![delta.clone(), end.clone(), done.clone()],
+                None,
+                "done",
+            ),
+            (
+                "thinking off",
+                vec![delta.clone(), end, done.clone()],
+                Some(&no_thinking),
+                "done",
+            ),
+            ("no finish", vec![delta.clone(), done], None, "error"),
+            ("a cut connection", vec![delta.clone(), Cut], None, "error"),
         ] {
             let lane = Lane::new(200, pieces);
             let app = lane.app(&[]).await;
@@ -1576,65 +1769,91 @@ hermes = 8720
             let plan = refine_intent(&app, "hello", &[], Some(sink), template)
                 .await
                 .unwrap();
-            assert_eq!(plan.is_some(), last == "done");
+            assert_eq!(plan.is_some(), last == "done", "{label}");
+            if let Some(plan) = plan {
+                assert_eq!(plan["reply"], "ready", "{label}");
+            }
             let events = events.lock().unwrap().clone();
             let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
-            assert_eq!(kinds, ["start", "reasoning", "content", last]);
-            assert_eq!(events[0]["model"], "small");
-            assert_eq!(events[1]["text"], "Because.");
-            assert!(events
-                .iter()
-                .all(|e| e["lane"] == "refine" && e["attempt"] == 0));
-            assert!(events[1..3].iter().all(|e| e["model"] == "served"));
+            assert_eq!(kinds, ["start", "reasoning", "content", last], "{label}");
+            assert_eq!(events[0]["model"], "small", "{label}");
+            assert_eq!(events[1]["text"], "Because.", "{label}");
+            assert_eq!(events[2]["text"], content, "{label}");
+            for event in &events {
+                assert_eq!(event["lane"], "refine", "{label}: {event}");
+                assert_eq!(event["attempt"], 0, "{label}: {event}");
+            }
+            assert!(
+                events[1..3].iter().all(|e| e["model"] == "served"),
+                "{label}"
+            );
             let sent = &lane.requests()[0];
-            assert_eq!(sent["stream"], true);
+            assert_eq!(sent["stream"], true, "{label}");
             assert_eq!(
                 sent["chat_template_kwargs"]["enable_thinking"],
-                template.is_none()
+                template.is_none(),
+                "{label}"
             );
-            assert_eq!(sent.get("response_format").is_some(), template.is_some());
+            assert_eq!(
+                sent.get("response_format").is_some(),
+                template.is_some(),
+                "{label}"
+            );
+            let budget = if template.is_some() { 200 } else { 700 };
+            assert_eq!(sent["max_tokens"], budget, "{label}");
         }
-    }
 
-    #[tokio::test]
-    async fn the_total_deadline_and_a_cancelled_caller_end_the_stream() {
+        // The total deadline ends a silent stream and one that never stops, and nothing is tried again.
         let limit = [
             ("MIOS_REFINE_TIMEOUT_SECONDS", "1"),
             ("MIOS_REFINE_ATTEMPTS", "2"),
         ];
-        let lane = Lane::new(200, vec![delta(), None]);
-        let app = lane.app(&limit).await;
-        let (sink, events) = recorder();
-        let began = Instant::now();
-        assert_eq!(
-            refine_intent(&app, "hello", &[], Some(sink), None).await,
-            Ok(None)
+        for (label, last, most) in [("silent", Hang, 3), ("endless", Drip, usize::MAX)] {
+            let lane = Lane::new(200, vec![delta.clone(), last]);
+            let app = lane.app(&limit).await;
+            let (sink, events) = recorder();
+            let began = Instant::now();
+            assert_eq!(
+                refine_intent(&app, "hello", &[], Some(sink), None).await,
+                Ok(None),
+                "{label}"
+            );
+            let took = began.elapsed();
+            assert!(
+                (Duration::from_millis(900)..Duration::from_secs(3)).contains(&took),
+                "{label}: {took:?}"
+            );
+            assert_eq!(lane.requests().len(), 1, "{label}");
+            let seen = events.lock().unwrap().clone();
+            assert_eq!(seen[0]["kind"], "start", "{label}");
+            assert!(seen.len() <= most, "{label}: {}", seen.len());
+            assert!(most == 3 || seen.len() > 5, "{label}: {}", seen.len());
+
+            // A caller that goes away ends the stream; its events came while the lane was still sending.
+            let (sink, events) = recorder();
+            let task = crate::ctx::spawn_owned(async move {
+                refine_intent(&app, "hello", &[], Some(sink), None).await
+            });
+            let wait = async {
+                while events.lock().unwrap().len() < 3 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                drop(task);
+                while lane.closed.load(Ordering::SeqCst) < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(5), wait).await;
+            assert!(ended.is_ok(), "{label}: the connection stays open");
+        }
+
+        // A dead lane is tried again.
+        let app = app_with(
+            "http://127.0.0.1:1/v1",
+            &[("MIOS_REFINE_ATTEMPTS", "2")],
+            "",
+            &[],
         );
-        assert!(began.elapsed() < Duration::from_secs(3));
-        assert_eq!(lane.requests().len(), 1);
-        assert_eq!(events.lock().unwrap()[0]["kind"], "start");
-
-        let (sink, events) = recorder();
-        let task = crate::ctx::spawn_owned(async move {
-            refine_intent(&app, "hello", &[], Some(sink), None).await
-        });
-        let wait = async {
-            while events.lock().unwrap().len() < 3 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            drop(task);
-            while lane.closed.load(Ordering::SeqCst) < 2 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_dead_lane_is_tried_again() {
-        let app = app_with("http://127.0.0.1:1/v1", &[("MIOS_REFINE_ATTEMPTS", "2")]);
         let (sink, events) = recorder();
         assert_eq!(
             refine_intent(&app, "hello", &[], Some(sink), None).await,
@@ -1647,59 +1866,344 @@ hermes = 8720
             .collect();
         assert_eq!(
             seen,
-            [("start", 0), ("error", 0), ("start", 1), ("error", 1)]
+            [("start", 0), ("error", 0), ("start", 1), ("error", 1)],
+            "a dead lane"
         );
         assert_eq!(events[3]["error"], "refine_transport_error");
     }
 
-    #[test]
-    fn weather_questions_need_a_place_and_nothing_else() {
-        for text in [
-            "what's the weather in Austin, TX?",
-            "Paris weather tomorrow?",
-            "Berlin's forecast",
-            "forecast like today for St. John's.",
-            "weather for tomorrow in Oslo",
-            "İzmir weather",
-            "weather in Aydın",
-            "Balıkesir's weather",
+    /// The status and body of a whole chat turn.
+    async fn chat(app: &Arc<App>, body: Value) -> (StatusCode, Value) {
+        let request = axum::http::Request::post("/v1/chat/completions")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let routes = crate::routing::chat::router().with_state(app.clone());
+        let reply = crate::ctx::scope(routes.oneshot(request)).await.unwrap();
+        let status = reply.status();
+        let body = axum::body::to_bytes(reply.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    /// No question is too short for the refine model.
+    const ALWAYS_REFINE: &str = "[planner]\nshort_prompt_chars = 0\nshort_prompt_words = 0\n";
+
+    /// The plan's dates decide which articles a news question is answered from.
+    async fn dated_news() {
+        let (today, zone) = ("2026-11-03", "America/New_York");
+        let bin = tempfile::tempdir().unwrap();
+        let prose = "The source presents a fictional dated report with methods and limitations. \
+                     Its publication date is separate from the event it describes. "
+            .repeat(4);
+        let mut results = Vec::new();
+        for (name, published, event) in [
+            ("today", "2026-11-03T09:00:00-05:00", "2024-08-15"),
+            ("week", "2026-10-28", today),
+            ("historical", "2024-02-10", today),
         ] {
-            let plan = deterministic_located_weather_route(text).unwrap();
-            assert_eq!(plan["refined_text"], text);
+            let title = format!("Synthetic {name} report");
+            // A search date is no proof of publication.
+            results.push(
+                json!({"url": format!("https://dates.invalid/{name}"), "title": title,
+                "publishedDate": today, "content": "A search date is not publication proof."}),
+            );
+            let document = json!({"published_date": published, "event_dates": [event],
+                "document_type": "article", "title": title, "article_text": prose,
+                "fetched_at": "2026-11-03T18:00:00Z", "content": "Article bytes", "links": []});
+            std::fs::write(bin.path().join(name), document.to_string()).unwrap();
         }
-        for text in [
-            "",
-            "how do weather models work?",
-            "what's the weather?",
-            "weather in the city",
-            "current weather",
-            "whats weather",
-            "weather today at home",
-            "weather in Rome and Paris",
+        let found = json!({"results": results}).to_string();
+        std::fs::write(bin.path().join("found"), found).unwrap();
+        for (name, script) in [
+            (
+                "mios-web-search",
+                "dir=$(dirname \"$0\"); echo \"$*\" >> \"$dir/searched\"; cat \"$dir/found\"",
+            ),
+            (
+                "mios-web-extract",
+                "for last; do :; done; cat \"$(dirname \"$0\")/${last##*/}\"",
+            ),
         ] {
-            assert_eq!(deterministic_located_weather_route(text), None, "{text}");
+            let path = bin.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:/usr/bin:/bin", bin.path().display());
+        let env = [
+            ("PATH", path.as_str()),
+            ("MIOS_WEB_RESEARCH_TIME_RANGE", "month"),
+            ("MIOS_WEB_RESEARCH_RECENCY_RANGE", "month"),
+            ("MIOS_WEB_RESEARCH_FETCH_N", "3"),
+            ("MIOS_WEB_RESEARCH_PASSES", "1"),
+            ("MIOS_WEB_RESEARCH_CRAWL_MAX", "0"),
+            ("MIOS_WEB_RESEARCH_MIN_CHARS", "300"),
+        ];
+        // Agents that an automatic council would ask; the evidence is not theirs to rewrite.
+        let agents: String = ["heavy", "cpu", "llamaswap"]
+            .map(|name| {
+                format!("[agents.{name}]\nendpoint = 'http://127.0.0.1:1/v1'\nmodel = 'm'\nlane = 'cpu'\n")
+            })
+            .concat();
+        let toml = format!("{ALWAYS_REFINE}{agents}");
+        let window = |start: &str, end: &str| json!({"start_date": start, "end_date": end, "timezone": zone});
+        let day = window(today, today);
+        // The request, the model's dates, the articles shown, and the period searched (null: no search).
+        let cases = json!([
+            ["current day", "what is new today?", day, ["today"], "day"],
+            ["weekly", "reports from the preceding week", window("2026-10-26", "2026-11-01"), ["week"], ""],
+            ["historical", "reports from the historical interval", window("2024-02-01", "2024-02-29"),
+                ["historical"], ""],
+            ["current day without the model's dates", "what is new today?", null, ["today"], "day"],
+            ["unspecified", "show reports", null, ["today", "week"], "month"],
+            ["incomplete", "reports from an unresolved interval",
+                {"start_date": today, "end_date": null, "timezone": zone}, [], null],
+            ["reversed", "reports for an invalid interval", window(today, "2026-10-01"), [], null],
+            ["future", "reports with future publication dates", window("2026-11-04", "2026-11-05"), [], null],
+            ["invalid calendar", "reports for an impossible date", window("2026-02-30", today), [], null],
+            ["invalid timezone", "reports for an unsupported timezone",
+                {"start_date": today, "end_date": today, "timezone": "Invalid/Fixture"}, [], null],
+        ]);
+        for case in cases.as_array().unwrap() {
+            let [label, query, asked, articles, range] = &case.as_array().unwrap()[..] else {
+                panic!("{case}")
+            };
+            let label = label.as_str().unwrap();
+            let answer = json!({"intent": "chat", "news": true, "web": true, "local_state": false,
+                "refined_text": query, "target_agent": null, "hint_tools": [], "reply": null,
+                "tasks": null, "requested_time_window": asked});
+            let lane = Lane::says(&answer.to_string());
+            let endpoint = lane.url().await;
+            let mut env = env.to_vec();
+            env.push(("MIOS_AGENT_PIPE_BACKEND", &endpoint));
+            let app = app_with(&endpoint, &env, &toml, &[]);
+            let log = bin.path().join("searched");
+            let _ = std::fs::remove_file(&log);
+            let body = json!({"model": "public", "store": false,
+                "messages": [{"role": "user", "content": query}],
+                "variables": {"CURRENT_DATE": today, "CURRENT_TIMEZONE": zone}});
+            let (status, reply) = chat(&app, body).await;
+            assert_eq!(status, 200, "{label}: {reply}");
+            let evidence = reply["mios_news_evidence"].as_array();
+            let shown: Vec<_> = evidence
+                .unwrap_or_else(|| panic!("{label}: {reply}"))
+                .iter()
+                .map(|row| row["url"].as_str().unwrap().rsplit('/').next().unwrap())
+                .collect();
+            assert_eq!(json!(shown), *articles, "{label}: {reply}");
+            let text = py::str(&reply["choices"][0]["message"]["content"]);
+            let searched = std::fs::read_to_string(&log).unwrap_or_default();
+            match range.as_str() {
+                None => {
+                    assert_eq!(searched, "", "{label}");
+                    let honest = "No default search period was substituted";
+                    assert!(text.contains(honest), "{label}: {text}");
+                }
+                Some(range) => {
+                    let used = searched.split_once("--time-range ");
+                    let used = used.map_or("", |(_, rest)| rest.split(' ').next().unwrap());
+                    assert_eq!(used, range, "{label}: {searched}");
+                    let dates = if label.starts_with("current day") {
+                        &day
+                    } else {
+                        asked
+                    };
+                    assert_eq!(&reply["mios_news_window"], dates, "{label}");
+                    let interval = "Interpreted publication-date interval";
+                    let none = "No explicit date interval was specified";
+                    let (says, never) = if dates.is_null() {
+                        (none, interval)
+                    } else {
+                        (interval, "configured month")
+                    };
+                    assert!(text.contains(says), "{label}: {text}");
+                    assert!(!text.contains(never), "{label}: {text}");
+                    assert!(!text.contains("haven't verified"), "{label}: {text}");
+                    for key in ["start_date", "end_date"] {
+                        let date = dates[key].as_str().unwrap_or("reports");
+                        assert!(searched.contains(date), "{label}: {searched}");
+                    }
+                }
+            }
+            // The refine model is the only one that is asked.
+            let sent = lane.requests();
+            assert_eq!(sent.len(), 1, "{label}: {sent:?}");
+            let schema = &sent[0]["response_format"]["json_schema"]["schema"];
+            let field = &schema["properties"]["requested_time_window"];
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("requested_time_window")));
+            assert_eq!(field["type"], json!(["object", "null"]));
+            assert_eq!(field["additionalProperties"], false);
+            assert_eq!(
+                field["required"],
+                json!(["start_date", "end_date", "timezone"])
+            );
+            let system = sent[0]["messages"][0]["content"].as_str().unwrap();
+            for part in [
+                "REQUESTED PUBLICATION WINDOW",
+                "CURRENT_DATE: 2026-11-03",
+                "CURRENT_TIMEZONE: America/New_York",
+            ] {
+                assert!(system.contains(part), "{label}: {part}");
+            }
         }
     }
 
-    #[test]
-    fn a_tool_call_block_in_the_history_becomes_one_line() {
-        let text = "a\n\n\n\n<details type=\"tool_calls\" done=\"true\">\n<summary>ran  `x`</summary>\n```json\n\
-            {\"tool_call\":{\"function\":{\"arguments\":{\"title\":\"demo\"}}},\"tool_result\":{\"exit_code\":69},\
-            \"window_change\":{\"verified\":false}}\n```\n</details>\n\n<details type='tool_calls'>z</details>b";
-        assert_eq!(
-            compact_history_content(text),
-            "a\n\n[ran `x`, target=demo, exit=69, verified=False]\n\n[tool_calls]b"
+    /// The model's own reply is the answer unless it claims that a tool has run.
+    async fn claimed_tool_results() {
+        let (claim, reversed) = (
+            "{\"success\": true, \"tool\": \"launch_app\"}",
+            "{\"tool\": \"launch_app\", \"success\": true}",
         );
-        assert_eq!(compact_history_content(" plain\n\n\n\n"), " plain\n\n\n\n");
+        let prose = "Sure, I can help you open that application.";
+        for (reply, enable, shown) in [
+            ("🤝 open_app output: {\"path\": \"/tmp\"}", "true", false),
+            (claim, "true", false),
+            (reversed, "true", false),
+            (prose, "true", true),
+            // Without a reply there is nothing to show.
+            ("", "true", false),
+            (reversed, "false", true),
+        ] {
+            let answer = json!({"intent": "chat", "refined_text": "hey there", "reply": reply,
+                "web": false, "news": false, "local_state": false});
+            let lane = Lane::says(&answer.to_string());
+            let endpoint = lane.url().await;
+            let env = [
+                ("MIOS_AGENT_PIPE_BACKEND", &*endpoint),
+                ("MIOS_VERITY_ANTIFAB_ENABLE", enable),
+            ];
+            let app = app_with(&endpoint, &env, ALWAYS_REFINE, &[]);
+            let body = json!({"model": "public", "store": false,
+                "messages": [{"role": "user", "content": "hey there"}]});
+            let (_, got) = chat(&app, body).await;
+            let text = &got["choices"][0]["message"]["content"];
+            assert_eq!(*text == reply, shown, "{reply} ({enable}): {got}");
+            assert_eq!(lane.requests().len() == 1, shown, "{reply} ({enable})");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_models_answer_becomes_a_checked_plan() {
+        plans().await;
+        requests().await;
+        streams().await;
+        dated_news().await;
+        claimed_tool_results().await;
     }
 
     #[test]
-    fn the_full_prompt_quotes_the_configured_limits() {
-        let app = App::for_test("[refine]\nchat_chars = 7\npromote_chars = '9'\n", &[]);
-        let prompt = refine_system(&app);
-        for quoted in ["(~ <7 chars:", "(~ <60 chars:", "LONG (>9 chars)"] {
-            assert!(prompt.contains(quoted), "{quoted}");
+    fn some_plans_and_checks_need_no_model() {
+        // A weather question needs a place and nothing else.
+        for (text, found) in [
+            ("what's the weather in Austin, TX?", true),
+            ("Paris weather tomorrow?", true),
+            ("Berlin's forecast", true),
+            ("forecast like today for St. John's.", true),
+            ("weather for tomorrow in Oslo", true),
+            ("İzmir weather", true),
+            ("weather in Aydın", true),
+            ("Balıkesir's weather", true),
+            ("", false),
+            ("how do weather models work?", false),
+            ("what's the weather?", false),
+            ("weather in the city", false),
+            ("current weather", false),
+            ("whats weather", false),
+            ("weather today at home", false),
+            ("weather in Rome and Paris", false),
+        ] {
+            let plan = deterministic_located_weather_route(text);
+            let wanted = found.then(|| json!(["agent", text, true, false, true]));
+            let plan = plan.map(|plan| {
+                let keys = [
+                    "intent",
+                    "refined_text",
+                    "web",
+                    "_needs_compute",
+                    "_deterministic",
+                ];
+                json!(keys.map(|key| plan[key].clone()))
+            });
+            assert_eq!(plan, wanted, "{text}");
         }
-        assert!(prompt.ends_with(time_window::REQUESTED_TIME_WINDOW_PROMPT));
+
+        // A tool-call block in the history becomes one line.
+        let sessions = json!({"session_inventory": {"sessions": vec![json!({"id": "s"}); 80]},
+            "tool_call": {"function": {"name": "open_app", "arguments": {"name": "demo"}}},
+            "tool_result": {"exit_code": 69}, "window_change": {"verified": false}});
+        let launched = format!(
+            "<details type=\"tool_calls\" done=\"true\">\n<summary>🚀 `open_app`</summary>\n\n\
+             ```json\n{sessions}\n```\n</details>\n\n\
+             The launch request for demo was dispatched, but its window has not appeared yet."
+        );
+        for (text, wanted) in [
+            (
+                "a\n\n\n\n<details type=\"tool_calls\" done=\"true\">\n<summary>ran  `x`</summary>\n```json\n\
+                 {\"tool_call\":{\"function\":{\"arguments\":{\"title\":\"demo\"}}},\"tool_result\":{\"exit_code\":69},\
+                 \"window_change\":{\"verified\":false}}\n```\n</details>\n\n<details type='tool_calls'>z</details>b",
+                "a\n\n[ran `x`, target=demo, exit=69, verified=False]\n\n[tool_calls]b",
+            ),
+            (
+                &launched,
+                "[🚀 `open_app`, target=demo, exit=69, verified=False]\n\n\
+                 The launch request for demo was dispatched, but its window has not appeared yet.",
+            ),
+            (" plain\n\n\n\n", " plain\n\n\n\n"),
+        ] {
+            assert_eq!(compact_history_content(text), wanted, "{text}");
+        }
+
+        // The full prompt quotes the configured limits.
+        for (toml, quoted) in [
+            ("", ["(~ <40 chars:", "(~ <60 chars:", "LONG (>100 chars)"]),
+            (
+                "[refine]\nchat_chars = 7\npromote_chars = '9'\n",
+                ["(~ <7 chars:", "(~ <60 chars:", "LONG (>9 chars)"],
+            ),
+            (
+                "[refine]\nchat_chars = 7\ndispatch_chars = 11\npromote_chars = 5\n",
+                ["(~ <7 chars:", "(~ <11 chars:", "LONG (>5 chars)"],
+            ),
+        ] {
+            let prompt = refine_system(&App::for_test(toml, &[]));
+            for quoted in quoted {
+                assert!(prompt.contains(quoted), "{quoted} with {toml:?}");
+            }
+            assert!(prompt.ends_with(time_window::REQUESTED_TIME_WINDOW_PROMPT));
+        }
+        assert!(py::len(SYSTEM_LITE) < 2000, "the short prompt has grown");
+
+        // Without domains nothing says which verbs read this machine.
+        let read = json!({"intent": "agent", "local_state": false, "domain_type": "external",
+            "hint_tools": ["system_status"], "tool": "system_status"});
+        let verb = "[verbs.system_status]\nsection = 's'\npermission = 'read'\n";
+        let domain = "[routing.domains.system]\nverbs = ['system_status']\n";
+        let grounded = changed(
+            &read,
+            json!({"local_state": true, "domain_type": "internal"}),
+        );
+        let off = [("MIOS_PGVECTOR_ENABLE", "false")];
+        for (toml, wanted) in [(verb, &read), (&format!("{verb}{domain}"), &grounded)] {
+            let mut plan = read.clone();
+            ground_system_read_plan(&App::for_test(toml, &off), &mut plan);
+            assert_eq!(&plan, wanted, "{toml}");
+        }
+
+        // A recipe that never ran leaves no output in the answer.
+        assert_eq!(
+            guard_fabricated_execution(
+                "You can do that with a recipe.\n\n🤝 skill:foo output: {\"steps\": 3}",
+                false,
+                &json!([]),
+                true
+            ),
+            "You can do that with a recipe."
+        );
+        for (value, on) in [("false", false), ("true", true)] {
+            let app = App::for_test("", &[("MIOS_VERITY_ANTIFAB_ENABLE", value)]);
+            assert_eq!(antifab_enable(&app), on, "{value}");
+        }
     }
 }
