@@ -78,10 +78,19 @@ mod tests {
     fn proposals_are_isolated_first_and_then_judged_by_their_gain() {
         let proposal = |kind: &str| json!({"target_kind": kind, "target_id": "t1", "change": "c", "rationale": "r"});
         let (may, never) = (json!(["alpha", " dup "]), json!(["guard", "dup"]));
+        let padded = json!([" alpha "]);
         let (none, no_list, null) = (json!([]), json!(3), Value::Null);
         let barred = "target_protected_or_unimprovable";
         for (case, proposal, may, never, refusal) in [
             ("improvable", proposal(" alpha "), &may, &never, None),
+            ("padded name", proposal("alpha"), &padded, &never, None),
+            (
+                "padded protected name",
+                proposal("alpha"),
+                &may,
+                &padded,
+                Some(barred),
+            ),
             ("no protected list", proposal("alpha"), &may, &null, None),
             ("text", json!("text"), &may, &never, Some("not_a_proposal")),
             (

@@ -108,6 +108,7 @@ pub fn capture_run_template(app: &Arc<App>, dag: &Value, session_id: Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::Mutex, time::Duration};
 
     #[test]
     fn a_dag_becomes_a_row_its_own_request_finds_again() {
@@ -130,8 +131,56 @@ mod tests {
 
     #[tokio::test]
     async fn switched_off_it_neither_reads_nor_writes() {
-        let app = App::for_test("[run_template]\nenable = false", &[]);
-        capture_run_template(&app, &json!({"nodes": [{"id": 1}]}), None);
-        assert!(load_run_templates(&app, 5).await.is_empty());
+        let stored = json!([{"result": [{"intent": "a"}, {"intent": "b"}, {"intent": "c"}]}]);
+        for on in [true, false] {
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (log, answer) = (asked.clone(), stored.to_string());
+            let database = axum::Router::new().fallback(move |sql: String| async move {
+                log.lock().unwrap().push(sql);
+                answer
+            });
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", server.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(server, database).await });
+            let env = [("MIOS_DB_URL", &*url), ("MIOS_PGVECTOR_ENABLE", "false")];
+            let app = App::for_test(&format!("[run_template]\nenable = {on}"), &env);
+
+            for (limit, given) in [(2, 2), (5, 3), (0, 3), (-1, 1)] {
+                let rows = load_run_templates(&app, limit).await;
+                let wanted = &stored[0]["result"].as_array().unwrap()[..given * usize::from(on)];
+                assert_eq!(rows, wanted, "on: {on}, limit {limit}");
+            }
+            let reads = std::mem::take(&mut *asked.lock().unwrap());
+            assert_eq!(reads.len(), 4 * usize::from(on), "on: {on}: {reads:?}");
+            for sql in reads {
+                assert!(sql.ends_with(&format!("; {LOAD};")), "{sql}");
+            }
+
+            let dag = json!({"intent": "find x", "nodes": [{"id": "n1", "tool": "b"}]});
+            capture_run_template(&app, &json!({"nodes": []}), Some("s0"));
+            capture_run_template(&app, &dag, Some("s1"));
+            // What was sent before this arrives with it or shortly after.
+            db_fire_post(&app, "LAST".into());
+            let arrived = || asked.lock().unwrap().len() > usize::from(on);
+            for _ in 0..500 {
+                if arrived() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(arrived(), "on: {on}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut wrote = std::mem::take(&mut *asked.lock().unwrap());
+            wrote.retain(|sql| !sql.contains("LAST"));
+            assert_eq!(wrote.len(), usize::from(on), "on: {on}: {wrote:?}");
+            for sql in wrote {
+                let key = replay::intent_key("find x");
+                assert!(
+                    sql.contains("CREATE run_template") && sql.contains(&key),
+                    "{sql}"
+                );
+                assert!(sql.ends_with(", session = s1;"), "{sql}");
+            }
+        }
     }
 }
