@@ -1529,7 +1529,9 @@ impl TmuxThemeEngine {
                 &header.control_glyphs["close"], &header.control_glyphs["zoom"],
                 &header.app_glyph, &self.icons.icon_time,
             ];
-            if fields.iter().all(|s| !s.is_empty() && !s.contains(char::is_whitespace)) {
+            // The Windows host has no greeter, and its ASCII configuration stays ASCII.
+            let windows_ascii = !self.sysmon && self.glyph_mode == "ascii";
+            if !windows_ascii && fields.iter().all(|s| !s.is_empty() && !s.contains(char::is_whitespace)) {
                 let record = fields.map(String::as_str).join(" ");
                 lines.push(format!("# mios-greeter-v1 {record}"));
             }
