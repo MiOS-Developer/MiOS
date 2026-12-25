@@ -81,14 +81,17 @@ mod tests {
 
     #[test]
     fn only_a_named_program_is_taken_from_the_relay() {
-        let call =
-            |args: &[&str]| dispatch(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(
-            call(&["/usr/libexec/mios/mios-agent-relay", "--state", "run"]),
-            None
-        );
-        assert_eq!(call(&["mios-agent-relay"]), None);
-        assert_eq!(call(&["mios-agent-relay", "run"]), Some(2));
-        assert_eq!(call(&["mios-agent-relay", "run", "mios-no-such"]), Some(2));
+        for (args, want) in [
+            (
+                &["/usr/libexec/mios/mios-agent-relay", "--state", "run"][..],
+                None,
+            ),
+            (&["mios-agent-relay"], None),
+            (&["mios-agent-relay", "run"], Some(2)),
+            (&["mios-agent-relay", "run", "mios-no-such"], Some(2)),
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(dispatch(&args), want, "{args:?}");
+        }
     }
 }

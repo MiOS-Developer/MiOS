@@ -153,145 +153,169 @@ async fn recorded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dispatch::Without;
-    use crate::{app::App, routing::chat::ReplayQueue};
+    use crate::{dispatch::Without, routing::chat::ReplayQueue};
     use axum::{
+        extract::Path,
         http::{HeaderMap, StatusCode},
+        response::IntoResponse,
         routing::post as route,
         Router,
     };
     use std::time::{Duration, Instant};
 
-    /// Answers with the content types it was sent, and with what the caller may not do.
+    const KIND: &str = "application/json; charset=utf-8";
+    /// Replies of a server in trouble, as (content type, body).
+    const BUSY: [(&str, &str); 4] = [
+        ("application/json", ""),
+        ("application/json", "<html>"),
+        ("text/html", "<p>busy</p>"),
+        ("text/plain", "{\"b\": 1, \"a\": 2}"),
+    ];
+
+    /// `/v1` answers with the content types it was sent and what the caller may not do; `/N` with `BUSY[N]`.
     async fn server() -> String {
-        let types = |headers: HeaderMap| async move {
+        let told = |Path(at): Path<String>, headers: HeaderMap| async move {
+            if let Ok(at) = at.parse::<usize>() {
+                let (kind, text) = BUSY[at];
+                return (StatusCode::BAD_GATEWAY, [("content-type", kind)], text).into_response();
+            }
             let sent = headers.get_all("content-type").iter();
             let sent: Vec<_> = sent.map(|kind| kind.to_str().unwrap().to_owned()).collect();
             let mut told = json!({"types": sent});
             if let Some(without) = headers.get("mios-without") {
                 told["without"] = without.to_str().unwrap().into();
             }
-            axum::Json(told)
+            axum::Json(told).into_response()
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!(
-            "http://{}/v1/chat/completions",
-            listener.local_addr().unwrap()
-        );
-        let app = Router::new().route("/v1/chat/completions", route(types));
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/{at}/chat/completions", route(told));
         tokio::spawn(async move { axum::serve(listener, app).await });
         url
     }
 
-    async fn ask(app: &Arc<App>, url: &str, body: Value) -> Value {
-        let reply = post(app, http::post(url, &body)).await.unwrap();
-        assert_eq!(reply.status, 200);
-        reply.json().await.unwrap()
-    }
-
     #[tokio::test]
-    async fn a_replayed_turn_takes_whole_replies_from_its_queue() {
+    async fn each_call_gets_its_reply() {
         let live = server().await;
-        ctx::scope(async {
-            let app = App::for_test("", &[]);
-            ctx::set(ReplayActive(true));
-            ctx::set(ReplayLlmQueue(ReplayQueue::new(vec![
-                json!({"meta": {"completion": {"choices": [1]}}}),
-                json!({"meta": null}),
-            ])));
-            // Nothing listens there.
-            let dead = "http://127.0.0.1:1/v1/chat/completions";
-            assert_eq!(ask(&app, dead, json!({})).await, json!({"choices": [1]}));
-            assert_eq!(ask(&app, dead, json!({})).await, json!({}));
-            let empty = ask(&app, dead, json!({"stream": false})).await;
-            let said = &empty["choices"][0]["message"]["content"];
-            assert_eq!(said, "(error: no recorded LLM response found)");
-            let streamed = ask(&app, &live, json!({"stream": true})).await;
-            assert_eq!(streamed, json!({"types": ["application/json"]}));
-            assert!(post(
-                &app,
-                http::post("http://127.0.0.1:1/v1/embeddings", &json!({}))
-            )
-            .await
-            .is_err());
-        })
-        .await;
-    }
+        let ask =
+            |at: &str, body: Value| http::post(format!("{live}/{at}/chat/completions"), &body);
+        // Nothing listens there.
+        let dead = |at: &str, body: Value| http::post(format!("http://127.0.0.1:1/v1/{at}"), &body);
+        let own = || ask("v1", json!({})).header("content-type", KIND);
+        let own = || own().header("X-Other", "1");
+        let fine = |body: Value| Some((200, body.to_string()));
 
-    #[tokio::test]
-    async fn the_callers_content_type_wins_and_its_limits_go_along() {
-        let (app, url) = (App::for_test("", &[]), server().await);
-        let kind = "application/json; charset=utf-8";
-        for (without, want) in [
-            (None, json!({ "types": [kind] })),
-            (Some(""), json!({ "types": [kind] })),
+        let replay: fn() = || {
+            let rows = [json!({"completion": {"choices": [1]}}), Value::Null];
+            let rows = rows.map(|meta| json!({ "meta": meta })).to_vec();
+            ctx::set(ReplayActive(true));
+            ctx::set(ReplayLlmQueue(ReplayQueue::new(rows)));
+        };
+        let none_left = json!({"choices": [{"message": {
+            "role": "assistant", "content": "(error: no recorded LLM response found)"}}]});
+        let replayed = vec![
+            dead("chat/completions", json!({})),
+            dead("chat/completions", json!({})),
+            dead("chat/completions", json!({"stream": false})),
+            ask("v1", json!({"stream": true})),
+            dead("embeddings", json!({})),
+        ];
+        let from_queue = vec![
+            fine(json!({"choices": [1]})),
+            fine(json!({})),
+            fine(none_left),
+            fine(json!({"types": ["application/json"]})),
+            None,
+        ];
+        let busy = ["0", "1", "2", "3"].map(|at| ask(at, json!({}))).to_vec();
+        let unchanged = BUSY.map(|(_, text)| Some((502, text.to_owned()))).to_vec();
+        let plain = || vec![fine(json!({ "types": [KIND] }))];
+        let limited = fine(json!({"types": [KIND], "without": "desktop"}));
+        // Each row: what is set for the turn, its calls, and their status and body; None when a call fails.
+        for (label, set, calls, want) in [
+            ("replay", replay, replayed, from_queue),
             (
-                Some("desktop"),
-                json!({"types": [kind], "without": "desktop"}),
+                "record",
+                || _ = ctx::set(RecordActive(true)),
+                busy,
+                unchanged,
+            ),
+            ("own content type", || {}, vec![own()], plain()),
+            (
+                "no limits",
+                || _ = ctx::set(Without("".into())),
+                vec![own()],
+                plain(),
+            ),
+            (
+                "limits",
+                || _ = ctx::set(Without("desktop".into())),
+                vec![own()],
+                vec![limited],
             ),
         ] {
-            let request = http::post(&url, &json!({}))
-                .header("content-type", kind)
-                .header("X-Other", "1");
-            let reply = ctx::scope(async {
-                without.map(|without| ctx::set(Without(without.into())));
-                post(&app, request).await.unwrap().json().await.unwrap()
-            });
-            assert_eq!(reply.await, want, "{without:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn calls_are_held_together_when_batching_is_on() {
-        let url = server().await;
-        let took = |interval_s: f64, models: [&'static str; 2]| {
-            let app = App::for_test("", &[]);
-            app.preset(HttpClient {
-                coalescer: Some(Coalescer::new(interval_s, 2, &[])),
-            });
-            let url = &url;
-            async move {
-                let start = Instant::now();
-                let calls = models.map(|model| ask(&app, url, json!({"model": model})));
-                futures_util::future::join_all(calls).await;
-                start.elapsed()
-            }
-        };
-        assert!(took(30.0, ["a", "a"]).await < Duration::from_secs(10));
-        assert!(took(0.1, ["a", "b"]).await >= Duration::from_millis(100));
-    }
-
-    #[tokio::test]
-    async fn a_recorded_turn_hands_every_reply_on_unchanged() {
-        let kinds = [
-            ("application/json", ""),
-            ("application/json", "<html>"),
-            ("text/html", "<p>busy</p>"),
-            ("text/plain", "{\"b\": 1, \"a\": 2}"),
-        ];
-        for (kind, text) in kinds {
-            let busy =
-                move || async move { (StatusCode::BAD_GATEWAY, [("content-type", kind)], text) };
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/chat/completions", listener.local_addr().unwrap());
-            let app = Router::new().route("/chat/completions", route(busy));
-            tokio::spawn(async move { axum::serve(listener, app).await });
-            ctx::scope(async {
-                ctx::set(RecordActive(true));
+            let got = ctx::scope(async {
+                set();
                 let app = App::for_test("", &[]);
-                let reply = post(&app, http::post(url, &json!({}))).await.unwrap();
-                assert_eq!(reply.status, 502);
-                assert_eq!(reply.text().await.unwrap(), text);
-            })
-            .await;
+                let mut got = Vec::new();
+                for request in calls {
+                    got.push(match post(&app, request).await {
+                        Ok(reply) => Some((reply.status, reply.text().await.unwrap())),
+                        Err(_) => None,
+                    });
+                }
+                got
+            });
+            assert_eq!(got.await, want, "{label}");
         }
     }
 
-    #[test]
-    fn batching_is_off_by_default() {
-        for word in ["", "off", "No"] {
-            let app = App::for_test("", &[("MIOS_BATCH_ENABLE", word)]);
-            assert!(app.part::<HttpClient>().coalescer.is_none());
+    #[tokio::test]
+    async fn only_batching_holds_calls_and_only_in_an_open_window() {
+        let live = server().await;
+        let port = live.rsplit(':').next().unwrap();
+        // Each row: the switch, the interval, the window's size and the lanes that batch themselves; the models called
+        // together; whether they wait the interval out. No call may take the 30 seconds.
+        for (label, [word, interval_s, size, native], models, waits) in [
+            ("off by default", ["unset", "30", "8", ""], "a", false),
+            ("empty", ["", "30", "8", ""], "a", false),
+            ("off", ["off", "30", "8", ""], "a", false),
+            ("No", ["No", "30", "8", ""], "a", false),
+            ("full", ["true", "30", "2", ""], "a a", false),
+            ("other models", ["true", "0.1", "2", ""], "a b", true),
+            ("not full", ["true", "0.12", "8", "8500"], "m m m", true),
+            ("native lane", ["true", "30", "8", port], "m", false),
+            ("no address", ["true", "30", "8", ""], "m", false),
+        ] {
+            let env = [
+                ("MIOS_BATCH_INTERVAL_S", interval_s),
+                ("MIOS_BATCH_MAX_SIZE", size),
+                ("MIOS_BATCH_NATIVE_HINTS", native),
+                ("MIOS_BATCH_ENABLE", word),
+            ];
+            let app = &App::for_test("", &env[..if word == "unset" { 3 } else { 4 }]);
+            let on = app.part::<HttpClient>().coalescer.is_some();
+            assert_eq!(on, word == "true", "{label}");
+            let lost = label == "no address";
+            let to = if lost { "http://[" } else { &live };
+            let start = Instant::now();
+            let calls = models.split(' ').map(|model| async move {
+                let url = format!("{to}/v1/chat/completions");
+                let reply = post(app, http::post(url, &json!({ "model": model }))).await;
+                assert_eq!(
+                    reply.map(|reply| reply.status).ok(),
+                    (!lost).then_some(200),
+                    "{label}"
+                );
+                start.elapsed()
+            });
+            for took in futures_util::future::join_all(calls).await {
+                assert!(took < Duration::from_secs(10), "{label}: {took:?}");
+                assert!(
+                    !waits || took >= Duration::from_millis(100),
+                    "{label}: {took:?}"
+                );
+            }
         }
     }
 }
