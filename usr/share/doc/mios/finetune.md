@@ -52,7 +52,7 @@ HF weights are `hf_base = "ibm-granite/granite-4.1-8b"`
 | `mios.toml [finetune]` | SSOT for every knob (target_role, base, hf_base, teacher, LoRA, SFT, device, GGUF export). |
 | `mios-finetune-dataset` | Builds the SFT corpus by **self-distillation** (no hardcoded English). |
 | `mios-finetune` | Hardware-agnostic LoRA/SFT → trained adapter (+ optional GGUF export). |
-| `mios-finetune-serve` | Standalone helper that serves base+adapter on any hardware (OpenAI + Ollama-compatible shapes). |
+| `mios-finetune-serve` | Standalone helper that serves base+adapter on any hardware (OpenAI `/v1`-compatible). |
 | `finetune/requirements.txt` | One-time framework install (pick the torch wheel for your hardware). |
 
 ## No hardcoded English
@@ -113,7 +113,7 @@ mios-finetune-dataset --limit 2       # fast smoke check (2 verbs + 1 intent cla
 
 mios-finetune --dry-run               # validate device/deps/dataset/hf_base; no GPU work
 mios-finetune                         # train -> LoRA adapter (+ adapter.gguf for later)
-mios-finetune-serve                   # serve base+adapter (OpenAI + Ollama shapes) -- see below
+mios-finetune-serve                   # serve base+adapter (OpenAI /v1-compatible) -- see below
 ```
 
 `--dry-run` reports the detected device, whether 4-bit applies, missing deps, and
@@ -126,11 +126,9 @@ The trained **adapter** (base + PEFT) is the clean, portable artifact — it run
 correctly anywhere `transformers` runs. Serve it with the helper:
 
 ```bash
-# starts an endpoint on [finetune].serve_port (default 11438) that speaks BOTH the
-# OpenAI-compatible and the Ollama-native wire shapes MiOS uses:
+# starts an OpenAI /v1-compatible endpoint on [finetune].serve_port (default 11438):
 MIOS_FINETUNE_SERVE_PORT=11438 /var/lib/mios/finetune/venv/bin/python \
     /usr/libexec/mios/mios-finetune-serve
-#   POST /api/chat              (Ollama-compatible -- the shape the agent-pipe refiner calls)
 #   POST /v1/chat/completions , GET /v1/models , GET /healthz
 ```
 

@@ -226,7 +226,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-searxng.container` | `usr/share/containers/systemd` | MiOS' SearXNG metasearch (privacy-respecting search proxy) |
 | `mios-secret-init.service` | `usr/lib/systemd/system` | MiOS Quadlet Secrets Environment Initialization |
 | `mios-security-report.service` | `usr/lib/systemd/system` | MiOS': security report |
-| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': daily security report |
+| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': hourly security report |
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
 | `mios-session-resume.service` | `usr/lib/systemd/user` | MiOS desktop resume: what was open opens again where it was ([desktop.resume]) |

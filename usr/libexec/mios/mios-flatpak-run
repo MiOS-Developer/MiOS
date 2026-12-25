@@ -50,6 +50,13 @@ for _ini in "${HOME:-}"/.var/app/*/.zen/profiles.ini; do
     esac
 done
 
+# A WSL guest has no usable Vulkan device and GTK4 apps crash on it. profile.d/50-mios.sh sets these for login shells;
+# apps the session manager starts (the guest's desktop, the dock) read no profile, so they get the same defaults here.
+if grep -qiE 'microsoft|wsl' "${MIOS_PROC_VERSION:-/proc/version}" 2>/dev/null && [ "${MIOS_GPU_HARDWARE:-0}" != "1" ]; then
+    export GSK_RENDERER="${GSK_RENDERER:-cairo}" LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+    export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
+fi
+
 # Shared native boundary retains runtime/API and explicit operator values while
 # removing unneeded generated configuration. The resolver remains available on demand.
 exec mios-gen application-exec --root "${MIOS_TOML_ROOT:-/}" -- /usr/bin/flatpak run "$@"

@@ -54,6 +54,22 @@ works. The deployed root is mounted read-only beside them at `[ide].system_root`
 or its byte copy in the image's skel) into the IDE's settings -- only keys the IDE lacks, never
 replacing the operator's -- and clones any missing checkout; a failed clone only warns.
 
+## Start page and mobile keyboard
+
+The MiOS Workspace extension is seeded in the IDE's actual extension directory.
+The default opens **MiOS Home**, not a maximized terminal. Set `mios.startInTerminal`
+to true if you prefer to start directly in TmuxOS.
+
+With Blink Code on iOS, connect to the MiOS mesh and run `code <IDE HTTPS URL>`
+in Blink's local shell. Use the editor shortcuts projected from `[keybindings]`:
+Ctrl+Alt+H (home), T (terminal), N (new terminal), A (AI), G (agents), M (monitor),
+P (command palette), O (quick open), F (search), E (Explorer), S (source control).
+The desktop's Ctrl+Alt+Shift+T/A/G/M aliases invoke the same system actions.
+Ctrl+B remains the TmuxOS prefix while a terminal has focus. If an iOS/Blink
+shortcut intercepts a combination, reassign that app shortcut in Blink's
+Config > Keyboard > Blink Shortcuts; the server cannot change a local app's settings.
+Existing custom editor bindings are retained when missing global shortcuts are seeded.
+
 ## Sending changes upstream
 In the IDE's terminal, after `gh auth login` once:
 ```sh

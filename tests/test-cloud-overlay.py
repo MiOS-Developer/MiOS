@@ -609,7 +609,7 @@ class TestFlatpakInstall(Harness):
 
 @unittest.skipIf(os.name == "nt", "POSIX shell")
 class TestCloudScripts(unittest.TestCase):
-    SCRIPTS = [".devcontainer/cloud-shell/" + n for n in ("bootstrap.sh", "claude-code-cloud.sh", "codex-cloud.sh")]
+    SCRIPTS = [".devcontainer/cloud-shell/" + n for n in ("bootstrap.sh", "claude-code-cloud.sh", "codex-cloud.sh", "agent-environment.sh")]
 
     def test_scripts_parse(self):
         for rel in self.SCRIPTS:
@@ -626,6 +626,22 @@ class TestCloudScripts(unittest.TestCase):
             with self.subTest(rel):
                 self.assertNotIn(ref, text, "the image ref comes from [image].ref")
                 self.assertNotIn("machine-os", text, "every cloud path runs the MiOS image, never the CI harness")
+
+    def test_agent_environment_runs_the_versioned_script(self):
+        with open(os.path.join(ROOT, ".agents/environment.json"), encoding="utf-8") as fh:
+            install = json.load(fh)["install"].split()
+        self.assertEqual(["bash", ".devcontainer/cloud-shell/agent-environment.sh", "install"], install)
+        r = subprocess.run(["bash", os.path.join(ROOT, install[1]), "no-such-mode"], capture_output=True, text=True)
+        self.assertEqual(2, r.returncode, r.stderr)
+
+    def test_agent_environment_check_fails_without_its_tools(self):
+        with tempfile.TemporaryDirectory(prefix="agent-env-") as home:
+            for tool in ("dirname", "readlink"):
+                os.symlink(shutil.which(tool), os.path.join(home, tool))
+            r = subprocess.run([shutil.which("bash"), os.path.join(ROOT, ".devcontainer/cloud-shell/agent-environment.sh"), "check"],
+                               env={"HOME": home, "PATH": home}, capture_output=True, text=True)
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("missing: cargo", r.stderr)
 
     FULL_LINE = "min_free_gb   = 80"
     CORE_LINE = "core_min_free_gb = 25"
