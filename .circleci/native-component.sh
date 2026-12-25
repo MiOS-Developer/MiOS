@@ -8,6 +8,9 @@ test "$(git -C "$root" rev-parse HEAD)" = "$CIRCLE_SHA1"
 export PYTHONDONTWRITEBYTECODE=1
 cd "$root"
 test "$(uname -m)" = x86_64
+component="${MIOS_COMPONENT:-mios-toml-get}"
+case "$component" in mios-toml-get|mios-resolver) ;; *) echo "Unsupported component" >&2; exit 2;; esac
+export MIOS_COMPONENT="$component"
 python3 tools/ci-suites.py --require-host-cpus
 python3 tools/ci-suites.py --check
 . /etc/os-release
@@ -16,7 +19,7 @@ expected_fedora="$(python3 -c 'import tomllib; print(tomllib.load(open("usr/shar
 test "$VERSION_ID" = "$expected_fedora"
 # Source-controlled environment values: verify projection rather than override it.
 readarray -t spec < <(python3 - <<'PY'
-import tomllib
+import os, tomllib
 from pathlib import Path
 def load(p): return tomllib.loads(Path(p).read_text())
 ssot = load("usr/share/mios/mios.toml")
@@ -32,7 +35,7 @@ assert cargo["build"]["jobs"] == native["jobs"] == 2
 assert cargo["target"][target]["linker"] == native["linker"]
 assert cargo["target"][target]["rustflags"] == native["rustflags"]
 assert native["auditable"] is True and native["pie"]["x86_64"] is True
-assert "mios-toml-get" in load("tools/native/Cargo.toml")["workspace"]["members"]
+assert os.environ["MIOS_COMPONENT"] in load("tools/native/Cargo.toml")["workspace"]["members"]
 print(toolchain["channel"], target, native["linker"], native["jobs"], *toolchain["components"], sep="\n")
 PY
 )
@@ -44,7 +47,7 @@ jobs="${spec[3]}"
 components=()
 for c in "${spec[@]:4}"; do components+=(-c "$c"); done
 scratch="$(mktemp -d /root/mios-native-component.XXXXXXXX)"
-trap 'rm -rf -- "$scratch"' EXIT
+trap 'if test -d "$scratch/stage"; then chmod u+w "$scratch/stage"; fi; rm -rf -- "$scratch"' EXIT
 export RUSTUP_HOME="$scratch/rustup" CARGO_HOME="$scratch/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
 export CARGO_NET_RETRY=2 CARGO_HTTP_TIMEOUT=60
@@ -86,9 +89,16 @@ command -v cargo-auditable
 budget
 export CARGO_TARGET_DIR="$scratch/target"
 cd "$root/tools/native"
-timeout --kill-after=15s 720s cargo test --release --locked --target "$target" --jobs "$jobs" -p mios-toml-get
-timeout --kill-after=15s 180s cargo auditable build --release --locked --target "$target" --jobs "$jobs" -p mios-toml-get
-bin="$CARGO_TARGET_DIR/$target/release/mios-toml-get"
+# Scope by explicit allowlist; resolver also exercises the existing differential feature.
+test_features=()
+if [[ "$component" == mios-resolver ]]; then
+  command -v bash
+  command -v python3
+  test_features=(--features difftest)
+fi
+timeout --kill-after=15s 1200s cargo test --release --locked --target "$target" --jobs "$jobs" -p "$component" "${test_features[@]}"
+timeout --kill-after=15s 300s cargo auditable build --release --locked --target "$target" --jobs "$jobs" -p "$component"
+bin="$CARGO_TARGET_DIR/$target/release/$component"
 test -x "$bin"
 readelf -h "$bin"
 readelf -lW "$bin" > "$scratch/program-headers"
@@ -98,7 +108,8 @@ readelf -dW "$bin" > "$scratch/dynamic"
 grep -Eq 'FLAGS_1.*PIE' "$scratch/dynamic"
 readelf -SW "$bin" > "$scratch/sections"
 grep -Fq '.dep-v0' "$scratch/sections"
-test "$(MIOS_TOML_ROOT="$root" "$bin" --vendor versions fedora)" = "$expected_fedora"
+if [[ "$component" == mios-toml-get ]]; then
+  test "$(MIOS_TOML_ROOT="$root" "$bin" --vendor versions fedora)" = "$expected_fedora"
 test "$(MIOS_TOML_ROOT="$root" "$bin" --vendor build.toolchain channel)" = "$channel"
 test "$(MIOS_TOML_ROOT="$root" "$bin" --vendor absent missing sentinel)" = sentinel
 set +e
@@ -106,9 +117,74 @@ MIOS_TOML_ROOT="$root" "$bin" --help >"$scratch/help" 2>&1
 rc=$?
 set -e
 test "$rc" -eq 2
-grep -Fq 'usage: mios-toml-get' "$scratch/help"
+  grep -Fq 'usage: mios-toml-get' "$scratch/help"
+else
+  "$bin" --root "$root" --check-parse
+  "$bin" --root "$root" --emit=json > "$scratch/resolver-json"
+  python3 - "$scratch/resolver-json" <<'PY'
+import json, sys
+from pathlib import Path
+d = json.loads(Path(sys.argv[1]).read_text())
+assert isinstance(d, dict) and d
+PY
+  set +e
+  "$bin" --root "$root" --emit=invalid-fixture >"$scratch/invalid" 2>&1
+  rc=$?
+  set -e
+  test "$rc" -eq 1
+  grep -Fq 'Unsupported emit format' "$scratch/invalid"
+fi
 git -C "$root" diff --exit-code
 test -z "$(git -C "$root" status --porcelain)"
-printf 'COMPONENT ONLY: commit=%s target=%s binary_bytes=%s\n' "$CIRCLE_SHA1" "$target" "$(stat -c %s "$bin")"
-sha256sum "$root/tools/native/Cargo.lock" "$bin"
+# Stage only after tests and identity gates. The stage is private to this job,
+# immutable by convention (read-only mode), content-addressed, and deleted by
+# EXIT trap; no provider artifact upload from a public source project.
+stage="$scratch/stage"
+mkdir "$stage"
+digest="$(sha256sum "$bin" | cut -d' ' -f1)"
+name="${component}-${digest}"
+install -m 0555 "$bin" "$stage/$name"
+test "$(sha256sum "$stage/$name" | cut -d' ' -f1)" = "$digest"
+python3 - "$root" "$stage" "$name" "$component" "$target" "$SOURCE_DATE_EPOCH" <<'PY'
+import hashlib, json, os, re, subprocess, sys
+from pathlib import Path
+root, stage = map(Path, sys.argv[1:3])
+name, component, target, epoch = sys.argv[3:]
+def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+def run(*args): return subprocess.check_output(args, cwd=root, text=True).strip()
+images = set(re.findall(r"registry\.fedoraproject\.org/fedora@sha256:[0-9a-f]{64}", (root/".circleci/config.yml").read_text()))
+assert len(images) == 1
+manifest = {
+ "configured_public_image": next(iter(images)),
+ "provider": "circleci",
+ "pipeline_number": os.environ.get("CIRCLE_PIPELINE_NUMBER"),
+ "job_number": os.environ.get("CIRCLE_BUILD_NUM"),
+ "schema": "mios.component-probe.v1",
+ "source_commit": run("git","rev-parse","HEAD"),
+ "source_tree": run("git","rev-parse","HEAD^{tree}"),
+ "source_epoch": int(epoch),
+ "cargo_lock_sha256": sha(root/"tools/native/Cargo.lock"),
+ "ssot_sha256": sha(root/"usr/share/mios/mios.toml"),
+ "recipe_sha256": sha(root/".circleci/native-component.sh"),
+ "config_sha256": sha(root/".circleci/config.yml"),
+ "component": component,
+ "target": target,
+ "rustc": run("rustc","-vV"),
+ "cargo": run("cargo","-V"),
+ "binary": {"name": name, "sha256": sha(stage/name), "bytes": (stage/name).stat().st_size},
+ "evidence": ["release-tests", "static-pie", "auditable", "positive-negative-cli"],
+ "release": False, "published": False,
+}
+path = stage/"manifest.json"
+path.write_text(json.dumps(manifest, sort_keys=True, indent=2)+"\n")
+path.chmod(0o444)
+print(path.read_text(),end="")
+print("Manifest SHA256:",sha(path))
+PY
+chmod 0555 "$stage"
+df -h "$scratch" /var/tmp
+du -sh "$scratch"
+for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
+  if test -r "$f"; then printf 'Memory peak %s: ' "$f"; cat "$f"; fi
+done
 # No artifact upload, install, signing, publishing, or deployment.
