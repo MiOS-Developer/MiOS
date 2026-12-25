@@ -630,7 +630,7 @@ async def tailnet_login(request):
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(
             "<p>MiOS cannot check your sign-in: the sign-in settings of this machine do not load.</p>", 503)
     if need and not wants_json:
-        step = await approvals.start_step(user, where, [_hash(address)])
+        step = await approvals.start_step(user, rows[0]["password_hash"], where, [_hash(address)])
         if step is None:
             return _page(NO_ANSWER, 503)
         response = RedirectResponse("/portal/second-step", status_code=303)
@@ -653,6 +653,9 @@ async def tailnet_login(request):
     return _welcome(request, token, portal.PORTAL_SESSION_TTL)
 
 
+_TAILNET = ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
 async def device(address):
     """What Tailscale knows about the device at this address, for the person who reads it, and all its addresses. It opens
     nothing: the owner's Tailscale login is also on cloud machines, and their own computers are tagged, so they belong to
@@ -673,6 +676,9 @@ async def device(address):
         return (name if node.get("Tags") else f"{name}, {found['UserProfile']['LoginName']}",
                 [str(ipaddress.ip_interface(each).ip) for each in node["Addresses"]])
     except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+        with suppress(ValueError):      # a tailnet address names one device by itself
+            if ipaddress.ip_address(address) in _TAILNET[":" in address]:
+                return address, [str(ipaddress.ip_address(address))]
         return address, []
 
 

@@ -306,6 +306,21 @@ class TestSentinelSecretHygiene(unittest.TestCase):
         self.assertNotIn(self.SENTINEL_PASS, log_output, "Leaked SENTINEL_PASS on error path!")
         self.assertIn("[REDACTED_API_KEY]", log_output)
 
+    def test_service_log_is_redacted_for_every_logger(self):
+        """The running service's own handler, from a fresh process: every line it writes,
+        whatever logger it came from, and a template whose placeholder follows the key name."""
+        import subprocess
+        code = ("import logging, server\n"
+                "k = 'sk-' + 'a' * 40\n"
+                "logging.getLogger('uvicorn.error').error('call with %s', k)\n"
+                "logging.getLogger('mios-agent-pipe').info('token=%s for %s', k, 'dock')\n")
+        here = os.path.dirname(os.path.abspath(__file__))
+        r = subprocess.run([sys.executable, "-c", code], cwd=here, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertIn("call with [REDACTED_API_KEY]", r.stdout)
+        self.assertIn("for dock", r.stdout)
+        self.assertNotIn("a" * 40, r.stdout + r.stderr)
+
     def test_sentinel_absent_on_traceback_path(self):
         """Negative/Error Control: Exception traceback logging redacts the sentinel."""
         import io

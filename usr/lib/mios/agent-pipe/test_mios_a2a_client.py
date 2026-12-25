@@ -22,6 +22,7 @@ def _mkdtemp_cleaned(*a, **kw):
 tempfile.mkdtemp = _mkdtemp_cleaned
 
 import unittest
+from unittest import mock
 
 import mios_a2a_client
 _ORIG_SELF_PEER_URL = mios_a2a_client._a2a_self_peer_url
@@ -140,6 +141,33 @@ class TestProbePeer(_A2AClientBase):
         self.assertIn("a2a:p1", registry)
         self.assertEqual(registry["a2a:p1"]["lane"], "remote")
         self.assertGreaterEqual(cache["invalidated"], 1)
+
+    def test_card_signature_is_recorded_and_blocks_nothing(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from mios_pipe.federation.agentcard_sign import _agent_card_signature
+        from mios_pipe.identity import principal
+        key = Ed25519PrivateKey.generate()
+        signed = {"name": "Peer", "skills": []}
+        signed["signatures"] = [_agent_card_signature(
+            signed, load_priv_fn=lambda: key, kid_fn=lambda: "peer-v1")]
+        cases = (("p1", signed, "ok", False),
+                 ("p1", {**signed, "name": "Impostor"}, "invalid_signature", True),
+                 ("p2", signed, "no_public_key", False),
+                 ("p1", {"name": "Peer"}, "unsigned", False))
+        for pid, card, reason, warned in cases:
+            peers = {}
+
+            async def _fetch(url, headers, timeout_s=10.0):
+                return {**card, "_fetched_from": url}
+
+            _base_configure(peers=peers, peer_skills={}, registry={},
+                            reputation=_FakeReputation(), client=_FakeClient({}), fetch_card=_fetch)
+            with mock.patch.object(principal, "_passport_load_public",
+                                   lambda a: key.public_key() if a == "p1" else None), \
+                    mock.patch.object(mios_a2a_client.log, "warning") as warn:
+                _run(mios_a2a_client._a2a_probe_peer({"id": pid, "url": "http://a:8640"}))
+            self.assertEqual((peers[pid]["card_signature"], peers[pid]["status"]), (reason, "ready"))
+            self.assertEqual(any("does not match its key" in c.args[0] for c in warn.call_args_list), warned)
 
     def test_reads_v1_card_protocol_version_from_interfaces(self):
         peers, peer_skills, registry = {}, {}, {}
