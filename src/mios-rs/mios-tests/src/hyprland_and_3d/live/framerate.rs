@@ -1,7 +1,6 @@
 // AI-hint: Live tests of the frame rate policy: the power state's rates at the screen, glass, wallpaper and 3D view, and screen modes with their way back. The daemon's part also runs everywhere, against a stand-in compositor.
 // AI-related: src/mios-rs/mios-tests/src/hyprland_and_3d/live.rs, src/mios-rs/miosd/src/framerate.rs, usr/share/mios/hyprland/plugins/mios-pacing, tests/fixtures/framerate/power-services.py
 use super::*;
-use regex::Regex;
 use std::{
     io::{Read, Write},
     os::unix::net::{UnixListener, UnixStream},
@@ -18,25 +17,19 @@ const TIERS: [(&str, u32, u32); 5] = [
     ("gaming", 36, 2),
 ];
 const FASTEST: f64 = 36.0;
-const CAP: &str = "plugin:mios_pacing:max_fps";
 const WALLPAPER: &str = "plugin:mios_pacing:wallpaper_fps";
-const GLASS: [&str; 2] = [
-    "plugin:hyprglass:layers:live_resample_fps",
+const GLASS: &str = "plugin:hyprglass:layers:live_resample_fps";
+/// The compositor's options for the cap, the wallpaper and the glass of layers and windows.
+const OPTIONS: [&str; 4] = [
+    "plugin:mios_pacing:max_fps",
+    WALLPAPER,
+    GLASS,
     "plugin:hyprglass:windows:live_resample_fps",
 ];
 const DESK: &str = "HEADLESS-DESK";
 const NO_WAIT: &str = "[desktop.framerate]\nmodeset_hold_ms = 0\nmodeset_min_interval_s = 0\n";
-const QML: &str = "/usr/lib64/qt6/bin/qml";
 const FIXTURES: &str = "tests/fixtures/framerate";
 
-/// A program of this checkout, else the installed one.
-fn program(name: &str) -> Fallible<PathBuf> {
-    let ours = std::env::var_os("MIOS_NATIVE_BIN_DIR").map(|dir| PathBuf::from(dir).join(name));
-    let path = ours.filter(|path| path.is_file());
-    let path = path.unwrap_or_else(|| Path::new("/usr/bin").join(name));
-    needs_path(&path)?;
-    Ok(path)
-}
 /// A Python with the D-Bus bindings, for the stand-in services.
 fn python() -> Fallible<&'static str> {
     needs(&["dbus-daemon"])?;
@@ -48,12 +41,6 @@ fn python() -> Fallible<&'static str> {
     let known = ["python3", "/usr/bin/python3", "/usr/bin/python3.12"];
     let lost = || skip("needs Python with gi (python3-gobject)").unwrap_err();
     known.into_iter().find(works).ok_or_else(lost)
-}
-/// The entry of a list whose `key` is `name`.
-fn named(list: &Value, key: &str, name: &str) -> Value {
-    let mut list = list.as_array().into_iter().flatten();
-    let one = list.find(|one| one[key] == name);
-    one.cloned().unwrap_or(Value::Null)
 }
 fn read_json(path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap_or_default();
@@ -69,14 +56,17 @@ fn begin(command: &mut Command, log: &Path) -> Fallible<Child> {
 struct Rates {
     host: Host,
     dir: PathBuf,
-    /// The largest rate of the screen.
+    /// The screen that is measured, and its largest rate.
+    screen: String,
     max: u32,
     bus: Child,
     services: Option<Child>,
     daemon: Option<Child>,
 }
 impl Rates {
-    fn new(mut host: Host, out: &Path, max: u32) -> Fallible<Rates> {
+    fn new(mut host: Host, out: &Path, screen: &str) -> Fallible<Rates> {
+        let max = named(&host.json("monitors"), "name", screen)["refreshRate"].as_f64();
+        let max = max.ok_or("no refresh rate")?.round() as u32;
         let (python, dir) = (python()?, out.join("rates"));
         fs::create_dir_all(dir.join("user.d"))?;
         let at = |name: &str| dir.join(name).display().to_string();
@@ -98,17 +88,23 @@ impl Rates {
         bus.arg("--nofork").arg("--address").arg(&address);
         bus.arg("--config-file").arg(fixtures.join("bus.conf"));
         let bus = begin(&mut bus, &dir.join("bus.log"))?;
-        #[rustfmt::skip]
-        let mut rates = Rates { host, dir, max, bus, services: None, daemon: None };
-        let there = || rates.dir.join("bus").exists().then_some(());
-        wait(10.0, there).ok_or("the bus did not start")?;
+        let mut rates = Rates {
+            host,
+            dir,
+            screen: screen.into(),
+            max,
+            bus,
+            services: None,
+            daemon: None,
+        };
+        let there = || rates.dir.join("bus").exists();
+        until(10.0, "the bus started", there)?;
         services.arg("-I").arg(fixtures.join("power-services.py"));
         services.arg(&address).stdin(Stdio::piped());
         let log = rates.dir.join("services.log");
         rates.services = Some(begin(&mut services, &log)?);
-        let told = || fs::read_to_string(&log).unwrap_or_default();
-        let ready = || told().contains("ready").then_some(());
-        wait(10.0, ready).ok_or("the power services did not start")?;
+        let ready = || fs::read_to_string(&log).is_ok_and(|told| told.contains("ready"));
+        until(10.0, "the power services started", ready)?;
         Ok(rates)
     }
     /// Tells the stand-in services: "profile balanced", "battery true", "games 1", "tuned mios-host".
@@ -117,27 +113,28 @@ impl Rates {
         Ok(writeln!(services.stdin.as_mut().unwrap(), "{line}")?)
     }
     fn start(&mut self, env: &[(&str, &str)]) -> Check {
-        let mut daemon = self.host.command(program("miosd")?);
+        let mut daemon = self.host.command(program("/usr/bin/miosd")?);
         daemon
             .args(["framerate", "serve"])
             .envs(env.iter().copied());
         let daemon = begin(&mut daemon, &self.dir.join("daemon.log"))?;
         let pid = daemon.id();
         self.daemon = Some(daemon);
-        wait(15.0, || (self.state()["pid"] == pid).then_some(()))
-            .ok_or_else(|| format!("the daemon did not start: {}", self.log(0)))?;
-        Ok(())
+        let started = || self.state()["pid"] == pid;
+        until(15.0, "the daemon started", started).map_err(|e| self.and_log(e))
     }
     fn signal(&self, name: &str) {
         signal(self.daemon.as_ref().unwrap().id(), name);
     }
-    fn stop(&mut self) {
+    fn end_daemon(&mut self) {
         if let Some(mut daemon) = self.daemon.take() {
             signal(daemon.id(), "CONT");
             end(&mut daemon, 15.0);
         }
     }
-    fn left_nothing(&self) {
+    /// Stops the daemon, which must leave nothing behind.
+    fn stop(&mut self) {
+        self.end_daemon();
         assert!(self.state().is_null(), "a stopped daemon left its state");
         assert_eq!(self.option(WALLPAPER), Some(0));
     }
@@ -145,6 +142,10 @@ impl Rates {
     fn log(&self, from: usize) -> String {
         let log = fs::read_to_string(self.dir.join("daemon.log")).unwrap_or_default();
         log.get(from..).unwrap_or_default().into()
+    }
+    /// An error with all that the daemon wrote.
+    fn and_log(&self, why: impl std::fmt::Display) -> Box<dyn std::error::Error> {
+        format!("{why}: {}", self.log(0)).into()
     }
     /// Waits until the daemon has logged this pattern.
     fn logged(&self, from: usize, pattern: &str) -> Fallible<Vec<String>> {
@@ -174,8 +175,10 @@ impl Rates {
     /// `miosd framerate ARGS` with the daemon's settings.
     fn cli(&self, args: &[&str]) -> Fallible<Run> {
         let env = self.host.env.iter();
-        let start = run(program("miosd")?).args(["framerate"]).args(args);
-        Ok(env.fold(start, |run, (name, value)| run.env(name, value)))
+        let start = run(program("/usr/bin/miosd")?).args(["framerate"]);
+        Ok(env
+            .fold(start, |run, (name, value)| run.env(name, value))
+            .args(args))
     }
     fn settings(&self, text: &str) {
         write(&self.dir.join("user.d/70-case.toml"), text);
@@ -183,13 +186,15 @@ impl Rates {
     fn option(&self, name: &str) -> Option<i64> {
         self.host.json(&format!("getoption {name}"))["int"].as_i64()
     }
-    fn screen(&self, name: &str) -> Value {
+    fn output(&self, name: &str) -> Value {
         named(&self.host.json("monitors"), "name", name)
     }
     fn shows(&self, name: &str, hz: f64, seconds: f64) -> Check {
-        let now = || self.screen(name)["refreshRate"].as_f64().unwrap_or(0.0);
-        let there = wait(seconds, || ((now() - hz).abs() < 0.5).then_some(()));
-        Ok(there.ok_or_else(|| format!("{name} shows {} Hz, not {hz}: {}", now(), self.log(0)))?)
+        let now = || self.output(name)["refreshRate"].as_f64().unwrap_or(0.0);
+        let there = until(seconds, &format!("{name} shows {hz} Hz"), || {
+            (now() - hz).abs() < 0.5
+        });
+        there.map_err(|e| self.and_log(format!("{e}: {} Hz", now())))
     }
     /// Rate, cap, glass rate and wallpaper rate of a tier.
     fn wanted(&self, tier: &str) -> [u32; 4] {
@@ -202,13 +207,13 @@ impl Rates {
     fn reaches(&self, tier: &str) -> Fallible<[u32; 4]> {
         let reached = || Some(self.state()).filter(|state| state["tier"] == tier);
         let state = wait(15.0, reached)
-            .ok_or_else(|| format!("{tier} not reached: {}{}", self.state(), self.log(0)))?;
+            .ok_or_else(|| self.and_log(format!("{tier} not reached: {}", self.state())))?;
         let want = self.wanted(tier);
         let keys = ["desktop_hz", "cap_hz", "glass_fps", "wallpaper_fps"];
         let told = json!([keys.map(|key| &state[key]), state["wallpaper_paced"]]);
         assert_eq!(told, json!([want, true]), "{tier}: {state}");
         let [_, cap, glass, wallpaper] = want.map(i64::from);
-        let options = [CAP, WALLPAPER, GLASS[0], GLASS[1]].map(|name| self.option(name));
+        let options = OPTIONS.map(|name| self.option(name));
         let wanted = [cap, wallpaper, glass, glass].map(Some);
         assert_eq!(options, wanted, "{tier}: cap, wallpaper, glass");
         Ok(want)
@@ -222,7 +227,7 @@ impl Rates {
 }
 impl Drop for Rates {
     fn drop(&mut self) {
-        self.stop();
+        self.end_daemon();
         for child in self.services.iter_mut().chain([&mut self.bus]) {
             end(child, 3.0);
         }
@@ -284,9 +289,9 @@ tiers.performance.desktop_hz = 90
     let modes = format!("{DESK}=1920x1080@60,1920x1080@100,1920x1080@144");
     rates.start(&[("MIOS_FRAMERATE_TEST_MODES", &modes)])?;
     let asks = |rates: &Rates, asks: bool| {
-        let settled = || (rates.pending().is_some() == asks).then_some(());
-        let told = || format!("waits for an answer: {}: {}", !asks, rates.log(0));
-        wait(4.0, settled).ok_or_else(told)
+        let settled = || rates.pending().is_some() == asks;
+        let what = format!("a switch waits for an answer: {asks}");
+        until(4.0, &what, settled).map_err(|e| rates.and_log(e))
     };
     let says = |rates: &Rates, args: &[&str], text: &str| has(&rates.cli(args)?.ok()?, &[text]);
 
@@ -331,7 +336,6 @@ tiers.performance.desktop_hz = 90
     let from = rates.log(0).len();
     rates.stop();
     rates.shows(DESK, 144.0, 6.0)?;
-    rates.left_nothing();
     let back = "restoring the mode it had before the frame-rate policy";
     has(&rates.log(from), &[back])
 }
@@ -355,8 +359,9 @@ fn screen_data(width: u64, height: u64) -> Vec<u8> {
 }
 
 /// A slower timing made from the screen's own data is tried once and undone, and the way back is a mode the screen has.
-fn slower_timings_are_undone(rates: &mut Rates, name: &str) -> Check {
-    let screen = rates.screen(name);
+fn slower_timings_are_undone(rates: &mut Rates) -> Check {
+    let name = &rates.screen.clone();
+    let screen = rates.output(name);
     let [width, height] = ["width", "height"].map(|key| screen[key].as_u64().unwrap());
     let base = screen["refreshRate"].as_f64().unwrap();
     let size = format!("{width}x{height}");
@@ -427,25 +432,27 @@ fn slower_timings_are_undone(rates: &mut Rates, name: &str) -> Check {
     rates.shows(name, base, 8.0)
 }
 
-/// A compositor that only answers: it keeps the rates it is sent, and a headless screen takes any plain mode.
-fn stand_in_desktop(dir: &Path) -> Fallible<Host> {
+/// The daemon's side of a compositor that only answers: it keeps the rates it is sent, and a headless screen takes any
+/// plain mode.
+fn stand_in_rates(screen: &str) -> Fallible<(tempfile::TempDir, Rates)> {
+    let folder = tempfile::tempdir()?;
+    let dir = folder.path();
     let (answers, sockets) = (dir.join("answers"), dir.join("hypr/stand-in"));
     fs::create_dir_all(&sockets)?;
     let mut screens = json!([
         {"name": "WAYLAND-1", "width": 1280, "height": 800, "refreshRate": 60.0, "vrr": true},
         {"name": DESK, "width": 1920, "height": 1080, "refreshRate": 144.0, "vrr": true, "make": "x"},
     ]);
-    let folder = answers.clone();
+    let to = answers.clone();
     let answer = move |what: &str, value: Value| {
-        write(&folder.join("next"), &value.to_string());
-        fs::rename(folder.join("next"), folder.join(what)).unwrap();
+        write(&to.join("next"), &value.to_string());
+        fs::rename(to.join("next"), to.join(what)).unwrap();
     };
     let plugins = json!([{"name": "mios-pacing"}, {"name": "hyprglass"}]);
     answer("monitors", screens.clone());
     answer("plugin list", plugins);
     answer("mios-pacing status", json!({"wallpaper_hooked": true}));
-    let options = [CAP, WALLPAPER, GLASS[0], GLASS[1]];
-    for name in options {
+    for name in OPTIONS {
         answer(&format!("getoption {name}"), json!({"int": 0}));
     }
     let events = UnixListener::bind(sockets.join(".socket2.sock"))?;
@@ -469,7 +476,7 @@ fn stand_in_desktop(dir: &Path) -> Fallible<Host> {
         for new in sent.captures_iter(text) {
             let own = |name: &&&str| name.rsplit(':').next() == Some(&new[1]);
             let value = json!({"int": new[2].parse::<u32>().unwrap()});
-            for name in options.iter().filter(own) {
+            for name in OPTIONS.iter().filter(own) {
                 answer(&format!("getoption {name}"), value.clone());
             }
         }
@@ -503,10 +510,9 @@ fn stand_in_desktop(dir: &Path) -> Fallible<Host> {
         ("MIOS_VENDOR_TOML", settings.display().to_string()),
     ];
     let env = env.map(|(name, value)| (name.into(), value)).into();
-    Ok(Host {
-        env,
-        launcher: PathBuf::new(),
-    })
+    let launcher = PathBuf::new();
+    let rates = Rates::new(Host { env, launcher }, dir, screen)?;
+    Ok((folder, rates))
 }
 
 /// What the pacing plugin says about a screen at one moment. The rates are over its last second.
@@ -519,10 +525,10 @@ struct Reading {
     /// Frame callbacks of the wallpaper held back since the reading before.
     held: f64,
 }
-fn readings(rates: &Rates, screen: &str, seconds: f64) -> Fallible<Vec<Reading>> {
+fn readings(rates: &Rates, seconds: f64) -> Fallible<Vec<Reading>> {
     let look = || {
         let all = rates.host.json("mios-pacing status");
-        let of = |list: &str, key: &str| named(&all[list], key, screen);
+        let of = |list: &str, key: &str| named(&all[list], key, &rates.screen);
         let of = (of("outputs", "name"), of("wallpapers", "output"));
         (Instant::now(), of.0, of.1)
     };
@@ -543,41 +549,32 @@ fn readings(rates: &Rates, screen: &str, seconds: f64) -> Fallible<Vec<Reading>>
     }
     Ok(found)
 }
-fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut values: Vec<f64> = values.collect();
-    values.sort_by(f64::total_cmp);
-    values.get(values.len() / 2).copied()
-}
-fn wallpaper(seen: &[Reading]) -> Option<f64> {
+fn wallpaper(seen: &[Reading]) -> f64 {
     median(seen.iter().filter_map(|one| one.wallpaper))
 }
 fn near(what: &str, got: f64, want: f64, room: f64) -> Check {
-    match (got - want).abs() <= room {
-        true => Ok(()),
-        false => Err(format!("{what} at {got:.1} a second, not {want}").into()),
-    }
+    let what = format!("{what} at {want} a second");
+    ensure((got - want).abs() <= room, &what, got)
 }
 /// The cap holds: never above it, and at it whenever the windows ask for more. A window that stalls is not the cap's
 /// fault, so only readings with at least half of the possible put-off frames count for "at it".
 fn cap_holds(cap: u32, max: u32, seen: &[Reading]) -> Check {
     let cap = f64::from(cap);
-    if let Some(over) = seen.iter().find(|one| one.fps > cap * 1.03 + 1.0) {
-        return Err(format!("{over:?} is above the cap {cap}").into());
-    }
-    let middle = median(seen.iter().map(|one| one.fps)).ok_or("no readings")?;
-    if !(cap * 0.8..=cap * 1.03 + 0.5).contains(&middle) {
-        return Err(format!("the screen runs at {middle}, not at the cap {cap}").into());
-    }
+    let over = seen.iter().find(|one| one.fps > cap * 1.03 + 1.0);
+    ensure(over.is_none(), &format!("never above the cap {cap}"), over)?;
+    let middle = median(seen.iter().map(|one| one.fps));
+    let at_cap = (cap * 0.8..=cap * 1.03 + 0.5).contains(&middle);
+    ensure(at_cap, &format!("mostly at the cap {cap}"), middle)?;
     let least = ((f64::from(max) - cap) * 0.5).max(5.0);
     let limited = seen.iter().filter(|one| one.put_off >= least);
-    let held = median(limited.map(|one| one.fps)).ok_or("the cap never held a frame back")?;
-    near("the screen", held, cap, (cap * 0.05).max(1.0))
+    let held = median(limited.map(|one| one.fps));
+    let room = (cap * 0.05).max(1.0);
+    near("while frames are put off,", held, cap, room)
 }
 fn wallpaper_at(rate: u32, seen: &[Reading]) -> Check {
     let want = f64::from(rate);
-    let got = wallpaper(seen).ok_or("no wallpaper")?;
     let room = (want * 0.12).max(1.5).min(want * 0.1 + 1.0);
-    near("the wallpaper", got, want, room)
+    near("the wallpaper", wallpaper(seen), want, room)
 }
 
 /// The 3D view's status file as one table of numbers for each report.
@@ -638,33 +635,28 @@ fn small_rates() -> Plan {
     }
     plan
 }
-fn session() -> Fallible<Session> {
+/// A desktop with those settings and its daemon. The daemon ends first.
+fn session() -> Fallible<(Session, Rates)> {
     needs(&["flock", "alacritty", "bwrap", "quickshell"])?;
     python()?;
     needs_path(QML)?;
     needs_path("/usr/share/mios/wallpaper/Host.qml")?;
-    needs_path("/usr/lib64/mios/hyprglass.so")?;
-    program("miosd")?;
-    program("mios-wallpaperd")?;
+    program("/usr/bin/miosd")?;
+    program("/usr/bin/mios-wallpaperd")?;
     let mut plan = small_rates().env("MIOS_USER_TOML_D", "/nonexistent");
-    for (name, plugin) in [("PACING", "mios-pacing"), ("HYPR3D", "hypr3d")] {
-        let own = std::env::var(format!("MIOS_{name}_SO"));
-        let path = own.unwrap_or(format!("/usr/lib64/mios/{plugin}.so"));
-        needs_path(&path)?;
-        let table = format!("desktop.hyprland.{plugin}");
-        plan = plan.set(&table, "path", &format!("{path:?}"));
+    for name in ["mios-pacing", "hypr3d", "hyprglass"] {
+        let table = format!("desktop.hyprland.{name}");
+        plan = plan.set(&table, "path", &format!("{:?}", plugin(name)?));
     }
-    plan.open()
-}
-fn session_rates(session: &Session) -> Fallible<(Rates, String)> {
+    let session = plan.open()?;
     let screen = session.monitor();
-    let max = screen["refreshRate"].as_f64().ok_or("no refresh rate")?;
-    let rates = Rates::new(session.host.clone(), &session.out, max.round() as u32)?;
-    Ok((rates, screen["name"].as_str().ok_or("no name")?.into()))
+    let screen = screen["name"].as_str().ok_or("no name")?;
+    let rates = Rates::new(session.host.clone(), &session.out, screen)?;
+    Ok((session, rates))
 }
 /// A window and the wallpaper, which ask for every frame.
 fn keep_busy(session: &mut Session, rates: &Rates) -> Fallible<[u32; 2]> {
-    let mut wallpaper = rates.host.command(program("mios-wallpaperd")?);
+    let mut wallpaper = rates.host.command(program("/usr/bin/mios-wallpaperd")?);
     let mut spinner = rates.host.command(QML);
     spinner.arg(repo().join(FIXTURES).join("spinner.qml"));
     spinner.env("QT_QPA_PLATFORM", "wayland");
@@ -675,39 +667,39 @@ fn keep_busy(session: &mut Session, rates: &Rates) -> Fallible<[u32; 2]> {
     ];
     let mapped = || {
         let papers = &session.json("mios-pacing status")["wallpapers"];
-        papers.get(0).and(session.window("mios-fr-anim"))
+        papers.get(0).is_some() && session.window("mios-fr-anim").is_some()
     };
-    wait(20.0, mapped).ok_or("the window or the wallpaper did not appear")?;
+    until(20.0, "the window and the wallpaper appear", mapped)?;
     Ok(started)
 }
 
 /// The meters agree with the tier the desktop is in.
-fn meters_agree(rates: &Rates, screen: &str, tier: &str, rate: [u32; 4]) -> Check {
+fn meters_agree(rates: &Rates, tier: &str, rate: [u32; 4]) -> Check {
     pause(2.0);
-    let seen = readings(rates, screen, 6.0)?;
+    let seen = readings(rates, 6.0)?;
     wallpaper_at(rate[3], &seen)?;
     if tier != "unlocked" {
         let held: f64 = seen.iter().map(|one| one.held).sum();
         assert!(held > 0.0, "nothing holds the wallpaper back");
         return cap_holds(rate[1], rates.max, &seen);
     }
-    let fps = median(seen.iter().map(|one| one.fps)).unwrap_or(0.0);
+    let fps = median(seen.iter().map(|one| one.fps));
     assert!(fps > FASTEST * 1.1, "{fps} without a cap");
-    let paper = wallpaper(&seen).unwrap_or(0.0);
+    let paper = wallpaper(&seen);
     assert!(paper > FASTEST / 2.0 * 1.5, "the wallpaper: {paper}");
     let all = rates.host.json("mios-pacing status");
-    assert_eq!(named(&all["outputs"], "name", screen)["uncapped"], "no cap");
+    let screen = named(&all["outputs"], "name", &rates.screen);
+    assert_eq!(screen["uncapped"], "no cap");
     Ok(())
 }
 fn desktop_rates() -> Check {
-    let mut session = self::session()?;
-    let (mut rates, screen) = session_rates(&session)?;
+    let (mut session, mut rates) = self::session()?;
     rates.start(&[])?;
     keep_busy(&mut session, &rates)?;
     has(&session.ctl(&["plugin", "list"]), &["mios-pacing"])?;
     let steps = Regex::new(r"step rate \S+ -> (\d+)")?;
     follow_the_power(&mut rates, &|rates, tier, rate| {
-        meters_agree(rates, &screen, tier, rate)?;
+        meters_agree(rates, tier, rate)?;
         // It logs only a change, and to no cap is always one.
         let log = session.log("wallpaper");
         let step = steps.captures_iter(&log).last();
@@ -727,56 +719,51 @@ fn desktop_rates() -> Check {
     let [.., glass, rate] = rates.reaches("power-saver")?;
 
     let repaired = |name: &str, value: u32| {
-        let there = || (rates.option(name) == Some(value.into())).then_some(());
-        wait(15.0, there).ok_or_else(|| format!("{name} was not repaired"))
+        let there = || rates.option(name) == Some(value.into());
+        until(15.0, &format!("{name} is repaired"), there)
     };
     session.eval("hl.plugin.hyprglass.config({layers = {live_resample_fps = 7}})")?;
-    assert_eq!(rates.option(GLASS[0]), Some(7), "no new rate at run time");
-    repaired(GLASS[0], glass)?;
+    assert_eq!(rates.option(GLASS), Some(7), "no new rate at run time");
+    repaired(GLASS, glass)?;
 
     // Without the hold the wallpaper asks for about the screen's rate. The daemon sleeps, or it would repair that.
     rates.signal("STOP");
     session.eval("hl.config({plugin = {mios_pacing = {wallpaper_fps = 0}}})")?;
     pause(1.5);
-    let free = wallpaper(&readings(&rates, &screen, 3.0)?).unwrap_or(0.0);
+    let free = wallpaper(&readings(&rates, 3.0)?);
     rates.signal("CONT");
     assert!(free > f64::from(rate) * 1.6, "{free} without a hold");
     repaired(WALLPAPER, rate)?;
     // The wallpaper tries again 20 s after it saw no hold.
-    let back = || wallpaper_at(rate, &readings(&rates, &screen, 3.0).ok()?).ok();
-    wait(35.0, back).ok_or("the wallpaper did not come back to its rate")?;
+    let back = || readings(&rates, 3.0).is_ok_and(|seen| wallpaper_at(rate, &seen).is_ok());
+    until(35.0, "the wallpaper comes back to its rate", back)?;
 
     rates.stop();
-    rates.left_nothing();
     let off = || {
-        session
-            .log("wallpaper")
-            .contains("compositor pacing off")
-            .then_some(())
+        let log = session.log("wallpaper");
+        log.contains("compositor pacing off")
     };
-    wait(5.0, off).ok_or("the wallpaper did not go back to its own timer")?;
+    until(5.0, "the wallpaper goes back to its own timer", off)?;
     drop(rates);
     session.close()
 }
 
 /// The 3D view's rates over 6 s once it has these settings, and all the screen's rates meanwhile.
-fn measure(rates: &Rates, screen: &str, want: [u32; 3]) -> Fallible<([f64; 3], Vec<f64>)> {
-    let private = Path::new(&rates.host.env["XDG_RUNTIME_DIR"]).join("private");
-    let mut private = fs::read_dir(private)?.flatten().map(|file| file.path());
-    let status = private.find(|path| path.to_string_lossy().ends_with("-hypr3d-status.txt"));
-    let status = status.ok_or("the session has no status file of its own")?;
+fn measure(session: &Session, rates: &Rates, want: [u32; 3]) -> Fallible<([f64; 3], Vec<f64>)> {
+    let status = session.room_status()?;
     let told = || {
-        reports(&String::from_utf8_lossy(
-            &fs::read(&status).unwrap_or_default(),
-        ))
+        let bytes = fs::read(&status).unwrap_or_default();
+        reports(&String::from_utf8_lossy(&bytes))
     };
     let keys = ["max_fps", "glass_fps", "live_fps"];
     let sent = || told().last().map(|one| keys.map(|key| one[key]));
-    let there = || (sent()? == want.map(f64::from)).then_some(());
-    wait(15.0, there).ok_or_else(|| format!("the view has {:?}, not {want:?}", sent()))?;
+    let there = until(15.0, &format!("the view has {want:?}"), || {
+        sent() == Some(want.map(f64::from))
+    });
+    there.map_err(|e| format!("{e}: {:?}", sent()))?;
     pause(2.0);
     fs::write(&status, "")?;
-    let seen = readings(rates, screen, 6.0)?;
+    let seen = readings(rates, 6.0)?;
     let all = told();
     let own = all.last().map_or(0.0, |one| one["fps"]);
     let most = f64::from(want[0]) * 1.1 + 1.0;
@@ -784,8 +771,7 @@ fn measure(rates: &Rates, screen: &str, want: [u32; 3]) -> Fallible<([f64; 3], V
     Ok((view_rates(&all)?, seen.iter().map(|one| one.fps).collect()))
 }
 fn view_rates_follow() -> Check {
-    let mut session = self::session()?;
-    let (mut rates, screen) = session_rates(&session)?;
+    let (mut session, mut rates) = self::session()?;
     rates.start(&[])?;
     let busy = keep_busy(&mut session, &rates)?;
     let set = |table: &str| format!("hl.plugin.hypr3d.config({{{table}}})");
@@ -805,14 +791,14 @@ fn view_rates_follow() -> Check {
         rates.power(line)?;
         let [hz, _, glass, wallpaper] = rates.reaches(tier)?;
         let want = [hz, glass, wallpaper];
-        let (view, seen) = measure(&rates, &screen, want)?;
+        let (view, seen) = measure(&session, &rates, want)?;
         view_at(view, want).map_err(|e| format!("{line}: {e}"))?;
         let most = f64::from(hz) * 1.03 + 1.0;
         assert!(seen.iter().all(|fps| *fps <= most), "{line}: {seen:?}");
     }
     rates.unlocked("on")?;
     let [_, _, glass, wallpaper] = rates.reaches("unlocked")?;
-    let (view, _) = measure(&rates, &screen, [0, glass, wallpaper])?;
+    let (view, _) = measure(&session, &rates, [0, glass, wallpaper])?;
     assert!(view[0] > FASTEST * 1.1, "{view:?} without a cap");
     let every = view[0].round() as u32;
     view_at(view, [every, glass, every])?;
@@ -839,7 +825,7 @@ fn view_rates_follow() -> Check {
         session.eval(&set(&format!(
             "render = {{max_fps = {hz}, glass_fps = {glass}}}"
         )))?;
-        let ([view, refreshed, _], seen) = measure(&rates, &screen, [hz, glass, 45])?;
+        let ([view, refreshed, _], seen) = measure(&session, &rates, [hz, glass, 45])?;
         if hz == 0 {
             // It then asks every 8 ms, which the screen may not reach.
             near("the free view", view, f64::from(rates.max.min(125)), 12.0)?;
@@ -847,26 +833,19 @@ fn view_rates_follow() -> Check {
             continue;
         }
         view_at([view, refreshed, 0.0], [hz, glass, 0])?;
-        let screen = median(seen.into_iter()).unwrap_or(0.0);
-        near(
-            "the screen",
-            screen,
-            f64::from(hz),
-            f64::from(hz) * 0.05 + 1.0,
-        )?;
+        let hz = f64::from(hz);
+        near("the screen", median(seen), hz, hz * 0.05 + 1.0)?;
     }
     session.toggle_room()?;
     drop(rates);
     session.close()
 }
 fn session_modes() -> Check {
-    let session = self::session()?;
-    let (mut rates, name) = session_rates(&session)?;
-    slower_timings_are_undone(&mut rates, &name)?;
-    session.ctl(&["output", "create", "headless", DESK]);
-    session.eval(&format!(
-        "hl.monitor({{output = '{DESK}', mode = '1920x1080@144', position = 'auto', scale = 1}})"
-    ))?;
+    let (session, mut rates) = self::session()?;
+    slower_timings_are_undone(&mut rates)?;
+    // Half of the row has run by now, so a missing output fails it and is no skip.
+    let added = session.add_output(DESK, "1920x1080@144", "auto", 1.0);
+    added.map_err(|e| e.to_string())?;
     rates.power("profile power-saver")?;
     fs::remove_dir_all(rates.dir.join("state"))?;
     new_modes_need_an_answer(&mut rates, 15)?;
@@ -933,12 +912,13 @@ fn meters_are_judged() -> Check {
     cap_holds(18, 60, &good)?;
     wallpaper_at(9, &good)?;
     good[0].fps = 24.0;
+    let five = |fps, put_off| vec![at(fps, put_off, 0.0); 5];
     for (seen, why) in [
-        (good, "above the cap"),
-        (vec![at(12.0, 40.0, 0.0); 5], "not at the cap"),
-        (vec![at(18.0, 2.0, 0.0); 5], "never held"),
-        (vec![at(16.0, 40.0, 0.0); 5], "the screen at"),
-        (vec![], "no readings"),
+        (good, "never above the cap 18"),
+        (five(12.0, 40.0), "mostly at the cap 18; seen: 12.0"),
+        (five(18.0, 2.0), "put off, at 18 a second; seen: NaN"),
+        (five(16.0, 40.0), "put off, at 18 a second; seen: 16.0"),
+        (vec![], "mostly at the cap 18; seen: NaN"),
     ] {
         has(&cap_holds(18, 60, &seen).unwrap_err().to_string(), &[why])?;
     }
@@ -963,8 +943,7 @@ fn meters_are_judged() -> Check {
     Ok(())
 }
 fn daemon_follows() -> Check {
-    let dir = tempfile::tempdir()?;
-    let mut rates = Rates::new(stand_in_desktop(dir.path())?, dir.path(), 144)?;
+    let (dir, mut rates) = stand_in_rates(DESK)?;
     // The stand-in's headless screen counts here.
     rates.settings("[desktop.framerate]\nexclude_prefixes = []\n");
     rates.start(&[])?;
@@ -976,7 +955,6 @@ fn daemon_follows() -> Check {
     let service = "is-active --quiet mios-framerate.service";
     has(&fs::read_to_string(told)?, &[service])?;
     rates.stop();
-    rates.left_nothing();
     Ok(())
 }
 
@@ -984,13 +962,12 @@ pub const CASES: &[Case] = &[
     ("rates are judged from the meters", meters_are_judged),
     ("the daemon follows every power signal", daemon_follows),
     ("the daemon takes back an unanswered screen mode", || {
-        let dir = tempfile::tempdir()?;
-        let mut rates = Rates::new(stand_in_desktop(dir.path())?, dir.path(), 144)?;
-        new_modes_need_an_answer(&mut rates, 3)
+        let (_dir, mut rates) = stand_in_rates(DESK)?;
+        // Long enough to ask the daemon about the switch on a busy machine.
+        new_modes_need_an_answer(&mut rates, 8)
     }),
     ("the daemon restores modes after the events end", || {
-        let dir = tempfile::tempdir()?;
-        let mut rates = Rates::new(stand_in_desktop(dir.path())?, dir.path(), 144)?;
+        let (dir, mut rates) = stand_in_rates(DESK)?;
         // It connects again 5 s after the events ended; until then it must still know the compositor.
         rates.settings(&format!("{NO_WAIT}mechanism = \"mode\"\ndebounce_ms = 5000\nexclude_prefixes = [\"WAYLAND-\"]\ntiers.power-saver.desktop_hz = 60\n"));
         let modes = format!("{DESK}=1920x1080@60,1920x1080@144");
@@ -1001,14 +978,11 @@ pub const CASES: &[Case] = &[
         UnixStream::connect(calls)?.write_all(b"hang up")?;
         pause(0.5);
         rates.stop();
-        rates.shows(DESK, 144.0, 0.0)?;
-        rates.left_nothing();
-        Ok(())
+        rates.shows(DESK, 144.0, 0.0)
     }),
     ("the daemon undoes a timing the screen refuses", || {
-        let dir = tempfile::tempdir()?;
-        let mut rates = Rates::new(stand_in_desktop(dir.path())?, dir.path(), 60)?;
-        slower_timings_are_undone(&mut rates, "WAYLAND-1")
+        let (_dir, mut rates) = stand_in_rates("WAYLAND-1")?;
+        slower_timings_are_undone(&mut rates)
     }),
     ("the desktop runs at each power state's rate", desktop_rates),
     (
