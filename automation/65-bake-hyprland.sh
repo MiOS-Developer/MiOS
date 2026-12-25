@@ -230,15 +230,45 @@ _xdph_bake() {
         || { mios_err "xdph bake: could not install $binary"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
     grep -aFq 'PipeWire reconnect failed after a stale portal backend' "$binary" \
         || { mios_err "xdph bake: installed binary is missing the reconnect fix"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    local picker="${MIOS_DESKTOP_HYPRLAND_XDPH_STOCK_PICKER:-hyprland-share-picker}" picker_out=""
+    [[ "$picker" = /* ]] || picker="/usr/bin/${picker}"
+    for _pc in "$build/out/hyprland-share-picker/hyprland-share-picker" "$build/out/hyprland-share-picker"; do
+        if [[ -f "$_pc" ]]; then picker_out="$_pc"; break; fi
+    done
+    [[ -n "$picker_out" ]] \
+        || { mios_err "xdph bake: rebuilt hyprland-share-picker artifact missing from build output"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
+    install -D -m 0755 "$picker_out" "$picker" \
+        || { mios_err "xdph bake: could not install $picker"; rm -rf -- "$build"; rm -f -- "$before"; return 1; }
     after="$(mktemp)"
     rpm -qa --qf '%{NAME}\n' | sort -u > "$after" && [[ -s "$after" ]] || { rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
     mapfile -t added < <(comm -13 "$before" "$after")
-    if ((${#added[@]})); then
-        dnf -y remove --noautoremove "${added[@]}" || { mios_err "xdph bake: builder packages not removed"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+    # Remove only build-only SDKs (-devel/-static/-headers) so newly pulled
+    # runtime libraries (such as hyprtoolkit) remain for the installed daemon
+    # and share-picker.
+    local -a remove_sdk=()
+    local _pkg
+    for _pkg in "${added[@]}"; do
+        case "$_pkg" in
+            *-devel|*-static|*-headers) remove_sdk+=("$_pkg") ;;
+        esac
+    done
+    if ((${#remove_sdk[@]})); then
+        dnf -y remove --noautoremove "${remove_sdk[@]}" || { mios_err "xdph bake: builder SDK packages not removed"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
     fi
+    # Post-cleanup runtime closure gate: both rebuilt daemon and share-picker
+    # must remain executable with zero missing shared libraries.
+    local _bin _ldd_out
+    for _bin in "$binary" "$picker"; do
+        [[ -x "$_bin" ]] || { mios_err "xdph bake: post-cleanup binary not executable: $_bin"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+        _ldd_out="$(ldd "$_bin" 2>&1)" || { mios_err "xdph bake: ldd failed on $_bin: $_ldd_out"; rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1; }
+        if printf '%s\n' "$_ldd_out" | grep -q 'not found'; then
+            mios_err "xdph bake: runtime closure broken for $_bin: $(printf '%s\n' "$_ldd_out" | grep 'not found')"
+            rm -rf -- "$build"; rm -f -- "$before" "$after"; return 1
+        fi
+    done
     rm -rf -- "$build"
     rm -f -- "$before" "$after"
-    mios_ok "xdph ${tag}: installed PipeWire reconnect rebuild at ${binary}"
+    mios_ok "xdph ${tag}: installed PipeWire reconnect rebuild at ${binary} and picker at ${picker}"
 }
 if [[ "${MIOS_LIVE_APPLY:-0}" == 1 ]]; then
     mios_warn "xdph not rebuilt on a live host; keeping the installed portal backend"

@@ -344,6 +344,92 @@ cmake() { echo "unexpected-cmake"; return 1; }
                     self.assertIn("clone-called", result.stdout)
                     self.assertIn("clone of", result.stderr)
 
+    def test_xdph_bake_installs_picker_retains_runtime_and_gates_ldd(self) -> None:
+        """Positive + negative controls for Phase 65 daemon+picker install,
+        build-only SDK cleanup (retaining hyprtoolkit runtime), and post-cleanup ldd gate."""
+        bake_script = Path(__file__).resolve().parent.parent / "automation" / "65-bake-hyprland.sh"
+        src = bake_script.read_text(encoding="utf-8")
+        # Static contract checks
+        self.assertIn("hyprland-share-picker", src)
+        self.assertIn("*-devel|*-static|*-headers", src)
+        self.assertIn("runtime closure broken", src)
+
+        fn_start = src.index("_xdph_bake() {")
+        fn_end = src.index("\nif [[ \"${MIOS_LIVE_APPLY:-0}\" == 1 ]]; then", fn_start)
+        fn_body = src[fn_start:fn_end]
+
+        driver = f"""set -euo pipefail
+tmp="$1"
+mkdir -p "$tmp/usr/libexec" "$tmp/usr/bin"
+printf '#!/bin/sh\\nexit 0\\n' > "$tmp/usr/libexec/xdg-desktop-portal-hyprland"
+chmod 0755 "$tmp/usr/libexec/xdg-desktop-portal-hyprland"
+printf 'diff --git a/x b/x\\n' > "$tmp/reconnect.patch"
+SCRIPT_DIR="$tmp"
+_rpm_source_root="$tmp"
+mkdir -p "$tmp/lib"
+cat > "$tmp/lib/common.sh" <<'EOF'
+mios_log() {{ :; }}
+mios_ok()  {{ printf 'OK:%s\\n' "$*"; }}
+mios_err() {{ printf 'ERR:%s\\n' "$*" >&2; }}
+install_packages() {{ echo "hyprtoolkit" >> "$TMPDIR/rpms"; echo "hyprtoolkit-devel" >> "$TMPDIR/rpms"; }}
+EOF
+printf 'base-pkg\\n' > "$tmp/rpms"
+rpm() {{
+    if [[ "$1" == "-qa" ]]; then cat "$TMPDIR/rpms"; return 0; fi
+    return 0
+}}
+pkg-config() {{ return 0; }}
+git() {{
+    if [[ "$1" == "clone" ]]; then mkdir -p "${{@: -1}}"; return 0; fi
+    return 0
+}}
+cmake() {{
+    if [[ "$1" == "-S" ]]; then
+        out="$4"
+        mkdir -p "$out/hyprland-share-picker"
+        printf 'PipeWire reconnect failed after a stale portal backend\\n' > "$out/xdg-desktop-portal-hyprland"
+        printf 'picker-bin\\n' > "$out/hyprland-share-picker/hyprland-share-picker"
+        return 0
+    fi
+    return 0
+}}
+dnf() {{ printf 'DNF:%s\\n' "$*"; }}
+ldd() {{
+    if [[ "${{LDD_BROKEN:-0}}" == "1" ]]; then
+        printf '\\tlibhyprtoolkit.so.0 => not found\\n'
+        return 0
+    fi
+    printf '\\tlibhyprtoolkit.so.0 => /usr/lib64/libhyprtoolkit.so.0 (0x0)\\n'
+}}
+MIOS_DESKTOP_HYPRLAND_XDPH_SOURCE_REPOSITORY="https://example.invalid/xdph"
+MIOS_DESKTOP_HYPRLAND_XDPH_VERSION="1.5.0"
+MIOS_DESKTOP_HYPRLAND_XDPH_PATCH="$tmp/reconnect.patch"
+MIOS_DESKTOP_HYPRLAND_XDPH_BINARY="$tmp/usr/libexec/xdg-desktop-portal-hyprland"
+MIOS_DESKTOP_HYPRLAND_XDPH_STOCK_PICKER="$tmp/usr/bin/hyprland-share-picker"
+{fn_body}
+_xdph_bake
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            # Positive control: both binaries installed, only -devel removed, ldd passes
+            ok_res = subprocess.run(
+                ["bash", "-c", driver, "test", tmp],
+                env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp, "LDD_BROKEN": "0"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+            self.assertTrue((Path(tmp) / "usr/bin/hyprland-share-picker").is_file())
+            self.assertIn("DNF:-y remove --noautoremove hyprtoolkit-devel", ok_res.stdout)
+            self.assertNotIn("hyprtoolkit ", ok_res.stdout)
+
+            # Negative control: missing shared library fails closed
+            bad_res = subprocess.run(
+                ["bash", "-c", driver, "test", tmp],
+                env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp, "LDD_BROKEN": "1"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_res.returncode, 0)
+            self.assertIn("runtime closure broken", bad_res.stderr)
+
 
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
