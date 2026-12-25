@@ -3,7 +3,7 @@
 # AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
 [Unit]
 Description='MiOS' K3s cluster role projection ([k3s.cluster])
-Documentation=https://github.com/mios-dev/MiOS
+Documentation=https://github.com/mios-developer/MiOS
 After=local-fs.target
 Before=k3s-agent.service k3s.service mios-k3s.service
 
