@@ -1,5 +1,5 @@
 // AI-hint: Asserts an image (or, with --allow-tree-only, a staged tree) holds every component [testing.smoke_components] names for its profile: the floor plus the section, phase and profile overlays the profile selects through mios_build Profiles/PhaseRegistry.
-// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, tests/test-image-equivalence.sh, tests/bake-smoke.sh
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, tests/bake-smoke.sh
 // AI-functions: check
 
 use crate::Report;

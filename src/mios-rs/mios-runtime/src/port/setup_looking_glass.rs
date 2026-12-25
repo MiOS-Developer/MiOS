@@ -2058,6 +2058,69 @@ mod tests {
     }
 
     #[test]
+    fn graphics_keep_what_the_profile_does_not_own() {
+        let domain = |spice: &str, vnc: &str| {
+            format!(
+                "<domain type='kvm'><name>a</name><vcpu>8</vcpu><devices>\
+                 <graphics type='spice' {spice} keymap='de' passwd='pw' defaultMode='secure'>\
+                 <listen type='address' address='0.0.0.0'/><image compression='off'/>\
+                 <streaming mode='filter'/></graphics>\
+                 <graphics type='vnc' {vnc} listen='0.0.0.0' sharePolicy='force-shared'>\
+                 <listen type='address' address='0.0.0.0'/></graphics></devices></domain>"
+            )
+        };
+        let spice = "<graphics type=\"spice\" port=\"5930\" autoport=\"no\" listen=\"127.0.0.1\" \
+                     keymap=\"de\" passwd=\"pw\" defaultMode=\"secure\">\n      \
+                     <listen type=\"address\" address=\"127.0.0.1\" />\n      \
+                     <image compression=\"off\" />\n      <streaming mode=\"filter\" />\n    </graphics>";
+        let vnc = |port: &str| {
+            format!(
+                "<graphics type=\"vnc\" {port} listen=\"127.0.0.1\" sharePolicy=\"force-shared\">\n      \
+                 <listen type=\"address\" address=\"127.0.0.1\" />\n    </graphics>"
+            )
+        };
+        let automatic = "port='-1' autoport='yes'";
+        let anywhere = "port='5900' autoport='yes' listen='0.0.0.0'";
+        let off_port = "SPICE is not on 127.0.0.1:5930 with autoport=no";
+        let clash = "VNC console is pinned to the SPICE port";
+        let unwanted = "VNC console present but [vm.looking_glass] vnc_console is false";
+        for (old_spice, old_vnc, extra, problem, new_vnc) in [
+            (
+                anywhere,
+                automatic,
+                "",
+                off_port,
+                Some("port=\"-1\" autoport=\"yes\""),
+            ),
+            (
+                "port='5900' autoport='no' listen='127.0.0.1'",
+                "port='5999' autoport='no'",
+                "",
+                off_port,
+                Some("port=\"5999\" autoport=\"no\""),
+            ),
+            (
+                anywhere,
+                "port='5930' autoport='no'",
+                "",
+                clash,
+                Some("port=\"-1\" autoport=\"yes\""),
+            ),
+            (anywhere, automatic, "vnc_console = false", unwanted, None),
+        ] {
+            let (cfg, old) = (config(extra), domain(old_spice, old_vnc));
+            let problems = profile_problems(&old, &cfg, None, None).unwrap();
+            assert!(problems.iter().any(|one| one == problem), "{problems:?}");
+            let new = apply_profile(&old, &cfg, None, None).unwrap();
+            assert!(new.contains(spice), "{new}");
+            assert_eq!(new.contains("type=\"vnc\""), new_vnc.is_some(), "{new}");
+            assert!(new_vnc.is_none_or(|port| new.contains(&vnc(port))), "{new}");
+            assert!(profile_problems(&new, &cfg, None, None).unwrap().is_empty());
+            assert_eq!(apply_profile(&new, &cfg, None, None).unwrap(), new);
+        }
+    }
+
+    #[test]
     fn written_files_and_the_driver_plan_use_the_configured_places() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();

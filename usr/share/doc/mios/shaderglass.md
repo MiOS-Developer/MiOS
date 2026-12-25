@@ -226,11 +226,8 @@ than its target, or a target resized by one pixel, was then treated as
 ## Verifying
 
 ```
-MIOS_SHADERGLASS_MIOSD=<candidate> python3 tests/test-shaderglass.py   # SSOT/source, install, update, image bake
-python3 tests/test-shaderglass-state.py                       # SSOT/source + glue (positive and negative)
-MIOS_SHADERGLASS_MIOSD=<candidate> MIOS_SHADERGLASS_OLD_MIOSD=/usr/bin/miosd \
-  MIOS_SHADERGLASS_BASE_MIOSD=<previous build> \
-  python3 tests/test-shaderglass-state.py Binary              # real binary, hermetic homes and sandboxed /tmp, /run/user/<uid>
+(cd src/mios-rs && MIOS_CASE=ShaderGlass cargo test -p mios-tests hyprland_and_3d)  # settings, glue, install, stop and resume of the built miosd
+python3 tests/test-shaderglass.py                             # upstream releases (network); MIOS_SHADERGLASS_LIVE_RENDER=1 adds this desktop
 MIOS_LIVE_NESTED=1 MIOS_SHADERGLASS_MIOSD=<candidate> MIOS_SHADERGLASS_INSTALL_DIR=<private install> \
   MIOS_SHADERGLASS_PRIVATE_TMP=<dir> bwrap --dev-bind / / --bind <dir> /tmp -- \
   python3 tests/test-shaderglass-state.py LiveNested          # real ShaderGlass in an owned nested PiP session

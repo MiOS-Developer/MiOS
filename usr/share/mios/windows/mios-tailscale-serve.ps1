@@ -194,25 +194,31 @@ if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
 }
 function Get-SsotRoutePlan {
     # Desired routes: @{ name; proto; port; path; target } for every enabled [tailscale.serve.routes.<name>].
+    if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
+        Write-Warning 'mios-common.ps1 did not load; no [tailscale.serve.routes.*] is read'; return @()
+    }
     $v = { param($sec, $key, $def) if ($SsotToml) { Get-MiosSsotValue -Section $sec -Key $key -Default $def -TomlPath $SsotToml }
                                     else          { Get-MiosSsotValue -Section $sec -Key $key -Default $def } }
     if ((& $v 'tailscale.serve' 'enabled' 'false') -ne 'true') { return @() }
-    $file = $SsotToml
-    if (-not $file) { $file = @((Join-Path $env:USERPROFILE '.config\mios\mios.toml'), 'C:\ProgramData\MiOS\mios.toml',
+    # Every layer may name routes: a user layer without any must not hide the shipped ones.
+    $candidates = if ($SsotToml) { @($SsotToml) } else { @((Join-Path $env:USERPROFILE '.config\mios\mios.toml'), 'C:\ProgramData\MiOS\mios.toml',
         'C:\MiOS\usr\share\mios\mios.toml', 'M:\etc\mios\mios.toml', 'M:\usr\share\mios\mios.toml',
-        (Join-Path (Split-Path -Parent $PSScriptRoot) 'mios.toml'), '/usr/share/mios/mios.toml') |
-        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1 }
-    if (-not $file) { return @() }
+        (Join-Path (Split-Path -Parent $PSScriptRoot) 'mios.toml'), '/usr/share/mios/mios.toml') }
+    $names = @($candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object {
+        [regex]::Matches("$(Get-Content -Raw -LiteralPath $_)", '(?m)^\[tailscale\.serve\.routes\.([a-z0-9_]+)\]') |
+            ForEach-Object { $_.Groups[1].Value } } | Select-Object -Unique)
     $loop  = & $v 'network' 'loopback' '127.0.0.1'
     $front = [int](& $v 'ports' 'tailnet_https' '0')
+    $proto0 = & $v 'tailscale.serve.defaults' 'proto' ''
+    $path0  = & $v 'tailscale.serve.defaults' 'path' '/'
     $plan = @()
-    foreach ($m in [regex]::Matches((Get-Content -Raw -LiteralPath $file), '(?m)^\[tailscale\.serve\.routes\.([a-z0-9_]+)\]')) {
-        $n = $m.Groups[1].Value; $sec = "tailscale.serve.routes.$n"
+    foreach ($n in $names) {
+        $sec = "tailscale.serve.routes.$n"
         if ((& $v $sec 'enabled' 'false') -ne 'true') { continue }
-        $proto = & $v $sec 'proto' ''
+        $proto = & $v $sec 'proto' $proto0
         $up = [int](& $v 'ports' (& $v $sec 'upstream' '') '0')
         if (@('https','tcp') -notcontains $proto -or $up -lt 1 -or $up -gt 65535) { Write-Warning "route ${n}: proto must be https|tcp and upstream a [ports] key"; continue }
-        $path = if ($proto -eq 'tcp') { '' } else { & $v $sec 'path' '/' }
+        $path = if ($proto -eq 'tcp') { '' } else { & $v $sec 'path' $path0 }
         if ($proto -eq 'https' -and $path -notmatch '^/([A-Za-z0-9._~-]+/)*$') { Write-Warning "route ${n}: path must be / or /segment/"; continue }
         $port = $up
         if ((& $v $sec 'front_door' 'false') -eq 'true') {
@@ -294,7 +300,9 @@ foreach ($k in @($owned.Keys | Where-Object { $_ -like 'tls:*' })) {
 }
 $want = @{}
 foreach ($r in $routes) { $want[(Get-RouteKey $r)] = $r }
-foreach ($k in @($owned.Keys | Where-Object { -not $want.ContainsKey($_) -and $_ -notlike 'https:443:/' })) {
+# Without the reader the plan is unknown, not empty: keep every owned route.
+$planned = [bool](Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)
+foreach ($k in @($owned.Keys | Where-Object { $planned -and -not $want.ContainsKey($_) -and $_ -notlike 'https:443:/' })) {
     # an owned route the SSOT no longer asks for (disabled or removed)
     if (Remove-Route $k) { if (-not $DryRun) { $owned.Remove($k) }; Write-Host ("  off    {0}" -f $k) -ForegroundColor DarkGray }
 }

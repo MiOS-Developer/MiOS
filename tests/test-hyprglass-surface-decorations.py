@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Verify paired Hyprland and HyprGlass render events, including pass order and safe listener removal.
-# AI-related: usr/share/mios/hyprland/patches/{hyprland,hyprglass}-surface-decorations.patch
-"""The geometry and rendering stay in HyprGlass. These tests exercise delivery and lifecycle."""
+# AI-hint: Compiles the render events of the Hyprland patch against the real SDK: pass order and safe listener removal. The rest is in mios-tests (glass.rs).
+# AI-related: usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch, src/mios-rs/mios-tests/src/hyprland_and_3d/glass.rs
+"""Needs MIOS_HYPRLAND_SOURCE or an installed Hyprland SDK."""
 
 import os
 from pathlib import Path
@@ -9,13 +9,10 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCHES = ROOT / "usr/share/mios/hyprland/patches"
-COMPOSITOR = PATCHES / "hyprland-surface-decorations.patch"
-PLUGIN = PATCHES / "hyprglass-surface-decorations.patch"
+COMPOSITOR = ROOT / "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch"
 
 
 def added(patch):
@@ -23,34 +20,6 @@ def added(patch):
 
 
 class SurfaceDecorations(unittest.TestCase):
-    def test_series_are_paired_and_ordered(self):
-        with (ROOT / "usr/share/mios/mios.toml").open("rb") as file:
-            config = tomllib.load(file)["desktop"]["hyprland"]
-        for component, dependency, extra in (
-            ("compositor", "hyprland-screenshare-no-monitor.patch", COMPOSITOR),
-            ("hyprglass", "hyprglass-mios-glass.patch", PLUGIN),
-        ):
-            patches = [ROOT / name for name in config[component]["patches"]]
-            self.assertEqual(patches.count(extra), 1)
-            self.assertLess(patches.index(PATCHES / dependency), patches.index(extra))
-
-    def test_glass_routes_to_compositor_events(self):
-        plugin = added(PLUGIN.read_text())
-        compositor = added(COMPOSITOR.read_text())
-        self.assertIn("surfaceDecorations().submitLayer", compositor)
-        self.assertIn("el->type() == EK_SURFACE", compositor)
-        self.assertIn("surfaceDecorations().submitSurface", compositor)
-        for event, handler in (("layer", "decorateLayer"), ("surface", "decorateSurface")):
-            self.assertIn(f"{event}Decoration", plugin)
-            self.assertIn(f"events.{event}.listen({handler})", plugin)
-            self.assertIn(f"{event}Decoration.reset()", plugin)
-        for feature in ("Layer", "Subsurface"):
-            before = plugin.index(f"request.append(makeUnique<CGlass{feature}PassElement>")
-            middle = plugin.index("request.append(std::move(el))", before)
-            self.assertGreater(plugin.index(f"request.append(makeUnique<CGlass{feature}CompositeElement>"), middle)
-        for leftover in ("createFunctionHook", "m_original", "findFunctionsByName"):
-            self.assertNotIn(leftover, plugin)
-
     def test_actual_signal_path(self):
         # Use the real SDK's unique pointers and signal implementation. Only the
         # payload is a stand-in. This requires no Wayland socket or desktop.

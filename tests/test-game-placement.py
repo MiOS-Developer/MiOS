@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-# AI-hint: Game window placement: games open centred at the window_opening size on the focused output, fixed-size games are never resized and are pinned to their size (no black regrown area), only root/oversize remaps are refused (operator and game moves partly off-screen or across outputs stand); SSOT/configurator wiring, real mios-gen/miosd binaries, and an opt-in live nested PiP session (MIOS_LIVE_NESTED=1) with XWayland, Wine and Vulkan clients.
+# AI-hint: Game window placement: games open centred at the window_opening size on the focused output, fixed-size games are never resized and are pinned to their size (no black regrown area), only root/oversize remaps are refused (operator and game moves partly off-screen or across outputs stand): an opt-in live nested PiP session (MIOS_LIVE_NESTED=1) with XWayland, Wine and Vulkan clients.
 # AI-related: src/mios-rs/miosd/src/placement.rs, tools/native/mios-resolver/src/lib.rs (window_opening::Games), tools/native/mios-gen/src/render.rs, tools/native/mios-gen/src/nested_session.rs, tests/fixtures/game-clients/x11-game-probe.py, usr/share/mios/mios.toml [desktop.hyprland.placement.games]
-# AI-functions: TestGamePlacementWiring, TestGamePlacementBinaries, TestGamePlacementLive
+# AI-functions: TestGamePlacementLive
 """Game window placement.
 
-Unit (always): the SSOT table, its configurator inputs and the committed Hyprland projection agree.
-Real binaries (MIOS_GEN / MIOSD, default the installed ones): render-hyprland projects the game rules from
-an SSOT copy and drops them when the table is disabled; invalid values fail the render; miosd's rule size is
-the size the game rule carries.
+The settings and the rules made from them are checked in
+src/mios-rs/mios-tests/src/hyprland_and_3d/framerate.rs.
 Live (MIOS_LIVE_NESTED=1): an owned nested PiP session (`MIOS_GEN nested-session --layout pip`) with the
 placement rules of MIOS_HYPRLAND_LUA installed and `MIOSD placement serve` running inside it; X11 game probes,
 Wine (winemine = fixed size, notepad = resizable; MIOS_LIVE_WINEPREFIX) and vkcube (xcb + wayland) are
@@ -24,11 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import unittest
 from pathlib import Path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from settings_page import fields  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = Path(os.environ.get('MIOS_VENDOR_TOML') or ROOT / 'usr/share/mios/mios.toml')
@@ -37,8 +32,6 @@ MIOS_GEN = os.environ.get('MIOS_GEN', '/usr/bin/mios-gen')
 MIOSD = os.environ.get('MIOSD', '/usr/bin/miosd')
 PROBE = ROOT / 'tests/fixtures/game-clients/x11-game-probe.py'
 RULE = re.compile(r'^hl\.window_rule\(.*\["name"\] = "(mios-placement[^"]*)".*\)$')
-GAME_KEYS = ['enabled', 'class', 'extra_class', 'content_game', 'suppress_client_geometry', 'pin_fixed_size', 'oversize', 'tag', 'fixed_tag',
-             'candidate_tag']
 
 
 def clean_env(**kw):
@@ -50,91 +43,6 @@ def clean_env(**kw):
 def placement_rules(lua_text):
     return {m.group(1): line for line in lua_text.splitlines() if (m := RULE.match(line))}
 
-
-class TestGamePlacementWiring(unittest.TestCase):
-    def setUp(self):
-        self.doc = tomllib.loads(SSOT.read_text())
-        self.games = self.doc['desktop']['hyprland']['placement']['games']
-
-    def test_ssot_table_is_complete_and_shares_the_game_class_list(self):
-        self.assertEqual(sorted(self.games), sorted(GAME_KEYS))
-        node = self.doc
-        for part in self.games['class'].split('.'):
-            node = node[part]
-        self.assertIn('steam_app_.*', node, 'Proton games (WM_CLASS steam_app_<id>) are in the shared list')
-        self.assertIn(self.games['oversize'], ('fit', 'keep'))
-        self.assertEqual(len({self.games['tag'], self.games['fixed_tag'], self.games['candidate_tag']}), 3)
-        self.assertIs(self.doc['desktop']['hyprland']['config']['xwayland']['force_zero_scaling'], False)
-
-    def test_configurator_exposes_every_key(self):
-        keys = [f'desktop.hyprland.placement.games.{k}' for k in GAME_KEYS] + ['desktop.hyprland.config.xwayland.force_zero_scaling']
-        self.assertEqual(set(fields(*keys)), set(keys))
-
-    def test_projection_carries_resizable_and_fixed_rules(self):
-        rules = placement_rules((ROOT / 'usr/share/mios/hyprland/hyprland.lua').read_text())
-        for name in ('mios-placement', 'mios-placement-games', 'mios-placement-games-fixed',
-                     'mios-placement-games-content', 'mios-placement-games-content-fixed'):
-            self.assertIn(name, rules)
-        size = re.search(r'\["size"\] = ("[^"]+")', rules['mios-placement']).group(1)
-        self.assertIn(f'["size"] = {size}', rules['mios-placement-games'], 'one opening size for every window')
-        for fixed in ('mios-placement-games-fixed', 'mios-placement-games-content-fixed'):
-            self.assertNotIn('["size"]', rules[fixed], 'a fixed-size game is never sized by the compositor')
-            self.assertIn('["float"] = true', rules[fixed], 'matches only windows Hyprland floated itself')
-            self.assertIn('["modal"] = false', rules[fixed], 'modal dialogs are never game candidates')
-            self.assertNotIn('["center"]', rules[fixed], 'a floated candidate (maybe a Wine dialog) is not moved by the rule')
-            self.assertIn(f'["tag"] = "+{self.games["candidate_tag"]}"', rules[fixed], 'the rule tags a candidate, never a game')
-        for name, line in rules.items():
-            # Suppressing every ConfigureRequest froze a game's own resolution changes; miosd refuses only remaps.
-            self.assertNotIn('suppress_event', line, name)
-
-    def test_probe_fixture_compiles(self):
-        subprocess.run([sys.executable, '-m', 'py_compile', str(PROBE)], check=True)
-
-
-@unittest.skipUnless(Path(MIOS_GEN).is_file(), 'mios-gen binary missing')
-class TestGamePlacementBinaries(unittest.TestCase):
-    def render(self, mutate=None):
-        d = Path(tempfile.mkdtemp(prefix='mios-game-render-'))
-        self.addCleanup(shutil.rmtree, d, True)
-        text = SSOT.read_text()
-        if mutate:
-            text = mutate(text)
-        (d / 'usr/share/mios').mkdir(parents=True)
-        (d / 'usr/share/mios/mios.toml').write_text(text)
-        r = subprocess.run([MIOS_GEN, 'render-hyprland', '--root', str(d)], capture_output=True, text=True,
-                           env=clean_env(), timeout=120)
-        out = d / 'usr/share/mios/hyprland/hyprland.lua'
-        return r, (out.read_text() if out.is_file() else '')
-
-    def test_render_projects_game_rules(self):
-        r, lua = self.render()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        rules = placement_rules(lua)
-        self.assertIn('mios-placement-games-fixed', rules)
-        self.assertEqual(rules, placement_rules((ROOT / 'usr/share/mios/hyprland/hyprland.lua').read_text()),
-                         'committed projection is current')
-
-    def test_disabled_table_projects_no_game_rules(self):
-        r, lua = self.render(lambda t: t.replace('[desktop.hyprland.placement.games]\nenabled = true',
-                                                 '[desktop.hyprland.placement.games]\nenabled = false'))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(sorted(placement_rules(lua)), ['mios-placement'])
-
-    def test_invalid_oversize_fails_the_render(self):
-        r, _ = self.render(lambda t: t.replace('oversize = "fit"', 'oversize = "stretch"'))
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn('oversize', r.stdout + r.stderr)
-
-    @unittest.skipUnless(Path(MIOSD).is_file(), 'miosd binary missing')
-    def test_miosd_rule_size_is_the_game_rule_size(self):
-        r = subprocess.run([MIOSD, 'placement', 'rule-size'], capture_output=True, text=True,
-                           env=clean_env(MIOS_VENDOR_TOML=str(SSOT)), timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        rules = placement_rules((ROOT / 'usr/share/mios/hyprland/hyprland.lua').read_text())
-        self.assertIn(f'["size"] = "{r.stdout.strip()}"', rules['mios-placement-games'])
-
-
-# ------------------------------------------------------------------------------------------------ live
 
 # A compositor-grown area the client never painted renders near-black through the glass tint, e.g. (6, 5, 15).
 BLACK = 24

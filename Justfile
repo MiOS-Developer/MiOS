@@ -143,10 +143,6 @@ lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh
 
-drift-parity:
-    @echo "[drift-parity] Running differential parity harness"
-    bash ./tests/drift-parity.sh
-
 # Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
 verify-both-repos:
     ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
@@ -274,32 +270,25 @@ drift-gate: agent-pipe-check
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails tools test(s) failed" >&2; exit 1; fi
-    @echo "[drift-gate] 98-drift-checks.sh"
-    bash ./automation/98-drift-checks.sh
+    @echo "[drift-gate] 98-drift-checks.sh, which must also leave no new file behind"
+    @before="$(git status --porcelain)"; bash ./automation/98-drift-checks.sh || exit; \
+        [ "$before" = "$(git status --porcelain)" ] || { git status --short; echo "[drift-gate] the gate changed the tree" >&2; exit 1; }
+    @echo "[drift-gate] cargo test -p mios-tests"
+    cd src/mios-rs && cargo test -p mios-tests
     @echo "[drift-gate] tests/drift-gate-negatives.sh"
     bash ./tests/drift-gate-negatives.sh
-    @echo "[drift-gate] tests/drift-gate-readonly.sh"
-    bash ./tests/drift-gate-readonly.sh
     @echo "[drift-gate] tests/test-bake-group.sh"
     bash ./tests/test-bake-group.sh
     @echo "[drift-gate] tests/test-firstboot-prestage.sh"
     bash ./tests/test-firstboot-prestage.sh
     @echo "[drift-gate] tests/test-pgvector-major-upgrade.sh"
     bash ./tests/test-pgvector-major-upgrade.sh
-    @echo "[drift-gate] tests/test-powershell-flatten.sh"
-    bash ./tests/test-powershell-flatten.sh
     @echo "[drift-gate] tests/test-sandbox-seccomp.sh"
     bash ./tests/test-sandbox-seccomp.sh
     @echo "[drift-gate] usr/lib/mios/test_mios_comments.py"
     python3 ./usr/lib/mios/test_mios_comments.py
-    @echo "[drift-gate] tests/test-mios-manual-harvest.sh"
-    bash ./tests/test-mios-manual-harvest.sh
-    @echo "[drift-gate] tests/doc-production-evidence.sh"
-    bash ./tests/doc-production-evidence.sh
     @echo "[drift-gate] automation/lint-python.sh"
     bash ./automation/lint-python.sh
-    @echo "[drift-gate] tests/test-lint-coverage.sh"
-    bash ./tests/test-lint-coverage.sh
     @echo "[drift-gate] tests/test-theme-merge.py"
     @py_exec="python3"; [ -x /usr/lib/mios/agents/.venv/bin/python3 ] && py_exec="/usr/lib/mios/agents/.venv/bin/python3"; \
         "$py_exec" ./tests/test-theme-merge.py
