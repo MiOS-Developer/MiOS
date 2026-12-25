@@ -627,3 +627,55 @@ async fn each_route_answers_only_whom_it_should() {
         );
     }
 }
+
+#[tokio::test]
+async fn this_machines_desktop_is_shown_by_named_mesh_portals_only() {
+    let blade = json!(["tag:mios-blade"]);
+    let mut ssot = json!({"host_tags": blade, "services": {"items": {
+        "portal": {"enabled": false, "routes": ["portal"]}, "forge": {"enabled": true, "routes": ["forge_http"]}}}});
+    let net = |suffix: &str| {
+        json!({"suffix": suffix, "self": {"name": "B550", "dns_name": "Mios-b550.tail1.ts.net.", "tags": blade},
+               "peers": [{"dns_name": "mios-ps5.tail1.ts.net", "tags": ["tag:x", "tag:mios-blade"]},
+                         {"dns_name": "iphone.tail1.ts.net", "tags": []}, {"dns_name": "guest.tail1.ts.net", "tags": ["tag:guest"]},
+                         {"dns_name": "x.other.ts.net", "tags": blade}, {"dns_name": "x.eviltail1.ts.net", "tags": blade},
+                         {"dns_name": "tail1.ts.net", "tags": blade}, {"dns_name": "", "tags": blade},
+                         {"dns_name": "a;b.tail1.ts.net", "tags": blade}, {"dns_name": "*.tail1.ts.net", "tags": blade}]})
+    };
+    // The shared name counts also on a machine that does not serve it itself: another one does.
+    let mesh = [
+        "https://mios-b550.tail1.ts.net",
+        "https://mios-ps5.tail1.ts.net",
+        "https://portal.tail1.ts.net",
+    ];
+    for (suffix, want) in [
+        ("tail1.ts.net", &mesh[..]),
+        (".Tail1.TS.net.", &mesh),
+        ("", &[]),
+        ("ts.net", &[]),
+        (".ts.net", &[]),
+        ("tail1.example.com", &[]),
+        ("*.ts.net", &[]),
+        ("a b.ts.net", &[]),
+    ] {
+        assert_eq!(portal_origins(&ssot, &net(suffix)), want, "{suffix}");
+    }
+    assert!(portal_origins(&ssot, &Value::Null).is_empty(), "no tailnet");
+    ssot["host_tags"] = json!([]);
+    let tagless = portal_origins(&ssot, &net("tail1.ts.net"));
+    assert_eq!(tagless, mesh[2..], "no tag names a machine");
+
+    // Known facts are used whatever their age; this machine answers to each of its names.
+    let (_tree, app) = install(HOME);
+    ssot["host_tags"] = blade.clone();
+    *held(&app.part::<Cache>().facts) = Some(Probed {
+        at: 0.0,
+        ssot: ssot.into(),
+        probes: json!({"tailnet": net("tail1.ts.net")}).into(),
+    });
+    let place = desktop_place(&app, &json!({"guacamole": {"self_name": "Front"}})).await;
+    assert_eq!(place.parents, mesh);
+    for name in ["front", "b550", "mios-b550"] {
+        assert!(place.names.contains(name), "{name}: {:?}", place.names);
+    }
+    assert!(!place.names.contains(""));
+}

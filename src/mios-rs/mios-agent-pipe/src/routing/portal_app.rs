@@ -3,7 +3,7 @@
 use super::{
     portal, portal_assets, portal_glass,
     portal_glyphs_generated::MIC_ACTIVE_GLYPH,
-    portal_guacamole::{guacamole_bindings, quote, whole},
+    portal_guacamole::{guacamole_bindings, guacamole_own_binding, quote, whole},
     portal_home,
 };
 use crate::{
@@ -259,7 +259,7 @@ const DEVICE_PX: &str = r#"<script>document.documentElement.style.setProperty("-
 const CONTROLS: &str = concat!(
     r#"" aria-label="Desktop toolbar">"#,
     r#"<button type="button" id="handle" aria-label="Show the toolbar" aria-expanded="true">&#8943;</button>"#,
-    r##"<a href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>"##,
+    r##"<a id="back" href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>"##,
     r#"<div class="grp"><button type="button" id="keys" aria-label="Keyboard" aria-haspopup="menu" aria-expanded="false" aria-pressed="false">Keyboard</button>"#,
     r#"<div id="kmenu" class="menu" role="menu" hidden>"#,
     r#"<button type="button" role="menuitem" id="oskbtn">Glass keyboard</button>"#,
@@ -270,6 +270,7 @@ const CONTROLS: &str = concat!(
     r#"<button type="button" id="filesbtn" aria-label="Upload files">Files</button>"#,
     r#"<button type="button" id="menu" aria-label="Guacamole menu: clipboard, files to download, input">Menu</button>"#,
     r#"<button type="button" id="again" aria-label="Reconnect">Reconnect</button>"#,
+    r#"<button type="button" id="layout" aria-pressed="false">Fill screen (crop)</button>"#,
     r#"<button type="button" id="full" hidden>Full screen</button></div>"#,
     r#"<span id="mic" hidden role="status">"#,
 );
@@ -322,8 +323,14 @@ impl Page {
 
     /// The desktop edge to edge: the stream fitted to the screen, a status line until the first picture, the toolbar
     /// and the glass keyboard. With `open`, the view-only tile instead: no controls, no input, and a click asks the
-    /// framing page to open that address.
-    fn desktop(&self, src: &str, signed_in: bool, open: Option<&str>) -> String {
+    /// framing page to open that address. `parents`, for ?own=1: the Portals that may show the page on top of theirs.
+    fn desktop(
+        &self,
+        src: &str,
+        signed_in: bool,
+        open: Option<&str>,
+        parents: Option<&[String]>,
+    ) -> String {
         let cfg = &self.cfg;
         let title = format!("{} desktop", cfg.short_name);
         let data = py::dumps(&json!({
@@ -338,6 +345,10 @@ impl Page {
             "shortAt": cfg.short_at,
             "signedIn": signed_in,
             "embed": open.is_some(),
+            "own": parents.is_some(),
+            "parents": parents.unwrap_or_default(),
+            // Nothing proves yet that a machine really takes the asked size, so the page never claims it.
+            "adaptiveDisplay": false,
             "open": open.unwrap_or_default(),
         }))
         .replace('<', "\\u003c");
@@ -487,6 +498,18 @@ fn embedded(headers: &HeaderMap, embed: &str) -> bool {
         && sent(headers, "sec-fetch-site", "same-origin")
 }
 
+/// Whether the page may open for this request. Another site may link here but not open a connection by itself: one may
+/// disconnect the person at the machine, which the Remote desktops page asks about first. Typed, bookmarked or from the
+/// Home Screen is "none". `mine`, this machine's own private desktop, disconnects nobody, so another machine of the
+/// tailnet may open that one.
+fn may_open(headers: &HeaderMap, mine: bool) -> bool {
+    let from = |site| sent(headers, "sec-fetch-site", site);
+    !headers.contains_key("sec-fetch-site")
+        || from("none")
+        || from("same-origin")
+        || mine && from("same-site")
+}
+
 fn see_other(to: &'static str) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
 }
@@ -540,28 +563,36 @@ async fn portal_desktop(
     if !portal::portal_authed(&app, &request) {
         return Ok(see_other("/login"));
     }
-    // Another site may link here but not open a connection by itself: one may disconnect the person at the machine,
-    // which the Remote desktops page asks about first. Typed, bookmarked or from the Home Screen is "none".
-    let headers = &request.headers;
-    if headers.contains_key("sec-fetch-site")
-        && !sent(headers, "sec-fetch-site", "none")
-        && !sent(headers, "sec-fetch-site", "same-origin")
-    {
+    let asked = |key: &str| query.get(key).map_or("", String::as_str);
+    let (headers, cid) = (&request.headers, asked("c"));
+    let mine = asked("own") == "1" && cid.is_empty();
+    if !may_open(headers, mine) {
         return Ok(see_other("/#/desktops"));
     }
-    let asked = |key: &str| query.get(key).map_or("", String::as_str);
     let page = off_thread(&app, Page::read).await?;
     let embed = embedded(headers, asked("embed"));
+    let wanted = if mine {
+        Wanted::Own(portal_home::desktop_place(&app, &page.merged).await)
+    } else {
+        Wanted::Named(cid)
+    };
     let owner = owner_signed_in(&app, &request);
-    Ok(answer(&app, &page, asked("c"), embed, owner, "/run").await)
+    Ok(answer(&app, &page, wanted, embed, owner, "/run").await)
 }
 
-/// The stream of connection `cid`, or the list of connections without one. The Portal signs in to Guacamole with the
-/// owner's login, so everyone but the owner is refused before a token is asked for.
+enum Wanted<'a> {
+    /// A connection by its id, or the list of them for "".
+    Named(&'a str),
+    /// This machine's own MiOS desktop, which the mesh's other Portals open on top of their page.
+    Own(portal_home::Place),
+}
+
+/// The stream of the wanted connection, or the list of connections. The Portal signs in to Guacamole with the owner's
+/// login, so everyone but the owner is refused before a token is asked for.
 async fn answer(
     app: &Arc<App>,
     page: &Page,
-    cid: &str,
+    wanted: Wanted<'_>,
     embed: bool,
     owner: impl Future<Output = Option<bool>>,
     runtime_root: &str,
@@ -571,6 +602,21 @@ async fn answer(
         (header::CACHE_CONTROL, "no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
     ];
+    let nowhere = || {
+        let (title, state) = ("No browser stream", "Not here");
+        page.message(StatusCode::NOT_FOUND, title, NO_STREAM, state, "off")
+    };
+    let (cid, parents) = match wanted {
+        Wanted::Named(cid) => (cid.to_owned(), None),
+        Wanted::Own(place) => {
+            let bindings = guacamole_bindings(app, merged, runtime_root);
+            let Some((id, source)) = guacamole_own_binding(&bindings, &place.names) else {
+                return nowhere();
+            };
+            let cid = STANDARD.encode(format!("{id}\0c\0{source}"));
+            (cid, Some(place.parents))
+        }
+    };
     if cid.is_empty() {
         if let Some(refusal) = page.refusal(owner.await) {
             return refusal;
@@ -581,14 +627,8 @@ async fn answer(
         let rows = picker_rows(merged, guacamole_bindings(app, merged, runtime_root));
         return (private, Html(page.picker(&rows, fallback))).into_response();
     }
-    let Some(mut src) = stream_src(merged, cid) else {
-        return page.message(
-            StatusCode::NOT_FOUND,
-            "No browser stream",
-            NO_STREAM,
-            "Not here",
-            "off",
-        );
+    let Some(mut src) = stream_src(merged, &cid) else {
+        return nowhere();
     };
     if let Some(refusal) = page.refusal(owner.await) {
         return refusal;
@@ -600,9 +640,17 @@ async fn answer(
         src.push_str("?token=");
         src.push_str(&token);
     }
-    let open = embed.then(|| format!("/portal/desktop?c={}", quote(cid)));
-    let html = page.desktop(&src, !token.is_empty(), open.as_deref());
-    let framing = [(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'self'")];
+    let open = embed.then(|| format!("/portal/desktop?c={}", quote(&cid)));
+    let signed_in = !token.is_empty();
+    let html = page.desktop(&src, signed_in, open.as_deref(), parents.as_deref());
+    // Only the mesh's own Portals, by name, and only around the machine's own desktop.
+    let framing = parents
+        .unwrap_or_default()
+        .iter()
+        .fold("frame-ancestors 'self'".to_owned(), |policy, parent| {
+            policy + " " + parent
+        });
+    let framing = [(header::CONTENT_SECURITY_POLICY, framing)];
     (private, framing, Html(html)).into_response()
 }
 
@@ -616,12 +664,13 @@ pub fn router() -> axum::Router<Arc<App>> {
 // ---- styles and scripts ----------------------------------------------------------------------
 
 /// fit: the frame's CSS size for a w x h CSS px canvas at dpr, capped to maxW x maxH device px (0 = no limit), then
-/// scaled uniformly back up and centred: never stretched, whatever the rotation.
+/// scaled uniformly back up to cover the canvas and centred: never stretched, whatever the rotation. Then where the
+/// canvas lies on a phone, how the desktop's own picture fills it, and whether the page starts without its controls.
 const FIT_JS: &str = r##"function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
-  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.min(w/width,h/height);
+  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
@@ -629,7 +678,35 @@ function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
   if(vv&&vv.scale===1){if(vv.width>0)w=Math.min(w,Math.floor(vv.width));if(vv.height>0)h=Math.min(h,Math.floor(vv.height));}
   else if(vv&&vv.scale>0&&lastW>0&&lastH>0){w=lastW;h=lastH;}
   return {w:w,h:h};
-}"##;
+}
+// iOS can pan the layout viewport when the native keyboard opens. Keep the
+// fitted frame inside the actual visible rectangle without chasing pinch zoom.
+function canvasOrigin(cw,ch,c,vv,lastX,lastY){
+  if(!vv)return {x:0,y:0};
+  if(vv.scale!==1)return {x:lastX||0,y:lastY||0};
+  var x=Number.isFinite(vv.offsetLeft)?vv.offsetLeft:0,y=Number.isFinite(vv.offsetTop)?vv.offsetTop:0;
+  return {x:Math.max(0,Math.min(x,Math.max(0,cw-c.w))),y:Math.max(0,Math.min(y,Math.max(0,ch-c.h)))};
+}
+// Display geometry is based on the framebuffer Guacamole actually reports, not the requested viewport.
+function displayLayout(vw,vh,rw,rh){
+  if(![vw,vh,rw,rh].every(function(n){return Number.isFinite(n)&&n>0;}))return null;
+  var fitScale=Math.min(vw/rw,vh/rh),fillScale=Math.max(vw/rw,vh/rh);
+  return {fit:fitScale,fill:fillScale,matched:Math.abs(vw-rw*fitScale)<=2&&Math.abs(vh-rh*fitScale)<=2};
+}
+// Guacamole 1.6's ManagedClient properties own scale and scrolling, including pointer coordinates.
+// Only an explicit Fill choice disables its default auto-fit. Never stretch either dimension.
+function setGuacLayout(props,geometry,fill){
+  if(!props||!geometry)return false;
+  if(!fill){props.autoFit=true;return true;}
+  if(!Number.isFinite(props.minScale)||!Number.isFinite(props.maxScale)||props.minScale<=0||props.maxScale<props.minScale){props.autoFit=true;return false;}
+  props.autoFit=false;props.scale=Math.max(props.minScale,Math.min(geometry.fill,props.maxScale));
+  return true;
+}
+function standaloneMode(w){
+  return !!(w.navigator.standalone||w.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches);
+}
+function immersiveDefault(installed,mobile){return !!(installed&&mobile);}
+"##;
 
 /// The keysym Guacamole sends for a typed character: Latin-1 as itself, any other code point as 0x01000000 + it.
 const KEYS_JS: &str = r##"function keysymOf(ch){
@@ -642,12 +719,14 @@ const KEYS_JS: &str = r##"function keysymOf(ch){
 function nextMode(mode){return mode==="direct"?"touchpad":"direct";}"##;
 
 /// stageOf: how far the stream has come and what to tell the person when it fails, from what the page can see: loaded
-/// (the frame's page arrived), login (Guacamole shows its own login form), found (its client is there), state (its
+/// (the frame's page arrived), login (Guacamole shows its own login form), asks (the machine asks for its own user name
+/// or password), found (its client is there), state (its
 /// connection state), drawn (its display has a picture), ms (since the frame was asked for), limit (ms).
 const STAGE_JS: &str = r##"function stageOf(s){
   var bad={CLIENT_ERROR:"The desktop refused the connection.",TUNNEL_ERROR:"The connection to the desktop was lost.",DISCONNECTED:"The desktop disconnected."};
   if(s.found&&bad[s.state])return {stage:"tunnel",fail:true,text:bad[s.state]};
   if(s.found&&s.drawn)return {stage:"ok",fail:false,text:""};
+  if(s.asks)return {stage:"prompt",fail:false,text:""};
   if(s.login)return {stage:"sign-in",fail:true,text:"The Portal could not sign you in to the desktop stream."};
   if(s.ms<s.limit)return {stage:!s.loaded?"page":!s.found?"client":"first-frame",fail:false,text:""};
   if(!s.loaded)return {stage:"page",fail:true,text:"The desktop stream did not load."};
@@ -688,9 +767,10 @@ const PAGE_CSS: &str = concat!(
     // The toolbar: glass capsules that wrap inside the safe area; on a phone or a short screen the rarer buttons fold
     // into the More menu (body[data-wide] is set from [portal.home].phone_max_px and [theme.portal_style].short_at_px).
     "#bar{position:fixed;z-index:5;display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--mh-sp-3);",
-    "max-width:calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 * var(--mh-sp-3));",
-    "top:calc(env(safe-area-inset-top) + var(--mh-sp-3));left:calc(env(safe-area-inset-left) + var(--mh-sp-3))}",
-    "body[data-wide] #bar[data-place=top-center]{left:50%;transform:translateX(-50%)}",
+    "max-width:calc(var(--mios-visible-width,100vw) - var(--mios-safe-left,env(safe-area-inset-left)) - var(--mios-safe-right,env(safe-area-inset-right)) - 2 * var(--mh-sp-3));",
+    "top:calc(var(--mios-view-y,0px) + var(--mios-safe-top,env(safe-area-inset-top)) + var(--mh-sp-3));",
+    "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}",
+    "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}",
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}",
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}",
     "#bar a,#bar button{all:unset;cursor:pointer;min-width:var(--mh-row);height:var(--mh-row);padding:0 var(--mh-sp-5);border-radius:var(--mh-pill);box-sizing:border-box;",
@@ -701,8 +781,11 @@ const PAGE_CSS: &str = concat!(
     "#bar a:focus-visible,#bar button:focus-visible{outline:var(--mh-focus) solid var(--c-link)}",
     ".grp{position:relative;display:flex}",
     ".menu{position:absolute;z-index:6;top:calc(100% + var(--mh-sp-3));left:0;display:flex;flex-direction:column;gap:var(--mh-sp-2);",
-    "min-width:var(--mh-menu-width);max-height:var(--mh-popover-max);overflow:auto;box-sizing:border-box;padding:var(--mh-sp-3);border-radius:var(--mh-rad);",
+    "min-width:var(--mh-menu-width);max-height:min(var(--mh-popover-max),var(--mios-menu-space,var(--mh-popover-max)));overflow:auto;box-sizing:border-box;padding:var(--mh-sp-3);border-radius:var(--mh-rad);",
     "background:var(--mh-raised);box-shadow:var(--mh-g-edge),var(--mh-elevation);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}",
+    "body:not([data-wide]) #bar .menu[data-menu-overlay]{position:fixed;top:calc(var(--mios-view-y,0px) + var(--mios-safe-top,env(safe-area-inset-top)) + var(--mh-sp-3));",
+    "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3));",
+    "max-width:calc(var(--mios-visible-width,100vw) - var(--mios-safe-left,env(safe-area-inset-left)) - var(--mios-safe-right,env(safe-area-inset-right)) - 2 * var(--mh-sp-3))}",
     ".menu[hidden]{display:none}#bar .menu button{justify-content:flex-start;background:var(--mh-hover);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}",
     "#more{display:none}#more.open{display:flex}body[data-wide] #more{display:contents}body[data-wide] #morebtn{display:none}",
     // Unfolded into the bar on a wide screen, the More buttons are bar buttons again (the same glass capsule).
@@ -723,25 +806,37 @@ const PAGE_CSS: &str = concat!(
 /// What both modes run: fit the stream, say what is happening until the first picture, reconnect.
 const PAGE_JS: &str = r##"
 var cfg=JSON.parse(document.getElementById("cfg").textContent),$=function(id){return document.getElementById(id);},
-    f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,asked=Date.now(),loaded=false,done=false,
-    onReady=function(){};
+    f=$("stream"),view=$("view"),state=$("state"),kbd=$("kbd"),raf=0,last="",lastW=0,lastH=0,lastX=0,lastY=0,lastRemote="",asked=Date.now(),loaded=false,done=false,
+    onReady=function(){},onFit=function(){},onRemote=function(){},onFrame=function(){};
 function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){return null;}}
 // The glass' frost is in device pixels, as the desktop and the Portal home draw it (--mh-device-px, set on each fit).
 // The canvas is the whole screen (100dvh in a tab, 100lvh as a Home Screen app) less a docked glass keyboard; the frame
 // is out of flow, so its size never feeds back into what is measured. A device keyboard reduces the visual viewport. A pinch keeps the last canvas.
+function nudgeFrame(){if(cfg.embed)return;try{var w=f.contentWindow;if(loaded&&w&&w.Event)w.dispatchEvent(new w.Event("resize"));}catch(e){}}
 function size(){raf=0;
-  var c=canvasSize(view.clientWidth,view.clientHeight,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var cw=view.clientWidth||window.innerWidth,ch=view.clientHeight||window.innerHeight;
+  var c=canvasSize(cw,ch,window.innerWidth,window.innerHeight,window.visualViewport,lastW,lastH),w=c.w,h=c.h;
+  var origin=canvasOrigin(cw,ch,c,window.visualViewport,lastX,lastY);
+  if(document.body.classList.contains("osk-docked")&&(!window.visualViewport||window.visualViewport.scale===1)){
+    var panel=document.querySelector(".mios-osk:not([hidden])");
+    if(panel)h=Math.min(h,Math.max(1,Math.floor(panel.getBoundingClientRect().top-origin.y)));
+  }
   if(w<1||h<1)return;
-  lastW=w;lastH=h;
-  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr;
+  lastW=w;lastH=h;lastX=origin.x;lastY=origin.y;
+  var dpr=window.devicePixelRatio||1,r=fit(w,h,dpr,cfg.maxW,cfg.maxH),key=w+"x"+h+"@"+dpr+"@"+origin.x+","+origin.y;
   if(key===last)return;last=key;
   document.documentElement.style.setProperty("--mh-device-px",1/dpr+"px");
-  f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=r.left+"px";f.style.top=r.top+"px";
+  document.documentElement.style.setProperty("--mios-view-x",origin.x+"px");
+  document.documentElement.style.setProperty("--mios-view-y",origin.y+"px");
+  document.documentElement.style.setProperty("--mios-visible-width",w+"px");
+  f.style.width=r.width+"px";f.style.height=r.height+"px";f.style.left=(origin.x+r.left)+"px";f.style.top=(origin.y+r.top)+"px";
   f.style.transform=r.scale===1?"":"scale("+r.scale+")";
-  f.setAttribute("data-pixels",r.pixels.join("x"));}
+  f.setAttribute("data-pixels",r.pixels.join("x"));onFit();nudgeFrame();}
 function later(){if(!raf)raf=requestAnimationFrame(size);}
 window.addEventListener("resize",later);
-if(window.visualViewport)window.visualViewport.addEventListener("resize",later);
+if(window.visualViewport){window.visualViewport.addEventListener("resize",later);window.visualViewport.addEventListener("scroll",later);}
+if(typeof ResizeObserver==="function")new ResizeObserver(later).observe(view);
+window.addEventListener("pageshow",later);
 window.addEventListener("orientationchange",function(){later();setTimeout(later,250);setTimeout(later,700);});
 if(screen.orientation&&screen.orientation.addEventListener)screen.orientation.addEventListener("change",later);
 size();
@@ -749,11 +844,13 @@ size();
 function show(text,fail){state.hidden=!text;$("statetext").textContent=text;$("retry").hidden=!fail;state.setAttribute("data-fail",String(!!fail));}
 show(cfg.signedIn?"Connecting to the desktop\u2026":"",false);
 function guac(){return findGuac(f.contentWindow);}
-function look(){var g=guac(),d=null,login=false;
+function look(){var g=guac(),d=null,login=false,remote="";
   try{login=!!f.contentWindow.document.querySelector(".login-ui input[type=password], .login-ui .login-fields");}catch(e){}
-  try{d=g&&g.managed.client.getDisplay();}catch(e){d=null;}
-  return {loaded:loaded,login:login&&!g,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
-          drawn:painted(d),ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
+  try{d=g&&g.managed.client.getDisplay();if(d)remote=d.getWidth()+"x"+d.getHeight();}catch(e){d=null;}
+  // The machine asks for its own user name or password in Guacamole's form: the wait for the first picture starts after it.
+  var asks=!!(g&&g.managed.requiredParameters);if(asks)asked=Date.now();
+  return {loaded:loaded,login:login&&!g,asks:asks,found:!!g,state:g&&g.managed.clientState?g.managed.clientState.connectionState:"",
+          drawn:painted(d),remote:remote,ms:Date.now()-asked,limit:cfg.firstFrameS*1000};}
 // A size alone is not a picture: Guacamole's layers start transparent, so only a painted pixel counts (a black desktop
 // is opaque black, still a picture). The layer is sampled small, through a canvas of this page (same origin).
 var probe=document.createElement("canvas");probe.width=probe.height=24;
@@ -762,10 +859,21 @@ function painted(d){try{if(!d||!(d.getWidth()>0&&d.getHeight()>0))return false;
   var x=probe.getContext("2d");x.clearRect(0,0,24,24);x.drawImage(c,0,0,24,24);
   var p=x.getImageData(0,0,24,24).data;for(var i=3;i<p.length;i+=4)if(p[i])return true;}catch(e){}
   return false;}
-var watch=setInterval(function(){var st=stageOf(look());document.body.setAttribute("data-stage",st.stage);
-  if(st.stage==="ok"){if(!done){done=true;show("",false);onReady();}return;}
-  if(st.fail){show(st.text,true);if(st.stage!=="tunnel")clearInterval(watch);}},250);
-f.addEventListener("load",function(){loaded=true;});
+setInterval(function(){var sample=look(),st=stageOf(sample);document.body.setAttribute("data-stage",st.stage);
+  if(st.stage==="ok"){
+    if(sample.remote!==lastRemote){lastRemote=sample.remote;later();nudgeFrame();onRemote();}
+    if(!state.hidden)show("",false);
+    if(!done){done=true;onReady();}onFrame();return;}
+  if(st.fail)show(st.text,true);else if(st.stage==="prompt"&&!state.hidden)show("",false);},250);
+f.addEventListener("load",function(){loaded=true;lastRemote="";later();nudgeFrame();});
+// A pinch is the desktop's own (touchpad mode zooms the picture): the phone must not zoom the page around it, which would
+// push the toolbar off the screen. Safari's gesture events do that; other browsers have none.
+function holdPage(d){try{["gesturestart","gesturechange"].forEach(function(n){d.addEventListener(n,function(e){e.preventDefault();},{passive:false});});}catch(e){}}
+// Safari also zooms the page to a focused field smaller than this size, and stays zoomed.
+// Guacamole's tab with other open connections would cover the bottom corner.
+function bigFields(d){try{var s=d.createElement("style");s.textContent="input,textarea,select{font-size:"+
+  getComputedStyle(document.documentElement).getPropertyValue("--mh-fs-lg")+"!important}.client-panel{display:none!important}";d.head.appendChild(s);}catch(e){}}
+if(!cfg.embed){holdPage(document);f.addEventListener("load",function(){holdPage(f.contentDocument);bigFields(f.contentDocument);});}
 f.src=cfg.src;
 // Reconnect: a fresh page asks for a fresh sign-in; it happens by itself when the network returns or the app comes back
 // and the connection has ended.
@@ -786,10 +894,33 @@ document.addEventListener("click",function(){try{if(window.parent!==window)windo
 /// The full page's toolbar, two keyboards, touch mode, files, Guacamole's menu, full screen and microphone light.
 const CONTROLS_JS: &str = r##"
 var bar=$("bar"),full=$("full");
+var phone=window.MiosOsk&&window.MiosOsk.mobile?window.MiosOsk.mobile(window):
+  window.matchMedia("(pointer:coarse)").matches&&Math.min(window.innerWidth,window.innerHeight)<=cfg.phoneMax,
+    // Shown on top of another machine's Portal (?own=1): that page is the whole screen, so a phone starts as an installed app does.
+    covering=cfg.own&&window.parent!==window,installed=standaloneMode(window)||covering&&phone,
+    immersive=immersiveDefault(installed,phone);
 // Wide: a screen wider than a phone and taller than a short one shows every button; otherwise the rarer ones fold into More.
 function wide(){var on=window.innerWidth>cfg.phoneMax&&window.innerHeight>cfg.shortAt;
   if(on)document.body.setAttribute("data-wide","");else document.body.removeAttribute("data-wide");}
 window.addEventListener("resize",wide);wide();
+// Keep expanded controls scrollable inside the measured visible canvas.
+// If there is not one handle-height below the button in a cramped phone
+// orientation, use an overlay from the safe top rather than an offscreen menu.
+function fitMenus(){
+  var bottom=lastY+lastH,minimum=$("handle").getBoundingClientRect().height;
+  ["kmenu","more"].forEach(function(id){
+    var m=$(id),open=id==="kmenu"?!m.hidden:m.classList.contains("open");
+    if(!open)return;
+    m.removeAttribute("data-menu-overlay");
+    var available=bottom-m.getBoundingClientRect().top;
+    if(available<minimum&&!document.body.hasAttribute("data-wide")){
+      m.setAttribute("data-menu-overlay","");
+      available=bottom-m.getBoundingClientRect().top;
+    }
+    m.style.setProperty("--mios-menu-space",Math.max(0,Math.floor(available))+"px");
+  });
+}
+onFit=fitMenus;
 function menus(except){[["kmenu","keys"],["more","morebtn"]].forEach(function(m){if(m[0]===except)return;
   var el=$(m[0]);if(m[0]==="more")el.classList.remove("open");else el.hidden=true;$(m[1]).setAttribute("aria-expanded","false");});}
 // The toolbar folds to its handle after hideMs without a touch; the handle opens it again. An open menu keeps it up.
@@ -799,6 +930,36 @@ var timer=0;function wake(){bar.classList.remove("hide");$("handle").setAttribut
 bar.addEventListener("pointerdown",wake);$("handle").addEventListener("click",wake);wake();
 document.addEventListener("pointerdown",function(e){if(!bar.contains(e.target))menus("");});
 function apply(g){try{g.scope.$applyAsync();}catch(e){}}
+// Guacamole sends the iframe's current viewport size itself. Observe the actual remote
+// display aspect; the fixed software-capture profile may decline any resize. Do not claim
+// adaptive resolution unless the reported frame really matches the viewport.
+// On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
+var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
+function updateDisplayLayout(){
+  var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
+  try{
+    var d=client.getDisplay(),props=g.managed.clientProperties,geometry=displayLayout(f.clientWidth,f.clientHeight,d.getWidth(),d.getHeight());
+    if(!geometry||!props)return;
+    document.body.setAttribute("data-display-aspect",geometry.matched?"matched":"letterboxed");
+    var expected=(f.getAttribute("data-pixels")||"").split("x").map(Number),
+      resolution=expected.length===2&&Math.abs(d.getWidth()-expected[0])<=2&&Math.abs(d.getHeight()-expected[1])<=2;
+    document.body.setAttribute("data-display-resolution",resolution?"matched":"different");
+    document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
+    if(layoutChoice){
+      if(setGuacLayout(props,geometry,fillDisplay)){apply(g);if(!fillDisplay)layoutChoice=false;}
+      else {props.autoFit=true;apply(g);if(!fillByDefault){fillDisplay=false;layoutChoice=false;}}
+    }
+    $("layout").textContent=fillDisplay?"Fit entire desktop":"Fill screen (crop)";
+    $("layout").setAttribute("aria-pressed",String(fillDisplay));
+    $("layout").title="Remote "+d.getWidth()+" x "+d.getHeight()+
+      (cfg.adaptiveDisplay&&resolution?"; adaptive resolution confirmed":geometry.matched?"; viewport aspect matches":"; fixed or not yet resized");
+  }catch(e){}
+}
+onRemote=updateDisplayLayout;
+// Guacamole goes back to fitting by itself when it lays the desktop out again; a chosen fill stays.
+onFrame=function(){if(!fillDisplay)return;var g=guac();if(g&&g.managed.clientProperties&&g.managed.clientProperties.autoFit)updateDisplayLayout();};
+var priorFit=onFit;onFit=function(){priorFit();updateDisplayLayout();if(fillDisplay)setTimeout(updateDisplayLayout,300);};
+$("layout").addEventListener("click",function(){fillDisplay=!fillDisplay;layoutChoice=true;menus("");updateDisplayLayout();});
 // Touchpad: the finger moves the pointer, tap clicks, two fingers scroll, pinch zooms. Direct: the finger is the pointer,
 // press and hold is the right click. Both are Guacamole's own touch handling; the choice is kept on this device.
 var mode=store("mios.desktop.mode")||cfg.mode;
@@ -808,8 +969,8 @@ function showMode(){$("mode").textContent=mode==="direct"?"Direct touch":"Touchp
 // reconnect must not undo an explicit choice made while the first frame loaded.
 var choseKeys=false;
 onReady=function(){
-  showMode();
-  if(!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
+  showMode();updateDisplayLayout();
+  if(!immersive&&!choseKeys&&osk&&window.MiosOsk.mobile&&window.MiosOsk.mobile(window))glassKeys(true);
 };
 $("mode").addEventListener("click",function(){mode=nextMode(mode);store("mios.desktop.mode",mode);showMode();});
 // Keys reach the desktop as X11 keysyms through Guacamole's client: press(k) and release(k); send(k) is both.
@@ -827,7 +988,7 @@ function deviceKeys(on){if(on){if(osk)osk.hide();kbd.value="";kbd.focus();}else 
 $("keys").addEventListener("click",function(){
   choseKeys=true;
   if((osk&&osk.visible())||document.activeElement===kbd){glassKeys(false);deviceKeys(false);menus("");return;}
-  var m=$("kmenu"),open=m.hidden;menus("kmenu");m.hidden=!open;$("keys").setAttribute("aria-expanded",String(open));});
+  var m=$("kmenu"),open=m.hidden;menus("kmenu");m.hidden=!open;$("keys").setAttribute("aria-expanded",String(open));fitMenus();});
 $("keys").addEventListener("pointerdown",function(e){if(document.activeElement===kbd)e.preventDefault();});
 $("oskbtn").hidden=!osk;
 $("oskbtn").addEventListener("click",function(){menus("");glassKeys(true);});
@@ -839,7 +1000,7 @@ kbd.addEventListener("beforeinput",function(e){
 kbd.addEventListener("blur",function(){pressed();later();});
 kbd.addEventListener("focus",pressed);
 $("morebtn").addEventListener("click",function(){var m=$("more"),open=!m.classList.contains("open");menus("more");
-  m.classList.toggle("open",open);$("morebtn").setAttribute("aria-expanded",String(open));});
+  m.classList.toggle("open",open);$("morebtn").setAttribute("aria-expanded",String(open));fitMenus();});
 // Files go to the folder the connection shares; Menu opens Guacamole's menu (downloads, clipboard, input method).
 $("filesbtn").addEventListener("click",function(){menus("");$("files").click();});
 $("files").addEventListener("change",function(){var g=guac(),list=Array.from($("files").files||[]);
@@ -854,20 +1015,60 @@ var live=0;function light(){$("mic").hidden=live<=0;}
 function watchMic(w){try{var md=w.navigator.mediaDevices;if(!md||md.__mios)return;var gum=md.getUserMedia.bind(md);md.__mios=1;
   md.getUserMedia=function(c){return gum(c).then(function(st){st.getAudioTracks().forEach(function(tr){live++;light();
     tr.addEventListener("ended",function(){live--;light();});var stop=tr.stop.bind(tr);tr.stop=function(){if(tr.readyState!=="ended"){live--;light();}stop();};});return st;});};}catch(e){}}
-f.addEventListener("load",function(){watchMic(f.contentWindow);if(document.activeElement!==kbd)try{f.contentWindow.focus();}catch(e){}});
-// A browser tab on Android can still hide its bars; the installed app and the iPhone Home Screen app already have none.
-var installed=window.matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches||navigator.standalone;
-if(!installed&&document.fullscreenEnabled&&document.documentElement.requestFullscreen){full.hidden=false;
-  full.addEventListener("click",function(){menus("");document.documentElement.requestFullscreen({navigationUI:"hide"}).catch(function(){});});
-  document.addEventListener("fullscreenchange",function(){full.hidden=!!document.fullscreenElement;later();});}
+f.addEventListener("load",function(){watchMic(f.contentWindow);if(!immersive&&document.activeElement!==kbd)try{f.contentWindow.focus();}catch(e){}});
+// A Home Screen app has no browser chrome; Full screen controls the actual
+// immersive desktop (not the unsupported iOS element fullscreen API).
+function setImmersive(on){
+  immersive=!!on;full.textContent=immersive?"Exit full screen":"Full screen";
+  full.setAttribute("aria-pressed",String(immersive));
+  document.body.toggleAttribute("data-immersive",immersive);
+  menus("");
+  if(immersive){glassKeys(false);deviceKeys(false);clearTimeout(timer);
+    bar.classList.add("hide");$("handle").setAttribute("aria-expanded","false");}
+  else wake();
+  later();
+}
+var canFull=!!(document.fullscreenEnabled&&document.documentElement.requestFullscreen);
+if(installed||canFull){
+  full.hidden=false;
+  function nativeFullChanged(){
+    var on=!!document.fullscreenElement;
+    if(on!==immersive){choseKeys=true;setImmersive(on);}
+  }
+  full.addEventListener("click",function(){
+    if(installed){choseKeys=true;setImmersive(!immersive);return;}
+    // Request rejection must not hide keys, change the label, or claim
+    // fullscreen. The actual browser state is authoritative (also on Escape).
+    try{
+      var action=document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen({navigationUI:"hide"});
+      Promise.resolve(action).then(nativeFullChanged,function(){});
+    }catch(e){}
+  });
+  if(!installed&&canFull)document.addEventListener("fullscreenchange",nativeFullChanged);
+
+}
+setImmersive(immersive);
 showMode();
+// The Portal underneath closes its layer on Back, and tells the phone's safe area, which a frame cannot read itself.
+function tellPortal(what){window.parent.postMessage({mios:what},"*");}
+if(covering){
+  $("back").addEventListener("click",function(e){e.preventDefault();tellPortal("desktop-close");});
+  window.addEventListener("message",function(e){var d=e.data;
+    if(e.source!==window.parent||cfg.parents.indexOf(e.origin)<0||!d||d.mios!=="insets")return;
+    var css=document.documentElement.style,most=Math.max(window.innerWidth,window.innerHeight);
+    function px(n){n=Number(n);return (n>=0&&n<=most?n:0)+"px";}
+    css.setProperty("--mios-safe-top",px(d.top));css.setProperty("--mios-safe-right",px(d.right));
+    css.setProperty("--mios-safe-bottom",px(d.bottom));css.setProperty("--mios-safe-left",px(d.left));
+    fitMenus();});
+  tellPortal("desktop-ready");
+}
 "##;
 
 /// The on-screen keyboard's style, put on the page once by MiosOsk.mount; it needs the glass variables there.
 const OSK_CSS: &str = concat!(
     ".mios-osk{position:fixed;z-index:4;left:0;right:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;gap:var(--mh-sp-2);",
     "min-height:min-content;max-height:100vh;max-height:100dvh;",
-    "padding:var(--mh-sp-1) calc(env(safe-area-inset-right) + var(--mh-sp-3)) calc(env(safe-area-inset-bottom) + var(--mh-sp-3)) calc(env(safe-area-inset-left) + var(--mh-sp-3));",
+    "padding:var(--mh-sp-1) calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-3)) calc(var(--mios-safe-bottom,env(safe-area-inset-bottom)) + var(--mh-sp-3)) calc(var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3));",
     "border-radius:var(--mh-rad) var(--mh-rad) 0 0;background:var(--mh-raised);color:var(--c-text);box-shadow:var(--mh-g-edge),var(--mh-elevation);",
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter);font:var(--mh-fs-lg)/var(--mh-line-height-tight) var(--mh-font-sans);",
     "touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}",
@@ -875,7 +1076,7 @@ const OSK_CSS: &str = concat!(
     // A short embedded console can be smaller than the keyboard's normal row minimums.
     ".mios-osk[data-compact],.mios-osk[data-compact] :is(.mios-osk-rows,.mios-osk-row){min-height:0}",
     ".mios-osk[data-float=true]{left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 2 * var(--mh-sp-8));",
-    "bottom:calc(env(safe-area-inset-bottom) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}",
+    "bottom:calc(var(--mios-safe-bottom,env(safe-area-inset-bottom)) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}",
     ".mios-osk-head{display:flex;align-items:center;gap:var(--mh-sp-3);min-height:var(--mh-compact)}",
     ".mios-osk-grip{flex:1;align-self:stretch;display:flex;align-items:center;justify-content:center;cursor:ns-resize;touch-action:none}",
     ".mios-osk-grip::before{content:\"\";width:var(--mh-sp-12);height:var(--mh-sp-2);border-radius:var(--mh-pill);background:var(--mh-line)}",
@@ -1231,7 +1432,15 @@ mod tests {
             (None, 503, "could not check your sign-in"),
         ] {
             for cid in ["", CID] {
-                let refused = answer(&app, &page, cid, false, async { owner }, "/nowhere").await;
+                let refused = answer(
+                    &app,
+                    &page,
+                    Wanted::Named(cid),
+                    false,
+                    async { owner },
+                    "/nowhere",
+                )
+                .await;
                 assert_eq!(
                     (
                         refused.status().as_u16(),
@@ -1248,7 +1457,17 @@ mod tests {
         }
         assert!(logins.lock().unwrap().is_empty());
 
-        let shown = answer(&app, &page, CID, false, async { Some(true) }, "/nowhere").await;
+        let named = |cid, embed| {
+            answer(
+                &app,
+                &page,
+                Wanted::Named(cid),
+                embed,
+                async { Some(true) },
+                "/nowhere",
+            )
+        };
+        let shown = named(CID, false).await;
         assert_eq!(shown.status(), 200);
         assert_eq!(shown.headers()["content-type"], "text/html; charset=utf-8");
         assert_eq!(shown.headers()["cache-control"], "no-store");
@@ -1266,6 +1485,7 @@ mod tests {
             full.contains(&src)
                 && full.contains("\"signedIn\": true")
                 && full.contains("<nav id=\"bar\" data-place=\"top-left\"")
+                && full.contains("\"own\": false, \"parents\": [], \"adaptiveDisplay\": false")
         );
         assert_eq!(
             *logins.lock().unwrap(),
@@ -1278,8 +1498,7 @@ mod tests {
                 && full.contains("data-theme=\"dark\">")
         );
 
-        let tile =
-            text(answer(&app, &page, CID, true, async { Some(true) }, "/nowhere").await).await;
+        let tile = text(named(CID, true).await).await;
         assert!(
             tile.contains("<body data-embed>")
                 && tile.contains(&format!("\"open\": \"/portal/desktop?c={CID}\""))
@@ -1293,13 +1512,165 @@ mod tests {
         let unknown = answer(
             &app,
             &page,
-            "a b",
+            Wanted::Named("a b"),
             false,
             async { panic!("nobody asks who it is") },
             "/nowhere",
         )
         .await;
         assert_eq!(unknown.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn the_own_desktop_opens_over_the_named_mesh_portals_only() {
+        let (port, logins) = guacamole(200, json!({"authToken": "T".repeat(32)})).await;
+        let (app, page) = (app(), page(merged(port)));
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("guac")).unwrap();
+        let rows = json!({"data_source": "mios", "data": [{"id": "mios@mios-b550"}, {"id": "mios@mios-ps5"},
+                          {"id": "gnome@mios-b550"}, {"id": "mios@twice"}, {"id": "MIOS@Twice"}]});
+        std::fs::write(root.path().join("guac/connections.json"), rows.to_string()).unwrap();
+        let mesh = &[
+            "https://mios-ps5.tail1.ts.net",
+            "https://portal.tail1.ts.net",
+        ][..];
+        let named = format!("frame-ancestors 'self' {} {}", mesh[0], mesh[1]);
+        let alone = "frame-ancestors 'self'";
+        let b550 = &["mios-b550"][..];
+        let both = &["mios-b550", "mios-ps5"][..];
+        for (label, names, parents, embed, owner, status, policy) in [
+            (
+                "the owner, over the mesh",
+                b550,
+                mesh,
+                false,
+                Some(true),
+                200,
+                named.as_str(),
+            ),
+            (
+                "the owner, no known mesh",
+                b550,
+                &[][..],
+                false,
+                Some(true),
+                200,
+                alone,
+            ),
+            ("a tile", b550, mesh, true, Some(true), 200, &named),
+            ("another person", b550, mesh, false, Some(false), 403, ""),
+            ("no login database", b550, mesh, false, None, 503, ""),
+            ("two of its names", both, mesh, false, Some(true), 404, ""),
+            (
+                "one name, two connections",
+                &["twice"],
+                mesh,
+                false,
+                Some(true),
+                404,
+                "",
+            ),
+            ("no connection", &["x570"], mesh, false, Some(true), 404, ""),
+            ("no name", &[], mesh, false, Some(true), 404, ""),
+        ] {
+            let own = Wanted::Own(portal_home::Place {
+                names: names.iter().map(|n| n.to_string()).collect(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+            });
+            let at = root.path().to_str().unwrap();
+            let shown = answer(&app, &page, own, embed, async { owner }, at).await;
+            assert_eq!(shown.status(), status, "{label}");
+            let given = shown.headers().get("content-security-policy");
+            let given = given.map_or("", |policy| policy.to_str().unwrap());
+            assert_eq!(given, policy, "{label}");
+            assert_eq!(shown.headers()["cache-control"], "no-store", "{label}");
+            let asked = std::mem::take(&mut *logins.lock().unwrap()).len();
+            assert_eq!(asked, usize::from(status == 200), "{label}");
+            let body = text(shown).await;
+            if status != 200 {
+                assert!(!body.contains("token="), "{label}");
+                continue;
+            }
+            let cfg = body.split("id=\"cfg\">").nth(1).unwrap();
+            let cfg: Value = serde_json::from_str(cfg.split("</script>").next().unwrap()).unwrap();
+            let src = cfg["src"].as_str().unwrap();
+            assert!(
+                src.contains(&format!("/client/{CID}?token=")),
+                "{label}: {src}"
+            );
+            assert_eq!(
+                (&cfg["own"], &cfg["parents"], &cfg["embed"]),
+                (&json!(true), &json!(parents), &json!(embed)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_this_machines_own_desktop_opens_from_another_machine() {
+        for (site, named, mine) in [
+            (None, true, true),
+            (Some("none"), true, true),
+            (Some("same-origin"), true, true),
+            (Some("same-site"), false, true),
+            (Some("cross-site"), false, false),
+            (Some("SAME-SITE"), false, false),
+            (Some("same-site, none"), false, false),
+            (Some(""), false, false),
+        ] {
+            let site_headers = site.map(|site| {
+                (
+                    header::HeaderName::from_static("sec-fetch-site"),
+                    site.parse().unwrap(),
+                )
+            });
+            let headers = HeaderMap::from_iter(site_headers);
+            assert_eq!(
+                (may_open(&headers, false), may_open(&headers, true)),
+                (named, mine),
+                "{site:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_may_not_open_leads_away() {
+        use tower::ServiceExt;
+        let app = app();
+        for (query, site, signed_in, to) in [
+            ("?own=1", "cross-site", true, "/#/desktops"),
+            (&*format!("?c={CID}"), "same-site", true, "/#/desktops"),
+            (
+                &*format!("?c={CID}&own=1"),
+                "same-site",
+                true,
+                "/#/desktops",
+            ),
+            ("?own=1&own=0", "same-site", true, "/#/desktops"),
+            ("?own=true", "same-site", true, "/#/desktops"),
+            ("", "same-site", true, "/#/desktops"),
+            ("?own=1", "same-site", false, "/login"),
+        ] {
+            let request = axum::http::Request::builder()
+                .uri(format!("/portal/desktop{query}"))
+                .header("sec-fetch-site", site)
+                .extension(auth::Scope {
+                    signed_in,
+                    ..auth::Scope::default()
+                })
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let reply = router()
+                .with_state(app.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let sent = (
+                reply.status().as_u16(),
+                reply.headers()["location"].to_str().unwrap(),
+            );
+            assert_eq!(sent, (303, to), "{query} {site}");
+        }
     }
 
     #[tokio::test]
@@ -1330,7 +1701,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let at = root.path().to_str().unwrap();
         let (app, page) = (app(), page(merged(8220)));
-        let list = || answer(&app, &page, "", false, async { Some(true) }, at);
+        let list = || {
+            answer(
+                &app,
+                &page,
+                Wanted::Named(""),
+                false,
+                async { Some(true) },
+                at,
+            )
+        };
         let empty = text(list().await).await;
         assert!(empty.contains("No desktop on this machine"));
         assert!(empty.contains(r#"href="/portal/proxy/8220/guacamole/">Guacamole in the browser"#));
@@ -1402,7 +1782,22 @@ mod tests {
             console.log(JSON.stringify([fit(393,852,3,0,0),fit(852,393,3,1920,1080).pixels,
               canvasSize(393,852,393,852,{scale:1,width:393,height:500},393,852),
               canvasSize(393,852,393,852,{scale:2.5,width:150,height:300},393,852),
-              [keysymOf("a"),keysymOf("\n"),keysymOf("\u20ac")],held,log,stageOf(s).text,stageOf(Object.assign(s,{state:"TUNNEL_ERROR"})).stage]));"#;
+              [keysymOf("a"),keysymOf("\n"),keysymOf("\u20ac")],held,log,stageOf(s).text,stageOf(Object.assign(s,{state:"TUNNEL_ERROR"})).stage]));
+            // It covers the whole canvas: rounding may cut a sliver off one side, never leave a bar.
+            var covers=[[393,852],[852,393]].map(function(c){var r=fit(c[0],c[1],3,1920,1080),w=r.width*r.scale-c[0],h=r.height*r.scale-c[1];
+              return w>=-1e-6&&h>=-1e-6&&w<2.5&&h<2.5&&Math.abs(r.left+w/2)<1e-6&&Math.abs(r.top+h/2)<1e-6&&r.pixels[1]<=1080;});
+            function at(cw,ch,w,h,scale,x,y,lastY){return canvasOrigin(cw,ch,{w:w,h:h},{scale:scale,offsetLeft:x,offsetTop:y},0,lastY);}
+            function alone(nav,on){return standaloneMode({navigator:nav,matchMedia:function(){return {matches:on};}});}
+            var fixed=displayLayout(393,852,1280,720),props={autoFit:true,minScale:fixed.fit,maxScale:3,scale:fixed.fit},layout=[
+              fixed.matched,displayLayout(393,852,1179,2556).matched,displayLayout(852,393,2556,1179).matched,
+              setGuacLayout(props,fixed,true),props.autoFit,Math.abs(props.scale-852/720)<1e-9,setGuacLayout(props,fixed,false),props.autoFit];
+            props.autoFit=false;props.minScale=NaN;
+            layout.push(setGuacLayout(props,fixed,true),props.autoFit,displayLayout(0,393,1280,720),setGuacLayout({},fixed,true));
+            function stage(change){var r=stageOf(Object.assign({loaded:true,login:false,found:true,state:"CONNECTED",drawn:false,ms:1e9,limit:20000},change));return [r.stage,r.fail,r.text];}
+            console.log(JSON.stringify([covers,
+              [at(393,852,393,500,1,0,90,0),at(393,852,393,500,2,50,300,90),at(393,852,393,852,1,0,90,90),at(852,393,800,350,1,500,-2,0)],
+              [alone({standalone:true},false),alone({},true),alone({},false),immersiveDefault(true,true),immersiveDefault(true,false),immersiveDefault(false,true)],
+              layout,stage({asks:true}),stage({asks:true,drawn:true}),stage({asks:true,state:"TUNNEL_ERROR"}).slice(0,2)]));"#;
         let mut stdin = node.stdin.take().unwrap();
         write!(
             stdin,
@@ -1411,7 +1806,11 @@ mod tests {
         .unwrap();
         drop(stdin);
         let out = node.wait_with_output().unwrap();
-        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let mut said = said
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let got = said.next().unwrap();
         let (ctrl, alt, t, back) = (0xFFE3, 0xFFE9, 0x74, 0xFF08);
         let want = json!([
             {"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]},
@@ -1425,5 +1824,32 @@ mod tests {
             "tunnel"
         ]);
         assert_eq!(got, want);
+        let got = said.next().unwrap();
+        for (i, (label, want)) in [
+            ("covers the canvas", json!([true, true])),
+            (
+                "follows the keyboard's pan and not a pinch",
+                json!([{"x": 0, "y": 90}, {"x": 0, "y": 90}, {"x": 0, "y": 0}, {"x": 52, "y": 0}]),
+            ),
+            (
+                "an installed phone alone starts immersive",
+                json!([true, true, false, true, false, false]),
+            ),
+            (
+                "the real picture's shape, and a fill only by choice",
+                json!([false, true, true, true, false, true, true, true, false, true, null, false]),
+            ),
+            (
+                "waits while the machine asks for a password",
+                json!(["prompt", false, ""]),
+            ),
+            ("a picture ends the wait", json!(["ok", false, ""])),
+            ("a lost tunnel is said first", json!(["tunnel", true])),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(got[i], want, "{label}");
+        }
     }
 }

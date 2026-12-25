@@ -9,7 +9,7 @@ use base64::{
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io::Read,
     path::Path,
     sync::{Arc, LazyLock},
@@ -140,6 +140,23 @@ fn catalog(guacamole: &Value, runtime_root: &str) -> Option<HashSet<(String, Str
     Some(ids.collect())
 }
 
+/// This machine's own MiOS desktop (mios@<one of its names>) in its catalog. Two matches, or none, pick nothing.
+pub(super) fn guacamole_own_binding<'a>(
+    bindings: &'a HashSet<(String, String)>,
+    names: &BTreeSet<String>,
+) -> Option<&'a (String, String)> {
+    let own = |id: &str| {
+        let id = id.to_lowercase();
+        let machine = id.strip_prefix("mios@");
+        machine.is_some_and(|machine| {
+            let mut names = names.iter().map(|name| py::strip(name).to_lowercase());
+            names.any(|name| !name.is_empty() && name == machine)
+        })
+    };
+    let mut found = bindings.iter().filter(|(id, _)| own(id));
+    found.next().filter(|_| found.next().is_none())
+}
+
 /// The address of a Linux peer's own Portal for its private desktop, or "" when it does not apply.
 pub fn private_browser_host_portal(target: &Value, host: &Value, facts: &Value) -> String {
     static SUFFIX: LazyLock<Regex> = LazyLock::new(|| whole(r"[a-z0-9-]{1,100}\.ts\.net"));
@@ -207,6 +224,34 @@ mod tests {
 
     fn table<T: serde::de::DeserializeOwned>(rows: Value) -> Vec<T> {
         serde_json::from_value(rows).unwrap()
+    }
+
+    #[test]
+    fn the_own_desktop_is_one_connection_or_none() {
+        let pair = |id: &str| (id.to_owned(), "mios".to_owned());
+        let ids = [
+            "mios@b550",
+            "MIOS@X570",
+            "gnome@b550",
+            "mios@",
+            "mios@two",
+            "Mios@two",
+        ];
+        let bindings = HashSet::from(ids.map(pair));
+        for (names, want) in [
+            (&["b550"][..], Some("mios@b550")),
+            (&[" B550 ", "", "b550"], Some("mios@b550")),
+            (&["x570", "nobody"], Some("MIOS@X570")),
+            (&["b550", "x570"], None),
+            (&["two"], None),
+            (&["55"], None),
+            (&["", " "], None),
+            (&[], None),
+        ] {
+            let names = names.iter().map(|name| name.to_string()).collect();
+            let found = guacamole_own_binding(&bindings, &names);
+            assert_eq!(found, want.map(pair).as_ref(), "{names:?}");
+        }
     }
 
     #[test]

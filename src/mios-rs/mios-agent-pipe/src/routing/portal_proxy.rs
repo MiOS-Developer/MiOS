@@ -695,15 +695,52 @@ pub(super) fn browser_fault(why: &axum::Error) -> Option<u16> {
         .and_then(fault)
 }
 
+/// Keeps a browser's size requests from guacd until the desktop has drawn its first picture. guacd 1.6.0 uses its VNC
+/// connection in the size handler without checking that it exists yet, so a size sent while it still waits for the
+/// sign-in ends the connection's process. The last held size is sent afterwards.
+#[derive(Default)]
+struct SizeHold {
+    ready: bool,
+    held: String,
+}
+
+impl SizeHold {
+    /// What of the browser's text goes on now.
+    fn keep(&mut self, text: &str) -> String {
+        if self.ready {
+            return text.to_owned();
+        }
+        let (mut on, mut size) = (String::with_capacity(text.len()), None);
+        for part in text.split_inclusive(';') {
+            if part.starts_with("4.size,") && part.ends_with(';') {
+                size = Some(part);
+            } else {
+                on.push_str(part);
+            }
+        }
+        if let Some(size) = size {
+            self.held = size.to_owned();
+        }
+        on
+    }
+
+    /// The size to send now: given once, with the text that carries the first picture on the desktop's own layer.
+    fn release(&mut self, text: &str) -> Option<String> {
+        static PICTURE: LazyLock<Regex> =
+            LazyLock::new(|| regex(r"(?:^|;)3\.img,\d+\.\d+,\d+\.\d+,1\.0,"));
+        if self.ready || !PICTURE.is_match(text) {
+            return None;
+        }
+        self.ready = true;
+        Some(std::mem::take(&mut self.held)).filter(|size| !size.is_empty())
+    }
+}
+
 /// Which side ended a connection, the close code or the kind of failure, and what a side that broke the protocol is told.
 type Ended = (&'static str, String, u16);
 
-async fn bridge<S>(
-    ws: WebSocket,
-    upstream: WebSocketStream<S>,
-    encode_text: bool,
-    trace_desktop: bool,
-) where
+async fn bridge<S>(ws: WebSocket, upstream: WebSocketStream<S>, encode_text: bool, desktop: bool)
+where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (to_browser, mut browser) = ws.split();
@@ -712,6 +749,8 @@ async fn bridge<S>(
     let pong = Notify::new();
     let started = Instant::now();
     let (sent, received) = (Traffic::new(started), Traffic::new(started));
+    let hold = std::sync::Mutex::new(SizeHold::default());
+    let hold = || hold.lock().unwrap_or_else(|e| e.into_inner());
 
     let upward = async {
         loop {
@@ -734,8 +773,15 @@ async fn bridge<S>(
                 }
                 None => break ("browser", "1006".into(), 1000),
             };
+            let message = match message {
+                Message::Text(text) if desktop => Message::text(hold().keep(&text)),
+                message => message,
+            };
+            if desktop && message.is_empty() {
+                continue;
+            }
             let units = match &message {
-                Message::Text(text) if trace_desktop => text.chars().count(),
+                Message::Text(text) if desktop => text.chars().count(),
                 message => message.len(),
             };
             sent.start_write();
@@ -767,15 +813,31 @@ async fn bridge<S>(
                 None => break ("desktop-read", "1006".into(), 1000),
             };
             let units = match &message {
-                ws::Message::Text(text) if trace_desktop => text.chars().count(),
+                ws::Message::Text(text) if desktop => text.chars().count(),
                 ws::Message::Binary(bytes) => bytes.len(),
                 _ => 0,
+            };
+            let shown = match &message {
+                ws::Message::Text(text) if desktop => Some(text.clone()),
+                _ => None,
             };
             received.start_write();
             if to_browser.lock().await.send(message).await.is_err() {
                 break ("browser-write", "ConnectionClosed".into(), 1000);
             }
             received.finish_write(units);
+            let size = shown.and_then(|text| hold().release(&text));
+            if let Some(size) = size {
+                if to_upstream
+                    .lock()
+                    .await
+                    .send(Message::text(size))
+                    .await
+                    .is_err()
+                {
+                    break ("desktop-read", "ConnectionClosed".into(), 1000);
+                }
+            }
         }
     };
     let (side, status, told): Ended = tokio::select! {
@@ -783,7 +845,7 @@ async fn bridge<S>(
         ended = downward => ended,
         () = silent(&to_upstream, &pong) => ("desktop-read", "1006".into(), 1011),
     };
-    if trace_desktop {
+    if desktop {
         let (sent, received) = (sent.counts(), received.counts());
         info!(
             "Guacamole tunnel ended: first={side} status={status} elapsed={:.1}s \
@@ -823,17 +885,18 @@ async fn bridge<S>(
 }
 
 /// Copy frames both ways until either side ends, then close both. `encode_text` sends the browser's text frames as
-/// binary (the terminal); `trace_desktop` logs which side closed first, never a payload.
+/// binary (the terminal); `desktop`, for Guacamole's tunnel, holds sizes back (`SizeHold`) and logs which side closed
+/// first, never a payload.
 pub fn bridge_ws<S>(
     ws: WebSocket,
     upstream: WebSocketStream<S>,
     encode_text: bool,
-    trace_desktop: bool,
+    desktop: bool,
 ) -> BoxFuture<'static, ()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    Box::pin(bridge(ws, upstream, encode_text, trace_desktop))
+    Box::pin(bridge(ws, upstream, encode_text, desktop))
 }
 
 /// Open a WebSocket to a loopback service. The handshake is done here because the client library refuses a service
@@ -912,7 +975,7 @@ pub fn proxy_ws(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .collect();
-    let trace_desktop = path.trim_start_matches('/') == "guacamole/websocket-tunnel";
+    let desktop = path.trim_start_matches('/') == "guacamole/websocket-tunnel";
     upgrade
         .protocols(subprotocols.first().cloned())
         .max_message_size(WS_BROWSER_MAX)
@@ -923,7 +986,7 @@ pub fn proxy_ws(
                 .await
                 .unwrap_or(Err("TimeoutError"))
             {
-                Ok(upstream) => bridge(ws, upstream, false, trace_desktop).await,
+                Ok(upstream) => bridge(ws, upstream, false, desktop).await,
                 Err(why) => {
                     warning!("portal proxy WS :{port} failed ({why})");
                     let failed = ws::Message::Close(Some(ws::CloseFrame {
@@ -1610,6 +1673,81 @@ mod tests {
                 let byte = timeout(Duration::from_secs(5), client.read_u8()).await;
                 got.push(byte.expect(row).expect(row));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn sizes_wait_for_the_desktops_first_picture() {
+        const CURSOR: &str = "3.img,1.1,2.14,2.-1,9.image/png,1.0,1.0;";
+        const PICTURE: &str = "4.size,1.0,4.1280,3.800;3.img,1.3,2.14,1.0,9.image/png,1.0,1.0;";
+        let (first, last, later) = (
+            "4.size,3.735,4.1599;",
+            "4.size,4.1599,3.735;",
+            "4.size,3.700,4.1500;",
+        );
+        let inside = format!("3.nop;{first}{last}3.nop;");
+        let sizes = [
+            first,
+            &inside,
+            "",
+            "4.blob,1.0,4.QUJD;",
+            "4.size,1",
+            "3.end;",
+        ];
+        let mut relay = Relay::start().await;
+        for (label, path, browser, before, after) in [
+            (
+                "held, the last one sent",
+                TUNNEL,
+                &sizes[..],
+                &["3.nop;3.nop;", sizes[3], sizes[4], "3.end;"][..],
+                &[last, later][..],
+            ),
+            ("no size", TUNNEL, &["3.nop;"], &["3.nop;"], &[later]),
+            (
+                "another tunnel",
+                "guacamole/other",
+                &sizes,
+                &sizes,
+                &[later],
+            ),
+        ] {
+            let (mut client, mut service) = relay.open(path).await;
+            for text in browser {
+                client.send(Message::text(*text)).await.unwrap();
+            }
+            // Bytes are no instructions.
+            client.send(Message::binary(first)).await.unwrap();
+            for want in before {
+                let got = service.recv().await.unwrap().unwrap();
+                assert_eq!(got, ws::Message::text(*want), "{label}");
+            }
+            let got = service.recv().await.unwrap().unwrap();
+            assert_eq!(got, ws::Message::Binary(first.into()), "{label}");
+            for shown in [
+                ws::Message::text(CURSOR),
+                ws::Message::Binary(PICTURE.into()),
+                ws::Message::text(PICTURE),
+            ] {
+                if shown == ws::Message::text(PICTURE) {
+                    client.send(Message::text("3.nop;")).await.unwrap();
+                    let got = service.recv().await.unwrap().unwrap();
+                    assert_eq!(
+                        got,
+                        ws::Message::text("3.nop;"),
+                        "{label}: nothing sent before the picture"
+                    );
+                }
+                service.send(shown).await.unwrap();
+                client.next().await.unwrap().unwrap();
+            }
+            if after.len() == 2 {
+                let got = service.recv().await.unwrap().unwrap();
+                assert_eq!(got, ws::Message::text(after[0]), "{label}");
+            }
+            client.send(Message::text(later)).await.unwrap();
+            let got = service.recv().await.unwrap().unwrap();
+            assert_eq!(got, ws::Message::text(later), "{label}");
         }
     }
 
