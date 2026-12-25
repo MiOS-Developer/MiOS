@@ -3,6 +3,7 @@
 mod attestation;
 mod credential_apply;
 mod credentials;
+mod hardening;
 mod people;
 mod program_trust;
 mod sandboxes;
