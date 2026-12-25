@@ -568,9 +568,31 @@ async fn the_gates_let_in_only_whom_they_should() {
         403 GET /v1 | Cookie: {session} | Tailscale-Funnel-Request: ?1
         401 GET /portal/proxy/3000/ | Cookie: {session} | {link}
         401 GET /portal/pr%6Fxy/3000/ | Cookie: {session} | {link}
-        401 GET /portal/search?q=x | Cookie: {session} | {link}"#
+        401 GET /portal/search?q=x | Cookie: {session} | {link}
+        101 GET /terminal | {WEBSOCKET} | Cookie: {session} | Origin: {ORIGIN}
+        403 GET /terminal | {WEBSOCKET} | Cookie: {session} | Origin: https://other.tail0000.ts.net"#
     ))
     .await;
+    // The name ai has several ports, and each signs in for itself.
+    for port in ["", ":8178", ":8179", ":8510", ":8800"] {
+        let at = format!("{AI}{port}");
+        let origin = format!("https://{at}");
+        let form = format!("password={}", quote("own pässword", ""));
+        let headers = [("Host", &*at), ("Origin", &origin), ("body", &form)];
+        let (status, headers, _) = pipe.ask("POST", "/portal/login", &headers).await;
+        assert_eq!(status, 303, "{at}");
+        let cookie = latin1(&headers["set-cookie"]);
+        let own = format!("Host: {at} | Cookie: {}", cookie.split(';').next().unwrap());
+        pipe.check(&format!(
+            "401 GET /v1 | Host: {at}
+            401 POST /inference | Host: {at}
+            403 GET /terminal | {WEBSOCKET} | Host: {at}
+            200 GET /v1 | {own} | Origin: {origin}
+            101 GET /terminal | {WEBSOCKET} | {own} | Origin: {origin}
+            401 GET /v1 | {own} | Origin: https://{AI}:9999"
+        ))
+        .await;
+    }
 
     // A request the server did not mark must sign in.
     let (unmarked, ()) = axum::http::Request::new(()).into_parts();
@@ -649,6 +671,39 @@ async fn the_gates_let_in_only_whom_they_should() {
         let usual = [("Host", server), PROXIED[1], PROXIED[2]];
         check(&pipe.router, &usual, &direct(server, peer), rows).await;
     }
+    // A program here behind a container bridge has another address than the server, but the kernel names it: it goes on
+    // to that check too. Real sockets, because the kernel is asked.
+    let route = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    route
+        .connect("192.0.2.1:9") // sends nothing, only picks this machine's own address
+        .expect("this case needs an address other than loopback");
+    let own = route.local_addr().unwrap().ip();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = listener.local_addr().unwrap();
+    let program = tokio::net::TcpSocket::new_v4().unwrap();
+    program.bind((own, 0).into()).unwrap();
+    let program = program.connect(server).await.unwrap();
+    let named = program.local_addr().unwrap().to_string();
+    let gate = Gate {
+        local_port: server.port(),
+        ..test_gate()
+    };
+    let router = gate.around(&pipe.app, pipe.routes.clone());
+    let server = server.to_string();
+    for (peer, rows) in [
+        (
+            named,
+            format!("200 GET /v1 => .tailnet=false\n101 GET /terminal | {WEBSOCKET}"),
+        ),
+        // The same address, but no program here has the port.
+        (
+            format!("{own}:1"),
+            format!("401 GET /v1 => {refused}\n403 GET /terminal | {WEBSOCKET}"),
+        ),
+    ] {
+        let usual = [("Host", &*server)];
+        check(&router, &usual, &direct(&server, &peer), &rows).await;
+    }
     // Behind a proxy that is not tailscaled the header names nobody.
     pipe.check("401 GET /v1").await;
 
@@ -661,7 +716,8 @@ async fn the_gates_let_in_only_whom_they_should() {
         ("X-Forwarded-Proto", "http"),
     ];
     let here = direct("127.0.0.1:8700", "127.0.0.1:41000");
-    let rows = "403 GET /v1 | Origin: https://evil.example
+    let rows = format!(
+        "403 GET /v1 | Origin: https://evil.example
         403 GET /v1 | Origin: null
         403 GET /v1 | Origin: http://localhost:3000
         403 GET /v1 | Host: evil.example:8700
@@ -672,8 +728,10 @@ async fn the_gates_let_in_only_whom_they_should() {
         200 GET /v1 | Host: 127.0.0.1:8700
         200 GET /v1 | Host: host.containers.internal:8700
         200 GET /v1 | Origin: moz-extension://5f9c
-        200 GET /v1 | Sec-Fetch-Site: cross-site | Sec-Fetch-Mode: navigate";
-    check(&pipe.router, &usual, &here, rows).await;
+        200 GET /v1 | Sec-Fetch-Site: cross-site | Sec-Fetch-Mode: navigate
+        101 GET /terminal | {WEBSOCKET}"
+    );
+    check(&pipe.router, &usual, &here, &rows).await;
 
     // A wider listener still tells the tailnet apart.
     let gate = test_gate();
@@ -1191,34 +1249,35 @@ async fn a_session_is_one_persons_on_one_device_until_it_ends() {
     };
     let phone = "100.64.0.9";
     for (says, asked, name, known) in [
-        (&*node(""), phone, "phone (iOS), anna@example.com", true),
-        (
-            &node(r#""Tags": ["tag:mios"],"#),
-            phone,
-            "phone (iOS)",
-            true,
-        ),
-        (&node(""), "--socket=/tmp/x", "--socket=/tmp/x", false),
-        // One bad address, and none counts.
-        (&node("").replace("/32", "/33"), phone, phone, false),
+        (&*node(""), phone, "phone (iOS), anna@example.com", 2),
+        (&node(r#""Tags": ["tag:mios"],"#), phone, "phone (iOS)", 2),
+        (&node(""), "--socket=/tmp/x", "--socket=/tmp/x", 0),
+        // One bad address, and none of the answer's counts. A tailnet address holds the login by itself.
+        (&node("").replace("/32", "/33"), phone, phone, 1),
         (
             &node(""),
             "uid 1005",
             "A program on this machine (uid 1005)",
-            false,
+            0,
         ),
-        ("echo no match", phone, phone, false),
-        ("exec /bin/sleep 20", phone, phone, false),
+        ("echo no match", phone, phone, 1),
+        ("exec /bin/sleep 20", phone, phone, 1),
+        ("echo no match", "192.168.1.9", "192.168.1.9", 0),
+        ("echo no match", "100.128.0.9", "100.128.0.9", 0),
+        ("echo no match", "fd7a::9", "fd7a::9", 0),
     ] {
         std::fs::write(&program, format!("#!/bin/sh\n{says}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let known = if known { addresses.to_vec() } else { vec![] };
+        let known = addresses[..known].to_vec();
         assert_eq!(
             device(&pipe.app, asked).await,
             (name.into(), known),
             "{asked}: {says}"
         );
     }
+    let asked = "fd7a:115c:a1e0:0::9";
+    let known = vec!["fd7a:115c:a1e0::9".to_owned()];
+    assert_eq!(device(&pipe.app, asked).await, (asked.into(), known));
 
     // A row without the signature signs nobody in.
     let app = App::for_test("", &[]);
@@ -1581,7 +1640,11 @@ async fn one_login_database_decides_on_every_machine() {
         let count = |asked: &AtomicUsize| asked.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(db(&app, "SELECT 1", None).await, None);
         let asked = (count(&own_asked) > 0, count(&all_asked) > 0);
-        assert_eq!(asked, (!shared, shared));
+        assert_eq!(
+            asked,
+            (!shared, shared),
+            "asked (its own, the shared), shared: {shared}"
+        );
         // Its failure does not pause the machine's own database for others, as theirs does.
         for pauses in [false, true] {
             let before = count(&own_asked);
@@ -2148,7 +2211,8 @@ async fn a_token_opens_its_own_service_while_its_login_lasts() {
         let cookie = program.session.trim_start_matches("__Host-");
         pipe.check_here(&format!("200 GET /portal/session | cookie: {cookie}"))
             .await;
-        assert_eq!(service(&pipe, &tools, &token).await, 401);
+        let without_ai = service(&pipe, &tools, &token).await;
+        assert_eq!(without_ai, 401, "a person with the Portal but not ai");
     }
 }
 

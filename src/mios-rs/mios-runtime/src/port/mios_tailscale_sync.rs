@@ -4357,6 +4357,114 @@ data = "per-host"
         }
     }
 
+    /// What a dry run on `machine` would publish at the root of each service name with the shipped settings, its Portal
+    /// upstream on `portal`: (exit code, {service: {port: target}}, everything it said).
+    fn shipped(machine: &Machine, portal: u16) -> (i32, Published, String) {
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        // A port comes from its category; the last one by name wins.
+        let host = format!(
+            "[identity]\nusername = \"fixop\"\n\
+             [ports.categories.zz.pinned]\nagent_pipe = {}\nportal_tailnet = {portal}\n\
+             [paths]\nvar_tailscale_sync_dir = {:?}\n",
+            machine.port,
+            machine.at("state")
+        );
+        let status = RUNNING.replace(r#""Self":{"#, r#""Self":{"Tags":["tag:mios-blade"],"#);
+        for (name, text) in [
+            ("host.toml", host.as_str()),
+            ("status.json", &status),
+            ("serve.json", "{}"),
+            ("args", "--dry-run"),
+        ] {
+            fs::write(machine.at(name), text).unwrap();
+        }
+        let fake = FAKE.replace(
+            "esac\nfor",
+            "  \"debug prefs\") echo '{}'; exit ;;\nesac\nfor",
+        );
+        assert_ne!(fake, FAKE);
+        fs::write(machine.at("bin/tailscale"), fake).unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{module}::services_child"),
+                "--exact",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("FAKE_DIR", machine.root.path())
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", machine.at("bin").display()),
+            )
+            .env("HOME", machine.at("home"))
+            .env("MIOS_VENDOR_TOML", vendor)
+            .env("MIOS_VENDOR_TOML_D", machine.at("none"))
+            .env("MIOS_HOST_TOML", machine.at("host.toml"))
+            .env("MIOS_HOST_TOML_D", machine.at("none"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(done.stdout).unwrap() + &String::from_utf8_lossy(&done.stderr);
+        let mut published = Published::new();
+        for line in said.lines() {
+            let Some((_, line)) = line.split_once("tailscale serve --bg --service=svc:") else {
+                continue;
+            };
+            let words: Vec<_> = line.split(' ').collect();
+            if let [service, port, "--set-path=/", target] = words[..] {
+                if let Some(port) = port.strip_prefix("--https=") {
+                    let ports = published.entry(service.to_owned()).or_default();
+                    ports.insert(port.parse().unwrap(), target.to_owned());
+                }
+            }
+        }
+        // A dry run only probes.
+        let log = fs::read_to_string(machine.at("log")).unwrap_or_default();
+        assert!(log.lines().all(|line| line.starts_with("curl ")), "{log}");
+        (done.status.code().unwrap(), published, said)
+    }
+
+    type Published = BTreeMap<String, BTreeMap<u16, String>>;
+
+    #[test]
+    fn the_shipped_portal_and_ai_lead_only_to_a_listener_with_a_login() {
+        let machine = Machine::new();
+        // It asks for a login on every path; the listener for programs on this machine asks for none.
+        let tailnet = upstream();
+        let (code, published, said) = shipped(&machine, tailnet);
+        assert_eq!(code, 0, "{said}");
+        for (service, ports) in [
+            ("portal", &[443][..]),
+            ("ai", &[443, 8178, 8179, 8510, 8800]),
+        ] {
+            let want = ports
+                .iter()
+                .map(|port| (*port, format!("http://127.0.0.1:{tailnet}")));
+            let got = published.get(service).cloned().unwrap_or_default();
+            assert_eq!(got, want.collect(), "{service}: {said}");
+            let refused = format!("svc:{service}: refused");
+            assert!(!said.contains(&refused), "{said}");
+        }
+
+        let open = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let local = open.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in open.incoming_requests() {
+                let _ = request.respond(tiny_http::Response::empty(200));
+            }
+        });
+        let (_, published, said) = shipped(&machine, local);
+        for service in ["portal", "ai"] {
+            assert_eq!(published.get(service), None, "{service}: {said}");
+            let refused =
+                format!("svc:{service}: refused: portal: the upstream answered / without a login");
+            assert!(said.lines().any(|line| line.ends_with(&refused)), "{said}");
+        }
+    }
+
     const MESH: &str = "set --accept-routes=true --accept-dns=true --advertise-routes=";
 
     const FORGE: [&str; 2] = [

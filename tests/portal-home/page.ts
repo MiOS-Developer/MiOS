@@ -65,6 +65,10 @@ export class El {
       }
     }
   }
+  get parentElement(): El | null { return this.parent; }
+  get id(): string { return this.getAttribute("id") || ""; }
+  set id(v: string) { this.attrs.set("id", v); }
+  appendChild(child: El): El { child.parent = this; this.nodes.push(child); return child; }
   getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
   setAttribute(k: string, v: string): void { this.attrs.set(k, v); }
   hasAttribute(k: string): boolean { return this.attrs.has(k); }
@@ -82,8 +86,9 @@ export class El {
     });
   }
   private is(simple: string): boolean {
-    return Array.from(simple.matchAll(/^[a-z0-9]+|\.[\w-]+|\[[^\]]+\]|:(?:is|not)\((?:[^()]|\([^()]*\))*\)/gi), (m) => m[0]).every((p) => {
+    return Array.from(simple.matchAll(/^[a-z0-9]+|[.#][\w-]+|\[[^\]]+\]|:(?:is|not)\((?:[^()]|\([^()]*\))*\)/gi), (m) => m[0]).every((p) => {
       if (p[0] === ".") return (this.getAttribute("class") || "").split(" ").includes(p.slice(1));
+      if (p[0] === "#") return this.id === p.slice(1);
       if (p[0] === "[") { const [k, v] = p.slice(1, -1).split("="); return v === undefined ? this.hasAttribute(k) : this.getAttribute(k) === v.replace(/"/g, ""); }
       if (p.startsWith(":is(")) return this.matches(p.slice(4, -1));
       return p.startsWith(":not(") ? !this.matches(p.slice(5, -1)) : this.tagName === p.toUpperCase();

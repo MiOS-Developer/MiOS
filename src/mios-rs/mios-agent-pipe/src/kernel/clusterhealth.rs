@@ -1001,6 +1001,11 @@ mod tests {
             (&health["status"], &health["port"]),
             (&json!("ok"), &json!(8700))
         );
+        let version = health["version"].as_str();
+        assert!(
+            version.is_some_and(|v| !v.is_empty()),
+            "version {version:?}"
+        );
         assert_eq!(health["agents"]["a0"]["model"], "m");
         assert_eq!(health["psi"]["highest_resource"], Value::Null);
         assert_eq!(health["config_divergences"], 0);
