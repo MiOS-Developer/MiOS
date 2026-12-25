@@ -644,7 +644,7 @@ mod egress_firewall {
         let toml_content = r#"
 [security.egress]
 mode = "enforce"
-allow = ["1.1.1.1", "2001:db8::1", "8.8.8.8"]
+allow = ["10.0.0.0/8", "2001:db8::1", "192.168.1.5", "fd00::/8"]
 "#;
         fs::write(toml_dir.join("mios.toml"), toml_content).unwrap();
 
@@ -661,8 +661,8 @@ allow = ["1.1.1.1", "2001:db8::1", "8.8.8.8"]
         let content = fs::read_to_string(&nft_path).unwrap();
 
         assert!(content.contains("meta skuid != \"test-agent\" accept"));
-        assert!(content.contains("ip daddr { 1.1.1.1, 8.8.8.8 } accept"));
-        assert!(content.contains("ip6 daddr { 2001:db8::1 } accept"));
+        assert!(content.contains("ip daddr { 10.0.0.0/8, 192.168.1.5 } accept"));
+        assert!(content.contains("ip6 daddr { 2001:db8::1, fd00::/8 } accept"));
         assert!(content.contains("log prefix \"mios-egress-drop \" drop"));
         assert!(content
             .contains("ENFORCE: the agent's non-allowed external egress is logged + DROPPED."));
@@ -704,6 +704,32 @@ mode = "off"
         let content_off = fs::read_to_string(&nft_path).unwrap();
         assert!(content_off.contains("accept   # mode=off -> no-op even if applied"));
         assert!(content_off.contains("OFF: informational ruleset; applying it changes nothing."));
+
+        // One bad network refuses the whole list and writes no rules.
+        for (bad, why) in [
+            ("10.0.0.0/33", "0..=32"),
+            ("fd00::/129", "0..=128"),
+            ("10.0.0.0/8; drop", "decimal number"),
+            ("10.0.0.0/8:70000", "decimal number"),
+            ("10.0.0.0/8:abc", "decimal number"),
+            ("300.1.1.1", "not a valid IPv4"),
+            ("not-a-net", "not a valid IPv4"),
+        ] {
+            fs::remove_file(&nft_path).ok();
+            let toml = format!(
+                "[security.egress]\nmode = \"enforce\"\nallow = [\"10.0.0.0/8\", \"{bad}\"]\n"
+            );
+            fs::write(toml_dir.join("mios.toml"), toml).unwrap();
+            let out = Command::new(bin())
+                .args(["egress-firewall", "--root"])
+                .arg(root)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "accepted {bad}");
+            assert!(stderr.contains(why), "{bad}: {stderr}");
+            assert!(!nft_path.exists(), "wrote rules for {bad}");
+        }
     }
 
     #[test]
