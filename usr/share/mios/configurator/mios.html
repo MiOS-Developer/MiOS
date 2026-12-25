@@ -12688,6 +12688,18 @@ instance_ownership = "single-writer-lock"
 state_directory = "mios/mons"
 [node]
 id = "machine"
+heartbeat_interval_s = 5
+gossip_interval_s = 10
+degraded_threshold_s = 10
+eviction_threshold_s = 15
+state_path = "/var/lib/mios/node/state.json"
+compaction_interval_s = 3600
+tombstone_ttl_s = 86400
+announce_interval_s = 30
+announce_max_age_s = 90
+scheduler_workers = 4
+max_queued_tasks = 64
+route_recovery_strikes = 3
 [open_terminal]
 version = "0.17.21"
 [open_terminal.install]

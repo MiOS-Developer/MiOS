@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5927,
-  "total_metadata_entries": 4461,
-  "total_hints": 4455,
+  "total_files_scanned": 5928,
+  "total_metadata_entries": 4462,
+  "total_hints": 4456,
   "total_functions_indexed": 3643,
-  "total_related_links": 9937,
+  "total_related_links": 9940,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5769,6 +5769,19 @@
         "src/mios-rs/mios-node/src/lib.rs",
         "src/mios-rs/mios-node/src/node.rs",
         "usr/libexec/mios/node/"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/mios-node/tests/node_wiring.rs",
+      "hint": "Loopback integration tests verifying live wiring of MiOSNode daemon behaviors.",
+      "related": [
+        "src/mios-rs/mios-node/src/node.rs",
+        "src/mios-rs/mios-node/src/heartbeat.rs",
+        "src/mios-rs/mios-node/src/state_sync.rs"
       ],
       "functions": [],
       "doc": null,
