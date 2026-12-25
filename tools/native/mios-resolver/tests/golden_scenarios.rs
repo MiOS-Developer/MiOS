@@ -54,9 +54,14 @@ fn check(name: &str, code: i32, stdout: &str) {
             golden.display()
         )
     });
+    // Key order depends on which crates are built together.
+    let read = |text: &str| match name.ends_with("_json") {
+        true => serde_json::from_str(text).unwrap(),
+        false => serde_json::Value::from(text),
+    };
     assert_eq!(
-        stdout,
-        want,
+        read(stdout),
+        read(&want),
         "{name}: output deviates from {}",
         golden.display()
     );

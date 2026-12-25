@@ -1540,7 +1540,7 @@ image_key = "llm_light_vulkan"
                 Some(&exports),
             );
             assert!(out.contains("$($script:MIOS_PORTS_FORGE_HTTP)"));
-            let value = "${MIOS_PORTS_FORGE_HTTP:-1}:${MIOS_ABSENT:-2}:${MIOS_ABSENT}";
+            let value = "${MIOS_PORTS_FORGE_HTTP:-8400}:${MIOS_ABSENT:-2}:${MIOS_ABSENT}";
             let out = ps_assign("MIOS_X", value, Some(&exports));
             let want = "else { \"$($script:MIOS_PORTS_FORGE_HTTP):2:${MIOS_ABSENT}\" }";
             assert!(out.contains(want), "{out}");
