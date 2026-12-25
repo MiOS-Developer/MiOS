@@ -522,7 +522,7 @@ fn motion_query(config: &toml::Value) -> Result<Vec<String>, String> {
         format!("nsim={}", fmt(num(native, "sim_scale", 0.02, 2.0)?)),
     ];
     if native.get("remote_fps").is_some() {
-        q.push(format!("rfps={}", fmt(num(native, "remote_fps", 1.0, 240.0)?)));
+        q.push(format!("rfps={}", fmt(num(native, "remote_fps", 0.0, 240.0)?)));
     }
     let weights = motion
         .get("weights")
@@ -863,6 +863,11 @@ mod shared_wallpaper_tests {
             .as_table_mut()
             .unwrap()
             .insert("remote_fps".into(), toml::Value::Integer(0));
+        assert!(wallpaper_url(&remote, false).unwrap().contains("&rfps=0"));
+        remote["theme"]["wallpaper"]["native"]
+            .as_table_mut()
+            .unwrap()
+            .insert("remote_fps".into(), toml::Value::Integer(-1));
         assert!(wallpaper_url(&remote, false).unwrap_err().contains("remote_fps"));
         // Negative controls: a missing table, a short weight list, an out-of-range value, too many emitters.
         let mut doc = fixture();

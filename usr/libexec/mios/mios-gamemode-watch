@@ -39,24 +39,57 @@ def _busctl_gamemode(method: str, pid: int) -> bool:
     return proc.returncode == 0 and proc.stdout.strip().endswith(" 0")
 
 
-def _hypr_game_pids() -> set[int]:
+def _hypr_clients() -> list[dict]:
     if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        return set()
+        return []
     try:
         proc = subprocess.run(["/usr/bin/hyprctl", "-j", "clients"], capture_output=True, text=True, timeout=1.5, check=False)
         if proc.returncode != 0:
-            return set()
+            return []
         clients = json.loads(proc.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
-        return set()
+        return []
+    return [c for c in clients if isinstance(c, dict)] if isinstance(clients, list) else []
+
+
+def _hypr_game_pids() -> set[int]:
     pids: set[int] = set()
-    if isinstance(clients, list):
-        for c in clients:
-            if isinstance(c, dict) and GAME_CLASS_RE.match(str(c.get("class") or c.get("initialClass") or "")):
-                pid = c.get("pid")
-                if isinstance(pid, int) and pid > 1:
-                    pids.add(pid)
+    for c in _hypr_clients():
+        if GAME_CLASS_RE.match(str(c.get("class") or c.get("initialClass") or "")):
+            pid = c.get("pid")
+            if isinstance(pid, int) and pid > 1:
+                pids.add(pid)
     return pids
+
+
+def mapped_game_window() -> bool:
+    """True when Hyprland reports a mapped, visible Steam/game window."""
+    for c in _hypr_clients():
+        klass = str(c.get("class") or c.get("initialClass") or "")
+        if not GAME_CLASS_RE.match(klass):
+            continue
+        if c.get("mapped") is True and c.get("hidden") is not True:
+            return True
+    return False
+
+
+def placed_stamp_path() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / "mios" / "gamemode.placed"
+
+
+def write_placed_stamp() -> None:
+    path = placed_stamp_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"placed": True}) + "\n", encoding="utf-8")
+
+
+def clear_placed_stamp() -> None:
+    path = placed_stamp_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def detect_game_pids(proc_root: Path = Path("/proc")) -> set[int]:
@@ -86,11 +119,14 @@ def main() -> int:
     poll_s = float(os.environ.get("MIOS_GAMEMODE_WATCH_INTERVAL_S", "2"))
     registered: set[int] = set()
     seen_while_active: set[int] = set()
+    offload_started = False
     _log(f"watching for Steam/gamescope games every {poll_s:g}s")
+    gamemode_cmd = os.environ.get("MIOS_GAMEMODE_CMD", "/usr/libexec/mios/mios-gamemode")
 
     try:
         while not STOP:
             current = detect_game_pids()
+            placed = mapped_game_window()
             for pid in sorted(registered - current):
                 _busctl_gamemode("UnregisterGame", pid)
                 registered.discard(pid)
@@ -104,9 +140,20 @@ def main() -> int:
                         _log(f"registered game pid {rep}")
                 if new_pids:
                     seen_while_active |= new_pids
-                    subprocess.run([os.environ.get("MIOS_GAMEMODE_CMD", "/usr/libexec/mios/mios-gamemode"), "start"], capture_output=True, text=True, timeout=30, check=False)
+                if placed and (new_pids or not offload_started):
+                    write_placed_stamp()
+                    subprocess.run([gamemode_cmd, "start"], capture_output=True, text=True, timeout=30, check=False)
+                    offload_started = True
             else:
-                seen_while_active.clear()
+                stamp = placed_stamp_path()
+                if offload_started or seen_while_active or stamp.is_file():
+                    subprocess.run([gamemode_cmd, "end"], capture_output=True, text=True, timeout=30, check=False)
+                    # Helper clears the stamp only after classified game processes have exited.
+                    if not stamp.is_file():
+                        offload_started = False
+                        seen_while_active.clear()
+                else:
+                    seen_while_active.clear()
             time.sleep(poll_s)
     finally:
         for pid in sorted(registered):

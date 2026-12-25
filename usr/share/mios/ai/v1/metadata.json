@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5877,
-  "total_metadata_entries": 4448,
-  "total_hints": 4442,
-  "total_functions_indexed": 3627,
-  "total_related_links": 9907,
+  "total_files_scanned": 5925,
+  "total_metadata_entries": 4459,
+  "total_hints": 4453,
+  "total_functions_indexed": 3635,
+  "total_related_links": 9926,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -111,6 +111,20 @@
       "doc": null,
       "comment_style": "xml",
       "has_shebang": false
+    },
+    {
+      "path": ".devcontainer/cloud-shell/agent-environment.sh",
+      "hint": "Prepares a hosted agent sandbox (plain Linux, no containers) for MiOS source work: build packages, the SSOT Rust toolchain, fetched crates. `install` is run by .agents/environment.json; `check` proves it. No credentials, no image build.",
+      "related": [
+        ".agents/environment.json",
+        ".devcontainer/cloud-shell/README.md",
+        "rust-toolchain.toml",
+        "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": ".devcontainer/cloud-shell/bootstrap.sh",
@@ -5852,6 +5866,24 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/miosd/src/agent_apps.rs",
+      "hint": "Native read-only optional graphical agent application selection and broker admission projection.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/agent_apps/broker.rs",
+      "hint": "Disposable native graphical proof through dedicated Cage and one connected FD.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/miosd/src/android.rs",
       "hint": "`miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs, and the one thing it changes by itself is the memory limit of [android.adb].vm_app. Exit codes are the EXIT_* constants.",
       "related": [
@@ -10530,6 +10562,19 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-forza-companion-stack.py",
+      "hint": "Source regression for the verified Forza Horizon 6 fullscreen companion: same-size untitled stack is lowered without focus steal; dialogs, transients, size mismatches, freeze/crash recovery, zram reclaim, and controller capture stay separate.",
+      "related": [
+        "src/mios-rs/miosd/src/placement.rs",
+        "usr/libexec/mios/mios-gamemode-helper",
+        "usr/libexec/mios/mios-gamemode-watch"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-framerate-retina-nested-live.py",
       "hint": "LIVE opt-in (MIOS_LIVE_NESTED=1): in an OWNED nested MiOS PiP session (`mios-gen nested-session --layout pip`,",
       "related": [
@@ -10595,6 +10640,19 @@
         "etc/gamemode.ini",
         "usr/share/polkit-1/rules.d/50-mios-gamemode.rules",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-gamemode-placement-gate.py",
+      "hint": "GameMode offload waits for a mapped-game placement stamp, restores only after game processes exit, skips cache reclaim under zram pressure, preserves Discord/ChatGPT, and never stops K3s or voting-member control-plane units.",
+      "related": [
+        "usr/libexec/mios/mios-gamemode-helper",
+        "usr/libexec/mios/mios-gamemode-watch",
+        "usr/share/mios/mios.toml [gaming.offload]"
       ],
       "functions": [],
       "doc": null,
@@ -12777,6 +12835,20 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-monitor-profile-geometry.sh",
+      "hint": "Tracked CI wrapper that runs the Lua monitor-profile geometry fixture with a test-relative repo root.",
+      "related": [
+        "tests/test-monitor-profile-geometry.lua",
+        "tools/native/mios-gen/src/render.rs"
+      ],
+      "functions": [
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-multimodal-ws.py",
       "hint": "Automated unit test suite for Multi-modal WebSocket Streaming & Sub-100ms Latency (task_615, task_616).",
       "related": [
@@ -13296,6 +13368,20 @@
         "tools/native/mios-pip-gravity/src/hud.rs",
         "usr/share/mios/quickshell/Sidebar.qml",
         "usr/share/mios/mios.toml [desktop.pip_gravity]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-pip-launch-anchor.py",
+      "hint": "Resolution-aware PiP launch anchor and no-focus rules: 1080p/1440p/4K right-rail placement from logical output size, nested desktop keeps no_initial_focus without opening extra monitor windows, browser PiP does not take desktop focus.",
+      "related": [
+        "tools/native/mios-pip-gravity/src/gravity.rs",
+        "tools/native/mios-pip-gravity/src/window.rs",
+        "usr/share/mios/mios.toml [desktop.hyprland].window_rules",
+        "usr/share/mios/hyprland/hyprland.lua"
       ],
       "functions": [],
       "doc": null,
@@ -17988,6 +18074,33 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tools.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/mios-agent-apps-build.py",
+      "hint": "Opt-in private graphical agent app image, canonical agent_cli.desktop_apps.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/mios-agent-apps-launch.py",
+      "hint": "Opt-in private graphical agent app image, canonical agent_cli.desktop_apps.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tools/mios-agent-apps-plan.py",
+      "hint": "Opt-in private graphical agent app image, canonical agent_cli.desktop_apps.",
+      "related": [],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/agent-apps.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -24436,6 +24549,25 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "tools/test_mios_access_shared.py",
+      "hint": "Tests that the people (account rows) come from the shared login database when the machines share one, this machine's own copy first, and from the local pgvector otherwise.",
+      "related": [
+        "usr/lib/mios/mios_access.py",
+        "usr/lib/mios/mios_db_login.py",
+        "usr/share/mios/mios.toml [shared_login]"
+      ],
+      "functions": [
+        "FakeCursor",
+        "FakeConn",
+        "fake_psycopg2",
+        "TestSharedLinks",
+        "TestFromDatabase"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "tools/test_mios_tracked.py",
@@ -31493,6 +31625,8 @@
       ],
       "functions": [
         "_meta",
+        "_shared_links",
+        "_shared_rows",
         "from_database",
         "save",
         "load",
