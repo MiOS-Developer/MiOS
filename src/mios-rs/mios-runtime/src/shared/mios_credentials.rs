@@ -4462,6 +4462,20 @@ fido2 = { origin = "pam://mios", user_presence = true, pin = false }
             &format!("{user}the operator credential (*your mios.html login"),
         );
         assert!(!own.contains("own secret"));
+
+        // Without an operator name there is no user manager to address. A surface with a user of its own still applies.
+        site.reset("");
+        let nameless = VENDOR.replace("username = \"fixop\"\n", "") + "[portal]\nuser = \"p\"\n";
+        let nameless = nameless.replace("ROOT", &site.at("").to_string_lossy());
+        site.put("usr/share/mios/mios.toml", &nameless, 0o644);
+        let scoped = "[quadlets.scope]\nuser = [\"mios-agent-pipe\"]\n";
+        site.put(HOST_TIER, scoped, 0o644);
+        env("MIOS_USER_TOML", &site.at(TIER).to_string_lossy());
+        site.applies("portal", 0, "*");
+        assert_eq!(
+            site.restarts(),
+            queued_restarts(&["mios-agent-pipe.service"])
+        );
     }
 
     #[test]

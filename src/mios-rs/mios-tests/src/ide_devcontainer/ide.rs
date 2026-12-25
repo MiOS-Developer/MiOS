@@ -613,8 +613,8 @@ const CASES: &[Case] = &[
         }
         let theirs = "http://127.0.0.1:9/v1";
         assert_eq!(ask("", theirs)?["MIOS_AI_ENDPOINT"], theirs);
-        let off = ask("[ide.agents]\nenabled = false\n", "")?;
-        assert!(!off.contains_key("MIOS_AI_ENDPOINT"), "{off:?}");
+        let off = "[ide.agents]\nenabled = false\n";
+        assert_eq!(agents(dir.path(), off, &["env"]).ok()?, "");
         Ok(())
     }),
     (
@@ -914,7 +914,7 @@ const CASES: &[Case] = &[
             ),
             (
                 "[ports]\ndevpod_agent = \"x\"\n".into(),
-                "[ports].devpod_agent must be an integer",
+                "[ports].devpod_agent = \"x\" is not a TCP port: write an integer from 1 to 65535",
             ),
         ] {
             for line in [

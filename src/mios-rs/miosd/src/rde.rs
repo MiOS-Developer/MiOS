@@ -1213,11 +1213,8 @@ mod tests {
         let (config, applied) = resolve_onto(with_user_forward(), layers);
         // A flat value is refused where its layer is read, a pin where the ports are derived.
         let said = applied.unwrap_err();
-        assert!(
-            said == format!("[ports].devpod_agent = {shown} is not a TCP port")
-                || said.contains("[ports].devpod_agent must be an integer"),
-            "{layers:?}: {said}"
-        );
+        let want = format!("[ports].devpod_agent = {shown} is not a TCP port");
+        assert!(said.contains(&want), "{layers:?}: {said}");
         assert_eq!(
             config.devpod.agent_port, 8910,
             "{shown}: nothing was applied"
@@ -1293,7 +1290,8 @@ mod tests {
         for bad in NOT_INTEGERS.into_iter().chain(["0", "65536", "-1"]) {
             for overlay in [flat_overlay(bad), agent_overlay(bad)] {
                 let said = from(&overlay).unwrap_err();
-                assert!(said.contains("[ports].devpod_agent"), "{overlay}: {said}");
+                let want = format!("[ports].devpod_agent = {bad} is not a TCP port");
+                assert!(said.contains(&want), "{overlay}: {said}");
             }
         }
         assert!(from("[ports").is_err());
