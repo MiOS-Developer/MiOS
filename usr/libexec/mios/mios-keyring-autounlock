@@ -8,6 +8,8 @@ _MIOS_TOML_GET="$(cd "$(dirname "$0")" && pwd)/mios-toml-get"
 _mios_toml_value() { "$_MIOS_TOML_GET" "$1" "$2" "${3:-}"; }
 
 PW="$(_mios_toml_value 'identity' 'default_password' 'mios')"
+# The shipped password is empty, and the daemon makes no keyring at all with an empty one.
+PW="${PW:-mios}"
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     XDG_RUNTIME_DIR="/run/user/$(id -u)"
