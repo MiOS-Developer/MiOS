@@ -186,7 +186,7 @@ fn service_probe_targets(ssot: &Value, tailnet: &Value) -> Map<String, Value> {
 }
 
 /// (ports key, scheme, port, path) of every https serve route and port-templated [urls] entry, minus hide_apps.
-fn app_probe_targets(
+pub(super) fn app_probe_targets(
     ssot: &Value,
     urls: &Map<String, Value>,
 ) -> Vec<(String, String, i64, String)> {

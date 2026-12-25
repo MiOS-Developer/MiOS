@@ -42,7 +42,7 @@ const TARGET_KEYS: [&str; 16] = [
 
 /// An executable path from the settings, "" when it is not one. A value that is wholly one `${MIOS_*}` reference is
 /// resolved first, and the result must be an absolute path of plain text; a composed reference is refused.
-fn program(merged: &Value, value: &Value) -> String {
+pub(super) fn program(merged: &Value, value: &Value) -> String {
     let mut path = text(value, 256);
     if path.contains("${") {
         path = referred(merged, &path, 16).unwrap_or_default();
@@ -398,43 +398,52 @@ async fn targets(
     }
     let answers = stream::iter(jobs.into_iter().map(|argv| run_owned(argv, timeout))).buffered(6);
     let answers: Vec<_> = answers.collect().await;
-    let mut out = Vec::new();
-    for t in answers.into_iter().filter_map(answer) {
-        let host_portal = private_browser_host_portal(&t, host, facts);
-        if host_portal.is_empty() && !guacamole_target_available(&t, &bindings) {
-            continue;
-        }
-        let kept = |key: &str| {
-            if t[key].is_string() {
-                text(&t[key], 4000).into()
-            } else {
-                Value::Null
-            }
-        };
-        let mut row: Map<String, Value> = TARGET_KEYS
-            .iter()
-            .map(|key| (key.to_string(), kept(key)))
-            .collect();
-        let page = Some(host_portal)
-            .filter(|page| !page.is_empty())
-            .unwrap_or_else(|| portal_desktop_href(&t));
-        if !page.is_empty() {
-            row.insert("browser".into(), page.into());
-        }
-        // How to open a client the page cannot launch rides in the note.
-        let help = text(&t["help"], 4000);
-        if !help.is_empty() {
-            let note = str_of(&row["note"]);
-            let note = if note.is_empty() {
-                help
-            } else {
-                format!("{note} {help}")
-            };
-            row.insert("note".into(), note.into());
-        }
-        out.push(row.into());
+    let answers = answers.into_iter().filter_map(answer);
+    answers
+        .filter_map(|t| target_row(&t, facts, host, &bindings))
+        .collect()
+}
+
+/// What the page gets of one resolved target; None for a stream this machine's Guacamole has no connection for.
+fn target_row(
+    t: &Value,
+    facts: &Value,
+    host: &Value,
+    bindings: &HashSet<(String, String)>,
+) -> Option<Value> {
+    let host_portal = private_browser_host_portal(t, host, facts);
+    if host_portal.is_empty() && !guacamole_target_available(t, bindings) {
+        return None;
     }
-    out
+    let kept = |key: &str| {
+        if t[key].is_string() {
+            text(&t[key], 4000).into()
+        } else {
+            Value::Null
+        }
+    };
+    let mut row: Map<String, Value> = TARGET_KEYS
+        .iter()
+        .map(|key| (key.to_string(), kept(key)))
+        .collect();
+    let page = Some(host_portal)
+        .filter(|page| !page.is_empty())
+        .unwrap_or_else(|| portal_desktop_href(t));
+    if !page.is_empty() {
+        row.insert("browser".into(), page.into());
+    }
+    // How to open a client the page cannot launch rides in the note.
+    let help = text(&t["help"], 4000);
+    if !help.is_empty() {
+        let note = str_of(&row["note"]);
+        let note = if note.is_empty() {
+            help
+        } else {
+            format!("{note} {help}")
+        };
+        row.insert("note".into(), note.into());
+    }
+    Some(row.into())
 }
 
 /// `mios-rdp windows-sessions` for a Windows host, each RDP option with its generated .rdp text.
