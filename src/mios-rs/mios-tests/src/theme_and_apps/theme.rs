@@ -1,5 +1,6 @@
 // AI-hint: Tests of the theme: palettes, terminal insets, GTK and Qt files, the theme bridge, the Zen browser profile and the app menu.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, src/mios-rs/mios-runtime/src/port/mios_theme_render.rs, src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, usr/libexec/mios/mios-sync-theme, usr/libexec/mios/mios-theme-broadcast, usr/share/mios/mios.toml
+use super::session::needs;
 use crate::support::*;
 use regex::Regex;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -56,21 +57,19 @@ fn engine(dir: &Path) -> PathBuf {
 fn json(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap()
 }
-/// The shipped settings and theme sources, in a tree a case may change.
+/// The shipped theme sources and settings, in a tree a case may change.
 fn theme_tree() -> tempfile::TempDir {
-    let dir = tree(&files("^usr/share/mios/theme/"));
-    write(&dir.path().join(SETTINGS), theme_settings());
-    dir
-}
-/// The shipped tables a theme tool reads; the whole file takes over a second to parse each time.
-fn theme_settings() -> &'static str {
     static TEXT: OnceLock<String> = OnceLock::new();
-    TEXT.get_or_init(|| {
+    // Only the tables a theme tool reads: the whole file takes over a second to parse each time.
+    let settings = TEXT.get_or_init(|| {
         let mut all = settings().clone();
         let read = "ai appearance browser browser_ai colors desktop dotfiles ports theme";
         all.retain(|name, _| read.split(' ').any(|one| one == name));
         all.to_string()
-    })
+    });
+    let dir = tree(&files("^usr/share/mios/theme/"));
+    write(&dir.path().join(SETTINGS), settings);
+    dir
 }
 fn read(path: impl AsRef<Path>) -> String {
     let path = path.as_ref();
@@ -356,9 +355,7 @@ pub const CASES: &[Case] = &[
         dotfiles(root, "check gtk4-edge").ok().map(drop)
     }),
     ("the Settings page has every inset", || {
-        if !installed("node") {
-            return skip("node is not installed");
-        }
+        needs(&["node"])?;
         let edge = setting(&["theme", "edge"]).as_table().unwrap();
         let edge = edge.iter().filter(|(_, v)| !v.is_table() && !v.is_array());
         let logo = setting(&["theme", "fastfetch"]).as_table().unwrap();

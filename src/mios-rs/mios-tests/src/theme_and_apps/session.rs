@@ -14,6 +14,14 @@ use std::{
 const QML: &str = "usr/share/mios/quickshell";
 const IBUS: &str = "usr/lib/systemd/user/mios-ibus.service";
 
+/// The programs a case starts; it is skipped when one is missing.
+pub(super) fn needs(programs: &[&str]) -> Check {
+    match programs.iter().find(|program| !installed(program)) {
+        Some(program) => skip(format!("{program} is not installed")),
+        None => Ok(()),
+    }
+}
+
 fn value(path: &str) -> &'static toml::Value {
     setting(&path.split('/').collect::<Vec<_>>())
 }
@@ -37,9 +45,7 @@ fn fixture(name: &str) -> &'static str {
 }
 /// One check of the shell's own functions and bindings, run by node.
 fn shell(check: &str) -> Check {
-    if !installed("node") {
-        return skip("node is not installed");
-    }
+    needs(&["node"])?;
     let script = "tests/fixtures/desktop-session/shell.js";
     run("node").args([script, check]).ok().map(drop)
 }
@@ -139,9 +145,7 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("Qt apps know the style the session names", || {
-        if !installed("qt6ct") {
-            return skip("qt6ct is not installed");
-        }
+        needs(&["qt6ct"])?;
         let home = tempfile::tempdir()?;
         // Any widget program does: this one stays until it is stopped.
         let mut app = run("timeout")
@@ -245,9 +249,7 @@ pub const CASES: &[Case] = &[
         Ok(())
     }),
     ("systemd accepts the IBus unit beside Fedora's", || {
-        if !installed("systemd-analyze") {
-            return skip("systemd-analyze is not installed");
-        }
+        needs(&["systemd-analyze"])?;
         let dir = tempfile::tempdir()?;
         let put = |name: &str, text: &str| write(&dir.path().join(name), text);
         let bus = "[Service]\nType=dbus\nBusName=org.freedesktop.IBus\nExecStart=/usr/bin/true\n";
@@ -282,11 +284,12 @@ pub const CASES: &[Case] = &[
             .map(drop)
     }),
     ("the IBus portal finds the daemon the unit starts", || {
-        for program in "dbus-run-session gdbus ibus-daemon /usr/libexec/ibus-portal".split(' ') {
-            if !installed(program) {
-                return skip(format!("{program} is not installed"));
-            }
-        }
+        needs(&[
+            "dbus-run-session",
+            "gdbus",
+            "ibus-daemon",
+            "/usr/libexec/ibus-portal",
+        ])?;
         let unit = text(IBUS).replace("$$", "$");
         let line = |key, n: usize| unit_values(&unit, "Service", key)[n];
         // The daemon's children may outlive the session and hold its output, so that goes to a file.
@@ -342,9 +345,7 @@ pub const CASES: &[Case] = &[
         // Asked from outside the session on the screen: without "auto" logind finds no session to lock.
         let asks = [idle["before_sleep_cmd"], word("recipes/lock-screen/linux")];
         assert_eq!(asks, ["loginctl lock-session auto"; 2]);
-        if !installed("hyprlock") || !installed("hypridle") {
-            return skip("hyprlock or hypridle is not installed");
-        }
+        needs(&["hyprlock", "hypridle"])?;
         lacks(&without_compositor("hyprlock")?, &["Config"])?;
         // "No rules configured" is right: it locks on request, not after a while.
         let said = without_compositor("hypridle")?;
@@ -382,9 +383,7 @@ pub const CASES: &[Case] = &[
         let loader = &loader
             .captures(config)
             .ok_or("the shell loads no polkit agent")?[1];
-        if !installed("quickshell") {
-            return skip("Quickshell is not installed");
-        }
+        needs(&["quickshell"])?;
         let shell = fixture("polkit-shell.qml").replace("LOADER", loader);
         let said = quickshell(&shell, Path::new(""))?;
         let shown = said.lines().filter_map(|l| Some(&l[l.find("SHOWN")?..]));
@@ -398,9 +397,7 @@ pub const CASES: &[Case] = &[
         // A panel gets no keyboard input unless it asks for it.
         let asks = "\n    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive\n";
         has(text(&format!("{QML}/SecretPrompt.qml")), &[asks])?;
-        if !installed("quickshell") {
-            return skip("Quickshell is not installed");
-        }
+        needs(&["quickshell"])?;
         let reply = tempfile::NamedTempFile::new()?;
         let said = quickshell(fixture("secret-shell.qml"), reply.path())?;
         assert_eq!(fs::read_to_string(reply.path())?, "pw", "{said}");
@@ -506,17 +503,15 @@ pub const CASES: &[Case] = &[
         let flip = "@DIR@/reproject flip";
         let shipped = text("usr/share/mios/mios.toml").replace(name("reproject_cmd"), flip);
         let own = |command: &str| {
-            let mut own = String::from("[theme.wsl_bridge]\n");
-            for (name, value) in [
-                ("light_color_scheme", "lt"),
-                ("light_gtk_theme", "my-light"),
-                ("dark_color_scheme", "dk"),
-                ("dark_gtk_theme", "my-dark"),
-                ("reproject_cmd", command),
-            ] {
-                own += &format!("{name}=\"{value}\"\n");
-            }
-            own
+            format!(
+                r#"[theme.wsl_bridge]
+light_color_scheme="lt"
+light_gtk_theme="my-light"
+dark_color_scheme="dk"
+dark_gtk_theme="my-dark"
+reproject_cmd="{command}"
+"#
+            )
         };
         let (own, silent, broken) = (own(flip), own(""), own("/nonexistent/x"));
         let my_light = Some(["lt", "my-light"]);
@@ -629,7 +624,7 @@ pub const CASES: &[Case] = &[
         symlink("/nonexistent-theme", at(LINK))?;
 
         let named = sync(&["--check"]).refused("remoteUser 'mios-dev' must not be set")?;
-        for stale in [
+        let stale = [
             "vscode/settings.json: workbench.experimental.modernUI is '<absent>'",
             "code-server/settings.json: window.density.layout is 'comfortable'",
             "terminal shortcut settings differ from [keybindings] projection",
@@ -637,9 +632,8 @@ pub const CASES: &[Case] = &[
             "etc/skel/.vscode/settings.json: byte copy differs",
             ".vscode/settings.json: byte copy is missing",
             workspace,
-        ] {
-            has(&named, &[stale])?;
-        }
+        ];
+        has(&named, &stale)?;
         assert!(!at(workspace).exists(), "--check wrote a file");
         has(&sync(&[]).ok()?, &["5 targets + the client-portable"])?;
 
