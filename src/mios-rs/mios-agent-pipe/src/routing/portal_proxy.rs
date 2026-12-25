@@ -695,15 +695,52 @@ pub(super) fn browser_fault(why: &axum::Error) -> Option<u16> {
         .and_then(fault)
 }
 
+/// Keeps a browser's size requests from guacd until the desktop has drawn its first picture. guacd 1.6.0 uses its VNC
+/// connection in the size handler without checking that it exists yet, so a size sent while it still waits for the
+/// sign-in ends the connection's process. The last held size is sent afterwards.
+#[derive(Default)]
+struct SizeHold {
+    ready: bool,
+    held: String,
+}
+
+impl SizeHold {
+    /// What of the browser's text goes on now.
+    fn keep(&mut self, text: &str) -> String {
+        if self.ready {
+            return text.to_owned();
+        }
+        let (mut on, mut size) = (String::with_capacity(text.len()), None);
+        for part in text.split_inclusive(';') {
+            if part.starts_with("4.size,") && part.ends_with(';') {
+                size = Some(part);
+            } else {
+                on.push_str(part);
+            }
+        }
+        if let Some(size) = size {
+            self.held = size.to_owned();
+        }
+        on
+    }
+
+    /// The size to send now: given once, with the text that carries the first picture on the desktop's own layer.
+    fn release(&mut self, text: &str) -> Option<String> {
+        static PICTURE: LazyLock<Regex> =
+            LazyLock::new(|| regex(r"(?:^|;)3\.img,\d+\.\d+,\d+\.\d+,1\.0,"));
+        if self.ready || !PICTURE.is_match(text) {
+            return None;
+        }
+        self.ready = true;
+        Some(std::mem::take(&mut self.held)).filter(|size| !size.is_empty())
+    }
+}
+
 /// Which side ended a connection, the close code or the kind of failure, and what a side that broke the protocol is told.
 type Ended = (&'static str, String, u16);
 
-async fn bridge<S>(
-    ws: WebSocket,
-    upstream: WebSocketStream<S>,
-    encode_text: bool,
-    trace_desktop: bool,
-) where
+async fn bridge<S>(ws: WebSocket, upstream: WebSocketStream<S>, encode_text: bool, desktop: bool)
+where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (to_browser, mut browser) = ws.split();
@@ -712,6 +749,8 @@ async fn bridge<S>(
     let pong = Notify::new();
     let started = Instant::now();
     let (sent, received) = (Traffic::new(started), Traffic::new(started));
+    let hold = std::sync::Mutex::new(SizeHold::default());
+    let hold = || hold.lock().unwrap_or_else(|e| e.into_inner());
 
     let upward = async {
         loop {
@@ -734,8 +773,15 @@ async fn bridge<S>(
                 }
                 None => break ("browser", "1006".into(), 1000),
             };
+            let message = match message {
+                Message::Text(text) if desktop => Message::text(hold().keep(&text)),
+                message => message,
+            };
+            if desktop && message.is_empty() {
+                continue;
+            }
             let units = match &message {
-                Message::Text(text) if trace_desktop => text.chars().count(),
+                Message::Text(text) if desktop => text.chars().count(),
                 message => message.len(),
             };
             sent.start_write();
@@ -767,15 +813,31 @@ async fn bridge<S>(
                 None => break ("desktop-read", "1006".into(), 1000),
             };
             let units = match &message {
-                ws::Message::Text(text) if trace_desktop => text.chars().count(),
+                ws::Message::Text(text) if desktop => text.chars().count(),
                 ws::Message::Binary(bytes) => bytes.len(),
                 _ => 0,
+            };
+            let shown = match &message {
+                ws::Message::Text(text) if desktop => Some(text.clone()),
+                _ => None,
             };
             received.start_write();
             if to_browser.lock().await.send(message).await.is_err() {
                 break ("browser-write", "ConnectionClosed".into(), 1000);
             }
             received.finish_write(units);
+            let size = shown.and_then(|text| hold().release(&text));
+            if let Some(size) = size {
+                if to_upstream
+                    .lock()
+                    .await
+                    .send(Message::text(size))
+                    .await
+                    .is_err()
+                {
+                    break ("desktop-read", "ConnectionClosed".into(), 1000);
+                }
+            }
         }
     };
     let (side, status, told): Ended = tokio::select! {
@@ -783,7 +845,7 @@ async fn bridge<S>(
         ended = downward => ended,
         () = silent(&to_upstream, &pong) => ("desktop-read", "1006".into(), 1011),
     };
-    if trace_desktop {
+    if desktop {
         let (sent, received) = (sent.counts(), received.counts());
         info!(
             "Guacamole tunnel ended: first={side} status={status} elapsed={:.1}s \
@@ -823,17 +885,18 @@ async fn bridge<S>(
 }
 
 /// Copy frames both ways until either side ends, then close both. `encode_text` sends the browser's text frames as
-/// binary (the terminal); `trace_desktop` logs which side closed first, never a payload.
+/// binary (the terminal); `desktop`, for Guacamole's tunnel, holds sizes back (`SizeHold`) and logs which side closed
+/// first, never a payload.
 pub fn bridge_ws<S>(
     ws: WebSocket,
     upstream: WebSocketStream<S>,
     encode_text: bool,
-    trace_desktop: bool,
+    desktop: bool,
 ) -> BoxFuture<'static, ()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    Box::pin(bridge(ws, upstream, encode_text, trace_desktop))
+    Box::pin(bridge(ws, upstream, encode_text, desktop))
 }
 
 /// Open a WebSocket to a loopback service. The handshake is done here because the client library refuses a service
@@ -912,7 +975,7 @@ pub fn proxy_ws(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .collect();
-    let trace_desktop = path.trim_start_matches('/') == "guacamole/websocket-tunnel";
+    let desktop = path.trim_start_matches('/') == "guacamole/websocket-tunnel";
     upgrade
         .protocols(subprotocols.first().cloned())
         .max_message_size(WS_BROWSER_MAX)
@@ -923,7 +986,7 @@ pub fn proxy_ws(
                 .await
                 .unwrap_or(Err("TimeoutError"))
             {
-                Ok(upstream) => bridge(ws, upstream, false, trace_desktop).await,
+                Ok(upstream) => bridge(ws, upstream, false, desktop).await,
                 Err(why) => {
                     warning!("portal proxy WS :{port} failed ({why})");
                     let failed = ws::Message::Close(Some(ws::CloseFrame {
@@ -944,22 +1007,30 @@ pub fn proxy_ws(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routing::portal;
     use axum::{
         extract::{Path, State},
         routing::any,
-        Router,
+        Extension, Router,
     };
-    use tokio::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        sync::mpsc,
+    };
     use tokio_tungstenite::{
         connect_async,
-        tungstenite::{
-            client::IntoClientRequest, protocol::frame::coding::CloseCode, Error as WsError,
-        },
+        tungstenite::{client::IntoClientRequest, Error as WsError},
+        MaybeTlsStream,
     };
+    use tower::ServiceExt;
 
-    fn parts(headers: &[(&str, &str)], scheme: &str) -> Parts {
+    /// A request with one header a line.
+    fn parts(headers: &str, scheme: &str) -> Parts {
         let mut request = axum::http::Request::new(());
-        for (name, value) in headers {
+        for line in headers.lines() {
+            let (name, value) = line.split_once(": ").unwrap();
             let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
             request.headers_mut().append(name, value.parse().unwrap());
         }
@@ -970,104 +1041,90 @@ mod tests {
         request.into_parts().0
     }
 
+    fn owned(headers: &[(&str, &str)]) -> Vec<(String, String)> {
+        let own = |(k, v): &(&str, &str)| ((*k).to_owned(), (*v).to_owned());
+        headers.iter().map(own).collect()
+    }
+
     async fn serve(router: Router) -> i64 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(listener, router).await });
         port.into()
     }
 
     #[test]
-    fn links_follow_the_request_and_never_a_malformed_host() {
+    fn links_rewrites_and_headers() {
         let app = App::for_test("", &[]);
-        let svc = json!({"name": "Open WebUI", "port": 9301, "path": "/",
-                         "container_name": "mios-open-webui", "local": "http://127.0.0.1:9301/"});
-        let url = |headers: &[(&str, &str)], public: &str| {
-            resolve_public_url(&app, &parts(headers, "http"), &svc, "fallback-host", public)
-        };
-        assert_eq!(
-            url(&[("host", "localhost:8700")], ""),
-            "http://localhost:9301/"
-        );
-        assert_eq!(
-            url(
-                &[
-                    ("x-forwarded-host", "[fd7a::1]:8700, x"),
-                    ("x-forwarded-proto", "https")
-                ],
-                ""
-            ),
-            "https://[fd7a::1]:9301/"
-        );
-        assert_eq!(
-            url(&[("host", "evil@localhost:8700")], ""),
-            "http://fallback-host:9301/"
-        );
-        assert_eq!(
-            url(&[("host", "h")], " p.example "),
-            "https://p.example:9301/"
-        );
+        let owui = json!({"name": "Open WebUI", "port": 9301, "path": "/",
+                          "container_name": "mios-open-webui", "local": "http://127.0.0.1:9301/"});
+        let proto = "host: localhost:8700\nx-forwarded-proto: javascript";
+        let ipv6 = "x-forwarded-host: [fd7a::1]:8700, x\nx-forwarded-proto: https";
         let set = App::for_test("", &[("MIOS_PUBLIC_HOST", "env.example")]);
-        assert_eq!(
-            resolve_public_url(&set, &parts(&[], ""), &svc, "", "p"),
-            "https://env.example:9301/"
-        );
-        let odd = parts(&[("x-forwarded-proto", "javascript")], "https");
-        assert_eq!(request_scheme(&odd), "https");
-        let hosts = [
-            "localhost:8700",
-            "[fd7a::1]:8700",
-            "[fd7a::1]x",
-            "[]",
-            "[a",
-            "[[a]",
-            " h ",
-            "a b",
-            "h:",
-            "h:1x",
-            ":80",
-            "h/e",
-            "h;",
-            "a:1:2",
-        ];
-        assert_eq!(
-            hosts.map(strip_host_port),
-            [
-                "localhost",
-                "[fd7a::1]",
+        for (app, headers, public, url) in [
+            (&app, "host: localhost:8700", "", "http://localhost"),
+            (&app, ipv6, "", "https://[fd7a::1]"),
+            (&app, proto, "", "http://localhost"),
+            (&app, "", "", "http://fallback-host"),
+            (
+                &app,
+                "host: evil@localhost:8700",
                 "",
-                "",
-                "",
-                "",
-                "h",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                ""
-            ]
-        );
+                "http://fallback-host",
+            ),
+            (&app, "host: localhost/evil", "", "http://fallback-host"),
+            (&app, "host: h", " p.example ", "https://p.example"),
+            (&set, "", "p", "https://env.example"),
+        ] {
+            let request = parts(headers, "http");
+            let got = resolve_public_url(app, &request, &owui, "fallback-host", public);
+            assert_eq!(got, format!("{url}:9301/"), "{headers} with {public:?}");
+        }
+        for (host, name) in [
+            ("localhost:8700", "localhost"),
+            ("[fd7a::1]:8700", "[fd7a::1]"),
+            ("[fd7a::1]x", ""),
+            ("[]", ""),
+            ("[a", ""),
+            ("[[a]", ""),
+            (" h ", "h"),
+            ("a b", ""),
+            ("h:", ""),
+            ("h:1x", ""),
+            (":80", ""),
+            ("h/e", ""),
+            ("h;", ""),
+            ("a:1:2", ""),
+        ] {
+            assert_eq!(strip_host_port(host), name, "host {host}");
+        }
 
-        let plain = parts(&[], "http");
-        assert_eq!(embed_metadata(&plain, &svc, "u"), (true, "u".into()));
-        let proxied = (true, "/portal/proxy/9301/".to_owned());
-        assert_eq!(embed_metadata(&odd, &svc, "u"), proxied);
-        let forge = json!({"name": "Forge", "port": 9302});
-        let proxied = (true, "/portal/proxy/9302/".to_owned());
-        assert_eq!(embed_metadata(&plain, &forge, "u"), proxied);
-        let hidden = json!({"port": 1, "path": "/healthz"});
-        assert_eq!(embed_metadata(&plain, &hidden, "u"), (false, String::new()));
-        let shell = json!({"port": 7, "kind": "terminal"});
-        assert_eq!(
-            embed_metadata(&plain, &shell, "u"),
-            (true, "/portal/terminal/7".into())
-        );
-    }
+        let (plain, odd) = (parts("", "http"), parts(proto, "https"));
+        assert_eq!(request_scheme(&odd), "https", "scheme of the connection");
+        for (request, svc, embed) in [
+            (&plain, owui.clone(), Some("u")),
+            (&odd, owui, Some("/portal/proxy/9301/")),
+            (
+                &plain,
+                json!({"name": "Forge", "port": 9302}),
+                Some("/portal/proxy/9302/"),
+            ),
+            (&plain, json!({"port": 1, "path": "/healthz"}), None),
+            (
+                &plain,
+                json!({"port": 1, "container_name": "mios-webtools-crawl4ai"}),
+                None,
+            ),
+            (
+                &plain,
+                json!({"port": 7, "kind": "terminal"}),
+                Some("/portal/terminal/7"),
+            ),
+        ] {
+            let want = (embed.is_some(), embed.unwrap_or("").to_owned());
+            assert_eq!(embed_metadata(request, &svc, "u"), want, "embed {svc}");
+        }
 
-    #[test]
-    fn rewrites_match_the_python() {
         for (from, to) in [
             (
                 "default-src 'self' http://127.0.0.1:9302; frame-ancestors 'none'",
@@ -1078,7 +1135,7 @@ mod tests {
                 "connect-src 'self'/x http://localhost:93021 https://localhost:9302a; frame-ancestors 'self'",
             ),
         ] {
-            assert_eq!(rewrite_csp(from, 9302), to);
+            assert_eq!(rewrite_csp(from, 9302), to, "CSP {from}");
         }
         for (from, to) in [
             ("http://127.0.0.1:9302/login", "/portal/proxy/9302/login"),
@@ -1089,7 +1146,7 @@ mod tests {
             ("/portal/proxy/9302/a", "/portal/proxy/9302/a"),
             ("a", "a"),
         ] {
-            assert_eq!(rewrite_location(from, 9302), to);
+            assert_eq!(rewrite_location(from, 9302), to, "location {from}");
         }
         for (from, scheme, to) in [
             (
@@ -1105,8 +1162,12 @@ mod tests {
             ("a=1", "https", "a=1; Path=/portal/proxy/9302/"),
             (" ; ", "http", " ; "),
         ] {
-            assert_eq!(rewrite_set_cookie(from, 9302, scheme), to);
+            assert_eq!(rewrite_set_cookie(from, 9302, scheme), to, "cookie {from}");
         }
+        // Relative links stay: the base leads them to the page's own folder.
+        const GUACAMOLE: &str = r#"<head><link href="images/logo-64.png"><link href="guacamole.css"></head><script src="guacamole-common-js/all.min.js">"#;
+        let based = r#"<head><base href="/portal/proxy/9302/guacamole/">"#;
+        let based = GUACAMOLE.replace("<head>", based);
         for (from, path, to) in [
             (
                 r#"<html><head></head><body><a href="/repo">r</a><img src="/logo.png"><a href="//cdn/x"></body></html>"#,
@@ -1128,202 +1189,274 @@ mod tests {
                 "/guacamole/",
                 r#"<base href="/portal/proxy/9302/k/"><form ACTION="/portal/proxy/9302/z src="/portal/proxy/9302/y"><a data-href="/portal/proxy/9302/q" xhref="/n">"#,
             ),
+            (GUACAMOLE, "/guacamole/", &based),
+            (GUACAMOLE, "/guacamole/index.html", &based),
+            (
+                r#"<head><base href=""></head>"#,
+                "/guacamole/",
+                r#"<head><base href="/portal/proxy/9302/guacamole/"></head>"#,
+            ),
+            (
+                r#"<head><base href="/a b"></head>"#,
+                "/",
+                r#"<head><base href="/portal/proxy/9302/a%20b"></head>"#,
+            ),
+            (
+                "<head></head>",
+                "/\"><script>alert(1)</script>/x",
+                r#"<head><base href="/portal/proxy/9302/%22%3E%3Cscript%3Ealert%281%29%3C/script%3E/"></head>"#,
+            ),
         ] {
-            assert_eq!(rewrite_html(from, 9302, path), to);
+            assert_eq!(rewrite_html(from, 9302, path), to, "page {from} at {path}");
         }
-        for path in [
-            "..",
-            "a/../b",
-            "%25252e%25252e/secret",
-            "..%5csecret",
-            "a/..%2fb",
-            "a%00",
+        for (path, climbs) in [
+            ("..", true),
+            ("a/../b", true),
+            ("%25252e%25252e/secret", true),
+            ("..%5csecret", true),
+            ("a/..%2fb", true),
+            ("a%00", true),
+            ("a..b/c", false),
+            ("%zz/%", false),
+            ("ok/%C3%A9", false),
+            ("", false),
         ] {
-            assert!(has_path_traversal(path), "{path}");
+            assert_eq!(has_path_traversal(path), climbs, "path {path}");
         }
-        for path in ["a..b/c", "%zz/%", "ok/%C3%A9", ""] {
-            assert!(!has_path_traversal(path), "{path}");
+        for (from, to) in [
+            ("__Host-mios_device=1;;mios_portal", ""),
+            ("a=b=c; mios_portalx=1", "a=b=c; mios_portalx=1"),
+        ] {
+            assert_eq!(strip_portal_cookie(from), to, "sent cookies {from}");
         }
-        assert_eq!(strip_portal_cookie("__Host-mios_device=1;;mios_portal"), "");
-        assert_eq!(
-            strip_portal_cookie("a=b=c; mios_portalx=1"),
-            "a=b=c; mios_portalx=1"
-        );
+
+        for (row, decoded, label) in [
+            ("an encoding nobody asked for", false, Some("gzip")),
+            ("an encoding undone here", true, None),
+        ] {
+            let headers = owned(&[("content-type", "text/html"), ("content-encoding", "gzip")]);
+            let reply = relayed(200, &headers, b"<head>".to_vec(), decoded, 1, "/", "http");
+            let got = reply.headers().get("content-encoding");
+            assert_eq!(
+                got.map(HeaderValue::as_bytes),
+                label.map(str::as_bytes),
+                "{row}"
+            );
+        }
+        let headers = owned(&[
+            ("content-type", "text/plain"),
+            ("content-type", "text/html"),
+            ("x-name", "caf\u{e9}\u{ff}"),
+            ("x-price", "1 \u{20ac}"),
+        ]);
+        let reply = relayed(200, &headers, Vec::new(), false, 1, "/", "http");
+        for (name, bytes) in [
+            ("x-name", &b"caf\xe9\xff"[..]),
+            ("x-price", "1 \u{20ac}".as_bytes()),
+            ("content-type", b"text/plain, text/html; charset=utf-8"),
+        ] {
+            assert_eq!(reply.headers()[name].as_bytes(), bytes, "header {name}");
+        }
+
+        let traffic = Traffic::new(Instant::now());
+        traffic.start_write();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(traffic.counts().pending_ms() >= 20.0, "unfinished write");
+        traffic.finish_write(7);
+        traffic.start_write();
+        traffic.finish_write(3);
+        let counts = traffic.counts();
+        assert_eq!((counts.frames, counts.units), (2, 10), "write totals");
+        assert!(counts.slowest_ms() >= 20.0, "slowest write");
+        assert_eq!(counts.pending_ms(), 0.0, "finished write");
     }
 
     #[tokio::test]
     async fn a_page_goes_through_whole_and_without_the_portals_session() {
         // Answers with the page; the request it saw is in the x-saw header.
-        let upstream = serve(Router::new().fallback(any(|request: Request| async move {
-            let (parts, body) = request.into_parts();
-            let body = to_bytes(body, 99).await.unwrap();
-            let mut saw =
-                json!({"url": parts.uri.to_string(), "body": String::from_utf8_lossy(&body)});
-            for (name, value) in &parts.headers {
-                saw[name.as_str()] = value.to_str().unwrap().into();
-            }
-            let file = parts.uri.path().ends_with(".js");
-            let mut reply = Response::new(Body::from("<head></head>"));
-            for (name, value) in [
-                (
-                    "content-type",
-                    if file {
-                        "application/javascript; v=1"
-                    } else {
-                        "text/html"
-                    },
-                ),
-                ("x-saw", &saw.to_string()),
-                ("x-frame-options", "DENY"),
-                ("clear-site-data", "*"),
-                ("etag", "\"e\""),
-                ("set-cookie", "a=1"),
-                ("set-cookie", "b=2; Secure"),
-            ] {
-                reply.headers_mut().append(name, value.parse().unwrap());
-            }
-            reply
-        })))
+        let asked = Arc::new(AtomicUsize::new(0));
+        let hits = asked.clone();
+        let upstream = serve(
+            Router::new().fallback(any(move |request: Request| async move {
+                hits.fetch_add(1, SeqCst);
+                let (parts, body) = request.into_parts();
+                let body = to_bytes(body, 99).await.unwrap();
+                let mut saw =
+                    json!({"url": parts.uri.to_string(), "body": String::from_utf8_lossy(&body)});
+                for (name, value) in &parts.headers {
+                    saw[name.as_str()] = value.to_str().unwrap().into();
+                }
+                let own = &parts.headers["host"].to_str().unwrap();
+                let file = parts.uri.path().ends_with(".js");
+                let kind = ["text/html", "application/javascript; v=1"][usize::from(file)];
+                let csp = format!("img-src http://{own}; frame-ancestors 'none'");
+                let mut reply = Response::new(Body::from("<head></head>"));
+                for (name, value) in [
+                    ("content-type", kind),
+                    ("x-saw", &saw.to_string()),
+                    ("x-frame-options", "DENY"),
+                    ("clear-site-data", "*"),
+                    ("etag", "\"e\""),
+                    ("last-modified", "Fri, 12 Dec 2026 00:00:00 GMT"),
+                    ("cache-control", "max-age=3600"),
+                    ("content-security-policy", &csp),
+                    ("location", &format!("http://{own}/login")),
+                    ("set-cookie", "a=1"),
+                    ("set-cookie", "b=2; Secure"),
+                ] {
+                    reply.headers_mut().append(name, value.parse().unwrap());
+                }
+                reply
+            })),
+        )
         .await;
         let app = App::for_test("", &[]);
         let services =
             [json!({"port": upstream, "local": format!("http://127.0.0.1:{upstream}/")})];
-        let send = |path: &'static str, headers: &[(&str, &str)], body: &'static str| {
+        let send = |path: &'static str, headers: &str, body: &'static str| {
             let mut head = parts(headers, "http");
             head.method = axum::http::Method::POST;
             head.uri = "/x?q=1%202".parse().unwrap();
             let request = Request::from_parts(head, Body::from(body));
             proxy_http(&app, request, upstream, path, &services)
         };
-        let common = [
-            ("cookie", "mios_portal=abc.sig; keep=1"),
-            ("cookie", "mios_device=2"),
-            ("origin", "http://portal"),
-            ("if-none-match", "\"old\""),
-            ("te", "trailers"),
-        ];
-        let page = send(
-            "app/é x",
-            &[&common[..], &[("accept", "text/html,*/*")]].concat(),
-            "hi",
-        )
-        .await;
-        let saw = |r: &Response| -> Value {
-            serde_json::from_slice(r.headers()["x-saw"].as_bytes()).unwrap()
+        let common =
+            "cookie: mios_portal=abc.sig; keep=1\ncookie: mios_device=2\norigin: http://portal\n\
+                      if-none-match: \"old\"\nif-modified-since: Thu, 11 Dec 2026 00:00:00 GMT\nte: trailers\n";
+        let html = format!("{common}accept: text/html,*/*");
+        let page = send("app/é x", &html, "hi").await;
+        let file = send("app/x.js", common, "").await;
+        let empty = send("empty", "range: bytes=0-1", "").await;
+        let session = send("a", "cookie: mios_portal=abc.sig", "").await;
+        let framed = send("a", &format!("{common}sec-fetch-dest: iframe"), "").await;
+        let opened = send("a", &format!("{common}sec-fetch-dest: document"), "").await;
+        let whole = json!({"if-none-match": null, "if-modified-since": null});
+        let fresh = json!({"etag": [], "last-modified": [], "cache-control": ["no-cache"]});
+        let saw = |row: &str, r: &Response| -> Value {
+            let seen = r.headers().get("x-saw");
+            let seen = seen.unwrap_or_else(|| panic!("{row}: {}", r.status()));
+            serde_json::from_slice(seen.as_bytes()).unwrap()
         };
         let own = format!("127.0.0.1:{upstream}");
-        let seen = saw(&page);
-        assert_eq!(seen["url"], "/app/%C3%A9%20x?q=1%202");
-        assert_eq!(
-            (&seen["cookie"], &seen["body"]),
-            (&json!("keep=1"), &json!("hi"))
-        );
-        assert_eq!(
-            (&seen["host"], &seen["origin"]),
-            (&json!(own), &json!(format!("http://{own}")))
-        );
-        assert!(seen["if-none-match"].is_null() && seen["te"].is_null());
-        assert_eq!(saw(&send("empty", &[], "").await)["content-length"], "0");
-        let has = |r: &Response, name: &str| r.headers().contains_key(name);
-        assert!(
-            !has(&page, "x-frame-options") && !has(&page, "clear-site-data") && !has(&page, "etag")
-        );
-        assert_eq!(page.headers()["cache-control"], "no-cache");
-        assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
-        let cookies: Vec<_> = page.headers().get_all("set-cookie").iter().collect();
         let base = format!("/portal/proxy/{upstream}/");
-        assert_eq!(
-            cookies,
-            [&format!("a=1; Path={base}"), &format!("b=2; Path={base}")]
-        );
-        let body = to_bytes(page.into_body(), 999).await.unwrap();
-        assert_eq!(body, format!("<head><base href=\"{base}app/\"></head>"));
+        for (row, reply, sees, gets) in [
+            (
+                "page",
+                &page,
+                json!({"url": "/app/%C3%A9%20x?q=1%202", "body": "hi", "cookie": "keep=1", "host": own,
+                       "origin": format!("http://{own}"), "if-none-match": null, "if-modified-since": null, "te": null}),
+                json!({"x-frame-options": [], "clear-site-data": [], "etag": [], "last-modified": [], "cache-control": ["no-cache"],
+                       "content-type": ["text/html; charset=utf-8"], "location": [format!("{base}login")],
+                       "content-security-policy": ["img-src 'self'; frame-ancestors 'self'"],
+                       "set-cookie": [format!("a=1; Path={base}"), format!("b=2; Path={base}")]}),
+            ),
+            (
+                "file",
+                &file,
+                json!({"if-none-match": "\"old\"", "if-modified-since": "Thu, 11 Dec 2026 00:00:00 GMT"}),
+                json!({"etag": ["\"e\""], "content-type": ["application/javascript"], "cache-control": ["max-age=3600"],
+                       "last-modified": ["Fri, 12 Dec 2026 00:00:00 GMT"]}),
+            ),
+            ("page in a frame", &framed, whole.clone(), fresh.clone()),
+            ("page opened by itself", &opened, whole, fresh),
+            (
+                "range without a body",
+                &empty,
+                json!({"content-length": "0", "accept-encoding": "gzip, deflate"}),
+                json!({}),
+            ),
+            (
+                "only the session",
+                &session,
+                json!({"cookie": null}),
+                json!({}),
+            ),
+        ] {
+            for (name, value) in sees.as_object().unwrap() {
+                assert_eq!(
+                    saw(row, reply)[name],
+                    *value,
+                    "{row}: the service sees {name}"
+                );
+            }
+            for (name, values) in gets.as_object().unwrap() {
+                let got = reply.headers().get_all(name).iter();
+                let got: Vec<_> = got.map(|value| value.to_str().unwrap()).collect();
+                assert_eq!(json!(got), *values, "{row}: the browser gets {name}");
+            }
+        }
+        let based = format!("<head><base href=\"{base}app/\"></head>");
+        for (row, reply, text) in [("page", page, &*based), ("file", file, "<head></head>")] {
+            let body = to_bytes(reply.into_body(), 999).await.unwrap();
+            assert_eq!(body, text, "{row}: body");
+        }
 
-        let file = send("app/x.js", &common, "").await;
-        assert_eq!(saw(&file)["if-none-match"], "\"old\"");
-        assert_eq!(file.headers()["etag"], "\"e\"");
-        assert_eq!(file.headers()["content-type"], "application/javascript");
-        assert_eq!(
-            to_bytes(file.into_body(), 999).await.unwrap(),
-            "<head></head>"
-        );
-
-        assert_eq!(send("a/..%2fb", &[], "").await.status(), 400);
-        assert_eq!(send("a\nb", &[], "").await.status(), 502);
-        let ranged = send("empty", &[("range", "bytes=0-1")], "").await;
-        assert_eq!(saw(&ranged)["accept-encoding"], "gzip, deflate");
-        let mut broken = Request::new(Body::from_stream(futures_util::stream::iter([Err::<
-            Bytes,
-            _,
-        >(
-            "cut"
-        )])));
+        let before = asked.load(SeqCst);
+        for (path, status) in [
+            ("..", 400),
+            ("a/../b", 400),
+            ("%25252e%25252e/secret", 400),
+            ("..%5csecret", 400),
+            ("a/..%2fb", 400),
+            ("a\nb", 502),
+        ] {
+            assert_eq!(send(path, "", "").await.status(), status, "path {path:?}");
+        }
+        let cut = futures_util::stream::iter([Err::<Bytes, _>("cut")]);
+        let mut broken = Request::new(Body::from_stream(cut));
         *broken.method_mut() = axum::http::Method::POST;
         let refused = proxy_http(&app, broken, upstream, "x", &services).await;
-        assert_eq!(refused.status(), 400);
+        assert_eq!(refused.status(), 400, "a body that breaks off");
         let ask = |port, services| proxy_http(&app, Request::default(), port, "", services);
-        assert_eq!(ask(1, &services[..]).await.status(), 404);
+        assert_eq!(ask(1, &services[..]).await.status(), 404, "unknown port");
         let dead = ask(1, &[json!({"port": 1})]).await;
-        assert_eq!(dead.status(), 502);
+        assert_eq!(dead.status(), 502, "dead service");
         let why = to_bytes(dead.into_body(), 99).await.unwrap();
-        assert_eq!(why, r#"{"error":"upstream unavailable"}"#);
+        assert_eq!(why, r#"{"error":"upstream unavailable"}"#, "dead service");
 
+        // The same through the Portal's own routes.
         let settings = format!("[ports]\nsearxng = {upstream}");
-        let found = proxy_search(&App::for_test(&settings, &[]), Request::default()).await;
-        assert_eq!(saw(&found)["url"], "/search");
-        assert_eq!(proxy_search(&app, Request::default()).await.status(), 500);
-    }
-
-    #[test]
-    fn an_encoding_nobody_asked_for_is_passed_on_with_its_label() {
-        let headers = [("content-type", "text/html"), ("content-encoding", "gzip")]
-            .map(|(k, v)| (k.to_owned(), v.to_owned()));
-        let reply = |decoded| relayed(200, &headers, b"<head>".to_vec(), decoded, 1, "/", "http");
-        assert_eq!(reply(false).headers()["content-encoding"], "gzip");
-        assert!(!reply(true).headers().contains_key("content-encoding"));
-    }
-
-    #[test]
-    fn header_values_keep_their_bytes_and_repeats_are_joined() {
-        let headers = [
-            ("content-type", "text/plain"),
-            ("content-type", "text/html"),
-            ("x-name", "caf\u{e9}\u{ff}"),
-            ("x-price", "1 \u{20ac}"),
-        ]
-        .map(|(k, v)| (k.to_owned(), v.to_owned()));
-        let reply = relayed(200, &headers, Vec::new(), false, 1, "/", "http");
-        let value = |name: &str| reply.headers()[name].as_bytes();
-        assert_eq!(value("x-name"), b"caf\xe9\xff");
-        assert_eq!(value("x-price"), "1 \u{20ac}".as_bytes());
-        assert_eq!(
-            value("content-type"),
-            b"text/plain, text/html; charset=utf-8"
-        );
-    }
-
-    type Shared = Arc<Vec<Value>>;
-
-    async fn portal(services: Vec<Value>) -> i64 {
-        let route = |State(services): State<Shared>,
-                     Path((port, path)): Path<(i64, String)>,
-                     upgrade: WebSocketUpgrade,
-                     request: Parts| async move {
-            proxy_ws(upgrade, &request, port, &path, &services)
+        let open = App::for_test(&settings, &[("MIOS_PORTAL_REQUIRE_LOGIN", "0")]);
+        open.preset(portal::PortalServices(services.to_vec()));
+        let routes = portal::router()
+            .layer(Extension(auth::Scope::default()))
+            .with_state(open);
+        let get = |path: String| {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            routes.clone().oneshot(request)
         };
-        serve(
-            Router::new()
-                .route("/p/{port}/{*path}", any(route))
-                .with_state(Arc::new(services)),
-        )
-        .await
+        for (row, path, status) in [
+            ("climbing", format!("{base}%2e%2e/b"), 400),
+            ("unknown port", "/portal/proxy/1/".into(), 404),
+        ] {
+            assert_eq!(get(path).await.unwrap().status(), status, "route: {row}");
+        }
+        assert_eq!(asked.load(SeqCst), before, "a refusal asked the service");
+        for (path, url) in [
+            (format!("{base}index.html"), "/index.html"),
+            ("/portal/search?q=linux".into(), "/search?q=linux"),
+        ] {
+            let found = get(path).await.unwrap();
+            assert_eq!(saw(url, &found)["url"], url, "route: the service is asked");
+        }
+        let unset = proxy_search(&app, Request::default()).await;
+        assert_eq!(unset.status(), 500, "search without a port");
     }
 
-    #[tokio::test]
-    async fn websocket_frames_cross_and_refusals_never_connect() {
-        // Echoes frames, ignores the subprotocol, closes on "bye"; the first frame names what it was asked.
-        let upstream = serve(Router::new().fallback(any(
-            |upgrade: WebSocketUpgrade, request: Parts| async move {
+    type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+    /// The proxy on loopback (`/p/{port}/{path}`), the terminal's bridge (`/t`), and a service whose connections the
+    /// test holds itself, each with what it was asked.
+    struct Relay {
+        at: i64,
+        service: i64,
+        given: mpsc::UnboundedReceiver<(WebSocket, String)>,
+    }
+
+    impl Relay {
+        async fn start() -> Relay {
+            let (hand, given) = mpsc::unbounded_channel();
+            let take = move |upgrade: WebSocketUpgrade, request: Parts| async move {
                 let text = |name: &str| first_header(&request.headers, name);
                 let asked = format!(
                     "{} {} {} [{}]",
@@ -1332,174 +1465,459 @@ mod tests {
                     text("sec-websocket-protocol"),
                     text("cookie")
                 );
-                upgrade.on_upgrade(|mut ws| async move {
-                    ws.send(ws::Message::text(asked)).await.unwrap();
-                    while let Some(Ok(message)) = ws.recv().await {
-                        if message == ws::Message::text("bye") {
-                            return;
-                        }
-                        ws.send(message).await.unwrap();
-                    }
-                })
-            },
-        )))
-        .await;
-        let services = vec![json!({"port": upstream}), json!({"port": 1})];
-        let portal = portal(services).await;
-        let url = |port: i64, rest: &str| format!("ws://127.0.0.1:{portal}/p/{port}/{rest}");
-
-        let mut request = url(upstream, "ws/é?t=1").into_client_request().unwrap();
-        for (name, value) in [
-            ("sec-websocket-protocol", "guacamole, b"),
-            ("cookie", "mios_portal=s"),
-        ] {
-            request.headers_mut().insert(name, value.parse().unwrap());
-        }
-        let (mut client, reply) = connect_async(request).await.unwrap();
-        assert_eq!(reply.headers()["sec-websocket-protocol"], "guacamole");
-        let asked = format!("/ws/%C3%A9?t=1 http://127.0.0.1:{upstream} guacamole, b []");
-        assert_eq!(client.next().await.unwrap().unwrap(), Message::text(asked));
-        for message in [Message::text("é"), Message::binary(vec![0, 200])] {
-            client.send(message.clone()).await.unwrap();
-            assert_eq!(client.next().await.unwrap().unwrap(), message);
-        }
-        let (mut leaving, _) = connect_async(url(upstream, "ws")).await.unwrap();
-        leaving.next().await.unwrap().unwrap();
-        leaving.close(None).await.unwrap();
-        // The side that closes first gets its answer.
-        assert!(matches!(leaving.next().await, Some(Ok(Message::Close(_)))));
-
-        client.send(Message::text("bye")).await.unwrap();
-        let Message::Close(Some(frame)) = client.next().await.unwrap().unwrap() else {
-            panic!("no close frame");
-        };
-        assert_eq!(frame.code, CloseCode::Normal);
-
-        for (port, path) in [
-            (9, "ws"),
-            (upstream, "..%2fb"),
-            (upstream, "%252e%252e/secret"),
-        ] {
-            match connect_async(url(port, path)).await {
-                Err(WsError::Http(reply)) => assert_eq!(reply.status(), 403),
-                other => panic!("{other:?}"),
-            }
-        }
-        let (mut client, _) = connect_async(url(1, "ws")).await.unwrap();
-        let Message::Close(Some(frame)) = client.next().await.unwrap().unwrap() else {
-            panic!("no close frame");
-        };
-        assert_eq!(frame.code, CloseCode::Error);
-    }
-
-    /// A bridge between a client and the server side of a second connection, both held by the test.
-    async fn bridged() -> (
-        impl Stream<Item = Message> + Unpin,
-        impl Sink<Message> + Unpin,
-        WebSocket,
-    ) {
-        let (hand, mut given) = tokio::sync::mpsc::unbounded_channel();
-        let service = serve(Router::new().fallback(any(
-            move |upgrade: WebSocketUpgrade| async move {
-                upgrade.on_upgrade(move |ws| async move {
-                    let _ = hand.send(ws);
-                })
-            },
-        )))
-        .await;
-        let browser = serve(Router::new().fallback(any(
-            move |upgrade: WebSocketUpgrade| async move {
-                upgrade.on_upgrade(move |ws| async move {
-                    let upstream = connect_async(format!("ws://127.0.0.1:{service}/"))
-                        .await
-                        .unwrap();
-                    bridge_ws(ws, upstream.0, true, true).await;
-                })
-            },
-        )))
-        .await;
-        let (client, _) = connect_async(format!("ws://127.0.0.1:{browser}/"))
-            .await
-            .unwrap();
-        let (to, from) = client.split();
-        (
-            from.filter_map(|m| std::future::ready(m.ok())),
-            to,
-            given.recv().await.unwrap(),
-        )
-    }
-
-    #[tokio::test]
-    async fn a_terminal_gets_bytes_and_each_side_ends_by_itself() {
-        let (mut from, mut to, mut service) = bridged().await;
-        assert!(to.send(Message::text("0ls")).await.is_ok());
-        let first = service.recv().await.unwrap().unwrap();
-        assert_eq!(first, ws::Message::Binary("0ls".into()));
-        // The service does not answer the close, and the browser does not wait for it.
-        assert!(to.send(Message::Close(None)).await.is_ok());
-        let ended = async { while from.next().await.is_some() {} };
-        timeout(Duration::from_secs(5), ended).await.unwrap();
-        let end = service.recv().await;
-        assert!(matches!(end, Some(Ok(ws::Message::Close(Some(f)))) if f.code == 1000));
-
-        let (mut from, _to, service) = bridged().await;
-        drop(service);
-        let end = timeout(Duration::from_secs(5), from.next()).await.unwrap();
-        assert!(matches!(end, Some(Message::Close(Some(f))) if f.code == CloseCode::Normal));
-    }
-
-    #[test]
-    fn a_held_write_shows_in_the_counts() {
-        let traffic = Traffic::new(Instant::now());
-        traffic.start_write();
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(traffic.counts().pending_ms() >= 20.0, "unfinished");
-        traffic.finish_write(7);
-        traffic.start_write();
-        traffic.finish_write(3);
-        let counts = traffic.counts();
-        assert_eq!((counts.frames, counts.units), (2, 10), "totals");
-        assert!(counts.slowest_ms() >= 20.0, "slowest");
-        assert_eq!(counts.pending_ms(), 0.0, "finished");
-    }
-
-    #[tokio::test]
-    async fn a_broken_handshake_or_frame_gets_its_own_close_code() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let upstream = serve(Router::new().fallback(any(
-            |upgrade: WebSocketUpgrade, request: Parts| async move {
-                let mut reply =
-                    upgrade.on_upgrade(|mut ws| async move { while ws.recv().await.is_some() {} });
-                if request.uri.path() == "/extended" {
+                let path = request.uri.path();
+                let known = (path == "/guacamole/websocket-tunnel").then_some("guacamole");
+                let mut reply = upgrade.protocols(known).on_upgrade(|ws| async move {
+                    let _ = hand.send((ws, asked));
+                });
+                if path == "/extended" {
                     let name = header::SEC_WEBSOCKET_EXTENSIONS;
                     reply.headers_mut().insert(name, "x".parse().unwrap());
                 }
                 reply
-            },
-        )))
-        .await;
-        let portal = portal(vec![json!({"port": upstream})]).await;
-        for (path, frame, code) in [
-            ("extended", &[][..], 1011u16),
-            ("a%23b", &[], 1011),
-            ("ok", &[0x83, 0x80, 0, 0, 0, 0], 1002),
-            ("ok", &[0x81, 0x81, 0, 0, 0, 0, 0xff], 1007),
+            };
+            let service = serve(Router::new().fallback(any(take))).await;
+            let proxy = |State(services): State<Arc<Vec<Value>>>,
+                         Path((port, path)): Path<(i64, String)>,
+                         upgrade: WebSocketUpgrade,
+                         request: Parts| async move {
+                proxy_ws(upgrade, &request, port, &path, &services)
+            };
+            let terminal = move |upgrade: WebSocketUpgrade| async move {
+                upgrade.on_upgrade(move |ws| async move {
+                    let upstream = connect_async(format!("ws://127.0.0.1:{service}/")).await;
+                    bridge_ws(ws, upstream.unwrap().0, true, false).await;
+                })
+            };
+            let services = vec![json!({"port": service}), json!({"port": 1})];
+            let router = Router::new()
+                .route("/p/{port}/{*path}", any(proxy))
+                .route("/t", any(terminal))
+                .with_state(Arc::new(services));
+            Relay {
+                at: serve(router).await,
+                service,
+                given,
+            }
+        }
+
+        async fn connect(
+            &self,
+            path: &str,
+            headers: &[(&'static str, &str)],
+        ) -> Result<(Client, String), WsError> {
+            let url = format!("ws://127.0.0.1:{}{path}", self.at);
+            let mut request = url.into_client_request()?;
+            for (name, value) in headers {
+                request.headers_mut().insert(*name, value.parse().unwrap());
+            }
+            let (client, reply) = connect_async(request).await?;
+            Ok((
+                client,
+                first_header(reply.headers(), "sec-websocket-protocol"),
+            ))
+        }
+
+        /// Both ends of a connection through the proxy.
+        async fn open(&mut self, path: &str) -> (Client, WebSocket) {
+            let path = format!("/p/{}/{path}", self.service);
+            let (client, _) = self.connect(&path, &[]).await.unwrap();
+            (client, self.given.recv().await.unwrap().0)
+        }
+    }
+
+    /// The code of the close frame that comes next.
+    async fn told(client: &mut Client, row: &str) -> u16 {
+        match timeout(Duration::from_secs(5), client.next()).await {
+            Ok(Some(Ok(Message::Close(Some(frame))))) => frame.code.into(),
+            other => panic!("{row}: {other:?}"),
+        }
+    }
+
+    async fn service_told(service: &mut WebSocket, row: &str) -> u16 {
+        match timeout(Duration::from_secs(5), service.recv()).await {
+            Ok(Some(Ok(ws::Message::Close(Some(frame))))) => frame.code,
+            other => panic!("{row}: {other:?}"),
+        }
+    }
+
+    fn bye(code: u16, reason: &'static str) -> Option<CloseFrame> {
+        Some(CloseFrame {
+            code: code.into(),
+            reason: reason.into(),
+        })
+    }
+
+    const TUNNEL: &str = "guacamole/websocket-tunnel";
+    const SECRET: &str = "never-log-this-é";
+
+    async fn websocket_cases() {
+        let mut relay = Relay::start().await;
+        let own = relay.service;
+        let offered = [
+            ("sec-websocket-protocol", "guacamole, b"),
+            ("cookie", "mios_portal=s"),
+        ];
+        let path = format!("/p/{own}/ws/é?t=1");
+        let (mut client, protocol) = relay.connect(&path, &offered).await.unwrap();
+        let (mut service, asked) = relay.given.recv().await.unwrap();
+        assert_eq!(protocol, "guacamole", "the service ignored the subprotocol");
+        let want = format!("/ws/%C3%A9?t=1 http://127.0.0.1:{own} guacamole, b []");
+        assert_eq!(asked, want, "what the service is asked");
+        for (message, same) in [
+            (Message::text("é"), ws::Message::text("é")),
+            (
+                Message::binary(vec![0, 200]),
+                ws::Message::Binary(vec![0, 200].into()),
+            ),
         ] {
-            let mut client = tokio::net::TcpStream::connect(format!("127.0.0.1:{portal}"))
+            client.send(message.clone()).await.unwrap();
+            assert_eq!(service.recv().await.unwrap().unwrap(), same, "up");
+            service.send(same).await.unwrap();
+            assert_eq!(client.next().await.unwrap().unwrap(), message, "down");
+        }
+        drop(service);
+        assert_eq!(
+            told(&mut client, "service gone").await,
+            1000,
+            "service gone"
+        );
+
+        let (mut client, _service) = relay.open("ws").await;
+        client.close(None).await.unwrap();
+        let answer = client.next().await;
+        assert!(
+            matches!(answer, Some(Ok(Message::Close(_)))),
+            "the side that closes first gets its answer: {answer:?}"
+        );
+
+        for (port, path) in [
+            (9, "ws"),
+            (own, ".."),
+            (own, "%2e%2e/b"),
+            (own, "..%2fb"),
+            (own, "a/..%2fb"),
+            (own, "%252e%252e/secret"),
+            (own, "..%5csecret"),
+        ] {
+            match relay.connect(&format!("/p/{port}/{path}"), &[]).await {
+                Err(WsError::Http(reply)) => assert_eq!(reply.status(), 403, "{port} {path}"),
+                other => panic!("{port} {path}: {other:?}"),
+            }
+        }
+        assert!(relay.given.try_recv().is_err(), "a refusal connected");
+        let (mut client, _) = relay.connect("/p/1/ws", &[]).await.unwrap();
+        assert_eq!(
+            told(&mut client, "dead service").await,
+            1011,
+            "dead service"
+        );
+
+        // The terminal: text goes up as bytes, and neither side's end waits for the other's answer.
+        let (mut client, _) = relay.connect("/t", &[]).await.unwrap();
+        let (mut service, _) = relay.given.recv().await.unwrap();
+        client.send(Message::text("0ls")).await.unwrap();
+        let first = service.recv().await.unwrap().unwrap();
+        assert_eq!(first, ws::Message::Binary("0ls".into()), "terminal input");
+        client.send(Message::Close(None)).await.unwrap();
+        let ended = async { while client.next().await.is_some() {} };
+        let ended = timeout(Duration::from_secs(5), ended).await;
+        ended.expect("a page that leaves waits for its terminal");
+        assert_eq!(
+            service_told(&mut service, "page left").await,
+            1000,
+            "page left"
+        );
+        let (mut client, _) = relay.connect("/t", &[]).await.unwrap();
+        drop(relay.given.recv().await.unwrap());
+        assert_eq!(
+            told(&mut client, "terminal gone").await,
+            1000,
+            "terminal gone"
+        );
+
+        // The log of these is read by the test that started this process, in this order.
+        guacamole_round_trips(&mut relay).await;
+        let (client, mut service) = relay.open(TUNNEL).await;
+        drop(client);
+        assert_eq!(
+            service_told(&mut service, "phone gone").await,
+            1000,
+            "phone gone"
+        );
+        let (mut client, mut service) = relay.open(TUNNEL).await;
+        client.close(bye(4001, SECRET)).await.unwrap();
+        assert_eq!(
+            service_told(&mut service, "phone closed").await,
+            1000,
+            "phone closed"
+        );
+        for code in [1000, 1011] {
+            let (mut client, mut service) = relay.open(TUNNEL).await;
+            service.send(ws::Message::text(SECRET)).await.unwrap();
+            let bye = ws::CloseFrame {
+                code,
+                reason: SECRET.into(),
+            };
+            service.send(ws::Message::Close(Some(bye))).await.unwrap();
+            assert_eq!(client.next().await.unwrap().unwrap(), Message::text(SECRET));
+            assert_eq!(told(&mut client, "desktop closed").await, 1000, "{code}");
+        }
+        // More than the sockets hold, for a phone that does not read.
+        let (mut client, mut service) = relay.open(TUNNEL).await;
+        let frame = SECRET.repeat(2 << 20);
+        service.send(ws::Message::text(frame)).await.unwrap();
+        sleep(Duration::from_millis(200)).await;
+        client.send(Message::Close(None)).await.unwrap();
+        assert_eq!(
+            service_told(&mut service, "phone held it up").await,
+            1000,
+            "phone held it up"
+        );
+        let (client, mut service) = relay.open("another/websocket-tunnel").await;
+        drop(client);
+        assert_eq!(
+            service_told(&mut service, "another service").await,
+            1000,
+            "another service"
+        );
+
+        for (row, path, frame, code) in [
+            ("an extension nobody offered", "extended", &[][..], 1011u16),
+            ("a fragment", "a%23b", &[], 1011),
+            ("a reserved opcode", "ok", &[0x83, 0x80, 0, 0, 0, 0], 1002),
+            ("no UTF-8", "ok", &[0x81, 0x81, 0, 0, 0, 0, 0xff], 1007),
+        ] {
+            let mut client = TcpStream::connect(format!("127.0.0.1:{}", relay.at))
                 .await
                 .unwrap();
             let head = format!(
-                "GET /p/{upstream}/{path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                "GET /p/{own}/{path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
                  Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
             );
             client.write_all(head.as_bytes()).await.unwrap();
             client.write_all(frame).await.unwrap();
+            let end = [&[0x88, 2][..], &code.to_be_bytes()].concat();
             let mut got = Vec::new();
-            while !got.ends_with(&code.to_be_bytes()) {
+            while !got.ends_with(&end) {
                 let byte = timeout(Duration::from_secs(5), client.read_u8()).await;
-                got.push(byte.expect(path).expect(path));
+                got.push(byte.expect(row).expect(row));
             }
-            assert!(got.ends_with(&[&[0x88, 2][..], &code.to_be_bytes()].concat()));
+        }
+    }
+
+    #[tokio::test]
+    async fn sizes_wait_for_the_desktops_first_picture() {
+        const CURSOR: &str = "3.img,1.1,2.14,2.-1,9.image/png,1.0,1.0;";
+        const PICTURE: &str = "4.size,1.0,4.1280,3.800;3.img,1.3,2.14,1.0,9.image/png,1.0,1.0;";
+        let (first, last, later) = (
+            "4.size,3.735,4.1599;",
+            "4.size,4.1599,3.735;",
+            "4.size,3.700,4.1500;",
+        );
+        let inside = format!("3.nop;{first}{last}3.nop;");
+        let sizes = [
+            first,
+            &inside,
+            "",
+            "4.blob,1.0,4.QUJD;",
+            "4.size,1",
+            "3.end;",
+        ];
+        let mut relay = Relay::start().await;
+        for (label, path, browser, before, after) in [
+            (
+                "held, the last one sent",
+                TUNNEL,
+                &sizes[..],
+                &["3.nop;3.nop;", sizes[3], sizes[4], "3.end;"][..],
+                &[last, later][..],
+            ),
+            ("no size", TUNNEL, &["3.nop;"], &["3.nop;"], &[later]),
+            (
+                "another tunnel",
+                "guacamole/other",
+                &sizes,
+                &sizes,
+                &[later],
+            ),
+        ] {
+            let (mut client, mut service) = relay.open(path).await;
+            for text in browser {
+                client.send(Message::text(*text)).await.unwrap();
+            }
+            // Bytes are no instructions.
+            client.send(Message::binary(first)).await.unwrap();
+            for want in before {
+                let got = service.recv().await.unwrap().unwrap();
+                assert_eq!(got, ws::Message::text(*want), "{label}");
+            }
+            let got = service.recv().await.unwrap().unwrap();
+            assert_eq!(got, ws::Message::Binary(first.into()), "{label}");
+            for shown in [
+                ws::Message::text(CURSOR),
+                ws::Message::Binary(PICTURE.into()),
+                ws::Message::text(PICTURE),
+            ] {
+                if shown == ws::Message::text(PICTURE) {
+                    client.send(Message::text("3.nop;")).await.unwrap();
+                    let got = service.recv().await.unwrap().unwrap();
+                    assert_eq!(
+                        got,
+                        ws::Message::text("3.nop;"),
+                        "{label}: nothing sent before the picture"
+                    );
+                }
+                service.send(shown).await.unwrap();
+                client.next().await.unwrap().unwrap();
+            }
+            if after.len() == 2 {
+                let got = service.recv().await.unwrap().unwrap();
+                assert_eq!(got, ws::Message::text(after[0]), "{label}");
+            }
+            client.send(Message::text(later)).await.unwrap();
+            let got = service.recv().await.unwrap().unwrap();
+            assert_eq!(got, ws::Message::text(later), "{label}");
+        }
+    }
+
+    const ROUNDS: usize = 2;
+    const PACKETS: usize = 20;
+    const PACE: Duration = Duration::from_millis(100);
+
+    /// 64 KiB packets at a steady pace, with a sync and a pointer event answered each round.
+    async fn guacamole_round_trips(relay: &mut Relay) {
+        let path = format!("/p/{}/{TUNNEL}", relay.service);
+        let offered = [("sec-websocket-protocol", "guacamole")];
+        let (mut phone, protocol) = relay.connect(&path, &offered).await.unwrap();
+        let (mut peer, asked) = relay.given.recv().await.unwrap();
+        assert_eq!(protocol, "guacamole", "the phone's subprotocol");
+        assert_eq!(peer.protocol().unwrap(), "guacamole", "the desktop's");
+        assert!(asked.starts_with(&format!("/{TUNNEL} ")), "{asked}");
+        let packet = |round: usize, n: usize| {
+            let letter = char::from(b'a' + n as u8).to_string();
+            format!("{round}:{n}:{}", letter.repeat(64 << 10))
+        };
+        const WAIT: Duration = Duration::from_secs(2);
+        let desktop = async {
+            for round in 0..ROUNDS {
+                for n in 0..PACKETS {
+                    sleep(PACE).await;
+                    peer.send(ws::Message::text(packet(round, n)))
+                        .await
+                        .unwrap();
+                }
+                let sync = format!("sync:{round}");
+                peer.send(ws::Message::text(sync.clone())).await.unwrap();
+                for want in [sync, format!("pointer:{round}:73:137")] {
+                    let got = timeout(WAIT, peer.recv()).await.expect(&want);
+                    assert_eq!(got.unwrap().unwrap(), ws::Message::text(want));
+                }
+                let ack = ws::Message::text(format!("pointer-ack:{round}"));
+                peer.send(ack).await.unwrap();
+            }
+        };
+        let person = async {
+            for round in 0..ROUNDS {
+                let sync = format!("sync:{round}");
+                let mut wanted: Vec<_> = (0..PACKETS).map(|n| packet(round, n)).collect();
+                wanted.push(sync.clone());
+                for (n, want) in wanted.into_iter().enumerate() {
+                    let got = timeout(WAIT, phone.next()).await.expect("a packet");
+                    let same = got.unwrap().unwrap() == Message::text(want);
+                    assert!(same, "round {round}: packet {n} differs");
+                }
+                for text in [sync, format!("pointer:{round}:73:137")] {
+                    phone.send(Message::text(text)).await.unwrap();
+                }
+                let ack = timeout(WAIT, phone.next()).await.expect("an ack");
+                let want = Message::text(format!("pointer-ack:{round}"));
+                assert_eq!(ack.unwrap().unwrap(), want);
+            }
+        };
+        tokio::join!(desktop, person);
+        phone.close(bye(1000, "")).await.unwrap();
+        assert_eq!(
+            service_told(&mut peer, "round trips").await,
+            1000,
+            "round trips"
+        );
+    }
+
+    /// The log goes straight to standard output, so the cases run in a process of their own whose output is read here.
+    #[test]
+    fn websockets_cross_and_end_and_only_the_desktops_are_logged() {
+        const CHILD: &str = "MIOS_TEST_PORTAL_PROXY_WS";
+        if std::env::var_os(CHILD).is_some() {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            return runtime.block_on(websocket_cases());
+        }
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("routing::portal_proxy::tests::websockets_cross_and_end_and_only_the_desktops_are_logged")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        let failed = String::from_utf8_lossy(&done.stderr);
+        assert!(
+            done.status.success() && said.contains("1 passed"),
+            "{said}{failed}"
+        );
+        assert!(
+            !said.contains("never-log-this"),
+            "a payload or a reason is logged"
+        );
+        let ended: Vec<&str> = said
+            .lines()
+            .filter_map(|line| Some(line.split_once("Guacamole tunnel ended: ")?.1))
+            .collect();
+        let one = SECRET.chars().count();
+        // Two rounds of 20 packets, a sync and an acknowledgement down; a sync and a pointer event up.
+        let packets = PACKETS * (64 << 10) + 10 * 4 + 10 * 5 + 6 + 13;
+        let rows = [
+            (
+                "round trips",
+                "browser status=1000",
+                [4, 44, 2 * 22, 2 * packets],
+            ),
+            ("phone gone", "browser status=1006", [0; 4]),
+            ("phone closed", "browser status=4001", [0; 4]),
+            ("desktop closed", "desktop status=1000", [0, 1, 0, one]),
+            ("desktop failed", "desktop-read status=1011", [0, 1, 0, one]),
+            ("phone held it up", "browser status=1005", [0; 4]),
+        ];
+        assert_eq!(ended.len(), rows.len(), "{ended:#?}");
+        for ((row, first, counts), line) in rows.into_iter().zip(ended) {
+            let field = |name: &str| -> f64 {
+                let mut words = line.split_whitespace();
+                let value = words.find_map(|w| w.strip_prefix(name)?.strip_prefix('='));
+                let value = value.unwrap_or_else(|| panic!("{row}: no {name}: {line}"));
+                value.trim_end_matches('s').parse().unwrap()
+            };
+            assert!(
+                line.starts_with(&format!("first={first} ")),
+                "{row}: {line}"
+            );
+            let names = [
+                "browser_frames",
+                "desktop_frames",
+                "browser_payload_units",
+                "desktop_payload_units",
+            ];
+            assert_eq!(names.map(field), counts.map(|n| n as f64), "{row}: {line}");
+            let held = row == "phone held it up";
+            let pending = field("to_browser_pending_ms");
+            let waits = (pending >= 10.0, pending == 0.0);
+            assert_eq!(waits, (held, !held), "{row}: {line}");
+            assert_eq!(field("to_desktop_pending_ms"), 0.0, "{row}: {line}");
+            assert!(field("to_browser_max_write_ms") >= 0.0, "{row}: {line}");
+            if counts[0] == 0 {
+                assert_eq!(field("to_desktop_max_write_ms"), 0.0, "{row}: {line}");
+            } else {
+                let least = PACE.as_secs_f64() * (ROUNDS * PACKETS) as f64;
+                assert!(field("elapsed") >= least, "{row}: {line}");
+            }
         }
     }
 }

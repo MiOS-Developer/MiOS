@@ -209,6 +209,12 @@ mod tests {
             r#"{"intent": "chat", "ok": true}"#,
         ),
         (r#"text {"a": 1} more {"b": 2} end"#, r#"{"a": 1, "b": 2}"#),
+        (r#"Plan: {"l": [[1]]} -- done"#, r#"{"l": [[1]]}"#),
+        (r#"} no {"a": 1"#, r#"{"a": 1}"#),
+        (
+            r#"{"a": {"k": [1]}, "b": {"k": 2}}"#,
+            r#"{"a": {"k": [1]}, "b": {"k": 2}, "k": [1]}"#,
+        ),
         // Trailing commas, Python words, comments, empty values.
         (r#"{"a": 1, "b": 2,}"#, r#"{"a": 1, "b": 2}"#),
         (r#"{"a": [1, 2, 3,]}"#, r#"{"a": [1, 2, 3]}"#),
@@ -244,6 +250,23 @@ mod tests {
         ),
         (r#"{"a": 1, "b": }"#, r#"{"a": 1, "b": null}"#),
         (r#"{"a": , "b": }"#, r#"{"a": null, "b": null}"#),
+        // The same inside lists of lists, which no harvest of single fields replaces.
+        (
+            r#"{"l": [[1],], "m": [[2]]}"#,
+            r#"{"l": [[1]], "m": [[2]]}"#,
+        ),
+        (
+            "{\"l\": [[1]], // why, [\n\"m\": [[2]]}",
+            r#"{"l": [[1]], "m": [[2]]}"#,
+        ),
+        (
+            r#"{"l": [[1]], /* why, [ */ "m": [[2]]}"#,
+            r#"{"l": [[1]], "m": [[2]]}"#,
+        ),
+        (
+            r#"{"s": "{", "l": [[True]]}"#,
+            r#"{"s": "{", "l": [[true]]}"#,
+        ),
         // Cut off.
         ("{", "{}"),
         (r#"{"a": 1, "b": 2"#, r#"{"a": 1, "b": 2}"#),
@@ -253,6 +276,7 @@ mod tests {
             r#"{"args": {"q": {"k": 1}}, "why": "so, it"#,
             r#"{"args": {"q": {"k": 1}}, "k": 1}"#,
         ),
+        (r#"{"l": [[1]], "why": "so \" it, is"#, r#"{"l": [[1]]}"#),
         // Broken in the middle.
         (
             r#"{"intent": "agent", "news": true, this is broken garbage"#,
