@@ -1099,6 +1099,42 @@ mod tests {
     }
 
     #[test]
+    fn from_test_power_profiles_and_thermal_governor_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (line, code) in [
+            ("--help", 0),
+            ("daemon --help", 0),
+            ("status --help", 0),
+            ("set-policy --help", 0),
+            ("invalid-cmd", 2),
+        ] {
+            let args: Vec<String> = line.split(' ').map(Into::into).collect();
+            assert_eq!(main(&args), code, "{line}");
+        }
+        let run_at = |milli: &str, ticks: u32| {
+            write(root, CPU, milli);
+            let line = format!("daemon --mock --dt 1 --ticks {ticks} --sysfs-root");
+            let mut args: Vec<String> = line.split(' ').map(Into::into).collect();
+            args.push(root.display().to_string());
+            assert_eq!(main(&args), 0);
+            [EPP_FILE, CAP].map(|file| read(root.join(file)).unwrap())
+        };
+        // Profiles that differ only in the CPU setting keep the GPU limit.
+        host(root);
+        for epp in ["balance_performance", "performance"].repeat(2) {
+            write(root, EPP_FILE, epp);
+            assert_eq!(run_at("82000", 3), ["balance_power", "360000000"], "{epp}");
+        }
+        assert_eq!(run_at("60000", 12), ["performance", "450000000"]);
+        // The temperature of every GPU counts, also of one without a limit.
+        host(root);
+        let igpu = "sys/class/drm/card0/device/hwmon/hwmon1/temp1_input";
+        write(root, igpu, "82000");
+        assert_eq!(run_at("45000", 3), ["balance_power", "360000000"]);
+    }
+
+    #[test]
     fn governor_and_readings_match_the_python() {
         let mut governor = Governor {
             state: NORMAL.into(),
