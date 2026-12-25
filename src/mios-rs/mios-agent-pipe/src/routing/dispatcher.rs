@@ -14,3 +14,12 @@ pub fn modes() -> [&'static str; 5] {
     ]
     .map(Mode::as_str)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn modes_are_the_sorted_names_of_the_handlers() {
+        let wired = ["agent", "chat", "dag", "dispatch", "multi_task"];
+        assert_eq!(super::modes(), wired);
+    }
+}
