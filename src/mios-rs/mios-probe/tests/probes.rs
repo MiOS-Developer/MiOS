@@ -206,3 +206,29 @@ fn an_unknown_probe_set_cannot_run() {
     let out = Command::new(bin()).arg("no-such-set").output().unwrap();
     assert_eq!(Some(2), out.status.code());
 }
+
+/// `enroll-mok.sh --key KEY --status` asks a question; it must not enroll the key.
+#[test]
+fn a_status_flag_turns_an_enrollment_into_a_question() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_mios-mok"))
+            .args(["enroll", "--key", "x.der"])
+            .args(more)
+            .env("PATH", "/none")
+            .env("MIOS_ROOT", &root)
+            .env("MIOS_MOK_LOG_DIR", dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(ask(&["--status"]), "No-secureboot\n");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    assert!(ask(&[]).contains("=== 'MiOS' MOK Enrollment ==="));
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        1,
+        "the log goes where it is told"
+    );
+}

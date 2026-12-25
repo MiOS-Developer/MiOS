@@ -143,10 +143,6 @@ lint-shell:
     @echo "[lint-shell] Running shellcheck"
     bash ./automation/lint-shell.sh
 
-drift-parity:
-    @echo "[drift-parity] Running differential parity harness"
-    bash ./tests/drift-parity.sh
-
 # Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
 verify-both-repos:
     ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
@@ -274,12 +270,11 @@ drift-gate: agent-pipe-check
             else echo "  [FAIL] $t"; fails=$((fails + 1)); fi; \
         done; \
         if [ "$fails" -gt 0 ]; then echo "[drift-gate] $fails tools test(s) failed" >&2; exit 1; fi
-    @echo "[drift-gate] 98-drift-checks.sh"
-    bash ./automation/98-drift-checks.sh
+    @echo "[drift-gate] 98-drift-checks.sh, which must also leave no new file behind"
+    @before="$(git status --porcelain)"; bash ./automation/98-drift-checks.sh || exit; \
+        [ "$before" = "$(git status --porcelain)" ] || { git status --short; echo "[drift-gate] the gate changed the tree" >&2; exit 1; }
     @echo "[drift-gate] tests/drift-gate-negatives.sh"
     bash ./tests/drift-gate-negatives.sh
-    @echo "[drift-gate] tests/drift-gate-readonly.sh"
-    bash ./tests/drift-gate-readonly.sh
     @echo "[drift-gate] tests/test-bake-group.sh"
     bash ./tests/test-bake-group.sh
     @echo "[drift-gate] tests/test-firstboot-prestage.sh"

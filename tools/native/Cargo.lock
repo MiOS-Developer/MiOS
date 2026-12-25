@@ -2876,7 +2876,6 @@ dependencies = [
 name = "mios-hardcode-lint"
 version = "0.3.0"
 dependencies = [
- "proptest",
  "regex",
  "tempfile",
  "toml",
@@ -3105,6 +3104,7 @@ dependencies = [
 name = "mios-ssot-lint"
 version = "0.3.0"
 dependencies = [
+ "tempfile",
  "trycmd",
 ]
 
@@ -3187,6 +3187,7 @@ dependencies = [
 name = "mios-unit-sandbox-lint"
 version = "0.3.0"
 dependencies = [
+ "tempfile",
  "toml",
 ]
 
