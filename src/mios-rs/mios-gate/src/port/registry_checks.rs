@@ -459,6 +459,7 @@ ap = "radio"
                 r#"headless = ["web"]"#,
                 r#"headless = ["web", "gpu", "tpu"]"#,
             )
+            .replace("web = \"hosted\"", "web = \"hosted\"\nfan = \"lost\"")
             .replace(
                 "[blade.shapes.each]",
                 "[blade.any_of]\nap = [\"web\", \"x\"]\n[blade.shapes.each]",
@@ -471,6 +472,8 @@ ap = "radio"
             run("check-plane-boundary", &files).findings,
             [
                 "capability tpu is granted but has no shape in [blade.capability_shapes]",
+                "capability fan has a shape but no archetype grants it (retire the entry)",
+                "capability fan has shape 'lost' with no plane in [blade.role_shapes]",
                 "guest-plane archetype headless claims Blade-plane capability gpu (shape metal)",
                 "hardware role radio (ap) is open to the default node kind blade: [blade].node_kind must default to a kind that hosts no hardware role",
                 "hardware-role unit ap (role radio) lacks ConditionPathExists=/etc/mios/bare: it could start on a hosted node",
