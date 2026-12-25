@@ -888,7 +888,8 @@ mod tests {
                 "Feature: f\nDescription: fd",
                 "[u] m",
                 "Network flow anomaly",
-            ]
+            ],
+            "the texts sent"
         );
         let verbs = verb_version(&database.app("", &[])).await.unwrap();
         for Table { name, .. } in TABLES.iter().filter(|t| t.name != "system_logs") {
@@ -907,7 +908,7 @@ mod tests {
             json!({"key": "size", "x": "[0.2"}),
             json!({"key": "theme", "x": "[0.1"}),
         ];
-        assert_eq!(database.rows(own).await, want);
+        assert_eq!(database.rows(own).await, want, "a key of several columns");
 
         for (label, change, written) in [
             ("same version", "emb_version = emb_version", 0),

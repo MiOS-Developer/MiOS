@@ -52,23 +52,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configuration_only_adds() {
-        let extra = json!(["custom", " pc_type ", "", null, 7]);
-        let all = high_privilege_set(&["powershell_run", "pc_type"], &extra);
-        assert_eq!(
-            Vec::from_iter(all),
-            ["7", "custom", "pc_type", "powershell_run"]
-        );
-        for nothing in [Value::Null, json!([])] {
-            assert_eq!(
-                Vec::from_iter(taint_verb_set(&["web_search"], &nothing)),
-                ["web_search"]
-            );
+    fn configuration_only_adds_and_its_part_is_named() {
+        for (built_in, extra, all) in [
+            (
+                &["powershell_run", "pc_type"][..],
+                json!(["custom", " pc_type ", "", null, 7]),
+                &["7", "custom", "pc_type", "powershell_run"][..],
+            ),
+            (&["pkg"], Value::Null, &["pkg"]),
+            (&["web_search"], json!([]), &["web_search"]),
+            (&["  a ", ""], json!(["b"]), &["a", "b"]),
+        ] {
+            for union in [high_privilege_set, taint_verb_set] {
+                assert_eq!(Vec::from_iter(union(built_in, &extra)), all, "{extra}");
+            }
         }
-    }
-
-    #[test]
-    fn provenance_tells_the_two_sources_apart() {
         assert_eq!(
             provenance(&["c", "b", "a"], &json!(["d", "c"])).to_string(),
             r#"{"total":4,"curated":3,"ssot":2,"ssot_only":["d"],"curated_only":["a","b"],"source":"curated_base + [security].firewall_high_privilege_verbs"}"#

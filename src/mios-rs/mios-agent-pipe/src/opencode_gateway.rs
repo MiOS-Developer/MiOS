@@ -764,10 +764,15 @@ mod tests {
         let turns = "User:\nhé\n\nAssistant:\nNone\n\nTool result:\n{'k': [1, True]}\n\nUser:\nend";
         assert_eq!(
             flatten_messages(&messages).unwrap(),
-            format!("# System instructions\nbe brief\n\nab\n\n# Conversation\n{turns}\n\n# Task\nRespond as the assistant to the latest user turn above.")
+            format!("# System instructions\nbe brief\n\nab\n\n# Conversation\n{turns}\n\n# Task\nRespond as the assistant to the latest user turn above."),
+            "a conversation with system messages"
         );
         messages.as_array_mut().unwrap().drain(..2);
-        assert_eq!(flatten_messages(&messages).unwrap(), turns);
+        assert_eq!(
+            flatten_messages(&messages).unwrap(),
+            turns,
+            "no system message"
+        );
         assert_eq!(flatten_messages(&Value::Null).unwrap(), "");
         let controls = json!([{"content": "\u{1c}\u{1f}"}, {"content": "x\u{1d}"}]);
         assert_eq!(flatten_messages(&controls).unwrap(), "User:\nx");
@@ -789,8 +794,12 @@ mod tests {
             event(json!({"type": "text", "text": " A\u{2028}"})),
             event(json!({"type": "text", "text": "", "state": {"stdout": "S"}})),
         ];
-        assert_eq!(answer(&lines.join("\n"), "e"), "T1  A\u{2028}S");
-        assert_eq!(answer(&lines[0], "e"), "");
+        assert_eq!(
+            answer(&lines.join("\n"), "e"),
+            "T1  A\u{2028}S",
+            "all events"
+        );
+        assert_eq!(answer(&lines[0], "e"), "", "an event without text");
         assert_eq!(answer("plain\n", "e"), "plain");
         assert_eq!(answer("", "e\n"), "e");
         assert_eq!(answer("{\"part\": null}", ""), "");
@@ -881,7 +890,8 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
                 part(json!({"content": "é".repeat(512)})),
                 part(json!({"content": "é".repeat(88)})),
                 end.clone(),
-            ]
+            ],
+            "a stream"
         );
         std::fs::write(bench.dir.path().join("cfg/fail"), "1").unwrap();
         let (status, text) = bench.post(body, false).await;
@@ -893,7 +903,8 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
                 part(json!({"role": "assistant"})),
                 part(json!({ "content": why })),
                 end,
-            ]
+            ],
+            "a stream of a failed run"
         );
 
         for (script, want) in [

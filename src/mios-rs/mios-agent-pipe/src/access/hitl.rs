@@ -100,105 +100,31 @@ pub fn block_result(tool: &str, args: &Value, action_hash: &str) -> Value {
 mod tests {
     use super::*;
 
-    fn set(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|name| name.to_string()).collect()
-    }
-
     #[test]
-    fn a_blank_scope_is_the_default_one() {
+    fn a_scoped_call_is_held_with_a_reference_of_its_own() {
+        let set = |names: &[&str]| BTreeSet::from_iter(names.iter().map(|name| name.to_string()));
         let default = set(&["powershell_run", "pc_click"]);
-        assert_eq!(parse_scope("  ", &default), default);
-        assert_eq!(parse_scope("a, b ,,c", &default), set(&["a", "b", "c"]));
-        assert_eq!(parse_scope(",", &default), set(&[]));
-        assert!(requires_approval("pc_click", true, &default));
-        assert!(!requires_approval("pc_click", false, &default));
-        assert!(!requires_approval("web_search", true, &default));
-    }
-
-    #[test]
-    fn the_strictest_gate_decides_and_approval_lowers_it() {
-        let tier = |ai_mode| Gates {
-            in_tier_scope: true,
-            ai_mode,
-            ..Gates::default()
-        };
-        let name = |hitl_mode| Gates {
-            in_name_scope: true,
-            hitl_enable: true,
-            hitl_mode,
-            ..Gates::default()
-        };
-        let approved = |gates| Gates {
-            approved: true,
-            ..gates
-        };
-        let ro2 = Gates {
-            ro2_block: true,
-            ..Gates::default()
-        };
-        let quarantine = Gates {
-            quarantine_block: true,
-            ..tier("audit")
-        };
-        for (gates, verdict) in [
-            (Gates::default(), "proceed"),
-            (tier("off"), "proceed"),
-            (tier("bogus"), "proceed"),
-            (tier(" BLOCK "), "block"),
-            (tier("audit"), "observe"),
-            (
-                Gates {
-                    in_tier_scope: false,
-                    ..tier("block")
-                },
-                "proceed",
-            ),
-            (name("gate"), "block"),
-            (name("log"), "observe"),
-            (name(""), "observe"),
-            (
-                Gates {
-                    hitl_enable: false,
-                    ..name("gate")
-                },
-                "proceed",
-            ),
-            (
-                Gates {
-                    in_name_scope: false,
-                    ..name("gate")
-                },
-                "proceed",
-            ),
-            (
-                Gates {
-                    in_tier_scope: true,
-                    ai_mode: "audit",
-                    ..name("gate")
-                },
-                "block",
-            ),
-            (
-                Gates {
-                    in_tier_scope: true,
-                    ai_mode: "block",
-                    ..name("log")
-                },
-                "block",
-            ),
-            (ro2, "block"),
-            (quarantine, "block"),
-            (approved(ro2), "observe"),
-            (approved(quarantine), "observe"),
-            (approved(tier("block")), "observe"),
-            (approved(Gates::default()), "proceed"),
+        for (csv, scope) in [
+            ("", &["powershell_run", "pc_click"][..]),
+            ("  ", &["powershell_run", "pc_click"]),
+            ("a, b ,c", &["a", "b", "c"]),
+            ("a,,b,", &["a", "b"]),
+            (",", &[]),
         ] {
-            assert_eq!(decide(gates).as_str(), verdict, "{gates:?}");
+            assert_eq!(parse_scope(csv, &default), set(scope), "{csv:?}");
         }
-    }
-
-    #[test]
-    fn a_held_call_is_a_failure_that_names_its_reference() {
+        for (tool, enabled, scope, asks) in [
+            ("pc_click", true, &default, true),
+            ("pc_click", false, &default, false),
+            ("web_search", true, &default, false),
+            ("pc_click", true, &set(&[]), false),
+        ] {
+            assert_eq!(
+                requires_approval(tool, enabled, scope),
+                asks,
+                "{tool} {enabled}"
+            );
+        }
         assert_eq!(
             block_result(
                 "powershell_run",
@@ -208,5 +134,52 @@ mod tests {
             .to_string(),
             r#"{"success":false,"tool":"powershell_run","args":{"script":"x"},"output":"","stderr":"hitl_pending: 'powershell_run' awaiting human approval (ref 2b64e7e49fb5); approve via POST /v1/hitl/approve","exit_code":-1,"latency_ms":0,"hitl_pending":true,"action_ref":"2b64e7e49fb5"}"#
         );
+        let other = block_result("pc_click", &json!({"x": 1}), "pc_click\0{}");
+        assert_eq!(other["action_ref"], "66ad996d6b69");
+    }
+
+    #[test]
+    fn the_strictest_gate_decides_and_approval_lowers_it() {
+        // In the tier's scope, its mode; in the name's scope, its mode; what else is set.
+        for (tier, ai_mode, name, hitl_mode, more, verdict) in [
+            (false, "", false, "", "", "proceed"),
+            (true, "off", false, "", "", "proceed"),
+            (true, "bogus", false, "", "", "proceed"),
+            (true, " BLOCK ", false, "", "", "block"),
+            (true, "block", false, "", "", "block"),
+            (true, "audit", false, "", "", "observe"),
+            (false, "block", false, "", "", "proceed"),
+            (false, "", true, "gate", "", "block"),
+            (false, "", true, "GATE", "", "block"),
+            (false, "", true, "log", "", "observe"),
+            (false, "", true, "", "", "observe"),
+            (false, "", true, "gate", "disabled", "proceed"),
+            (false, "", false, "gate", "", "proceed"),
+            (true, "audit", true, "gate", "", "block"),
+            (true, "block", true, "log", "", "block"),
+            (false, "", false, "", "ro2", "block"),
+            (true, "audit", false, "", "ro2", "block"),
+            (false, "", false, "", "quarantine", "block"),
+            (true, "audit", false, "", "quarantine", "block"),
+            (false, "", false, "", "ro2 quarantine", "block"),
+            (false, "", false, "", "ro2 approved", "observe"),
+            (false, "", false, "", "quarantine approved", "observe"),
+            (true, "audit", false, "", "quarantine approved", "observe"),
+            (true, "block", false, "", "approved", "observe"),
+            (false, "", true, "gate", "approved", "observe"),
+            (false, "", false, "", "approved", "proceed"),
+        ] {
+            let gates = Gates {
+                in_tier_scope: tier,
+                ai_mode,
+                in_name_scope: name,
+                hitl_enable: !more.contains("disabled"),
+                hitl_mode,
+                ro2_block: more.contains("ro2"),
+                quarantine_block: more.contains("quarantine"),
+                approved: more.contains("approved"),
+            };
+            assert_eq!(decide(gates).as_str(), verdict, "{gates:?}");
+        }
     }
 }
