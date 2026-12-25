@@ -165,6 +165,21 @@ if command -v systemd-sysusers >/dev/null 2>&1; then
     fi
 fi
 
+# Native fitness-function suite (#1637): delegate all build-abort invariants to `miosd postcheck`
+# when available unless MIOS_POSTCHECK_LEGACY=1 is explicitly set.
+if [[ "${MIOS_POSTCHECK_LEGACY:-0}" != "1" ]]; then
+    _postcheck_miosd=""
+    for _c in "${MIOS_MIOSD_BIN:-}" /usr/libexec/mios/miosd; do
+        if [[ -n "$_c" && -x "$_c" ]]; then _postcheck_miosd="$_c"; break; fi
+    done
+    if [[ -n "$_postcheck_miosd" ]] && "$_postcheck_miosd" postcheck --list >/dev/null 2>&1; then
+        mios_log "Running native miosd postcheck fitness-function suite"
+        "$_postcheck_miosd" postcheck --root / || die "Native miosd postcheck failed"
+        mios_ok "Native miosd postcheck passed"
+        exit 0
+    fi
+fi
+
 mios_log "Check OpenSSH version"
 if ! command -v sshd >/dev/null 2>&1; then
     die "Sshd not found in image"
