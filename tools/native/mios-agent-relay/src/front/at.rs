@@ -59,7 +59,7 @@ pub fn main(args: &[String]) -> i32 {
                 return 1;
             }
         }
-        prompt = text(typed.trim_ascii());
+        prompt = text(&typed).trim().to_owned();
         if prompt.is_empty() {
             eprintln!("@: empty prompt. Usage: @ <prompt>  |  @<agent> <prompt>  |  echo Q | @");
             return 2;

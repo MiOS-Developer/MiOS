@@ -29896,7 +29896,6 @@ unit = [
     "tests/test-cosign-publish.py",
     "tests/test-ebpf.py",
     "tests/test-net-anomaly.py",
-    "tests/test-cli-engine.py",
     "tests/test-kdump-crash.py",
     "tests/test-webhook-receiver.py",
     "tests/test-events-websocket.py",

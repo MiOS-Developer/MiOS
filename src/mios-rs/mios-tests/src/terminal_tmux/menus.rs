@@ -731,6 +731,10 @@ fn an_at_prompt_reaches_the_right_agent() -> Check {
         assert_eq!(at(&[prompt], "")?, format!("--no-tools|{prompt}|"));
     }
     assert_eq!(at(&[], "status\n")?, "--no-tools|status|");
+    for blank in ["", " \n", "\u{a0}\n"] {
+        let refused = at(&[], blank).unwrap_err().to_string();
+        assert!(refused.contains("exit 2\n@: empty prompt"), "{refused}");
+    }
 
     // The login shell turns the typed line into those arguments, and keeps the space after @ meaningful.
     let typed = format!(
