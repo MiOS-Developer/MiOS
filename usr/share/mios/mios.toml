@@ -469,7 +469,6 @@ strict_no_write = [
   "mios-mcp-gateway.service",
   "mios-boot-display-report.service",
   "mios-cockpit-link.service",
-  "mios-node.service",
   "mios-policy-arbiter.service",
   "mios-ras-check.service",
   "mios-rdp-usb@.service",
@@ -1843,6 +1842,7 @@ Environment = ["MIOS_PORTS_NODE=${MIOS_PORTS_NODE}", "MIOS_AI_ENDPOINT=http://12
 LimitNOFILE = "65536"
 NoNewPrivileges = "true"
 ProtectSystem = "strict"
+StateDirectory = "mios/node"
 PrivateTmp = "true"
 
 [units."mios-node.service".Install]
