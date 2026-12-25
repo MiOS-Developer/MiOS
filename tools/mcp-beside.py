@@ -20,17 +20,20 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+# Each entry is (method, params, expected_outcome) where expected_outcome is
+# "success" (requires JSON-RPC result with isError != True) or
+# "error" (requires JSON-RPC error or MCP result.isError == True).
 ASK = [
-    ("tools/list", {}),
-    ("resources/list", {}),
-    ("resources/templates/list", {}),
-    ("prompts/list", {}),
-    ("tools/call", {"name": "mios_agent_list", "arguments": {}}),
-    ("tools/call", {"name": "mios_agent_status", "arguments": {}}),
-    ("tools/call", {"name": "tool_search", "arguments": {"query": "window"}}),
-    ("tools/call", {"name": "no_such_tool", "arguments": {}}),
-    ("tools/call", {"name": "mios_agent_probe", "arguments": {}}),
-    ("no/such/method", {}),
+    ("tools/list", {}, "success"),
+    ("resources/list", {}, "success"),
+    ("resources/templates/list", {}, "success"),
+    ("prompts/list", {}, "success"),
+    ("tools/call", {"name": "mios_agent_list", "arguments": {}}, "success"),
+    ("tools/call", {"name": "mios_agent_status", "arguments": {}}, "success"),
+    ("tools/call", {"name": "tool_search", "arguments": {"query": "window"}}, "success"),
+    ("tools/call", {"name": "no_such_tool", "arguments": {}}, "error"),
+    ("tools/call", {"name": "mios_agent_probe", "arguments": {}}, "success"),
+    ("no/such/method", {}, "error"),
 ]
 
 # Volatile fields normalized by name ONLY (never global decimal masking).
@@ -126,13 +129,49 @@ def typed_equal(a: Any, b: Any) -> bool:
     return a == b
 
 
-def compare_pair(python_answer: Any, rust_answer: Any) -> Tuple[bool, str]:
-    """Compare a Python/Rust answer pair with typed parity and transport-failure rejection.
+def is_error_reply(answer: Any) -> bool:
+    """Return True if `answer` is a JSON-RPC error or an MCP tool error (result.isError == True)."""
+    if not isinstance(answer, dict):
+        return False
+    if "error" in answer:
+        return True
+    result = answer.get("result")
+    return isinstance(result, dict) and result.get("isError") is True
 
-    Matching transport-failure sentinels are NEVER accepted as parity.
+
+def satisfies_contract(answer: Any, expected: str) -> bool:
+    """Verify `answer` satisfies its per-method expected outcome ('success' or 'error')."""
+    if is_transport_failure(answer):
+        return False
+    if expected == "success":
+        return isinstance(answer, dict) and "result" in answer and not is_error_reply(answer)
+    if expected == "error":
+        return is_error_reply(answer)
+    return False
+
+
+def compare_pair(
+    python_answer: Any,
+    rust_answer: Any,
+    expected: str = "success",
+) -> Tuple[bool, str]:
+    """Compare a Python/Rust answer pair with per-method contracts, typed parity,
+    and independent transport-failure rejection.
+
+    - Matching transport-failure sentinels are NEVER accepted as parity.
+    - Matching JSON-RPC errors (or MCP isError=True) on required-success methods are rejected.
+    - Equal success replies on expected-negative methods are rejected.
     """
     if is_transport_failure(python_answer) or is_transport_failure(rust_answer):
         return False, "transport_failure"
+    if expected == "success":
+        if not satisfies_contract(python_answer, "success") or not satisfies_contract(rust_answer, "success"):
+            return False, "unexpected_error"
+    elif expected == "error":
+        if not satisfies_contract(python_answer, "error") or not satisfies_contract(rust_answer, "error"):
+            return False, "unexpected_success"
+    else:
+        return False, "invalid_contract"
     norm_py = normalize_value(python_answer)
     norm_rs = normalize_value(rust_answer)
     if typed_equal(norm_py, norm_rs):
@@ -240,11 +279,16 @@ def run(command: List[str]) -> Dict[str, Any]:
     server.send({"method": "notifications/initialized"})
 
     first_tool_s: Optional[float] = None
-    for method, params in ASK:
+    for method, params, expected in ASK:
         t0 = time.monotonic()
         ans = server.ask(method, params)
         dt = round(time.monotonic() - t0, 4)
-        if first_tool_s is None and method == "tools/call":
+        if (
+            first_tool_s is None
+            and method == "tools/call"
+            and expected == "success"
+            and satisfies_contract(ans, "success")
+        ):
             first_tool_s = dt
         answers.append(ans)
         pss_samples.append(sample_pss_mb(server.child.pid))
@@ -310,10 +354,10 @@ def main() -> int:
         )
 
     different = 0
-    for i, (method, params) in enumerate([("initialize", {})] + ASK):
+    for i, (method, params, expected) in enumerate([("initialize", {}, "success")] + ASK):
         py_ans = got["python"]["answers"][i]
         rs_ans = got["rust"]["answers"][i]
-        same, reason = compare_pair(py_ans, rs_ans)
+        same, reason = compare_pair(py_ans, rs_ans, expected=expected)
         different += not same
         name = method + (" " + params["name"] if "name" in params else "")
         tag = "same    " if same else (f"FAIL({reason}) ")

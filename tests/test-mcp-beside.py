@@ -82,6 +82,38 @@ class TestMcpBesideParity(unittest.TestCase):
         self.assertEqual(summary["max_mb"], 18.2)
         self.assertEqual(len(summary["samples_mb"]), 5)
 
+    def test_negative_matching_error_on_required_success_method_rejected(self):
+        """Synthetic negative control 3: matching JSON-RPC error or MCP isError=True
+        on a required-success method must NOT pass as parity."""
+        rpc_err = {"error": {"code": -32603, "message": "internal error"}}
+        same_rpc, reason_rpc = mcp_beside.compare_pair(dict(rpc_err), dict(rpc_err), expected="success")
+        self.assertFalse(same_rpc, "matching JSON-RPC error on required-success must fail")
+        self.assertEqual(reason_rpc, "unexpected_error")
+
+        mcp_err = {"result": {"isError": True, "content": [{"type": "text", "text": "boom"}]}}
+        same_mcp, reason_mcp = mcp_beside.compare_pair(dict(mcp_err), dict(mcp_err), expected="success")
+        self.assertFalse(same_mcp, "matching MCP isError=True on required-success must fail")
+        self.assertEqual(reason_mcp, "unexpected_error")
+
+    def test_negative_equal_success_on_expected_negative_method_rejected(self):
+        """Synthetic negative control 4: equal success replies on an expected-negative
+        method (e.g. no_such_tool / no/such/method) must NOT pass as parity."""
+        ok_reply = {"result": {"content": [{"type": "text", "text": "ok"}], "isError": False}}
+        same, reason = mcp_beside.compare_pair(dict(ok_reply), dict(ok_reply), expected="error")
+        self.assertFalse(same, "equal success on expected-negative method must fail")
+        self.assertEqual(reason, "unexpected_success")
+
+    def test_positive_expected_negative_method_accepts_matching_error(self):
+        rpc_err = {"error": {"code": -32601, "message": "Method not found"}}
+        same, reason = mcp_beside.compare_pair(dict(rpc_err), dict(rpc_err), expected="error")
+        self.assertTrue(same, f"matching error on expected-negative should pass, got {reason}")
+        self.assertEqual(reason, "same")
+
+        mcp_err = {"result": {"isError": True, "content": [{"type": "text", "text": "unknown tool"}]}}
+        same_m, reason_m = mcp_beside.compare_pair(dict(mcp_err), dict(mcp_err), expected="error")
+        self.assertTrue(same_m, f"matching MCP isError=True on expected-negative should pass, got {reason_m}")
+        self.assertEqual(reason_m, "same")
+
 
 if __name__ == "__main__":
     unittest.main()
