@@ -293,7 +293,17 @@ pub fn named_by_us(app: &Arc<App>, headers: &HeaderMap) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::{
+        access::policy::stub,
+        routing::{
+            chat, classify::route_domain, refine::refine_intent, router::route,
+            routing::RoutingDomains, toolcatalogue::ensure_action_route,
+            vision::client_tools_complete,
+        },
+        server::enrich::RoutedDomain,
+    };
     use std::{io::Write, path::Path};
+    use tower::ServiceExt;
 
     /// tailscaled's LocalAPI on a unix socket, answering in two parts.
     pub(crate) fn tailscaled(folder: &Path) -> String {
@@ -331,119 +341,79 @@ pub(crate) mod tests {
         path.to_str().unwrap().to_owned()
     }
 
-    #[test]
-    fn a_backend_gets_only_its_own_credential() {
-        let app = App::for_test(
-            "",
-            &[
-                ("MIOS_AGENT_PIPE_BACKEND", "http://gate:1/v1"),
-                ("MIOS_AGENT_PIPE_BACKEND_KEY", " k1 "),
-            ],
-        );
-        let config = app.part::<Config>();
-        let mut agents = config.agent_auth_by_hostport.lock().unwrap();
-        agents.insert("peer:2".into(), "X-Key: secret:x ".into());
-        agents.insert("odd:3".into(), "X-Key:".into());
-        drop(agents);
-        let sent = |endpoint: &str, name: &str| {
-            let mut headers = vec![(name.to_owned(), "old".to_owned())];
-            apply_outbound_auth(&app, &mut headers, endpoint);
-            headers
-        };
-        let pair = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
-        assert_eq!(
-            sent("http://gate:1/v1/chat", "AUTHORIZATION"),
-            pair("Authorization", "Bearer k1")
-        );
-        assert_eq!(sent("http://peer:2", "x-key"), pair("X-Key", "secret:x"));
-        for other in ["http://odd:3/v1", "http://gate:12/v1", ""] {
-            assert_eq!(sent(other, "x-key"), pair("x-key", "old"), "{other}");
-            assert_eq!(probe_auth_headers(&app, other), []);
-        }
-    }
-
     #[tokio::test]
-    async fn the_dispatch_priority_goes_with_the_request() {
-        let app = App::for_test("", &[]);
-        ctx::scope(async {
-            ctx::set(DispatchPrio(2.5));
-            let (mut headers, mut body) = (Vec::new(), json!({"model": "m"}));
-            apply_outbound_auth(&app, &mut headers, "http://nobody:1");
-            apply_priority_body(&mut body);
-            assert_eq!(headers, [(PRIORITY_HEADER.to_owned(), "2.5".to_owned())]);
-            assert_eq!(body, json!({"model": "m", "priority": -2.5}));
-        })
-        .await;
-        let values = [
-            0.0, 0.5, 10.0, 1234567.0, 0.00001234, 100000.0, 1e20, -3.25, 0.1234567,
-        ];
-        assert_eq!(
-            values.map(general).join(" "),
-            "0 0.5 10 1.23457e+06 1.234e-05 100000 1e+20 -3.25 0.123457"
-        );
-    }
-
-    #[test]
-    fn a_shared_key_is_the_operator_and_nothing_else_is() {
+    async fn only_a_proven_caller_has_a_name() {
+        // The shared keys are the operator's, and nothing else is.
         let env = [
             ("MIOS_AGENT_PIPE_BACKEND_KEY", "k1"),
             ("MIOS_AGENT_PIPE_INGRESS_KEY", "k2"),
             ("MIOS_CALLER_KEYS_PATH", "/nonexistent/keys.json"),
         ];
-        let app = App::for_test("", &env);
+        let (app, open) = (App::for_test("", &env), App::for_test("", &env[2..]));
         let operator = json!({"principal": "operator", "scope": "full", "via": "shared-key"});
-        assert_eq!(
-            check_inbound_principal(&app, " k1 "),
-            Some(operator.clone())
-        );
-        assert_eq!(check_inbound_principal(&app, "k2"), Some(operator));
-        let open = App::for_test("", &env[2..]);
-        for (app, token) in [(&app, "k3"), (&app, ""), (&open, ""), (&open, "k1")] {
-            assert_eq!(check_inbound_principal(app, token), None, "{token}");
+        for (app, token, who) in [
+            (&app, " k1 ", Some(&operator)),
+            (&app, "k2", Some(&operator)),
+            (&app, "k3", None),
+            (&app, "", None),
+            (&open, "", None),
+            (&open, "k1", None),
+        ] {
+            assert_eq!(check_inbound_principal(app, token).as_ref(), who, "{token}");
         }
-    }
 
-    #[test]
-    fn the_key_file_is_read_again_when_it_changes() {
+        // The key file is read again when it changes.
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_str().unwrap().to_owned();
         let app = App::for_test("", &[("MIOS_CALLER_KEYS_PATH", &path)]);
-        let mut write = |text: &str, at: u64| {
-            file.as_file().set_len(0).unwrap();
-            std::io::Seek::rewind(&mut file).unwrap();
-            file.write_all(text.as_bytes()).unwrap();
-            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
-            file.as_file().set_modified(at).unwrap();
+        let named = |token: &str| {
+            let entry = caller_key(&app, token)?;
+            Some(py::str(entry.get("principal").unwrap_or(&entry)))
         };
-        write(r#"{"keys": {"a": {"principal": "ci"}}}"#, 1);
-        assert_eq!(caller_key(&app, "a"), Some(json!({"principal": "ci"})));
-        write("{broken", 2);
-        assert!(caller_key(&app, "a").is_some(), "the keys stay");
-        write(r#"{"b": "bob", "c": ""}"#, 3);
-        assert_eq!(caller_key(&app, "b"), Some(json!("bob")));
-        assert_eq!((caller_key(&app, "a"), caller_key(&app, "c")), (None, None));
-        write(
-            r#"{"n": {"principal": "night", "since": NaN, "seen": 1e999}}"#,
-            4,
-        );
-        assert_eq!(caller_key(&app, "n").unwrap()["principal"], "night");
-        let away = tempfile::tempdir().unwrap();
-        std::fs::rename(&path, away.path().join("keys")).unwrap();
-        assert_eq!(caller_key(&app, "n"), None);
-        std::fs::rename(away.path().join("keys"), &path).unwrap();
-        assert_eq!(caller_key(&app, "n"), None, "the time it had");
-        write(r#"{"n": "night"}"#, 5);
-        assert!(caller_key(&app, "n").is_some());
-    }
+        for (at, text, token, who) in [
+            (
+                1,
+                r#"{"keys": {"a": {"principal": "ci"}}}"#,
+                "a",
+                Some("ci"),
+            ),
+            (2, "{broken", "a", Some("ci")),
+            (3, r#"{"b": "bob", "c": ""}"#, "b", Some("bob")),
+            (3, r#"{"b": "bob", "c": ""}"#, "a", None),
+            (3, r#"{"b": "bob", "c": ""}"#, "c", None),
+            (
+                4,
+                r#"{"n": {"principal": "night", "since": NaN, "seen": 1e999}}"#,
+                "n",
+                Some("night"),
+            ),
+            (4, "moved away", "n", None),
+            (4, "put back with the time it had", "n", None),
+            (5, r#"{"n": "night"}"#, "n", Some("night")),
+        ] {
+            let away = format!("{path}.away");
+            if text == "moved away" {
+                std::fs::rename(&path, &away).unwrap();
+            } else if text.starts_with("put back") {
+                std::fs::rename(&away, &path).unwrap();
+            } else {
+                file.as_file().set_len(0).unwrap();
+                std::io::Seek::rewind(&mut file).unwrap();
+                file.write_all(text.as_bytes()).unwrap();
+                let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
+                file.as_file().set_modified(at).unwrap();
+            }
+            assert_eq!(named(token).as_deref(), who, "{token}: {text}");
+        }
 
-    #[tokio::test]
-    async fn only_an_allowed_person_or_tag_has_a_tailnet_identity() {
+        // On the tailnet, an allowed person or tag.
         let folder = tempfile::tempdir().unwrap();
         let socket = tailscaled(folder.path());
         let app = App::for_test(
             &format!(
                 "[security]\noffbox_accept = [\"whois\"]\ntailnet_allow_users = [\"owner@example.com\"]\n\
-                 tailnet_allow_tags = [\"tag:mios-admin\"]\ntailscaled_socket = \"{socket}\""
+                 tailnet_allow_tags = [\"tag:mios-admin\"]\ntailscaled_socket = \"{socket}\"\n\
+                 allowlist_hosts = [\"localhost\"]"
             ),
             &[],
         );
@@ -461,39 +431,501 @@ pub(crate) mod tests {
             assert_eq!(whois_identity(found.as_ref(), &policy), want, "{address}");
         }
         assert_eq!(whois("100.64.0.9", "/nonexistent.sock").await, None);
-        let odd = json!({"Node": {"Tags": "tag:mios-admin"}, "UserProfile": {"LoginName": "owner@example.com"}});
-        assert_eq!(whois_identity(Some(&odd), &policy), "");
-        let mixed = json!({"Node": {"Tags": ["tag:mios-admin", {"x": 1}]}});
-        assert_eq!(whois_identity(Some(&mixed), &policy), "");
-    }
+        for odd in [
+            json!({"Node": {"Tags": "tag:mios-admin"}, "UserProfile": {"LoginName": "owner@example.com"}}),
+            json!({"Node": {"Tags": ["tag:mios-admin", {"x": 1}]}}),
+        ] {
+            assert_eq!(whois_identity(Some(&odd), &policy), "", "{odd}");
+        }
 
-    #[test]
-    fn a_name_someone_else_points_here_is_not_ours() {
-        let app = App::for_test("[security]\nallowlist_hosts = [\"localhost\"]", &[]);
+        // A name someone else points here is not ours.
         let me = machine_name();
-        let ours = |host: &str| {
+        for (host, ours) in [
+            ("", true),
+            ("192.168.1.2:8700", true),
+            ("[fd7a::1]:8700", true),
+            ("Portal.t.ts.net", true),
+            ("localhost:1", true),
+            (&me, true),
+            (&format!("{me}.lan"), true),
+            ("rebound.example", false),
+            ("ts.net.evil.example", false),
+            ("a:b:c", false),
+            ("[::1", false),
+        ] {
             let mut headers = HeaderMap::new();
             if !host.is_empty() {
                 headers.insert("host", host.parse().unwrap());
             }
-            named_by_us(&app, &headers)
-        };
-        for host in [
-            "",
-            "192.168.1.2:8700",
-            "[fd7a::1]:8700",
-            "Portal.t.ts.net",
-            "localhost:1",
-            &me,
-            &format!("{me}.lan"),
-        ] {
-            assert!(ours(host), "{host}");
-        }
-        for host in ["rebound.example", "ts.net.evil.example", "a:b:c", "[::1"] {
-            assert!(!ours(host), "{host}");
+            assert_eq!(named_by_us(&app, &headers), ours, "{host}");
         }
         assert!(loopback("::ffff:127.0.0.1".parse().unwrap()));
         assert_eq!(bind_host(true, " "), "0.0.0.0");
         assert_eq!(bind_host(false, ""), "127.0.0.1");
+    }
+
+    const BYPASS_OFF: &str = "[routing]\nprefilter_conversational_bypass_mode = 'off'";
+
+    /// An unusable `[routing]` value is logged with its origin, and a usable one is not. The log is the process's own
+    /// output, so the test that `name` is runs once more, by itself, to build the settings.
+    fn unusable_settings_are_logged(name: &str) {
+        const TIMEOUT: &str = "prefilter_classify_timeout_s";
+        const CTX: &str = "router_ctx";
+        const BYPASS: &str = "prefilter_conversational_bypass_mode";
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let shipped = std::fs::read_to_string(tree.join("usr/share/mios/mios.toml")).unwrap();
+        let mut rows = vec![
+            (shipped, vec![], vec![]),
+            (String::new(), vec![], vec![]),
+            (
+                format!("[routing]\n{TIMEOUT} = 2.5\n{CTX} = 1024\n{BYPASS} = '  OFF '"),
+                vec![
+                    (
+                        "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S".to_owned(),
+                        " 0.5 ",
+                    ),
+                    ("MIOS_ROUTING_ROUTER_CTX".to_owned(), ""),
+                ],
+                vec![],
+            ),
+            (
+                format!("[routing]\n{TIMEOUT} = 'x'"),
+                vec![
+                    ("MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S".to_owned(), "y"),
+                    ("MIOS_PREFILTER_CLASSIFY_TIMEOUT_S".to_owned(), "z"),
+                ],
+                vec![
+                    "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S='y'".to_owned(),
+                    "MIOS_PREFILTER_CLASSIFY_TIMEOUT_S='z'".to_owned(),
+                    "[routing].prefilter_classify_timeout_s='x'".to_owned(),
+                ],
+            ),
+        ];
+        for (key, tables, variables) in [
+            (
+                TIMEOUT,
+                &["'banana'", "0", "-3", "True", "'1e400'", "[6]"][..],
+                &["banana", "inf", "nan", "-inf", "1e400"][..],
+            ),
+            (
+                CTX,
+                &["'banana'", "0", "-100", "1.5", "16384.0", "True"],
+                &["banana", "inf", "nan", "-inf", "1e400", "²"],
+            ),
+            (
+                BYPASS,
+                &["'banana'", "'yolo'", "'  '", "'on'", "1", "True"],
+                &["on"],
+            ),
+        ] {
+            for shown in tables {
+                let toml = shown.replace("True", "true");
+                rows.push((
+                    format!("[routing]\n{key} = {toml}"),
+                    vec![],
+                    vec![format!("[routing].{key}={shown}")],
+                ));
+            }
+            for value in variables {
+                let name = format!("MIOS_ROUTING_{}", key.to_uppercase());
+                let want = vec![format!("{name}='{value}'")];
+                rows.push((String::new(), vec![(name, *value)], want));
+            }
+        }
+        if std::env::var_os("MIOS_TEST_LOGGED").is_some() {
+            for (toml, env, _) in &rows {
+                crate::info!("next row");
+                let env: Vec<_> = env.iter().map(|(name, value)| (&**name, *value)).collect();
+                App::for_test(toml, &env).part::<Config>();
+            }
+            return;
+        }
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("MIOS_TEST_LOGGED", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        let logged: Vec<Vec<_>> = said
+            .split("INFO next row")
+            .skip(1)
+            .map(|part| {
+                let lines = part.lines();
+                lines
+                    .filter_map(|line| line.split_once(" WARNING routing: rejected "))
+                    .map(|(_, what)| {
+                        what.strip_suffix("; falling back to the next layer or the legacy default")
+                            .unwrap()
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(logged.len(), rows.len());
+        for (at, ((_, env, want), got)) in rows.iter().zip(logged).enumerate() {
+            assert_eq!(got, *want, "row {at}, {env:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_goes_upstream_and_what_comes_back_from_a_failure() {
+        unusable_settings_are_logged(
+            "access::authn::tests::what_goes_upstream_and_what_comes_back_from_a_failure",
+        );
+        if std::env::var_os("MIOS_TEST_LOGGED").is_some() {
+            return;
+        }
+
+        // A backend gets its own credential only.
+        let app = App::for_test(
+            "",
+            &[
+                ("MIOS_AGENT_PIPE_BACKEND", "http://gate:1/v1"),
+                ("MIOS_AGENT_PIPE_BACKEND_KEY", " k1 "),
+            ],
+        );
+        for (host, header) in [("peer:2", "X-Key: secret:x "), ("odd:3", "X-Key:")] {
+            let config = app.part::<Config>();
+            let mut agents = config.agent_auth_by_hostport.lock().unwrap();
+            agents.insert(host.into(), header.into());
+        }
+        for (endpoint, given, sent) in [
+            (
+                "http://gate:1/v1/chat",
+                "AUTHORIZATION",
+                Some(("Authorization", "Bearer k1")),
+            ),
+            ("http://peer:2", "x-key", Some(("X-Key", "secret:x"))),
+            ("http://odd:3/v1", "x-key", None),
+            ("http://gate:12/v1", "x-key", None),
+            ("", "x-key", None),
+        ] {
+            let pair = |(name, value): (&str, &str)| vec![(name.to_owned(), value.to_owned())];
+            let mut headers = pair((given, "old"));
+            apply_outbound_auth(&app, &mut headers, endpoint);
+            assert_eq!(headers, pair(sent.unwrap_or((given, "old"))), "{endpoint}");
+            let probe = sent.map(pair).unwrap_or_default();
+            assert_eq!(probe_auth_headers(&app, endpoint), probe, "{endpoint}");
+        }
+        for (prio, text) in [
+            (2.5, "2.5"),
+            (0.0, "0"),
+            (0.5, "0.5"),
+            (10.0, "10"),
+            (1234567.0, "1.23457e+06"),
+            (0.00001234, "1.234e-05"),
+            (100000.0, "100000"),
+            (1e20, "1e+20"),
+            (-3.25, "-3.25"),
+            (0.1234567, "0.123457"),
+        ] {
+            let (headers, body) = ctx::scope(async {
+                ctx::set(DispatchPrio(prio));
+                let (mut headers, mut body) = (Vec::new(), json!({"model": "m"}));
+                apply_outbound_auth(&app, &mut headers, "http://nobody:1");
+                apply_priority_body(&mut body);
+                (headers, body)
+            })
+            .await;
+            assert_eq!(headers, [(PRIORITY_HEADER.to_owned(), text.to_owned())]);
+            assert_eq!(body, json!({"model": "m", "priority": -prio}));
+        }
+
+        // `[routing]` holds an upstream question to a time, a length and a trust in its answer; a value that cannot be
+        // used gives way to the next layer, then to what each call always had.
+        const TIMEOUT: &str = "MIOS_ROUTING_PREFILTER_CLASSIFY_TIMEOUT_S";
+        const CTX: &str = "MIOS_ROUTING_ROUTER_CTX";
+        const BYPASS: &str = "MIOS_ROUTING_PREFILTER_CONVERSATIONAL_BYPASS_MODE";
+        let set = |key: &str, value: &str, env: &[(&str, &str)]| {
+            let toml = match value {
+                "" => String::new(),
+                value => format!("[routing]\n{key} = {value}"),
+            };
+            App::for_test(&toml, env).part::<Config>()
+        };
+        for (toml, env, want) in [
+            ("", None, None),
+            ("6", None, Some(6.0)),
+            ("2.5", None, Some(2.5)),
+            ("2.5", Some((TIMEOUT, "11")), Some(11.0)),
+            ("2.5", Some((TIMEOUT, " 0.5 ")), Some(0.5)),
+            (
+                "2.5",
+                Some(("MIOS_PREFILTER_CLASSIFY_TIMEOUT_S", "4")),
+                Some(4.0),
+            ),
+            ("6", Some((TIMEOUT, "banana")), Some(6.0)),
+            ("6", Some((TIMEOUT, "inf")), Some(6.0)),
+            ("6", Some((TIMEOUT, "-inf")), Some(6.0)),
+            ("6", Some((TIMEOUT, "nan")), Some(6.0)),
+            ("6", Some((TIMEOUT, "1e400")), Some(6.0)),
+            ("'banana'", None, None),
+            ("0", None, None),
+            ("-3", None, None),
+            ("true", None, None),
+            ("nan", None, None),
+            ("inf", None, None),
+            ("-inf", None, None),
+            ("'1e400'", None, None),
+            ("[6]", None, None),
+        ] {
+            let config = set("prefilter_classify_timeout_s", toml, env.as_slice());
+            assert_eq!(
+                config.prefilter_classify_timeout_s, want,
+                "{toml:?} {env:?}"
+            );
+        }
+        // Half the window in characters, from 256 to 2000. A bad 1024 shows as anything but 512.
+        for (toml, env, want) in [
+            ("", None, 2000),
+            ("16384", None, 2000),
+            ("65536", None, 2000),
+            ("1024", None, 512),
+            ("10", None, 256),
+            ("1024", Some((CTX, " 65536 ")), 2000),
+            ("65536", Some(("MIOS_ROUTER_CTX", "1024")), 512),
+            ("1024", Some((CTX, "inf")), 512),
+            ("1024", Some((CTX, "-inf")), 512),
+            ("1024", Some((CTX, "nan")), 512),
+            ("1024", Some((CTX, "1e400")), 512),
+            ("1024", Some((CTX, "16384.0")), 512),
+            ("1024", Some((CTX, "²")), 512),
+            ("1024", Some((CTX, "")), 512),
+            ("'banana'", None, 2000),
+            ("0", None, 2000),
+            ("-100", None, 2000),
+            ("1.5", None, 2000),
+            ("1024.0", None, 2000),
+            ("true", None, 2000),
+            ("[1]", None, 2000),
+            ("nan", None, 2000),
+            ("inf", None, 2000),
+            ("-inf", None, 2000),
+        ] {
+            let config = set("router_ctx", toml, env.as_slice());
+            assert_eq!(
+                config.prefilter_classify_input_chars, want,
+                "{toml:?} {env:?}"
+            );
+        }
+        for (toml, env, want) in [
+            ("", None, "model"),
+            ("'model'", None, "model"),
+            ("'off'", None, "off"),
+            ("'  OFF '", None, "off"),
+            ("'off'", Some((BYPASS, "model")), "model"),
+            (
+                "'model'",
+                Some(("MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE", " Off ")),
+                "off",
+            ),
+            ("'off'", Some((BYPASS, "on")), "off"),
+            ("'banana'", None, "model"),
+            ("'yolo'", None, "model"),
+            ("'  '", None, "model"),
+            ("''", None, "model"),
+            ("'on'", None, "model"),
+            ("1", None, "model"),
+            ("true", None, "model"),
+        ] {
+            let config = set("prefilter_conversational_bypass_mode", toml, env.as_slice());
+            assert_eq!(
+                config.prefilter_conversational_bypass_mode, want,
+                "{toml:?} {env:?}"
+            );
+        }
+
+        // The domain question carries the settings' length and time.
+        let web = r#"{"choices": [{"message": {"content": "{\"domain\": \"web\"}"}}]}"#;
+        let (at, seen) = stub::serve(move |_, _| (200, web.into())).await;
+        let late = stub::late(2.5, web.into()).await;
+        let ask = |at: &str, routing: &str, budget: &str| {
+            let app = App::for_test(
+                &format!("[routing]\n{routing}"),
+                &[
+                    ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", at),
+                    ("MIOS_AGENT_PIPE_ROUTER_MODEL", "small"),
+                    ("MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S", budget),
+                ],
+            );
+            app.preset(RoutingDomains {
+                domains: json!({"web": {"desc": "web research", "verbs": ["web_search"]}}),
+                enabled: true,
+            });
+            async move {
+                let started = std::time::Instant::now();
+                let domain = route_domain(&app, &"x".repeat(3000)).await;
+                (domain.is_some(), started.elapsed().as_secs_f64())
+            }
+        };
+        for (routing, chars) in [
+            ("", 2000),
+            ("router_ctx = 1024", 512),
+            ("router_ctx = 10", 256),
+        ] {
+            assert!(ask(&at, routing, "30").await.0, "{routing}");
+            let asked = seen.lock().unwrap().pop().unwrap();
+            let body: Value = serde_json::from_str(asked.split_once(' ').unwrap().1).unwrap();
+            let text = body["messages"][1]["content"].as_str().unwrap();
+            assert_eq!(text, "x".repeat(chars), "{routing}");
+        }
+        let (short, legacy, unusable, long) = tokio::join!(
+            ask(&late, "prefilter_classify_timeout_s = 0.2", "30"),
+            ask(&late, "", "1"),
+            ask(&late, "prefilter_classify_timeout_s = 'banana'", "1"),
+            ask(&late, "prefilter_classify_timeout_s = 30", "1"),
+        );
+        for (case, (answered, took), least, most) in [
+            ("its own limit", short, 0.2, 0.99),
+            ("none set", legacy, 1.0, 2.49),
+            ("an unusable one", unusable, 1.0, 2.49),
+        ] {
+            assert!(
+                !answered && (least..most).contains(&took),
+                "{case}: {took} s"
+            );
+        }
+        assert!(long.0, "the setting wins over the call's own limit");
+
+        // A turn's plan, from the model's verdict to its route.
+        let chat = json!({"intent": "chat", "refined_text": "hello there", "reply": "Hi!",
+            "web": false, "news": false, "local_state": false});
+        let tool = json!({"intent": "dispatch", "refined_text": "open example.org", "tool": "open_url",
+            "args": {"url": "https://example.org"}, "web": false, "news": false, "local_state": false});
+        let env_off = Some(("MIOS_PREFILTER_CONVERSATIONAL_BYPASS_MODE", "off"));
+        let odd = "[routing]\nprefilter_conversational_bypass_mode = 'banana'";
+        for (routing, env, text, verdict, mode, why) in [
+            (
+                "",
+                None,
+                "hello there",
+                Some(&chat),
+                "chat",
+                "conversational reply",
+            ),
+            (
+                odd,
+                None,
+                "hello there",
+                Some(&chat),
+                "chat",
+                "conversational reply",
+            ),
+            (
+                BYPASS_OFF,
+                None,
+                "hello there",
+                Some(&chat),
+                "agent",
+                "bypass disabled",
+            ),
+            (
+                "",
+                env_off,
+                "hello there",
+                Some(&chat),
+                "agent",
+                "bypass disabled",
+            ),
+            (
+                "",
+                None,
+                "open example.org",
+                Some(&tool),
+                "dispatch",
+                "single verb",
+            ),
+            (
+                BYPASS_OFF,
+                None,
+                "open example.org",
+                Some(&tool),
+                "dispatch",
+                "single verb",
+            ),
+            ("", None, "hello there", None, "agent", "unclassified"),
+            (
+                BYPASS_OFF,
+                None,
+                "hello there",
+                None,
+                "agent",
+                "unclassified",
+            ),
+        ] {
+            let reply = verdict.map(|verdict| {
+                json!({"choices": [{"message": {"content": verdict.to_string()}}]}).to_string()
+            });
+            let at = match &reply {
+                Some(reply) => {
+                    let reply = reply.clone();
+                    stub::serve(move |_, _| (200, reply.clone())).await.0
+                }
+                None => late.clone(),
+            };
+            let mut all = vec![
+                ("MIOS_REFINE_ENDPOINT", &*at),
+                ("MIOS_REFINE_MODEL", "small"),
+                ("MIOS_REFINE_ATTEMPTS", "1"),
+                ("MIOS_REFINE_TIMEOUT_SECONDS", "1"),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+            ];
+            all.extend(env);
+            let toml = format!("{routing}\n[verbs.open_url]\nsection = 't'\npermission = 'write'");
+            let app = App::for_test(&toml, &all);
+            let plan = ctx::scope(async {
+                ctx::set(RoutedDomain(Some("web".into())));
+                refine_intent(&app, text, &[], None, None).await.unwrap()
+            })
+            .await;
+            assert_eq!(plan.is_some(), verdict.is_some(), "{text}");
+            let plan = ensure_action_route(&app, plan, text, &Value::Null, &json!({}));
+            let route = route(&app, plan.as_ref()).to_dict();
+            let reason = route["reason"].as_str().unwrap();
+            assert_eq!(route["mode"], mode, "{routing} {env:?} {route}");
+            assert!(reason.contains(why), "{routing} {env:?} {route}");
+        }
+
+        // What a backend's failure says stays here.
+        const CANARY: &str = "private-internal-path-and-credential-canary";
+        let (broken, _) = stub::serve(|_, _| (200, CANARY.into())).await;
+        for at in [&*broken, "http://127.0.0.1:1"] {
+            let port = at.rsplit(':').next().unwrap();
+            let tools = format!("{at}/{CANARY}/v1");
+            let app = App::for_test(
+                &format!("[ports]\nagent_pipe = {port}"),
+                &[
+                    ("MIOS_AGENT_PIPE_TOOL_BACKEND", &tools),
+                    ("MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY", &tools),
+                    ("MIOS_PGVECTOR_ENABLE", "false"),
+                ],
+            );
+            let request = axum::extract::Request::post("/v1/responses")
+                .body(axum::body::Body::from(
+                    r#"{"model": "mios-orchestrator", "input": "hello"}"#,
+                ))
+                .unwrap();
+            let responses = chat::router().with_state(app.clone()).oneshot(request);
+            let turn = json!({"messages": [{"role": "user", "content": "hello"}],
+                "tools": [{"type": "function", "function": {"name": "caller_tool"}}]});
+            let relay = ctx::scope(client_tools_complete(&app, &turn, false, "chat", "public"));
+            for (what, reply) in [
+                ("response", responses.await.unwrap()),
+                ("tool", relay.await),
+            ] {
+                let status = reply.status().as_u16();
+                let body = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(status, 502, "{what} {at}: {body}");
+                assert_eq!(
+                    body["error"]["message"],
+                    format!("The {what} backend is unavailable"),
+                    "{at}: {body}"
+                );
+                assert!(!body.to_string().contains(CANARY), "{body}");
+            }
+        }
     }
 }

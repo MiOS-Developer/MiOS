@@ -1491,6 +1491,253 @@ mod tests {
 
     const FIND: &str = "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a";
     const EDIT: &str = "mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0";
+    const BAD_INPUT: &str = "engine custom input does not satisfy its declared format";
+    const BAD_HISTORY: &str = "history custom input does not satisfy its declared format";
+    const BAD_GRAMMAR: &str = "custom grammar is invalid, unsupported or exceeds parser limits";
+    const TOO_LARGE: &str = "custom grammars exceed the size limit";
+    const LINES: &str = "start: line+ X\nline: /[é雪]+/ \"\\n\"\nX: \"x\"i";
+
+    #[test]
+    fn mcp_tools_and_their_arguments() {
+        let empty = json!({"type": "object", "properties": {}, "required": [], "additionalProperties": false});
+        let named = json!({"type": "object", "properties": {"name": {"type": ["string", "null"]}},
+            "required": ["name"], "additionalProperties": false});
+        for (case, schema, expected) in [
+            ("empty", json!({}), empty.clone()),
+            ("null", json!(null), empty.clone()),
+            ("list", json!([]), empty.clone()),
+            ("text", json!("nope"), empty.clone()),
+            ("number", json!(7), empty.clone()),
+            (
+                "malformed properties and required",
+                json!({"type": "object", "properties": "nope", "required": "nope"}),
+                empty.clone(),
+            ),
+            (
+                "optional, typeless and broken properties, nested in an array",
+                json!({"properties": {
+                    "a": {"type": "string", "enum": ["x"]},
+                    "b": {"description": "no type"},
+                    "c": "garbage",
+                    "d": {"type": "array", "items": {"properties": {"e": {"type": ["integer", "null"]}}}},
+                }, "required": ["a"]}),
+                json!({"properties": {
+                    "a": {"type": "string", "enum": ["x"]},
+                    "b": {"description": "no type", "type": ["object", "null"], "properties": {},
+                        "required": [], "additionalProperties": false},
+                    "c": {"type": ["string", "null"]},
+                    "d": {"type": ["array", "null"], "items": {"type": "object",
+                        "properties": {"e": {"type": ["integer", "null"]}},
+                        "required": ["e"], "additionalProperties": false}},
+                }, "required": ["a", "b", "c", "d"], "type": "object", "additionalProperties": false}),
+            ),
+            (
+                "null is added once, to types and to enums",
+                json!({"properties": {
+                    "a": {"type": "string", "enum": ["x"]},
+                    "b": {"type": ["string", "null"], "enum": ["x", null]},
+                    "c": {"type": ["string", "integer"]}}}),
+                json!({"properties": {
+                    "a": {"type": ["string", "null"], "enum": ["x", null]},
+                    "b": {"type": ["string", "null"], "enum": ["x", null]},
+                    "c": {"type": ["string", "integer", "null"]}},
+                    "required": ["a", "b", "c"], "type": "object", "additionalProperties": false}),
+            ),
+            (
+                "required nullable object and array",
+                json!({"properties": {
+                    "obj": {"type": ["object", "null"], "properties": {"name": {"type": "string"}}},
+                    "arr": {"type": ["array", "null"],
+                        "items": {"type": "object", "properties": {"name": {"type": "string"}}}}},
+                    "required": ["obj", "arr"]}),
+                json!({"properties": {
+                    "obj": {"type": ["object", "null"], "properties": named["properties"],
+                        "required": ["name"], "additionalProperties": false},
+                    "arr": {"type": ["array", "null"], "items": named}},
+                    "required": ["obj", "arr"], "type": "object", "additionalProperties": false}),
+            ),
+            (
+                "array at the root",
+                json!({"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}}}}),
+                json!({"type": "array", "items": named}),
+            ),
+            (
+                "array without an item schema",
+                json!({"type": "array", "items": "nope"}),
+                json!({"type": "array", "items": "nope"}),
+            ),
+        ] {
+            assert_eq!(make_schema_strict(&schema), expected, "{case}");
+        }
+
+        let tool = |name: &str, description: &str, parameters: &Value, server: Option<&str>| {
+            let mut tool = json!({"type": "function", "function": {"name": name,
+                "description": description, "strict": true, "parameters": parameters}});
+            if let Some(server) = server {
+                tool["x-mios-mcp-server"] = json!(server);
+            }
+            tool
+        };
+        let declared = json!({"properties": {"name": {"type": "string"}}});
+        let by_name = |name: &str| json!({ "name": name });
+        let cached = json!({"_mios_openai_projection": ["k", "{\"cached\":true}"]});
+        let info = json!({"description": "d", "server_id": "fs", "inputSchema": declared});
+        for (case, got, expected) in [
+            (
+                "described",
+                convert_mcp_to_openai_schema(
+                    &json!({"name": "read", "description": "d", "inputSchema": declared}),
+                    "",
+                ),
+                tool("read", "d", &named, None),
+            ),
+            (
+                "named after its server",
+                convert_mcp_to_openai_schema(&by_name(" read "), "fs"),
+                tool("mcp.fs.read", "MCP tool mcp.fs.read", &empty, Some("fs")),
+            ),
+            (
+                "already named after it",
+                convert_mcp_to_openai_schema(&by_name("mcp.fs.read"), "fs"),
+                tool("mcp.fs.read", "MCP tool mcp.fs.read", &empty, Some("fs")),
+            ),
+            (
+                "named after another",
+                convert_mcp_to_openai_schema(&by_name("mcp.other.read"), "fs"),
+                tool(
+                    "mcp.other.read",
+                    "MCP tool mcp.other.read",
+                    &empty,
+                    Some("fs"),
+                ),
+            ),
+            (
+                "no server",
+                convert_mcp_to_openai_schema(&by_name("read"), ""),
+                tool("read", "MCP tool read", &empty, None),
+            ),
+            (
+                "its own server_id annotates and does not rename",
+                convert_mcp_to_openai_schema(&json!({"name": "read", "server_id": "fs"}), ""),
+                tool("read", "MCP tool read", &empty, Some("fs")),
+            ),
+            (
+                "registry entry",
+                mcp_tool_to_openai_tool("read", &info),
+                tool("mcp.fs.read", "d", &named, Some("fs")),
+            ),
+            (
+                "registry entry without a description",
+                mcp_tool_to_openai_tool("k", &json!({"server_id": "fs"})),
+                tool("mcp.fs.k", "MCP tool mcp.fs.k", &empty, Some("fs")),
+            ),
+            (
+                "stored projection",
+                mcp_tool_to_openai_tool("k", &cached),
+                json!({"cached": true}),
+            ),
+            (
+                "stored projection of another key",
+                mcp_tool_to_openai_tool("other", &cached),
+                tool("other", "MCP tool other", &empty, None),
+            ),
+        ] {
+            assert_eq!(got, expected, "{case}");
+        }
+
+        const VIOLATED: Option<&str> = Some("MCP arguments violate the admitted input schema");
+        const UNDECIDED: Option<&str> = Some("MCP input contract could not be validated");
+        const NO_OBJECTS: Option<&str> = Some("MCP input schema and arguments must be objects");
+        let schema = json!({"type": "object", "required": ["need"], "additionalProperties": false,
+            "properties": {"need": {"type": "string"}, "plain": {"type": "integer"},
+                "open": {"type": ["integer", "null"]}}});
+        let given = json!({"need": "x", "plain": null, "open": null});
+        assert_eq!(
+            canonical_mcp_arguments(&schema, &given, true),
+            Ok(json!({"need": "x", "open": null})),
+            "nulls a model wrote for absent arguments"
+        );
+        let mut chain = json!({"properties": {"x": {"$ref": "#/$defs/0"}}, "$defs": {"2000": {"type": "integer"}}});
+        for at in 0..2000 {
+            chain["$defs"][at.to_string()] = json!({"$ref": format!("#/$defs/{}", at + 1)});
+        }
+        let tree =
+            json!({"properties": {"v": {"type": "integer"}, "kids": {"items": {"$ref": "#"}}}});
+        let kids = |v: Value| json!({"kids": [{"v": 1, "kids": [{"v": v}]}]});
+        let one = || json!({"x": 1});
+        let x =
+            |rule: Value, given: Value| (json!({"properties": {"x": rule}}), json!({"x": given}));
+        for ((schema, given), refusal) in [
+            ((schema, given.clone()), VIOLATED),
+            ((json!(null), given.clone()), NO_OBJECTS),
+            ((json!({}), json!([])), NO_OBJECTS),
+            (
+                (
+                    json!({"$schema": "http://json-schema.org/draft-07/schema#"}),
+                    given.clone(),
+                ),
+                Some("Unsupported MCP input schema dialect"),
+            ),
+            ((json!({"type": "wat"}), given.clone()), UNDECIDED),
+            (
+                (json!({"$ref": "http://127.0.0.1:9/schema"}), given),
+                UNDECIDED,
+            ),
+            // References that lead back to themselves would run the validator for ever.
+            ((json!({"$ref": "#"}), one()), UNDECIDED),
+            ((json!({"allOf": [{"$ref": "#"}]}), one()), UNDECIDED),
+            (
+                (
+                    json!({"unevaluatedProperties": false, "anyOf": [{"$ref": "#/any%4Ff/0"}]}),
+                    one(),
+                ),
+                UNDECIDED,
+            ),
+            (
+                (json!({"$anchor": "a", "not": {"$ref": "#a"}}), one()),
+                UNDECIDED,
+            ),
+            (
+                (json!({"$id": "http://h/s", "if": {"$ref": "s"}}), one()),
+                UNDECIDED,
+            ),
+            (
+                (
+                    json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}},
+                        "properties": {"x": {"$ref": "#/$defs/a"}}}),
+                    one(),
+                ),
+                UNDECIDED,
+            ),
+            ((chain, one()), None),
+            ((tree.clone(), kids(json!(1))), None),
+            ((tree, kids(json!("x"))), VIOLATED),
+            // Numbers and patterns are judged as the Python judges them.
+            (x(json!({"multipleOf": 0.1}), json!(-1)), None),
+            (x(json!({"multipleOf": 0.5}), json!(2.5)), None),
+            (x(json!({"multipleOf": 0.5}), json!(-0.7)), VIOLATED),
+            (
+                x(json!({"multipleOf": 2}), json!(9007199254740993_i64)),
+                VIOLATED,
+            ),
+            (x(json!({"pattern": r"^\w+$"}), json!("é雪")), None),
+            (x(json!({"pattern": r"\Aab\Z"}), json!("ab")), None),
+            (x(json!({"pattern": "^(?!a)"}), json!("ab")), VIOLATED),
+            (x(json!({"pattern": "("}), json!("ab")), UNDECIDED),
+            (
+                x(json!({"dependencies": {"a": ["b"]}}), json!({"a": 1})),
+                None,
+            ),
+        ] {
+            let expected = refusal.map_or(Ok(given.clone()), |why| Err(why.to_owned()));
+            let case: String = schema.to_string().chars().take(120).collect();
+            assert_eq!(
+                canonical_mcp_arguments(&schema, &given, false),
+                expected,
+                "{case}: {given}"
+            );
+        }
+    }
 
     fn request() -> Value {
         json!({"tools": [
@@ -1507,543 +1754,955 @@ mod tests {
                 "function": {"name": "find.it", "arguments": "{}"}}]}]})
     }
 
-    async fn project_with(
+    /// The same function in two namespaces, and words that no log may hold.
+    fn twins() -> Value {
+        let space = |name: &str| {
+            json!({"type": "namespace", "name": name, "description": format!("{name} tools"), "tools": [
+                {"type": "function", "name": "search", "description": "PRIVATE_DESCRIPTION", "strict": false,
+                 "parameters": {"type": "object", "required": ["q"],
+                    "properties": {"q": {"type": "string"}, "PRIVATE_FIELD": {"type": "string"}}}}]})
+        };
+        json!({"tools": [space("alpha"), space("beta")], "headers": {"Authorization": "PRIVATE_HEADER"},
+            "messages": [{"role": "user", "content": "PRIVATE_PROMPT"}]})
+    }
+
+    /// A function and a custom tool of one name.
+    fn mixed() -> Value {
+        json!({"tools": [
+            {"type": "namespace", "name": "alpha", "tools": [{"type": "function", "name": "transform",
+                "parameters": {"type": "object", "properties": {}}}]},
+            {"type": "namespace", "name": "beta", "tools": [
+                {"type": "custom", "name": "transform", "description": "Transform caller text"}]}],
+        "tool_choice": {"type": "custom", "name": "transform", "namespace": "beta"},
+        "messages": [
+            {"role": "assistant", "tool_calls": [{"id": "previous", "type": "custom", "namespace": "beta",
+                "custom": {"name": "transform", "input": "line one\n雪 \"quoted\" \\ text"}}]},
+            {"role": "tool", "tool_call_id": "previous", "content": "caller result"}]})
+    }
+
+    fn functions(names: &[String]) -> Value {
+        let tools = names.iter().map(|name| {
+            json!({"type": "function", "name": name, "description": "Declared caller operation",
+                "parameters": {"type": "object", "properties": {}}})
+        });
+        tools.collect()
+    }
+
+    /// `body` with `value` at `path`, whose last step may be new.
+    fn with(mut body: Value, path: &str, value: Value) -> Value {
+        if let Some(old) = body.pointer_mut(path) {
+            *old = value;
+        } else {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            body.pointer_mut(parent).unwrap()[key] = value;
+        }
+        body
+    }
+
+    fn with_format(format: Value) -> Value {
+        let body = with(request(), "/tools/1/custom/format", format);
+        with(body, "/messages", json!([]))
+    }
+
+    fn regexes(definitions: &[&str]) -> Value {
+        let tools = definitions.iter().enumerate().map(|(n, definition)| {
+            json!({"type": "custom", "name": format!("t{n}"),
+                "format": {"type": "grammar", "syntax": "regex", "definition": definition}})
+        });
+        json!({ "tools": tools.collect::<Vec<_>>() })
+    }
+
+    async fn project(
         toml: &str,
         body: &Value,
     ) -> Result<ClientToolProjection, ClientToolSchemaError> {
-        ClientToolProjection::project(&App::for_test(toml, &[]), body)
+        let app = App::for_test(toml, &[]);
+        ClientToolProjection::project(&app, body).await.unwrap()
+    }
+
+    /// What must hold for every accepted request: names the engine can take, and the way back to the caller's.
+    /// `picked` are the tools its tool_choice means.
+    async fn check_projection(case: &str, body: &Value, picked: &[usize]) {
+        let app = App::for_test("", &[]);
+        let projection = ClientToolProjection::project(&app, body)
             .await
             .unwrap()
-    }
+            .unwrap();
+        let mut declared = Vec::new();
+        for tool in body["tools"].as_array().unwrap() {
+            match tool["tools"].as_array() {
+                Some(children) => {
+                    declared.extend(children.iter().map(|child| (tool["name"].clone(), child)))
+                }
+                None => declared.push((Value::Null, tool)),
+            }
+        }
+        let sent = projection.body["tools"].as_array().unwrap();
+        assert_eq!(sent.len(), declared.len(), "{case}");
+        let mut aliases = Vec::new();
+        for ((namespace, tool), sent) in declared.iter().zip(sent) {
+            let kind = tool["type"].as_str().unwrap();
+            let tool = tool.get(kind).unwrap_or(tool);
+            let (name, function) = (tool["name"].as_str().unwrap(), &sent["function"]);
+            assert_eq!(sent["type"], "function", "{case}: {name}");
+            let alias = function["name"].as_str().unwrap();
+            let leaf: String = name.rsplit("__").next().unwrap().chars().take(21).collect();
+            let hash = alias.strip_prefix(&format!("mios_tool_{}_", leaf.replace('.', "_")));
+            let hash = hash.unwrap_or_else(|| panic!("{case}: {name} became {alias}"));
+            assert!(
+                hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{case}: {alias}"
+            );
+            assert!(
+                alias.len() <= 64 && !aliases.contains(&alias),
+                "{case}: {alias}"
+            );
+            aliases.push(alias);
 
-    async fn project(body: &Value) -> Result<ClientToolProjection, ClientToolSchemaError> {
-        project_with("", body).await
-    }
-
-    async fn refusal(body: &Value) -> ClientToolSchemaError {
-        project(body).await.err().unwrap()
-    }
-
-    #[test]
-    fn strict_schemas_match_the_python() {
-        let strict = make_schema_strict(&json!({"properties": {
-            "a": {"type": "string", "enum": ["x"]},
-            "b": {"description": "no type"},
-            "c": "garbage",
-            "d": {"type": "array", "items": {"properties": {"e": {"type": ["integer", "null"]}}}},
-        }, "required": ["a"]}));
-        assert_eq!(
-            strict,
-            json!({"properties": {
-                "a": {"type": "string", "enum": ["x"]},
-                "b": {"description": "no type", "type": ["object", "null"], "properties": {},
-                    "required": [], "additionalProperties": false},
-                "c": {"type": ["string", "null"]},
-                "d": {"type": ["array", "null"], "items": {"type": "object",
-                    "properties": {"e": {"type": ["integer", "null"]}},
-                    "required": ["e"], "additionalProperties": false}},
-            }, "required": ["a", "b", "c", "d"], "type": "object", "additionalProperties": false})
-        );
-        assert_eq!(
-            make_schema_strict(&json!({"properties": {"a": {"type": "string", "enum": ["x"]}}}))
-                ["properties"]["a"],
-            json!({"type": ["string", "null"], "enum": ["x", null]})
-        );
-    }
-
-    #[test]
-    fn mcp_tools_are_named_after_their_server() {
-        let name = |name: &str, server: &str| {
-            convert_mcp_to_openai_schema(&json!({"name": name}), server)["function"]["name"].clone()
-        };
-        assert_eq!(name(" read ", "fs"), "mcp.fs.read");
-        assert_eq!(name("mcp.other.read", "fs"), "mcp.other.read");
-        assert_eq!(name("read", ""), "read");
-        let tool = mcp_tool_to_openai_tool("k", &json!({"server_id": "fs"}));
-        assert_eq!(tool["x-mios-mcp-server"], "fs");
-        assert_eq!(tool["function"]["description"], "MCP tool mcp.fs.k");
-        let cached = json!({"_mios_openai_projection": ["k", "{\"cached\":true}"]});
-        assert_eq!(
-            mcp_tool_to_openai_tool("k", &cached),
-            json!({"cached": true})
-        );
-        assert_eq!(
-            mcp_tool_to_openai_tool("other", &cached)["function"]["name"],
-            "other"
-        );
-    }
-
-    #[test]
-    fn mcp_arguments_are_checked_against_the_original_schema() {
-        let schema = json!({"type": "object", "required": ["need"], "additionalProperties": false,
-            "properties": {"need": {"type": "string"}, "plain": {"type": "integer"},
-                "open": {"type": ["integer", "null"]}}});
-        let given = json!({"need": "x", "plain": null, "open": null});
-        assert_eq!(
-            canonical_mcp_arguments(&schema, &given, true),
-            Ok(json!({"need": "x", "open": null}))
-        );
-        let refused = |schema: &Value, given: &Value| {
-            canonical_mcp_arguments(schema, given, false).unwrap_err()
-        };
-        assert_eq!(
-            refused(&schema, &given),
-            "MCP arguments violate the admitted input schema"
-        );
-        assert_eq!(
-            refused(&Value::Null, &given),
-            "MCP input schema and arguments must be objects"
-        );
-        assert_eq!(
-            refused(
-                &json!({"$schema": "http://json-schema.org/draft-07/schema#"}),
-                &given
-            ),
-            "Unsupported MCP input schema dialect"
-        );
-        for broken in [
-            json!({"type": "wat"}),
-            json!({"$ref": "http://127.0.0.1:9/schema"}),
-        ] {
+            let identity = function["description"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap();
+            let identity = identity.strip_prefix("Caller tool ").unwrap();
+            let identity: Value = serde_json::from_str(identity).unwrap();
             assert_eq!(
-                refused(&broken, &given),
-                "MCP input contract could not be validated"
+                identity,
+                json!({"namespace": namespace, "name": name}),
+                "{case}"
+            );
+            let arguments = r#"{"input": "雪 \"q\" \\\n"}"#;
+            let mut own = if kind == "custom" {
+                assert_eq!(
+                    (&function["strict"], &function["parameters"]["required"]),
+                    (&json!(true), &json!(["input"])),
+                    "{case}: {name}"
+                );
+                json!({"id": "own", "type": "custom", "custom": {"name": name, "input": "雪 \"q\" \\\n"}})
+            } else {
+                for key in ["parameters", "strict"] {
+                    let default = json!({"type": "object", "properties": {}});
+                    let default = (key == "parameters").then_some(&default);
+                    assert_eq!(
+                        function.get(key),
+                        tool.get(key).or(default),
+                        "{case}: {name}"
+                    );
+                }
+                json!({"id": "own", "type": "function", "function": {"name": name, "arguments": arguments}})
+            };
+            if !namespace.is_null() {
+                own["namespace"] = namespace.clone();
+            }
+            let call = json!({"id": "own", "type": "function", "function": {"name": alias, "arguments": arguments}});
+            assert_eq!(
+                projection.catalog.restore_call(&call).await,
+                Ok(own),
+                "{case}: {name}"
+            );
+        }
+
+        let choice = picked
+            .iter()
+            .map(|at| json!({"type": "function", "function": {"name": aliases[*at]}}));
+        let choice: Vec<Value> = choice.collect();
+        let expected = body.get("tool_choice").map(|own| match own["type"].as_str() {
+            Some("allowed_tools") => {
+                json!({"type": "allowed_tools", "allowed_tools": {"mode": "required", "tools": choice}})
+            }
+            _ => choice[0].clone(),
+        });
+        assert_eq!(
+            projection.body.get("tool_choice"),
+            expected.as_ref(),
+            "{case}"
+        );
+        let messages = |body: &Value| body["messages"].as_array().cloned().unwrap_or_default();
+        let mut sent = messages(&projection.body);
+        for message in &mut sent {
+            for call in message["tool_calls"].as_array().into_iter().flatten() {
+                assert_eq!(
+                    (&call["type"], call.get("namespace")),
+                    (&json!("function"), None),
+                    "{case}"
+                );
+            }
+            if message.get("tool_calls").is_some() {
+                let reply =
+                    json!({"choices": [{"finish_reason": "tool_calls", "message": message}]});
+                let restored = projection.restore_completion(&reply).await.unwrap();
+                *message = restored["choices"][0]["message"].clone();
+            }
+        }
+        assert_eq!(sent, messages(body), "{case}");
+
+        // The names are the same the next time, and the catalog is logged once: without a choice, as "auto".
+        let again = ClientToolProjection::project(&app, body)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.body, projection.body, "{case}");
+        let logged = app.part::<LoggedInventories>();
+        let choice = expected.unwrap_or(json!("auto"));
+        assert_eq!(
+            logged.record(&projection.catalog.tools, &choice),
+            None,
+            "{case}"
+        );
+        assert_eq!(logged.0.lock().unwrap().len(), 1, "{case}");
+        let record = LoggedInventories::default()
+            .record(&projection.catalog.tools, &choice)
+            .unwrap();
+        assert!(!record.contains("PRIVATE_"), "{case}: {record}");
+        let record: Value = serde_json::from_str(&record).unwrap();
+        for (tool, alias) in record["identity_map"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&aliases)
+        {
+            assert_eq!(
+                (&tool["engine_alias"], &tool["engine_offered"]),
+                (&json!(alias), &json!(true)),
+                "{case}"
             );
         }
     }
 
-    #[test]
-    fn a_remote_schema_cannot_run_the_validator_forever() {
-        let check = |schema: Value, given: Value| canonical_mcp_arguments(&schema, &given, false);
-        let refused = Err("MCP input contract could not be validated".to_string());
-        for endless in [
-            json!({"$ref": "#"}),
-            json!({"allOf": [{"$ref": "#"}]}),
-            json!({"unevaluatedProperties": false, "anyOf": [{"$ref": "#/any%4Ff/0"}]}),
-            json!({"$anchor": "a", "not": {"$ref": "#a"}}),
-            json!({"$id": "http://h/s", "if": {"$ref": "s"}}),
-            json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}},
-                "properties": {"x": {"$ref": "#/$defs/a"}}}),
-        ] {
-            assert_eq!(check(endless, json!({"x": 1})), refused);
-        }
-        let mut chain = json!({"properties": {"x": {"$ref": "#/$defs/0"}}, "$defs": {"2000": {"type": "integer"}}});
-        for at in 0..2000 {
-            chain["$defs"][at.to_string()] = json!({"$ref": format!("#/$defs/{}", at + 1)});
-        }
-        assert!(check(chain, json!({"x": 1})).is_ok());
-        let tree =
-            json!({"properties": {"v": {"type": "integer"}, "kids": {"items": {"$ref": "#"}}}});
-        let given = |v: Value| json!({"kids": [{"v": 1, "kids": [{"v": v}]}]});
-        assert!(check(tree.clone(), given(json!(1))).is_ok());
-        assert!(check(tree, given(json!("x"))).is_err());
-    }
-
-    #[test]
-    fn numbers_and_patterns_are_judged_as_the_python_judges_them() {
-        let fits = |rule: Value, given: Value| {
-            canonical_mcp_arguments(
-                &json!({"properties": {"x": rule}}),
-                &json!({"x": given}),
-                false,
-            )
-            .is_ok()
-        };
-        assert!(fits(json!({"multipleOf": 0.1}), json!(-1)));
-        assert!(fits(json!({"multipleOf": 0.5}), json!(2.5)));
-        assert!(!fits(json!({"multipleOf": 0.5}), json!(-0.7)));
-        assert!(!fits(json!({"multipleOf": 2}), json!(9007199254740993_i64)));
-        assert!(fits(json!({"pattern": r"^\w+$"}), json!("é雪")));
-        assert!(fits(json!({"pattern": r"\Aab\Z"}), json!("ab")));
-        assert!(!fits(json!({"pattern": "^(?!a)"}), json!("ab")));
-        assert!(!fits(json!({"pattern": "("}), json!("ab")));
-        assert!(fits(json!({"dependencies": {"a": ["b"]}}), json!({"a": 1})));
-    }
-
     #[tokio::test]
-    async fn a_request_is_projected_as_the_python_projects_it() {
-        let original = request();
-        let projection = project(&original).await.unwrap();
+    async fn a_callers_tools_go_out_flat_and_come_back() {
+        if std::env::var_os(LOG_ONLY).is_some() {
+            let app = App::for_test("", &[]);
+            for _ in 0..2 {
+                let made = ClientToolProjection::project(&app, &twins()).await;
+                made.unwrap().unwrap();
+            }
+            return;
+        }
+        tokio::join!(check_requests(), check_replies(), check_log());
+    }
+
+    /// Set for the process whose log `check_log` reads.
+    const LOG_ONLY: &str = "MIOS_TEST_PROJECTION_LOG";
+
+    /// The log goes to standard output, so a second process of this test projects one catalog twice.
+    async fn check_log() {
+        let done = tokio::process::Command::new("/proc/self/exe")
+            .args(["--exact", "--nocapture"])
+            .arg("transport::mcp_schema::tests::a_callers_tools_go_out_flat_and_come_back")
+            .env(LOG_ONLY, "1")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+        let text = String::from_utf8(done.stdout).unwrap();
+        let logged = text
+            .lines()
+            .filter_map(|line| line.split_once(" INFO Client tool projection inventory: "));
+        let logged: Vec<&str> = logged.map(|(_, record)| record).collect();
+        let tools = project("", &twins()).await.unwrap().catalog.tools;
+        let record = LoggedInventories::default().record(&tools, &json!("auto"));
+        assert_eq!(logged, [record.unwrap()], "logged once");
+        assert!(!text.contains("PRIVATE_"), "{text}");
+    }
+
+    async fn check_requests() {
+        let projection = project("", &request()).await.unwrap();
         assert_eq!(
             py::dumps_utf8(&projection.body),
             r#"{"tools": [{"type": "function", "function": {"strict": false, "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}, "name": "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a", "description": "Caller tool {\"namespace\": \"alpha\", \"name\": \"find.it\"}\nalpha: ctx\nfind.it"}}, {"type": "function", "function": {"name": "mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0", "description": "Caller tool {\"namespace\": null, \"name\": \"mcp__x__edit\"}\nEdit é\nThe input must satisfy this custom format: {\"type\": \"text\"}", "strict": true, "parameters": {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"], "additionalProperties": false}}}], "tool_choice": {"type": "allowed_tools", "allowed_tools": {"mode": "required", "tools": [{"type": "function", "function": {"name": "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a"}}]}}, "messages": [{"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0", "arguments": "{\"input\": \"雪 \\\"q\\\"\\n\"}"}}, {"id": "d", "type": "function", "function": {"name": "mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a", "arguments": "{}"}}]}]}"#
         );
-        let calls = &projection.body["messages"][0]["tool_calls"];
-        let reply =
-            json!({"choices": [{"message": {"tool_calls": calls}, "finish_reason": "tool_calls"}]});
         assert_eq!(
-            projection.restore_completion(&reply).await.unwrap()["choices"][0]["message"]
-                ["tool_calls"],
-            original["messages"][0]["tool_calls"]
+            LoggedInventories::default()
+                .record(&projection.catalog.tools, &projection.body["tool_choice"])
+                .unwrap(),
+            r#"{"fingerprint":"8cd5ef7bef5f8ef391f9041fb7493bb73240bd58feea115041db3c2b11461cf7","declared_count":2,"engine_offered_count":2,"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a"}}]}},"identity_map":[{"namespace":"alpha","namespace_truncated":false,"name":"find.it","engine_alias":"mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a","engine_offered":true},{"namespace":null,"namespace_truncated":false,"name":"mcp__x__edit","engine_alias":"mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0","engine_offered":true}],"truncated":false}"#
         );
-    }
 
-    #[tokio::test]
-    async fn requests_that_would_lose_meaning_are_refused() {
-        let error = refusal(&json!({"tools": [{"type": "namespace", "name": "n",
-            "tools": [{"type": "code_interpreter", "secret": "private"}]}]}))
-        .await;
-        assert_eq!(error.param, "tools[0].tools[0].type");
-        assert_eq!(
-            error.message,
-            "unsupported caller tool type 'code_interpreter'; this engine accepts function/custom tools"
+        let space = |name: &str, tools: Value| json!({"tools": [{"type": "namespace", "name": name, "tools": tools}]});
+        let long = |end: &str| "x".repeat(127) + end;
+        let own = ["register_session", "lookup.item", "lookup_item"].map(String::from);
+        let own = functions(&[&own[..], &[long("a"), long("b")]].concat());
+        let qualified = functions(
+            &[
+                "mcp__mios_control__mios_agent_register",
+                "mcp__mios_control__mios_agent_receive",
+                "mcp__mios_control__mios_agent_list",
+                "mcp__other_control__mios_agent_list",
+            ]
+            .map(String::from),
         );
-        assert!(
-            refusal(&json!({"tools": [{"type": "private\nheader", "name": "x"}]}))
-                .await
-                .message
-                .contains("'<invalid>'")
-        );
-        let with = async |path: &str, value: Value| {
-            let mut body = request();
-            *body.pointer_mut(path).unwrap() = value;
-            refusal(&body).await.message
-        };
-        let tool = "/tools/0/tools/0";
-        assert_eq!(
-            with(&format!("{tool}/name"), json!("bad name")).await,
-            "tool names must be valid OpenAI identifiers"
-        );
-        assert_eq!(
-            with(&format!("{tool}/parameters/required"), json!(["zz"])).await,
-            "JSON Schema required must name declared properties"
-        );
-        assert_eq!(
-            with(
-                "/tool_choice",
-                json!({"type": "function", "name": "find.it"})
-            )
-            .await,
-            "tool must identify its declared namespace"
-        );
-        assert_eq!(
-            with(
-                "/tool_choice",
-                json!({"type": "function", "name": "mcp__x__edit"})
-            )
-            .await,
-            "tool_choice type does not match its declaration"
-        );
-        assert_eq!(
-            with("/messages/0/tool_calls/1/namespace", json!("beta")).await,
-            "unknown namespace or tool"
-        );
-        let grammar =
-            |syntax: &str| json!({"type": "grammar", "syntax": syntax, "definition": "["});
-        assert_eq!(
-            with("/tools/1/custom/format", grammar("other")).await,
-            "custom grammar requires a supported syntax and nonempty definition"
-        );
-        assert_eq!(
-            with("/tools/1/custom/format", grammar("regex")).await,
-            "custom grammar is invalid, unsupported or exceeds parser limits"
-        );
-    }
-
-    #[tokio::test]
-    async fn replies_outside_the_declared_tools_are_refused() {
-        let projection = project(&request()).await.unwrap();
-        let restore = async |name: &str, arguments: &str, finish: &str| {
-            projection
-                .restore_completion(&json!({"choices": [{"finish_reason": finish, "message":
-                    {"tool_calls": [{"id": "i", "function": {"name": name, "arguments": arguments}}]}}]}))
-                .await
-                .map_err(|why| why.0)
-        };
-        assert_eq!(
-            restore("unknown", "{}", "tool_calls").await.unwrap_err(),
-            "engine returned an undeclared function"
-        );
-        for wrapper in [
-            r#"{"input":"one","input":"two"}"#,
-            r#"{"input":3}"#,
-            r#"{"input":"v","other":true}"#,
-            r#"["v"]"#,
-            r#"{"input":"\ud800"}"#,
-            r#"{"input":"#,
+        let many: Vec<_> = (0..257).map(|n| format!("verb_{n}")).collect();
+        let many = space(&"n".repeat(200), functions(&many));
+        let history = json!([
+            {"role": "user", "content": "find it"},
+            {"role": "assistant", "tool_calls": [{"id": "call_a", "type": "function", "namespace": "alpha",
+                "function": {"name": "search", "arguments": "{\"q\":\"a\"}"}}]},
+            {"role": "tool", "tool_call_id": "call_a", "content": "result"}]);
+        let beta = json!({"type": "function", "function": {"name": "search", "namespace": "beta"}});
+        let allowed = json!({"type": "allowed_tools", "allowed_tools": {"mode": "required",
+            "tools": [{"type": "function", "function": {"name": "beta.search"}}]}});
+        let flat = json!({"tools": [{"type": "custom", "custom": {"name": "transform", "format": {"type": "text"}}}],
+            "tool_choice": {"type": "allowed_tools", "mode": "required",
+                "tools": [{"type": "custom", "name": "transform"}]}, "messages": []});
+        for (case, body, picked) in [
+            ("namespace and custom", request(), vec![0]),
+            ("one name in two namespaces", twins(), vec![]),
+            (
+                "chosen by namespace, with history",
+                with(with(twins(), "/tool_choice", beta), "/messages", history),
+                vec![1],
+            ),
+            (
+                "chosen by qualified name",
+                with(twins(), "/tool_choice", allowed),
+                vec![1],
+            ),
+            (
+                "names of any shape",
+                space("remote \"quoted\"", own),
+                vec![],
+            ),
+            ("qualified names", json!({"tools": qualified}), vec![]),
+            (
+                "qualified names in a namespace",
+                space("controller", qualified),
+                vec![],
+            ),
+            ("a function and a custom tool of one name", mixed(), vec![1]),
+            ("a flat custom tool", flat, vec![0]),
+            ("many tools in a long namespace", many.clone(), vec![]),
         ] {
+            check_projection(case, &body, &picked).await;
+        }
+        let many = project("", &many).await.unwrap().catalog.tools;
+        let record = LoggedInventories::default()
+            .record(&many, &json!("auto"))
+            .unwrap();
+        let record: Value = serde_json::from_str(&record).unwrap();
+        let logged = record["identity_map"].as_array().unwrap();
+        assert_eq!(
+            json!([
+                record["declared_count"],
+                record["truncated"],
+                logged.len(),
+                logged[0]["namespace"],
+                logged[0]["namespace_truncated"]
+            ]),
+            json!([257, true, 256, "n".repeat(128), true]),
+            "the log is bounded"
+        );
+
+        // All grammars and earlier inputs of a request go to one check; plain text needs none, not even a child, which
+        // could not start in so little memory.
+        let text = with(mixed(), "/tools/1/tools/0/format", json!({"type": "text"}));
+        let refused = project("[agent_pipe]\nclient_grammar_memory_mb = 1", &text).await;
+        assert_eq!(refused.err(), None, "plain text starts no child");
+        let calls = (0..30).map(|n| {
+            json!({"type": "custom", "custom": {"name": format!("t{}", n % 3), "input": format!("x{n}")}})
+        });
+        let messages = json!([{"role": "assistant", "tool_calls": calls.collect::<Vec<_>>()}]);
+        let thirty = with(regexes(&["x[0-9]+"; 3]), "/messages", messages);
+        let app = App::for_test("", &[]);
+        for (case, body, expected) in [
+            ("three grammars", &thirty, vec![10; 3]),
+            ("plain text", &mixed(), vec![]),
+        ] {
+            let (_, grammars) = ClientToolProjection::unchecked(&app, body.clone()).unwrap();
+            let inputs: Vec<_> = grammars
+                .iter()
+                .map(|grammar| grammar.inputs.len())
+                .collect();
+            assert_eq!(inputs, expected, "{case}");
+        }
+        let lines = json!({"type": "grammar", "grammar": {"syntax": "lark", "definition": LINES}});
+        let lines = with(mixed(), "/tools/1/tools/0/format", lines);
+        let input = "/messages/0/tool_calls/0/custom/input";
+        let fitting = with(lines.clone(), input, json!("é\nx"));
+        for (case, body) in [("thirty inputs", &thirty), ("lark lines", &fitting)] {
+            let refused = project("", body).await.err();
+            assert_eq!(refused, None, "{case} that fit");
+        }
+
+        let tool = |tool: Value| json!({ "tools": [tool] });
+        let mut refused = Vec::new();
+        // Neither the message nor the place quotes more of the request than a well-formed type.
+        for (body, param, shown) in [
+            (
+                tool(json!({"type": "web_search", "name": "private", "secret": "private"})),
+                "tools[0].type",
+                "web_search",
+            ),
+            (
+                space(
+                    "private",
+                    json!([{"type": "code_interpreter", "secret": "private"}]),
+                ),
+                "tools[0].tools[0].type",
+                "code_interpreter",
+            ),
+            (
+                tool(json!({"type": "private\nAuthorization: private", "name": "private"})),
+                "tools[0].type",
+                "<invalid>",
+            ),
+        ] {
+            let message = format!(
+                "unsupported caller tool type '{shown}'; this engine accepts function/custom tools"
+            );
+            refused.push((shown.to_owned(), body, param, message));
+        }
+        let mut refuse = |body: &Value, path: &str, value: Value, message: &str| {
+            let case = format!("{path}: {value}");
+            let body = with(body.clone(), path, value);
+            refused.push((case, body, "tools", message.to_owned()));
+        };
+        let named = tool(json!({"type": "function", "name": ""}));
+        let long = "x".repeat(129);
+        for name in [
+            "line\nbreak",
+            "semi;colon",
+            "space name",
+            &long,
+            "nonascii-é",
+        ] {
+            let message = "tool names must be valid OpenAI identifiers";
+            refuse(&named, "/tools/0/name", json!(name), message);
+            refuse(&twins(), "/tools/0/tools/0/name", json!(name), message);
+        }
+        for (parameters, message) in [
+            (
+                json!("bad"),
+                "function parameters must be a JSON Schema object",
+            ),
+            (json!({"type": "wat"}), "invalid JSON Schema type"),
+            (
+                json!({"properties": []}),
+                "JSON Schema properties must be an object",
+            ),
+            (
+                json!({"required": ["zz"]}),
+                "JSON Schema required must name declared properties",
+            ),
+        ] {
+            refuse(&twins(), "/tools/0/tools/0/parameters", parameters, message);
+        }
+        let message = "this engine cannot preserve deferred, asynchronous or programmatic tools";
+        refuse(
+            &twins(),
+            "/tools/0/tools/0/defer_loading",
+            json!(true),
+            message,
+        );
+        let custom = mixed()["tools"][1]["tools"][0].clone();
+        let twice = json!([custom, {"type": "function", "name": "transform", "parameters": {}}]);
+        refuse(
+            &mixed(),
+            "/tools/1/tools",
+            twice,
+            "duplicate tool in the same namespace",
+        );
+
+        let no_space = "tool must identify its declared namespace";
+        let unknown = "unknown namespace or tool";
+        let other_kind = "tool_choice type does not match its declaration";
+        for (body, kind, name, space, message) in [
+            (twins(), "function", "search", None, no_space),
+            (twins(), "function", "search", Some("missing"), unknown),
+            (
+                twins(),
+                "namespace",
+                "alpha",
+                None,
+                "tool_choice must target a function or custom tool",
+            ),
+            (mixed(), "custom", "transform", None, no_space),
+            (mixed(), "custom", "transform", Some("alpha"), other_kind),
+            (mixed(), "function", "transform", Some("beta"), other_kind),
+            (request(), "function", "mcp__x__edit", None, other_kind),
+        ] {
+            let mut choice = json!({"type": kind, "name": name});
+            if let Some(space) = space {
+                choice["namespace"] = json!(space);
+            }
+            refuse(&body, "/tool_choice", choice, message);
+        }
+        refuse(
+            &request(),
+            "/messages/0/tool_calls/1/namespace",
+            json!("beta"),
+            unknown,
+        );
+
+        let format = "unsupported custom input format";
+        let syntax = "custom grammar requires a supported syntax and nonempty definition";
+        for (value, message) in [
+            (json!("bad"), "custom format must be an object"),
+            (json!({}), format),
+            (json!({"type": "text", "definition": "ignored"}), format),
+            (
+                json!({"type": "grammar", "syntax": "unknown", "definition": "start: x"}),
+                syntax,
+            ),
+            (
+                json!({"type": "grammar", "syntax": "regex", "definition": "x", "ignored": true}),
+                syntax,
+            ),
+            (
+                json!({"type": "grammar", "syntax": "regex", "definition": "["}),
+                BAD_GRAMMAR,
+            ),
+            (
+                json!({"type": "grammar", "syntax": "regex", "definition": "(?=x)x"}),
+                BAD_GRAMMAR,
+            ),
+            (
+                json!({"type": "grammar", "syntax": "lark", "definition": "start: missing"}),
+                BAD_GRAMMAR,
+            ),
+        ] {
+            refuse(&mixed(), "/tools/1/tools/0/format", value, message);
+        }
+        refuse(&lines, input, json!("line one"), BAD_HISTORY);
+        refuse(
+            &thirty,
+            "/messages/0/tool_calls/17/custom/input",
+            json!("y"),
+            BAD_HISTORY,
+        );
+        for (case, body, param, message) in refused {
+            let param = param.to_owned();
+            let answer = project("", &body).await.err();
             assert_eq!(
-                restore(EDIT, wrapper, "tool_calls").await.unwrap_err(),
-                "engine custom input does not satisfy its declared format"
+                answer,
+                Some(ClientToolSchemaError { message, param }),
+                "{case}"
             );
         }
-        assert_eq!(
-            restore(EDIT, r#"{"input":"v"}"#, "length")
-                .await
-                .unwrap_err(),
-            "engine did not acknowledge completion of its custom tool call"
+        // Two tools with the same engine name cannot come from a request, short of a hash collision.
+        let mut catalog = Catalog::default();
+        catalog.by_alias.insert(engine_alias(None, "b"), 0);
+        let taken = catalog.declare(
+            &json!({"type": "function", "name": "b"}),
+            None,
+            &mut 0,
+            String::new,
         );
         assert_eq!(
-            projection
-                .restore_completion(&json!({"choices": [{"message": {"content": " "}}]}))
-                .await
-                .unwrap_err()
-                .0,
-            "engine returned no assistant output"
+            taken.unwrap_err().message,
+            "tool projection identity collision"
         );
-    }
 
-    fn grammar_request(syntax: &str, definition: &str) -> Value {
-        let mut body = request();
-        body["tools"][1]["custom"]["format"] =
-            json!({"type": "grammar", "grammar": {"syntax": syntax, "definition": definition}});
-        body
-    }
-
-    const LINES: &str = "start: line+ X\nline: /[é雪]+/ \"\\n\"\nX: \"x\"i";
-
-    #[tokio::test]
-    async fn custom_input_must_match_its_grammar() {
-        let mut body = grammar_request("lark", LINES);
-        let input = "/messages/0/tool_calls/0/custom/input";
-        assert_eq!(
-            refusal(&body).await.message,
-            "history custom input does not satisfy its declared format"
-        );
-        *body.pointer_mut(input).unwrap() = "é\nx".into();
-        let projection = project(&body).await.unwrap();
-        let restore = async |input: &str| {
-            let arguments = json!({ "input": input }).to_string();
-            projection
-                .restore_completion(
-                    &json!({"choices": [{"finish_reason": "tool_calls", "message":
-                {"tool_calls": [{"function": {"name": EDIT, "arguments": arguments}}]}}]}),
-                )
-                .await
-                .map(|reply| reply["choices"][0]["message"]["tool_calls"][0]["custom"].clone())
-        };
-        assert_eq!(
-            restore("雪\nx").await.unwrap(),
-            json!({"name": "mcp__x__edit", "input": "雪\nx"})
-        );
-        assert_eq!(
-            restore("雪\n").await.unwrap_err().0,
-            "engine custom input does not satisfy its declared format"
-        );
-    }
-
-    #[tokio::test]
-    async fn custom_grammars_are_bounded_per_request() {
-        let regex = |definitions: &[&str]| {
-            let tools = definitions.iter().enumerate().map(|(n, definition)| {
-                json!({"type": "custom", "name": format!("t{n}"),
-                    "format": {"type": "grammar", "syntax": "regex", "definition": definition}})
-            });
-            json!({ "tools": tools.collect::<Vec<_>>() })
-        };
-        let answer = async |toml: &str, definitions: &[&str]| {
-            project_with(toml, &regex(definitions))
-                .await
-                .err()
-                .map(|why| why.message)
-        };
-        let too_large = Some("custom grammars exceed the size limit".to_string());
-        let too_costly =
-            Some("custom grammar is invalid, unsupported or exceeds parser limits".to_string());
-
-        let bytes = "[agent_pipe]\nclient_grammar_max_bytes = 6";
-        assert_eq!(answer(bytes, &["é", "雪", "a"]).await, None);
-        assert_eq!(answer(bytes, &["é", "雪", "ab"]).await, too_large);
-        let half = "a".repeat(8192);
-        for unset in ["0", "-1", "true", "\"6\"", "6.0"] {
-            let unset = format!("[agent_pipe]\nclient_grammar_max_bytes = {unset}");
-            assert_eq!(answer(&unset, &[&half, &half]).await, None);
-            assert_eq!(answer(&unset, &[&half, &half, "a"]).await, too_large);
+        let words: Vec<_> = (0..1800_u64)
+            .map(|n| format!("{:08x}", (n * 2654435761) & 0xffff_ffff))
+            .collect();
+        let (nine, eight, half) = ("a".repeat(9000), "b".repeat(8000), "a".repeat(8192));
+        let bytes = "client_grammar_max_bytes = 6";
+        // An unoptimised build needs more than the default time for some that pass.
+        let patient = "client_grammar_cpu_seconds = 60";
+        let mut limits = vec![
+            ("wide", "", vec!["a?".repeat(150_000)], Some(TOO_LARGE)),
+            (
+                "too large together",
+                "",
+                vec![nine.clone(), nine],
+                Some(TOO_LARGE),
+            ),
+            ("large together", patient, vec![eight.clone(), eight], None),
+            ("costly", "", vec![r"\w*".repeat(5000)], Some(BAD_GRAMMAR)),
+            ("word list", patient, vec![words.join("|")], None),
+            (
+                "six bytes",
+                bytes,
+                ["é", "雪", "a"].map(String::from).to_vec(),
+                None,
+            ),
+            (
+                "seven bytes",
+                bytes,
+                ["é", "雪", "ab"].map(String::from).to_vec(),
+                Some(TOO_LARGE),
+            ),
+            (
+                "little fuel",
+                "client_grammar_lexer_fuel = 5000",
+                vec![r"\w{1,2000}".into()],
+                Some(BAD_GRAMMAR),
+            ),
+            (
+                "little memory",
+                "client_grammar_memory_mb = 1",
+                vec!["a".into()],
+                Some(BAD_GRAMMAR),
+            ),
+        ];
+        // One child, and so one time limit, for all grammars of a request.
+        let second = "client_grammar_cpu_seconds = 1";
+        for (case, count, expected) in [
+            ("one small grammar", 1, None),
+            ("16384 small grammars", 16384, Some(BAD_GRAMMAR)),
+        ] {
+            limits.push((case, second, vec!["a".into(); count], expected));
         }
-
-        for (key, definition) in [("lexer_fuel = 5000", r"\w{1,2000}"), ("memory_mb = 1", "a")] {
-            let limit = format!("[agent_pipe]\nclient_grammar_{key}");
-            assert_eq!(answer(&limit, &[definition]).await, too_costly, "{key}");
+        // Only a positive whole number is a limit.
+        for unset in [
+            "client_grammar_max_bytes = 0",
+            "client_grammar_max_bytes = -1",
+            "client_grammar_max_bytes = true",
+            "client_grammar_max_bytes = \"6\"",
+            "client_grammar_max_bytes = 6.0",
+        ] {
+            limits.push(("default size", unset, vec![half.clone(); 2], None));
+            limits.push((
+                "above it",
+                unset,
+                vec![half.clone(), half.clone(), "a".into()],
+                Some(TOO_LARGE),
+            ));
+        }
+        for (case, setting, definitions, expected) in limits {
+            let definitions: Vec<_> = definitions.iter().map(String::as_str).collect();
+            let refused = project(&format!("[agent_pipe]\n{setting}"), &regexes(&definitions))
+                .await
+                .err();
+            assert_eq!(
+                refused.map(|why| why.message).as_deref(),
+                expected,
+                "{case}: {setting}"
+            );
         }
     }
 
-    async fn restored(
-        lines: Vec<Result<String, http::Error>>,
-    ) -> Vec<Result<Value, ClientToolStreamError>> {
-        restored_for(&request(), lines).await
-    }
+    type Lines = Vec<Result<String, http::Error>>;
 
-    async fn restored_for(
-        body: &Value,
-        lines: Vec<Result<String, http::Error>>,
-    ) -> Vec<Result<Value, ClientToolStreamError>> {
-        project(body)
-            .await
-            .unwrap()
-            .restore_sse(Box::pin(futures_util::stream::iter(lines)), "mé".into())
-            .map(|frame| {
-                frame.map(|text| {
-                    assert!(text.is_ascii());
-                    let data = text
-                        .strip_prefix("data: ")
-                        .unwrap()
-                        .strip_suffix("\n\n")
-                        .unwrap();
-                    serde_json::from_str(data).unwrap_or_else(|_| data.into())
-                })
-            })
-            .collect()
-            .await
-    }
-
-    fn events(chunks: &[Value]) -> Vec<Result<String, http::Error>> {
-        chunks
-            .iter()
-            .flat_map(|chunk| [Ok(format!("data: {chunk}")), Ok(String::new())])
-            .collect()
+    fn events(chunks: &[Value]) -> Lines {
+        let lines = |chunk| [Ok(format!("data: {chunk}")), Ok(String::new())];
+        chunks.iter().flat_map(lines).collect()
     }
 
     fn delta(calls: Value, finish: Value) -> Value {
         json!({"choices": [{"index": 0, "delta": {"tool_calls": calls}, "finish_reason": finish}]})
     }
 
-    #[tokio::test]
-    async fn a_fragmented_stream_yields_only_whole_names_and_custom_input() {
-        let mut lines = events(&[
-            delta(
-                json!([
-                    {"index": 0, "id": "f", "type": "function", "function": {"name": FIND[..20], "arguments": ""}},
-                    {"index": 1, "id": "e", "type": "function", "function": {"name": EDIT, "arguments": "{\"input\":"}},
-                ]),
-                Value::Null,
-            ),
-            delta(
-                json!([
-                    {"index": 0, "function": {"name": FIND[20..], "arguments": "{"}},
-                    {"index": 1, "function": {"arguments": "\"雪\"}"}},
-                ]),
-                Value::Null,
-            ),
-            delta(
-                json!([{"index": 0, "function": {"arguments": "}"}}]),
-                Value::Null,
-            ),
-            delta(json!([]), json!("tool_calls")),
-        ]);
-        lines.push(Ok("data: [DONE]".into()));
-        let frames: Vec<Value> = restored(lines)
-            .await
-            .into_iter()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(frames.len(), 5);
-        assert_eq!(frames[0]["model"], "mé");
-        let calls = |at: usize| frames[at]["choices"][0]["delta"].get("tool_calls").cloned();
-        assert_eq!(calls(0), None);
-        assert_eq!(
-            calls(1),
-            Some(
-                json!([{"index": 0, "id": "f", "type": "function", "namespace": "alpha",
-                "function": {"name": "find.it", "arguments": "{"}}])
-            )
-        );
-        assert_eq!(
-            calls(2),
-            Some(json!([{"index": 0, "function": {"arguments": "}"}}]))
-        );
-        assert_eq!(
-            calls(3),
-            Some(json!([{"index": 1, "id": "e", "type": "custom",
-                "custom": {"name": "mcp__x__edit", "input": "雪"}}]))
-        );
-        assert_eq!(frames[4], "[DONE]");
+    /// The tool calls of each frame the caller gets, "none" for a frame without any.
+    async fn streamed(
+        case: &str,
+        body: &Value,
+        lines: Lines,
+    ) -> Vec<Result<Value, ClientToolStreamError>> {
+        let projection = project("", body).await.unwrap();
+        let frames =
+            projection.restore_sse(Box::pin(futures_util::stream::iter(lines)), "mé".into());
+        let calls = frames.map(|frame| {
+            frame.map(|text| {
+                assert!(text.is_ascii(), "{case}: {text}");
+                let data = text
+                    .strip_prefix("data: ")
+                    .and_then(|data| data.strip_suffix("\n\n"));
+                let Ok(frame) = serde_json::from_str::<Value>(data.unwrap()) else {
+                    return data.into();
+                };
+                assert_eq!(frame["model"], "mé", "{case}");
+                let calls = frame["choices"][0]["delta"].get("tool_calls");
+                calls.cloned().unwrap_or("none".into())
+            })
+        });
+        calls.collect().await
     }
 
-    #[tokio::test]
-    async fn a_broken_stream_ends_in_one_error_of_the_right_kind() {
-        let call = |name: &str| {
-            delta(
-                json!([{"index": 0, "function": {"name": name}}]),
-                Value::Null,
-            )
-        };
-        let refused =
-            |why: &str| ClientToolStreamError::Response(ClientToolResponseError(why.into()));
-        let text = json!({"choices": [{"delta": {"content": "x"}, "finish_reason": null}]});
-        let mut cut = events(std::slice::from_ref(&text));
-        cut.push(Err(http::Error::ReadTimeout("slow".into())));
-        for (lines, before, error) in [
+    async fn check_replies() {
+        const NO_OUTPUT: &str = "engine returned no assistant output";
+        const NO_END: &str = "engine did not acknowledge completion of its custom tool call";
+        const UNKNOWN: &str = "engine returned an undeclared function";
+        let regex = json!({"type": "grammar", "syntax": "regex", "definition": "hello[0-9]+"});
+        let nested = |syntax: &str, definition: &str| json!({"type": "grammar", "grammar": {"syntax": syntax, "definition": definition}});
+        let lark =
+            json!({"type": "grammar", "syntax": "lark", "definition": "start: \"hello\" /[0-9]+/"});
+        let hello: &[(&str, bool)] = &[
+            ("hello17", true),
+            ("hello", false),
+            ("hello17!", false),
+            ("nope", false),
+        ];
+        for (case, format, inputs) in [
+            ("lark", lark, hello),
+            ("regex", regex, hello),
+            ("nested regex", nested("regex", "hello[0-9]+"), hello),
             (
-                events(&[call("nope")]),
-                0,
-                refused("engine streamed an undeclared function"),
-            ),
-            (
-                events(&[json!({"error": {}})]),
-                0,
-                refused("engine returned a stream error"),
-            ),
-            (
-                events(&[text]),
-                1,
-                refused("tool stream ended without a completion acknowledgment"),
-            ),
-            (cut, 1, ClientToolStreamError::Upstream("slow".into())),
-            (
-                vec![Ok("data: {bad".into())],
-                0,
-                ClientToolStreamError::Upstream("engine sent invalid JSON".into()),
+                "lark lines",
+                nested("lark", LINES),
+                &[("雪\nx", true), ("雪\n", false)],
             ),
         ] {
-            let frames = restored(lines).await;
-            assert_eq!(frames.len(), before + 1);
-            assert_eq!(frames[before], Err(error));
-        }
-    }
-
-    #[tokio::test]
-    async fn streamed_custom_input_is_checked_against_its_grammar() {
-        let mut body = grammar_request("regex", "[^x]+");
-        body["messages"] = json!([]);
-        for (input, accepted) in [("雪\n", true), ("ax", false)] {
-            let arguments = json!({ "input": input }).to_string();
-            let (first, rest) = arguments.split_at(5);
-            let call = json!([{"index": 0, "function": {"name": EDIT, "arguments": first}}]);
-            let end = json!([{"index": 0, "function": {"arguments": rest}}]);
-            let mut lines = events(&[delta(call, Value::Null), delta(end, json!("tool_calls"))]);
-            lines.push(Ok("data: [DONE]".into()));
-            let frames = restored_for(&body, lines).await;
-            assert!(frames[0].is_ok());
-            if accepted {
-                assert_eq!(frames.len(), 3);
-                assert_eq!(
-                    frames[1].as_ref().unwrap()["choices"][0]["delta"]["tool_calls"][0]["custom"],
-                    json!({"name": "mcp__x__edit", "input": input})
-                );
-            } else {
-                let why = "engine custom input does not satisfy its declared format";
-                assert_eq!(
-                    frames[1..],
-                    [Err(ClientToolStreamError::Response(
-                        ClientToolResponseError(why.into())
-                    ))]
-                );
+            let projection = project("", &with_format(format)).await.unwrap();
+            for (input, fits) in inputs {
+                let arguments = json!({ "input": input }).to_string();
+                let calls = json!([{"function": {"name": EDIT, "arguments": arguments}}]);
+                let reply = json!({"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": calls}}]});
+                let restored = projection.restore_completion(&reply).await;
+                let restored =
+                    restored.map(|reply| reply["choices"][0]["message"]["tool_calls"].clone());
+                let own =
+                    json!([{"type": "custom", "custom": {"name": "mcp__x__edit", "input": input}}]);
+                let expected = if *fits {
+                    Ok(own)
+                } else {
+                    Err(ClientToolResponseError(BAD_INPUT.into()))
+                };
+                assert_eq!(restored, expected, "{case}: {input:?}");
             }
         }
-    }
 
-    #[tokio::test]
-    async fn a_catalog_is_logged_once_and_within_bounds() {
-        let logged = LoggedInventories::default();
-        let projection = project(&request()).await.unwrap();
-        let choice = &projection.body["tool_choice"];
-        assert_eq!(
-            logged.record(&projection.catalog.tools, choice).unwrap(),
-            r#"{"fingerprint":"8cd5ef7bef5f8ef391f9041fb7493bb73240bd58feea115041db3c2b11461cf7","declared_count":2,"engine_offered_count":2,"tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a"}}]}},"identity_map":[{"namespace":"alpha","namespace_truncated":false,"name":"find.it","engine_alias":"mios_tool_find_it_1ea5ddc0d2a817beda5dd336faa5746a","engine_offered":true},{"namespace":null,"namespace_truncated":false,"name":"mcp__x__edit","engine_alias":"mios_tool_edit_5da5d0e226bce811a374f0c153a2b3b0","engine_offered":true}],"truncated":false}"#
-        );
-        assert_eq!(logged.record(&projection.catalog.tools, choice), None);
-        let verbs: Vec<Value> = (0..257)
-            .map(|n| json!({"type": "function", "name": format!("verb_{n}")}))
-            .collect();
-        let large = project(&json!({"tools": [
-            {"type": "namespace", "name": "n".repeat(200), "tools": verbs}]}))
-        .await
-        .unwrap();
-        let record = logged.record(&large.catalog.tools, &json!("auto")).unwrap();
-        let record: Value = serde_json::from_str(&record).unwrap();
-        assert_eq!(record["declared_count"], 257);
-        assert_eq!(record["identity_map"].as_array().unwrap().len(), 256);
-        assert_eq!(record["identity_map"][0]["namespace"], "n".repeat(128));
-        assert_eq!(record["truncated"], true);
+        let calls = |name: &str, arguments: &str| json!({"tool_calls": [{"id": "i", "type": "function", "function": {"name": name, "arguments": arguments}}]});
+        let projection = project("", &request()).await.unwrap();
+        for (case, finish, message, expected) in [
+            (
+                "unknown tool",
+                "tool_calls",
+                calls("unknown", "{}"),
+                UNKNOWN,
+            ),
+            (
+                "input twice",
+                "tool_calls",
+                calls(EDIT, r#"{"input":"one","input":"two"}"#),
+                BAD_INPUT,
+            ),
+            (
+                "input not text",
+                "tool_calls",
+                calls(EDIT, r#"{"input":3}"#),
+                BAD_INPUT,
+            ),
+            ("no input", "tool_calls", calls(EDIT, "{}"), BAD_INPUT),
+            (
+                "another key",
+                "tool_calls",
+                calls(EDIT, r#"{"input":"v","other":true}"#),
+                BAD_INPUT,
+            ),
+            ("a list", "tool_calls", calls(EDIT, r#"["v"]"#), BAD_INPUT),
+            (
+                "half a character",
+                "tool_calls",
+                calls(EDIT, r#"{"input":"\ud800"}"#),
+                BAD_INPUT,
+            ),
+            (
+                "cut off",
+                "tool_calls",
+                calls(EDIT, r#"{"input":"#),
+                BAD_INPUT,
+            ),
+            (
+                "stopped by length",
+                "length",
+                calls(EDIT, r#"{"input":"v"}"#),
+                NO_END,
+            ),
+            ("blank", "stop", json!({"content": " "}), NO_OUTPUT),
+        ] {
+            let reply = json!({"choices": [{"finish_reason": finish, "message": message}]});
+            let refused = projection.restore_completion(&reply).await.unwrap_err();
+            assert_eq!(refused.0, expected, "{case}");
+        }
+
+        let twin_names: Vec<String> = {
+            let projection = project("", &twins()).await.unwrap();
+            projection
+                .catalog
+                .tools
+                .iter()
+                .map(|tool| tool.alias.clone())
+                .collect()
+        };
+        let halves = |part: fn(&str) -> &str, arguments: &str, first: bool| {
+            let calls = twin_names.iter().enumerate().map(|(n, name)| {
+                let mut call =
+                    json!({"index": n, "function": {"name": part(name), "arguments": arguments}});
+                if first {
+                    call["id"] = json!(format!("call_{n}"));
+                    call["type"] = json!("function");
+                }
+                call
+            });
+            delta(calls.collect(), Value::Null)
+        };
+        let twin_calls = ["alpha", "beta"].iter().enumerate().map(|(n, space)| {
+            json!({"index": n, "id": format!("call_{n}"), "type": "function", "namespace": space,
+                "function": {"name": "search", "arguments": "{}"}})
+        });
+        let twin_calls: Value = twin_calls.collect();
+        let call = |name: &str, arguments: &str| json!([{"index": 0, "id": "e", "type": "function", "function": {"name": name, "arguments": arguments}}]);
+        let more =
+            |function: Value| delta(json!([{"index": 0, "function": function}]), Value::Null);
+        let end = || delta(json!([]), json!("tool_calls"));
+        let beta = engine_alias(Some("beta"), "transform");
+        let edited = |at: usize, input: &str| json!([{"index": at, "id": "e", "type": "custom", "custom": {"name": "mcp__x__edit", "input": input}}]);
+        let value = "line\n雪 \"quote\" \\ suffix";
+        let wire = json!({ "input": value }).to_string();
+        let cut_at = |bytes: usize| wire.split_at(bytes);
+        let any_but_x =
+            with_format(json!({"type": "grammar", "syntax": "regex", "definition": "[^x]+"}));
+        let text = json!({"choices": [{"delta": {"content": "x"}, "finish_reason": null}]});
+        let mut slow = events(std::slice::from_ref(&text));
+        slow.push(Err(http::Error::ReadTimeout("slow".into())));
+        let done = |mut lines: Lines| {
+            lines.push(Ok("data: [DONE]".into()));
+            lines
+        };
+        let refused = |why: &str| {
+            Err(ClientToolStreamError::Response(ClientToolResponseError(
+                why.into(),
+            )))
+        };
+        let broken = |why: &str| Err(ClientToolStreamError::Upstream(why.into()));
+        let (none, over) = (|| Ok(json!("none")), || Ok(json!("[DONE]")));
+        for (case, body, lines, expected) in [
+            (
+                "a function and a custom tool in pieces",
+                request(),
+                done(events(&[
+                    delta(
+                        json!([
+                            {"index": 0, "id": "f", "type": "function", "function": {"name": FIND[..20], "arguments": ""}},
+                            {"index": 1, "id": "e", "type": "function", "function": {"name": EDIT, "arguments": "{\"input\":"}},
+                        ]),
+                        Value::Null,
+                    ),
+                    delta(
+                        json!([
+                            {"index": 0, "function": {"name": FIND[20..], "arguments": "{"}},
+                            {"index": 1, "function": {"arguments": "\"雪\"}"}},
+                        ]),
+                        Value::Null,
+                    ),
+                    more(json!({"arguments": "}"})),
+                    end(),
+                ])),
+                vec![
+                    none(),
+                    Ok(
+                        json!([{"index": 0, "id": "f", "type": "function", "namespace": "alpha",
+                        "function": {"name": "find.it", "arguments": "{"}}]),
+                    ),
+                    Ok(json!([{"index": 0, "function": {"arguments": "}"}}])),
+                    Ok(edited(1, "雪")),
+                    over(),
+                ],
+            ),
+            (
+                "one name in two namespaces, interleaved",
+                twins(),
+                done(events(&[
+                    halves(|name| &name[..20], "", true),
+                    halves(|name| &name[20..], "{}", false),
+                    end(),
+                ])),
+                vec![none(), Ok(twin_calls), none(), over()],
+            ),
+            (
+                "custom name and input in pieces, in a namespace",
+                mixed(),
+                done(events(&[
+                    delta(call(&beta[..17], cut_at(5).0), Value::Null),
+                    more(json!({"name": beta[17..], "arguments": &wire[5..12]})),
+                    more(json!({"arguments": cut_at(12).1})),
+                    end(),
+                ])),
+                vec![
+                    none(),
+                    none(),
+                    none(),
+                    Ok(
+                        json!([{"index": 0, "id": "e", "type": "custom", "namespace": "beta",
+                    "custom": {"name": "transform", "input": value}}]),
+                    ),
+                    over(),
+                ],
+            ),
+            (
+                "input that fits its grammar",
+                any_but_x.clone(),
+                done(events(&[
+                    delta(call(EDIT, "{\"inp"), Value::Null),
+                    delta(
+                        json!([{"index": 0, "function": {"arguments": "ut\":\"雪\\n\"}"}}]),
+                        json!("tool_calls"),
+                    ),
+                ])),
+                vec![none(), Ok(edited(0, "雪\n")), over()],
+            ),
+            (
+                "input that does not",
+                any_but_x,
+                done(events(&[
+                    delta(call(EDIT, "{\"inp"), Value::Null),
+                    delta(
+                        json!([{"index": 0, "function": {"arguments": "ut\":\"ax\"}"}}]),
+                        json!("tool_calls"),
+                    ),
+                ])),
+                vec![none(), refused(BAD_INPUT)],
+            ),
+            (
+                "unfinished input",
+                request(),
+                events(&[delta(call(EDIT, "{\"input\":"), Value::Null), end()]),
+                vec![none(), refused(BAD_INPUT)],
+            ),
+            (
+                "input whole, but stopped by length",
+                request(),
+                events(&[
+                    delta(call(EDIT, "{\"input\":\"v\"}"), Value::Null),
+                    delta(json!([]), json!("length")),
+                ]),
+                vec![
+                    none(),
+                    refused("engine did not complete its custom tool call"),
+                ],
+            ),
+            (
+                "unknown tool",
+                request(),
+                events(&[delta(
+                    json!([{"index": 0, "function": {"name": "nope"}}]),
+                    Value::Null,
+                )]),
+                vec![refused("engine streamed an undeclared function")],
+            ),
+            (
+                "error of the engine",
+                request(),
+                events(&[json!({"error": {}})]),
+                vec![refused("engine returned a stream error")],
+            ),
+            (
+                "no end",
+                request(),
+                events(&[text]),
+                vec![
+                    none(),
+                    refused("tool stream ended without a completion acknowledgment"),
+                ],
+            ),
+            (
+                "lost connection",
+                request(),
+                slow,
+                vec![none(), broken("slow")],
+            ),
+            (
+                "not JSON",
+                request(),
+                vec![Ok("data: {bad".into())],
+                vec![broken("engine sent invalid JSON")],
+            ),
+        ] {
+            assert_eq!(streamed(case, &body, lines).await, expected, "{case}");
+        }
     }
 }

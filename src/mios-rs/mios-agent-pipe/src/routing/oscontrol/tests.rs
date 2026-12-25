@@ -1,7 +1,8 @@
 // AI-hint: Tests of the desktop actions: launches, closes, sessions, probes and the event stream, with stand-ins for the modules they call.
 // AI-related: src/mios-rs/mios-agent-pipe/src/routing/oscontrol.rs
 use super::*;
-use std::collections::VecDeque;
+use crate::{routing::routing::deterministic_action_route, server::registries::ConvKey};
+use std::{cell::Cell, collections::VecDeque};
 
 /// What the tools answer, in order (the last answer repeats), and what this module asked for.
 #[derive(Default)]
@@ -16,8 +17,22 @@ impl Part for Desk {
     }
 }
 
+thread_local! {
+    /// Whether the test on this thread runs beside Windows, where its programs are mounted.
+    static BESIDE_WINDOWS: Cell<bool> = const { Cell::new(false) };
+}
+
 pub mod fakes {
     use super::*;
+    pub struct Path;
+    impl Path {
+        pub fn new(_: &str) -> Path {
+            Path
+        }
+        pub fn exists(&self) -> bool {
+            BESIDE_WINDOWS.get()
+        }
+    }
     fn keep(app: &Arc<App>, kind: &'static str, text: String) {
         app.part::<Desk>().kept.lock().unwrap().push((kind, text));
     }
@@ -130,15 +145,13 @@ fn desktop(target: &Value, titles: &[&str]) -> Value {
 fn receipt(code: i64, receipt: Value) -> Value {
     json!({"success": code == 0, "exit_code": code, "output": receipt.to_string(), "stderr": "said"})
 }
+const AT_ONCE: [(&str, &str); 3] = [
+    ("MIOS_OS_CONTROL_LAUNCH_VERIFY_S", "0"),
+    ("MIOS_OS_CONTROL_RETRY_SETTLE_S", "0"),
+    ("MIOS_OS_CONTROL_ENUM_RETRY_SETTLE_S", "0"),
+];
 fn app(verb: &str, answers: Vec<Value>, desktops: Vec<Value>) -> Arc<App> {
-    let app = App::for_test(
-        "",
-        &[
-            ("MIOS_OS_CONTROL_LAUNCH_VERIFY_S", "0"),
-            ("MIOS_OS_CONTROL_RETRY_SETTLE_S", "0"),
-            ("MIOS_OS_CONTROL_ENUM_RETRY_SETTLE_S", "0"),
-        ],
-    );
+    let app = App::for_test("", &AT_ONCE);
     let named = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
     app.preset(VerbSets {
         fastpath: BTreeSet::new(),
@@ -182,371 +195,691 @@ async fn body(reply: Response) -> String {
     let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20).await;
     String::from_utf8(bytes.unwrap().to_vec()).unwrap()
 }
-/// The sentence and the evidence of an answer.
-async fn answer(app: &Arc<App>, tool: &str, args: Value) -> (String, Value) {
-    let reply = respond_os_control(app, tool, &args, None, turn(false)).await;
+/// The answer to one action and what it left behind: the evidence, with the sentence as `said`, the arguments sent as
+/// `sent`, the number of looks at the desktop as `looks`, and the launch kept for the conversation as `last`.
+async fn answer(app: &Arc<App>, tool: &str, args: &Value) -> Value {
+    let reply = respond_os_control(app, tool, args, None, turn(false)).await;
     let reply: Value = serde_json::from_str(&body(reply).await).unwrap();
     let text = reply["choices"][0]["message"]["content"].as_str().unwrap();
-    let (said, rest) = text.split_once("\n\n<details").unwrap();
-    let json = rest.split_once("```json\n").unwrap().1;
-    let json = json.split_once("\n```").unwrap().0;
-    (said.to_owned(), serde_json::from_str(json).unwrap())
+    let mut seen = evidence(text);
+    seen["said"] = text.split_once("\n\n<details").unwrap().0.into();
+    seen["sent"] = asked(app, tool).into();
+    seen["looks"] = asked(app, "cu_window_list").len().into();
+    seen["last"] = get_last_launch_attempt(app, None).into();
+    for kind in ["note", "query", "answer", "sql", "polish", "check"] {
+        seen[kind] = kept(app, kind).into();
+    }
+    seen
+}
+fn evidence(text: &str) -> Value {
+    let json = text.split_once("```json\n").unwrap().1;
+    serde_json::from_str(json.split_once("\n```").unwrap().0).unwrap()
+}
+/// `base` with the fields of `more` set.
+fn with(mut base: Value, more: Value) -> Value {
+    for (key, value) in more.as_object().unwrap() {
+        base[key] = value.clone();
+    }
+    base
+}
+/// A receipt that names this desktop.
+fn here(more: Value) -> Value {
+    with(json!({"execution_target": target()}), more)
+}
+/// `target()` with one part changed.
+fn other(more: Value) -> Value {
+    with(target(), more)
 }
 const CALM: &[&str] = &["Terminal"];
 const OPENED: &[&str] = &["Terminal", "OBS Studio"];
 
 #[tokio::test]
-async fn a_launch_is_only_claimed_when_its_window_is_seen() {
-    let here = json!({"dispatched": true, "execution_target": target()});
-    let mut elsewhere = here.clone();
-    elsewhere["execution_target"]["session_id"] = "other".into();
+async fn an_action_claims_only_what_was_seen() {
+    let calm = || desktop(&target(), CALM);
+    let opened = || desktop(&target(), OPENED);
+    let obs = json!({"name": "OBS"});
+    let open = "OBS is open; its window was verified.";
     let unproven = "The launch command for OBS succeeded, but I couldn't verify its window. I can't confirm that it opened.";
     let waiting = "The launch request for OBS was dispatched, but its window has not appeared within the verification timeout. Do not retry automatically; check open windows shortly if it is still starting.";
-    let open = "OBS is open; its window was verified.";
-    for (result, after, said, status) in [
-        (receipt(0, here.clone()), OPENED, open, "verified"),
-        (receipt(69, here.clone()), OPENED, open, "verified"),
+    let failed = |code: i64| format!("I couldn't open OBS. The command failed (exit code {code}).");
+    let accepted = json!({"dispatched": true, "confirmed": false});
+    let waits = json!({"status": "dispatched_unconfirmed", "dispatched": true, "fired": true, "confirmed": false, "launched": false});
+    let with_text = |mut result: Value, before: &str| {
+        result["output"] = format!("{before}{}", result["output"].as_str().unwrap()).into();
+        result
+    };
+    // (label, arguments, result, windows after it, answer, how it is remembered, looks, more of the evidence)
+    let mut launches = vec![
         (
-            receipt(69, here.clone()),
-            CALM,
-            waiting,
+            "its window came",
+            json!({"name": "obs"}),
+            receipt(0, here(json!({"fired": true}))),
+            opened(),
+            "obs is open; its window was verified.".into(),
+            "verified",
+            2,
+            json!({
+                "/window_change": {
+                    "verified": true, "execution_target": target(), "attempts": 1,
+                    "before_available": true, "after_available": true, "before_errors": [], "after_errors": [],
+                    "before_count": 1, "after_count": 2, "opened": ["OBS Studio"], "closed": [],
+                },
+                "/session_inventory": {
+                    "sessions": [{"execution_target": target(), "available": true, "registration_id": null}],
+                    "errors": [],
+                },
+                "/query": ["open desktop windows after open_app obs"],
+                "/answer": ["OS-control action `open_app` (target='obs').\nOpen windows BEFORE (1): [Terminal].\n\
+                             Open windows AFTER (2): [Terminal, OBS Studio].\nDelta: opened: OBS Studio."],
+                "/note": ["open_app obs -> opened: OBS Studio"],
+                "/sql": ["CREATE, session = session:1;"],
+                "/last/target_name": "obs",
+                "/last/window_match": "OBS Studio",
+            }),
+        ),
+        (
+            "it ran already",
+            obs.clone(),
+            receipt(
+                0,
+                here(json!({"success": true, "target": "OBS", "already_running": true})),
+            ),
+            opened(),
+            open.into(),
+            "verified",
+            2,
+            json!({}),
+        ),
+        (
+            "an unconfirmed dispatch, and then its window",
+            obs.clone(),
+            with_text(
+                receipt(69, here(waits.clone())),
+                "Mios-launch: Windows precedence\n",
+            ),
+            opened(),
+            open.into(),
+            "verified",
+            2,
+            json!({"/window_change/execution_target": target()}),
+        ),
+        (
+            "an unconfirmed dispatch without a window",
+            obs.clone(),
+            receipt(69, here(waits.clone())),
+            calm(),
+            waiting.into(),
             "dispatched_unconfirmed",
+            2,
+            json!({"/window_change/after_available": true, "/window_change/after_errors": []}),
         ),
         (
-            receipt(0, here.clone()),
-            &["Terminal", "Other"],
-            unproven,
-            "failed",
+            "an unconfirmed dispatch to another session",
+            obs.clone(),
+            receipt(
+                69,
+                json!({"status": "dispatched_unconfirmed", "dispatched": true, "fired": true,
+                "execution_target": other(json!({"id": "other-node", "session_id": "other"}))}),
+            ),
+            opened(),
+            waiting.into(),
+            "dispatched_unconfirmed",
+            2,
+            json!({"/window_change/after_available": false}),
         ),
-        (receipt(0, elsewhere), OPENED, unproven, "failed"),
         (
-            receipt(0, json!({"dispatched": true})),
-            OPENED,
-            unproven,
+            "a window of another program",
+            obs.clone(),
+            receipt(0, here(accepted.clone())),
+            desktop(&target(), &["Terminal", "Unrelated application"]),
+            unproven.into(),
             "failed",
+            2,
+            json!({"/window_change/opened": ["Unrelated application"]}),
         ),
         (
-            receipt(3, json!({})),
-            OPENED,
-            "I couldn't open OBS. The command failed (exit code 3).",
+            "another session under the same id",
+            obs.clone(),
+            receipt(
+                0,
+                json!({"dispatched": true, "execution_target": other(json!({"session_id": "other"}))}),
+            ),
+            opened(),
+            unproven.into(),
             "failed",
+            2,
+            json!({}),
+        ),
+        (
+            "another machine",
+            obs.clone(),
+            receipt(
+                0,
+                json!({"execution_target": other(json!({"id": "windows", "platform": "windows"}))}),
+            ),
+            opened(),
+            unproven.into(),
+            "failed",
+            2,
+            json!({"/window_change/after_count": 0}),
+        ),
+        (
+            "no destination",
+            obs.clone(),
+            receipt(0, accepted.clone()),
+            opened(),
+            unproven.into(),
+            "failed",
+            2,
+            json!({}),
+        ),
+        (
+            "a command that failed",
+            obs.clone(),
+            with(
+                receipt(1, here(accepted)),
+                json!({"stderr": "MiOS launch: obsstudio"}),
+            ),
+            opened(),
+            failed(1),
+            "failed",
+            1,
+            // It never looked again, so no window counts as closed.
+            json!({"/note": ["open_app OBS -> no visible window change detected"]}),
+        ),
+        (
+            "a command that failed without a receipt",
+            obs.clone(),
+            json!({"success": false, "exit_code": 3, "output": "", "stderr": "launch call failed"}),
+            opened(),
+            failed(3),
+            "failed",
+            1,
+            json!({
+                "/window_change/before_available": true, "/window_change/before_errors": [],
+                "/window_change/after_available": false, "/window_change/after_errors": [],
+                "/note": ["open_app OBS -> no visible window change detected"],
+            }),
+        ),
+        (
+            "typographic dashes",
+            json!({"name": "dark\u{2011}theme editor"}),
+            receipt(0, here(json!({}))),
+            desktop(&target(), &["Terminal", "Dark-Theme Editor"]),
+            "dark-theme editor is open; its window was verified.".into(),
+            "verified",
+            2,
+            json!({"/sent": [{"name": "dark-theme editor"}]}),
+        ),
+        (
+            "a session that is there",
+            json!({"name": "OBS", "session": "seat"}),
+            receipt(0, here(json!({"fired": true}))),
+            opened(),
+            open.into(),
+            "verified",
+            2,
+            json!({"/sent": [{"name": "OBS", "session": "pc"}]}),
+        ),
+        (
+            "a session that is gone",
+            json!({"name": "OBS", "session": "offline"}),
+            receipt(0, here(json!({"fired": true}))),
+            opened(),
+            failed(1),
+            "failed",
+            1,
+            json!({"/sent": [], "/tool_result": {"success": false, "exit_code": 1, "output": "",
+                "stderr": "Requested desktop execution session is unavailable or ambiguous"}}),
+        ),
+        (
+            "a receipt of another session than the one asked for",
+            json!({"name": "OBS", "session": "seat"}),
+            receipt(
+                0,
+                json!({"fired": true, "execution_target": other(json!({"session_id": "changed"}))}),
+            ),
+            opened(),
+            failed(1),
+            "failed",
+            1,
+            json!({
+                "/sent": [{"name": "OBS", "session": "pc"}],
+                "/tool_result/success": false,
+                "/tool_result/exit_code": 1,
+                "/tool_result/stderr": "Dispatch receipt does not match the requested execution session",
+            }),
+        ),
+    ];
+    for unattested in [
+        here(json!({"status": "not_dispatched", "dispatched": false})),
+        here(json!({"status": "unknown", "dispatched": null})),
+        json!({"status": "dispatched_unconfirmed", "dispatched": true, "fired": true}),
+    ] {
+        let result = receipt(69, unattested);
+        launches.push((
+            "69 unattested",
+            obs.clone(),
+            result,
+            opened(),
+            failed(69),
+            "failed",
+            1,
+            json!({}),
+        ));
+    }
+    for contradiction in [
+        json!({"fired": false, "launched": true}),
+        json!({"dispatched": false, "launched": true}),
+        json!({"status": "not_dispatched"}),
+        json!({"error": "failed dispatch"}),
+    ] {
+        let result = receipt(0, here(contradiction));
+        launches.push((
+            "0 contradicted",
+            obs.clone(),
+            result,
+            opened(),
+            failed(0),
+            "failed",
+            1,
+            json!({}),
+        ));
+    }
+    let mut rows: Vec<_> = launches
+        .into_iter()
+        .map(|(label, args, result, after, said, status, looks, more)| {
+            let want = json!({
+                "/said": said, "/looks": looks, "/last/status": status, "/last/verb": "open_app",
+                "/window_change/verified": status == "verified",
+            });
+            let more = with(want, more);
+            (label, "open_app", args, result, vec![calm(), after], more)
+        })
+        .collect();
+
+    let title = json!({"title": "OBS"});
+    let done = receipt(0, here(json!({"ok": true})));
+    let blind = json!({"success": false, "exit_code": 1, "output": "", "stderr": "blind"});
+    rows.extend([
+        (
+            "a desktop that cannot be seen",
+            "open_app",
+            obs.clone(),
+            receipt(0, here(json!({}))),
+            vec![blind],
+            // Each look is tried three times.
+            json!({"/said": unproven, "/looks": 6, "/window_change/verified": false, "/window_change/after_available": false}),
+        ),
+        (
+            "a close that takes a second try",
+            "close_window",
+            title.clone(),
+            done.clone(),
+            vec![opened(), opened(), opened(), calm()],
+            json!({
+                "/said": "Verified: close window took effect for OBS.", "/sent": [title, title], "/looks": 4,
+                "/window_change/verified": true, "/window_change/attempts": 2, "/window_change/closed": ["OBS Studio"],
+                "/last": null,
+            }),
+        ),
+        (
+            "a close without effect",
+            "close_window",
+            title.clone(),
+            done,
+            vec![opened()],
+            json!({
+                "/said": "I couldn't verify that close window took effect for OBS.", "/sent": [title, title],
+                "/looks": 4, "/window_change/verified": false,
+            }),
+        ),
+        (
+            "a refusal is not tried again and starts nothing",
+            "focus_window",
+            title.clone(),
+            with(receipt(126, json!({})), json!({"stderr": "human approval required"})),
+            vec![opened()],
+            json!({"/said": "I couldn't focus window. The command failed (exit code 126).", "/looks": 2, "/last": null}),
+        ),
+        (
+            "only a launch can name its session",
+            "focus_window",
+            json!({"title": "OBS", "session": "seat"}),
+            receipt(0, json!({})),
+            vec![opened()],
+            json!({"/sent": [], "/tool_result": {"success": false, "exit_code": 1, "output": "",
+                "stderr": "This action does not support explicit desktop session routing"}}),
+        ),
+    ]);
+    for (label, tool, args, result, desktops, more) in rows {
+        let app = app(tool, vec![result.clone()], desktops);
+        let seen = answer(&app, tool, &args).await;
+        // The command ran once, its result is told as it was, and no model had a say.
+        let mut want = json!({"/sent": [args], "/polish": [], "/check": []});
+        for key in ["success", "exit_code", "output", "stderr"] {
+            want[format!("/tool_result/{key}")] = result[key].clone();
+        }
+        if more.get("/tool_result").is_some() {
+            want = json!({"/polish": [], "/check": []});
+        }
+        for (at, value) in with(want, more).as_object().unwrap() {
+            assert_eq!(seen.pointer(at), Some(value), "{label}: {at}");
+        }
+        tokio::task::yield_now().await;
+        assert!(kept(&app, "critic").is_empty(), "{label}");
+    }
+
+    // A verb that changes nothing is put into words.
+    let result = json!({"success": true, "exit_code": 0, "output": " 3 jobs \n", "stderr": ""});
+    let plain = app("schedule_list", vec![result], vec![]);
+    let seen = answer(&plain, "schedule_list", &json!({})).await;
+    assert_eq!(seen["said"], "Three jobs.");
+    assert_eq!(
+        (seen.get("window_change"), &seen["looks"]),
+        (None, &json!(0))
+    );
+    let request = seen["polish"][0].as_str().unwrap();
+    assert!(request.ends_with("follow-ups.\n\nexit_code=0\nstdout:\n3 jobs\n"));
+    let check = r#"{"intent": "dispatch", "intended_outcome": "perform the schedule_list action the operator asked for", "refined_text": "do it"}"#;
+    assert_eq!(seen["check"], json!([check]));
+    tokio::task::yield_now().await;
+    assert_eq!(kept(&plain, "critic"), ["do it"]);
+
+    // The stream tells each step. It centres only a window that is the launch's own.
+    let fired = receipt(0, here(json!({"fired": true})));
+    let broken = json!({"raise": "secret detail"});
+    let look = "<prompt><route><opening obs>";
+    for (result, after, steps, said) in [
+        (
+            fired.clone(),
+            opened(),
+            "<checking it opened><centering it><result ready>",
+            open.to_owned(),
+        ),
+        (
+            fired.clone(),
+            desktop(&target(), &["Terminal", "Unrelated application"]),
+            "<checking it opened><result ready>",
+            unproven.to_owned(),
+        ),
+        (receipt(1, json!({})), opened(), "<result ready>", failed(1)),
+        (
+            broken.clone(),
+            opened(),
+            "",
+            "I couldn't complete or verify the OS-control action.".into(),
         ),
     ] {
-        let desktops = vec![desktop(&target(), CALM), desktop(&target(), after)];
-        let app = app("open_app", vec![result.clone()], desktops);
-        let (text, evidence) = answer(&app, "open_app", json!({"name": "OBS"})).await;
-        assert_eq!(text, said);
-        assert_eq!(evidence["window_change"]["verified"], status == "verified");
-        assert_eq!(evidence["tool_result"]["stderr"], "said");
+        let app = app("open_app", vec![result.clone()], vec![calm(), after]);
+        let reply = respond_os_control(&app, "open_app", &obs, None, turn(true)).await;
         assert_eq!(
-            asked(&app, "open_app").len(),
-            1,
-            "a launch is never repeated"
+            reply.headers()["content-type"],
+            "text/event-stream; charset=utf-8",
+            "{result}"
         );
-        assert!(kept(&app, "polish").is_empty());
-        if status == "failed" && said != unproven {
-            // It never looked again, so no window counts as closed.
-            let note = "open_app OBS -> no visible window change detected";
-            assert_eq!(kept(&app, "note"), [note]);
+        let text = body(reply).await;
+        assert!(text.starts_with(&format!("{look}{steps}{said}")), "{text}");
+        // Only the broken action has no block of evidence to close.
+        let block = if result == broken { "" } else { "</details>" };
+        let end = format!("{block}<tool_done>[stop]data: [DONE]\n\n");
+        assert!(text.ends_with(&end), "{text}");
+        for never in ["secret detail", "action completed"] {
+            assert!(!text.contains(never), "{never}: {text}");
         }
-        let last = get_last_launch_attempt(&app, None).unwrap();
-        assert_eq!(
-            (&last["status"], &last["target_name"]),
-            (&json!(status), &json!("OBS"))
-        );
+        if result != broken {
+            let verified = json!(said == open);
+            assert_eq!(
+                evidence(&text)["window_change"]["verified"],
+                verified,
+                "{text}"
+            );
+        }
     }
-}
-
-#[tokio::test]
-async fn what_a_launch_leaves_behind() {
-    let result = receipt(0, json!({"fired": true, "execution_target": target()}));
-    let desktops = vec![desktop(&target(), CALM), desktop(&target(), OPENED)];
-    let app = app("open_app", vec![result], desktops);
-    let (_, evidence) = answer(&app, "open_app", json!({"name": "obs"})).await;
-    assert_eq!(
-        evidence["window_change"],
-        json!({
-            "verified": true, "execution_target": target(), "attempts": 1,
-            "before_available": true, "after_available": true, "before_errors": [], "after_errors": [],
-            "before_count": 1, "after_count": 2, "opened": ["OBS Studio"], "closed": [],
-        })
-    );
-    assert_eq!(
-        evidence["session_inventory"],
-        json!({
-            "sessions": [{"execution_target": target(), "available": true, "registration_id": null}],
-            "errors": [],
-        })
-    );
-    assert_eq!(
-        kept(&app, "query"),
-        ["open desktop windows after open_app obs"]
-    );
-    assert_eq!(
-        kept(&app, "answer"),
-        [
-            "OS-control action `open_app` (target='obs').\nOpen windows BEFORE (1): [Terminal].\n\
-          Open windows AFTER (2): [Terminal, OBS Studio].\nDelta: opened: OBS Studio."
-        ]
-    );
-    assert_eq!(kept(&app, "note"), ["open_app obs -> opened: OBS Studio"]);
-    assert_eq!(kept(&app, "sql"), ["CREATE, session = session:1;"]);
-    assert!(kept(&app, "critic").is_empty());
-}
-
-#[tokio::test]
-async fn a_requested_session_binds_the_launch() {
-    let result = receipt(0, json!({"fired": true, "execution_target": target()}));
-    let desktops = || vec![desktop(&target(), CALM), desktop(&target(), OPENED)];
-    let ready = app("open_app", vec![result.clone()], desktops());
-    let args = json!({"name": "OBS", "session": "seat"});
-    let (text, _) = answer(&ready, "open_app", args.clone()).await;
-    assert_eq!(text, "OBS is open; its window was verified.");
-    assert_eq!(
-        asked(&ready, "open_app"),
-        [json!({"name": "OBS", "session": "pc"})]
-    );
-
-    let gone = app("open_app", vec![result], desktops());
-    let away = json!({"name": "OBS", "session": "offline"});
-    let (_, evidence) = answer(&gone, "open_app", away).await;
-    assert!(asked(&gone, "open_app").is_empty());
-    assert_eq!(
-        evidence["tool_result"]["stderr"],
-        "Requested desktop execution session is unavailable or ambiguous"
-    );
-
-    let mut other = target();
-    other["session_id"] = "changed".into();
-    let result = receipt(0, json!({"fired": true, "execution_target": other}));
-    let moved = app("open_app", vec![result], desktops());
-    let (_, evidence) = answer(&moved, "open_app", args).await;
-    assert_eq!(evidence["tool_result"]["success"], false);
-
-    let focus = app("focus_window", vec![receipt(0, json!({}))], desktops());
-    let args = json!({"title": "OBS", "session": "seat"});
-    answer(&focus, "focus_window", args).await;
-    assert!(asked(&focus, "focus_window").is_empty());
-}
-
-#[tokio::test]
-async fn a_close_is_retried_until_the_window_is_gone_and_a_refusal_is_not() {
-    let done = receipt(0, json!({"ok": true, "execution_target": target()}));
-    let (full, calm) = (desktop(&target(), OPENED), desktop(&target(), CALM));
-    let args = json!({"title": "OBS"});
-    let desktops = vec![full.clone(), full.clone(), full.clone(), calm];
-    let slow = app("close_window", vec![done.clone()], desktops);
-    let (text, evidence) = answer(&slow, "close_window", args.clone()).await;
-    assert_eq!(text, "Verified: close window took effect for OBS.");
-    assert_eq!(evidence["window_change"]["attempts"], 2);
-    assert_eq!(evidence["window_change"]["closed"], json!(["OBS Studio"]));
-
-    let stuck = app("close_window", vec![done], vec![full.clone()]);
-    let (text, _) = answer(&stuck, "close_window", args.clone()).await;
-    assert_eq!(
-        text,
-        "I couldn't verify that close window took effect for OBS."
-    );
-    assert_eq!(asked(&stuck, "close_window").len(), 2);
-
-    let denied = app("focus_window", vec![receipt(126, json!({}))], vec![full]);
-    let (text, _) = answer(&denied, "focus_window", args).await;
-    assert_eq!(
-        text,
-        "I couldn't focus window. The command failed (exit code 126)."
-    );
-    assert_eq!(asked(&denied, "focus_window").len(), 1);
-    assert_eq!(get_last_launch_attempt(&denied, None), None);
-}
-
-#[tokio::test]
-async fn a_verb_that_changes_nothing_is_put_into_words() {
-    let result = json!({"success": true, "exit_code": 0, "output": " 3 jobs \n", "stderr": ""});
-    let app = app("schedule_list", vec![result], vec![]);
-    let (text, evidence) = answer(&app, "schedule_list", json!({})).await;
-    assert_eq!(text, "Three jobs.");
-    assert_eq!(evidence.get("window_change"), None);
-    assert!(asked(&app, "cu_window_list").is_empty());
-    assert!(kept(&app, "polish")[0].ends_with("follow-ups.\n\nexit_code=0\nstdout:\n3 jobs\n"));
-    assert_eq!(
-        kept(&app, "check"),
-        [
-            r#"{"intent": "dispatch", "intended_outcome": "perform the schedule_list action the operator asked for", "refined_text": "do it"}"#
-        ]
-    );
-    tokio::task::yield_now().await;
-    assert_eq!(kept(&app, "critic"), ["do it"]);
-}
-
-#[tokio::test]
-async fn the_stream_tells_each_step_and_never_claims_a_broken_action() {
-    let result = receipt(0, json!({"fired": true, "execution_target": target()}));
-    let desktops = vec![desktop(&target(), CALM), desktop(&target(), OPENED)];
-    let good = app("open_app", vec![result], desktops.clone());
-    let args = json!({"name": "OBS"});
-    let reply = respond_os_control(&good, "open_app", &args, None, turn(true)).await;
-    assert_eq!(
-        reply.headers()["content-type"],
-        "text/event-stream; charset=utf-8"
-    );
-    let text = body(reply).await;
-    let steps = "<prompt><route><opening obs><checking it opened><centering it><result ready>";
-    assert!(
-        text.starts_with(&format!("{steps}OBS is open; its window was verified.")),
-        "{text}"
-    );
-    assert!(text.ends_with("</details><tool_done>[stop]data: [DONE]\n\n"));
-
-    let broken = app(
-        "open_app",
-        vec![json!({"raise": "secret detail"})],
-        desktops,
-    );
-    let reply = respond_os_control(&broken, "open_app", &args, None, turn(true)).await;
-    let text = body(reply).await;
-    assert!(text.contains("I couldn't complete or verify the OS-control action."));
-    assert!(!text.contains("secret detail"));
-    let reply = respond_os_control(&broken, "open_app", &args, None, turn(false)).await;
+    let app_of = |result: &Value| app("open_app", vec![result.clone()], vec![calm()]);
+    let reply = respond_os_control(&app_of(&broken), "open_app", &obs, None, turn(false)).await;
     assert_eq!(reply.status(), 500);
-}
 
-#[tokio::test]
-async fn an_action_outlives_its_caller() {
-    let result = receipt(0, json!({"fired": true, "execution_target": target()}));
-    let start = || {
-        app(
-            "open_app",
-            vec![result.clone()],
-            vec![desktop(&target(), CALM)],
-        )
-    };
-    let recorded = |app: Arc<App>| async move {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while kept(&app, "sql").is_empty() {
+    // An action outlives its caller.
+    for streaming in [true, false] {
+        let left = app_of(&fired);
+        let mut reply = respond_os_control(&left, "open_app", &obs, None, turn(streaming));
+        if streaming {
+            let mut pieces = reply.await.into_body().into_data_stream();
+            for _ in 0..3 {
+                pieces.next().await;
+            }
+        } else {
+            assert!(futures_util::poll!(&mut reply).is_pending());
+            drop(reply);
+        }
+        let recorded = async {
+            while kept(&left, "sql").is_empty() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        })
-        .await
-        .unwrap();
-    };
-    let args = json!({"name": "OBS"});
-    let streamed = start();
-    let reply = respond_os_control(&streamed, "open_app", &args, None, turn(true)).await;
-    let mut pieces = reply.into_body().into_data_stream();
-    for _ in 0..3 {
-        pieces.next().await;
+        };
+        let recorded = tokio::time::timeout(Duration::from_secs(5), recorded).await;
+        assert!(recorded.is_ok(), "streaming: {streaming}");
     }
-    drop(pieces);
-    recorded(streamed).await;
-
-    let whole = start();
-    let mut reply = respond_os_control(&whole, "open_app", &args, None, turn(false));
-    assert!(futures_util::poll!(&mut reply).is_pending());
-    drop(reply);
-    recorded(whole).await;
 }
 
 /// An executor on loopback: its window list, and the bodies sent to /window/center.
 async fn executor(windows: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
     let moved = Arc::new(Mutex::new(Vec::new()));
     let held = moved.clone();
+    let list = axum::routing::get(move || async move { Json(windows) });
+    let center = axum::routing::post(move |Json(body): Json<Value>| async move {
+        held.lock().unwrap().push(body);
+    });
     let app = axum::Router::new()
-        .route(
-            "/windows",
-            axum::routing::get(move || async move { Json(windows) }),
-        )
-        .route(
-            "/window/center",
-            axum::routing::post(move |Json(body): Json<Value>| async move {
-                held.lock().unwrap().push(body);
-            }),
-        );
+        .route("/windows", list)
+        .route("/window/center", center);
+    (serve(app).await, moved)
+}
+async fn serve(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (url, moved)
+    url
 }
 
 #[tokio::test]
-async fn probes_are_merged_and_the_largest_window_is_centred() {
+async fn windows_launches_and_commands_are_matched_to_their_own() {
+    // What the windows before and after say of a command.
+    let shell = json!({"hwnd": 1, "title": "Program Manager", "proc": "explorer", "_execution_target_id": "pc"});
+    let sample = json!({"hwnd": 42, "title": "Sample App - Home", "proc": "msrdc", "_execution_target_id": "pc"});
+    let desk =
+        |windows: Value| json!({"ok": true, "targets": {"pc": target()}, "windows": windows});
+    let without = desk(json!([shell]));
+    let present = desk(json!([shell, sample]));
+    let blind = json!({"ok": false, "count": 0, "windows": []});
+    let fired = receipt(0, here(json!({})));
+    let tab = json!({"success": true, "target": "browser", "url": "https://example.com", "summary": "tab-opened-existing"});
+    let (app_name, app_title) = (json!({"app": "sample app"}), json!({"title": "Sample App"}));
+    let site = json!({"url": "https://example.com"});
+    let says_no = json!({"success": false, "exit_code": 1, "output": fired["output"]});
+    let mixed = json!({"success": true, "exit_code": 1, "output": fired["output"]});
+    for (label, tool, args, result, before, after, verified) in [
+        (
+            "opened", "open_app", &app_name, &fired, &without, &present, true,
+        ),
+        (
+            "no window",
+            "open_app",
+            &app_name,
+            &fired,
+            &without,
+            &without,
+            false,
+        ),
+        (
+            "blind", "open_app", &app_name, &fired, &blind, &blind, false,
+        ),
+        (
+            "closed",
+            "close_window",
+            &app_title,
+            &fired,
+            &present,
+            &without,
+            true,
+        ),
+        (
+            "still there",
+            "close_window",
+            &app_title,
+            &fired,
+            &present,
+            &present,
+            false,
+        ),
+        (
+            "a tab's receipt",
+            "open_url",
+            &site,
+            &receipt(0, tab),
+            &without,
+            &without,
+            false,
+        ),
+        (
+            "failed", "open_app", &app_name, &says_no, &without, &present, false,
+        ),
+        (
+            "both", "open_app", &app_name, &mixed, &without, &present, false,
+        ),
+    ] {
+        let found = verify_os_action(tool, args, result, before, after);
+        assert_eq!(found, verified, "{label}");
+    }
+
+    // One probe of the desktop.
+    let listed = |more: Value| with(json!({"success": true, "exit_code": 0, "stderr": ""}), more);
+    let untold = r#"{"local": true, "windows": [{"id": "obs", "title": "OBS"}]}"#;
+    let pc = json!({"pc": target()});
+    for (label, probe, ok, count, targets, error) in [
+        (
+            "empty",
+            listed(json!({"output": r#"{"windows":[]}"#})),
+            true,
+            0,
+            json!({}),
+            "",
+        ),
+        (
+            "the same operator",
+            with(
+                desktop(&target(), &[]),
+                json!({"operator_context": target()}),
+            ),
+            true,
+            0,
+            pc.clone(),
+            "",
+        ),
+        (
+            "an operator for a local probe that names no session",
+            listed(json!({"output": untold, "operator_context": target()})),
+            true,
+            1,
+            pc,
+            "",
+        ),
+        (
+            "no operator for a forwarded probe",
+            listed(
+                json!({"output": untold.replace("true", "false"), "operator_context": target()}),
+            ),
+            true,
+            1,
+            json!({}),
+            "",
+        ),
+        (
+            "another operator",
+            with(
+                desktop(&target(), &[]),
+                json!({"operator_context": other(json!({"session_id": "different"}))}),
+            ),
+            false,
+            0,
+            json!({}),
+            "computer-use: native probe target differs from its operator context",
+        ),
+        (
+            "a failure",
+            with(
+                desktop(&target(), &[]),
+                json!({"success": false, "exit_code": 1, "stderr": "Wayland unavailable"}),
+            ),
+            false,
+            0,
+            json!({}),
+            "computer-use: Wayland unavailable",
+        ),
+    ] {
+        let app = app("x", vec![], vec![probe]);
+        let found = enumerate_windows(&app).await;
+        assert_eq!(
+            (&found["ok"], &found["count"]),
+            (&json!(ok), &json!(count)),
+            "{label}"
+        );
+        assert_eq!(found["targets"], targets, "{label}");
+        assert_eq!(found["errors"][0].as_str().unwrap_or(""), error, "{label}");
+        let mine = target_snapshot(&found, Some(&target()));
+        assert_eq!(mine["ok"], targets != json!({}), "{label}");
+        let calls = app.part::<Desk>().calls.lock().unwrap().len();
+        assert_eq!(calls, if ok { 1 } else { 3 }, "{label}");
+    }
+
+    // Several probes are one desktop, and the largest window is centred.
     let node = json!({"id": "node", "platform": "windows", "session_id": "2", "backend": "win32"});
-    let rows = json!([
+    let listed = json!({"ok": true, "execution_target": node, "windows": [
         {"hwnd": 1, "title": "OBS tip", "w": 100, "h": 100},
         {"hwnd": 2, "title": "OBS", "w": 800, "h": 600},
         {"hwnd": 3, "title": "OBS small", "w": 300, "h": 300},
-    ]);
-    let listed = json!({"ok": true, "execution_target": node, "windows": rows});
+    ]});
     let (url, moved) = executor(listed).await;
     let text = format!(
         "[os_control.nodes.console]\nendpoint = \"{url}\"\n\
          [os_control.nodes.gone]\nendpoint = \"http://127.0.0.1:1\"\n\
          [os_control.nodes.lost]\nendpoint = \"{url}/nothing\""
     );
-    let app = App::for_test(&text, &[("MIOS_OS_CONTROL_ENUM_RETRY_SETTLE_S", "0")]);
-    let tools = HashMap::from([("cu_window_list".into(), [desktop(&target(), CALM)].into())]);
-    *app.part::<Desk>().tools.lock().unwrap() = tools;
+    let tools = |app: &Arc<App>, rows: &[(&str, Value)]| {
+        let rows = rows
+            .iter()
+            .map(|row| (row.0.to_owned(), [row.1.clone()].into()));
+        *app.part::<Desk>().tools.lock().unwrap() = rows.collect();
+    };
+    let app = App::for_test(&text, &AT_ONCE);
+    tools(&app, &[("cu_window_list", desktop(&target(), CALM))]);
     let snapshot = enumerate_windows(&app).await;
     assert_eq!(
         (&snapshot["ok"], &snapshot["count"]),
         (&json!(true), &json!(4))
     );
-    assert_eq!(
-        snapshot["sources"],
-        json!({"computer-use": true, "console": true, "gone": false, "lost": false})
-    );
-    assert_eq!(
-        snapshot["session_aliases"],
-        json!({"os_control.nodes.console": "node", "console": "node"})
-    );
+    let sources = json!({"computer-use": true, "console": true, "gone": false, "lost": false});
+    assert_eq!(snapshot["sources"], sources);
+    let aliases = json!({"os_control.nodes.console": "node", "console": "node"});
+    assert_eq!(snapshot["session_aliases"], aliases);
     let errors = snapshot["errors"].as_array().unwrap();
     assert!(errors[0].as_str().unwrap().starts_with("gone: "));
     assert_eq!(errors[1], "lost: HTTP 404");
     assert_eq!(center_windows(&app, windows(&snapshot)).await, ["OBS"]);
     assert_eq!(*moved.lock().unwrap(), [json!({"hwnd": 2})]);
-}
 
-#[tokio::test]
-async fn a_failed_or_contradicting_probe_is_not_an_empty_desktop() {
-    let mut other = target();
-    other["session_id"] = "different".into();
-    for (extra, ok, error) in [
-        (json!({"operator_context": target()}), true, ""),
-        (
-            json!({"operator_context": other}),
-            false,
-            "computer-use: native probe target differs from its operator context",
-        ),
-        (
-            json!({"exit_code": 1, "stderr": "Wayland unavailable"}),
-            false,
-            "computer-use: Wayland unavailable",
-        ),
-    ] {
-        let mut probe = desktop(&target(), &[]);
-        for (key, value) in extra.as_object().unwrap() {
-            probe[key] = value.clone();
-        }
-        let app = app("x", vec![], vec![probe]);
-        let snapshot = enumerate_windows(&app).await;
-        assert_eq!(snapshot["ok"], ok);
-        assert_eq!(snapshot["errors"][0].as_str().unwrap_or(""), error);
-        let probes = if ok { 1 } else { 3 };
-        assert_eq!(asked(&app, "cu_window_list").len(), probes);
-    }
     let same_name = |id: &str| {
-        let mut of = target();
-        of["id"] = id.into();
+        let of = other(json!({"id": id}));
         Ok(
             json!({"execution_target": of, "targets": {id: of}, "target_aliases": ["tv"], "windows": []}),
         )
     };
+    let conflict = Ok(json!({"targets": {"1": {"id": "1"}}, "windows": [{"id": 1}]}));
     let merged = merge_probes(vec![
         ("a".into(), same_name("1")),
         ("b".into(), same_name("2")),
-        (
-            "c".into(),
-            Ok(json!({"targets": {"1": {"id": "1"}}, "windows": [{"id": 1}]})),
-        ),
+        ("c".into(), conflict),
     ]);
     assert_eq!(merged["session_aliases"], json!({"tv": null}));
     assert_eq!(
@@ -554,28 +887,103 @@ async fn a_failed_or_contradicting_probe_is_not_an_empty_desktop() {
         json!(["Conflicting execution session identities"])
     );
     assert_eq!(merged["count"], 0);
-}
 
-#[tokio::test]
-async fn launches_are_remembered_per_conversation_until_they_expire() {
-    use crate::server::registries::ConvKey;
-    let app = App::for_test("", &[("MIOS_LAST_WINDOW_CAP", "2")]);
-    ctx::scope(async {
-        ctx::set(ConvKey("chat".into()));
-        let args = json!({"app": "Shell"});
-        record_launch_attempt(&app, "open_app", &args, "failed", 1, None, Some("ignored"));
-        assert_eq!(
-            get_last_launch_attempt(&app, None).unwrap()["verb"],
-            "open_app"
+    // Beside Windows its own executor lists the windows; the tools do it when there is none or a Linux desktop runs.
+    let (url, _) =
+        executor(json!({"ok": true, "windows": [{"hwnd": 101, "title": "RemoteWin"}]})).await;
+    let own = format!("[os_control]\nexecutor_endpoint = \"{url}\"");
+    let seat = ("HYPRLAND_INSTANCE_SIGNATURE", "hypr-1");
+    let told = |windows: Value| {
+        let output =
+            json!({"ok": true, "local": true, "execution_target": target(), "windows": windows});
+        json!({"success": true, "exit_code": 0, "output": output.to_string()})
+    };
+    let linux = told(
+        json!([{"id": "42", "pid": 100, "title": "Editor"}, {"id": "77", "pid": 200, "title": "Shell"}]),
+    );
+    let wsl = told(json!([{"hwnd": 42, "pid": 100, "title": "Editor"}]));
+    BESIDE_WINDOWS.set(true);
+    for (config, env, count, sources) in [
+        (
+            own.as_str(),
+            &AT_ONCE[..],
+            1,
+            json!({"local-executor": true}),
+        ),
+        (
+            &own,
+            &[AT_ONCE[2], seat],
+            3,
+            json!({"computer-use": true, "local-executor": true}),
+        ),
+        // The window that both tools list counts once.
+        ("", &AT_ONCE, 2, json!({"computer-use": true, "wsl": true})),
+    ] {
+        let app = App::for_test(config, env);
+        tools(
+            &app,
+            &[
+                ("cu_window_list", linux.clone()),
+                ("list_windows", wsl.clone()),
+            ],
         );
-        assert_eq!(get_last_launch_attempt(&app, Some("other")), None);
+        let found = enumerate_windows(&app).await;
+        assert_eq!(
+            (&found["sources"], &found["count"]),
+            (&sources, &json!(count)),
+            "{config} {env:?}"
+        );
+        let calls = app.part::<Desk>().calls.lock().unwrap().len();
+        assert_eq!(
+            calls,
+            sources.as_object().unwrap().len() - usize::from(!config.is_empty()),
+            "{config} {env:?}"
+        );
+    }
+    BESIDE_WINDOWS.set(false);
+
+    // Launches are remembered per conversation until they expire, and never without one.
+    let env = [
+        ("MIOS_LAST_WINDOW_CAP", "2"),
+        ("MIOS_LAST_LAUNCH_TTL_S", "60"),
+    ];
+    let app = App::for_test("", &env);
+    ctx::scope(async {
+        let args = json!({"app": "Shell"});
+        let record = |chat| record_launch_attempt(&app, "open_app", &args, "failed", 1, None, chat);
+        let held = || {
+            app.part::<LaunchAttempts>()
+                .by_conversation
+                .lock()
+                .unwrap()
+                .len()
+        };
+        ctx::set(ConvKey(String::new()));
+        record(None);
+        assert_eq!((held(), get_last_launch_attempt(&app, None)), (0, None));
+        ctx::set(ConvKey("chat".into()));
+        for key in [None, Some("chat")] {
+            assert_eq!(get_last_launch_attempt(&app, key), None, "{key:?}");
+        }
+        record(Some("ignored"));
+        for key in [None, Some("chat")] {
+            let last = get_last_launch_attempt(&app, key).unwrap();
+            assert_eq!(
+                (&last["verb"], &last["target_name"]),
+                (&json!("open_app"), &json!("Shell")),
+                "{key:?}"
+            );
+        }
+        for key in ["other", "ignored"] {
+            assert_eq!(get_last_launch_attempt(&app, Some(key)), None, "{key}");
+        }
         for chat in ["two", "three"] {
             ctx::set(ConvKey(chat.into()));
-            record_launch_attempt(&app, "open_app", &args, "failed", 1, None, None);
+            record(None);
         }
         assert_eq!(get_last_launch_attempt(&app, Some("chat")), None);
         let attempts = app.part::<LaunchAttempts>();
-        let old = json!(py::now() - 601.0);
+        let old = json!(py::now() - 61.0);
         attempts
             .by_conversation
             .lock()
@@ -585,10 +993,8 @@ async fn launches_are_remembered_per_conversation_until_they_expire() {
         assert_eq!(get_last_launch_attempt(&app, None), None);
     })
     .await;
-}
+    assert_eq!(App::for_test("", &[]).part::<LaunchAttempts>().ttl_s, 600.0);
 
-#[test]
-fn verbs_are_listed_one_per_line() {
     let catalog = json!({
         "open_app": {"sig": "app", "desc": "Launch an app"},
         "schedule": {"sig": "when, task", "desc": "Schedule a task\nlater"},
@@ -599,4 +1005,49 @@ fn verbs_are_listed_one_per_line() {
         "  open_app(app) -- Launch an app\n  schedule(when, task) -- Schedule a task later\n  zz() -- "
     );
     assert_eq!(render(&BTreeSet::new(), &catalog), "");
+
+    // Which commands start a program without a model, with the shipped phrases and with only one of them.
+    let shipped = std::fs::read_to_string(repository().join("usr/share/mios/mios.toml")).unwrap();
+    let mut shipped: toml::Table = shipped.parse().unwrap();
+    shipped.retain(|name, _| name == "routing");
+    let shipped = shipped.to_string();
+    let bare = "[routing]\nlaunch_filler_phrases = ['on my desktop']";
+    for (config, text, name) in [
+        (shipped.as_str(), "open notepad", Some("notepad")),
+        (&shipped, "open notepad for me", Some("notepad")),
+        (
+            &shipped,
+            "open spotify on my desktop for me",
+            Some("spotify"),
+        ),
+        (&shipped, "launch discord please", Some("discord")),
+        (&shipped, "open file explorer", Some("file explorer")),
+        (&shipped, "open file in editor", None),
+        (&shipped, "open the calculator and minimize it", None),
+        (&shipped, "open https://example.com", None),
+        (&shipped, "what is open today", None),
+        (&shipped, "open", None),
+        (bare, "open OBS on xbox", None),
+        (bare, "open OBS", Some("OBS")),
+        (bare, "open OBS on my desktop", Some("OBS")),
+    ] {
+        let app = App::for_test(config, &[]);
+        let list = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+        app.preset(VerbSets {
+            fastpath: list(&["open_app"]),
+            os_control_action: BTreeSet::new(),
+            launch_triggers: list(&["open", "launch"]),
+        });
+        let found = deterministic_action_route(&app, text);
+        let wanted = name.map(|name| {
+            json!({"intent": "dispatch", "tool": "open_app", "args": {"name": name}, "_deterministic": true})
+        });
+        assert_eq!(found, wanted, "{text}");
+    }
 }
+
+fn repository() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+mod client;

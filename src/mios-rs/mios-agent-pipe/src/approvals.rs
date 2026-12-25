@@ -239,10 +239,12 @@ async fn answer_of(app: &Arc<App>, id: &str) -> Option<&'static str> {
     if said == "allow" {
         // RDP and VNC have no session phase of their own in PAM, so their allowed sign-in is their connection notice.
         let detail = py::loads(text(row, "redirect_uri")).unwrap_or_default();
-        let (user, service) = (text(&detail, "user"), text(&detail, "service"));
-        let mut known = mios_sign_in::PAM_SERVICES.iter();
-        if known.any(|known| known.name == service && known.one_field) {
-            connected(app, user, service, "", "", text(&detail, "device")).await;
+        let said = ["user", "service", "device"].map(|name| detail[name].as_str());
+        if let [Some(user), Some(service), Some(device)] = said {
+            let mut known = mios_sign_in::PAM_SERVICES.iter();
+            if known.any(|known| known.name == service && known.one_field) {
+                connected(app, user, service, "", "", device).await;
+            }
         }
     }
     Some(said)

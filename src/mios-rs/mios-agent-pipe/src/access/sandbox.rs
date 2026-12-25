@@ -192,126 +192,115 @@ pub fn redact_secret_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        collections::BTreeMap,
+        io::Write,
+        os::{fd::AsRawFd, unix::process::CommandExt},
+        path::Path,
+        process::{Command, Output},
+    };
 
     #[test]
-    fn only_a_known_tier_or_override_escapes_the_strict_profile() {
-        let of = |tier: &str, explicit: Option<&str>| {
-            let p = resolve_profile(tier, explicit);
-            (p.tier.clone(), p.mechanism, p.workspace, p.network)
-        };
-        let row = |tier: &str, mechanism, workspace, network| {
-            (tier.to_string(), mechanism, workspace, network)
-        };
-        assert_eq!(of("read", None), row("read", "none", false, true));
-        assert_eq!(
-            of(" WRITE\u{1f}", None),
-            row("write", "workspace", true, true)
-        );
-        assert_eq!(
-            of("interactive", None),
-            row("interactive", "strict", true, false)
-        );
-        assert_eq!(of("", None), row("(none)", "strict", true, false));
-        assert_eq!(of("READ-ish", None), row("read-ish", "strict", true, false));
-        assert_eq!(
-            of("interactive", Some("none")),
-            row("read", "none", false, true)
-        );
-        assert_eq!(
-            of("read", Some("Strict ")),
-            row("interactive", "strict", true, false)
-        );
-        assert_eq!(
-            of("read", Some("write")),
-            row("write", "workspace", true, true)
-        );
-        assert_eq!(
-            of("read", Some("yolo")),
-            row("explicit:yolo", "strict", true, false)
-        );
-        assert_eq!(
-            of("read", Some(" ")),
-            row("explicit:", "strict", true, false)
-        );
-        assert_eq!(of("read", Some("")), row("read", "none", false, true));
-    }
+    fn a_verb_is_confined_by_its_tier_and_secrets_stay_out() {
+        const FREE: (&str, bool, bool, bool) = ("none", false, false, true);
+        const WORKSPACE: (&str, bool, bool, bool) = ("workspace", true, true, true);
+        const STRICT: (&str, bool, bool, bool) = ("strict", true, true, false);
+        for (tier, explicit, named, want) in [
+            ("read", None, "read", FREE),
+            (" WRITE\u{1f}", None, "write", WORKSPACE),
+            ("interactive", None, "interactive", STRICT),
+            ("", None, "(none)", STRICT),
+            ("supervisor", None, "supervisor", STRICT),
+            ("READ-ish", None, "read-ish", STRICT),
+            ("interactive", Some("none"), "read", FREE),
+            ("read", Some("Strict "), "interactive", STRICT),
+            ("read", Some("write"), "write", WORKSPACE),
+            ("read", Some("yolo"), "explicit:yolo", STRICT),
+            ("read", Some(" "), "explicit:", STRICT),
+            ("read", Some(""), "read", FREE),
+        ] {
+            let (mechanism, workspace, read_only_root, network) = want;
+            assert_eq!(
+                resolve_profile(tier, explicit).to_dict(),
+                json!({"tier": named, "mechanism": mechanism, "workspace": workspace,
+                    "read_only_root": read_only_root, "network": network,
+                    "confined": mechanism != "none"}),
+                "{tier:?} {explicit:?}"
+            );
+        }
 
-    #[test]
-    fn workspace_names_cannot_leave_the_base() {
-        assert_eq!(
-            workspace_path("powershell_run", "abc123"),
-            "/var/lib/mios/ai/dispatch/042f6791e14d-abc123"
-        );
-        assert_eq!(
-            workspace_path("../x", "../../etc"),
-            "/var/lib/mios/ai/dispatch/d6b96a97d147-etc"
-        );
-        assert!(workspace_path("", "./").ends_with("e3b0c44298fc-0"));
-        assert!(workspace_path("v", &"a".repeat(99)).ends_with(&format!("-{}", "a".repeat(36))));
-    }
+        let long = "a".repeat(99);
+        for (verb, uniq, name) in [
+            ("powershell_run", "abc123", "042f6791e14d-abc123"),
+            ("../x", "../../etc", "d6b96a97d147-etc"),
+            ("", "./", "e3b0c44298fc-0"),
+            ("", &long, &format!("e3b0c44298fc-{}", &long[..36])),
+        ] {
+            let path = format!("/var/lib/mios/ai/dispatch/{name}");
+            assert_eq!(workspace_path(verb, uniq), path, "{verb:?} {uniq:?}");
+        }
 
-    #[test]
-    fn the_prefix_follows_the_profile() {
-        let prefix =
-            |tier: &str, dir| sandbox_exec_prefix(&resolve_profile(tier, None), dir).join(" ");
-        assert_eq!(prefix("read", Some("/ws")), "");
-        assert_eq!(
-            prefix("write", Some("/ws/x-1")),
-            "mios-sandbox-exec --level enforce --net --workspace /ws/x-1 --"
-        );
-        assert_eq!(
-            prefix("bogus", Some("/ws")),
-            "mios-sandbox-exec --level enforce --workspace /ws --"
-        );
-        assert_eq!(
-            prefix("interactive", Some("")),
-            "mios-sandbox-exec --level enforce --"
-        );
-        assert_eq!(
-            prefix("interactive", None),
-            "mios-sandbox-exec --level enforce --"
-        );
-    }
+        for (tier, workspace, prefix) in [
+            ("read", Some("/ws"), ""),
+            (
+                "write",
+                Some("/ws/x-1"),
+                "mios-sandbox-exec --level enforce --net --workspace /ws/x-1 --",
+            ),
+            (
+                "interactive",
+                Some("/ws"),
+                "mios-sandbox-exec --level enforce --workspace /ws --",
+            ),
+            (
+                "bogus",
+                Some("/ws"),
+                "mios-sandbox-exec --level enforce --workspace /ws --",
+            ),
+            (
+                "interactive",
+                Some(""),
+                "mios-sandbox-exec --level enforce --",
+            ),
+            ("interactive", None, "mios-sandbox-exec --level enforce --"),
+        ] {
+            let got = sandbox_exec_prefix(&resolve_profile(tier, None), workspace).join(" ");
+            assert_eq!(got, prefix, "{tier} {workspace:?}");
+        }
 
-    #[test]
-    fn a_child_environment_carries_no_secret() {
-        let kept = [
-            ("PATH", "/usr/bin"),
-            ("MIOS_AI_ENDPOINT", "http://127.0.0.1:8700/v1"),
-            ("MIOS_CREDENTIAL_FD", "7"),
-            ("MIOS_SANDBOX_PASS_FDS", "7,8"),
-            ("TOKENIZER", "x"),
-            ("MONKEY", "Basic short"),
-            ("GIT_URL", "ssh://git@host/repo"),
-        ];
-        let dropped = [
-            ("MIOS_PORTAL_PASSWORD", "x"),
-            ("GH_TOKEN", "x"),
-            ("gh_token_file", "x"),
-            ("TOKEN\u{1c}", "x"),
-            ("APIKEY", ""),
-            ("MIOS_AI_KEY", "x"),
-            ("PGPASSWORD", "x"),
-            ("DATABASE_URL", "postgresql://mios:pw@127.0.0.1:5432/mios"),
-            ("CUSTOM_HDR", "bearer abc"),
-            ("MARKED", "e\u{301}Bearer abc"),
-            ("HDR", "Basic dXNlcjpwdw=="),
-            ("PEM", "-----BEGIN RSA PRIVATE KEY-----"),
-        ];
-        let env = |rows: &[(&str, &str)]| -> Env {
-            rows.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect()
-        };
-        assert_eq!(
-            sanitize_child_env(&env(&[&kept[..], &dropped[..]].concat())),
-            env(&kept)
-        );
-        assert!(sanitize_child_env(&env(&dropped)).is_empty());
-    }
+        for (key, value, kept) in [
+            ("PATH", "/usr/bin", true),
+            ("MIOS_AI_ENDPOINT", "http://127.0.0.1:8700/v1", true),
+            ("MIOS_PORTS_MCP", "8770", true),
+            ("MIOS_CREDENTIAL_FD", "7", true),
+            ("MIOS_SANDBOX_PASS_FDS", "7,8", true),
+            ("TOKENIZER", "x", true),
+            ("MONKEY", "Basic short", true),
+            ("GIT_URL", "ssh://git@host/repo", true),
+            ("MIOS_PORTAL_PASSWORD", "x", false),
+            ("GH_TOKEN", "x", false),
+            ("gh_token_file", "x", false),
+            ("LEAKED_TOKEN", "x", false),
+            ("INJECTED_API_KEY", "x", false),
+            ("TOKEN\u{1c}", "x", false),
+            ("APIKEY", "", false),
+            ("MIOS_AI_KEY", "x", false),
+            ("PGPASSWORD", "x", false),
+            (
+                "DATABASE_URL",
+                "postgresql://mios:pw@127.0.0.1:5432/mios",
+                false,
+            ),
+            ("CUSTOM_HDR", "bearer abc", false),
+            ("MARKED", "e\u{301}Bearer abc", false),
+            ("HDR", "Basic dXNlcjpwdw==", false),
+            ("PEM", "-----BEGIN RSA PRIVATE KEY-----", false),
+        ] {
+            let env = Env::from_iter([(key.to_string(), value.to_string())]);
+            let want = if kept { env.clone() } else { Env::default() };
+            assert_eq!(sanitize_child_env(&env), want, "{key}={value}");
+        }
 
-    #[test]
-    fn text_loses_its_credentials_and_nothing_else() {
         for (text, clean) in [
             (
                 "GET https://u:pw@h/a and postgres://m:p:q@db",
@@ -329,7 +318,136 @@ mod tests {
             ("forbearer x, https://h:80/a@b, --token", "forbearer x, https://h:80/a@b, --token"),
             ("", ""),
         ] {
-            assert_eq!(redact_secret_text(text), clean);
+            assert_eq!(redact_secret_text(text), clean, "{text:?}");
+        }
+    }
+
+    /// Runs a script of this tree with `env` alone.
+    fn bash(script: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut command = Command::new("bash");
+        command.arg(script).args(args).env_clear();
+        command
+            .env("PATH", "/usr/bin:/bin")
+            .envs(env.iter().copied());
+        command
+    }
+
+    fn texts(output: &Output) -> (String, String) {
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (text(&output.stdout), text(&output.stderr))
+    }
+
+    /// The two programs that commands are put behind, run as they are in the tree.
+    #[test]
+    fn the_wrappers_pass_on_neither_secrets_nor_descriptors_nor_forbidden_paths() {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/libexec/mios");
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+
+        let log = at("sandbox.log");
+        let mut passed = tempfile::tempfile().unwrap();
+        passed.write_all(b"ok-pass-fd").unwrap();
+        std::io::Seek::rewind(&mut passed).unwrap();
+        let probe = "[ -e /proc/self/fd/57 ] && echo leaked; cat <&58; echo; env";
+        let args = [
+            "--level",
+            "observe",
+            "--workspace",
+            &at(""),
+            "--",
+            "bash",
+            "-c",
+            probe,
+            "bash",
+            "--token=cred-secret",
+            "https://u:url-secret@127.0.0.1/x",
+        ];
+        let env = [
+            ("MIOS_SANDBOX_LOG", &*log),
+            ("MIOS_SANDBOX_PASS_FDS", "58"),
+            ("MIOS_AI_ENDPOINT", "http://127.0.0.1:8700/v1"),
+            ("MIOS_PORTAL_PASSWORD", "env-secret"),
+            ("GH_TOKEN", "env-secret"),
+            ("DATABASE_URL", "postgresql://u:url-secret@127.0.0.1/db"),
+        ];
+        let mut command = bash(&tree.join("mios-sandbox-exec"), &args, &env);
+        let from = passed.as_raw_fd();
+        // SAFETY: dup2 may be called between fork and exec, and only the child's descriptors change.
+        unsafe {
+            command.pre_exec(move || {
+                for to in [57, 58] {
+                    if libc::dup2(from, to) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            })
+        };
+        let output = command.output().unwrap();
+        let (out, err) = texts(&output);
+        assert!(output.status.success(), "{err}");
+        let (first, rest) = out.split_once('\n').unwrap();
+        assert_eq!(first, "ok-pass-fd", "57 is closed and 58 is not");
+        let kept: BTreeMap<_, _> = rest
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        assert_eq!(kept["MIOS_AI_ENDPOINT"], "http://127.0.0.1:8700/v1");
+        for name in ["MIOS_PORTAL_PASSWORD", "GH_TOKEN", "DATABASE_URL"] {
+            assert!(!kept.contains_key(name), "{name}");
+        }
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.contains("--token=[REDACTED] https://u:[REDACTED]@127.0.0.1/x"),
+            "{logged}"
+        );
+        assert!(!format!("{logged}{rest}").contains("-secret"), "{out}");
+
+        // The gatekeeper of the MCP servers, away from any installed file.
+        let runner = std::fs::read_to_string(tree.join("mcp-server-runner")).unwrap();
+        std::fs::write(at("paths.sh"), ":\n").unwrap();
+        let place = |name: &str, paths: &str| {
+            let text = runner
+                .replace("/usr/lib/mios/paths.sh", paths)
+                .replace("/usr/libexec/mios/mios-resolver", "/nonexistent/resolver");
+            let script = folder.path().join(name).join("a/runner");
+            std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+            std::fs::write(&script, text).unwrap();
+            script
+        };
+        let whole = place("whole", &at("paths.sh"));
+        let bare = place("bare", &at("absent/paths.sh"));
+        let blocked = "directory traversal blocked by MCP gatekeeper";
+        for (script, port, arg, why) in [
+            (&whole, "8770", "/var/lib/mios/ai/data.json", ""),
+            (&whole, "8770", "../../etc/passwd", blocked),
+            (&whole, "8770", "/etc/shadow", blocked),
+            (&whole, "", "x", "MIOS_PORTS_MCP is unset"),
+            (&bare, "8770", "x", "paths.sh not found"),
+        ] {
+            let logs = at("logs");
+            let env = [
+                ("MIOS_AI_ENDPOINT", "http://localhost:1/v1"),
+                ("MIOS_MCP_LOG_DIR", &*logs),
+                ("MIOS_PORTS_MCP", port),
+            ];
+            let say = "echo $MIOS_PORTS_MCP $0";
+            let output = bash(script, &["sh", "-c", say, arg], &env)
+                .output()
+                .unwrap();
+            let (out, err) = texts(&output);
+            let runs = why.is_empty();
+            let want = if runs {
+                format!("8770 {arg}\n")
+            } else {
+                String::new()
+            };
+            assert_eq!(
+                (output.status.success(), out),
+                (runs, want),
+                "{port:?} {arg}: {err}"
+            );
+            assert!(err.contains(why), "{port:?} {arg}: {err}");
         }
     }
 }

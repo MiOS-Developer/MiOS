@@ -3255,6 +3255,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "tower",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -3532,6 +3533,8 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tiny_http",
+ "tokio",
+ "tokio-postgres",
  "toml",
  "toml_edit 0.22.27",
  "tungstenite 0.26.2",

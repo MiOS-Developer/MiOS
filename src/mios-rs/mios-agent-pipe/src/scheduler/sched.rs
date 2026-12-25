@@ -449,118 +449,91 @@ pub fn lane_sem_key(app: &Arc<App>, cfg: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use futures_util::future::join_all;
     use std::{
         sync::atomic::{AtomicUsize, Ordering::SeqCst},
         time::Duration,
     };
 
-    type Order = Arc<Mutex<Vec<&'static str>>>;
+    /// A table of `cell | cell` lines.
+    pub(crate) fn rows<const N: usize>(table: &str) -> Vec<[&str; N]> {
+        let cells = |line| str::split(line, '|').map(str::trim).collect::<Vec<_>>();
+        let row = |line| cells(line).try_into().unwrap();
+        table.trim().lines().map(row).collect()
+    }
 
-    /// A waiter that notes its label once served, then keeps its permit for `hold_ms`.
-    async fn wait(
-        gate: &Arc<PriorityGate>,
-        order: &Order,
-        label: &'static str,
-        priority: f64,
-        tenant: Option<&str>,
-        hold_ms: u64,
-    ) -> tokio::task::JoinHandle<()> {
-        let (gate_, order) = (gate.clone(), order.clone());
-        let tenant = tenant.map(str::to_owned);
-        let queued = gate.stats()["queued"].as_u64().unwrap();
-        let task = tokio::spawn(async move {
-            let _permit = gate_.acquire(priority, tenant).await;
-            order.lock().unwrap().push(label);
-            tokio::time::sleep(Duration::from_millis(hold_ms)).await;
-        });
-        while gate.stats()["queued"].as_u64() == Some(queued) {
-            tokio::task::yield_now().await;
+    fn idle(label: &str, gate: &PriorityGate) {
+        let free = json!({"cap": gate.cap, "available": gate.cap, "in_flight": 0, "queued": 0, "head_priority": null});
+        assert_eq!(gate.stats(), free, "{label}");
+        assert!(gate.queue().tenants.is_empty(), "{label}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_gate_serves_in_order_and_loses_no_permit() {
+        // Label, permits, starvation, tenant limit, tenants that hold the permits (the last gives up first),
+        // waiters with priority and tenant, order of service, priority of the first. "-" is no tenant.
+        let cases = "
+            one more than the permits            | 2 | 0   | 0 | - - | third 5 -                          | third              | 5
+            highest, then oldest, no limits      | 1 | 0   | 0 | a   | low 2 a, high 8 a, lo 2 a, hi 8 a  | high hi low lo     | 8
+            who waited long enough goes first    | 1 | 0.1 | 0 | -   | low 2 -, high 9 -                  | low high           | 2
+            a tenant at its limit lets others by | 2 | 0   | 1 | a c | a 9 a, b 2 b                       | b a                | 2
+            alone, it is served all the same     | 2 | 0   | 1 | a c | a 9 a                              | a                  | 9
+            no tenant, no limit                  | 1 | 0   | 1 | -   | low 2 -, high 8 -                  | high low           | 8
+            no tenant is not itself a tenant     | 1 | 0   | 1 | -   | b 2 b, none 9 -                    | none b             | 9";
+        let owner = |tenant: &str| Some(tenant.to_owned()).filter(|tenant| tenant != "-");
+        for [label, permits, starvation, limit, holders, waiters, order, head] in rows(cases) {
+            let permits: i64 = permits.parse().unwrap();
+            let starvation_s: f64 = starvation.parse().unwrap();
+            let gate = PriorityGate::new(permits, starvation_s, limit.parse().unwrap());
+            let gate = Arc::new(gate);
+            let mut held = Vec::new();
+            for tenant in holders.split(' ') {
+                held.push(gate.acquire(5.0, owner(tenant)).await);
+            }
+            let served = Arc::new(Mutex::new(Vec::new()));
+            let mut tasks = Vec::new();
+            for waiter in waiters.split(", ") {
+                let [name, priority, tenant] =
+                    rows(&waiter.replace(' ', "|"))[0].map(str::to_owned);
+                let mut permit = gate.acquire(priority.parse().unwrap(), owner(&tenant));
+                assert!(futures_util::poll!(&mut permit).is_pending(), "{label}");
+                let served = served.clone();
+                tasks.push(tokio::spawn(async move {
+                    let _permit = permit.await;
+                    served.lock().unwrap().push(name);
+                }));
+                if starvation_s > 0.0 && tasks.len() == 1 {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+            }
+            let full = json!({"cap": permits, "available": 0, "in_flight": permits,
+                "queued": tasks.len(), "head_priority": head.parse::<f64>().unwrap()});
+            assert_eq!(gate.stats(), full, "{label}");
+            held.pop();
+            let all = tokio::time::timeout(Duration::from_secs(10), join_all(tasks)).await;
+            assert!(all.is_ok(), "{label}: a waiter was never served");
+            assert_eq!(served.lock().unwrap().join(" "), order, "{label}");
+            drop(held);
+            idle(label, &gate);
         }
-        task
-    }
 
-    fn idle(gate: &PriorityGate) {
-        let stats = gate.stats();
-        assert_eq!(
-            (&stats["queued"], &stats["in_flight"]),
-            (&json!(0), &json!(0))
-        );
-        assert!(gate.queue().tenants.is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_highest_priority_goes_first_then_the_oldest() {
-        let gate = Arc::new(PriorityGate::new(1, 0.0, 0));
-        let held = gate.acquire(5.0, Some("a".into())).await;
-        let order = Order::default();
-        let mut tasks = Vec::new();
-        for (label, priority) in [("low", 2.0), ("high", 8.0), ("low2", 2.0), ("high2", 8.0)] {
-            tasks.push(wait(&gate, &order, label, priority, Some("a"), 0).await);
-        }
-        assert_eq!(
-            gate.stats(),
-            json!({"cap": 1, "available": 0, "in_flight": 1, "queued": 4, "head_priority": 8.0})
-        );
-        drop(held);
-        futures_util::future::join_all(tasks).await;
-        assert_eq!(*order.lock().unwrap(), ["high", "high2", "low", "low2"]);
-        assert_eq!(gate.head_priority(), None);
-        idle(&gate);
-    }
-
-    #[tokio::test]
-    async fn a_waiter_that_is_old_enough_goes_first() {
-        let gate = Arc::new(PriorityGate::new(1, 0.1, 0));
-        let held = gate.acquire(5.0, None).await;
-        let order = Order::default();
-        let low = wait(&gate, &order, "low", 2.0, None, 0).await;
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let high = wait(&gate, &order, "high", 9.0, None, 0).await;
-        assert_eq!(gate.head_priority(), Some(2.0));
-        drop(held);
-        let _ = tokio::join!(low, high);
-        assert_eq!(*order.lock().unwrap(), ["low", "high"]);
-    }
-
-    #[tokio::test]
-    async fn a_tenant_at_its_limit_waits_only_for_others() {
-        let gate = Arc::new(PriorityGate::new(2, 0.0, 1));
-        let first = gate.acquire(5.0, Some("a".into())).await;
-        let other = gate.acquire(5.0, Some("c".into())).await;
-        let order = Order::default();
-        let a = wait(&gate, &order, "a", 9.0, Some("a"), 0).await;
-        let b = wait(&gate, &order, "b", 2.0, Some("b"), 30).await;
-        drop(other);
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        assert_eq!(*order.lock().unwrap(), ["b"]);
-        // Alone in the queue, it is served in spite of its limit.
-        let _ = tokio::join!(a, b);
-        assert_eq!(*order.lock().unwrap(), ["b", "a"]);
-        drop(first);
-        idle(&gate);
-    }
-
-    #[tokio::test]
-    async fn giving_up_loses_no_permit_before_or_after_the_grant() {
         let gate = Arc::new(PriorityGate::new(1, 0.0, 1));
         let tenant = || Some("a".to_owned());
         let held = gate.acquire(5.0, tenant()).await;
         let mut queued = gate.acquire(5.0, tenant());
         assert!(futures_util::poll!(&mut queued).is_pending());
+        assert_eq!(gate.stats()["queued"], 1);
         drop(queued);
-        assert_eq!(gate.stats()["queued"], 0);
+        assert_eq!(gate.stats()["queued"], 0, "given up while queued");
         let mut granted = gate.acquire(5.0, tenant());
         assert!(futures_util::poll!(&mut granted).is_pending());
         drop(held);
         assert_eq!(gate.stats()["in_flight"], 1);
         drop(granted);
-        idle(&gate);
-    }
+        idle("given up after the grant", &gate);
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn the_limit_holds_under_load() {
         struct Running(Arc<AtomicUsize>);
         impl Drop for Running {
             fn drop(&mut self) {
@@ -580,95 +553,97 @@ mod tests {
                     tokio::time::sleep(Duration::from_micros(300)).await;
                 };
                 // Every third one gives up at some point, queued or running.
-                let patience = if i % 3 == 0 { i / 10 } else { 20_000 };
-                let _ = tokio::time::timeout(Duration::from_millis(patience), work).await;
+                let hasty = i % 3 == 0;
+                let patience = Duration::from_millis(if hasty { i / 10 } else { 20_000 });
+                let done = tokio::time::timeout(patience, work).await;
+                assert!(done.is_ok() || hasty, "{i} was never served");
             })
         });
-        for task in futures_util::future::join_all(tasks).await {
+        for task in join_all(tasks).await {
             task.unwrap();
         }
         assert_eq!(most.load(SeqCst), 3);
-        idle(&gate);
+        idle("under load", &gate);
     }
 
     #[test]
-    fn the_gate_takes_its_limits_from_the_configuration() {
+    fn lanes_and_scores_follow_the_settings() {
         let text = "[dispatch]\nglobal_concurrency = 16\npriority_starvation_ms = 4000\n\
                     [admission]\ntenant_quota_enable = true\ntenant_max_concurrency = 3";
-        let of = |env: &[(&str, &str)]| {
-            let gate = App::for_test(text, env).part::<PriorityGate>();
-            (gate.cap, gate.starvation_s, gate.tenant_cap)
-        };
-        assert_eq!(of(&[]), (16, 4.0, 3));
         let env = [
             ("MIOS_GLOBAL_CONCURRENCY", "0"),
             ("MIOS_PRIORITY_STARVATION_MS", "250"),
             ("MIOS_TENANT_QUOTA_ENABLE", "off"),
         ];
-        assert_eq!(of(&env), (1, 0.25, 0));
-    }
+        let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+        for (label, text, env, want) in [
+            ("defaults", "", &[][..], (cpus.max(12) - 4, 4.0, 0)),
+            ("table", text, &[], (16, 4.0, 3)),
+            ("environment", text, &env, (1, 0.25, 0)),
+        ] {
+            let gate = App::for_test(text, env).part::<PriorityGate>();
+            let got = (gate.cap, gate.starvation_s, gate.tenant_cap);
+            assert_eq!(got, want, "{label}");
+        }
 
-    #[test]
-    fn lanes_follow_the_settings() {
-        let app = App::for_test(
+        let plain = App::for_test("", &[]);
+        let own = App::for_test(
             "[dispatch]\nlane_tool_cap = \"igpu:12,mobile:12\"\ndefault_tool_cap = 16",
             &[
                 ("MIOS_DISPATCH_OFFLOAD_CPU", "yes"),
                 ("MIOS_SLOW_LANE_TOOL_CAP", ""),
             ],
         );
-        let caps = [" IGPU ", "cpu", "gpu"].map(|lane| lane_tool_cap(&app, lane));
-        assert_eq!(caps, [12, 12, 16]);
-        let engine = |cfg: Value| agent_offload_engine(&app, &cfg);
-        assert_eq!(
-            engine(json!({"engines": {"accelerator": {}, "igpu": {}}})).as_deref(),
-            Some("igpu")
-        );
-        assert_eq!(engine(json!({"engines": {"gpu": {}}})), None);
-        assert_eq!(engine(json!({"engines": null})), None);
-        assert_eq!(
-            lane_sem_key(&app, &json!({"sub_lane": " GPU0", "lane": "gpu"})),
-            "gpu0"
-        );
-        assert_eq!(
-            lane_sem_key(&app, &json!({"sub_lane": "", "lane": "Node-7"})),
-            "node-7"
-        );
-
-        let plain = App::for_test("[dispatch]\nslow_lane_tool_cap = 0", &[]);
-        assert_eq!(
-            ["mobile", "cpu"].map(|lane| lane_tool_cap(&plain, lane)),
-            [15, 24]
-        );
-        assert_eq!(
-            agent_offload_engine(&plain, &json!({"engines": {"cpu": {}}})),
-            None
-        );
-    }
-
-    #[test]
-    fn the_autonomous_priority_is_a_number_or_a_word() {
-        let of = |text: &str, env: &[(&str, &str)]| {
-            resolve_autonomous_priority(&App::for_test(text, env))
-        };
-        assert_eq!(of("", &[]), 1.0);
-        assert_eq!(of("[dispatch]\nautonomous_priority = 2", &[]), 2.0);
-        for (word, want) in [
-            ("3.5", 3.5),
-            (" High", 9.0),
-            ("medium", 5.0),
-            ("bogus", 1.0),
+        let no_slow = App::for_test("[dispatch]\nslow_lane_tool_cap = 0", &[]);
+        for (label, app, caps) in [
+            ("plain", &plain, [15, 15, 12, 24]),
+            ("own", &own, [12, 12, 12, 16]),
+            ("no slow", &no_slow, [15, 15, 24, 24]),
         ] {
-            assert_eq!(
-                of("", &[("MIOS_AUTONOMOUS_PRIORITY", word)]),
-                want,
-                "{word}"
-            );
+            let got = ["  IGPU ", "mobile", "cpu", "gpu"].map(|lane| lane_tool_cap(app, lane));
+            assert_eq!(got, caps, "{label}");
         }
-    }
+        for (cfg, engine) in [
+            (
+                json!({"engines": {"accelerator": {}, "igpu": {}}}),
+                Some("igpu"),
+            ),
+            (json!({"engines": {"igpu": {}, "cpu": {}}}), Some("cpu")),
+            (json!({"engines": {"gpu": {}}}), None),
+            (json!({"engines": null}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(agent_offload_engine(&own, &cfg).as_deref(), engine, "{cfg}");
+            assert_eq!(agent_offload_engine(&plain, &cfg), None, "off: {cfg}");
+        }
+        for (cfg, key) in [
+            (json!({"sub_lane": " GPU0", "lane": "gpu"}), "gpu0"),
+            (json!({"sub_lane": "", "lane": "Node-7"}), "node-7"),
+            // These two are left to `agent_lane`.
+            (
+                json!({"lane": "GPU", "endpoint": "http://h:8500/v1"}),
+                "gpu",
+            ),
+            (json!({"endpoint": "http://h:8500/v1"}), "igpu"),
+        ] {
+            assert_eq!(lane_sem_key(&plain, &cfg), key, "{cfg}");
+        }
 
-    #[test]
-    fn scores_are_the_python_ones() {
+        for (text, env, want) in [
+            ("", None, 1.0),
+            ("[dispatch]\nautonomous_priority = 2", None, 2.0),
+            ("", Some("3.5"), 3.5),
+            ("", Some(" High"), 9.0),
+            ("", Some("normal"), 5.0),
+            ("", Some("medium"), 5.0),
+            ("", Some("bogus"), 1.0),
+        ] {
+            let env = env.map(|word| ("MIOS_AUTONOMOUS_PRIORITY", word));
+            let app = App::for_test(text, env.as_slice());
+            assert_eq!(resolve_autonomous_priority(&app), want, "{text} {env:?}");
+        }
+
+        assert_eq!(sched_priority(&plain, None), 3.4);
         let own = r#"
             [sched]
             urgency_high = 7
@@ -688,54 +663,55 @@ mod tests {
         for (text, env, cases) in [
             (
                 "",
-                &[] as &[(&str, &str)],
-                &[
-                    (r#"null"#, 3.4),
-                    (r#"{"urgency": "HIGH"}"#, 5.8),
-                    (r#"{"urgency": "defer"}"#, 1.6),
-                    (r#"{"intent": "dispatch"}"#, 5.2),
-                    (
-                        r#"{"tasks": [1, 2, 3], "hint_tools": [1, 2, 3, 4, 5]}"#,
-                        5.4,
-                    ),
-                    (
-                        r#"{"tasks": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "urgency": "now"}"#,
-                        9.4,
-                    ),
-                    (r#"{"urgency": 8}"#, 3.4),
-                    (r#"{"tasks": "x", "urgency": null}"#, 3.4),
-                ] as &[(&str, f64)],
+                &[][..],
+                r#"
+                null                                                | 3.4
+                {"urgency": "HIGH"}                                 | 5.8
+                {"urgency": "urgent"}                               | 5.8
+                {"urgency": "defer"}                                | 1.6
+                {"urgency": "low"}                                  | 1.6
+                {"urgency": "background"}                           | 1.6
+                {"intent": "dispatch"}                              | 5.2
+                {"tasks": [1, 2, 3], "hint_tools": [1, 2, 3, 4]}    | 5.4
+                {"tasks": [1, 2, 3], "hint_tools": [1, 2, 3, 4, 5]} | 5.4
+                {"tasks": [0,0,0,0,0,0,0,0,0,0,0,0], "urgency": "now"} | 9.4
+                {"urgency": 8}                                      | 3.4
+                {"tasks": "x", "urgency": null}                     | 3.4"#,
             ),
             (
                 own,
-                &[] as &[(&str, &str)],
-                &[
-                    (r#"{"urgency": "ZZSTRASSE"}"#, 3.3),
-                    (r#"{"urgency": "zzdefer"}"#, 2.0),
-                    (r#"{"urgency": "high"}"#, 2.3),
-                    (r#"{"tasks": [1, 2, 3], "hint_tools": [1, 2]}"#, 3.8),
-                    (r#"{"intent": "dispatch"}"#, 3.0),
-                ] as &[(&str, f64)],
+                &[],
+                r#"
+                {"urgency": "ZZSTRASSE"}                      | 3.3
+                {"urgency": "zzdefer"}                        | 2.0
+                {"urgency": "high"}                           | 2.3
+                {"tasks": [1, 2, 3], "hint_tools": [1, 2]}    | 3.8
+                {"intent": "dispatch"}                        | 3.0"#,
+            ),
+            (
+                "[sched]\nscore_complexity_weight = 0.125\nscore_round_ndigits = 3",
+                &[],
+                "null | 3.125",
             ),
             (
                 "",
-                &model as &[(&str, &str)],
-                &[
-                    (r#"{"urgency": 8, "complexity": 4}"#, 6.4),
-                    (r#"{"urgency": "9"}"#, 5.8),
-                    (r#"{"urgency": " 7.25 ", "complexity": 20}"#, 8.35),
-                    (r#"{"urgency": true, "complexity": 2.5}"#, 4.0),
-                    (r#"{"urgency": "low", "intent": "dispatch"}"#, 5.2),
-                    (r#"{"urgency": 9.5, "intent": "dispatch"}"#, 6.1),
-                ] as &[(&str, f64)],
+                &model,
+                r#"
+                {"urgency": 8, "complexity": 4}          | 6.4
+                {"urgency": "9"}                         | 5.8
+                {"urgency": "nonnumeric"}                | 3.4
+                {"urgency": " 7.25 ", "complexity": 20}  | 8.35
+                {"urgency": true, "complexity": 2.5}     | 4.0
+                {"urgency": "low", "intent": "dispatch"} | 5.2
+                {"urgency": 9.5, "intent": "dispatch"}   | 6.1"#,
             ),
         ] {
             let app = App::for_test(text, env);
-            for (refined, want) in cases {
-                let refined: Value = serde_json::from_str(refined).unwrap();
-                assert_eq!(sched_priority(&app, Some(&refined)), *want, "{refined}");
+            for [turn, want] in rows(cases) {
+                let turn: Value = serde_json::from_str(turn).unwrap();
+                let score = sched_priority(&app, Some(&turn));
+                assert_eq!(score, want.parse::<f64>().unwrap(), "{env:?} {turn}");
             }
         }
-        assert_eq!(sched_priority(&App::for_test("", &[]), None), 3.4);
     }
 }

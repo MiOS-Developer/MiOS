@@ -8,7 +8,7 @@ use crate::{
     context::grounding::current_date_str,
     ctx,
     dispatch::dispatch_mios_verb,
-    info,
+    http, info,
     kernel::config::{toml_section, Config},
     memory::knowledge::{recall_agent_memory, recall_knowledge},
     py,
@@ -314,8 +314,7 @@ async fn ask_small(app: &Arc<App>, system: &str, text: &str, max_tokens: i64) ->
     let url = format!("{endpoint}/chat/completions");
     let reply = model_post(
         app,
-        &url,
-        &payload,
+        http::post(url, &payload),
         &headers,
         config.planner_timeout_s as f64,
     )

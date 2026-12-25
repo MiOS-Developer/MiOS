@@ -103,54 +103,65 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const ASKED: &str =
-        "search the web for the latest linux kernel CVEs and summarise the top three";
-
     #[test]
-    fn a_key_ignores_order_case_and_function_words() {
-        assert_eq!(intent_key(ASKED), "7ab9c6f6115a49fc");
-        assert_eq!(
-            intent_key("Summarise the TOP three: latest linux kernel CVEs -- search the web!"),
-            "7ab9c6f6115a49fc"
-        );
-        assert_eq!(intent_key("Öffne ÄB café_1 K-9"), "37ddad311361aa00");
-        assert_eq!(intent_key("what is the of and"), "");
-    }
-
-    #[test]
-    fn only_a_close_enough_template_with_nodes_matches() {
-        let dag = json!({"nodes": [{"id": 1, "tool": "web_search"}]});
-        let stored = [
-            json!({"intent": ASKED, "intent_key": intent_key(ASKED), "dag": {}}),
-            json!({"intent": ASKED, "dag": dag}),
-        ];
-        let partly = "search the web for linux kernel CVEs";
-        for (text, threshold, hit, score, why) in [
-            (ASKED, 0.85, true, 1.0, "exact intent key"),
-            (
-                partly,
-                0.85,
-                false,
-                5.0 / 9.0,
-                "below threshold (0.56 < 0.85)",
-            ),
-            (partly, 0.5, true, 5.0 / 9.0, "overlap 0.56 >= 0.50"),
-            ("the and of", 0.5, false, 0.0, "empty intent"),
-            (
-                "bicycle price",
-                0.0,
-                false,
-                0.0,
-                "below threshold (0.00 < 0.00)",
-            ),
+    fn a_request_finds_the_template_of_the_same_intent() {
+        let asked = "search the web for the latest linux kernel CVEs and summarise the top three";
+        let key = "7ab9c6f6115a49fc";
+        // Order, case, punctuation and function words do not count.
+        for same in [
+            asked,
+            "summarise the top three latest linux kernel CVEs and search the web",
+            "SEARCH the WEB for the LATEST, linux kernel CVEs -- and summarise the top three!",
+            "Summarise the TOP three: latest linux kernel CVEs -- search the web!",
         ] {
-            let (found, got, said) = match_template(text, &stored, threshold);
-            assert_eq!(
-                (found.is_some(), got, said.as_str()),
-                (hit, score, why),
-                "{text}"
-            );
+            assert_eq!(intent_key(same), key, "{same}");
         }
-        assert_eq!(match_template(ASKED, &[], 0.5).2, "no templates");
+        for (other, expected) in [
+            ("Öffne ÄB café_1 K-9", "37ddad311361aa00"),
+            ("what is the weather in Paris tomorrow", "47b4c48bfb34b533"),
+            ("what is the of and", ""),
+            ("", ""),
+        ] {
+            assert_eq!(intent_key(other), expected, "{other}");
+        }
+        let words = normalize_tokens("the beta alpha beta");
+        assert_eq!(Vec::from_iter(words), ["alpha", "beta"]);
+        for (a, b, expected) in [
+            ("alpha beta", "beta alpha", 1.0),
+            ("alpha", "beta", 0.0),
+            ("", "", 0.0),
+            ("alpha", "", 0.0),
+            ("alpha beta", "beta gamma", 1.0 / 3.0),
+        ] {
+            let score = similarity(&normalize_tokens(a), &normalize_tokens(b));
+            assert_eq!(score, expected, "{a} / {b}");
+        }
+
+        let dag = json!({"nodes": [{"id": 1, "tool": "web_search"}]});
+        let keyed = json!({"intent": asked, "intent_key": key, "dag": dag});
+        let empty = json!({"intent": asked, "intent_key": key, "dag": {}});
+        let unkeyed = json!({"intent": asked, "dag": dag});
+        let partly = "search the web for linux kernel CVEs";
+        let bicycle = "what is the price of a bicycle in Amsterdam";
+        let table = json!([
+            {"asks": asked, "of": [keyed], "at": 0.85, "gets": [keyed, 1.0, "exact intent key"]},
+            {"asks": asked, "of": [empty, unkeyed], "at": 0.85, "gets": [unkeyed, 1.0, "exact intent key"]},
+            {"asks": asked, "of": [empty], "at": 0.85, "gets": [null, 0.0, "below threshold (0.00 < 0.85)"]},
+            {"asks": partly, "of": [keyed], "at": 0.85, "gets": [null, 5.0 / 9.0, "below threshold (0.56 < 0.85)"]},
+            {"asks": partly, "of": [empty, unkeyed], "at": 0.85, "gets": [null, 5.0 / 9.0, "below threshold (0.56 < 0.85)"]},
+            {"asks": partly, "of": [keyed], "at": 0.5, "gets": [keyed, 5.0 / 9.0, "overlap 0.56 >= 0.50"]},
+            {"asks": partly, "of": [empty, unkeyed], "at": 0.5, "gets": [unkeyed, 5.0 / 9.0, "overlap 0.56 >= 0.50"]},
+            {"asks": bicycle, "of": [keyed], "at": 0.85, "gets": [null, 0.0, "below threshold (0.00 < 0.85)"]},
+            {"asks": bicycle, "of": [unkeyed], "at": 0.0, "gets": [null, 0.0, "below threshold (0.00 < 0.00)"]},
+            {"asks": "the and of", "of": [unkeyed], "at": 0.5, "gets": [null, 0.0, "empty intent"]},
+            {"asks": "", "of": [keyed], "at": 0.85, "gets": [null, 0.0, "empty intent"]},
+            {"asks": asked, "of": [], "at": 0.5, "gets": [null, 0.0, "no templates"]},
+        ]);
+        for case in table.as_array().unwrap() {
+            let stored = case["of"].as_array().unwrap();
+            let threshold = case["at"].as_f64().unwrap();
+            let got = match_template(&py::str(&case["asks"]), stored, threshold);
+            assert_eq!(json!(got), case["gets"], "{case}");
+        }
     }
 }

@@ -54,6 +54,7 @@ mod tests {
         for off in [
             json!({}),
             json!(null),
+            json!({"enable": false}),
             json!({"enable": "false"}),
             json!({"enable": 0}),
         ] {
@@ -81,12 +82,17 @@ mod tests {
             json!({"codemode_require_sandbox": "junk"}),
         ] {
             assert_eq!(
-                sandbox_gate(&app, &strict).unwrap_err(),
-                "podman not on PATH -- sandbox unavailable; refusing to run model code"
+                sandbox_gate(&app, &strict),
+                Err(
+                    "podman not on PATH -- sandbox unavailable; refusing to run model code"
+                        .to_owned()
+                ),
+                "{strict}"
             );
         }
         for waived in [json!(false), json!(0), json!(" Off ")] {
-            assert!(sandbox_gate(&app, &json!({"codemode_require_sandbox": waived})).is_ok());
+            let config = json!({"codemode_require_sandbox": waived});
+            assert!(sandbox_gate(&app, &config).is_ok(), "{config}");
         }
         let podman = dir.path().join("podman");
         std::fs::write(&podman, "").unwrap();

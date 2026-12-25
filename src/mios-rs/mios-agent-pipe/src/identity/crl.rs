@@ -61,28 +61,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn ids_are_text_trimmed_and_unique() {
-        let crl = Crl::load(&json!(["  pad  ", "dup", "dup", "", "   ", 123]));
-        assert_eq!(crl.len(), 3);
-        assert!(crl.is_revoked("pad") && crl.is_revoked(" pad ") && crl.is_revoked("123"));
-        assert!(crl.is_revoked("\u{1f}pad") && Crl::load(&json!(["\u{1c}k1"])).is_revoked("k1"));
-        assert!(!crl.is_revoked("") && !crl.is_revoked("other"));
-    }
-
-    #[test]
-    fn only_a_list_or_the_revoked_key_counts() {
-        let crl = Crl::load(&json!({"revoked": ["gone"], "issued": ["live"]}));
-        assert!(crl.is_revoked("gone") && !crl.is_revoked("live"));
-        assert!(Crl::load(&json!({"revoked": {"gone": "why"}})).is_revoked("gone"));
-        for other in [
-            json!(null),
-            json!("abc"),
-            json!(42),
-            json!({"issued": ["x"]}),
-            json!({"revoked": null}),
-        ] {
-            assert!(Crl::load(&other).is_empty(), "{other}");
+    fn a_list_or_its_revoked_key_gives_the_ids() {
+        // The document | how many ids it revokes | some of those | ids it does not revoke.
+        let rows = r#"
+            [] | 0 | [] | ["tok-xyz", "", " "]
+            ["t1", "t2"] | 2 | ["t1", "t2"] | ["t3", ""]
+            ["  pad  ", "dup", "dup", "", "   ", "\u001ck1", 123] | 4 | ["pad", " pad ", "\u001fpad", "dup", "k1", "123", " 123"] | ["", "   ", "other"]
+            {"revoked": ["gone", "retired"], "issued": ["live"]} | 2 | ["gone", "retired"] | ["live"]
+            {"revoked": {"gone": "why"}} | 1 | ["gone"] | ["why"]
+            {"issued": ["x"]} | 0 | [] | ["x"]
+            {"revoked": null} | 0 | [] | [""]
+            {"revoked": []} | 0 | [] | [""]
+            null | 0 | [] | ["None"]
+            "abc" | 0 | [] | ["a", "abc"]
+            42 | 0 | [] | ["42"]
+            3.5 | 0 | [] | ["3.5"]
+            true | 0 | [] | ["True"]
+        "#;
+        for row in rows.trim().lines() {
+            let cells: Vec<Value> = row
+                .split(" | ")
+                .map(|cell| serde_json::from_str(cell).unwrap())
+                .collect();
+            let crl = Crl::load(&cells[0]);
+            let size = (json!(crl.len()), crl.is_empty());
+            assert_eq!(size, (cells[1].clone(), cells[1] == 0), "{row}");
+            for (ids, revoked) in [(&cells[2], true), (&cells[3], false)] {
+                for id in ids.as_array().unwrap() {
+                    let got = crl.is_revoked(id.as_str().unwrap());
+                    assert_eq!(got, revoked, "{row}: {id}");
+                }
+            }
         }
-        assert_eq!(listed(&json!({"revoked": 5})), None);
+        let broken = listed(&json!({"revoked": 5}));
+        assert_eq!(broken, None, "a revoked that cannot be a list");
     }
 }

@@ -550,228 +550,525 @@ Rules:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::Path, http::StatusCode, routing::post, Json, Router};
+    use crate::{
+        ctx,
+        dbwrite::db_fire_post,
+        routing::{
+            chat::{ReplayActive, ReplayQueue, ReplayToolQueue},
+            dag_exec::execute_dag,
+            dispatch_cmd::tests::app_with_every_field,
+            secondary_loop::{v1_secondary_tool_loop, ToolLoop},
+        },
+    };
+    use axum::http::{StatusCode, Uri};
+    use std::{sync::Mutex, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    /// `judge_calls` with one verb that writes.
-    fn judged(calls: Value, refined: Value) -> (Value, String) {
-        judge_calls(calls.as_array().unwrap(), &refined, |verb| {
-            verb == "write_file"
-        })
+    fn cases(table: &Value) -> impl Iterator<Item = &Value> {
+        table.as_array().unwrap().iter()
     }
 
     #[test]
-    fn a_turn_is_judged_by_its_tool_calls() {
-        let (verdict, summary) = judged(json!([]), json!({"intent": "chat"}));
-        assert_eq!(
-            verdict,
-            json!({"refine_intent": "chat", "intended_outcome": "", "source": "mios-agent-pipe-inline",
-                "kind": "user_query_satisfied", "reason": "chat_no_tools_expected"})
-        );
-        assert_eq!(summary, "user_query_satisfied: chat ()");
+    fn verdicts_prompts_and_votes_follow_what_is_given() {
+        let unmet =
+            json!({"hinted": ["write_file"], "reason": "plan_intended_write_action_none_invoked"});
+        let hints = json!({"intent": " agent ", "hint_tools": ["write_file", "ls", "write_file"]});
+        // Tool calls, refined request, satisfied, the rest of the verdict, summary.
+        for case in cases(&json!([
+            [[], {"intent": "chat"}, true, {"refine_intent": "chat", "reason": "chat_no_tools_expected"}, "chat ()"],
+            [[], {"intended_outcome": "x".repeat(201)}, false,
+                {"refine_intent": "", "intended_outcome": "x".repeat(200), "reason": "no_tools_seen"},
+                format!("? ({})", "x".repeat(60))],
+            [[{"tool": "ls", "success": true},
+              {"tool": "write_file", "success": false, "exit_code": 2, "result_preview": "b".repeat(201)}],
+                {"intent": "multi_task", "hint_tools": ["write_file"]}, false,
+                {"refine_intent": "multi_task", "tools_checked": 2, "write_action_unmet": unmet, "failed_tools":
+                    [{"tool": "write_file", "exit_code": 2, "stderr_preview": "b".repeat(200)}]}, "multi_task ()"],
+            [[{"tool": "ls", "success": true}], hints, true, {"refine_intent": "agent", "tools_checked": 1,
+                "all_succeeded": true, "write_action_unmet": unmet}, "agent ()"],
+            [[{"tool": "write_file", "success": 1}], hints, true,
+                {"refine_intent": "agent", "tools_checked": 1, "all_succeeded": true}, "agent ()"],
+            [[{"tool": "open_app", "success": true, "exit_code": 0, "result_preview": ""}], {"intent": "agent"}, true,
+                {"refine_intent": "agent", "tools_checked": 1, "all_succeeded": true}, "agent ()"],
+            [[{"tool": "open_app", "success": false, "exit_code": 2, "result_preview": "boom"}], {"intent": "agent"},
+                false, {"refine_intent": "agent", "tools_checked": 1, "failed_tools":
+                    [{"tool": "open_app", "exit_code": 2, "stderr_preview": "boom"}]}, "agent ()"],
+        ])) {
+            let kind =
+                ["user_query_unsatisfied", "user_query_satisfied"][usize::from(case[2] == true)];
+            let mut expected =
+                json!({"intended_outcome": "", "source": "mios-agent-pipe-inline", "kind": kind});
+            let rest = case[3].as_object().unwrap().clone();
+            expected.as_object_mut().unwrap().extend(rest);
+            let calls = case[0].as_array().unwrap();
+            let judged = judge_calls(calls, &case[1], |verb| verb == "write_file");
+            let summary = format!("{kind}: {}", py::str(&case[4]));
+            assert_eq!(judged, (expected, summary), "{case}");
+        }
 
-        let (verdict, summary) = judged(json!([]), json!({"intended_outcome": "x".repeat(201)}));
-        assert_eq!(verdict["reason"], "no_tools_seen");
-        assert_eq!(verdict["intended_outcome"], "x".repeat(200));
-        let shown = "x".repeat(60);
-        assert_eq!(summary, format!("user_query_unsatisfied: ? ({shown})"));
-
-        let calls = json!([{"tool": "ls", "success": true},
-            {"tool": "write_file", "success": false, "exit_code": 2, "result_preview": "b".repeat(201)}]);
-        let refined = json!({"intent": "multi_task", "hint_tools": ["write_file"]});
-        let (verdict, _) = judged(calls, refined);
-        assert_eq!(
-            verdict,
-            json!({"refine_intent": "multi_task", "intended_outcome": "", "source": "mios-agent-pipe-inline",
-                "kind": "user_query_unsatisfied", "tools_checked": 2,
-                "failed_tools": [{"tool": "write_file", "exit_code": 2, "stderr_preview": "b".repeat(200)}],
-                "write_action_unmet": {"hinted": ["write_file"], "reason": "plan_intended_write_action_none_invoked"}})
-        );
-    }
-
-    #[test]
-    fn a_planned_write_must_have_succeeded() {
-        let refined =
-            json!({"intent": " agent ", "hint_tools": ["write_file", "ls", "write_file"]});
-        let (verdict, _) = judged(json!([{"tool": "ls", "success": true}]), refined.clone());
-        assert_eq!(verdict["all_succeeded"], true);
-        assert_eq!(
-            verdict["write_action_unmet"]["hinted"],
-            json!(["write_file"])
-        );
-        let (verdict, _) = judged(json!([{"tool": "write_file", "success": 1}]), refined);
-        assert!(verdict.get("write_action_unmet").is_none());
-    }
-
-    #[test]
-    fn a_failed_read_differs_from_an_empty_one() {
+        // A failed read (null) differs from an empty one.
+        for case in cases(&json!([
+            [[], null], [[{"result": "text"}], null], [["refused"], null], [[{"result": null}], []], [[null], []],
+            [[{"result": [1]}, {"result": [2]}], [2]],
+        ])) {
+            assert_eq!(json!(rows(Some(case[0].clone()))), case[1], "{case}");
+        }
         assert_eq!(rows(None), None);
-        assert_eq!(rows(Some(json!([]))), None);
-        assert_eq!(rows(Some(json!([{"result": "text"}]))), None);
-        assert_eq!(rows(Some(json!(["refused"]))), None);
-        assert_eq!(rows(Some(json!([{"result": null}]))), Some(vec![]));
-        assert_eq!(rows(Some(json!([null]))), Some(vec![]));
-        let two = json!([{"result": [1]}, {"result": [2]}]);
-        assert_eq!(rows(Some(two)), Some(vec![json!(2)]));
-    }
 
-    #[test]
-    fn the_prompt_names_the_failure_and_earlier_fixes() {
-        let node = json!({"tool": "broken", "args": {"x": 1, "é": [true, null, "a b"]}});
-        let result = json!({"stderr": "", "error": "unknown verb", "exit_code": 2});
-        let prior = [
-            json!({"summary": " a -> b "}),
-            json!({"summary": null}),
-            json!({"summary": "c -> d"}),
-        ];
-        let error = error_preview(&result);
-        let plan = json!({"summary": "do a thing"});
-        assert_eq!(
-            failure_prompt(&node, &result, &plan, &error, &prior),
-            r#"Plan summary: do a thing
-Failed step: tool=broken args={"x":1,"\u00e9":[true,null,"a b"]}
-Exit code: 2
-Stderr/error: unknown verb
-Prior fixes this session (reuse the pattern if it matches this failure):
-  - a -> b
-  - c -> d
-/no_think"#
-        );
-        let none = json!({});
-        assert_eq!(
-            failure_prompt(&none, &none, &none, &error_preview(&none), &[]),
-            "Plan summary: \nFailed step: tool=? args={}\nExit code: ?\nStderr/error: (empty)\n/no_think"
-        );
-    }
+        // Node, result, plan, earlier fixes, prompt.
+        for case in cases(&json!([
+            [{"tool": "broken", "args": {"x": 1, "é": [true, null, "a b"]}},
+             {"stderr": "", "error": "unknown verb", "exit_code": 2}, {"summary": "do a thing"},
+             [{"summary": " a -> b "}, {"summary": null}, {"summary": "c -> d"}],
+             "Plan summary: do a thing\nFailed step: tool=broken args={\"x\":1,\"\\u00e9\":[true,null,\"a b\"]}\n\
+              Exit code: 2\nStderr/error: unknown verb\n\
+              Prior fixes this session (reuse the pattern if it matches this failure):\n  - a -> b\n  - c -> d\n\
+              /no_think"],
+            [{"tool": "t", "args": {}}, {"stderr": "e".repeat(401), "error": "less said", "exit_code": null}, {}, [],
+             format!("Plan summary: \nFailed step: tool=t args={{}}\nExit code: None\nStderr/error: {}\n/no_think",
+                "e".repeat(400))],
+            [{}, {}, {}, [],
+             "Plan summary: \nFailed step: tool=? args={}\nExit code: ?\nStderr/error: (empty)\n/no_think"],
+        ])) {
+            let prior = case[3].as_array().unwrap();
+            let error = error_preview(&case[1]);
+            let prompt = failure_prompt(&case[0], &case[1], &case[2], &error, prior);
+            assert_eq!(prompt, case[4], "{case}");
+        }
 
-    #[test]
-    fn thinking_and_fences_are_removed() {
-        let content = "<THINK>x\ny</think>\n```json\n{\"tool\": \"a\"}\n```\n";
-        assert_eq!(unwrapped(content), "{\"tool\": \"a\"}");
-        assert_eq!(unwrapped("{\"a\": \"```\"}"), "{\"a\": \"```\"}");
-    }
+        for case in cases(&json!([
+            [
+                "<THINK>x\ny</think>\n```json\n{\"tool\": \"a\"}\n```\n",
+                "{\"tool\": \"a\"}"
+            ],
+            ["{\"a\": \"```\"}", "{\"a\": \"```\"}"],
+        ])) {
+            assert_eq!(unwrapped(case[0].as_str().unwrap()), case[1], "{case}");
+        }
 
-    #[test]
-    fn a_silent_judge_abstains() {
-        let said = |message: Value| said_yes(&json!({"choices": [{ "message": message }]}));
-        assert_eq!(said(json!({"content": " Yes."})), Some(true));
-        assert_eq!(said(json!({"content": "No"})), Some(false));
-        let thinks = json!({"content": "", "reasoning_content": "no, it is a punt"});
-        assert_eq!(said(thinks), Some(false));
-        assert_eq!(said(json!({"content": " "})), None);
-        assert_eq!(said(json!({"content": ["no"]})), None);
-        assert_eq!(said_yes(&json!({"choices": []})), None);
+        // A judge that says nothing abstains.
+        for case in cases(&json!([
+            [[{"message": {"content": " Yes."}}], true],
+            [[{"message": {"content": "No"}}], false],
+            [[{"message": {"content": "", "reasoning_content": "no, it is a punt"}}], false],
+            [[{"message": {"content": " "}}], null],
+            [[{"message": {"content": ["no"]}}], null],
+            [[], null],
+        ])) {
+            assert_eq!(
+                json!(said_yes(&json!({ "choices": case[0] }))),
+                case[1],
+                "{case}"
+            );
+        }
         let body = judge_body("m", "", &"é".repeat(401), "a");
-        let user = body["messages"][1]["content"].as_str().unwrap();
-        let query = "é".repeat(400);
-        assert_eq!(user, format!("QUERY: {query}\n\nANSWER:\na /no_think"));
-    }
-
-    #[test]
-    fn lanes_of_one_name_vote_once() {
-        let lanes = [
-            json!({"name": "a", "weight": 3}),
-            json!({"weight": 0}),
-            json!({"name": "a"}),
-        ];
-        let votes = panel_votes(&lanes, [Some(true), None, Some(false)].into_iter(), 0.1);
-        assert_eq!(votes, [(Some(false), 3.0), (None, 0.1)]);
-    }
-
-    /// A model server: `/NAME/v1` answers what `says` has for NAME, and 503 for any other name.
-    async fn server(says: &'static [(&'static str, &'static str)]) -> String {
-        let answer = move |Path(name): Path<String>, Json(_): Json<Value>| async move {
-            let (_, text) = says
-                .iter()
-                .find(|(have, _)| *have == name)
-                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            let message = json!({ "message": {"content": text} });
-            Ok::<_, StatusCode>(Json(json!({ "choices": [message] })))
-        };
-        let routes = Router::new().route("/{name}/v1/chat/completions", post(answer));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-        format!("http://{address}")
-    }
-
-    /// The refine lane is the server's `one`; the panel is `lanes`, given as (name, weight).
-    fn app(base: &str, enable: bool, lanes: &[(&str, f64)]) -> Arc<App> {
-        let mut text = format!(
-            "[ports]\nagent_pipe = 8700\nllm_light = 8500\n[consensus]\nenable = {enable}\n"
-        );
-        for (name, weight) in lanes {
-            text.push_str(&format!(
-                "[[consensus.lanes]]\nname = \"{name}\"\nendpoint = \"{base}/{name}/v1\"\nweight = {weight}\n"
-            ));
-        }
-        let one = format!("{base}/one/v1");
-        let env = [
-            ("MIOS_REFINE_ENDPOINT", &*one),
-            ("MIOS_REFINE_MODEL", "m"),
-            ("MIOS_REFINE_TIMEOUT_SECONDS", "5"),
-        ];
-        App::for_test(&text, &env)
-    }
-
-    #[tokio::test]
-    async fn one_judge_decides_unless_it_cannot() {
-        assert!(!judge_answer_satisfied(&app("http://127.0.0.1:1", false, &[]), "q", " ").await);
-        for (says, expected) in [
-            (&[("one", "yes")][..], true),
-            (&[("one", "no")][..], false),
-            (&[][..], true),
+        let asked = format!("QUERY: {}\n\nANSWER:\na /no_think", "é".repeat(400));
+        assert_eq!(body["messages"][1]["content"], asked, "a long query is cut");
+        for (examples, shown) in [
+            ("", "a punt, refusal, 'I cannot', or 'where to look'"),
+            ("a shrug", "a shrug"),
         ] {
-            let app = app(&server(says).await, false, &[("a", 1.0), ("b", 1.0)]);
-            assert_eq!(judge_answer_satisfied(&app, "q", "a").await, expected);
+            let system = format!(
+                "Reply ONLY 'yes' or 'no'. Does the ANSWER substantively satisfy the QUERY with concrete \
+                 specifics -- NOT {shown}?"
+            );
+            let body = judge_body("m", examples, "q", "a");
+            assert_eq!(
+                body["messages"][0]["content"], system,
+                "examples {examples:?}"
+            );
+        }
+
+        let lanes = json!([{"name": "a", "weight": 3}, {"weight": 0}, {"name": "a"}]);
+        let said = [Some(true), None, Some(false)].into_iter();
+        let votes = panel_votes(lanes.as_array().unwrap(), said, 0.1);
+        let label = "lanes of one name vote once";
+        assert_eq!(votes, [(Some(false), 3.0), (None, 0.1)], "{label}");
+    }
+
+    fn says(text: &str) -> Value {
+        json!({"message": {"content": text}, "finish_reason": "stop"})
+    }
+
+    /// The model servers and the database.
+    struct Outside {
+        at: String,
+        /// Who was asked, a model server's name or "sql", and what.
+        seen: Arc<Mutex<Vec<(String, Value)>>>,
+    }
+
+    impl Outside {
+        /// `/NAME/v1` gives the choices of `replies[NAME]` in turn and then repeats the last, or 503 when there is
+        /// none; `/sql` answers a statement that contains a key of `stored` with its rows.
+        async fn new(replies: Value, stored: Value) -> Outside {
+            let seen = Arc::<Mutex<Vec<(String, Value)>>>::default();
+            let log = seen.clone();
+            let answer = move |uri: Uri, body: String| async move {
+                let name = uri.path().split('/').nth(1).unwrap().to_owned();
+                if name == "sql" {
+                    let rows = stored.as_object().unwrap().iter();
+                    let rows = rows.clone().find(|(text, _)| body.contains(*text));
+                    let rows = json!([{"result": rows.map_or(&json!([]), |(_, rows)| rows)}]);
+                    log.lock().unwrap().push((name, body.into()));
+                    return Ok::<_, StatusCode>(rows.to_string());
+                }
+                assert_eq!(uri.path(), format!("/{name}/v1/chat/completions"));
+                let mut log = log.lock().unwrap();
+                let asked = log.iter().filter(|(who, _)| *who == name).count();
+                let choices = replies[&name].as_array();
+                let choice = choices.and_then(|all| all.get(asked).or(all.last()));
+                log.push((name, serde_json::from_str(&body).unwrap()));
+                let choice = choice.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                Ok(json!({ "choices": [choice] }).to_string())
+            };
+            let routes = axum::Router::new().fallback(answer);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, routes).await });
+            Outside { at, seen }
+        }
+
+        /// An App whose refine lane is `one`, whose diagnoses come from `monitor`, and whose database is this one.
+        fn app(&self, toml: &str, env: &[(&str, &str)]) -> Arc<App> {
+            let [one, monitor] = ["one", "monitor"].map(|name| format!("{}/{name}/v1", self.at));
+            let mut all = vec![
+                ("MIOS_REFINE_ENDPOINT", &*one),
+                ("MIOS_REFINE_MODEL", "m"),
+                ("MIOS_REFINE_TIMEOUT_SECONDS", "5"),
+                ("MIOS_DAEMON_ENDPOINT", &*monitor),
+                ("MIOS_DAEMON_MODEL", "monitor-model"),
+                ("MIOS_DB_URL", &*self.at),
+                ("MIOS_PG_BACKEND", "none"),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+            ];
+            all.extend(env);
+            let ports = "[ports]\nagent_pipe = 8700\nllm_light = 8500\ncpu_node = 8530\n";
+            let verbs = "[verbs]\n_defaults.section = \"Test\"\n\
+                look = {cmd = \"look {path!}\", permission = \"read\"}\n\
+                change = {cmd = \"change {path!}\", permission = \"write\"}\n";
+            app_with_every_field(&format!("{ports}{verbs}{toml}"), &all)
+        }
+
+        /// What `name` was asked, in order.
+        fn asked(&self, name: &str) -> Vec<Value> {
+            let seen = self.seen.lock().unwrap();
+            let asked = seen.iter().filter(|(who, _)| who == name);
+            asked.map(|(_, what)| what.clone()).collect()
+        }
+
+        /// The statements sent to the database, once those under way have arrived.
+        async fn statements(&self, app: &Arc<App>) -> Vec<String> {
+            for _ in 0..500 {
+                db_fire_post(app, "SELECT the_end".into());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let all = self.asked("sql");
+                let (end, all): (Vec<_>, Vec<_>) = all
+                    .iter()
+                    .map(py::str)
+                    .partition(|sql| sql.contains("the_end"));
+                if end.len() > 1 {
+                    return all;
+                }
+            }
+            panic!("the database was not asked")
         }
     }
 
-    #[tokio::test]
-    async fn a_panel_overrides_the_single_judge() {
-        let even = &[("a", 1.0), ("b", 1.0), ("c", 1.0)][..];
-        let heavy = &[("a", 3.0), ("b", 0.5), ("c", 0.5)][..];
-        for (says, lanes, expected) in [
-            (
-                &[("one", "yes"), ("a", "no"), ("b", "no"), ("c", "no")][..],
-                even,
-                false,
-            ),
-            (
-                &[("one", "no"), ("a", "yes"), ("b", "no"), ("c", "no")][..],
-                heavy,
-                true,
-            ),
-            // A lane that is down abstains.
-            (&[("one", "no"), ("a", "yes"), ("b", "yes")][..], even, true),
-            // No quorum, and too few lanes: the single judge.
-            (&[("one", "no"), ("a", "yes")][..], even, false),
-            (&[("one", "no"), ("a", "yes")][..], &even[..1], false),
-        ] {
-            let app = app(&server(says).await, true, lanes);
-            assert_eq!(judge_answer_satisfied(&app, "q", "a").await, expected);
-        }
+    /// Whether one statement has all the texts that ` & ` separates in `texts`.
+    fn wrote(statements: &[String], texts: &str) -> bool {
+        let has_all = |sql: &String| texts.split(" & ").all(|text| sql.contains(text));
+        statements.iter().any(has_all)
     }
 
     #[tokio::test]
-    async fn a_failed_step_is_corrected_or_given_up() {
-        let node = json!({"tool": "broken", "args": {"x": 1}});
+    async fn judges_corrections_and_records_use_the_models_and_the_store() {
+        // One judge decides, unless a panel with a quorum does; a lane without an answer abstains.
+        // Panel on, weights of the lanes a, b and c, what each says, the answer judged, the verdict, more settings.
+        for case in cases(&json!([
+            [false, [], {"one": "yes"}, "", false],
+            [false, [], {"one": "yes"}, " ", false],
+            [false, [], {"one": "yes"}, "a", true],
+            [false, [], {"one": "no"}, "a", false],
+            [false, [], {}, "a", true],
+            [false, [1, 1, 1], {"one": "no", "a": "yes", "b": "yes"}, "a", false],
+            [true, [1, 1, 1], {"one": "yes", "a": "no", "b": "no", "c": "no"}, "a", false],
+            [true, [1, 1, 1], {"one": "no", "a": "yes", "b": "yes", "c": "yes"}, "a", true],
+            [true, [3, 0.5, 0.5], {"one": "no", "a": "yes", "b": "no", "c": "no"}, "a", true],
+            [true, [1, 1, 1], {"one": "no", "a": "yes", "b": "yes"}, "a", true],
+            [true, [1, 1, 1], {"one": "no", "a": "yes"}, "a", false],
+            [true, [1, 1, 1], {"one": "no"}, "a", false],
+            [true, [1], {"one": "no", "a": "yes"}, "a", false],
+            [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes"}, "a", true],
+            [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes", "c": "unreachable"}, "a", true],
+            [true, [1, 1, 1], {"one": "yes", "a": "no", "b": "unreachable"}, "a", true],
+            [true, [1, 1, 1], {"one": "no", "a": "yes", "b": "yes"}, "a", false, "min_lanes = 3"],
+            [true, [1, 1, 1], {"one": "yes", "a": "yes", "b": "yes", "c": "no"}, "a", false, "threshold = 0.7"],
+        ])) {
+            let said = case[2].as_object().unwrap().iter();
+            let replies = said.map(|(name, text)| (name.clone(), json!([says(&py::str(text))])));
+            let outside = Outside::new(replies.collect(), json!({})).await;
+            let mut toml = format!(
+                "[consensus]\nenable = {}\n{}\n",
+                case[0],
+                py::str_or_empty(&case[5])
+            );
+            for (name, weight) in ["a", "b", "c"].iter().zip(cases(&case[1])) {
+                let gone = case[2][name] == "unreachable";
+                let at = if gone {
+                    "http://127.0.0.1:1"
+                } else {
+                    &outside.at
+                };
+                let endpoint = format!("{at}/{name}/v1");
+                let lane = json!({"name": name, "endpoint": endpoint, "weight": weight});
+                let lane = toml::to_string(&lane).unwrap();
+                toml.push_str(&format!("[[consensus.lanes]]\n{lane}"));
+            }
+            let app = outside.app(&toml, &[]);
+            let answer = case[3].as_str().unwrap();
+            assert_eq!(
+                judge_answer_satisfied(&app, "q", answer).await,
+                case[4],
+                "{case}"
+            );
+            let polled = case[0] == true && case[1] != json!([1]);
+            assert_eq!(outside.asked("a").len(), usize::from(polled), "{case}");
+        }
+
+        // A failed step is corrected or given up, and the session's record says which.
+        let node = json!({"tool": "broken_verb", "args": {"x": 1}});
         let failed = json!({"stderr": "unknown verb", "exit_code": 2});
-        let fixed = "```json\n{\"tool\": \"open_app\", \"args\": {}}\n```";
-        for (says, expected) in [
-            (vec![("one", fixed)], Some(json!("open_app"))),
-            (vec![("one", "{\"tool\": \"\", \"rationale\": null}")], None),
-            (vec![("one", " ")], None),
-            (vec![], None),
-        ] {
-            let app = app(&server(says.leak()).await, false, &[]);
-            let step = reflect_on_step_failure(&app, &node, &failed, &Value::Null, None).await;
-            assert_eq!(step.map(|step| step["tool"].clone()), expected);
+        let plan = json!({"summary": "do a thing"});
+        let fix = json!({"tool": "open_app", "args": {"name": "x"}, "rationale": "swap verb"});
+        // The reader of a model's JSON also lifts the arguments to the top.
+        let step = json!({"tool": "open_app", "args": {"name": "x"}, "rationale": "swap verb", "name": "x"});
+        // Refinement on, the session, the model's reply, the corrected step, the event.
+        for case in cases(&json!([
+            ["yes", "123", [says(&format!("```json\n{fix}\n```"))], step, "\"reflect_corrected\" & \"broken_verb -> open_app\""],
+            ["yes", "123", [says(r#"{"tool": "", "args": {}, "rationale": "unfixable"}"#)], null,
+                "\"reflect_unfixable\" & \"reflection declined: broken_verb\" & \"rationale\": \"unfixable\""],
+            ["yes", "123", [says(r#"{"tool": "", "rationale": null}"#)], null, "\"reflect_unfixable\""],
+            ["yes", null, [says(&fix.to_string())], step, "\"reflect_corrected\" & \"broken_verb -> open_app\""],
+            ["yes", "123", [says(" ")], null, null],
+            ["yes", "123", [], null, null],
+            ["no", "123", [says(&fix.to_string())], null, null],
+        ])) {
+            let stored = json!({"SELECT summary": [{"summary": "a -> b"}]});
+            let outside = Outside::new(json!({ "one": case[2] }), stored).await;
+            let app = outside.app("", &[("MIOS_REFINE_ENABLE", case[0].as_str().unwrap())]);
+            let session = case[1].as_str();
+            let step = reflect_on_step_failure(&app, &node, &failed, &plan, session).await;
+            assert_eq!(json!(step), case[3], "{case}");
+            let asked = outside.asked("one");
+            assert_eq!(asked.len(), usize::from(case[0] == "yes"), "{case}");
+            for body in asked {
+                let prompt = py::str(&body["messages"][1]["content"]);
+                assert!(prompt.contains("do a thing\n"), "{case}: {prompt}");
+                let recalled = prompt.contains("\n  - a -> b\n");
+                assert_eq!(recalled, session.is_some(), "{case}: {prompt}");
+            }
+            let statements = outside.statements(&app).await;
+            match case[4].as_str() {
+                None => assert!(!wrote(&statements, "CREATE"), "{case}"),
+                Some(event) => {
+                    let event = format!("CREATE event & {event}");
+                    assert!(wrote(&statements, &event), "{event} in {statements:?}");
+                    let linked = wrote(&statements, &format!("{event} & session = 123"));
+                    assert_eq!(linked, session.is_some(), "{case}: {statements:?}");
+                }
+            }
         }
-        let off = App::for_test(
-            "[ports]\nagent_pipe = 8700\n",
-            &[("MIOS_REFINE_ENABLE", "no")],
-        );
-        let step = reflect_on_step_failure(&off, &node, &failed, &Value::Null, None).await;
-        assert_eq!(step, None);
+
+        // A turn's verdict goes on record; without a session, a plan or a readable store there is none.
+        for case in cases(&json!([
+            [null, {"intent": "chat"}, [], null],
+            ["123", null, [], null],
+            ["123", {"intent": "chat"}, "no list", null],
+            ["123", {"intent": "chat"}, [], "user_query_satisfied & severity = \"info\" & chat_no_tools_expected"],
+            ["123", {"intent": "agent"}, [{"tool": "look", "success": false}],
+                "user_query_unsatisfied & severity = \"warn\" & failed_tools"],
+            ["123", {"intent": "agent", "hint_tools": ["change", "look"]}, [{"tool": "look", "success": true}],
+                "user_query_satisfied & severity = \"info\" & {\"hinted\": [\"change\"]"],
+        ])) {
+            let outside = Outside::new(json!({}), json!({"FROM tool_call": case[2]})).await;
+            let app = outside.app("", &[]);
+            let verdict = inline_satisfaction_check(&app, case[0].as_str(), &case[1]).await;
+            let statements = outside.statements(&app).await;
+            assert_eq!(verdict.is_some(), case[3].is_string(), "{case}");
+            assert_eq!(wrote(&statements, "CREATE"), case[3].is_string(), "{case}");
+            if let Some(verdict) = verdict {
+                let calls = case[2].as_array().unwrap();
+                let (payload, _) = judge_calls(calls, &case[1], |verb| verb == "change");
+                assert_eq!(
+                    verdict,
+                    json!({"kind": payload["kind"], "payload": payload}),
+                    "{case}"
+                );
+                let event = format!("CREATE event & {}", py::str(&case[3]));
+                assert!(wrote(&statements, &event), "{event} in {statements:?}");
+            }
+        }
+        let stored = json!({"FROM event": [{"kind": "user_query_unsatisfied"}],
+            "FROM tool_call": [{"tool": "a"}, {"tool": "b"}]});
+        let outside = Outside::new(json!({}), stored.clone()).await;
+        let app = outside.app("", &[]);
+        let verdicts = recent_satisfaction_verdicts(&app, 3).await;
+        assert_eq!(json!(verdicts), stored["FROM event"], "stored verdicts");
+        let calls = recent_tool_history(&app, None).await;
+        assert!(calls.is_empty(), "no session: {calls:?}");
+        let calls = recent_tool_history(&app, Some("123")).await;
+        let oldest_first = json!([{"tool": "b"}, {"tool": "a"}]);
+        assert_eq!(json!(calls), oldest_first, "oldest call first");
+        let statements = outside.statements(&app).await;
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        for read in [
+            "FROM event & ORDER BY ts DESC LIMIT 3;",
+            "session = 123 & ORDER BY ts DESC LIMIT 6;",
+        ] {
+            assert!(wrote(&statements, read), "{read} in {statements:?}");
+        }
+        let dead = outside.app("", &[("MIOS_DB_URL", "http://127.0.0.1:1")]);
+        let verdicts = recent_satisfaction_verdicts(&dead, 3).await;
+        assert!(verdicts.is_empty(), "no database: {verdicts:?}");
+
+        // A tool loop whose first call fails: corrected, tried again, diagnosed and recorded, without the write it may
+        // not make. A reply that was cut off runs and records nothing.
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("launcher.sock");
+        let broker = tokio::net::UnixListener::bind(&socket).unwrap();
+        let commands = Arc::<Mutex<Vec<String>>>::default();
+        let log = commands.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = broker.accept().await {
+                let (mut stream, mut line) = (BufReader::new(stream), String::new());
+                stream.read_line(&mut line).await.unwrap();
+                let code = i32::from(line.contains("missing"));
+                log.lock().unwrap().push(line);
+                let reply = json!({"stdout": "", "stderr": "", "exit_code": code}).to_string();
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let calls = |calls: &[(&str, &str)], finish: Value| {
+            let calls = calls.iter().map(|(name, path)| {
+                let args = json!({ "path": path }).to_string();
+                json!({"id": path, "type": "function", "function": {"name": name, "arguments": args}})
+            });
+            json!({"message": {"tool_calls": calls.collect::<Vec<_>>()}, "finish_reason": finish})
+        };
+        let tools = [
+            json!({"type": "function", "function": {"name": "look", "description": "Read a file"}}),
+        ];
+        let present = [("look", "present")];
+        for (label, selected) in [
+            (
+                "a failure is repaired",
+                vec![
+                    calls(
+                        &[("look", "missing"), ("change", "kept")],
+                        json!("tool_calls"),
+                    ),
+                    calls(&present, json!("tool_calls")),
+                    says("Read the file."),
+                ],
+            ),
+            ("no finish reason", vec![calls(&present, Value::Null)]),
+            ("cut off", vec![calls(&present, json!("length"))]),
+        ] {
+            commands.lock().unwrap().clear();
+            let fix = json!({"tool": "look", "args": {"path": "present"}, "rationale": "use verified fixture"});
+            let replies = json!({"selected": selected, "one": [says(&fix.to_string())],
+                "monitor": [says("Retry the corrected path.")]});
+            let outside = Outside::new(replies, json!({})).await;
+            let env = [("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap())];
+            let app = outside.app("[agent_pipe]\ntool_max_iters = 4\nreplan_max = 1\n", &env);
+            let turn = ToolLoop {
+                endpoint: &format!("{}/selected/v1", outside.at),
+                model: "selected-model",
+                headers: &[],
+                messages: &[],
+                tools: &tools,
+                timeout: 10.0.into(),
+                push: &|_| (),
+                allow_write: false,
+                tool_choice: None,
+                session_id: Some("wire"),
+                max_tokens: Some(json!(41)),
+                action_steps: 0,
+                on_delta: None,
+                chat_template_kwargs: None,
+                keep_thinking: false,
+            };
+            let end = v1_secondary_tool_loop(&app, turn).await.unwrap();
+            let asked = outside.asked("selected");
+            for body in &asked {
+                let bound = json!([body["model"], body["max_tokens"], body["tools"]]);
+                assert_eq!(bound, json!(["selected-model", 41, tools]), "{label}");
+            }
+            let statements = outside.statements(&app).await;
+            let ran = commands.lock().unwrap().clone();
+            if selected.len() == 1 {
+                assert!(
+                    end.backend_failed && end.answer.is_none() && end.messages.is_empty(),
+                    "{label}"
+                );
+                assert_eq!(
+                    (asked.len(), ran.len(), statements.len()),
+                    (1, 0, 0),
+                    "{label}: {ran:?} {statements:?}"
+                );
+                continue;
+            }
+            assert_eq!(end.answer.unwrap()["content"], "Read the file.", "{label}");
+            assert_eq!((asked.len(), ran.len()), (4, 2), "{label}: {ran:?}");
+            assert!(ran[0].contains("look missing"), "{ran:?}");
+            assert!(ran[1].contains("look present"), "{ran:?}");
+            let texts = py::dumps(&json!(end.messages));
+            assert!(
+                texts.contains("(skipped change: not a read-only tool)"),
+                "{texts}"
+            );
+            assert!(texts.contains("SYSTEM REFLEXION"), "{texts}");
+            let monitor = outside.asked("monitor");
+            assert_eq!(monitor.len(), 1, "one diagnosis");
+            assert_eq!(monitor[0]["model"], "monitor-model", "the diagnosis");
+            let repair = outside.asked("one");
+            assert_eq!(repair.len(), 1, "one correction");
+            let prompt = py::str(&repair[0]["messages"][1]["content"]);
+            assert!(
+                prompt.contains(r#"tool=look args={"path":"missing"}"#),
+                "{prompt}"
+            );
+            for row in [
+                r#"FROM event WHERE kind = 'reflect_corrected' & session = wire "#,
+                r#"CREATE event & "reflexion_retry" & session_id = "wire""#,
+                r#"CREATE session & "wire:superstep_0" & "checkpoint" & "superstep_idx": 0 & "messages": [{"#,
+                r#"CREATE session & "wire:superstep_1" & "checkpoint" & "superstep_idx": 1 & "messages": [{"#,
+            ] {
+                assert!(wrote(&statements, row), "{row} in {statements:?}");
+            }
+        }
+
+        // A graph keeps a checkpoint of each round but never starts from one: every node runs.
+        let kept = json!({"superstep_1": [{"meta": {"level_res": [{"success": true, "node_id": "t1", "output": "old"}]}}]});
+        let outside = Outside::new(json!({}), kept).await;
+        let toml = "[run_template]\nenable = false\n[dispatch]\nswarm_saturate = false\n";
+        let app = outside.app(toml, &[]);
+        let mut dag = json!({"nodes": [{"id": "t1", "tool": "look"}, {"id": "t2", "tool": "change", "deps": ["t1"]}]});
+        let run = ctx::scope(async {
+            ctx::set(ReplayActive(true));
+            let outputs = ["first", "second"].map(|output| json!({"meta": { "output": output }}));
+            ctx::set(ReplayToolQueue(ReplayQueue::new(outputs.to_vec())));
+            execute_dag(&app, &mut dag, Some("graph")).await
+        });
+        let result = run.await;
+        assert_eq!(result["success"], true, "the graph: {result}");
+        let statements = outside.statements(&app).await;
+        for (at, output) in ["first", "second"].into_iter().enumerate() {
+            assert_eq!(result["node_results"][at]["output"], output, "{result}");
+            let key = format!("graph:superstep_{}", at + 1);
+            let row =
+                format!("CREATE session & \"{key}\" & \"checkpoint\" & \"level_res\" & {output}");
+            assert!(wrote(&statements, &row), "{row} in {statements:?}");
+        }
     }
 }

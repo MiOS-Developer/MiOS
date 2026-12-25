@@ -744,31 +744,18 @@ async fn dci_schema(State(app): Here) -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::Request};
+    use axum::{
+        body::Body,
+        http::{Request, Uri},
+    };
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net,
+    };
     use tower::ServiceExt;
 
-    async fn read(response: Response) -> (u16, String) {
-        let status = response.status().as_u16();
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX);
-        let body = body.await.unwrap();
-        (status, String::from_utf8(body.to_vec()).unwrap())
-    }
-
-    async fn call(app: &Arc<App>, method: &str, path: &str, body: &str) -> (u16, String) {
-        let request = Request::builder().method(method).uri(path);
-        let request = request.body(Body::from(body.to_owned())).unwrap();
-        read(
-            router()
-                .with_state(app.clone())
-                .oneshot(request)
-                .await
-                .unwrap(),
-        )
-        .await
-    }
-
     #[test]
-    fn a_verb_is_described_as_an_mcp_tool() {
+    fn verbs_and_requests_are_read_as_in_python() {
         let open = json!({"desc": "open an app", "section": "os", "tier": "common", "permission": "read",
         "params": {
             "name": {"type": "string", "desc": "app", "enum": ["a", "b"]},
@@ -782,313 +769,397 @@ mod tests {
                 r#""name":{"type":"string","description":"app","enum":["a","b"]},"wait":{"type":"integer","default":null}},"#,
                 r#""required":["name"],"additionalProperties":false},"annotations":{"readOnlyHint":true},"#,
                 r#""_meta":{"mios/section":"os","mios/tier":"common","mios/permission":"read"}}"#
-            )
+            ),
+            "a verb as an MCP tool"
         );
-        let hints = |cfg: Value| verb_tool("v", &cfg)["annotations"].clone();
-        let writes = json!({"readOnlyHint": false, "destructiveHint": false});
-        let destroys = json!({"readOnlyHint": false, "destructiveHint": true});
-        assert_eq!(hints(json!({"permission": "admin"})), writes);
-        assert_eq!(
-            hints(json!({"permission": "read", "destructive": 1}))["readOnlyHint"],
-            true
-        );
-        assert_eq!(
-            hints(json!({"permission": "read", "destructive": true})),
-            destroys
-        );
-        assert_eq!(hints(json!({"tier": "destructive"})), destroys);
-        // A verb without a permission counts as read elsewhere, but is not advertised as read-only.
-        let undeclared = verb_tool("v", &json!({}));
-        assert_eq!(undeclared["annotations"], writes);
-        assert_eq!(undeclared["_meta"]["mios/permission"], "read");
-    }
-
-    #[test]
-    fn integers_in_a_query_are_read_as_before() {
-        let read = [
-            ("1.0", 1),
-            (" 1_000 ", 1000),
-            ("+5", 5),
-            ("0", 0),
-            ("-0", 0),
-            ("-3", -3),
-            ("007", 7),
-            ("3.000", 3),
-            ("0_1", 1),
-            ("99999999999999999999999", i64::MAX),
-        ];
-        for (text, number) in read {
-            assert_eq!(query_int(text), Some(number), "{text}");
+        // Without a permission it counts as read elsewhere, but is not advertised as read-only.
+        let hints = r#"
+            {"permission": "admin"} | {"readOnlyHint":false,"destructiveHint":false} | admin
+            {"permission": "read", "destructive": 1} | {"readOnlyHint":true} | read
+            {"permission": "read", "destructive": true} | {"readOnlyHint":false,"destructiveHint":true} | read
+            {"tier": "destructive"} | {"readOnlyHint":false,"destructiveHint":true} | read
+            {} | {"readOnlyHint":false,"destructiveHint":false} | read
+        "#;
+        for line in hints.trim().lines() {
+            let cells: Vec<_> = line.trim().split(" | ").collect();
+            let tool = verb_tool("v", &serde_json::from_str(cells[0]).unwrap());
+            assert_eq!(tool["annotations"].to_string(), cells[1], "{line}");
+            assert_eq!(tool["_meta"]["mios/permission"], cells[2], "{line}");
         }
-        for text in [
-            "", "abc", "+-1", "-+1", "1.5", "1.", ".0", "1e3", "--1", "1__0", "_1", "1_",
-            "\u{663}", "- 1",
-        ] {
-            assert_eq!(query_int(text), None, "{text}");
-        }
-    }
 
-    #[tokio::test]
-    async fn a_malformed_query_gets_the_422_reply() {
-        let app = App::for_test("", &[]);
-        assert_eq!(
-            call(&app, "GET", "/skills/list?limit=7&limit=1.5", "").await,
-            (422, r#"{"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"1.5"}]}"#.into())
-        );
-        for path in ["/v1/verbs", "/v1/tools", "/v1/verbs/openai-tools"] {
-            assert_eq!(
-                call(&app, "GET", &format!("{path}?include_rare=%20off"), "").await,
-                (422, r#"{"detail":[{"type":"bool_parsing","loc":["query","include_rare"],"msg":"Input should be a valid boolean, unable to interpret input","input":" off"}]}"#.into())
-            );
-        }
-    }
+        let named = |name: &str| json!({"function": {"name": name}});
+        let tools = ["v", "mios_recipe__r", "mios_skill__s"].map(named);
+        let list = counted_tools([&tools[..], &[json!({})]].concat());
+        assert_eq!(list["count"], 4, "counted tools");
+        let counts = json!({"verbs": 2, "recipes": 1, "skills": 1});
+        assert_eq!(list["counts"], counts, "counted tools");
 
-    #[tokio::test]
-    async fn bad_requests_are_refused_before_anything_runs() {
-        let app = App::for_test("", &[]);
-        for (path, body, status, answer) in [
-            ("/skills/run", "", 400, r#"{"error":"invalid JSON body"}"#),
-            ("/skills/run", "[1]", 500, "Internal Server Error"),
-            (
-                "/skills/run",
-                r#"{"name":" "}"#,
-                400,
-                r#"{"error":"name required"}"#,
-            ),
-            (
-                "/skills/run",
-                r#"{"name":"a","params":[1]}"#,
-                400,
-                r#"{"error":"params must be an object"}"#,
-            ),
-            (
-                "/dci/deliberate",
-                "{",
-                400,
-                r#"{"error":"invalid JSON body"}"#,
-            ),
-            ("/dci/deliberate", "null", 500, "Internal Server Error"),
-            (
-                "/dci/deliberate",
-                "{}",
-                400,
-                r#"{"error":"user_text required"}"#,
-            ),
-            (
-                "/dci/deliberate",
-                "\u{feff}{\"user_text\":\"\\u001c\\u001f\"}",
-                400,
-                r#"{"error":"user_text required"}"#,
-            ),
-            (
-                "/dci/deliberate",
-                r#"{"user_text":"q","envelope":"s"}"#,
-                400,
-                r#"{"error":"envelope must be an object"}"#,
-            ),
-        ] {
-            assert_eq!(
-                call(&app, "POST", path, body).await,
-                (status, answer.into()),
-                "{path} {body}"
-            );
+        let numbers = "1.0=1| 1_000 =1000|+5=5|0=0|-0=0|-3=-3|007=7|3.000=3|0_1=1|99999999999999999999999=9223372036854775807";
+        for row in numbers.split('|') {
+            let (text, number) = row.split_once('=').unwrap();
+            let number: i64 = number.parse().unwrap();
+            assert_eq!(query_int(text), Some(number), "query integer {row:?}");
         }
-        for (path, status, answer) in [
-            (
-                "/skills/show",
-                400,
-                r#"{"error":"name query param required"}"#,
-            ),
-            (
-                "/kg/lookup?phrase=",
-                400,
-                r#"{"error":"phrase query param required"}"#,
-            ),
-            (
-                "/v1/resources/read",
-                404,
-                r#"{"error":"unknown resource uri: "}"#,
-            ),
-            (
-                "/v1/resources/read?uri=%1cmios://verb/x%1f",
-                404,
-                r#"{"error":"no such verb: x"}"#,
-            ),
-        ] {
-            assert_eq!(
-                call(&app, "GET", path, "").await,
-                (status, answer.into()),
-                "{path}"
-            );
+        for text in "|abc|+-1|-+1|1.5|1.|.0|1e3|--1|1__0|_1|1_|\u{663}|- 1".split('|') {
+            assert_eq!(query_int(text), None, "query integer {text:?}");
         }
-    }
 
-    #[test]
-    fn request_fields_follow_the_python_rules() {
-        let body = json_object(b"\xef\xbb\xbf{\"name\": null, \"params\": [], \"session_id\": 5}")
-            .unwrap();
-        assert_eq!(text_field(&body, "name"), "None");
-        let blank = json_object(br#"{"name": " \u001f\u00a0"}"#).unwrap();
-        assert_eq!(text_field(&blank, "name"), "");
-        assert_eq!(object_field(&body, "params"), Some(json!({})));
-        assert_eq!(session_field(&body).as_deref(), Some("5"));
-        assert_eq!(session_field(&Map::new()), None);
-    }
-
-    #[test]
-    fn a_body_may_be_utf16_or_utf32() {
         let text = "{\"name\": \"é\u{1f600}\"}";
-        let sixteen = |mark: bool, bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
-            let mark = mark.then_some(0xfeff);
-            mark.into_iter()
-                .chain(text.encode_utf16())
-                .flat_map(bytes)
-                .collect()
+        let sixteen = |mark: &str, bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            let units = mark.encode_utf16().chain(text.encode_utf16());
+            units.flat_map(bytes).collect()
         };
         let wide = |bytes: fn(u32) -> [u8; 4]| -> Vec<u8> {
             text.chars().flat_map(|c| bytes(c.into())).collect()
         };
-        for body in [
-            text.as_bytes().to_vec(),
-            sixteen(true, u16::to_le_bytes),
-            sixteen(true, u16::to_be_bytes),
-            sixteen(false, u16::to_le_bytes),
-            sixteen(false, u16::to_be_bytes),
-            wide(u32::to_le_bytes),
-            wide(u32::to_be_bytes),
+        for (label, body) in [
+            ("UTF-8", text.as_bytes().to_vec()),
+            ("marked UTF-16LE", sixteen("\u{feff}", u16::to_le_bytes)),
+            ("marked UTF-16BE", sixteen("\u{feff}", u16::to_be_bytes)),
+            ("UTF-16LE", sixteen("", u16::to_le_bytes)),
+            ("UTF-16BE", sixteen("", u16::to_be_bytes)),
+            ("UTF-32LE", wide(u32::to_le_bytes)),
+            ("UTF-32BE", wide(u32::to_be_bytes)),
         ] {
-            assert_eq!(parse_json(&body), Some(json!({"name": "é\u{1f600}"})));
+            let read = Some(json!({"name": "é\u{1f600}"}));
+            assert_eq!(parse_json(&body), read, "{label}");
         }
-        assert_eq!(parse_json(b"5\0"), Some(json!(5)));
-        assert_eq!(
-            parse_json(br#"{"ok": NaN, "text": "a \ud83d"}"#),
-            Some(json!({"ok": null, "text": "a \u{fffd}"}))
-        );
-        assert_eq!(parse_json(b"[-0]").unwrap().to_string(), "[0]");
-        assert_eq!(
-            parse_json(b"{\"intent\":\"dag\",\"n\":NaN}"),
-            Some(json!({"intent": "dag", "n": null}))
-        );
-        for broken in [&b"{\0}"[..], b"\xff\xfe{\0\0\xd8", b"\0", b""] {
-            assert_eq!(parse_json(broken), None);
+        let nul = parse_json(b"5\0");
+        assert_eq!(nul, Some(json!(5)), "a NUL after a number");
+        let read = r#"
+            {"ok": NaN, "text": "a \ud83d"} => {"ok":null,"text":"a REPLACED"}
+            [-0] => [0]
+            {"intent":"dag","n":NaN} => {"intent":"dag","n":null}
+        "#;
+        for line in read.trim().lines() {
+            let (body, value) = line.trim().split_once(" => ").unwrap();
+            let got = parse_json(body.as_bytes()).unwrap().to_string();
+            assert_eq!(got, value.replace("REPLACED", "\u{fffd}"), "{line}");
+        }
+        for body in [&b"{\0}"[..], b"\xff\xfe{\0\0\xd8", b"\0", b""] {
+            assert_eq!(parse_json(body), None, "{}", body.escape_ascii());
+        }
+
+        let body = b"\xef\xbb\xbf{\"none\": null, \"blank\": \" \\u001f\\u00a0\", \"params\": [], \"session_id\": 5}";
+        let body = json_object(body).unwrap();
+        assert_eq!(text_field(&body, "none"), "None", "null as text");
+        assert_eq!(text_field(&body, "blank"), "", "blank text");
+        let params = object_field(&body, "params");
+        assert_eq!(params, Some(json!({})), "empty list as object");
+        let session = session_field(&body);
+        assert_eq!(session.as_deref(), Some("5"), "a number as session");
+        assert_eq!(session_field(&Map::new()), None, "no session");
+    }
+
+    /// A model server, embeddings backend and SQL endpoint in one.
+    async fn answer(headers: HeaderMap, uri: Uri, body: String) -> Response {
+        let json = |status: u16, body: Value| reply(StatusCode::from_u16(status).unwrap(), body);
+        match uri.path() {
+            "/sql" => {
+                let skill = json!({"name": "deploy", "description": "d", "status": "promoted", "id": "skill:1",
+                    "body": {"steps": [{"verb": "open_app", "args": {"name": "$app"}}]}});
+                let app = json!({"short_name": "firefox"});
+                let known = [
+                    ("status = \"promoted\"", json!([skill])),
+                    ("name = \"deploy\"", json!([skill])),
+                    ("ORDER BY name", json!([skill, {"name": "draft"}])),
+                    (
+                        "phrase = 'browser'",
+                        json!([{"phrase": "browser", "apps": [app]}]),
+                    ),
+                ];
+                let rows = known.into_iter().find(|(asked, _)| body.contains(asked));
+                json(
+                    200,
+                    json!([{"result": rows.map_or(json!([]), |(_, rows)| rows)}]),
+                )
+            }
+            "/v1/embeddings" => {
+                let sent = ["authorization", "content-type", "x-drop"];
+                let sent = sent.map(|name| headers.get(name).map(|value| value.to_str().unwrap()));
+                let said = json!({"data": [[0.1, 0.2]], "sent": sent, "body": body});
+                json(201, said)
+            }
+            "/busy/embeddings" => json(429, json!({"error": "busy"})),
+            "/vectors/embeddings" => r#"{"e": [-9.433050469559873]}"#.into_response(),
+            "/html/embeddings" => "<html>".into_response(),
+            "/v1/chat/completions" => {
+                let said = r#"{"act": "recommend", "content": "go", "confidence": 0.8}"#;
+                json(200, json!({"choices": [{"message": {"content": said}}]}))
+            }
+            path => panic!("{path} was asked for"),
         }
     }
 
+    /// `request` is `METHOD PATH` or `METHOD PATH BODY`.
+    async fn call(app: &Arc<App>, request: &str) -> (u16, String) {
+        let (method, rest) = request.split_once(' ').unwrap();
+        let (path, body) = rest.split_once(' ').unwrap_or((rest, ""));
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Authorization", "Bearer k")
+            .header("Content-Type", "application/json")
+            .header("X-Drop", "y")
+            .body(Body::from(body.to_owned()));
+        let service = router().with_state(app.clone());
+        let response = service.oneshot(request.unwrap()).await.unwrap();
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+        let body = body.await.unwrap().to_vec();
+        (status, String::from_utf8(body).unwrap())
+    }
+
+    /// The part of a value under keys and indexes divided by dots. `*` takes every item, and a text is read as JSON.
+    fn part(value: &Value, path: &str) -> Value {
+        if let (Some(text), false) = (value.as_str(), path.is_empty()) {
+            return part(&serde_json::from_str(text).unwrap(), path);
+        }
+        let (key, rest) = path.split_once('.').unwrap_or((path, ""));
+        match (key, key.parse::<usize>()) {
+            ("", _) => value.clone(),
+            ("*", Err(_)) => json!(value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| part(v, rest))
+                .collect::<Vec<_>>()),
+            (_, Ok(at)) => part(&value[at], rest),
+            _ => part(&value[key], rest),
+        }
+    }
+
+    /// Each request, with its body if it has one, on an App of its own, after the variable that App is given if any;
+    /// after ` => ` the status and, where it is given, the exact reply. The lines below one are parts of its reply,
+    /// as `part` finds them. A reply of the embeddings backend is passed on as it came: writing its number again
+    /// would change it.
+    const CASES: &str = r#"
+        GET /skills/list?limit=7&limit=1.5 => 422 {"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"1.5"}]}
+        GET /v1/verbs?include_rare=%20off => 422 {"detail":[{"type":"bool_parsing","loc":["query","include_rare"],"msg":"Input should be a valid boolean, unable to interpret input","input":" off"}]}
+        GET /v1/tools?include_rare=%20off => 422 {"detail":[{"type":"bool_parsing","loc":["query","include_rare"],"msg":"Input should be a valid boolean, unable to interpret input","input":" off"}]}
+        GET /v1/verbs/openai-tools?include_rare=%20off => 422 {"detail":[{"type":"bool_parsing","loc":["query","include_rare"],"msg":"Input should be a valid boolean, unable to interpret input","input":" off"}]}
+        POST /skills/run => 400 {"error":"invalid JSON body"}
+        POST /skills/run [1] => 500 Internal Server Error
+        POST /skills/run {} => 400 {"error":"name required"}
+        POST /skills/run {"name":" "} => 400 {"error":"name required"}
+        POST /skills/run {"name":"a","params":[1]} => 400 {"error":"params must be an object"}
+        POST /dci/deliberate { => 400 {"error":"invalid JSON body"}
+        POST /dci/deliberate null => 500 Internal Server Error
+        POST /dci/deliberate {} => 400 {"error":"user_text required"}
+        POST /dci/deliberate {"user_text":""} => 400 {"error":"user_text required"}
+        POST /dci/deliberate MARK{"user_text":"\u001c\u001f"} => 400 {"error":"user_text required"}
+        POST /dci/deliberate {"user_text":"q","envelope":"s"} => 400 {"error":"envelope must be an object"}
+        GET /skills/show => 400 {"error":"name query param required"}
+        GET /skills/show?name=nope => 404 {"skill":null,"name":"nope"}
+        GET /kg/lookup?phrase= => 400 {"error":"phrase query param required"}
+        GET /kg/lookup?phrase=nope => 404 {"match":null,"phrase":"nope"}
+        GET /v1/resources/read => 404 {"error":"unknown resource uri: "}
+        GET /v1/resources/read?uri=%1cmios://verb/x%1f => 404 {"error":"no such verb: x"}
+
+        GET /v1/verbs => 200
+            tools.*.name = ["open_app","rare_verb","noperm_verb","wipe_verb"]
+            tools.*.annotations.readOnlyHint = [true,false,true,false]
+            tools.*.annotations.destructiveHint = [null,false,null,true]
+            tools.*._meta.mios/permission = ["read","admin","read","write"]
+            tools.0.inputSchema = {"type":"object","properties":{"name":{"type":"string","description":"app"}},"required":["name"],"additionalProperties":false}
+        GET /v1/verbs?include_rare=false => 200
+            tools.*.name = ["open_app","noperm_verb","wipe_verb"]
+        GET /v1/verbs/openai-tools => 200
+            count = 4
+            tools.*.function.name = ["open_app","rare_verb","noperm_verb","wipe_verb"]
+        GET /v1/tools => 200
+            count = 6
+            counts = {"verbs":4,"recipes":1,"skills":1}
+        GET /v1/tools?include_rare=0 => 200
+            tools.*.function.name = ["open_app","noperm_verb","wipe_verb","mios_recipe__toast","mios_skill__deploy"]
+        GET /v1/capabilities => 200
+            object = "mios.capability.manifest"
+            ceiling = "interactive"
+            summary = {"total":4,"by_kind":{"recipe":1,"verb":3},"by_tier":{"read":3,"write":1}}
+            data.*.name = ["toast","noperm_verb","open_app","wipe_verb"]
+        GET /v1/resources => 200
+            count = 7
+            resources.*.uri = ["mios://verb/open_app","mios://verb/rare_verb","mios://verb/noperm_verb","mios://verb/wipe_verb","mios://recipe/toast","mios://skill/deploy","mios://skill/draft"]
+        GET /v1/resources/read?uri=mios://verb/open_app => 200
+            contents.*.uri = ["mios://verb/open_app"]
+            contents.0.mimeType = "application/json"
+            contents.0.text.desc = "open an app"
+            contents.0.text.params = {"name":{"type":"string","desc":"app"}}
+        GET /v1/cost => 200 {"object":"mios.cost","enabled":true,"budget_usd":10.0,"over_budget":false,"model":{"gpu_watts":300.0,"usd_per_kwh":0.15,"remote_usd_per_mtok":0.0},"dispatches":1,"usd":0.00015,"energy_wh":1.0,"tokens":5,"by_lane":{"light":{"usd":0.00015,"energy_wh":1.0,"tokens":5,"n":1}}}
+        GET /v1/trace/t1 => 200
+            object = "mios.trace"
+            trace_id = "t1"
+            span_count = 1
+            spans.*.name = ["root"]
+        GET /v1/trace/t2 => 200 {"object":"mios.trace","trace_id":"t2","enabled":true,"span_count":0,"spans":[]}
+        GET /v1/trace => 200 {"object":"mios.trace.list","enabled":true,"traces":1,"spans":1,"max_traces":256,"max_spans_per_trace":128,"recent":[{"trace_id":"t1","spans":1,"seen":1,"root":"root"}]}
+        GET /v1/offline-status => 200
+            object = "mios.offline_status"
+            offline = true
+            external_endpoints = []
+            enforced = true
+        GET /v1/peers => 200 {"object":"mios.peer.digest","peers":[{"id":"a","endpoint":"http://host:1","heartbeat":3},{"id":"b","endpoint":"","heartbeat":1}]}
+        GET /kg/lookup?phrase=browser => 200 {"match":{"source":"alias","phrase":"browser","app":{"short_name":"firefox"}},"phrase":"browser"}
+        GET /skills/list => 200
+            count = 1
+            skills.*.name = ["deploy"]
+        GET /skills/list?status= => 200
+            skills.*.name = ["deploy","draft"]
+        GET /skills/show?name=deploy => 200
+            skill.name = "deploy"
+        GET /skills/openai-tools => 200
+            count = 1
+            tools.*.function.name = ["mios_skill__deploy"]
+        POST /skills/run {"name":"deploy","params":{"app":"x"}} => 200
+            success = true
+            skill = "deploy"
+            steps.*.output = ["open x"]
+        POST /skills/run {"name":"deploy"} => 422
+            success = false
+            failures = ["step 0 (open_app): missing params ['$app']"]
+        POST /dci/deliberate {"user_text":"hi","r_max":9} => 200
+            converged = true
+            rounds_used = 1
+            decision = {"act":"recommend","content":"go","confidence":0.8,"persona":"integrator","family":"decisional"}
+        GET /dci/schema => 200
+            enabled = true
+            acts.frame.family = "orienting"
+            response_schema.required = ["act","content","confidence"]
+        POST /v1/embeddings {"input":"hi"} => 201 {"data":[[0.1,0.2]],"sent":["Bearer k","application/json",null],"body":"{\"input\":\"hi\"}"}
+        GET /v1/models => 200
+            object = "list"
+            data.*.id = ["MiOS AI"]
+            models.*.id = ["MiOS AI"]
+            data.0.name = "MiOS AI"
+            data.0.context_length = 65536
+            data.0.input_modalities = ["text","image"]
+        MIOS_AGENT_PIPE_CTX=big GET /v1/models => 500 Internal Server Error
+        MIOS_AGENT_PIPE_BACKEND=AT/busy POST /v1/embeddings {} => 429 {"error":"busy"}
+        MIOS_AGENT_PIPE_BACKEND=AT/vectors POST /v1/embeddings {} => 200 {"e": [-9.433050469559873]}
+        MIOS_AGENT_PIPE_BACKEND=AT/html POST /v1/embeddings {} => 500 Internal Server Error
+        MIOS_AGENT_PIPE_BACKEND=http://127.0.0.1:1 POST /v1/embeddings {} => 502 {"error":{"message":"error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)","type":"backend_error"}}
+    "#;
+
+    const TOML: &str = r#"
+        [cost]
+        enable = true
+        gpu_watts = 300
+        usd_per_kwh = 0.15
+        budget_usd = 10
+        [recipes.toast]
+        description = "t"
+        [verbs]
+        open_app = {cmd = "open {name!}", desc = "open an app", section = "os", permission = "read", params = {name = {type = "string", desc = "app"}}}
+        rare_verb = {cmd = "r", desc = "rare", section = "x", tier = "rare", permission = "admin"}
+        noperm_verb = {cmd = "n", desc = "no permission key", section = "x"} # reading the catalog makes it "read"
+        wipe_verb = {cmd = "w", desc = "wipe", section = "x", tier = "destructive", permission = "write"}
+    "#;
+
     #[tokio::test]
-    async fn started_work_outlives_its_request() {
+    async fn routes_answer_as_in_python() {
+        let listener = net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let backend = Router::new().fallback(answer);
+        tokio::spawn(async move { axum::serve(listener, backend).await });
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("launcher.sock");
+        let broker = net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = broker.accept().await {
+                let (mut stream, mut asked) = (BufReader::new(stream), String::new());
+                stream.read_line(&mut asked).await.unwrap();
+                let ran = asked.trim_end().strip_prefix("CAPTURE_JSON: ").unwrap();
+                let done = json!({"stdout": ran, "stderr": "", "exit_code": 0}).to_string();
+                stream.write_all(done.as_bytes()).await.unwrap();
+            }
+        });
+        let app = |toml: &str, more: &[(&str, &str)]| {
+            let backend = format!("{at}/v1");
+            let env = [
+                ("MIOS_AGENT_PIPE_BACKEND", backend.as_str()),
+                ("MIOS_AGENT_PIPE_DCI_ENDPOINT", &at),
+                ("MIOS_DB_URL", &at),
+                ("MIOS_PGVECTOR_ENABLE", "false"),
+                ("MIOS_PASSPORT_ENABLE", "false"),
+                ("MIOS_LAUNCHER_SOCK", socket.to_str().unwrap()),
+                ("MIOS_SKILLS_SEED_DIR", folder.path().to_str().unwrap()),
+            ];
+            App::for_test(toml, &[&env, more].concat())
+        };
+
+        // The reply the lines below a request look into.
+        let mut last = (String::new(), Value::Null);
+        for line in CASES.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let Some((request, expected)) = line.split_once(" => ") else {
+                let (path, wanted) = line.split_once(" = ").unwrap();
+                let found = part(&last.1, path).to_string();
+                assert_eq!(found, wanted, "{}: {path}", last.0);
+                continue;
+            };
+            let asked = request
+                .replace("MARK", "\u{feff}")
+                .replace("AT/", &format!("{at}/"));
+            let variable = asked.split_once(' ').and_then(|(first, rest)| {
+                let (name, value) = first.split_once('=')?;
+                Some(((name, value), rest))
+            });
+            let (more, asked) = variable.map_or((vec![], &*asked), |(set, rest)| (vec![set], rest));
+            let app = app(TOML, &more);
+            let known = &app.part::<A2aPeers>();
+            let peer = json!({"url": "http://host:1", "heartbeat": 3});
+            known.lock().peers.insert("a".into(), peer);
+            let peer = json!({"heartbeat": 0});
+            known.lock().peers.insert("b".into(), peer);
+            let tracer = app.part::<Tracer>();
+            tracer.record(&tracer.start_span("root", "t1", "", Map::new()));
+            let spent = app.part::<CostModel>().estimate("light", 12.0, 2, 3, false);
+            app.part::<CostLedger>().record(&spent);
+
+            let (status, said) = call(&app, asked).await;
+            let (code, exact) = expected.split_once(' ').unwrap_or((expected, &said));
+            let got = (&*status.to_string(), &*said);
+            assert_eq!(got, (code, exact), "{request}");
+            let said = serde_json::from_str(&said).unwrap_or_default();
+            last = (request.into(), said);
+        }
+
+        // One unreadable peer empties the whole list, those before it included.
+        let odd = app("", &[]);
+        for (id, heartbeat) in [("a", json!(3)), ("c", json!("soon"))] {
+            let peer = json!({"heartbeat": heartbeat});
+            odd.part::<A2aPeers>().lock().peers.insert(id.into(), peer);
+        }
+        let error = r#"{"object":"mios.peer.digest","error":"the heartbeat of peer c is no number","peers":[]}"#;
+        let got = call(&odd, "GET /v1/peers").await;
+        assert_eq!(got, (200, error.into()), "an unreadable peer");
+
+        let id = "[owui]\nmodel_id = 'mios-ai'\n";
+        let name = "[ai]\nagent_model = 'Local'\n";
+        let both = format!("{id}{name}");
+        for (toml, window, expected) in [
+            (name, "65536", json!(["Local", "Local", 65536])),
+            (id, " 65_536 ", json!(["mios-ai", "MiOS AI", 65536])),
+            (&both, "8192", json!(["mios-ai", "Local", 8192])),
+        ] {
+            let app = app(toml, &[("MIOS_AGENT_PIPE_CTX", window)]);
+            let (status, said) = call(&app, "GET /v1/models").await;
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!((status, &said["models"]), (200, &said["data"]), "{toml}");
+            let got = ["id", "name", "max_model_len"].map(|key| &said["data"][0][key]);
+            assert_eq!(json!(got), expected, "{toml}");
+            assert_eq!(said["data"].as_array().map(Vec::len), Some(1), "{toml}");
+        }
+
+        // Work that was started outlives its request.
         let (done, finished) = tokio::sync::oneshot::channel();
-        let work = to_the_end(async {
+        let mut work = Box::pin(to_the_end(async {
             tokio::task::yield_now().await;
             let _ = done.send(());
-            Value::Null
-        });
-        let mut work = Box::pin(work);
+        }));
         assert!(futures_util::poll!(&mut work).is_pending());
         drop(work);
-        assert_eq!(finished.await, Ok(()));
-        assert_eq!(to_the_end(async { json!(1) }).await, Some(json!(1)));
-    }
-
-    #[test]
-    fn tools_are_counted_by_the_kind_their_name_shows() {
-        let tool = |name: &str| json!({"function": {"name": name}});
-        let tools = vec![
-            tool("v"),
-            tool("mios_recipe__r"),
-            tool("mios_skill__s"),
-            json!({}),
-        ];
-        let list = counted_tools(tools);
-        assert_eq!(list["count"], 4);
-        assert_eq!(
-            list["counts"],
-            json!({"verbs": 2, "recipes": 1, "skills": 1})
-        );
-    }
-
-    #[tokio::test]
-    async fn peers_are_listed_with_their_heartbeat() {
-        let app = App::for_test("", &[]);
-        let put = |id: &str, peer: Value| {
-            app.part::<A2aPeers>().lock().peers.insert(id.into(), peer);
-        };
-        put("a", json!({"url": "http://host:1", "heartbeat": 3}));
-        put("b", json!({"heartbeat": 0}));
-        assert_eq!(
-            call(&app, "GET", "/v1/peers", "").await.1,
-            r#"{"object":"mios.peer.digest","peers":[{"id":"a","endpoint":"http://host:1","heartbeat":3},{"id":"b","endpoint":"","heartbeat":1}]}"#
-        );
-        put("c", json!({"heartbeat": "soon"}));
-        let (status, body) = call(&app, "GET", "/v1/peers", "").await;
-        assert_eq!(status, 200);
-        assert!(
-            body.contains("error") && body.ends_with(r#""peers":[]}"#),
-            "{body}"
-        );
-    }
-
-    #[tokio::test]
-    async fn one_model_is_advertised_under_the_configured_id() {
-        let listed = |toml: &'static str, env: &'static [(&str, &str)]| async move {
-            let (status, body) = call(&App::for_test(toml, env), "GET", "/v1/models", "").await;
-            (
-                status,
-                serde_json::from_str::<Value>(&body).unwrap_or_default(),
-            )
-        };
-        let (_, plain) = listed("", &[]).await;
-        assert_eq!(plain["data"][0]["id"], "MiOS AI");
-        assert_eq!(plain["data"][0]["context_length"], 65536);
-        let (_, body) = listed(
-            "[ai]\nagent_model = 'Local'\n[owui]\nmodel_id = 'mios-ai'",
-            &[("MIOS_AGENT_PIPE_CTX", "8192")],
-        )
-        .await;
-        assert_eq!(body["data"].as_array().unwrap().len(), 1);
-        assert_eq!(body["models"], body["data"]);
-        let model = &body["data"][0];
-        assert_eq!(
-            (&model["id"], &model["name"]),
-            (&json!("mios-ai"), &json!("Local"))
-        );
-        assert_eq!(model["max_model_len"], 8192);
-        assert_eq!(listed("", &[("MIOS_AGENT_PIPE_CTX", "big")]).await.0, 500);
-    }
-
-    #[tokio::test]
-    async fn the_embeddings_backend_answers_through_the_proxy() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let backend = Router::new()
-            .route(
-                "/busy",
-                post(|| async {
-                    (
-                        StatusCode::TOO_MANY_REQUESTS,
-                        Json(json!({"error": "busy"})),
-                    )
-                }),
-            )
-            .route(
-                "/vectors",
-                post(|| async { r#"{"e": [-9.433050469559873]}"# }),
-            )
-            .route("/html", post(|| async { "<html>" }));
-        let server = tokio::spawn(async move { axum::serve(listener, backend).await });
-        let send = |path: &str| {
-            let request = http::Request::new("POST", format!("{base}{path}"));
-            async { read(forward(request).await).await }
-        };
-        assert_eq!(send("/busy").await, (429, r#"{"error":"busy"}"#.into()));
-        assert_eq!(
-            send("/vectors").await,
-            (200, r#"{"e": [-9.433050469559873]}"#.into())
-        );
-        assert_eq!(send("/html").await, (500, "Internal Server Error".into()));
-        server.abort();
-        let _ = server.await;
-        let (status, body) = send("/busy").await;
-        assert_eq!(status, 502);
-        assert!(body.contains(r#""type":"backend_error""#), "{body}");
+        assert_eq!(finished.await, Ok(()), "work whose request is gone");
+        let waited = to_the_end(async { 1 }).await;
+        assert_eq!(waited, Some(1), "work that was waited for");
     }
 }

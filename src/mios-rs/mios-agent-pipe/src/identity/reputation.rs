@@ -150,66 +150,98 @@ impl PeerReputation {
 mod tests {
     use super::*;
 
-    fn record(peers: &PeerReputation, id: &str, ok: bool, times: usize) {
-        (0..times).for_each(|_| peers.record(id, ok));
+    /// `a:3+ 2-; b:1-` is a tracker where three delegations to a worked and then two failed, and one to b failed.
+    fn tracker(histories: &str) -> PeerReputation {
+        let peers = PeerReputation::default();
+        for (id, runs) in histories
+            .split("; ")
+            .filter_map(|peer| peer.split_once(':'))
+        {
+            for run in runs.split_whitespace() {
+                let (times, outcome) = run.split_at(run.len() - 1);
+                for _ in 0..times.parse().unwrap() {
+                    peers.record(id, outcome == "+");
+                }
+            }
+        }
+        peers
+    }
+
+    /// `a 3 2 2; b 0 1 1` as rows: the peer, what worked, what failed, and the failures since.
+    fn rows(text: &str) -> Vec<Value> {
+        let row = |row: &str| {
+            let (id, counts) = row.split_once(' ')?;
+            let mut counts = counts.split(' ').map(|n| n.parse::<i64>().unwrap());
+            let [ok, bad, streak_bad] = std::array::from_fn(|_| counts.next().unwrap());
+            Some(json!({"peer_id": id, "ok": ok, "bad": bad, "streak_bad": streak_bad}))
+        };
+        text.split("; ").filter_map(row).collect()
     }
 
     #[test]
-    fn scores_and_ranks_as_the_python_tracker_does() {
-        let peers = PeerReputation::default();
-        record(&peers, "", true, 1);
-        record(&peers, "p1", true, 5);
-        record(&peers, "p1", false, 1);
-        record(&peers, "bad", false, 6);
-        record(&peers, "one", false, 1);
-        assert_eq!(
-            peers.snapshot(),
-            json!({
-                "p1": {"ok": 5, "bad": 1, "streak_bad": 1, "score": 0.6},
-                "bad": {"ok": 0, "bad": 6, "streak_bad": 6, "score": 0.0},
-                "one": {"ok": 0, "bad": 1, "streak_bad": 1, "score": 0.183},
-            })
-        );
-        let met: Vec<_> = peers
-            .snapshot()
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        assert_eq!(met, ["p1", "bad", "one"]);
-        let ids = ["bad", "new", "one", "p1", "new2"].map(String::from);
-        assert_eq!(peers.rank(&ids), ["p1", "new", "new2", "one", "bad"]);
-        peers.record("p1", true);
-        assert_eq!(peers.score("p1"), 7.0 / 9.0);
-    }
+    fn peers_are_scored_ranked_and_restored_as_in_python() {
+        let scores = "
+            unknown              | p:          |          | 0.5
+            no name              | :1+         |          | 0.5
+            one failure          | p:1-        | p 0 1 1  | 0.18333333333333332
+            failed only at first | p:1- 8+     | p 8 1 0  | 0.8181818181818182
+            never works          | p:8-        | p 0 8 8  | 0.0
+            always works         | p:20+       | p 20 0 0 | 0.9545454545454546
+            fails lately         | p:20+ 3-    | p 20 3 3 | 0.39
+            works again          | p:20+ 3- 1+ | p 21 3 0 | 0.8461538461538461
+            three good, one bad  | p:3+ 1-     | p 3 1 1  | 0.5166666666666666
+            then a good one      | p:5+ 1- 1+  | p 6 1 0  | 0.7777777777777778";
+        for line in scores.trim().lines() {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let (id, _) = cells[1].split_once(':').unwrap();
+            let peers = tracker(cells[1]);
+            let score: f64 = cells[3].parse().unwrap();
+            assert_eq!(peers.score(id), score, "score: {line}");
+            assert_eq!(peers.score("nobody"), 0.5, "another peer: {line}");
+            assert_eq!(peers.rows(), rows(cells[2]), "counts: {line}");
+        }
 
-    #[test]
-    fn counts_survive_a_restart_and_bad_rows_are_skipped() {
-        let peers = PeerReputation::default();
-        record(&peers, "p2", false, 3);
-        record(&peers, "p1", true, 2);
-        let rows = peers.rows();
+        let mixed = "p1:5+ 1-; bad:6-; one:1-";
+        let ranks = "
+            nothing                     |                         |                      |
+            no history keeps the order  |                         | a b c d              | a b c d
+            new ones in the middle      | reliable:10+; flaky:10- | flaky reliable fresh | reliable fresh flaky
+            equal ones keep their order | p1:5+ 1-; bad:6-; one:1- | bad new one p1 new2 | p1 new new2 one bad";
+        for line in ranks.trim().lines() {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let given: Vec<_> = cells[2].split_whitespace().map(String::from).collect();
+            let ranked = tracker(cells[1]).rank(&given).join(" ");
+            assert_eq!(ranked, cells[3], "rank: {line}");
+        }
+        // Compared as text, because the peers stand in the order they were met.
         assert_eq!(
-            rows[0],
-            json!({"peer_id": "p1", "ok": 2, "bad": 0, "streak_bad": 0})
+            tracker(mixed).snapshot().to_string(),
+            concat!(
+                r#"{"p1":{"ok":5,"bad":1,"streak_bad":1,"score":0.6},"#,
+                r#""bad":{"ok":0,"bad":6,"streak_bad":6,"score":0.0},"#,
+                r#""one":{"ok":0,"bad":1,"streak_bad":1,"score":0.183}}"#
+            ),
+            "snapshot"
         );
-        let next = PeerReputation::default();
-        next.record("gone", true);
-        next.restore(&rows);
-        assert_eq!(next.rows(), rows);
-        assert_eq!(next.score("p2"), peers.score("p2"));
-        next.restore(&[
-            json!({"no_id": 1}),
-            json!(null),
-            json!("text"),
-            json!({"peer_id": "", "ok": 9}),
-            json!({"peer_id": "x", "ok": "many"}),
-            json!({"peer_id": " ok ", "ok": "2", "bad": null}),
-        ]);
-        assert_eq!(
-            next.rows(),
-            [json!({"peer_id": "ok", "ok": 2, "bad": 0, "streak_bad": 0})]
-        );
+
+        let before = tracker("p2:3-; p1:5+ 1-; p0:2+");
+        let sorted = rows("p0 2 0 0; p1 5 1 1; p2 0 3 3");
+        assert_eq!(before.rows(), sorted, "rows are sorted");
+        let malformed = json!([{"no_id": 1}, null, "text", {"peer_id": "", "ok": 9},
+            {"peer_id": "x", "ok": "many"}, {"peer_id": " ok ", "ok": "2", "bad": null}]);
+        for (label, stored, kept) in [
+            ("nothing", &json!([]), vec![]),
+            ("malformed rows", &malformed, rows("ok 2 0 0")),
+            ("a restart", &json!(sorted), sorted.clone()),
+        ] {
+            let after = tracker("gone:1+");
+            after.restore(stored.as_array().unwrap());
+            assert_eq!(after.rows(), kept, "restore: {label}");
+        }
+        let after = tracker("");
+        after.restore(&sorted);
+        for id in ["p0", "p1", "p2"] {
+            assert_eq!(after.score(id), before.score(id), "restored score of {id}");
+        }
     }
 }

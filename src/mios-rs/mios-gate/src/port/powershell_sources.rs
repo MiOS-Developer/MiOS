@@ -269,106 +269,172 @@ fn ps_encoding_and_bom(root: &Path) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::data_safety::planted::{verify, Do::*, Row};
     use super::*;
-    use std::process::Command;
 
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for (rel, body) in files {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        for args in [&["init", "-q"][..], &["add", "-A"]] {
-            let git = Command::new("git").args(args).current_dir(&tmp).status();
-            assert!(git.unwrap().success());
-        }
-        tmp
-    }
-
-    const OWNED: &str =
-        "[windows.owned_artifacts]\ntask_names = ['MiOS-Start', 'Other']\nservice_names = ['Svc']\n";
+    const TREE: [(&str, &str); 6] = [
+        (
+            SSOT,
+            "[ports]\ncockpit = 8110\n[windows.owned_artifacts]\ntask_names = ['MiOS-Start', 'Other']\nservice_names = ['Svc']\n",
+        ),
+        (
+            UNINSTALLER,
+            "$_ -match '^MiOS|Other'; Unregister-ScheduledTask; sc.exe delete Svc\n",
+        ),
+        ("Get-MiOS.ps1", "param([string]$A)\n"),
+        ("a/bootstrap.psm1", ""),
+        ("install.ps1", "@{ Key='cockpit';Default=8110 }\n"),
+        ("x.ps1", "# irm https://example.invalid/x.ps1 | iex\n"),
+    ];
 
     #[test]
-    fn declared_and_created_artifacts_must_both_be_accounted_for() {
-        let installers = [("Get-MiOS.ps1", ""), ("a/bootstrap.psm1", "")];
-        let broken = tree(&[
-            (SSOT, OWNED),
-            (UNINSTALLER, "gci -Filter 'MiOS*'; Unregister-ScheduledTask\n"),
-            installers[0],
-            installers[1],
-            (
-                "install.ps1",
-                "register-scheduledtask -Force -TaskName 'Rogue'\rsc.exe create svc\nRegister-ScheduledTask -TaskName \"$n\"\n",
-            ),
-        ]);
-        assert_eq!(
-            install_uninstall_symmetry(broken.path()).unwrap(),
-            [
-                "Uninstall-MiOS.ps1 never removes task name 'Other' (declared in mios.toml [windows.owned_artifacts].task_names)",
-                "Uninstall-MiOS.ps1 has no service name removal step (none of sc.exe delete/Remove-Service) yet mios.toml declares 1 in [windows.owned_artifacts].service_names",
-                "Uninstall-MiOS.ps1 never removes service name 'Svc' (declared in mios.toml [windows.owned_artifacts].service_names)",
-                "install.ps1 creates task name 'Rogue' which mios.toml [windows.owned_artifacts].task_names does not declare, so the uninstaller is never checked against it",
-            ]
-        );
-        let clean = tree(&[
-            (SSOT, OWNED),
-            (
-                UNINSTALLER,
-                "$_ -match '^MiOS|Other'; Unregister-ScheduledTask; sc.exe delete Svc\n",
-            ),
-            installers[0],
-            installers[1],
-        ]);
-        assert!(install_uninstall_symmetry(clean.path()).unwrap().is_empty());
-        std::fs::remove_dir_all(clean.path().join(".git")).unwrap();
-        assert_eq!(
-            install_uninstall_symmetry(clean.path()).unwrap(),
-            ["only 0 installer-shaped script(s) found; the subject list is wrong, so an empty result is not a pass"]
-        );
-    }
+    fn each_planted_fault_is_named_exactly() {
+        const SYMMETRY: &str = "install-uninstall-symmetry";
+        const PORTS: &str = "ps-port-fallback-ssot";
+        const MARKS: &str = "ps-encoding-and-bom";
+        const SYMMETRY_OK: &[&str] = &["clean: Uninstall-MiOS.ps1 removes every declared artifact, and no installer creates an undeclared one"];
+        const PORTS_OK: &[&str] = &["clean: PowerShell port fallbacks all match mios.toml [ports]"];
+        const MARKS_OK: &[&str] = &["clean: PowerShell BOMs match content: non-ASCII scripts carry one, ASCII scripts do not"];
+        const NOT_TOML: &[&str] =
+            &["cannot run: <root>/usr/share/mios/mios.toml: TOML parse error*"];
+        const ENTRY: &[&str] = &["x.ps1 is an irm|iex entry point: it must be pure ASCII with no BOM (the fetched string must begin with PowerShell source)"];
+        const NO_BOM: &[&str] = &["a.ps1 holds non-ASCII but has no UTF-8 BOM; Windows PowerShell 5.1 will read it as ANSI"];
 
-    #[test]
-    fn a_port_fallback_must_equal_its_ssot_key() {
-        let ports = "[ports]\ncockpit = 8110\n";
-        let broken = tree(&[
-            (SSOT, ports),
+        const ROWS: &[Row] = &[
+            ("what is installed is removed", SYMMETRY, &[], SYMMETRY_OK),
             (
-                "a.ps1",
-                "@{ Key = 'gone'; Default = 1 }\nGet-PortFromSsot 'ports' 'cockpit' 9090\n",
+                "a task the sweep misses, and a service nothing removes",
+                SYMMETRY,
+                &[Write(UNINSTALLER, "gci -Filter 'MiOS*'; Unregister-ScheduledTask\n")],
+                &[
+                    "Uninstall-MiOS.ps1 never removes task name 'Other' (declared in mios.toml [windows.owned_artifacts].task_names)",
+                    "Uninstall-MiOS.ps1 has no service name removal step (none of sc.exe delete/Remove-Service) yet mios.toml declares 1 in [windows.owned_artifacts].service_names",
+                    "Uninstall-MiOS.ps1 never removes service name 'Svc' (declared in mios.toml [windows.owned_artifacts].service_names)",
+                ],
             ),
-        ]);
-        assert_eq!(
-            ps_port_fallback_ssot(broken.path()).unwrap(),
-            [
-                "a.ps1 fallback cockpit=9090 drifted from mios.toml [ports].cockpit=8110",
-                "a.ps1 falls back on port key 'gone' which does not exist in mios.toml [ports]",
-            ]
-        );
-        let clean = tree(&[(SSOT, ports), ("a.ps1", "Key='cockpit';Default=8110")]);
-        assert!(ps_port_fallback_ssot(clean.path()).unwrap().is_empty());
-        std::fs::remove_file(clean.path().join(SSOT)).unwrap();
-        assert!(ps_port_fallback_ssot(clean.path()).is_err());
-    }
-
-    #[test]
-    fn a_byte_order_mark_must_match_the_content() {
-        let entry = "# irm https://example.invalid/x.ps1 | iex\n";
-        let broken = tree(&[
-            ("a.ps1", "é"),
-            ("b.ps1", "\u{feff}b"),
-            ("x.ps1", &format!("\u{feff}{entry}é")),
-        ]);
-        assert_eq!(
-            ps_encoding_and_bom(broken.path()).unwrap(),
-            [
-                "a.ps1 holds non-ASCII but has no UTF-8 BOM; Windows PowerShell 5.1 will read it as ANSI",
-                "b.ps1 is pure ASCII yet carries a UTF-8 BOM; drop it",
-                "x.ps1 is an irm|iex entry point: it must be pure ASCII with no BOM (the fetched string must begin with PowerShell source)",
-            ]
-        );
-        let clean = tree(&[("a.ps1", "\u{feff}é"), ("x.ps1", entry)]);
-        assert!(ps_encoding_and_bom(clean.path()).unwrap().is_empty());
-        assert!(ps_encoding_and_bom(&clean.path().join("gone")).is_err());
+            (
+                "the task sweep gone",
+                SYMMETRY,
+                &[Swap(UNINSTALLER, "Unregister-ScheduledTask", "")],
+                &["Uninstall-MiOS.ps1 has no task name removal step (none of Unregister-ScheduledTask) yet mios.toml declares 2 in [windows.owned_artifacts].task_names"],
+            ),
+            (
+                "the other kinds of artifact, none removed",
+                SYMMETRY,
+                &[Append(
+                    SSOT,
+                    "process_names = ['Other']\nfirewall_rules = ['Other']\nregistry_roots = ['Other']\nshortcut_dirs = ['Other']\n",
+                )],
+                &[
+                    "Uninstall-MiOS.ps1 has no process name removal step (none of Stop-Process) yet mios.toml declares 1 in [windows.owned_artifacts].process_names",
+                    "Uninstall-MiOS.ps1 has no firewall rule removal step (none of Remove-NetFirewallRule) yet mios.toml declares 1 in [windows.owned_artifacts].firewall_rules",
+                    "Uninstall-MiOS.ps1 has no registry root removal step (none of Remove-Item/Remove-ItemProperty) yet mios.toml declares 1 in [windows.owned_artifacts].registry_roots",
+                    "Uninstall-MiOS.ps1 has no shortcut dir removal step (none of Remove-Item) yet mios.toml declares 1 in [windows.owned_artifacts].shortcut_dirs",
+                ],
+            ),
+            (
+                "undeclared artifacts, next to a declared one and one named by a variable",
+                SYMMETRY,
+                &[Append(
+                    "install.ps1",
+                    "register-scheduledtask -Force -TaskName 'Rogue'\rsc.exe create svc\nNew-Service -Name \"Extra\"\nRegister-ScheduledTask -TaskName \"$n\"\nNew-NetFirewallRule -DisplayName 'Open'\n",
+                )],
+                &[
+                    "install.ps1 creates task name 'Rogue' which mios.toml [windows.owned_artifacts].task_names does not declare, so the uninstaller is never checked against it",
+                    "install.ps1 creates service name 'Extra' which mios.toml [windows.owned_artifacts].service_names does not declare, so the uninstaller is never checked against it",
+                    "install.ps1 creates firewall rule 'Open' which mios.toml [windows.owned_artifacts].firewall_rules does not declare, so the uninstaller is never checked against it",
+                ],
+            ),
+            (
+                "nothing declared",
+                SYMMETRY,
+                &[Write(SSOT, "")],
+                &["mios.toml [windows.owned_artifacts] is empty; the uninstaller has no SSOT to be checked against"],
+            ),
+            (
+                "names that are no list",
+                SYMMETRY,
+                &[Swap(SSOT, "['Svc']", "'Svc'")],
+                &["cannot run: usr/share/mios/mios.toml [windows.owned_artifacts].service_names is not a list of strings"],
+            ),
+            (
+                "a sweep that is no pattern",
+                SYMMETRY,
+                &[Swap(UNINSTALLER, "^MiOS|", "(MiOS|")],
+                &["cannot run: Uninstall-MiOS.ps1 -match pattern: regex parse error*"],
+            ),
+            (
+                "no uninstaller",
+                SYMMETRY,
+                &[Without(UNINSTALLER)],
+                &["Uninstall-MiOS.ps1 is missing; the Windows install has no uninstaller"],
+            ),
+            (
+                "too few installers",
+                SYMMETRY,
+                &[Without("install.ps1"), Without("Get-MiOS.ps1")],
+                &["only 2 installer-shaped script(s) found; the subject list is wrong, so an empty result is not a pass"],
+            ),
+            (
+                "no list of tracked files",
+                SYMMETRY,
+                &[Gone(".git")],
+                &["only 0 installer-shaped script(s) found; the subject list is wrong, so an empty result is not a pass"],
+            ),
+            ("an SSOT that is not TOML", SYMMETRY, &[Write(SSOT, "[ports\n")], NOT_TOML),
+            ("fallbacks equal to the SSOT", PORTS, &[], PORTS_OK),
+            (
+                "a fallback that drifted, and one for no port",
+                PORTS,
+                &[Untracked(
+                    "a.ps1",
+                    "@{ Key = 'gone'; Default = 1 }\nGet-PortFromSsot 'ports' 'cockpit' 9090\n",
+                )],
+                &[
+                    "a.ps1 fallback cockpit=9090 drifted from mios.toml [ports].cockpit=8110",
+                    "a.ps1 falls back on port key 'gone' which does not exist in mios.toml [ports]",
+                ],
+            ),
+            (
+                "a call equal to the SSOT",
+                PORTS,
+                &[Write("a.ps1", "Get-PortFromSsot 'ports' 'cockpit' 8110\n")],
+                PORTS_OK,
+            ),
+            (
+                "no SSOT",
+                PORTS,
+                &[Without(SSOT)],
+                &["cannot run: check_ps_port_fallback_ssot: a required SSOT file is missing, so nothing was compared"],
+            ),
+            ("an SSOT that is not TOML", PORTS, &[Write(SSOT, "[ports\n")], NOT_TOML),
+            ("marks that match", MARKS, &[Write("a.ps1", "\u{feff}é")], MARKS_OK),
+            ("other characters without a mark", MARKS, &[Write("a.ps1", "é")], NO_BOM),
+            ("the same in a file git does not track", MARKS, &[Untracked("a.ps1", "é")], NO_BOM),
+            (
+                "a mark on plain text",
+                MARKS,
+                &[Write("b.ps1", "\u{feff}b")],
+                &["b.ps1 is pure ASCII yet carries a UTF-8 BOM; drop it"],
+            ),
+            ("a mark on a script that is piped", MARKS, &[Swap("x.ps1", "# irm", "\u{feff}# irm")], ENTRY),
+            ("other characters in one", MARKS, &[Append("x.ps1", "é")], ENTRY),
+            ("both in one", MARKS, &[Swap("x.ps1", "# irm", "\u{feff}é# irm")], ENTRY),
+            (
+                "folders of tools, caches and other repositories",
+                MARKS,
+                &[
+                    Untracked("usr/share/mios/vendored/tool/a.ps1", "é"),
+                    Untracked(".cargo/registry/a.ps1", "é"),
+                    Untracked("target/debug/a.ps1", "é"),
+                    Untracked(".devloop/scratch/a.ps1", "é"),
+                    Untracked("nested/a.ps1", "é"),
+                    Untracked("nested/.git/HEAD", ""),
+                ],
+                MARKS_OK,
+            ),
+            ("no tree", MARKS, &[Gone("")], &["cannot run: <root>: No such file*"]),
+        ];
+        verify(CHECKS, &TREE, ROWS);
     }
 }

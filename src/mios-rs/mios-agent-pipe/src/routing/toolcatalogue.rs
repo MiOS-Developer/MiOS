@@ -607,6 +607,7 @@ pub fn pending_approval_note() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     /// The shipped configuration, with the shipped capability text.
     fn shipped() -> (Arc<App>, Value) {
@@ -622,53 +623,6 @@ mod tests {
 
     fn cats(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
-    }
-
-    #[test]
-    fn requests_match_their_categories() {
-        let (app, _) = shipped();
-        for (text, want) in [
-            ("open notepad and type hello", &["desktop", "apps"][..]),
-            (
-                "Create a file on my desktop with the latest Toronto news",
-                &["files", "web"][..],
-            ),
-            ("take a screenshot", &["desktop"][..]),
-            (
-                "just get the latest and open notepad directly and type directly into it",
-                &["desktop", "apps", "web"][..],
-            ),
-            ("could you please — ‘open’ Notepad", &["apps"][..]),
-            ("so, then: run the command ls (in tmux)", &["terminal"][..]),
-            ("I reopened the case yesterday", &[][..]),
-            ("openings and typewriters", &[][..]),
-            ("the grand opening, open-minded", &["apps"][..]),
-            ("hello! how are you today MiOS? :)", &[][..]),
-            ("search the web for rust news", &[][..]),
-            ("xtmux", &[][..]),
-            (" ", &[][..]),
-        ] {
-            assert_eq!(action_match(&app, text, &Value::Null), want, "{text}");
-        }
-        assert_eq!(app.part::<Catalogue>().matching("the weather"), ["web"]);
-        assert_eq!(app.part::<Catalogue>().matching("the weatherman"), [""; 0]);
-    }
-
-    #[test]
-    fn a_short_follow_up_keeps_the_request_before_it() {
-        let (app, _) = shipped();
-        let talk = json!([
-            {"role": "user", "content": [{"type": "text", "text": "Open Notepad"}, "x", {"text": "and type hello"}]},
-            {"role": "assistant", "content": "I cannot."},
-            {"role": "user", "content": "yes you can, do it"},
-        ]);
-        let follow = |text: &str| action_match(&app, text, &talk);
-        assert_eq!(follow(" yes you can, do it"), ["desktop", "apps"]);
-        assert_eq!(follow(&"word ".repeat(21)), [""; 0]);
-        assert_eq!(
-            action_match(&app, "yes", &json!([{"role": "user", "content": "yes"}])),
-            [""; 0]
-        );
     }
 
     /// A small configuration, its verbs, and the folder that holds its capability text.
@@ -704,117 +658,241 @@ shell = { model_name = "shell_facing" }
         (App::for_test(&table.to_string(), &[]), verbs, folder)
     }
 
-    #[test]
-    fn an_action_never_goes_to_a_chat_without_tools() {
-        let (app, verbs, _folder) = small();
-        let route = |plan: Option<Value>, text: &str| {
-            ensure_action_route(&app, plan, text, &Value::Null, &verbs)
-        };
-        let chat =
-            json!({"intent": "chat", "reply": "hi", "hint_tools": ["mine", 3], "news": true});
-        assert_eq!(
-            py::dumps(&route(Some(chat.clone()), "open notepad and get the latest").unwrap()),
-            r#"{"intent": "agent", "hint_tools": ["mine", "open_app", "web_search", "apps"], "news": true, "_tool_categories": ["apps", "web"], "web": true}"#
-        );
-        assert_eq!(
-            py::dumps(&route(None, "take a screenshot").unwrap()),
-            r#"{"refined_text": "take a screenshot", "web": false, "news": false, "local_state": false, "needs_location": false, "browser_action": false, "intent": "agent", "hint_tools": ["pc_type", "pc_key"], "_tool_categories": ["desktop"]}"#
-        );
-        let dispatch = json!({"intent": "dispatch", "reply": "r"});
-        let kept = route(Some(dispatch), "open notepad").unwrap();
-        assert_eq!(
-            (&kept["intent"], &kept["reply"]),
-            (&json!("dispatch"), &json!("r"))
-        );
-        assert_eq!(
-            route(Some(chat.clone()), "the latest rust news"),
-            Some(chat)
-        );
-        assert_eq!(route(None, "hello"), None);
+    fn check(table: Value) {
+        for row in rows(&table) {
+            assert_eq!(row[1], row[2], "{}", row[0]);
+        }
     }
 
     #[test]
-    fn the_capability_text_names_the_tools() {
-        let (app, verbs, folder) = small();
-        assert_eq!(grounding_text(&app, Some(&verbs)), "You DO have tools. \n\nNow:\n- desktop: type_text, pc_key\n- apps: launch_app, apps\n- web: web_search\n- terminal: shell_facing, tmux_open\n\nEnd");
-        assert_eq!(grounding_text(&app, None), "You DO have tools. \n\nNow:\n- desktop: pc_type, pc_key\n- apps: open_app, apps, unknown\n- web: web_search\n- terminal: shell, tmux_open, shell_facing\n\nEnd");
-        let compact = |wanted: &[&str]| compact_grounding(&app, &verbs, &cats(wanted));
-        assert_eq!(
-            compact(&["desktop", "apps"]),
-            "You DO have tools.\nTools for this request: type_text, launch_app, pc_key."
-        );
-        assert_eq!(compact(&[]), "You DO have tools.");
-        folder.close().unwrap();
-        assert_eq!(
-            (grounding_text(&app, None), compact(&["apps"])),
-            (String::new(), String::new())
-        );
+    fn the_shipped_catalogue_routes_gates_and_explains() {
         let (app, verbs) = shipped();
+        let matches = json!([
+            ["open notepad and type hello", ["desktop", "apps"]],
+            [
+                "Create a file on my desktop with the latest Toronto news",
+                ["files", "web"]
+            ],
+            ["take a screenshot", ["desktop"]],
+            [
+                "just get the latest and open notepad directly and type directly into it",
+                ["desktop", "apps", "web"]
+            ],
+            ["could you please — ‘open’ Notepad", ["apps"]],
+            ["so, then: run the command ls (in tmux)", ["terminal"]],
+            ["I reopened the case yesterday", []],
+            ["openings and typewriters", []],
+            ["the grand opening, open-minded", ["apps"]],
+            ["hello! how are you today MiOS? :)", []],
+            ["search the web for rust news", []],
+            ["xtmux", []],
+            [" ", []],
+        ]);
+        for row in rows(&matches) {
+            let got = action_match(&app, row[0].as_str().unwrap(), &Value::Null);
+            assert_eq!(json!(got), row[1], "{}", row[0]);
+        }
+        let part = app.part::<Catalogue>();
+        assert_eq!(part.matching("the weather"), ["web"], "not an action");
+        assert_eq!(part.matching("the weatherman"), [""; 0], "part of a word");
+        let talk = json!([
+            {"role": "user", "content": [{"type": "text", "text": "Open Notepad"}, "x", {"text": "and type hello"}]},
+            {"role": "assistant", "content": "I cannot."},
+            {"role": "user", "content": "yes you can, do it"},
+        ]);
+        let follow = |text: &str| action_match(&app, text, &talk);
+        let yes = json!([{"role": "user", "content": "yes"}]);
+        let open = json!([{"role": "user", "content": "open notepad"}]);
+        check(json!([
+            [
+                "a short follow-up",
+                follow(" yes you can, do it"),
+                ["desktop", "apps"]
+            ],
+            [
+                "20 words",
+                action_match(&app, &"word ".repeat(20), &open),
+                ["apps"]
+            ],
+            [
+                "21 words",
+                action_match(&app, &"word ".repeat(21), &open),
+                []
+            ],
+            ["nothing before it", action_match(&app, "yes", &yes), []],
+        ]));
+
+        let refuses = |text: &str| is_refusal(&app, text);
+        check(json!([
+            [
+                "cannot",
+                refuses("I'm sorry, but I don't have the ability to open files on your desktop."),
+                true
+            ],
+            [
+                "curly quote",
+                refuses("I\u{2019}m not able to  open Notepad on your desktop."),
+                true
+            ],
+            [
+                "an answer",
+                refuses("Opened Notepad and typed hello."),
+                false
+            ],
+        ]));
+
+        let off = "[computer_use]\nrequire_approval = \"true\"\napproval_verbs = [\"pc_type\"]\n";
+        let off = App::for_test(off, &[]);
+        let gated = |app, tool, args| {
+            json!([
+                operates_desktop(app, tool, args),
+                approval_required(app, tool, args)
+            ])
+        };
+        let calls = json!([
+            ["pc_type", {"text": "hello"}, true],
+            ["windows_input", {"action": "type"}, true],
+            ["windows_input", {"action": ""}, true],
+            ["windows_input", {"action": " Find "}, false],
+            ["open_app", {"name": "notepad"}, false],
+        ]);
+        for row in rows(&calls) {
+            let got = gated(&app, row[0].as_str().unwrap(), &row[1]);
+            assert_eq!(got, json!([row[2], row[2]]), "{row}");
+        }
+        // Only a real `true` switches the gate on.
+        assert_eq!(
+            gated(&off, "pc_type", &Value::Null),
+            json!([true, false]),
+            "gate off"
+        );
+
+        let down = "mios-pc-control: Executor  request failed (URLError)";
+        let results = json!([
+            ["input_injection_blocked", {"success": false, "stdout": "{\"reason\": \"input_injection_blocked\"}",
+                "stderr": "executor verdict is unconfirmed"}],
+            ["executor_unreachable", {"stderr": down}],
+            [null, {"success": true, "stderr": down}],
+            [null, {"hitl_blocked": true, "stderr": down}],
+            [null, {"success": false, "stderr": "x"}],
+            [null, [down]],
+        ]);
+        for row in rows(&results) {
+            let mut got = annotate_unavailable(&app, row[1].clone());
+            let cause = got
+                .as_object_mut()
+                .and_then(|got| got.shift_remove("mios_unavailable"));
+            assert_eq!(json!(cause)["reason_code"], row[0], "{}", row[1]);
+            assert_eq!(got, row[1], "the rest stays: {}", row[1]);
+        }
+        let lane = unavailable_text(&app, "lane_unavailable");
+        assert!(
+            lane.contains("nothing changed")
+                && lane.contains(". What I can do instead: retry")
+                && lane.ends_with('.'),
+            "{lane}"
+        );
+        let limit = |section: &str| time_limit(&app, Some(&json!({"section": section})), 24.0);
+        check(json!([
+            ["unknown cause", unavailable_text(&app, "x"), ""],
+            ["slow section", limit("Package management"), 900.0],
+            ["other section", limit("Web"), 24.0],
+            ["no verb", time_limit(&app, None, 24.0), 24.0],
+            ["tools for a compact lane", compact_tool_cap(&app), 8],
+        ]));
         let full = grounding_text(&app, Some(&verbs));
         assert!(
             full.contains("launch_windows_app")
                 && !full.contains("{catalogue}")
-                && !full.contains("<!--")
+                && !full.contains("<!--"),
+            "{full}"
         );
-    }
-
-    #[test]
-    fn without_a_catalogue_nothing_is_offered() {
-        let toml = "[ai.tool_catalogue]\nenable = false\ncategories = [\"apps\"]\nrefusal_phrases = [\"i can't\"]\napps = { verbs = [\"open_app\"], leading = [\"open\"] }\n";
-        for toml in ["", toml] {
-            let app = App::for_test(toml, &[]);
-            assert_eq!(catalogue_verbs(&app, None, None), [""; 0]);
-            assert_eq!(action_match(&app, "open it", &Value::Null), [""; 0]);
-            assert_eq!(grounding_text(&app, None), "");
-            assert!(
-                !is_refusal(&app, "I can't") && !approval_required(&app, "pc_type", &json!({}))
-            );
-        }
-        let app = App::for_test(&toml.replace("false", "true"), &[]);
-        assert_eq!(
-            catalogue_verbs(&app, None, Some(&json!({"open_app": {}}))),
-            ["open_app"]
-        );
-        assert_eq!(catalogue_verbs(&app, None, Some(&json!({}))), [""; 0]);
-        assert!(is_refusal(&app, "Sorry, I can\u{2019}t."));
-        assert_eq!(grounding_text(&app, None), "");
-    }
-
-    #[test]
-    fn refusals_are_told_from_answers() {
-        let (app, _) = shipped();
-        for refusal in [
-            "I'm sorry, but I don't have the ability to open files on your desktop.",
-            "I\u{2019}m not able to  open Notepad on your desktop.",
-        ] {
-            assert!(is_refusal(&app, refusal), "{refusal}");
-        }
-        assert!(!is_refusal(&app, "Opened Notepad and typed hello."));
-        assert_eq!(
-            refusal_correction(&cats(&["", "a", "b"])),
-            "CORRECTION: that answer is wrong. You DO have MiOS tools for this request: a, b. Call the matching tool now instead of telling the user you cannot do it or asking them to do it by hand. If a tool then fails, report its exact error."
-        );
-    }
-
-    #[test]
-    fn desktop_input_waits_for_approval() {
-        let (app, _) = shipped();
-        let gated = |tool: &str, args: Value| approval_required(&app, tool, &args);
-        assert!(gated("pc_type", json!({"text": "hello"})));
-        assert!(gated("windows_input", json!({"action": "type"})));
-        assert!(gated("windows_input", json!({"action": ""})));
-        assert!(!gated("windows_input", json!({"action": " Find "})));
-        assert!(!gated("open_app", json!({"name": "notepad"})));
-        let off = "[computer_use]\nrequire_approval = \"true\"\napproval_verbs = [\"pc_type\"]\n";
-        let off = App::for_test(off, &[]);
-        assert!(operates_desktop(&off, "pc_type", &Value::Null));
-        assert!(!approval_required(&off, "pc_type", &Value::Null));
     }
 
     #[tokio::test]
-    async fn a_held_action_is_shown_to_the_user() {
+    async fn a_small_catalogue_gives_exact_texts_plans_and_tools() {
+        let (app, verbs, folder) = small();
+        // Plans compare as text: their key order goes to the client.
+        let chat =
+            json!({"intent": "chat", "reply": "hi", "hint_tools": ["mine", 3], "news": true});
+        let plans = json!([
+            ["open notepad and get the latest", chat, r#"{"intent": "agent", "hint_tools": ["mine", "open_app", "web_search", "apps"], "news": true, "_tool_categories": ["apps", "web"], "web": true}"#],
+            ["take a screenshot", null, r#"{"refined_text": "take a screenshot", "web": false, "news": false, "local_state": false, "needs_location": false, "browser_action": false, "intent": "agent", "hint_tools": ["pc_type", "pc_key"], "_tool_categories": ["desktop"]}"#],
+            ["open notepad", {"intent": "dispatch", "reply": "r"}, r#"{"intent": "dispatch", "reply": "r", "hint_tools": ["open_app", "apps"], "_tool_categories": ["apps"]}"#],
+            ["the latest rust news", chat, py::dumps(&chat)],
+            ["hello", null, "null"],
+        ]);
+        for row in rows(&plans) {
+            let given = Some(row[1].clone()).filter(|plan| !plan.is_null());
+            let text = row[0].as_str().unwrap();
+            let got = ensure_action_route(&app, given, text, &Value::Null, &verbs);
+            assert_eq!(py::dumps(&json!(got)), row[2], "{text}: {}", row[1]);
+        }
+
+        let compact = |wanted: &[&str]| compact_grounding(&app, &verbs, &cats(wanted));
+        let names = |tools: &[Value]| tools.iter().map(tool_name).collect::<Vec<_>>();
+        let own = vec![
+            json!({"type": "function", "function": {"name": "apps"}}),
+            json!({"name": "mine", "x-mios-verb": "pc_type"}),
+        ];
+        let merged = merge_catalogue_tools(&app, own, &cats(&["desktop", "apps"]), &verbs);
+        // A name the caller has also stands for the verb of that key.
+        let taken = cats(&["open_app", "type_text"]).into_iter().collect();
+        let taken_verb = cats(&["web_search"]).into_iter().collect();
+        let tools = catalogue_tools(&app, &verbs, None, &taken, &taken_verb);
+        check(json!([
+            ["grounding", grounding_text(&app, Some(&verbs)), "You DO have tools. \n\nNow:\n- desktop: type_text, pc_key\n- apps: launch_app, apps\n- web: web_search\n- terminal: shell_facing, tmux_open\n\nEnd"],
+            ["grounding by verb", grounding_text(&app, None), "You DO have tools. \n\nNow:\n- desktop: pc_type, pc_key\n- apps: open_app, apps, unknown\n- web: web_search\n- terminal: shell, tmux_open, shell_facing\n\nEnd"],
+            ["compact", compact(&["desktop", "apps"]), "You DO have tools.\nTools for this request: type_text, launch_app, pc_key."],
+            ["compact without a match", compact(&[]), "You DO have tools."],
+            ["merged", names(&merged), ["apps", "mine", "pc_key", "launch_app"]],
+            ["not taken", names(&tools), ["pc_key", "apps", "shell_facing"]],
+            ["correction", refusal_correction(&cats(&["", "a", "b"])), "CORRECTION: that answer is wrong. You DO have MiOS tools for this request: a, b. Call the matching tool now instead of telling the user you cannot do it or asking them to do it by hand. If a tool then fails, report its exact error."],
+        ]));
+        folder.close().unwrap();
+        check(json!([
+            ["grounding without its file", grounding_text(&app, None), ""],
+            ["compact without its file", compact(&["apps"]), ""],
+        ]));
+
+        let on = "[ai.tool_catalogue]\nenable = true\ncategories = [\"apps\"]\nrefusal_phrases = [\"i can't\"]\napps = { verbs = [\"open_app\"], leading = [\"open\"] }\n";
+        let known = json!({"open_app": {}});
+        for (toml, offered) in [
+            ("", &[][..]),
+            (&on.replace("true", "false"), &[]),
+            (on, &["open_app"]),
+        ] {
+            let app = App::for_test(toml, &[]);
+            let got = json!([
+                catalogue_verbs(&app, None, None),
+                catalogue_verbs(&app, None, Some(&known)),
+                catalogue_verbs(&app, None, Some(&json!({}))),
+                action_match(&app, "open it", &Value::Null),
+                grounding_text(&app, None),
+                is_refusal(&app, "Sorry, I can\u{2019}t."),
+                approval_required(&app, "pc_type", &json!({})),
+            ]);
+            let want = json!([offered, offered, [], [], "", toml == on, false]);
+            assert_eq!(got, want, "{toml}");
+        }
+
+        let first = json!({"role": "user", "content": " open notepad é "});
+        let keys = json!([
+            ["conv:86398d4b7271ff0ae75f09d2", {}, {"messages": [{"role": "system", "content": "s"}, first]}],
+            ["conv:86398d4b7271ff0ae75f09d2", {}, {"messages": [first, {"role": "user", "content": "yes"}]}],
+            ["user:bb82030dbc2bcaba32a90bf2", {}, {"user": " u1 ", "messages": [first]}],
+            [null, {}, {"messages": []}],
+            ["hermes:h", {"x-hermes-session-id": "h", "x-openwebui-chat-id": " "}, {}],
+            [format!("openwebui:{}", "a".repeat(128)), {"x-hermes-session-id": "h", "x-openwebui-chat-id": "a".repeat(200)}, {}],
+        ]);
+        for row in rows(&keys) {
+            let sent: HashMap<String, String> = serde_json::from_value(row[1].clone()).unwrap();
+            let sent = HeaderMap::try_from(&sent).unwrap();
+            assert_eq!(json!(conversation_key(&row[2], &sent)), row[0], "{row}");
+        }
+
         ctx::scope(async {
-            assert_eq!(pending_approval_note(), "");
+            assert_eq!(pending_approval_note(), "", "nothing is held");
             ctx::set(Proposal {
                 tool: "pc_type".into(),
                 args: json!({"text": "é"}),
@@ -823,89 +901,5 @@ shell = { model_name = "shell_facing" }
             assert_eq!(pending_approval_note(), "> **Proposed action - needs your OK.** `pc_type` is gated for approval, so it did **not** run yet. Reply **yes** to run it now, or **no** to skip.\n\n```json\n{\"mios_proposed_action\": {\"tool\": \"pc_type\", \"args\": {\"text\": \"é\"}, \"action_hash\": \"h\", \"reply_yes_to_run\": true}}\n```");
         })
         .await;
-    }
-
-    #[test]
-    fn a_known_cause_is_named() {
-        let (app, _) = shipped();
-        let cause = |result: Value| {
-            annotate_unavailable(&app, result)["mios_unavailable"]["reason_code"].clone()
-        };
-        let locked = json!({"success": false, "stdout": "{\"reason\": \"input_injection_blocked\"}",
-            "stderr": "executor verdict is unconfirmed"});
-        assert_eq!(cause(locked), "input_injection_blocked");
-        let down = "mios-pc-control: Executor  request failed (URLError)";
-        assert_eq!(cause(json!({"stderr": down})), "executor_unreachable");
-        for other in [
-            json!({"success": true, "stderr": down}),
-            json!({"hitl_blocked": true, "stderr": down}),
-            json!({"success": false, "stderr": "x"}),
-            json!([down]),
-        ] {
-            assert_eq!(annotate_unavailable(&app, other.clone()), other);
-        }
-        let lane = unavailable_text(&app, "lane_unavailable");
-        assert!(
-            lane.contains("nothing changed")
-                && lane.contains(". What I can do instead: retry")
-                && lane.ends_with('.')
-        );
-        assert_eq!(unavailable_text(&app, "x"), "");
-    }
-
-    #[test]
-    fn only_slow_sections_get_the_long_limit() {
-        let (app, _) = shipped();
-        let limit = |section: &str| time_limit(&app, Some(&json!({"section": section})), 24.0);
-        assert_eq!((limit("Package management"), limit("Web")), (900.0, 24.0));
-        assert_eq!(time_limit(&app, None, 24.0), 24.0);
-        assert_eq!(compact_tool_cap(&app), 8);
-    }
-
-    #[test]
-    fn a_conversation_keeps_its_key() {
-        let first = json!({"role": "user", "content": " open notepad é "});
-        let key = |body: Value| conversation_key(&body, &HeaderMap::new());
-        let want = Some("conv:86398d4b7271ff0ae75f09d2".to_owned());
-        assert_eq!(
-            key(json!({"messages": [{"role": "system", "content": "s"}, first]})),
-            want
-        );
-        assert_eq!(
-            key(json!({"messages": [first, {"role": "user", "content": "yes"}]})),
-            want
-        );
-        assert_eq!(
-            key(json!({"user": " u1 ", "messages": [first]})).as_deref(),
-            Some("user:bb82030dbc2bcaba32a90bf2")
-        );
-        assert_eq!(key(json!({"messages": []})), None);
-        let mut headers = HeaderMap::new();
-        headers.insert("x-hermes-session-id", "h".parse().unwrap());
-        headers.insert("x-openwebui-chat-id", " ".parse().unwrap());
-        assert_eq!(
-            conversation_key(&json!({}), &headers).as_deref(),
-            Some("hermes:h")
-        );
-        headers.insert("x-openwebui-chat-id", "a".repeat(200).parse().unwrap());
-        let long = format!("openwebui:{}", "a".repeat(128));
-        assert_eq!(conversation_key(&json!({}), &headers), Some(long));
-    }
-
-    #[test]
-    fn the_catalogue_adds_what_the_caller_lacks() {
-        let (app, verbs, _folder) = small();
-        let names = |tools: &[Value]| tools.iter().map(tool_name).collect::<Vec<_>>();
-        let own = vec![
-            json!({"type": "function", "function": {"name": "apps"}}),
-            json!({"name": "mine", "x-mios-verb": "pc_type"}),
-        ];
-        let merged = merge_catalogue_tools(&app, own, &cats(&["desktop", "apps"]), &verbs);
-        assert_eq!(names(&merged), ["apps", "mine", "pc_key", "launch_app"]);
-        // A name the caller has also stands for the verb of that key.
-        let taken = cats(&["open_app", "type_text"]).into_iter().collect();
-        let verb = cats(&["web_search"]).into_iter().collect();
-        let tools = catalogue_tools(&app, &verbs, None, &taken, &verb);
-        assert_eq!(names(&tools), ["pc_key", "apps", "shell_facing"]);
     }
 }

@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_safe_registered_addresses_are_used() {
+    async fn executors_are_the_safe_registered_addresses() {
         let listed = |toml: &str| {
             let app = App::for_test(toml, &[]);
             async move {
@@ -573,10 +573,8 @@ mod tests {
         )
         .await
         .is_empty());
-    }
 
-    #[tokio::test]
-    async fn interop_is_for_this_machines_own_executor() {
+        // Interop is for this machine's own executor.
         let endpoint = |url: &str, id: &str| Endpoint {
             label: "x".into(),
             url: url.into(),
@@ -603,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn receipts_decide_what_a_command_did() {
+    fn receipts_and_windows_decide_what_happened() {
         let result = |code: i64, receipt: Value| {
             let output = format!("launching {{x}}\n{receipt}\n");
             json!({"success": code == 0, "exit_code": code, "output": output})
@@ -642,19 +640,17 @@ mod tests {
             (69, full(json!({"dispatched": true, "ok": false})), false),
             (3, full(json!({"dispatched": true})), false),
         ] {
-            assert_eq!(
-                is_dispatched_unconfirmed(&result(code, receipt)),
-                dispatched
-            );
+            let seen = is_dispatched_unconfirmed(&result(code, receipt.clone()));
+            assert_eq!(seen, dispatched, "{code} {receipt}");
         }
         let mut blank = json!({"execution_target": target()});
         blank["execution_target"]["backend"] = " ".into();
         assert_eq!(execution_target(&blank), None);
-    }
 
-    #[test]
-    fn snapshots_keep_sessions_apart() {
+        // A snapshot keeps the sessions apart.
         let nested = json!({"id": "n", "platform": "linux", "session_id": "n", "backend": "x"});
+        let mut off = target();
+        off["id"] = "off".into();
         let data = json!({
             "execution_target": target(),
             "windows": [
@@ -664,6 +660,7 @@ mod tests {
             "session_inventory": {"ok": true, "sessions": [
                 {"execution_target": nested, "available": true, "windows": [{"id": "obs", "title": "OBS"}]},
                 {"execution_target": {"id": "off"}, "available": false, "windows": []},
+                {"execution_target": off, "available": false, "windows": [{"id": "x"}]},
             ]},
         });
         let probe = probe_windows(&data, "native").unwrap();
@@ -681,8 +678,9 @@ mod tests {
         other["session_id"] = "changed".into();
         for wrong in [Some(&other), None] {
             let none = target_snapshot(&probe, wrong);
-            assert_eq!((&none["ok"], &none["count"]), (&json!(false), &json!(0)));
-            assert_eq!(none["errors"].as_array().unwrap().len(), 1);
+            let told = (&none["ok"], &none["count"]);
+            assert_eq!(told, (&json!(false), &json!(0)), "{wrong:?}");
+            assert_eq!(none["errors"].as_array().unwrap().len(), 1, "{wrong:?}");
         }
         for bad in [json!({}), json!({"windows": [], "ok": false}), json!([])] {
             assert!(probe_windows(&bad, "x").is_err(), "{bad}");
@@ -690,20 +688,52 @@ mod tests {
         let mut conflict = data.clone();
         conflict["session_inventory"]["sessions"][0]["execution_target"]["id"] = "pc".into();
         assert!(probe_windows(&conflict, "x").is_err());
-    }
 
-    #[test]
-    fn differences_are_by_window_number() {
-        let before =
-            json!({"windows": [{"id": "0x1", "title": "OBS"}, {"title": "A", "proc": "a"}]});
-        let after = json!({"windows": [{"id": "0x1", "title": "OBS Studio"}, {"hwnd": 42, "proc": "msrdc"}]});
-        let diff = window_diff(&before, &after);
-        assert_eq!(diff.opened, [json!({"hwnd": 42, "proc": "msrdc"})]);
-        assert_eq!(window_delta_text(&diff), "opened: msrdc; closed: A");
-        assert_eq!(
-            window_delta_text(&window_diff(&before, &before)),
-            "no visible window change detected"
-        );
+        // Windows are told apart by their number, whatever their title.
+        let shell = json!({"hwnd": 1, "title": "Program Manager", "proc": "explorer"});
+        let sample = json!({"hwnd": 42, "title": "Sample App - Home", "proc": "msrdc"});
+        let bare = json!({"hwnd": 42, "proc": "msrdc"});
+        let old = json!({"title": "A", "proc": "a"});
+        let named = |title: &str| json!({"id": "0x1", "title": title, "_source": "linux"});
+        let none = "no visible window change detected";
+        for (before, after, opened, closed, text) in [
+            (
+                json!([shell]),
+                json!([shell, sample]),
+                vec![&sample],
+                vec![],
+                "opened: Sample App - Home",
+            ),
+            (
+                json!([shell, sample]),
+                json!([shell]),
+                vec![],
+                vec![&sample],
+                "closed: Sample App - Home",
+            ),
+            (json!([shell]), json!([shell]), vec![], vec![], none),
+            (
+                json!([named("OBS")]),
+                json!([named("OBS Studio")]),
+                vec![],
+                vec![],
+                none,
+            ),
+            (
+                json!([named("OBS"), old]),
+                json!([named("OBS Studio"), bare]),
+                vec![&bare],
+                vec![&old],
+                "opened: msrdc; closed: A",
+            ),
+        ] {
+            let snapshot = |windows: &Value| json!({ "windows": windows });
+            let diff = window_diff(&snapshot(&before), &snapshot(&after));
+            let seen: [Vec<&Value>; 2] =
+                [diff.opened.iter().collect(), diff.closed.iter().collect()];
+            assert_eq!(seen, [opened, closed], "{before} {after}");
+            assert_eq!(window_delta_text(&diff), text, "{before} {after}");
+        }
         assert_eq!(normalize_target_text("a\u{2011}b\u{ad}c"), "a-bc");
         assert_eq!(
             normalize_target_text("steam:a\u{2011}b"),

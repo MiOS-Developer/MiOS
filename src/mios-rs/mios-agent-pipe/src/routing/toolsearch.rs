@@ -815,7 +815,11 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{routing::embedgate::chat_turn, transport::mcp_gateway::put_test_tool};
     use tower::ServiceExt;
+
+    /// The fingerprint names stored vectors, so it must be the one the Python computed.
+    const FINGERPRINT: &str = "319f8a51b044a5b73ca8379357fac419049a5f9b94b0216242cec4c5fedcb391";
 
     fn verbs() -> Value {
         json!({
@@ -825,173 +829,168 @@ mod tests {
         })
     }
 
-    fn ask(query: &str) -> Ask {
-        let pairs = axum::http::Uri::try_from(format!("/?{query}")).unwrap();
-        Ask(Query::try_from_uri(&pairs).unwrap().0)
-    }
-
     #[test]
-    fn cosine_compares_direction_only() {
-        assert_eq!(cosine(&[2.0, 0.0], &[5.0, 0.0]), 1.0);
-        assert_eq!(cosine(&[1.0, 0.0], &[-1.0, 0.0]), -1.0);
-        assert_eq!(cosine(&[1.0, 0.0], &[0.0, 1.0]), 0.0);
-        for (a, b) in [
-            (vec![], vec![1.0]),
-            (vec![1.0, 2.0], vec![1.0]),
-            (vec![0.0], vec![1.0]),
+    fn texts_scores_and_limits() {
+        for (case, a, b, expected) in [
+            ("same", vec![1.0, 0.0], vec![1.0, 0.0], 1.0),
+            ("same, not on an axis", vec![3.0, 4.0], vec![3.0, 4.0], 1.0),
+            ("longer", vec![2.0, 0.0], vec![5.0, 0.0], 1.0),
+            ("opposite", vec![1.0, 0.0], vec![-1.0, 0.0], -1.0),
+            ("orthogonal", vec![1.0, 0.0], vec![0.0, 1.0], 0.0),
+            ("empty", vec![], vec![1.0], 0.0),
+            ("other size", vec![1.0, 2.0], vec![1.0], 0.0),
+            ("zero", vec![0.0, 0.0], vec![1.0, 1.0], 0.0),
         ] {
-            assert_eq!(cosine(&a, &b), 0.0);
-        }
-    }
-
-    /// The fingerprint names stored vectors, so it must be the one the Python computed.
-    #[test]
-    fn texts_and_fingerprint_are_the_ones_already_stored() {
-        let verb = json!({"model_name": "search_the_web", "desc": "search the web",
-                          "examples": ["find news", " ", "look it up"]});
-        assert_eq!(
-            verb_embed_text("web_search", &verb),
-            "search_the_web: search the web\nExample requests: find news | look it up"
-        );
-        assert_eq!(
-            verb_embed_text("x", &json!({"desc": null, "examples": null})),
-            "x: None"
-        );
-        let tool =
-            json!({"namespace": "duckdb_", "tool": "query", "description": "run a SQL query"});
-        assert_eq!(mcp_embed_text(&tool), "duckdb_query: run a SQL query");
-        let tool = json!({"namespace": "db_", "tool": "db_query", "description": null});
-        assert_eq!(mcp_embed_text(&tool), "db_query:");
-        // A list that was written as a text or an object.
-        for (examples, text) in [(json!("a é"), "a | é"), (json!({"k": 1, "l": 2}), "k | l")] {
-            let tool = json!({"tool": "t", "examples": examples});
-            assert_eq!(
-                mcp_embed_text(&tool),
-                format!("t:\nExample requests: {text}")
-            );
+            assert_eq!(cosine(&a, &b), expected, "{case}");
         }
 
-        let known = "319f8a51b044a5b73ca8379357fac419049a5f9b94b0216242cec4c5fedcb391";
-        assert_eq!(fingerprint(&verbs()), known);
-        let mut changed = verbs();
-        changed["reboot"]["desc"] = "another".into();
-        assert_eq!(fingerprint(&changed), known);
-        changed["read_file"]["desc"] = "another".into();
-        assert_ne!(fingerprint(&changed), known);
-    }
+        let searching = json!({"model_name": "search_the_web", "desc": "search the web",
+                               "examples": ["find news", " ", "look it up"]});
+        let mcp = |info: Value| mcp_embed_text(&info);
+        for (case, got, expected) in [
+            (
+                "model name and examples",
+                verb_embed_text("web_search", &searching),
+                "search_the_web: search the web\nExample requests: find news | look it up",
+            ),
+            (
+                "plain verb",
+                verb_embed_text("reboot", &verbs()["reboot"]),
+                "reboot: reboot the host",
+            ),
+            (
+                "nulls",
+                verb_embed_text("x", &json!({"desc": null, "examples": null})),
+                "x: None",
+            ),
+            (
+                "external tool",
+                mcp(
+                    json!({"namespace": "duckdb_", "tool": "query", "description": "run a SQL query"}),
+                ),
+                "duckdb_query: run a SQL query",
+            ),
+            (
+                "namespace already in the name",
+                mcp(json!({"namespace": "db_", "tool": "db_query", "description": null})),
+                "db_query:",
+            ),
+            (
+                "examples written as a text",
+                mcp(json!({"tool": "t", "examples": "a é"})),
+                "t:\nExample requests: a | é",
+            ),
+            (
+                "examples written as an object",
+                mcp(json!({"tool": "t", "examples": {"k": 1, "l": 2}})),
+                "t:\nExample requests: k | l",
+            ),
+        ] {
+            assert_eq!(got, expected, "{case}");
+        }
 
-    #[test]
-    fn tools_are_ranked_filtered_and_shaped() {
+        for (case, verb, same) in [
+            ("rare verb", "reboot", true),
+            ("embedded verb", "read_file", false),
+        ] {
+            let mut changed = verbs();
+            changed[verb]["desc"] = "another".into();
+            assert_eq!(fingerprint(&changed) == FINGERPRINT, same, "{case} changed");
+        }
+
+        for (stored, expected) in [
+            (json!([0.5, 1]), Some(vec![0.5, 1.0])),
+            (json!("[0.5,1]"), Some(vec![0.5, 1.0])),
+            (json!([]), None),
+            (json!([null]), None),
+        ] {
+            assert_eq!(vector(&stored), expected, "{stored}");
+        }
+
+        let ask = |query: &str| {
+            let pairs = axum::http::Uri::try_from(format!("/?{query}")).unwrap();
+            Ask(Query::try_from_uri(&pairs).unwrap().0)
+        };
         let tool = json!({"namespace": "duckdb_", "description": "run a SQL query"});
         let tools = HashMap::from([("mcp.srv.query".to_owned(), Arc::new(tool))]);
-        let scored = || {
-            let rows = [
-                ("read_file", 0.03125),
-                ("mcp.srv.query", 1.0),
-                ("web_search", 1.0),
-            ];
-            rows.map(|(name, score)| (score, name.to_owned())).to_vec()
-        };
-        let hits = |query: &str, scored, detail| {
+        let scored = [
+            ("read_file", 0.03125),
+            ("mcp.srv.query", 1.0),
+            ("web_search", 1.0),
+        ];
+        let file = json!({"name": "read_file", "score": 0.0312});
+        for (query, with_scores, detail, expected) in [
+            (
+                "",
+                true,
+                "full",
+                json!([
+                    {"name": "web_search", "sig": "web_search(q)", "desc": "search the web",
+                     "tier": "core", "namespace": "", "score": 1.0},
+                    {"name": "mcp.srv.query", "sig": "", "desc": "run a SQL query",
+                     "tier": "rare", "namespace": "duckdb_", "score": 1.0},
+                    {"name": "read_file", "sig": "read_file(p)", "desc": "read a file",
+                     "tier": "common", "namespace": "", "score": 0.0312},
+                ]),
+            ),
+            (
+                "namespace=duckdb_",
+                true,
+                "brief",
+                json!([{"name": "mcp.srv.query", "desc": "run a SQL query", "tier": "rare", "score": 1.0}]),
+            ),
+            ("tier=+Common", true, "names", json!([file])),
+            (
+                "limit=-3",
+                true,
+                "names",
+                json!([{"name": "web_search", "score": 1.0}]),
+            ),
+            // Without scores the query is looked for in the text; rare verbs only when asked for.
+            (
+                "query=FILE",
+                false,
+                "names",
+                json!([{"name": "read_file", "score": 1.0}]),
+            ),
+            ("query=reboot", false, "names", json!([])),
+            (
+                "query=reboot&tier=rare",
+                false,
+                "names",
+                json!([{"name": "reboot", "score": 1.0}]),
+            ),
+        ] {
+            let scored = scored.map(|(name, score)| (score, name.to_owned()));
+            let scored = if with_scores { scored.to_vec() } else { vec![] };
             let ask = ask(query);
-            tool_hits(&ask, ask.limit().unwrap(), detail, scored, &verbs(), &tools)
-        };
-        assert_eq!(
-            hits("", scored(), "full"),
-            [
-                json!({"name": "web_search", "sig": "web_search(q)", "desc": "search the web",
-                       "tier": "core", "namespace": "", "score": 1.0}),
-                json!({"name": "mcp.srv.query", "sig": "", "desc": "run a SQL query",
-                       "tier": "rare", "namespace": "duckdb_", "score": 1.0}),
-                json!({"name": "read_file", "sig": "read_file(p)", "desc": "read a file",
-                       "tier": "common", "namespace": "", "score": 0.0312}),
-            ]
-        );
-        assert_eq!(
-            hits("namespace=duckdb_", scored(), "brief"),
-            [
-                json!({"name": "mcp.srv.query", "desc": "run a SQL query", "tier": "rare", "score": 1.0})
-            ]
-        );
-        let common = [json!({"name": "read_file", "score": 0.0312})];
-        assert_eq!(hits("tier=+Common", scored(), "names"), common);
-        assert_eq!(hits("limit=-3", scored(), "names").len(), 1);
-        // Without scores the query is looked for in the text; rare verbs only when asked for.
-        assert_eq!(
-            hits("query=FILE", vec![], "names"),
-            [json!({"name": "read_file", "score": 1.0})]
-        );
-        assert_eq!(hits("query=reboot", vec![], "names"), [] as [Value; 0]);
-        assert_eq!(hits("query=reboot&tier=rare", vec![], "names").len(), 1);
-    }
+            let hits = tool_hits(&ask, ask.limit().unwrap(), detail, scored, &verbs(), &tools);
+            assert_eq!(json!(hits), expected, "tools for {query:?}");
+        }
 
-    #[test]
-    fn apps_are_ranked_or_matched_by_text() {
         let app = |name: &str, vec: [f64; 2]| AppEntry {
             key: name.into(),
             vec: vec.into(),
             record: json!({"score": 9, "name": name, "description": "Surf"}),
         };
         let apps = [app("Editor", [0.0, 1.0]), app("Browser", [3.0, 4.0])];
-        assert_eq!(
-            app_hits(&apps, "x", Some(&[1.0, 0.0]), 1),
-            [json!({"score": 0.6, "name": "Browser", "description": "Surf"})]
-        );
-        assert_eq!(app_hits(&apps, "surf", None, 5).len(), 2);
-        assert_eq!(app_hits(&apps, "surf", None, 1)[0]["name"], "Editor");
-        assert!(app_hits(&apps, "nothing", None, 5).is_empty());
-        assert_eq!(app_hits(&apps, "surf", None, -5)[0]["name"], "Editor");
-        assert!(app_hits(&apps, "browser", None, -5).is_empty());
-    }
-
-    #[tokio::test]
-    async fn requests_are_checked_as_fastapi_did() {
-        let app = App::for_test("", &[]);
-        let ask = |uri: &str| {
-            let request = axum::http::Request::get(uri)
-                .body(axum::body::Body::empty())
-                .unwrap();
-            router().with_state(app.clone()).oneshot(request)
-        };
-        for uri in [
-            "/v1/tool-search",
-            "/v1/tool-search?query=%1c",
-            "/v1/app-search?query=+&limit=5.0",
-            "/v1/app-search?limit=x&limit=%207",
+        for (query, vector, limit, expected) in [
+            ("x", Some([1.0, 0.0]), 1, vec![("Browser", 0.6)]),
+            ("surf", None, 5, vec![("Editor", 1.0), ("Browser", 1.0)]),
+            ("surf", None, 1, vec![("Editor", 1.0)]),
+            ("nothing", None, 5, vec![]),
+            ("surf", None, -5, vec![("Editor", 1.0)]),
+            ("browser", None, -5, vec![]),
         ] {
-            let answer = ask(uri).await.unwrap();
-            assert_eq!(answer.status(), 200);
-            let body = axum::body::to_bytes(answer.into_body(), 9999)
-                .await
-                .unwrap();
-            assert_eq!(body, r#"{"hits":[],"error":"empty query"}"#);
+            let hits = app_hits(&apps, query, vector.as_ref().map(|v| &v[..]), limit);
+            let expected: Vec<Value> = expected
+                .iter()
+                .map(|(name, score)| json!({"score": score, "name": name, "description": "Surf"}))
+                .collect();
+            assert_eq!(hits, expected, "apps for {query:?}, limit {limit}");
         }
-        for limit in ["5.5", "", "1__0", "1e2", "--1"] {
-            let answer = ask(&format!("/v1/tool-search?query=a&limit={limit}"))
-                .await
-                .unwrap();
-            assert_eq!(answer.status(), 422);
-            let body = axum::body::to_bytes(answer.into_body(), 9999)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["detail"][0]["input"], limit);
-        }
-    }
 
-    #[test]
-    fn a_limit_is_read_as_the_request_validator_reads_it() {
-        let read = |text: &str| match Ask(vec![("limit".into(), text.into())]).limit() {
-            Ok(limit) => limit.to_string(),
-            Err(answer) => {
-                let body = axum::body::to_bytes(answer.into_body(), 99_999);
-                let body = futures_util::FutureExt::now_or_never(body)
-                    .unwrap()
-                    .unwrap();
-                let body: Value = serde_json::from_slice(&body).unwrap();
-                body["detail"][0]["type"].as_str().unwrap().to_owned()
-            }
-        };
+        // A limit is read as the request validator reads it.
         let (most, over) = ("9".repeat(4300), "9".repeat(4301));
         for (text, expected) in [
             (most.clone(), i64::MAX.to_string()),
@@ -1006,14 +1005,283 @@ mod tests {
             (format!("0{over}"), "int_parsing".into()),
             (format!("9_{most}"), "int_parsing".into()),
         ] {
-            assert_eq!(read(&text), expected, "{} characters", text.len());
+            let read = match Ask(vec![("limit".into(), text.clone())]).limit() {
+                Ok(limit) => limit.to_string(),
+                Err(answer) => {
+                    let body = axum::body::to_bytes(answer.into_body(), 99_999);
+                    let body = futures_util::FutureExt::now_or_never(body);
+                    let body: Value = serde_json::from_slice(&body.unwrap().unwrap()).unwrap();
+                    py::str(&body["detail"][0]["type"])
+                }
+            };
+            let start: String = text.chars().take(4).collect();
+            assert_eq!(read, expected, "{start}..., {} characters", text.len());
         }
     }
 
+    type Seen = Arc<Mutex<Vec<String>>>;
+
+    /// An embedding lane that knows these texts and fails for any other; it keeps what it was asked.
+    async fn lane(known: &'static [(&'static str, [f64; 2])]) -> (String, Seen) {
+        let seen = Seen::default();
+        let asked = seen.clone();
+        let answer = move |Json(body): Json<Value>| async move {
+            let text = py::str(&body["input"]);
+            let found = known.iter().find(|(have, _)| *have == text);
+            asked.lock().unwrap().push(text);
+            match found {
+                Some((_, vector)) => Json(json!({"data": [{"embedding": vector}]})).into_response(),
+                None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let routes = axum::Router::new().fallback(axum::routing::post(answer));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        (url, seen)
+    }
+
+    async fn get(app: &Arc<App>, uri: &str) -> (u16, Value) {
+        let (status, body) = get_text(app, uri).await;
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    async fn get_text(app: &Arc<App>, uri: &str) -> (u16, String) {
+        let request = axum::http::Request::get(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let answer = router()
+            .with_state(app.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = answer.status().as_u16();
+        let body = axum::body::to_bytes(answer.into_body(), 99_999)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
     #[tokio::test]
-    async fn vectors_survive_a_restart_and_a_broken_file_is_empty() {
+    async fn searches_and_their_stored_vectors() {
+        const KNOWN: &[(&str, [f64; 2])] = &[
+            ("search_query: web_search: search the web", [0.25, 0.5]),
+            ("search_query: read_file: read a file", [0.0, 1.0]),
+            ("search_document: duckdb_q0: tool 0", [0.5, 1.0]),
+            ("search_document: duckdb_q1: tool 1", [1.0, 0.0]),
+            ("search_document: duckdb_q2: tool 2", [2.0, 0.0]),
+            ("search_document: New: just installed", [0.0, 1.0]),
+            ("search_query: find on the web", [0.5, 1.0]),
+            ("search_query: surf", [1.0, 0.0]),
+        ];
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("v.json").display().to_string();
+        let file = |name: &str| folder.path().join(name).display().to_string();
+        let files = [
+            ("MIOS_VERB_EMBED_PERSIST", file("verbs.json")),
+            ("MIOS_MCP_EMBED_PERSIST", file("mcp.json")),
+            ("MIOS_APP_EMBED_PERSIST", file("apps.json")),
+            ("MIOS_APP_INV_CACHE", file("apps.ndjson")),
+        ];
+        let settings = toml::to_string(&json!({"verbs": {
+            "web_search": {"section": "S", "tier": "core", "sig": "web_search(q)", "desc": "search the web"},
+            "read_file": {"section": "S", "tier": "common", "sig": "read_file(p)", "desc": "read a file"},
+            "reboot": {"section": "S", "tier": "rare", "desc": "reboot the host"}}}))
+        .unwrap();
+        // What a start of the server on that lane and those files looks like.
+        let start = |url: &str| {
+            let mut env = vec![("MIOS_VERB_EMBED_URL", url)];
+            env.extend(files.iter().map(|(name, path)| (*name, path.as_str())));
+            let app = App::for_test(&settings, &env);
+            for n in 0..3 {
+                let info = json!({"namespace": "duckdb_", "tool": format!("q{n}"),
+                    "description": format!("tool {n}")});
+                put_test_tool(&app, &format!("mcp.srv.q{n}"), info);
+            }
+            app
+        };
+        let taken = |seen: &Seen| std::mem::take(&mut *seen.lock().unwrap());
+
+        // A failing lane is asked once, then left alone.
+        let (url, seen) = lane(&[]).await;
+        let app = start(&url);
+        for pass in ["first pass", "second pass"] {
+            mcp_embed_new_tools(&app).await;
+            assert_eq!(
+                *seen.lock().unwrap(),
+                ["search_document: duckdb_q0: tool 0"],
+                "{pass}"
+            );
+            assert_eq!(tool_embedding(&app, "mcp.srv.q0"), None, "{pass}");
+        }
+        let (_, body) = get(&app, "/v1/tool-search?query=file&detail_level=names").await;
+        let hits = json!([{"name": "read_file", "score": 1.0}]);
+        assert_eq!(
+            (&body["embedded"], &body["hits"]),
+            (&json!(false), &hits),
+            "no vectors"
+        );
+        assert_eq!(
+            std::fs::read_dir(folder.path()).unwrap().count(),
+            0,
+            "nothing to keep"
+        );
+
+        let (url, seen) = lane(KNOWN).await;
+        for (case, asked) in [("first start", &KNOWN[..5]), ("restart", &[])] {
+            let app = start(&url);
+            assert_eq!(verb_embed_fingerprint(&app), FINGERPRINT, "{case}");
+            ensure_verb_embeddings(&app).await;
+            mcp_embed_new_tools(&app).await;
+            let asked: Vec<_> = asked.iter().map(|(text, _)| *text).collect();
+            assert_eq!(taken(&seen), asked, "{case}");
+            for (name, expected) in [
+                ("web_search", Some(vec![0.25, 0.5])),
+                ("mcp.srv.q2", Some(vec![2.0, 0.0])),
+                ("reboot", None),
+                ("missing", None),
+            ] {
+                assert_eq!(tool_embedding(&app, name), expected, "{case}: {name}");
+            }
+        }
+        let kept = format!(
+            r#"{{"__fingerprint__": "{FINGERPRINT}", "web_search": [0.25, 0.5], "read_file": [0.0, 1.0]}}"#
+        );
+        assert_eq!(std::fs::read_to_string(file("verbs.json")).unwrap(), kept);
+        assert_eq!(
+            std::fs::read_dir(folder.path()).unwrap().count(),
+            2,
+            "no temporary file stays"
+        );
+
+        let app = start(&url);
+        mcp_embed_new_tools(&app).await;
+        for (query, names) in [
+            ("limit=1", json!([["web_search", 1.0]])),
+            ("tier=common", json!([["read_file", 0.8944]])),
+            (
+                "limit=3",
+                json!([
+                    ["web_search", 1.0],
+                    ["mcp.srv.q0", 1.0],
+                    ["read_file", 0.8944]
+                ]),
+            ),
+            (
+                "namespace=duckdb_",
+                json!([
+                    ["mcp.srv.q0", 1.0],
+                    ["mcp.srv.q2", 0.4472],
+                    ["mcp.srv.q1", 0.4472]
+                ]),
+            ),
+        ] {
+            let uri = format!("/v1/tool-search?query=find+on+the+web&{query}&detail_level=+Names");
+            let (status, body) = get(&app, &uri).await;
+            let hits = body["hits"].as_array().unwrap();
+            let hits: Vec<_> = hits
+                .iter()
+                .map(|hit| json!([hit["name"], hit["score"]]))
+                .collect();
+            assert_eq!((status, &body["embedded"]), (200, &json!(true)), "{query}");
+            assert_eq!(json!(hits), names, "{query}");
+            assert_eq!(taken(&seen), ["search_query: find on the web"], "{query}");
+        }
+
+        // What the routes refuse, and how.
+        for uri in [
+            "/v1/tool-search",
+            "/v1/tool-search?query=%1c",
+            "/v1/app-search?query=+&limit=5.0",
+            "/v1/app-search?limit=x&limit=%207",
+        ] {
+            let refused = r#"{"hits":[],"error":"empty query"}"#.to_owned();
+            assert_eq!(get_text(&app, uri).await, (200, refused), "{uri}");
+        }
+        for limit in ["5.5", "", "1__0", "1e2", "--1"] {
+            let (status, body) = get(&app, &format!("/v1/tool-search?query=a&limit={limit}")).await;
+            assert_eq!((status, &body["detail"][0]["input"]), (422, &json!(limit)));
+        }
+
+        // A search never waits for the inventory, whose refresh lets a live chat go first.
+        let record = |name: &str, about: &str| json!({"category": "c", "name": name, "launch": "l", "description": about});
+        let records = [
+            record("Editor", "edit text"),
+            record("Browser", "surf"),
+            record("New", "just installed"),
+        ];
+        let listed = records.each_ref().map(Value::to_string).join("\n");
+        std::fs::write(file("apps.ndjson"), listed).unwrap();
+        let known = json!({
+            "c::Editor::l": {"vec": [0.0, 1.0], "record": records[0]},
+            "c::Browser::l": {"vec": [1.0, 0.0], "record": records[1]},
+            "bad": {}});
+        std::fs::write(file("apps.json"), known.to_string()).unwrap();
+        let search = app.part::<ToolSearch>();
+        let held = || search.apps.read().unwrap().len();
+        for (key, entry) in known
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| *key != "bad")
+        {
+            let (key, vec) = (key.clone(), vector(&entry["vec"]).unwrap());
+            let record = entry["record"].clone();
+            search
+                .apps
+                .write()
+                .unwrap()
+                .push(AppEntry { key, vec, record });
+        }
+        let chat = chat_turn(&app);
+        let mut refreshes = Vec::new();
+        for pass in ["first search", "refresh still running"] {
+            let answer = get(&app, "/v1/app-search?query=surf&limit=1");
+            let answer = tokio::time::timeout(Duration::from_secs(2), answer).await;
+            let (_, body) = answer.unwrap_or_else(|_| panic!("{pass}: it waited"));
+            let mut browser = records[1].clone();
+            browser["score"] = json!(1.0);
+            let expected =
+                json!({"hits": [browser], "query": "surf", "embedded": true, "inventory_size": 2});
+            assert_eq!(body, expected, "{pass}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(taken(&seen), ["search_query: surf"], "{pass}");
+            let task = search.apps_task.lock().unwrap();
+            refreshes.push(task.as_ref().unwrap().id());
+        }
+        assert_eq!(refreshes[0], refreshes[1], "one refresh for both");
+        drop(chat);
+        for _ in 0..500 {
+            if held() == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(held(), 3, "the refresh goes on after the chat");
+        assert_eq!(taken(&seen), ["search_document: New: just installed"]);
+
+        // A failed listing keeps the old file and apps.
+        let inventory = folder.path().join("sub/apps.ndjson");
+        assert!(list_apps("/nonexistent/lister", &inventory).await.is_err());
+        assert!(!inventory.exists());
+        list_apps("/bin/echo", &inventory).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&inventory).unwrap(), "--json\n");
+        std::fs::write(file("apps.json"), known.to_string()).unwrap();
+        let gone = file("none/apps.ndjson");
+        let kept = file("apps.json");
+        let env = [
+            ("MIOS_APP_EMBED_PERSIST", kept.as_str()),
+            ("MIOS_APP_INV_CACHE", gone.as_str()),
+        ];
+        let app = App::for_test("", &env);
+        refresh_from(&app, true, "/nonexistent/lister").await;
+        assert_eq!(
+            app.part::<ToolSearch>().apps.read().unwrap().len(),
+            2,
+            "apps kept"
+        );
+
+        // Files are written as Python writes them; a broken one counts as empty.
+        let path = file("v.json");
         let data = json!({"__fingerprint__": "f", "web_search": [0.25, 0.5], "é": [0.0, 1.0]});
         save(path.clone(), data.as_object().unwrap().clone()).await;
         assert_eq!(
@@ -1021,35 +1289,7 @@ mod tests {
             r#"{"__fingerprint__": "f", "web_search": [0.25, 0.5], "\u00e9": [0.0, 1.0]}"#
         );
         assert_eq!(Value::Object(load(path.clone()).await), data);
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
         std::fs::write(&path, "[1]").unwrap();
         assert!(load(path).await.is_empty());
-        assert_eq!(vector(&json!("[0.5,1]")), Some(vec![0.5, 1.0]));
-        assert_eq!((vector(&json!([])), vector(&json!([null]))), (None, None));
-    }
-
-    #[tokio::test]
-    async fn a_failed_inventory_keeps_the_old_file_and_apps() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("sub/apps.ndjson");
-        assert!(list_apps("/nonexistent/lister", &file).await.is_err());
-        assert!(!file.exists());
-        list_apps("/bin/echo", &file).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "--json\n");
-        let kept = folder.path().join("vectors.json").display().to_string();
-        std::fs::write(
-            &kept,
-            r#"{"c::B::b": {"vec": [1.0], "record": {"name": "B"}}, "bad": {}}"#,
-        )
-        .unwrap();
-        let gone = folder.path().join("none/apps.ndjson").display().to_string();
-        let env = [
-            ("MIOS_APP_EMBED_PERSIST", kept.as_str()),
-            ("MIOS_APP_INV_CACHE", gone.as_str()),
-        ];
-        let app = App::for_test("", &env);
-        refresh_from(&app, true, "/nonexistent/lister").await;
-        let search = app.part::<ToolSearch>();
-        assert_eq!(search.apps.read().unwrap().len(), 1);
     }
 }

@@ -609,7 +609,9 @@ fn run(app: &Arc<App>, tree: &str, options: Options, said: &mut Said) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
+    const TREE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
     const PAGE: &str = "<head><style>#terminal-container .terminal{height:calc(100% - 10px);padding:5px}</style></head>";
 
     fn html_h(page: &str, longer: usize) -> Vec<u8> {
@@ -633,12 +635,18 @@ mod tests {
         json!({"theme": {"edge": {"portal_term_chrome_px": chrome, "portal_term_bleed": bleed}}})
     }
 
+    /// What the Python makes of the same settings, pages and words.
     #[test]
-    fn a_card_without_bleed_keeps_its_margins_and_bad_values_name_their_key() {
-        assert_eq!(
-            term_css(&edge(json!(3), json!(false))).unwrap(),
-            format!("{HINT}\n.card.term.exp .embed-box{{border-width:3px;border-radius:3px}}\n")
-        );
+    fn rules_pages_and_options_are_the_pythons() {
+        let bleed = ".card.term.exp .embed{margin-left:calc(-1*var(--card-pad-x));margin-right:calc(-1*var(--card-pad-x));\
+                     margin-bottom:calc(-1*var(--card-pad-bottom))}\n.card.term.exp .embed-bar{padding:0 var(--card-pad-x)}\n";
+        for (chrome, bleeds, margins) in [(0, true, bleed), (3, true, bleed), (3, false, "")] {
+            assert_eq!(
+                term_css(&edge(chrome.into(), bleeds.into())).unwrap(),
+                format!("{HINT}\n.card.term.exp .embed-box{{border-width:{chrome}px;border-radius:{chrome}px}}\n{margins}"),
+                "chrome {chrome}, bleed {bleeds}"
+            );
+        }
         for (data, why) in [
             (
                 edge(json!(true), json!(true)),
@@ -660,171 +668,166 @@ mod tests {
                 json!({}),
                 "chrome_px must be a non-negative integer, got None",
             ),
+            (
+                edge(json!(0), Value::Null),
+                "bleed must be a boolean, got None",
+            ),
         ] {
             let got = term_css(&data).unwrap_err();
             assert!(got.ends_with(why), "{got}");
         }
-        let bad = App::for_test("[theme.edge]\nportal_term_chrome_px = 0\n", &[]);
-        assert_eq!(style_block(&bad), "");
-    }
+        // The Portal's pages carry the rules; bad settings cost only them.
+        for (chrome, bleed, tail) in [
+            (3, "false", "border-width:3px;border-radius:3px}\n</style>"),
+            (0, "'yes'", ""),
+        ] {
+            let toml = format!(
+                "[theme.edge]\nportal_term_chrome_px = {chrome}\nportal_term_bleed = {bleed}\n"
+            );
+            let app = App::for_test(&toml, &[]);
+            let block = style_block(&app);
+            let start = if tail.is_empty() {
+                ""
+            } else {
+                "<style id=\"mios-edge\">/* AI-hint: "
+            };
+            assert!(block.starts_with(start) && block.ends_with(tail), "{block}");
+            assert_eq!(block.is_empty(), tail.is_empty(), "{block}");
+            let page = super::super::portal::portal_theme_css(&app);
+            assert!(page.ends_with(&block), "{page}");
+            assert_eq!(page.contains("mios-edge"), !tail.is_empty(), "{page}");
+        }
 
-    #[test]
-    fn the_page_gets_our_rule_one_viewport_and_the_touch_rule() {
-        // What the Python makes of the same page.
-        let made = "<html><head><style>#terminal-container .terminal{height:calc(100% - 4px);padding:2px}</style>\
-                    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-                    <style id=\"mios-terminal-pointer\">.xterm-helper-textarea{pointer-events:none}</style></head></html>";
-        let source = html_h(&format!("<html>{PAGE}</html>"), 0);
-        assert_eq!(ttyd_page(&source, &ttyd_data(&source, 2)).unwrap(), made);
-        for old in [
-            "<meta name=viewport content=\"width=980\">",
-            "<META charset=x name='viewport' content=\"width=980\">",
+        let body = "<body><textarea class=\"xterm-helper-textarea\" tabindex=\"0\"></textarea>\
+                    <script>document.querySelector(\"textarea\").focus()</script></body>";
+        for (pad, height, old, body) in [
+            (0, 0, "", ""),
+            (2, 4, "", body),
+            (2, 4, "<meta name=viewport content=\"width=980\">", ""),
+            (2, 4, "<meta name=\"viewport\" content=\"width=980\">", ""),
+            (
+                2,
+                4,
+                "<META charset=x name='viewport' content=\"width=980\">",
+                "",
+            ),
         ] {
             let page = PAGE.replace("</head>", &format!("{old}</head>"));
-            let source = html_h(&format!("<html>{page}</html>"), 0);
-            assert_eq!(ttyd_page(&source, &ttyd_data(&source, 2)).unwrap(), made);
-        }
-    }
-
-    #[test]
-    fn a_page_that_moved_is_refused() {
-        let fails = |page: &str, longer: usize, pad: i64, why: &str| {
-            let source = html_h(page, longer);
-            let got = ttyd_page(&source, &ttyd_data(&source, pad)).unwrap_err();
-            assert!(got.contains(why), "{got}");
-        };
-        fails(
-            &PAGE.replace("padding:5px", "padding:6px"),
-            0,
-            0,
-            "found 0 times",
-        );
-        fails(&PAGE.repeat(2), 0, 0, "found 2 times");
-        fails(PAGE, 1, 0, "index_html_len");
-        fails(PAGE, 0, -1, "ttyd_padding_px");
-        fails(&PAGE.replace("head>", "body>"), 0, 0, "head found 0");
-        let twice = PAGE.replace(
-            "</head>",
-            "<meta name=viewport><meta name=\"viewport\"></head>",
-        );
-        fails(&twice, 0, 0, "viewport found 2");
-        let source = html_h(PAGE, 0);
-        let mut data = ttyd_data(&source, 0);
-        data["ttyd"]["page_sha256"] = "0".into();
-        assert!(ttyd_page(&source, &data)
-            .unwrap_err()
-            .contains("page_sha256 0"));
-        data["ttyd"]["page_path"] = "".into();
-        let got = ttyd_page(&source, &data).unwrap_err();
-        assert_eq!(got, "[ttyd] lacks page_path");
-    }
-
-    #[test]
-    fn the_command_line_checks_writes_and_bakes() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        let source = html_h(PAGE, 0);
-        std::fs::write(at("html.h"), &source).unwrap();
-        let vendor = format!(
-            "[ttyd]\nversion = '9.9.9'\npage_source = 'https://example.invalid/{{version}}/html.h'\npage_sha256 = '{:x}'\n\
-             page_path = '{}'\n[theme.edge]\nttyd_padding_px = 0\nportal_term_chrome_px = 0\nportal_term_bleed = true\n",
-            Sha256::digest(&source),
-            at("ttyd/index.html")
-        );
-        std::fs::write(at("vendor.toml"), vendor).unwrap();
-        let app = App::for_test("", &[("MIOS_VENDOR_TOML", &at("vendor.toml"))]);
-        let cli = |args: &[&str]| {
-            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            main(&app, dir.path().to_str().unwrap(), &args)
-        };
-        let root = at("");
-        assert_eq!(cli(&["--ttyd-url"]), 0);
-        assert_eq!(cli(&["--check-fixture", &root]), 1); // no goldens yet
-        assert_eq!(cli(&["--write-fixture", &root]), 0);
-        assert_eq!(cli(&["--write-ttyd-golden", &at("html.h")]), 0);
-        assert_eq!(cli(&["--check-fixture", &root]), 0);
-        let bake = ["--ttyd-page", &at("html.h"), "--installed-version"];
-        assert_eq!(cli(&[&bake[..], &["9.9.8"]].concat()), 1);
-        assert!(!Path::new(&at("ttyd/index.html")).exists());
-        assert_eq!(cli(&[&bake[..], &["9.9.9"]].concat()), 0);
-        let page = std::fs::read_to_string(at("ttyd/index.html")).unwrap();
-        assert!(page.contains("padding:0px"));
-
-        // A page that differs from its pin is not installed, and a rewrite keeps the golden's mode.
-        std::fs::remove_file(at("ttyd/index.html")).unwrap();
-        let pin = std::fs::read_to_string(at(TTYD_GOLDEN)).unwrap();
-        std::fs::write(at(TTYD_GOLDEN), pin.replace("padding:0px", "padding:5px")).unwrap();
-        assert_eq!(cli(&bake[..2]), 1);
-        assert!(!Path::new(&at("ttyd/index.html")).exists());
-        let css = PathBuf::from(at(CSS_GOLDEN));
-        std::fs::set_permissions(&css, std::fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(cli(&["--write-fixture", &root]), 0);
-        assert_eq!(
-            std::fs::metadata(&css).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
-        assert_eq!(cli(&["--ttyd-url", "--check-fixture", &root]), 2);
-        assert_eq!(cli(&["--ttyd-page"]), 2);
-
-        // An empty --out is none, and a folder that is not there yet is made even when the write then fails.
-        std::fs::write(at(TTYD_GOLDEN), &pin).unwrap();
-        assert_eq!(cli(&[&bake[..2], &["--out", ""]].concat()), 0);
-        assert!(Path::new(&at("ttyd/index.html")).exists());
-        assert_eq!(cli(&[&bake[..2], &["--out", &at("new/")]].concat()), 1);
-        assert!(Path::new(&at("new")).is_dir());
-        // A place that is not a text is refused.
-        let vendor = std::fs::read_to_string(at("vendor.toml")).unwrap();
-        let bad = vendor.replace(&format!("'{}'", at("ttyd/index.html")), "true");
-        std::fs::write(at("vendor.toml"), bad).unwrap();
-        assert_eq!(cli(&bake[..2]), 1);
-        // The Portal rules are not written while the other golden cannot be rendered.
-        let bad = vendor;
-        let bad = bad.replace("ttyd_padding_px = 0", "ttyd_padding_px = -1");
-        std::fs::write(at("vendor.toml"), bad).unwrap();
-        assert_eq!(cli(&["--write-fixture", &at("other")]), 1);
-        assert!(!Path::new(&at("other")).exists());
-    }
-
-    #[test]
-    fn a_difference_names_its_line() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "a\nb\n").unwrap();
-        let diff = |text: &str| {
-            let path = file.path().to_str().unwrap();
-            let why = golden_diff(path, text).unwrap()?;
-            Some(why.replace(path, "F"))
-        };
-        assert_eq!(diff("a\nb\n"), None);
-        assert_eq!(
-            diff("a\nc\n").unwrap(),
-            "F:2: committed 'b', generator renders 'c'"
-        );
-        assert_eq!(
-            diff("a\n").unwrap(),
-            "F:2: committed 'b', generator renders '<end of file>'"
-        );
-        for text in ["a\r\nb\n", "a\rb", "a\u{2028}b\u{c}"] {
+            let source = html_h(&format!("<html>{page}{body}</html>"), 0);
             assert_eq!(
-                diff(text).unwrap(),
-                "F: differs from the generator only in line endings"
+                ttyd_page(&source, &ttyd_data(&source, pad)).unwrap(),
+                format!(
+                    "<html><head><style>#terminal-container .terminal{{height:calc(100% - {height}px);padding:{pad}px}}</style>\
+                     <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+                     <style id=\"mios-terminal-pointer\">.xterm-helper-textarea{{pointer-events:none}}</style></head>{body}</html>"
+                ),
+                "padding {pad}, {old:?} {body:?}"
             );
         }
-        std::fs::write(file.path(), b"\xff").unwrap();
-        assert!(golden_diff(file.path().to_str().unwrap(), "a").is_err());
-    }
+        let twice = "<meta name=viewport><meta name=\"viewport\"></head>";
+        let (none, zeros) = (Value::Null, "0".repeat(64));
+        for (page, longer, pad, key, value, why) in [
+            (
+                PAGE.replace("padding:5px", "padding:6px"),
+                0,
+                0,
+                "",
+                &none,
+                "found 0 times",
+            ),
+            (PAGE.repeat(2), 0, 0, "", &none, "found 2 times"),
+            (
+                PAGE.replace("head>", "body>"),
+                0,
+                0,
+                "",
+                &none,
+                "head found 0",
+            ),
+            (
+                PAGE.replace("<head>", "").replace("</head>", ""),
+                0,
+                0,
+                "",
+                &none,
+                "head found 0",
+            ),
+            (
+                PAGE.replace("</head>", twice),
+                0,
+                0,
+                "",
+                &none,
+                "viewport found 2",
+            ),
+            (PAGE.into(), 1, 0, "", &none, "index_html_len"),
+            (PAGE.into(), 0, -1, "", &none, "ttyd_padding_px"),
+            (
+                PAGE.into(),
+                0,
+                0,
+                "page_sha256",
+                &json!(zeros),
+                "[ttyd].page_sha256 0000",
+            ),
+            (
+                PAGE.into(),
+                0,
+                0,
+                "page_path",
+                &json!(""),
+                "[ttyd] lacks page_path",
+            ),
+        ] {
+            let source = html_h(&page, longer);
+            let mut data = ttyd_data(&source, pad);
+            if !key.is_empty() {
+                data["ttyd"][key] = value.clone();
+            }
+            let got = ttyd_page(&source, &data).unwrap_err();
+            assert!(got.contains(why), "{why}: {got}");
+        }
+        let source = html_h(PAGE, 0);
+        let with = |key: &str, value: Value| {
+            let mut data = ttyd_data(&source, 0);
+            data["ttyd"][key] = value;
+            data
+        };
+        let url = |text: &str| ttyd_source(&with("page_source", text.into())).map(|ttyd| ttyd.url);
+        assert_eq!(url("a/{{version}}/{version}").unwrap(), "a/{version}/1.7.7");
+        for bad in ["{other}", "{}", "{version", "}"] {
+            assert!(url(bad).is_err(), "{bad}");
+        }
+        assert!(ttyd_source(&with("page_source", 5.into())).is_err());
+        // The largest padding does not overflow, and a version that is a number stays one in the pin.
+        let wide = ttyd_rule(&ttyd_data(&source, i64::MAX)).unwrap();
+        assert!(wide.contains("100% - 18446744073709551614px"), "{wide}");
+        let pin = ttyd_golden(&with("version", json!(1.7)), &Value::Null).unwrap();
+        assert!(pin.starts_with("{\n  \"version\": 1.7,"), "{pin}");
+        assert!(pin.contains("\"page_sha256\": null,"), "{pin}");
 
-    /// The committed goldens are what this tree's shipped settings render.
-    #[test]
-    fn the_shipped_settings_render_the_committed_goldens() {
-        let tree = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
-        let app = App::for_test("", &[]);
-        let args = ["--check-fixture", tree].map(String::from);
-        assert_eq!(main(&app, tree, &args), 0);
-    }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        std::fs::write(path, "a\nb\n").unwrap();
+        let line_ends = Some("F: differs from the generator only in line endings");
+        for (text, want) in [
+            ("a\nb\n", None),
+            ("a\nc\n", Some("F:2: committed 'b', generator renders 'c'")),
+            (
+                "a\n",
+                Some("F:2: committed 'b', generator renders '<end of file>'"),
+            ),
+            ("a\r\nb\n", line_ends),
+            ("a\rb", line_ends),
+            ("a\u{2028}b\u{c}", line_ends),
+        ] {
+            let got = golden_diff(path, text).unwrap();
+            let got = got.map(|why| why.replace(path, "F"));
+            assert_eq!(got.as_deref(), want, "{text:?}");
+        }
+        std::fs::write(path, b"\xff").unwrap();
+        assert!(golden_diff(path, "a").is_err());
 
-    /// What argparse makes of the same words.
-    #[test]
-    fn the_command_line_is_read_as_argparse_does() {
         let read = |args: &str| {
             let args: Vec<String> = args.split_whitespace().map(String::from).collect();
             match options(&args) {
@@ -873,58 +876,271 @@ mod tests {
         }
     }
 
+    /// The program on a tree of its own and on this one, and the launcher that serves the page it bakes.
     #[test]
-    fn odd_ttyd_values_are_refused_or_kept_as_they_are() {
-        let source = html_h(PAGE, 0);
-        let with = |key: &str, value: Value| {
-            let mut data = ttyd_data(&source, 0);
-            data["ttyd"][key] = value;
-            data
-        };
-        let url = |text: &str| ttyd_source(&with("page_source", text.into())).map(|ttyd| ttyd.url);
-        assert_eq!(url("a/{{version}}/{version}").unwrap(), "a/{version}/1.7.7");
-        for bad in ["{other}", "{}", "{version", "}"] {
-            assert!(url(bad).is_err(), "{bad}");
-        }
-        assert!(ttyd_source(&with("page_source", 5.into())).is_err());
-        // The largest padding does not overflow, and a version that is a number stays one in the pin.
-        let wide = ttyd_rule(&ttyd_data(&source, i64::MAX)).unwrap();
-        assert!(wide.contains("100% - 18446744073709551614px"), "{wide}");
-        let pin = ttyd_golden(&with("version", json!(1.7)), &Value::Null).unwrap();
-        assert!(pin.starts_with("{\n  \"version\": 1.7,"), "{pin}");
-        assert!(pin.contains("\"page_sha256\": null,"), "{pin}");
-    }
-
-    /// The Portal's page shows an edited file at once, even one that `[settings_page].fixed` keeps from the server.
-    #[test]
-    fn the_card_follows_the_settings_files() {
+    fn goldens_pages_and_the_terminal_launcher_work_on_files() {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let read = |name: &str| std::fs::read_to_string(at(name)).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(at(name), text).unwrap();
+        let source = html_h(PAGE, 0);
+        std::fs::write(at("html.h"), &source).unwrap();
+        let vendor = format!(
+            "[ttyd]\nversion = '9.9.9'\npage_source = 'https://example.invalid/{{version}}/html.h'\npage_sha256 = '{:x}'\n\
+             page_path = '{}'\nsocket = '{}'\n[settings_page]\nfixed = ['theme.edge']\n\
+             [theme.edge]\nttyd_padding_px = 0\nportal_term_chrome_px = 0\nportal_term_bleed = true\n",
+            Sha256::digest(&source),
+            at("ttyd/index.html"),
+            at("vendor-{variant}.sock"),
+        );
+        write("vendor.toml", &vendor);
         let app = App::with_env(
             [
                 ("MIOS_VENDOR_TOML", at("vendor.toml")),
                 ("MIOS_VENDOR_TOML_D", at("none")),
-                ("MIOS_HOST_TOML", String::new()),
+                ("MIOS_HOST_TOML", at("none")),
                 ("MIOS_HOST_TOML_D", at("none")),
                 ("MIOS_USER_TOML", at("user.toml")),
             ]
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value)),
         );
-        let vendor =
-            "[settings_page]\nfixed = ['theme.edge']\n[theme.edge]\nportal_term_chrome_px = 0\n\
-                      portal_term_bleed = true\n";
-        std::fs::write(at("vendor.toml"), vendor).unwrap();
-        assert!(style_block(&app).contains("border-width:0px"));
-        std::fs::write(at("user.toml"), "[theme.edge]\nportal_term_chrome_px = 7\n").unwrap();
-        assert!(style_block(&app).contains("border-width:7px"));
-        std::fs::write(
-            at("user.toml"),
-            "[theme.edge]\nportal_term_chrome_px = 80\n",
-        )
-        .unwrap();
-        assert!(style_block(&app).contains("border-width:80px"));
+        // The exit status of `main`, and what it prints.
+        let cli_in = |tree: &str, args: &[&str], want: i32, parts: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(main(&app, tree, &args), want, "{args:?}");
+            if let Ok(Some(options)) = options(&args) {
+                let mut said = Said::default();
+                let status = run(&app, tree, options, &mut said).unwrap_or_else(|why| {
+                    said.err = why;
+                    1
+                });
+                let said = if want == 0 { said.out } else { said.err };
+                assert_eq!(status, want, "{args:?}: {said}");
+                for part in parts {
+                    assert!(said.contains(part), "{args:?}: {part} is not in {said}");
+                }
+            }
+        };
+        let root = at("");
+        let cli = |args: &[&str], want: i32, parts: &[&str]| cli_in(&root, args, want, parts);
+
+        // The Portal's page and the program show an edited file at once, even one that `[settings_page].fixed` keeps
+        // from the server.
+        for (user, width) in [
+            ("", "border-width:0px"),
+            (
+                "[theme.edge]\nportal_term_chrome_px = 2\n",
+                "border-width:2px",
+            ),
+            (
+                "[theme.edge]\nportal_term_chrome_px = 80\n",
+                "border-width:80px",
+            ),
+        ] {
+            write("user.toml", user);
+            assert!(style_block(&app).contains(width), "{width}");
+            cli(&[], 0, &[width]);
+        }
         std::fs::remove_file(at("user.toml")).unwrap();
         assert!(style_block(&app).contains("border-width:0px"));
+
+        let (html, page) = (at("html.h"), at("ttyd/index.html"));
+        let (check, bake) = (["--check-fixture", &root], ["--ttyd-page", html.as_str()]);
+        cli(
+            &["--ttyd-url"],
+            0,
+            &["https://example.invalid/9.9.9/html.h\n"],
+        );
+        cli(
+            &check,
+            1,
+            &[
+                "portal-term.css: cannot read",
+                "ttyd-page.json: cannot read",
+            ],
+        );
+        cli(&["--write-fixture", &root], 0, &[]);
+        cli(&["--write-ttyd-golden", &html], 0, &[]);
+        cli(&check, 0, &[]);
+        let (css, pin) = (read(CSS_GOLDEN), read(TTYD_GOLDEN));
+        let other = "ttyd package 9.9.8 != [ttyd].version 9.9.9";
+        cli(
+            &[&bake[..], &["--installed-version", "9.9.8"]].concat(),
+            1,
+            &[other],
+        );
+        assert!(!Path::new(&page).exists());
+        cli(
+            &[&bake[..], &["--installed-version", "9.9.9"]].concat(),
+            0,
+            &[],
+        );
+        assert!(read("ttyd/index.html").contains("padding:0px"));
+
+        // Both goldens are named when they differ, a page that differs from its pin is not installed, and a rewrite
+        // keeps the golden's mode.
+        std::fs::remove_file(&page).unwrap();
+        write(
+            CSS_GOLDEN,
+            &css.replace("border-width:0px", "border-width:1px"),
+        );
+        write(TTYD_GOLDEN, &pin.replace("padding:0px", "padding:5px"));
+        let drift = ["ttyd-page.json:", "padding:5px"];
+        cli(
+            &check,
+            1,
+            &[&drift[..], &["portal-term.css:", "border-width:1px"]].concat(),
+        );
+        cli(&bake, 1, &drift);
+        assert!(!Path::new(&page).exists());
+        let mode = std::fs::Permissions::from_mode(0o640);
+        std::fs::set_permissions(at(CSS_GOLDEN), mode).unwrap();
+        cli(&["--write-fixture", &root], 0, &[]);
+        assert_eq!(read(CSS_GOLDEN), css);
+        let mode = std::fs::metadata(at(CSS_GOLDEN)).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o640);
+        cli(&["--ttyd-url", "--check-fixture", &root], 2, &[]);
+        cli(&["--ttyd-page"], 2, &[]);
+
+        // An empty --out is none, and a folder that is not there yet is made even when the write then fails.
+        write(TTYD_GOLDEN, &pin);
+        cli(&[&bake[..], &["--out", ""]].concat(), 0, &[]);
+        assert!(Path::new(&page).exists());
+        cli(&[&bake[..], &["--out", &at("new/")]].concat(), 1, &[]);
+        assert!(Path::new(&at("new")).is_dir());
+        // A page that is not the pinned one, and a place that is not a text, are refused.
+        std::fs::write(&html, html_h(&PAGE.replace("5px", "6px"), 0)).unwrap();
+        cli(&bake, 1, &["page_sha256"]);
+        std::fs::write(&html, &source).unwrap();
+        write("vendor.toml", &vendor.replace(&format!("'{page}'"), "true"));
+        cli(&bake, 1, &["page_path must be a text"]);
+        // The Portal rules are not written while the other golden cannot be rendered.
+        write(
+            "vendor.toml",
+            &vendor.replace("ttyd_padding_px = 0", "ttyd_padding_px = -1"),
+        );
+        cli(&["--write-fixture", &at("other")], 1, &["ttyd_padding_px"]);
+        assert!(!Path::new(&at("other")).exists());
+        write("vendor.toml", &vendor);
+
+        // The committed goldens are what this tree's shipped settings render, and a page that cannot be baked stops
+        // the image build.
+        let shipped_app = App::for_test("", &[]);
+        let args = ["--check-fixture", TREE].map(String::from);
+        assert_eq!(main(&shipped_app, TREE, &args), 0);
+        let shipped = vendor_tree(&shipped_app, Path::new(TREE));
+        let ttyd = ttyd_source(&shipped).unwrap();
+        let version = format!("/{}/", py::str(&ttyd.version));
+        assert!(ttyd.url.contains(&version), "{}", ttyd.url);
+        assert_eq!(ttyd.sha256.as_str().map(str::len), Some(64));
+        let phases = shipped["build"]["phases"]["list"].as_array().unwrap();
+        let baked = |phase: &&Value| phase["script"] == "41-services.sh";
+        assert_eq!(phases.iter().find(baked).unwrap()["fatal"], true);
+
+        // The launcher: ttyd is a script here that prints its arguments. A child writes it, because a file this
+        // process has open for writing could be busy when another test forks.
+        std::fs::create_dir(at("bin")).unwrap();
+        let made = "printf '#!/bin/sh\\nprintf \"%%s\\\\n\" \"$@\"\\n' >\"$0\"; chmod 700 \"$0\"";
+        let made = Command::new("sh")
+            .args(["-c", made, &at("bin/ttyd")])
+            .status();
+        assert!(made.unwrap().success());
+        let (missing, own) = (at("missing.html"), at("{variant}.sock"));
+        let logon = "-I PAGE /usr/bin/miosd remote-login web --root /";
+        let web = ("MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY", "true");
+        let worker = ("MIOS_TERMINAL_REMOTE_LOGIN_WORKER", "/usr/bin/miosd");
+        for (label, env, want) in [
+            ("the logon by default", vec![web, worker], Ok(logon)),
+            (
+                "a password in the environment",
+                vec![
+                    web,
+                    worker,
+                    ("MIOS_TTYD_AUTH_USER", "owner"),
+                    ("MIOS_TTYD_AUTH_PASS", "planted-password"),
+                    ("CREDENTIALS_DIRECTORY", &root),
+                ],
+                Ok(logon),
+            ),
+            (
+                "the logon is off",
+                vec![("MIOS_TERMINAL_REMOTE_LOGIN_WEB_ENTRY", "false"), worker],
+                Ok("-I PAGE /bin/bash"),
+            ),
+            (
+                "a shell of the owner's",
+                vec![web, worker, ("MIOS_TTYD_BASH_SHELL", "/bin/zsh -l")],
+                Ok("-I PAGE /bin/zsh -l"),
+            ),
+            (
+                "a page of the owner's",
+                vec![web, worker, ("MIOS_TTYD_PAGE_PATH", &html)],
+                Ok("-I HTML /usr/bin/miosd remote-login web --root /"),
+            ),
+            (
+                "a page that is not there",
+                vec![web, worker, ("MIOS_TTYD_PAGE_PATH", &missing)],
+                Err("explicit page is not readable"),
+            ),
+            (
+                "a port, not a socket",
+                vec![web, worker, ("MIOS_TTYD_SOCKET", "8310")],
+                Err("absolute [ttyd].socket"),
+            ),
+            (
+                "a program looked up on PATH",
+                vec![web, ("MIOS_TERMINAL_REMOTE_LOGIN_WORKER", "miosd")],
+                Err("absolute [terminal.remote_login].worker"),
+            ),
+        ] {
+            // Without a socket of its own in the environment it takes the one in the settings.
+            let socket = if label == "the logon is off" {
+                ""
+            } else {
+                &own
+            };
+            let path = format!("{}:{}", at("bin"), std::env::var("PATH").unwrap());
+            let out = Command::new("bash")
+                .args([&format!("{TREE}/usr/libexec/mios/mios-ttyd-launch"), "bash"])
+                .env_remove("MIOS_TTYD_BASH_SHELL")
+                .env_remove("MIOS_TTYD_PAGE_PATH")
+                .envs(app.env())
+                .env("PATH", path)
+                .env("MIOS_TTYD_SOCKET", socket)
+                .envs(env)
+                .output()
+                .unwrap();
+            let [said, why] = [out.stdout, out.stderr].map(|text| String::from_utf8(text).unwrap());
+            match want {
+                Err(part) => {
+                    assert_eq!((out.status.code(), said.as_str()), (Some(2), ""), "{label}");
+                    assert!(why.contains(part), "{label}: {why}");
+                }
+                Ok(tail) => {
+                    assert!(out.status.success(), "{label}: {why}");
+                    let words: Vec<&str> = said.lines().collect();
+                    let tail = tail.replace("PAGE", &page).replace("HTML", &html);
+                    assert!(words.join(" ").ends_with(&tail), "{label}: {said}");
+                    // Every account can read a command line: there is no password on it, and no port. Only the owner
+                    // and the Portal's process may open the socket.
+                    assert!(!said.contains("planted-password"), "{label}: {said}");
+                    let bad = ["-c", "--credential", "-p", "--port"];
+                    assert!(
+                        !words.iter().any(|word| bad.contains(word)),
+                        "{label}: {said}"
+                    );
+                    let after =
+                        |flag| words[words.iter().position(|word| *word == flag).unwrap() + 1];
+                    let name = if socket.is_empty() {
+                        "vendor-bash.sock"
+                    } else {
+                        "bash.sock"
+                    };
+                    assert_eq!(after("-i"), at(name), "{label}");
+                    assert!(after("-U").ends_with(":mios-agent-pipe"), "{label}: {said}");
+                }
+            }
+        }
     }
 }

@@ -9,12 +9,14 @@ use crate::{
     kernel::config::{env_set, is_on, toml_section},
     py,
     redact::redact_value,
+    routing::jsonsalvage::whole_characters,
 };
 use futures_util::future::BoxFuture;
 use mios_runtime::shared::mios_db_login::{self, Login};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
+    borrow::Cow,
     collections::{hash_map::Entry, HashMap, HashSet},
     error::Error,
     ops::Deref,
@@ -90,12 +92,19 @@ impl Part for Postgres {
     }
 }
 
-/// PostgreSQL stores no NUL. One in a tool's argument or a fetched page would lose the row, with the taint it records,
-/// and stop every other statement for `BACKOFF`: the firewall would then see no taint.
-fn without_nul(value: &mut Value) {
+/// PostgreSQL stores no NUL and no half of a surrogate pair. One in a tool's argument or a fetched page would lose the
+/// row, with the taint it records: the audit log would miss the call and the firewall would see no taint. A text that
+/// holds JSON is written anew when something in it changes.
+fn storable(value: &mut Value) {
     match value {
-        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
-        Value::Array(items) => items.iter_mut().for_each(without_nul),
+        Value::String(text) => {
+            if let Some(clean) = storable_json(text) {
+                *text = clean;
+            } else if text.contains('\0') {
+                *text = text.replace('\0', "\u{fffd}");
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(storable),
         Value::Object(fields) => {
             if fields.keys().any(|name| name.contains('\0')) {
                 let named = std::mem::take(fields).into_iter();
@@ -103,10 +112,35 @@ fn without_nul(value: &mut Value) {
                     .map(|(name, value)| (name.replace('\0', "\u{fffd}"), value))
                     .collect();
             }
-            fields.values_mut().for_each(without_nul);
+            fields.values_mut().for_each(storable);
         }
         _ => {}
     }
+}
+
+fn storable_json(text: &str) -> Option<String> {
+    let suspect = text.trim_start().starts_with(['{', '['])
+        && (text.contains(r"\u0000") || text.to_lowercase().contains(r"\ud"));
+    if !suspect {
+        return None;
+    }
+    let whole = whole_characters(text);
+    let mut data = py::loads(&whole).ok()?;
+    let before = data.clone();
+    storable(&mut data);
+    (whole != text || data != before).then(|| py::dumps(&data))
+}
+
+/// The same for JSON text, where a NUL is escaped: `\u0000`, but not behind a backslash that is itself escaped.
+fn json_without_nul(text: &str) -> Cow<'_, str> {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?s)\\(?:u0000|.)"));
+    if !text.contains(r"\u0000") {
+        return text.into();
+    }
+    ESCAPE.replace_all(text, |found: &regex::Captures| match &found[0] {
+        r"\u0000" => r"\ufffd".to_owned(),
+        other => other.to_owned(),
+    })
 }
 
 impl Postgres {
@@ -124,10 +158,10 @@ impl Postgres {
         tables.any(|table| text.contains(table))
     }
 
-    /// The parameters as they may be stored: no NUL, and texts of a statement on a covered table lose their secrets.
+    /// The parameters as they may be stored: only characters it takes, and texts of a statement on a covered table lose their secrets.
     fn clean(&self, sql: &str, params: &Value) -> Value {
         let mut params = params.clone();
-        without_nul(&mut params);
+        storable(&mut params);
         if self.covers(sql) {
             let clean = |value: &mut Value| {
                 if value.is_string() {
@@ -147,7 +181,7 @@ impl Postgres {
 /// A row as its table will hold it, for a caller that signs or chains it: a hash of what is then changed would never match.
 pub fn redacted(app: &App, table: &str, fields: &Value) -> Value {
     let mut fields = fields.clone();
-    without_nul(&mut fields);
+    storable(&mut fields);
     let tables = &app.part::<Postgres>().redacted_tables;
     if tables.contains(&table.to_lowercase()) {
         // The write removes secrets once more, and that may still take a character right behind a mark. So go on until
@@ -229,11 +263,19 @@ struct Param {
 }
 
 impl ToSql for Param {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+    fn to_sql(
+        &self,
+        kind: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
         let Some(text) = &self.text else {
             return Ok(IsNull::Yes);
         };
-        out.extend_from_slice(text.as_bytes());
+        if *kind == Type::JSONB {
+            out.extend_from_slice(whole_characters(&json_without_nul(text)).as_bytes());
+        } else {
+            out.extend_from_slice(text.as_bytes());
+        }
         Ok(IsNull::No)
     }
     fn accepts(_: &Type) -> bool {
@@ -752,8 +794,8 @@ fn owner_scope(app: &Arc<App>, rls_owner: Option<&str>) -> Option<String> {
 /// Run these statements on one connection and give the rows of the last. With an owner they are one transaction,
 /// which is as long as the database remembers the owner.
 ///
-/// Only a lost or refused connection counts as a server that is down. Python also paused after a refused statement, and
-/// lost the rows of the next 30 seconds with it.
+/// Only a lost or refused connection counts as a server that is down. A refused statement says
+/// nothing about the next one.
 async fn run_as(
     app: &Arc<App>,
     owner: Option<&str>,
@@ -890,7 +932,7 @@ pub fn insert<'a>(
     Box::pin(async move {
         let columns = table_columns(app, table).await;
         let mut fields = fields.clone();
-        without_nul(&mut fields); // before `build_insert` turns lists and objects into text
+        storable(&mut fields); // before `build_insert` turns lists and objects into text
         let Value::Object(mut fields) = fields else {
             return false;
         };
@@ -1396,6 +1438,24 @@ mod tests {
     }
 
     #[test]
+    fn json_text_loses_its_nuls() {
+        for (text, stored) in [
+            (
+                r#"{"a\u0000": "\u0000b\u0000"}"#,
+                r#"{"a\ufffd": "\ufffdb\ufffd"}"#,
+            ),
+            // An escaped backslash and plain characters.
+            (
+                r#"["\\u0000", "\\\u0000", "\n\u00001"]"#,
+                r#"["\\u0000", "\\\ufffd", "\n\ufffd1"]"#,
+            ),
+            (r#"["\u0001"]"#, r#"["\u0001"]"#),
+        ] {
+            assert_eq!(json_without_nul(text), stored);
+        }
+    }
+
+    #[test]
     fn placeholders_and_values_must_fit() {
         let (sql, values) = bind(
             "%(b)s 5 %% 3 %(a)s %(b)s",
@@ -1418,16 +1478,39 @@ mod tests {
     }
 
     #[test]
-    fn a_nul_never_reaches_the_database() {
-        let mut row = json!({"a\0": ["x\0y", {"b\0": "\0"}, 1, null], "c": "plain"});
-        without_nul(&mut row);
-        assert_eq!(
-            row,
-            json!({"a\u{fffd}": ["x\u{fffd}y", {"b\u{fffd}": "\u{fffd}"}, 1, null], "c": "plain"})
-        );
-        let state = App::for_test("", &[]).part::<Postgres>();
-        let cleaned = state.clean("SELECT %s", &json!(["v\0{}"]));
-        assert_eq!(cleaned, json!(["v\u{fffd}{}"]));
+    fn a_character_postgresql_refuses_never_reaches_it() {
+        for (sent, stored) in [
+            (
+                json!({"a\0": ["x\0y", {"b\0": "\0"}, 1, null], "c": "plain"}),
+                json!({"a\u{fffd}": ["x\u{fffd}y", {"b\u{fffd}": "\u{fffd}"}, 1, null], "c": "plain"}),
+            ),
+            (json!("v\0{}"), json!("v\u{fffd}{}")),
+            // Inside a text that holds JSON; a whole pair stays.
+            (
+                json!(r#"{"n": "a\u0000b", "e": "\ud83d\ude00"}"#),
+                json!(r#"{"n": "a\ufffdb", "e": "\ud83d\ude00"}"#),
+            ),
+            (json!(r#" ["\uD800x"]"#), json!(r#"["\ufffdx"]"#)),
+            (
+                json!(r#"{"k": "[\"\\u0000\"]"}"#),
+                json!(r#"{"k": "[\"\\ufffd\"]"}"#),
+            ),
+            // Nothing to change, so not written anew; and no JSON.
+            (
+                json!(r#"{"e":"\ud83d\ude00"}"#),
+                json!(r#"{"e":"\ud83d\ude00"}"#),
+            ),
+            (json!(r#"["\\u0000"]"#), json!(r#"["\\u0000"]"#)),
+            (json!(r"{\u0000"), json!(r"{\u0000")),
+            (json!(r"say \u0000"), json!(r"say \u0000")),
+        ] {
+            let state = App::for_test("", &[]).part::<Postgres>();
+            assert_eq!(
+                state.clean("SELECT %s", &json!([sent])),
+                json!([stored]),
+                "{sent}"
+            );
+        }
     }
 
     #[test]

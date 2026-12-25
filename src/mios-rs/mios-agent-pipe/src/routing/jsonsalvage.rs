@@ -166,73 +166,110 @@ fn fields(base: &str) -> Map<String, Value> {
 mod tests {
     use super::*;
 
-    /// Each answer with what the Python gives for it, as JSON.
-    const CASES: [(&str, &str); 34] = [
-        (r#"{"a": {"x": -0}}"#, r#"{"a": {"x": 0}, "x": 0}"#),
-        (
-            r#"{"args": {"q": {"k": -0}, "l": [-0]}, "why" oops "z": -0}"#,
-            r#"{"args": {"q": {"k": 0}, "l": [0]}, "l": [0], "k": 0, "z": 0}"#,
-        ),
-        (
-            "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
-            r#"{"a": [[1]], "b": ["x"]}"#,
-        ),
-        (
-            r#"{"args": {"q": {"k": 1}}, "path": "C:\us, {x}"}"#,
-            r#"{"args": {"q": {"k": 1}}, "k": 1}"#,
-        ),
+    /// Each answer with what is saved of it, as JSON. Above the half pairs that is what the Python gives.
+    const CASES: &[(&str, &str)] = &[
+        // Whole documents, with the inner fields the harvest copies to the top.
         (
             r#"{"a": 1, "b": "two", "c": true, "d": null}"#,
             r#"{"a": 1, "b": "two", "c": true, "d": null}"#,
         ),
-        (r#"{}"#, r#"{}"#),
         (
-            r#"{"a": "/x\ud800b", "b": "\ud83d\ude00 \uDE00", "c": "\\ud800"}"#,
-            r#"{"a": "/x\ufffdb", "b": "\ud83d\ude00 \ufffd", "c": "\\ud800"}"#,
+            r#"{"x": -3.14, "y": 42, "z": 0}"#,
+            r#"{"x": -3.14, "y": 42, "z": 0}"#,
         ),
-        (r#"{"a": {"b": 9}, "b": 1}"#, r#"{"a": {"b": 9}, "b": 1}"#),
+        ("{}", "{}"),
+        (
+            r#"{"a": {"b": 1}, "c": [1, 2]}"#,
+            r#"{"a": {"b": 1}, "c": [1, 2], "b": 1}"#,
+        ),
         (r#"{"a": {"x": 1}}"#, r#"{"a": {"x": 1}, "x": 1}"#),
+        (r#"{"a": {"b": 9}, "b": 1}"#, r#"{"a": {"b": 9}, "b": 1}"#),
+        (r#"{"a": {"x": -0}}"#, r#"{"a": {"x": 0}, "x": 0}"#),
         (r#"{"a": 1, "a": 2}"#, r#"{"a": 2}"#),
-        (r#""#, r#"null"#),
-        ("   \n\t ", r#"null"#),
-        (r#"just some words"#, r#"null"#),
-        (r#"{ this is : not json at all }"#, r#"null"#),
-        (r#"[1, 2, 3]"#, r#"null"#),
-        (r#"{'a': 1}"#, r#"null"#),
-        (r#"{"a": "hello"#, r#"null"#),
+        (r#"{"a": "he said \"hi\""}"#, r#"{"a": "he said \"hi\""}"#),
+        // Nothing to save.
+        ("", "null"),
+        ("   \n\t ", "null"),
+        ("just some words, no json here", "null"),
+        ("garbage", "null"),
+        ("{ this is : not json at all }", "null"),
+        ("[1, 2, 3]", "null"),
+        ("{'a': 1}", "null"),
+        (r#"{"a": "hello"#, "null"),
+        // An object among other text.
+        (r#"[{"a": 1}]"#, r#"{"a": 1}"#),
         (r#"[{"a": 1}, {"b": 2}]"#, r#"{"a": 1, "b": 2}"#),
         (
             "```json\n{\"intent\": \"agent\", \"news\": true}\n```",
             r#"{"intent": "agent", "news": true}"#,
         ),
+        ("```\n{\"a\": 1}\n```", r#"{"a": 1}"#),
+        (
+            r#"Here is the refined plan: {"intent": "chat", "ok": true} -- hope that helps!"#,
+            r#"{"intent": "chat", "ok": true}"#,
+        ),
         (r#"text {"a": 1} more {"b": 2} end"#, r#"{"a": 1, "b": 2}"#),
+        // Trailing commas, Python words, comments, empty values.
+        (r#"{"a": 1, "b": 2,}"#, r#"{"a": 1, "b": 2}"#),
+        (r#"{"a": [1, 2, 3,]}"#, r#"{"a": [1, 2, 3]}"#),
+        (r#"{"a": [1,], "b": 2,}"#, r#"{"a": [1], "b": 2}"#),
         (
             r#"{"a": [1, 2, 3,], "b": 2,}"#,
             r#"{"a": [1, 2, 3], "b": 2}"#,
         ),
         (
+            r#"{"a": True, "b": False, "c": None}"#,
+            r#"{"a": true, "b": false, "c": null}"#,
+        ),
+        (r#"{"a": undefined}"#, r#"{"a": null}"#),
+        (r#"{"a": Undefined}"#, r#"{"a": null}"#),
+        (
             r#"{"a": True, "b": None, "c": undefined}"#,
             r#"{"a": true, "b": null, "c": null}"#,
         ),
         (
+            "{\"a\": 1, // explanation\n\"b\": 2}",
+            r#"{"a": 1, "b": 2}"#,
+        ),
+        (r#"{/* lead */ "a": 1}"#, r#"{"a": 1}"#),
+        (r#"{"a": 1 /* mid */, "b": 2}"#, r#"{"a": 1, "b": 2}"#),
+        (
             "{\"a\": 1, // why\n\"b\": 2 /* mid */}",
             r#"{"a": 1, "b": 2}"#,
         ),
+        (r#"{"a": , "b": 2}"#, r#"{"a": null, "b": 2}"#),
+        (
+            r#"{"intent": "agent", "inventory_filter": , "news": true}"#,
+            r#"{"intent": "agent", "inventory_filter": null, "news": true}"#,
+        ),
+        (r#"{"a": 1, "b": }"#, r#"{"a": 1, "b": null}"#),
         (r#"{"a": , "b": }"#, r#"{"a": null, "b": null}"#),
+        // Cut off.
+        ("{", "{}"),
+        (r#"{"a": 1, "b": 2"#, r#"{"a": 1, "b": 2}"#),
         (r#"{"a": [1, 2, 3"#, r#"{"a": [1, 2, 3]}"#),
         (r#"{"a": 1, "b": 2, "bad": "#, r#"{"a": 1, "b": 2}"#),
-        (r#"{"#, r#"{}"#),
+        (
+            r#"{"args": {"q": {"k": 1}}, "why": "so, it"#,
+            r#"{"args": {"q": {"k": 1}}, "k": 1}"#,
+        ),
+        // Broken in the middle.
         (
             r#"{"intent": "agent", "news": true, this is broken garbage"#,
             r#"{"intent": "agent", "news": true}"#,
         ),
         (
-            r#"{"hint_tools": ["web_search"], then junk"#,
-            r#"{"hint_tools": ["web_search"]}"#,
+            r#"{"hint_tools": ["web_search", "open_app"], then junk"#,
+            r#"{"hint_tools": ["web_search", "open_app"]}"#,
         ),
         (
-            r#"{"args": {"q": {"k": 1}}, "why": "so, it"#,
-            r#"{"args": {"q": {"k": 1}}, "k": 1}"#,
+            r#"{"flag": false, "x": null, GARBAGE"#,
+            r#"{"flag": false, "x": null}"#,
+        ),
+        (r#"{"score": -7, broken"#, r#"{"score": -7}"#),
+        (
+            r#"{"args": {"q": {"k": -0}, "l": [-0]}, "why" oops "z": -0}"#,
+            r#"{"args": {"q": {"k": 0}, "l": [0]}, "l": [0], "k": 0, "z": 0}"#,
         ),
         (
             r#"{"args": {"q": {"k": 1}}, "é": 1 {"#,
@@ -242,68 +279,61 @@ mod tests {
             "{\"args\": {\"q\": [{\"k\": 1}]},\n \"why\": \"x\", oops {\"z\": 3}",
             r#"{"args": {"q": [{"k": 1}]}, "why": "x", "q": [{"k": 1}], "k": 1, "z": 3}"#,
         ),
-        (r#"{"a": "he said \"hi\""}"#, r#"{"a": "he said \"hi\""}"#),
         (r#"{"u": "http://x/y", "b": [1,}"#, r#"{"u": "http://x/y"}"#),
+        (
+            r#"{"args": {"q": {"k": 1}}, "path": "C:\us, {x}"}"#,
+            r#"{"args": {"q": {"k": 1}}, "k": 1}"#,
+        ),
+        (
+            "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
+            r#"{"a": [[1]], "b": ["x"]}"#,
+        ),
+        // Half a surrogate pair does not cost the rest; the Python kept the half.
+        (
+            r#"{"a": "/x\ud800b", "b": "\ud83d\ude00 \uDE00", "c": "\\ud800"}"#,
+            r#"{"a": "/x\ufffdb", "b": "\ud83d\ude00 \ufffd", "c": "\\ud800"}"#,
+        ),
+        (
+            r#"{"messages": [{"role": "user", "content": "\ud83e\uddea a \ud83d b \\ud83d c \udE00"}], "n": 1}"#,
+            r#"{"messages": [{"role": "user", "content": "\ud83e\uddea a \ufffd b \\ud83d c \ufffd"}], "n": 1, "role": "user", "content": "\ud83e\uddea a \ufffd b \\ud83d c \ufffd"}"#,
+        ),
+        // A number of 64 bits stays one, as a model server takes no text for a seed; a longer one keeps its digits.
+        (
+            r#"{"seed": 18446744073709551615, "low": -9223372036854775809}"#,
+            r#"{"seed": 18446744073709551615, "low": "-9223372036854775809"}"#,
+        ),
+        (
+            r#"{"args": {"title": 12345678901234567890123}, "ids": [98765432109876543210], "n": 7,}"#,
+            r#"{"args": {"title": "12345678901234567890123"}, "ids": ["98765432109876543210"], "n": 7, "title": "12345678901234567890123"}"#,
+        ),
+        // A value JSON cannot hold becomes null; no word inside a text changes when the document can be read.
+        (r#"{"a": NaN}"#, r#"{"a": null}"#),
+        (r#"{"a": NaN, "b": 1}"#, r#"{"a": null, "b": 1}"#),
+        (
+            r#"{"stdout": "NaN None True // x", "x": NaN, "y": -Infinity}"#,
+            r#"{"stdout": "NaN None True // x", "x": null, "y": null}"#,
+        ),
+        (
+            r#"{"a": -Infinity, "b": {"c": "NaN True"}, "d": NaN}"#,
+            r#"{"a": null, "b": {"c": "NaN True"}, "d": null, "c": "NaN True"}"#,
+        ),
     ];
-
-    #[test]
-    fn half_a_pair_does_not_cost_the_rest() {
-        let cut = r#"{"messages": [{"role": "user", "content": "\ud83e\uddea a \ud83d b \\ud83d c \udE00"}], "n": 1}"#;
-        let body = loads_lenient(cut).unwrap();
-        assert_eq!(
-            body["messages"][0]["content"],
-            "\u{1f9ea} a \u{fffd} b \\ud83d c \u{fffd}"
-        );
-        assert_eq!(body["n"], 1);
-    }
 
     #[test]
     fn answers_are_saved_as_the_python_saved_them() {
         for (content, saved) in CASES {
-            let got = loads_lenient(content).unwrap_or_default();
+            let want: Value = serde_json::from_str(saved).unwrap();
+            // As text, so that the order of the fields counts.
             assert_eq!(
-                got,
-                serde_json::from_str::<Value>(saved).unwrap(),
+                loads_lenient(content).map(|got| got.to_string()),
+                want.is_object().then(|| want.to_string()),
                 "{content}"
             );
+            assert_eq!(
+                has_half_character(content),
+                saved.contains(r"\ufffd"),
+                "half a pair: {content}"
+            );
         }
-    }
-
-    #[test]
-    fn a_number_beyond_64_bits_keeps_its_digits() {
-        // A seed is any number of 64 bits, and a model server takes no text for it.
-        assert_eq!(
-            loads_lenient(r#"{"seed": 18446744073709551615, "low": -9223372036854775809}"#),
-            Some(serde_json::json!({"seed": u64::MAX, "low": "-9223372036854775809"}))
-        );
-        let plan = r#"{"args": {"title": 12345678901234567890123}, "ids": [98765432109876543210], "n": 7,}"#;
-        assert_eq!(
-            loads_lenient(plan),
-            Some(
-                serde_json::json!({"args": {"title": "12345678901234567890123"}, "ids": ["98765432109876543210"],
-                                   "n": 7, "title": "12345678901234567890123"})
-            )
-        );
-    }
-
-    #[test]
-    fn a_value_json_cannot_hold_becomes_null() {
-        assert_eq!(
-            loads_lenient(r#"{"a": NaN, "b": 1}"#),
-            Some(serde_json::json!({"a": null, "b": 1}))
-        );
-        // The words inside a text are not repaired when the document reads as it is.
-        let reply = r#"{"stdout": "NaN None True // x", "x": NaN, "y": -Infinity}"#;
-        assert_eq!(
-            loads_lenient(reply),
-            Some(serde_json::json!({"stdout": "NaN None True // x", "x": null, "y": null}))
-        );
-        // What follows it stays, and no word inside a text changes.
-        assert_eq!(
-            loads_lenient(r#"{"a": -Infinity, "b": {"c": "NaN True"}, "d": NaN}"#),
-            Some(
-                serde_json::json!({"a": null, "b": {"c": "NaN True"}, "d": null, "c": "NaN True"})
-            )
-        );
     }
 }

@@ -264,19 +264,14 @@ fn count_satisfied(result: &Value) -> usize {
         .count()
 }
 
-/// The answer to `select` for a session; `more` is added to the WHERE clause. Callers read its elements as rows,
-/// as the Python does, although `db::read` wraps the rows of a statement in `{"result": rows}`.
+/// The rows `select` finds for a session; `more` is added to the WHERE clause.
 async fn ledger(app: &Arc<App>, select: &str, session_id: &str, more: &str) -> Vec<Value> {
     let sql = format!(
         "{select} WHERE session_id = {}{more}",
         py::dumps(&session_id.into())
     );
     let pg_sql = format!("{select} WHERE session_id = %(sid)s{more}");
-    let answer = db::read(app, &sql, Some(&pg_sql), &json!({"sid": session_id})).await;
-    match answer {
-        Some(Value::Array(found)) => found,
-        _ => Vec::new(),
-    }
+    db::rows(db::read(app, &sql, Some(&pg_sql), &json!({"sid": session_id})).await)
 }
 
 // ---- one run ---------------------------------------------------------------------------------
@@ -296,6 +291,8 @@ struct Run {
     turn: Arc<SwarmTurn>,
     dag: Value,
     refined: Option<Value>,
+    /// The session's stalls before this run; None when they could not be read.
+    old_stalls: Option<i64>,
 }
 
 impl Run {
@@ -455,8 +452,9 @@ impl Run {
                 py::str(&node["prompt"])
             )
             .into();
-            node["_base_query"] = query.as_str().into();
+            // In the order the statements for the older store list them.
             node["_grounding"] = grounding.into();
+            node["_base_query"] = query.as_str().into();
             node
         });
         if let Some(emit) = emit {
@@ -550,19 +548,22 @@ impl Run {
         db_fire_post(&self.app, sql);
     }
 
-    async fn stalls(&self) -> i64 {
-        let Some(session) = self.session_id() else {
-            return 0;
-        };
+    async fn session_stalls(&self) -> Option<i64> {
+        let session = self.session_id()?;
         let select = "SELECT count(*) AS c FROM progress_ledger";
         let found = ledger(&self.app, select, session, " AND state = 'stalled'").await;
-        found
-            .first()
-            .and_then(|row| py::int(&row["c"]))
-            .unwrap_or(0)
+        py::int(&found.first()?["c"])
     }
 
-    /// Run the graph again while tasks are unanswered or the session has stalled, and keep the better result.
+    /// The stalls of this run alone: those of earlier turns must not run a plan that succeeded, and its actions, again.
+    async fn stalls(&self) -> i64 {
+        match self.old_stalls {
+            Some(old) => self.session_stalls().await.map_or(0, |all| all - old),
+            None => 0,
+        }
+    }
+
+    /// Run the graph again while tasks are unanswered or this run has stalled, and keep the better result.
     async fn replan(&mut self, mut result: Value) -> Value {
         let mut open = count_unsatisfied(&result);
         let mut stalls = self.stalls().await;
@@ -779,6 +780,7 @@ impl Run {
 
     async fn complete(mut self) -> Result<Response, String> {
         self.ground(None).await;
+        self.old_stalls = self.session_stalls().await;
         let result = execute_dag_bounded(
             &self.app,
             &mut self.dag,
@@ -851,6 +853,7 @@ impl Run {
                 Err(why) => crate::warning!("dag grounding task failed: {why}"),
             }
 
+            self.old_stalls = self.session_stalls().await;
             let mut result = json!({});
             let mut events = execute_dag_emitting(
                 &app,
@@ -1021,6 +1024,7 @@ pub fn respond_agent_dag<'a>(
             turn: Arc::new(turn),
             dag,
             refined,
+            old_stalls: None,
         };
         Ok(if streaming {
             sse::sse_response(run.stream())
@@ -1033,106 +1037,472 @@ pub fn respond_agent_dag<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    };
     use tokio::sync::Semaphore;
 
-    #[derive(Default)]
+    const PORTS: &str =
+        "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
+                         open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
+                         [run_template]\nenable = false\n";
+    const PUNT: &str = "I cannot provide any specific information about that right now.";
+    const GOOD: &str =
+        "The summit concluded on March 4 2026 with a signed accord [1]. Delegates from 14 nations \
+                        ratified the framework, allocating 4200 units across three phases.";
+    const LIVE_ANSWER: &str = "Validated combined answer.";
+
+    /// The models of a run, one server for all. Each answers with its text at once; the one named `held` waits for
+    /// `go` first or, when it streams, between its text and its end.
     struct Models {
-        asked: Mutex<Vec<String>>,
-        go: Option<Semaphore>,
+        says: Vec<(&'static str, &'static str)>,
+        held: &'static str,
+        /// How the held stream ends: "" as it should, "error" with an error event, "cut" with a lost connection.
+        ends: &'static str,
+        go: Semaphore,
+        asked: Mutex<Vec<Value>>,
+        closed: AtomicUsize,
     }
 
-    /// "worker" answers once it may; any other model at once.
-    async fn model(
-        axum::extract::State(models): axum::extract::State<Arc<Models>>,
-        axum::Json(body): axum::Json<Value>,
-    ) -> axum::Json<Value> {
-        let name = text(&body, "model");
-        models.asked.lock().unwrap().push(name.clone());
-        let content = if name == "worker" {
-            if let Some(go) = &models.go {
-                go.acquire().await.unwrap().forget();
-            }
-            "It is 40 m long."
-        } else {
-            "The bridge is 40 m long."
-        };
-        axum::Json(json!({"choices": [{"index": 0, "finish_reason": "stop",
-            "message": {"role": "assistant", "content": content}}]}))
-    }
-
-    #[tokio::test]
-    async fn a_swarm_answers_in_one_piece_and_one_that_is_dropped_does_not_go_on() {
-        for held in [false, true] {
-            let models = Arc::new(Models {
-                go: held.then(|| Semaphore::new(0)),
-                ..Models::default()
-            });
-            let router = axum::Router::new()
-                .route("/v1/chat/completions", axum::routing::post(model))
-                .with_state(models.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/v1", listener.local_addr().unwrap());
-            tokio::spawn(async move { axum::serve(listener, router).await });
-            let app = App::for_test(
-                "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
-                 open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
-                 [run_template]\nenable = false\n",
-                &[
-                    ("MIOS_POLISH_ENDPOINT", &url),
-                    ("MIOS_POLISH_MODEL", "writer"),
-                    ("MIOS_POLISH_ENABLE", "true"),
-                    ("MIOS_VERITY_ENABLE", "0"),
-                    ("MIOS_SKILLS_EPISODIC_ENABLED", "false"),
-                ],
-            );
-            let helper = json!({"endpoint": url, "model": "worker", "lane": "gpu"});
-            app.part::<AgentRegistry>().insert("helper", helper);
-            let turn = SwarmTurn {
-                streaming: false,
-                chat_id: "c".into(),
-                model: "m".into(),
-                session_id: None,
-                last_user_text: "How long?".into(),
-                persona_system: String::new(),
-                chat_template_kwargs: None,
-            };
-            let dag = json!({"summary": "s", "nodes": [
-                {"id": "t1", "agent": "helper", "prompt": "Measure it", "title": "length"}]});
-            let asked = || models.asked.lock().unwrap().clone();
-            let mut run = respond_agent_dag(&app, dag, Some(json!({"web": false})), turn);
-            if let Some(go) = &models.go {
-                let begun = async {
-                    while asked().is_empty() {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                };
-                tokio::select! {
-                    _ = &mut run => panic!("the worker has not answered"),
-                    () = begun => {}
-                }
-                drop(run);
-                go.add_permits(1);
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                assert_eq!(asked(), ["worker"]);
-                continue;
-            }
-            let Ok(response) = run.await else {
-                panic!("no answer")
-            };
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(
-                body["choices"][0]["message"],
-                json!({"role": "assistant", "content": "The bridge is 40 m long.", "annotations": []})
-            );
-            assert_eq!(asked(), ["worker", "writer"]);
+    struct Closed(Arc<Models>);
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            self.0.closed.fetch_add(1, SeqCst);
         }
     }
 
-    #[test]
-    fn the_synthesis_reads_facts_of_research_nodes_and_output_of_the_others() {
+    impl Models {
+        async fn serve(
+            says: &[(&'static str, &'static str)],
+            held: &'static str,
+            ends: &'static str,
+        ) -> (Arc<Models>, String) {
+            let models = Arc::new(Models {
+                says: says.to_vec(),
+                held,
+                ends,
+                go: Semaphore::new(0),
+                asked: Mutex::default(),
+                closed: AtomicUsize::new(0),
+            });
+            let state = models.clone();
+            let router = axum::Router::new().route(
+                "/v1/chat/completions",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    state.clone().answer(body)
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            (models, url)
+        }
+
+        async fn answer(self: Arc<Self>, body: Value) -> Response {
+            let name = text(&body, "model");
+            let said = self.says.iter().find(|(model, _)| *model == name);
+            let content = said.map_or("", |(_, content)| *content);
+            let held = self.held == name;
+            let streamed = body["stream"] == true;
+            self.asked.lock().unwrap().push(body);
+            if !streamed {
+                if held {
+                    self.go.acquire().await.unwrap().forget();
+                }
+                return axum::Json(json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": content}}]}))
+                .into_response();
+            }
+            let closed = held.then(|| Closed(self.clone()));
+            let first = json!({"model": name, "choices": [{"delta":
+                {"reasoning_content": "Actual combined reasoning.", "content": content}}]});
+            let last = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
+            let end = async move {
+                let _closed = closed;
+                if held {
+                    self.go.acquire().await.unwrap().forget();
+                }
+                let private = "private synthesis diagnostic";
+                match self.ends {
+                    "error" if held => Ok(format!(
+                        "data: {}\n\n",
+                        json!({"error": {"message": private}})
+                    )),
+                    "cut" if held => Err(std::io::Error::other(private)),
+                    _ => Ok(format!("data: {last}\n\ndata: [DONE]\n\n")),
+                }
+            };
+            let first = async move { Ok(format!("data: {first}\n\n")) };
+            let pieces = futures_util::stream::once(first).chain(futures_util::stream::once(end));
+            let kind = [("content-type", "text/event-stream")];
+            (kind, axum::body::Body::from_stream(pieces)).into_response()
+        }
+
+        fn asked(&self) -> Vec<String> {
+            let asked = self.asked.lock().unwrap();
+            asked.iter().map(|body| text(body, "model")).collect()
+        }
+
+        /// The request to this model.
+        fn request(&self, name: &str) -> Value {
+            let asked = self.asked.lock().unwrap();
+            let request = asked.iter().find(|body| body["model"] == name);
+            request.cloned().unwrap_or_default()
+        }
+    }
+
+    /// An app whose agents "a", "b"... are these models of the server; "writer" combines their findings.
+    fn app(url: &str, agents: &[&str], more: &[(&str, &str)]) -> Arc<App> {
+        let mut env = vec![
+            ("MIOS_POLISH_ENDPOINT", url),
+            ("MIOS_POLISH_MODEL", "writer"),
+            ("MIOS_POLISH_ENABLE", "true"),
+            ("MIOS_AGENT_PIPE_BACKEND", url),
+            ("MIOS_AGENT_PIPE_BACKEND_MODEL", "native"),
+            ("MIOS_VERITY_ENABLE", "0"),
+            ("MIOS_SKILLS_EPISODIC_ENABLED", "false"),
+            ("MIOS_PGVECTOR_ENABLE", "false"),
+            ("MIOS_SWARM_DEEPEN", "false"),
+        ];
+        env.extend(more);
+        let app = App::for_test(PORTS, &env);
+        for name in agents {
+            let agent = json!({"endpoint": url, "model": name, "lane": "gpu"});
+            app.part::<AgentRegistry>().insert(name, agent);
+        }
+        app
+    }
+
+    fn turn(streaming: bool, question: &str) -> SwarmTurn {
+        SwarmTurn {
+            streaming,
+            chat_id: "c".into(),
+            model: "m".into(),
+            session_id: None,
+            last_user_text: question.into(),
+            persona_system: String::new(),
+            chat_template_kwargs: None,
+        }
+    }
+
+    fn plan_for(agents: &[&str]) -> Value {
+        let nodes: Vec<Value> = agents
+            .iter()
+            .map(|name| json!({"id": name, "agent": name, "prompt": "Measure it", "title": "length"}))
+            .collect();
+        json!({"summary": "s", "nodes": nodes})
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let wait = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let limit = Duration::from_secs(10);
+        assert!(tokio::time::timeout(limit, wait).await.is_ok(), "{what}");
+    }
+
+    /// The JSON events of a stream so far.
+    fn events(wire: &str) -> Vec<Value> {
+        wire.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter(|data| *data != "[DONE]")
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect()
+    }
+
+    /// The answer as the reader sees it.
+    fn typed(wire: &str) -> String {
+        let events = events(wire);
+        let pieces = events
+            .iter()
+            .map(|e| py::str_or_empty(&e["choices"][0]["delta"]["content"]));
+        pieces.collect()
+    }
+
+    fn stops(wire: &str) -> usize {
+        let events = events(wire);
+        let stop = |e: &&Value| e["choices"][0]["finish_reason"] == "stop";
+        events.iter().filter(stop).count()
+    }
+
+    /// `stage` and `kind` of the participants' events, with the event.
+    fn said(wire: &str, stage: &str, kind: &str) -> Vec<Value> {
+        let events = events(wire)
+            .into_iter()
+            .map(|mut e| e["mios_participant"].take());
+        events
+            .filter(|p| p["stage"] == stage && p["kind"] == kind)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_swarm_gives_one_answer_from_what_its_agents_found() {
+        // In one piece: who is asked, what the writer reads and what the reader gets.
+        for (label, plan, research, question, says, asked, read, unread, answer) in [
+            (
+                "one agent",
+                json!({"web": false}),
+                0,
+                "How long?",
+                &[
+                    ("a", "It is 40 m long."),
+                    ("writer", "The bridge is 40 m long."),
+                ][..],
+                &["a", "writer"][..],
+                &["It is 40 m long."][..],
+                "[agent:b]",
+                "The bridge is 40 m long.",
+            ),
+            (
+                "an agent without an answer is left out",
+                json!({"web": false, "refined_text": "q"}),
+                0,
+                "what is happening",
+                &[
+                    ("a", PUNT),
+                    ("b", GOOD),
+                    ("writer", "An accord was signed."),
+                ],
+                &["a", "b", "writer"],
+                &["signed accord"],
+                PUNT,
+                "An accord was signed.",
+            ),
+            (
+                "long research is cut",
+                json!({"web": false}),
+                7001,
+                "How long?",
+                &[("a", "It is 40 m long."), ("writer", "It is long.")],
+                &["a", "writer"],
+                &["RAW RESEARCH (fetched"],
+                "[agent:b]",
+                "It is long.",
+            ),
+            (
+                "nothing found on the web: the tool loop answers, nothing is made up",
+                json!({"web": true, "refined_text": "world news today"}),
+                0,
+                "what is happening",
+                &[
+                    (
+                        "a",
+                        "I do not have enough information; would you like me to search again?",
+                    ),
+                    ("writer", "Everything is fine."),
+                    ("native", "I couldn't find specific live results for today."),
+                ],
+                &["a", "writer", "native"],
+                &["couldn't find specific results from live sources"],
+                "RAW RESEARCH (fetched",
+                "I couldn't find specific live results for today.",
+            ),
+        ] {
+            let (models, url) = Models::serve(says, "", "").await;
+            let agents: Vec<&str> = says.iter().map(|(name, _)| *name).collect();
+            let agents: Vec<&str> = agents.into_iter().filter(|name| name.len() == 1).collect();
+            let app = app(&url, &agents, &[]);
+            let mut dag = plan_for(&agents);
+            dag["nodes"][0]["_grounding"] = "¤".repeat(research).into();
+            let run = respond_agent_dag(&app, dag, Some(plan), turn(false, question));
+            let response = run.await.unwrap_or_else(|why| panic!("{label}: {why}"));
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+            let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+            assert_eq!(
+                body["choices"][0]["message"],
+                json!({"role": "assistant", "content": answer, "annotations": []}),
+                "{label}"
+            );
+            let mut order = models.asked();
+            // The tool loop asks as often as it needs to.
+            order.dedup_by(|next, last| next == last && next == "native");
+            order[..agents.len()].sort();
+            assert_eq!(order, asked, "{label}");
+            let given = models.request("writer")["messages"].to_string();
+            for part in read {
+                assert!(given.contains(part), "{label}: {part} in {given}");
+            }
+            assert!(!given.contains(unread), "{label}: {unread} in {given}");
+            assert_eq!(given.matches('¤').count(), research.min(7000), "{label}");
+        }
+
+        // One that is dropped does not go on.
+        let (models, url) = Models::serve(&[("a", "It is 40 m long.")], "a", "").await;
+        let app_ = app(&url, &["a"], &[]);
+        let mut run = respond_agent_dag(&app_, plan_for(&["a"]), None, turn(false, "How long?"));
+        tokio::select! {
+            _ = &mut run => panic!("the agent has not answered"),
+            () = until("the agent is asked", || !models.asked().is_empty()) => {}
+        }
+        drop(run);
+        models.go.add_permits(1);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(models.asked(), ["a"]);
+
+        // As a stream that is held in its search for facts: its reader leaves, or the search ends.
+        for leaves in [true, false] {
+            let bin = tempfile::tempdir().unwrap();
+            let file = |name: &str| bin.path().join(name);
+            let tool = file("mios-web-search");
+            let script = "#!/bin/sh\ncd \"${0%/*}\"\necho $$ >>pids\nwhile [ ! -e go ]; do sleep 0.02; done\necho '{\"results\": []}'\n";
+            std::fs::write(&tool, script).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:/usr/bin:/bin", bin.path().display());
+            let says = [("a", "It is 40 m long."), ("writer", "final answer")];
+            let (models, url) = Models::serve(&says, "", "").await;
+            let more = [
+                ("PATH", path.as_str()),
+                ("MIOS_DAG_EMPTY_NATIVE_FALLBACK", "false"),
+            ];
+            let app = app(&url, &["a"], &more);
+            let plan = Some(json!({"web": true}));
+            let run = respond_agent_dag(&app, plan_for(&["a"]), plan, turn(true, "fixture query"));
+            let mut body = run.await.unwrap().into_body().into_data_stream();
+            let mut wire = String::new();
+            let pids = || std::fs::read_to_string(file("pids")).unwrap_or_default();
+            let other = ctx::spawn(std::future::pending::<()>());
+            let read = async {
+                while let Some(piece) = body.next().await {
+                    wire.push_str(std::str::from_utf8(&piece.unwrap()).unwrap());
+                }
+            };
+            tokio::select! {
+                () = read => panic!("the search has not ended"),
+                () = until("the search starts", || pids().ends_with('\n')) => {}
+            }
+            assert_eq!(models.asked(), [""; 0], "leaves: {leaves}");
+            if leaves {
+                drop(body);
+                let search = format!("/proc/{}", pids().trim());
+                until("the search is stopped", || {
+                    !std::path::Path::new(&search).exists()
+                })
+                .await;
+                std::fs::write(file("go"), "").unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(models.asked(), [""; 0]);
+            } else {
+                std::fs::write(file("go"), "").unwrap();
+                while let Some(piece) = body.next().await {
+                    wire.push_str(std::str::from_utf8(&piece.unwrap()).unwrap());
+                }
+                assert_eq!(typed(&wire), "final answer");
+                assert_eq!((stops(&wire), wire.matches("data: [DONE]").count()), (1, 1));
+                assert_eq!(
+                    events(&wire).last().unwrap()["choices"][0]["finish_reason"],
+                    "stop"
+                );
+                assert!(wire.ends_with("data: [DONE]\n\n"), "{wire}");
+                assert_eq!(pids().lines().count(), 1, "one search for all");
+            }
+            assert!(!other.is_finished(), "leaves: {leaves}");
+            other.abort();
+        }
+
+        // As a stream that is held in its combined answer, which shows as it is written but is not the answer yet.
+        let findings = [
+            "First actual model finding.",
+            "Second actual model finding.",
+        ];
+        let says = [
+            ("a", findings[0]),
+            ("b", findings[1]),
+            ("writer", LIVE_ANSWER),
+        ];
+        for (mode, ends, error) in [
+            ("normal", "", None),
+            ("no thinking", "", None),
+            ("error event", "error", Some("invalid_synthesis_stream")),
+            ("connection cut", "cut", Some("synthesis_unavailable")),
+            ("reader leaves", "", None),
+        ] {
+            let (models, url) = Models::serve(&says, "writer", ends).await;
+            let app = app(&url, &["a", "b"], &[]);
+            let quiet = json!({"enable_thinking": false});
+            let turn = SwarmTurn {
+                chat_template_kwargs: (mode == "no thinking").then_some(quiet),
+                ..turn(true, "Compare findings")
+            };
+            let plan = Some(json!({"intent": "agent"}));
+            let run = respond_agent_dag(&app, plan_for(&["a", "b"]), plan, turn);
+            let mut body = run.await.unwrap().into_body().into_data_stream();
+            let mut wire = String::new();
+            let limit = Duration::from_secs(10);
+            let shown = async {
+                while said(&wire, "synthesis", "content").is_empty() {
+                    let piece = body.next().await.unwrap().unwrap();
+                    wire.push_str(std::str::from_utf8(&piece).unwrap());
+                }
+            };
+            assert!(
+                tokio::time::timeout(limit, shown).await.is_ok(),
+                "{mode}: nothing shown"
+            );
+            let shown = &events(&wire).pop().unwrap()["choices"][0]["delta"]["reasoning_content"];
+            assert_eq!(shown, LIVE_ANSWER, "{mode}");
+            assert_eq!((stops(&wire), typed(&wire).as_str()), (0, ""), "{mode}");
+            assert!(!wire.contains("[DONE]"), "{mode}");
+            assert_eq!(models.closed.load(SeqCst), 0, "{mode}");
+            let asked = models.asked();
+            assert_eq!(
+                asked.iter().filter(|name| *name == "writer").count(),
+                1,
+                "{mode}"
+            );
+            let request = models.request("writer");
+            assert_eq!(request["stream"], true, "{mode}");
+            let thinking = &request["chat_template_kwargs"]["enable_thinking"];
+            assert_eq!(thinking, &json!(mode != "no thinking"), "{mode}");
+            let given = request["messages"].to_string();
+            for part in [
+                findings[0],
+                findings[1],
+                "AGENTS' FINDINGS",
+                "User's ORIGINAL message",
+            ] {
+                assert!(given.contains(part), "{mode}: {part}");
+            }
+
+            if mode == "reader leaves" {
+                drop(body);
+                until("the writer is stopped", || models.closed.load(SeqCst) == 1).await;
+                continue;
+            }
+            models.go.add_permits(1);
+            while let Some(piece) = body.next().await {
+                wire.push_str(std::str::from_utf8(&piece.unwrap()).unwrap());
+            }
+            let answer = typed(&wire);
+            let errors = said(&wire, "synthesis", "error");
+            let codes: Vec<_> = errors.iter().map(|e| e["error"].as_str()).collect();
+            assert_eq!(codes, Vec::from_iter(error.map(Some)), "{mode}");
+            if error.is_some() {
+                assert!(!answer.contains(LIVE_ANSWER), "{mode}: {answer}");
+                assert!(
+                    findings.iter().all(|found| answer.contains(found)),
+                    "{mode}: {answer}"
+                );
+            } else {
+                assert_eq!(answer, LIVE_ANSWER, "{mode}");
+            }
+            assert!(!wire.contains("private synthesis diagnostic"), "{mode}");
+            assert_eq!(
+                (stops(&wire), wire.matches("data: [DONE]").count()),
+                (1, 1),
+                "{mode}"
+            );
+            until("the writer's stream is closed", || {
+                models.closed.load(SeqCst) == 1
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn findings_research_and_the_audit_reach_the_synthesis() {
         let dag = json!({"nodes": [
             {"id": "t1", "web": true, "_grounding": " found "},
             {"id": "t2", "_grounding": "found"},
@@ -1161,71 +1531,7 @@ mod tests {
         let empty = synthesis_input(" ", "");
         assert!(empty.starts_with("\n\nGROUNDING RULES (check before you answer):\n  1) If RAW"));
         assert!(empty.contains("couldn't find specific results from live sources"));
-    }
 
-    #[test]
-    fn research_of_a_deepening_node_wins_over_the_other_nodes_older_copies() {
-        let app = App::for_test(
-            "[ports]\nagent_pipe = 1\nllm_light = 2\npgvector = 3\n",
-            &[],
-        );
-        let old = json!({"web": true, "_web_sources": "old"});
-        let new = json!({"web": false, "_web_sources": "new", "_web_stats": {"real": 2}});
-        let mut run = Run {
-            settings: app.part::<Settings>(),
-            app,
-            turn: Arc::new(SwarmTurn {
-                streaming: false,
-                chat_id: String::new(),
-                model: String::new(),
-                session_id: None,
-                last_user_text: String::new(),
-                persona_system: String::new(),
-                chat_template_kwargs: None,
-            }),
-            dag: json!({"nodes": [{"_refined": new}, {"_refined": old}, {}]}),
-            refined: Some(old.clone()),
-        };
-        run.keep_research();
-        assert_eq!(
-            run.refined,
-            Some(json!({"web": true, "_web_sources": "new", "_web_stats": {"real": 2}}))
-        );
-    }
-
-    #[tokio::test]
-    async fn the_plan_lists_the_tools_that_ran_for_a_node_when_it_lists_the_shared_ones() {
-        for (shared, listed) in [(true, 2), (false, 0)] {
-            let app = App::for_test(
-                "[ports]\nagent_pipe = 1\nllm_light = 2\npgvector = 3\n\
-                 [verbs.mios_apps]\nsection = \"x\"\npermission = \"read\"\ndesc = \"Apps\"\n",
-                &[],
-            );
-            let mut run = Run {
-                settings: app.part::<Settings>(),
-                app,
-                turn: Arc::new(SwarmTurn {
-                    streaming: false,
-                    chat_id: String::new(),
-                    model: String::new(),
-                    session_id: None,
-                    last_user_text: String::new(),
-                    persona_system: String::new(),
-                    chat_template_kwargs: None,
-                }),
-                dag: json!({"nodes": [
-                    {"id": "a", "agent": "x", "prompt": "Look", "local_state": true}]}),
-                refined: Some(json!({"local_state": shared, "state_scope": "inventory"})),
-            };
-            run.ground(None).await;
-            let node = &run.dag["nodes"][0];
-            assert_eq!(rows(&node["_refined"], READ_STEPS).len(), listed, "{node}");
-            assert_eq!(Some(&node["_refined"]), run.refined.as_ref());
-        }
-    }
-
-    #[test]
-    fn the_audit_block_lists_every_node_without_its_output() {
         let result = json!({
             "nodes_total": 1, "nodes_executed": 1, "success": false,
             "node_results": [{"tool": "kill", "node_id": "t1", "success": true, "output": "é2"}, 5],
@@ -1240,9 +1546,80 @@ mod tests {
              \"satisfied\": null,\n      \"output_chars\": 2\n    }\n  ]\n}\n```\n</details>"
         );
         assert_eq!(tools_run(&result), ["kill"]);
+        let several = json!({"node_results": [
+            {"tool": "kill", "success": true}, {"tool": "broken", "success": false}, {"tool": "agent:a", "success": true},
+            {"tool": "kill", "success": true}, {"tool": "list", "success": true}, {"success": true},
+        ]});
+        assert_eq!(tools_run(&several), ["kill", "list"]);
         assert_eq!(
             (count_satisfied(&result), count_unsatisfied(&result)),
             (1, 0)
         );
+
+        let run = |dag: Value, refined: &Value| {
+            let app = App::for_test(
+                &format!("{PORTS}[verbs.mios_apps]\nsection = \"x\"\npermission = \"read\"\ndesc = \"Apps\"\n"),
+                &[],
+            );
+            Run {
+                settings: app.part::<Settings>(),
+                app,
+                turn: Arc::new(turn(false, "")),
+                dag,
+                refined: Some(refined.clone()),
+                old_stalls: None,
+            }
+        };
+        // Only a slow lane gets long facts cut.
+        let reader = run(json!({}), &Value::Null);
+        let (cut, whole) = ("é".repeat(1499), "é".repeat(1500));
+        let long = format!("{cut}  more");
+        for (lane, facts, expected) in [
+            ("gpu", &long, long.clone()),
+            ("cpu", &whole, whole.clone()),
+            (
+                "cpu",
+                &long,
+                format!("{cut}\n[...trimmed for the light lane...]"),
+            ),
+        ] {
+            let agent = json!({"endpoint": "http://h:1/v1", "lane": lane});
+            reader.app.part::<AgentRegistry>().insert("x", agent);
+            let given = reader.fitted(&json!({"agent": "x"}), facts);
+            assert_eq!(given, expected, "{lane}, {} characters", py::len(facts));
+        }
+        // Research of a deepening node wins over the other nodes' older copies.
+        let old = json!({"web": true, "_web_sources": "old"});
+        let new = json!({"web": false, "_web_sources": "new", "_web_stats": {"real": 2}});
+        let mut deepened = run(
+            json!({"nodes": [{"_refined": new}, {"_refined": old}, {}]}),
+            &old,
+        );
+        deepened.keep_research();
+        assert_eq!(
+            deepened.refined,
+            Some(json!({"web": true, "_web_sources": "new", "_web_stats": {"real": 2}}))
+        );
+        // The plan lists the tools that ran for a node when it lists the shared ones.
+        for (shared, listed) in [(true, 2), (false, 0)] {
+            let node = json!({"id": "a", "agent": "x", "prompt": "Look", "local_state": true});
+            let plan = json!({"local_state": shared, "state_scope": "inventory"});
+            let mut run = run(json!({"nodes": [node]}), &plan);
+            run.ground(None).await;
+            let node = &run.dag["nodes"][0];
+            assert_eq!(
+                rows(&node["_refined"], READ_STEPS).len(),
+                listed,
+                "shared: {shared}, {node}"
+            );
+            assert_eq!(
+                Some(&node["_refined"]),
+                run.refined.as_ref(),
+                "shared: {shared}"
+            );
+            let names: Vec<_> = node.as_object().unwrap().keys().collect();
+            let added = ["_grounding", "_base_query", "_refined"];
+            assert_eq!(names[4..], added, "the order of the stored statement");
+        }
     }
 }

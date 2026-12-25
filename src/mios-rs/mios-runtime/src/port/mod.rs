@@ -209,6 +209,7 @@ pub mod mios_socket_swap;
 pub mod mios_storage_segregate;
 pub mod mios_subuid_alloc;
 pub mod mios_suggestion_refresh;
+pub mod mios_sync_theme;
 pub mod mios_sync_toml;
 pub mod mios_sys_env;
 pub mod mios_sys_sync;
@@ -519,6 +520,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_storage_segregate::TOOLS,
     mios_subuid_alloc::TOOLS,
     mios_suggestion_refresh::TOOLS,
+    mios_sync_theme::TOOLS,
     mios_sync_toml::TOOLS,
     mios_sys_env::TOOLS,
     mios_sys_sync::TOOLS,

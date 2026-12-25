@@ -192,6 +192,10 @@ mod tests {
     use super::*;
 
     const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
+    const FLOOR: [u32; 19] = [
+        101, 155, 161, 165, 166, 175, 176, 246, 248, 249, 250, 298, 303, 304, 308, 313, 320, 321,
+        323,
+    ];
 
     /// What the kernel's interpreter would return for one call.
     fn run(program: &[u8], arch: u32, number: u32) -> u32 {
@@ -211,27 +215,54 @@ mod tests {
     }
 
     #[test]
-    fn configuration_extends_the_floor_and_unknown_names_are_dropped() {
-        let base = resolve_denylist("x86_64", &[]).unwrap();
-        assert_eq!(
-            base,
-            [
-                101, 155, 161, 165, 166, 175, 176, 246, 248, 249, 250, 298, 303, 304, 308, 313,
-                320, 321, 323
-            ]
-        );
-        let extra = ["swapon", " reboot\u{1f}", "not_a_syscall", "", "mount"].map(str::to_string);
-        assert_eq!(
-            resolve_denylist("x86_64", &extra).unwrap(),
-            [
-                101, 155, 161, 165, 166, 167, 169, 175, 176, 246, 248, 249, 250, 298, 303, 304,
-                308, 313, 320, 321, 323
-            ]
-        );
-    }
+    fn the_floor_and_the_program_are_those_of_the_kernel_interface() {
+        // A wrong number denies the wrong call.
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[rustfmt::skip]
+            let kernel = [
+                ("mount", libc::SYS_mount), ("umount2", libc::SYS_umount2), ("pivot_root", libc::SYS_pivot_root),
+                ("chroot", libc::SYS_chroot), ("ptrace", libc::SYS_ptrace),
+                ("process_vm_readv", libc::SYS_process_vm_readv), ("process_vm_writev", libc::SYS_process_vm_writev),
+                ("kexec_load", libc::SYS_kexec_load), ("kexec_file_load", libc::SYS_kexec_file_load),
+                ("init_module", libc::SYS_init_module), ("finit_module", libc::SYS_finit_module),
+                ("delete_module", libc::SYS_delete_module), ("bpf", libc::SYS_bpf),
+                ("perf_event_open", libc::SYS_perf_event_open), ("add_key", libc::SYS_add_key),
+                ("keyctl", libc::SYS_keyctl), ("request_key", libc::SYS_request_key), ("swapon", libc::SYS_swapon),
+                ("swapoff", libc::SYS_swapoff), ("reboot", libc::SYS_reboot), ("settimeofday", libc::SYS_settimeofday),
+                ("clock_settime", libc::SYS_clock_settime), ("setns", libc::SYS_setns),
+                ("userfaultfd", libc::SYS_userfaultfd), ("open_by_handle_at", libc::SYS_open_by_handle_at),
+                ("name_to_handle_at", libc::SYS_name_to_handle_at),
+            ];
+            let ours = syscall_numbers("x86_64").unwrap();
+            assert_eq!(
+                ours.iter()
+                    .map(|(name, n)| (*name, i64::from(*n)))
+                    .collect::<Vec<_>>(),
+                kernel
+            );
+        }
+        let with = |added: &[u32]| {
+            let mut all = [&FLOOR, added].concat();
+            all.sort_unstable();
+            all
+        };
+        for (extra, denied) in [
+            (&[][..], with(&[])),
+            (&["not_a_syscall"], with(&[])),
+            (
+                &["swapon", " reboot\u{1f}", "not_a_syscall", "", "mount"],
+                with(&[167, 169]),
+            ),
+        ] {
+            let names: Vec<String> = extra.iter().map(|name| name.to_string()).collect();
+            assert_eq!(
+                resolve_denylist("x86_64", &names).unwrap(),
+                denied,
+                "{extra:?}"
+            );
+        }
 
-    #[test]
-    fn the_program_has_the_layout_python_emits() {
         let layout = |deny| {
             [
                 insn(0x20, 0, 0, 4),
@@ -262,44 +293,55 @@ mod tests {
     }
 
     #[test]
-    fn only_unlisted_native_calls_of_the_right_architecture_pass() {
-        let floor = resolve_denylist("x86_64", &[]).unwrap();
-        for denied in [vec![100], floor, (100..352).collect()] {
-            for deny in [RET_EPERM, RET_KILL_PROCESS] {
-                let action = if deny == RET_EPERM { "errno" } else { "kill" };
-                let program = build_filter("x86_64", &denied, action).unwrap();
-                for number in 0..400 {
-                    let listed = denied.contains(&number);
-                    let want = if listed { deny } else { RET_ALLOW };
-                    assert_eq!(run(&program, AUDIT_ARCH_X86_64, number), want, "{number}");
-                    let x32 = X32_SYSCALL_BIT | number;
-                    assert_eq!(run(&program, AUDIT_ARCH_X86_64, x32), deny, "x32 {number}");
-                    for arch in [0x4000_0003, AUDIT_ARCH_AARCH64] {
-                        assert_eq!(run(&program, arch, number), deny, "{arch:#x} {number}");
+    fn only_unlisted_native_calls_pass_and_no_open_filter_is_built() {
+        let build = |arch, denied: &[u32], deny| match arch {
+            AUDIT_ARCH_X86_64 if deny == RET_EPERM => build_filter("x86_64", denied, "errno"),
+            AUDIT_ARCH_X86_64 => build_filter("x86_64", denied, "kill"),
+            _ => assemble(arch, denied, deny),
+        };
+        for (arch, denied, deny) in [
+            (AUDIT_ARCH_X86_64, vec![100], RET_EPERM),
+            (AUDIT_ARCH_X86_64, vec![100], RET_KILL_PROCESS),
+            (AUDIT_ARCH_X86_64, FLOOR.to_vec(), RET_EPERM),
+            (AUDIT_ARCH_X86_64, FLOOR.to_vec(), RET_KILL_PROCESS),
+            // As many as a jump reaches.
+            (AUDIT_ARCH_X86_64, (100..352).collect(), RET_EPERM),
+            (AUDIT_ARCH_X86_64, (100..352).collect(), RET_KILL_PROCESS),
+            (AUDIT_ARCH_AARCH64, (100..353).collect(), RET_EPERM),
+        ] {
+            let program = build(arch, &denied, deny).unwrap();
+            for number in (0..400).chain([X32_SYSCALL_BIT - 1]) {
+                let case = format!("{arch:#x} {} {deny:#x} {number}", denied.len());
+                let listed = denied.contains(&number);
+                let want = if listed { deny } else { RET_ALLOW };
+                assert_eq!(run(&program, arch, number), want, "{case}");
+                for other in [0x4000_0003, AUDIT_ARCH_X86_64, AUDIT_ARCH_AARCH64] {
+                    if other != arch {
+                        assert_eq!(run(&program, other, number), deny, "{case} {other:#x}");
                     }
                 }
-                for (number, want) in [(X32_SYSCALL_BIT - 1, RET_ALLOW), (u32::MAX, deny)] {
-                    assert_eq!(run(&program, AUDIT_ARCH_X86_64, number), want);
+                if arch == AUDIT_ARCH_X86_64 {
+                    let x32 = X32_SYSCALL_BIT | number;
+                    assert_eq!(run(&program, arch, x32), deny, "x32 {case}");
                 }
             }
+            if arch == AUDIT_ARCH_X86_64 {
+                let case = format!("{} {deny:#x}", denied.len());
+                assert_eq!(run(&program, arch, u32::MAX), deny, "u32::MAX {case}");
+            }
         }
-        let denied: Vec<u32> = (100..353).collect();
-        let program = assemble(AUDIT_ARCH_AARCH64, &denied, RET_EPERM).unwrap();
-        for number in 0..400 {
-            let listed = denied.contains(&number);
-            let want = if listed { RET_EPERM } else { RET_ALLOW };
-            assert_eq!(run(&program, AUDIT_ARCH_AARCH64, number), want, "{number}");
-            assert_eq!(run(&program, AUDIT_ARCH_X86_64, number), RET_EPERM);
-        }
-    }
 
-    #[test]
-    fn no_filter_is_better_than_an_open_one() {
         let unknown = SeccompUnsupported("no verified seccomp table for 'riscv64'".to_string());
         assert_eq!(resolve_denylist("riscv64", &[]), Err(unknown.clone()));
+        assert_eq!(audit_arch("riscv64"), Err(unknown.clone()));
         assert_eq!(build_filter("riscv64", &[1], "errno"), Err(unknown));
-        assert!(build_filter("x86_64", &[], "errno").is_err());
-        assert!(build_filter("x86_64", &[1; 253], "errno").is_err());
-        assert!(assemble(AUDIT_ARCH_AARCH64, &[1; 254], RET_EPERM).is_err());
+        for (arch, denied) in [
+            (AUDIT_ARCH_X86_64, vec![]),
+            (AUDIT_ARCH_X86_64, vec![1; 253]),
+            (AUDIT_ARCH_AARCH64, vec![1; 254]),
+        ] {
+            let built = build(arch, &denied, RET_EPERM);
+            assert!(built.is_err(), "{arch:#x} {}", denied.len());
+        }
     }
 }

@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/agent_call.py, src/mios-rs/mios-agent-pipe/src/streaming.rs, src/mios-rs/mios-agent-pipe/src/routing/dag_exec.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
 mod kv;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use kv::KvResident;
 
@@ -14,6 +14,7 @@ use crate::{
     app::{App, Part},
     context::tokenize::{count_messages, count_text},
     ctx,
+    dispatch::Without,
     http::{self, Timeout},
     kernel::{
         config::{dispatch_num, env_set, env_str, hostport, toml_section, Config},
@@ -308,6 +309,17 @@ fn read_only(headers: &[(String, String)]) -> Headers {
 }
 
 /// The credential, turn, recursion and trace headers of a request to `ep`.
+/// Where a helper agent is reached: nowhere, when this caller may not have everything done for it and the agent is
+/// Hermes. Hermes has MiOS tools of its own and never hears of the limit.
+fn helper_binding(app: &Arc<App>, cfg: &Value, engine: Option<&str>) -> (String, String) {
+    let (ep, model) = agent_binding(app, cfg, engine);
+    let limited = ctx::get::<Without>().is_some_and(|without| !without.0.is_empty());
+    if limited && hostport(&ep) == app.part::<Config>().hermes_worker_hostport {
+        return (String::new(), model);
+    }
+    (ep, model)
+}
+
 fn outgoing_headers(app: &Arc<App>, headers: &[(String, String)], ep: &str) -> Headers {
     let mut headers = headers.to_vec();
     apply_outbound_auth(app, &mut headers, ep);
@@ -728,7 +740,7 @@ fn complete<'a>(
         ctx::set(DispatchAgent(name.to_owned()));
         let headers = read_only(headers);
         let engine = prefer_cpu.then(|| agent_offload_engine(app, cfg)).flatten();
-        let (ep, model) = agent_binding(app, cfg, engine.as_deref());
+        let (ep, model) = helper_binding(app, cfg, engine.as_deref());
         let reason = if ep.is_empty() {
             "no endpoint".to_owned()
         } else {
@@ -928,7 +940,7 @@ pub fn call_agent_stream_inner<'a>(
     Box::pin(async move {
         ctx::set(DispatchAgent(name.to_owned()));
         let engine = prefer_cpu.then(|| agent_offload_engine(app, cfg)).flatten();
-        let (ep, model) = agent_binding(app, cfg, engine.as_deref());
+        let (ep, model) = helper_binding(app, cfg, engine.as_deref());
         let lane = ["_stream_lane", "lane"]
             .iter()
             .map(|key| py::str_or_empty(&cfg[key]))

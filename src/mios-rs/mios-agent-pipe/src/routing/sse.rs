@@ -23,10 +23,17 @@ use axum::{
     Json,
 };
 use futures_util::{future::BoxFuture, stream::BoxStream, StreamExt};
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::{sync::mpsc, task::JoinError, time::sleep};
 
 /// The most that is read of one model's reply.
@@ -416,6 +423,33 @@ pub fn collect_chat_stream<'a>(
     })
 }
 
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
+}
+
+/// Some servers cut a text inside an emoji. `event` with `half`, the first half of a surrogate pair that ended a text of the event
+/// before, put back where the second one stands, and the half this event ends with, taken out of it. A half whose other never comes
+/// is left out.
+fn rejoined<'a>(event: &'a str, half: &str) -> (Cow<'a, str>, String) {
+    static LAST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r#"((?:^|[^\\])(?:\\\\)*)(\\u[dD][89abAB][[:xdigit:]]{2})""#));
+    static FIRST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r#"([:\[,]\s*")(\\u[dD][c-fC-F][[:xdigit:]]{2})"#));
+    let mut event = Cow::Borrowed(event);
+    if !half.is_empty() {
+        event = FIRST
+            .replace_all(&event, format!("${{1}}{half}${{2}}"))
+            .into_owned()
+            .into();
+    }
+    let Some(found) = LAST.captures(&event) else {
+        return (event, String::new());
+    };
+    let half = found[2].to_owned();
+    let event = LAST.replace_all(&event, "${1}\"").into_owned();
+    (event.into(), half)
+}
+
 /// The lines of a reply put together. A partial, malformed or unacknowledged stream is never a result.
 async fn read_chat_stream(
     response: http::Response,
@@ -442,6 +476,7 @@ async fn read_chat_stream(
     // The data lines of the event being read, and the lines of a reply that is no event stream.
     let (mut data, mut plain) = (Vec::<String>::new(), Vec::<String>::new());
     let (mut saw_sse, mut over) = (false, false);
+    let mut half = String::new();
     'reply: while !over {
         let found = match pieces.next().await {
             Some(piece) => lines.feed(&piece?),
@@ -479,9 +514,11 @@ async fn read_chat_stream(
                 data.clear();
                 break 'reply;
             }
+            let (event, rest) = rejoined(&event, &half);
             match py::loads(&event) {
                 Ok(raw) => {
                     data.clear();
+                    half = rest;
                     whole.take(&raw).await?;
                 }
                 Err(_) if line.is_empty() => return Err(code("invalid_sse_json")),
@@ -1162,13 +1199,19 @@ pub fn disconnect_aware_response(app: &Arc<App>, response: Response) -> Response
 mod tests {
     use super::*;
     use crate::routing::participant_display::tests::app_on;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
+    use futures_util::stream::{self, iter};
+    use std::{
+        future::{pending, ready},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        },
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
+        sync::Notify,
+        task::JoinHandle,
         time::timeout,
     };
 
@@ -1176,10 +1219,6 @@ mod tests {
 
     fn parsed(frame: &str) -> Value {
         participant_display::frame(frame).unwrap().payload
-    }
-
-    fn delta(frame: &str) -> Value {
-        parsed(frame)["choices"][0]["delta"].clone()
     }
 
     /// True once this value is dropped.
@@ -1190,78 +1229,152 @@ mod tests {
         }
     }
 
-    async fn becomes_true(flag: &AtomicBool) {
+    async fn becomes_true(flag: &AtomicBool, label: &str) {
         let wait = async {
             while !flag.load(Ordering::SeqCst) {
                 sleep(Duration::from_millis(2)).await;
             }
         };
-        timeout(SOON, wait).await.unwrap();
+        timeout(SOON, wait).await.expect(label);
     }
 
-    /// The reply of a server that sends `head` and then each of `pieces` on its own.
-    async fn reply(head: &str, pieces: Vec<Vec<u8>>) -> http::Response {
+    // ---- reading -------------------------------------------------------------------------------
+
+    type Pieces = BoxStream<'static, Vec<u8>>;
+
+    fn cut(wire: &str, width: usize) -> Pieces {
+        let pieces: Vec<_> = wire.as_bytes().chunks(width).map(Vec::from).collect();
+        Box::pin(iter(pieces))
+    }
+
+    /// The address of a server that sends `head` and then each of `pieces` on its own, and the request it got once the
+    /// caller has closed the connection.
+    async fn upstream(head: &str, mut pieces: Pieces) -> (String, JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let head = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
-        tokio::spawn(async move {
-            let (mut to, _) = listener.accept().await.unwrap();
-            let _ = to.read(&mut [0; 4096]).await;
-            to.write_all(head.as_bytes()).await.unwrap();
-            for piece in pieces {
-                if to.write_all(&piece).await.is_err() {
-                    return;
+        let server = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            connection.set_nodelay(true).unwrap();
+            let (mut from, mut to) = connection.split();
+            let mut asked = String::new();
+            loop {
+                if let Some((head, body)) = asked.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "));
+                    if body.len() == length.map_or(0, |length| length.parse().unwrap()) {
+                        break;
+                    }
                 }
-                tokio::task::yield_now().await;
+                let mut part = [0; 4096];
+                let count = from.read(&mut part).await.unwrap();
+                asked += &String::from_utf8_lossy(&part[..count]).to_lowercase();
             }
+            let closed = async { while matches!(from.read(&mut [0; 64]).await, Ok(1..)) {} };
+            tokio::pin!(closed);
+            let send = async {
+                to.write_all(head.as_bytes()).await?;
+                while let Some(piece) = pieces.next().await {
+                    to.write_all(&piece).await?;
+                    tokio::task::yield_now().await;
+                }
+                to.shutdown().await
+            };
+            tokio::select! {
+                () = &mut closed => return asked,
+                _ = send => {}
+            }
+            closed.await;
+            asked
         });
-        http::get(url).timeout(5.0).send().await.unwrap()
+        (url, server)
     }
 
-    /// What `read_chat_stream` makes of these bytes, and the events it sent.
+    /// What `collect_chat_stream` makes of this reply, and the events it sent. A refusal is its status and body.
     async fn collect(
+        app: &Arc<App>,
+        label: &str,
         head: &str,
-        pieces: Vec<Vec<u8>>,
-    ) -> (Result<Value, ChatStreamError>, Vec<Value>) {
+        pieces: Pieces,
+    ) -> (Result<Value, String>, Vec<Value>) {
+        let (url, server) = upstream(head, pieces).await;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let kept = seen.clone();
         let sink: EventSink = Arc::new(move |event| {
             kept.lock().unwrap().push(event);
-            Box::pin(async {})
+            Box::pin(ready(()))
         });
-        let response = reply(head, pieces).await;
-        let read = read_chat_stream(response, "asked".into(), &sink, &["stop", "tool_calls"]);
-        let result = timeout(SOON, read).await.unwrap();
+        let headers = [
+            ("aCcEpT-EnCoDiNg", "gzip"),
+            ("X-Caller", "unchanged"),
+            ("Authorization", "Bearer fixture"),
+        ];
+        let headers = headers.map(|(name, value)| (name.into(), value.into()));
+        let read = async {
+            let payload = json!({"model": "asked"});
+            let finishes = ["stop", "tool_calls"];
+            let read = collect_chat_stream(
+                app,
+                &url,
+                &payload,
+                headers.into(),
+                5.0.into(),
+                sink,
+                &finishes,
+            );
+            match read.await {
+                Err(ChatStreamError::Status(reply)) => {
+                    let status = reply.status;
+                    let body = match bounded_response_body(*reply).await {
+                        Ok(body) => String::from_utf8(body).unwrap(),
+                        Err(why) => why.to_string(),
+                    };
+                    Err(format!("{status} {body}"))
+                }
+                read => read.map_err(|why| why.to_string()),
+            }
+        };
+        let result = timeout(SOON, read).await.expect(label);
+        let asked = timeout(SOON, server).await.expect(label).unwrap();
+        for sent in [
+            "\r\naccept-encoding: identity\r\n",
+            "\r\nx-caller: unchanged\r\n",
+            "\r\nauthorization: bearer fixture\r\n",
+            r#"{"model": "asked", "stream": true}"#,
+        ] {
+            assert!(asked.contains(sent), "{label}: {asked}");
+        }
+        assert!(!asked.contains("gzip"), "{label}: {asked}");
         let seen = seen.lock().unwrap().clone();
         (result, seen)
     }
 
-    async fn failure(text: &str) -> String {
-        let (result, _) = collect("200 OK", vec![text.into()]).await;
-        result.unwrap_err().to_string()
-    }
-
-    #[test]
-    fn a_plain_no_to_thinking_wins() {
-        let payload =
-            json!({"max_tokens": 23, "chat_template_kwargs": {"operator_option": "keep"}});
-        let on = json!({"enable_thinking": true});
-        let off = json!({"chat_template_kwargs": {"enable_thinking": false}});
-        assert_eq!(
-            visible_thinking_payload(payload.clone(), Some(&off), Some(&on)),
-            json!({"max_tokens": 23,
-                "chat_template_kwargs": {"operator_option": "keep", "enable_thinking": false}})
-        );
-        // Only an exact false counts.
-        let zero = json!({"enable_thinking": 0});
-        let asked = visible_thinking_payload(payload, Some(&json!({})), Some(&zero));
-        assert_eq!(asked["chat_template_kwargs"]["enable_thinking"], true);
-    }
-
     #[tokio::test]
-    async fn every_line_ending_and_split_gives_the_same_answer() {
+    async fn a_reply_is_read_to_its_acknowledged_end_or_refused() {
+        let app = App::for_test("", &[]);
+        let whole = |model: &str, message: Value, finish: &str, usage: Value, buffered: bool| {
+            let mut full = json!({"role": "assistant", "content": ""});
+            for (key, value) in message.as_object().unwrap() {
+                full[key] = value.clone();
+            }
+            json!({"model": model, "usage": usage, "buffered": buffered,
+                "choices": [{"index": 0, "message": full, "finish_reason": finish}]})
+        };
+        let called = |calls: &[(&str, &str, &str)]| -> Value {
+            let calls = calls.iter().map(|(id, name, arguments)| {
+                json!({"id": id, "type": "function", "function": {"name": name, "arguments": arguments}})
+            });
+            json!({"tool_calls": calls.collect::<Vec<_>>()})
+        };
+        let said = |kind: &str, text: &str, model: &str| json!({"kind": kind, "text": text, "model": model});
+        let calls = |calls: Value| json!({"choices": [{"delta": {"tool_calls": calls}}]});
+        let done = "data: [DONE]\n\n";
+
+        // ---- what is an answer, whole
+        let mut rows: Vec<(String, Pieces, Value, Vec<Value>)> = Vec::new();
         let answer = "Actual café 🌐 final";
-        let said = json!({"model": "actual", "choices": [{"delta":
+        let first = json!({"model": "actual", "choices": [{"delta":
             {"reasoning_content": "Real pensé", "content": answer}}]});
         let end = json!({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"n": 1}});
         for [a, b, c] in [
@@ -1270,128 +1383,175 @@ mod tests {
             ["\r\n", "\r\n", "\r\n"],
             ["\r", "\r\n", "\n"],
         ] {
-            let wire = format!("data: {said}{a}{a}: note{a}data:{end}{b}{b}data: [DONE]{c}{c}");
+            let wire = format!("data: {first}{a}{a}: note{a}data:{end}{b}{b}data: [DONE]{c}{c}");
             for width in [1, 2, 7, 65536] {
+                let label = format!("line ends {a:?} {b:?} {c:?} in pieces of {width}");
                 let mut lines = Lines::default();
-                let mut whole: Vec<_> = wire
+                let mut found: Vec<_> = wire
                     .as_bytes()
                     .chunks(width)
                     .flat_map(|piece| lines.feed(piece))
                     .collect();
-                whole.push(lines.held);
-                let texts: Vec<_> = whole
+                found.push(lines.held);
+                let texts: Vec<_> = found
                     .into_iter()
                     .map(|line| String::from_utf8(line).unwrap())
                     .collect();
-                assert_eq!(
-                    texts,
-                    [
-                        &format!("data: {said}"),
-                        "",
-                        ": note",
-                        &format!("data:{end}"),
-                        "",
-                        "data: [DONE]",
-                        "",
-                        ""
-                    ]
-                );
+                let (first, end) = (format!("data: {first}"), format!("data:{end}"));
+                let wanted = [&first, "", ": note", &end, "", "data: [DONE]", "", ""];
+                assert_eq!(texts, wanted, "{label}");
+                rows.push((
+                    label,
+                    cut(&wire, width),
+                    whole(
+                        "actual",
+                        json!({"content": answer, "reasoning_content": "Real pensé"}),
+                        "stop",
+                        json!({"n": 1}),
+                        false,
+                    ),
+                    vec![
+                        said("reasoning", "Real pensé", "actual"),
+                        said("content", answer, "actual"),
+                    ],
+                ));
             }
-            let pieces = wire.as_bytes().chunks(7).map(Vec::from).collect();
-            let (result, seen) = collect("200 OK", pieces).await;
-            assert_eq!(
-                result.unwrap(),
-                json!({"model": "actual", "choices": [{"index": 0, "message": {"role": "assistant",
-                    "content": answer, "reasoning_content": "Real pensé"}, "finish_reason": "stop"}],
-                    "usage": {"n": 1}, "buffered": false})
-            );
-            assert_eq!(
-                seen,
-                [
-                    json!({"kind": "reasoning", "text": "Real pensé", "model": "actual"}),
-                    json!({"kind": "content", "text": answer, "model": "actual"})
-                ]
-            );
         }
-    }
-
-    #[tokio::test]
-    async fn tool_calls_are_put_together_from_their_fragments() {
-        let rows = [
-            json!({"choices": [{"delta": {"tool_calls": [
-                {"index": 1, "id": "b", "function": {"name": "clock", "arguments": "{}"}},
-                {"index": 0, "id": "a", "function": {"name": "read", "arguments": "{\"x\":"}}]}}]}),
-            json!({"choices": [{"delta": {"tool_calls": [
-                {"id": "a", "function": {"name": "read", "arguments": "1}"}}]},
-                "finish_reason": "tool_calls"}]}),
-        ];
-        // No blank line between the events.
-        let wire: String = rows.iter().map(|row| format!("data: {row}\n")).collect();
-        let (result, _) = collect("200 OK", vec![wire.into()]).await;
-        assert_eq!(
-            result.unwrap()["choices"][0]["message"]["tool_calls"],
-            json!([
-                {"id": "a", "type": "function", "function": {"name": "readread", "arguments": "{\"x\":1}"}},
-                {"id": "b", "type": "function", "function": {"name": "clock", "arguments": "{}"}}])
-        );
-    }
-
-    #[tokio::test]
-    async fn a_reply_that_is_no_stream_is_marked_as_buffered() {
-        let whole = json!({"model": "actual", "choices": [{"finish_reason": "tool_calls", "message":
-            {"content": "done", "tool_calls": [{"id": "a", "function": {"name": "f", "arguments": ""}}]}}]});
-        let text = serde_json::to_string_pretty(&whole).unwrap();
-        let (result, seen) = collect("200 OK", vec![text.into()]).await;
-        let result = result.unwrap();
-        assert_eq!(result["buffered"], true);
-        assert_eq!(result["choices"][0]["message"]["tool_calls"][0]["id"], "a");
-        assert_eq!(
-            seen,
-            [json!({"kind": "content", "text": "done", "model": "actual", "buffered": true})]
-        );
-        for text in [
-            "not json",
-            "[1]",
-            "{\"choices\": [{}]}",
-            "{\"error\": \"private\"}",
+        let mut last = calls(json!([{"id": "a", "function": {"name": "read", "arguments": "1}"}}]));
+        last["choices"][0]["finish_reason"] = json!("tool_calls");
+        let mut literal =
+            calls(json!([{"index": 0, "function": {"name": "read", "arguments": "}"}}]));
+        literal["choices"][0]["finish_reason"] = json!("tool_calls");
+        let called_end = json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]});
+        for (label, between, events, wanted) in [
+            (
+                "tool calls out of order, without blank lines",
+                "\n",
+                vec![
+                    calls(json!([
+                        {"index": 1, "id": "b", "function": {"name": "clock", "arguments": "{}"}},
+                        {"index": 0, "id": "a", "function": {"name": "read", "arguments": "{\"x\":"}}])),
+                    last,
+                ],
+                called(&[("a", "readread", "{\"x\":1}"), ("b", "clock", "{}")]),
+            ),
+            (
+                "a name in two pieces",
+                "\n\n",
+                vec![
+                    calls(json!([
+                        {"index": 0, "id": "call_a", "function": {"name": "sta", "arguments": "{\"x\":"}},
+                        {"index": 1, "id": "call_b", "function": {"name": "clock", "arguments": "{}"}}])),
+                    calls(json!([
+                        {"index": 0, "id": "call_a", "function": {"name": "tus", "arguments": "1}"}}])),
+                    called_end,
+                ],
+                called(&[("call_a", "status", "{\"x\":1}"), ("call_b", "clock", "{}")]),
+            ),
+            (
+                "a repeated piece is no repeated name",
+                "\n\n",
+                vec![
+                    calls(
+                        json!([{"index": 0, "id": "x", "function": {"name": "read", "arguments": "{"}}]),
+                    ),
+                    literal,
+                ],
+                called(&[("x", "readread", "{}")]),
+            ),
         ] {
-            assert_eq!(failure(text).await, "invalid_completion_fallback");
+            let wire = events
+                .iter()
+                .map(|event| format!("data: {event}{between}"))
+                .chain([done.to_owned()])
+                .collect::<String>();
+            let wanted = whole("asked", wanted, "tool_calls", Value::Null, false);
+            rows.push((label.into(), cut(&wire, 65536), wanted, vec![]));
         }
-    }
-
-    #[tokio::test]
-    async fn json_that_only_python_reads_is_no_fault() {
-        let body =
+        let mut held = said("content", "done", "actual");
+        held["buffered"] = json!(true);
+        let reply = json!({"model": "actual", "choices": [{"finish_reason": "tool_calls", "message":
+            {"content": "done", "tool_calls": [{"id": "a", "function": {"name": "f", "arguments": ""}}]}}]});
+        let mut message = called(&[("a", "f", "")]);
+        message["content"] = json!("done");
+        rows.push((
+            "a whole reply over many lines".into(),
+            cut(&serde_json::to_string_pretty(&reply).unwrap(), 65536),
+            whole("actual", message, "tool_calls", Value::Null, true),
+            vec![held.clone()],
+        ));
+        held["text"] = json!("actual completion");
+        rows.push((
+            "a whole reply".into(),
+            cut(
+                r#"{"model":"actual","choices":[{"message":{"content":"actual completion"},"finish_reason":"stop"}]}"#,
+                65536,
+            ),
+            whole(
+                "actual",
+                json!({"content": "actual completion"}),
+                "stop",
+                Value::Null,
+                true,
+            ),
+            vec![held.clone()],
+        ));
+        let odd =
             r#"{"n": NaN, "choices": [{"K": {"content": "a \ud83d b"}, "finish_reason": "stop"}]}"#;
-        let piece = format!("data: {}\n\n", body.replace('K', "delta"));
-        for text in [piece, body.replace('K', "message")] {
-            let (result, _) = collect("200 OK", vec![text.into()]).await;
-            assert_eq!(
-                result.unwrap()["choices"][0]["message"]["content"],
-                "a \u{fffd} b"
-            );
+        let content = json!({"content": "a \u{fffd} b"});
+        rows.push((
+            "an event that only Python reads".into(),
+            cut(&format!("data: {}\n\n", odd.replace('K', "delta")), 65536),
+            whole("asked", content.clone(), "stop", Value::Null, false),
+            vec![said("content", "a \u{fffd} b", "asked")],
+        ));
+        (held["text"], held["model"]) = (json!("a \u{fffd} b"), json!("asked"));
+        rows.push((
+            "a whole reply that only Python reads".into(),
+            cut(&odd.replace('K', "message"), 65536),
+            whole("asked", content, "stop", Value::Null, true),
+            vec![held],
+        ));
+        for (label, wire, wanted, events) in rows {
+            let read = collect(&app, &label, "200 OK", wire).await;
+            assert_eq!(read, (Ok(wanted), events), "{label}");
         }
-    }
 
-    #[tokio::test]
-    async fn a_partial_or_broken_stream_is_never_an_answer() {
+        // An emoji cut in two between events is whole again. The third text ends with a backslash and "ud83d"; the last half
+        // stays alone.
+        let say = |text: &str| {
+            let delta = format!(r#"{{"content": "{text}", "reasoning": "{text}"}}"#);
+            format!(r#"data: {{"choices": [{{"delta": {delta}, "finish_reason": null}}]}}"#)
+                + "\n\n"
+        };
+        let end = "data: {\"choices\": [{\"delta\": {}, \"finish_reason\": \"stop\"}]}\n\n";
+        let texts = [
+            r"a \ud83d",
+            r"\uDE00\ud83d",
+            r"\ude01 \\ud83d",
+            r"\ude00",
+            r"b\ud83d",
+        ];
+        let wire = cut(&(texts.map(say).concat() + end), 65536);
+        let (result, _) = collect(&app, "an emoji cut in two", "200 OK", wire).await;
+        let message = &result.unwrap()["choices"][0]["message"];
+        assert_eq!(message["content"], "a 😀😁 \\ud83d\u{fffd}b");
+        assert_eq!(message["reasoning_content"], message["content"]);
+
+        // ---- what is never one
         let stop = r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+        let late = r#"data: {"choices":[{"delta":{"content":"late"}}]}"#;
+        let partial = r#"data: {"choices":[{"delta":{"content":"x"}}]}"#;
         let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a"}]}}]}"#;
         for (text, why) in [
             ("", "incomplete_stream"),
-            (
-                "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n",
-                "incomplete_stream",
-            ),
+            (&*format!("{partial}\n\n{done}"), "incomplete_stream"),
             ("data: private-invalid-json\n\n", "invalid_sse_json"),
             ("data: {\"choices\":", "truncated_sse"),
             ("data: {}\nprivate", "invalid_sse"),
             ("data: {\"error\":\"private\"}\n", "upstream_error"),
             ("data: {\"choices\":[{\"index\":1}]}\n", "invalid_choice"),
-            (
-                "data: {\"choices\":[{\"delta\":{\"content\":7}}]}\n",
-                "invalid_delta",
-            ),
+            (&partial.replace("\"x\"", "7"), "invalid_delta"),
             (
                 "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":128}]}}]}\n",
                 "invalid_tool_index",
@@ -1406,59 +1566,165 @@ mod tests {
             ),
             (&stop.replace("stop", "tool_calls"), "missing_tool_calls"),
             (&format!("{stop}\n{stop}\n"), "delta_after_finish"),
+            (&format!("{stop}\n\n{late}\n\n"), "delta_after_finish"),
+            ("not json", "invalid_completion_fallback"),
+            ("[1]", "invalid_completion_fallback"),
+            ("{\"choices\": [{}]}", "invalid_completion_fallback"),
+            ("{\"error\": \"private\"}", "invalid_completion_fallback"),
         ] {
-            assert_eq!(failure(text).await, why, "{text}");
+            let (result, _) = collect(&app, text, "200 OK", cut(text, 65536)).await;
+            assert_eq!(result, Err(why.into()), "{text}");
         }
-    }
 
-    #[tokio::test]
-    async fn a_reply_is_bounded_and_uncompressed_before_it_is_read() {
-        let endless = || vec![vec![b'x'; 1 << 16]; 200];
-        let (result, _) = collect("200 OK", endless()).await;
-        assert_eq!(result.unwrap_err().to_string(), "stream_size_limit");
+        // ---- bounds, checked before anything is decoded or collected
+        // One piece more than the 8 MiB that are read, and then no end.
+        let endless = || -> Pieces {
+            Box::pin(iter(vec![vec![b'x'; 1 << 16]; 129]).chain(stream::pending()))
+        };
+        let silent = || -> Pieces { Box::pin(stream::pending()) };
+        let zipped = "Content-Encoding: GZip";
+        for (head, pieces, why) in [
+            ("200 OK", endless(), "stream_size_limit"),
+            ("400 Bad Request", endless(), "400 stream_size_limit"),
+            ("400 Bad Request", cut("why", 1), "400 why"),
+            (
+                "400 Bad Request\r\nContent-Encoding: Identity",
+                cut("why", 9),
+                "400 why",
+            ),
+            (
+                &format!("200 OK\r\n{zipped}"),
+                silent(),
+                "unsupported_content_encoding",
+            ),
+            (
+                &format!("400 Bad Request\r\n{zipped}"),
+                silent(),
+                "unsupported_content_encoding",
+            ),
+        ] {
+            let read = collect(&app, head, head, pieces).await;
+            assert_eq!(read, (Err(why.into()), vec![]), "{head}");
+        }
         for status in ["200 OK", "400 Bad Request"] {
-            let head = format!("{status}\r\nContent-Encoding: GZip");
-            let (result, _) = collect(&head, vec![b"x".into()]).await;
+            let (url, server) = upstream(&format!("{status}\r\n{zipped}"), silent()).await;
+            let response = http::get(url).timeout(5.0).send().await.unwrap();
+            let read = timeout(SOON, bounded_response_body(response)).await;
+            let why = read.expect(status).unwrap_err().to_string();
+            assert_eq!(why, "unsupported_content_encoding", "body of {status}");
+            timeout(SOON, server).await.expect(status).unwrap();
+        }
+
+        // ---- a receiver that takes one event at a time
+        for mode in [
+            "all is there",
+            "the end comes later",
+            "it breaks",
+            "the caller leaves",
+        ] {
+            let go = Arc::new(Notify::new());
+            let (rest, broken) = (go.clone(), mode == "it breaks");
+            let first = json!({"model": "actual-model", "choices": [{"index": 0,
+                "delta": {"reasoning": "actual reason", "content": "actual draft"}}]});
+            let first = stream::once(ready(format!("data: {first}\n\n").into_bytes()));
+            let end = format!("{stop}\n\n{done}").into_bytes();
+            let later = stream::once(async move {
+                rest.notified().await;
+                if broken {
+                    Vec::new()
+                } else {
+                    end
+                }
+            });
+            let head = if broken {
+                "200 OK\r\nContent-Length: 999"
+            } else {
+                "200 OK"
+            };
+            if mode == "all is there" {
+                go.notify_one();
+            }
+            let (url, server) = upstream(head, Box::pin(first.chain(later))).await;
+            let (send, mut queue) = mpsc::channel::<Value>(1);
+            let sink: EventSink = Arc::new(move |event| {
+                let send = send.clone();
+                Box::pin(async move { drop(send.send(event).await) })
+            });
+            let at = app.clone();
+            let task = ctx::spawn_owned(async move {
+                let payload = json!({"model": "asked"});
+                collect_chat_stream(&at, &url, &payload, vec![], 5.0.into(), sink, &["stop"]).await
+            });
+            let wait = async {
+                while queue.is_empty() {
+                    sleep(Duration::from_millis(1)).await;
+                }
+            };
+            timeout(SOON, wait).await.expect(mode);
+            sleep(Duration::from_millis(20)).await;
+            assert!(!task.is_finished(), "{mode}: the reader did not wait");
+            for (kind, text) in [("reasoning", "actual reason"), ("content", "actual draft")] {
+                let event = timeout(SOON, queue.recv()).await.expect(mode);
+                assert_eq!(event, Some(said(kind, text, "actual-model")), "{mode}");
+            }
+            if mode == "the caller leaves" {
+                drop(task);
+            } else {
+                if mode != "all is there" {
+                    assert!(!task.is_finished(), "{mode}: held back until the end");
+                    go.notify_one();
+                }
+                let read = timeout(SOON, task).await.expect(mode).unwrap();
+                let wanted = whole(
+                    "actual-model",
+                    json!({"content": "actual draft", "reasoning_content": "actual reason"}),
+                    "stop",
+                    Value::Null,
+                    false,
+                );
+                let wanted = if broken {
+                    Err("transport_error".to_owned())
+                } else {
+                    Ok(wanted)
+                };
+                assert_eq!(read.map_err(|why| why.to_string()), wanted, "{mode}");
+            }
+            timeout(SOON, server).await.expect(mode).unwrap();
+        }
+
+        // ---- whether the model may show its thinking
+        for (name, thinks) in [("a", true), ("b", false)] {
+            let cfg = json!({"endpoint": "https://same.invalid/v1", "model": "same",
+                "chat_template_kwargs": {"enable_thinking": thinks}});
+            app.part::<AgentRegistry>().insert(name, cfg);
+        }
+        let off = json!({"chat_template_kwargs": {"enable_thinking": false}});
+        let stated = |at: &str| target_thinking_config(&app, at, "same");
+        assert_eq!(stated("https://same.invalid/v1"), off, "a stated no wins");
+        assert_eq!(stated("https://other.invalid/v1"), json!({}), "not stated");
+        for (label, model, caller, wanted) in [
+            ("the model says no", Some(&off), Some(json!(true)), false),
+            (
+                "only an exact no counts",
+                Some(&json!({})),
+                Some(json!(0)),
+                true,
+            ),
+            ("the caller says no", None, Some(json!(false)), false),
+            ("nobody says anything", None, None, true),
+        ] {
+            let payload =
+                json!({"max_tokens": 23, "chat_template_kwargs": {"operator_option": "keep"}});
+            let caller = caller.map(|says| json!({ "enable_thinking": says }));
             assert_eq!(
-                result.unwrap_err().to_string(),
-                "unsupported_content_encoding"
+                visible_thinking_payload(payload, model, caller.as_ref()),
+                json!({"max_tokens": 23,
+                    "chat_template_kwargs": {"operator_option": "keep", "enable_thinking": wanted}}),
+                "{label}"
             );
         }
-        let (result, _) = collect("400 Bad Request", endless()).await;
-        let Err(ChatStreamError::Status(response)) = result else {
-            panic!("a refusal is handed over unread")
-        };
-        assert_eq!(response.status, 400);
-        let body = bounded_response_body(*response).await;
-        assert_eq!(body.unwrap_err().to_string(), "stream_size_limit");
-        let short = reply("400 Bad Request", vec![b"why".into()]).await;
-        assert_eq!(bounded_response_body(short).await.unwrap(), b"why");
-    }
 
-    #[tokio::test]
-    async fn the_reader_waits_for_a_slow_receiver() {
-        let (send, mut queue) = mpsc::channel::<Value>(1);
-        let sink: EventSink = Arc::new(move |event| {
-            let send = send.clone();
-            Box::pin(async move { drop(send.send(event).await) })
-        });
-        let wire = r#"data: {"choices":[{"delta":{"reasoning":"a","content":"b"},"finish_reason":"stop"}]}"#;
-        let response = reply("200 OK", vec![wire.into()]).await;
-        let task = ctx::spawn_owned(async move {
-            read_chat_stream(response, String::new(), &sink, &["stop"]).await
-        });
-        while queue.is_empty() {
-            sleep(Duration::from_millis(1)).await;
-        }
-        sleep(Duration::from_millis(20)).await;
-        assert!(!task.is_finished());
-        assert_eq!(queue.recv().await.unwrap()["text"], "a");
-        assert_eq!(queue.recv().await.unwrap()["text"], "b");
-        assert!(timeout(SOON, task).await.unwrap().unwrap().is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_drained_task_gives_items_then_heartbeats_then_its_result() {
+        // ---- a task and the queue it fills
         let (send, queue) = mpsc::channel(4);
         let task = ctx::spawn_owned(async move {
             let _ = send.send(1).await;
@@ -1476,131 +1742,209 @@ mod tests {
             .collect()
             .await;
         assert_eq!(seen, ["1", "idle", "idle", "2", "3", "end"]);
-
         let stopped = Arc::new(AtomicBool::new(false));
         let guard = Dropped(stopped.clone());
         let (_send, queue) = mpsc::channel::<u8>(1);
         let endless = ctx::spawn_owned(async move {
             let _guard = guard;
-            std::future::pending::<()>().await;
+            pending::<()>().await;
         });
         let mut drained = drain(endless, queue, Duration::from_millis(10));
         assert!(matches!(drained.next().await, Some(Drained::Idle)));
         drop(drained);
-        becomes_true(&stopped).await;
+        becomes_true(&stopped, "a dropped stream stops its task").await;
     }
 
-    #[test]
-    fn participants_keep_their_id_and_count_their_events() {
-        let app = app_on("blade", None);
+    // ---- writing -------------------------------------------------------------------------------
+
+    async fn text(label: &str, response: Response) -> String {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+        let bytes = timeout(SOON, body).await.expect(label).unwrap();
+        String::from_utf8(bytes.into()).unwrap()
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Who(&'static str);
+
+    type Turn = BoxFuture<'static, Result<Response, String>>;
+
+    fn deferred(app: &Arc<App>, keepalive_s: f64, include_usage: bool, respond: Turn) -> Response {
+        deferred_chat_response(app, respond, keepalive_s, "asked", include_usage, ()).unwrap()
+    }
+
+    fn streamed(pieces: Vec<Result<String, String>>) -> Response {
+        sse_response(Box::pin(iter(pieces)))
+    }
+
+    #[tokio::test]
+    async fn a_turn_is_told_in_frames_from_its_first_status_to_its_end() {
+        // ---- single frames
+        let clean = App::for_test("", &[]);
+        let inline = App::for_test("[observability]\nsurface_default = \"Inline\"", &[]);
+        let quiet = App::for_test("", &[("MIOS_STATUS_AS_REASONING", "No")]);
+        let thought = |text: &str| json!({"reasoning_content": text, "reasoning": text});
+        // What is written, for whom, the words that a reader sees, where they stand, and the status.
+        let rows = json!([
+            [{"content": "hello", "role": "assistant"}, "clean", "hello", "content", null],
+            [{"reasoning": "thinking"}, "clean", "thinking", "beside", null],
+            [{"content": "", "mios_status": {"emoji": "x"}}, "clean", "", "content", {"emoji": "x"}],
+            [["🔎", "search", false, "cats"], "clean", "🔎 search · cats\n", "beside",
+                {"emoji": "🔎", "label": "search · cats", "done": false, "detail": "cats"}],
+            [["x", "search", false, " cats "], "clean", "x search · cats\n", "beside",
+                {"emoji": "x", "label": "search · cats", "done": false, "detail": "cats"}],
+            [["x", "", false, "cats"], "clean", "x · cats\n", "beside",
+                {"emoji": "x", "label": "cats", "done": false, "detail": "cats"}],
+            [["👂", "", false, null], "clean", null, "", {"emoji": "👂", "label": "", "done": false}],
+            [["x", "", false, null], "clean", null, "", {"emoji": "x", "label": "", "done": false}],
+            [["x", "a", true, null], "clean", null, "", {"emoji": "x", "label": "a", "done": true}],
+            [["x", "a", false, null], "quiet", null, "", {"emoji": "x", "label": "a", "done": false}],
+            [["x", "a", false, null], "inline", "x a\n", "content", {"emoji": "x", "label": "a", "done": false}],
+            [["x", "Refining", false, null], "clean", "x Refining\n", "beside",
+                {"emoji": "x", "label": "Refining", "done": false}],
+            [["x", "Refining", false, null], "inline", "x Refining\n", "content",
+                {"emoji": "x", "label": "Refining", "done": false}],
+            [{"thinking": "thought", "shown": false}, "clean", "thought", "beside", null],
+            [{"thinking": "t", "shown": false}, "clean", "t", "beside", null],
+            [{"thinking": "t", "shown": false}, "inline", "t", "content", null],
+            [{"thinking": "t", "shown": true}, "inline", "t", "beside", null],
+            [{"phase": "tool"}, "clean", null, "", {"emoji": "🛠️", "label": "", "done": false}],
+            [{"phase": "nope"}, "clean", "· nope\n", "beside", {"emoji": "·", "label": "nope", "done": false}],
+            [{"node": " "}, "clean", "💤 coder\n", "beside", {"emoji": "💤", "label": "coder", "done": false}],
+            [{"node": "disk"}, "clean", "💤 disk\n", "beside", {"emoji": "💤", "label": "disk", "done": false}],
+        ]);
+        for row in rows.as_array().unwrap() {
+            let (what, status) = (&row[0], &row[4]);
+            let app = match row[1].as_str().unwrap() {
+                "inline" => &inline,
+                "quiet" => &quiet,
+                _ => &clean,
+            };
+            let text = |key: &str| what[key].as_str();
+            let frame =
+                if let Some([emoji, label, done, detail]) = what.as_array().map(Vec::as_slice) {
+                    let (emoji, label) = (emoji.as_str().unwrap(), label.as_str().unwrap());
+                    sse_status(
+                        app,
+                        "cid",
+                        "m",
+                        emoji,
+                        label,
+                        *done == true,
+                        detail.as_str(),
+                    )
+                } else if let Some(thought) = text("thinking") {
+                    sse_reasoning(app, thought, "cid", "m", what["shown"] == true)
+                } else if let Some(phase) = text("phase") {
+                    sse_status_phase(app, "cid", "m", phase, false, None)
+                } else if let Some(context) = text("node") {
+                    node_status(app, "cid", "m", &json!({"role": "coder"}), "down", context)
+                } else {
+                    let chunk = Chunk {
+                        content: text("content"),
+                        role: text("role"),
+                        reasoning: text("reasoning"),
+                        mios_status: what.get("mios_status"),
+                        ..Chunk::default()
+                    };
+                    sse_chunk(chunk, "cid", "m")
+                };
+            let mut delta = match (row[2].as_str(), row[3].as_str()) {
+                (Some(words), Some("beside")) => thought(words),
+                (Some(words), _) => json!({ "content": words }),
+                _ => json!({}),
+            };
+            if let Some(role) = text("role") {
+                delta["role"] = json!(role);
+            }
+            let mut frame = parsed(&frame);
+            let created = frame.as_object_mut().unwrap().remove("created");
+            assert!(created.is_some_and(|at| at.is_i64()), "{row}");
+            let mut wanted = json!({"id": "cid", "object": "chat.completion.chunk", "model": "m",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": null}]});
+            if !status.is_null() {
+                wanted["mios_status"] = status.clone();
+            }
+            assert_eq!(frame, wanted, "{row}");
+        }
+        assert_eq!(sse_done(), "data: [DONE]\n\n");
+
+        // ---- the events of one model
+        let app = app_on("blade");
         let mut who = ParticipantStream::new(&app, "turn", "critic", "asked", "cpu", "council", "");
-        let start = who.event(&app, "start", EventParts::default());
-        let parts = EventParts {
+        let id = who.id.clone();
+        let said = EventParts {
             text: Some("draft"),
             model: Some("actual"),
             ..EventParts::default()
         };
-        let said = who.event(&app, "content", parts);
-        let parts = EventParts {
+        let cut = EventParts {
             text: Some("cut"),
             error: Some("transport_error"),
             ..EventParts::default()
         };
-        let failed = who.event(&app, "error", parts);
-        assert_eq!(
-            said.to_string(),
-            format!(
-                "{}{}",
-                format_args!(
-                    "{{\"id\":\"{}\",\"agent\":\"critic\",\"model\":\"actual\",",
-                    who.id
-                ),
-                r#""lane":"cpu","stage":"council","processor":"CPU","arch":"x86_64","type":"MiOS-DEV","machine":"here","sequence":1,"kind":"content","text":"draft"}"#
-            )
-        );
-        assert_eq!(
-            (&failed["model"], &failed["sequence"]),
-            (&json!("actual"), &json!(2))
-        );
-        let again = ParticipantStream::new(&app, "turn", "critic", "x", "gpu", "council", "");
-        let other = ParticipantStream::new(&app, "turn", "critic", "x", "gpu", "dag", "");
-        assert_eq!((again.id.len(), &again.id), (35, &who.id));
-        assert_ne!(other.id, who.id);
-
-        let start = parsed(&sse_participant(&start, "c", "mios-ai"));
-        assert_eq!(
-            start["mios_status"],
-            json!({"label": "council · asked", "done": false, "participant": who.id, "state": "start"})
-        );
-        let said = parsed(&sse_participant(&said, "c", "mios-ai"));
-        assert_eq!(
-            said["choices"][0]["delta"],
-            json!({"reasoning_content": "draft", "reasoning": "draft"})
-        );
-        assert!(
-            said.get("mios_status").is_none() && said["mios_participant"].get("text").is_none()
-        );
-        // The words of a failure are not shown as the model's.
-        assert_eq!(delta(&sse_participant(&failed, "c", "mios-ai")), json!({}));
-    }
-
-    #[test]
-    fn statuses_stay_out_of_the_answer_unless_the_surface_is_inline() {
-        let clean = App::for_test("", &[]);
-        let inline = App::for_test("[observability]\nsurface_default = \"Inline\"", &[]);
-        let quiet = App::for_test("", &[("MIOS_STATUS_AS_REASONING", "No")]);
-        let status = |app, label, done, detail| {
-            let frame = parsed(&sse_status(app, "c", "m", "x", label, done, detail));
-            (
-                frame["choices"][0]["delta"].clone(),
-                frame["mios_status"].clone(),
-            )
+        let stop = EventParts {
+            finish_reason: Some("stop"),
+            ..EventParts::default()
         };
-        let thought = |text: &str| json!({"reasoning_content": text, "reasoning": text});
-        assert_eq!(
-            status(&clean, "search", false, Some(" cats ")),
+        // The words of a failure are not shown as the model's.
+        for (sequence, (kind, parts, rest, delta, status)) in [
             (
-                thought("x search · cats\n"),
-                json!({"emoji": "x", "label": "search · cats", "done": false, "detail": "cats"})
-            )
-        );
-        assert_eq!(
-            status(&clean, "", false, Some("cats")).0,
-            thought("x · cats\n")
-        );
-        assert_eq!(
-            status(&inline, "a", false, None).0,
-            json!({"content": "x a\n"})
-        );
-        for (app, label, done) in [
-            (&clean, "", false),
-            (&clean, "a", true),
-            (&quiet, "a", false),
-        ] {
-            assert_eq!(status(app, label, done, None).0, json!({}));
+                "start",
+                EventParts::default(),
+                "",
+                json!({}),
+                json!({"label": "council · asked", "done": false, "participant": id, "state": "start"}),
+            ),
+            (
+                "content",
+                said,
+                r#","text":"draft""#,
+                thought("draft"),
+                Value::Null,
+            ),
+            (
+                "error",
+                cut,
+                r#","text":"cut","error":"transport_error""#,
+                json!({}),
+                json!({"label": "council · actual", "done": true, "participant": id, "state": "error"}),
+            ),
+            (
+                "done",
+                stop,
+                r#","finish_reason":"stop""#,
+                json!({}),
+                json!({"label": "council · actual", "done": true, "participant": id, "state": "done"}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut event = who.event(&app, kind, parts);
+            let model = if sequence == 0 { "asked" } else { "actual" };
+            assert_eq!(
+                event.to_string(),
+                format!(
+                    r#"{{"id":"{id}","agent":"critic","model":"{model}","lane":"cpu","stage":"council","processor":"CPU","arch":"x86_64","type":"MiOS-DEV","machine":"here","sequence":{sequence},"kind":"{kind}"{rest}}}"#
+                )
+            );
+            let frame = parsed(&sse_participant(&event, "c", "mios-ai"));
+            event.as_object_mut().unwrap().remove("text");
+            assert_eq!(frame["model"], "mios-ai", "{kind}");
+            assert_eq!(
+                frame["choices"][0],
+                json!({"index": 0, "delta": delta, "finish_reason": null}),
+                "{kind}"
+            );
+            assert_eq!(frame["mios_status"], status, "{kind}");
+            assert_eq!(frame["mios_participant"], event, "{kind}");
         }
-        assert_eq!(
-            delta(&sse_reasoning(&clean, "t", "c", "m", false)),
-            thought("t")
-        );
-        assert_eq!(
-            delta(&sse_reasoning(&inline, "t", "c", "m", false)),
-            json!({"content": "t"})
-        );
-        assert_eq!(
-            delta(&sse_reasoning(&inline, "t", "c", "m", true)),
-            thought("t")
-        );
-        let phase = |name| parsed(&sse_status_phase(&clean, "c", "m", name, false, None));
-        assert_eq!(phase("tool")["mios_status"]["emoji"], "🛠️");
-        assert_eq!(
-            phase("nope")["mios_status"],
-            json!({"emoji": "·", "label": "nope", "done": false})
-        );
-    }
+        let id_of =
+            |stage| ParticipantStream::new(&app, "turn", "critic", "x", "gpu", stage, "").id;
+        assert_eq!((id_of("council"), id.len()), (id.clone(), 35));
+        assert_ne!(id_of("dag"), id, "another stage is another stream");
 
-    #[test]
-    fn nodes_say_what_they_are_about() {
+        // ---- words
         for (node, about) in [
             (
                 json!({"agent": "a", "title": "", "prompt": " look "}),
@@ -1614,32 +1958,23 @@ mod tests {
             (json!({"args": [1]}), ""),
             (json!("text"), ""),
         ] {
-            assert_eq!(node_context(&node), about);
+            assert_eq!(node_context(&node), about, "{node}");
         }
-        let app = App::for_test("", &[]);
-        let label = |context| {
-            let frame = node_status(&app, "c", "m", &json!({"role": "coder"}), "down", context);
-            parsed(&frame)["mios_status"].clone()
-        };
-        assert_eq!(
-            label(" "),
-            json!({"emoji": "💤", "label": "coder", "done": false})
-        );
-        assert_eq!(label("disk")["label"], "disk");
-    }
-
-    #[tokio::test]
-    async fn an_answer_types_out_whole() {
-        let app = App::for_test("", &[("MIOS_ANSWER_CHUNK_CHARS", "4")]);
-        let typed = |text: &str| {
-            stream_answer(&app, text.into(), "c".into(), "m".into())
-                .map(|frame| delta(&frame)["content"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(typed("abcdéfgh").await, ["abcd", "éfgh"]);
-        assert!(typed("").await.is_empty());
+        let four = App::for_test("", &[("MIOS_ANSWER_CHUNK_CHARS", "4")]);
+        for (text, pieces) in [
+            ("abcdefgh", vec!["abcd", "efgh"]),
+            ("abcdéfgh", vec!["abcd", "éfgh"]),
+            ("", vec![]),
+        ] {
+            let typed: Vec<_> = stream_answer(&four, text.into(), "c".into(), "m".into())
+                .map(|frame| py::str(&parsed(&frame)["choices"][0]["delta"]["content"]))
+                .collect()
+                .await;
+            assert_eq!(typed, pieces, "typed {text:?}");
+        }
         for (text, size, pieces) in [
             ("hello world", 0, vec!["hello world"]),
+            ("hi", 8, vec!["hi"]),
             (
                 "alpha beta gamma delta",
                 8,
@@ -1648,87 +1983,214 @@ mod tests {
             ("supercalifragilistic", 5, vec!["supercalifragilistic"]),
             ("", 4, vec![""]),
         ] {
-            assert_eq!(iter_answer_chunks(text, size), pieces);
+            assert_eq!(iter_answer_chunks(text, size), pieces, "{text:?} by {size}");
         }
-    }
 
-    async fn text(response: Response) -> String {
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX);
-        let bytes = timeout(SOON, body).await.unwrap().unwrap();
-        String::from_utf8(bytes.into()).unwrap()
-    }
-
-    #[tokio::test]
-    async fn a_chat_request_is_checked_before_the_stream_starts() {
-        let app = App::for_test("", &[("MIOS_AGENT_PIPE_INGRESS_KEY", "secret")]);
-        let none = HeaderMap::new();
-        let refused = read_chat_request(&app, &none, b"").await.unwrap_err();
-        assert_eq!(refused.status(), 400);
-        assert_eq!(
-            text(refused).await,
-            r#"{"error":{"message":"you must provide a 'messages' array","type":"invalid_request_error","param":"messages","code":null}}"#
-        );
-        let messages = json!([{"role": "user", "content": "q"}]);
-        for (body, why) in [
-            (None, "body must be a JSON object"),
-            (Some(json!([1])), "body must be a JSON object"),
-            (
-                Some(json!({"messages": "q"})),
-                "you must provide a 'messages' array",
-            ),
-            (
-                Some(json!({"messages": messages, "stream_options": []})),
-                "stream_options must be a JSON object",
-            ),
-        ] {
-            let refused = check_chat_request(&app, &none, body).unwrap_err();
-            assert_eq!(refused.status(), 400);
-            assert!(text(refused).await.contains(why));
-        }
-        let plain = json!({"messages": messages, "tool_choice": " None "});
+        // ---- a request is checked before its stream starts
+        let locked = App::for_test("", &[("MIOS_AGENT_PIPE_INGRESS_KEY", "secret")]);
+        let unsigned = HeaderMap::new();
         let mut signed = HeaderMap::new();
         signed.insert("authorization", "Bearer secret".parse().unwrap());
-        let read = check_chat_request(&app, &signed, Some(plain.clone()));
-        assert_eq!(read.unwrap(), plain);
-        let open = App::for_test("", &[]);
-        assert_eq!(
-            check_chat_request(&open, &none, Some(plain.clone())).unwrap(),
-            plain
-        );
-    }
+        let messages = json!([{"role": "user", "content": "q"}]);
+        let plain = json!({"messages": messages, "tool_choice": " None "});
+        let check = |body| check_chat_request(&locked, &unsigned, body);
+        let no_object = r#"400 {"error":{"message":"body must be a JSON object","type":"invalid_request_error"}}"#;
+        let no_messages = r#"400 {"error":{"message":"you must provide a 'messages' array","type":"invalid_request_error","param":"messages","code":null}}"#;
+        for (label, checked, wanted) in [
+            (
+                "no body",
+                read_chat_request(&locked, &unsigned, b"").await,
+                Err(no_messages),
+            ),
+            ("no JSON", check(None), Err(no_object)),
+            ("no object", check(Some(json!([1]))), Err(no_object)),
+            (
+                "no list of messages",
+                check(Some(json!({"messages": "q"}))),
+                Err(no_messages),
+            ),
+            (
+                "odd stream options",
+                check(Some(json!({"messages": messages, "stream_options": []}))),
+                Err(
+                    r#"400 {"error":{"message":"stream_options must be a JSON object","type":"invalid_request_error","param":"stream_options","code":null}}"#,
+                ),
+            ),
+            (
+                "a plain completion without the key",
+                check(Some(plain.clone())),
+                Err(r#"401 {"error":{"message":"unauthorized","type":"invalid_request_error"}}"#),
+            ),
+            (
+                "a plain completion with the key",
+                check_chat_request(&locked, &signed, Some(plain.clone())),
+                Ok(plain.clone()),
+            ),
+            (
+                "a plain completion where no key is set",
+                check_chat_request(&clean, &unsigned, Some(plain.clone())),
+                Ok(plain),
+            ),
+        ] {
+            let checked = match checked {
+                Ok(body) => Ok(body),
+                Err(refused) => {
+                    let status = refused.status().as_u16();
+                    Err(format!("{status} {}", text(label, refused).await))
+                }
+            };
+            assert_eq!(checked, wanted.map_err(str::to_owned), "{label}");
+        }
 
-    #[derive(Clone, Debug, PartialEq)]
-    struct Who(&'static str);
+        // ---- a reply that is worked out after its stream has begun
+        let failed = "data: {\"error\":{\"message\":\"The chat pipeline failed\",\"type\":\"server_error\",\"code\":\"pipeline_error\"}}\n\ndata: [DONE]\n\n";
+        let short = json!({"id": "a", "created": 123, "model": "selected", "system_fingerprint": "fp",
+            "choices": [
+                {"index": 2, "message": {"role": "assistant", "content": null,
+                    "tool_calls": [{"id": "x", "type": "function"}]}, "finish_reason": "tool_calls"},
+                {"message": {"content": "second"}, "logprobs": null}],
+            "usage": {"total_tokens": 9}});
+        let full = json!({"id": "completion-a", "object": "chat.completion", "created": 123,
+            "model": "selected", "system_fingerprint": "fp-local",
+            "choices": [
+                {"index": 2, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": null,
+                    "tool_calls": [{"id": "call-a", "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"}}],
+                    "function_call": {"name": "legacy", "arguments": "{}"},
+                    "refusal": "not available", "reasoning_content": "trace", "reasoning": "trace"}},
+                {"index": 4, "message": {"role": "assistant", "content": "second"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}});
+        // The frames as the Python wrote them.
+        let short_base = r#"data: {"id": "a", "object": "chat.completion.chunk", "created": 123, "model": "selected", "system_fingerprint": "fp", "choices": ["#;
+        let full_base = r#"data: {"id": "completion-a", "object": "chat.completion.chunk", "created": 123, "model": "selected", "system_fingerprint": "fp-local", "choices": ["#;
+        let frames = |base: &str, rest: &[&str]| {
+            rest.iter()
+                .map(|rest| format!("{base}{rest}\n\n"))
+                .chain(["data: [DONE]\n\n".to_owned()])
+                .collect::<String>()
+        };
+        let full_frames = [
+            r#"{"index": 2, "delta": {"role": "assistant", "content": null, "tool_calls": [{"id": "call-a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}, "index": 0}], "function_call": {"name": "legacy", "arguments": "{}"}, "refusal": "not available", "reasoning_content": "trace", "reasoning": "trace"}, "finish_reason": null}]}"#,
+            r#"{"index": 2, "delta": {}, "finish_reason": "tool_calls"}]}"#,
+            r#"{"index": 4, "delta": {"role": "assistant", "content": "second"}, "finish_reason": null}]}"#,
+            r#"{"index": 4, "delta": {}, "finish_reason": "length"}]}"#,
+            r#"], "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}}"#,
+        ];
+        let refusal = |error: Value| {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": error })),
+            )
+                .into_response()
+        };
+        for (label, include_usage, reply, wire) in [
+            (
+                "a completion with gaps",
+                true,
+                Ok(Json(short).into_response()),
+                frames(
+                    short_base,
+                    &[
+                        r#"{"index": 2, "delta": {"role": "assistant", "content": null, "tool_calls": [{"id": "x", "type": "function", "index": 0}]}, "finish_reason": null}]}"#,
+                        r#"{"index": 2, "delta": {}, "finish_reason": "tool_calls"}]}"#,
+                        r#"{"index": 1, "delta": {"content": "second"}, "finish_reason": null, "logprobs": null}]}"#,
+                        r#"{"index": 1, "delta": {}, "finish_reason": "stop"}]}"#,
+                        r#"], "usage": {"total_tokens": 9}}"#,
+                    ],
+                ),
+            ),
+            (
+                "a completion with usage",
+                true,
+                Ok(Json(full.clone()).into_response()),
+                frames(full_base, &full_frames),
+            ),
+            (
+                "a completion without usage",
+                false,
+                Ok(Json(full).into_response()),
+                frames(full_base, &full_frames[..4]),
+            ),
+            (
+                "a short refusal",
+                true,
+                Ok(refusal(
+                    json!({"message": "capacity reached", "code": "budget_exhausted"}),
+                )),
+                "data: {\"error\": {\"message\": \"capacity reached\", \"code\": \"budget_exhausted\"}}\n\ndata: [DONE]\n\n".into(),
+            ),
+            (
+                "a full refusal",
+                false,
+                Ok(refusal(json!({"message": "capacity reached", "type": "rate_limit_error",
+                    "param": null, "code": "budget_exhausted"}))),
+                "data: {\"error\": {\"message\": \"capacity reached\", \"type\": \"rate_limit_error\", \"param\": null, \"code\": \"budget_exhausted\"}}\n\ndata: [DONE]\n\n".into(),
+            ),
+            (
+                "a failure before the reply",
+                false,
+                Err("private upstream diagnostic".into()),
+                failed.into(),
+            ),
+            (
+                "a completion without choices",
+                true,
+                Ok(Json(json!({"choices": []})).into_response()),
+                failed.into(),
+            ),
+            (
+                "a failure in the reply",
+                true,
+                Ok(streamed(vec![
+                    Ok("data: one\n\n".into()),
+                    Err("private diagnostic".into()),
+                ])),
+                format!("data: one\n\n{failed}"),
+            ),
+        ] {
+            let sent = text(
+                label,
+                deferred(&app, 9.0, include_usage, Box::pin(ready(reply))),
+            )
+            .await;
+            assert_eq!(sent, format!("{KEEPALIVE}{wire}"), "{label}");
+        }
+        for keepalive in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let respond = Box::pin(ready(Err(String::new())));
+            let refused = deferred_chat_response(&app, respond, keepalive, "m", false, ());
+            assert!(refused.is_err(), "a heartbeat every {keepalive} s");
+        }
 
-    fn deferred(
-        app: &Arc<App>,
-        keepalive_s: f64,
-        respond: impl std::future::Future<Output = Result<Response, String>> + Send + 'static,
-    ) -> Response {
-        deferred_chat_response(app, Box::pin(respond), keepalive_s, "asked", true, ()).unwrap()
-    }
-
-    #[tokio::test]
-    async fn the_stream_starts_before_the_answer_and_keeps_its_context() {
-        let app = app_on("blade", None);
-        let (go, ready) = tokio::sync::oneshot::channel::<()>();
-        let response = ctx::scope(async {
-            deferred(&app, 0.01, async move {
+        // ---- the headers and heartbeats do not wait for it, and it keeps the context of its request
+        let (go, begun) = tokio::sync::oneshot::channel::<()>();
+        let (response, outside) = ctx::scope(async {
+            ctx::set(Who("outside"));
+            let (entered, inside) = tokio::sync::oneshot::channel::<()>();
+            let respond = Box::pin(async move {
                 ctx::set(Who("inside"));
-                ready.await.unwrap();
-                let seen = futures_util::stream::iter([1, 2]).then(|n| async move {
+                entered.send(()).unwrap();
+                begun.await.unwrap();
+                let seen = iter([1, 2]).then(|n| async move {
                     sleep(Duration::from_millis(30)).await;
                     Ok(format!("data: {n} {:?}\n\n", ctx::get::<Who>()))
                 });
                 Ok(sse_response(Box::pin(seen)))
-            })
+            });
+            let response = deferred(&app, 0.01, true, respond);
+            timeout(SOON, inside).await.unwrap().unwrap();
+            (response, ctx::get::<Who>())
         })
         .await;
+        assert_eq!(outside, Some(Who("outside")));
         assert_eq!(response.status(), 200);
-        let headers = response.headers();
-        assert_eq!(headers["content-type"], "text/event-stream; charset=utf-8");
-        assert_eq!(headers["cache-control"], "no-cache");
-        assert_eq!(headers["x-accel-buffering"], "no");
+        for (name, value) in [
+            ("content-type", "text/event-stream; charset=utf-8"),
+            ("cache-control", "no-cache"),
+            ("x-accel-buffering", "no"),
+        ] {
+            assert_eq!(response.headers()[name], value, "{name}");
+        }
         let mut body = response.into_body().into_data_stream();
         for _ in 0..3 {
             let next = timeout(SOON, body.next()).await.unwrap();
@@ -1737,97 +2199,41 @@ mod tests {
         go.send(()).unwrap();
         let rest: Vec<_> = body.map(|piece| piece.unwrap()).collect().await;
         let rest = String::from_utf8(rest.concat()).unwrap();
-        assert!(rest.contains(KEEPALIVE));
+        assert!(rest.contains(KEEPALIVE), "heartbeats between the pieces");
         assert_eq!(
             rest.replace(KEEPALIVE, ""),
             "data: 1 Some(Who(\"inside\"))\n\ndata: 2 Some(Who(\"inside\"))\n\n"
         );
-    }
 
-    #[tokio::test]
-    async fn a_whole_completion_becomes_a_stream() {
-        let app = app_on("blade", None);
-        let whole = json!({"id": "a", "created": 123, "model": "selected", "system_fingerprint": "fp",
-            "choices": [
-                {"index": 2, "message": {"role": "assistant", "content": null,
-                    "tool_calls": [{"id": "x", "type": "function"}]}, "finish_reason": "tool_calls"},
-                {"message": {"content": "second"}, "logprobs": null}],
-            "usage": {"total_tokens": 9}});
-        let sent = text(deferred(&app, 9.0, async move {
-            Ok(Json(whole).into_response())
-        }))
-        .await;
-        // Captured from the Python.
-        let base = r#"data: {"id": "a", "object": "chat.completion.chunk", "created": 123, "model": "selected", "system_fingerprint": "fp", "choices": ["#;
-        assert_eq!(
-            sent,
-            format!(
-                "{KEEPALIVE}{base}{}{base}{}{base}{}{base}{}{base}{}data: [DONE]\n\n",
-                "{\"index\": 2, \"delta\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"x\", \"type\": \"function\", \"index\": 0}]}, \"finish_reason\": null}]}\n\n",
-                "{\"index\": 2, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\n",
-                "{\"index\": 1, \"delta\": {\"content\": \"second\"}, \"finish_reason\": null, \"logprobs\": null}]}\n\n",
-                "{\"index\": 1, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\n",
-                "], \"usage\": {\"total_tokens\": 9}}\n\n",
-            )
-        );
-        let error = json!({"error": {"message": "capacity reached", "code": "budget_exhausted"}});
-        let refused =
-            async move { Ok((StatusCode::TOO_MANY_REQUESTS, Json(error)).into_response()) };
-        assert_eq!(
-            text(deferred(&app, 9.0, refused)).await,
-            format!("{KEEPALIVE}data: {{\"error\": {{\"message\": \"capacity reached\", \"code\": \"budget_exhausted\"}}}}\n\ndata: [DONE]\n\n")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failure_is_told_in_the_stream_without_its_words() {
-        let app = app_on("blade", None);
-        let failed = "data: {\"error\":{\"message\":\"The chat pipeline failed\",\"type\":\"server_error\",\"code\":\"pipeline_error\"}}\n\ndata: [DONE]\n\n";
-        let private = || Err::<String, _>("private diagnostic".to_owned());
-        let early = text(deferred(&app, 9.0, async move { Err("private".into()) })).await;
-        assert_eq!(early, format!("{KEEPALIVE}{failed}"));
-        let empty = async { Ok(Json(json!({"choices": []})).into_response()) };
-        assert_eq!(
-            text(deferred(&app, 9.0, empty)).await,
-            format!("{KEEPALIVE}{failed}")
-        );
-        let late = async move {
-            let pieces = [Ok("data: one\n\n".to_owned()), private()];
-            Ok(sse_response(Box::pin(futures_util::stream::iter(pieces))))
-        };
-        assert_eq!(
-            text(deferred(&app, 9.0, late)).await,
-            format!("{KEEPALIVE}data: one\n\n{failed}")
-        );
-        for keepalive in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let respond = Box::pin(async { Err(String::new()) });
-            assert!(deferred_chat_response(&app, respond, keepalive, "m", false, ()).is_err());
-        }
-    }
-
-    /// A client that leaves while nothing is being sent stops the work, before the reply and in it.
-    #[tokio::test]
-    async fn a_client_that_leaves_stops_the_work() {
-        let app = app_on("blade", None);
-        for answering in [false, true] {
+        // ---- a client that leaves while nothing is being sent stops the work
+        for (label, seen) in [
+            ("before the reply", KEEPALIVE),
+            ("in the reply", "data: one\n\n"),
+            ("before the first piece of a plain stream", "\r\n\r\n"),
+        ] {
             let stopped = Arc::new(AtomicBool::new(false));
             let released = Arc::new(AtomicBool::new(false));
             let (app, guards) = (app.clone(), (stopped.clone(), released.clone()));
             let handler = move || async move {
-                let work = Dropped(guards.0);
+                let (work, held) = (Dropped(guards.0), Dropped(guards.1));
+                let waiting = |work: Vec<Dropped>| {
+                    stream::once(async move {
+                        let _work = work;
+                        pending::<Result<String, String>>().await
+                    })
+                };
+                if label == "before the first piece of a plain stream" {
+                    let waiting = sse_response(Box::pin(waiting(vec![work, held])));
+                    return disconnect_aware_response(&app, waiting);
+                }
                 let respond = Box::pin(async move {
-                    if !answering {
+                    if label == "before the reply" {
                         let _work = work;
-                        std::future::pending::<()>().await;
-                        return Err(String::new());
+                        return pending().await;
                     }
-                    let waiting = futures_util::stream::once(async move {
-                        let _work = work;
-                        std::future::pending::<Result<String, String>>().await
-                    });
-                    Ok(sse_response(Box::pin(waiting)))
+                    let first = stream::once(ready(Ok("data: one\n\n".to_owned())));
+                    Ok(sse_response(Box::pin(first.chain(waiting(vec![work])))))
                 });
-                let held = Dropped(guards.1);
                 deferred_chat_response(&app, respond, 60.0, "m", false, held).unwrap()
             };
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1840,37 +2246,57 @@ mod tests {
                 .await
                 .unwrap();
             let mut got = Vec::new();
-            while !String::from_utf8_lossy(&got).contains(KEEPALIVE) {
-                assert!(client.read_buf(&mut got).await.unwrap() > 0);
+            while !String::from_utf8_lossy(&got).contains(seen) {
+                let read = timeout(SOON, client.read_buf(&mut got)).await;
+                assert!(read.expect(label).unwrap() > 0, "{label}");
             }
             sleep(Duration::from_millis(20)).await;
-            assert!(!stopped.load(Ordering::SeqCst) && !released.load(Ordering::SeqCst));
+            let over = stopped.load(Ordering::SeqCst) || released.load(Ordering::SeqCst);
+            assert!(!over, "{label}: the work goes on while the client is there");
+            let got = String::from_utf8(got).unwrap();
+            let ended = got.contains("[DONE]") || got.contains("\"error\"");
+            assert!(!ended, "{label}: {got}");
             drop(client);
-            becomes_true(&stopped).await;
-            becomes_true(&released).await;
+            becomes_true(&stopped, label).await;
+            becomes_true(&released, label).await;
             server.abort();
         }
-    }
 
-    #[tokio::test]
-    async fn only_a_stream_gets_headings() {
-        let app = app_on("blade", None);
-        let mut who = ParticipantStream::new(&app, "t", "a", "m", "cpu", "council", "");
-        let parts = EventParts {
-            text: Some("one"),
-            ..EventParts::default()
-        };
-        let frame = sse_participant(&who.event(&app, "content", parts), "c", "m");
-        let pieces = futures_util::stream::iter([Ok(frame.clone())]);
-        let shown = text(disconnect_aware_response(
-            &app,
-            sse_response(Box::pin(pieces)),
-        ))
-        .await;
-        assert_eq!(delta(&shown)["reasoning"], "\n[CPU] one");
-        let plain = (StatusCode::CREATED, frame.clone()).into_response();
-        let plain = disconnect_aware_response(&app, plain);
-        assert_eq!(plain.status(), 201);
-        assert_eq!(text(plain).await, frame);
+        // ---- only a stream gets headings, and each stream its own
+        for (role, heading) in [
+            ("blade", "CPU"),
+            (
+                "dev",
+                "CPU · x86_64 · MiOS-DEV · here · cpu · council · model-a · a · reasoning",
+            ),
+        ] {
+            let app = app_on(role);
+            let mut who =
+                ParticipantStream::new(&app, "same", "a", "model-a", "cpu", "council", "");
+            let parts = EventParts {
+                text: Some("first"),
+                ..EventParts::default()
+            };
+            let frame = sse_participant(&who.event(&app, "reasoning", parts), "same", "mios-ai");
+            let shown = |piece: &str| {
+                let delta = &parsed(piece)["choices"][0]["delta"];
+                assert_eq!(*delta, thought(&format!("\n[{heading}] first")), "{role}");
+            };
+            let left = iter([Ok(frame.clone())]).chain(stream::pending());
+            let left = disconnect_aware_response(&app, sse_response(Box::pin(left)));
+            let first = left.into_body().into_data_stream().next().await;
+            shown(std::str::from_utf8(&first.unwrap().unwrap()).unwrap());
+            // The same ids again, after a stream that was left.
+            let lost = streamed(vec![Ok(frame.clone()), Err("private".into())]);
+            let sent = text(role, deferred(&app, 9.0, false, Box::pin(ready(Ok(lost))))).await;
+            let sent = sent.strip_prefix(KEEPALIVE).unwrap();
+            let end = sent.find("\n\n").unwrap() + 2;
+            shown(&sent[..end]);
+            assert_eq!(&sent[end..], failed, "{role}");
+            let plain = (StatusCode::CREATED, frame.clone()).into_response();
+            let plain = disconnect_aware_response(&app, plain);
+            assert_eq!(plain.status(), 201, "{role}");
+            assert_eq!(text(role, plain).await, frame, "{role}");
+        }
     }
 }

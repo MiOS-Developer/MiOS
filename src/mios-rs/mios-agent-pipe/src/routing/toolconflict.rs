@@ -156,61 +156,91 @@ impl Part for ConflictGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::FutureExt;
+    use futures_util::{future::join_all, FutureExt};
+    use std::time::Duration;
 
-    fn gate() -> ConflictGate {
-        ConflictGate::from_catalog(&json!({
+    #[tokio::test]
+    async fn a_verb_waits_for_its_group_and_its_limit_and_gives_its_places_back() {
+        let catalog = json!({
             "open_app": {"conflict_group": "ui"},
             "focus": {"conflict_group": " ui ", "parallel_limit": 1},
-            "search": {"parallel_limit": 2},
-            "plain": {"parallel_limit": 0},
+            "play": {"conflict_group": "audio"},
+            "one": {"parallel_limit": 1},
+            "search": {"parallel_limit": "2"},
+            "plain": {"section": "X"},
+            "zero_limit": {"parallel_limit": 0},
             "bad_limit": {"parallel_limit": "nope"},
             "not_a_row": "ignore me",
-        }))
-    }
-
-    #[test]
-    fn a_verb_waits_for_its_group_and_its_limit() {
-        let gate = gate();
-        let enter = |verb| gate.guard(verb).now_or_never();
-        let plain: Vec<_> = (0..5).map(|_| enter("plain").unwrap()).collect();
-        assert_eq!(plain.len(), 5);
-        let (one, two) = (enter("search").unwrap(), enter("search"));
-        assert!(two.is_some() && enter("search").is_none());
-        drop(one);
-        assert!(enter("search").is_some());
-        let ui = enter("open_app").unwrap();
-        assert!(enter("focus").is_none());
-        drop(ui);
-        assert!(enter("focus").is_some());
-        assert_eq!(
-            gate.stats()["in_flight"],
-            json!({"verbs": {"search": 1}, "groups": {}})
-        );
-    }
-
-    #[test]
-    fn a_cancelled_wait_leaves_nothing_behind() {
-        let gate = gate();
-        let held = gate.guard("focus").now_or_never().unwrap();
+        });
+        let idle = json!({"verbs": {}, "groups": {}});
+        // The verbs in the order they ask, and which of them may run at once.
+        for (verbs, runs) in [
+            (vec!["unknown"; 5], vec![true; 5]),
+            (vec!["plain"; 5], vec![true; 5]),
+            (vec!["zero_limit"; 5], vec![true; 5]),
+            (vec!["bad_limit"; 5], vec![true; 5]),
+            (vec!["not_a_row"; 5], vec![true; 5]),
+            (vec!["one"; 3], vec![true, false, false]),
+            (vec!["search"; 4], vec![true, true, false, false]),
+            (vec!["open_app"; 2], vec![true, false]),
+            (
+                vec!["open_app", "focus", "focus", "open_app"],
+                vec![true, false, false, false],
+            ),
+            (
+                vec!["focus", "open_app", "focus", "open_app"],
+                vec![true, false, false, false],
+            ),
+            (
+                vec!["open_app", "play", "open_app", "play"],
+                vec![true, true, false, false],
+            ),
+        ] {
+            let gate = ConflictGate::from_catalog(&catalog);
+            let mut entries: Vec<_> = verbs
+                .iter()
+                .map(|verb| {
+                    let mut entry = gate.guard(verb);
+                    let guard = (&mut entry).now_or_never();
+                    (entry, guard)
+                })
+                .collect();
+            let now: Vec<bool> = entries.iter().map(|(_, guard)| guard.is_some()).collect();
+            assert_eq!(now, runs, "{verbs:?}");
+            // The waits are cancelled first, then the holders finish.
+            entries.retain(|(_, guard)| guard.is_some());
+            assert_eq!(gate.stats()["waiting"], idle, "{verbs:?}");
+            drop(entries);
+            assert_eq!(gate.stats()["in_flight"], idle, "{verbs:?}");
+            // Everyone gets a turn, also after one that failed.
+            let (live, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let all = join_all(verbs.iter().map(|verb| async {
+                let _guard = gate.guard(verb).await;
+                peak.fetch_max(live.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                live.fetch_sub(1, Ordering::Relaxed);
+                Err::<(), _>("boom")
+            }));
+            let done = tokio::time::timeout(Duration::from_secs(5), all).await;
+            assert_eq!(done.map(|all| all.len()), Ok(verbs.len()), "{verbs:?}");
+            let most = runs.iter().filter(|runs| **runs).count();
+            assert_eq!(peak.into_inner(), most, "{verbs:?}");
+            assert_eq!(gate.stats()["in_flight"], idle, "{verbs:?}");
+        }
+        let gate = ConflictGate::from_catalog(&catalog);
+        let _held = ["focus", "search"].map(|verb| gate.guard(verb).now_or_never().unwrap());
         let mut waiter = gate.guard("open_app");
         assert!((&mut waiter).now_or_never().is_none());
         assert_eq!(
             gate.stats(),
             json!({
-                "verbs_limited": 2,
-                "verb_limits": {"focus": 1, "search": 2},
-                "groups": ["ui"],
-                "verb_groups": {"open_app": "ui", "focus": "ui"},
-                "in_flight": {"verbs": {"focus": 1}, "groups": {"ui": 1}},
+                "verbs_limited": 3,
+                "verb_limits": {"focus": 1, "one": 1, "search": 2},
+                "groups": ["audio", "ui"],
+                "verb_groups": {"open_app": "ui", "focus": "ui", "play": "audio"},
+                "in_flight": {"verbs": {"focus": 1, "search": 1}, "groups": {"ui": 1}},
                 "waiting": {"verbs": {}, "groups": {"ui": 1}},
             })
         );
-        drop(waiter);
-        drop(held);
-        let idle = json!({"verbs": {}, "groups": {}});
-        assert_eq!(gate.stats()["waiting"], idle);
-        assert_eq!(gate.stats()["in_flight"], idle);
-        assert!(gate.guard("open_app").now_or_never().is_some());
     }
 }
