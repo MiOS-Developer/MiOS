@@ -2163,6 +2163,83 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
         self.assertEqual(win["recovery"][0]["owner"], "codex-t3485-resolver")
         self.assertEqual([a["task_id"] for a in win["assignments"]], ["task_free_2"])
 
+    def test_real_launch_entrypoint_per_run_legacy_present_absent_and_failed_claim(self):
+        # End-to-end through launcher.call(api, launcher.LAUNCH, ...) with temp ledger + fake native boundary.
+        for legacy_present in (True, False):
+            with self.subTest(legacy_present=legacy_present):
+                if (self.fleet_dir / "tasks.json").exists():
+                    (self.fleet_dir / "tasks.json").unlink()
+                if legacy_present:
+                    self._write_json(self.fleet_dir / "tasks.json", self._manifest("fleet-legacy-99", ["task_old_99"]))
+                fresh_m = self._manifest("fleet-e2e-01", ["task_e2e_1", "task_e2e_2"])
+                self._write_json(self.runs_dir / "fleet-e2e-01" / "tasks.json", fresh_m)
+                ledger_dir = Path(self.temp.name) / f"ledger-e2e-{legacy_present}"
+                ledger_dir.mkdir(mode=0o700, exist_ok=True)
+                ledger = launcher.Ledger(ledger_dir, 64)
+                p_dir, p_lstat, p_fstat = self._patch_root_uid()
+                token = "t" * 40
+                wt_ok = Path(self.temp.name) / f"wt-e2e-{legacy_present}"
+                wt_ok.mkdir(exist_ok=True)
+                claims = {}
+                launched = []
+
+                def fake_fleet_task(_root, *cmd):
+                    if cmd[0] == "claim":
+                        if cmd[1] == "task_e2e_2":
+                            raise launcher.Blocked("claim_conflict")
+                        claims[cmd[1]] = cmd[2]
+                        return "ok"
+                    if cmd[0] == "next":
+                        return self._json.dumps([
+                            {"id": tid, "status": "pending", "owner": claims.get(tid, "")}
+                            for tid in ("task_e2e_1", "task_e2e_2")
+                        ])
+                    return ""
+
+                def fake_split(_api, _ctx, _ledger, row, _budget):
+                    launched.append((row["task_id"], row["worker_id"]))
+                    return {"managed": True, "pane": "%77", "cli_pid": 4242, "bootstrap_pid": 4241}
+
+                api = dict(self.api, _agent_cli_config=lambda: {"tools": [{"name": "codex", "command": ["codex"]}]})
+                reg_tasks = {tid: {"id": tid, "status": "pending", "owner": ""} for tid in ("task_e2e_1", "task_e2e_2")}
+                reg_state = (list(reg_tasks.values()), reg_tasks)
+
+                with p_dir, p_lstat, p_fstat, \
+                        patch.object(launcher, "_head_context", return_value=self.ctx), \
+                        patch.object(launcher, "_config", return_value={"shared_login": {"machine": self.node}, "mcp": {"tmux": {"max_slots": 64, "workspace": {"dispatch": {"head_interval_s": 5}}}, "agents": {"max_message_bytes": 16384}}}), \
+                        patch.object(launcher, "_ledger", return_value=ledger), \
+                        patch.object(launcher, "_find_worker", return_value=None), \
+                        patch.object(launcher, "_fleet_registry", return_value=Path(self.temp.name)), \
+                        patch.object(launcher, "_fleet_registry_state", return_value=reg_state), \
+                        patch.object(launcher, "_fleet_revision", return_value=self.release), \
+                        patch.object(launcher, "_fleet_task", side_effect=fake_fleet_task), \
+                        patch.object(launcher, "ensure_worker_worktree", side_effect=lambda _hw, wid, *_, **__: str(wt_ok / wid)), \
+                        patch.object(launcher, "validate_request", side_effect=lambda a, *_, **__: dict(a, socket="mios-human", head_pane="%16", head_id=self.ctx["head_id"], generation=self.ctx["generation"])), \
+                        patch.object(launcher, "interactive_args", return_value=[]), \
+                        patch.object(launcher, "worker_prompt_templates", return_value={}), \
+                        patch.object(launcher, "_native_executable", return_value="/usr/bin/codex"), \
+                        patch.object(launcher, "_provider_preflight", return_value="ok"), \
+                        patch.object(launcher, "_split_tile", side_effect=fake_split):
+                    _, csum, fpath = launcher._fleet_load_run("fleet-e2e-01")
+                    launcher._FLEET_RUNS["fleet-e2e-01"] = {
+                        "run_id": "fleet-e2e-01", "generation": self.ctx["generation"], "target": 2,
+                        "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
+                        "checksum": csum, "manifest_path": str(fpath), "baseline": self.release,
+                        "task_ids": {"task_e2e_1", "task_e2e_2"}, "worktrees": set(), "stop": self._threading.Event(),
+                    }
+                    plan = launcher._fleet_workflow(api, self.ctx, run_id="fleet-e2e-01")
+                    a1 = dict(plan["assignments"][0], agent="codex", generation=self.ctx["generation"], head_token=token)
+                    res1 = launcher.call(api, launcher.LAUNCH, a1)
+                    self.assertEqual(res1["state"], "admitted")
+                    self.assertEqual(launched, [("task_e2e_1", a1["worker_id"])])
+                    # Failed claim must not leave an active/admitted receipt stranded
+                    a2 = dict(plan["assignments"][1], agent="codex", generation=self.ctx["generation"], head_token=token)
+                    res2 = launcher.call(api, launcher.LAUNCH, a2)
+                    self.assertEqual(res2["state"], "blocked")
+                    self.assertEqual(res2["blocker"], "fleet_claim_failed")
+                    self.assertEqual(len(launched), 1)
+                    launcher._FLEET_RUNS.pop("fleet-e2e-01", None)
+
 
 if __name__ == "__main__":
     unittest.main()

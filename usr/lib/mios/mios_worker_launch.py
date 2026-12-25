@@ -2689,17 +2689,17 @@ def call(api, name, args):
                 try:
                     root = _fleet_registry(ctx)
                     with _FLEET_LOCK:
-                        _, checksum = _fleet_document(FLEET_DIR / "tasks.json")
-                        run = _fleet_authorized(ctx, checksum, row["agent"])
-                        if _fleet_revision(ctx, run["baseline"]) != row["revision"]:
+                        manifest, checksum, _ = _fleet_load_run(fleet["run_id"])
+                        run = _fleet_authorized(ctx, checksum, row["agent"], run_id=fleet["run_id"])
+                        if manifest["run_id"] != fleet["run_id"] or _fleet_revision(ctx, run["baseline"]) != row["revision"]:
                             raise Blocked("fleet_revision_changed")
                         _fleet_task(root, "claim", row["task_id"], row["worker_id"], "--exact")
                     eligible = json.loads(_fleet_task(root, "next", "--json", "--limit", "5000"))
                     if not any(t["id"] == row["task_id"] and t["owner"] == row["worker_id"] for t in eligible):
                         return {"managed": False, "blocker": "fleet_claim_failed"}
                     with _FLEET_LOCK:
-                        manifest, checksum = _fleet_document(FLEET_DIR / "tasks.json")
-                        run = _fleet_authorized(ctx, checksum, row["agent"])
+                        manifest, checksum, _ = _fleet_load_run(fleet["run_id"])
+                        run = _fleet_authorized(ctx, checksum, row["agent"], run_id=fleet["run_id"])
                         if manifest["run_id"] != fleet["run_id"] or run["node"] != fleet["node"] or _fleet_revision(ctx, run["baseline"]) != row["revision"]:
                             return {"managed": False, "blocker": "fleet_claim_failed"}
                         return native_launch(row)
