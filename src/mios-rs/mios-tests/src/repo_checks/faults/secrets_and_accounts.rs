@@ -175,8 +175,8 @@ pub const FAULTS: &[Fault] = &[
             ),
             (
                 "a section the seeder lists is gone",
-                &[Swap(SSOT, "\n[mons_verify]\n", "\n[mons.probe]\n")],
-                &["'mons_verify' is listed in SECTIONS but"],
+                &[Swap(SSOT, "\n[mons_install]\n", "\n[mons.probe]\n")],
+                &["'mons_install' is listed in SECTIONS but"],
             ),
         ],
     },
