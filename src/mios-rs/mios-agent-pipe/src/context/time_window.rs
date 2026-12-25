@@ -196,110 +196,70 @@ fn named_days(days: &[String], reference: &Value) -> Option<(NaiveDate, NaiveDat
 mod tests {
     use super::*;
 
-    fn error_of(value: Value, reference: &Value) -> String {
-        let (window, error) = validate_requested_time_window(&value, reference);
-        assert_eq!(window.is_none(), !error.is_empty(), "{value}");
-        error
-            .split(' ')
-            .skip(4)
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
     #[test]
     fn a_window_needs_exact_past_dates_and_a_real_zone() {
         let here = json!({"date": "2026-03-01", "timezone": "Europe/Paris"});
         let window = |start: &str, end: &str, zone: Value| json!({"start_date": start, "end_date": end, "timezone": zone});
-        let leap = window("2024-02-01", "2024-02-29", Value::Null);
-        assert_eq!(
-            validate_requested_time_window(&leap, &here),
-            (
-                Some(window("2024-02-01", "2024-02-29", json!("Europe/Paris"))),
-                String::new()
-            )
-        );
-        assert_eq!(
-            validate_requested_time_window(&Value::Null, &here),
-            (None, String::new())
-        );
-        for (value, why) in [
-            (
-                json!({"start_date": null, "end_date": null}),
-                "is incomplete",
-            ),
-            (json!([]), "is incomplete"),
-            (
-                json!({"start_date": null, "end_date": null, "timezone": null}),
-                "or timezone",
-            ),
-            (
-                window("2026-02-29", "2026-03-01", Value::Null),
-                "or timezone",
-            ),
-            (window("20260101", "2026-03-01", Value::Null), "or timezone"),
-            (
-                window("2026-1-01", "2026-03-01", Value::Null),
-                "or timezone",
-            ),
-            (
-                window("2026-03-01", "2026-02-01", Value::Null),
-                "ends before",
-            ),
-            (
-                window("2026-03-01", "2026-03-02", Value::Null),
-                "be verified",
-            ),
-        ] {
-            assert_eq!(error_of(value.clone(), &here), why, "{value}");
-        }
         let day = |zone: Value| window("2026-01-01", "2026-01-02", zone);
-        for zone in [json!("UTC"), json!("America/Argentina/Salta")] {
-            assert_eq!(error_of(day(zone), &here), "");
-        }
-        for zone in [
-            "",
-            " ",
-            "Mars/Base",
-            "America",
-            "/etc/localtime",
-            "../zoneinfo/UTC",
-            "Europe//Paris",
-            "UTC/",
-            "zone.tab",
+        let none = Value::Null;
+        for (value, valid) in [
+            (none.clone(), None),
+            (
+                window("2024-02-01", "2024-02-29", none.clone()),
+                Some(window("2024-02-01", "2024-02-29", json!("Europe/Paris"))),
+            ),
         ] {
-            assert_eq!(error_of(day(json!(zone)), &here), "or timezone", "{zone}");
+            let checked = validate_requested_time_window(&value, &here);
+            assert_eq!(checked, (valid, String::new()), "{value}");
         }
-        assert_eq!(error_of(day(json!(1)), &here), "or timezone");
-        assert_eq!(
-            error_of(day(Value::Null), &json!({"date": "soon"})),
-            "or timezone"
-        );
-        assert_eq!(
-            error_of(day(Value::Null), &json!({"date": "2026-W01-5"})),
-            ""
-        );
+
+        let (part, zone) = ("is incomplete", "or timezone");
+        #[rustfmt::skip]
+        let mut cases = vec![
+            (json!([]), &here, part),
+            (json!({"start_date": null, "end_date": null}), &here, part),
+            (json!({"start_date": null, "end_date": null, "timezone": null}), &here, zone),
+            (window("2026-02-29", "2026-03-01", none.clone()), &here, zone),
+            (window("20260101", "2026-03-01", none.clone()), &here, zone),
+            (window("2026-1-01", "2026-03-01", none.clone()), &here, zone),
+            (window("2026-03-01", "2026-02-01", none.clone()), &here, "ends before"),
+            (window("2026-03-01", "2026-03-02", none.clone()), &here, "be verified"),
+            (day(json!("UTC")), &here, ""),
+            (day(json!("America/Argentina/Salta")), &here, ""),
+            (day(json!(1)), &here, zone),
+        ];
+        #[rustfmt::skip]
+        let unknown = [
+            "", " ", "Mars/Base", "America", "/etc/localtime", "../zoneinfo/UTC", "Europe//Paris",
+            "UTC/", "zone.tab",
+        ];
+        cases.extend(unknown.map(|name| (day(json!(name)), &here, zone)));
+        let (soon, week) = (json!({"date": "soon"}), json!({"date": "2026-W01-5"}));
+        cases.extend([
+            (day(none.clone()), &soon, zone),
+            (day(none.clone()), &week, ""),
+        ]);
+        for (value, reference, why) in cases {
+            let (window, error) = validate_requested_time_window(&value, reference);
+            assert_eq!(window.is_none(), !error.is_empty(), "{value}");
+            let words: Vec<&str> = error.split(' ').skip(4).take(2).collect();
+            assert_eq!(words.join(" "), why, "{value} on {reference}");
+        }
     }
 
     #[test]
-    fn plain_relative_days_are_resolved_and_anything_richer_is_an_error() {
+    fn the_classifiers_window_comes_first_and_then_only_plain_relative_days_of_news() {
+        const ERROR: &str = "_requested_time_window_error";
+        let refined = |mut parsed: Value, here: &Value, text: &str| {
+            refine_requested_time_window(&mut parsed, here, text);
+            parsed
+        };
         let here = json!({"date": "2026-01-01", "timezone": "Pacific/Kiritimati"});
-        for (text, days, failed) in [
-            (
-                "what is new today?",
-                Some(("2026-01-01", "2026-01-01")),
-                false,
-            ),
-            (
-                "Yesterday's news",
-                Some(("2025-12-31", "2025-12-31")),
-                false,
-            ),
-            (
-                "reports TODAY and yesterday",
-                Some(("2025-12-31", "2026-01-01")),
-                false,
-            ),
+        #[rustfmt::skip]
+        let texts = [
+            ("what is new today?", Some(("2026-01-01", "2026-01-01")), false),
+            ("Yesterday's news", Some(("2025-12-31", "2025-12-31")), false),
+            ("reports TODAY and yesterday", Some(("2025-12-31", "2026-01-01")), false),
             ("news tomorrow", None, true),
             ("news today but not yesterday", None, true),
             ("news today since last week", None, true),
@@ -307,45 +267,43 @@ mod tests {
             ("news today in Europe/Paris", None, true),
             ("news today about 1995", None, true),
             ("show reports", None, false),
-        ] {
-            let mut parsed = json!({"requested_time_window": null, "news": true});
-            refine_requested_time_window(&mut parsed, &here, text);
+        ];
+        for (text, days, failed) in texts {
+            let parsed = refined(
+                json!({"requested_time_window": null, "news": true}),
+                &here,
+                text,
+            );
             let window = days.map(|(first, last)| {
                 json!({"start_date": first, "end_date": last, "timezone": "Pacific/Kiritimati"})
             });
             assert_eq!(parsed["requested_time_window"], json!(window), "{text}");
-            assert_eq!(
-                parsed.get("_requested_time_window_error").is_some(),
-                failed,
-                "{text}"
-            );
+            assert_eq!(parsed.get(ERROR).is_some(), failed, "{text}");
         }
-    }
 
-    #[test]
-    fn the_classifiers_answer_comes_first_and_only_news_is_recovered() {
         let here = json!({"date": "2026-01-01", "timezone": null});
-        let refined = |mut parsed: Value, text: &str| {
-            refine_requested_time_window(&mut parsed, &here, text);
-            parsed
-        };
         let past = json!({"start_date": "2024-02-01", "end_date": "2024-02-29", "timezone": null});
         let kept = json!({"news": true, "requested_time_window": past});
-        assert_eq!(refined(kept.clone(), "news today"), kept);
+        assert_eq!(refined(kept.clone(), &here, "news today"), kept);
         assert_eq!(
-            refined(json!({"news": false}), "change today's wallpaper"),
+            refined(json!({"news": false}), &here, "change today's wallpaper"),
             json!({"news": false, "requested_time_window": null})
         );
-        assert_eq!(
-            refined(json!({"news": true}), "show reports")["_requested_time_window_error"],
-            "The news refiner did not return date-window metadata."
-        );
-        let mut parsed = json!({"news": true});
-        refine_requested_time_window(&mut parsed, &json!({"date": "?"}), "news today");
-        assert_eq!(
-            parsed["_requested_time_window_error"],
-            "The request's relative date could not be resolved against the caller clock."
-        );
+        for (reference, text, error) in [
+            (
+                &here,
+                "show reports",
+                "The news refiner did not return date-window metadata.",
+            ),
+            (
+                &json!({"date": "?"}),
+                "news today",
+                "The request's relative date could not be resolved against the caller clock.",
+            ),
+        ] {
+            let parsed = refined(json!({"news": true}), reference, text);
+            assert_eq!(parsed[ERROR], error, "{text}");
+        }
         assert_eq!(
             temporal_reference_prompt(&here),
             "\nCURRENT_DATE: 2026-01-01\nCURRENT_TIMEZONE: local"

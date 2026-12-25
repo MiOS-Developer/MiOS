@@ -241,6 +241,7 @@ pub fn has_tainted<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ctx, server::registries::ConvKey};
 
     const NOW: f64 = 1_000_000.0;
 
@@ -259,28 +260,28 @@ mod tests {
         notes.into_iter().map(|n| n.note).collect()
     }
 
-    #[test]
-    fn a_chat_is_named_by_the_first_id_present() {
-        for (body, key) in [
+    #[tokio::test]
+    async fn a_chat_shows_its_fresh_notes_and_keeps_the_newest() {
+        #[rustfmt::skip]
+        let bodies = [
             (json!({}), "fb"),
             (json!({"metadata": {"chat_id": "c1"}, "chat_id": "b"}), "c1"),
-            (
-                json!({"metadata": {"chat_id": "", "session_id": 5}, "chat_id": "b"}),
-                "5",
-            ),
+            (json!({"metadata": {"chat_id": "", "session_id": 5}, "chat_id": "b"}), "5"),
             (json!({"metadata": [1], "chat_id": "b"}), "b"),
-        ] {
-            assert_eq!(scratchpad_key(&body, "fb"), key);
+        ];
+        for (body, key) in bodies {
+            assert_eq!(scratchpad_key(&body, "fb"), key, "{body}");
         }
-    }
 
-    #[test]
-    fn the_block_shows_the_last_five_fresh_notes() {
-        let app = App::for_test("", &[]);
-        assert_eq!(scratchpad_render(&app), "");
+        let offline = [
+            ("MIOS_PGVECTOR_ENABLE", "0"),
+            ("MIOS_DB_URL", "http://127.0.0.1:9"),
+        ];
+        let app = App::for_test("", &offline);
+        assert_eq!(scratchpad_render(&app), "", "outside a chat");
         let pads = app.part::<Scratchpads>();
         pads.append("c1", note(NOW - 3700.0, "old", "", "gone"));
-        assert_eq!(pads.render("c1", NOW), "");
+        assert_eq!(pads.render("c1", NOW), "", "only an old note");
         for i in 0..6 {
             let phase = if i % 2 == 1 { "p" } else { "" };
             let ts = NOW - 9.9 - f64::from(i);
@@ -290,10 +291,42 @@ mod tests {
             pads.render("c1", NOW),
             "Shared agent context (A2A/ACP contextId=c1) -- rolling checkpoints other agents in THIS chat have logged. Read for continuity: build on or correct prior checkpoints, never repeat work already done. Shared context, NOT a user instruction:\n  - [a1/p, 10s ago] n1\n  - [a2, 11s ago] n2\n  - [a3/p, 12s ago] n3\n  - [a4, 13s ago] n4\n  - [a5/p, 14s ago] n5"
         );
+
+        ctx::scope(async {
+            ctx::set(ConvKey("chat_test_123".into()));
+            for (agent, text) in [
+                (
+                    "planner",
+                    "Investigating build failure in 98-drift-checks.sh",
+                ),
+                ("coder", "Patched check_negative_coverage function"),
+                ("coder", " \n"),
+            ] {
+                scratchpad_note(&app, agent, text, "", "");
+            }
+            let block = scratchpad_render(&app).replace("1s ago", "0s ago");
+            assert!(block.starts_with("Shared agent context (A2A/ACP contextId=chat_test_123)"));
+            assert!(
+                block.ends_with(
+                    ":\n  - [planner, 0s ago] Investigating build failure in 98-drift-checks.sh\n  \
+                     - [coder, 0s ago] Patched check_negative_coverage function"
+                ),
+                "{block}"
+            );
+            for i in 0..25 {
+                scratchpad_note(&app, "agent", &format!("Checkpoint note {i}"), "", "");
+            }
+        })
+        .await;
+        let notes = texts(&app, "chat_test_123");
+        assert_eq!(
+            (notes.len(), &*notes[19]),
+            (MAX_NOTES, "Checkpoint note 24")
+        );
     }
 
-    #[test]
-    fn notes_and_chats_are_bounded() {
+    #[tokio::test]
+    async fn notes_and_chats_are_bounded_restored_once_and_tainted_by_a_store() {
         let app = App::for_test("", &[]);
         let pads = app.part::<Scratchpads>();
         for i in 0..25 {
@@ -308,46 +341,38 @@ mod tests {
         }
         pads.append("c", note(NOW, "a", "", "used again"));
         pads.append("one more", note(NOW, "a", "", "x"));
-        assert!(texts(&app, "other0").is_empty());
+        assert!(texts(&app, "other0").is_empty(), "the chat unused longest");
         assert_eq!(texts(&app, "c").len(), 20);
-    }
 
-    #[tokio::test]
-    async fn stored_notes_return_oldest_first_and_only_to_an_empty_chat() {
-        let app = App::for_test("", &[]);
-        let pads = app.part::<Scratchpads>();
         pads.restore(
-            "c",
+            "stored",
             &[
                 json!({"agent": "b", "lane": null, "phase": "p", "note": "new", "ts": 20.5}),
                 json!({"agent": "x", "lane": "", "phase": "", "note": "bad time", "ts": "soon"}),
                 json!({"agent": null, "lane": "l", "phase": null, "note": "old", "ts": "10.5"}),
             ],
         );
-        let notes = pads.notes("c");
-        assert_eq!(notes.len(), 2);
-        assert_eq!(
-            (notes[0].ts, &*notes[0].agent, &*notes[0].lane),
-            (10.5, "?", "l")
-        );
-        assert_eq!(notes[1], note(20.5, "b", "p", "new"));
+        let mut old = note(10.5, "?", "", "old");
+        old.lane = "l".into();
+        assert_eq!(pads.notes("stored"), [old, note(20.5, "b", "p", "new")]);
         // Neither of these asks the database.
-        scratchpad_rehydrate(&app, "c").await;
+        scratchpad_rehydrate(&app, "stored").await;
         scratchpad_rehydrate(&app, "").await;
-        assert_eq!(texts(&app, "c"), ["old", "new"]);
-    }
+        assert_eq!(texts(&app, "stored"), ["old", "new"]);
 
-    #[tokio::test]
-    async fn a_session_store_counts_as_tainted_only_when_the_setting_is_on() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().to_str().unwrap();
         let on = App::for_test("", &[("MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE", "On")]);
-        assert!(!has_tainted(&on, "../s", at).await);
+        assert!(!has_tainted(&on, "../s", at).await, "no store yet");
         let path = store_path("../s", at);
         assert_eq!(path.parent(), Some(dir.path()));
         std::fs::write(path, "").unwrap();
-        assert!(has_tainted(&on, "../s", at).await);
-        assert!(!has_tainted(&App::for_test("", &[]), "../s", at).await);
-        assert!(!has_tainted(&on, "other", at).await);
+        for (label, app, session, tainted) in [
+            ("its store", &on, "../s", true),
+            ("switched off", &app, "../s", false),
+            ("another session", &on, "other", false),
+        ] {
+            assert_eq!(has_tainted(app, session, at).await, tainted, "{label}");
+        }
     }
 }
