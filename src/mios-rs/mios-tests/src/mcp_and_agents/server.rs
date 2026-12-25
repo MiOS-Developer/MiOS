@@ -455,7 +455,8 @@ const CASES: &[Case] = &[
             if expected.3 == 1 {
                 assert_eq!(seen.launches, [words.join("\t")], "{row}");
             }
-            has(&seen.done.err, &[problem])?;
+            let refusal = format!("mios-mcp-server: {problem}\n");
+            has(&seen.done.err, &[if expected.0 == 1 { &refusal } else { problem }])?;
         }
         // The local address is the local agent's alone.
         let endpoint = "https://operator.invalid/v1";
@@ -549,7 +550,8 @@ const CASES: &[Case] = &[
             assert_eq!(seen.summary(), (0, 0, 1, 1), "{role}\n{}", seen.done.err);
             let own = seen.launches[0].strip_suffix("\t--\t--help").expect(role);
             assert!(own.starts_with("-c\t") && !own.contains("\t--\t"), "{own}");
-            has(own, &["mcp_servers.mios-control.tools.", "approval_mode=\"approve\""])?;
+            let approves = |word: &str| word.contains("mcp_servers.mios-control.tools.") && word.contains("approval_mode=\"approve\"");
+            assert!(own.split('\t').any(approves), "{own}");
         }
         Ok(())
     }),
