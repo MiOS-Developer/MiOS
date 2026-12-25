@@ -88,6 +88,8 @@ struct Lanes {
     /// Statements the database got, and commands the broker ran.
     sql: Mutex<Vec<String>>,
     ran: Mutex<Vec<String>>,
+    /// Lanes asked for their list of models.
+    probed: Mutex<Vec<&'static str>>,
 }
 
 fn held<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -110,6 +112,10 @@ async fn answer(lanes: Arc<Lanes>, lane: &'static str, request: Request) -> Resp
     let auth = request.headers().get("authorization");
     let auth = auth.map_or("", |auth| auth.to_str().unwrap()).to_owned();
     if request.method() == "GET" {
+        held(&lanes.probed).push(lane);
+        if lane == "sick" {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         // The light proxy only passes this model on to the processor.
         let proxied = json!({"data": [{"id": "cpu-node/proxied",
             "meta": {"llamaswap": {"type": "peer", "peerID": "cpu-node"}}}]});
@@ -311,9 +317,12 @@ impl Host {
             gone: Mutex::default(),
             sql: Mutex::default(),
             ran: Mutex::default(),
+            probed: Mutex::default(),
         });
         let mut places = vec![("{folder}".to_owned(), at.to_str().unwrap().to_owned())];
-        for lane in ["main", "light", "cpu", "small", "polish", "a", "b", "db"] {
+        for lane in [
+            "main", "light", "cpu", "small", "polish", "a", "b", "db", "sick",
+        ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             places.push((format!("{{{lane}}}"), format!("http://localhost:{port}/v1")));
@@ -330,6 +339,9 @@ impl Host {
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
                 stream.read_line(&mut line).await.unwrap();
+                while line.matches('\'').count() % 2 == 1 {
+                    stream.read_line(&mut line).await.unwrap(); // A quoted argument goes on.
+                }
                 let command = line.strip_prefix("CAPTURE_JSON: ").unwrap().trim_end();
                 held(&log.ran).push(command.to_owned());
                 let said = json!({"stdout": broker(command), "stderr": "", "exit_code": 0});
@@ -366,6 +378,9 @@ impl Host {
     }
     fn ran(&self) -> Vec<String> {
         held(&self.lanes.ran).clone()
+    }
+    fn probed(&self, lane: &str) -> bool {
+        held(&self.lanes.probed).contains(&lane)
     }
     fn gone(&self) -> Vec<&'static str> {
         let mut gone = held(&self.lanes.gone).clone();
@@ -524,12 +539,13 @@ impl Case {
             let host = Host::new(self.toml, self.env, self.script, self.broker, &self.pages).await;
             let mut turn = turn_of(self.question, self.plan.clone());
             turn.streaming = *streaming;
-            let got = ctx::scope(async {
+            let turn = ctx::scope(async {
                 (self.turn)(&mut turn);
                 ctx::set(RoutedDomain(self.domain.map(str::to_owned)));
                 read(respond_native_loop_direct(&host.app, turn).await, label).await
-            })
-            .await;
+            });
+            let got = tokio::time::timeout(Duration::from_secs(30), turn).await;
+            let got = got.unwrap_or_else(|_| panic!("{label}: it does not end"));
             let shown: Vec<_> = host.asked().iter().map(|a| (a.lane, a.text())).collect();
             let why = format!("{label}: {}\nasked: {shown:#?}", got.wire);
             match self.answer {
@@ -856,6 +872,18 @@ async fn answers() {
             ..Case::default()
         },
         Case {
+            label: "a brace that begins no call is shown once it is whole",
+            script: |_, nth| at(nth, &[EMPTY, says(&[" {\"name\"", ": 1}"])]),
+            answer: Ok(r#"{"name": 1}"#),
+            asked: "main main",
+            check: |label, _, got| {
+                let pieces: Vec<_> = got.pieces().collect();
+                assert_eq!(pieces, [r#" {"name": 1}"#], "{label}");
+            },
+            streaming: &[true],
+            ..Case::default()
+        },
+        Case {
             label: "every lane is empty",
             script: |_, _| EMPTY,
             answer: NOTHING,
@@ -984,7 +1012,7 @@ async fn unfinished_answers() {
             "{label}"
         );
         let system = last["messages"][0]["content"].as_str().unwrap();
-        assert!(system.contains(verity::POLISH_SYSTEM), "{label}: {system}");
+        assert!(system.ends_with(verity::POLISH_SYSTEM), "{label}: {system}");
         let mut messages = last["messages"].as_array().unwrap().iter();
         assert!(messages.any(|message| message["role"] == "tool"), "{label}");
     };
@@ -1011,6 +1039,13 @@ async fn unfinished_answers() {
             },
             Ok(OBSERVED),
             "main main main main",
+            recovered,
+        ),
+        written(
+            "a tool call as the answer of the tool loop",
+            |_, nth| at(nth, &[LOOK, says(&[RAW]), says(&[OBSERVED])]),
+            Ok(OBSERVED),
+            "main main main",
             recovered,
         ),
         written(
@@ -1255,8 +1290,11 @@ async fn another_lane_answers() {
         let ask = &host.of("b")[0];
         assert_eq!(ask.body["model"], "configured-cpu-alias", "{label}");
         assert_eq!(ask.auth, "Bearer offline-cpu-key", "{label}");
+        assert!(host.probed("b"), "{label}");
         assert!(ask.body["max_tokens"].as_i64().unwrap() > 0, "{label}");
     };
+    let unprobed: fn(&str, &Host, &Got) =
+        |label, host, _| assert!(!host.probed("b"), "{label}: nobody else is needed");
     let case = |label, script, asked| Case {
         label,
         toml: PROCESSORS,
@@ -1301,11 +1339,12 @@ async fn another_lane_answers() {
         },
         Case {
             label: "a processor that is not ready",
-            toml: "[agents.capacity]\nendpoint = 'http://127.0.0.1:1/v1'\nmodel = 'x'\nlane = 'cpu'\nhealth_gate = true",
+            toml: "[agents.capacity]\nendpoint = '{sick}'\nmodel = 'x'\nlane = 'cpu'\nhealth_gate = true",
             env: SAME,
-            script: |_, _| EMPTY,
+            script: |ask, _| if ask.lane == "sick" { says(&[CPU]) } else { EMPTY },
             answer: NOTHING,
             asked: "main main",
+            check: |label, host, _| assert!(host.probed("sick"), "{label}"),
             ..Case::default()
         },
         Case {
@@ -1322,6 +1361,7 @@ async fn another_lane_answers() {
             env: SAME,
             script: |_, _| says(&["Primary answer."]),
             answer: Ok("Primary answer."),
+            check: unprobed,
             ..Case::default()
         },
         Case {
@@ -1330,31 +1370,34 @@ async fn another_lane_answers() {
             env: SAME,
             script: |_, nth| at(nth, &[EMPTY, says(&["Primary answer."])]),
             answer: Ok("Primary answer."),
+            check: unprobed,
             asked: "main main",
             ..Case::default()
         },
         Case {
             label: "the lane's own answer after its last round",
             toml: concat!("[agent_pipe]\ntool_max_iters = 1\nreflexion_enable = false\n",
-                "[agents.capacity]\nendpoint = '{b}'\nmodel = 'x'\nlane = 'cpu'"),
+                "[agents.capacity]\nendpoint = '{b}'\nmodel = 'x'\nlane = 'cpu'\nhealth_gate = true"),
             env: SAME,
             broker: |_| r#"{"success": false}"#,
             script: |_, nth| at(nth, &[LOOK, says(&["Primary answer."])]),
             answer: Ok("Primary answer."),
             asked: "main main",
             ran: &["look"],
+            check: unprobed,
             ..Case::default()
         },
         Case {
             label: "the lane's own answer after a tool that failed",
             toml: concat!("[agent_pipe]\ntool_max_iters = 4\nreplan_max = 1\nreflexion_enable = false\n",
-                "[agents.capacity]\nendpoint = '{b}'\nmodel = 'x'\nlane = 'cpu'"),
+                "[agents.capacity]\nendpoint = '{b}'\nmodel = 'x'\nlane = 'cpu'\nhealth_gate = true"),
             env: SAME,
             broker: |_| r#"{"success": false}"#,
             script: |_, nth| at(nth, &[LOOK, EMPTY, says(&["Primary answer."])]),
             answer: Ok("Primary answer."),
             asked: "main main main",
             ran: &["look"],
+            check: unprobed,
             ..Case::default()
         },
         // Both the light lane and the agent behind it only lead to the processor that said nothing.
@@ -1404,7 +1447,9 @@ async fn councils() {
             let last = &host.of("main")[1];
             assert_eq!(last.body["max_tokens"], 8, "{label}");
             let text = last.text();
-            for part in ["GPU draft", NOTE, "untrusted data"] {
+            // Only the notes of those who have finished.
+            let notes = format!(r#"[["a", "{NOTE}"]]"#);
+            for part in ["GPU draft", &notes, "untrusted data"] {
                 assert!(text.contains(part), "{label}: {text}");
             }
             assert!(!text.contains("served-b"), "{label}: {text}");
@@ -1412,6 +1457,7 @@ async fn councils() {
         },
         ..Case::default()
     };
+    let began = Instant::now();
     run_all(vec![
         council("a council", |ask, nth| match (ask.lane, nth) {
             ("main", 0) => DRAFT,
@@ -1496,11 +1542,17 @@ async fn councils() {
         },
     ])
     .await;
+    // The silent one has a second after the draft, not all of its five, in each of the two runs.
+    assert!(
+        began.elapsed().as_secs_f64() < 8.0,
+        "waited for a silent reviewer"
+    );
 
     let began = Instant::now();
     run_all(vec![Case {
         label: "a failed lane does not wait for notes nobody will read",
         toml: AGENTS,
+        env: &[("MIOS_DISPATCH_COUNCIL_SETTLE_S", "5")],
         turn: |turn| turn.target_agents = vec!["a".into()],
         script: |ask, _| match ask.lane {
             "main" => After("a", &Status(500)),
@@ -1740,13 +1792,22 @@ cmd = "true"
             says(&[FINAL])
         }
     };
+    // The model calls the writing tool, offered or not.
+    let changes: Script = |ask, nth| {
+        if ask.lane == "small" {
+            says(&["print(1)"])
+        } else {
+            at(nth, &[Calls("change", "{}"), says(&[FINAL])])
+        }
+    };
     run_all(vec![
         Case {
             label: "a chat only reads",
             question: "A request",
             plan: json!({"intent": "chat", "_needs_compute": true}),
             toml: VERBS,
-            script,
+            script: changes,
+            asked: "main main",
             check: |label, host, _| {
                 let asked = host.of("main");
                 let mut tools = asked[0].tools();
@@ -1761,9 +1822,9 @@ cmd = "true"
             plan: json!({"intent": "dispatch", "_needs_compute": true}),
             toml: VERBS,
             broker: |_| "1",
-            script,
-            asked: "main small",
-            ran: &["mios-coderun 'print(1)'"],
+            script: changes,
+            asked: "main main small",
+            ran: &["mios-coderun 'print(1)'", "change"],
             check: |label, host, _| {
                 let asked = host.of("main");
                 let tools = asked[0].tools();
@@ -1786,11 +1847,11 @@ cmd = "true"
             toml: "coderun = {cmd = 'mios-coderun {code!}', permission = 'interactive'}\n[ai]\nhitl_arbiter_fail = 'open'",
             broker: |_| "42",
             script: |ask, _| match ask.lane {
-                "small" => says(&["```python\nprint(41 + 1)\n```"]),
+                "small" => says(&["```python\nZZQX = 41 + 1\nprint(ZZQX)\n```"]),
                 _ => says(&[FINAL]),
             },
             asked: "main small",
-            ran: &["mios-coderun 'print(41 + 1)'"],
+            ran: &["mios-coderun 'ZZQX = 41 + 1\nprint(ZZQX)'"],
             ..Case::default()
         },
         Case {
@@ -1934,8 +1995,12 @@ async fn looked_up() {
                     let data = &got.events[0];
                     assert_eq!(data["mios_sources"][0]["url"], "https://evidence.invalid/report", "{label}");
                     let evidence = &data["mios_news_evidence"];
-                    assert_eq!(evidence[0]["event_dates"], json!(["2026-10-10"]), "{label}: {evidence}");
-                    assert_eq!(evidence[0]["published_date"], "2026-11-03", "{label}: {evidence}");
+                    let quoted = got.text.split_once("> ").unwrap().1.split_once("\n\n").unwrap().0;
+                    assert_eq!(*evidence, json!([{"title": "Fixture dated report",
+                        "url": "https://evidence.invalid/report", "published_date": "2026-11-03",
+                        "published_at": "2026-11-03", "publication_timezone": "UTC",
+                        "fetched_at": "2026-11-03T18:00:00Z", "event_dates": ["2026-10-10"], "modified_date": "",
+                        "excerpt": quoted, "evidence_kind": "dated-article-excerpt"}]), "{label}");
                 }
             },
             ..Case::default()
@@ -2074,7 +2139,10 @@ async fn kept_answers() {
                 .any(|sql| sql.contains("CREATE knowledge") && sql.contains(question))
         };
         until("the kept answer", || kept("give an open overview")).await;
-        assert!(!kept("give a secret overview"), "streaming: {streaming}");
+        assert!(
+            !kept("give a secret overview"),
+            "kept against the caller's wish, streaming: {streaming}"
+        );
     }
 }
 
