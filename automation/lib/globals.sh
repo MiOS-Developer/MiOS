@@ -6304,6 +6304,7 @@ _mios_input MIOS_NETWORK_QUADLET_SUBNET MIOS_QUADLET_SUBNET || { return 1 2>/dev
 _mios_input MIOS_SERVICES_NODE_IMAGE MIOS_NODE_IMAGE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_SERVICES_NODE_IMAGE:=localhost/mios-node:latest}"
 [ -n "${MIOS_NODE_IMAGE+x}" ] || MIOS_NODE_IMAGE="${MIOS_SERVICES_NODE_IMAGE:-}"
+: "${MIOS_NODE_MAX_QUEUED_TASKS:=64}"
 : "${MIOS_NODE_ROUTE_RECOVERY_STRIKES:=3}"
 : "${MIOS_NODE_SCHEDULER_WORKERS:=4}"
 : "${MIOS_NODE_STATE_PATH:=/var/lib/mios/node/state.json}"

@@ -6043,6 +6043,7 @@ $script:MIOS_NODE_HEARTBEAT_INTERVAL_S = if ($env:MIOS_NODE_HEARTBEAT_INTERVAL_S
 $script:MIOS_NODE_ID = if ($env:MIOS_NODE_ID) { $env:MIOS_NODE_ID } else { 'machine' }
 $script:MIOS_SERVICES_NODE_IMAGE = if ($env:MIOS_SERVICES_NODE_IMAGE) { $env:MIOS_SERVICES_NODE_IMAGE } else { Resolve-MiosInput -Canonical 'MIOS_SERVICES_NODE_IMAGE' -Aliases @('MIOS_NODE_IMAGE') -Default ('localhost/mios-node:latest') }
 $script:MIOS_NODE_IMAGE = if ($env:MIOS_NODE_IMAGE) { $env:MIOS_NODE_IMAGE } else { "$($script:MIOS_SERVICES_NODE_IMAGE)" }
+$script:MIOS_NODE_MAX_QUEUED_TASKS = if ($env:MIOS_NODE_MAX_QUEUED_TASKS) { $env:MIOS_NODE_MAX_QUEUED_TASKS } else { 64 }
 $script:MIOS_NODE_ROUTE_RECOVERY_STRIKES = if ($env:MIOS_NODE_ROUTE_RECOVERY_STRIKES) { $env:MIOS_NODE_ROUTE_RECOVERY_STRIKES } else { 3 }
 $script:MIOS_NODE_SCHEDULER_WORKERS = if ($env:MIOS_NODE_SCHEDULER_WORKERS) { $env:MIOS_NODE_SCHEDULER_WORKERS } else { 4 }
 $script:MIOS_NODE_STATE_PATH = if ($env:MIOS_NODE_STATE_PATH) { $env:MIOS_NODE_STATE_PATH } else { '/var/lib/mios/node/state.json' }
