@@ -7,8 +7,8 @@ test "$uid" -ne 0
 unit="${1:?delegated user service required}"
 [[ "$unit" =~ ^mios-pilot-[0-9]+\.service$ ]] || { echo "Unexpected pilot service name"; exit 1; }
 test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
-test "$(timeout 5 systemctl --user show "$unit" --property=Delegate --value)" = yes
-cg="$(timeout 5 systemctl --user show "$unit" --property=ControlGroup --value)"
+test "$(timeout --kill-after=5s 5 systemctl --user show "$unit" --property=Delegate --value)" = yes
+cg="$(timeout --kill-after=5s 5 systemctl --user show "$unit" --property=ControlGroup --value)"
 case "$cg" in
   /user.slice/user-"$uid".slice/user@"$uid".service/*/"$unit") ;;
   *) echo "Refusing cgroup outside this user's service: $cg"; exit 1;;
@@ -64,7 +64,7 @@ if timeout --kill-after=5s 20 "${p[@]}" run --rm --pull=never --network=none --c
 else
   test "$?" -eq 1
 fi
-image_id="$(timeout 10 "${p[@]}" image inspect --format '{{.Id}}' "$tag")"
+image_id="$(timeout --kill-after=5s 10 "${p[@]}" image inspect --format '{{.Id}}' "$tag")"
 [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$|^[0-9a-f]{64}$ ]]
 printf 'synthetic image ID=%s\n' "$image_id"
 test -z "$(git status --porcelain)"
