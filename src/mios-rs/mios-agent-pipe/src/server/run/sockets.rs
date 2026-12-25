@@ -380,8 +380,13 @@ mod tests {
             (&[], 1, &missing),
         ] {
             passed(700, given);
-            let refused = adopt(700, count, "a:b").unwrap_err();
-            assert_eq!(refused.to_string(), why);
+            let refused = adopt(700, count, "a:b").err().map(|e| e.to_string());
+            assert_eq!(
+                refused.as_deref(),
+                Some(why),
+                "{} given, {count} announced",
+                given.len()
+            );
             let left = (700..703).filter(|fd| is_open(*fd)).count();
             assert_eq!(
                 left,
