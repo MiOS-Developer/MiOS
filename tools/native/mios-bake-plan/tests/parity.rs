@@ -188,3 +188,37 @@ fn one_sided_build_bake_drift_fails_parity() {
         "a [build.bake] change on only the Rust side must fail golden parity"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn latest_git_asks_the_forge_first_then_takes_the_newest_release_tag() {
+    let fixture = Fixture::new();
+    let bin = fixture.root().join("bin");
+    let script = r#"mkdir "$0" && cd "$0" || exit 1
+printf '#!/bin/sh\necho "$*" >>"$ROOT/asked"\nprintf %s "$ANSWER"\n' >curl
+printf '#!/bin/sh\ncase "$*" in *--tags*) printf "$TAGS" ;; *) printf "ref: refs/heads/main\\tHEAD\\n" ;; esac\n' >git
+chmod 755 curl git"#;
+    let made = Command::new("sh").args(["-c", script]).arg(&bin).status();
+    assert!(made.expect("write stand-in programs").success());
+    let tags = "a\\trefs/tags/v1.2.0\\nb\\trefs/tags/v1.10.0\\nc\\trefs/tags/v2.0.0-rc1\\n";
+    for (answer, tags, want) in [
+        ("{\"tag_name\": \"v1.2.0\"}", tags, "v1.2.0\n"),
+        ("", tags, "v1.10.0\n"),
+        ("", "", "main\n"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_mios-bake-plan"))
+            .args(["latest-git", "https://github.com/acme/tool.git"])
+            .env("MIOS_ROOT", fixture.root())
+            .env("ROOT", fixture.root())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("ANSWER", answer)
+            .env("TAGS", tags)
+            .output()
+            .expect("run native bake planner");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), want, "{errors}");
+    }
+    let asked = fs::read_to_string(fixture.root().join("asked")).expect("the forge was asked");
+    let api = "https://api.github.com/repos/acme/tool/releases/latest";
+    assert_eq!(asked.lines().filter(|line| line.contains(api)).count(), 3);
+}
