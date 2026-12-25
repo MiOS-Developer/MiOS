@@ -930,7 +930,7 @@ pub fn iter_answer_chunks(text: &str, size: i64) -> Vec<String> {
     while let Some(first) = rest.chars().next() {
         // The next word, or the space between two.
         let end = rest
-            .find(|c: char| c.is_whitespace() != first.is_whitespace())
+            .find(|c| py::is_space(c) != py::is_space(first))
             .unwrap_or(rest.len());
         let (token, more) = rest.split_at(end);
         rest = more;
@@ -1981,6 +1981,7 @@ mod tests {
                 vec!["alpha ", "beta ", "gamma ", "delta"],
             ),
             ("supercalifragilistic", 5, vec!["supercalifragilistic"]),
+            ("a\u{1c}bcd", 2, vec!["a\u{1c}", "bcd"]),
             ("", 4, vec![""]),
         ] {
             assert_eq!(iter_answer_chunks(text, size), pieces, "{text:?} by {size}");

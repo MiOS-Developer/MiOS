@@ -34,8 +34,8 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
-/// What `strip` and `split` take for white space: Rust leaves out the control characters 0x1c to 0x1f.
-fn is_space(c: char) -> bool {
+/// `c.isspace()`, which `strip` and `split` go by: Rust leaves out the control characters 0x1c to 0x1f.
+pub fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
