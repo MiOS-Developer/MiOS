@@ -62,8 +62,8 @@ if (-not $ts) { throw "tailscale.exe not found (install Tailscale for Windows)" 
 
 # Dot-source mios-common.ps1 if Get-MiosSsotValue isn't available yet
 if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-    $commonScript = Join-Path $PSScriptRoot '..\..\..\installation\mios-common.ps1'
-    if (Test-Path $commonScript) { . $commonScript }
+    $commonScript = Join-Path $PSScriptRoot '../../../../installation/mios-common.ps1'   # the repo / deployed root, either separator
+    if (Test-Path $commonScript) { try { . $commonScript } catch {} }
 }
 
 function Get-PortFromSsot([string]$envVar, [string]$key, [int]$default) {
@@ -93,15 +93,9 @@ $cephPort      = Get-PortFromSsot 'MIOS_PORTS_CEPH_DASHBOARD' 'ceph_dashboard' 8
 
 # SearXNG is named, never served: its one listener is loopback-only, and
 # serving a loopback-only VM socket to the tailnet is unverified. Its port is
-# the one [ports].searxng (MIOS_PORTS_SEARXNG, then the layered reader loaded
-# from <root>\installation in a child scope); 0 means unresolved.
-$searxngPort   = & {
-    if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-        $c = Join-Path $PSScriptRoot '..\..\..\..\installation\mios-common.ps1'
-        if (Test-Path $c) { try { . $c } catch {} }
-    }
-    Get-PortFromSsot 'MIOS_PORTS_SEARXNG' 'searxng'
-}
+# the one [ports].searxng (MIOS_PORTS_SEARXNG, then the layered reader); 0
+# means unresolved.
+$searxngPort   = Get-PortFromSsot 'MIOS_PORTS_SEARXNG' 'searxng'
 if ($searxngPort -lt 1 -or $searxngPort -gt 65535) {
     $searxngPort = $null
     Write-Warning 'mios.toml [ports].searxng does not resolve from any layer; SearXNG is not served'
@@ -187,10 +181,6 @@ function Write-Owned($o) {
     $dir = Split-Path -Parent $StateFile
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     ($o | ConvertTo-Json) | Set-Content -LiteralPath $StateFile -Encoding ascii
-}
-if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-    $c = Join-Path $PSScriptRoot '../../../../installation/mios-common.ps1'   # the repo / deployed root, either separator
-    if (Test-Path $c) { try { . $c } catch {} }
 }
 function Get-SsotRoutePlan {
     # Desired routes: @{ name; proto; port; path; target } for every enabled [tailscale.serve.routes.<name>].
