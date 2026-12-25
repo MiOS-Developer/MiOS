@@ -1137,24 +1137,1144 @@ pub fn router() -> axum::Router<Arc<App>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::memory::pg::testing::Database;
+    use crate::{
+        federation::a2a_crl::crl_persist_revoke,
+        identity::principal::text_digest,
+        memory::pg::testing::Database,
+        routing::{
+            dispatch_cmd::{
+                build_dispatch_cmd, sandbox_profile, sandbox_wrap_cmd, tests::app_with_every_field,
+            },
+            toolcatalogue as catalogue,
+            toolsurface::worker_tools_surface_async,
+        },
+    };
+    use axum::{extract::Path, http::Request, routing::any, Router};
+    use std::{
+        os::unix::fs::PermissionsExt,
+        path::Path as File,
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, UnixListener},
+    };
+    use tower::ServiceExt;
 
-    #[tokio::test]
-    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
-    async fn a_turn_leaves_its_session_row() {
-        let database = Database::with_schema("turn_session").await;
-        let app = database.app("", &[]);
-        // The table keeps neither platform nor model, so the row is its place in the audit chain.
-        crate::observability::audit::seed_session_from_db(&app).await;
-        assert_eq!(open_session(&app, "m").await, "");
-        let row = "SELECT count(*) FROM session WHERE id <> '' AND chain_hash <> ''";
-        database.until(row, 1).await;
+    type Log<T> = Arc<Mutex<Vec<T>>>;
+
+    /// These tables of the shipped configuration.
+    pub(crate) fn shipped(names: &[&str]) -> toml::Table {
+        let root = File::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let mut table: toml::Table = text.parse().unwrap();
+        table.retain(|name, _| names.contains(&name));
+        table
     }
 
-    #[test]
-    fn a_plan_is_described_and_clients_echoes_are_recognised() {
+    /// Write a command that runs.
+    pub(crate) async fn script(at: &File, text: &str) {
+        std::fs::write(at, text).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A child another test starts meanwhile may hold the file open for writing for a moment.
+        for _ in 0..100 {
+            if std::process::Command::new(at).output().is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// One part of a reply.
+    #[derive(Clone)]
+    pub(crate) enum Piece {
+        Text(String),
+        /// Is silent for so long.
+        Wait(Duration),
+        /// Says nothing more and keeps the connection open.
+        Hang,
+        /// Cuts the connection.
+        Cut,
+    }
+    use Piece::*;
+
+    /// What the models of a `Host` say.
+    #[derive(Clone, Default)]
+    pub(crate) struct Says {
+        /// The routed domain, Null for conversation.
+        pub domain: Value,
+        /// The refined plan.
+        pub plan: Value,
+        pub external: bool,
+        pub quick: &'static str,
+        /// The messages of the lane for turns with the client's tools, the last one for ever.
+        pub client: Vec<Value>,
+        /// The answering lane serves this model alone.
+        pub serves: Option<&'static str>,
+        /// The answering lane's whole reply, word for word.
+        pub raw: Option<(u16, Vec<Piece>)>,
+    }
+
+    /// Every model, the broker and the database that a whole turn needs, on loopback, and what they were asked. A
+    /// model's lane is the first part of its path.
+    #[derive(Clone)]
+    pub(crate) struct Host {
+        at: String,
+        says: Arc<Mutex<Says>>,
+        asked: Log<(String, HeaderMap, Value)>,
+        pub(crate) ran: Log<String>,
+        pub(crate) stored: Log<String>,
+        /// Replies whose connection has ended.
+        closed: Arc<AtomicUsize>,
+        folder: Arc<tempfile::TempDir>,
+    }
+
+    struct Closed(Arc<AtomicUsize>);
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn body_of(pieces: Vec<Piece>, closed: &Arc<AtomicUsize>) -> Body {
+        let state = (VecDeque::from(pieces), Closed(closed.clone()));
+        Body::from_stream(futures_util::stream::unfold(
+            state,
+            |mut state| async move {
+                let mut next = state.0.pop_front()?;
+                if let Wait(time) = next {
+                    tokio::time::sleep(time).await;
+                    next = state.0.pop_front()?;
+                }
+                let sent = match next {
+                    Text(text) => Ok(text),
+                    Wait(_) => Ok(String::new()),
+                    Hang => std::future::pending().await,
+                    Cut => {
+                        // What was said before is on its way by then.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        Err(std::io::Error::other("private upstream detail"))
+                    }
+                };
+                Some((sent, state))
+            },
+        ))
+    }
+
+    /// What a request to a lane is for.
+    fn purpose(lane: &str, body: &Value) -> &'static str {
+        let schema = body["response_format"]["json_schema"]["name"].as_str();
+        let tools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+        let splits =
+            |system: &str| system.contains("agents are available and the dispatcher SPREADS");
+        match (lane, schema) {
+            ("judge", Some("route")) => "domain",
+            ("judge", Some("kgap")) => "kgap",
+            ("judge", None) if body["messages"][0]["content"].as_str().is_some_and(splits) => {
+                "swarm"
+            }
+            ("refine", None) if body["max_tokens"] == 10 => "memq",
+            ("refine", None) if body["max_tokens"] == 200 => "place",
+            ("refine", None) if body["max_tokens"] == 1024 => "quick",
+            ("refine", _) => "refine",
+            ("main", _) if tools => "native",
+            ("main", _) => "plain",
+            ("client", _) => "client",
+            ("vision", _) => "vision",
+            ("worker", _) => "worker",
+            ("down", _) => "down",
+            ("polish", _) => "polish",
+            _ => "another",
+        }
+    }
+
+    async fn model(
+        State(host): State<Host>,
+        Path(lane): Path<String>,
+        headers: HeaderMap,
+        body: String,
+    ) -> Response {
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let kind = purpose(&lane, &body);
+        let model = body["model"].as_str().unwrap_or_default().to_owned();
+        let streaming = body["stream"] == true;
+        host.asked
+            .lock()
+            .unwrap()
+            .push((kind.to_owned(), headers, body));
+        let mut says = host.says.lock().unwrap();
+        if kind == "plain" && says.serves.is_some_and(|served| served != model) {
+            return plain::json_reply(404, not_served());
+        }
+        if let Some((status, pieces)) = says
+            .raw
+            .clone()
+            .filter(|_| ["plain", "native"].contains(&kind))
+        {
+            let status = StatusCode::from_u16(status).unwrap();
+            return (status, body_of(pieces, &host.closed)).into_response();
+        }
+        let content = match kind {
+            "domain" => json!({"domain": says.domain}).to_string(),
+            "refine" => says.plan.to_string(),
+            "kgap" => json!({"needs_external": says.external}).to_string(),
+            "memq" => "YES".into(),
+            "swarm" => json!({"subtasks": [{"task": "first perspective"},
+                {"task": "second perspective"}]})
+            .to_string(),
+            "quick" => says.quick.into(),
+            "place" => "Which city or area should I use?".into(),
+            "plain" => "generated-without-tools".into(),
+            kind => format!("said by {kind}"),
+        };
+        let message = match says.client.len() {
+            _ if kind != "client" => None,
+            0 | 1 => says.client.first().cloned(),
+            _ => Some(says.client.remove(0)),
+        };
+        let message = message.unwrap_or_else(|| json!({"role": "assistant", "content": content}));
+        if !streaming {
+            let choice = json!({"index": 0, "message": message, "finish_reason": "stop"});
+            let reply = json!({"id": "reply", "object": "chat.completion", "model": model,
+                "choices": [choice], "timings": {"prompt_per_token_ms": 864.685}});
+            return plain::json_reply(200, reply);
+        }
+        let delta = json!({"model": model, "choices": [
+            {"index": 0, "delta": message, "finish_reason": "stop"}]});
+        format!("data: {delta}\n\ndata: [DONE]\n\n").into_response()
+    }
+
+    fn not_served() -> Value {
+        json!({"error": {"message": "model is not served", "type": "invalid_request_error"}})
+    }
+
+    const TOML: &str = r#"
+        [ports]
+        agent_pipe = 8640
+        llm_light = 1
+        llm_heavy = 1
+        hermes = 1
+        [ai]
+        agent_model = "public"
+        hitl_arbiter_fail = "open"
+        hitl_arbiter_url = "http://127.0.0.1:1"
+        [planner]
+        short_prompt_chars = 0
+        short_prompt_words = 0
+        [agent_pipe]
+        stream_keepalive_s = 5
+        [search]
+        anchor_stopwords = ["the", "my", "and"]
+        [routing]
+        router_enable = true
+        launch_followup_phrases = ["nothing happened", "didn't open"]
+        launch_retry_phrases = ["try again"]
+        compound_connectives = ["and", "then", "with", "in", "on", "to"]
+        location_sensitive_phrases = ["weather", "forecast", "near me"]
+        [routing.domains]
+        web.verbs = ["web_search"]
+        applications.verbs = ["open_app", "app_search"]
+        local_state.verbs = ["system_status"]
+        [verbs]
+        open_app = {section = "Window / app launch", permission = "write", cmd = "launch {name!}"}
+        app_search = {section = "Window / app launch", permission = "read", cmd = "apps {query!}"}
+        web_search = {section = "Web", permission = "read", cmd = "search {query!}"}
+        system_status = {section = "System", permission = "read", cmd = "status"}
+    "#;
+
+    impl Host {
+        pub(crate) async fn start(says: Says) -> Host {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let host = Host {
+                at: format!("http://{}", listener.local_addr().unwrap()),
+                says: Arc::new(Mutex::new(says)),
+                asked: Log::default(),
+                ran: Log::default(),
+                stored: Log::default(),
+                closed: Arc::default(),
+                folder: Arc::new(tempfile::tempdir().unwrap()),
+            };
+            let rows = host.stored.clone();
+            let sql = move |body: String| async move {
+                rows.lock().unwrap().push(body);
+                r#"[{"result": []}]"#
+            };
+            // The search command: it keeps what it was asked and prints the file beside it, if any.
+            host.finds("");
+            script(
+                &host.folder.path().join("mios-web-search"),
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.asked\"\ncat \"$0.found\"\n",
+            )
+            .await;
+            let models = json!({"data": [{"id": "small", "meta": {"n_ctx": 65536}},
+                {"id": "default", "meta": {"n_ctx": 65536}}]});
+            let routes = Router::new()
+                .route("/{lane}/v1/chat/completions", post(model))
+                // One server at the lane's own address, as a node's processor lane has it.
+                .route(
+                    "/v1/chat/completions",
+                    post(|host, headers, body| model(host, Path("main".to_owned()), headers, body)),
+                )
+                .route(
+                    "/{lane}/v1/models",
+                    any(|Path(lane): Path<String>| async move {
+                        let status = if lane == "down" { 503 } else { 200 };
+                        plain::json_reply(status, models)
+                    }),
+                )
+                .route("/sql", any(sql))
+                .with_state(host.clone());
+            tokio::spawn(async move { axum::serve(listener, routes).await });
+            let broker = UnixListener::bind(host.folder.path().join("broker")).unwrap();
+            let ran = host.ran.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = broker.accept().await {
+                    let (mut stream, mut line) = (BufReader::new(stream), String::new());
+                    stream.read_line(&mut line).await.unwrap();
+                    let command = line.strip_prefix("CAPTURE_JSON: ").unwrap().trim_end();
+                    ran.lock().unwrap().push(command.to_owned());
+                    let receipt = json!({"stdout": "actual fixture receipt", "exit_code": 0});
+                    let _ = stream.write_all(receipt.to_string().as_bytes()).await;
+                }
+            });
+            host
+        }
+
+        /// What the search command prints from now on.
+        fn finds(&self, results: &str) {
+            std::fs::write(self.folder.path().join("mios-web-search.found"), results).unwrap();
+        }
+
+        /// How often it was asked.
+        fn searches(&self) -> usize {
+            let asked = std::fs::read_to_string(self.folder.path().join("mios-web-search.asked"));
+            asked.map_or(0, |asked| asked.lines().count())
+        }
+
+        /// An App with this host's models; the tables of `toml` add to the fixture's.
+        pub(crate) fn app(&self, toml: &str, more: &[(&str, &str)]) -> Arc<App> {
+            let env = self.env();
+            let env = env.iter().map(|(name, value)| (*name, value.as_str()));
+            let env: Vec<_> = env.chain(more.iter().copied()).collect();
+            App::for_test(&self.toml(toml), &env)
+        }
+
+        fn toml(&self, more: &str) -> String {
+            let mut tables: toml::Table = TOML.parse().unwrap();
+            for (name, more) in more.parse::<toml::Table>().unwrap() {
+                match (tables.get_mut(&name), more) {
+                    (Some(toml::Value::Table(table)), toml::Value::Table(more)) => {
+                        table.extend(more);
+                    }
+                    (_, more) => {
+                        tables.insert(name, more);
+                    }
+                }
+            }
+            tables.to_string().replace("HOST", &self.at)
+        }
+
+        fn env(&self) -> [(&'static str, String); 23] {
+            let lane = |name: &str| format!("{}/{name}/v1", self.at);
+            let file = |name: &str| self.folder.path().join(name).display().to_string();
+            [
+                ("MIOS_AGENT_PIPE_BACKEND", lane("main")),
+                ("MIOS_AGENT_PIPE_BACKEND_MODEL", "default".into()),
+                ("MIOS_REFINE_ENDPOINT", lane("refine")),
+                ("MIOS_REFINE_MODEL", "small".into()),
+                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", lane("judge")),
+                ("MIOS_AGENT_PIPE_ROUTER_MODEL", "small".into()),
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND", lane("client")),
+                ("MIOS_AGENT_PIPE_TOOL_BACKEND_MODEL", "small".into()),
+                (
+                    "MIOS_AGENT_PIPE_TOOL_BACKEND_HEAVY",
+                    "http://127.0.0.1:1/v1".into(),
+                ),
+                (
+                    "MIOS_AGENT_PIPE_VISION_ENDPOINT",
+                    format!("{}/vision", self.at),
+                ),
+                ("MIOS_AGENT_PIPE_VISION_MODEL", "small".into()),
+                ("MIOS_POLISH_ENDPOINT", format!("{}/polish", self.at)),
+                (
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.folder.path().display()),
+                ),
+                ("MIOS_LAUNCHER_SOCK", file("broker")),
+                ("MIOS_DB_URL", self.at.clone()),
+                ("MIOS_PGVECTOR_ENABLE", "false".into()),
+                ("MIOS_GPU_STATE_FILE", "/nonexistent".into()),
+                // Embeddings: nobody answers.
+                ("MIOS_PORTS_LLM_LIGHT", "1".into()),
+                ("MIOS_SKILLS_EPISODIC_DIR", file("skills")),
+                ("MIOS_CALLER_KEYS_PATH", file("keys.json")),
+                ("MIOS_CRL_PATH", file("crl.json")),
+                ("MIOS_OS_CONTROL_LAUNCH_VERIFY_S", "0".into()),
+                ("MIOS_OS_CONTROL_ENUM_RETRY", "1".into()),
+            ]
+        }
+
+        pub(crate) fn says(&self, says: Says) {
+            *self.says.lock().unwrap() = says;
+        }
+
+        /// What was asked of the models since the last look.
+        fn asked(&self) -> Vec<(String, HeaderMap, Value)> {
+            std::mem::take(&mut *self.asked.lock().unwrap())
+        }
+
+        pub(crate) fn kinds(&self) -> Vec<String> {
+            self.asked().into_iter().map(|(kind, ..)| kind).collect()
+        }
+    }
+
+    /// The status and text of a request to a route.
+    async fn send(app: &Arc<App>, path: &str, key: &str, body: &str) -> (u16, String) {
+        let mut request = Request::post(path);
+        if !key.is_empty() {
+            request = request.header("authorization", format!("Bearer {key}"));
+        }
+        let request = request.body(Body::from(body.to_owned())).unwrap();
+        let routes = router().with_state(app.clone());
+        let work = ctx::scope(async { read(routes.oneshot(request).await.unwrap()).await });
+        let limit = Duration::from_secs(60);
+        tokio::time::timeout(limit, work).await.expect(body)
+    }
+
+    async fn read(reply: Response) -> (u16, String) {
+        let status = reply.status().as_u16();
+        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX).await;
+        (status, String::from_utf8(bytes.unwrap().to_vec()).unwrap())
+    }
+
+    /// The data of a stream, which must be complete.
+    pub(crate) fn events(text: &str) -> Vec<Value> {
+        let data = text.lines().filter_map(|line| line.strip_prefix("data: "));
+        let data = data.filter(|data| *data != "[DONE]");
+        data.map(|data| serde_json::from_str(data).unwrap())
+            .collect()
+    }
+
+    /// The answer in a completion or in a complete stream, or the text itself.
+    fn answer(text: &str) -> String {
+        if let Ok(whole) = serde_json::from_str::<Value>(text) {
+            let content = whole["choices"][0]["message"]["content"].as_str();
+            return content.map_or_else(|| text.to_owned(), str::to_owned);
+        }
+        if !text.contains("data: ") {
+            return text.to_owned();
+        }
+        assert_eq!(text.matches("data: [DONE]\n\n").count(), 1, "{text}");
+        let events = events(text);
+        let said = events
+            .iter()
+            .filter_map(|e| e["choices"][0]["delta"]["content"].as_str());
+        said.collect()
+    }
+
+    fn with(body: &Value, more: Value) -> Value {
+        let mut body = body.clone();
+        let more = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(more);
+        body
+    }
+
+    fn ask(text: &str, more: Value) -> Value {
+        let body = json!({"model": "m", "messages": [{"role": "user", "content": text}]});
+        with(&body, more)
+    }
+
+    // ---- turns -----------------------------------------------------------------------------------
+
+    /// One turn on an App of its own, whole and as a stream.
+    struct Turned {
+        /// Which models were asked, in order.
+        kinds: String,
+        /// The last request a model got.
+        last: Value,
+        ran: Vec<String>,
+        answer: String,
+    }
+
+    async fn take(host: &Host, app: &Arc<App>, body: &Value) -> Turned {
+        host.kinds();
+        host.ran.lock().unwrap().clear();
+        let (_, text) = send(app, "/v1/chat/completions", "", &body.to_string()).await;
+        let mut asked = host.asked();
+        let kinds: Vec<_> = asked.iter().map(|(kind, ..)| kind.as_str()).collect();
+        Turned {
+            kinds: kinds.join(" "),
+            last: asked.pop().map(|(.., body)| body).unwrap_or_default(),
+            ran: host.ran.lock().unwrap().clone(),
+            answer: answer(&text),
+        }
+    }
+
+    const ORIGINAL: &str = "Write a brief response with the requested capitalization only. Do not \
+        use tools or change any files.";
+    const CITY: &str = "Which city or area should I use?";
+    const NATIVE: &str = "said by native";
+
+    fn tool(name: &str) -> Value {
+        json!({"type": "function", "function": {"name": name, "description": name,
+            "parameters": {"type": "object", "properties": {}}}})
+    }
+
+    async fn turns() {
+        let host = Host::start(Says::default()).await;
+        let reply = |reply: &str| json!({"intent": "chat", "reply": reply});
+        let agent = json!({"intent": "agent"});
+        let normal = reply("normal path");
+        let tools = json!({"tools": [tool("test_tool")]});
+        let flag = |name: &str| json!({"tools": [tool("test_tool")], "mios_flags": {name: true}});
+        let history = json!([
+            {"role": "developer", "content": "Preserve the caller's requested response format."},
+            {"role": "user", "content": ORIGINAL},
+        ]);
+        let write = |more: Value| {
+            let body = json!({"model": "m", "messages": history, "max_tokens": 17,
+                "stop": ["END"], "store": false});
+            with(&body, more)
+        };
+        let pure = json!({"intent": "chat", "refined_text": "Shortened", "reply": "Inferred answer",
+            "domain_type": "external", "web": false, "news": false, "local_state": false});
+        let plainly = json!({"messages": history, "tool_choice": "none", "max_tokens": 17,
+            "stop": ["END"], "tools": null});
+        let nothing = json!({});
+        let place = json!({"intent": "agent", "web": true, "needs_location": true});
+        let image = json!([{"role": "user", "content": [{"type": "image_url",
+            "image_url": {"url": "data:image/png;base64,ZmFrZQ=="}}]}]);
+        let greeted = "Hey MiOS, could you please tell me what the current weather conditions and \
+            forecast are right now?";
+        let mixed = "hello how are you today? what do you know about my PC hardware, location, \
+            time, weather, news, etc?";
+        let web = json!("web");
+        // The turn, the domain and plan the models say, the models asked, the answer, and what the last request holds.
+        for (label, body, domain, plan, kinds, said, fields, words) in [
+            (
+                "a picture before the client's tools",
+                with(&tools, json!({"model": "m", "messages": image})),
+                &Value::Null, &normal, "vision", "said by vision", &nothing, "",
+            ),
+            (
+                "the client's tools", ask("use my tools", tools.clone()),
+                &Value::Null, &normal, "domain client", "said by client", &nothing, "use my tools",
+            ),
+            (
+                "tools by choice", ask("use my tools", with(&tools, json!({"tool_choice": "auto"}))),
+                &Value::Null, &normal, "domain client", "said by client", &nothing, "",
+            ),
+            (
+                "tools refused", ask("open OBS", with(&tools, json!({"tool_choice": "none"}))),
+                &Value::Null, &normal, "plain", "generated-without-tools", &json!({"tools": null}), "",
+            ),
+            (
+                "tools refused aloud", ask("open OBS", with(&tools, json!({"tool_choice": " None "}))),
+                &Value::Null, &normal, "plain", "generated-without-tools", &json!({"tools": null}), "",
+            ),
+            (
+                "small talk", ask("hey", json!({})),
+                &Value::Null, &reply("hi there"), "domain refine", "hi there", &nothing, "",
+            ),
+            (
+                "a long talk",
+                ask("A conversation that is too long to be answered without a plan by a model first.", json!({})),
+                &Value::Null, &reply("Model-produced conversational reply."), "domain refine",
+                "Model-produced conversational reply.", &nothing, "",
+            ),
+            // A desktop action that is not exactly one launch is planned like any other question.
+            (
+                "two actions", ask("open OBS and delete files", json!({})),
+                &Value::Null, &normal, "domain refine", "normal path", &nothing, "",
+            ),
+            (
+                "another action", ask("delete OBS", json!({})),
+                &Value::Null, &normal, "domain refine", "normal path", &nothing, "",
+            ),
+            (
+                "a question of how", ask("how do I open OBS?", json!({})),
+                &Value::Null, &normal, "domain refine", "normal path", &nothing, "",
+            ),
+            (
+                "an explanation", ask("please explain how to configure OBS", json!({})),
+                &Value::Null, &normal, "domain refine", "normal path", &nothing, "",
+            ),
+            (
+                "a launch for the council", ask("open OBS", flag("force_council")),
+                &Value::Null, &normal, "domain client", "said by client", &nothing, "",
+            ),
+            (
+                "a launch for an agent", ask("open OBS", flag("force_delegate")),
+                &Value::Null, &normal, "domain client", "said by client", &nothing, "",
+            ),
+            // The plan may shorten a request, but the model that answers gets it as it was written.
+            (
+                "a task", write(json!({})), &Value::Null,
+                &json!({"intent": "agent", "refined_text": "Shortened", "domain_type": "internal"}),
+                "domain refine native", NATIVE, &nothing, ORIGINAL,
+            ),
+            (
+                "conversation", write(json!({})), &Value::Null, &pure, "domain refine",
+                "Inferred answer", &nothing, "",
+            ),
+            (
+                "conversation without a reply", write(json!({})), &Value::Null,
+                &with(&pure, json!({"reply": ""})), "domain refine plain",
+                "generated-without-tools", &plainly, "",
+            ),
+            (
+                "conversation that claims a tool", write(json!({})), &Value::Null,
+                &with(&pure, json!({"reply": "{\"tool\":\"coderun\",\"success\":true}"})),
+                "domain refine plain", "generated-without-tools", &plainly, "",
+            ),
+            (
+                "the state of the machine", write(json!({})), &json!("local_state"),
+                &with(&pure, json!({"local_state": true, "domain": "local_state", "domain_type": "internal"})),
+                "domain refine kgap polish", "said by polish", &nothing, ORIGINAL,
+            ),
+            (
+                "the web", write(json!({})), &web, &with(&pure, json!({"web": true})),
+                "domain refine another native", NATIVE, &nothing, ORIGINAL,
+            ),
+            (
+                "an application", write(json!({})), &json!("applications"), &pure,
+                "domain refine native", NATIVE, &nothing, ORIGINAL,
+            ),
+            (
+                "a calculation", write(json!({})), &Value::Null,
+                &with(&pure, json!({"hint_tools": ["coderun"], "_needs_compute": true})),
+                "domain refine native", NATIVE, &nothing, ORIGINAL,
+            ),
+            (
+                "a tool that must run", write(json!({"mios_flags": {"force_tool": true}})),
+                &Value::Null, &pure, "domain refine native", NATIVE, &nothing, ORIGINAL,
+            ),
+            // The weather needs a place, and nothing is planned or searched before it is known.
+            (
+                "the weather", ask("what's the weather", json!({})),
+                &web, &place, "place", CITY, &nothing, "",
+            ),
+            (
+                "the weather, kindly", ask(greeted, json!({})),
+                &web, &place, "place", CITY, &nothing, "",
+            ),
+            (
+                "the weather with tools", ask("what's the weather", json!({"tools": [tool("web_search")]})),
+                &web, &place, "place", CITY, &nothing, "",
+            ),
+            (
+                "the weather among others with tools",
+                ask("check my PC specs, weather, and news", json!({"tools": [tool("web_search")]})),
+                &web, &place, "domain client client client", "said by client", &nothing,
+                "LOCATION UNAVAILABLE THIS TURN",
+            ),
+            (
+                "the weather among others", ask(mixed, json!({})), &Value::Null,
+                &json!({"intent": "agent", "local_state": true, "web": true, "news": true}),
+                "domain refine another native", NATIVE, &nothing,
+                "LOCATION UNAVAILABLE THIS TURN",
+            ),
+            (
+                "how forecasts work", ask("how do weather models work?", json!({})),
+                &Value::Null, &json!({"intent": "chat", "needs_location": false}),
+                "domain refine plain", "generated-without-tools", &nothing, "",
+            ),
+            (
+                "a phenomenon", ask("explain local weather phenomena like tornadoes", json!({})),
+                &Value::Null, &json!({"intent": "chat", "needs_location": false}),
+                "domain refine plain", "generated-without-tools", &nothing, "",
+            ),
+            (
+                "a program", ask("write a python script to fetch local weather", json!({})),
+                &Value::Null, &json!({"intent": "chat", "needs_location": false}),
+                "domain refine plain", "generated-without-tools", &nothing, "",
+            ),
+            (
+                "prose is no agent's name", ask("I am comparing primary and worker-online.", json!({})),
+                &Value::Null, &agent, "domain refine native", NATIVE, &nothing, "",
+            ),
+            (
+                "an agent's role in a question", ask("What is a mobile role?", json!({})),
+                &Value::Null, &agent, "domain refine native", NATIVE, &nothing, "",
+            ),
+            (
+                "a paragraph", ask("Explain this paragraph.", json!({})),
+                &Value::Null, &agent, "domain refine native", NATIVE, &nothing, "",
+            ),
+            (
+                "a concise answer", ask("Please give a concise answer.", json!({})),
+                &Value::Null, &agent, "domain refine native", NATIVE, &nothing, "",
+            ),
+            (
+                "an agent by name",
+                ask("Process this task.", json!({"mios_flags": {"force_delegate": "worker-online"}})),
+                &Value::Null, &agent, "domain refine worker", "said by worker", &nothing, "",
+            ),
+        ] {
+            for stream in [false, true] {
+                host.says(Says {
+                    domain: domain.clone(),
+                    plan: plan.clone(),
+                    ..Says::default()
+                });
+                let app = host.app(AGENTS, &[]);
+                let got = take(&host, &app, &with(&body, json!({"stream": stream}))).await;
+                let label = format!("{label}, stream {stream}");
+                assert_eq!((&*got.kinds, &*got.answer), (kinds, said), "{label}");
+                let last = got.last.to_string();
+                assert!(last.contains(words), "{label}: {last}");
+                for (key, value) in fields.as_object().unwrap() {
+                    assert_eq!(&got.last[key], value, "{label}: {key}");
+                }
+                let launched = got.ran.iter().any(|command| command.starts_with("launch"));
+                assert!(!launched, "{label}: {:?}", got.ran);
+            }
+        }
+    }
+    /// An agent that answers, one without an address and one that is switched off.
+    const AGENTS: &str = r#"
+        [agents.worker-online]
+        endpoint = "HOST/worker/v1"
+        role = "research"
+        [agents.offline]
+        endpoint = ""
+        enabled = false
+    "#;
+
+    /// A turn that no gate has seen yet.
+    fn turn_of(text: &str, more: Value) -> Turn {
+        let body = ask(text, more);
+        Turn {
+            refined: json!({}),
+            messages: body["messages"].as_array().unwrap().clone(),
+            body,
+            last_user_text: text.into(),
+            streaming: false,
+            chat_id: "chat".into(),
+            model: "m".into(),
+            session_id: String::new(),
+            persona_system: String::new(),
+            force_council: false,
+            force_delegate: None,
+            force_tool: false,
+            launch_followup: None,
+            incoming_turn: false,
+            store_response: true,
+        }
+    }
+
+    /// A request with several sides is split among the agents that answer now.
+    async fn planned_swarm() {
+        let host = Host::start(Says::default()).await;
+        let agent = |name: &str, lane: &str| {
+            format!(
+                "[agents.{name}]\nendpoint = 'HOST/{lane}/v1'\nmodel = '{name}'\nrole = 'research'\n\
+                 health_gate = true\n"
+            )
+        };
+        let agents = [
+            ("live-a", "worker"),
+            ("live-b", "worker"),
+            ("down-c", "down"),
+        ];
+        let toml = agents.map(|(name, lane)| agent(name, lane)).concat();
+        let app = host.app(&toml, &[]);
+        let turn = Turn {
+            refined: json!({"intent": "multi_task"}),
+            ..turn_of("compare the two independent perspectives", json!({}))
+        };
+        let work = async {
+            let reply = handlers::run_mode(&app, router::Mode::MultiTask, turn).await;
+            read(reply.unwrap()).await
+        };
+        let (status, text) = ctx::scope(work).await;
+        assert_eq!(status, 200, "{text}");
+        let asked = host.asked();
+        let kinds: Vec<_> = asked.iter().map(|(kind, ..)| kind.as_str()).collect();
+        assert_eq!(kinds[0], "swarm", "{kinds:?}");
+        assert!(!kinds.contains(&"down"), "{kinds:?}");
+        for side in ["first perspective", "second perspective"] {
+            let to = asked.iter().filter(|(kind, _, body)| {
+                kind == "worker" && body["messages"].to_string().contains(side)
+            });
+            let to: Vec<_> = to.map(|(.., body)| body["model"].as_str()).collect();
+            assert!(!to.is_empty(), "{side}: {kinds:?}");
+        }
+        let workers = asked.iter().filter(|(kind, ..)| kind == "worker");
+        let workers = workers.filter_map(|(.., body)| body["model"].as_str());
+        assert_eq!(
+            BTreeSet::from_iter(workers),
+            BTreeSet::from(["live-a", "live-b"])
+        );
+    }
+
+    /// The requests of a turn that uses the client's tools: the models asked before the client's lane, and what that
+    /// lane was sent last.
+    async fn round(host: &Host, app: &Arc<App>, body: &Value) -> (String, Value) {
+        let got = take(host, app, body).await;
+        let kinds = got.kinds.split(' ').filter(|kind| *kind != "client");
+        (kinds.collect::<Vec<_>>().join(" "), got.last)
+    }
+
+    /// A client that runs its own tools sends the question again after every call.
+    async fn tool_rounds() {
+        let host = Host::start(Says {
+            domain: json!("web"),
+            plan: json!({"intent": "agent", "web": true}),
+            ..Says::default()
+        })
+        .await;
+        let app = host.app("", &[("MIOS_WEB_RESEARCH_MAX_ATTEMPTS", "1")]);
+        let page = json!({"results": [{"title": "Kernel release news",
+            "url": "http://127.0.0.1:1/kernel", "content": "Kernel 7.1 is the newest release."}]});
+        host.finds(&page.to_string());
+        let question = json!({"role": "user", "content": "which release of the kernel is newest?"});
+        let called = |name: &str, said: &str| {
+            [
+                json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1",
+                    "type": "function", "function": {"name": name, "arguments": "{}"}}]}),
+                json!({"role": "tool", "tool_call_id": "c1", "name": name, "content": said}),
+            ]
+        };
+        let [asks, tells] = called("read_page", "page");
+        let [looks, empty] = called("list_attached_knowledge", "[]");
+        let next = json!([question, asks, tells]);
+        let first = json!([question]);
+        let body = |messages: &Value, chat: &str, user: &str| {
+            json!({"messages": messages, "tools": [tool("read_page")], "user": user,
+                "metadata": {"chat_id": chat}})
+        };
+        let evidence = |sent: &Value| {
+            let system = sent["messages"].as_array().unwrap().iter();
+            let found = system.filter_map(|message| message["content"].as_str());
+            let found = found.filter_map(|text| Some(&text[text.find("LIVE WEB RESEARCH")?..]));
+            found.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let mut known = Vec::new();
+        for (label, messages, chat, user, asked, searches) in [
+            ("a new question", &first, "chat-1", "", "domain refine", 1),
+            ("the next round", &next, "chat-1", "", "", 0),
+            (
+                "the same question again",
+                &json!([question, {"role": "assistant", "content": "6.1"}, question]),
+                "chat-1",
+                "",
+                "domain refine",
+                1,
+            ),
+            ("and again", &first, "chat-1", "", "domain refine", 1),
+            (
+                "a look at the attached files",
+                &json!([question, looks, empty]),
+                "chat-1",
+                "",
+                "",
+                0,
+            ),
+            (
+                "another person",
+                &next,
+                "chat-1",
+                "somebody else",
+                "domain refine",
+                1,
+            ),
+            (
+                "another chat",
+                &next,
+                "chat-2",
+                "somebody else",
+                "domain refine",
+                1,
+            ),
+        ] {
+            let before = host.searches();
+            let (kinds, sent) = round(&host, &app, &body(messages, chat, user)).await;
+            assert_eq!(kinds, asked, "{label}");
+            assert_eq!(host.searches() - before, searches, "{label}");
+            let found = evidence(&sent);
+            assert!(
+                found.len() == 1 && found[0].contains("Kernel 7.1 is the newest release."),
+                "{label}: {sent}"
+            );
+            if known.is_empty() {
+                known = found;
+            } else {
+                assert_eq!(found, known, "{label}");
+            }
+        }
+        // A search without a finding is one too, and a conversation needs none.
+        for (label, domain, found, asked, searches) in [
+            (
+                "nothing found",
+                json!("web"),
+                "{\"results\": []}",
+                "domain refine",
+                1,
+            ),
+            ("a failed search", json!("web"), "", "domain refine", 1),
+            ("no search needed", Value::Null, "", "domain", 0),
+        ] {
+            host.finds(found);
+            host.says(Says {
+                domain,
+                plan: json!({"intent": "agent", "web": true}),
+                ..Says::default()
+            });
+            for (messages, asked, searches) in [(&first, asked, searches), (&next, "", 0)] {
+                let before = host.searches();
+                let (kinds, sent) = round(&host, &app, &body(messages, label, "")).await;
+                assert_eq!(kinds, asked, "{label}");
+                assert_eq!(host.searches() - before, searches, "{label}");
+                assert_eq!(evidence(&sent), [""; 0], "{label}");
+            }
+        }
+    }
+
+    /// A question about the last launch goes to an agent and never to the memory.
+    async fn launch_followups() {
+        let host = Host::start(Says::default()).await;
+        let followup = json!({"followup_kind": "status", "last_attempt": {"verb": "open_app",
+            "target_name": "fixture-app", "args": {"name": "fixture-app"},
+            "status": "dispatched_unconfirmed", "exit_code": 69, "window_match": null}});
+        for (label, plan, client, kinds) in [
+            (
+                "a chat plan",
+                json!({"intent": "chat", "reply": "memory guess"}),
+                false,
+                "refine native",
+            ),
+            (
+                "an agent plan",
+                json!({"intent": "agent"}),
+                false,
+                "refine native",
+            ),
+            (
+                "the client's tools",
+                json!({"intent": "agent"}),
+                true,
+                "client",
+            ),
+        ] {
+            host.says(Says {
+                plan,
+                ..Says::default()
+            });
+            let app = host.app("", &[]);
+            let turn = Turn {
+                launch_followup: Some(followup.clone()),
+                ..turn_of("nothing happened", json!({"tools": [tool("test_tool")]}))
+            };
+            let pending = Pending {
+                turn,
+                source: None,
+                replay: false,
+                save: false,
+            };
+            let reply = async {
+                if client {
+                    client_tools_turn(&app, pending, &SharedFacts::default()).await
+                } else {
+                    pending.reply(&app).await.unwrap()
+                }
+            };
+            ctx::scope(reply).await;
+            let mut asked = host.asked();
+            let got: Vec<_> = asked.iter().map(|(kind, ..)| kind.as_str()).collect();
+            assert_eq!(got.join(" "), kinds, "{label}");
+            let last = asked.pop().unwrap().2["messages"].to_string();
+            // The agent's own loop drops system messages, as it does in the Python, and this note with them.
+            let note = "PRIOR LAUNCH CONTEXT: verb='open_app', target='fixture-app', \
+                status='dispatched_unconfirmed', exit_code=69, window_match=None.";
+            assert_eq!(last.contains(note), client, "{label}: {last}");
+        }
+    }
+
+    /// Knowledge is kept of a turn, and a skill of a plain answer, unless the client says otherwise.
+    async fn stored_turns() {
+        let host = Host::start(Says::default()).await;
+        let chat = json!({"intent": "chat", "reply": "hello"});
+        let agent = json!({"intent": "agent"});
+        for (label, store, plan, kept) in [
+            ("no word", json!({}), &chat, [true; 2]),
+            ("stored", json!({"store": true}), &chat, [true; 2]),
+            ("not stored", json!({"store": false}), &chat, [false; 2]),
+            (
+                "an agent's turn",
+                json!({"store": true}),
+                &agent,
+                [true, false],
+            ),
+            (
+                "an agent's turn, not stored",
+                json!({"store": false}),
+                &agent,
+                [false; 2],
+            ),
+        ] {
+            host.stored.lock().unwrap().clear();
+            let skills = host.folder.path().join("skills");
+            let _ = std::fs::remove_dir_all(&skills);
+            host.says(Says {
+                plan: plan.clone(),
+                ..Says::default()
+            });
+            take(
+                &host,
+                &host.app("", &[]),
+                &ask("explain the project", store),
+            )
+            .await;
+            let written = || {
+                let rows = host.stored.lock().unwrap();
+                let knowledge = rows.iter().any(|sql| sql.contains("CREATE knowledge "));
+                let skill = std::fs::read_dir(&skills).is_ok_and(|files| files.count() == 1);
+                [knowledge, skill]
+            };
+            // The writes go on after the answer; one that must not come gets the same time.
+            for _ in 0..if kept[0] { 400 } else { 40 } {
+                if kept[0] && written() == kept {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(written(), kept, "{label}");
+        }
+    }
+
+    /// Wait until so many replies have lost their reader.
+    async fn left(host: &Host, label: &str) {
+        for _ in 0..400 {
+            if host.closed.load(Ordering::SeqCst) == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{label}: the model still answers");
+    }
+
+    /// Agents a client names, launches, and clients that leave.
+    async fn named_agents_and_lost_clients() {
+        let host = Host::start(Says {
+            plan: json!({"intent": "agent"}),
+            ..Says::default()
+        })
+        .await;
+        for (label, name, status, code) in [
+            ("no name", json!(true), 400, "invalid_agent"),
+            ("switched off", json!("offline"), 503, "agent_unavailable"),
+        ] {
+            let app = host.app(AGENTS, &[]);
+            let body = ask(
+                "Process this task.",
+                json!({"mios_flags": {"force_delegate": name}}),
+            );
+            let path = "/v1/chat/completions";
+            let (got, whole) = send(&app, path, "", &body.to_string()).await;
+            let whole: Value = serde_json::from_str(&whole).unwrap();
+            assert_eq!(
+                (got, &whole["error"]["code"]),
+                (status, &json!(code)),
+                "{label}"
+            );
+            let body = with(&body, json!({"stream": true}));
+            let (got, text) = send(&app, path, "", &body.to_string()).await;
+            let events = events(&text);
+            let errors: Vec<_> = events.iter().filter_map(|e| e.get("error")).collect();
+            assert_eq!((got, errors), (200, vec![&whole["error"]]), "{label}");
+            assert_eq!(text.matches("data: [DONE]").count(), 1, "{label}");
+            assert!(!host.kinds().contains(&"native".to_owned()), "{label}");
+        }
+        // One launch goes to the desktop at once. In a test that module answers itself, and its stand-in for the
+        // tools has none, so the launch fails there; no model was asked.
+        for (label, more, key) in [
+            ("a launch", json!({}), ""),
+            ("with tools", json!({"tools": [tool("test_tool")]}), ""),
+            (
+                "signed in",
+                json!({"tools": [tool("test_tool")]}),
+                "fixture-key",
+            ),
+        ] {
+            let app = host.app("", &[("MIOS_AGENT_PIPE_INGRESS_KEY", key)]);
+            let body = ask("open OBS", more);
+            let path = "/v1/chat/completions";
+            if !key.is_empty() {
+                let (status, text) = send(&app, path, "", &body.to_string()).await;
+                assert_eq!(
+                    (status, text.contains("unauthorized")),
+                    (401, true),
+                    "{label}"
+                );
+            }
+            let (status, text) = send(&app, path, key, &body.to_string()).await;
+            assert_eq!((status, &*text), (500, "Internal Server Error"), "{label}");
+            let body = with(&body, json!({"stream": true}));
+            let (_, text) = send(&app, path, key, &body.to_string()).await;
+            let failed = "I couldn't complete or verify the OS-control action.";
+            assert!(text.contains(failed), "{label}: {text}");
+            assert_eq!(host.kinds(), [""; 0], "{label}");
+        }
+        // A client that leaves stops the model, and its unattended turn makes room for the next.
+        let first =
+            "data: {\"choices\": [{\"index\": 0, \"delta\": {\"content\": \"first\"}}]}\n\n";
+        for (label, more, kind) in [
+            ("an agent's turn", json!({}), "native"),
+            ("a plain turn", json!({"tool_choice": "none"}), "plain"),
+        ] {
+            host.closed.store(0, Ordering::SeqCst);
+            host.says(Says {
+                plan: json!({"intent": "agent"}),
+                raw: Some((200, vec![Text(first.into()), Hang])),
+                ..Says::default()
+            });
+            let app = host.app("[budget]\nautonomous_max_inflight = 1", &[]);
+            let unattended = json!({"stream": true, "metadata": {"mios_autonomous": true}});
+            let body = with(&ask("Process this task.", unattended), more);
+            let request = Request::post("/v1/chat/completions")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let running = ctx::scope(async {
+                let routes = router().with_state(app.clone());
+                routes.oneshot(request).await.unwrap()
+            })
+            .await;
+            let mut parts = running.into_body().into_data_stream();
+            let wait = async {
+                while !host.asked.lock().unwrap().iter().any(|(k, ..)| k == kind) {
+                    let next = tokio::time::timeout(Duration::from_millis(20), parts.next());
+                    if let Ok(part) = next.await {
+                        part.expect("the stream ended").unwrap();
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), wait)
+                .await
+                .expect(label);
+            let room = || budget::admit(&app, "another", Some("another"), "another").map(drop);
+            assert!(room().unwrap_err().contains("concurrency"), "{label}");
+            assert_eq!(host.closed.load(Ordering::SeqCst), 0, "{label}");
+            drop(parts);
+            left(&host, label).await;
+            let mut free = room();
+            for _ in 0..400 {
+                if free.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                free = room();
+            }
+            free.expect(label);
+            host.kinds();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_goes_to_the_model_it_needs() {
         let plan = json!({"intent": "multi_task", "refined_text": "do both", "tasks": [
             {"title": "a", "refined_text": "do a", "web": true}]});
         let (label, detail) = describe(&plan);
@@ -1166,13 +2286,10 @@ mod tests {
             detail.ends_with("  - a: do a (web=True, local=None)\n"),
             "{detail}"
         );
-        let prompt =
-            |role: &str| json!({"role": role, "content": "x You are the MiOS local agent."});
-        assert!(is_own_prompt(&prompt("system")) && !is_own_prompt(&prompt("user")));
-    }
-
-    #[tokio::test]
-    async fn a_character_split_between_pieces_arrives_whole() {
+        for (role, own) in [("system", true), ("user", false)] {
+            let prompt = json!({"role": role, "content": "x You are the MiOS local agent."});
+            assert_eq!(is_own_prompt(&prompt), own, "{role}");
+        }
         let pieces = [&b"data: h\xc3"[..], &b"\xa9\n\n"[..], &b"end\xc3"[..]];
         let pieces = pieces.map(|piece| Ok::<_, std::io::Error>(Bytes::from_static(piece)));
         let response = (
@@ -1185,5 +2302,870 @@ mod tests {
         });
         let sent: Vec<String> = sent.collect().await;
         assert_eq!(sent, ["data: h", "é\n\n", "end", "\u{fffd}"]);
+
+        tokio::join!(
+            turns(),
+            planned_swarm(),
+            tool_rounds(),
+            launch_followups(),
+            stored_turns(),
+            named_agents_and_lost_clients()
+        );
+    }
+
+    // ---- requests without tools ------------------------------------------------------------------
+
+    /// What reaches the model of a request without tools, and what comes back.
+    async fn plain_requests() {
+        const CHAT: &str = "/v1/chat/completions";
+        let host = Host::start(Says::default()).await;
+        let body = json!({"model": "selected", "messages": [{"role": "user", "content": "Reply with OK"}],
+            "tool_choice": "none", "tools": [{"type": "function"}], "max_tokens": 8, "stop": ["END"],
+            "temperature": 0, "store": false, "mios_flags": {"force_tool": true}});
+        let reply = |model: &str| {
+            json!({"id": "chatcmpl-fixture", "object": "chat.completion", "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"},
+                    "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}})
+        };
+        let with_timings = with(
+            &reply("selected"),
+            json!({"timings": {"prompt_per_token_ms": 864.685}}),
+        );
+        let whole = |value: &Value| Some((200, vec![Text(value.to_string())]));
+        let refused = json!({"error": {"message": "selected model unavailable",
+            "type": "invalid_request_error"}});
+        let words = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+        let pieces = vec![Text(words[..19].into()), Text(words[19..].into())];
+        let done = "data: [DONE]\n\n";
+        let cut =
+            "data: {\"error\": {\"message\": \"The inference backend stream failed\", \"type\": \
+            \"server_error\", \"code\": \"inference_unavailable\"}}\n\ndata: [DONE]\n\n";
+        let stream = json!({"stream": true});
+        let named = |model: &str| json!({"model": model});
+        // The request, the model that is served, its reply, and the status, text and model that were seen.
+        for (label, more, serves, raw, status, text, model) in [
+            (
+                "a reply",
+                json!({}),
+                None,
+                whole(&with_timings),
+                200,
+                reply("selected").to_string(),
+                "selected",
+            ),
+            (
+                "the public name",
+                named("public"),
+                Some("default"),
+                whole(&reply("default")),
+                200,
+                reply("default").to_string(),
+                "default",
+            ),
+            (
+                "the public name as a stream",
+                with(&stream, named("public")),
+                Some("default"),
+                Some((200, vec![Text(done.into())])),
+                200,
+                done.into(),
+                "default",
+            ),
+            (
+                "a model that is not served",
+                named("unserved-explicit-model"),
+                Some("default"),
+                None,
+                404,
+                not_served().to_string(),
+                "unserved-explicit-model",
+            ),
+            (
+                "a refusal",
+                json!({}),
+                None,
+                Some((404, vec![Text(refused.to_string())])),
+                404,
+                refused.to_string(),
+                "selected",
+            ),
+            (
+                "a refused stream",
+                stream.clone(),
+                None,
+                Some((404, vec![Text(refused.to_string())])),
+                404,
+                refused.to_string(),
+                "selected",
+            ),
+            (
+                "a stream",
+                stream.clone(),
+                None,
+                Some((200, pieces)),
+                200,
+                words.into(),
+                "selected",
+            ),
+            (
+                "a cut stream",
+                stream.clone(),
+                None,
+                Some((200, vec![Cut])),
+                200,
+                cut.into(),
+                "selected",
+            ),
+        ] {
+            host.closed.store(0, Ordering::SeqCst);
+            host.says(Says {
+                serves,
+                raw,
+                ..Says::default()
+            });
+            let app = host.app("", &[]);
+            let asked = with(&body, more.clone());
+            let reply = ctx::scope(async {
+                let sent = chat_completion(&app, &HeaderMap::new(), asked).await;
+                read(sent.unwrap()).await
+            });
+            assert_eq!(reply.await, (status, text), "{label}");
+            let asked = host.asked();
+            assert_eq!(asked.len(), 1, "{label}");
+            let (kind, headers, sent) = &asked[0];
+            assert_eq!(
+                (&**kind, headers.get("authorization")),
+                ("plain", None),
+                "{label}"
+            );
+            let streams = more["stream"] == true;
+            let want = json!({"model": model, "messages": body["messages"], "max_tokens": 8,
+                "stop": ["END"], "temperature": 0, "store": false, "tool_choice": "none",
+                "stream": streams});
+            assert_eq!(sent, &want, "{label}");
+            if serves.is_none() {
+                left(&host, label).await;
+            }
+        }
+        // Without a public name in the configuration none is made up.
+        host.says(Says {
+            serves: Some("default"),
+            ..Says::default()
+        });
+        let app = host.app("[ai]\nagent_model = ''", &[]);
+        let asked = with(&body, named("public")).to_string();
+        assert_eq!(send(&app, CHAT, "", &asked).await.0, 404, "no public name");
+        assert_eq!(host.asked().pop().unwrap().2["model"], "public");
+
+        // Who may ask, for the answer without tools and for the client's tools, and whose key goes on.
+        host.says(Says::default());
+        let keys = json!({"fixture-enrolled": {"principal": "fixture", "scope": "read"},
+            "fixture-revoked": {"principal": "fixture-other", "scope": "read"}});
+        std::fs::write(host.folder.path().join("keys.json"), keys.to_string()).unwrap();
+        let env = [
+            ("MIOS_AGENT_PIPE_INGRESS_KEY", "fixture-key"),
+            ("MIOS_AGENT_PIPE_BACKEND_KEY", "backend-fixture"),
+        ];
+        let app = host.app("", &env);
+        let revoked = [format!("sha256:{}", text_digest("fixture-revoked"))];
+        crl_persist_revoke(&app, &revoked).unwrap();
+        let hello = ask("hello", json!({"tool_choice": "none"}));
+        let tools = ask("hello", json!({"tools": [tool("test_tool")]}));
+        for (label, body, key, status) in [
+            ("no key", &hello, "", 401),
+            ("no key for tools", &tools, "", 401),
+            ("the key", &hello, "fixture-key", 200),
+            ("the key for tools", &tools, "fixture-key", 200),
+            ("an enrolled key", &hello, "fixture-enrolled", 200),
+            ("a revoked key", &hello, "fixture-revoked", 401),
+            ("an unknown key", &hello, "fixture-unknown", 401),
+        ] {
+            for stream in [false, true] {
+                let label = format!("{label}, stream {stream}");
+                let body = with(body, json!({"stream": stream})).to_string();
+                let (got, text) = send(&app, CHAT, key, &body).await;
+                assert_eq!(got, status, "{label}: {text}");
+                let asked = host.asked();
+                if status == 401 {
+                    let error: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(error["error"]["message"], "unauthorized", "{label}");
+                    assert!(asked.is_empty(), "{label}");
+                    continue;
+                }
+                for (kind, headers, _) in asked {
+                    let sent = headers
+                        .get("authorization")
+                        .map(|key| key.to_str().unwrap());
+                    let own = sent == Some("Bearer backend-fixture");
+                    let none = sent.is_none() && !["plain", "client"].contains(&&*kind);
+                    assert!(own || none, "{label}, {kind}: {sent:?}");
+                }
+            }
+        }
+
+        // No model, and no room.
+        let dead = [("MIOS_AGENT_PIPE_BACKEND", "http://127.0.0.1:1/v1")];
+        let full = [
+            ("MIOS_BUDGET_CONV_TOKEN_CEIL", "100"),
+            ("MIOS_BUDGET_PER_TURN_ESTIMATE", "100"),
+        ];
+        for (label, env, before, status, code) in [
+            ("a dead model", &dead[..], 0, 502, "inference_unavailable"),
+            ("no budget left", &full[..], 1, 429, "budget_exhausted"),
+        ] {
+            let app = host.app("", env);
+            let body = with(&hello, json!({"metadata": {"chat_id": "conv"}})).to_string();
+            for _ in 0..before {
+                assert_eq!(send(&app, CHAT, "", &body).await.0, 200, "{label}");
+            }
+            host.kinds();
+            let (got, text) = send(&app, CHAT, "", &body).await;
+            let error: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                (got, &error["error"]["code"]),
+                (status, &json!(code)),
+                "{label}"
+            );
+            assert_eq!(host.kinds(), [""; 0], "{label}");
+        }
+
+        // A processor's lane gets a limit, no thinking and a short history that keeps the facts.
+        let port = host.at.rsplit(':').next().unwrap();
+        let lane = format!("http://localhost:{port}/v1");
+        let env = [
+            ("MIOS_PORTS_CPU_NODE", port),
+            ("MIOS_AGENT_PIPE_BACKEND", lane.as_str()),
+        ];
+        let app = host.app("", &env);
+        let mut talk = Vec::new();
+        for n in 0..12 {
+            talk.push(json!({"role": "user", "content": format!("Turn {n}: note item {n}.")}));
+            talk.push(json!({"role": "assistant", "content": format!("Acknowledged item {n}.")}));
+        }
+        talk.push(
+            json!({"role": "user", "content": "What was the last item number acknowledged?"}),
+        );
+        let one = json!([{"role": "user", "content": "codename?"}]);
+        for (label, messages, sent) in [("one", one, 1), ("many", talk.into(), 9)] {
+            let body = json!({"model": "public", "messages": messages, "tool_choice": "none"});
+            let (status, text) = send(&app, CHAT, "", &body.to_string()).await;
+            assert_eq!(status, 200, "{label}: {text}");
+            assert!(!text.contains("timings"), "{label}: {text}");
+            let body = host.asked().pop().unwrap().2;
+            assert_eq!(body["max_tokens"], 180, "{label}");
+            let thinks = json!({"enable_thinking": false});
+            assert_eq!(body["chat_template_kwargs"], thinks, "{label}");
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), sent, "{label}");
+            if sent > 1 {
+                let first = messages[0]["content"].as_str().unwrap();
+                assert!(first.contains("Earlier conversation turns:"), "{first}");
+                assert!(first.contains("Turn 0: note item 0."), "{first}");
+                assert!(body["messages"]
+                    .to_string()
+                    .contains("Acknowledged item 11."));
+            }
+        }
+
+        // What is refused before any model is asked.
+        let app = host.app("", &[]);
+        for (raw, why) in [
+            // A body that was cut off is read as far as it goes.
+            ("{", "you must provide a 'messages' array"),
+            ("[]", "body must be a JSON object"),
+            ("null", "body must be a JSON object"),
+            ("{\"model\": \"m\"}", "you must provide a 'messages' array"),
+            ("{\"stream\": true}", "you must provide a 'messages' array"),
+            (
+                "{\"messages\": {}, \"stream\": true}",
+                "you must provide a 'messages' array",
+            ),
+            (
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"q\"}], \"stream_options\": [\"include_usage\"]}",
+                "stream_options must be a JSON object",
+            ),
+            (
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"q\"}], \"stream_options\": \"usage\"}",
+                "stream_options must be a JSON object",
+            ),
+            (
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"q\"}], \"stream_options\": true}",
+                "stream_options must be a JSON object",
+            ),
+        ] {
+            let (status, text) = send(&app, CHAT, "", raw).await;
+            let error: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!((status, &error["error"]["message"]), (400, &json!(why)), "{raw}");
+        }
+        for interval in ["0", "-1", "inf", "nan", "'invalid'"] {
+            let app = host.app(
+                &format!("[agent_pipe]\nstream_keepalive_s = {interval}"),
+                &[],
+            );
+            let body = ask("hello", json!({"stream": true})).to_string();
+            let (status, text) = send(&app, CHAT, "", &body).await;
+            let error: Value = serde_json::from_str(&text).unwrap();
+            let code = &error["error"]["code"];
+            assert_eq!(
+                (status, code),
+                (503, &json!("invalid_stream_config")),
+                "{interval}"
+            );
+        }
+        assert_eq!(host.kinds(), [""; 0]);
+
+        // A Responses request goes the same way, through this server's own chat route.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let own = format!(
+            "[ports]\nagent_pipe = {}",
+            listener.local_addr().unwrap().port()
+        );
+        let app = host.app(&own, &[]);
+        let served = app.clone();
+        let layer =
+            axum::middleware::from_fn(|request: Request<Body>, next: axum::middleware::Next| {
+                ctx::scope(next.run(request))
+            });
+        let routes = router().layer(layer).with_state(served);
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let asked = json!({"model": "selected", "input": "Reply with OK", "tool_choice": "none",
+            "max_output_tokens": 8, "stop": ["END"], "store": false});
+        for (label, name, serves, raw, model, status) in [
+            ("a response", "selected", None, None, "selected", 200),
+            (
+                "the public name in a response",
+                "public",
+                Some("default"),
+                None,
+                "default",
+                200,
+            ),
+            (
+                "a refused response",
+                "selected",
+                None,
+                Some((404, vec![Text(refused.to_string())])),
+                "selected",
+                404,
+            ),
+        ] {
+            host.says(Says {
+                serves,
+                raw,
+                ..Says::default()
+            });
+            for stream in [false, true] {
+                let label = format!("{label}, stream {stream}");
+                let more = json!({"model": name, "stream": stream});
+                let body = with(&asked, more).to_string();
+                let (got, text) = send(&app, "/v1/responses", "", &body).await;
+                let sent = host.asked();
+                assert_eq!(sent.len(), 1, "{label}: {text}");
+                let (kind, _, sent) = &sent[0];
+                assert_eq!(kind, "plain", "{label}");
+                for (key, value) in [
+                    ("model", json!(model)),
+                    ("max_tokens", json!(8)),
+                    ("stop", json!(["END"])),
+                    ("store", json!(false)),
+                ] {
+                    assert_eq!(sent[key], value, "{label}: {key}");
+                }
+                if status != 200 {
+                    if stream {
+                        assert_eq!(
+                            events(&text).pop().unwrap()["type"],
+                            "response.failed",
+                            "{label}"
+                        );
+                    } else {
+                        assert_eq!((got, text), (status, refused.to_string()), "{label}");
+                    }
+                    continue;
+                }
+                let response = if stream {
+                    let last = events(&text).pop().unwrap();
+                    assert_eq!(last["type"], "response.completed", "{label}");
+                    last["response"].clone()
+                } else {
+                    serde_json::from_str(&text).unwrap()
+                };
+                assert_eq!(got, 200, "{label}");
+                assert_eq!(response["model"], name, "{label}");
+                assert_eq!(
+                    response["output_text"], "generated-without-tools",
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    // ---- the shipped tools -----------------------------------------------------------------------
+
+    /// The shipped tables of the tools, and their capability text.
+    fn shipped_tools() -> toml::Table {
+        let mut table = shipped(&["ai", "routing", "computer_use", "verbs", "security"]);
+        let root = File::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = root.join("usr/share/mios/ai/tool-grounding.md");
+        table["ai"]["tool_catalogue"]["grounding_file"] = text.to_str().unwrap().into();
+        table
+    }
+
+    fn names(tools: &[Value]) -> Vec<String> {
+        tools.iter().map(tool_name).collect()
+    }
+
+    fn lacks(have: &[String], want: &[&str]) -> Vec<String> {
+        let want = want.iter().filter(|want| !have.iter().any(|h| h == *want));
+        want.map(|want| want.to_string()).collect()
+    }
+
+    const NONE: [&str; 0] = [];
+
+    async fn shipped_catalogue() {
+        let table = shipped_tools();
+        let verbs = py::from_toml(&table["verbs"]);
+        let app = App::for_test(&table.to_string(), &[]);
+        let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+
+        let categories = py::from_toml(&table["ai"]["tool_catalogue"]["categories"]);
+        for class in ["desktop", "apps", "files", "web", "terminal"] {
+            assert!(
+                categories.as_array().unwrap().contains(&json!(class)),
+                "{class}"
+            );
+            let offered = catalogue::catalogue_verbs(&app, Some(&words(&[class])), None);
+            assert!(!offered.is_empty(), "{class}");
+        }
+        let offered = catalogue::catalogue_verbs(&app, None, None);
+        let gone = offered.iter().filter(|verb| verbs.get(*verb).is_none());
+        assert_eq!(
+            gone.collect::<Vec<_>>(),
+            NONE,
+            "verbs that are not declared"
+        );
+        let model_names = names(&catalogue::catalogue_tools(
+            &app,
+            &verbs,
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+        ));
+        let known = [
+            "launch_windows_app",
+            "windows_desktop_type_text",
+            "windows_desktop_press_key",
+            "windows_desktop_screenshot",
+            "windows_desktop_click",
+            "list_windows",
+            "create_file",
+            "file_edit",
+            "read_file",
+            "web_search",
+            "fetch_page",
+            "open_url",
+            "run_in_shell",
+            "linux_desktop_type_text",
+        ];
+        assert_eq!(lacks(&model_names, &known), NONE, "model names");
+
+        // The phone: what it shows or logs is not trusted, and what acts on it waits for the person.
+        let android = verbs.as_object().unwrap().iter();
+        let android: Vec<_> = android
+            .filter(|(verb, row)| verb.starts_with("android_") && row["permission"] == "read")
+            .map(|(verb, _)| verb.as_str())
+            .collect();
+        let reads = [
+            "android_devices",
+            "android_screenshot",
+            "android_ui",
+            "android_logs",
+        ];
+        assert_eq!(BTreeSet::from_iter(android), BTreeSet::from(reads));
+        let settings = app.part::<Settings>();
+        for verb in &reads[1..] {
+            assert!(settings.taint_verbs.contains(*verb), "{verb}");
+        }
+        for (verb, waits) in [
+            ("android_tap", true),
+            ("android_swipe", true),
+            ("android_type", true),
+            ("android_key", true),
+            ("android_shell", true),
+            ("android_ui", false),
+            ("pc_screenshot", false),
+        ] {
+            let args = json!({"path": "/tmp/s.png"});
+            assert_eq!(
+                catalogue::approval_required(&app, verb, &args),
+                waits,
+                "{verb}"
+            );
+        }
+        // Its commands reach the adb server, so they are not confined, and no argument becomes another word.
+        let nasty = "it's; $(id) --serial X";
+        let enforced = [("MIOS_SANDBOX_ENFORCE", "true")];
+        let app_enforced = app_with_every_field(&table.to_string(), &enforced);
+        let command = async |app: &Arc<App>, verb: &str, args: &Value| {
+            let line = build_dispatch_cmd(app, verb, &mut args.clone());
+            let profile = sandbox_profile(app, verb);
+            sandbox_wrap_cmd(app, verb, line.unwrap().unwrap(), &profile, None).await
+        };
+        let split = |line: &str| {
+            let script = format!("set -- {line}\nprintf '%s\\n' \"$@\"");
+            let run = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output();
+            let text = String::from_utf8(run.unwrap().stdout).unwrap();
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        for (verb, args, want) in [
+            ("android_ui", json!({}), vec!["ui"]),
+            (
+                "android_ui",
+                json!({"serial": nasty}),
+                vec!["ui", "--serial", nasty],
+            ),
+            (
+                "android_connect",
+                json!({"endpoint": null}),
+                vec!["connect", "--"],
+            ),
+            (
+                "android_type",
+                json!({"text": nasty}),
+                vec!["type", "--", nasty],
+            ),
+            (
+                "android_tap",
+                json!({"x": 5, "y": 0, "text": ""}),
+                vec!["tap", "--", "5", "0"],
+            ),
+            (
+                "android_shell",
+                json!({"command": nasty}),
+                vec!["shell", "--", "sh", "-c", nasty],
+            ),
+        ] {
+            let line = command(&app_enforced, verb, &args).await;
+            let want = [vec!["/usr/libexec/mios/miosd", "android"], want].concat();
+            assert_eq!(split(&line), want, "{verb} {args}");
+        }
+        let mut strict = table.clone();
+        let ui = strict["verbs"]["android_ui"].as_table_mut().unwrap();
+        ui.insert("sandbox_profile".into(), "strict".into());
+        let strict = app_with_every_field(&strict.to_string(), &enforced);
+        let line = command(&strict, "android_ui", &json!({})).await;
+        let confined = split(&line);
+        assert!(confined[0].contains("mios-sandbox-exec"), "{line}");
+        assert!(!confined.contains(&"--net".to_owned()), "{line}");
+
+        let grounding = catalogue::grounding_text(&app, Some(&verbs));
+        let can = [
+            "DO control this computer",
+            "Never answer that you cannot open apps",
+            "mios_unavailable",
+            "replying \"yes\"",
+        ];
+        for text in can
+            .into_iter()
+            .chain(model_names.iter().map(String::as_str))
+        {
+            assert!(grounding.contains(text), "{text}: {grounding}");
+        }
+        let short = catalogue::compact_grounding(&app, &verbs, &words(&["desktop", "apps"]));
+        assert!(short.len() < grounding.len(), "{short}");
+        for name in ["windows_desktop_type_text", "launch_windows_app"] {
+            assert!(short.contains(name), "{name}: {short}");
+        }
+
+        // An action goes to a lane with tools, whatever the plan says; everything else keeps its plan.
+        let direct = "just get the latest and open notepad directly and type directly into it";
+        let canned = json!({"intent": "chat", "reply": "canned", "hint_tools": []});
+        let route = |plan: Option<&Value>, text: &str| {
+            catalogue::ensure_action_route(&app, plan.cloned(), text, &Value::Null, &verbs)
+        };
+        for (text, plan, need) in [
+            (
+                "open notepad and type hello",
+                Some(&canned),
+                &["open_app", "pc_type"][..],
+            ),
+            (
+                "create a file on my desktop with the latest Toronto news",
+                Some(&canned),
+                &["text_create", "web_search"],
+            ),
+            ("take a screenshot", Some(&canned), &["pc_screenshot"]),
+            (
+                direct,
+                Some(&canned),
+                &["open_app", "pc_type", "web_search"],
+            ),
+            (
+                "open notepad and type hello",
+                None,
+                &["open_app", "pc_type"],
+            ),
+        ] {
+            let plan = route(plan, text).unwrap();
+            assert_eq!(
+                (&plan["intent"], plan.get("reply")),
+                (&json!("agent"), None),
+                "{text}"
+            );
+            let hints: Vec<String> = serde_json::from_value(plan["hint_tools"].clone()).unwrap();
+            assert_eq!(lacks(&hints, need), NONE, "{text}");
+        }
+        let chat = json!({"intent": "chat", "reply": "hi"});
+        for text in [
+            "hello! how are you today MiOS? :)",
+            "what type of model are you?",
+            "search the web for rust news",
+        ] {
+            assert_eq!(route(Some(&chat), text), Some(chat.clone()), "{text}");
+        }
+        let launch = json!({"intent": "dispatch", "tool": "open_app", "args": {"name": "notepad"}});
+        assert_eq!(
+            route(Some(&launch), "open notepad").unwrap()["intent"],
+            "dispatch"
+        );
+
+        let refusals = [
+            "I'm sorry, but I don't have the ability to open or write directly to files on your \
+             desktop (or any other user-specific filesystem).",
+            "I can't open or write directly to files on your desktop, but I can use the tools that \
+             MiOS provides to fetch the latest information and then let you copy it into a text file.",
+            "I'm not able to open Notepad on your desktop or paste any map data directly onto your \
+             desktop, because I don't have a way to interact with the Windows UI or file system.",
+        ];
+        for (text, refuses) in refusals.map(|text| (text, true)).into_iter().chain([
+            ("Opened Notepad and typed hello.", false),
+            ("Here are the latest Toronto headlines:", false),
+            (
+                "Typing needs your OK: reply yes to run windows_desktop_type_text.",
+                false,
+            ),
+        ]) {
+            assert_eq!(catalogue::is_refusal(&app, text), refuses, "{text}");
+        }
+        let insists = "yes you do with MiOS and MCP use computer use browser use etc-etc";
+        let review =
+            "Review the conversation above and update the skills library with anything new \
+            that is worth keeping for later turns and sessions";
+        let talk = json!([{"role": "user", "content": direct},
+            {"role": "assistant", "content": refusals[0]}, {"role": "user", "content": insists}]);
+        let follows = catalogue::action_match(&app, insists, &talk);
+        assert!(follows.contains(&"desktop".to_owned()), "{follows:?}");
+        assert_eq!(catalogue::action_match(&app, review, &talk), NONE);
+
+        // The worker's tools hold every shipped one, and no other that is hidden.
+        let surface = names(&worker_tools_surface_async(&app, 0, "").await);
+        let need = [
+            "launch_windows_app",
+            "windows_desktop_type_text",
+            "create_file",
+            "windows_desktop_press_key",
+            "list_windows",
+        ];
+        assert_eq!(lacks(&surface, &need), NONE, "worker tools");
+        for (verb, row) in verbs.as_object().unwrap() {
+            if row["hidden"] == true && !offered.contains(verb) {
+                let name = row["model_name"].as_str().unwrap_or(verb);
+                assert!(!surface.iter().any(|tool| tool == name), "{name}");
+            }
+        }
+        let matched = catalogue::action_match(&app, "open notepad and type hello", &Value::Null);
+        let ranked = catalogue::ranked_verbs(&app, &matched, &verbs);
+        let room = catalogue::compact_tool_cap(&app).max(3).min(ranked.len());
+        assert_eq!(lacks(&ranked[..room], &["pc_type", "open_app"]), NONE);
+        let own = vec![tool("web_search"), tool("apps")];
+        let merged = names(&catalogue::merge_catalogue_tools(
+            &app, own, &matched, &verbs,
+        ));
+        assert_eq!(merged[..2], ["web_search", "apps"]);
+        assert!(
+            merged.contains(&"windows_desktop_type_text".to_owned()),
+            "{merged:?}"
+        );
+
+        let reason = catalogue::approval_reason("pc_type", "windows_desktop_type_text");
+        for text in ["windows_desktop_type_text", "NOT executed"] {
+            assert!(reason.contains(text), "{reason}");
+        }
+        let blocked = json!({"success": false,
+            "stdout": "{\"ok\": false, \"reason\": \"input_injection_blocked\"}",
+            "stderr": "mios-pc-control: executor verdict is unconfirmed"});
+        let blocked = &catalogue::annotate_unavailable(&app, blocked)["mios_unavailable"];
+        assert!(
+            blocked["reason"].as_str().unwrap().contains("locked"),
+            "{blocked}"
+        );
+        assert!(
+            blocked["alternatives"].to_string().contains("create_file"),
+            "{blocked}"
+        );
+        let key = |text: &str| {
+            let body = json!({"messages": [{"role": "user", "content": text}]});
+            conversation_key(&body, &HeaderMap::new())
+        };
+        assert_ne!(key("open notepad and type hello"), key("take a screenshot"));
+    }
+
+    /// The tools of two clients, as they send them: a terminal agent's and a web page's.
+    const TERMINAL: &str = "browser_back browser_cdp browser_click browser_console browser_dialog \
+        browser_get_images browser_navigate browser_press browser_scroll browser_snapshot browser_type \
+        browser_vision clarify cronjob delegate_task execute_code memory patch process read_file \
+        search_files session_search skill_manage skill_view skills_list terminal todo vision_analyze \
+        web_extract web_search write_file";
+    const WEB_PAGE: &str = "everything_search web_search fs_search launch_app mios_find mios_apps \
+        system_status service_status service_restart process_list container_status container_restart \
+        open_app focus_window move_window close_window list_windows screen_layout open_url \
+        search_memories run_command list_files read_file write_file cu_window_list cu_screenshot";
+
+    /// Every client gets the shipped tools beside its own, and a refusal is not taken for an answer.
+    async fn shipped_tools_for_clients() {
+        let host = Host::start(Says::default()).await;
+        let app = host.app(&shipped_tools().to_string(), &[]);
+        let say = |text: &str| json!({"role": "assistant", "content": text});
+        let refusal =
+            "I'm sorry, but I don't have the ability to open or write directly to files on \
+            your desktop (or any other user-specific filesystem).";
+        let call = json!({"role": "assistant", "content": null, "tool_calls": [{"id": "c1",
+            "type": "function", "function": {"name": "terminal",
+                "arguments": "{\"command\": \"true\"}"}}]});
+        let open = "open notepad and type hello";
+        for (label, client, text, says, need, never, requests) in [
+            (
+                "a terminal agent",
+                TERMINAL,
+                open,
+                vec![say("done")],
+                "launch_windows_app windows_desktop_type_text windows_desktop_press_key \
+                 windows_desktop_screenshot windows_desktop_click list_windows create_file file_edit \
+                 open_url run_in_shell read_file web_search",
+                "",
+                1,
+            ),
+            // The page's own open_app stands for the verb that launches.
+            (
+                "a web page",
+                WEB_PAGE,
+                "take a screenshot",
+                vec![say("done")],
+                "windows_desktop_type_text windows_desktop_press_key windows_desktop_screenshot \
+                 windows_desktop_click create_file file_edit run_in_shell open_app",
+                "launch_windows_app",
+                1,
+            ),
+            (
+                "a refusal",
+                TERMINAL,
+                open,
+                vec![say(refusal), call],
+                "launch_windows_app",
+                "",
+                2,
+            ),
+            (
+                "conversation",
+                TERMINAL,
+                "hello how are you?",
+                vec![say("I don't have a way to feel, but I'm well!")],
+                "read_file",
+                "",
+                1,
+            ),
+        ] {
+            let last = says.last().unwrap().clone();
+            host.says(Says {
+                client: says,
+                ..Says::default()
+            });
+            let body = json!({
+                "messages": [{"role": "system", "content": "client persona"},
+                    {"role": "user", "content": text}],
+                "tools": client.split_whitespace().map(tool).collect::<Vec<_>>(),
+            });
+            let (_, reply) = send(&app, "/v1/chat/completions", "", &body.to_string()).await;
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            let message = &reply["choices"][0]["message"];
+            for key in ["content", "tool_calls"] {
+                assert_eq!(message[key], last[key], "{label}: {reply}");
+            }
+            let mut asked = host.asked();
+            asked.retain(|(kind, ..)| kind == "client");
+            assert_eq!(asked.len(), requests, "{label}");
+            let first = &asked[0].2;
+            let have = names(first["tools"].as_array().unwrap());
+            let need: Vec<_> = need.split_whitespace().collect();
+            assert_eq!(lacks(&have, &need), NONE, "{label}");
+            assert_eq!(BTreeSet::from_iter(&have).len(), have.len(), "{label}: {have:?}");
+            assert!(!have.iter().any(|name| name == never), "{label}: {have:?}");
+            let system = first["messages"][0]["content"].as_str().unwrap();
+            for text in ["MiOS AI CAPABILITIES", "client persona"] {
+                assert!(system.contains(text), "{label}: {system}");
+            }
+            if requests == 2 {
+                let second = &asked[1].2;
+                assert_eq!(second["tool_choice"], "required", "{label}");
+                assert!(second["messages"].to_string().contains("CORRECTION"), "{label}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_is_relayed_as_it_is_and_the_shipped_tools_work_as_declared() {
+        tokio::join!(
+            plain_requests(),
+            shipped_catalogue(),
+            shipped_tools_for_clients()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_turn_leaves_its_session_row() {
+        let database = Database::with_schema("turn_session").await;
+        let app = database.app("", &[]);
+        // The table keeps neither platform nor model, so the row is its place in the audit chain.
+        crate::observability::audit::seed_session_from_db(&app).await;
+        assert_eq!(open_session(&app, "m").await, "");
+        let row = "SELECT count(*) FROM session WHERE id <> '' AND chain_hash <> ''";
+        database.until(row, 1).await;
+
+        // The stored history replaces what the client sends of it, unless the turn is not to be stored.
+        let host = Host::start(Says {
+            plan: json!({"intent": "chat", "reply": ""}),
+            ..Says::default()
+        })
+        .await;
+        let stored = [("MIOS_PGVECTOR_ENABLE", ""), ("MIOS_DB_URL", "")];
+        let env = host.env();
+        let env = env.iter().map(|(name, value)| (*name, value.as_str()));
+        let env: Vec<_> = env
+            .filter(|(name, _)| stored.iter().all(|(own, _)| own != name))
+            .collect();
+        let app = database.app(&host.toml(""), &env);
+        let said = |role: &str, text: &str| json!({"role": role, "content": text});
+        let history = [
+            said("user", "stored question"),
+            said("assistant", "stored answer"),
+        ];
+        save_gateway_session(&app, "synthetic", &history).await;
+        for (label, store, replays) in [
+            ("no word", json!({}), true),
+            ("stored", json!({"store": true}), true),
+            ("not stored", json!({"store": false}), false),
+        ] {
+            let body = json!({"model": "m", "messages": [said("user", "sent question"),
+                    said("assistant", "sent answer"), said("user", "hello")],
+                "metadata": {"session_id": "synthetic", "session_replay": true}});
+            let got = take(&host, &app, &with(&body, store)).await;
+            let sent = got.last["messages"].to_string();
+            assert_eq!(sent.contains("stored question"), replays, "{label}: {sent}");
+            assert_eq!(sent.contains("sent question"), !replays, "{label}: {sent}");
+        }
     }
 }
