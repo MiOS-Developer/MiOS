@@ -801,6 +801,22 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_a_tap_that_closes_the_glass_keyboard_stays_out_of_the_desktop(self):
+        ctx, page = self._page("draw")
+        try:
+            page.wait_for_function("document.body.dataset.stage==='ok'", timeout=5000)
+            page.evaluate("""()=>{window.ended=[];document.querySelector('.mios-osk').addEventListener('touchend',
+                e=>setTimeout(()=>window.ended.push(e.defaultPrevented),0))}""")
+            for _ in range(8):
+                page.tap(".mios-osk [data-k=Device]")
+                page.wait_for_timeout(60)
+                self.assertEqual(page.evaluate("document.activeElement.id"), "kbd", "the phone's field keeps the focus")
+                page.evaluate("document.getElementById('oskbtn').click()")
+                page.wait_for_selector(".mios-osk", state="visible")
+            self.assertEqual(page.evaluate("window.ended"), [True] * 8)
+        finally:
+            ctx.close()
+
     def _terminal(self, device, how="term"):
         ctx = self.browser.new_context(**device)
         page = ctx.new_page()
