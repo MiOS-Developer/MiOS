@@ -469,7 +469,6 @@ strict_no_write = [
   "mios-mcp-gateway.service",
   "mios-boot-display-report.service",
   "mios-cockpit-link.service",
-  "mios-node.service",
   "mios-policy-arbiter.service",
   "mios-ras-check.service",
   "mios-rdp-usb@.service",
@@ -1835,6 +1834,7 @@ Wants = "network-online.target"
 Conflicts = "mios-node-container.service"
 
 [units."mios-node.service".Service]
+EnvironmentFile = "-/etc/mios/userenv.sh"
 Type = "simple"
 ExecStart = "/usr/bin/mios-node run"
 Restart = "always"
@@ -1843,6 +1843,7 @@ Environment = ["MIOS_PORTS_NODE=${MIOS_PORTS_NODE}", "MIOS_AI_ENDPOINT=http://12
 LimitNOFILE = "65536"
 NoNewPrivileges = "true"
 ProtectSystem = "strict"
+StateDirectory = "mios/node"
 PrivateTmp = "true"
 
 [units."mios-node.service".Install]
@@ -24600,7 +24601,21 @@ ContainerName = "mios-node-container"
 Environment = [
   "MIOS_NODE_ID=${MIOS_NODE_ID}",
   "MIOS_PORTS_NODE=${MIOS_PORTS_NODE}",
-  "MIOS_AI_ENDPOINT=http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE:-8700}/v1"
+  "MIOS_AI_ENDPOINT=http://127.0.0.1:${MIOS_PORTS_AGENT_PIPE:-8700}/v1",
+  "MIOS_NODE_HEARTBEAT_INTERVAL_S=${MIOS_NODE_HEARTBEAT_INTERVAL_S}",
+  "MIOS_NODE_GOSSIP_INTERVAL_S=${MIOS_NODE_GOSSIP_INTERVAL_S}",
+  "MIOS_NODE_DEGRADED_THRESHOLD_S=${MIOS_NODE_DEGRADED_THRESHOLD_S}",
+  "MIOS_NODE_EVICTION_THRESHOLD_S=${MIOS_NODE_EVICTION_THRESHOLD_S}",
+  "MIOS_NODE_STATE_PATH=${MIOS_NODE_STATE_PATH}",
+  "MIOS_NODE_COMPACTION_INTERVAL_S=${MIOS_NODE_COMPACTION_INTERVAL_S}",
+  "MIOS_NODE_TOMBSTONE_TTL_S=${MIOS_NODE_TOMBSTONE_TTL_S}",
+  "MIOS_NODE_ANNOUNCE_INTERVAL_S=${MIOS_NODE_ANNOUNCE_INTERVAL_S}",
+  "MIOS_NODE_ANNOUNCE_MAX_AGE_S=${MIOS_NODE_ANNOUNCE_MAX_AGE_S}",
+  "MIOS_NODE_SCHEDULER_WORKERS=${MIOS_NODE_SCHEDULER_WORKERS}",
+  "MIOS_NODE_MAX_QUEUED_TASKS=${MIOS_NODE_MAX_QUEUED_TASKS}",
+  "MIOS_NODE_ROUTE_RECOVERY_STRIKES=${MIOS_NODE_ROUTE_RECOVERY_STRIKES}",
+  "MIOS_BLADE_COLLAPSE_FAIL_CHECKS=${MIOS_BLADE_COLLAPSE_FAIL_CHECKS}",
+  "MIOS_BLADE_COLLAPSE_RECOVER_DWELL_S=${MIOS_BLADE_COLLAPSE_RECOVER_DWELL_S}"
 ]
 Group = "${MIOS_NODE_GID:-830}"
 Image = "${MIOS_SERVICES_NODE_IMAGE}"
@@ -24609,7 +24624,7 @@ Pod = "mios-ai.pod"
 StartWithPod = "false"   # the pod would start it on every host, where its Conflicts= stops the native mios-node.service
 PublishPort = ["${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/udp", "${MIOS_PORTS_NODE:-8650}:${MIOS_PORTS_NODE:-8650}/tcp"]
 User = "${MIOS_NODE_UID:-830}"
-Volume = ["/var/lib/mios:/var/lib/mios:Z", "/etc/machine-id:/etc/machine-id:ro"]
+Volume = ["/var/lib/mios/node:/var/lib/mios/node:Z,U", "/etc/machine-id:/etc/machine-id:ro"]
 
 # Explicit alternative to the native service: neither a target nor the pod (StartWithPod) starts
 # it, because it stops the native daemon it conflicts with.
@@ -24619,6 +24634,7 @@ WantedBy = ""
 [containers.mios-node-container.Service]
 Delegate = "yes"
 Restart = "always"
+StateDirectory = "mios/node"
 
 [containers.mios-node-container.Unit]
 Conflicts = "mios-node.service"
@@ -33906,6 +33922,18 @@ state_directory = "mios/mons" # under XDG_STATE_HOME (or ~/.local/state); one pe
 # Every host derives a distinct stable wire identity unless the operator selects one.
 [node]
 id = "machine"
+heartbeat_interval_s = 5
+gossip_interval_s = 10
+degraded_threshold_s = 10
+eviction_threshold_s = 15
+state_path = "/var/lib/mios/node/state.json"
+compaction_interval_s = 3600
+tombstone_ttl_s = 86400
+announce_interval_s = 30
+announce_max_age_s = 90
+scheduler_workers = 4
+max_queued_tasks = 64
+route_recovery_strikes = 3
 
 [services.node]
 image = "localhost/mios-node:latest"
