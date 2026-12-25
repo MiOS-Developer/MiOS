@@ -156,108 +156,102 @@ pub fn revoke_ids_from_body(body: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
+    const SECRET: &str = "sha256:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
+
     fn app_at(path: &Path) -> Arc<App> {
         App::for_test("", &[("MIOS_CRL_PATH", path.to_str().unwrap())])
     }
-    fn ids(list: &[&str]) -> Vec<String> {
-        list.iter().map(|id| id.to_string()).collect()
+
+    fn revoke(app: &Arc<App>, ids: &[&str]) -> Result<usize, String> {
+        let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
+        crl_persist_revoke(app, &ids).map_err(|why| why.to_string())
     }
 
     #[test]
-    fn a_revoked_key_is_refused_at_once_and_after_a_restart() {
+    fn revoked_keys_are_refused_at_once_after_a_restart_and_all_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new/crl.json");
         let app = app_at(&path);
-        assert!(!caller_key_revoked(&app, "secret", None));
-        let named =
-            revoke_ids_from_body(&json!({"token": " secret ", "id": "peer-é", "kid": "peer-é"}));
-        assert_eq!(
-            named,
-            [
-                "sha256:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b",
-                "peer-é"
-            ]
-        );
-        assert_eq!(crl_persist_revoke(&app, &named).unwrap(), 2);
-        assert_eq!(
-            crl_persist_revoke(&app, &ids(&["peer-é", " x "])).unwrap(),
-            1
-        );
-        assert_eq!(crl_persist_revoke(&app, &ids(&[" ", ""])).unwrap(), 0);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            r#"{"revoked": ["sha256:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b", "peer-\u00e9", "x"]}"#
-        );
-        for app in [app, app_at(&path)] {
-            assert!(caller_key_revoked(&app, "secret", None));
-            assert!(caller_key_revoked(
-                &app,
-                "other",
-                Some(&json!({"principal": "x"}))
-            ));
-            assert!(!caller_key_revoked(
-                &app,
-                "other",
-                Some(&json!({"name": "x", "id": null}))
-            ));
-            assert_eq!(load_crl(&app).len(), 3);
+        assert!(!caller_key_revoked(&app, "secret", None), "no file yet");
+        for (body, ids) in [
+            (
+                r#"{"token": " secret ", "id": "peer-é", "kid": "peer-é"}"#,
+                vec![SECRET, "peer-é"],
+            ),
+            (r#"["id"]"#, vec![]),
+        ] {
+            let named = revoke_ids_from_body(&serde_json::from_str(body).unwrap());
+            assert_eq!(named, ids, "{body}");
         }
+        for (ids, new) in [
+            ([SECRET, "peer-é"], 2),
+            (["peer-é", " x "], 1),
+            ([" ", ""], 0),
+        ] {
+            assert_eq!(revoke(&app, &ids), Ok(new), "{ids:?}");
+        }
+        let file = format!(r#"{{"revoked": ["{SECRET}", "peer-\u00e9", "x"]}}"#);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+        for (label, app) in [("at once", app), ("after a restart", app_at(&path))] {
+            for (token, entry, revoked) in [
+                ("secret", json!(null), true),
+                ("other", json!({"principal": "x"}), true),
+                ("other", json!({"name": "x", "id": null}), false),
+            ] {
+                let got = caller_key_revoked(&app, token, Some(&entry));
+                assert_eq!(got, revoked, "{label}: {token} {entry}");
+            }
+            assert!(caller_key_revoked(&app, "secret", None), "{label}");
+            assert_eq!(load_crl(&app).len(), 3, "{label}");
+        }
+
+        let app = app_at(&dir.path().join("together.json"));
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let app = &app;
+                scope.spawn(move || revoke(app, &[&format!("id{n}")]).unwrap());
+            }
+        });
+        assert_eq!(load_crl(&app).len(), 8, "revoked together");
     }
 
     #[test]
-    fn a_damaged_or_removed_file_keeps_the_last_list() {
+    fn an_unusable_file_keeps_the_last_list_and_an_unwritable_one_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("crl.json");
         std::fs::write(&path, r#"["a"]"#).unwrap();
         let app = app_at(&path);
-        assert!(load_crl(&app).is_revoked("a"));
+        let holds = |id| load_crl(&app).is_revoked(id);
+        assert!(holds("a"));
         for damaged in ["{", r#"{"revoked": 5}"#] {
             std::fs::write(&path, damaged).unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(SystemTime::UNIX_EPOCH)
-                .unwrap();
-            assert!(load_crl(&app).is_revoked("a"), "{damaged}");
-            assert!(load_crl(&app_at(&path)).is_empty());
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            assert!(holds("a"), "{damaged}");
+            assert!(load_crl(&app_at(&path)).is_empty(), "{damaged}: restarted");
         }
-        assert!(crl_persist_revoke(&app, &ids(&["b"])).is_err());
+        let why = "its `revoked` is not a list";
+        assert_eq!(revoke(&app, &["b"]), Err(why.into()));
         std::fs::remove_file(&path).unwrap();
-        assert!(load_crl(&app).is_revoked("a"));
-        assert_eq!(crl_persist_revoke(&app, &ids(&["b"])).unwrap(), 1);
-        assert!(load_crl(&app).is_revoked("b") && !load_crl(&app).is_revoked("a"));
+        assert!(holds("a"), "removed");
+        assert_eq!(revoke(&app, &["b"]), Ok(1));
+        assert_eq!((holds("a"), holds("b")), (false, true), "a new list");
         std::fs::write(&path, r#"{"revoked": ["c"], "made": NaN}"#).unwrap();
-        assert!(load_crl(&app_at(&path)).is_revoked("c"));
-    }
+        assert!(load_crl(&app_at(&path)).is_revoked("c"), "NaN beside it");
 
-    #[test]
-    fn an_unwritable_store_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "").unwrap();
-        std::fs::create_dir(dir.path().join("crl.json.tmp")).unwrap();
-        let why = crl_persist_revoke(&app_at(&dir.path().join("crl.json")), &ids(&["a"]));
-        let place = dir.path().join("crl.json.tmp");
-        assert_eq!(
-            why.unwrap_err().to_string(),
-            format!("[Errno 21] Is a directory: '{}'", place.display())
-        );
-        let app = app_at(&dir.path().join("file/crl.json"));
-        assert!(crl_persist_revoke(&app, &ids(&["a"])).is_err());
-        assert!(load_crl(&app).is_empty());
-        assert!(revoke_ids_from_body(&json!(["id"])).is_empty());
-    }
-
-    #[test]
-    fn revocations_made_together_are_all_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = app_at(&dir.path().join("crl.json"));
-        std::thread::scope(|scope| {
-            for n in 0..8 {
-                let app = &app;
-                scope.spawn(move || crl_persist_revoke(app, &[format!("id{n}")]).unwrap());
-            }
-        });
-        assert_eq!(load_crl(&app).len(), 8);
+        std::fs::create_dir(dir.path().join("taken.tmp")).unwrap();
+        let place = dir.path().join("taken.tmp");
+        for (name, error) in [
+            (
+                "taken",
+                format!("[Errno 21] Is a directory: '{}'", place.display()),
+            ),
+            ("file/crl.json", "File exists (os error 17)".into()),
+        ] {
+            let app = app_at(&dir.path().join(name));
+            assert_eq!(revoke(&app, &["a"]), Err(error), "{name}");
+            assert!(load_crl(&app).is_empty(), "{name}");
+        }
     }
 }

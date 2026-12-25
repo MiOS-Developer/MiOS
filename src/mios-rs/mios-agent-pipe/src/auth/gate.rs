@@ -573,7 +573,7 @@ pub fn local_callers(inner: Router) -> Router {
     inner.layer(from_fn(move |request: Request, next: Next| {
         let seal = seal.clone();
         ctx::scope(async move {
-            // A caller from another machine is held to it too, and no further header takes anything back.
+            // It only takes away, so anyone may say it, another machine too; of several headers each holds.
             let held = request.headers().get_all(mios_callers::WITHOUT);
             let held: Vec<_> = held.iter().map(latin1).collect();
             if !held.is_empty() {

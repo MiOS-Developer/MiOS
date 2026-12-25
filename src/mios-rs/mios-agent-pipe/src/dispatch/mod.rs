@@ -79,12 +79,14 @@ pub struct RecencyCtx {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Without(pub String);
 
-/// A request of this server to itself, with the caller's `Without`: the inner request comes from the server's own
-/// account, so what the caller may not do would be allowed again on the way.
+/// `mios_callers.passed_on`: a request made for the caller, with its `Without`. It comes from the server's own account,
+/// so what the caller may not do would be allowed again by whoever answers it, here or on another machine.
 pub fn on_behalf(request: http::Request) -> http::Request {
     match ctx::get::<Without>() {
-        Some(Without(without)) => request.header(mios_runtime::shared::mios_callers::WITHOUT, without),
-        None => request,
+        Some(Without(without)) if !without.is_empty() => {
+            request.header(mios_runtime::shared::mios_callers::WITHOUT, without)
+        }
+        _ => request,
     }
 }
 
@@ -1440,7 +1442,8 @@ mod tests {
         })
         .await;
         assert!(answer.contains("but not operate the desktop"), "{answer}");
-        // Only the gate reads the header, so this route alone holds nothing back.
+        // Only the gate reads the header.
+        let headers = [person[0], headers[1], ("mios-without", "")];
         let (_, answer) = send(&host.app, desktop, &headers, Some(Scope::default())).await;
         assert!(!answer.contains("but not operate the desktop"), "{answer}");
     }

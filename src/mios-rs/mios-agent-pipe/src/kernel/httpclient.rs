@@ -4,6 +4,7 @@ use crate::{
     app::{App, Part},
     ctx,
     dbwrite::{self, Create},
+    dispatch::on_behalf,
     http,
     kernel::config::{dispatch_num, Config},
     py,
@@ -50,9 +51,11 @@ impl Part for HttpClient {
 /// `(await _get_client()).post(...)` and `.stream("POST", ...)` for a model request; the reply's body can be streamed.
 pub fn post<'a>(
     app: &'a Arc<App>,
-    mut request: http::Request,
+    request: http::Request,
 ) -> BoxFuture<'a, Result<http::Response, http::Error>> {
     Box::pin(async move {
+        // The model may be an agent on another machine, with tools of its own.
+        let mut request = on_behalf(request);
         let client = app.part::<HttpClient>();
         let is_llm = request.url.contains("/chat/completions");
         let replay = is_llm && ctx::get::<ReplayActive>().is_some_and(|on| on.0);
@@ -150,6 +153,7 @@ async fn recorded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::Without;
     use crate::{app::App, routing::chat::ReplayQueue};
     use axum::{
         http::{HeaderMap, StatusCode},
@@ -158,12 +162,16 @@ mod tests {
     };
     use std::time::{Duration, Instant};
 
-    /// Answers with the content types it was sent.
+    /// Answers with the content types it was sent, and with what the caller may not do.
     async fn server() -> String {
         let types = |headers: HeaderMap| async move {
             let sent = headers.get_all("content-type").iter();
             let sent: Vec<_> = sent.map(|kind| kind.to_str().unwrap().to_owned()).collect();
-            axum::Json(json!({"types": sent}))
+            let mut told = json!({"types": sent});
+            if let Some(without) = headers.get("mios-without") {
+                told["without"] = without.to_str().unwrap().into();
+            }
+            axum::Json(told)
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
@@ -211,13 +219,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_callers_content_type_wins() {
+    async fn the_callers_content_type_wins_and_its_limits_go_along() {
         let (app, url) = (App::for_test("", &[]), server().await);
-        let request = http::post(url, &json!({}))
-            .header("content-type", "application/json; charset=utf-8")
-            .header("X-Other", "1");
-        let reply = post(&app, request).await.unwrap().json().await.unwrap();
-        assert_eq!(reply, json!({"types": ["application/json; charset=utf-8"]}));
+        let kind = "application/json; charset=utf-8";
+        for (without, want) in [
+            (None, json!({ "types": [kind] })),
+            (Some(""), json!({ "types": [kind] })),
+            (
+                Some("desktop"),
+                json!({"types": [kind], "without": "desktop"}),
+            ),
+        ] {
+            let request = http::post(&url, &json!({}))
+                .header("content-type", kind)
+                .header("X-Other", "1");
+            let reply = ctx::scope(async {
+                without.map(|without| ctx::set(Without(without.into())));
+                post(&app, request).await.unwrap().json().await.unwrap()
+            });
+            assert_eq!(reply.await, want, "{without:?}");
+        }
     }
 
     #[tokio::test]

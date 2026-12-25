@@ -1,7 +1,7 @@
 // AI-hint: MCP over HTTP: posts messages, reads replies and event streams, and follows a redirect only within the server's origin.
 // AI-related: src/mios-rs/mios-agent-pipe/src/transport/mcp_transport.rs
 use super::*;
-use crate::http;
+use crate::{dispatch::on_behalf, http};
 use futures_util::StreamExt;
 
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
@@ -146,7 +146,7 @@ impl Http {
             .headers(self.dressed(extra))
             .body(message.to_string())
             .timeout(self.timeout);
-        send_within_origin(request).await
+        send_within_origin(on_behalf(request)).await
     }
 
     /// Sends a message that is not a request.
