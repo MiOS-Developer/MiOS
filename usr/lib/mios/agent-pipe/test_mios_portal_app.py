@@ -395,13 +395,24 @@ class TestPageScript(unittest.TestCase):
             self.assertAlmostEqual(r["left"], (w - r["width"] * r["scale"]) / 2)
             self.assertAlmostEqual(r["top"], (h - r["height"] * r["scale"]) / 2)
             self.assertTrue(
-                r["width"] * r["scale"] - w < 2.5 and r["height"] * r["scale"] - h < 2.5
+                r["width"] * r["scale"] - w < 5 and r["height"] * r["scale"] - h < 5
             )
         self.assertLessEqual(got[0]["pixels"][1], 1080)
         self.assertEqual(
             got[2],
             {"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]},
         )
+
+    def test_a_capped_size_is_even_so_the_desktop_can_draw_at_scale_2(self):
+        # 402 x 874 CSS px at dpr 3 under a 1600 px cap was 735 x 1599, which Hyprland can only divide by 1.5.
+        got = _node("console.log(JSON.stringify([[402,874],[440,956],[393,852],[874,402]].map(function(c){"
+                    "return fit(c[0],c[1],3,1600,1600);})))")
+        self.assertEqual(got[0]["pixels"], [732, 1596])
+        for (w, h), r in zip(((402, 874), (440, 956), (393, 852), (874, 402)), got):
+            self.assertEqual([n % 2 for n in r["pixels"]], [0, 0])
+            self.assertLessEqual(max(r["pixels"]), 1600)
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
 
     def test_device_keyboard_shrinks_canvas_but_pinch_keeps_it(self):
         got = _node(

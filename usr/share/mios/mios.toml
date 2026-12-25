@@ -21110,18 +21110,17 @@ window_controls = [
 ]
 
 # A phone shows a remote desktop edge to edge, with its own clock, signal, battery and camera cutout drawn over the top
-# of the picture. On such an output the status island becomes a header like the Portal's: one glass panel from the top
-# edge down past the phone's status line, with the island's row below it (PanelWindow.qml headerOn, Mobile.statusInset).
-# The row stays the slim bar between the window-controls tabs and moves with them.
+# of the picture. On such an output the bar is the usual one, moved down to where the phone's status line ends
+# (PanelWindow.qml headerOn, Mobile.statusInset); the wallpaper shows behind the status line.
 # No remote protocol carries the phone's cutout, so its size comes from the output's shape: every phone with a cutout is
 # at least min_aspect tall, and its camera cutout ends about 0.127 of the screen's width below the edge (51 of 402 points).
-# The row starts a little above that (height_per_width), so its items, centred in the row, stand right under the cutout.
+# The bar starts right there (height_per_width).
 [desktop.mobile.status_area]
 enabled             = true
 applies_to          = ["remote"]             # which outputs: "local" and/or "remote"
 min_aspect          = 2.0                    # upright and at least this height / width = a whole phone screen with a cutout
 keyboard_max_aspect = 1.6                    # shorter than this after a whole screen = the phone's keyboard is open; the cutout is still there
-height_per_width    = 0.115                  # height of the phone's status line as a share of the output's width
+height_per_width    = 0.127                  # height of the phone's status line as a share of the output's width
 hide                = ["clock", "network"]   # island items the phone's status line already shows
 
 # Cheaper glass for windows on remote outputs (the RDP display): rendered and captured up to [remote.rdp].target_hz
