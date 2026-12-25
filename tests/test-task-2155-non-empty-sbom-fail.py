@@ -22,6 +22,11 @@ def populate(art):
 def run(usr, assert_mode):
     env = dict(os.environ, MIOS_USR_DIR=str(usr), MIOS_TOML=str(TOML),
                MIOS_SBOM_PY_FREEZE_FILE="/dev/null", PATH="/usr/bin:/bin")
+    # The script starts the installed reader; here its place is taken by this checkout's.
+    getter = usr.parent / "getter"
+    getter.write_text(f"#!/bin/sh\nexec bash '{ROOT}/tools/lib/native.sh' mios-toml-get \"$@\"\n")
+    getter.chmod(0o755)
+    env["MIOS_TOML_GET"] = str(getter)
     if assert_mode:
         env["MIOS_SBOM_ASSERT"] = "1"
     else:

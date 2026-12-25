@@ -484,11 +484,13 @@ fn distinct(blocks: &[&str]) -> String {
 }
 
 #[derive(Default)]
-struct Page {
+pub(super) struct Page {
     meta: HashMap<String, String>,
     dates: HashMap<String, String>,
     ld: Vec<Json>,
     links: Vec<String>,
+    /// What script (true) and link tags load.
+    pub(super) assets: Vec<(bool, String)>,
 }
 
 /// The end of the tag whose name starts at `at`, its attributes, and whether it closes itself.
@@ -547,7 +549,7 @@ fn comment_end(html: &str, mut from: usize) -> Option<usize> {
 }
 
 /// Reads tags up to the first one the page leaves unfinished.
-fn scan(html: &str) -> Page {
+pub(super) fn scan(html: &str) -> Page {
     let mut page = Page::default();
     let mut at = Some(0);
     while let Some(open) = at.and_then(|from| next(html, from, "<")) {
@@ -592,6 +594,8 @@ impl Page {
         };
         match name.as_str() {
             "a" => self.links.extend(take("href")),
+            "link" => self.assets.extend(take("href").map(|to| (false, to))),
+            "script" => self.assets.extend(take("src").map(|to| (true, to))),
             "meta" => {
                 let key = take("property")
                     .or_else(|| take("name"))
