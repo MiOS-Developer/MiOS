@@ -965,6 +965,14 @@ mod tests {
             })
             .await;
         }
+        let tiers = app(NOWHERE, "");
+        for (name, tier) in [(" service_status ", "read"), ("no-such", "interactive")] {
+            assert_eq!(
+                call_tier(&tiers, "os_recipe", Some(&recipe(name))).0,
+                tier,
+                "{name}"
+            );
+        }
 
         // The request says what to answer.
         let (at, seen) = stub::serve(|path, body| {
