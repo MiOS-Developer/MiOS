@@ -41,6 +41,7 @@ WantedBy=multi-user.target default.target
 [Service]
 Delegate=yes
 ExecStartPre=-/usr/bin/mios-gen render-guacamole --root /
+NFTSet=cgroup:inet:mios_isolation:svc_guacamole
 Restart=on-failure
 RestartSec=10
 RuntimeDirectory=mios-guacamole

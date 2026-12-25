@@ -65,10 +65,10 @@ class GoldenHarness(unittest.TestCase):
 
     def test_mios_toml_registers_crate(self):
         t = (ROOT / "usr/share/mios/mios.toml").read_text()
-        self.assertIn('crates = ["mios-wl-fixtures", "mios-golden"]', t)
+        self.assertIn('crates = ["mios-fakeroot", "mios-wl-fixtures", "mios-golden"]', t)
 
     def test_enroll_mok_log_dir_override_and_live_status(self):
-        self.assertIn("MIOS_MOK_LOG_DIR", (ROOT / "automation/enroll-mok.sh").read_text())
+        self.assertIn("MIOS_MOK_LOG_DIR", (ROOT / "src/mios-rs/mios-probe/src/mok.rs").read_text())
         run = CRATE / "tests" / "run.sh"
         for case, want in (("enrolled", "Enrolled"), ("pending", "Pending"), ("conflict", "Conflict")):
             r = subprocess.run(["bash", str(run), "enroll-mok", case, "--status"], capture_output=True, text=True)

@@ -295,9 +295,17 @@ mod golden_scenarios {
                 golden.display()
             )
         });
+        // The key order of the JSON depends on what else a build links in; its values do not.
+        let comparable = |text: &str| {
+            if name.ends_with("_json") {
+                serde_json::from_str(text).expect("the JSON output parses")
+            } else {
+                serde_json::Value::from(text)
+            }
+        };
         assert_eq!(
-            stdout,
-            want,
+            comparable(stdout),
+            comparable(&want),
             "{name}: output deviates from {}",
             golden.display()
         );

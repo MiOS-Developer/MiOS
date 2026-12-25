@@ -376,6 +376,12 @@ pub mod render_desktop {
         {
             lines.push(format!("NoDisplay={nd}"));
         }
+        if let Some(desktops) = cfg
+            .and_then(|t| t.get("only_show_in"))
+            .and_then(|v| v.as_str())
+        {
+            lines.push(format!("OnlyShowIn={desktops}"));
+        }
         if let Some(mt) = cfg
             .and_then(|t| t.get("mime_type"))
             .and_then(|v| v.as_str())
@@ -756,6 +762,7 @@ pub mod render_desktop {
                 title = "Browser"
                 exec_cmd = "browser %u"
                 flatpak_app_id = "org.example.Browser"
+                only_show_in = "Hyprland;GNOME;"
                 mime_type = "text/html;x-scheme-handler/https;"
                 actions = [
                   { id = "new-window", name = "New Window", exec = "browser --new-window" },
@@ -766,6 +773,7 @@ pub mod render_desktop {
             .unwrap_or_else(|e| unreachable!("fixture parses: {e}"));
             let out = render_launcher("browser", &cfg, &BTreeMap::new());
             assert!(out.contains("\nX-Flatpak=org.example.Browser\n"), "{out}");
+            assert!(out.contains("\nOnlyShowIn=Hyprland;GNOME;\n"), "{out}");
             assert!(
                 out.contains("\nMimeType=text/html;x-scheme-handler/https;\n"),
                 "{out}"
@@ -782,6 +790,7 @@ pub mod render_desktop {
             let out = render_launcher("x", &plain, &BTreeMap::new());
             assert!(
                 !out.contains("MimeType=")
+                    && !out.contains("OnlyShowIn=")
                     && !out.contains("Actions=")
                     && !out.contains("[Desktop Action"),
                 "{out}"
