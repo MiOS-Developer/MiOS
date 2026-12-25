@@ -580,14 +580,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_agent_is_refused() {
-        let app = App::for_test("", &[]);
-        let refused = named_agent(&app, &json!("nobody")).await.unwrap_err();
-        let body = axum::body::to_bytes(refused.into_body(), 1000).await;
-        assert_eq!(
-            String::from_utf8_lossy(&body.unwrap()),
-            r#"{"error":{"type":"invalid_request_error","code":"invalid_agent","message":"force_delegate names an unknown agent"}}"#
-        );
+    async fn an_agent_that_is_not_there_is_refused() {
+        let app = App::for_test("[agents.away]\nenabled = false\n", &[]);
+        assert_eq!(named_agent(&app, &json!("MiOS")).await.unwrap(), None);
+        for (name, status, wanted) in [
+            (
+                "nobody",
+                400,
+                r#"{"error":{"type":"invalid_request_error","code":"invalid_agent","message":"force_delegate names an unknown agent"}}"#,
+            ),
+            (
+                "away",
+                503,
+                r#"{"error":{"type":"server_error","code":"agent_unavailable","message":"The requested agent is unavailable"}}"#,
+            ),
+        ] {
+            let refused = named_agent(&app, &json!(name)).await.unwrap_err();
+            assert_eq!(refused.status(), status);
+            let body = axum::body::to_bytes(refused.into_body(), 1000)
+                .await
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&body), wanted);
+        }
     }
 
     #[test]

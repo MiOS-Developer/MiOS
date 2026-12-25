@@ -334,17 +334,14 @@ fn json_headers() -> Vec<(String, String)> {
 
 async fn model_post(
     app: &Arc<App>,
-    url: &str,
-    payload: &Value,
+    request: http::Request,
     headers: &[(String, String)],
     timeout_s: f64,
 ) -> Result<http::Response, http::Error> {
     let headers = headers
         .iter()
         .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
-    let request = http::post(url, payload)
-        .headers(headers.cloned())
-        .timeout(timeout_s);
+    let request = request.headers(headers.cloned()).timeout(timeout_s);
     httpclient::post(app, request).await
 }
 
@@ -1183,8 +1180,7 @@ async fn format_local_state(
     let started = std::time::Instant::now();
     let reply = model_post(
         app,
-        &url,
-        &payload,
+        http::post(url, &payload),
         &headers,
         config.polish_timeout_s as f64,
     )
