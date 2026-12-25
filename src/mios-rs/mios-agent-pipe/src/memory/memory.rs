@@ -318,11 +318,12 @@ pub fn letta_dispatch_handler<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::{sync::Mutex, time::Duration};
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     /// A server that knows the agent of session "s" and keeps what it is asked; appending the label "bad" fails.
+    /// It is the older store too, so rows written there are seen as well.
     async fn server() -> (String, Seen) {
         let seen = Seen::default();
         let log = seen.clone();
@@ -330,12 +331,16 @@ mod tests {
             move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
                 let log = log.clone();
                 async move {
-                    let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let body = serde_json::from_str(&body).unwrap_or(Value::String(body));
                     let refused = body["label"] == "bad";
                     log.lock().unwrap().push((format!("{method} {uri}"), body));
                     let (status, answer) = match (method.as_str(), uri.path()) {
                         ("GET", "/v1/agents") => (200, json!([{"name": "s", "id": "agent-1"}])),
                         ("POST", "/v1/agents") => (201, json!({"id": "agent-2"})),
+                        ("GET", "/v1/agents/agent-1/memory") => (
+                            200,
+                            json!({"blocks": [{"label": "persona", "value": "prefers dark mode"}]}),
+                        ),
                         ("GET", "/v1/agents/agent-1/archival-memory/search") => (
                             200,
                             json!([{"id": "i1", "text": "dark mode"}, {"key": "k", "fact": "é", "scope": "dev"}]),
@@ -356,100 +361,137 @@ mod tests {
     }
 
     fn app(url: &str) -> Arc<App> {
-        let toml = format!("[agents.letta]\nmemory_backend = true\nendpoint = '{url}'\n");
-        App::for_test(&toml, &[])
+        let toml = format!(
+            "[agents.letta]\nmemory_backend = true\nendpoint = '{url}'\n[pgvector]\nenable = false\n"
+        );
+        App::for_test(&toml, &[("MIOS_DB_URL", url.trim_end_matches('/'))])
     }
 
     #[tokio::test]
-    async fn tools_are_answered_by_the_external_server() {
+    async fn memory_tools_go_to_the_external_server_only_when_it_is_on() {
         let (url, seen) = server().await;
-        let app = app(&url);
-        let args = json!({"content": "I prefer dark mode", "label": "persona"});
-        let done = letta_dispatch_handler(&app, "memory_append", &args, Some("s")).await;
-        assert_eq!(
-            done,
-            Some(json!({
-                "success": true, "tool": "memory_append", "args": args,
-                "output": r#"{"ok": true, "op": "add", "key": "persona", "scope": "global", "stored": true}"#,
-                "stderr": "", "exit_code": 0,
-            }))
-        );
-        let block = json!({"label": "persona", "value": "I prefer dark mode"});
-        assert_eq!(
-            seen.lock().unwrap()[1],
-            ("POST /v1/agents/agent-1/memory/blocks".into(), block)
-        );
+        let on = app(&url);
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unreachable = app(&format!("http://{}", gone.local_addr().unwrap()));
+        drop(gone);
+        let off = App::for_test("", &[]);
 
-        let args = json!({"query": "dark mode & more"});
-        let found = letta_dispatch_handler(&app, "recall", &args, Some("s")).await;
-        assert_eq!(
-            found.unwrap()["output"],
-            "{\"ok\": true, \"count\": 2, \"memories\": [\
+        let agents = || ("GET /v1/agents".to_owned(), json!(""));
+        let block = |label: &str, value: &str| {
+            let block = json!({"label": label, "value": value});
+            ("POST /v1/agents/agent-1/memory/blocks".to_owned(), block)
+        };
+        let copy = || ("GET /v1/agents/agent-1/memory".to_owned(), json!(""));
+        let search = "GET /v1/agents/agent-1/archival-memory/search?query=dark+mode+%26+more";
+        let stored =
+            r#"{"ok": true, "op": "add", "key": "persona", "scope": "global", "stored": true}"#;
+        let found = "{\"ok\": true, \"count\": 2, \"memories\": [\
              {\"key\": \"i1\", \"scope\": \"global\", \"fact\": \"dark mode\", \"source\": \"letta\"}, \
-             {\"key\": \"k\", \"scope\": \"dev\", \"fact\": \"\\u00e9\", \"source\": \"letta\"}]}"
-        );
-        let asked = seen.lock().unwrap().last().unwrap().0.clone();
-        assert!(
-            asked.ends_with("search?query=dark+mode+%26+more"),
-            "{asked}"
-        );
-        assert_eq!(
-            letta_dispatch_handler(&app, "open_app", &args, None).await,
-            None
-        );
-    }
+             {\"key\": \"k\", \"scope\": \"dev\", \"fact\": \"\\u00e9\", \"source\": \"letta\"}]}";
+        let fact = "I prefer dark mode";
+        // The result is its output, or the error behind Err; None is no memory tool. Then what the server was asked.
+        for (case, app, tool, args, want, asked) in [
+            (
+                "append",
+                &on,
+                "memory_append",
+                json!({"content": fact, "label": "persona"}),
+                Some(Ok(stored)),
+                vec![agents(), block("persona", fact), agents(), copy()],
+            ),
+            (
+                "remember",
+                &on,
+                "remember",
+                json!({"fact": fact, "scope": "global", "key": "persona"}),
+                Some(Ok(stored)),
+                vec![agents(), block("persona", fact), agents(), copy()],
+            ),
+            (
+                "search",
+                &on,
+                "recall",
+                json!({"query": "dark mode & more"}),
+                Some(Ok(found)),
+                vec![agents(), (search.to_owned(), json!(""))],
+            ),
+            (
+                "refused",
+                &on,
+                "memory_forget",
+                json!({"key": "bad"}),
+                Some(Err("letta error")),
+                vec![agents(), block("bad", "")],
+            ),
+            ("another tool", &on, "open_app", json!({}), None, vec![]),
+            ("switched off", &off, "recall", json!({}), None, vec![]),
+            (
+                "unreachable",
+                &unreachable,
+                "recall",
+                json!({}),
+                Some(Err("")),
+                vec![],
+            ),
+        ] {
+            let mut done = letta_dispatch_handler(app, tool, &args, Some("s")).await;
+            if case == "unreachable" {
+                let why = done.as_mut().unwrap()["stderr"].take();
+                assert_ne!(why, "", "{case}");
+                done.as_mut().unwrap()["stderr"] = "".into();
+            }
+            let want = want.map(|want| {
+                json!({
+                    "success": want.is_ok(), "tool": tool, "args": args, "output": want.unwrap_or(""),
+                    "stderr": want.err().unwrap_or(""), "exit_code": i32::from(want.is_err()),
+                })
+            });
+            assert_eq!(done, want, "{case}");
+            let mut requests = std::mem::take(&mut *seen.lock().unwrap());
+            if case == "remember" {
+                // The copy in the local store is written in the background.
+                for _ in 0..1000 {
+                    requests.append(&mut seen.lock().unwrap());
+                    if requests.iter().any(|(at, _)| at == "POST /sql") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let row = "fact = \"[persona] prefers dark mode\", scope = \"conversation:s\", \
+                           mem_key = \"letta-persona\", source = \"letta\"";
+                let written = requests.iter().find(|(at, _)| at == "POST /sql");
+                let sql = written.unwrap().1.as_str().unwrap();
+                assert!(
+                    sql.contains("CREATE agent_memory SET ts = time::now(), ") && sql.contains(row),
+                    "{sql}"
+                );
+            }
+            requests.retain(|(at, _)| at != "POST /sql");
+            assert_eq!(requests, asked, "{case}");
+        }
 
-    #[tokio::test]
-    async fn a_new_session_gets_an_agent_and_a_refusal_is_reported() {
-        let (url, seen) = server().await;
-        let app = app(&url);
-        let client = app.part::<Letta>().0.clone().unwrap();
+        let client = on.part::<Letta>().0.clone().unwrap();
         client.trigger_compaction("").await;
         client.flush_oldest("s").await;
-        let calls: Vec<_> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+        let blank = json!({"name": "default", "memory": {"blocks": [
+            {"label": "persona", "value": ""}, {"label": "human", "value": ""}]}});
+        let hint =
+            json!({"role": "system", "text": "Compaction hint: summarize the conversation."});
+        let oldest = "DELETE /v1/agents/agent-1/in-context-messages/oldest";
+        let mut requests = seen.lock().unwrap().clone();
+        requests.retain(|(at, _)| at != "POST /sql");
         assert_eq!(
-            calls,
+            requests,
             [
-                "GET /v1/agents",
-                "POST /v1/agents",
-                "POST /v1/agents/agent-2/messages",
-                "GET /v1/agents",
-                "DELETE /v1/agents/agent-1/in-context-messages/oldest",
-            ]
+                agents(),
+                ("POST /v1/agents".into(), blank),
+                ("POST /v1/agents/agent-2/messages".into(), hint),
+                agents(),
+                (oldest.into(), json!("")),
+            ],
+            "a new session gets an agent, a known one keeps its own"
         );
-        assert_eq!(seen.lock().unwrap()[1].1["name"], "default");
 
-        let args = json!({"key": "bad"});
-        let refused = letta_dispatch_handler(&app, "memory_forget", &args, Some("s")).await;
-        let refused = refused.unwrap();
-        assert_eq!(
-            (
-                &refused["success"],
-                &refused["stderr"],
-                &refused["exit_code"]
-            ),
-            (&json!(false), &json!("letta error"), &json!(1))
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unreachable_server_is_an_error_and_an_unused_one_is_none() {
-        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", gone.local_addr().unwrap());
-        drop(gone);
-        let failed = letta_dispatch_handler(&app(&url), "recall", &json!({}), None).await;
-        let failed = failed.unwrap();
-        assert_eq!(failed["exit_code"], 1);
-        assert_ne!(failed["stderr"], "");
-        let off = App::for_test("", &[]);
-        assert_eq!(
-            letta_dispatch_handler(&off, "recall", &json!({}), None).await,
-            None
-        );
-    }
-
-    #[test]
-    fn filled_blocks_become_rows_of_the_conversation() {
         let memory = json!({"blocks": [
             {"label": "persona", "value": "prefers dark mode"},
             {"label": "human", "value": " "},
@@ -462,7 +504,48 @@ mod tests {
                        "mem_key": "letta-persona", "source": "letta"}),
                 json!({"fact": "[core] x", "scope": "conversation:s",
                        "mem_key": "letta-None", "source": "letta"}),
-            ]
+            ],
+            "blocks without text are no rows"
         );
+    }
+
+    /// The report goes to the log, so the names are checked in a process of their own.
+    #[test]
+    fn only_an_unknown_provider_is_reported() {
+        const CHILD: &str = "MIOS_TEST_PROVIDER";
+        if let Ok(name) = std::env::var(CHILD) {
+            let file = format!("[pgvector]\nmemory_provider = '{name}'\n");
+            check_provider(&App::for_test(&file, &[]));
+            check_provider(&App::for_test("", &[("MIOS_MEMORY_PROVIDER", &name)]));
+            return;
+        }
+        for (name, reports) in [
+            ("pgvector", 0),
+            ("", 0),
+            (" PgVector ", 0),
+            ("redis-vectors", 2),
+        ] {
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "memory::memory::tests::only_an_unknown_provider_is_reported",
+                ])
+                .env(CHILD, name)
+                .output()
+                .unwrap();
+            let log = String::from_utf8(done.stdout).unwrap();
+            assert!(
+                done.status.success() && log.contains("1 passed"),
+                "{name}: {log}"
+            );
+            let line =
+                "ERROR unknown memory provider \"redis-vectors\" -- falling back to pgvector";
+            assert_eq!(log.matches(line).count(), reports, "{name}: {log}");
+            assert_eq!(
+                log.matches("unknown memory provider").count(),
+                reports,
+                "{name}: {log}"
+            );
+        }
     }
 }
