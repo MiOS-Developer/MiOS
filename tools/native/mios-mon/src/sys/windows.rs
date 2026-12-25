@@ -79,3 +79,9 @@ pub fn tcp_listeners() -> Option<HashSet<u16>> {
 pub fn udp_ports() -> Option<HashSet<u16>> {
     None
 }
+pub fn cpu_pressure() -> Option<f64> {
+    None
+}
+pub fn network_up() -> Option<bool> {
+    None
+}

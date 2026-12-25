@@ -242,6 +242,22 @@ fn ports(paths: [&str; 2], state: &str) -> Option<HashSet<u16>> {
         .map(|t| t.lines().skip(1).filter_map(port).collect::<HashSet<_>>())
         .reduce(|all, more| &all | &more)
 }
+/// Percent of the last 10 seconds in which some task waited for a processor.
+pub fn cpu_pressure() -> Option<f64> {
+    let psi = fs::read_to_string("/proc/pressure/cpu").ok()?;
+    let some = psi.lines().find_map(|l| l.strip_prefix("some avg10="))?;
+    some.split(' ').next()?.parse().ok()
+}
+/// Whether an interface other than the loopback one is up; None when that cannot be told.
+pub fn network_up() -> Option<bool> {
+    let found = fs::read_dir("/sys/class/net").ok()?.flatten();
+    let mut links = found.filter(|e| e.file_name() != "lo").peekable();
+    if links.peek().is_none() {
+        return Some(false);
+    }
+    let states = links.filter_map(|e| fs::read_to_string(e.path().join("operstate")).ok());
+    states.map(|s| s.trim() == "up").reduce(|any, up| any || up)
+}
 
 #[cfg(test)]
 mod tests {
