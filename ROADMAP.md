@@ -561,6 +561,8 @@ acceptance: |
 - **Accept:** A deliberately failing required service queues the previous deployment, records a rollback event, and preserves a separately restorable copy of post-upgrade `/etc` edits; a healthy service leaves the active deployment unchanged. Report uptime from observation, never as a 100% guarantee.
 - **Deps:** `task_3214`.
 
+**L0–L3 fabric supplement ([mios-distributed-resource-fabric.md](docs/design/mios-distributed-resource-fabric.md) §8.2, Q13–Q17 & Q25):** Keep account-scoped writable overlays separated from the immutable OS, keep `mios-diff-snapshot` within its `<=3s` pre-poweroff metadata/git bound (ADR-0018) distinct from the `<30s` full account-overlay/session checkpoint SLO, and preserve both sides of any automatic merge conflict for explicit owner resolution (never silent last-writer-wins).
+
 # AI-Plane & Orchestration
 
 ## WS-DEPRED — AI-plane dependency reduction (Hermes→agent-pipe collapse + sidecar consolidations)
@@ -883,6 +885,8 @@ acceptance: |
 - **Files:** `usr/libexec/mios/mios-cephfs-provision`, `usr/lib/pam.d/mios-cephfs-auth`, `usr/share/mios/mios.toml`.
 - **Accept:** User logins automatically provision and mount secure CephFS home volumes with dedicated cryptographic keys.
 - **Deps:** none.
+
+**L0–L3 fabric supplement ([mios-distributed-resource-fabric.md](docs/design/mios-distributed-resource-fabric.md) §§2, 8.2, 8.5, Q12/Q18–Q20/Q32–Q33/Q38–Q43):** Keep private account containers encrypted and separate from system Git; surface interim `VAULT-0` RAID0 non-redundancy explicitly while offloading Blade roots; gate live Blade root reclamation (`<90%` / `>75 GiB` free) on sustained PSI (`full avg10<2 avg60<5`), voter health, and SHA-256 readback before deletion under a dedicated reclamation anchor (not completed `task_90`).
 
 # Security & Identity
 
@@ -1259,6 +1263,8 @@ data once a peer exists). Both are accepted, not fixed. This workstream fixes th
   `task_3163` (make hardware-facing capabilities unclaimable by a guest), `task_3164` (k3s role
   from SSOT, `K3S_URL` for joiners, token to `secrets.env`), `task_3165` (fail closed on
   unfenced multi-node Pacemaker, reading the live nodelist, as a Rust static binary).
+
+**L0–L3 fabric supplement ([mios-distributed-resource-fabric.md](docs/design/mios-distributed-resource-fabric.md) §§1–6, 8, Q1–Q12/Q21–Q36/Q44–Q50):** Preserve host-plane `cephadm` (`task_933`, never guest-plane Rook-Ceph per ADR-0031), Pacemaker+Corosync L2 VM ownership (ADR-0017 §1), non-routed admin vs Blade meshes, Q12 local-compute + storage-toward-session placement (reporting `gateway_node` vs `primary_data_node` separately), ADR-0033 D5 shared-blade per-user revocation vs single-user host shutdown, isolated desktop CPU/disk I/O budgets protecting etcd WAL fsync (`<10ms` p99, `task_934`), per-user/per-app/per-device peripheral audit controls, and Gate #3 portable-session canary acceptance on `task_2736`/`task_2737`.
 
 ## WS-NODE-ANDROID — Android edge micro-node over CDC-NCM USB tethering
 <!--
