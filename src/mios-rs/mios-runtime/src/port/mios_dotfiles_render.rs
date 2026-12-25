@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/mios_theme_bridge.py, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml [dotfiles.registry]
 use crate::{
     shared::mios_people,
-    support::{at, float_repr, run, standard_flags, Json},
+    support::{at, float_repr, repr, run, standard_flags, Json},
 };
 use mios_resolver::{emit, expand, layers, palette, ports, stack_offset_of};
 use regex::Regex;
@@ -263,33 +263,6 @@ fn surfaces(merged: &Value) -> Res<Vec<Surface>> {
     if out.is_empty() {
         return fatal!(3, "mios.toml [dotfiles.registry.*] is empty/absent -- no surface can be projected. If you just added the registry, ensure the `registry = \"\"` scalar stub was DELETED (a scalar cannot also be the parent table of [dotfiles.registry.*]).");
     }
-    Ok(out)
-}
-
-/// Python's repr() of a text: a line of a drift report shows its quotes, backslashes and unprintable characters.
-fn repr(text: &str) -> Res<String> {
-    let mark = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let hidden = Regex::new(r"[\p{C}\p{Z}--\x20]")?;
-    let mut out = String::from(mark);
-    for c in text.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ if c == '\\' || c == mark => out.extend(['\\', c]),
-            _ if hidden.is_match(c.encode_utf8(&mut [0; 4])) => out.push_str(&match c as u32 {
-                code @ ..=0xff => format!("\\x{code:02x}"),
-                code @ ..=0xffff => format!("\\u{code:04x}"),
-                code => format!("\\U{code:08x}"),
-            }),
-            _ => out.push(c),
-        }
-    }
-    out.push(mark);
     Ok(out)
 }
 

@@ -56,9 +56,11 @@ else
     echo -e "  ${YELLOW}[!]${NC} virt-fw-vars missing - offline enrollment unavailable"
     echo -e "    MiOS ships it via the virt package group: ${CYAN}sudo dnf install virt-firmware${NC}"
 fi
-command -v python3 &>/dev/null \
-    && echo -e "  ${GREEN}[ok]${NC} python3 present (embedded varstore parser available)" \
-    || echo -e "  ${YELLOW}[!]${NC} python3 missing - verification coverage reduced"
+if ovmf_step 2>/dev/null | grep -qx ovmf-varstore; then
+    echo -e "  ${GREEN}[ok]${NC} miosd present (varstore parser available)"
+else
+    echo -e "  ${YELLOW}[!]${NC} miosd missing - no varstore can be verified"
+fi
 echo
 
 echo -e "${BLUE}[3/3] Repair...${NC}\n"

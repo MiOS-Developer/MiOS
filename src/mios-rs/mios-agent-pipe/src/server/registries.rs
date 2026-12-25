@@ -370,33 +370,79 @@ pub fn reload_membership<'a>(app: &'a Arc<App>, reason: &'a str) -> BoxFuture<'a
 mod tests {
     use super::*;
 
-    fn dispatch(toml: &str, env: &[(&str, &str)]) -> (bool, i64, String) {
-        let cfg = App::for_test(&format!("[dispatch]\n{toml}"), env).part::<DispatchCfg>();
-        (cfg.enable, cfg.fanout_max, cfg.mode.clone())
-    }
+    const WIDEST: &str = "MIOS_DISPATCH_FANOUT_MAX";
+    const MODE: &str = "MIOS_DISPATCH_MODE";
 
     #[test]
-    fn the_dispatch_configuration_falls_back_field_by_field() {
-        let is = |enable, widest, mode: &str| (enable, widest, mode.to_owned());
-        assert_eq!(dispatch("", &[]), is(true, 2, "relevance"));
-        // Any text but "" switches it on; the minimum lifts the maximum.
-        let low = "enable = 'false'\nfanout_min = 3\nfanout_max = 1\nmode = ' Council '";
-        assert_eq!(dispatch(low, &[]), is(true, 3, "council"));
-        let unreadable = "enable = false\nfanout_min = 5\nfanout_max = 'x'\nmode = 'council'";
-        assert_eq!(dispatch(unreadable, &[]), is(false, 2, "relevance"));
-        let env = |widest, mode| {
-            [
-                ("MIOS_DISPATCH_FANOUT_MAX", widest),
-                ("MIOS_DISPATCH_MODE", mode),
-            ]
-        };
+    #[rustfmt::skip]
+    fn settings_catalog_and_contract_are_read_once_at_start() {
         let wide = "fanout_min = 5\nfanout_max = 6\nmode = 'council'";
-        assert_eq!(dispatch(wide, &env("'2'", "ALL")), is(true, 2, "all"));
-        assert_eq!(dispatch(wide, &env("2.5", "")), is(true, 6, "relevance"));
-        assert_eq!(dispatch(wide, &env("-4", "x")), is(true, 1, "x"));
+        for (label, toml, env, enable, widest, mode) in [
+            ("nothing set", "", vec![], true, 2, "relevance"),
+            ("any text but '' switches on, the minimum lifts the maximum",
+                "enable = 'false'\nfanout_min = 3\nfanout_max = 1\nmode = ' Council '", vec![], true, 3, "council"),
+            ("an unreadable field", "enable = false\nfanout_min = 5\nfanout_max = 'x'\nmode = 'council'", vec![], false, 2, "relevance"),
+            ("a quoted number", wide, vec![(WIDEST, "'2'"), (MODE, "ALL")], true, 2, "all"),
+            ("no whole number", wide, vec![(WIDEST, "2.5"), (MODE, "")], true, 6, "relevance"),
+            ("below one", wide, vec![(WIDEST, "-4"), (MODE, "x")], true, 1, "x"),
+        ] {
+            let cfg = App::for_test(&format!("[dispatch]\n{toml}"), &env).part::<DispatchCfg>();
+            assert_eq!((cfg.enable, cfg.fanout_max, cfg.mode.as_str()), (enable, widest, mode), "{label}");
+        }
+
+        // The fast path takes whole sections and every memory verb.
+        let verbs = json!({
+            "open_app": {"section": "Windows", "permission": "Write"},
+            "list_windows": {"section": "Windows", "permission": "read"},
+            "schedule_add": {"section": "Schedule", "permission": "write"},
+            "open_url": {"section": "Web", "permission": "write"},
+            "pc_type": {"section": "PC input"},
+            "bare": {},
+        });
+        let sets = VerbSets::of(&verbs, &["recall"], "Windows", ["Schedule", "PC input"]);
+        for (label, set, names) in [
+            ("fast path", &sets.fastpath, &["list_windows", "open_app", "pc_type", "recall", "schedule_add"][..]),
+            ("window control", &sets.os_control_action, &["open_app"]),
+            ("launch words", &sets.launch_triggers, &["open"]),
+        ] {
+            assert_eq!(set.iter().collect::<Vec<_>>(), names, "{label}");
+        }
+
+        let app = App::for_test("[routing]\nbrowser_action_verbs = ['Read', 'what is (it)']\n", &[]);
+        let phrases = app.part::<RoutingPhrases>();
+        assert_eq!(phrases.browser_action_alt, r"what is \(it\)|read");
+        assert_eq!(phrases.compound_action_alt, "");
+
+        // The contract is the first file with text, without its quotes unless it is nothing else.
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join(".config/mios");
+        std::fs::create_dir_all(own.join("ai")).unwrap();
+        std::fs::write(own.join("ai/agent-contract.md"), "\n> note\n# Rules\n  > more\nBe exact.\n").unwrap();
+        for (first, contract) in [
+            (&b"\xff\xfe rules"[..], "# Rules\nBe exact."),
+            (b"> only\r\n > quotes\r\n", "> only\n > quotes"),
+        ] {
+            std::fs::write(own.join("MiOS.md"), first).unwrap();
+            let app = App::for_test("", &[("HOME", home.path().to_str().unwrap())]);
+            assert_eq!(agent_contract(&app), contract, "{first:x?}");
+        }
+
+        for (text, left) in [
+            ("", ""),
+            ("> build · qwen3:8b\nhello\n", "hello"),
+            ("a\n  plan·x/y\n\nb ", "a\n\n\nb"),
+            ("a · b", "a · b"),
+            ("no chrome ", "no chrome "),
+            ("x\n> build · the answer is 4\n", "x\n> build · the answer is 4\n"),
+            ("  build · qw\n", ""),
+        ] {
+            assert_eq!(strip_agent_chrome(text), left, "{text:?}");
+        }
     }
 
-    fn with_slow_lanes() -> Arc<App> {
+    #[tokio::test]
+    #[rustfmt::skip]
+    async fn agents_get_an_engine_a_model_and_tags_and_are_reloaded_with_their_peers() {
         let app = App::for_test(
             "[dispatch]\ncpu_lane_micro_model = 'small'\n",
             &[("MIOS_AGENT_PIPE_BACKEND", "http://localhost:8720/v1/")],
@@ -408,151 +454,71 @@ mod tests {
             cpu_lane: vec!["8510".into(), "8570".into()],
             batch_native: vec![],
         }));
-        app
-    }
-
-    #[test]
-    fn an_agent_runs_on_the_engine_it_has_and_a_local_slow_lane_gets_the_small_model() {
-        let app = with_slow_lanes();
         let cfg = json!({"endpoint": "http://h:1/v1/", "model": "big", "engines": {
             "cpu": {"endpoint": "http://localhost:8510/v1/"},
             "igpu": {"endpoint": "http://node:8510/v1", "model": "m2"},
             "npu": {"model": "x"},
             "odd": {"endpoint": "/"},
         }});
-        for (engine, ep, model) in [
-            (None, "http://h:1/v1", "big"),
-            (Some(""), "http://h:1/v1", "big"),
-            (Some(" CPU "), "http://localhost:8510/v1", "small"),
-            (Some("igpu"), "http://node:8510/v1", "m2"),
-            (Some("npu"), "http://h:1/v1", "big"),
-            (Some("odd"), "", "big"),
-            (Some("none"), "http://h:1/v1", "big"),
+        for (cfg, engine, ep, model) in [
+            (&cfg, None, "http://h:1/v1", "big"),
+            (&cfg, Some(""), "http://h:1/v1", "big"),
+            (&cfg, Some(" CPU "), "http://localhost:8510/v1", "small"),
+            (&cfg, Some("igpu"), "http://node:8510/v1", "m2"),
+            (&cfg, Some("npu"), "http://h:1/v1", "big"),
+            (&cfg, Some("odd"), "", "big"),
+            (&cfg, Some("none"), "http://h:1/v1", "big"),
+            (&json!({}), None, "http://localhost:8720/v1", ""),
         ] {
-            let found = agent_binding(&app, &cfg, engine);
-            assert_eq!(found, (ep.into(), model.into()), "{engine:?}");
+            assert_eq!(agent_binding(&app, cfg, engine), (ep.into(), model.into()), "{engine:?} of {cfg}");
         }
-        let found = agent_binding(&app, &json!({}), None);
-        assert_eq!(found, ("http://localhost:8720/v1".into(), String::new()));
-        let slow = ["", "http://n:8510/v1", "http://n:8520"].map(|ep| is_slow_lane_ep(&app, ep));
-        assert_eq!(slow, [false, true, false]);
-    }
-
-    #[test]
-    fn skill_tags_are_the_role_the_lane_and_the_strengths() {
-        let app = with_slow_lanes();
+        for (ep, slow) in [("", false), ("http://n:8510/v1", true), ("http://n:8520", false)] {
+            assert_eq!(is_slow_lane_ep(&app, ep), slow, "{ep:?}");
+        }
         let cfg = json!({"role": " Coder ", "lane": "gpu", "strengths": ["Web Research", "", 3, "coder"]});
-        let tags = agent_skill_tags(&app, &cfg);
-        assert_eq!(tags, ["3", "coder", "gpu", "web research"]);
-    }
-
-    #[test]
-    fn memory_sizes_that_do_not_read_are_unknown() {
-        let sizes = json!([null, "", 0, "8000.9", 12.7, "x", true, "inf", "nan", [1]]);
-        let read: Vec<_> = sizes.as_array().unwrap().iter().map(opt_int_mb).collect();
-        assert_eq!(read, [0, 0, 0, 8000, 12, 0, 1, 0, 0, 0]);
-    }
-
-    #[test]
-    fn only_whole_chrome_lines_are_removed() {
-        for (text, left) in [
-            ("", ""),
-            ("> build · qwen3:8b\nhello\n", "hello"),
-            ("a\n  plan·x/y\n\nb ", "a\n\n\nb"),
-            ("a · b", "a · b"),
-            ("no chrome ", "no chrome "),
-            (
-                "x\n> build · the answer is 4\n",
-                "x\n> build · the answer is 4\n",
-            ),
-            ("  build · qw\n", ""),
+        assert_eq!(agent_skill_tags(&app, &cfg), ["3", "coder", "gpu", "web research"]);
+        for (size, mb) in [
+            (json!(null), 0),
+            (json!(""), 0),
+            (json!(0), 0),
+            (json!("8000.9"), 8000),
+            (json!(12.7), 12),
+            (json!("x"), 0),
+            (json!(true), 1),
+            (json!("inf"), 0),
+            (json!("nan"), 0),
+            (json!([1]), 0),
         ] {
-            assert_eq!(strip_agent_chrome(text), left, "{text:?}");
+            assert_eq!(opt_int_mb(&size), mb, "{size}");
         }
-    }
 
-    #[test]
-    fn the_contract_is_the_first_file_with_text_without_its_quotes() {
-        let home = tempfile::tempdir().unwrap();
-        let contract = || {
-            let app = App::for_test("", &[("HOME", home.path().to_str().unwrap())]);
-            agent_contract(&app)
-        };
-        let own = home.path().join(".config/mios");
-        std::fs::create_dir_all(own.join("ai")).unwrap();
-        std::fs::write(own.join("MiOS.md"), b"\xff\xfe rules").unwrap();
-        let last = own.join("ai/agent-contract.md");
-        std::fs::write(&last, "\n> note\n# Rules\n  > more\nBe exact.\n").unwrap();
-        assert_eq!(contract(), "# Rules\nBe exact.");
-        std::fs::write(own.join("MiOS.md"), "> only\r\n > quotes\r\n").unwrap();
-        assert_eq!(contract(), "> only\n > quotes");
-    }
-
-    #[test]
-    fn the_fast_path_takes_whole_sections_and_every_memory_verb() {
-        let verbs = json!({
-            "open_app": {"section": "Windows", "permission": "Write"},
-            "list_windows": {"section": "Windows", "permission": "read"},
-            "schedule_add": {"section": "Schedule", "permission": "write"},
-            "open_url": {"section": "Web", "permission": "write"},
-            "pc_type": {"section": "PC input"},
-            "bare": {},
-        });
-        let sets = VerbSets::of(&verbs, &["recall"], "Windows", ["Schedule", "PC input"]);
-        let names = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(" ");
-        let fast = "list_windows open_app pc_type recall schedule_add";
-        assert_eq!(names(&sets.fastpath), fast);
-        assert_eq!(names(&sets.os_control_action), "open_app");
-        assert_eq!(names(&sets.launch_triggers), "open");
-    }
-
-    #[test]
-    fn phrases_become_pattern_alternatives() {
-        let app = App::for_test(
-            "[routing]\nbrowser_action_verbs = ['Read', 'what is (it)']\n",
-            &[],
-        );
-        let phrases = app.part::<RoutingPhrases>();
-        assert_eq!(phrases.browser_action_alt, r"what is \(it\)|read");
-        assert_eq!(phrases.compound_action_alt, "");
-    }
-
-    #[tokio::test]
-    async fn a_reload_replaces_the_registry_and_drops_stale_peers() {
-        let app = App::for_test(
-            "[agents.one]\nendpoint = 'http://127.0.0.1:1/v1'\nmodel = 'm'\n",
-            &[("MIOS_A2A_CLIENT_DISABLED", "1")],
-        );
-        let registry = app.part::<AgentRegistry>();
-        registry.insert("before", json!({"lane": "gpu"}));
-        registry.insert("a2a:gone", json!({"lane": "gpu"}));
-        let gone = json!({"url": "http://127.0.0.1:1"});
-        let peers = app.part::<A2aPeers>();
-        peers.lock().peers.insert("gone".into(), gone);
-        let out = reload_membership(&app, "test").await;
-        assert_eq!(out, json!({"reason": "test", "agents": 1, "a2a_peers": 0}));
-        assert_eq!(registry.all().keys().collect::<Vec<_>>(), ["one"]);
-        let started = app.part::<AgentCatalog>().rendered.clone();
-        assert!(started.contains("before") && !started.contains("gone"));
-        assert!(peers.lock().peers.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_reload_that_cannot_read_the_agents_keeps_them_and_still_refreshes_the_peers() {
-        let app = App::for_test(
-            "[agents.one]\nendpoint = 'http://127.0.0.1:1/v1'\ntimeout_s = 'soon'\n",
-            &[
-                ("MIOS_A2A_CLIENT_DISABLED", "1"),
-                ("MIOS_CATALOG_FAIL_MODE", "fail"),
-            ],
-        );
-        let registry = app.part::<AgentRegistry>();
-        registry.insert("kept", json!({}));
-        let peers = app.part::<A2aPeers>();
-        peers.lock().peers.insert("gone".into(), json!({}));
-        let out = reload_membership(&app, "test").await;
-        assert!(out.get("agents").is_none() && out["agents_error"].is_string());
-        assert_eq!(out["a2a_peers"], 0);
-        assert!(registry.get("kept").is_some());
+        // A reload replaces the agents, or keeps them when it cannot read them; stale peers go either way.
+        for (label, setting, env, agents) in [
+            ("readable", "model = 'm'", &[][..], Some(&["one"][..])),
+            ("unreadable", "timeout_s = 'soon'", &[("MIOS_CATALOG_FAIL_MODE", "fail")], None),
+        ] {
+            let toml = format!("[agents.one]\nendpoint = 'http://127.0.0.1:1/v1'\n{setting}\n");
+            let app = App::for_test(&toml, &[&[("MIOS_A2A_CLIENT_DISABLED", "1")], env].concat());
+            let registry = app.part::<AgentRegistry>();
+            registry.insert("before", json!({"lane": "gpu"}));
+            registry.insert("a2a:gone", json!({"lane": "gpu"}));
+            let peers = app.part::<A2aPeers>();
+            peers.lock().peers.insert("gone".into(), json!({"url": "http://127.0.0.1:1"}));
+            let mut out = reload_membership(&app, "test").await;
+            match agents {
+                Some(agents) => {
+                    assert_eq!(out, json!({"reason": "test", "agents": 1, "a2a_peers": 0}), "{label}");
+                    assert_eq!(registry.all().keys().collect::<Vec<_>>(), agents, "{label}");
+                }
+                None => {
+                    assert!(out["agents_error"].take().is_string(), "{label}");
+                    assert_eq!(out, json!({"reason": "test", "agents_error": null, "a2a_peers": 0}), "{label}");
+                    assert!(registry.get("before").is_some(), "{label}");
+                }
+            }
+            let started = app.part::<AgentCatalog>().rendered.clone();
+            assert!(started.contains("before") && !started.contains("gone"), "{label}: {started}");
+            assert!(peers.lock().peers.is_empty(), "{label}");
+        }
     }
 }

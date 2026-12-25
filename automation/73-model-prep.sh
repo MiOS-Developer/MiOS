@@ -193,26 +193,29 @@ fi
 
 install -d -m 0755 "$SEED_DIR"
 
-if ! python3 - "$MODEL" "$SEED_DIR" <<'PY'
-import sys, os
-os.makedirs("/usr/local/lib", exist_ok=True)
-try:
-    from huggingface_hub import snapshot_download
-except Exception:
-    import subprocess
-    os.makedirs("/tmp/hf_hub", exist_ok=True)
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", "/tmp/hf_hub",
-                    "huggingface_hub"], check=False)
-    sys.path.insert(0, "/tmp/hf_hub")
-    import importlib
-    importlib.invalidate_caches()
-    from huggingface_hub import snapshot_download
-model, dest = sys.argv[1], sys.argv[2]
-snapshot_download(repo_id=model, local_dir=dest,
-                  ignore_patterns=["*.pth", "original/*", "*.gguf"])
-print(f"baked {model} -> {dest}")
-PY
-then
+# HF_TOKEN reaches curl through a file, never the process list.
+_hf_get() { curl -fL --globoff --retry 3 --max-time 1800 -H @<(printf %s "${HF_TOKEN:+Authorization: Bearer $HF_TOKEN}") "$@"; }
+# Every file of one commit of a hub repository, without the weight formats this lane does not load.
+_hf_snapshot() {
+    local repo="$1" dest="$2" hub="${HF_ENDPOINT:-https://huggingface.co}" get="${MIOS_TOML_GET:-/usr/bin/mios-toml-get}"
+    local api rev files path sha url
+    api="$(_hf_get "$hub/api/models/$repo/revision/main?blobs=true")" &&
+        rev="$("$get" --from - --value sha <<<"$api")" &&
+        files="$("$get" --from - --rows siblings rfilename 'lfs.sha256?' <<<"$api")" && [[ -n "$files" ]] || return 1
+    while IFS=$'\t' read -r path sha; do
+        case "$path" in
+            *.pth | original/* | *.gguf) continue ;;
+            /* | ../* | */../*) return 1 ;;
+        esac
+        url="$(sed 's/%/%25/g; s/ /%20/g; s/?/%3F/g; s/#/%23/g' <<<"$path")"
+        mkdir -p -- "$(dirname -- "$dest/$path")" && _hf_get -o "$dest/$path" "$hub/$repo/resolve/$rev/$url" || return 1
+        [[ -z "$sha" ]] || sha256sum --check --quiet <<<"$sha  $dest/$path" || return 1
+    done <<<"$files"
+    echo "baked $repo -> $dest"
+}
+if ! _hf_snapshot "$MODEL" "$SEED_DIR"; then
+    # What is left here would pass for a finished seed on the next run.
+    find "$SEED_DIR" -mindepth 1 -delete
     mios_warn "Download failed"
     exit 1
 fi

@@ -54,21 +54,14 @@ OCI_ARCHIVE="${MIOS_OCI_ARCHIVE:-}"
 # One [field.data_partition] key from the SSOT the stick carries, then this checkout's,
 # then the host's. Prints nothing when none has it; the caller never defaults it.
 ssot_field_data() {
-    command -v python3 >/dev/null 2>&1 || return 0
-    python3 - "$1" "$REPO_MP/mios.toml" \
-        "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/usr/share/mios/mios.toml" \
-        /usr/share/mios/mios.toml <<'PY' 2>/dev/null || true
-import sys, tomllib
-for path in sys.argv[2:]:
-    try:
-        with open(path, 'rb') as stream:
-            value = tomllib.load(stream)['field']['data_partition'][sys.argv[1]]
-    except Exception:
-        continue
-    if isinstance(value, str) and value.strip():
-        print(value.strip())
-        break
-PY
+    local here path value
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    for path in "$REPO_MP/mios.toml" "$here/usr/share/mios/mios.toml" /usr/share/mios/mios.toml; do
+        [[ -r "$path" ]] || continue
+        value="$(bash "$here/tools/lib/native.sh" mios-toml-get --from "$path" --value "field.data_partition.$1" "")" || continue
+        read -r value <<<"$value"
+        [[ -z "$value" ]] || { printf '%s\n' "$value"; return 0; }
+    done
 }
 
 # The stager writes the archive into MiOS-Data at [field.data_partition].image_archive.

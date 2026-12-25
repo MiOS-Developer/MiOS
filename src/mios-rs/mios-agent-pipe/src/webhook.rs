@@ -110,103 +110,78 @@ fn signed(secret: &str, body: &[u8], signature: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderMap;
 
     const SECRET: &str = "test-webhook-secret-key-32chars!";
     const BODY: &[u8] = br#"{"action": "opened", "issue": {"number": 42, "title": "Test Bug"}}"#;
-    // The two keys and this signature are what the Python gives.
+    // The signatures, of SECRET and of another secret, and the keys are what the Python gives.
     const SIGNATURE: &str = "ab80b081a34f6993fd9288b028cf74cd2aa906d5068682f2b684987d48848701";
-    const ISSUES_KEY: &str = "83bcc06a9a10ea07c8569e02761f5d4c1b0fd3f4e2d7758c6d28224df9d05de5";
-    const T_KEY: &str = "f01ca4c7fd84893f320f5a793c7d8621af3a99b969e6d0ae6e8281507f123c6f";
-
-    fn headers(rows: &[(&'static str, &str)]) -> HeaderMap {
-        rows.iter()
-            .map(|(name, value)| ((*name).try_into().unwrap(), value.parse().unwrap()))
-            .collect()
-    }
+    const FOREIGN: &str = "35e9fa1380f4194dec94cf1b2725cd78bd1edd55d7c63d562947949722143fed";
+    const ISSUES: &str = "83bcc06a9a10ea07c8569e02761f5d4c1b0fd3f4e2d7758c6d28224df9d05de5";
+    const PUSH: &str = "a6eaaefa5eaf37eecf84453e85de331a1888985c3def05eaa826966ba83531c1";
+    const T: &str = "f01ca4c7fd84893f320f5a793c7d8621af3a99b969e6d0ae6e8281507f123c6f";
+    const EVENT: &str = "d1a17b1ff0705e654e47b895fa231282c689c5359ecc55e2d29176e50a004094";
+    const BYTES: &str = "f3a7b43ca54a66c9c60cb230f403c803b6d3ed6c02d4b50a9281a23d17c8255f";
 
     #[test]
-    fn a_signed_delivery_is_queued_once() {
-        let app = App::for_test("", &[("MIOS_WEBHOOK_SECRET", SECRET)]);
-        let receiver = app.part::<WebhookReceiver>();
-        let sent = headers(&[
-            ("x-hub-signature-256", &format!("sha256={SIGNATURE}")),
-            ("x-github-event", "issues"),
-        ]);
-        let mut details =
-            json!({"idempotency_key": ISSUES_KEY, "source": "github", "event_type": "issues"});
-        let again = Ingested::Duplicate(details.clone());
-        details["status"] = "queued".into();
-        assert_eq!(
-            receiver.ingest_webhook(BODY, &sent, "github"),
-            Ingested::Queued(details)
-        );
-        assert_eq!(receiver.ingest_webhook(BODY, &sent, "github"), again);
-        // Empty headers do not count, and the digits may be upper case and without the prefix.
-        let sent = headers(&[
-            ("x-hub-signature-256", ""),
-            (
-                "x-signature-256",
-                &format!(" {} ", SIGNATURE.to_uppercase()),
-            ),
-            ("x-github-event", ""),
-            ("x-event-type", "t"),
-        ]);
-        let Ingested::Queued(details) = receiver.ingest_webhook(BODY, &sent, "github") else {
-            panic!("refused");
-        };
-        assert_eq!(
-            (&details["idempotency_key"], &details["event_type"]),
-            (&json!(T_KEY), &json!("t"))
-        );
-    }
-
-    #[test]
-    fn a_delivery_with_a_wrong_or_no_signature_is_refused() {
-        let app = App::for_test("", &[("MIOS_WEBHOOK_SECRET", SECRET)]);
-        let receiver = app.part::<WebhookReceiver>();
-        let right = format!("sha256={SIGNATURE}");
-        let refused = |body: &[u8], sent: &HeaderMap| {
-            receiver.ingest_webhook(body, sent, "github")
-                == Ingested::InvalidSignature(
-                    json!({"error": "HMAC-SHA256 signature verification failed"}),
-                )
-        };
-        assert!(refused(BODY, &HeaderMap::new()));
-        assert!(refused(b"{}", &headers(&[("x-hub-signature-256", &right)])));
-        for wrong in [
-            "sha256=deadbeef",
-            "sha256=",
-            &format!("SHA256={SIGNATURE}"),
-            &format!("sha256=+{}", &SIGNATURE[1..]),
-            &format!("{right}00"),
-            &right.replace("ab80", "ab81"),
-        ] {
-            assert!(
-                refused(BODY, &headers(&[("x-hub-signature-256", wrong)])),
-                "{wrong}"
-            );
+    fn signed_deliveries_are_queued_once_and_others_refused() {
+        let (hub, plain) = ("x-hub-signature-256", "x-signature-256");
+        let (github, other) = ("x-github-event", "x-event-type");
+        let right = &*format!("sha256={SIGNATURE}");
+        let upper = &*format!(" {} ", SIGNATURE.to_uppercase());
+        let (queued, again, refused) = ("queued", "duplicate", "refused");
+        let wrong = [
+            ("an empty signature", String::new()),
+            ("too short", "sha256=deadbeef".into()),
+            ("no digits", "sha256=".into()),
+            ("the prefix in capitals", format!("SHA256={SIGNATURE}")),
+            ("a sign", format!("sha256=+{}", &SIGNATURE[1..])),
+            ("too long", format!("{right}00")),
+            ("one digit off", right.replace("ab80", "ab81")),
+            ("another secret", FOREIGN.into()),
+        ];
+        let wrong = wrong
+            .iter()
+            .map(|(label, signature)| (*label, BODY, vec![(hub, &**signature)], refused, "", ""));
+        // In this order: a refused delivery must not count as seen.
+        #[rustfmt::skip]
+        let signed = [
+            ("no signature", BODY, vec![], refused, "", ""),
+            ("another body", b"{}", vec![(hub, right)], refused, "", ""),
+            ("the first header that has a value decides", BODY, vec![(hub, "bad"), (plain, right)], refused, "", ""),
+            ("the other header, no event", BODY, vec![(plain, right)], queued, "event", EVENT),
+            ("an event", BODY, vec![(hub, right), (github, "issues")], queued, "issues", ISSUES),
+            ("the same again", BODY, vec![(hub, right), (github, "issues")], again, "issues", ISSUES),
+            ("another event, without the prefix", BODY, vec![(hub, SIGNATURE), (github, "push")], queued, "push", PUSH),
+            ("empty headers, capitals and spaces", BODY, vec![(hub, ""), (plain, upper), (github, ""), (other, "t")], queued, "t", T),
+        ];
+        let signed = wrong.chain(signed).collect();
+        #[rustfmt::skip]
+        let unsigned = vec![("no secret", &b"\xff"[..], vec![(plain, "bad")], queued, "event", BYTES)];
+        for (secret, source, deliveries) in [(SECRET, "github", signed), ("", "x", unsigned)] {
+            let receiver =
+                App::for_test("", &[("MIOS_WEBHOOK_SECRET", secret)]).part::<WebhookReceiver>();
+            for (label, body, sent, status, event_type, key) in deliveries {
+                let sent = sent
+                    .into_iter()
+                    .map(|(name, value)| (name.try_into().unwrap(), value.parse().unwrap()))
+                    .collect();
+                let mut details =
+                    json!({"idempotency_key": key, "source": source, "event_type": event_type});
+                let expected = match status {
+                    "queued" => {
+                        details["status"] = "queued".into();
+                        Ingested::Queued(details)
+                    }
+                    "duplicate" => Ingested::Duplicate(details),
+                    _ => Ingested::InvalidSignature(
+                        json!({"error": "HMAC-SHA256 signature verification failed"}),
+                    ),
+                };
+                let got = receiver.ingest_webhook(body, &sent, source);
+                assert_eq!(got, expected, "{label}");
+            }
         }
-        // The first header that has a value decides.
-        assert!(refused(
-            BODY,
-            &headers(&[("x-hub-signature-256", "bad"), ("x-signature-256", &right)])
-        ));
-        // A refused delivery must not count as seen.
-        assert!(matches!(
-            receiver.ingest_webhook(BODY, &headers(&[("x-signature-256", &right)]), "github"),
-            Ingested::Queued(_)
-        ));
-    }
-
-    #[test]
-    fn without_a_secret_nothing_is_checked() {
-        let receiver = App::for_test("", &[]).part::<WebhookReceiver>();
-        let Ingested::Queued(details) =
-            receiver.ingest_webhook(b"\xff", &headers(&[("x-signature-256", "bad")]), "x")
-        else {
-            panic!("refused");
-        };
-        assert_eq!(details["event_type"], "event");
+        let unset = App::for_test("", &[]).part::<WebhookReceiver>();
+        assert_eq!(unset.secret, "", "no setting is no secret");
     }
 }
