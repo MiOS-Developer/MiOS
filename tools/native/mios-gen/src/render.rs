@@ -10086,6 +10086,19 @@ for _, e in ipairs(MIOS_SESSION.errors or {{}}) do print("error " .. e) end
                 out.contains("monitor DP-3 1920x1080@119.98 0x0 1\n"),
                 "the switched mode survives a reload: {out}"
             );
+            // a modeline survives a reload too; anything else in the file is never applied
+            let line = "modeline 332 1920 1944 1976 2056 1080 1755 1760 1794 +hsync +vsync";
+            let state = fs::read_to_string(state_dir.join("state.json")).unwrap();
+            for (mode, applied) in [(line, true), ("1920x1080@60.00 ; os.exit()", false)] {
+                let state = state.replace("1920x1080@119.98", mode);
+                assert!(state.contains(mode));
+                fs::write(state_dir.join("state.json"), state).unwrap();
+                let out = record_rates(&chunk, DP3_144, &env);
+                let line = format!("monitor DP-3 {mode} 0x0 1\n");
+                assert_eq!(out.contains(&line), applied);
+                assert_eq!(out.contains("monitor DP-3"), applied, "{out}");
+                assert!(rate_line(&out).ends_with(" state"), "{out}");
+            }
             // negative control: the same file from a dead (or reused, non-miosd) pid is stale
             write(1, true);
             let out = record_rates(&chunk, DP3_144, &env);
