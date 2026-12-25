@@ -312,13 +312,17 @@ pub const CASES: &[Case] = &[
             [{}, ["{\"wallpaper_paced\": \"yes\"}"], false, []],
             [{}, [""], false, []]]"#;
         let paced = r#"[
-            [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0}, [], true, []],
-            [{"pacedByCompositor": true, "pacedRefused": true, "fixedSteps": 0}, [], false, []],
-            [{"pacedByCompositor": false, "pacedRefused": false, "fixedSteps": 0}, [], false, []]]"#;
-        // Its own timer must rest while the compositor sets the pace, or every step is shown twice.
+            [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": false}, [], true, []],
+            [{"pacedByCompositor": true, "pacedRefused": true, "fixedSteps": 0, "remoteOnly": false}, [], false, []],
+            [{"pacedByCompositor": false, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": false}, [], false, []],
+            [{"pacedByCompositor": true, "pacedRefused": false, "fixedSteps": 0, "remoteOnly": true}, [], false, []]]"#;
+        // Its own timer must rest while the compositor sets the pace, or every step is shown twice. A still picture
+        // for a viewer without a rate needs it only until the picture has settled.
         let timer = r#"[
-            [{"host": {"fixedSteps": 0, "paced": true}}, [], false, []],
-            [{"host": {"fixedSteps": 0, "paced": false}}, [], true, []]]"#;
+            [{"host": {"fixedSteps": 0, "paced": true, "still": false}}, [], false, []],
+            [{"host": {"fixedSteps": 0, "paced": false, "still": false}}, [], true, []],
+            [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": true}}, [], true, []],
+            [{"host": {"fixedSteps": 0, "paced": false, "still": true, "settling": false}}, [], false, []]]"#;
         let frame = r#"[
             [{"host": {"paced": true, "introMs": 0, "simTime": "@time"}, "win": {"visible": true, "update": "@update"},
               "ocean": {"step": "@step"}}, [], null, ["time", "step", "update"]],
@@ -337,7 +341,7 @@ pub const CASES: &[Case] = &[
             (HOST, "function rateFrom(", rates),
             (HOST, "function pacedFrom(", told),
             (HOST, "readonly property bool paced:", paced),
-            (HOST, "running:", timer),
+            (HOST, "        running:", timer),
             (HOST, "onAfterAnimating: {", frame),
             (HOST, checks, check),
             (HOST, "function refusePacing(", refuse),
