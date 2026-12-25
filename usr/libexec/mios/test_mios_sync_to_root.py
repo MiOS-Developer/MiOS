@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -18,7 +19,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent.parent
 SYNC_BIN = HERE / "mios-sync-to-root"
-METADATA_BIN = HERE / "mios-ai-metadata.py"
+METADATA_BIN = os.environ.get("MIOS_GEN_BIN") or next(
+    (str(p) for p in (ROOT / "tools/native/target/release/mios-gen", Path("/usr/bin/mios-gen")) if os.access(p, os.X_OK)),
+    shutil.which("mios-gen"))
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -171,7 +174,7 @@ class TestMiosSyncToRootScope(unittest.TestCase):
             # Generated AI source metadata excludes planted untracked files.
             meta_out = td_path / "metadata.json"
             meta_proc = subprocess.run(
-                [sys.executable, str(METADATA_BIN), "--root", str(src), "--export", str(meta_out)],
+                [METADATA_BIN, "ai-metadata", "--root", str(src), "--export", str(meta_out)],
                 capture_output=True,
                 text=True,
                 check=True,

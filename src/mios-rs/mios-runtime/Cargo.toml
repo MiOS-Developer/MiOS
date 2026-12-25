@@ -11,6 +11,7 @@ base64 = "0.22"
 bcrypt = "0.17"
 chrono.workspace = true
 ed25519-dalek = { version = "2.1", features = ["pem"] }
+flate2 = "1"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 libc.workspace = true
@@ -23,6 +24,7 @@ serde.workspace = true
 # Object keys keep their order, as in Python, whichever program links this crate.
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
+tar = "0.4"
 tempfile.workspace = true
 tiny_http = "0.12"
 toml.workspace = true

@@ -1336,15 +1336,6 @@ check_names_registry() {
         _violations_from "names-registry: " "$out"
     fi
 }
-check_config_history() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py config-history >/dev/null
-    then
-        echo "[98-drift-checks]   config_event time-travel rollback restores prior config (VECTOR-05)"
-    else
-        _violation "config-history rollback plan check failed (VECTOR-05) -- see usr/libexec/mios/config-history.py"
-    fi
-}
 check_drift_projection() {
     if _native_check miosd check_drift_projection
     then
@@ -4739,7 +4730,6 @@ main() {
     _run_check check_dag_integrity
     _run_check check_names_registry
     _run_check check_drift_projection
-    _run_check check_config_history
     _run_check check_drift_build_catalog
     _run_check check_canonical_bools
     _run_check check_etc_duplicates

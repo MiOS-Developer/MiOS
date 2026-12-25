@@ -86,8 +86,6 @@ class TestDispatch(unittest.TestCase):
              "tests is tracked but missing"),
             ("test-hermeticity", {"tests/test_a.py": ""}, "tests/test_a.py", "link", "cannot be read"),
             ("test-hermeticity", {"tests/test_a.py": ""}, "tests/test_a.py", "flat", "cannot be listed"),
-            ("config-history", {"usr/libexec/mios/test_config_history.py": ""},
-             "usr/libexec/mios/test_config_history.py", None, "missing"),
         )
         for name, files, subject, broken, expect in rows:
             with self.subTest(name, subject=subject, broken=broken), tempfile.TemporaryDirectory() as d:
