@@ -128,21 +128,23 @@ pub struct Observed {
 }
 /// Ends with the stream, its first invalid or oversized line, or the feed.
 fn observe_stream(halt: &Halt, command: &[String], max: usize, shared: &Mutex<Observed>) {
-    let _ = halt.follow(Command::new(&command[0]).args(&command[1..]), max, |line| {
-        let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
-            FIELDS
-                .iter()
-                .chain(&["sources", "errors"])
-                .all(|k| d[*k].is_array())
-        }) else {
-            return false;
-        };
-        *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
-            latest: Some(data),
-            state: Some("ready"),
-        };
-        true
-    });
+    if let Ok(mut observer) = sys::in_guest(halt, &command[0]) {
+        let _ = halt.follow(observer.args(&command[1..]), max, |line| {
+            let Some(data) = serde_json::from_slice::<Value>(line).ok().filter(|d| {
+                FIELDS
+                    .iter()
+                    .chain(&["sources", "errors"])
+                    .all(|k| d[*k].is_array())
+            }) else {
+                return false;
+            };
+            *shared.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
+                latest: Some(data),
+                state: Some("ready"),
+            };
+            true
+        });
+    }
     let mut observed = shared.lock().unwrap_or_else(PoisonError::into_inner);
     observed.state = Some("unavailable");
 }
@@ -879,7 +881,9 @@ impl Collector {
         // A task list that cannot be read keeps the titles already known.
         let _ = self.read_titles(Path::new("tasks.jsonl"));
         let (code, out) = self.halt.output(
-            Command::new(binary).args(["--state", &self.state, "--observe"]),
+            sys::in_guest(&self.halt, &binary)
+                .ok()?
+                .args(["--state", &self.state, "--observe"]),
             &self.relay,
             Duration::from_secs(10),
         )?;
@@ -1277,10 +1281,20 @@ pub fn git_state(halt: &Halt, ttl: Duration) -> Option<String> {
         std::env::current_dir().ok(),
         sys::root(),
     ];
-    let fixed = ["/workspaces/MiOS", "/", "/mnt/m"].map(|p| Some(p.into()));
-    let mut roots = roots.into_iter().chain(fixed).flatten();
+    let fixed = [
+        "/workspaces/MiOS",
+        "/",
+        "/mnt/m",
+        r"C:\MiOS",
+        r"C:\mios-bootstrap",
+    ];
+    let mut roots = roots
+        .into_iter()
+        .chain(fixed.map(|p| Some(p.into())))
+        .flatten();
     let root = roots.find(|r| r.join(".git").exists());
-    let Some(root) = root.and_then(|r| r.canonicalize().ok()) else {
+    // Not canonicalize: on Windows that gives a \\?\ path, which git may refuse to work in.
+    let Some(root) = root.and_then(|r| std::path::absolute(r).ok()) else {
         return Some("[dim]Git repo not found[/]".into());
     };
     let id = sha256_hex(root.as_os_str().as_encoded_bytes());

@@ -603,7 +603,7 @@ fn fetched(out: &str, shell: &str) -> Vec<String> {
 }
 /// `[agents, messages, panes]` as the native observer sees them; null when it does not answer.
 fn observe(halt: &Halt) -> Value {
-    let Ok(mut observer) = sys::agents(halt) else {
+    let Ok(mut observer) = sys::in_guest(halt, sys::AGENTS) else {
         return Value::Null;
     };
     observer.args(["agents", "--observe"]);
