@@ -31781,6 +31781,7 @@ calls = [{ tool = "mios-gen", args = ["cargo-manifests", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "deployment.projection"
 calls = [
+  { tool = "mios-unit-gen", args = ["--write", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["blade-dropins", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["blade-karg", "--root", "{root}"] },
   { tool = "mios-unit-gen", args = ["uki-cmdline", "--root", "{root}"] },

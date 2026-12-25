@@ -4,7 +4,7 @@
 StartLimitIntervalSec=900
 StartLimitBurst=5
 Description='MiOS' A2O agents war room (agent CLIs + tmux war room + mios-a2o)
-Documentation=https://github.com/mios-dev/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md
+Documentation=https://github.com/mios-developer/MiOS/blob/main/usr/share/mios/agents/ACTIVATION.md
 After=network-online.target podman.socket
 Wants=network-online.target
 ConditionPathExists=/usr/share/mios/agents/Containerfile

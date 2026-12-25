@@ -8,6 +8,8 @@ ConditionPathExists=!/var/lib/mios/.models-firstboot-done-v2
 
 [Service]
 Type=oneshot
+RemainAfterExit=no
+EnvironmentFile=-/etc/mios/install.env
 ExecStart=/usr/libexec/mios/mios-models-firstboot
 TimeoutStartSec=10800
 
