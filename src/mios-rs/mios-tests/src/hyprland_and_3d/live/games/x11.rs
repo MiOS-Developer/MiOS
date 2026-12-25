@@ -18,8 +18,8 @@ pub struct Game {
     pub root: Pair,
     at: Option<Pair>,
     how: &'static str,
-    /// Every place and size the X server told it.
-    told: Arc<Mutex<Vec<[i32; 4]>>>,
+    /// The last place and size the X server told it.
+    told: Arc<Mutex<[i32; 4]>>,
     /// Its address in the compositor.
     pub address: String,
 }
@@ -46,7 +46,7 @@ fn read_x(mut x: &UnixStream, size: u32) -> std::io::Result<Vec<u32>> {
 /// The answer to the last request.
 fn answer_x(x: &UnixStream) -> Fallible<Vec<u32>> {
     let head = read_x(x, 8)?;
-    right(head[0] & 0xff == 1, "the X server refused", &head)?;
+    ensure(head[0] & 0xff == 1, "the X server grants it", &head)?;
     Ok([&head[..], &read_x(x, head[1])?].concat())
 }
 fn connect_x(display: &str) -> Fallible<(UnixStream, Vec<u32>)> {
@@ -55,7 +55,7 @@ fn connect_x(display: &str) -> Fallible<(UnixStream, Vec<u32>)> {
     x.set_read_timeout(Some(Duration::from_secs(10)))?;
     (&x).write_all(b"l\0\x0b\0\0\0\0\0\0\0\0\0")?;
     let head = read_x(&x, 2)?;
-    right(head[0] & 0xff == 1, "no X11", &head)?;
+    ensure(head[0] & 0xff == 1, "X11 lets it in", &head)?;
     let about = read_x(&x, head[1] >> 16)?;
     Ok((x, about))
 }
@@ -121,7 +121,7 @@ impl Game {
         atom("WM_STATE")?;
         ask_x(&x, 8, &[id])?;
         x.set_read_timeout(None)?;
-        let told: Arc<Mutex<Vec<[i32; 4]>>> = Arc::default();
+        let told: Arc<Mutex<[i32; 4]>> = Arc::default();
         let (events, tell) = (x.try_clone()?, told.clone());
         thread::spawn(move || -> std::io::Result<()> {
             let mut now = size;
@@ -132,7 +132,7 @@ impl Game {
                     22 => {
                         let ([x, y], [w, h]) = (half(4), half(5));
                         let new = [x, y, w, h].map(i32::from);
-                        tell.lock().unwrap().push(new);
+                        *tell.lock().unwrap() = new;
                         if how.contains("wine") && (new[2], new[3]) != now {
                             hints(&events, id, at, Some((new[2], new[3])))?;
                         }
@@ -169,13 +169,9 @@ impl Game {
     /// Fails unless this is the size it was last told.
     pub fn knows(&self, place: Place) -> Check {
         let size = [place[2], place[3]].map(|n| n as i32);
-        let last = || self.told.lock().unwrap().last().copied();
-        let there = || (last()?[2..] == size).then_some(());
-        right(
-            wait(0.5, there).is_some(),
-            "the game was not told its size",
-            last(),
-        )
+        let told = || *self.told.lock().unwrap();
+        let knows = wait(0.5, || (told()[2..] == size).then_some(()));
+        ensure(knows.is_some(), "the game was told its size", told())
     }
 }
 impl Drop for Game {
@@ -208,11 +204,11 @@ pub fn asks_right() -> Check {
         Ok(answer_x(&reader)?[8..].to_vec())
     };
     let ends = |game: &Game, want: [i32; 4], hints: [u32; 9]| {
-        let last = || game.told.lock().unwrap().last().copied();
+        let told = || *game.told.lock().unwrap();
         let declared = || property(game, 40).unwrap_or_default();
-        let there = || last() == Some(want) && declared().starts_with(&hints);
+        let there = || told() == want && declared().starts_with(&hints);
         let there = wait(5.0, || there().then_some(())).is_some();
-        right(there, "not as asked", (want, last(), declared()))
+        ensure(there, "it is as asked", (want, told(), declared()))
     };
     let (name, minus) = (("steam_app_1", "a game"), -5i32 as u32);
     let game = Game::open(display, name, SMALL, Some((-5, 7)), "fixed", None)?;
@@ -240,6 +236,5 @@ pub fn asks_right() -> Check {
     ends(&free, [9, 9, 481, 320], [0; 9])?;
     // Its window goes with it.
     game.x.shutdown(Shutdown::Both)?;
-    let gone = wait(5.0, || property(&game, 40).is_err().then_some(()));
-    right(gone.is_some(), "the window stays", game.id)
+    until(5.0, "the window is gone", || property(&game, 40).is_err())
 }
