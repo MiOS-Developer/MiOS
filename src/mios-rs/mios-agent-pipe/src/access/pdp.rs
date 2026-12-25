@@ -235,7 +235,8 @@ mod tests {
             let scope = parts.extensions.get::<Scope>().cloned().unwrap_or_default();
             let kind = parts.headers.get("x-kind").cloned();
             let body = match kind {
-                Some(_) => body,
+                // With the length of what it sends, as a backend's answer has it.
+                Some(_) => axum::body::to_bytes(body, usize::MAX).await.unwrap(),
                 None => scope.principal.unwrap_or_default().to_string().into(),
             };
             let status = parts
@@ -245,8 +246,9 @@ mod tests {
             let mut reply = axum::http::Response::builder().status(status);
             if let Some(kind) = kind {
                 reply = reply.header("content-type", kind);
+                reply = reply.header("content-length", body.len());
             }
-            reply.body(body).unwrap()
+            reply.body(Body::from(body)).unwrap()
         };
         let [open, gated] = ["false", "true"].map(|on| {
             let app = App::for_test(&format!("[security]\napi_require_auth = {on}"), &env);
@@ -268,9 +270,8 @@ mod tests {
             async move {
                 let (head, body) = answer.await.unwrap().into_parts();
                 let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-                if let Some(length) = head.headers.get("content-length") {
-                    assert_eq!(length.to_str().unwrap(), body.len().to_string());
-                }
+                let length = head.headers["content-length"].to_str().unwrap();
+                assert_eq!(length, body.len().to_string(), "{}", head.status);
                 (
                     head.status.as_u16(),
                     String::from_utf8(body.to_vec()).unwrap(),
