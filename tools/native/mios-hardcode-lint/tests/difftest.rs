@@ -98,7 +98,10 @@ fn materialise(case: &Case, dir: &Path) {
     let toml_dir = dir.join("usr/share/mios");
     std::fs::create_dir_all(&toml_dir).unwrap();
     let list = |v: &[usize], t: &[&str]| {
-        v.iter().map(|i| format!("'{}'", t[*i])).collect::<Vec<_>>().join(", ")
+        v.iter()
+            .map(|i| format!("'{}'", t[*i]))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     std::fs::write(
         toml_dir.join("mios.toml"),

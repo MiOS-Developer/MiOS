@@ -3403,7 +3403,8 @@ mod tests {
         let engines = ["auto", "llamacpp", "llamacpp-vulkan", "vllm", "sglang"];
         let tables =
             engines.map(|name| format!("[containers.mios-llm-heavy.engine.{name}.Container]\n"));
-        let declared = tables.concat();
+        let select = "[containers.mios-llm-heavy.engine]\nselect = 'ai.heavy_engine'\n";
+        let declared = format!("{select}{}", tables.concat());
         let chosen = |engine: &str| format!("[ai]\nheavy_engine = '{engine}'\n{declared}");
         for settings in [
             chosen(""),

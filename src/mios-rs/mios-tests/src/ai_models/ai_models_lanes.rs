@@ -642,7 +642,8 @@ const CASES: &[Case] = &[
             let read = |name: &str| fs::read_to_string(at(name)).unwrap_or_default();
             let first = "w1 nested/m.gguf 8601 all 32768 mios-heavy 2";
             has(&arm(dir.path(), &[], first).ok()?, &["Armed worker w1"])?;
-            assert_eq!(read("run/w1.env"), "WORKER_MODEL=nested/m.gguf\nWORKER_PORT=8601\nWORKER_NGL=all\nWORKER_CTX=32768\nWORKER_ALIAS=mios-heavy\n");
+            let settings = "WORKER_MODEL=nested/m.gguf\nWORKER_PORT=8601\nWORKER_NGL=all\nWORKER_CTX=32768\nWORKER_ALIAS=mios-heavy\n";
+            assert_eq!(read("run/w1.env"), settings);
             assert_eq!(
                 fs::metadata(at("slots/w1/cache"))?.permissions().mode() & 0o7777,
                 0o700
@@ -693,7 +694,7 @@ const CASES: &[Case] = &[
                     &["Armed worker"],
                 )?;
             }
-            has(&read("run/w1.env"), &["WORKER_MODEL=nested/m.gguf\n"])?;
+            assert_eq!(read("run/w1.env"), settings, "a running worker kept them");
             assert!(!at("outside/cache").exists());
             for name in ["link", "slots"] {
                 assert!(!at(&format!("run/{name}.env")).exists(), "{name}");
@@ -870,16 +871,22 @@ const CASES: &[Case] = &[
             if !Path::new(podman).exists() {
                 return skip(format!("needs {podman}"));
             }
-            let done = run(podman)
-                .args(["-dryrun"])
-                .env("QUADLET_UNIT_DIRS", &quadlets)
-                .done()?;
-            let made = done.out + &done.err;
-            if made.contains("unsupported key 'Entrypoint'")
-                || made.contains("unsupported key 'Pod'")
-            {
-                return skip("this podman is too old for the worker's Quadlet");
+            let dry_run = || {
+                let run = run(podman).args(["-dryrun"]);
+                run.env("QUADLET_UNIT_DIRS", &quadlets).done()
+            };
+            let mut done = dry_run()?;
+            // Podman before 5 does not know these two keys; everything checked below does without them.
+            let mut known = unit.clone();
+            for key in ["Entrypoint", "Pod"] {
+                if done.err.contains(&format!("unsupported key '{key}'")) {
+                    let lines = known.lines().filter(|l| !l.starts_with(&format!("{key}=")));
+                    known = lines.collect::<Vec<_>>().join("\n");
+                    write(&quadlets.join("mios-llm-worker@.container"), &known);
+                    done = dry_run()?;
+                }
             }
+            let made = done.out + &done.err;
             assert_eq!(done.code, 0, "{made}");
             has(
                 &made,
