@@ -210,7 +210,10 @@ fn interval_to_cron(every: &str) -> String {
 /// The first eight hex digits of MD5: rules already on disk carry names made from it.
 fn md5_head(data: &[u8]) -> String {
     let digest = md5(data);
-    digest[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// MD5, for names and places the Python derived from it; it protects nothing.
