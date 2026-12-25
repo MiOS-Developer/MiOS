@@ -92,44 +92,78 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn verdicts_read_as_the_python_wrote_them() {
-        let rows = [
-            json!({"kind": "user_query_satisfied", "summary": "\u{e9}".repeat(130), "payload":
-                {"write_action_unmet": {"hinted": ["save_file", "b", "c", "d", "e"]}}}),
-            json!({"kind": "user_query_unsatisfied", "summary": null, "payload": {
-                "reason": "no tool ran", "failed_tools": [
-                    {"tool": "x", "exit_code": 1, "stderr_preview": "boom"},
-                    {"stderr_preview": null}, {"tool": "y"}, {"tool": "z"}]}}),
-        ];
-        let expected = format!(
-            "Recent satisfaction verdicts from mios-daemon (MOST AUTHORITATIVE ground truth -- \
-             daemon AND-folds raw signals across multiple sources):\n  \u{2713} satisfied: {}\n    \
-             NOTE: the plan intended a side-effecting action (save_file, b, c, d) but NO such \
-             action actually ran this turn -- do NOT claim it was done; state plainly that it was \
-             not performed.\n  \u{2717} UNSATISFIED: \n    reason: no tool ran\n    \
-             failed: x exit=1 err=boom\n    failed: None exit=None err=\n    \
-             failed: y exit=None err=",
-            "\u{e9}".repeat(120)
-        );
-        assert_eq!(format_satisfaction_block(&rows), expected);
-        assert_eq!(format_satisfaction_block(&[]), "");
-    }
-
-    #[test]
-    fn tool_history_reads_as_the_python_wrote_it() {
-        let rows = [
-            json!({"tool": "read_file", "args": {"path": "\u{e9}", "n": 1.0}, "success": true,
-                "result_preview": "data"}),
-            json!({"success": false, "exit_code": 2, "result_preview": " \n"}),
-            json!({"tool": "w", "args": {"q": "y".repeat(200)}, "success": null}),
-        ];
-        let expected = format!(
-            "Tool history (chronological; CHECK THIS BEFORE WRITING):\n  \
-             [1] read_file({{\"path\": \"\\u00e9\", \"n\": 1.0}}) -> ok\n      result: data\n  \
-             [2] ?({{}}) -> FAILED (exit=2)\n  [3] w({{\"q\": \"{}) -> ?",
-            "y".repeat(113)
-        );
-        assert_eq!(format_tool_history(&rows), expected);
-        assert_eq!(format_tool_history(&[]), "");
+    fn rows_read_as_the_python_wrote_them() {
+        const VERDICTS: &str = "Recent satisfaction verdicts from mios-daemon (MOST AUTHORITATIVE \
+             ground truth -- daemon AND-folds raw signals across multiple sources):";
+        const HISTORY: &str = "Tool history (chronological; CHECK THIS BEFORE WRITING):";
+        let unmet = |actions: &str| {
+            format!(
+                "NOTE: the plan intended a side-effecting action ({actions}) but NO such action \
+                 actually ran this turn -- do NOT claim it was done; state plainly that it was not \
+                 performed."
+            )
+        };
+        type Block = fn(&[Value]) -> String;
+        let (verdicts, history): (Block, Block) = (format_satisfaction_block, format_tool_history);
+        for (label, block, rows, expected) in [
+            ("no verdicts", verdicts, json!([]), String::new()),
+            ("no tools", history, json!([]), String::new()),
+            (
+                "good and bad verdicts",
+                verdicts,
+                json!([
+                    {"kind": "user_query_satisfied", "summary": "all good"},
+                    {"kind": "user_query_satisfied", "summary": "ok",
+                        "payload": {"write_action_unmet": {"hinted": ["save_file"]}}},
+                    {"kind": "user_query_unsatisfied", "summary": "missed", "payload": {
+                        "reason": "no tool ran",
+                        "failed_tools": [{"tool": "x", "exit_code": 1, "stderr_preview": "boom"}]}},
+                ]),
+                format!(
+                    "{VERDICTS}\n  \u{2713} satisfied: all good\n  \u{2713} satisfied: ok\n    {}\n  \
+                     \u{2717} UNSATISFIED: missed\n    reason: no tool ran\n    \
+                     failed: x exit=1 err=boom",
+                    unmet("save_file")
+                ),
+            ),
+            (
+                "long and empty verdicts",
+                verdicts,
+                json!([
+                    {"kind": "user_query_satisfied", "summary": "\u{e9}".repeat(130), "payload":
+                        {"write_action_unmet": {"hinted": ["save_file", "b", "c", "d", "e"]}}},
+                    {"kind": "user_query_unsatisfied", "summary": null, "payload": {
+                        "reason": "no tool ran", "failed_tools": [
+                        {"tool": "x", "exit_code": 1, "stderr_preview": "boom"}, {"stderr_preview": null}, {"tool": "y"}, {"tool": "z"}]}},
+                ]),
+                format!(
+                    "{VERDICTS}\n  \u{2713} satisfied: {}\n    {}\n  \u{2717} UNSATISFIED: \n    \
+                     reason: no tool ran\n    failed: x exit=1 err=boom\n    failed: None exit=None err=\n    \
+                     failed: y exit=None err=",
+                    "\u{e9}".repeat(120),
+                    unmet("save_file, b, c, d")
+                ),
+            ),
+            (
+                "tools that worked, failed and said nothing",
+                history,
+                json!([
+                    {"tool": "read_file", "args": {"path": "\u{e9}", "n": 1.0}, "success": true,
+                        "result_preview": "data"},
+                    {"tool": "write_file", "args": {}, "success": false, "exit_code": 2},
+                    {"success": false, "exit_code": 2, "result_preview": " \n"},
+                    {"tool": "w", "args": {"q": "y".repeat(200)}, "success": null},
+                ]),
+                format!(
+                    "{HISTORY}\n  \
+                     [1] read_file({{\"path\": \"\\u00e9\", \"n\": 1.0}}) -> ok\n      result: data\n  \
+                     [2] write_file({{}}) -> FAILED (exit=2)\n  [3] ?({{}}) -> FAILED (exit=2)\n  \
+                     [4] w({{\"q\": \"{}) -> ?",
+                    "y".repeat(113)
+                ),
+            ),
+        ] {
+            assert_eq!(block(rows.as_array().unwrap()), expected, "{label}");
+        }
     }
 }

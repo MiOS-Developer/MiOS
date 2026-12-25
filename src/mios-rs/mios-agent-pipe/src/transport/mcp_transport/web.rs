@@ -296,14 +296,18 @@ impl Http {
         if event.name != "message" || event.data.is_empty() {
             return None;
         }
-        match Message::parse(event.data.as_bytes()) {
-            Some(Message::Reply { outcome, .. }) if own => return Some(outcome),
-            Some(message) => self.take(message),
-            None if own => {
-                let why = "Failed to parse SSE message";
-                return Some(Err(RpcError::new(PARSE_ERROR, why)));
+        let data = event.data.as_bytes();
+        if own {
+            match Message::parse(data) {
+                Some(Message::Reply { outcome, .. }) => return Some(outcome),
+                Some(message) => self.take(message),
+                None => {
+                    let why = "Failed to parse SSE message";
+                    return Some(Err(RpcError::new(PARSE_ERROR, why)));
+                }
             }
-            None => crate::warning!("mcp: a server sent an event that is not a JSON-RPC message"),
+        } else if let Some(message) = Message::parse_shared(data) {
+            self.take(message);
         }
         None
     }

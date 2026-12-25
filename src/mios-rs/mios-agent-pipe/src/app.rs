@@ -52,7 +52,7 @@ impl App {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
-            toml: Some(crate::py::from_toml(&table)),
+            toml: Some(crate::kernel::config::from_toml(&table)),
             parts: Mutex::default(),
         })
     }
