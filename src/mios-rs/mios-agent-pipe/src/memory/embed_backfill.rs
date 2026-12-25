@@ -952,6 +952,15 @@ mod tests {
         now_and_then.push(good[0].clone());
         for (label, count, bodies, budget, asked, written) in [
             ("failures", 8, vec![long()], "0", 5, 0),
+            // PostgreSQL refuses these too, so only the early end shows that they were not sent to it.
+            (
+                "failures, too short",
+                8,
+                vec![numbers(DIMENSIONS - 1)],
+                "0",
+                5,
+                0,
+            ),
             ("failures of another kind", 8, vec![first("NaN")], "0", 5, 0),
             ("never five in a row", 11, now_and_then, "0", 11, 2),
             ("budget", 8, vec![good[0].clone()], "0.000001", 0, 0),

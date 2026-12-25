@@ -943,21 +943,23 @@ mod tests {
         let empty =
             r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#;
         let large = "x".repeat(17000);
-        let sized = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":-9223372036854775808,"maximum":18446744073709551615}},"required":["n"],"additionalProperties":false}"#;
+        let plain = r#"{"type":"object"}"#;
+        let sized = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":-9223372036854775808,"maximum":18446744073709551615}},"required":["n"]}"#;
+        let strict = &sized.replace("]}", r#"],"additionalProperties":false}"#);
         let shown = [
-            ("old é", empty, true),
-            ("new", empty, true),
-            (&large, empty, false),
-            ("sized", sized, true),
+            ("old é", plain, empty, true),
+            ("new", plain, empty, true),
+            (&large, plain, empty, false),
+            ("sized", sized, strict, true),
         ];
-        let mut items = shown.map(|(description, schema, _)| {
+        let mut items = shown.map(|(description, schema, ..)| {
             (
                 key.to_owned(),
                 json!({"description": description, "inputSchema": data(schema)}),
             )
         });
         stash_projections(&mut items, "scope");
-        for ((description, schema, kept), (_, info)) in shown.iter().zip(&items) {
+        for ((description, _, schema, kept), (_, info)) in shown.iter().zip(&items) {
             let label = py::head(description, 9);
             let text = json!([
                 key,
@@ -1343,7 +1345,7 @@ mod tests {
             )
             .await;
             let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
-            assert_eq!(body["servers"][0]["status"], status);
+            assert_eq!(body["servers"][0]["status"], status, "{secret}");
             assert_eq!(
                 (keys(&app).len(), offered(&app).await.len()),
                 (tools, tools),
