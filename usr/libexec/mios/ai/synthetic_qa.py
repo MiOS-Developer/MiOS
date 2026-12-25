@@ -262,7 +262,7 @@ class QASynthesizer:
             a_verify = (
                 f"To verify **{chunk.section_title}** within MiOS:\n\n"
                 f"1. Run the corresponding suite registered under `[ci.tiers] unit` in `usr/share/mios/mios.toml`.\n"
-                f"2. Ensure zero drift violations against `tools/drift-checks.py legibility-ratchet`.\n"
+                f"2. Ensure zero drift violations against `mios-gate legibility-ratchet`.\n"
                 f"3. Validate that runtime state reflects genuine execution rather than hardcoded mock outputs."
             )
             record_verify = {

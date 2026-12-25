@@ -98,7 +98,7 @@ release-prep evidence +hosts:
 # Dry-run rollout receipt for the existing provisioning workflow. Never applies.
 [positional-arguments]
 rollout-preflight *args:
-    @python3 ./tools/check-rollout-preflight.py "$@"
+    @./tools/lib/native.sh mios-gate rollout-preflight "$@"
 
 check-build-urls:
     @./tools/check-build-urls.sh

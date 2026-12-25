@@ -3,7 +3,7 @@
 
 use super::audit::{self, at, files, finish, ini, read, ssot, strings};
 use super::{Check, DriftCtx, Verdict};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 
 pub struct LawEnforcersCheck;
@@ -15,112 +15,110 @@ impl Check for LawEnforcersCheck {
         "Assert all laws in mios.toml have valid enforced_by target declarations"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        // The registry is opened and checked: its existence alone proves nothing.
-        let p = ctx.root.join("usr/share/mios/mios.toml");
-        let text = match fs::read_to_string(&p) {
-            Ok(t) => t,
-            Err(e) => return Verdict::Fail(format!("mios.toml unreadable: {}", e)),
-        };
-        let parsed: toml::Value = match text.parse() {
-            Ok(v) => v,
-            Err(e) => return Verdict::Fail(format!("mios.toml did not parse: {}", e)),
-        };
-        let laws = parsed
-            .get("laws")
-            .and_then(|l| l.get("laws"))
-            .and_then(|v| v.as_array());
-        // An absent or empty registry is not "no violations"; it is the law
-        // list having vanished.
-        let laws = match laws {
-            Some(a) if !a.is_empty() => a,
-            _ => return Verdict::Fail("[laws].laws is absent or empty".to_string()),
-        };
+        audit::verdict(law_enforcers(ctx))
+    }
+}
 
-        let mut bad: Vec<String> = Vec::new();
-        let mut seen_slugs: HashSet<String> = HashSet::new();
-        let mut file_cache: HashMap<String, Option<String>> = HashMap::new();
+/// The registry's rows are dense, unique and scoped, and every enforced_by
+/// target is live: a function the drift script defines, or text the postcheck
+/// can run. A comment, or anything after its closing `exit 0`, enforces nothing.
+fn law_enforcers(ctx: &DriftCtx) -> audit::Audit {
+    const DRIFT: &str = "98-drift-checks.sh";
+    const POST: &str = "99-postcheck.sh";
+    let policy = ssot(ctx)?;
+    let laws = at(&policy, "laws.laws")?
+        .as_array()
+        .filter(|laws| !laws.is_empty())
+        .ok_or("SSOT laws.laws is empty or not an array")?;
+    let drift = read(&ctx.root, &format!("automation/{DRIFT}"))?;
+    let post = read(&ctx.root, &format!("automation/{POST}"))?;
+    let defined: HashSet<&str> = drift
+        .lines()
+        .filter_map(|line| line.split_once("()"))
+        .map(|(name, _)| name.trim_end())
+        .collect();
+    let live: String = post
+        .lines()
+        .take_while(|line| *line != "exit 0")
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let native = super::Registry::new();
 
-        for (i, law) in laws.iter().enumerate() {
-            let id = law.get("id").and_then(|v| v.as_integer());
-            let slug = law.get("slug").and_then(|v| v.as_str()).unwrap_or("");
-            let applies = law.get("applies_to").and_then(|v| v.as_str()).unwrap_or("");
-            let enforced = law
-                .get("enforced_by")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let label = if slug.is_empty() {
-                format!("law #{}", i + 1)
-            } else {
-                slug.to_string()
-            };
+    let mut errors = Vec::new();
+    let mut seen_slugs = HashSet::new();
+    for (index, law) in laws.iter().enumerate() {
+        let number = index + 1;
+        let text = |key: &str| law.get(key).and_then(toml::Value::as_str).unwrap_or("");
+        let (slug, applies, enforced) = (text("slug"), text("applies_to"), text("enforced_by"));
+        let label = if slug.is_empty() {
+            format!("law #{number}")
+        } else {
+            slug.to_owned()
+        };
+        let mut bad = |fault: String| errors.push(format!("{label}: {fault}"));
 
-            // Dense 1..N: a gap means a law was dropped and nobody renumbered.
-            if id != Some(i as i64 + 1) {
-                bad.push(format!(
-                    "{}: id is {:?}, expected {} (the registry must be dense 1..N)",
-                    label,
-                    id,
-                    i + 1
-                ));
-            }
-            if slug.is_empty() {
-                bad.push(format!("{}: no slug", label));
-            } else if !seen_slugs.insert(slug.to_string()) {
-                bad.push(format!("{}: duplicate slug", label));
-            }
-            if !matches!(applies, "bootc" | "wsl" | "both") {
-                bad.push(format!(
-                    "{}: applies_to is {:?}, not bootc|wsl|both",
-                    label, applies
-                ));
-            }
-            if enforced.is_empty() {
-                bad.push(format!("{}: no enforced_by -- the law is advisory", label));
-                continue;
-            }
-            // enforced_by is "<file>:<symbol>[,<symbol>...]".
-            let Some((file, symbols)) = enforced.split_once(':') else {
-                bad.push(format!(
-                    "{}: enforced_by {:?} has no <file>:<symbol> form",
-                    label, enforced
-                ));
-                continue;
+        // Dense 1..N: a gap means a law was dropped and nobody renumbered.
+        let id = law.get("id").and_then(toml::Value::as_integer);
+        if id.and_then(|id| usize::try_from(id).ok()) != Some(number) {
+            bad(format!(
+                "id is {id:?}, expected {number} (the registry must be dense 1..N)"
+            ));
+        }
+        if slug.is_empty() {
+            bad("no slug".into());
+        } else if !seen_slugs.insert(slug) {
+            bad("duplicate slug".into());
+        }
+        if !matches!(applies, "bootc" | "wsl" | "both") {
+            bad(format!("applies_to is {applies:?}, not bootc|wsl|both"));
+        }
+        if enforced.trim().is_empty() {
+            bad("no enforced_by -- the law is advisory".into());
+        }
+        // "<file>:<symbol>[,<symbol>...]": a symbol without a file is in the last one named.
+        let mut file = "";
+        for target in enforced.split(',').map(str::trim) {
+            let name = match target.split_once(':') {
+                Some((named, name)) => {
+                    file = named.trim();
+                    name.trim()
+                }
+                None => target,
             };
-            // `process:` is a real scheme, not a malformed entry: Law 15's
-            // triple-check-before-acting cannot be gated, only followed. It
-            // still has to SAY something, which the emptiness test above covers.
-            if file == "process" {
-                continue;
-            }
-            let body = file_cache
-                .entry(file.to_string())
-                .or_insert_with(|| fs::read_to_string(ctx.root.join("automation").join(file)).ok());
-            let Some(body) = body else {
-                bad.push(format!(
-                    "{}: enforcer file automation/{} does not exist",
-                    label, file
-                ));
-                continue;
-            };
-            for sym in symbols.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                if !body.contains(sym) {
-                    bad.push(format!(
-                        "{}: enforced_by names {} but automation/{} does not contain it",
-                        label, sym, file
+            match file {
+                _ if target.is_empty() => {}
+                "" => bad(format!(
+                    "enforced_by {target:?} has no <file>:<symbol> form"
+                )),
+                _ if name.is_empty() => bad(format!("enforced_by {target:?} names no enforcer")),
+                // Some laws can only be followed, not gated; that is declared, not assumed.
+                "process" => {}
+                DRIFT if !defined.contains(name) => bad(format!(
+                    "enforced_by names {name} but automation/{DRIFT} does not define it"
+                )),
+                // The postcheck runs a native check through its "<id>:<slug>:" row.
+                POST if !live.contains(name)
+                    && !(live.contains(&format!("\"{number}:{slug}:"))
+                        && native.checks.iter().any(|check| check.id() == name)) =>
+                {
+                    let alibi = if post.contains(name) {
+                        ", only in a comment or after its exit 0"
+                    } else {
+                        ""
+                    };
+                    bad(format!(
+                        "enforced_by names {name} but automation/{POST} does not run it{alibi}"
                     ));
                 }
+                DRIFT | POST => {}
+                other => bad(format!(
+                    "enforcer kind {other:?} cannot be verified; use {DRIFT}, {POST} or process"
+                )),
             }
         }
-
-        if bad.is_empty() {
-            Verdict::Pass(format!(
-                "{} law(s) each resolve to an enforcer that exists",
-                laws.len()
-            ))
-        } else {
-            Verdict::Fail(bad.join("; "))
-        }
     }
+    finish(laws.len(), errors, "laws that name a live enforcer")
 }
 
 pub struct QuadletPrivilegeCheck;
@@ -303,8 +301,13 @@ impl Check for EtcDuplicatesCheck {
                         continue;
                     }
                     let suffix = path.trim_start_matches("etc/containers/systemd/");
-                    let target = format!("usr/share/containers/systemd/{suffix}");
-                    if vendor.contains(&target) {
+                    // A unit is named by its file, so a subdirectory does not make it another.
+                    let name = path.rsplit('/').next().unwrap_or(suffix);
+                    if let Some(target) = [suffix, name]
+                        .iter()
+                        .map(|unit| format!("usr/share/containers/systemd/{unit}"))
+                        .find(|target| vendor.contains(target))
+                    {
                         errors.push(format!("{path} shadows generated {target}"));
                     }
                 }
@@ -324,23 +327,24 @@ impl Check for NoMkdirInVarCheck {
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
         audit::verdict((|| {
-            let mut paths = files(&ctx.root, "automation")?;
-            paths.retain(|p| {
-                !p[11..].contains('/')
-                    && p.ends_with(".sh")
-                    && p.as_bytes().get(11).is_some_and(u8::is_ascii_digit)
-            });
-            for entry in fs::read_dir(&ctx.root).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                if entry.file_type().map_err(|e| e.to_string())?.is_file()
-                    && entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("Containerfile")
-                {
-                    paths.push(entry.file_name().to_string_lossy().into_owned());
+            let mut paths = Vec::new();
+            for (dir, prefix) in [("automation", "automation/"), ("", "")] {
+                let failed = |e: std::io::Error| format!("{prefix}: {e}");
+                for entry in fs::read_dir(ctx.root.join(dir)).map_err(failed)? {
+                    let entry = entry.map_err(failed)?;
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let step = if dir.is_empty() {
+                        name.starts_with("Containerfile")
+                    } else {
+                        name.ends_with(".sh") && name.starts_with(|c: char| c.is_ascii_digit())
+                    };
+                    // A link is read through; a dangling one fails below.
+                    if step && !entry.path().is_dir() {
+                        paths.push(format!("{prefix}{name}"));
+                    }
                 }
             }
+            paths.sort();
             let pattern =
                 regex::Regex::new(r#"\bmkdir[^;&|#]*[\s'\"]/var/"#).map_err(|e| e.to_string())?;
             let (mut examined, mut errors) = (0, Vec::new());
@@ -823,14 +827,16 @@ fn closure_referenced(
             {
                 continue;
             }
-            // A dangling link is skipped; a FIFO would block.
+            // A dangling link has no text and a FIFO would block. Any other
+            // unreadable file hides its references: a failure.
             let file = directory.join(name);
-            if !fs::metadata(&file).is_ok_and(|m| m.is_file()) {
-                continue;
+            match fs::metadata(&file) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{path}: {e}")),
             }
-            let Ok(bytes) = fs::read(&file) else {
-                continue;
-            };
+            let bytes = fs::read(&file).map_err(|e| format!("{path}: {e}"))?;
             scanned += 1;
             let text = closure_decode(&bytes);
             let is_python = name.ends_with(".py");
@@ -950,473 +956,443 @@ fn closure_ratchet(
     })
 }
 
-#[cfg(test)]
-mod var_closure_tests {
-    use super::*;
+/// The one table the law, boot, converge and postcheck tests run on.
+#[cfg(all(test, unix))]
+pub(super) mod table {
+    use super::super::{Check, DriftCtx, Verdict};
+    use std::error::Error;
+    use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::Path;
+    use std::process::Command;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    pub const SSOT: &str = "usr/share/mios/mios.toml";
 
-    fn put(root: &Path, path: &str, body: impl AsRef<[u8]>) -> std::io::Result<()> {
-        let path = root.join(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+    /// One planted change; later edits see earlier ones.
+    #[derive(Clone, Copy)]
+    pub enum Edit<'a> {
+        Put(&'a str, &'a str),
+        Bytes(&'a str, &'a [u8]),
+        /// Replaces text that must be there: a plant that changes nothing is an error.
+        Sub(&'a str, &'a str, &'a str),
+        Gone(&'a str),
+        Dir(&'a str),
+        /// Link path, then its target as written.
+        Link(&'a str, &'a str),
+        Mode(&'a str, u32),
+        Git(&'a [&'a str]),
+    }
+    use Edit::*;
+
+    /// Case name, the change planted on the base tree, and the outcome: a
+    /// fragment of the pass message, or one fragment per finding line, in order.
+    pub type Row<'a> = (&'a str, &'a [Edit<'a>], Result<&'a str, &'a [&'a str]>);
+
+    fn plant(root: &Path, edit: Edit) -> Result<(), Box<dyn Error>> {
+        let make = |path: &str| -> Result<std::path::PathBuf, Box<dyn Error>> {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+            Ok(path)
+        };
+        match edit {
+            Put(path, body) => std::fs::write(make(path)?, body)?,
+            Bytes(path, body) => std::fs::write(make(path)?, body)?,
+            Sub(path, from, to) => {
+                let text = std::fs::read_to_string(root.join(path))?;
+                if !text.contains(from) {
+                    return Err(format!("{path} does not hold {from:?}").into());
+                }
+                std::fs::write(root.join(path), text.replace(from, to))?;
+            }
+            Gone(path) if root.join(path).is_dir() => std::fs::remove_dir_all(root.join(path))?,
+            Gone(path) => std::fs::remove_file(root.join(path))?,
+            Dir(path) => std::fs::create_dir_all(root.join(path))?,
+            Link(path, target) => symlink(target, make(path)?)?,
+            Mode(path, mode) => {
+                std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(mode))?
+            }
+            Git(args) => {
+                let done = Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .output()?;
+                if !done.status.success() {
+                    return Err(String::from_utf8_lossy(&done.stderr).into());
+                }
+            }
         }
-        fs::write(path, body)
+        Ok(())
     }
 
-    /// One fixture per rule, each with the side that IS a reference
-    /// and the side that is not. `public_host` toggles the empty-value rule.
-    fn fixture(root: &Path, public_host: &str) -> std::io::Result<()> {
-        put(
-            root,
-            "usr/share/mios/mios.toml",
-            format!(
-                "[laws.projection_registry]\nsurfaces = [\n  {{ output = \"etc/mios/fixture.env\" }},\n  {{ output = \"usr/share/mios/absent.env, etc/mios/second.env\" }},\n]\n\n[identity]\nusername = \"mios\"\n\n[portal]\npublic_host = \"{public_host}\"\n"
+    fn judge(check: &dyn Check, base: &[Edit], row: &Row) -> Result<(), Box<dyn Error>> {
+        let temp = tempfile::tempdir()?;
+        // Under names the scans prune: only the path below the root may count.
+        let root = temp.path().join(".claude/target/checkout");
+        std::fs::create_dir_all(&root)?;
+        for edit in base.iter().chain(row.1) {
+            plant(&root, *edit)?;
+        }
+        let mut ctx = DriftCtx::new(root.clone(), false);
+        ctx.tool_dir = Some(root.join("tools"));
+        let verdict = check.run(&ctx);
+        let met = match (&verdict, row.2) {
+            (Verdict::Pass(got), Ok(want)) => got.contains(want),
+            (Verdict::Fail(got), Err(want)) => {
+                got.lines().count() == want.len()
+                    && got
+                        .lines()
+                        .zip(want)
+                        .all(|(line, want)| line.contains(want))
+            }
+            _ => false,
+        };
+        if met {
+            Ok(())
+        } else {
+            Err(format!("wanted {:?}, got {verdict}", row.2).into())
+        }
+    }
+
+    /// Runs every row on its own fresh tree and names each one that failed.
+    pub fn run(tables: &[(&dyn Check, &[Edit], &[Row])]) {
+        let mut failed = Vec::new();
+        for (check, base, rows) in tables {
+            for row in *rows {
+                if let Err(why) = judge(*check, base, row) {
+                    failed.push(format!("{} / {}: {why}", check.id(), row.0));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::table::{run, Edit::*, SSOT};
+    use super::*;
+
+    const GATE: &str = "automation/98-drift-checks.sh";
+    const POST: &str = "automation/99-postcheck.sh";
+    const UNITS: &str = "usr/share/containers/systemd";
+    const PIPE: &str = "usr/lib/mios/agent-pipe/council.py";
+    const USERENV: &str = "usr/lib/mios/userenv.sh";
+    const PROBE: &str = "automation/x.sh";
+
+    #[test]
+    fn every_law_check_names_each_plant() {
+        let laws = [
+            Put(SSOT, concat!(
+                "[laws]\nlaws = [\n",
+                "  { id = 1, slug = \"ONE\", applies_to = \"both\", enforced_by = \"98-drift-checks.sh:check_a,check_b\" },\n",
+                "  { id = 2, slug = \"TWO\", applies_to = \"wsl\", enforced_by = \"99-postcheck.sh:MARKER\" },\n",
+                "  { id = 3, slug = \"THREE\", applies_to = \"bootc\", enforced_by = \"99-postcheck.sh:check_bound_images\" },\n",
+                "  { id = 4, slug = \"FOUR\", applies_to = \"both\", enforced_by = \"process:reviewed, by hand\" },\n",
+                "]\n",
+            )),
+            Put(GATE, "check_a() {\n    check_called\n}\ncheck_b ()\n{\n    :\n}\n"),
+            Put(POST, "if x; then\n    exit 0\nfi\nlog \"MARKER\"\nrun \"3:THREE:coverage\"\n# IN_COMMENT check_bound_images\nexit 0\nAFTER_EXIT\n"),
+        ];
+        let quadlets = [
+            Put(SSOT, "[security.privileged_quadlets]\nroot = [\"r.container\"]\nno_group_delegate = [\"free.container\"]\n"),
+            Put("usr/share/containers/systemd/a.container", "[Container]\nUser=9\nGroup=9\n[Service]\nDelegate=yes\n"),
+            Put("usr/share/containers/systemd/r.container", "[Service]\nDelegate=yes\n"),
+            Put("usr/share/containers/systemd/users/free.container", "[Container]\nUser=9\n"),
+        ];
+        let policy = "[agent_pipe.council]\ndiversity_gate = false\ndiversity_threshold = 0.9\naggregator_bypass = false\naggregator_bypass_threshold = 0.9\n";
+        let council = [
+            Put(SSOT, policy),
+            Bytes(
+                PIPE,
+                b"# caf\xe9\nKEYS = ('diversity_gate', 'aggregator_bypass_threshold')\n",
             ),
-        )?;
-        put(
-            root,
-            "usr/lib/mios/userenv.sh",
-            "eval \"$(mios-resolver --emit=shell)\"\nexport MIOS_USERENV_ONLY=\"1\"\n# export MIOS_COMMENTED_EXPORT=1\n",
-        )?;
-        put(
-            root,
-            "etc/mios/fixture.env",
-            "export MIOS_FROM_ENV=1\nMIOS_SECOND_FROM_ENV = 2\n",
-        )?;
-        put(root, "etc/mios/second.env", "MIOS_FROM_SECOND_SURFACE=1\n")?;
-        put(
-            root,
-            "automation/rules.sh",
-            concat!(
+        ];
+        let threshold: &[&str] =
+            &["agent_pipe.council.diversity_threshold: missing policy or source consumer"];
+        let read_by = |path| Put(path, "'diversity_threshold'\n");
+        // Exempt, drop-in and vendor-less paths; one of them is not text.
+        let etc = [
+            Git(&["init", "-q"]),
+            Put("etc/mios/a.conf", ""),
+            Put("usr/share/mios/a.conf", ""),
+            Put("etc/x.d/a.conf", ""),
+            Put("usr/share/x.d/a.conf", ""),
+            Put("etc/a.dropin", ""),
+            Put("usr/share/a.dropin", ""),
+            Bytes("etc/alone.bin", b"\xff\xfe"),
+            Git(&["add", "-A"]),
+        ];
+        let track = Git(&["add", "-A"]);
+        let duplicates = [
+            Put("usr/share/containers/systemd/a.container", ""),
+            Put("usr/share/containers/systemd/a.pod", ""),
+            Put("usr/share/containers/systemd/a.network", ""),
+            Put("usr/share/containers/systemd/a.volume", ""),
+            Put("usr/share/containers/systemd/users/u.container", ""),
+        ];
+        let steps = [
+            Put("automation/10-a.sh", "echo ok\n"),
+            Put("Containerfile", ""),
+        ];
+
+        run(&[
+            (&LawEnforcersCheck, &laws, &[
+                ("every kind of live enforcer", &[], Ok("laws that name a live enforcer: 4 subject")),
+                ("two files in one list", &[Sub(SSOT, "check_a,check_b", "check_a,99-postcheck.sh:MARKER")], Ok("4 subject")),
+                ("undefined gate function", &[Sub(SSOT, ":check_a,", ":check_ghost,")], Err(&["ONE: enforced_by names check_ghost but automation/98-drift-checks.sh does not define it"])),
+                ("undefined second enforcer", &[Sub(SSOT, ",check_b", ",check_ghost")], Err(&["ONE: enforced_by names check_ghost but"])),
+                ("a call is not a definition", &[Sub(SSOT, "check_a,", "check_called,")], Err(&["ONE: enforced_by names check_called but"])),
+                ("marker nowhere", &[Sub(SSOT, "MARKER", "NOWHERE")], Err(&["TWO: enforced_by names NOWHERE but automation/99-postcheck.sh does not run it"])),
+                ("marker in a comment", &[Sub(SSOT, "MARKER", "IN_COMMENT")], Err(&["TWO: enforced_by names IN_COMMENT but automation/99-postcheck.sh does not run it, only in a comment or after its exit 0"])),
+                ("marker after exit 0", &[Sub(SSOT, "MARKER", "AFTER_EXIT")], Err(&["does not run it, only in a comment or after its exit 0"])),
+                ("native check no row dispatches", &[Sub(POST, "3:THREE:", "2:TWO:")], Err(&["THREE: enforced_by names check_bound_images but"])),
+                ("dispatched check that is not registered", &[Sub(SSOT, "check_bound_images", "check_ghost")], Err(&["THREE: enforced_by names check_ghost but"])),
+                ("unknown enforcer kind", &[Sub(SSOT, "98-drift", "97-drift")], Err(&["ONE: enforcer kind \"97-drift-checks.sh\" cannot be verified", "ONE: enforcer kind \"97-drift-checks.sh\" cannot be verified"])),
+                ("no file", &[Sub(SSOT, "99-postcheck.sh:MARKER", "MARKER")], Err(&["TWO: enforced_by \"MARKER\" has no <file>:<symbol> form"])),
+                ("no symbol", &[Sub(SSOT, ":MARKER", ":")], Err(&["TWO: enforced_by \"99-postcheck.sh:\" names no enforcer"])),
+                ("a process that says nothing", &[Sub(SSOT, "process:reviewed, by hand", "process:")], Err(&["FOUR: enforced_by \"process:\" names no enforcer"])),
+                ("no enforced_by", &[Sub(SSOT, "99-postcheck.sh:MARKER", "")], Err(&["TWO: no enforced_by -- the law is advisory"])),
+                ("gap in the ids", &[Sub(SSOT, "id = 4", "id = 5")], Err(&["FOUR: id is Some(5), expected 4"])),
+                ("duplicate slug", &[Sub(SSOT, "\"FOUR\"", "\"ONE\"")], Err(&["ONE: duplicate slug"])),
+                ("no slug", &[Sub(SSOT, "\"FOUR\"", "\"\"")], Err(&["law #4: no slug"])),
+                ("unknown applies_to", &[Sub(SSOT, "\"wsl\"", "\"mars\"")], Err(&["TWO: applies_to is \"mars\", not bootc|wsl|both"])),
+                ("empty registry", &[Put(SSOT, "[laws]\nlaws = []\n")], Err(&["SSOT laws.laws is empty"])),
+                ("no registry", &[Put(SSOT, "[x]\n")], Err(&["SSOT laws.laws is missing"])),
+                ("SSOT that is not TOML", &[Put(SSOT, "= 1")], Err(&["mios.toml: TOML parse error", "", "", "", ""])),
+                ("no SSOT", &[Gone(SSOT)], Err(&["usr/share/mios/mios.toml: No such file"])),
+                ("no gate script", &[Gone(GATE)], Err(&["automation/98-drift-checks.sh: No such file"])),
+                ("no postcheck script", &[Gone(POST)], Err(&["automation/99-postcheck.sh: No such file"])),
+            ]),
+            (&QuadletPrivilegeCheck, &quadlets, &[
+                ("listed root, exempt and complete units", &[], Ok("Quadlet privilege roster: 3 subject")),
+                ("user and group under [Service]", &[Put("usr/share/containers/systemd/s.container", "[Service]\nUser=9\nGroup=9\nDelegate=yes\n")], Ok("4 subject")),
+                ("unlisted User=root in etc", &[Put("etc/containers/systemd/evil.container", "[Container]\nUser=root\n[Service]\nDelegate=yes\n")], Err(&["etc/containers/systemd/evil.container: User=root runs as root without a roster entry"])),
+                ("no User=, and Delegate= outside [Service]", &[Put("etc/containers/systemd/evil.container", "[Container]\nImage=x\nDelegate=yes\n")], Err(&["etc/containers/systemd/evil.container: User= runs as root without a roster entry", "evil.container: missing Delegate=yes"])),
+                ("User=0 in users/", &[Sub("usr/share/containers/systemd/users/free.container", "User=9", "User=0")], Err(&["users/free.container: User=0 runs as root"])),
+                ("empty roster is a policy", &[Sub(SSOT, "\"r.container\"", "")], Err(&["r.container: User= runs as root"])),
+                ("no Group=", &[Sub("usr/share/containers/systemd/a.container", "Group=9\n", "")], Err(&["a.container: non-root User requires Group="])),
+                ("empty Group=", &[Sub("usr/share/containers/systemd/a.container", "Group=9", "Group=")], Err(&["a.container: non-root User requires Group="])),
+                ("Delegate=no", &[Sub("usr/share/containers/systemd/a.container", "=yes", "=no")], Err(&["a.container: missing Delegate=yes"])),
+                ("no roster", &[Put(SSOT, "[security]\n")], Err(&["SSOT security.privileged_quadlets.root is missing"])),
+                ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
+                ("no Quadlets", &[Gone(UNITS), Dir(UNITS)], Err(&["no subjects examined"])),
+                ("no Quadlet directory", &[Gone(UNITS)], Err(&["required source directory usr/share/containers/systemd is missing"])),
+            ]),
+            (&CouncilGateSSOTCheck, &council, &[
+                ("a key no source reads", &[], Err(threshold)),
+                ("read only in vendored code", &[read_by("usr/lib/mios/agent-pipe/vendored/a.py")], Err(threshold)),
+                ("read only in a test directory", &[read_by("usr/lib/mios/agent-pipe/tests/a.py")], Err(threshold)),
+                ("read only in a test file", &[read_by("usr/lib/mios/agent-pipe/test_a.py")], Err(threshold)),
+                ("read only in a nested checkout", &[read_by("usr/lib/mios/agent-pipe/nested/deep/a.py"), Put("usr/lib/mios/agent-pipe/nested/.git", "gitdir: elsewhere\n")], Err(threshold)),
+                ("every key read", &[read_by("usr/lib/mios/agent-pipe/b.py")], Ok("council policy consumer audit: 2 subject")),
+                ("key gone from the policy", &[read_by("usr/lib/mios/agent-pipe/b.py"), Sub(SSOT, "diversity_gate = false\n", "")], Err(&["agent_pipe.council.diversity_gate: missing policy or source consumer"])),
+                ("key commented out", &[read_by("usr/lib/mios/agent-pipe/b.py"), Sub(SSOT, "diversity_threshold", "# diversity_threshold")], Err(threshold)),
+                ("no council table", &[Put(SSOT, "[agent_pipe]\nx = 1\n")], Err(&["SSOT agent_pipe.council is missing"])),
+                ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
+                ("no source", &[Gone(PIPE)], Err(&["no subjects examined"])),
+                ("no source directory", &[Gone("usr/lib/mios/agent-pipe")], Err(&["required source directory usr/lib/mios/agent-pipe is missing"])),
+            ]),
+            (&UsrOverEtcCheck, &etc, &[
+                ("exempt, drop-in and vendor-less files", &[], Ok("tracked /etc vendor shadow audit: 7 subject")),
+                ("untracked file", &[Put("etc/late.conf", ""), Put("usr/lib/late.conf", "")], Ok("7 subject")),
+                ("nothing under etc", &[Git(&["rm", "-rqf", "etc"])], Ok("3 subject")),
+                ("shadows of usr/lib and usr/share", &[Put("etc/fontconfig/conf.avail/30.conf", ""), Put("usr/share/fontconfig/conf.avail/30.conf", ""), Put("etc/late.conf", ""), Put("usr/lib/late.conf", ""), track], Err(&["etc/fontconfig/conf.avail/30.conf shadows usr/share/fontconfig/conf.avail/30.conf", "etc/late.conf shadows usr/lib/late.conf"])),
+                // The index decides, also for a file deleted from the worktree.
+                ("shadow deleted but still tracked", &[Put("etc/gone.conf", ""), Put("usr/share/gone.conf", ""), track, Gone("etc/gone.conf")], Err(&["etc/gone.conf shadows usr/share/gone.conf"])),
+                ("nothing tracked", &[Git(&["rm", "-rqf", "."])], Err(&["git ls-files returned no subjects"])),
+                ("not a checkout", &[Gone(".git")], Err(&["git ls-files exit status: 128: fatal: not a git repository"])),
+            ]),
+            (&EtcDuplicatesCheck, &duplicates, &[
+                ("no etc units", &[], Ok("Quadlet duplicate audit: 5 subject")),
+                ("another unit, and a file that is no unit", &[Put("etc/containers/systemd/b.container", ""), Put("etc/containers/systemd/a.conf", ""), Put("usr/share/containers/systemd/a.conf", "")], Ok("6 subject")),
+                ("every shadowing kind", &[Put("etc/containers/systemd/a.container", ""), Put("etc/containers/systemd/a.network", ""), Put("etc/containers/systemd/a.pod", ""), Put("etc/containers/systemd/a.volume", "")], Err(&["etc/containers/systemd/a.container shadows generated usr/share/containers/systemd/a.container", "a.network", "a.pod", "a.volume"])),
+                ("same unit from a subdirectory", &[Put("etc/containers/systemd/sub/a.container", "")], Err(&["etc/containers/systemd/sub/a.container shadows generated usr/share/containers/systemd/a.container"])),
+                ("same user unit", &[Put("etc/containers/systemd/users/u.container", "")], Err(&["users/u.container shadows generated usr/share/containers/systemd/users/u.container"])),
+                ("no generated units", &[Gone(UNITS), Dir(UNITS)], Err(&["no subjects examined"])),
+                ("no generated directory", &[Gone(UNITS)], Err(&["required source directory usr/share/containers/systemd is missing"])),
+            ]),
+            (&NoMkdirInVarCheck, &steps, &[
+                // A zero-byte file has nothing to scan, so it is no subject.
+                ("clean step", &[], Ok("numbered build /var mkdir audit: 1 subject")),
+                ("only zero-byte files", &[Put("automation/10-a.sh", "")], Err(&["no subjects examined"])),
+                ("out of scope or not a /var mkdir", &[Put("automation/lib/20-b.sh", "mkdir /var/x\n"), Put("automation/b.sh", "mkdir /var/x\n"), Put("automation/10-a.sh", "  # mkdir /var/x\nmkdir /usr/x; ls /var/x\nmkdir \"${R}/var/x\"\n")], Ok("1 subject")),
+                ("plain, quoted and in a Containerfile", &[Put("automation/10-a.sh", "\nmkdir -p /var/log/x\nmkdir -p '/var/a' \"/var/b\"\n"), Put("Containerfile", "RUN mkdir -p /usr/x /var/x\n"), Put("Containerfile.other", "RUN mkdir /var/x\n")], Err(&["Containerfile:1: imperative /var mkdir; declare tmpfiles instead", "Containerfile.other:1:", "automation/10-a.sh:2:", "automation/10-a.sh:3:"])),
+                ("through a link", &[Put("lib/y.sh", "mkdir /var/x\n"), Link("automation/20-b.sh", "../lib/y.sh")], Err(&["automation/20-b.sh:1: imperative"])),
+                ("dangling link", &[Link("automation/20-b.sh", "gone.sh")], Err(&["automation/20-b.sh: No such file"])),
+                ("no automation", &[Gone("automation")], Err(&["automation/: No such file"])),
+            ]),
+        ]);
+    }
+
+    /// The tree the closure rows change: every name it reads is emitted.
+    const CLOSED: [super::table::Edit; 7] = [
+        Put(SSOT, "[laws.projection_registry]\nsurfaces = [\n  { output = \"etc/mios/fixture.env\" },\n  { output = \"usr/share/mios/absent.env, etc/mios/second.env\" },\n]\n\n[identity]\nusername = \"mios\"\n\n[portal]\npublic_host = \"portal.example.invalid\"\n"),
+        Put(USERENV, "eval \"$(mios-resolver --emit=shell)\"\nexport MIOS_USERENV_ONLY=\"1\"\n# export MIOS_COMMENTED_EXPORT=1\n"),
+        Put("etc/mios/fixture.env", "export MIOS_FROM_ENV=1\nMIOS_SECOND_FROM_ENV = 2\n"),
+        Put("etc/mios/second.env", "MIOS_FROM_SECOND_SURFACE=1\n"),
+        Put("automation/lib/common.sh", ": \"${MIOS_SOURCED_DEFAULT:=/x}\"\nexport MIOS_SOURCED=1\necho $MIOS_IN_LIBRARY\n"),
+        Put("automation/ok.sh", "echo $MIOS_IDENTITY_USERNAME $MIOS_PUBLIC_HOST\n"),
+        Put(CLOSURE_LEDGER, "# header\n#!ceiling 0\n# name\tsample location\n"),
+    ];
+
+    #[test]
+    fn the_closure_finds_exactly_the_unemitted_names() -> Result<(), Box<dyn std::error::Error>> {
+        let out = "echo $MIOS_OUT_OF_SCOPE\n";
+        // Each rule with the side that is a reference and the side that is not.
+        let rules = [
+            Sub(SSOT, "portal.example.invalid", ""),
+            Put("automation/ok.sh", concat!(
                 "x_MIOS_PART=\"${TARGET_ROOT}/var/lib/$MIOS_PART\"\n",
                 "export MIOS_AGENT_DEFAULT=\"${MIOS_AGENT_DEFAULT:-hermes}\"\n",
                 "echo \"$MIOS_AGENT_DEFAULT ${MIOS_OPTIONAL:-} $MIOS_OPTIONAL\"\n",
-                "read -r MIOS_TYPED; echo \"$MIOS_TYPED\"\n",
+                "read -r MIOS_TYPED; echo \"$MIOS_TYPED\"; : \"${MIOS_SELF:=/x}\"; echo \"$MIOS_SELF\"\n",
                 "echo \"$MIOS_PG_BIND_ADDR $MIOS_USERENV_ONLY $MIOS_COMMENTED_EXPORT\"\n",
                 "echo \"$MIOS_FROM_ENV $MIOS_SECOND_FROM_ENV $MIOS_FROM_SECOND_SURFACE\"\n",
                 "echo \"$MIOS_IDENTITY_ANYTHING $MIOS_ROOT $MIOS_PUBLIC_HOST\"\n",
-                "echo \"${MIOS_STEM_}$n $MIOS_MIXED_case $MIOS_SOURCED ${MIOS_SOURCED_DEFAULT}\"\n",
+                "echo \"${MIOS_STEM_}$n $MIOS_MIXED_case $MIOS_DRIVE__x $MIOS_SOURCED ${MIOS_SOURCED_DEFAULT}\"\n",
                 "echo ${MIOS_GUARD-} ${MIOS_WHEN_SET:+y} x$MIOS_GLUED x${MIOS_BRACED} ${MIOS_CUT%/}\n",
                 "[[ $MIOS_COMPARED == y ]]\n",
                 "curl \"http://example.invalid/$MIOS_AFTER_URL\"\n",
                 "echo \"$MIOS_BEFORE_HASH\" # $MIOS_IN_HASH_COMMENT\n",
-            ),
-        )?;
-        put(
-            root,
-            "automation/lib/common.sh",
-            ": \"${MIOS_SOURCED_DEFAULT:=/x}\"\nexport MIOS_SOURCED=1\necho $MIOS_IN_LIBRARY\n",
-        )?;
-        put(
-            root,
-            "usr/lib/mios/reads.py",
-            concat!(
+            )),
+            Put("usr/lib/mios/reads.py", concat!(
                 "a = os.environ[\"MIOS_PY_HARD\"]\n",
                 "b = os.environ [ 'MIOS_PY_COMPARED' ] == 'y'\n",
                 "os.environ[\"MIOS_PY_SET\"] = '1'\n",
                 "c = os.environ.get(\"MIOS_PY_SOFT\") or os.getenv('MIOS_PY_SOFT')\n",
                 "d = '$MIOS_PY_TEXT'  # os.environ[\"MIOS_PY_COMMENT\"]\n",
-            ),
-        )?;
-        put(
-            root,
-            "automation/tests/deeper/case.sh",
-            "echo ${MIOS_NESTED_TESTS_DIR}\n",
-        )?;
-        for skipped in [
-            "tests/top.sh",
-            "usr/fixtures/x.sh",
-            "automation/test-unit.sh",
-            "automation/x-negatives.sh",
-            "Get-Any.ps1",
-            ".github/workflows/ci.yml",
-            "targets/build.sh",
-            "vendor/nested/x.sh",
-            "docs/design/note.sh",
-            "notes/README.md",
-            "copy/usr/lib/mios/userenv.sh",
-        ] {
-            put(root, skipped, "echo $MIOS_OUT_OF_SCOPE\n")?;
-        }
-        put(
-            root,
-            "automation/unit_test.py",
-            "os.environ['MIOS_IN_TEST']\n",
-        )?;
-        put(root, "vendor/nested/.git", "gitdir: elsewhere\n")?;
-        put(root, "docs/design/_design.md", "design\n")?;
-        put(root, "docs/design/deeper/more.sh", "$MIOS_DESIGN_DEEPER\n")?;
-        put(root, "docs/_design.md", "design\n")?;
-        put(root, "docs/top.sh", "$MIOS_DOCS_TOP\n")?;
-        put(root, ".env.mios", "MIOS_DOTENV_SET=$MIOS_DOTENV_SOURCE\n")?;
-        put(
-            root,
-            "automation/cr.sh",
-            "a=1\r# $MIOS_CR_COMMENT\rb=$MIOS_AFTER_CR\r",
-        )?;
-        put(root, "automation/bytes.sh", b"x=$MIOS_SPL\xffIT\n")?;
-        Ok(())
-    }
-
-    fn expected(public_host: &str) -> Vec<&'static str> {
-        let mut names = vec![
-            "MIOS_AFTER_CR",
-            "MIOS_AFTER_URL",
-            "MIOS_BEFORE_HASH",
-            "MIOS_BRACED",
-            "MIOS_COMMENTED_EXPORT",
-            "MIOS_CUT",
-            "MIOS_DESIGN_DEEPER",
-            "MIOS_DOCS_TOP",
-            "MIOS_DOTENV_SOURCE",
-            "MIOS_PART",
-            "MIOS_PY_COMPARED",
-            "MIOS_PY_HARD",
-            "MIOS_SPLIT",
+                "e = _cfg_num(T, \"MIOS_PY_READER\", \"head\", 0.5) + os.environ.get(\"MIOS_PY_KNOB\", \"3\")\n",
+            )),
+            Put("tools/x.sh", "echo \"${MIOS_IN_TOOLS}\"\n"),
+            Put("usr/libexec/mios/x.sh", "echo \"${MIOS_IN_LIBEXEC}\"\n"),
+            Put("automation/tests/deeper/case.sh", "echo ${MIOS_NESTED_TESTS_DIR}\n"),
+            Put("tests/top.sh", out),
+            Put("usr/fixtures/x.sh", out),
+            Put("automation/test-unit.sh", out),
+            Put("automation/x-negatives.sh", out),
+            Put("automation/38-ssot-lint.sh", out),
+            Put("automation/unit_test.py", "os.environ['MIOS_IN_TEST']\n"),
+            Put("usr/lib/mios/test_x.py", "os.environ['MIOS_IN_TEST']\n"),
+            Put("Get-Any.ps1", out),
+            Put("Any.psm1", out),
+            Put(".github/workflows/ci.yml", out),
+            Put("targets/build.sh", out),
+            Put("notes/README.md", out),
+            Put("copy/usr/lib/mios/userenv.sh", out),
+            Put("vendor/nested/x.sh", out),
+            Put("vendor/nested/.git", "gitdir: elsewhere\n"),
+            Put("docs/design/note.sh", out),
+            Put("docs/design/_design.md", "design\n"),
+            Put("docs/design/deeper/more.sh", "$MIOS_DESIGN_DEEPER\n"),
+            Put("docs/_design.md", "design\n"),
+            Put("docs/top.sh", "$MIOS_DOCS_TOP\n"),
+            Put(".env.mios", "MIOS_DOTENV_SET=$MIOS_DOTENV_SOURCE\n"),
+            Put("automation/cr.sh", "a=1\r# $MIOS_CR_COMMENT\rb=$MIOS_AFTER_CR\r"),
+            Bytes("automation/bytes.sh", b"x=$MIOS_SPL\xffIT\n"),
         ];
-        if public_host.is_empty() {
-            names.push("MIOS_PUBLIC_HOST");
-        }
-        names.sort_unstable();
-        names
-    }
+        let probe = Put(PROBE, "echo $MIOS_A\necho $MIOS_B\n");
+        let ledger = |text| Put(CLOSURE_LEDGER, text);
+        let unloaded: &[&str] = &[
+            "automation/ok.sh:1: MIOS_PUBLIC_HOST referenced but not emitted",
+            "found 1 referenced-but-unemitted name(s) against #!ceiling 0",
+        ];
+        let silent: &[&str] = &["usr/lib/mios/userenv.sh: sourcing it exported no MIOS_* variable"];
 
-    fn ledger(root: &Path, names: &[&str], ceiling: &str) -> std::io::Result<()> {
-        let rows: String = names.iter().map(|n| format!("{n}\tsample:1\n")).collect();
-        put(
-            root,
-            CLOSURE_LEDGER,
-            format!("# header\n#!ceiling {ceiling}\n# name\tsample location\n{rows}"),
-        )
-    }
+        run(&[(&VarClosureCheck, &CLOSED, &[
+            ("closed tree", &[], Ok("0 referenced-but-unemitted name(s), all on the ledger (ceiling 0)")),
+            ("every rule", &rules, Err(&[
+                "automation/cr.sh:3: MIOS_AFTER_CR referenced but not emitted or on closure ledger",
+                "automation/ok.sh:11: MIOS_AFTER_URL ",
+                "automation/ok.sh:12: MIOS_BEFORE_HASH ",
+                "automation/ok.sh:9: MIOS_BRACED ",
+                "automation/ok.sh:5: MIOS_COMMENTED_EXPORT ",
+                "automation/ok.sh:9: MIOS_CUT ",
+                "docs/design/deeper/more.sh:1: MIOS_DESIGN_DEEPER ",
+                "docs/top.sh:1: MIOS_DOCS_TOP ",
+                ".env.mios:1: MIOS_DOTENV_SOURCE ",
+                "usr/libexec/mios/x.sh:1: MIOS_IN_LIBEXEC ",
+                "tools/x.sh:1: MIOS_IN_TOOLS ",
+                "automation/ok.sh:1: MIOS_PART ",
+                "automation/ok.sh:7: MIOS_PUBLIC_HOST ",
+                "usr/lib/mios/reads.py:2: MIOS_PY_COMPARED ",
+                "usr/lib/mios/reads.py:1: MIOS_PY_HARD ",
+                "automation/bytes.sh:1: MIOS_SPLIT ",
+                "found 16 referenced-but-unemitted name(s) against #!ceiling 0",
+            ])),
+            ("an SSOT section emits its prefix", &[probe, Sub(SSOT, "[identity]", "[a]\nx = 1\n[b]\nx = 1\n[identity]"), Put(PROBE, "echo $MIOS_A_X $MIOS_B_X\n")], Ok("ceiling 0")),
+            ("scope from the SSOT", &[
+                Sub(SSOT, "[identity]", "[drift.var_closure]\ntest_dirs = [\"lab\"]\ntest_file_globs = [\"probe-[0-9]?.sh\"]\nskip_file_globs = []\n[identity]"),
+                Put("lab/a.sh", "$MIOS_LAB\n"),
+                Put("tests/a.sh", "$MIOS_TESTS\n"),
+                Put("probe-1x.sh", "$MIOS_PROBE\n"),
+                Put("probe-xx.sh", "$MIOS_NOT_PROBE\n"),
+                Put("a.ps1", "$MIOS_WINDOWS\n"),
+            ], Err(&["probe-xx.sh:1: MIOS_NOT_PROBE ", "tests/a.sh:1: MIOS_TESTS ", "found 2"])),
+            // A linked file is read, a linked directory is not entered.
+            ("links", &[
+                Put(".git/x.sh", "echo $MIOS_THROUGH_DIR_LINK\n"),
+                Put(".git/y.sh", "echo $MIOS_THROUGH_FILE_LINK\n"),
+                Link("linked", ".git"),
+                Link("automation/linked.sh", "../.git/y.sh"),
+                Link("automation/dangling.sh", "/nonexistent/zz.sh"),
+            ], Err(&["automation/linked.sh:1: MIOS_THROUGH_FILE_LINK ", "found 1"])),
+            ("a link that never ends", &[Link("automation/loop.sh", "loop.sh")], Err(&["automation/loop.sh: "])),
+            ("a file that cannot be read", &[Link("automation/mem.sh", "/proc/self/mem")], Err(&["automation/mem.sh: "])),
+            ("exact ledger", &[probe, ledger("#!ceiling 2\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Ok("2 referenced-but-unemitted name(s), all on the ledger (ceiling 2)")),
+            ("name dropped from the ledger", &[probe, ledger("#!ceiling 1\nMIOS_B\tx:2\n")], Err(&["automation/x.sh:1: MIOS_A referenced but not emitted", "found 2 referenced-but-unemitted name(s) against #!ceiling 1"])),
+            ("stale ledger entry", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\nMIOS_GONE\tx:3\n")], Err(&["MIOS_GONE: stale closure ledger entry", "found 2"])),
+            ("ceiling above the ledger", &[probe, ledger("#!ceiling 3\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Err(&["holds 2 name row(s) but declares #!ceiling 3", "found 2"])),
+            ("doubled ledger entry", &[probe, ledger("#!ceiling 2\nMIOS_A\tx:1\nMIOS_A\tx:1\nMIOS_B\tx:2\n")], Err(&["holds 3 name row(s) but declares #!ceiling 2"])),
+            ("ceiling that is no number", &[ledger("#!ceiling none\n")], Err(&["carries no #!ceiling <n>"])),
+            ("no ceiling", &[ledger("# header\n")], Err(&["carries no #!ceiling <n>"])),
+            ("no ledger", &[Gone(CLOSURE_LEDGER)], Err(&["var-closure-baseline.tsv: No such file"])),
+            ("nothing to read", &[Gone("automation/ok.sh")], Err(&["no subjects examined"])),
+            ("userenv without the projection", &[Put(USERENV, "export MIOS_USERENV_ONLY=1\n")], Err(unloaded)),
+            ("userenv that asks for another emit", &[Put(USERENV, "export MIOS_USERENV_ONLY=1\neval \"$(mios-resolver --emit=other)\"\n")], Err(unloaded)),
+            ("userenv with a syntax error", &[Put(USERENV, "export MIOS_USERENV_ONLY=1\nif (\neval \"$(mios-resolver --emit=shell)\"\n")], Err(unloaded)),
+            ("empty userenv", &[Put(USERENV, "")], Err(silent)),
+            ("userenv that exits", &[Put(USERENV, "exit 1\n")], Err(silent)),
+            ("no userenv", &[Gone(USERENV)], Err(&["usr/lib/mios/userenv.sh: No such file"])),
+            ("malformed projection registry", &[Put(SSOT, "[laws.projection_registry]\nsurfaces = 3\n")], Err(&["surfaces must be an array"])),
+            ("SSOT that is not TOML", &[Put(SSOT, "= 1")], Err(&["mios.toml: TOML parse error", "", "", "", ""])),
+            ("no SSOT", &[Gone(SSOT)], Err(&["mios.toml: No such file"])),
+        ])]);
 
-    fn found(root: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let ctx = DriftCtx::new(root.into(), false);
-        let policy = ssot(&ctx)?;
-        let reads = ClosureReads::new()?;
-        let emitted = closure_emitted(&ctx, &policy, &reads)?;
-        let (missing, _) = closure_referenced(root, &emitted, &policy, &reads)?;
-        Ok(missing.into_keys().collect())
-    }
-
-    #[test]
-    fn closure_set_follows_every_rule() -> TestResult {
-        for public_host in ["", "portal.example.invalid"] {
-            let temp = tempfile::tempdir()?;
-            fixture(temp.path(), public_host)?;
-            assert_eq!(
-                found(temp.path())?,
-                expected(public_host),
-                "public_host={public_host:?}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn closure_scope_comes_from_the_ssot() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().join(".claude/target/checkout");
-        put(
-            &root,
-            "usr/share/mios/mios.toml",
-            "[identity]\nusername = \"mios\"\n[drift.var_closure]\ntest_dirs = [\"lab\"]\ntest_file_globs = [\"probe-[0-9]?.sh\"]\nskip_file_globs = []\n",
-        )?;
-        put(&root, "usr/lib/mios/userenv.sh", "export MIOS_SET=1\n")?;
-        put(&root, "lab/a.sh", "$MIOS_LAB\n")?;
-        put(&root, "tests/a.sh", "$MIOS_TESTS\n")?;
-        put(&root, "probe-1x.sh", "$MIOS_PROBE\n")?;
-        put(&root, "probe-xx.sh", "$MIOS_NOT_PROBE\n")?;
-        put(&root, "a.ps1", "$MIOS_WINDOWS\n")?;
-        assert_eq!(found(&root)?, ["MIOS_NOT_PROBE", "MIOS_TESTS"]);
-        Ok(())
-    }
-
-    /// A linked file is read; a linked directory is
-    /// not descended into; a dangling link is skipped.
-    #[cfg(unix)]
-    #[test]
-    fn closure_links_follow_files_not_directories() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let outside = tempfile::tempdir()?;
-        fixture(temp.path(), "set")?;
-        put(outside.path(), "x.sh", "echo $MIOS_THROUGH_DIR_LINK\n")?;
-        put(outside.path(), "y.sh", "echo $MIOS_THROUGH_FILE_LINK\n")?;
-        std::os::unix::fs::symlink(outside.path(), temp.path().join("linked"))?;
-        std::os::unix::fs::symlink(
-            outside.path().join("y.sh"),
-            temp.path().join("automation/linked.sh"),
-        )?;
-        std::os::unix::fs::symlink(
-            "/nonexistent/zz.sh",
-            temp.path().join("automation/dangling.sh"),
-        )?;
-        let mut want = expected("set");
-        want.push("MIOS_THROUGH_FILE_LINK");
-        want.sort_unstable();
-        assert_eq!(found(temp.path())?, want);
-        Ok(())
-    }
-
-    #[test]
-    fn closure_exact_ledger_passes_and_every_drift_fails() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        fixture(root, "")?;
-        let want = expected("");
-        let count = want.len().to_string();
-        let run = || VarClosureCheck.run(&DriftCtx::new(root.into(), false));
-
-        ledger(root, &want, &count)?;
-        let verdict = run();
-        assert!(
-            matches!(verdict, Verdict::Pass(ref m) if m.contains("14 referenced-but-unemitted")),
-            "{verdict}"
-        );
-
-        ledger(root, &want[1..], &(want.len() - 1).to_string())?;
-        assert!(matches!(run(), Verdict::Fail(ref m)
-            if m.contains("automation/cr.sh:3: MIOS_AFTER_CR referenced but not emitted")));
-
-        let mut extra = want.clone();
-        extra.push("MIOS_GONE");
-        ledger(root, &extra, &extra.len().to_string())?;
-        assert!(
-            matches!(run(), Verdict::Fail(ref m) if m.contains("MIOS_GONE: stale closure ledger entry"))
-        );
-
-        ledger(root, &want, "15")?;
-        assert!(matches!(run(), Verdict::Fail(ref m)
-            if m.contains("holds 14 name row(s) but declares #!ceiling 15") && m.contains("found 14")));
-
-        let mut doubled = want.clone();
-        doubled.push(want[0]);
-        ledger(root, &doubled, &count)?;
-        assert!(matches!(run(), Verdict::Fail(ref m) if m.contains("holds 15 name row(s)")));
-
-        ledger(root, &want, "none")?;
-        assert!(matches!(run(), Verdict::Fail(ref m) if m.contains("carries no #!ceiling")));
-        Ok(())
-    }
-
-    #[test]
-    fn closure_fails_closed_without_subjects_or_emitter() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        fixture(root, "")?;
-        for dir in [
-            "automation",
-            "docs",
-            "notes",
-            "tests",
-            "targets",
-            "vendor",
-            "copy",
-            ".github",
-            "usr/lib/mios/reads.py",
-            "usr/fixtures",
+        let mut failed = Vec::new();
+        // Names as env prints them; a mixed-case one leaves no prefix behind.
+        for (printed, want) in [
+            (
+                "A=MIOS_NO\nMIOS_B=it's\nMIOS_HIDDEN=1 x\nMIOS_C=\n",
+                &["MIOS_B", "MIOS_C", "MIOS_HIDDEN"][..],
+            ),
+            ("MIOS_X_low=", &[]),
         ] {
-            let path = root.join(dir);
-            if path.is_dir() {
-                fs::remove_dir_all(path)?;
-            } else {
-                fs::remove_file(path)?;
+            let mut names: Vec<_> = closure_env_names(printed)?.into_iter().collect();
+            names.sort();
+            if names != want {
+                failed.push(format!("env {printed:?}: {names:?}"));
             }
         }
-        fs::remove_file(root.join(".env.mios"))?;
-        ledger(root, &[], "0")?;
-        let run = || VarClosureCheck.run(&DriftCtx::new(root.into(), false));
-        let verdict = run();
-        assert!(
-            matches!(verdict, Verdict::Fail(ref m) if m.contains("no subjects examined")),
-            "{verdict}"
-        );
-
-        put(root, "automation/ok.sh", "echo $MIOS_IDENTITY_USERNAME\n")?;
-        let verdict = run();
-        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict}");
-        fs::remove_file(root.join("usr/lib/mios/userenv.sh"))?;
-        assert!(matches!(run(), Verdict::Fail(ref m) if m.contains("usr/lib/mios/userenv.sh")));
-        put(root, "usr/lib/mios/userenv.sh", "export MIOS_SET=1\n")?;
-        fs::remove_file(root.join(CLOSURE_LEDGER))?;
-        assert!(matches!(run(), Verdict::Fail(ref m) if m.contains("var-closure-baseline.tsv")));
-        Ok(())
-    }
-
-    #[test]
-    fn closure_reads_names_as_env_prints_them() -> TestResult {
-        let names = closure_env_names("A=MIOS_NO\nMIOS_B=it's\nMIOS_HIDDEN=1 x\nMIOS_C=\n")?;
-        let mut names: Vec<_> = names.into_iter().collect();
-        names.sort();
-        assert_eq!(names, ["MIOS_B", "MIOS_C", "MIOS_HIDDEN"]);
-        // A mixed-case name must not leave the prefix MIOS_X_ behind.
-        assert!(closure_env_names("MIOS_X_low=")?.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn closure_refuses_a_malformed_projection_registry() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        fixture(temp.path(), "set")?;
-        put(
-            temp.path(),
-            "usr/share/mios/mios.toml",
-            "[laws.projection_registry]\nsurfaces = 3\n",
-        )?;
-        let error = found(temp.path()).unwrap_err().to_string();
-        assert!(error.contains("surfaces must be an array"), "{error}");
-        Ok(())
-    }
-
-    #[test]
-    fn closure_needs_a_userenv_that_loads_the_projection() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let userenv = "usr/lib/mios/userenv.sh";
-        fixture(root, "set")?;
-        assert!(!found(root)?.contains(&"MIOS_PUBLIC_HOST".to_owned()));
-        for broken in [
-            "export MIOS_USERENV_ONLY=1\n",
-            "export MIOS_USERENV_ONLY=1\neval \"$(mios-resolver --emit=other)\"\n",
-            "export MIOS_USERENV_ONLY=1\nif (\neval \"$(mios-resolver --emit=shell)\"\n",
+        for (code, assigned) in [
+            ("export X MIOS_A=1", true),
+            ("MIOS_A =\"${MIOS_A:-d}\"", true),
+            ("VAR_MIOS_A=1", false),
+            ("MIOS_AB=1 $MIOS_A", false),
+            ("x=\"${MIOS_A:-}\"", false),
         ] {
-            put(root, userenv, broken)?;
-            assert!(
-                found(root)?.contains(&"MIOS_PUBLIC_HOST".to_owned()),
-                "{broken}"
-            );
+            if closure_assigned(code, "MIOS_A") != assigned {
+                failed.push(format!("assigned {code:?}: not {assigned}"));
+            }
         }
-        for silent in ["", "exit 1\n"] {
-            put(root, userenv, silent)?;
-            let error = found(root).unwrap_err().to_string();
-            assert!(error.contains("exported no MIOS_* variable"), "{error}");
+        // The shipped ledger is drained: a new name is emitted, not recorded.
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let shipped = read(&checkout, CLOSURE_LEDGER)?;
+        if !shipped.lines().any(|line| line == "#!ceiling 0")
+            || shipped.lines().any(|line| line.starts_with("MIOS_"))
+        {
+            failed.push(format!("{CLOSURE_LEDGER} is not drained"));
         }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
         Ok(())
-    }
-
-    #[test]
-    fn closure_assignment_rule_needs_a_word_boundary() {
-        assert!(closure_assigned("export X MIOS_A=1", "MIOS_A"));
-        assert!(closure_assigned("MIOS_A =\"${MIOS_A:-d}\"", "MIOS_A"));
-        assert!(!closure_assigned("VAR_MIOS_A=1", "MIOS_A"));
-        assert!(!closure_assigned("MIOS_AB=1 $MIOS_A", "MIOS_A"));
-        assert!(!closure_assigned("x=\"${MIOS_A:-}\"", "MIOS_A"));
-    }
-}
-
-#[cfg(test)]
-mod empty_subject_tests {
-    use super::*;
-    use std::path::Path;
-
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    }
-
-    fn passes(check: &dyn Check, root: &Path) -> bool {
-        matches!(
-            check.run(&DriftCtx::new(root.into(), false)),
-            Verdict::Pass(_)
-        )
-    }
-
-    #[test]
-    fn zero_byte_build_scripts_are_not_scanned_subjects() {
-        let temp = tempfile::tempdir().unwrap();
-        put(temp.path(), "automation/10-a.sh", "");
-        put(temp.path(), "Containerfile", "");
-        assert!(!passes(&NoMkdirInVarCheck, temp.path()));
-        put(temp.path(), "automation/10-a.sh", "echo ok\n");
-        assert!(passes(&NoMkdirInVarCheck, temp.path()));
-    }
-
-    fn failure(check: &dyn Check, root: &Path) -> String {
-        match check.run(&DriftCtx::new(root.into(), false)) {
-            Verdict::Fail(message) => message,
-            other => other.to_string(),
-        }
-    }
-
-    #[test]
-    fn council_keys_need_a_policy_and_a_consumer_of_our_own() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let toml = "usr/share/mios/mios.toml";
-        let policy = "[agent_pipe.council]\ndiversity_gate = false\ndiversity_threshold = 0.9\naggregator_bypass = false\naggregator_bypass_threshold = 0.9\n";
-        let pipe = "usr/lib/mios/agent-pipe";
-        put(root, toml, policy);
-        std::fs::create_dir_all(root.join(pipe)).unwrap();
-        std::fs::write(
-            root.join(pipe).join("council.py"),
-            b"# caf\xe9\nKEYS = ('diversity_gate', 'aggregator_bypass_threshold')\n",
-        )
-        .unwrap();
-        let threshold = "agent_pipe.council.diversity_threshold: missing policy or source consumer";
-        assert_eq!(failure(&CouncilGateSSOTCheck, root), threshold);
-        for foreign in ["vendored/a.py", "tests/a.py", "nested/deep/a.py"] {
-            put(
-                root,
-                &format!("{pipe}/{foreign}"),
-                "'diversity_threshold'\n",
-            );
-            put(root, &format!("{pipe}/nested/.git"), "gitdir: elsewhere\n");
-            assert_eq!(failure(&CouncilGateSSOTCheck, root), threshold, "{foreign}");
-        }
-        put(root, &format!("{pipe}/b.py"), "'diversity_threshold'\n");
-        assert!(passes(&CouncilGateSSOTCheck, root));
-
-        put(root, toml, &policy.replace("diversity_gate = false\n", ""));
-        assert_eq!(
-            failure(&CouncilGateSSOTCheck, root),
-            "agent_pipe.council.diversity_gate: missing policy or source consumer"
-        );
-        put(root, toml, "[agent_pipe]\nx = 1\n");
-        assert_eq!(
-            failure(&CouncilGateSSOTCheck, root),
-            "SSOT agent_pipe.council is missing"
-        );
-    }
-
-    #[test]
-    fn tracked_etc_files_may_not_shadow_a_vendor_file() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let git = |args: &[&str]| {
-            let done = std::process::Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(done.success());
-        };
-        git(&["init", "-q"]);
-        // Exempt, drop-in and vendor-less paths; one of them is not text.
-        for path in ["mios/a.conf", "x.d/a.conf", "a.dropin"] {
-            put(root, &format!("etc/{path}"), "");
-            put(root, &format!("usr/share/{path}"), "");
-        }
-        put(root, "etc/alone.bin", "");
-        std::fs::write(root.join("etc/alone.bin"), b"\xff\xfe").unwrap();
-        git(&["add", "-A"]);
-        // Untracked: not ours to judge.
-        put(root, "etc/late.conf", "");
-        put(root, "usr/lib/late.conf", "");
-        let verdict = failure(&UsrOverEtcCheck, root);
-        assert!(passes(&UsrOverEtcCheck, root), "{verdict}");
-
-        put(root, "etc/gone.conf", "");
-        put(root, "usr/share/gone.conf", "");
-        git(&["add", "-A"]);
-        // The index decides, also for a file deleted from the worktree.
-        std::fs::remove_file(root.join("etc/gone.conf")).unwrap();
-        assert_eq!(
-            failure(&UsrOverEtcCheck, root),
-            "etc/gone.conf shadows usr/share/gone.conf\netc/late.conf shadows usr/lib/late.conf"
-        );
     }
 }

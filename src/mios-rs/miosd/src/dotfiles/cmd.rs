@@ -1,6 +1,6 @@
 // AI-hint: `miosd dotfiles <status|diff|sync>` -- Rust orchestrator behind the `mios dotfiles` verb and the
 // AI-hint: mios-sync-theme.service boot oneshot (task 2034). Port of usr/libexec/mios/mios-dotfiles; the
-// AI-hint: projection engine (mios-dotfiles-render) and the --bridge-only theme bridge stay external helpers.
+// AI-hint: projection engine (mios-dotfiles-render) and the theme refresh are separate tools.
 // AI-related: usr/libexec/mios/mios-dotfiles, usr/libexec/mios/mios-dotfiles-render, usr/libexec/mios/mios-sync-theme
 //! Read-only by default: `status`/`diff` shell the engine dry-run; only `sync` writes, and the engine owns
 //! the backup + HOME-scope guarantees.
@@ -177,7 +177,7 @@ fn run_engine(eng: &Path, verb: &str, names: &[String]) -> (i32, String) {
     }
 }
 
-const USAGE: &str = "usage: miosd dotfiles <status|diff|sync> [surface...]\n  status        list surfaces + which apply here + up-to-date/would-change\n  diff [names]  preview what sync WOULD write to your HOME (writes nothing)\n  sync [names]  apply the SSOT dotfiles to your HOME (backup-safe, HOME-scoped)\n  sync --bridge-only  regenerate only the /etc/mios/theme bridge (boot oneshot)\n";
+const USAGE: &str = "usage: miosd dotfiles <status|diff|sync> [surface...]\n  status        list surfaces + which apply here + up-to-date/would-change\n  diff [names]  preview what sync WOULD write to your HOME (writes nothing)\n  sync [names]  apply the SSOT dotfiles to your HOME (backup-safe, HOME-scoped)\n  sync --bridge-only  regenerate only the /etc/mios/theme bridge (boot oneshot)\n  sync --global [--apply-home] [--check]  refresh the theme bridge, every surface and the icons\n";
 
 /// Entry point. Returns the process exit code; unknown subcommand is 2 so callers can fall back.
 pub fn run(args: &[String]) -> i32 {
@@ -193,8 +193,9 @@ pub fn run(args: &[String]) -> i32 {
         }
         "status" | "diff" => dry(cmd == "status", &rest),
         "sync" | "apply" => {
-            if rest.iter().any(|a| a == "--bridge-only") {
-                return bridge_only();
+            let refresh = ["--global", "--bridge-only", "--apply-home", "--check"];
+            if rest.iter().any(|a| refresh.contains(&a.as_str())) {
+                return mios_runtime::port::mios_sync_theme::main(&rest);
             }
             sync(&rest)
         }
@@ -268,21 +269,6 @@ fn sync(names: &[String]) -> i32 {
         eprintln!("[miosd dotfiles] one or more surfaces were REFUSED by the engine's HOME-scope backstop -- left untouched");
     }
     rc_for(rc, refused)
-}
-
-/// Theme bridge for the boot oneshot. The bridge writer is still the helper script; its exit status is
-/// passed through so the unit's degrade-open fallback and `SuccessExitStatus=0 1` behave as before.
-fn bridge_only() -> i32 {
-    let helper = std::env::var_os("MIOS_SYNC_THEME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("usr/libexec/mios/mios-sync-theme"));
-    match Command::new(&helper).arg("--bridge-only").status() {
-        Ok(s) => s.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("[miosd dotfiles] cannot run {}: {e}", helper.display());
-            127
-        }
-    }
 }
 
 #[cfg(test)]
