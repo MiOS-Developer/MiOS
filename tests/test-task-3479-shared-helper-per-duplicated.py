@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: task_3479 gate: each helper the audit found copied between libexec/tool scripts is defined once and every former copy-holder imports or sources it.
-# AI-related: usr/lib/mios/mios_agent_helpers.py, usr/lib/mios/envelope.sh, automation/lib/mios-toml-scalar.sh, tools/mios_port_keys.py
+# AI-related: usr/lib/mios/mios_agent_helpers.py, usr/lib/mios/envelope.sh, automation/lib/mios-toml-scalar.sh, usr/lib/mios/mios_toml.py
 """One shared helper per duplicated function (task_3479). Stdlib only."""
 import importlib.util
 import os
@@ -18,8 +18,6 @@ SKIP_DIRS = {"__pycache__", "target", "node_modules"}
 PY_COPIES = {            # helper name -> the scripts that used to define their own
     "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-test"],
     "load_cfg": ["usr/libexec/mios/mios-finetune"],
-    "su_port_keys": ["tools/check-runtime.py"],
-    "pb_port_keys": ["tools/check-ssot.py"],
 }
 SH_COPIES = {            # bash helper name -> the scripts that used to define their own
     "_emit_envelope": ["usr/libexec/mios/mios-flatpak", "usr/libexec/mios/mios-winget"],
@@ -31,13 +29,11 @@ SH_COPIES = {            # bash helper name -> the scripts that used to define t
 SHARED = {"usr/lib/mios/mios_agent_helpers.py": ("py", ["pg_rows", "admin_user_id", "extract_artifact_text",
                                                          "kb_embed", "finetune_cfg"]),
           "usr/lib/mios/envelope.sh": ("sh", ["mios_emit_envelope"]),
-          "automation/lib/mios-toml-scalar.sh": ("sh", ["mios_toml_scalar"]),
-          "tools/mios_port_keys.py": ("py", ["port_keys"])}
+          "automation/lib/mios-toml-scalar.sh": ("sh", ["mios_toml_scalar"])}
 IMPORT_MARK = {"usr/libexec/mios/mios-flatpak": "envelope.sh", "usr/libexec/mios/mios-winget": "envelope.sh",
                "usr/libexec/mios/mios-flatpak-init": "mios-toml-get",
                "automation/77-composefs-verity.sh": "mios-toml-scalar.sh",
-               "automation/lib/ws7-uki-fapolicyd-build.sh": "mios-toml-scalar.sh",
-               "tools/check-runtime.py": "mios_port_keys", "tools/check-ssot.py": "mios_port_keys"}
+               "automation/lib/ws7-uki-fapolicyd-build.sh": "mios-toml-scalar.sh"}
 
 
 def read(rel, root=ROOT):
@@ -102,8 +98,6 @@ def audit(root=ROOT):
             bad.append(f"{rel}: does not use {mark}")
     for name, holders in PY_COPIES.items():
         for rel in holders:
-            if name in ("su_port_keys", "pb_port_keys"):
-                continue
             if "mios_agent_helpers" not in read(rel, root):
                 bad.append(f"{rel}: does not import mios_agent_helpers")
     kn = read("usr/lib/mios/agent-pipe/mios_pipe/memory/knowledge.py", root)
@@ -180,9 +174,9 @@ class SharedHelpersTest(unittest.TestCase):
                 f.write("\n_toml_get() { echo x; }\n")
             self.assertTrue(any("mios-flatpak-init" in p and "_toml_get" in p for p in audit(d)))
             shutil.copy(os.path.join(ROOT, "usr/libexec/mios/mios-flatpak-init"), plant)
-            with open(os.path.join(d, "tools/mios_port_keys.py"), "a") as f:
-                f.write("\ndef port_keys(data):\n    return set()\n")
-            self.assertTrue(any("port_keys" in p for p in audit(d)))
+            with open(os.path.join(d, "usr/lib/mios/mios_toml.py"), "a") as f:
+                f.write("\ndef pg_rows(data):\n    return []\n")
+            self.assertTrue(any("pg_rows" in p for p in audit(d)))
 
 
 if __name__ == "__main__":

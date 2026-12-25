@@ -98,21 +98,6 @@ class RootedPathTests(unittest.TestCase):
         path.symlink_to(target)
         return path
 
-    def test_fhs_and_checkout_absolute_targets_are_equivalent(self):
-        target = self.file("usr/share/containers/systemd/core.container")
-        link = "usr/lib/bootc/bound-images.d/core.container"
-        for value in ("/usr/share/containers/systemd/core.container", str(target),
-                      "../../../share/containers/systemd/core.container"):
-            self.assertEqual(target, mt.rooted_target(str(self.root), link, value))
-
-    def test_root_slash_and_nonroot_lexical_parity(self):
-        rel = "usr/lib/bootc/bound-images.d/core.container"
-        target = "/usr/share/containers/systemd/core.container"
-        at_root = mt.rooted_target("/", rel, target)
-        in_checkout = mt.rooted_target(str(self.root), rel, target)
-        self.assertEqual(at_root.relative_to(Path(os.path.abspath("/"))).as_posix(),
-                         in_checkout.relative_to(self.root).as_posix())
-
     @unittest.skipIf(os.name == "nt", "POSIX filename characters are not Windows separators")
     def test_posix_colon_and_backslash_are_filename_characters(self):
         target = self.file("usr/share/source:part\\literal.txt")

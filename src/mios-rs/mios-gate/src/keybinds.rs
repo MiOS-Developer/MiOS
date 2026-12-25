@@ -1,5 +1,5 @@
 // AI-hint: Audits every effective keyboard binding for collisions against the layered SSOT: [keybindings.global] (tiers, contexts, bypass, passthrough, reserved terminal chords), the Hyprland binding tables, and the literal hl.bind() lines of the generated session; plus the controller map (nav profiles per MiOS-owned context, console-capable namespaces, contract buttons). One chord normalizer; two-sided unit controls. Contract: usr/share/doc/mios/keybinds.md.
-// AI-related: usr/share/mios/mios.toml ([keybindings.global]), usr/share/mios/hyprland/hyprland.lua, usr/share/doc/mios/keybinds.md, docs/design/mios-global-bindings-final.md, tests/test-keybind-collisions.py
+// AI-related: usr/share/mios/mios.toml ([keybindings.global]), usr/share/mios/hyprland/hyprland.lua, usr/share/doc/mios/keybinds.md, docs/design/mios-global-bindings-final.md
 
 use crate::Report;
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,7 +152,11 @@ fn lua_binds(lua: &str) -> (Vec<String>, usize) {
                 break;
             }
         }
-        let Some(end) = end else { continue };
+        let Some(end) = end else {
+            // no chord argument on this line (a wrapped call): counted as not audited, never dropped
+            dynamic += 1;
+            continue;
+        };
         match lua_literal(&rest[..end]) {
             Some(c) => chords.push(c),
             None => dynamic += 1,
@@ -196,7 +200,7 @@ fn entry_runs(ssot: &Value, path: &str, e: &Value) -> Option<String> {
 
 /// Whether an entry that runs `runs` realizes `action`: the shared exact rule (mios-gen applies it to the literal Lua
 /// binds): its [keybindings.global.action_argv], `exec:mios-terminal` = the SSOT terminal action's command, any other
-/// `exec:<prog>` = `prog` alone, or the same hypr: verb. Sharing a word with the command is not running it (V1).
+/// `exec:<prog>` = `prog` alone, or the same hypr: verb. Sharing a word with the command is not running it.
 fn runs_action(ssot: &Value, action: &str, runs: &str) -> bool {
     (action.starts_with("hypr:") && action == runs)
         || mios_resolver::keybindings::command_realizes(ssot, action, runs)
@@ -418,11 +422,9 @@ pub fn analyze(ssot: &Value, lua: Option<&str>) -> Result<Analysis, String> {
     // Tier-2 (VM) rows are bound by the projection's own VM handles, not by a literal or a dispatch handle.
     let mut vm_realized: BTreeSet<String> = BTreeSet::new();
 
-    let entries = global
-        .get("bindings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let entries = global.get("bindings").and_then(Value::as_array).ok_or(
+        "[keybindings.global].bindings is not an array of tables, so no binding was audited",
+    )?;
     for (i, e) in entries.iter().enumerate() {
         let id = e
             .get("id")
@@ -634,7 +636,7 @@ pub fn analyze(ssot: &Value, lua: Option<&str>) -> Result<Analysis, String> {
     }
 
     // A realized_by row whose chord a compositor-table entry holds must be realized BY that entry (it runs the row's
-    // action). Otherwise the row is shadowed or dead and the realized-row exemption below would hide it (D1).
+    // action). Otherwise the row is shadowed or dead and the realized-row exemption below would hide it.
     for (tag, steps, action) in &realized {
         let owners: Vec<&Bound> = bound
             .iter()
@@ -690,7 +692,7 @@ pub fn analyze(ssot: &Value, lua: Option<&str>) -> Result<Analysis, String> {
 
     // ...and every bind the session holds on its chord must BE its realization: a literal that runs the row's action
     // exactly (the shared rule) or the projection's dispatch handle for it. A literal from any other table (the
-    // terminal and launcher keys, [keybindings.actions]) that runs something else leaves the row dead (V1).
+    // terminal and launcher keys, [keybindings.actions]) that runs something else leaves the row dead.
     if let Some(lua) = lua {
         let binds: Vec<(Vec<String>, String)> = lua_bind_dispatchers(lua)
             .into_iter()
@@ -1045,7 +1047,7 @@ fn resolve_profile(
     Some(merged)
 }
 
-/// INV-10 and C-23: every input of every MiOS-owned context resolves to an action or "none", values follow the
+/// Every input of every MiOS-owned context resolves to an action or "none", values follow the
 /// grammar, console rows use console-capable namespaces only, and the contract chords do not overlap.
 pub fn controller_audit(
     ssot: &Value,
@@ -1586,7 +1588,7 @@ fn teleport_audit(ctl: &toml::Table, out: &mut Vec<String>) {
     }
 }
 
-/// mios-inputd's right-stick focus-gesture table (task3773, nav.rs): all seven fields
+/// mios-inputd's right-stick focus-gesture table (nav.rs): all seven fields
 /// required together, with the same ranges the native parser enforces. The table is
 /// optional; an absent table is the legacy magnitude-flick policy and audits clean.
 fn focus_gesture_audit(v: &toml::Value, out: &mut Vec<String>) {
@@ -1666,7 +1668,7 @@ fn focus_gesture_audit(v: &toml::Value, out: &mut Vec<String>) {
     }
 }
 
-/// mios-inputd's verified foreground-app layer (protocol P1/P2, nav.rs load_apps): `app_poll_ms` and
+/// mios-inputd's verified foreground-app layer (nav.rs load_apps): `app_poll_ms` and
 /// `app_query_timeout_ms`, and each `[nav.apps.<name>]`. An app profile obeys the rules of the base context it
 /// refines, a camera app's stick rows are `key:` or `none`, and only a camera app has a repeat table, the one place a
 /// right-stick flick may repeat. mios-inputd drops an invalid app layer and keeps base navigation; the gate fails it.
@@ -1912,440 +1914,480 @@ action = "mios:toggle_vm_passthrough"
 passthrough = ["vm-passthrough"]
 "#;
 
-    fn run(extra: &str) -> Analysis {
-        let v: Value = format!("{BASE}{extra}").parse().unwrap();
-        analyze(&v, None).unwrap()
+    /// The findings a row must produce, one fragment each and no finding over, or why the check could not run.
+    type Want<'a> = Result<&'a [&'a str], &'a str>;
+    const CLEAN: Want<'static> = Ok(&[]);
+
+    #[derive(Default)]
+    struct Table {
+        rows: usize,
+        failed: Vec<String>,
     }
 
-    #[test]
-    fn clean_ssot_has_no_findings() {
-        assert!(run("").findings.is_empty(), "{:?}", run("").findings);
-    }
-
-    #[test]
-    fn normalizer_orders_modifiers_and_accepts_research_notation() {
-        assert_eq!(
-            normalize_chord("shift + super + C", false).unwrap(),
-            vec!["SUPER+SHIFT+c"]
-        );
-        assert_eq!(
-            normalize_chord("SUPER_CTRL+Space", false).unwrap(),
-            normalize_chord("CTRL+SUPER+space", false).unwrap()
-        );
-        assert_eq!(
-            normalize_chord("CTRL+X CTRL+B", true).unwrap(),
-            vec!["CTRL+x", "CTRL+b"]
-        );
-        assert!(normalize_chord("", true).is_err());
-        assert!(normalize_chord("SUPER+a+b", false).is_err());
-    }
-
-    // negative controls: each deliberately bad input must produce a finding
-    #[test]
-    fn duplicate_chord_in_same_context_is_a_collision() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"dup\"\ntier = 1\nchord = \"super+space\"\naction = \"exec:x\"\n");
-        assert!(
-            a.findings.iter().any(|f| f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn same_chord_in_disjoint_contexts_is_fine() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"other\"\ntier = 1\nchord = \"SUPER+Space\"\naction = \"exec:x\"\ncontexts = [\"terminal\"]\npassthrough = [\"terminal\"]\n");
-        assert!(
-            a.findings.iter().all(|f| !f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn bypass_not_using_bypass_mod_is_rejected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"bad-bypass\"\ntier = 1\nchord = \"SUPER+b\"\nbypass = \"SUPER+SHIFT+b\"\naction = \"exec:x\"\npassthrough = [\"vm-passthrough\"]\n");
-        assert!(
-            a.findings.iter().any(|f| f.contains("must use bypass_mod")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn host_bound_in_vm_passthrough_without_bypass_mod_is_rejected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"leaky\"\ntier = 1\nchord = \"SUPER+n\"\naction = \"exec:x\"\n");
-        assert!(
-            a.findings
-                .iter()
-                .any(|f| f.contains("host-bound in vm-passthrough")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn reserved_terminal_chord_is_protected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"steals-ctrl-c\"\ntier = 3\nchord = \"CTRL+c\"\naction = \"exec:x\"\ncontexts = [\"terminal\"]\n");
-        assert!(
-            a.findings
-                .iter()
-                .any(|f| f.contains("reserved terminal chord")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn multi_step_prefix_collision_is_found() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"p1\"\ntier = 3\nchord = \"CTRL+x\"\naction = \"exec:x\"\ncontexts = [\"game\"]\n[[keybindings.global.bindings]]\nid = \"p2\"\ntier = 3\nchord = \"CTRL+x CTRL+b\"\naction = \"exec:y\"\ncontexts = [\"game\"]\n");
-        assert!(
-            a.findings.iter().any(|f| f.starts_with("prefix-collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn unknown_namespace_duplicate_id_and_bad_tier_are_rejected() {
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"app-drawer\"\ntier = 9\nchord = \"SUPER+F9\"\naction = \"nope:x\"\ncontexts = [\"game\"]\n");
-        assert!(a
-            .findings
-            .iter()
-            .any(|f| f.contains("duplicate binding id")));
-        assert!(a.findings.iter().any(|f| f.contains("tier must be")));
-        assert!(a.findings.iter().any(|f| f.contains("namespace")));
-    }
-
-    /// D1: a realized_by row moved onto a chord a compositor-table entry holds for ANOTHER action is reported (the
-    /// realized-row exemption used to hide it, and the generator dropped the row's handle). Positive control: the
-    /// entry that realizes the row (same exec argv, same hypr: verb) is still one binding with no finding.
-    #[test]
-    fn realized_row_on_another_entrys_chord_is_found() {
-        let row = |chord: &str, action: &str| {
-            format!("{BASE}\n[keybindings.global.action_argv]\n\"mios:session-scale-up\" = [\"/usr/bin/mios-gen\", \"session-scale\", \"up\"]\n[[keybindings.global.bindings]]\nid = \"session-scale-up\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + J\", dispatcher = \"layout\", args = \"togglesplit\", label = \"Toggle split direction\" }}, {{ key = \"SUPER + K\", dispatcher = \"exec_cmd\", args = \"/usr/bin/mios-gen session-scale up\", label = \"Scale up\" }}, {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"Close\" }} ]\n")
-        };
-        let lua = "hl.bind(\"SUPER + J\", hl.dsp.layout(\"togglesplit\"))\nhl.bind(\"SUPER + K\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen session-scale up\"))\nhl.bind(\"SUPER + C\", hl.dsp.window.close())\n";
-        let probe = |chord: &str, action: &str| {
-            analyze(&row(chord, action).parse().unwrap(), Some(lua))
-                .unwrap()
-                .findings
-        };
-        let bad = probe("SUPER+J", "mios:session-scale-up");
-        assert!(bad.iter().any(|f| f.contains("session-scale-up: realized_by hyprland on SUPER+j but that chord is desktop.hyprland.bindings:Toggle split direction")), "{bad:?}");
-        let bad_hypr = probe("SUPER+J", "hypr:killactive");
-        assert!(
-            bad_hypr
-                .iter()
-                .any(|f| f.contains("does not run hypr:killactive")),
-            "{bad_hypr:?}"
-        );
-        // positive controls: the entry runs exactly the row's argv / hypr: verb
-        assert!(
-            probe("SUPER+K", "mios:session-scale-up").is_empty(),
-            "{:?}",
-            probe("SUPER+K", "mios:session-scale-up")
-        );
-        assert!(
-            probe("SUPER+C", "hypr:killactive").is_empty(),
-            "{:?}",
-            probe("SUPER+C", "hypr:killactive")
-        );
-    }
-
-    /// V1 (round-2 verifier): a realized `exec:<prog>` row on a chord whose hyprland.lua literal merely mentions the
-    /// program (CTRL+ALT+SHIFT+m: the [keybindings.actions] system terminal) is a finding. The literal comes from no
-    /// compositor table, so only the Lua check sees it. Controls: the old any-word rule accepted it; the same row on a
-    /// free chord with its own dispatch handle, and the terminal row on its literal, are clean.
-    #[test]
-    fn exec_row_on_an_unrelated_lua_literal_is_found() {
-        let term = "alacritty -e env -u TMUX /usr/libexec/mios/mios-terminal";
-        let ssot = |chord: &str, action: &str| {
-            format!("{BASE}\n[[keybindings.actions]]\nid = \"terminal\"\ndesktop_command = \"{term}\"\n[[keybindings.global.bindings]]\nid = \"probe\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n")
-        };
-        let lua = format!("hl.bind(\"SUPER + Return\", hl.dsp.exec_cmd(\"{term}\"))\nhl.bind(\"CTRL + ALT + SHIFT + m\", hl.dsp.exec_cmd(\"{term} --action system\"))\n do local d=mios_native_hl.dsp.exec_cmd(\"/usr/libexec/mios/mios-inputd dispatch 'exec:alacritty'\")\n local b=mios_native_hl.bind(\"CTRL+ALT+SHIFT+f9\",d)\n if b then end end\n");
-        let f = |chord: &str, action: &str| {
-            analyze(&ssot(chord, action).parse().unwrap(), Some(&lua))
-                .unwrap()
-                .findings
-        };
-        let bad = f("CTRL+ALT+SHIFT+m", "exec:alacritty");
-        assert!(bad.iter().any(|x| x.contains(&format!("probe: realized_by hyprland on CTRL+ALT+SHIFT+m but hyprland.lua binds that chord to hl.dsp.exec_cmd(\"{term} --action system\"), which does not run exec:alacritty"))), "{bad:?}");
-        let bad = f("CTRL+ALT+SHIFT+m", "exec:mios-terminal");
-        assert!(
-            bad.iter()
-                .any(|x| x.contains("does not run exec:mios-terminal")),
-            "{bad:?}"
-        );
-        let bad = f("SUPER+Return", "exec:env");
-        assert!(
-            bad.iter().any(|x| x.contains("does not run exec:env")),
-            "{bad:?}"
-        );
-        // negative control: the pre-fix any-word rule took the system terminal as the realization of exec:alacritty
-        let old_rule = |prog: &str, cmd: &str| {
-            cmd.split_whitespace()
-                .any(|t| t == prog || t.ends_with(&format!("/{prog}")))
-        };
-        assert!(old_rule("alacritty", &format!("{term} --action system")) && old_rule("env", term));
-        // positive controls
-        assert!(
-            f("CTRL+ALT+SHIFT+F9", "exec:alacritty").is_empty(),
-            "{:?}",
-            f("CTRL+ALT+SHIFT+F9", "exec:alacritty")
-        );
-        assert!(
-            f("SUPER+Return", "exec:mios-terminal").is_empty(),
-            "{:?}",
-            f("SUPER+Return", "exec:mios-terminal")
-        );
-    }
-
-    /// (b) [desktop.hyprland.hypr3d].toggle_key is audited: SUPER+G is ShaderGlass, so the room toggle there collides
-    /// (render-hyprland rejects it too). Control: SUPER+F12 (the shipped key) is clean and realizes hypr3d-toggle.
-    #[test]
-    fn hypr3d_toggle_key_is_audited() {
-        let ssot = |key: &str| {
-            format!("{BASE}\n[keybindings.global.action_argv]\n\"mios:hyprland-3d-toggle\" = [\"/usr/bin/mios-gen\", \"hyprland-3d-toggle\"]\n[[keybindings.global.bindings]]\nid = \"hypr3d-toggle\"\ntier = 1\nchord = \"SUPER+F12\"\naction = \"mios:hyprland-3d-toggle\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n[desktop.shaderglass]\nbindings = [ {{ key = \"SUPER + G\", args = \"toggle\", label = \"ShaderGlass\" }} ]\n[desktop.hyprland.hypr3d]\nenabled = true\ntoggle_key = \"{key}\"\n")
-        };
-        let lua = "hl.bind(\"SUPER + G\", hl.dsp.exec_cmd(\"/usr/bin/mios-shaderglass toggle\"))\n hl.bind(\"SUPER + F12\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen hyprland-3d-toggle\"))\n";
-        let f = |key: &str| {
-            analyze(&ssot(key).parse().unwrap(), Some(lua))
-                .unwrap()
-                .findings
-        };
-        let bad = f("SUPER + G");
-        assert!(
-            bad.iter().any(|x| x.contains("collision chord SUPER+g")
-                && x.contains("desktop.hyprland.hypr3d.toggle_key")),
-            "{bad:?}"
-        );
-        assert!(f("SUPER + F12").is_empty(), "{:?}", f("SUPER + F12"));
-        let mut off: Value = ssot("SUPER + G").parse().unwrap();
-        off["desktop"]["hyprland"]["hypr3d"]["enabled"] = Value::Boolean(false);
-        assert!(
-            analyze(&off, Some(lua)).unwrap().findings.is_empty(),
-            "a disabled room binds no toggle key"
-        );
-    }
-
-    #[test]
-    fn legacy_table_and_lua_same_bind_is_one_binding_but_two_tables_collide() {
-        let toml = format!("{BASE}\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", label = \"close\" }}, {{ key = \"super+c\", label = \"copy\" }} ]\n");
-        let v: Value = toml.parse().unwrap();
-        let lua = "hl.bind(\"SUPER + C\", hl.dsp.window.close())\nhl.bind(\"SUPER\" .. \" + \" .. key, x)\n";
-        let a = analyze(&v, Some(lua)).unwrap();
-        assert_eq!(a.lua_literal, 1);
-        assert_eq!(a.lua_dynamic, 1);
-        // close vs copy collide; the Lua line duplicates `close`/`copy` physically and is not reported again
-        assert_eq!(
-            a.findings
-                .iter()
-                .filter(|f| f.starts_with("collision"))
-                .count(),
-            1,
-            "{:?}",
-            a.findings
-        );
-    }
-
-    #[test]
-    fn realized_by_matches_a_compositor_bind_and_drift_is_found() {
-        let toml = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"close\"\ntier = 1\nchord = \"SUPER+c\"\naction = \"hypr:killactive\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"close\" }} ]\n");
-        let v: Value = toml.parse().unwrap();
-        let a = analyze(
-            &v,
-            Some("hl.bind(\"SUPER\" .. \" + \" .. \"C\", hl.dsp.window.close())"),
-        )
-        .unwrap();
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        let missing_projection = analyze(&v, Some("-- binding removed from projection")).unwrap();
-        assert!(missing_projection
-            .findings
-            .iter()
-            .any(|f| f.contains("realized_by hyprland but no compositor binding")));
-        // negative control: the compositor bind is gone -> drift
-        let toml2 = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"close\"\ntier = 1\nchord = \"SUPER+c\"\naction = \"hypr:killactive\"\nrealized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]\n");
-        let v2: Value = toml2.parse().unwrap();
-        let a2 = analyze(&v2, None).unwrap();
-        assert!(
-            a2.findings
-                .iter()
-                .any(|f| f.contains("realized_by hyprland but no compositor binding")),
-            "{:?}",
-            a2.findings
-        );
-    }
-
-    /// The shared normalizer vectors (usr/share/mios/keybinds/chord-vectors.json): mios-inputd's
-    /// normalize_chord must pass the same file, so the gate and the daemon cannot drift apart.
-    #[test]
-    fn shared_chord_vectors_hold() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../usr/share/mios/keybinds/chord-vectors.json");
-        let text = std::fs::read_to_string(&path)
-            .expect("shared chord vectors are required, including detached build snapshots");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let cases = v["cases"].as_array().unwrap();
-        assert!(!cases.is_empty());
-        for c in cases {
-            let input = c["input"].as_str().unwrap();
-            let multi = c["multi"].as_bool().unwrap_or(false);
-            match c["expect"].as_array() {
-                Some(exp) => {
-                    let want: Vec<String> = exp
-                        .iter()
-                        .map(|x| x.as_str().unwrap().to_string())
-                        .collect();
-                    assert_eq!(
-                        normalize_chord(input, multi).unwrap(),
-                        want,
-                        "input {input:?}"
-                    );
+    impl Table {
+        fn row(&mut self, name: &str, got: Result<Vec<String>, String>, want: Want) {
+            self.rows += 1;
+            let wrong = match (&got, want) {
+                (Err(got), Err(want)) if got.contains(want) => None,
+                (Ok(got), Ok(want)) => {
+                    let mut extra: Vec<&String> = got.iter().collect();
+                    let mut missing = Vec::new();
+                    for fragment in want {
+                        match extra.iter().position(|f| f.contains(fragment)) {
+                            Some(at) => drop(extra.remove(at)),
+                            None => missing.push(fragment),
+                        }
+                    }
+                    (!missing.is_empty() || !extra.is_empty())
+                        .then(|| format!("missing {missing:#?}, unexpected {extra:#?}"))
                 }
-                None => assert!(
-                    normalize_chord(input, multi).is_err(),
-                    "input {input:?} must be rejected"
-                ),
+                _ => Some(format!("got {got:?}, want {want:?}")),
+            };
+            if let Some(wrong) = wrong {
+                self.failed.push(format!("[{name}] {wrong}"));
             }
         }
-    }
 
-    #[test]
-    fn release_trigger_needs_a_modifier_only_chord() {
-        let row = |chord: &str, trigger: &str| {
-            format!("\n[[keybindings.global.bindings]]\nid = \"launch\"\ntier = 1\nchord = \"{chord}\"\ntrigger = \"{trigger}\"\naction = \"quickshell:launcher\"\npassthrough = [\"vm-passthrough\"]\n")
-        };
-        let ok = run(&row("SUPER+CTRL+Super_L", "release"));
-        assert!(
-            ok.findings.iter().all(|f| !f.contains("trigger")),
-            "{:?}",
-            ok.findings
-        );
-        for bad in [
-            row("SUPER+CTRL+p", "release"),
-            row("SUPER+Control_L", "release"),
-            row("SUPER+CTRL+Super_L", "hold"),
-        ] {
-            let a = run(&bad);
+        /// Rows that plant one text edit each (`from` empty: append `to`) in the same clean fixture.
+        fn edits(&mut self, group: &str, clean: &str, rows: &[(&str, &str, &str, &[&str])]) {
+            self.row(&format!("{group}: clean"), audit(clean), CLEAN);
+            for (name, from, to, want) in rows {
+                let name = format!("{group}: {name}");
+                let planted = match from.is_empty() {
+                    true => format!("{clean}\n{to}\n"),
+                    false => clean.replacen(from, to, 1),
+                };
+                if planted == clean {
+                    self.failed
+                        .push(format!("[{name}] the fixture lacks {from:?}"));
+                }
+                self.row(&name, audit(&planted), Ok(want));
+            }
+        }
+
+        fn finish(self) {
             assert!(
-                a.findings.iter().any(|f| f.contains("trigger")),
-                "{bad}: {:?}",
-                a.findings
+                self.failed.is_empty(),
+                "{} of {} rows failed:\n{}",
+                self.failed.len(),
+                self.rows,
+                self.failed.join("\n")
             );
         }
     }
 
-    #[test]
-    fn unimplemented_unplanned_quickshell_or_mios_action_is_rejected() {
-        // negative control: a mios: action in neither action_argv nor planned_actions
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"ghost-action\"\ntier = 1\nchord = \"SUPER+F6\"\naction = \"mios:no-such-verb\"\ncontexts = [\"game\"]\n");
-        assert!(
-            a.findings
-                .iter()
-                .any(|f| f
-                    .contains("neither in [keybindings.global.action_argv] nor planned_actions")),
-            "{:?}",
-            a.findings
-        );
-        // positive control: the same action listed as planned is accepted
-        let toml = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"ghost-action\"\ntier = 1\nchord = \"SUPER+F6\"\naction = \"mios:no-such-verb\"\ncontexts = [\"game\"]\n").replace("planned_actions = [\"quickshell:launcher\"", "planned_actions = [\"mios:no-such-verb\", \"quickshell:launcher\"");
-        let v: Value = toml.parse().unwrap();
-        assert!(analyze(&v, None).unwrap().findings.is_empty());
+    fn repo() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
     }
 
-    #[test]
-    fn tmux_root_key_may_not_shadow_a_reserved_chord_but_the_prefix_is_exempt() {
-        let clean = run("\n[keybindings]\ntmux_prefix = \"C-b\"\n[keybindings.agent]\naccept_chord = \"S-Enter\"\n");
-        assert!(clean.findings.is_empty(), "{:?}", clean.findings);
-        let bad = run(
-            "\n[keybindings]\ntmux_prefix = \"C-b\"\n[keybindings.agent]\naccept_chord = \"C-a\"\n",
-        );
-        assert!(
-            bad.findings
-                .iter()
-                .any(|f| f.contains("tmux root key C-a shadows reserved terminal chord")),
-            "{:?}",
-            bad.findings
-        );
-        // A prefix equal to a reserved chord is the tier-3 owner's own choice, not a root-table steal.
-        let own = run(
-            "\n[keybindings]\ntmux_prefix = \"C-a\"\n[keybindings.agent]\naccept_chord = \"C-a\"\n",
-        );
-        assert!(own.findings.is_empty(), "{:?}", own.findings);
-        assert_eq!(tmux_key_chord("S-Enter"), "SHIFT+Enter");
-        assert_eq!(tmux_key_chord("C-M-x"), "CTRL+ALT+x");
+    fn findings(ssot: &Value, lua: Option<&str>) -> Result<Vec<String>, String> {
+        analyze(ssot, lua).map(|a| a.findings)
     }
 
-    #[test]
-    fn missing_global_table_cannot_run() {
-        let v: Value = "[x]\ny = 1\n".parse().unwrap();
-        assert!(analyze(&v, None).is_err());
+    fn bind(id: &str, chord: &str, action: &str, more: &str) -> String {
+        format!("[[keybindings.global.bindings]]\nid = \"{id}\"\ntier = 1\nchord = \"{chord}\"\naction = \"{action}\"\n{more}\n")
     }
 
-    // ---- console context (C-16g) ----
+    /// The whole keyboard side: chord grammar, declared rows, compositor tables, the generated session, the shipped map.
     #[test]
-    fn console_is_not_a_default_context_and_takes_console_namespaces_only() {
-        // a row without contexts collides with a console-only row on the same chord? No: console is not default.
-        let a = run("\n[[keybindings.global.bindings]]\nid = \"vt-a\"\ntier = 2\nchord = \"SUPER+CTRL+F3\"\naction = \"tmux:menu\"\ncontexts = [\"console\"]\n[[keybindings.global.bindings]]\nid = \"desk-a\"\ntier = 1\nchord = \"SUPER+CTRL+F3\"\naction = \"exec:x\"\n");
-        assert!(
-            a.findings.iter().all(|f| !f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-        assert!(a.findings.is_empty(), "{:?}", a.findings);
-        // negative control: the same two rows both in console collide
-        let b = run("\n[[keybindings.global.bindings]]\nid = \"vt-a\"\ntier = 2\nchord = \"SUPER+CTRL+F3\"\naction = \"tmux:menu\"\ncontexts = [\"console\"]\n[[keybindings.global.bindings]]\nid = \"vt-b\"\ntier = 2\nchord = \"SUPER+CTRL+F3\"\naction = \"tmux:keymap\"\ncontexts = [\"console\"]\n");
-        assert!(
-            b.findings.iter().any(|f| f.starts_with("collision")),
-            "{:?}",
-            b.findings
-        );
-        let c = run("\n[[keybindings.global.bindings]]\nid = \"vt-hypr\"\ntier = 2\nchord = \"SUPER+CTRL+F4\"\naction = \"hypr:killactive\"\ncontexts = [\"console\"]\n");
-        assert!(
-            c.findings
-                .iter()
-                .any(|f| f.contains("cannot run on the console")),
-            "{:?}",
-            c.findings
-        );
-    }
+    fn chords_bindings_and_compositor_projection() {
+        const PASS: &str = "passthrough = [\"vm-passthrough\"]";
+        const REALIZED: &str = "realized_by = \"hyprland\"\npassthrough = [\"vm-passthrough\"]";
+        const GAME: &str = "contexts = [\"game\"]";
+        const VT: &str = "contexts = [\"console\"]";
+        const DISJOINT: &str = "contexts = [\"terminal\"]\npassthrough = [\"terminal\"]";
+        let mut t = Table::default();
 
-    #[test]
-    fn compositor_binds_are_not_active_on_the_console() {
-        let toml = format!("{BASE}\n[[keybindings.global.bindings]]\nid = \"vt-print\"\ntier = 2\nchord = \"SUPER+CTRL+Print\"\naction = \"tmux:menu\"\ncontexts = [\"console\"]\n");
-        let v: Value = toml.parse().unwrap();
-        let a = analyze(&v, Some("hl.bind(\"SUPER + CTRL + Print\", x)\n")).unwrap();
-        assert!(
-            a.findings.iter().all(|f| !f.starts_with("collision")),
-            "{:?}",
-            a.findings
-        );
-    }
-
-    // ---- literal duplicate (C-22) ----
-    #[test]
-    fn duplicate_compositor_bind_is_reported() {
-        let v: Value = BASE.parse().unwrap();
-        let one = analyze(
-            &v,
-            Some(" hl.bind(\"Print\", hl.dsp.exec_cmd(\"/usr/bin/mios-shot region\"))\n"),
+        // the normalizer vectors mios-inputd must pass too, so the gate and the daemon cannot drift apart
+        let vectors: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repo().join("usr/share/mios/keybinds/chord-vectors.json"))
+                .expect("the shared chord vectors are required"),
         )
         .unwrap();
-        assert!(one.findings.is_empty(), "{:?}", one.findings);
-        // the old generator: a dispatch bind beside the literal one
-        let two = analyze(&v, Some(" hl.bind(\"Print\", hl.dsp.exec_cmd(\"/usr/bin/mios-shot region\"))\n local b=mios_native_hl.bind(\"print\",mios_native_hl.dsp.exec_cmd(\"x\"))\n")).unwrap();
-        // two hl.bind lines on one chord are an ordinary collision (both [hyprland.lua], every compositor context)
-        assert!(
-            two.findings
-                .iter()
-                .any(|f| f.starts_with("collision chord print / print: ")
-                    && f.matches("[hyprland.lua]").count() == 2),
-            "{:?}",
-            two.findings
+        let cases = vectors["cases"].as_array().unwrap();
+        assert!(cases.len() >= 12);
+        assert!(cases.iter().any(|c| c["expect"].is_null()));
+        assert!(cases
+            .iter()
+            .any(|c| c["input"].as_str().unwrap().starts_with("BTN_") && c["expect"].is_array()));
+        for c in cases {
+            let input = c["input"].as_str().unwrap();
+            let got = normalize_chord(input, c["multi"].as_bool().unwrap_or(false));
+            let want: Option<Vec<String>> = c["expect"].as_array().map(|steps| {
+                steps
+                    .iter()
+                    .map(|s| s.as_str().unwrap().to_string())
+                    .collect()
+            });
+            t.rows += 1;
+            if got.clone().ok() != want
+                || want.is_some_and(|w| w.is_empty() || w.contains(&String::new()))
+            {
+                t.failed.push(format!("[chord {input:?}] got {got:?}"));
+            }
+        }
+        for (key, want) in [("S-Enter", "SHIFT+Enter"), ("C-M-x", "CTRL+ALT+x")] {
+            t.rows += 1;
+            if tmux_key_chord(key) != want {
+                t.failed
+                    .push(format!("[tmux key {key}] got {}", tmux_key_chord(key)));
+            }
+        }
+
+        // rows declared beside BASE; no generated session
+        let tmux = |accept: &str, prefix: &str| {
+            format!("[keybindings]\ntmux_prefix = \"{prefix}\"\n[keybindings.agent]\naccept_chord = \"{accept}\"\n")
+        };
+        let ghost = bind("ghost-action", "SUPER+F6", "mios:no-such-verb", GAME);
+        let vt_menu = bind("vt-a", "SUPER+CTRL+F3", "tmux:menu", VT);
+        let release = |chord: &str, trigger: &str| {
+            bind(
+                "launch",
+                chord,
+                "quickshell:launcher",
+                &format!("trigger = \"{trigger}\"\n{PASS}"),
+            )
+        };
+        let rows: Vec<(&str, String, &[&str])> = vec![
+            ("clean", String::new(), &[]),
+            ("the same chord twice", bind("dup", "super+space", "exec:x", ""), &["dup: chord SUPER+space is host-bound", "collision chord SUPER+space / SUPER+space: app-drawer [keybindings.global] vs dup"]),
+            ("the same chord in disjoint contexts", bind("other", "SUPER+Space", "exec:x", DISJOINT), &[]),
+            ("bypass without bypass_mod", bind("bad-bypass", "SUPER+b", "exec:x", &format!("bypass = \"SUPER+SHIFT+b\"\n{PASS}")), &["bad-bypass: bypass \"SUPER+SHIFT+b\" must use bypass_mod SUPER+CTRL"]),
+            ("host-bound in vm-passthrough", bind("leaky", "SUPER+n", "exec:x", ""), &["leaky: chord SUPER+n is host-bound in vm-passthrough"]),
+            ("a reserved terminal chord", bind("steals", "CTRL+c", "exec:x", "contexts = [\"terminal\"]"), &["steals: chord CTRL+c shadows reserved terminal chord \"CTRL+C\""]),
+            ("a multi-step prefix", bind("p1", "CTRL+x", "exec:x", GAME) + &bind("p2", "CTRL+x CTRL+b", "exec:y", GAME), &["prefix-collision chord CTRL+x / CTRL+x CTRL+b: p1"]),
+            ("duplicate id and undeclared namespace", bind("app-drawer", "SUPER+F9", "nope:x", GAME), &["app-drawer: duplicate binding id", "app-drawer: action \"nope:x\" must be <namespace>:<verb> with a namespace in action_namespaces"]),
+            ("tier out of range", bind("t9", "SUPER+F9", "exec:x", GAME).replace("tier = 1", "tier = 9"), &["t9: tier must be an integer 1..=4"]),
+            ("release trigger on its own modifier", release("SUPER+CTRL+Super_L", "release"), &[]),
+            ("release trigger on a letter", release("SUPER+CTRL+p", "release"), &["launch: trigger = \"release\" needs a modifier-only chord"]),
+            ("release trigger on a foreign modifier", release("SUPER+Control_L", "release"), &["launch: trigger = \"release\" needs a modifier-only chord"]),
+            ("unknown trigger", release("SUPER+CTRL+Super_L", "hold"), &["launch: trigger \"hold\" must be press or release"]),
+            ("a mios: action nobody implements", ghost.clone(), &["ghost-action: action \"mios:no-such-verb\" is neither in [keybindings.global.action_argv] nor planned_actions"]),
+            ("tmux accept chord", tmux("S-Enter", "C-b"), &[]),
+            ("tmux accept chord on a reserved chord", tmux("C-a", "C-b"), &["tmux root key C-a shadows reserved terminal chord \"CTRL+A\""]),
+            ("tmux accept chord with no key", tmux("C-", "C-b"), &["keybindings.agent.accept_chord: tmux key \"C-\" does not normalise"]),
+            ("the tmux prefix may be a reserved chord", tmux("C-a", "C-a"), &[]),
+            ("console is not a default context", vt_menu.clone() + &bind("desk-a", "SUPER+CTRL+F3", "exec:x", ""), &[]),
+            ("two console rows on one chord", vt_menu + &bind("vt-b", "SUPER+CTRL+F3", "tmux:keymap", VT), &["collision chord SUPER+CTRL+f3 / SUPER+CTRL+f3: vt-a [keybindings.global] vs vt-b [keybindings.global] in console"]),
+            ("a compositor action on the console", bind("vt-hypr", "SUPER+CTRL+F4", "hypr:killactive", VT), &["vt-hypr: action \"hypr:killactive\" cannot run on the console"]),
+        ];
+        let parse = |text: &str| text.parse::<Value>().unwrap();
+        for (name, extra, want) in &rows {
+            t.row(
+                name,
+                findings(&parse(&format!("{BASE}{extra}")), None),
+                Ok(want),
+            );
+        }
+        let planned = format!("{BASE}{ghost}").replace(
+            "planned_actions = [",
+            "planned_actions = [\"mios:no-such-verb\", ",
         );
+        t.row(
+            "the same action once planned",
+            findings(&parse(&planned), None),
+            CLEAN,
+        );
+        let close = bind("close", "SUPER+c", "hypr:killactive", REALIZED);
+        let no_hypr = format!(
+            "{BASE}{}",
+            bind("close", "SUPER+c", "hypr:killactive", PASS)
+        )
+        .replace("[\"hypr\", ", "[");
+        t.row("a namespace dropped from action_namespaces", findings(&parse(&no_hypr), None), Ok(&["close: action \"hypr:killactive\" must be <namespace>:<verb> with a namespace in action_namespaces"]));
+        t.row(
+            "no global table",
+            findings(&parse("[x]\ny = 1\n"), None),
+            Err("declares no [keybindings.global] table"),
+        );
+        let unread = parse(&BASE.replace(
+            "[[keybindings.global.bindings]]",
+            "[[keybindings.global.renamed]]",
+        ));
+        t.row(
+            "no bindings array",
+            findings(&unread, None),
+            Err("bindings is not an array of tables"),
+        );
+
+        // compositor tables and the generated session: (row, SSOT beside BASE, session, findings)
+        let scale = |chord: &str, action: &str| {
+            format!("[keybindings.global.action_argv]\n\"mios:session-scale-up\" = [\"/usr/bin/mios-gen\", \"session-scale\", \"up\"]\n{}[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + J\", dispatcher = \"layout\", args = \"togglesplit\", label = \"Toggle split direction\" }}, {{ key = \"SUPER + K\", dispatcher = \"exec_cmd\", args = \"/usr/bin/mios-gen session-scale up\", label = \"Scale up\" }}, {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"Close\" }} ]\n",
+                bind("session-scale-up", chord, action, REALIZED))
+        };
+        let scale_lua = "hl.bind(\"SUPER + J\", hl.dsp.layout(\"togglesplit\"))\nhl.bind(\"SUPER + K\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen session-scale up\"))\nhl.bind(\"SUPER + C\", hl.dsp.window.close())\n";
+        let term = "alacritty -e env -u TMUX /usr/libexec/mios/mios-terminal";
+        let probe = |chord: &str, action: &str| {
+            format!(
+                "[[keybindings.actions]]\nid = \"terminal\"\ndesktop_command = \"{term}\"\n{}",
+                bind("probe", chord, action, REALIZED)
+            )
+        };
+        let probe_lua = format!("hl.bind(\"SUPER + Return\", hl.dsp.exec_cmd(\"{term}\"))\nhl.bind(\"CTRL + ALT + SHIFT + m\", hl.dsp.exec_cmd(\"{term} --action system\"))\n do local d=mios_native_hl.dsp.exec_cmd(\"/usr/libexec/mios/mios-inputd dispatch 'exec:alacritty'\")\n local b=mios_native_hl.bind(\"CTRL+ALT+SHIFT+f9\",d)\n if b then end end\n");
+        let system = format!("probe: realized_by hyprland on CTRL+ALT+SHIFT+m but hyprland.lua binds that chord to hl.dsp.exec_cmd(\"{term} --action system\"), which does not run exec:alacritty");
+        let system = [system.as_str()];
+        let room = |key: &str, enabled: bool| {
+            format!("[keybindings.global.action_argv]\n\"mios:hyprland-3d-toggle\" = [\"/usr/bin/mios-gen\", \"hyprland-3d-toggle\"]\n{}[desktop.shaderglass]\nbindings = [ {{ key = \"SUPER + G\", args = \"toggle\", label = \"ShaderGlass\" }} ]\n[desktop.hyprland.hypr3d]\nenabled = {enabled}\ntoggle_key = \"{key}\"\n",
+                bind("hypr3d-toggle", "SUPER+F12", "mios:hyprland-3d-toggle", REALIZED))
+        };
+        let room_lua = "hl.bind(\"SUPER + G\", hl.dsp.exec_cmd(\"/usr/bin/mios-shaderglass toggle\"))\n hl.bind(\"SUPER + F12\", hl.dsp.exec_cmd(\"/usr/bin/mios-gen hyprland-3d-toggle\"))\n";
+        let closing = format!("{close}[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", dispatcher = \"window.close\", label = \"close\" }} ]\n");
+        const NO_BIND: &[&str] =
+            &["close: realized_by hyprland but no compositor binding for SUPER+c exists"];
+        let print = " hl.bind(\"Print\", hl.dsp.exec_cmd(\"/usr/bin/mios-shot region\"))\n";
+        let print_twice = format!(
+            "{print} local b=mios_native_hl.bind(\"print\",mios_native_hl.dsp.exec_cmd(\"x\"))\n"
+        );
+        let rows: Vec<(&str, String, Option<&str>, &[&str])> = vec![
+            ("realized row on another entry's chord", scale("SUPER+J", "mios:session-scale-up"), Some(scale_lua), &["session-scale-up: realized_by hyprland on SUPER+j but that chord is desktop.hyprland.bindings:Toggle split direction", "but hyprland.lua binds that chord to hl.dsp.layout(\"togglesplit\"), which does not run mios:session-scale-up"]),
+            ("realized hypr: row on another entry's chord", scale("SUPER+J", "hypr:killactive"), Some(scale_lua), &["in the compositor tables, which does not run hypr:killactive", "hyprland.lua binds that chord to hl.dsp.layout(\"togglesplit\"), which does not run hypr:killactive"]),
+            ("the entry that runs the row's argv", scale("SUPER+K", "mios:session-scale-up"), Some(scale_lua), &[]),
+            ("the entry that runs the row's hypr: verb", scale("SUPER+C", "hypr:killactive"), Some(scale_lua), &[]),
+            ("exec row on a literal that only mentions it", probe("CTRL+ALT+SHIFT+m", "exec:alacritty"), Some(&probe_lua), &system),
+            ("terminal row on the system terminal literal", probe("CTRL+ALT+SHIFT+m", "exec:mios-terminal"), Some(&probe_lua), &["does not run exec:mios-terminal"]),
+            ("exec row on a wrapper in the literal", probe("SUPER+Return", "exec:env"), Some(&probe_lua), &["does not run exec:env"]),
+            ("exec row on its own dispatch handle", probe("CTRL+ALT+SHIFT+F9", "exec:alacritty"), Some(&probe_lua), &[]),
+            ("terminal row on its literal", probe("SUPER+Return", "exec:mios-terminal"), Some(&probe_lua), &[]),
+            ("the room toggle on a held chord", room("SUPER + G", true), Some(room_lua), &["collision chord SUPER+g / SUPER+g: desktop.shaderglass.bindings:ShaderGlass [desktop.shaderglass.bindings] vs desktop.hyprland.hypr3d.toggle_key"]),
+            ("the room toggle on its own chord", room("SUPER + F12", true), Some(room_lua), &[]),
+            ("a disabled room binds no toggle", room("SUPER + G", false), Some(room_lua), &[]),
+            ("a realized row the session binds", closing.clone(), Some("hl.bind(\"SUPER\" .. \" + \" .. \"C\", hl.dsp.window.close())"), &[]),
+            ("a realized row the session dropped", closing, Some("-- binding removed from projection"), NO_BIND),
+            ("a realized row with no compositor at all", close, None, NO_BIND),
+            ("compositor binds are not active on the console", bind("vt-print", "SUPER+CTRL+Print", "tmux:menu", VT), Some("hl.bind(\"SUPER + CTRL + Print\", x)\n"), &[]),
+            ("one literal bind", String::new(), Some(print), &[]),
+            ("a dispatch bind beside the literal", String::new(), Some(&print_twice), &["collision chord print / print: hl.bind(Print) [hyprland.lua] vs hl.bind(print) [hyprland.lua]"]),
+        ];
+        for (name, extra, lua, want) in &rows {
+            t.row(
+                name,
+                findings(&parse(&format!("{BASE}{extra}")), *lua),
+                Ok(want),
+            );
+        }
+        // a rule that takes any word of the command would accept both literals the exec rows above refuse
+        for (prog, cmd) in [
+            ("alacritty", format!("{term} --action system")),
+            ("env", term.to_string()),
+        ] {
+            assert!(cmd
+                .split_whitespace()
+                .any(|w| w == prog || w.ends_with(&format!("/{prog}"))));
+        }
+        // two table entries on one chord collide once; the session's copy of them is not reported again
+        let twice = parse(&format!("{BASE}[desktop.hyprland]\nbindings = [ {{ key = \"SUPER + C\", label = \"close\" }}, {{ key = \"super+c\", label = \"copy\" }} ]\n"));
+        let lua = "hl.bind(\"SUPER + C\", hl.dsp.window.close())\nhl.bind(\"SUPER\" .. \" + \" .. key, x)\nhl.bind(\n";
+        let counted = analyze(&twice, Some(lua)).map(|a| {
+            let counts = format!("{} literal, {} dynamic", a.lua_literal, a.lua_dynamic);
+            a.findings.into_iter().chain([counts]).collect()
+        });
+        t.row(
+            "one binding in table and session, two tables collide",
+            counted,
+            Ok(&[
+                "collision chord SUPER+c / SUPER+c: desktop.hyprland.bindings:close",
+                "1 literal, 2 dynamic",
+            ]),
+        );
+
+        // the shipped SSOT and its generated session
+        let verdict = |root: &Path| {
+            let r = check(root);
+            match r.could_not_run {
+                Some(why) => Err(why),
+                None => Ok(r
+                    .findings
+                    .into_iter()
+                    .chain([r.summary])
+                    .collect::<Vec<_>>()),
+            }
+        };
+        t.row(
+            "the shipped map",
+            verdict(&repo()),
+            Ok(&["not audited): 0 finding(s)"]),
+        );
+        let vendor = mios_resolver::resolve_vendor_projection(&repo()).unwrap();
+        let session =
+            std::fs::read_to_string(repo().join("usr/share/mios/hyprland/hyprland.lua")).unwrap();
+        let global = &vendor["keybindings"]["global"];
+        let declared = global["bindings"].as_array().unwrap();
+        let tiers: BTreeSet<i64> = declared
+            .iter()
+            .filter_map(|b| b["tier"].as_integer())
+            .collect();
+        let ids: BTreeSet<&str> = declared.iter().filter_map(|b| b["id"].as_str()).collect();
+        let namespaces = str_list(global.get("action_namespaces"));
+        let controller = &global["controller"];
+        for (rule, holds) in [
+            (
+                "bypass_mod starts with SUPER",
+                global["bypass_mod"].as_str().unwrap().starts_with("SUPER"),
+            ),
+            (
+                "the core namespaces are declared",
+                ["hypr", "exec", "quickshell", "mios", "tmux", "readline"]
+                    .iter()
+                    .all(|n| namespaces.iter().any(|x| x == n)),
+            ),
+            (
+                "at least five reserved terminal chords",
+                str_list(global.get("reserved_terminal")).len() >= 5,
+            ),
+            ("tiers 1 to 3 are used", (1..=3).all(|n| tiers.contains(&n))),
+            (
+                "every binding id is unique",
+                !declared.is_empty() && ids.len() == declared.len(),
+            ),
+            (
+                "the Guide layer maps BTN_TL",
+                controller["system_layer"].get("BTN_TL").is_some(),
+            ),
+            (
+                "exclusive_grab is a boolean",
+                controller["exclusive_grab"].as_bool().is_some(),
+            ),
+            (
+                "no recovery_argv",
+                controller.get("recovery_argv").is_none(),
+            ),
+        ] {
+            t.rows += 1;
+            if !holds {
+                t.failed
+                    .push(format!("[shipped contract] {rule}: no longer true"));
+            }
+        }
+        let with = |rows: &str, lua: &str| {
+            let mut v = vendor.clone();
+            let more = parse(rows)["keybindings"]["global"]["bindings"].clone();
+            v["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .extend(more.as_array().unwrap().iter().cloned());
+            findings(&v, Some(lua))
+        };
+        let concat =
+            session.clone() + "\nhl.bind(\"SUPER\" .. \" + \" .. \"F7\", hl.dsp.window.close())\n";
+        t.row(
+            "shipped: a concatenated literal",
+            with(
+                &bind("concat", "SUPER+F7", "hypr:killactive", REALIZED),
+                &concat,
+            ),
+            CLEAN,
+        );
+        t.row("shipped: a concatenated literal that runs something else", with(&bind("concat", "SUPER+F7", "exec:x", REALIZED), &concat), Ok(&["concat: realized_by hyprland on SUPER+f7 but hyprland.lua binds that chord to hl.dsp.window.close(), which does not run exec:x"]));
+        t.row(
+            "shipped: a compositor chord taken again",
+            with(&bind("dup", "super+C", "hypr:killactive", PASS), &session),
+            Ok(&[
+                "close-window [keybindings.global] vs dup [keybindings.global]",
+                "dup [keybindings.global] vs desktop.hyprland.bindings:Close window",
+                "dup [keybindings.global] vs hl.bind(SUPER + C) [hyprland.lua]",
+            ]),
+        );
+        t.row(
+            "shipped: a reserved terminal chord",
+            with(
+                &bind("steal", "CTRL+c", "exec:x", "contexts = [\"terminal\"]"),
+                &session,
+            ),
+            Ok(&["steal: chord CTRL+c shadows reserved terminal chord"]),
+        );
+        t.row(
+            "shipped: a host chord leaking to the VM",
+            with(&bind("leak", "SUPER+F9", "exec:x", ""), &session),
+            Ok(&["leak: chord SUPER+f9 is host-bound in vm-passthrough"]),
+        );
+        t.row(
+            "shipped: a bypass without bypass_mod",
+            with(
+                &bind(
+                    "badbypass",
+                    "SUPER+F8",
+                    "exec:x",
+                    &format!("bypass = \"SUPER+SHIFT+F8\"\n{PASS}"),
+                ),
+                &session,
+            ),
+            Ok(&["badbypass: bypass \"SUPER+SHIFT+F8\" must use bypass_mod"]),
+        );
+        t.row(
+            "shipped: a realized row nothing binds",
+            with(&bind("ghost", "SUPER+F7", "exec:x", REALIZED), &session),
+            Ok(&["ghost: realized_by hyprland but no compositor binding for SUPER+f7 exists"]),
+        );
+        let undrawn: Vec<&str> = session
+            .lines()
+            .filter(|l| !(l.contains("hl.bind(") && l.contains("drawer toggle")))
+            .collect();
+        assert!(
+            undrawn.len() < session.lines().count(),
+            "the drawer binds must exist for the row below"
+        );
+        t.row(
+            "shipped: the drawer binds removed",
+            findings(&vendor, Some(&undrawn.join("\n"))),
+            Ok(&["app-drawer: realized_by hyprland but no compositor binding"]),
+        );
+        let fullscreen = session.clone() + "\nhl.bind(\"SUPER + F11\", hl.dsp.window.fullscreen({mode=\"fullscreen\",action=\"toggle\"}))\n";
+        t.row(
+            "shipped: a literal bound twice",
+            findings(&vendor, Some(&fullscreen)),
+            Ok(&["collision chord SUPER+f11"]),
+        );
+        let accept = |chord: Value| {
+            let mut v = vendor.clone();
+            v["keybindings"]["agent"]["accept_chord"] = chord;
+            findings(&v, Some(&session))
+        };
+        t.row(
+            "shipped: the accept chord on a reserved chord",
+            accept("C-a".into()),
+            Ok(&["tmux root key C-a shadows reserved terminal chord"]),
+        );
+        t.row(
+            "shipped: the accept chord on the prefix",
+            accept(vendor["keybindings"]["tmux_prefix"].clone()),
+            CLEAN,
+        );
+        let mut native = vendor.clone();
+        native["keybindings"]["global"]["native_actions"]["mios:vm-command-modifier"] =
+            "shell".into();
+        t.row(
+            "shipped: an unsupported native realizer",
+            findings(&native, Some(&session)),
+            Ok(&["native action realizer: mios:vm-command-modifier"]),
+        );
+
+        // the subjects themselves
+        let tree = tempfile::tempdir().unwrap();
+        let mios = tree.path().join("usr/share/mios");
+        std::fs::create_dir_all(mios.join("hyprland")).unwrap();
+        t.row("no SSOT", verdict(tree.path()), Err("mios.toml is missing"));
+        std::fs::write(mios.join("mios.toml"), "not = [toml").unwrap();
+        t.row(
+            "an SSOT that does not parse",
+            verdict(tree.path()),
+            Err("the vendor SSOT did not resolve"),
+        );
+        std::fs::write(mios.join("mios.toml"), BASE).unwrap();
+        t.row(
+            "no generated session",
+            verdict(tree.path()),
+            Err("required compositor projection missing/unreadable"),
+        );
+        std::fs::write(mios.join("hyprland/hyprland.lua"), print).unwrap();
+        t.row(
+            "a small tree",
+            verdict(tree.path()),
+            Ok(&["2 declared binding(s), 0 compositor table binding(s), 1 literal"]),
+        );
+        t.finish();
     }
 
-    // ---- controller audit (C-23 / INV-10) ----
+    /// A controller map in which every MiOS-owned context resolves every input.
     const NAV: &str = r#"
 [keybindings]
 [[keybindings.actions]]
@@ -2437,273 +2479,177 @@ jump_button = "BTN_SOUTH"
 crouch_button = "BTN_WEST"
 "#;
 
-    fn audit(toml: &str) -> Vec<String> {
-        let v: Value = toml.parse().unwrap();
-        let g = &v["keybindings"]["global"];
-        let ns: BTreeSet<String> = str_list(g.get("action_namespaces")).into_iter().collect();
-        let imp: BTreeSet<String> = g
+    fn audit(toml: &str) -> Result<Vec<String>, String> {
+        let v: Value = toml.parse().map_err(|e| format!("fixture: {e}"))?;
+        Ok(inspect(&v))
+    }
+
+    fn inspect(v: &Value) -> Vec<String> {
+        let global = &v["keybindings"]["global"];
+        let list = |key: &str| str_list(global.get(key)).into_iter().collect();
+        let implemented = global
             .get("action_argv")
             .and_then(Value::as_table)
-            .map(|t| t.keys().cloned().collect())
+            .map(|argv| argv.keys().cloned().collect())
             .unwrap_or_default();
-        controller_audit(&v, &ns, &imp, &BTreeSet::new(), None)
+        controller_audit(
+            v,
+            &list("action_namespaces"),
+            &implemented,
+            &list("planned_actions"),
+            global.get("native_actions").and_then(Value::as_table),
+        )
     }
 
-    #[test]
-    fn complete_nav_map_has_no_findings() {
-        assert!(audit(NAV).is_empty(), "{:?}", audit(NAV));
-    }
+    /// The stick and trigger rows every profile of the camera app carries.
+    const MON_ROWS: &str = r#"LS_LEFT = "key:ALT+4"
+LS_RIGHT = "key:ALT+6"
+LS_UP = "key:ALT+8"
+LS_DOWN = "key:ALT+2"
+RS_LEFT = "key:ALT+7"
+RS_RIGHT = "key:ALT+9"
+RS_UP = "key:ALT+3"
+RS_DOWN = "key:ALT+1"
+BTN_TL2 = "key:ALT+MINUS"
+BTN_TR2 = "key:ALT+EQUAL"
+BTN_THUMBL = "key:ALT+z"
+BTN_THUMBR = "key:ALT+5"
+"#;
 
-    #[test]
-    fn unmapped_input_is_a_finding_and_none_counts_as_mapped() {
-        let f = audit(&NAV.replace("BTN_EAST = [\"key:ESC\", \"key:ALT+LEFT\"]\n", ""));
-        assert!(
-            f.iter()
-                .any(|x| x.contains("desktop-2d (desktop): BTN_EAST unmapped")),
-            "{f:?}"
+    /// `nav` with a foreground camera app over its base profiles.
+    fn with_mon(nav: &str) -> String {
+        let mut out = nav.replacen(
+            "flick_off = 0.3",
+            "flick_off = 0.3\napp_poll_ms = 250\napp_query_timeout_ms = 150",
+            1,
         );
-        // terminal profiles inherit desktop: they lose BTN_EAST too (inheritance is resolved)
-        assert!(
-            f.iter()
-                .any(|x| x.contains("terminal (terminal_plain): BTN_EAST unmapped")),
-            "{f:?}"
-        );
-        let g = audit(&NAV.replace(
-            "BTN_EAST = [\"key:ESC\", \"key:ALT+LEFT\"]",
-            "BTN_EAST = \"none\"",
-        ));
-        assert!(g.is_empty(), "{g:?}");
+        out += r#"
+[keybindings.global.controller.nav.apps.mon]
+exe = ["/usr/bin/mios-mons"]
+user_exe = ["/home/mios/.local/bin/mios-mons-sample"]
+camera = true
+contexts = { terminal = "mon", console = "mon_console" }
+[keybindings.global.controller.nav.apps.mon.repeat]
+LS_UP = [200, 70]
+RS_UP = [200, 70]
+RS_DOWN = [200, 70]
+BTN_TL2 = [250, 90]
+"#;
+        for (profile, base) in [
+            ("mon_tmux", "terminal_tmux"),
+            ("mon_plain", "terminal_plain"),
+            ("mon_console_tmux", "console_tmux"),
+            ("mon_console_plain", "console_plain"),
+        ] {
+            out += &format!(
+                "[keybindings.global.controller.nav.{profile}]\ninherits = \"{base}\"\n{MON_ROWS}"
+            );
+        }
+        out
     }
 
-    /// (a) `tmux:key Space` (the menu key, bound by name, not in `bindings`) is a valid client-exact route; a key
-    /// that is bound nowhere is still rejected.
+    /// The controller map, held to what mios-inputd accepts: it refuses a bad base map whole and drops a bad app layer,
+    /// and the gate fails the tree for both.
     #[test]
-    fn named_tmux_keys_are_prefix_keys() {
-        let ok = audit(&NAV.replacen(
+    fn controller_map() {
+        let mut t = Table::default();
+        let menu = NAV.replacen(
             "BTN_TL2 = \"tmux:key p\"",
             "BTN_TL2 = \"tmux:key Space\"",
             1,
-        ));
-        assert!(ok.is_empty(), "{ok:?}");
-        let bad = audit(
-            &NAV.replacen(
-                "BTN_TL2 = \"tmux:key p\"",
-                "BTN_TL2 = \"tmux:key Space\"",
-                1,
-            )
-            .replacen("menu_key = \"Space\"\n", "", 1),
         );
-        assert!(
-            bad.iter()
-                .any(|x| x.contains("tmux:key \"Space\" is not a prefix key")),
-            "{bad:?}"
-        );
-    }
-
-    #[test]
-    fn nav_grammar_violations_are_findings() {
-        let cases = [
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"app\"",
-                "\"app\" is not a nav value",
-            ),
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"\"",
-                "use \"none\" to unbind",
-            ),
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = \"bogus\"",
-                "must be <namespace>:<verb>",
-            ),
-            (
-                "BTN_MODE = \"tmux:menu\"",
-                "BTN_MODE = \"hypr:killactive\"",
-                "cannot run on the console",
-            ),
-            (
-                "BTN_TL2 = \"tmux:key p\"",
-                "BTN_TL2 = \"tmux:key q\"",
-                "tmux:key \"q\" is not a prefix key",
-            ),
-            // (a) tmux:menu is client-exact only through the menu key; without one it has no route
-            (
+        t.edits(
+            "menu key",
+            &menu,
+            &[(
+                "unbound",
                 "menu_key = \"Space\"\n",
                 "",
-                "tmux:menu needs [keybindings.tmux].menu_key",
-            ),
-            (
-                "RS_LEFT = \"tmux:focus left\"",
-                "RS_LEFT = \"tmux:warp left\"",
-                "unknown tmux verb",
-            ),
-            (
-                "BTN_THUMBR = \"key:CTRL+0\"",
-                "BTN_THUMBR = \"key:CTRL+0\"\nBTN_NORTH = \"key:F\"",
-                "owned by the capture contract",
-            ),
-            (
-                "desktop-2d = \"desktop\"",
-                "desktop-2d = \"desktop\"\napp-capture = \"desktop\"",
-                "captured contexts belong to the app",
-            ),
-            (
-                "desktop-2d = \"desktop\"",
-                "desktop-2d = \"desktop\"\ndesktop-3d = \"desktop\"",
-                "the room has its own map",
-            ),
-            (
-                "flick_off = 0.3",
-                "flick_off = 0.3\ntmux_sockets = \"mios-human\"",
-                "tmux_sockets: must be a list",
-            ),
-            (
-                "flick_off = 0.3",
-                "flick_off = 0.3\ntmux_sockets = [\"mios human\"]",
-                "tmux_sockets: must be a list",
-            ),
-            (
-                "BTN_START = \"none\"",
-                "BTN_START = \"pointer:wheel-up\"",
-                "cannot run on the console",
-            ),
-            (
-                "RS_UP = \"none\"",
-                "RS_UP = \"pointer:cursor\"",
-                "only a button can fire it",
-            ),
-            (
-                "TOGGLE_CHORD = \"mios:graphical-vt\"",
-                "TOGGLE_CHORD = \"pointer:cursor\"",
-                "only a button can fire it",
-            ),
-            (
-                "inherits = \"console_plain\"",
-                "inherits = \"console_tmux\"",
-                "inherits cycle",
-            ),
-            (
-                "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]",
-                "BTN_SOUTH = [\"key:ENTER\"]",
-                "value must be",
-            ),
-            ("flick_off = 0.3", "flick_off = 0.7", "flick_off"),
-            (
-                "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]",
-                "mode_override_chord = [\"BTN_MODE\", \"BTN_THUMBL\"]",
-                "share BTN_THUMBL",
-            ),
-            (
-                "crouch_button = \"BTN_WEST\"",
-                "crouch_button = \"BTN_SOUTH\"",
-                "both use BTN_SOUTH",
-            ),
-            (
-                "BTN_DPAD_UP = [400, 60]",
-                "BTN_BOGUS = [400, 60]",
-                "repeat.BTN_BOGUS",
-            ),
-            (
-                "console = \"console\"",
-                "console = \"vpad\"",
-                "the console has no virtual-pad consumer",
-            ),
-            // mios-inputd nav.rs refuses these (the whole controller config, for a base profile); the gate must too.
-            (
-                "BTN_DPAD_UP = [400, 60]",
-                "BTN_DPAD_UP = [10, 5]",
-                "repeat.BTN_DPAD_UP: needs a known input and [delay_ms, rate_ms], delay 50..=5000",
-            ),
-            (
-                "flick_on = 0.6\nflick_off = 0.3",
-                "flick_off = 0.7",
-                "flick_off (0.7) < flick_on (0.6)",
-            ),
-            (
-                "flick_on = 0.6",
-                "flick_on = \"high\"",
-                "flick_on and flick_off must be numbers",
-            ),
-            (
-                "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]",
-                "BTN_SOUTH = \"pointer:wheel-up\"",
-                "only LS_*/RS_* can drive it",
-            ),
-            (
-                "LS_UP = \"pointer:wheel-up\"",
-                "LS_UP = \"pointer:scroll-up\"",
-                "unknown pointer verb",
-            ),
-            (
-                "LS_LEFT = \"pointer:hwheel-left\"",
-                "LS_LEFT = [\"pointer:hwheel-left\", \"none\"]",
-                "cannot be a tap or hold",
-            ),
-            (
-                "BTN_MODE = \"quickshell:drawer-toggle\"",
-                "BTN_MODE = [\"quickshell:drawer-toggle\", \"quickshell:keymap-toggle\"]",
-                "BTN_MODE takes one tap action",
-            ),
-            (
-                "RS_UP = \"hypr:movefocus up\"",
-                "RS_UP = [\"hypr:movefocus up\", \"hypr:movefocus down\"]",
-                "a stick direction takes one action",
-            ),
-            (
-                "TOGGLE_CHORD = \"mios:graphical-vt\"",
-                "TOGGLE_CHORD = [\"mios:graphical-vt\", \"none\"]",
-                "the toggle chord takes one action",
-            ),
-            (
-                "RS_LEFT = \"tmux:focus left\"",
-                "RS_LEFT = \"tmux:focus west\"",
-                "tmux:focus takes left, right, up or down",
-            ),
-            (
-                "bindings = [{ key = \"h\" }, ",
-                "bindings = [",
-                "tmux:focus needs the prefix key h",
-            ),
-            (
-                "BTN_TL2 = \"tmux:key p\"",
-                "BTN_TL2 = \"tmux:page-up now\"",
-                "tmux:page-up takes no argument",
-            ),
-        ];
-        for (from, to, want) in cases {
-            assert!(NAV.contains(from), "fixture lacks {from}");
-            let f = audit(&NAV.replacen(from, to, 1));
-            assert!(
-                f.iter().any(|x| x.contains(want)),
-                "{to:?} -> want {want:?}, got {f:?}"
-            );
-        }
-    }
+                &["tmux:key \"Space\" is not a prefix key", "controller.nav.console_tmux.BTN_MODE: tmux:menu needs [keybindings.tmux].menu_key", "controller.nav console (console_tmux).BTN_MODE: tmux:menu needs [keybindings.tmux].menu_key"],
+            )],
+        );
+        t.edits("nav", NAV, &[
+            ("\"app\" is not a nav value", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"app\"", &["\"app\" is not a nav value"]),
+            ("an empty value", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"\"", &["use \"none\" to unbind"]),
+            ("no namespace", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = \"bogus\"", &["must be <namespace>:<verb>"]),
+            ("a compositor action on the console", "BTN_MODE = \"tmux:menu\"", "BTN_MODE = \"hypr:killactive\"", &["cannot run on the console"]),
+            ("an unbound prefix key", "BTN_TL2 = \"tmux:key p\"", "BTN_TL2 = \"tmux:key q\"", &["tmux:key \"q\" is not a prefix key"]),
+            ("tmux:menu without a menu key", "menu_key = \"Space\"\n", "", &["controller.nav.console_tmux.BTN_MODE: tmux:menu needs [keybindings.tmux].menu_key", "controller.nav console (console_tmux).BTN_MODE: tmux:menu needs [keybindings.tmux].menu_key"]),
+            ("an unknown tmux verb", "RS_LEFT = \"tmux:focus left\"", "RS_LEFT = \"tmux:warp left\"", &["unknown tmux verb"]),
+            ("North remapped", "BTN_THUMBR = \"key:CTRL+0\"", "BTN_THUMBR = \"key:CTRL+0\"\nBTN_NORTH = \"key:F\"", &["desktop-2d (desktop): BTN_NORTH is owned by the capture contract", "terminal (terminal_tmux): BTN_NORTH is owned by the capture contract", "terminal (terminal_plain): BTN_NORTH is owned by the capture contract"]),
+            ("a captured context", "desktop-2d = \"desktop\"", "desktop-2d = \"desktop\"\napp-capture = \"desktop\"", &["captured contexts belong to the app"]),
+            ("the room context", "desktop-2d = \"desktop\"", "desktop-2d = \"desktop\"\ndesktop-3d = \"desktop\"", &["the room has its own map"]),
+            ("tmux_sockets is text", "flick_off = 0.3", "flick_off = 0.3\ntmux_sockets = \"mios-human\"", &["tmux_sockets: must be a list"]),
+            ("a socket name with a space", "flick_off = 0.3", "flick_off = 0.3\ntmux_sockets = [\"mios human\"]", &["tmux_sockets: must be a list"]),
+            ("the wheel on the console", "BTN_START = \"none\"", "BTN_START = \"pointer:wheel-up\"", &["console (console_plain).BTN_START: action \"pointer:wheel-up\" cannot run on the console", "console (console_tmux).BTN_START: action \"pointer:wheel-up\" cannot run on the console", "controller.nav.console_plain.BTN_START: pointer: is the analog wheel; only LS_*/RS_* can drive it"]),
+            ("cursor mode on a console stick", "RS_UP = \"none\"", "RS_UP = \"pointer:cursor\"", &["controller.nav.console_plain.RS_UP: pointer:cursor toggles cursor mode; only a button can fire it", "console (console_tmux).RS_UP: pointer:cursor toggles cursor mode; only a button can fire it", "console (console_plain).RS_UP: pointer:cursor toggles cursor mode; only a button can fire it"]),
+            ("cursor mode on the toggle chord", "TOGGLE_CHORD = \"mios:graphical-vt\"", "TOGGLE_CHORD = \"pointer:cursor\"", &["controller.nav.console_plain.TOGGLE_CHORD: pointer:cursor toggles cursor mode; only a button can fire it", "console (console_tmux).TOGGLE_CHORD: pointer:cursor toggles cursor mode; only a button can fire it", "console (console_plain).TOGGLE_CHORD: pointer:cursor toggles cursor mode; only a button can fire it"]),
+            ("an inherits cycle", "inherits = \"console_plain\"", "inherits = \"console_tmux\"", &["inherits cycle"]),
+            ("one entry in a tap/hold pair", "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]", "BTN_SOUTH = [\"key:ENTER\"]", &["value must be"]),
+            ("flick_off above flick_on", "flick_off = 0.3", "flick_off = 0.7", &["flick_off"]),
+            ("override and toggle share a button", "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]", "mode_override_chord = [\"BTN_MODE\", \"BTN_THUMBL\"]", &["share BTN_THUMBL"]),
+            ("two room roles on one button", "crouch_button = \"BTN_WEST\"", "crouch_button = \"BTN_SOUTH\"", &["both use BTN_SOUTH"]),
+            ("an unknown repeat input", "BTN_DPAD_UP = [400, 60]", "BTN_BOGUS = [400, 60]", &["repeat.BTN_BOGUS"]),
+            ("a virtual pad on the console", "console = \"console\"", "console = \"vpad\"", &["the console has no virtual-pad consumer"]),
+            ("a repeat out of range", "BTN_DPAD_UP = [400, 60]", "BTN_DPAD_UP = [10, 5]", &["repeat.BTN_DPAD_UP: needs a known input and [delay_ms, rate_ms], delay 50..=5000"]),
+            ("flick_off above the default flick_on", "flick_on = 0.6\nflick_off = 0.3", "flick_off = 0.7", &["flick_off (0.7) < flick_on (0.6)"]),
+            ("flick_on is text", "flick_on = 0.6", "flick_on = \"high\"", &["flick_on and flick_off must be numbers"]),
+            ("the wheel on a button", "BTN_SOUTH = [\"key:ENTER\", \"key:SHIFT+ENTER\"]", "BTN_SOUTH = \"pointer:wheel-up\"", &["only LS_*/RS_* can drive it"]),
+            ("an unknown pointer verb", "LS_UP = \"pointer:wheel-up\"", "LS_UP = \"pointer:scroll-up\"", &["unknown pointer verb"]),
+            ("the wheel in a tap/hold pair", "LS_LEFT = \"pointer:hwheel-left\"", "LS_LEFT = [\"pointer:hwheel-left\", \"none\"]", &["LS_LEFT: pointer: is analog and cannot be a tap or hold", "LS_LEFT: a stick direction takes one action"]),
+            ("a tap/hold pair on Guide", "BTN_MODE = \"quickshell:drawer-toggle\"", "BTN_MODE = [\"quickshell:drawer-toggle\", \"quickshell:keymap-toggle\"]", &["BTN_MODE takes one tap action"]),
+            ("a tap/hold pair on a stick", "RS_UP = \"hypr:movefocus up\"", "RS_UP = [\"hypr:movefocus up\", \"hypr:movefocus down\"]", &["a stick direction takes one action"]),
+            ("a tap/hold pair on the toggle chord", "TOGGLE_CHORD = \"mios:graphical-vt\"", "TOGGLE_CHORD = [\"mios:graphical-vt\", \"none\"]", &["the toggle chord takes one action"]),
+            ("tmux:focus a bad direction", "RS_LEFT = \"tmux:focus left\"", "RS_LEFT = \"tmux:focus west\"", &["tmux:focus takes left, right, up or down"]),
+            ("tmux:focus without its prefix key", "bindings = [{ key = \"h\" }, ", "bindings = [", &["tmux:focus needs the prefix key h"]),
+            ("an argument tmux:page-up does not take", "BTN_TL2 = \"tmux:key p\"", "BTN_TL2 = \"tmux:page-up now\"", &["tmux:page-up takes no argument"]),
+            ("an unmapped input", "BTN_EAST = [\"key:ESC\", \"key:ALT+LEFT\"]\n", "", &["desktop-2d (desktop): BTN_EAST unmapped", "terminal (terminal_plain): BTN_EAST unmapped", "terminal (terminal_tmux): BTN_EAST unmapped"]),
+            ("none counts as mapped", "BTN_EAST = [\"key:ESC\", \"key:ALT+LEFT\"]", "BTN_EAST = \"none\"", &[]),
+            ("the menu key is a prefix key", "BTN_TL2 = \"tmux:key p\"", "BTN_TL2 = \"tmux:key Space\"", &[]),
+            ("clone_ff_effects_max 0", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = 0\n", &[]),
+            ("clone_ff_effects_max 16", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = 16\n", &[]),
+            ("clone_ff_effects_max 96", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = 96\n", &[]),
+            ("clone_ff_effects_max 97", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = 97\n", &["controller.clone_ff_effects_max: a whole number of effects"]),
+            ("clone_ff_effects_max -1", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = -1\n", &["controller.clone_ff_effects_max: a whole number of effects"]),
+            ("clone_ff_effects_max \"16\"", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = \"16\"\n", &["controller.clone_ff_effects_max: a whole number of effects"]),
+            ("clone_ff_effects_max 1.5", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nclone_ff_effects_max = 1.5\n", &["controller.clone_ff_effects_max: a whole number of effects"]),
+            ("teleport in the shipped order", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { enabled = false, identity_sources = [\"usb_serial\", \"uniq\", \"phys\"] }\n", &[]),
+            ("teleport with one source", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { identity_sources = [\"uniq\"] }\n", &[]),
+            ("teleport with an unknown source", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { identity_sources = [\"usb_serial\", \"serial\"] }\n", &["identity_sources: unknown source \"serial\""]),
+            ("teleport with no source", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { identity_sources = [] }\n", &["identity_sources: one or more distinct sources"]),
+            ("teleport with a repeated source", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { identity_sources = [\"uniq\", \"uniq\"] }\n", &["identity_sources: one or more distinct sources"]),
+            ("teleport sources as text", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { identity_sources = \"uniq\" }\n", &["identity_sources: one or more distinct sources"]),
+            ("teleport.enabled as text", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { enabled = \"yes\" }\n", &["controller.teleport.enabled: must be a boolean"]),
+            ("an unknown teleport key", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = { relay = true }\n", &["controller.teleport.relay: unknown key"]),
+            ("teleport is not a table", "[keybindings.global.controller]\n", "[keybindings.global.controller]\nteleport = 1\n", &["controller.teleport: must be a table"]),
+        ]);
 
-    /// mios-inputd's nav schema (nav.rs): `tmux_sockets` is a setting, not a profile; the uncaptured class contexts
-    /// `game` and `vm-passthrough` take a nav profile (no class captures the controller); a console button may toggle
-    /// cursor mode (`pointer:cursor`, the gpm pointer). Negative controls are in nav_grammar_violations_are_findings,
-    /// and a class profile still may not claim a capture-contract input.
-    #[test]
-    fn inputd_nav_schema_passes_the_audit() {
-        let ok = NAV
-            .replacen("flick_off = 0.3", "flick_off = 0.3\ntmux_sockets = [\"mios-human\", \"mios-nested\"]", 1)
-            // A release threshold of 0 is valid in nav.rs (0 <= flick_off < flick_on).
-            .replacen("flick_off = 0.3\n", "flick_off = 0\n", 1)
-            .replacen("desktop-2d = \"desktop\"", "desktop-2d = \"desktop\"\ngame = \"desktop\"\nvm-passthrough = \"desktop\"", 1)
+        // settings, class contexts and cursor mode the daemon accepts beside the base map
+        let schema = NAV
+            .replacen("[keybindings.global.controller.nav.terminal_tmux]", "[keybindings.global.controller.nav.gamenav]\ninherits = \"desktop\"\nBTN_NORTH = \"none\"\n[keybindings.global.controller.nav.terminal_tmux]", 1)
+            .replacen("flick_off = 0.3\n", "flick_off = 0\ntmux_sockets = [\"mios-human\", \"mios-nested\"]\n", 1)
+            .replacen("desktop-2d = \"desktop\"", "desktop-2d = \"desktop\"\ngame = \"gamenav\"\nvm-passthrough = \"desktop\"", 1)
             .replacen("BTN_START = \"none\"", "BTN_START = \"pointer:cursor\"", 1)
             .replacen("BTN_SELECT = [\"tmux:key w\", \"tmux:keymap\"]", "BTN_SELECT = [\"tmux:key w\", \"tmux:keymap\"]\nBTN_START = [\"tmux:key y\", \"pointer:cursor\"]", 1);
-        assert!(
-            ok.contains("tmux_sockets")
-                && ok.contains("flick_off = 0\n")
-                && ok.contains("vm-passthrough = ")
-                && ok.contains("[\"tmux:key y\", \"pointer:cursor\"]")
+        t.edits(
+            "schema",
+            &schema,
+            &[
+                (
+                    "a class profile takes North",
+                    "BTN_NORTH = \"none\"\n[",
+                    "BTN_NORTH = \"key:F\"\n[",
+                    &["controller.nav game (gamenav): BTN_NORTH is owned by the capture contract"],
+                ),
+                (
+                    "cursor mode on a desktop stick",
+                    "RS_LEFT = \"hypr:movefocus left\"",
+                    "RS_LEFT = \"pointer:cursor\"",
+                    &["controller.nav.desktop.RS_LEFT: pointer:cursor toggles cursor mode"],
+                ),
+            ],
         );
-        let f = audit(&ok);
-        assert!(f.is_empty(), "{f:?}");
-        let shell = ok.replacen(
+        let shell = schema.replacen(
             "console = \"console\"",
             "console = \"console\"\nshell = \"shell\"",
             1,
@@ -2726,499 +2672,175 @@ RS_DOWN = "none"
 RS_LEFT = "none"
 RS_RIGHT = "none"
 "#;
-        assert!(audit(&shell).is_empty(), "{:?}", audit(&shell));
-        let bad_shell = shell.replace(
-            "BTN_NORTH = \"key:COMPOSE\"",
-            "BTN_NORTH = \"hypr:killactive\"",
-        );
-        assert!(audit(&bad_shell)
-            .iter()
-            .any(|x| x.contains("shell navigation uses key: or none")));
-        let vpad_shell = shell.replace("shell = \"shell\"", "shell = \"vpad\"");
-        assert!(audit(&vpad_shell)
-            .iter()
-            .any(|x| x.contains("contexts.shell: shell has no virtual-pad consumer")));
-        // a class context profile is still a compositor profile: the capture contract owns North there
-        let bad = audit(&ok.replacen("game = \"desktop\"", "game = \"gamenav\"", 1).replacen(
-            "[keybindings.global.controller.nav.terminal_tmux]",
-            "[keybindings.global.controller.nav.gamenav]\ninherits = \"desktop\"\nBTN_NORTH = \"key:F\"\n[keybindings.global.controller.nav.terminal_tmux]",
-            1,
-        ));
-        assert!(
-            bad.iter().any(|x| x.contains(
-                "controller.nav game (gamenav): BTN_NORTH is owned by the capture contract"
-            )),
-            "{bad:?}"
-        );
-        // a pointer: action other than cursor mode never reaches a VT, and cursor mode is never a desktop stick action
-        let bad = audit(&ok.replacen(
-            "RS_LEFT = \"hypr:movefocus left\"",
-            "RS_LEFT = \"pointer:cursor\"",
-            1,
-        ));
-        assert!(
-            bad.iter().any(|x| x
-                .contains("controller.nav.desktop.RS_LEFT: pointer:cursor toggles cursor mode")),
-            "{bad:?}"
-        );
-    }
+        t.edits("shell", &shell, &[
+            ("a compositor action", "BTN_NORTH = \"key:COMPOSE\"", "BTN_NORTH = \"hypr:killactive\"", &["controller.nav shell (shell).BTN_NORTH: shell navigation uses key: or none"]),
+            ("a virtual pad", "shell = \"shell\"", "shell = \"vpad\"", &["contexts.shell: shell has no virtual-pad consumer"]),
+        ]);
 
-    /// mios-inputd's P1 foreground-app layer (the Mon camera), as the game lane lands it in G2: the settings, the
-    /// app table and the four mon_* profiles over the NAV fixture's base profiles.
-    fn with_mon(nav: &str) -> String {
-        let rows = "LS_LEFT = \"key:ALT+4\"\nLS_RIGHT = \"key:ALT+6\"\nLS_UP = \"key:ALT+8\"\nLS_DOWN = \"key:ALT+2\"\n\
-RS_LEFT = \"key:ALT+7\"\nRS_RIGHT = \"key:ALT+9\"\nRS_UP = \"key:ALT+3\"\nRS_DOWN = \"key:ALT+1\"\n\
-BTN_TL2 = \"key:ALT+MINUS\"\nBTN_TR2 = \"key:ALT+EQUAL\"\nBTN_THUMBL = \"key:ALT+z\"\nBTN_THUMBR = \"key:ALT+5\"\n";
-        let mut out = nav.replacen(
-            "flick_off = 0.3",
-            "flick_off = 0.3\napp_poll_ms = 250\napp_query_timeout_ms = 150",
-            1,
-        );
-        out += r#"
-[keybindings.global.controller.nav.apps.mon]
-exe = ["/usr/bin/mios-mons"]
-user_exe = ["/home/mios/.local/bin/mios-mons-sample"]
-camera = true
-contexts = { terminal = "mon", console = "mon_console" }
-[keybindings.global.controller.nav.apps.mon.repeat]
-LS_UP = [200, 70]
-RS_UP = [200, 70]
-RS_DOWN = [200, 70]
-BTN_TL2 = [250, 90]
-"#;
-        for (p, base) in [
-            ("mon_tmux", "terminal_tmux"),
-            ("mon_plain", "terminal_plain"),
-            ("mon_console_tmux", "console_tmux"),
-            ("mon_console_plain", "console_plain"),
-        ] {
-            out +=
-                &format!("[keybindings.global.controller.nav.{p}]\ninherits = \"{base}\"\n{rows}");
-        }
-        out
-    }
+        // the verified foreground-app layer
+        let mon = with_mon(NAV);
+        let app = "[keybindings.global.controller.nav.apps.mon]\n";
+        let exe = "exe = [\"/usr/bin/mios-mons\"]";
+        let user_exe = "user_exe = [\"/home/mios/.local/bin/mios-mons-sample\"]";
+        let terminal = "terminal = \"mon\", console";
+        let plain = format!("inherits = \"terminal_plain\"\n{MON_ROWS}");
+        let plain_focus = plain.replace("RS_UP = \"key:ALT+3\"", "RS_UP = \"tmux:focus up\"");
+        t.edits("app", &mon, &[
+            ("a relative exe", exe, "exe = [\"usr/bin/mios-mons\"]", &["apps.mon.exe: 1 to 8 absolute paths"]),
+            ("a bare exe name", exe, "exe = [\"sample\"]", &["apps.mon.exe: 1 to 8 absolute paths"]),
+            ("no exe", exe, "exe = []", &["apps.mon.exe: 1 to 8 absolute paths"]),
+            ("a bare user_exe name", user_exe, "user_exe = [\"mios-mons-sample\"]", &["apps.mon.user_exe: 0 to 8 absolute paths without empty, . or .. components (never a basename)"]),
+            ("a user_exe with ..", user_exe, "user_exe = [\"/home/mios/../x\"]", &["apps.mon.user_exe"]),
+            ("refines the room", terminal, "desktop-3d = \"mon\", console", &["contexts.desktop-3d: an app refines only the terminal or console context"]),
+            ("refines the shell", terminal, "shell = \"mon\", console", &["contexts.shell: an app refines only the terminal or console context"]),
+            ("names no profile", terminal, "terminal = \"missing\", console", &["contexts.terminal: no profile missing"]),
+            ("repeat without camera", "camera = true", "camera = false", &["apps.mon.repeat: only a camera app"]),
+            ("camera is not a boolean", "camera = true", "camera = \"yes\"", &["apps.mon.camera: must be a boolean", "apps.mon.repeat: only a camera app"]),
+            ("the toggle chord repeats", "RS_UP = [200, 70]\nRS_DOWN", "TOGGLE_CHORD = [200, 70]\nRS_DOWN", &["apps.mon.repeat.TOGGLE_CHORD: the toggle chord never repeats"]),
+            ("a repeat delay below 50 ms", "RS_UP = [200, 70]\nRS_DOWN", "RS_UP = [49, 70]\nRS_DOWN", &["apps.mon.repeat.RS_UP: [delay_ms, rate_ms], delay 50..=5000"]),
+            ("app_poll_ms too low", "app_poll_ms = 250", "app_poll_ms = 49", &["app_poll_ms: an integer in 50..=2000"]),
+            ("app_poll_ms too high", "app_poll_ms = 250", "app_poll_ms = 2001", &["app_poll_ms: an integer in 50..=2000"]),
+            ("the query outlasts the poll", "app_query_timeout_ms = 150", "app_query_timeout_ms = 300", &["app_query_timeout_ms must not exceed app_poll_ms"]),
+            ("no query timeout", "app_query_timeout_ms = 150\n", "", &["controller.nav.apps needs controller.nav.app_poll_ms and app_query_timeout_ms"]),
+            ("an upper-case app name", app, "[keybindings.global.controller.nav.apps.Mon]\n", &["apps.Mon: an app name is [a-z0-9_]{1,32}", "apps.mon.exe", "apps.mon.camera", "apps.mon.repeat", "apps.mon.contexts"]),
+            ("an unknown key", app, "[keybindings.global.controller.nav.apps.mon]\nlauncher = \"x\"\n", &["apps.mon.launcher: unknown key"]),
+            ("Start remapped", "inherits = \"terminal_tmux\"\n", "inherits = \"terminal_tmux\"\nBTN_START = \"key:ENTER\"\n", &["app mon (mon_tmux): BTN_START is owned by the capture contract"]),
+            ("a camera stick runs tmux", &plain, &plain_focus, &["app mon (mon_plain).RS_UP: a camera app's stick rows are key: or none"]),
+            ("a compositor action on the console", "inherits = \"console_plain\"\nLS_LEFT", "inherits = \"console_plain\"\nBTN_SOUTH = \"hypr:movefocus left\"\nLS_LEFT", &["app mon (mon_console_plain).BTN_SOUTH: action \"hypr:movefocus left\" cannot run on the console"]),
+            ("a right-stick repeat outside the app", "BTN_DPAD_UP = [400, 60]", "BTN_DPAD_UP = [400, 60]\nRS_UP = [400, 60]", &["nav.repeat.RS_UP: right-stick flicks repeat only inside a camera app"]),
+        ]);
 
-    /// INPUTD spec test 14: the P1 tables pass the audit, and `apps`, `app_poll_ms` and `app_query_timeout_ms` are
-    /// settings, never profiles (negative: drop "apps" from NAV_SETTINGS and the gate reports "unknown controller
-    /// input mon").
-    #[test]
-    fn inputd_app_layer_passes_the_audit() {
-        let ok = with_mon(NAV);
-        let f = audit(&ok);
-        assert!(f.is_empty(), "{f:#?}");
-        assert!(!f.iter().any(|x| x.contains("unknown controller input mon")));
-    }
-    #[test]
-    fn global_chords_and_explicit_start_options_are_audited_without_legacy_profile_bypass() {
-        let base=NAV.replacen("mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]",
-            "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]\nglobal_capture_toggle = true\nwindow_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",1)
-            .replacen("enabled = true\nflick_on", "enabled = true\nstart_options = true\nflick_on",1)
-            .replace("TOGGLE_CHORD = \"mios:graphical-vt\"","TOGGLE_CHORD = \"none\"");
-        let mut ok = with_mon(&base);
-        for profile in [
-            "mon_tmux",
-            "mon_plain",
-            "mon_console_tmux",
-            "mon_console_plain",
-        ] {
-            ok=ok.replace(&format!("[keybindings.global.controller.nav.{profile}]\n"),
-                &format!("[keybindings.global.controller.nav.{profile}]\nBTN_SELECT = \"key:o\"\nBTN_START = \"key:p\"\n"));
-        }
-        ok+="\n[keybindings.global.controller.nav.console_actions]\nworkspace_next = { action = \"hypr:workspace e+1\", native = \"tmux:session-next\" }\n";
-        assert!(audit(&ok).is_empty(), "{:?}", audit(&ok));
-        for (from, to, want) in [
-            (
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]",
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\", \"BTN_THUMBL\"]",
-                "global_capture_toggle: requires two distinct",
-            ),
-            (
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]",
-                "toggle_chord = [\"BTN_THUMBL\", 1, \"BTN_THUMBR\"]",
-                "global_capture_toggle: requires two distinct",
-            ),
-            (
-                "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]",
-                "toggle_chord = [\"BTN_THUMBL\", \"LS_UP\"]",
-                "global_capture_toggle: requires two distinct",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_SELECT\"]",
-                "two distinct",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [\"BTN_MODE\", \"BTN_START\"]",
-                "non-Guide",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [1]",
-                "two distinct",
-            ),
-            (
-                "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]",
-                "window_zoom_chord = [\"BTN_THUMBL\", \"BTN_START\"]",
-                "must not overlap",
-            ),
-            (
-                "BTN_START = \"key:p\"",
-                "BTN_START = \"key:CTRL+z\"",
-                "app-owned menu/pause",
-            ),
-            (
-                "BTN_START = \"none\"",
-                "BTN_START = [\"tmux:key y\", \"pointer:cursor\"]",
-                "Start pause/options",
-            ),
-            (
-                "native = \"tmux:session-next\"",
-                "native = \"hypr:killactive\"",
-                "native console projection",
-            ),
-        ] {
-            let findings = audit(&ok.replacen(from, to, 1));
-            assert!(
-                findings.iter().any(|finding| finding.contains(want)),
-                "{to}: {findings:?}"
-            );
-        }
-    }
-    #[test]
-    fn vendor_native_desktop_adapters_pass_and_unknown_desktop_actions_are_refused() {
-        let mut vendor: Value = include_str!("../../../../usr/share/mios/mios.toml")
+        // global capture and zoom chords, and Start as each app's own pause key
+        let mut chords = with_mon(
+            &NAV.replacen("mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]", "mode_override_chord = [\"BTN_MODE\", \"BTN_SELECT\"]\nglobal_capture_toggle = true\nwindow_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]", 1)
+                .replacen("enabled = true\nflick_on", "enabled = true\nstart_options = true\nflick_on", 1)
+                .replace("TOGGLE_CHORD = \"mios:graphical-vt\"", "TOGGLE_CHORD = \"none\""),
+        );
+        chords = chords.replace("\nLS_LEFT = \"key:ALT+4\"\n", "\nBTN_SELECT = \"key:o\"\nBTN_START = \"key:p\"\nLS_LEFT = \"key:ALT+4\"\n")
+            + "\n[keybindings.global.controller.nav.console_actions]\nworkspace_next = { action = \"hypr:workspace e+1\", native = \"tmux:session-next\" }\n";
+        let toggle = "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\"]";
+        let zoom = "window_zoom_chord = [\"BTN_SELECT\", \"BTN_START\"]";
+        let two_toggles =
+            "global_capture_toggle: requires two distinct non-Guide physical toggle_chord buttons";
+        let two_zooms = "window_zoom_chord: requires two distinct non-Guide physical buttons";
+        t.edits("chords", &chords, &[
+            ("a repeated toggle button", toggle, "toggle_chord = [\"BTN_THUMBL\", \"BTN_THUMBR\", \"BTN_THUMBL\"]", &[two_toggles]),
+            ("a toggle entry that is a number", toggle, "toggle_chord = [\"BTN_THUMBL\", 1, \"BTN_THUMBR\"]", &[two_toggles]),
+            ("a stick in the toggle", toggle, "toggle_chord = [\"BTN_THUMBL\", \"LS_UP\"]", &[two_toggles]),
+            ("the same zoom button twice", zoom, "window_zoom_chord = [\"BTN_SELECT\", \"BTN_SELECT\"]", &[two_zooms]),
+            ("Guide in the zoom chord", zoom, "window_zoom_chord = [\"BTN_MODE\", \"BTN_START\"]", &[two_zooms]),
+            ("a zoom entry that is a number", zoom, "window_zoom_chord = [1]", &[two_zooms]),
+            ("zoom overlaps the toggle", zoom, "window_zoom_chord = [\"BTN_THUMBL\", \"BTN_START\"]", &["window_zoom_chord: must not overlap the capture toggle_chord"]),
+            ("Start is not the app's menu key", "BTN_START = \"key:p\"", "BTN_START = \"key:CTRL+z\"", &["app mon (mon_tmux): Start pause/options requires an app-owned menu/pause key"]),
+            ("Start remapped outside an app", "BTN_START = \"none\"", "BTN_START = [\"tmux:key y\", \"pointer:cursor\"]", &["controller.nav console (console_tmux): Start pause/options", "controller.nav console (console_plain): Start pause/options"]),
+            ("a console projection that needs a compositor", "native = \"tmux:session-next\"", "native = \"hypr:killactive\"", &["workspace_next.native: action \"hypr:killactive\" cannot run on the console", "workspace_next: requires one validated native console projection"]),
+        ]);
+
+        // the right-stick focus gesture: absent is the magnitude-flick policy, present is all seven fields in range
+        let gesture = with_mon(&format!("{NAV}\n[keybindings.global.controller.nav.focus_gesture]\nneutral_pct = 0.15\nneutral_ms = 80\nrise_pct = 0.9\nrise_ms = 120\ndirection_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n"));
+        t.edits(
+            "focus gesture",
+            &gesture,
+            &[
+                (
+                    "neutral_pct too high",
+                    "neutral_pct = 0.15",
+                    "neutral_pct = 0.6",
+                    &["neutral_pct: 0 < x <= 0.5"],
+                ),
+                (
+                    "rise below neutral",
+                    "rise_pct = 0.9",
+                    "rise_pct = 0.1",
+                    &["rise_pct: neutral_pct < x <= 1"],
+                ),
+                (
+                    "neutral_ms zero",
+                    "neutral_ms = 80",
+                    "neutral_ms = 0",
+                    &["neutral_ms: 1..=2000 ms"],
+                ),
+                (
+                    "rise_ms too long",
+                    "rise_ms = 120",
+                    "rise_ms = 2001",
+                    &["rise_ms: 1..=2000 ms"],
+                ),
+                (
+                    "direction too wide",
+                    "direction_deg = 20",
+                    "direction_deg = 46",
+                    &["direction_deg: 1..=45 degrees"],
+                ),
+                (
+                    "return_ms zero",
+                    "return_ms = 250",
+                    "return_ms = 0",
+                    &["return_ms: 1..=2000 ms"],
+                ),
+                (
+                    "cooldown too long",
+                    "cooldown_ms = 400",
+                    "cooldown_ms = 5001",
+                    &["cooldown_ms: 0..=5000 ms"],
+                ),
+                (
+                    "neutral_ms is text",
+                    "neutral_ms = 80",
+                    "neutral_ms = \"slow\"",
+                    &["neutral_ms: a whole number of milliseconds is required"],
+                ),
+                (
+                    "a missing field",
+                    "cooldown_ms = 400\n",
+                    "",
+                    &[
+                        "cooldown_ms: a whole number of milliseconds is required",
+                        "cooldown_ms: required together with the rest of the table",
+                    ],
+                ),
+            ],
+        );
+
+        // the staged all-steps SSOT: every "#@<STEP>" line enabled, every "@drop" line removed
+        let staged = repo().join("docs/design/mios-global-bindings-staged.patch.toml");
+        let staged =
+            std::fs::read_to_string(&staged).map_err(|e| format!("{}: {e}", staged.display()));
+        let applied = staged.map(|text| {
+            text.lines()
+                .filter(|line| !line.contains("# @drop:"))
+                .map(|line| match line.strip_prefix("#@") {
+                    Some(step) => step.split_once(' ').map_or("", |(_, row)| row),
+                    None => line,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        t.row(
+            "the staged map",
+            applied.and_then(|text| audit(&text)),
+            CLEAN,
+        );
+
+        let mut vendor: Value = std::fs::read_to_string(repo().join("usr/share/mios/mios.toml"))
+            .unwrap()
             .parse()
             .unwrap();
-        let inspect = |value: &Value| {
-            let global = &value["keybindings"]["global"];
-            let namespaces = str_list(global.get("action_namespaces"))
-                .into_iter()
-                .collect();
-            let implemented = global["action_argv"]
-                .as_table()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-            let planned = str_list(global.get("planned_actions"))
-                .into_iter()
-                .collect();
-            controller_audit(
-                value,
-                &namespaces,
-                &implemented,
-                &planned,
-                global.get("native_actions").and_then(Value::as_table),
-            )
-        };
-        assert!(inspect(&vendor).is_empty(), "{:?}", inspect(&vendor));
+        t.row("the shipped map", Ok(inspect(&vendor)), CLEAN);
         for verb in ["kill-server", "snap-left extra", ""] {
             vendor["keybindings"]["global"]["controller"]["nav"]["console_actions"]
                 ["close_window"]["native"] = format!("tmux:desktop {verb}").into();
-            assert!(
-                inspect(&vendor)
-                    .iter()
-                    .any(|finding| finding.contains("unsupported tmux desktop action")),
-                "{verb}"
+            let want = format!("close_window.native: unsupported tmux desktop action {verb:?}");
+            let mut want = vec![want.as_str()];
+            if verb.is_empty() {
+                want.push("close_window: requires one validated native console projection");
+            }
+            t.row(
+                &format!("shipped: tmux desktop {verb:?}"),
+                Ok(inspect(&vendor)),
+                Ok(&want),
             );
         }
-    }
-
-    /// task3773: the gate mirrors the native focus_gesture grammar -- the vendor-shaped
-    /// table audits clean, every range/type violation is a finding, a partial table is
-    /// refused, and an absent table (the legacy policy) produces no focus_gesture finding.
-    #[test]
-    fn inputd_focus_gesture_mirror_matches_the_native_grammar() {
-        let table = "\n[keybindings.global.controller.nav.focus_gesture]\n\
-neutral_pct = 0.15\nneutral_ms = 80\nrise_pct = 0.9\nrise_ms = 120\n\
-direction_deg = 20\nreturn_ms = 250\ncooldown_ms = 400\n";
-        let ok = with_mon(&format!("{NAV}{table}"));
-        let f = audit(&ok);
-        assert!(f.is_empty(), "vendor-shaped table: {f:#?}");
-        for (from, to, why) in [
-            (
-                "neutral_pct = 0.15",
-                "neutral_pct = 0.6",
-                "neutral_pct: 0 < x <= 0.5",
-            ),
-            (
-                "rise_pct = 0.9",
-                "rise_pct = 0.1",
-                "rise_pct: neutral_pct < x <= 1",
-            ),
-            (
-                "neutral_ms = 80",
-                "neutral_ms = 0",
-                "neutral_ms: 1..=2000 ms",
-            ),
-            ("rise_ms = 120", "rise_ms = 2001", "rise_ms: 1..=2000 ms"),
-            (
-                "direction_deg = 20",
-                "direction_deg = 46",
-                "direction_deg: 1..=45 degrees",
-            ),
-            ("return_ms = 250", "return_ms = 0", "return_ms: 1..=2000 ms"),
-            (
-                "cooldown_ms = 400",
-                "cooldown_ms = 5001",
-                "cooldown_ms: 0..=5000 ms",
-            ),
-            (
-                "neutral_ms = 80",
-                "neutral_ms = \"slow\"",
-                "a whole number of milliseconds",
-            ),
-        ] {
-            let bad = with_mon(&format!("{NAV}{table}").replacen(from, to, 1));
-            let f = audit(&bad);
-            assert!(f.iter().any(|x| x.contains(why)), "{from} -> {to}: {f:#?}");
-        }
-        let partial = with_mon(&format!("{NAV}{table}").replacen("cooldown_ms = 400\n", "", 1));
-        let f = audit(&partial);
-        assert!(f.iter().any(|x| x.contains("required together")));
-        let base = with_mon(NAV);
-        assert!(
-            !audit(&base).iter().any(|x| x.contains("focus_gesture")),
-            "absent table is the legacy policy"
-        );
-    }
-
-    /// INPUTD spec test 14: the gate rejects the same P2 cases mios-inputd drops (mios-inputd keeps base navigation;
-    /// the gate fails the tree).
-    #[test]
-    fn inputd_app_layer_violations_are_findings() {
-        let ok = with_mon(NAV);
-        let app = "[keybindings.global.controller.nav.apps.mon]\n";
-        for (from, to, why) in [
-            (
-                "exe = [\"/usr/bin/mios-mons\"]",
-                "exe = [\"usr/bin/mios-mons\"]",
-                "apps.mon.exe: 1 to 8 absolute paths",
-            ),
-            (
-                "exe = [\"/usr/bin/mios-mons\"]",
-                "exe = []",
-                "apps.mon.exe: 1 to 8 absolute paths",
-            ),
-            (
-                "user_exe = [\"/home/mios/.local/bin/mios-mons-sample\"]",
-                "user_exe = [\"mios-mons-sample\"]",
-                "never a basename",
-            ),
-            (
-                "user_exe = [\"/home/mios/.local/bin/mios-mons-sample\"]",
-                "user_exe = [\"/home/mios/../x\"]",
-                "apps.mon.user_exe",
-            ),
-            (
-                "terminal = \"mon\", console",
-                "desktop-3d = \"mon\", console",
-                "refines only the terminal or console",
-            ),
-            (
-                "terminal = \"mon\", console",
-                "shell = \"mon\", console",
-                "refines only the terminal or console",
-            ),
-            (
-                "terminal = \"mon\", console",
-                "terminal = \"missing\", console",
-                "no profile missing",
-            ),
-            ("camera = true", "camera = false", "only a camera app"),
-            (
-                "camera = true",
-                "camera = \"yes\"",
-                "camera: must be a boolean",
-            ),
-            (
-                "RS_UP = [200, 70]\nRS_DOWN",
-                "TOGGLE_CHORD = [200, 70]\nRS_DOWN",
-                "toggle chord never repeats",
-            ),
-            (
-                "RS_UP = [200, 70]\nRS_DOWN",
-                "RS_UP = [49, 70]\nRS_DOWN",
-                "delay 50..=5000",
-            ),
-            (
-                "app_poll_ms = 250",
-                "app_poll_ms = 49",
-                "app_poll_ms: an integer in 50..=2000",
-            ),
-            (
-                "app_poll_ms = 250",
-                "app_poll_ms = 2001",
-                "app_poll_ms: an integer in 50..=2000",
-            ),
-            (
-                "app_query_timeout_ms = 150",
-                "app_query_timeout_ms = 300",
-                "must not exceed app_poll_ms",
-            ),
-            (
-                "app_query_timeout_ms = 150\n",
-                "",
-                "needs controller.nav.app_poll_ms and app_query_timeout_ms",
-            ),
-            (
-                app,
-                "[keybindings.global.controller.nav.apps.Mon]\n",
-                "[a-z0-9_]{1,32}",
-            ),
-            (
-                app,
-                "[keybindings.global.controller.nav.apps.mon]\nlauncher = \"x\"\n",
-                "launcher: unknown key",
-            ),
-        ] {
-            assert!(ok.contains(from), "{from}");
-            let f = audit(&ok.replacen(from, to, 1));
-            assert!(f.iter().any(|x| x.contains(why)), "{to}: {f:#?}");
-        }
-        // Profile rules of the refined base context, and the camera stick rule (each edit lands in one profile).
-        let in_profile = |profile: &str, row: &str| {
-            let at = ok
-                .find(&format!("[keybindings.global.controller.nav.{profile}]\n"))
-                .unwrap();
-            let (head, tail) = ok.split_at(at);
-            match row.split_once(" = ") {
-                Some((key, _)) if tail.contains(&format!("\n{key} = ")) => {
-                    let line = tail
-                        .lines()
-                        .find(|l| l.starts_with(&format!("{key} = ")))
-                        .unwrap();
-                    format!("{head}{}", tail.replacen(line, row, 1))
-                }
-                _ => format!("{head}{}", tail.replacen('\n', &format!("\n{row}\n"), 1)),
-            }
-        };
-        for (profile, row, want) in [
-            ("mon_tmux", "BTN_START = \"key:ENTER\"", "app mon (mon_tmux): BTN_START is owned by the capture contract"),
-            ("mon_plain", "RS_UP = \"tmux:focus up\"", "app mon (mon_plain).RS_UP: a camera app's stick rows are key: or none"),
-            ("mon_console_plain", "BTN_SOUTH = \"hypr:movefocus left\"", "app mon (mon_console_plain).BTN_SOUTH: action \"hypr:movefocus left\" cannot run on the console"),
-        ] {
-            let bad = in_profile(profile, row);
-            assert_ne!(bad, ok);
-            let f = audit(&bad);
-            assert!(f.iter().any(|x| x.contains(want)), "{want}: {f:#?}");
-        }
-        // The RS-never-repeats rule is relaxed only inside a camera app: [nav.repeat] still rejects it.
-        let f = audit(&ok.replacen(
-            "BTN_DPAD_UP = [400, 60]",
-            "BTN_DPAD_UP = [400, 60]\nRS_UP = [400, 60]",
-            1,
-        ));
-        assert!(
-            f.iter().any(|x| x
-                .contains("nav.repeat.RS_UP: right-stick flicks repeat only inside a camera app")),
-            "{f:#?}"
-        );
-    }
-
-    /// [keybindings.global.controller.teleport] is audited as mios-inputd's TeleportConfig parses it: the shipped
-    /// source order and a reordering pass; a source name the daemon does not know, an empty or repeating list, a
-    /// non-boolean `enabled` and an unknown key are findings.
-    #[test]
-    fn the_teleport_table_accepts_known_identity_sources_and_refuses_the_rest() {
-        let with = |table: &str| {
-            audit(&format!(
-                "{NAV}\n[keybindings.global.controller.teleport]\n{table}\n"
-            ))
-        };
-        for ok in [
-            "enabled = false\nidentity_sources = [\"usb_serial\", \"uniq\", \"phys\"]",
-            "identity_sources = [\"uniq\"]",
-        ] {
-            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
-        }
-        for (table, why) in [
-            (
-                "identity_sources = [\"usb_serial\", \"serial\"]",
-                "unknown source \"serial\"",
-            ),
-            ("identity_sources = []", "one or more distinct sources"),
-            (
-                "identity_sources = [\"uniq\", \"uniq\"]",
-                "one or more distinct sources",
-            ),
-            (
-                "identity_sources = \"uniq\"",
-                "one or more distinct sources",
-            ),
-            (
-                "enabled = \"yes\"",
-                "controller.teleport.enabled: must be a boolean",
-            ),
-            ("relay = true", "controller.teleport.relay: unknown key"),
-        ] {
-            let f = with(table);
-            assert!(f.iter().any(|x| x.contains(why)), "{table}: {f:?}");
-        }
-        let f = audit(&NAV.replacen(
-            "[keybindings.global.controller]\n",
-            "[keybindings.global.controller]\nteleport = 1\n",
-            1,
-        ));
-        assert!(
-            f.iter()
-                .any(|x| x.contains("controller.teleport: must be a table")),
-            "{f:?}"
-        );
-    }
-
-    /// [keybindings.global.controller].clone_ff_effects_max is audited as mios-inputd accepts it: 0..=96 effects.
-    #[test]
-    fn clone_ff_effects_max_is_a_bounded_effect_count() {
-        let with = |value: &str| {
-            audit(&NAV.replacen(
-                "[keybindings.global.controller]\n",
-                &format!("[keybindings.global.controller]\nclone_ff_effects_max = {value}\n"),
-                1,
-            ))
-        };
-        for ok in ["0", "16", "96"] {
-            assert!(with(ok).is_empty(), "{ok}: {:?}", with(ok));
-        }
-        for bad in ["97", "-1", "\"16\"", "1.5"] {
-            assert!(
-                with(bad)
-                    .iter()
-                    .any(|x| x
-                        .contains("controller.clone_ff_effects_max: a whole number of effects")),
-                "{bad}: {:?}",
-                with(bad)
-            );
-        }
-    }
-
-    /// The staged all-steps SSOT (every "#@<STEP>" line enabled, every "@drop" line removed) passes the controller
-    /// audit, so the grammar the gate enforces is the one the spec stages.
-    #[test]
-    fn staged_all_steps_controller_map_passes_the_audit() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../docs/design/mios-global-bindings-staged.patch.toml");
-        // A missing spec is a failure, never a silent pass: a source-only snapshot without docs/ hid a red audit (V5).
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-            panic!(
-                "{}: {e} (run the gate tests in a full-tree checkout)",
-                path.display()
-            )
-        });
-        let mut out = String::new();
-        for line in text.lines() {
-            if line.contains("# @drop:") {
-                continue;
-            }
-            let l = match line.strip_prefix("#@") {
-                Some(rest) => rest.split_once(' ').map(|x| x.1).unwrap_or(""),
-                None => line,
-            };
-            out.push_str(l);
-            out.push('\n');
-        }
-        let f = audit(&out);
-        assert!(f.is_empty(), "{f:#?}");
+        t.finish();
     }
 }
