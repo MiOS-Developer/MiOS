@@ -9,6 +9,7 @@ const COOKIE: &str = "mios_step";
 /// How long the second step waits for the person, in seconds.
 const STEP_S: u32 = 300;
 const ENDED: &str = r#"<p>This sign-in ended. <a href="/login">Sign in again</a></p>"#;
+const CHANGED: &str = r#"<p>Your password changed. <a href="/login">Sign in again</a></p>"#;
 
 pub enum Need {
     /// The settings do not load: refuse.
@@ -35,16 +36,21 @@ fn no_answer() -> Response {
 }
 
 /// Sends a browser whose password was right on to its second step. `address` is the one its attempts are counted under;
-/// the step continues only there.
+/// the step continues only there, and while the password whose hash is `stored` is the person's.
 pub async fn start_step(
     app: &Arc<App>,
     conn: &Parts,
-    user: &str,
+    (user, stored): (&str, &str),
     place: &str,
     address: &str,
 ) -> Response {
     let token = random_text::<32>();
-    let detail = json!({"where": place, "addresses": [auth::hash(address)], "approval": ""});
+    let detail = json!({
+        "where": place,
+        "addresses": [auth::hash(address)],
+        "approval": "",
+        "password": auth::hash(stored),
+    });
     let step = json!({
         "id": auth::hash(&token),
         "detail": py::dumps(&detail),
@@ -68,7 +74,7 @@ struct Step {
     /// The hash of its text.
     id: String,
     user: String,
-    /// "where", "addresses", and once other screens were asked "approval" and "number".
+    /// "where", "addresses", "password", and once other screens were asked "approval" and "number".
     detail: Value,
 }
 
@@ -102,9 +108,14 @@ async fn finish(app: &Arc<App>, conn: &Parts, step: &Step, address: &str, why: &
         "SELECT password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled\
                \x20AND password_hash IS NOT NULL";
     let rows = auth::db(app, sql, Some(&json!({ "user": step.user }))).await;
-    let rows = rows.unwrap_or_default();
-    let Some(person) = rows.first() else {
+    let Some(rows) = rows else {
         return no_answer();
+    };
+    let password = rows.first().map(|person| text(person, "password_hash"));
+    let same = |password: &&str| step.detail["password"] == auth::hash(password);
+    let Some(password) = password.filter(same) else {
+        end(app, step).await;
+        return auth::page(CHANGED, 403);
     };
     // As after the password alone, the login works on this device only.
     let (_, addresses) = auth::device(app, address).await;
@@ -112,7 +123,6 @@ async fn finish(app: &Arc<App>, conn: &Parts, step: &Step, address: &str, why: &
         text(&step.detail, "where"),
         app.part::<Portal>().session_ttl,
     );
-    let password = text(person, "password_hash");
     let Some(token) = auth::log_in(app, &step.user, password, place, &addresses, ttl).await else {
         return no_answer();
     };

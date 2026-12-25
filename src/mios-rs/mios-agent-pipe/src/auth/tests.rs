@@ -1224,34 +1224,35 @@ async fn a_session_is_one_persons_on_one_device_until_it_ends() {
     };
     let phone = "100.64.0.9";
     for (says, asked, name, known) in [
-        (&*node(""), phone, "phone (iOS), anna@example.com", true),
-        (
-            &node(r#""Tags": ["tag:mios"],"#),
-            phone,
-            "phone (iOS)",
-            true,
-        ),
-        (&node(""), "--socket=/tmp/x", "--socket=/tmp/x", false),
-        // One bad address, and none counts.
-        (&node("").replace("/32", "/33"), phone, phone, false),
+        (&*node(""), phone, "phone (iOS), anna@example.com", 2),
+        (&node(r#""Tags": ["tag:mios"],"#), phone, "phone (iOS)", 2),
+        (&node(""), "--socket=/tmp/x", "--socket=/tmp/x", 0),
+        // One bad address, and none of the answer's counts. A tailnet address holds the login by itself.
+        (&node("").replace("/32", "/33"), phone, phone, 1),
         (
             &node(""),
             "uid 1005",
             "A program on this machine (uid 1005)",
-            false,
+            0,
         ),
-        ("echo no match", phone, phone, false),
-        ("exec /bin/sleep 20", phone, phone, false),
+        ("echo no match", phone, phone, 1),
+        ("exec /bin/sleep 20", phone, phone, 1),
+        ("echo no match", "192.168.1.9", "192.168.1.9", 0),
+        ("echo no match", "100.128.0.9", "100.128.0.9", 0),
+        ("echo no match", "fd7a::9", "fd7a::9", 0),
     ] {
         std::fs::write(&program, format!("#!/bin/sh\n{says}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let known = if known { addresses.to_vec() } else { vec![] };
+        let known = addresses[..known].to_vec();
         assert_eq!(
             device(&pipe.app, asked).await,
             (name.into(), known),
             "{asked}: {says}"
         );
     }
+    let asked = "fd7a:115c:a1e0:0::9";
+    let known = vec!["fd7a:115c:a1e0::9".to_owned()];
+    assert_eq!(device(&pipe.app, asked).await, (asked.into(), known));
 
     // A row without the signature signs nobody in.
     let app = App::for_test("", &[]);
