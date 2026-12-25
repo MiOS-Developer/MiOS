@@ -549,7 +549,7 @@ async def _call_agent_complete_inner_orig(name: str, cfg: dict, body: dict,
                                *, prefer_cpu: bool = True,
                                _failover_depth: int = 0) -> tuple:
     _dispatch_agent_var.set(name)  # WS-A9: scope the dispatching agent for the PDP gate
-    headers = {**(headers or {}), **READ_ONLY}
+    headers = {**(headers or {}), **READ_ONLY, **mios_callers.passed_on()}
     _eng = _agent_offload_engine(cfg) if prefer_cpu else None
     ep, _mdl = _helper_binding(cfg, _eng)
     async def _try_failover(reason: str) -> tuple:
@@ -704,7 +704,7 @@ async def _call_agent_stream_inner_orig(name: str, cfg: dict, body: dict,
                                    *, prefer_cpu: bool = True) -> tuple:
     from mios_sse import collect_chat_stream, ChatStreamError, visible_thinking_payload
     _dispatch_agent_var.set(name)
-    headers = {**(headers or {}), **READ_ONLY}
+    headers = {**(headers or {}), **READ_ONLY, **mios_callers.passed_on()}
     engine = _agent_offload_engine(cfg) if prefer_cpu else None
     ep, served_model = _helper_binding(cfg, engine)
     lane = str(cfg.get("_stream_lane") or cfg.get("lane") or engine or "")
