@@ -1199,6 +1199,7 @@ mod tests {
             .map(py::str)
             .collect::<BTreeSet<_>>();
         assert!(hosts.contains("localhost") && hosts == app.part::<AllowlistHosts>().0);
+        assert!(!hosts.contains("mios-agents"), "taken off the list");
     }
 
     // Apart from the others because it needs a real PostgreSQL.

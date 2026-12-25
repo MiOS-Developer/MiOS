@@ -650,7 +650,7 @@ mod tests {
                 peek.clone(),
                 front_end(),
                 200,
-                "not permitted for user '",
+                "not permitted for user 'ann other'",
                 "",
                 "",
             ),
