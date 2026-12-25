@@ -98,7 +98,7 @@ MACH_ID=$(cat /etc/machine-id 2>/dev/null || echo "")
 if [[ -n "$MACH_ID" ]]; then
     TAG="$(_hostname_tag "$MACH_ID" "$MAC" "$VIRT")"
     CURRENT=$(hostname -s 2>/dev/null || echo "")
-    if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" ]]; then
+    if [[ "$CURRENT" == "mios" || "$CURRENT" == "localhost" || "$CURRENT" == "linux" || "$CURRENT" == "user" ]]; then
         hostnamectl set-hostname "mios-${TAG}" 2>/dev/null || true
         log "Hostname set to mios-${TAG}"
     fi
