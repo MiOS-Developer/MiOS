@@ -474,7 +474,7 @@ mod tests {
                 "glass/presets/mios/bevel_size": 7.0, "glass/presets/mios/light": {"palette_tint": "fg", "tint_alpha": 0.125},
                 "/theme/portal_style/gap_px": 21.5, "/theme/portal_style/font_sans": "Inter,sans-serif",
                 "/theme/portal_style/sp_px": [1, 3, 5]
-            }, ["--mh-gap:21.5px;", "radial-gradient(ellipse 66% 24px at 77% 8%", "--mh-font-sans:Inter,sans-serif;--mh-",
+            }, ["--mh-gap:21.5px;", "radial-gradient(ellipse var(--mh-rim-spread) 24px at 77% 8%", "--mh-font-sans:Inter,sans-serif;--mh-",
                 "var(--fg,var(--bg)) 12.5%,transparent)"]],
             ["window corner and fill", {"/desktop/hyprland/config/decoration/rounding": 37, "/theme/portal_style/radius_px": 13,
                                         "/theme/shell/glass_states": {"focused_pct": 19}}, ["--mh-rad:37px", "--mh-fill:19%"]],

@@ -617,7 +617,7 @@ mod tests {
             ("monochrome icon", icon_svg(&app, None, "monochrome"), "a3fe9e52ca51d341ec86459a9a38640705d5f0374b3df4e183afb96f15f4ee8e"),
             ("manifest", manifest_json(&app, None), "1b60091fc8e94bd9da6bc7fd7dd91d2951b1ff18b649e1291ccb22cddba6b129"),
             ("head tags", pwa_head(&app, None), "3744f528352e8854ac4e5a5c31eb76cab7f65c68a7606e514c5aa03c8b82492d"),
-            ("offline page", offline_html(&app, Some(&merged)), "a2b7b8080fd71adebc0d1e6774a1d463c806f38a8b839cb04868a970bc5158e5"),
+            ("offline page", offline_html(&app, Some(&merged)), "efb41c8478823a13b5502a4e36cade5296db662406768ce8993b30d148a2e309"),
         ];
         for (row, text, want) in whole {
             assert_eq!(sha(&text), want, "{row}: {text}");
