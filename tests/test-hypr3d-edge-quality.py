@@ -11,11 +11,9 @@
 #   - snapshot textures carry a mip chain (once per capture) sampled trilinear + anisotropic (render.anisotropy);
 #   - CAS uses the single-scale limiter (1 - mx), the frost honours blur_sigma, and mios-gen projects
 #     [desktop.hyprland.hypr3d.config].glass_preset (the hyprglass preset) into the plugin's glass table.
-# Tiers:
-#   1. static + model (always): SSOT + patch content; Python models of the old/new shader terms with negative controls
-#      (CAS undershoot at white glyphs, keyed vs desktop composite, corner shadow clip); the preset resolver mirror.
-#   2. upstream (MIOS_H3D_UPSTREAM = a checkout of the CURRENT upstream HEAD): every SSOT patch applies in order.
-#   3. nested (MIOS_H3D_NEST_SIG + MIOS_H3D_NEST_XDG + MIOS_H3D_NEST_WL + MIOS_H3D_NEST_STATUS + MIOS_H3D_NEW_SO +
+# The patch, its settings and the shader terms are checked in src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs.
+# This file needs a compositor:
+#   nested (MIOS_H3D_NEST_SIG + MIOS_H3D_NEST_XDG + MIOS_H3D_NEST_WL + MIOS_H3D_NEST_STATUS + MIOS_H3D_NEW_SO +
 #      MIOS_H3D_OLD_SO + MIOS_H3D_QML_DIR: a NESTED Hyprland with the MiOS decoration and the hyprglass "mios" preset,
 #      never the live session); MIOS_H3D_OLD_SO is the negative control (the shipped plugin), MIOS_H3D_NEW_SO the fix:
 #      (1) corner: luma step between the wedge inside the client box past the arc and the band just outside the box;
@@ -36,7 +34,6 @@ import colorsys
 import json
 import math
 import os
-import shutil
 import subprocess
 import tempfile
 import time
@@ -45,9 +42,6 @@ import unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
-PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch"
-STILLS = "usr/share/mios/hyprland/patches/hypr3d-mios-stills.patch"
-UPSTREAM = os.environ.get("MIOS_H3D_UPSTREAM", "")
 NEST_SIG = os.environ.get("MIOS_H3D_NEST_SIG", "")
 NEST_XDG = os.environ.get("MIOS_H3D_NEST_XDG", "")
 NEST_WL = os.environ.get("MIOS_H3D_NEST_WL", "")
@@ -62,12 +56,6 @@ HZ = int(os.environ.get("MIOS_H3D_HZ", "240"))
 def ssot() -> dict:
     with open(SSOT, "rb") as f:
         return tomllib.load(f)
-
-
-def patch_lines(sign: str) -> str:
-    with open(os.path.join(ROOT, PATCH), encoding="utf-8") as f:
-        text = f.read()
-    return "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith(sign) and not ln.startswith(sign * 3))
 
 
 # ---- the hyprglass preset as Hypr3D's glass table (mirror of mios-gen render.rs hypr3d_glass) ----------------------
@@ -147,30 +135,6 @@ def preset_glass(data: dict, name: str) -> dict:
 
 def lua_table(d: dict) -> str:
     return "{" + ", ".join(f"{k}={v!r}" if not isinstance(v, float) else f"{k}={v:.6g}" for k, v in d.items()) + "}"
-
-
-# ---- shader models (mirror the GLSL: the old terms are the negative controls) -----------------------------------------
-def cas(c: float, n: list[float], strength: float, limit: float, clamp: bool = True) -> float:
-    """CAS 5-tap on one channel; limit = 2.0 (the removed doubled-scale headroom) or 1.0 (the fix); clamp = the new
-    no-ringing clamp to the neighbourhood's min/max (the old shader clamped to 0..1 only)."""
-    mn, mx = min([c, *n]), max([c, *n])
-    amp = math.sqrt(min(1.0, max(0.0, min(mn, limit - mx) / max(mx, 1e-4))))
-    k = amp * (-1.0 / (8.0 + (5.0 - 8.0) * strength))
-    v = (c + sum(n) * k) / (1.0 + 4.0 * k)
-    return min(mx, max(mn, v)) if clamp else min(1.0, max(0.0, v))
-
-
-def smoothstep(a: float, b: float, x: float) -> float:
-    t = min(1.0, max(0.0, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
-
-
-def keyed(straight: float, a: float, glass: float, detail: float) -> float:
-    """The removed 3D transmission key (luma only, grey): opaque snapshot, flat dark areas see-through."""
-    ink = min(1.0, smoothstep(0.14, 0.52, straight))
-    w = (0.16 + (0.82 - 0.16) * ink) * (1 - smoothstep(0.025, 0.16, detail)) + 0.98 * smoothstep(0.025, 0.16, detail)
-    sa = a * w
-    return straight * sa + glass * (1 - sa)
 
 
 # ---- image metrics --------------------------------------------------------------------------------------------------
@@ -468,129 +432,6 @@ VIEWS = ((45, 14, 700, 1150), (55, 18, 560, 1000))
 
 
 # ---- tests -----------------------------------------------------------------------------------------------------------
-class Static(unittest.TestCase):
-    def test_ssot_declares_patch_and_keys(self):
-        h = ssot()["desktop"]["hyprland"]["hypr3d"]
-        patches = h["patches"]
-        self.assertIn(PATCH, patches)
-        self.assertEqual(patches.index(PATCH), patches.index(STILLS) + 1, "applies right after the stills patch")
-        for p in patches:
-            self.assertTrue(os.path.isfile(os.path.join(ROOT, p)), p)
-        cfg = h["config"]
-        self.assertIn(cfg.get("glass_preset"), ssot()["desktop"]["hyprland"]["hyprglass"]["presets"],
-                      "the room's glass names the desktop's hyprglass preset (one glass look)")
-        self.assertEqual(cfg.get("glass_preset"),
-                         ssot()["desktop"]["hyprland"]["hyprglass"]["config"]["default_preset"])
-        self.assertNotIn("glass", cfg, "no hand-tuned copy of the preset")
-        aniso = cfg["render"]["anisotropy"]
-        self.assertIsInstance(aniso, int)
-        self.assertTrue(1 <= aniso <= 16, aniso)
-        self.assertTrue(cfg["render"]["texture_supersample"])
-        self.assertNotIn("commit", h, "SSOT pulls latest upstream: no pinned commit")
-
-    def test_patch_carries_the_fixes(self):
-        added = patch_lines("+")
-        for needle in ("class CForeignSnapshotScope", "flagged m_renderingSnapshot", "glGenerateMipmap(GL_TEXTURE_2D)",
-                       "GL_LINEAR_MIPMAP_LINEAR", "GL_EXT_texture_filter_anisotropic", "uniform int uTexMip;",
-                       "min(mn, 1.0 - mx)", "(1.0 + 4.0 * k), mn, mx)", "uniform vec4 uGlassDeco;", "uniform float uGlassWindowAlpha;",
-                       "vec4 hgEdgePass(vec2 uv, float cornerSdf)", "float sdW = max(fwidth(sd), 1e-3);",
-                       "vec4 D = C + (1.0 - C.a) * hgColor;", "unsigned int GLScene::frostGlassCopy()",
-                       "uniform float uSigma;", "\"blur_sigma\"",
-                       "getFullWindowReservedArea()", "WINDOW_ALPHA_ACTIVE", "{\"edge_pass\", \"edgePassGain\"",
-                       "\"anisotropy\"", "texture: mip="):
-            self.assertIn(needle, added, needle)
-        removed = patch_lines("-")
-        for needle in ("transmissionWeight", "capturedDetail", "min(mn, 2.0 - mx)",
-                       "all(lessThanEqual(v_texcoord, vec2(1.0)))) discard;"):
-            self.assertIn(needle, removed, f"the old term is gone: {needle}")
-        self.assertNotIn("transmissionWeight", added)
-
-    def test_patch_header_and_mode(self):
-        path = os.path.join(ROOT, PATCH)
-        with open(path, encoding="utf-8") as f:
-            head = f.read().split("diff --git", 1)[0]
-        self.assertIn("hypr3d-mios-stills.patch", head)
-        self.assertGreater(len(head.splitlines()), 10, "header comment like the other MiOS patches")
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
-
-    def test_model_cas_limiter(self):
-        # a white glyph edge on dark glass: centre = the dark pixel next to the glyph
-        dark, white = 0.12, 1.0
-        old = cas(dark, [white, dark, dark, dark], 0.25, 2.0, clamp=False)
-        new = cas(dark, [white, dark, dark, dark], 0.25, 1.0)
-        light = 0.87  # a white glyph at the window's 0.85 opacity: the limiter alone still rings
-        self.assertLess(cas(dark, [light, dark, dark, dark], 0.25, 1.0, clamp=False), dark - 0.01)
-        self.assertGreaterEqual(cas(dark, [light, dark, dark, dark], 0.25, 1.0), dark)
-        self.assertLess(old, dark - 0.02, f"negative control: the 2 - mx limiter undershoots ({old:.3f})")
-        self.assertGreaterEqual(new, dark - 1e-9, f"no undershoot next to white ({new:.3f})")
-        mid = cas(0.4, [0.5, 0.35, 0.4, 0.42], 0.25, 1.0)
-        self.assertNotAlmostEqual(mid, 0.4, places=3, msg="mid-range detail is still sharpened")
-
-    def test_model_one_glass_look(self):
-        """Desktop composite = client at its opacity over the pane. The removed key made opaque dark apps see-through
-        (the backdrop dominated) and a light 1-px rule opaque with its dark matte: the deviation from the desktop is
-        the negative control; the new composite is the desktop formula itself."""
-        alpha_w, pane = 0.85, 0.42  # the window's opacity; the pane over a warm backdrop (luma)
-        app_bg, rule = 0.06, 0.57
-        desktop_bg = alpha_w * app_bg + (1 - alpha_w) * pane
-        # old: snapshot opaque, client over the pane-over-black (~0.02)
-        snap_bg = alpha_w * app_bg + (1 - alpha_w) * 0.02
-        old_bg = keyed(snap_bg, 1.0, pane, detail=0.0)
-        self.assertGreater(abs(old_bg - desktop_bg) / desktop_bg, 1.0, "negative control: the key doubled the luma")
-        new_bg = alpha_w * app_bg + (1 - alpha_w) * pane
-        self.assertAlmostEqual(new_bg, desktop_bg)
-        # the key's phase dependence: the same rule pixel sampled at two sub-texel phases (detail high / low)
-        on = keyed(alpha_w * rule + 0.003, 1.0, pane, detail=0.2)
-        off = keyed(alpha_w * 0.5 * (rule + app_bg) + 0.003, 1.0, pane, detail=0.02)
-        self.assertGreater(abs(on - off), 0.08, "negative control: the key turns a sampling phase into a dash")
-
-    def test_model_corner_shadow_clip(self):
-        """A drop shadow ring round a rounded box, cut the old way (discard past the arc only inside the box, draw
-        everything outside it) leaves a step at the box corner; the new cut (only solid decorations) leaves none."""
-        r = 28.0
-
-        def shadow(dx, dy):  # dx, dy: px from the corner, + into the box
-            d = math.hypot(max(r - dx, 0), max(r - dy, 0)) - r if dx < r and dy < r else -min(dx, dy)
-            return 0.33 * max(0.0, 1 - d / 36.0) if d > 0 else 0.0
-
-        def old(dx, dy):
-            inside_box = dx >= 0 and dy >= 0
-            past_arc = shadow(dx, dy) > 0
-            return 0.0 if (inside_box and past_arc) else shadow(dx, dy)
-
-        def new(dx, dy):  # only solid decorations past the outline; MiOS has none (border_size 0)
-            return 0.0
-
-        wedge, band = old(3, 3), old(-3, 3)
-        self.assertGreater(abs(band - wedge), 0.2, "negative control: a square step at the box corner")
-        pts = [(dx, dy) for dx in range(-14, 28) for dy in range(-14, 28) if shadow(dx, dy) > 0]
-        self.assertTrue(pts)
-        self.assertEqual(max(abs(new(*q) - new(3, 3)) for q in pts), 0.0, "no step and no halo past the outline")
-
-    def test_preset_resolver_mirror(self):
-        g = preset_glass(ssot(), "mios")
-        p = ssot()["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]
-        self.assertEqual(g["tint_color"] & 0xFF, round(p["dark"]["tint_alpha"] * 255))
-        self.assertAlmostEqual(g["blur_sigma"], 4 * p["blur_strength"] * math.sqrt(p["blur_iterations"]), places=3)
-        self.assertEqual(g["bevel_size"], p["bevel_size"])
-        self.assertEqual(g["edge_pass"], ssot()["desktop"]["hyprland"]["hyprglass"]["config"]["edge_pass"])
-        self.assertEqual(len(g), len(GLASS_KEYS) + 6)
-
-
-@unittest.skipUnless(UPSTREAM, "MIOS_H3D_UPSTREAM (checkout of the current upstream HEAD) not set")
-class Upstream(unittest.TestCase):
-    def test_patches_apply_in_order(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            work = os.path.join(tmp, "src")
-            subprocess.run(["git", "-c", "safe.directory=*", "clone", "-q", UPSTREAM, work], check=True)
-            for p in ssot()["desktop"]["hyprland"]["hypr3d"]["patches"]:
-                r = subprocess.run(["git", "apply", "--check", os.path.join(ROOT, p)], cwd=work, capture_output=True,
-                                   text=True)
-                self.assertEqual(r.returncode, 0, f"{p}: {r.stderr}")
-                subprocess.run(["git", "apply", os.path.join(ROOT, p)], cwd=work, check=True)
-            shutil.rmtree(work, ignore_errors=True)
-
-
 @unittest.skipUnless(NEST_SIG and NEST_XDG and NEST_WL and NEST_STATUS and NEW_SO and OLD_SO and QML,
                      "nested Hypr3D session not provided")
 class Nested(unittest.TestCase):

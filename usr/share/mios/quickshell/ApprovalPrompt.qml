@@ -83,7 +83,7 @@ QS.Scope {
 
             Rectangle {
                 anchors.fill: parent
-                color: Qt.rgba(0, 0, 0, dialog.theme.scrimOpacity)
+                color: dialog.theme.withAlpha(dialog.theme.bg, dialog.theme.scrimOpacity)
                 GlassSurface {
                     width: 480
                     height: body.implicitHeight + 2 * Glass.panelPad
@@ -140,7 +140,7 @@ QS.Scope {
                                 GlassSurface {
                                     required property string modelData
                                     Layout.preferredWidth: 90
-                                    Layout.preferredHeight: Glass.bar * 1.5
+                                    Layout.preferredHeight: Glass.bar + Glass.panelPad
                                     color: pick.hovered ? dialog.theme.outlineColor : "transparent"
                                     borderColor: dialog.theme.cursor
                                     hairline: true
@@ -158,7 +158,7 @@ QS.Scope {
                             GlassSurface {
                                 visible: dialog.r !== null && !dialog.r.numbers && root.withoutNumber
                                 Layout.preferredWidth: 220
-                                Layout.preferredHeight: Glass.bar * 1.5
+                                Layout.preferredHeight: Glass.bar + Glass.panelPad
                                 color: none.hovered ? dialog.theme.outlineColor : "transparent"
                                 borderColor: dialog.theme.muted
                                 hairline: true
@@ -205,7 +205,7 @@ QS.Scope {
         QS.PanelWindow {
             anchors { top: true; right: true }
             implicitWidth: 260
-            implicitHeight: Glass.bar * 1.5
+            implicitHeight: Glass.bar + Glass.panelPad
             color: "transparent"
             WlrLayershell.layer: WlrLayer.Overlay
             exclusionMode: QS.ExclusionMode.Ignore

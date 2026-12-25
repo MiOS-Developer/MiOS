@@ -1,15 +1,251 @@
-// AI-hint: trycmd golden-master harness for mios-ssot-lint: each tests/cmd/*.toml pins stdout, stderr and exit code over its *.in fixture root.
+// AI-hint: Command-line tests of mios-ssot-lint: a trycmd golden per tests/cmd/*.toml, and tables for value-dup, census and placeholders.
 // AI-doc: usr/share/doc/mios/manual/automation.md
 // Pattern for every verb port: snapshot first, port, prove parity, then retire the script.
 // Refresh a golden deliberately with TRYCMD=overwrite cargo test -p mios-ssot-lint.
+use std::{fs, path::Path, process::Command};
+
 #[test]
 fn cli_snapshots() {
-    trycmd::TestCases::new()
-        .register_bin(
-            "mios-ssot-lint",
-            std::path::Path::new(env!("CARGO_BIN_EXE_mios-ssot-lint")),
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cases = trycmd::TestCases::new();
+    cases.register_bin(
+        "mios-ssot-lint",
+        std::path::Path::new(env!("CARGO_BIN_EXE_mios-ssot-lint")),
+    );
+    for (name, code) in [("pass", 0), ("orphan", 1), ("empty", 0), ("nofiles", 2)] {
+        let case = format!("tests/cmd/{name}.toml");
+        let golden = std::fs::read_to_string(here.join(&case)).unwrap();
+        assert!(
+            golden.contains(&format!("status.code = {code}\n")),
+            "{case} is not exit {code}"
+        );
+        cases.case(case);
+    }
+}
+
+const BIN: &str = env!("CARGO_BIN_EXE_mios-ssot-lint");
+
+/// The exit code and the whole output.
+fn lint(root: &Path, args: &[&str]) -> (i32, String) {
+    let done = Command::new(BIN)
+        .current_dir(root)
+        .env("MIOS_SSOT_LINT_ROOT", root)
+        .args(args)
+        .output()
+        .unwrap();
+    let said = [done.stdout, done.stderr].concat();
+    (
+        done.status.code().unwrap(),
+        String::from_utf8(said).unwrap(),
+    )
+}
+
+fn put(root: &Path, file: &str, body: &str) {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+#[test]
+fn one_value_under_two_names_is_refused() {
+    const DUP: &str = "MIOS_A_PORT=9123\nMIOS_B_PORT=9123\nMIOS_C=other\n";
+    const THREE: &str = "MIOS_A_PORT=9123\nMIOS_B_PORT=9123\nMIOS_C_PORT=9123\n";
+    const A_B: &str = "MIOS_A_PORT\tMIOS_B_PORT\tkeep-distinct\t# two unrelated listeners that merely agree today\n";
+    const NEW: &str = "[value-dup-drift] NEW duplicate-value group";
+    let explained = format!("{A_B}{}", A_B.replace("_B_", "_C_"));
+    let names = |b: &str| {
+        format!(
+            r#"{{"sources":{{"MIOS_A_PORT":"a.port","MIOS_B_PORT":"{b}","MIOS_C_PORT":"c.port"}}}}"#
         )
-        .case("tests/cmd/*.toml");
+    };
+    let (one, two) = (names("a.port"), names("b.port"));
+    let ledger = |keys: &str, ceiling: &str| format!("9123\t{keys}\n{ceiling}");
+    let held = "2\tMIOS_A_PORT,MIOS_B_PORT";
+    let grown = format!("{DUP}MIOS_D_PORT=9123\n");
+    let (short, derive) = (
+        A_B.replace("two unrelated listeners that merely agree today", "short"),
+        A_B.replace("keep-distinct", "derive"),
+    );
+    // Name, environment, alias table, sources, ledger, exit code, wanted text.
+    type Row<'a> = (&'a str, &'a str, &'a str, &'a str, String, i32, &'a str);
+    let rows: Vec<Row> = vec![
+        ("a new group", DUP, "", "", String::new(), 1, NEW),
+        (
+            "a new group names its keys",
+            DUP,
+            "",
+            "",
+            String::new(),
+            1,
+            "'9123' is declared by MIOS_A_PORT, MIOS_B_PORT",
+        ),
+        (
+            "a reasoned row",
+            DUP,
+            A_B,
+            "",
+            String::new(),
+            0,
+            "1 coincidental",
+        ),
+        (
+            "a third name",
+            THREE,
+            A_B,
+            &two,
+            String::new(),
+            1,
+            "'9123' is declared by MIOS_A_PORT, MIOS_C_PORT",
+        ),
+        (
+            "a row for each",
+            THREE,
+            &explained,
+            &two,
+            String::new(),
+            0,
+            "1 coincidental",
+        ),
+        ("a short reason", DUP, &short, "", String::new(), 1, NEW),
+        ("a derive row", DUP, &derive, "", String::new(), 1, NEW),
+        (
+            "protocol, punctuation and empty values",
+            "MIOS_A=80\nMIOS_B=80\nMIOS_C=/\nMIOS_D=/\nMIOS_E=\nMIOS_F=\n",
+            "",
+            "",
+            String::new(),
+            0,
+            "",
+        ),
+        (
+            "two names of one declaration",
+            DUP,
+            "",
+            &one,
+            String::new(),
+            0,
+            "",
+        ),
+        ("two declarations", DUP, "", &two, String::new(), 1, NEW),
+        (
+            "a group on the ledger",
+            DUP,
+            "",
+            "",
+            ledger(held, "#!ceiling\t1\n"),
+            0,
+            "",
+        ),
+        (
+            "a ceiling left high",
+            DUP,
+            "",
+            "",
+            ledger(held, "#!ceiling\t2\n"),
+            1,
+            "BELOW the ratchet ceiling",
+        ),
+        (
+            "no ceiling",
+            DUP,
+            "",
+            "",
+            ledger(held, ""),
+            1,
+            "no #!ceiling",
+        ),
+        (
+            "a group that grew",
+            &grown,
+            "",
+            "",
+            ledger(held, "#!ceiling\t1\n"),
+            1,
+            "GREW",
+        ),
+        (
+            "a count that disagrees",
+            DUP,
+            "",
+            "",
+            ledger("3\tMIOS_A_PORT", "#!ceiling\t1\n"),
+            1,
+            "disagrees",
+        ),
+        ("an empty environment", "", "", "", String::new(), 1, ""),
+    ];
+    for (name, env, aliases, sources, ledger, code, wanted) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec!["value-dup"];
+        for (flag, file, body) in [
+            ("--env", "env", env),
+            ("--aliases", "aliases", aliases),
+            ("--sources-json", "names", sources),
+            ("--baseline", "ledger", &ledger),
+        ] {
+            if !body.is_empty() || ["env", "aliases"].contains(&file) {
+                put(dir.path(), file, body);
+                args.extend([flag, file]);
+            }
+        }
+        let (got, said) = lint(dir.path(), &args);
+        assert!(
+            got == code && said.contains(wanted),
+            "{name}: exit {got}\n{said}"
+        );
+        assert!(
+            name != "a third name" || !said.contains("MIOS_B_PORT"),
+            "{said}"
+        );
+    }
+    let none = [
+        "value-dup",
+        "--env",
+        "/nonexistent",
+        "--aliases",
+        "/nonexistent",
+    ];
+    assert_eq!(lint(Path::new("/"), &none).0, 1);
+}
+
+#[test]
+fn a_name_that_nothing_emits_is_refused() {
+    const UNIT: &str = "usr/lib/systemd/system/x.service";
+    const CENSUS: &str = "usr/share/mios/reference/namespace-census.tsv";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "usr/share/mios/referenced_names.txt",
+        "MIOS_A\nMIOS_B\n",
+    );
+    put(
+        root,
+        "usr/share/mios/reference/env-baseline.txt",
+        "MIOS_A=1\nMIOS_C=1\n",
+    );
+    assert_eq!(lint(root, &["census", "--write", CENSUS]).0, 0);
+    let census = fs::read_to_string(root.join(CENSUS)).unwrap();
+    assert_eq!(
+        census,
+        "name\tclass\nMIOS_A\tlive\nMIOS_B\torphan-consumer\nMIOS_C\tdead-key\n"
+    );
+    let check = ["census", "--check", CENSUS];
+    assert_eq!(lint(root, &check).0, 0);
+    put(
+        root,
+        UNIT,
+        "[Service]\nExecStart=/bin/true ${MIOS_TYPO_XYZ:-1}\n",
+    );
+    let (code, said) = lint(root, &check);
+    assert!(code == 1 && said.contains("MIOS_TYPO_XYZ"), "{said}");
+    put(
+        root,
+        "usr/share/mios/mios.toml",
+        "[namespace_census]\nallow_orphans = [\"MIOS_TYPO_XYZ\"]\n",
+    );
+    assert_eq!(lint(root, &check).0, 0);
+    assert_eq!(lint(root, &["census", "--check", "nope.tsv"]).0, 1);
 }
 
 #[test]

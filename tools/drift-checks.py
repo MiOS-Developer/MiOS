@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: The drift checks whose subject is Python itself: resolver parity, served surface, test hermeticity and config history.
-# AI-related: automation/98-drift-checks.sh, tools/mios_tracked.py, tools/test_drift-checks.py, usr/lib/mios/mios_toml.py, usr/lib/mios/agent-pipe/mios_surface.py, usr/libexec/mios/test_config_history.py, tools/native/mios-resolver
+# AI-related: automation/98-drift-checks.sh, tools/mios_tracked.py, src/mios-rs/mios-tests/src/repo_checks/check_tools.rs, usr/lib/mios/mios_toml.py, usr/lib/mios/agent-pipe/mios_surface.py, usr/libexec/mios/test_config_history.py, tools/native/mios-resolver
 # AI-functions: check_resolver_differential_parity, check_surface_parity, check_test_hermeticity, check_config_history
 """Each subcommand is one check: it prints violations and exits non-zero.
 

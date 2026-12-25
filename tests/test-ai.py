@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated MiOS AI-stack unit tests: accelerator router, audit chain, GPU sched, model matrix, paged attention, prompt cache, skills, spec decoding, synthetic QA, kernels, TTS, visual RAG, VRAM.
+# AI-hint: Consolidated MiOS AI-stack unit tests: accelerator router, audit chain, GPU sched, paged attention, prompt cache, skills, spec decoding, synthetic QA, kernels, TTS, visual RAG, VRAM.
 """Consolidated unit tests for the MiOS AI stack (usr/libexec/mios/ai)."""
 from __future__ import annotations
 
@@ -651,61 +651,6 @@ def ma_main() -> int:
     ])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() else 1
-
-
-# ===== merged from tests/test-ai.py (prefix ms_) =====
-"""Every model name the SSOT offers a host is one its inference lanes serve."""
-
-import tomllib
-
-import yaml
-
-ms__ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-
-
-class ms_TestOfferedModelsAreServed(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        with open(os.path.join(ms__ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
-            cls.ssot = tomllib.load(fh)
-
-    def served(self, name):
-        with open(os.path.join(ms__ROOT, "usr/share/mios/llamacpp", name), encoding="utf-8") as fh:
-            conf = yaml.safe_load(fh)
-        models = conf["models"]
-        ids = set(models).union(*(m.get("aliases") or [] for m in models.values()))
-        for peer in (conf.get("peers") or {}).values():
-            ids.update(peer.get("models") or [])
-        return ids
-
-    def test_host_threshold_models_are_served_on_every_host(self):
-        rows = self.ssot["ai"]["host_thresholds"]
-        for lane_map in ("mios-llm-light.yaml", "mios-llm-light-cpu.yaml"):
-            for key in ("small_ram_model", "mid_ram_model", "big_ram_model"):
-                with self.subTest(lane_map=lane_map, key=key):
-                    self.assertIn(rows[key], self.served(lane_map))
-        self.assertEqual(rows["big_ram_model"], self.ssot["nodes"]["local-heavy"]["model"])
-
-    def test_catalog_models_are_served(self):
-        ids = self.served("mios-llm-light.yaml")
-        self.assertEqual([m["id"] for m in self.ssot["ai"]["catalog"] if m["id"] not in ids], [])
-
-    def test_main_model_picker_options_are_served_on_every_host(self):
-        rows = []
-
-        def walk(node):
-            if isinstance(node, dict):
-                if node.get("key") == "ai.model" and "options" in node:
-                    rows.append(node["options"])
-                node = list(node.values())
-            if isinstance(node, list):
-                for child in node:
-                    walk(child)
-
-        walk(self.ssot)
-        self.assertEqual(len(rows), 1)
-        for lane_map in ("mios-llm-light.yaml", "mios-llm-light-cpu.yaml"):
-            self.assertEqual([m for m in rows[0] if m not in self.served(lane_map)], [], lane_map)
 
 
 # ===== merged from tests/test-ai.py (prefix pa_) =====

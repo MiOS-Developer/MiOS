@@ -371,6 +371,11 @@ pub fn acts_for_people(uid: u32) -> Option<bool> {
     Some(is_front_end(policy()?, uid))
 }
 
+/// How long `owner()` and `admit()` may take together, for a caller that runs them on another thread.
+pub fn patience() -> Duration {
+    2 * ANSWER + policy().map_or(PORTAL_WAIT, |policy| policy.portal_wait)
+}
+
 /// None while whoever has to be asked does not answer.
 pub fn may_use_tools(caller: Caller) -> Option<bool> {
     verdict(caller, policy, Some(ANSWER)).ok()

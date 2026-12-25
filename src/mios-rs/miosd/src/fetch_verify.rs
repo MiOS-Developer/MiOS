@@ -164,4 +164,40 @@ mod tests {
         assert_eq!(remote_commits(&l, "v1").len(), 2);
         assert!(remote_commits(&l, "v2").is_empty());
     }
+
+    #[test]
+    fn a_file_is_kept_and_recorded_only_with_its_checksum() {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let dir = tempfile::tempdir().unwrap();
+        let (file, sbom) = (dir.path().join("m.gguf"), dir.path().join("new/refs.tsv"));
+        let text = |path: &Path| path.display().to_string();
+        for (name, expect, refused) in [
+            ("plain", String::new(), None),
+            ("known", ABC.to_uppercase(), None),
+            ("wrong", "0".repeat(64), Some("!= recorded 0000")),
+            ("short", ABC[..63].into(), Some("file removed")),
+            ("a\tb", String::new(), Some("tab or newline")),
+        ] {
+            std::fs::write(&file, "abc").unwrap();
+            let before = std::fs::read_to_string(&sbom).unwrap_or_default();
+            let done = run(&FetchVerifyCommand::File {
+                name: name.into(),
+                url: "u".into(),
+                rev: "r".into(),
+                path: text(&file),
+                expect,
+                sbom: text(&sbom),
+            });
+            let after = std::fs::read_to_string(&sbom).unwrap_or_default();
+            if let Some(why) = refused {
+                assert!(done.unwrap_err().contains(why), "{name}");
+                assert_eq!(after, before, "{name}");
+                assert_eq!(file.exists(), name == "a\tb", "{name}");
+            } else {
+                done.unwrap();
+                assert_eq!(after, format!("{before}{name}\thttp\tu\tr\t{ABC}\n"));
+                assert!(file.exists(), "{name}");
+            }
+        }
+    }
 }

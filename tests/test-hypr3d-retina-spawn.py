@@ -9,12 +9,8 @@
 # centring, pixel snap, in-plane cascade with M-compensated stacking, texel-sharp sampling for render.scale >= 1.5);
 # hypr3d-mios-transform.patch renders the room upright on rotated/flipped outputs (portrait by transform), which
 # upstream drew sideways with the wrong window content.
-# Tiers:
-#   1. static + model (always): SSOT keys, patch content, an independent Python oracle of the math (landscape
-#      1920x1080@1, portrait 1080x1920 by transform, 2560x1440@1.25, phone 1170x2532@3 mobile; small/large windows)
-#      with negative controls (the stock 0.5 / 5 m placement is not 1:1 on any of them).
-#   2. cli (MIOS_GEN = a built mios-gen): `mios-gen hyprland-3d-spawn` on monitor fixtures against the oracle; a
-#      "fixed" criterion and bad arguments are refused.
+# The static rules and the `mios-gen hyprland-3d-spawn` plan are cases of the MiOS test crate (hyprland_and_3d/room.rs).
+# Tiers, each opt-in:
 #   3. upstream (MIOS_H3D_UPSTREAM = a checkout of the current upstream HEAD): every SSOT patch applies in order (the
 #      reviewed SDK-specific source when a compatibility hold is declared, otherwise HEAD), retaining the
 #      frame-rate/retina/transform prerequisite chain. The patched source parses the new keys, and its
@@ -26,7 +22,7 @@
 #      `mios-gen hyprland-3d-toggle` driving the nest -- on rotated outputs too; there MIOS_H3R_OLD_SO (a plugin
 #      without the transform patch, e.g. the installed one) is the negative control. Evidence: MIOS_H3R_EVIDENCE.
 # AI-related: tools/native/mios-gen/src/hypr3d_spawn.rs, usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch,
-# usr/share/mios/mios.toml [desktop.hyprland.hypr3d.spawn], tests/test-hypr3d-edge-quality.py
+# usr/share/mios/mios.toml [desktop.hyprland.hypr3d.spawn], src/mios-rs/mios-tests/src/hyprland_and_3d/room.rs
 """Hypr3D Retina window opening: per-output scale, fit, cascade, pixel grid, texel-sharp sampling."""
 
 from __future__ import annotations
@@ -37,7 +33,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import tomllib
@@ -49,7 +44,6 @@ PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-retina-spawn.patch"
 TRANSFORM = "usr/share/mios/hyprland/patches/hypr3d-mios-transform.patch"
 FRAME_RATE = "usr/share/mios/hyprland/patches/hypr3d-mios-frame-rate.patch"
 CRT = "usr/share/mios/hyprland/patches/hypr3d-mios-crt.patch"
-HUD_CURSOR = "usr/share/mios/hyprland/patches/hypr3d-mios-hud-cursor.patch"
 MIOS_GEN = os.environ.get("MIOS_GEN", "")
 UPSTREAM = os.environ.get("MIOS_H3D_UPSTREAM", "")
 NEST_SIG = os.environ.get("MIOS_H3R_NEST_SIG", "")
@@ -106,8 +100,9 @@ def oracle(data, w, h, s, t, reserved=BARS, mobile=False, render_scale=2.0):
     for k in sp["text_size_source"].split("."):
         font = font[k]
     margin = resolve(data, sp["fit_margin_px"])
-    top = max(reserved[1], data["theme"]["shell"]["top_height_px"])
-    bottom = max(reserved[3], data["theme"]["shell"]["dock_height_px"] + data["theme"]["shell"]["edge_margin_px"])
+    shell = data["theme"]["shell"]  # the topbar and the dock float one edge margin off the edge and off the windows
+    top = max(reserved[1], shell["top_height_px"] + 2 * shell["edge_margin_px"])
+    bottom = max(reserved[3], shell["dock_height_px"] + 2 * shell["edge_margin_px"])
     wl, hl = logical(w, h, s, t)
     fit = (max(16.0, wl - reserved[0] - reserved[2] - 2 * margin), max(16.0, hl - top - bottom - 2 * margin))
     if mobile and sp["mobile"] == "fill":
@@ -139,22 +134,6 @@ def fit_window(o, w, h, mode="resize", min_size=None):
     return (bw, bh), m
 
 
-OUTPUTS = {  # name: (mode w, mode h, scale, transform, mobile, expected logical, expected window_scale)
-    "landscape": (1920, 1080, 1.0, 0, False, (1920, 1080), 0.076684),
-    "portrait": (1920, 1080, 1.0, 1, False, (1080, 1920), 0.043135),
-    "qhd125": (2560, 1440, 1.25, 0, False, (2048, 1152), 0.071892),
-    "phone": (1170, 2532, 3.0, 0, True, (390, 844), 0.098127),
-}
-
-
-def monitors_fixture():
-    rows = []
-    for i, (name, (w, h, s, t, _m, _l, _s)) in enumerate(OUTPUTS.items()):
-        rows.append({"name": f"OUT-{name}", "width": w, "height": h, "scale": s, "transform": t, "reserved": list(BARS),
-                     "physicalWidth": 0, "physicalHeight": 0, "focused": i == 0})
-    return rows
-
-
 def evidence(name: str) -> str:
     d = EVIDENCE or tempfile.gettempdir()
     os.makedirs(d, exist_ok=True)
@@ -167,195 +146,6 @@ def hermetic_env(vendor=SSOT) -> dict:
     env.update(MIOS_VENDOR_TOML=vendor, MIOS_HOST_TOML="/nonexistent/mios.toml", MIOS_USER_TOML="/nonexistent/u.toml",
                XDG_RUNTIME_DIR=tempfile.gettempdir())
     return env
-
-
-# ---- tier 1 ----------------------------------------------------------------------------------------------------------
-class Static(unittest.TestCase):
-    def test_ssot_policy(self):
-        data = ssot()
-        h = data["desktop"]["hyprland"]["hypr3d"]
-        sp = h["spawn"]
-        self.assertTrue(sp["enabled"])
-        self.assertEqual(sp["criterion"], "retina")
-        self.assertTrue(math.isfinite(float(sp["reading_distance_m"])) and float(sp["reading_distance_m"]) > 0)
-        self.assertAlmostEqual(float(sp["eyeline_offset_m"]), 0.04, places=2)
-        self.assertAlmostEqual(float(sp["tilt_angle_deg"]), 12.0, places=2)
-        self.assertEqual(sp["open_effect_3d"], "magic-lamp")
-        self.assertEqual(sp["close_effect_3d"], "glass-dissolve")
-        self.assertEqual(sp["fit"], "resize")
-        self.assertEqual(sp["mobile"], "fill")
-        self.assertEqual(resolve(data, sp["fit_margin_px"]), data["theme"]["shell"]["edge_margin_px"])
-        self.assertEqual(sp["text_size_source"], "theme.font")
-        self.assertEqual(sp["landscape_cells"], [94, 34])
-        self.assertEqual(sp["portrait_cells"], [66, 46])
-        self.assertGreater(sp["portrait_cells"][1], sp["landscape_cells"][1])
-        self.assertTrue(h["config"]["render"]["texel_sharp"])
-        # no hard-coded window placement left in the room config: the policy derives it per output
-        self.assertNotIn("window_scale", h["config"].get("windows", {}))
-        patches = h["patches"]  # Later independent deltas do not change these prerequisite edges.
-        self.assertEqual(len(patches), len(set(patches)))
-        edge = patches.index("usr/share/mios/hyprland/patches/hypr3d-mios-edge-quality.patch")
-        self.assertLess(edge, len(patches) - 2)
-        idx_patch = patches.index(PATCH)
-        self.assertEqual(patches[idx_patch - 1], FRAME_RATE, "ordered after the frame-rate patch")
-        ordered = [PATCH, TRANSFORM]
-        if CRT in patches:
-            ordered.append(CRT)
-        if HUD_CURSOR in patches:
-            ordered.append(HUD_CURSOR)
-        start = patches.index(PATCH)
-        self.assertEqual(patches[start:start + len(ordered)], ordered,
-                         "retina, output transform, CRT and HUD cursor retain their prerequisite order")
-        for p in patches:
-            self.assertTrue(os.path.isfile(os.path.join(ROOT, p)), p)
-
-    def test_patch_content(self):
-        with open(os.path.join(ROOT, PATCH), encoding="utf-8") as f:
-            text = f.read()
-        files = re.findall(r"^diff --git a/(\S+)", text, re.M)
-        self.assertEqual(sorted(set(files)), ["src/Render/GLScene.cpp", "src/Render/GLScene.hpp", "src/main.cpp"])
-        added = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
-        self.assertIn("static_assert(kFovDeg == 65.0f && World3D::LOGICAL_PX_PER_UNIT == 100.0f", added)
-        for key in ("pixel_exact", "pixel_snap", "fit_margin", "cascade", "min_magnification", "texel_sharp"):
-            self.assertIn(f'"{key}"', added, key)
-        self.assertIn('"fit"', added)
-        # the one-glass-look shader terms are untouched: only the client texture fetch (texSS) changes
-        removed = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("-") and not ln.startswith("---"))
-        for term in ("hgEdgePass", "hgMaterial", "frostGlassCopy", "uGlassBackground"):
-            self.assertNotIn(term, removed, term)
-        # nothing of the frame-rate pacing is touched (max_fps / glass_fps / live_fps stay the other patch's)
-        for term in ("max_fps", "glass_fps", "live_fps", "glassDue"):
-            self.assertNotIn(term, removed, term)
-        self.assertTrue(text.startswith("MiOS Hypr3D Retina window opening (applies after hypr3d-mios-frame-rate.patch)"))
-
-    def test_transform_patch_content(self):
-        with open(os.path.join(ROOT, TRANSFORM), encoding="utf-8") as f:
-            text = f.read()
-        files = re.findall(r"^diff --git a/(\S+)", text, re.M)
-        self.assertEqual(sorted(set(files)), ["src/HyprlandCompat/WindowCapture.cpp", "src/Render/GLScene.cpp",
-                                              "src/Render/GLScene.hpp", "src/main.cpp"])
-        added = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
-        removed = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("-") and not ln.startswith("---"))
-        # the measured map: buffer -> upright texture coordinates is M_t itself for every wl_output_transform t
-        self.assertIn("inline int miosOutputMap(int wlTransform) {\n    return wlTransform & 7;\n}", added)
-        self.assertNotIn("getenv", added, "no dev override left in the patch")
-        for term in ("uprightSnapshot", "m_transformedSize", "uOutTransform", "int outputTransform"):
-            self.assertIn(term, added, term)
-        for term in ("hgEdgePass", "hgMaterial", "frostGlassCopy", "uGlassBackground", "max_fps", "glass_fps"):
-            self.assertNotIn(term, removed, term)
-        self.assertTrue(text.startswith("MiOS Hypr3D rotated outputs (applies after hypr3d-mios-retina-spawn.patch)"))
-
-    def test_oracle_is_one_to_one_on_every_output(self):
-        data = ssot()
-        for name, (w, h, s, t, mobile, want_logical, want_s) in OUTPUTS.items():
-            o = oracle(data, w, h, s, t, mobile=mobile)
-            self.assertEqual(o["logical"], want_logical, name)
-            self.assertAlmostEqual(o["S"], want_s * float(spawn_table(data)["reading_distance_m"]) / 0.65, places=6, msg=name)  # reference vectors use 0.65 m
-            self.assertAlmostEqual(magnification(o["S"], o["dist"], o["logical"][1]), 1.0, places=12)
-            # negative control: the stock placement is not 1:1 here
-            self.assertGreater(abs(magnification(0.5, 5.0, o["logical"][1]) - 1.0), 0.05, name)
-        # the nested measurements of the stock placement (DESIGN.md section 5)
-        self.assertAlmostEqual(magnification(0.5, 5.0, 1080), 0.8476, places=3)
-        self.assertAlmostEqual(magnification(0.5, 5.0, 844), 0.6625, places=3)
-        self.assertAlmostEqual(magnification(0.5, 5.0, 1440), 1.1302, places=3)
-        land = oracle(data, 1920, 1080, 1, 0)
-        self.assertEqual((land["fit"], land["spawn"], land["orientation"]), ((1904, 948), (960, 692), "landscape"))
-        port = oracle(data, 1920, 1080, 1, 1)
-        self.assertEqual((port["fit"], port["spawn"], port["orientation"]), ((1064, 1788), (680, 932), "portrait"))
-        phone = oracle(data, 1170, 2532, 3, 0, mobile=True)
-        self.assertEqual((phone["fit"], phone["spawn"]), ((374, 712), (374, 712)))
-        # windows: small untouched at M 1; large resized at M 1; a refusing client pushed back, never cropped
-        self.assertEqual(fit_window(land, 640, 400), ((640, 400), 1.0))
-        self.assertEqual(fit_window(land, 2400, 1400), ((1904, 948), 1.0))
-        box, m = fit_window(land, 2400, 1400, min_size=(2400, 1400))
-        self.assertAlmostEqual(m, 948 / 1400)
-        self.assertLessEqual(box[0] * m, land["fit"][0] + 1e-9)
-        self.assertLessEqual(box[1] * m, land["fit"][1] + 1e-9)
-        self.assertLess(m, land["m_min"], "flagged below the legibility floor")
-
-
-# ---- tier 2 ----------------------------------------------------------------------------------------------------------
-@unittest.skipUnless(MIOS_GEN, "MIOS_GEN (a built mios-gen) not set")
-class Cli(unittest.TestCase):
-    def run_cli(self, *args, vendor=SSOT, monitors=None, mobile=None):
-        with tempfile.TemporaryDirectory() as tmp:
-            mpath = os.path.join(tmp, "monitors.json")
-            with open(mpath, "w") as f:
-                json.dump(monitors if monitors is not None else monitors_fixture(), f)
-            extra = []
-            if mobile is not None:
-                bpath = os.path.join(tmp, "mobile.json")
-                with open(bpath, "w") as f:
-                    json.dump(mobile, f)
-                extra = ["--mobile", bpath]
-            return subprocess.run([MIOS_GEN, "hyprland-3d-spawn", "--monitors", mpath, *extra, *args],
-                                  env=hermetic_env(vendor), capture_output=True, text=True, timeout=30)
-
-    def test_plan_matches_the_oracle(self):
-        data = ssot()
-        mobile = {"outputs": {"OUT-phone": {"mobile": True}}}
-        p = self.run_cli("--render-scale", "2", "--window", "640x400", "--window", "2400x1400", mobile=mobile)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        rows = {r["output"]: r for r in json.loads(p.stdout)["outputs"]}
-        for name, (w, h, s, t, mob, _l, _s) in OUTPUTS.items():
-            r = rows[f"OUT-{name}"]
-            o = oracle(data, w, h, s, t, mobile=mob)
-            self.assertAlmostEqual(r["window_scale"], o["S"], places=6, msg=name)
-            self.assertAlmostEqual(r["magnification"], 1.0, places=6, msg=name)
-            self.assertEqual(tuple(r["spawn_box"]), o["spawn"], name)
-            self.assertEqual(tuple(r["fit_box"]), o["fit"], name)
-            self.assertEqual(r["orientation"], o["orientation"], name)
-            self.assertEqual(r["mobile"], mob, name)
-            self.assertAlmostEqual(r["min_magnification"], o["m_min"], places=4)
-            # the SSOT text size on screen: the flat desktop's in the room, not the plugin default's
-            font = data["theme"]["font"]["size"]
-            self.assertAlmostEqual(r["text_px"]["flat"], font * s, places=3)
-            self.assertAlmostEqual(r["text_px"]["room"], font * s, places=3)
-            self.assertGreater(abs(r["text_px"]["stock_room"] / r["text_px"]["flat"] - 1.0), 0.05, name)
-            for win in r["windows"]:
-                box, m = fit_window(o, *win["request"])
-                self.assertEqual(tuple(win["box"]), box, (name, win))
-                self.assertAlmostEqual(win["magnification"], m, places=6)
-            keys = r["plugin_keys"]
-            self.assertEqual((keys["pixel_exact"], keys["fit"], keys["spawn_size"]),
-                             (True, "resize", {"x": o["spawn"][0], "y": o["spawn"][1]}))
-        # the stock placement it replaces (negative control)
-        self.assertAlmostEqual(rows["OUT-landscape"]["stock_magnification"], 0.8476, places=4)
-
-    def test_mobile_verdict_changes_the_spawn_box(self):
-        on = self.run_cli("--output", "OUT-landscape", mobile={"outputs": {"OUT-landscape": {"mobile": True}}})
-        off = self.run_cli("--output", "OUT-landscape", mobile={"outputs": {"OUT-landscape": {"mobile": False}}})
-        self.assertEqual(json.loads(on.stdout)["outputs"][0]["spawn_box"], [1904, 948])
-        self.assertEqual(json.loads(off.stdout)["outputs"][0]["spawn_box"], [960, 692])
-
-    def test_unreserved_output_keeps_the_topbar_and_dock_clear(self):
-        data = ssot()
-        o = oracle(data, 1920, 1080, 1.0, 0, reserved=(0, 0, 0, 0))
-        self.assertEqual(o["fit"], (1904.0, 972.0))
-        self.assertEqual(o["spawn"], (960, 692))
-
-    def test_refusals(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with open(SSOT, encoding="utf-8") as f:
-                data = f.read()
-            fixed = os.path.join(tmp, "fixed.toml")
-            n = data.count('criterion = "retina"')
-            self.assertEqual(n, 1)
-            with open(fixed, "w") as f:
-                f.write(data.replace('criterion = "retina"', 'criterion = "fixed"'))
-            p = self.run_cli(vendor=fixed)
-            self.assertEqual(p.returncode, 2)
-            self.assertIn("off", p.stderr)
-            bad = os.path.join(tmp, "bad.toml")
-            with open(bad, "w") as f:
-                f.write(data.replace('criterion = "retina"', 'criterion = "crisp"'))
-            p = self.run_cli(vendor=bad)
-            self.assertEqual(p.returncode, 2)
-            self.assertIn("spawn.criterion", p.stderr)
-        for args in (["--window", "12"], ["--render-scale", "9"], ["--output", "NOPE"]):
-            p = self.run_cli(*args)
-            self.assertEqual(p.returncode, 2, args)
-        self.assertEqual(self.run_cli(monitors=[]).returncode, 2)
 
 
 # ---- tier 3 ----------------------------------------------------------------------------------------------------------

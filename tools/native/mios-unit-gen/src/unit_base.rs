@@ -16,7 +16,10 @@ fn name_of(key: &str) -> &str {
 }
 
 fn is_comment(key: &str) -> bool {
-    key == "comment" || key.strip_prefix("comment_").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+    key == "comment"
+        || key
+            .strip_prefix("comment_")
+            .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Resolve `extends` for every unit in `units` against `bases` (the `[unit_bases]` table).
@@ -25,27 +28,37 @@ pub fn apply(
     bases: Option<&toml::Value>,
 ) -> Result<(), String> {
     for (unit, val) in units.iter_mut() {
-        let Some(table) = val.as_table_mut() else { continue };
+        let Some(table) = val.as_table_mut() else {
+            continue;
+        };
         let Some(ext) = table.remove("extends") else {
             check_no_inherit(unit, table)?;
             continue;
         };
-        let name = ext.as_str().ok_or_else(|| format!("{unit}: extends must be a string"))?;
+        let name = ext
+            .as_str()
+            .ok_or_else(|| format!("{unit}: extends must be a string"))?;
         let base = bases
             .and_then(|b| b.get(name))
             .and_then(|b| b.as_table())
             .ok_or_else(|| format!("{unit}: extends unknown unit base '{name}'"))?;
         for (sec, bsec) in base {
-            let Some(bsec) = bsec.as_table() else { continue };
+            let Some(bsec) = bsec.as_table() else {
+                continue;
+            };
             let entry = table
                 .entry(sec.clone())
                 .or_insert_with(|| toml::Value::Table(Default::default()));
-            let usec = entry.as_table_mut().ok_or_else(|| format!("{unit}: [{sec}] is not a table"))?;
+            let usec = entry
+                .as_table_mut()
+                .ok_or_else(|| format!("{unit}: [{sec}] is not a table"))?;
             for (k, v) in usec.iter_mut() {
                 if v.as_str() == Some(INHERIT) {
                     *v = bsec
                         .get(k)
-                        .ok_or_else(|| format!("{unit}: [{sec}] {k}=\"@base\" but base '{name}' has no {k}"))?
+                        .ok_or_else(|| {
+                            format!("{unit}: [{sec}] {k}=\"@base\" but base '{name}' has no {k}")
+                        })?
                         .clone();
                 }
             }
@@ -66,7 +79,9 @@ fn check_no_inherit(unit: &str, table: &toml::map::Map<String, toml::Value>) -> 
         if let Some(s) = s.as_table() {
             for (k, v) in s {
                 if v.as_str() == Some(INHERIT) {
-                    return Err(format!("{unit}: [{sec}] {k}=\"@base\" without a matching base"));
+                    return Err(format!(
+                        "{unit}: [{sec}] {k}=\"@base\" without a matching base"
+                    ));
                 }
             }
         }
@@ -80,7 +95,12 @@ mod tests {
 
     fn run(s: &str) -> Result<BTreeMap<String, toml::Value>, String> {
         let doc: toml::Value = toml::from_str(s).unwrap();
-        let mut u: BTreeMap<String, toml::Value> = doc["units"].as_table().unwrap().clone().into_iter().collect();
+        let mut u: BTreeMap<String, toml::Value> = doc["units"]
+            .as_table()
+            .unwrap()
+            .clone()
+            .into_iter()
+            .collect();
         apply(&mut u, doc.get("unit_bases"))?;
         Ok(u)
     }
@@ -89,7 +109,10 @@ mod tests {
     fn inherits_in_place_and_appends() {
         let u = run("[unit_bases.b.Service]\nType='oneshot'\nNoNewPrivileges=true\n[units.\"a.service\"]\nextends='b'\n[units.\"a.service\".Service]\nType='@base'\nExecStart='/x'\n").unwrap();
         let s = u["a.service"]["Service"].as_table().unwrap();
-        assert_eq!(s.keys().collect::<Vec<_>>(), ["Type", "ExecStart", "NoNewPrivileges"]);
+        assert_eq!(
+            s.keys().collect::<Vec<_>>(),
+            ["Type", "ExecStart", "NoNewPrivileges"]
+        );
         assert_eq!(s["Type"].as_str(), Some("oneshot"));
     }
 
