@@ -109,6 +109,10 @@ impl Config {
         if let Some(layered) = value.get("mons") {
             mios_resolver::merge::deep_merge(&mut table, layered.clone());
         }
+        // [mons.verify] is the repo tests' terminal matrix, not a game setting.
+        if let Some(table) = table.as_table_mut() {
+            table.remove("verify");
+        }
         let mut config: Self = table.try_into().map_err(|e| format!("[mons]: {e}"))?;
         let workspace = |document: &toml::Value, key: &str| {
             document
