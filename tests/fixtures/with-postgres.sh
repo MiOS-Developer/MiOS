@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Runs a test against real PostgreSQL servers in a throwaway container: no network, no volumes, no rights, only images that are already here.
-# AI-related: tests/test-shared-login.py, tests/test-login-db.py, tests/test-login-db-patroni.py
+# AI-related: tests/test-shared-login.py, tests/test-people-db.py, tests/test-login-db-patroni.py
 # usage: tests/fixtures/with-postgres.sh '<command from the repo root>'     $PY is a Python with the agent-pipe's libraries.
 # MIOS_TEST_PG_IMAGE=localhost/mios-login-db also brings Patroni; MIOS_TEST_ETCD_IMAGE adds etcd at /etcd; MIOS_TEST_HOSTS
 # ("name=address ...") are names the test's machines have.
