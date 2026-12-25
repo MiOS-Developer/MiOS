@@ -408,56 +408,33 @@ mod tests {
 
     const SMOKE: &str = include_str!("../../../../../usr/share/mios/conductor/test-workflow.yaml");
 
-    fn workflows(files: &[(&str, &str)], timeout: f64) -> (Arc<App>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, text) in files {
-            std::fs::write(dir.path().join(format!("{name}.yaml")), text).unwrap();
-        }
-        let app = App::for_test("", &[("PLAIN", "kept"), ("GH_TOKEN", "conductor-secret")]);
-        app.preset(Conductor {
-            dir: dir.path().to_owned(),
-            step_timeout: timeout,
-            commands: ["/usr/bin/printf", "/bin/sh", "/missing"]
-                .map(str::to_owned)
-                .into(),
-        });
-        (app, dir)
-    }
-
-    async fn run(app: &Arc<App>, name: &str, params: Value) -> Value {
-        execute_conductor_workflow(app, name, &params, None).await
-    }
-
     #[test]
-    fn settings_come_from_the_environment_then_the_orchestration_table() {
+    fn settings_steps_and_templates_are_read_as_in_python() {
         let table = "[orchestration]\nconductor_step_timeout = 7\nconductor_allowed_exec_commands = [\"/a\", \"b\", 3]";
-        let part = App::for_test(table, &[]).part::<Conductor>();
-        assert_eq!(
-            (part.step_timeout, &part.commands),
-            (7.0, &HashSet::from(["/a".into()]))
-        );
-        let part =
-            App::for_test(table, &[("MIOS_CONDUCTOR_STEP_TIMEOUT", "2.5")]).part::<Conductor>();
-        assert_eq!(part.step_timeout, 2.5);
-        let part = App::for_test("", &[]).part::<Conductor>();
-        assert_eq!((part.step_timeout, part.commands.len()), (300.0, 0));
-    }
+        let env = [("MIOS_CONDUCTOR_STEP_TIMEOUT", "2.5")];
+        for (toml, env, timeout, commands) in [
+            (table, &[][..], 7.0, &["/a"][..]),
+            (table, &env[..], 2.5, &["/a"][..]),
+            ("", &[][..], 300.0, &[][..]),
+        ] {
+            let part = App::for_test(toml, env).part::<Conductor>();
+            let commands = commands.iter().map(|c| c.to_string()).collect();
+            assert_eq!(
+                (part.step_timeout, &part.commands),
+                (timeout, &commands),
+                "{toml} {env:?}"
+            );
+        }
 
-    #[test]
-    fn steps_take_only_the_fields_their_action_uses() {
-        let long = "x".repeat(129);
-        for (raw, why) in [
-            (
-                json!(3),
-                "Input should be a valid dictionary or instance of StepSpec",
-            ),
+        for (fields, why) in [
             (json!({}), "Field required"),
+            (json!({"name": "a"}), "Field required"),
             (
                 json!({"name": ""}),
                 "String should have at least 1 character",
             ),
             (
-                json!({"name": long, "action": "exec"}),
+                json!({"name": "x".repeat(129), "action": "exec"}),
                 "String should have at most 128 characters",
             ),
             (
@@ -485,6 +462,10 @@ mod tests {
                 "Value error, argv entries must not contain NUL characters",
             ),
             (
+                json!({"name": "a", "action": "exec", "argv": ["/usr/bin/printf", "bad\0arg"]}),
+                "Value error, argv entries must not contain NUL characters",
+            ),
+            (
                 json!({"name": "a", "action": "exec", "argv": ["q"], "verb": "v"}),
                 "Value error, exec action must not define verb",
             ),
@@ -500,103 +481,68 @@ mod tests {
                 json!({"name": "a", "action": "verb", "verb": "v", "args": null}),
                 "Input should be a valid dictionary",
             ),
+            (
+                json!(3),
+                "Input should be a valid dictionary or instance of StepSpec",
+            ),
         ] {
-            assert_eq!(read_step(&raw).err().as_deref(), Some(why), "{raw}");
+            assert_eq!(read_step(&fields).err().as_deref(), Some(why), "{fields}");
         }
         let verb = json!({"name": "a", "action": "verb", "verb": "v", "args": {"k": 1}});
         assert!(
             matches!(read_step(&verb), Ok(Step::Verb(v, args)) if v == "v" && args == json!({"k": 1}))
         );
-    }
+        let argv = ["/usr/bin/printf", "%s", "left;right"];
+        let exec = json!({"name": "a", "action": "exec", "argv": argv});
+        assert!(matches!(read_step(&exec), Ok(Step::Exec(given)) if given == argv));
 
-    #[test]
-    fn templates_render_and_escape_as_jinja_does() {
         let params = json!({"a": "/x/<b>&\"'", "b": true, "n": null, "f": 1.0, "l": ["p", "q'"], "d": {"k": 1}, "o": {"z": 1, "a": "é"}});
         let params = params.as_object().unwrap();
         for (source, want) in [
-            ("{{a}}\n", "/x/&lt;b&gt;&amp;&#34;&#39;"),
-            ("{{a|safe}}", "/x/<b>&\"'"),
-            ("{{a|e}}", "/x/&lt;b&gt;&amp;&#34;&#39;"),
+            ("{{a}}\n", Some("/x/&lt;b&gt;&amp;&#34;&#39;")),
+            ("{{a|safe}}", Some("/x/<b>&\"'")),
+            ("{{a|e}}", Some("/x/&lt;b&gt;&amp;&#34;&#39;")),
             (
                 "{{b}} {{n}} {{f}} {{l}} {{d.k}}",
-                "True None 1.0 [&#39;p&#39;, &#34;q&#39;&#34;] 1",
+                Some("True None 1.0 [&#39;p&#39;, &#34;q&#39;&#34;] 1"),
             ),
             (
                 "{% if zz is defined %}1{% endif %}{% for x in l %}{{x}},{% endfor %}",
-                "p,q&#39;,",
+                Some("p,q&#39;,"),
             ),
             (
                 "{{l|join('-')}} {{a|upper}} {{zz|default('q')}}",
-                "p-q&#39; /X/&lt;B&gt;&amp;&#34;&#39; q",
+                Some("p-q&#39; /X/&lt;B&gt;&amp;&#34;&#39; q"),
             ),
-            ("{% set q = a %}{{q}}", "/x/&lt;b&gt;&amp;&#34;&#39;"),
+            ("{% set q = a %}{{q}}", Some("/x/&lt;b&gt;&amp;&#34;&#39;")),
             (
                 "{% for k in o %}{{k}}{{',' if not loop.last}}{% endfor %}",
-                "z,a",
+                Some("z,a"),
             ),
             (
                 "{{o|tojson}} {{a|tojson}}",
-                r#"{"a": "\u00e9", "z": 1} "/x/\u003cb\u003e\u0026\"\u0027""#,
+                Some(r#"{"a": "\u00e9", "z": 1} "/x/\u003cb\u003e\u0026\"\u0027""#),
             ),
+            ("{{zz}}", None),
+            ("{{d.zz}}", None),
+            ("{% include 'x' %}", None),
+            ("{{ d.__class__ }}", None),
+            ("{{ 1 / 0 }}", None),
+            ("{% if %}", None),
         ] {
-            assert_eq!(render(source, params).as_deref(), Ok(want), "{source}");
-        }
-        for source in [
-            "{{zz}}",
-            "{{d.zz}}",
-            "{% include 'x' %}",
-            "{{ d.__class__ }}",
-            "{{ 1 / 0 }}",
-            "{% if %}",
-        ] {
-            assert!(render(source, params).is_err(), "{source}");
+            assert_eq!(render(source, params).ok().as_deref(), want, "{source}");
         }
     }
 
     #[tokio::test]
-    async fn unusable_workflows_are_refused() {
-        let (app, dir) = workflows(
-            &[
-                ("flat", "a: 1"),
-                ("asks", "steps: [{{ what }}]"),
-                ("group", "steps:\n- parallel: true\n  steps: 3"),
-            ],
-            5.0,
+    async fn workflows_run_stop_and_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late");
+        let slow = format!(
+            "steps: [{{name: slow, action: exec, argv: [/bin/sh, -c, 'sleep 1; : > {}']}}]",
+            late.display()
         );
-        let outside = tempfile::NamedTempFile::new().unwrap();
-        std::os::unix::fs::symlink(outside.path(), dir.path().join("link.yaml")).unwrap();
-        for (name, params, why) in [
-            ("../flat", json!({}), "invalid workflow name: '../flat'"),
-            ("", json!({}), "invalid workflow name: ''"),
-            ("none", json!({}), "Workflow none not found."),
-            ("link", json!({}), "resolves outside"),
-            ("flat", json!(null), "workflow steps must be a list"),
-            ("flat", json!([1]), "parameters must be a mapping"),
-            ("asks", json!({}), "undefined"),
-            ("group", json!({}), "parallel steps must be a list"),
-        ] {
-            let result = run(&app, name, params).await;
-            assert_eq!(
-                (&result["success"], &result["results"]),
-                (&json!(false), &json!([]))
-            );
-            assert!(result["error"].as_str().unwrap().contains(why), "{result}");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_shipped_workflow_runs_its_steps_and_groups() {
-        let (app, _dir) = workflows(&[("test-workflow", SMOKE)], 5.0);
-        let done = |step: &str, output: &str| json!({"step": step, "result": {"success": true, "output": output, "error": "", "returncode": 0}});
-        assert_eq!(
-            run(&app, "test-workflow", json!({})).await,
-            json!({"success": true, "workflow": "test-workflow", "results": [done("step1", "step 1\n"), done("step2a", "step 2a\n"), done("step2b", "step 2b\n")]})
-        );
-    }
-
-    #[tokio::test]
-    async fn failures_stop_a_workflow_unless_a_step_allows_them() {
-        let steps = r#"
+        let mixed = r#"
 steps:
 - {name: marked, action: exec, argv: [/usr/bin/printf], fail_fast: false}
 - {name: literal, action: exec, argv: [/usr/bin/printf, "%s", "left;right {{ word }}"]}
@@ -609,50 +555,90 @@ steps:
   argv: [/bin/sh, -c, 'printf "$PLAIN$GH_TOKEN"; echo "Authorization: Bearer conductor-secret" >&2; kill -9 $$']
 - {name: never, action: exec, argv: [/usr/bin/printf, x]}
 "#;
-        let (app, _dir) = workflows(&[("w", steps)], 5.0);
-        let result = run(&app, "w", json!({"word": "a"})).await;
+        for (name, text) in [
+            ("flat", "a: 1"),
+            ("asks", "steps: [{{ what }}]"),
+            ("group", "steps:\n- parallel: true\n  steps: 3"),
+            ("test-workflow", SMOKE),
+            ("mixed", mixed),
+            ("slow", &slow),
+        ] {
+            std::fs::write(dir.path().join(format!("{name}.yaml")), text).unwrap();
+        }
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link.yaml")).unwrap();
+        let conductor = |step_timeout| {
+            let app = App::for_test("", &[("PLAIN", "kept"), ("GH_TOKEN", "conductor-secret")]);
+            let commands = ["/usr/bin/printf", "/bin/sh", "/missing"];
+            app.preset(Conductor {
+                dir: dir.path().to_owned(),
+                step_timeout,
+                commands: commands.map(str::to_owned).into(),
+            });
+            app
+        };
+        let app = conductor(5.0);
+        let run = |name, params| {
+            let app = &app;
+            async move { execute_conductor_workflow(app, name, &params, None).await }
+        };
+
+        for (name, params, why) in [
+            ("../flat", json!({}), "invalid workflow name: '../flat'"),
+            ("", json!({}), "invalid workflow name: ''"),
+            ("none", json!({}), "Workflow none not found."),
+            ("link", json!({}), "resolves outside"),
+            ("flat", json!(null), "workflow steps must be a list"),
+            ("flat", json!([1]), "parameters must be a mapping"),
+            ("asks", json!({}), "undefined"),
+            ("group", json!({}), "parallel steps must be a list"),
+        ] {
+            let result = run(name, params).await;
+            assert_eq!(result["success"], json!(false), "{name} {result}");
+            assert_eq!(result["results"], json!([]), "{name} {result}");
+            let error = result["error"].as_str().unwrap();
+            assert!(error.contains(why), "{name} {result}");
+        }
+
+        let done = |step: &str, output: &str| json!({"step": step, "result": {"success": true, "output": output, "error": "", "returncode": 0}});
+        assert_eq!(
+            run("test-workflow", json!({})).await,
+            json!({"success": true, "workflow": "test-workflow", "results": [done("step1", "step 1\n"), done("step2a", "step 2a\n"), done("step2b", "step 2b\n")]})
+        );
+
+        // A failure stops a workflow unless the step allows it.
+        let result = run("mixed", json!({"word": "a"})).await;
         let rows = result["results"].as_array().unwrap();
-        let names: Vec<_> = rows
-            .iter()
-            .map(|row| row["step"].as_str().unwrap())
-            .collect();
+        let names: Vec<_> = rows.iter().map(|row| &row["step"]).collect();
         assert_eq!(names, ["marked", "literal", "absent", "denied", "shell"]);
         assert_eq!(result["success"], json!(false));
-        assert_eq!(
-            rows[0]["result"]["error"],
-            json!("invalid step: Extra inputs are not permitted")
-        );
-        assert_eq!(rows[1]["result"]["output"], json!("left;right a"));
-        assert_eq!(
-            rows[3]["result"]["error"],
-            json!("command '/usr/bin/id' is not allowlisted")
-        );
-        let shell = &rows[4]["result"];
-        assert_eq!(
-            (&shell["output"], &shell["returncode"]),
-            (&json!("kept"), &json!(-9))
-        );
-        assert!(!shell["error"]
-            .as_str()
-            .unwrap()
-            .contains("conductor-secret"));
-    }
+        assert_eq!(rows[1], done("literal", "left;right a"));
+        for (row, key, value) in [
+            (
+                0,
+                "error",
+                json!("invalid step: Extra inputs are not permitted"),
+            ),
+            (
+                3,
+                "error",
+                json!("command '/usr/bin/id' is not allowlisted"),
+            ),
+            (4, "output", json!("kept")),
+            (4, "returncode", json!(-9)),
+        ] {
+            assert_eq!(rows[row]["result"][key], value, "{}", rows[row]);
+        }
+        let error = rows[4]["result"]["error"].as_str().unwrap();
+        assert!(!error.contains("conductor-secret"), "{error}");
 
-    #[tokio::test]
-    async fn a_step_over_its_budget_is_killed() {
-        let dir = tempfile::tempdir().unwrap();
-        let mark = dir.path().join("late");
-        let steps = format!(
-            "steps: [{{name: slow, action: exec, argv: [/bin/sh, -c, 'sleep 1; : > {}']}}]",
-            mark.display()
-        );
-        let (app, _dir) = workflows(&[("w", &steps)], 0.2);
-        let result = run(&app, "w", json!({})).await;
+        // A step over its budget is killed.
+        let result = execute_conductor_workflow(&conductor(0.2), "slow", &json!({}), None).await;
         assert_eq!(
             result["results"][0]["result"]["error"],
             json!("step exceeded the 0.2s budget and was killed")
         );
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        assert!(!mark.exists());
+        assert!(!late.exists());
     }
 }

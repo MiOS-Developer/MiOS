@@ -192,103 +192,163 @@ pub fn apply_council_gates<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{routing::post, Json, Router};
+    use rand::{rngs::StdRng, Rng, SeedableRng};
     use serde_json::json;
 
-    /// These vectors have length one, near enough, so their product is their cosine.
-    fn alike(names: &str) -> Similarity {
-        let vector = |name| match name {
+    /// Of length one, near enough. "MISS" has no embedding.
+    fn vector(name: &str) -> Vec<f64> {
+        match name {
             "A" => vec![1.0, 0.0, 0.0],
             "B" => vec![0.0, 1.0, 0.0],
             "C" => vec![0.0, 0.0, 1.0],
             "An" => vec![0.9999, 0.01414, 0.0],
-            _ => vec![0.8, 0.6, 0.0],
-        };
-        let vectors: Vec<_> = names.split(' ').map(vector).collect();
-        Similarity::of(&vectors, |a, b| a.iter().zip(b).map(|(x, y)| x * y).sum())
-    }
-
-    #[test]
-    fn equal_answers_get_equal_means() {
-        let row = [1.0, 0.1, 0.2, 0.3, 0.7];
-        let total = |order: [usize; 5]| sum(order.into_iter().map(|i| row[i]));
-        assert_eq!(total([0, 1, 2, 3, 4]), 2.3);
-        assert_eq!(total([0, 1, 3, 4, 2]), 2.3);
-        assert_eq!(total([1, 2, 3, 4, 0]), 2.3);
-    }
-
-    fn nodes(names: &str) -> Vec<Value> {
-        names
-            .split(' ')
-            .map(|name| json!({ "output": name }))
-            .collect()
-    }
-
-    fn with_gates(gates: &str) -> Arc<App> {
-        App::for_test(
-            &format!("[ports]\nagent_pipe = 8700\nllm_light = 8500\n[council]\n{gates}"),
-            &[],
-        )
-    }
-
-    #[test]
-    fn choices_match_the_python() {
-        for (names, diverse, agreed, medoid) in [
-            ("A A", vec![0], true, 0),
-            ("A B", vec![0, 1], false, 0),
-            ("A A B", vec![2, 0], false, 0),
-            ("A An Am", vec![2, 0], false, 1),
-            ("Am A An B", vec![3, 1, 0], false, 0),
-            ("A B C", vec![0, 1, 2], false, 0),
-            ("A A A", vec![0], true, 0),
-        ] {
-            let alike = alike(names);
-            assert_eq!(alike.diverse(0.92), diverse, "{names}");
-            assert_eq!(alike.agreement(0.95).is_some(), agreed, "{names}");
-            assert_eq!(alike.medoid(), medoid, "{names}");
+            "Am" => vec![0.8, 0.6, 0.0],
+            "Left" => vec![0.995, -0.0998, 0.0],
+            "Right" => vec![0.995, 0.0998, 0.0],
+            _ => vec![],
         }
     }
 
-    #[test]
-    fn agreement_ships_one_answer_and_otherwise_duplicates_are_dropped() {
-        let both = with_gates("diversity_gate = true\naggregator_bypass = true\n");
-        let config = both.part::<Config>();
-        let (kept, bypass) = gate(&config, nodes("A A A"), &alike("A A A"));
-        let bypass = bypass.unwrap();
-        assert_eq!((kept, bypass.council_size), (nodes("A A A"), 3));
-        assert_eq!(bypass.node["output"], "A");
-        assert!((bypass.mean_similarity - 1.0).abs() < 1e-9);
-        // The survivors keep their own order, not the order they were chosen in.
-        let (kept, bypass) = gate(&config, nodes("Am A An B"), &alike("Am A An B"));
-        assert!(kept == nodes("Am A B") && bypass.is_none());
-
-        let bypass_only = with_gates("aggregator_bypass = true\n");
-        let (kept, bypass) = gate(&bypass_only.part(), nodes("A A B"), &alike("A A B"));
-        assert!(kept == nodes("A A B") && bypass.is_none());
+    /// Every chosen answer exists, once, and none is over `threshold` alike to another; a council keeps someone.
+    fn is_diverse(alike: &Similarity, threshold: f64, chosen: &[usize]) -> bool {
+        let of = |i: usize| chosen.iter().filter(move |j| **j != i);
+        chosen.is_empty() == alike.0.is_empty()
+            && chosen.iter().all(|i| {
+                *i < alike.0.len()
+                    && of(*i).count() == chosen.len() - 1
+                    && of(*i).all(|j| alike.0[*i][*j] <= threshold + 1e-12)
+            })
     }
 
     #[test]
-    fn the_share_of_bypasses_rounds_as_python_does() {
-        let cases = [
+    fn choices_and_shares_match_the_python() {
+        for (names, diverse, agreed, medoid) in [
+            ("", vec![], None, 0),
+            ("A", vec![0], None, 0),
+            ("A A", vec![0], Some(1.0), 0),
+            ("A B", vec![0, 1], None, 0),
+            ("A An", vec![0], Some(0.9999), 0),
+            ("A A B", vec![2, 0], None, 0),
+            ("A An Am", vec![2, 0], None, 1),
+            ("Am A An B", vec![3, 1, 0], None, 0),
+            ("A B C", vec![0, 1, 2], None, 0),
+            ("A A A", vec![0], Some(1.0), 0),
+        ] {
+            let vectors: Vec<_> = names.split_whitespace().map(vector).collect();
+            let alike = Similarity::of(&vectors, |a, b| a.iter().zip(b).map(|(x, y)| x * y).sum());
+            assert_eq!(alike.diverse(0.92), diverse, "{names}");
+            assert_eq!(alike.agreement(0.95), agreed, "{names}");
+            assert_eq!(alike.medoid(), medoid, "{names}");
+        }
+
+        let mut rng = StdRng::seed_from_u64(1767);
+        for _ in 0..300 {
+            let (size, of) = (rng.gen_range(2..=6), rng.gen_range(0..=8));
+            let threshold = rng.gen_range(-0.5..1.0);
+            let mut one = || (0..size).map(|_| rng.gen_range(-1.0..1.0)).collect();
+            let vectors: Vec<Vec<f64>> = (0..of).map(|_| one()).collect();
+            let alike = Similarity::of(&vectors, cosine);
+            let chosen = alike.diverse(threshold);
+            assert!(
+                is_diverse(&alike, threshold, &chosen),
+                "{vectors:?} {threshold} {chosen:?}"
+            );
+        }
+        // The check itself refuses near-duplicates, a repeated answer and an empty choice.
+        let twins = Similarity::of(&[vector("A"), vector("A")], cosine);
+        for chosen in [&[0, 1][..], &[0, 0], &[]] {
+            assert!(!is_diverse(&twins, 0.5, chosen), "{chosen:?}");
+        }
+
+        // Equal answers list their similarities in different orders and get equal means.
+        let row = [1.0, 0.1, 0.2, 0.3, 0.7];
+        for order in [[0, 1, 2, 3, 4], [0, 1, 3, 4, 2], [1, 2, 3, 4, 0]] {
+            assert_eq!(sum(order.into_iter().map(|i| row[i])), 2.3, "{order:?}");
+        }
+
+        for (bypassed, total, expected) in [
             (0, 0, 0.0),
             (2, 4, 50.0),
             (1, 3, 33.33),
             (1, 32, 3.12),
             (3, 32, 9.38),
             (7, 9, 77.78),
-        ];
-        for (bypassed, total, expected) in cases {
+        ] {
             let app = App::for_test("", &[]);
             (0..total).for_each(|i| note_aggregator(&app, i < bypassed));
-            assert_eq!(bypassed_pct(&app), expected);
+            assert_eq!(bypassed_pct(&app), expected, "{bypassed} of {total}");
         }
     }
 
     #[tokio::test]
-    async fn without_a_gate_or_a_council_nothing_is_embedded() {
-        for (gates, names) in [("", "A A"), ("diversity_gate = true\n", "A")] {
-            let app = with_gates(gates);
-            let (kept, bypass) = apply_council_gates(&app, nodes(names)).await;
-            assert!(kept == nodes(names) && bypass.is_none());
+    async fn agreement_ships_one_answer_and_otherwise_duplicates_are_dropped() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        let embed = move |Json(body): Json<Value>| async move {
+            count.fetch_add(1, Ordering::Relaxed);
+            let text = body["input"].as_str().unwrap_or_default();
+            let vector = vector(text.trim_start_matches(SEARCH_QUERY));
+            Json(json!({"data": [{"embedding": vector}]}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/embed", listener.local_addr().unwrap());
+        let router = Router::new().route("/embed", post(embed));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let diverse = "diversity_gate = true\n";
+        let bypass = "aggregator_bypass = true\n";
+        let both = &format!("{diverse}{bypass}");
+        for (gates, names, kept, agreed, embedded) in [
+            ("", "A A", "A A", None, 0),
+            (diverse, "A", "A", None, 0),
+            (both, "A", "A", None, 0),
+            (both, "", "", None, 0),
+            (diverse, "A A", "A", None, 2),
+            (diverse, "A B", "A B", None, 2),
+            // The survivors keep their own order, not the order they were chosen in.
+            (both, "Am A An B", "Am A B", None, 4),
+            (bypass, "A A A", "A A A", Some(("A", 1.0)), 3),
+            (both, "A A A", "A A A", Some(("A", 1.0)), 3),
+            // The answer that ships is the one closest to the others, not the first.
+            (
+                both,
+                "Left A Right",
+                "Left A Right",
+                Some(("A", 0.990_031_5)),
+                3,
+            ),
+            (bypass, "A B C", "A B C", None, 3),
+            (bypass, "A A B", "A A B", None, 3),
+            // Without every embedding nothing is judged.
+            (both, "A A MISS", "A A MISS", None, 3),
+        ] {
+            let nodes = |names: &str| -> Vec<Value> {
+                let names = names.split_whitespace();
+                names.map(|n| json!({"output": n, "tag": n})).collect()
+            };
+            let app = App::for_test(
+                &format!("[council]\n{gates}"),
+                &[("MIOS_VERB_EMBED_URL", &url)],
+            );
+            asked.store(0, Ordering::Relaxed);
+            let (left, found) = apply_council_gates(&app, nodes(names)).await;
+            let label = format!("{gates}{names}");
+            assert_eq!(left, nodes(kept), "{label}");
+            assert_eq!(asked.load(Ordering::Relaxed), embedded, "{label}");
+            assert_eq!(found.is_some(), agreed.is_some(), "{label}");
+            if let (Some(found), Some((node, mean))) = (found, agreed) {
+                assert_eq!(
+                    (found.node, found.council_size),
+                    (nodes(node).remove(0), 3),
+                    "{label}"
+                );
+                assert!(
+                    (found.mean_similarity - mean).abs() < 1e-7,
+                    "{label}: {}",
+                    found.mean_similarity
+                );
+            }
         }
     }
 }
