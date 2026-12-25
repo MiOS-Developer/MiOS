@@ -2,6 +2,7 @@
 // AI-related: src/mios-rs/mios-node/src/main.rs, src/mios-rs/mios-node/src/wire.rs
 //! MiOS Micro-Node Daemon & Network Peer Manager
 
+use crate::capabilities::{probe_node_capabilities, CapabilityRegistry, NodeAnnouncePayload};
 use crate::executor::ExecutionEngine;
 use crate::heartbeat::HeartbeatMonitor;
 use crate::protocol::{
@@ -16,9 +17,32 @@ use std::fs;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
 use tokio::time::{self, Duration};
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_local_hostname(node_id: u32) -> String {
+    if let Ok(content) = fs::read_to_string("/proc/sys/kernel/hostname") {
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(env_host) = std::env::var("HOSTNAME") {
+        let trimmed = env_host.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    format!("node-{node_id}")
+}
 
 fn require_positive_duration_secs(name: &str) -> Result<Duration> {
     let raw = crate::ssot::require(name)?;
@@ -44,6 +68,8 @@ pub struct NodeConfig {
     pub state_path: String,
     pub compaction_interval: Duration,
     pub tombstone_ttl: Duration,
+    pub announce_interval: Duration,
+    pub announce_max_age: Duration,
 }
 
 impl NodeConfig {
@@ -58,6 +84,8 @@ impl NodeConfig {
             state_path: crate::ssot::require("MIOS_NODE_STATE_PATH")?,
             compaction_interval: require_positive_duration_secs("MIOS_NODE_COMPACTION_INTERVAL_S")?,
             tombstone_ttl: require_positive_duration_secs("MIOS_NODE_TOMBSTONE_TTL_S")?,
+            announce_interval: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_INTERVAL_S")?,
+            announce_max_age: require_positive_duration_secs("MIOS_NODE_ANNOUNCE_MAX_AGE_S")?,
         })
     }
 }
@@ -165,6 +193,7 @@ pub struct MiOSNode {
     pub state_store: Arc<Mutex<StateStore>>,
     pub execution_engine: Arc<ExecutionEngine>,
     pub heartbeat_monitor: Arc<Mutex<HeartbeatMonitor>>,
+    pub capability_registry: Arc<CapabilityRegistry>,
     pub routing_table: Arc<Mutex<HashMap<u32, PeerInfo>>>,
 }
 
@@ -185,6 +214,7 @@ impl MiOSNode {
             config.degraded_threshold.as_secs().max(1),
             config.eviction_threshold.as_secs().max(1),
         )));
+        let capability_registry = Arc::new(CapabilityRegistry::new());
         let routing_table = Arc::new(Mutex::new(HashMap::new()));
 
         Ok(Self {
@@ -196,6 +226,7 @@ impl MiOSNode {
             state_store,
             execution_engine,
             heartbeat_monitor,
+            capability_registry,
             routing_table,
         })
     }
@@ -251,9 +282,11 @@ impl MiOSNode {
             }
         }));
 
-        // 2. Spawn Peer Health Sweep task
+        // 2. Spawn Peer Health & Capability Sweep task
         let monitor_sweep = self.heartbeat_monitor.clone();
         let routing_sweep = self.routing_table.clone();
+        let cap_reg_sweep = self.capability_registry.clone();
+        let announce_max_age_secs = self.config.announce_max_age.as_secs().max(1);
         _bg_tasks.0.push(tokio::spawn(async move {
             let mut interval = time::interval(heartbeat_interval);
             loop {
@@ -263,6 +296,14 @@ impl MiOSNode {
                     let mut monitor = monitor_sweep.lock().unwrap_or_else(|e| e.into_inner());
                     monitor.sweep(now_secs)
                 };
+                let evicted_caps =
+                    cap_reg_sweep.evict_stale(announce_max_age_secs, current_unix_secs());
+                if evicted_caps > 0 {
+                    println!(
+                        "🧹 [MiOS Node {}] Evicted {} stale capability announce(s)",
+                        node_id, evicted_caps
+                    );
+                }
                 if !sweep.healthy_peers.is_empty()
                     || !sweep.degraded_peers.is_empty()
                     || !sweep.evicted_peers.is_empty()
@@ -285,6 +326,29 @@ impl MiOSNode {
                             "🗑️ [MiOS Node {}] Peer {} EVICTED ({})",
                             node_id, notice.node_id, notice.reason
                         );
+                    }
+                }
+            }
+        }));
+
+        // 2b. Spawn Periodic Capability Announce broadcast task
+        let announce_interval = self.config.announce_interval;
+        let broadcast_announce = self.config.broadcast_addr;
+        let socket_announce = socket.clone();
+        _bg_tasks.0.push(tokio::spawn(async move {
+            let mut interval = time::interval(announce_interval);
+            let hostname = read_local_hostname(node_id);
+            loop {
+                interval.tick().await;
+                let caps = tokio::task::spawn_blocking(probe_node_capabilities)
+                    .await
+                    .ok();
+                if let Some(caps) = caps {
+                    let payload = NodeAnnouncePayload::new(node_id, hostname.clone(), caps);
+                    if let Ok(frame) = payload.to_frame() {
+                        if let Ok(encoded) = frame.encode() {
+                            let _ = socket_announce.send_to(&encoded, broadcast_announce).await;
+                        }
                     }
                 }
             }
@@ -408,6 +472,21 @@ impl MiOSNode {
                     println!(
                         "❤️ [MiOS Node {}] Heartbeat from Peer {} ({})",
                         self.node_id, frame.header.node_id, src_addr
+                    );
+                }
+            }
+            MessageType::NodeAnnounce => {
+                if let Ok(payload) = NodeAnnouncePayload::from_frame(&frame) {
+                    if payload.node_id != frame.header.node_id {
+                        return Ok(());
+                    }
+                    let peer_id = payload.node_id;
+                    let hostname = payload.hostname.clone();
+                    let now_utc = current_unix_secs();
+                    self.capability_registry.register_announce(payload, now_utc);
+                    println!(
+                        "📡 [MiOS Node {}] NodeAnnounce from Peer {} ({})",
+                        self.node_id, peer_id, hostname
                     );
                 }
             }

@@ -33,6 +33,8 @@ fn test_config(
         state_path,
         compaction_interval: Duration::from_secs(3600),
         tombstone_ttl: Duration::from_secs(86400),
+        announce_interval: Duration::from_secs(60),
+        announce_max_age: Duration::from_secs(90),
     }
 }
 
@@ -449,4 +451,94 @@ async fn state_persistence_wal_replay_compaction_and_empty_probe_over_loopback()
         .replicable_elements()
         .iter()
         .any(|e| e.key == "k.dead"));
+}
+
+#[tokio::test]
+async fn capabilities_announce_registers_and_evicts_over_loopback() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr_a = sock_a.local_addr().unwrap();
+    let addr_b = sock_b.local_addr().unwrap();
+
+    let mut cfg_a = test_config(
+        addr_a,
+        addr_b,
+        dir_a
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_a.announce_interval = Duration::from_millis(50);
+
+    let mut cfg_b = test_config(
+        addr_b,
+        addr_a,
+        dir_b
+            .path()
+            .join("state.json")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    cfg_b.heartbeat_interval = Duration::from_millis(200);
+    cfg_b.announce_max_age = Duration::from_secs(1);
+
+    let node_a = Arc::new(MiOSNode::with_config(101, cfg_a).unwrap());
+    let node_b = Arc::new(MiOSNode::with_config(202, cfg_b).unwrap());
+
+    let task_a = {
+        let n = node_a.clone();
+        let s = sock_a.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+    let task_b = {
+        let n = node_b.clone();
+        let s = sock_b.clone();
+        tokio::spawn(async move {
+            let _ = n.run_with_socket(s).await;
+        })
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let announce = loop {
+        if let Some(a) = node_b.capability_registry.get_announce(101) {
+            break a;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for NodeAnnounce from node 101"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    assert_eq!(announce.node_id, 101);
+    assert!(!announce.hostname.is_empty());
+    assert!(announce.capabilities.hardware.cpu_cores >= 1);
+    assert!(announce.capabilities.hardware.ram_total_kb > 0);
+    let eligible = node_b
+        .capability_registry
+        .find_eligible_nodes(1, 0, true, false, false, false);
+    assert!(eligible.contains(&101));
+
+    // Stop node A announcements and verify sweep evicts stale entry after announce_max_age (1s).
+    task_a.abort();
+    let evict_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if node_b.capability_registry.get_announce(101).is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < evict_deadline,
+            "timed out waiting for stale NodeAnnounce eviction for node 101"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    task_b.abort();
 }

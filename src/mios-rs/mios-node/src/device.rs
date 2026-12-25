@@ -31,9 +31,9 @@ pub mod capabilities {
             Self {
                 cpu_arch: std::env::consts::ARCH.to_string(),
                 cpu_cores: num_cpus_detected(),
-                cpu_frequency_mhz: 2400,
-                ram_total_kb: 8 * 1024 * 1024,
-                ram_available_kb: 4 * 1024 * 1024,
+                cpu_frequency_mhz: 0,
+                ram_total_kb: 0,
+                ram_available_kb: 0,
             }
         }
     }
@@ -176,12 +176,114 @@ pub mod capabilities {
         count as u32
     }
 
+    /// Parses the first `cpu MHz` entry from `/proc/cpuinfo` and rounds to integer MHz.
+    pub fn parse_cpu_mhz_from_cpuinfo(content: &str) -> Option<u32> {
+        for line in content.lines() {
+            if let Some(rest) = line.strip_prefix("cpu MHz") {
+                if let Some(val_str) = rest.split(':').nth(1) {
+                    if let Ok(mhz) = val_str.trim().parse::<f64>() {
+                        if mhz > 0.0 && mhz.is_finite() {
+                            return Some(mhz.round().clamp(1.0, u32::MAX as f64) as u32);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Parses a cpufreq `cpuinfo_max_freq` value in kHz into integer MHz.
+    pub fn parse_cpufreq_khz_to_mhz(content: &str) -> Option<u32> {
+        let khz = content.trim().parse::<u64>().ok()?;
+        if khz == 0 {
+            return None;
+        }
+        Some((khz / 1000).min(u32::MAX as u64) as u32)
+    }
+
+    /// Parses `nvidia-smi --query-gpu=memory.total,memory.free --format=csv,noheader,nounits`
+    /// into `(total_mb, available_mb)` using the first GPU line.
+    pub fn parse_nvidia_smi_vram_mb(content: &str) -> Option<(u32, u32)> {
+        let line = content.lines().find(|l| !l.trim().is_empty())?;
+        let mut parts = line.split(',');
+        let total = parts.next()?.trim().parse::<u64>().ok()?;
+        let free = parts.next()?.trim().parse::<u64>().ok()?;
+        Some((
+            total.min(u32::MAX as u64) as u32,
+            free.min(total).min(u32::MAX as u64) as u32,
+        ))
+    }
+
+    /// Parses a byte count from `/sys/class/drm/card*/device/mem_info_vram_*` into integer MiB.
+    pub fn parse_drm_vram_bytes_to_mb(content: &str) -> Option<u32> {
+        let bytes = content.trim().parse::<u64>().ok()?;
+        Some((bytes / (1024 * 1024)).min(u32::MAX as u64) as u32)
+    }
+
+    fn probe_cpu_frequency_mhz() -> u32 {
+        if let Ok(content) =
+            fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        {
+            if let Some(mhz) = parse_cpufreq_khz_to_mhz(&content) {
+                return mhz;
+            }
+        }
+        if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
+            if let Some(mhz) = parse_cpu_mhz_from_cpuinfo(&content) {
+                return mhz;
+            }
+        }
+        0
+    }
+
+    fn probe_nvidia_vram_mb() -> Option<(u32, u32)> {
+        let output = std::process::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = std::str::from_utf8(&output.stdout).ok()?;
+        parse_nvidia_smi_vram_mb(stdout)
+    }
+
+    fn probe_drm_vram_mb() -> Option<(u32, u32)> {
+        let entries = fs::read_dir("/sys/class/drm").ok()?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            let dev_dir = entry.path().join("device");
+            let total_path = dev_dir.join("mem_info_vram_total");
+            if let Ok(total_raw) = fs::read_to_string(total_path) {
+                if let Some(total_mb) = parse_drm_vram_bytes_to_mb(&total_raw) {
+                    if total_mb > 0 {
+                        let used_mb = fs::read_to_string(dev_dir.join("mem_info_vram_used"))
+                            .ok()
+                            .and_then(|s| parse_drm_vram_bytes_to_mb(&s))
+                            .unwrap_or(0);
+                        return Some((total_mb, total_mb.saturating_sub(used_mb)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Probes the local operating environment for hardware, VRAM, and peripheral interfaces.
     /// Parity twin: usr/libexec/mios/node/capabilities.py (probe_node_capabilities)
     pub fn probe_node_capabilities() -> NodeCapabilities {
         let mut caps = NodeCapabilities::default();
 
-        // 1. Probe CPU & RAM via /proc if on Linux
+        // 1. Probe CPU frequency & RAM via /sys and /proc if on Linux
+        caps.hardware.cpu_frequency_mhz = probe_cpu_frequency_mhz();
+
         if Path::new("/proc/meminfo").exists() {
             if let Ok(content) = fs::read_to_string("/proc/meminfo") {
                 for line in content.lines() {
@@ -207,16 +309,20 @@ pub mod capabilities {
             Path::new("/dev/gpiochip0").exists() || Path::new("/sys/class/gpio").exists();
         caps.has_i2c = Path::new("/dev/i2c-0").exists() || Path::new("/dev/i2c-1").exists();
 
-        // 3. Probe GPU
-        if Path::new("/sys/class/drm").exists() || Path::new("/dev/nvidia0").exists() {
-            if Path::new("/dev/nvidia0").exists() {
-                caps.vram.gpu_vendor = "NVIDIA".to_string();
-                caps.vram.gpu_model = Some("NVIDIA GPU Accelerator".to_string());
-                caps.vram.vram_total_mb = 8192;
-                caps.vram.vram_available_mb = 6144;
-                caps.engines.llm_inference = true;
-            } else {
-                caps.vram.gpu_vendor = "Generic DRM".to_string();
+        // 3. Probe GPU (never fabricate VRAM sizes when real telemetry is unavailable)
+        if Path::new("/dev/nvidia0").exists() {
+            caps.vram.gpu_vendor = "NVIDIA".to_string();
+            caps.vram.gpu_model = Some("NVIDIA GPU Accelerator".to_string());
+            if let Some((total_mb, avail_mb)) = probe_nvidia_vram_mb() {
+                caps.vram.vram_total_mb = total_mb;
+                caps.vram.vram_available_mb = avail_mb;
+            }
+            caps.engines.llm_inference = true;
+        } else if Path::new("/sys/class/drm").exists() {
+            caps.vram.gpu_vendor = "Generic DRM".to_string();
+            if let Some((total_mb, avail_mb)) = probe_drm_vram_mb() {
+                caps.vram.vram_total_mb = total_mb;
+                caps.vram.vram_available_mb = avail_mb;
             }
         }
 
@@ -362,6 +468,34 @@ pub mod capabilities {
             let evicted = registry.evict_stale(30, 1050);
             assert_eq!(evicted, 2);
             assert_eq!(registry.active_node_count(), 0);
+        }
+
+        #[test]
+        fn test_cpu_frequency_parsers() {
+            let cpuinfo = "processor\t: 0\ncpu MHz\t\t: 3499.912\n";
+            assert_eq!(parse_cpu_mhz_from_cpuinfo(cpuinfo), Some(3500));
+            assert_eq!(parse_cpu_mhz_from_cpuinfo("processor\t: 0\n"), None);
+            assert_eq!(parse_cpu_mhz_from_cpuinfo("cpu MHz\t: 0\n"), None);
+
+            assert_eq!(parse_cpufreq_khz_to_mhz("4200000\n"), Some(4200));
+            assert_eq!(parse_cpufreq_khz_to_mhz("0\n"), None);
+            assert_eq!(parse_cpufreq_khz_to_mhz("invalid"), None);
+        }
+
+        #[test]
+        fn test_gpu_vram_parsers() {
+            assert_eq!(
+                parse_nvidia_smi_vram_mb("12288, 10112\n8192, 4096\n"),
+                Some((12288, 10112))
+            );
+            // Free cannot exceed total
+            assert_eq!(parse_nvidia_smi_vram_mb("8192, 9999\n"), Some((8192, 8192)));
+            assert_eq!(parse_nvidia_smi_vram_mb(""), None);
+            assert_eq!(parse_nvidia_smi_vram_mb("N/A, N/A\n"), None);
+
+            let sixteen_gib = format!("{}\n", 16u64 * 1024 * 1024 * 1024);
+            assert_eq!(parse_drm_vram_bytes_to_mb(&sixteen_gib), Some(16384));
+            assert_eq!(parse_drm_vram_bytes_to_mb("bad"), None);
         }
     }
 }
