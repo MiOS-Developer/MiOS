@@ -395,13 +395,24 @@ class TestPageScript(unittest.TestCase):
             self.assertAlmostEqual(r["left"], (w - r["width"] * r["scale"]) / 2)
             self.assertAlmostEqual(r["top"], (h - r["height"] * r["scale"]) / 2)
             self.assertTrue(
-                r["width"] * r["scale"] - w < 2.5 and r["height"] * r["scale"] - h < 2.5
+                r["width"] * r["scale"] - w < 5 and r["height"] * r["scale"] - h < 5
             )
         self.assertLessEqual(got[0]["pixels"][1], 1080)
         self.assertEqual(
             got[2],
             {"width": 393, "height": 852, "scale": 1, "left": 0, "top": 0, "pixels": [1179, 2556]},
         )
+
+    def test_a_capped_size_is_even_so_the_desktop_can_draw_at_scale_2(self):
+        # 402 x 874 CSS px at dpr 3 under a 1600 px cap was 735 x 1599, which Hyprland can only divide by 1.5.
+        got = _node("console.log(JSON.stringify([[402,874],[440,956],[393,852],[874,402]].map(function(c){"
+                    "return fit(c[0],c[1],3,1600,1600);})))")
+        self.assertEqual(got[0]["pixels"], [732, 1596])
+        for (w, h), r in zip(((402, 874), (440, 956), (393, 852), (874, 402)), got):
+            self.assertEqual([n % 2 for n in r["pixels"]], [0, 0])
+            self.assertLessEqual(max(r["pixels"]), 1600)
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
 
     def test_device_keyboard_shrinks_canvas_but_pinch_keeps_it(self):
         got = _node(
@@ -689,7 +700,12 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertFalse(page.is_visible(".mios-osk"))
             self.assertTrue(page.is_visible("#handle"))
             page.wait_for_function("document.querySelector('#stream').getBoundingClientRect().height > 660")
+            # folded, the handle waits at the right edge halfway down, clear of the desktop's own top bar and dock
+            folded=page.locator("#handle").bounding_box();view=page.viewport_size
+            self.assertGreater(folded["x"]+folded["width"],view["width"]-10)
+            self.assertAlmostEqual(folded["y"]+folded["height"]/2,view["height"]/2,delta=3)
             page.tap("#handle");page.tap("#morebtn")
+            self.assertLess(page.locator("#handle").bounding_box()["y"],60)
             self.assertEqual(page.inner_text("#full"),"Exit full screen")
             page.tap("#full")
             self.assertFalse(page.evaluate("document.body.hasAttribute('data-immersive')"))

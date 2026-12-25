@@ -58,8 +58,8 @@ QS.PanelWindow {
     }
     readonly property real outputFps: typeof shellState.fpsFor === "function" ? shellState.fpsFor(screen.name) : -1
     // The focused window's own frame rate beside the output's: "<host> FPS/<window> FPS"; the window part is hidden
-    // when unknown (mios-pacing's focused-window meter; only the island of the window's output shows it).
-    readonly property real windowFps: typeof shellState.windowFpsFor === "function" ? shellState.windowFpsFor(screen.name) : -1
+    // when unknown and on mobile, which shows one window (mios-pacing's focused-window meter; only the island of the window's output shows it).
+    readonly property real windowFps: !mobile && typeof shellState.windowFpsFor === "function" ? shellState.windowFpsFor(screen.name) : -1
     readonly property string fpsText: (remoteFrames ? (outputFps >= 0 ? outputFps.toFixed(1) + " RDP FPS" : "RDP FPS —")
                                                     : (outputFps >= 0 ? outputFps + " FPS" : "FPS —"))
                                       + (windowFps >= 0 ? "/" + windowFps + " FPS" : "")
@@ -119,18 +119,16 @@ QS.PanelWindow {
     readonly property real islandMargin: Glass.gap * ui         // the global edge margin, as everywhere
     // margins.top: one gap above a window's raised controls tab -- and flush with the top edge over a fullscreen window,
     // whose controls tab hangs from the screen's top edge (hyprbars inset tab): the row keeps the tab's centre line.
-    readonly property real islandTop: headerOn ? 0 : Math.round((overFullscreen ? 0 : Glass.gap) * ui) + statusInset
-    readonly property real islandHeight: (headerOn ? statusInset : 0) + Math.round(headerRow * ui)
+    // Under a phone's status line the bar moves down to where that ends (it is the gap already).
+    readonly property real islandTop: headerOn ? statusInset : Math.round((overFullscreen ? 0 : Glass.gap) * ui)
+    readonly property real islandHeight: Math.round(rowHeight * ui)
     readonly property real tabBarHeight: Glass.barHeight
-    // ---- the header under a phone's status line ([desktop.mobile.status_area], Mobile.statusInset) ----------------
-    // The island becomes one glass panel from the screen's top edge: the phone's clock, signal and battery lie over its
-    // upper part, the island's own row sits below them without the items the phone already shows. Windows start under it
-    // with their controls tabs. Where the shell itself draws the tabs (no hyprbars tabs), and on a desktop layout (the
-    // phone's keyboard is open), the island only moves below the status line.
+    // ---- the phone's status line over the picture ([desktop.mobile.status_area], Mobile.statusInset) --------------
+    // The bar is the usual one, moved down under the phone's own clock, camera cutout and battery; the wallpaper shows
+    // behind those. It leaves out the items the phone already shows.
     readonly property var statusCfg: (screen ? Mobile.statusCfg(screen.name) : null) || ({})
     readonly property int statusInset: screen ? Mobile.statusInset(screen.name) : 0
-    readonly property bool headerOn: mobile && statusInset > 0 && !overFullscreen && (barsTabs || !shoulders)
-    readonly property real headerRow: headerOn ? Math.max(rowHeight, Number(statusCfg.row_px) || 0) : rowHeight
+    readonly property bool headerOn: mobile && statusInset > 0 && !overFullscreen
     // The controls-tab boxes (fillets excluded) of a window from its goal geometry, by the plugin's own rule
     // (hyprbars-overlay.patch mobileTabs/computeInset): bar_height tall, button + 2 x pill_padding wide, one rounding
     // plus one fillet in from each side, rising from the top edge -- or hanging inside it when there is no room above.
@@ -285,6 +283,29 @@ QS.PanelWindow {
     Timer { id: islandHold; interval: Math.max(1, pill.islandHoldMs); onTriggered: pill.animateIsland() }
     // The focused window's tabs anchor the window-menu popups (and are drawn here in the fallback).
     readonly property var targetTabs: tabsOf(target)
+    // Mobile: every item of the desktop's island stands in the row; where the room between the tabs is too small for all
+    // of them, those of [desktop.mobile].island_yield give way, in that order.
+    readonly property var yielded: {
+        const order = Array.isArray(mobileCfg.island_yield) ? mobileCfg.island_yield : []
+        if (!mobile || !islandGoal || !(islandGoal.w > 0)) return []
+        const gap = row.spacing, sep = Glass.hairline + gap, has = {
+            workspaces: shown("workspaces") ? workspaceGlyph.implicitWidth + gap : 0,
+            sound: shown("sound") && sink && sink.audio ? soundGlyph.implicitWidth + gap : 0,
+            fps: shown("fps") ? fpsGlyph.implicitWidth + gap : 0,
+            date: shown("date") ? dateGlyph.implicitWidth + gap : 0,
+            notifications: shown("notifications") ? Glass.bar + gap : 0 }
+        let need = 2 * sep + 2 * Glass.gap + Glass.bar + (shown("power") ? Glass.bar + gap : 0)
+                 + (shown("clock") ? timeGlyph.implicitWidth + gap : 0) + (shown("network") ? netGlyph.implicitWidth + gap : 0)
+                 + (remoteGlyph.visible ? remoteGlyph.implicitWidth + gap : 0) + (batteryItems.implicitWidth > 0 ? batteryItems.implicitWidth + gap : 0)
+        for (const k in has) need += has[k]
+        const out = []
+        for (const k of order) {
+            if (need <= islandGoal.w / ui) break
+            if (has[k] > 0) { out.push(k); need -= has[k] }
+        }
+        return out
+    }
+    function fits(key) { return yielded.indexOf(key) < 0 }
     // Width of the row's other visible items and their gaps (mobile: what the monitor items must leave room for).
     readonly property real rowFixedWidth: {
         let w = 0, n = 0
@@ -388,17 +409,15 @@ QS.PanelWindow {
     // reserved). The mode stays Normal: Quickshell sets it to Normal whenever exclusiveZone is written, so a second
     // binding switching it to Ignore races that write and could leave the zone ignored. EdgeReveal's guard re-asserts
     // the zone (reserveNudge, reserveRebuild) when the compositor lost it.
-    exclusiveZone: zoneFor(overFullscreen, rowHeight, Glass.gap, ui) + (headerZone) + (overFullscreen ? 0 : reserveNudge)
+    exclusiveZone: zoneFor(overFullscreen, rowHeight, Glass.gap, ui) + (overFullscreen ? 0 : reserveNudge)
     exclusionMode: QS.ExclusionMode.Normal
     function zoneFor(fs, row, margin, scale) { return fs ? 0 : Math.round((row + margin) * scale) }
-    // The header reserves itself, one margin and the windows' controls tabs, instead of the island's row and margin.
-    readonly property int headerZone: headerOn ? islandHeight + Math.round(Glass.gap * ui) + tabBarHeight - zoneFor(false, rowHeight, Glass.gap, ui) : 0
     property int reserveNudge: 0
     property bool reserveRebuild: false
     // What the compositor then reserves on the top edge (the zone plus margins.top), from the current inputs.
     function reserveExpectedNow() {
         const z = zoneFor(overFullscreen, rowHeight, Glass.gap, ui)
-        return z > 0 ? z + headerZone + islandTop : 0
+        return z > 0 ? z + islandTop : 0
     }
     function reserveDiag() {
         return { zone: exclusiveZone, mode: exclusionMode, layer: WlrLayershell.layer, visible: visible,
@@ -611,9 +630,8 @@ QS.PanelWindow {
         GlassSurface {
             id: island
             // Desktop: the whole surface. Mobile: the room between the window tabs (islandX/islandW, animated).
-            // As a header its upper corners lie above the screen's edge, so it meets the edge flush.
-            y: pill.headerOn ? -Glass.rounding : 0
-            height: pill.islandHeight / pill.ui - y
+            anchors.top: parent.top
+            height: pill.rowHeight
             x: pill.mobile ? pill.islandX / pill.ui : 0
             width: pill.mobile ? Math.max(0, pill.islandW / pill.ui) : parent.width
             clip: pill.mobile
@@ -627,29 +645,14 @@ QS.PanelWindow {
                 onWheel: event => { event.accepted = pill.volumeWheel(event.angleDelta.y) >= 0 || !!pill.sink }
             }
 
-            // The row's strip: the whole island, or the part of a header below the phone's status line. There this
-            // machine's name stands at the left and the items at the right, as in the Portal's header.
-            Item { id: strip; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: pill.headerRow }
-            Glyph {
-                id: hostGlyph
-                visible: pill.headerOn && text !== ""
-                anchors.verticalCenter: strip.verticalCenter
-                x: Math.max(Glass.gap, ((Number(pill.statusCfg.start_per_width) || 0) * pill.width - pill.islandX) / pill.ui)
-                width: Math.max(0, Math.min(implicitWidth, row.x - Glass.gap - x))
-                elide: Text.ElideRight
-                text: String(hostFile.text() || "").trim()
-                textFormat: Text.PlainText
-                font.bold: true
-                FileView { id: hostFile; path: "/etc/hostname"; printErrors: false }
-            }
             Row {
                 id: row
-                anchors.centerIn: strip
-                anchors.horizontalCenterOffset: pill.headerOn ? Math.max(0, (strip.width - width) / 2 - 2 * Glass.gap) : 0
-                spacing: Glass.gap
+                anchors.centerIn: parent
+                spacing: pill.mobile ? Math.round(Glass.gap / 2) : Glass.gap
 
                 Glyph {
-                    visible: !pill.mobile && pill.shown("workspaces")
+                    id: workspaceGlyph
+                    visible: pill.shown("workspaces") && pill.fits("workspaces")
                     text: Hyprland.focusedWorkspace ? "\u{f0570} " + Hyprland.focusedWorkspace.id : ""
                     color: pill.theme.subtle
                 }
@@ -673,7 +676,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: soundGlyph
-                    visible: !pill.mobile && pill.shown("sound") && !!pill.sink && !!pill.sink.audio
+                    visible: pill.shown("sound") && !!pill.sink && !!pill.sink.audio && pill.fits("sound")
                     text: pill.volumeText
                     font.bold: pill.volumeOsd
                     Accessible.name: !pill.sink || !pill.sink.audio ? "Sound" : "Volume " + Math.round(pill.sink.audio.volume * 100) + "%"
@@ -713,7 +716,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: fpsGlyph
-                    visible: pill.shown("fps")
+                    visible: pill.shown("fps") && pill.fits("fps")
                     text: pill.fpsText
                     Hit { onClicked: pill.popup = pill.popup === "sysmon" ? "" : "sysmon" }
                 }
@@ -725,8 +728,8 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: dateGlyph
-                    visible: !pill.mobile && pill.shown("date")
-                    text: Qt.formatDateTime(pill.now, pill.bar.date_format || "ddd d MMM")
+                    visible: pill.shown("date") && pill.fits("date")
+                    text: Qt.formatDateTime(pill.now, pill.mobile && pill.mobileCfg.island_date_format || pill.bar.date_format || "ddd d MMM")
                     color: pill.theme.subtle
                     Hit { onClicked: pill.popup = pill.popup === "calendar" ? "" : "calendar" }
                 }
@@ -744,7 +747,7 @@ QS.PanelWindow {
                 }
                 Glyph {
                     id: notificationsGlyph
-                    visible: (!pill.mobile || pill.headerOn) && pill.shown("notifications")
+                    visible: pill.shown("notifications") && pill.fits("notifications")
                     width: height
                     horizontalAlignment: Text.AlignHCenter
                     text: NotifModel.dnd ? "\u{f009b}" : NotifModel.historyList.length > 0 ? "\u{f009a}" : "\u{f009c}"
@@ -795,7 +798,7 @@ QS.PanelWindow {
             id: leftTab
             button: Glass.menuButton
             x: (pill.targetTabs.length ? pill.targetTabs[0].x / pill.ui : pill.windowLeft + pill.tabInset) - rf
-            y: pill.targetTabs.length && pill.barsTabs ? (pill.targetTabs[0].y - pill.islandTop) / pill.ui : 0
+            y: (pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[0].y - pill.islandTop : 0) / pill.ui
             // Left tab: the window's menu (window controls + the app's exported menu).
             onTapped: pill.toggleControls()
         }
@@ -803,7 +806,7 @@ QS.PanelWindow {
             id: rightTab
             button: Glass.closeButton
             x: (pill.targetTabs.length ? pill.targetTabs[1].x / pill.ui : pill.windowRight - pill.tabInset - tabWidth) - rf
-            y: pill.targetTabs.length && pill.barsTabs ? (pill.targetTabs[1].y - pill.islandTop) / pill.ui : 0
+            y: (pill.targetTabs.length && pill.barsTabs ? pill.targetTabs[1].y - pill.islandTop : 0) / pill.ui
             // Right tab: close the tabs' window (always visible, focused or not).
             onTapped: { pill.popup = ""; pill.closeTarget() }
         }
@@ -966,7 +969,7 @@ QS.PanelWindow {
                                               px: { x: pill.islandX, width: pill.islandW, y: pill.islandTop, height: pill.islandHeight },
                                               goal: pill.islandGoal, margin: pill.islandMargin, animating: islandAnim.running || islandHold.running,
                                               motion: pill.islandMotion, hold_ms: pill.islandHoldMs },
-                                    header: { on: pill.headerOn, status_inset: pill.statusInset, row: pill.headerRow, zone: pill.exclusiveZone, host: hostGlyph.text },
+                                    yielded: pill.yielded, header: { on: pill.headerOn, status_inset: pill.statusInset, zone: pill.exclusiveZone },
                                     tab_rects: pill.tabRects, surface: { width: pill.width, height: pill.height },
                                     windows: (pill.screenWindows || []).map(t => { const o = t.lastIpcObject || {}; return { address: o.address || "", at: o.at || null, size: o.size || null, hidden: o.hidden === true } }),
                                     sysmon: { keys: sysmonItems.fitted, width: sysmonItems.width, max_width: sysmonItems.maxWidth },

@@ -5815,8 +5815,6 @@ end
             return Err(format!("{CTX}.keyboard_max_aspect must not exceed min_aspect"));
         }
         number("height_per_width", 0.0, 0.5)?;
-        number("row_px", 1.0, 256.0)?;
-        number("start_per_width", 0.0, 0.5)?;
         for (k, allowed) in [("applies_to", Some(["local", "remote"])), ("hide", None)] {
             let ok = a.get(k).and_then(Value::as_array).is_some_and(|l| {
                 l.iter().all(|v| {
@@ -6611,7 +6609,7 @@ report("again")
 
         #[test]
         fn the_phones_status_area_is_validated() {
-            let base = "enabled = true\napplies_to = [\"remote\"]\nmin_aspect = 2.0\nkeyboard_max_aspect = 1.6\nheight_per_width = 0.155\nrow_px = 44\nstart_per_width = 0.13\nhide = [\"clock\"]\n";
+            let base = "enabled = true\napplies_to = [\"remote\"]\nmin_aspect = 2.0\nkeyboard_max_aspect = 1.6\nheight_per_width = 0.127\nhide = [\"clock\"]\n";
             let check = |body: &str| {
                 let t: toml::map::Map<String, Value> =
                     toml::from_str(&format!("[status_area]\n{body}")).unwrap();
@@ -6622,8 +6620,8 @@ report("again")
             for (good, bad, names) in [
                 ("[\"remote\"]", "[\"phone\"]", "applies_to"),
                 ("keyboard_max_aspect = 1.6", "keyboard_max_aspect = 2.5", "keyboard_max_aspect"),
-                ("0.155", "0.9", "height_per_width"),
-                ("row_px = 44\n", "", "row_px"),
+                ("0.127", "0.9", "height_per_width"),
+                ("min_aspect = 2.0\n", "", "min_aspect"),
                 ("[\"clock\"]", "[1]", "hide"),
                 ("enabled = true", "enabled = 1", "enabled"),
             ] {
