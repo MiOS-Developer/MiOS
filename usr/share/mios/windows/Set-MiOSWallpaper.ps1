@@ -53,7 +53,7 @@ $Tokens = [ordered]@{
 
 # Dot-source mios-common.ps1 if Get-MiosSsotValue isn't available yet
 if (-not (Get-Command Get-MiosSsotValue -ErrorAction SilentlyContinue)) {
-    $commonScript = Join-Path $PSScriptRoot '..\..\..\installation\mios-common.ps1'
+    $commonScript = Join-Path $PSScriptRoot '..\..\..\..\installation\mios-common.ps1'
     if (Test-Path $commonScript) { . $commonScript }
 }
 
