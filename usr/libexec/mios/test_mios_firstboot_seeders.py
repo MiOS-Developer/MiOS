@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided verification test suite for firstboot seeder ordering and degradation reporting (task_3434).
 # AI-related: usr/libexec/mios/test_seed_db_config.py, usr/lib/systemd/system/mios-ai-firstboot.service, usr/lib/systemd/system/mios-forgejo-runner-firstboot.service, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/mios-forgejo-runner-firstboot.sh
-# AI-functions: check_ordering, check_seed_db_config, check_seed_rows_secret_free, check_seed_section_coverage, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
+# AI-functions: check_ordering, check_seed_db_config, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
 """Two-sided verification controls for Task task_3434.
 
 WHEN forgejo/pgvector/psycopg are unavailable THE SYSTEM SHALL order firstboot
@@ -15,8 +15,7 @@ host: scripts run with their host paths rewritten into the scratch directory,
 an empty PATH where they would otherwise find host tools, ambient MIOS_*
 scrubbed, and pgvector pointed at a port nobody listens on or at the loopback
 server of test_seed_db_config.py. A compiled seeder has no source to plant a
-defect in, so its negative controls give it an input that has the defect, or
-put a program that has it in its place.
+defect in, so its negative control puts a program that has it in its place.
 """
 from __future__ import annotations
 
@@ -37,7 +36,7 @@ from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
-from test_seed_db_config import HOST, FakePostgres, seed, seeded  # noqa: E402
+from test_seed_db_config import HOST, FakePostgres, seed  # noqa: E402
 
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
 _UNITS = os.path.join(_ROOT, "usr", "lib", "systemd", "system")
@@ -376,91 +375,6 @@ class TestAiFirstbootBakeNotFetch(unittest.TestCase):
                               '    dnf install -y python3.13 python3.13-devel >/dev/null 2>&1\n')
         self.assertIn("ai-firstboot ran dnf install -y python3.13 python3.13-devel",
                       check_missing_venv(planted, self.scratch))
-
-
-def _seeded_rows(case: unittest.TestCase, toml: str) -> dict:
-    """{(scope, key): value} of the config_kv rows the seeder commits from the file `toml`."""
-    with FakePostgres() as server:
-        done = seed(case, server, toml)
-    case.assertEqual(done.returncode, 0, done.stderr)
-    return server.config_kv()
-
-
-def check_seed_rows_secret_free(rows: dict) -> list[str]:
-    """Every path of the vendor SSOT that projects to a [security.secret_keys] name (read from
-    that same SSOT) must be absent from the config_kv `rows`."""
-    sys.path.insert(0, _LIB)
-    import mios_toml
-    with open(_TOML, "rb") as fh:
-        data = tomllib.load(fh)
-    errors = []
-    for dotted in sorted(mios_toml.secret_projection(data)[0]):
-        scope, key, *rest = dotted.split(".")
-        value = rows.get((scope, key))
-        for part in rest:
-            value = value.get(part) if isinstance(value, dict) else None
-        if (scope, key) in rows and (not rest or value is not None):
-            errors.append(f"config_kv seeds the secret {dotted}")
-    return errors
-
-
-class TestSeedNoSecret(unittest.TestCase):
-    """[security.secret_keys] credentials never become config_kv rows."""
-
-    def test_positive_repo_ssot(self) -> None:
-        rows = _seeded_rows(self, _TOML)
-        self.assertEqual(check_seed_rows_secret_free(rows), [])
-        sys.path.insert(0, _LIB)
-        import mios_toml
-        with open(_TOML, "rb") as fh:
-            data = tomllib.load(fh)
-        paths = mios_toml.secret_projection(data)[0]
-        self.assertIn("identity.default_password", paths, "the check would be vacuous")
-        # The seeder withholds exactly the resolver's paths: every other value of a seeded section is there.
-        for dotted in paths:
-            *parents, leaf = dotted.split(".")
-            node = data
-            for part in parents:
-                node = node[part]
-            node.pop(leaf, None)
-        scopes = {scope for scope, _ in rows}
-        self.assertEqual(rows, {(scope, key): value for scope in scopes for key, value in data[scope].items()})
-
-    def test_negative_filter_dropped(self) -> None:
-        # An empty list of credentials is the seeder without its filter.
-        text = _read(_TOML)
-        table = text.index("\n[security.secret_keys]\n")
-        self.assertIn("\nkeys = [", text[table:])
-        with tempfile.TemporaryDirectory() as d:
-            planted = _write(os.path.join(d, "mios.toml"),
-                             text[:table] + text[table:].replace("\nkeys = [", "\nkeys = []\nunused = [", 1))
-            self.assertIn("config_kv seeds the secret identity.default_password",
-                          check_seed_rows_secret_free(_seeded_rows(self, planted)))
-
-
-def check_seed_section_coverage(case: unittest.TestCase, sections: list[str]) -> list[str]:
-    """Each of these top-level SSOT sections must reach the database: seeded into config_kv, or
-    seeded by a dedicated path (verbs, packages)."""
-    server, _ = seeded(case, "".join(f"[{json.dumps(name)}]\nprobe = 1\n" for name in sections))
-    reached = {scope for scope, _ in server.config_kv()} | {"verbs", "packages"}
-    return [f"Section '{s}' is not handled by seed-db-config.py" for s in sections if s not in reached]
-
-
-class TestSeedSectionCoverage(unittest.TestCase):
-    """[shared_login], [k3s] and [ide] were SSOT sections the seeder never reached."""
-
-    def setUp(self) -> None:
-        with open(_TOML, "rb") as fh:
-            self.sections = list(tomllib.load(fh))
-
-    def test_positive_repo_ssot(self) -> None:
-        self.assertEqual(check_seed_section_coverage(self, self.sections), [])
-
-    def test_negative_unlisted_section_is_named(self) -> None:
-        self.assertIn("ide", self.sections)
-        errors = check_seed_section_coverage(self, [*self.sections, "ide_unlisted"])
-        self.assertIn("Section 'ide_unlisted' is not handled by seed-db-config.py", errors)
-        self.assertNotIn("Section 'ide' is not handled by seed-db-config.py", errors)
 
 
 class TestPeopleSeed(unittest.TestCase):

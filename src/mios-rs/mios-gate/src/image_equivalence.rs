@@ -1,5 +1,5 @@
 // AI-hint: Asserts an image (or, with --allow-tree-only, a staged tree) holds every component [testing.smoke_components] names for its profile: the floor plus the section, phase and profile overlays the profile selects through mios_build Profiles/PhaseRegistry.
-// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, tools/drift-checks.py, tests/test-image-equivalence.sh, tests/bake-smoke.sh
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-build/src/lib.rs, tests/test-image-equivalence.sh, tests/bake-smoke.sh
 // AI-functions: check
 
 use crate::Report;
@@ -10,7 +10,7 @@ use std::process::Command;
 
 const CHECK: &str = "image-equivalence";
 const SSOT: &str = "usr/share/mios/mios.toml";
-/// Where the image records the profile it was built as (task_3465 writes both).
+/// Where the image records the profile it was built as; the build writes both.
 const RECORDS: [&str; 2] = ["usr/lib/mios/version", "usr/lib/os-release"];
 const RECORD_KEY: &str = "MIOS_PROFILES_DEFAULT";
 /// The directories a login PATH searches, relative to the asserted root.
@@ -157,23 +157,23 @@ fn present(root: &Path, kind: Kind, item: &str) -> bool {
     }
 }
 
-/// The value the root records for MIOS_PROFILES_DEFAULT, per record file.
-fn recorded_profiles(root: &Path) -> Vec<(String, String)> {
+/// The value the root records for MIOS_PROFILES_DEFAULT, per record file. A
+/// record that is there but cannot be read is an error, not "none recorded".
+fn recorded_profiles(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for rec in RECORDS {
         let Some(p) = resolve_in_root(root, rec) else {
             continue;
         };
-        let Ok(text) = std::fs::read_to_string(p) else {
-            continue;
-        };
+        let text = std::fs::read_to_string(p)
+            .map_err(|e| format!("{rec} could not be read for its {RECORD_KEY}: {e}"))?;
         for line in text.lines() {
             if let Some(v) = line.trim().strip_prefix(&format!("{RECORD_KEY}=")) {
                 out.push((rec.to_string(), v.trim().trim_matches('"').to_string()));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn strings(v: &toml::Value, at: &str) -> Result<Vec<String>, String> {
@@ -422,27 +422,26 @@ pub fn check(opts: &Options) -> Report {
         .iter()
         .any(|d| resolve_in_root(&root, d).is_some_and(|p| p.is_dir()));
     let mut deferred = 0usize;
-    if !rpm.is_empty() {
-        let missing = if has_rpmdb {
-            rpm_missing(&root, &rpm)
-        } else {
-            Err(format!(
-                "{} carries no rpm database ({})",
-                root.display(),
-                RPMDB_DIRS.join(" or ")
-            ))
-        };
-        match missing {
+    if has_rpmdb {
+        match rpm_missing(&root, &rpm) {
             Ok(m) => {
                 for p in rpm.iter().filter(|p| m.contains(&p.item)) {
                     findings.push(format!("{}: {} missing", p.origin, p.label()));
                 }
             }
-            // A staged tree has no package database by construction; the
-            // deferral is counted and printed, never folded into "clean".
-            Err(_) if opts.allow_tree_only => deferred = rpm.len(),
             Err(e) => return cannot_run(format!("{} rpm probe(s) cannot run: {e}", rpm.len())),
         }
+    } else if opts.allow_tree_only {
+        // A staged tree has no package database by construction; the
+        // deferral is counted and printed, never folded into "clean".
+        deferred = rpm.len();
+    } else if !rpm.is_empty() {
+        return cannot_run(format!(
+            "{} rpm probe(s) cannot run: {} carries no rpm database ({})",
+            rpm.len(),
+            root.display(),
+            RPMDB_DIRS.join(" or ")
+        ));
     }
     for p in all.iter().filter(|p| p.kind != Kind::Rpm) {
         if !present(&root, p.kind, &p.item) {
@@ -450,7 +449,10 @@ pub fn check(opts: &Options) -> Report {
         }
     }
 
-    let records = recorded_profiles(&root);
+    let records = match recorded_profiles(&root) {
+        Ok(r) => r,
+        Err(e) => return cannot_run(e),
+    };
     for (file, rec) in &records {
         if rec != profile {
             findings.push(format!(
@@ -478,12 +480,17 @@ pub fn check(opts: &Options) -> Report {
     } else {
         String::new()
     };
+    let verdict = if findings.is_empty() {
+        "clean".to_string()
+    } else {
+        format!("{} finding(s)", findings.len())
+    };
     Report {
         check: CHECK.to_string(),
         ok: findings.is_empty(),
         could_not_run: None,
         summary: format!(
-            "clean -- profile {profile} (closure {}): floor {} probe(s) (min {min}), overlays: {overlay_text}; \
+            "{verdict} -- profile {profile} (closure {}): floor {} probe(s) (min {min}), overlays: {overlay_text}; \
              {} asserted of {} declared; {record_text}{deferred_text}",
             closure.join(" > "),
             floor.len(),
@@ -495,9 +502,8 @@ pub fn check(opts: &Options) -> Report {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    // Test code: a panic here IS the assertion.
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
     const SSOT_T: &str = r#"
@@ -529,233 +535,330 @@ units = ["usr/lib/systemd/system/mios.service"]
 commands = ["podman"]
 [testing.smoke_components.profiles.dev]
 paths = ["usr/share/dev-only"]
+[testing.smoke_components.sections.devcontainer]
+commands = ["just"]
 [testing.smoke_components.phases.gpu]
 paths = ["usr/share/gpu-only"]
 "#;
+    const DOCTOR: &str = "usr/libexec/mios/mios-doctor";
+    const UNIT: &str = "usr/lib/systemd/system/mios.service";
+    const RPM: (&str, &str) = (
+        "commands = [\"podman\"]",
+        "commands = [\"podman\"]\nrpm_sections = [\"base\"]",
+    );
 
-    struct Fx {
-        dir: tempfile::TempDir,
+    fn write(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
-    impl Fx {
-        fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let r = dir.path();
-            for f in [
-                "usr/libexec/mios/mios-doctor",
-                "usr/lib/systemd/system/mios.service",
-                "usr/share/dev-only",
-                "usr/share/gpu-only",
-            ] {
-                std::fs::create_dir_all(r.join(f).parent().unwrap()).unwrap();
-                std::fs::write(r.join(f), "x").unwrap();
-            }
-            std::fs::create_dir_all(r.join("usr/bin")).unwrap();
-            std::fs::write(r.join("usr/bin/podman"), "#!/bin/sh\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(
-                    r.join("usr/bin/podman"),
-                    std::fs::Permissions::from_mode(0o755),
-                )
-                .unwrap();
-                std::os::unix::fs::symlink("usr/bin", r.join("bin")).unwrap();
-            }
-            std::fs::create_dir_all(r.join("usr/share/mios")).unwrap();
-            std::fs::write(r.join(SSOT), SSOT_T).unwrap();
-            Fx { dir }
-        }
-
-        fn run(&self, profile: &str) -> Report {
-            self.run_with(profile, None, true)
-        }
-
-        fn run_with(&self, profile: &str, ssot: Option<PathBuf>, tree: bool) -> Report {
-            check(&Options {
-                root: self.dir.path().to_path_buf(),
-                ssot,
-                profile: Some(profile.to_string()),
-                allow_tree_only: tree,
-            })
-        }
-
-        fn scratch(&self, text: &str) -> PathBuf {
-            let p = self.dir.path().join("scratch.toml");
-            std::fs::write(&p, text).unwrap();
-            p
-        }
-    }
-
-    #[test]
-    fn image_equivalence_clean_core_has_no_dev_overlay() {
-        let r = Fx::new().run("core");
-        assert!(r.ok, "{:?} {:?}", r.findings, r.could_not_run);
-        assert!(r.summary.starts_with("clean"), "{}", r.summary);
-        assert!(r.summary.contains("overlays: none"), "{}", r.summary);
-    }
-
-    #[test]
-    fn image_equivalence_dev_adds_its_overlay_and_full_its_phases() {
-        let fx = Fx::new();
-        let dev = fx.run("dev");
-        assert!(
-            dev.ok && dev.summary.contains("profile:dev 1"),
-            "{}",
-            dev.summary
-        );
-        assert!(
-            dev.summary.contains("closure core > dev"),
-            "{}",
-            dev.summary
-        );
-        let full = fx.run("full");
-        assert!(
-            full.ok && full.summary.contains("phase:gpu 1"),
-            "{}",
-            full.summary
-        );
-        assert!(!full.summary.contains("profile:dev"), "{}", full.summary);
-    }
-
-    #[test]
-    fn image_equivalence_names_each_miss_with_its_origin() {
-        let fx = Fx::new();
-        std::fs::remove_file(fx.dir.path().join("usr/libexec/mios/mios-doctor")).unwrap();
-        std::fs::remove_file(fx.dir.path().join("usr/share/dev-only")).unwrap();
-        let r = fx.run("dev");
-        assert_eq!(r.code(), crate::EXIT_VIOLATIONS);
-        assert!(r
-            .findings
-            .contains(&"floor: usr/libexec/mios/mios-doctor missing".to_string()));
-        assert!(r
-            .findings
-            .contains(&"profile:dev: usr/share/dev-only missing".to_string()));
+    fn remove(root: &Path, rel: &str) {
+        std::fs::remove_file(root.join(rel)).unwrap();
     }
 
     #[cfg(unix)]
-    #[test]
-    fn image_equivalence_command_must_be_executable_and_symlinks_stay_in_root() {
-        let fx = Fx::new();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                fx.dir.path().join("usr/bin/podman"),
-                std::fs::Permissions::from_mode(0o644),
-            )
-            .unwrap();
-            let r = fx.run("core");
-            assert!(
-                r.findings
-                    .contains(&"floor: command podman missing".to_string()),
-                "{:?}",
-                r.findings
-            );
-            // An absolute symlink resolves inside the root, never on the host.
-            std::fs::remove_file(fx.dir.path().join("usr/libexec/mios/mios-doctor")).unwrap();
-            std::os::unix::fs::symlink(
-                "/usr/lib/systemd/system/mios.service",
-                fx.dir.path().join("usr/libexec/mios/mios-doctor"),
-            )
-            .unwrap();
-            assert!(resolve_in_root(fx.dir.path(), "usr/libexec/mios/mios-doctor").is_some());
-            assert!(resolve_in_root(fx.dir.path(), "bin/podman").is_some());
-            assert!(resolve_in_root(fx.dir.path(), "../../../etc/passwd").is_none());
+    fn mode(root: &Path, rel: &str, bits: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let bits = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(root.join(rel), bits).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn link(root: &Path, target: &str, rel: &str) {
+        std::os::unix::fs::symlink(target, root.join(rel)).unwrap();
+    }
+
+    /// A staged tree that holds everything SSOT_T names.
+    #[cfg(unix)]
+    fn staged() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for f in [DOCTOR, UNIT, "usr/share/dev-only", "usr/share/gpu-only"] {
+            write(root, f, "x");
         }
+        for f in ["usr/bin/podman", "usr/bin/just"] {
+            write(root, f, "#!/bin/sh\n");
+            mode(root, f, 0o755);
+        }
+        link(root, "usr/bin", "bin");
+        write(root, SSOT, SSOT_T);
+        dir
     }
 
-    #[test]
-    fn image_equivalence_refuses_an_undeclared_profile() {
-        let r = Fx::new().run("zz-planted");
-        assert_eq!(r.code(), crate::EXIT_CANNOT_RUN);
-        assert_eq!(
-            r.could_not_run.as_deref(),
-            Some("profile \"zz-planted\" is not declared in [profiles]")
-        );
+    fn edited(edits: &[(&str, &str)]) -> String {
+        let mut text = SSOT_T.to_string();
+        for (from, to) in edits {
+            assert!(text.contains(from), "nothing to edit: {from}");
+            text = text.replacen(from, to, 1);
+        }
+        text
     }
 
+    enum Want {
+        /// The whole summary of a clean tree.
+        Clean(&'static str),
+        /// Every finding, in order.
+        Findings(&'static [&'static str]),
+        /// Why the check could not run, with the root written as ROOT.
+        CannotRun(&'static str),
+    }
+    use Want::{CannotRun, Clean, Findings};
+
+    type Change = fn(&Path);
+    type Edits = &'static [(&'static str, &'static str)];
+    /// Case, profile, edits to the image's own SSOT, edits to one the caller
+    /// passes, change to the tree, and the wanted outcome.
+    type Row = (
+        &'static str,
+        &'static str,
+        Edits,
+        Option<Edits>,
+        Change,
+        Want,
+    );
+
+    #[cfg(unix)]
     #[test]
-    fn image_equivalence_refuses_an_empty_manifest() {
-        let fx = Fx::new();
-        let cut = SSOT_T
-            .split("[testing.smoke_components]")
-            .next()
-            .unwrap()
-            .to_string()
-            + "[testing.smoke_components]\n";
-        let r = fx.run_with("core", Some(fx.scratch(&cut)), true);
-        assert_eq!(r.code(), crate::EXIT_CANNOT_RUN);
-        assert!(r
-            .could_not_run
-            .unwrap()
-            .starts_with("no assertions in [testing.smoke_components]"));
+    fn image_against_profile() {
+        const CORE: &str = "clean -- profile core (closure core): floor 3 probe(s) (min 3), overlays: none; 3 asserted of 3 declared; no MIOS_PROFILES_DEFAULT recorded";
+        const NONE: Change = |_| {};
+        const MANIFEST: &str = "shims = [\"usr/libexec/mios/mios-doctor\"]\nunits = [\"usr/lib/systemd/system/mios.service\"]\ncommands = [\"podman\"]\n";
+        let rows: &[Row] = &[
+            ("core is the floor, no overlay", "core", &[], None, NONE, Clean(CORE)),
+            (
+                "dev adds its section and its own overlay",
+                "dev",
+                &[],
+                None,
+                NONE,
+                Clean("clean -- profile dev (closure core > dev): floor 3 probe(s) (min 3), overlays: section:devcontainer 1, profile:dev 1; 5 asserted of 5 declared; no MIOS_PROFILES_DEFAULT recorded"),
+            ),
+            (
+                "full adds every section and phase",
+                "full",
+                &[],
+                None,
+                NONE,
+                Clean("clean -- profile full (closure full): floor 3 probe(s) (min 3), overlays: section:devcontainer 1, phase:gpu 1; 5 asserted of 5 declared; no MIOS_PROFILES_DEFAULT recorded"),
+            ),
+            (
+                "each miss names its origin",
+                "dev",
+                &[],
+                None,
+                |r| {
+                    remove(r, DOCTOR);
+                    remove(r, "usr/share/dev-only");
+                    remove(r, "usr/bin/just");
+                },
+                Findings(&[
+                    "floor: usr/libexec/mios/mios-doctor missing",
+                    "section:devcontainer: command just missing",
+                    "profile:dev: usr/share/dev-only missing",
+                ]),
+            ),
+            (
+                "a command must be executable",
+                "core",
+                &[],
+                None,
+                |r| mode(r, "usr/bin/podman", 0o644),
+                Findings(&["floor: command podman missing"]),
+            ),
+            (
+                "an absolute link resolves inside the root",
+                "core",
+                &[],
+                None,
+                |r| {
+                    remove(r, DOCTOR);
+                    link(r, "/usr/lib/systemd/system/mios.service", DOCTOR);
+                },
+                Clean(CORE),
+            ),
+            (
+                "an absolute link to a host file does not count",
+                "core",
+                &[],
+                None,
+                |r| {
+                    remove(r, DOCTOR);
+                    link(r, "/etc/passwd", DOCTOR);
+                },
+                Findings(&["floor: usr/libexec/mios/mios-doctor missing"]),
+            ),
+            (
+                "the image records another profile",
+                "core",
+                &[],
+                None,
+                |r| write(r, "usr/lib/mios/version", "MIOS_VERSION=0.3.0\nMIOS_PROFILES_DEFAULT=full\n"),
+                Findings(&["image declares MIOS_PROFILES_DEFAULT=full (usr/lib/mios/version), caller asserts core"]),
+            ),
+            (
+                "the image records this profile",
+                "core",
+                &[],
+                None,
+                |r| write(r, "usr/lib/os-release", "MIOS_PROFILES_DEFAULT=\"core\"\n"),
+                Clean("clean -- profile core (closure core): floor 3 probe(s) (min 3), overlays: none; 3 asserted of 3 declared; MIOS_PROFILES_DEFAULT recorded as core"),
+            ),
+            (
+                "a profile record that cannot be read",
+                "core",
+                &[],
+                None,
+                |r| std::fs::create_dir_all(r.join("usr/lib/mios/version")).unwrap(),
+                CannotRun("usr/lib/mios/version could not be read for its MIOS_PROFILES_DEFAULT: Is a directory (os error 21)"),
+            ),
+            ("an undeclared profile", "zz-planted", &[], None, NONE, CannotRun("profile \"zz-planted\" is not declared in [profiles]")),
+            ("no SSOT", "core", &[], None, |r| remove(r, SSOT), CannotRun("ROOT/usr/share/mios/mios.toml could not be read")),
+            ("an SSOT that does not parse", "core", &[(SSOT_T, "[build")], None, NONE, CannotRun("ROOT/usr/share/mios/mios.toml did not parse")),
+            (
+                "an emptied manifest",
+                "core",
+                &[],
+                Some(&[
+                    (MANIFEST, ""),
+                    ("[testing.smoke_components.profiles.dev]\npaths = [\"usr/share/dev-only\"]\n", ""),
+                    ("[testing.smoke_components.phases.gpu]\npaths = [\"usr/share/gpu-only\"]\n", ""),
+                    ("[testing.smoke_components.sections.devcontainer]\ncommands = [\"just\"]\n", ""),
+                ]),
+                NONE,
+                CannotRun("no assertions in [testing.smoke_components] of ROOT/passed.toml"),
+            ),
+            (
+                "a lowered minimum",
+                "core",
+                &[],
+                Some(&[("components = 3", "components = 2")]),
+                NONE,
+                CannotRun("min_smoke_components 2 is below the floor 3 (grow-only)"),
+            ),
+            (
+                "a floor below its minimum",
+                "core",
+                &[],
+                Some(&[("components = 3", "components = 4")]),
+                NONE,
+                CannotRun("the floor asserts 3 component(s), below [testing].min_smoke_components 4 (grow-only)"),
+            ),
+            (
+                "a misspelled probe kind",
+                "core",
+                &[],
+                Some(&[("units = [", "unit = [")]),
+                NONE,
+                CannotRun("[testing.smoke_components].unit is not a probe kind (one of shims, units, python_entries, manpages, paths, commands, rpm_sections)"),
+            ),
+            (
+                "packages of a staged tree are deferred, and said to be",
+                "core",
+                &[RPM],
+                None,
+                NONE,
+                Clean("clean -- profile core (closure core): floor 4 probe(s) (min 3), overlays: none; 3 asserted of 4 declared; no MIOS_PROFILES_DEFAULT recorded; 1 rpm probe(s) NOT run (tree-only root has no rpm database)"),
+            ),
+            (
+                "a package section nothing declares",
+                "core",
+                &[(RPM.0, "commands = [\"podman\"]\nrpm_sections = [\"zz-planted\"]")],
+                None,
+                NONE,
+                CannotRun("[testing.smoke_components].rpm_sections names \"zz-planted\", which declares no [packages.zz-planted].pkgs"),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, profile, baked, passed, change, want) in rows {
+            let dir = staged();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            write(&root, SSOT, &edited(baked));
+            let ssot = passed.map(|edits| {
+                write(&root, "passed.toml", &edited(edits));
+                root.join("passed.toml")
+            });
+            change(&root);
+            let report = check(&Options {
+                root: root.clone(),
+                ssot,
+                profile: Some(profile.to_string()),
+                allow_tree_only: true,
+            });
+            let why = report
+                .could_not_run
+                .as_deref()
+                .map(|w| w.replace(root.to_str().unwrap(), "ROOT"));
+            let (status, met) = match want {
+                Clean(s) => ("clean", report.ok && report.summary == *s),
+                Findings(f) => (
+                    "violations",
+                    report.findings == *f && !report.summary.starts_with("clean"),
+                ),
+                CannotRun(w) => ("could_not_run", why.as_deref() == Some(*w)),
+            };
+            let json: serde_json::Value = serde_json::from_str(&report.render_json()).unwrap();
+            if !met || json["status"] != status {
+                failed.push(format!(
+                    "{name}: {why:?} {:?} {:#?}",
+                    report.summary, report.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
+    /// What the caller must say, how paths resolve, and a root whose package
+    /// database is there but answers nothing.
+    #[cfg(unix)]
     #[test]
-    fn image_equivalence_floor_is_grow_only() {
-        let fx = Fx::new();
-        let lowered = SSOT_T.replace("min_smoke_components = 3", "min_smoke_components = 2");
-        let r = fx.run_with("core", Some(fx.scratch(&lowered)), true);
-        assert_eq!(
-            r.could_not_run.as_deref(),
-            Some("min_smoke_components 2 is below the floor 3 (grow-only)")
-        );
-        let raised = SSOT_T.replace("min_smoke_components = 3", "min_smoke_components = 4");
-        let r = fx.run_with("core", Some(fx.scratch(&raised)), true);
-        assert!(r
-            .could_not_run
-            .unwrap()
-            .contains("the floor asserts 3 component(s)"));
-    }
-
-    #[test]
-    fn image_equivalence_refuses_a_tree_without_the_flag_and_a_typoed_kind() {
-        let fx = Fx::new();
-        let r = fx.run_with("core", None, false);
-        assert!(r.could_not_run.unwrap().contains("--allow-tree-only"));
-        let typo = SSOT_T.replace("units = [", "unit = [");
-        let r = fx.run_with("core", Some(fx.scratch(&typo)), true);
-        assert!(r
-            .could_not_run
-            .unwrap()
-            .contains(".unit is not a probe kind"));
-    }
-
-    #[test]
-    fn image_equivalence_reports_a_recorded_profile_mismatch() {
-        let fx = Fx::new();
-        std::fs::create_dir_all(fx.dir.path().join("usr/lib/mios")).unwrap();
-        std::fs::write(
-            fx.dir.path().join("usr/lib/mios/version"),
-            "MIOS_VERSION=0.3.0\nMIOS_PROFILES_DEFAULT=full\n",
-        )
-        .unwrap();
-        let r = fx.run("core");
-        assert!(r
-            .findings
-            .contains(&"image declares MIOS_PROFILES_DEFAULT=full (usr/lib/mios/version), caller asserts core".to_string()));
-        assert!(fx.run("full").ok);
-    }
-
-    #[test]
-    fn image_equivalence_rpm_probes_defer_only_under_tree_only() {
-        let fx = Fx::new();
-        let with_rpm = SSOT_T.replace(
-            "commands = [\"podman\"]",
-            "commands = [\"podman\"]\nrpm_sections = [\"base\"]",
-        );
-        std::fs::write(fx.dir.path().join(SSOT), &with_rpm).unwrap();
-        let r = fx.run("core");
-        assert!(
-            r.ok && r.summary.contains("1 rpm probe(s) NOT run"),
-            "{}",
-            r.summary
-        );
-        let bad = with_rpm.replace(
-            "rpm_sections = [\"base\"]",
-            "rpm_sections = [\"zz-planted\"]",
-        );
-        std::fs::write(fx.dir.path().join(SSOT), bad).unwrap();
-        assert!(fx.run("core").could_not_run.unwrap().contains("zz-planted"));
+    fn caller_paths_and_package_database() {
+        let dir = staged();
+        let root = dir.path();
+        let run = |root: &Path, profile: Option<&str>, tree: bool| {
+            check(&Options {
+                root: root.to_path_buf(),
+                ssot: None,
+                profile: profile.map(str::to_string),
+                allow_tree_only: tree,
+            })
+        };
+        let refused = |r: Report, why: &str| {
+            r.code() == crate::EXIT_CANNOT_RUN && r.could_not_run.is_some_and(|w| w.contains(why))
+        };
+        let mut rows = vec![
+            (
+                "no profile",
+                refused(run(root, None, true), "--profile is required"),
+            ),
+            (
+                "a staged tree not declared as one",
+                refused(run(root, Some("core"), false), "pass --allow-tree-only"),
+            ),
+            (
+                "no such root",
+                refused(
+                    run(&root.join("absent"), Some("core"), true),
+                    "is unreadable",
+                ),
+            ),
+            (
+                "a linked directory resolves",
+                resolve_in_root(root, "bin/podman").is_some(),
+            ),
+            (
+                "climbing out stays in the root",
+                resolve_in_root(root, "../../../etc/passwd").is_none(),
+            ),
+        ];
+        write(root, SSOT, &edited(&[RPM]));
+        std::fs::create_dir_all(root.join(RPMDB_DIRS[0])).unwrap();
+        let r = run(root, Some("core"), true);
+        rows.push((
+            "an unanswered package database is never deferred",
+            r.code() != crate::EXIT_CLEAN && !r.summary.contains("NOT run"),
+        ));
+        let failed: Vec<&str> = rows.iter().filter(|r| !r.1).map(|r| r.0).collect();
+        assert!(failed.is_empty(), "{failed:?}");
     }
 }

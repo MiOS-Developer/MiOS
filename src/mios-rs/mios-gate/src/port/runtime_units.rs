@@ -176,9 +176,10 @@ fn undeclared_privileged(
         .map(Value::as_str)
         .collect::<Option<Vec<&str>>>()
         .ok_or_else(|| format!("{SSOT}: elevation_directives holds a non-string"))?;
-    let mut out = Vec::new();
+    let (mut read, mut out) = (0, Vec::new());
     for dir in [QUADLETS, "etc/containers/systemd"] {
         for (name, body) in container_files(&ctx.root.join(dir))? {
+            read += 1;
             let lines: Vec<&str> = body.split('\n').map(str::trim).collect();
             let lines = || lines.iter().filter(|l| !l.starts_with('#'));
             let user = lines().find_map(|l| l.strip_prefix("User="));
@@ -204,6 +205,11 @@ fn undeclared_privileged(
                 "VIOLATION: Quadlet '{name}' {why} but is in neither [security.privileged_quadlets].root nor .elevated"
             ));
         }
+    }
+    if read == 0 {
+        return Err(format!(
+            "no .container file in {QUADLETS} or etc/containers/systemd -- render the Quadlets first"
+        ));
     }
     Ok(out)
 }
@@ -252,8 +258,15 @@ fn privileged_quadlets(ctx: &Ctx) -> Result<Check, String> {
         }
     }
 
-    let mut problems = undeclared_privileged(ctx, &data, &roster)?;
     let count = roster.len();
+    let declared = array(&data, "security.privileged_quadlets.root")?;
+    let declared = declared.iter().map(Value::as_str);
+    if !declared.eq(roster.iter().map(|(unit, _)| Some(unit.as_str()))) {
+        return Err(format!(
+            "{SSOT}: [security.privileged_quadlets].root cannot be read line by line -- write one \"NAME.container\", # reason on each line"
+        ));
+    }
+    let mut problems = undeclared_privileged(ctx, &data, &roster)?;
     match ceiling {
         None => problems.push(
             "VIOLATION: [security.privileged_quadlets].max_privileged_root is not declared".into(),
@@ -411,133 +424,207 @@ fn baked_ports(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use std::path::PathBuf;
 
-    /// Runs the registered check over a tree holding `ssot` and the named Quadlets.
-    fn run(name: &str, ssot: &str, units: &[(&str, &str)]) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        let quadlets = tmp.path().join(QUADLETS);
-        std::fs::create_dir_all(&quadlets).unwrap();
-        std::fs::create_dir_all(tmp.path().join("usr/share/mios")).unwrap();
-        std::fs::write(tmp.path().join(SSOT), ssot).unwrap();
-        for (unit, body) in units {
-            std::fs::write(quadlets.join(unit), body).unwrap();
+    /// Writes one file; "-> TARGET" makes it a link.
+    pub fn plant(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if path.symlink_metadata().is_ok() {
+            std::fs::remove_file(&path).unwrap();
         }
-        let check = CHECKS.iter().find(|c| c.0 == name).unwrap().1;
-        check(&Ctx {
-            root: tmp.path().to_owned(),
-            args: Vec::new(),
-        })
+        match body.strip_prefix("-> ") {
+            Some(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+            None => std::fs::write(path, body).unwrap(),
+        }
+    }
+
+    /// Compares each row's (case, tree, result, wanted outcome) and names every one that differs.
+    /// An outcome is "clean: SUMMARY", "cannot run: WHY" or the findings, one a line, with ROOT
+    /// for the tree; a trailing * in the wanted one stands for any text.
+    pub fn judge<'a>(rows: impl IntoIterator<Item = (&'a str, PathBuf, Check, &'a str)>) {
+        let mut failed = Vec::new();
+        for (case, root, check, want) in rows {
+            let got = match check.cannot_run {
+                Some(why) => format!("cannot run: {why}"),
+                None if check.findings.is_empty() => format!("clean: {}", check.summary),
+                None => check.findings.join("\n"),
+            };
+            let got = got.replace(&root.display().to_string(), "ROOT");
+            if !match want.strip_suffix('*') {
+                Some(start) => got.starts_with(start),
+                None => got == want,
+            } {
+                failed.push(format!("{case}\n  got  {got}\n  want {want}"));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+    }
+
+    /// Case, mios.toml (none when empty), units (a name goes in the Quadlet directory), outcome.
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+
+    /// Runs each named check over its rows, all of them before any failure is reported.
+    fn run(tables: &[(&str, &[Row])]) {
+        let rows = tables.iter().flat_map(|(name, rows)| {
+            let check = CHECKS.iter().find(|c| c.0 == *name).unwrap().1;
+            rows.iter().map(move |row| (check, row))
+        });
+        judge(rows.map(|(check, (case, ssot, units, want))| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().to_owned();
+            if !ssot.is_empty() {
+                plant(&root, SSOT, ssot);
+            }
+            for (unit, body) in *units {
+                let nested = unit.starts_with("etc/");
+                let rel = if nested {
+                    (*unit).into()
+                } else {
+                    format!("{QUADLETS}/{unit}")
+                };
+                plant(&root, &rel, body);
+            }
+            let args = Vec::new();
+            (*case, root.clone(), check(&Ctx { root, args }), *want)
+        }));
+    }
+
+    /// The shipped [security.privileged_quadlets] table.
+    fn shipped_policy() -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let ssot = std::fs::read_to_string(root.join(SSOT)).unwrap();
+        let from = &ssot[ssot.find("\n[security.privileged_quadlets]\n").unwrap() + 1..];
+        from[..from.find("\n[").unwrap()].to_owned()
     }
 
     #[test]
-    fn a_container_is_named_after_its_unit() {
-        let toml = "[containers.\"w@\".Container]\nContainerName = \"w-%i\"\n[containers.off.Container]\nContainerName = \"off\"\n[quadlets.enable]\noff = false\n";
-        let ok = run(
-            "container-names",
-            toml,
-            &[("w@.container", "[Container]\r\nContainerName=w-%i\r\n")],
-        );
-        assert!(ok.findings.is_empty() && ok.cannot_run.is_none(), "{ok:?}");
-        assert_eq!(
-            ok.summary,
-            "every Quadlet names its own container (ssot=2 rendered=1 gated-off=1)"
-        );
-
-        let toml = "[containers.a.Container]\n[containers.b.Container]\nContainerName = \"x\"\n";
-        let bad = run(
-            "container-names",
-            toml,
-            &[("b.container", "ContainerName=y\n"), ("c.container", "")],
-        );
-        assert_eq!(bad.findings, [
-            "a: no ContainerName in the SSOT -- Quadlet would name it 'systemd-a', which no `systemctl` name matches",
-            "b: SSOT ContainerName is 'x', expected 'b'",
-            "b.container: rendered ContainerName is 'y', expected 'b'",
-            "c.container: rendered unit declares no ContainerName",
-            "a: enabled in the SSOT but no rendered .container -- regenerate",
-        ]);
-        assert!(run("container-names", toml, &[]).cannot_run.is_some());
-        assert!(run("container-names", "", &[("c.container", "")])
-            .cannot_run
-            .is_some());
-    }
-
-    #[test]
-    fn a_privileged_unit_is_listed_justified_and_under_the_ceiling() {
-        let toml = |max: &str, why: &str| {
-            format!("[security.privileged_quadlets]\n{max}\nroot = [\n  \"r.container\", {why}\n]\nelevated = [\"e.container\"]\nelevation_directives = [\"AddDevice=\", \"--privileged\"]\n")
-        };
-        let clean = [
-            ("r.container", "[Container]\n"),
-            ("e.container", "User=900\nAddDevice=/dev/kvm\n"),
+    fn a_container_is_named_and_a_privileged_one_is_listed() {
+        const A: &str = "[containers.a.Container]\nContainerName = \"a\"\n";
+        const A_UNIT: (&str, &str) = ("a.container", "[Container]\nContainerName=a\n");
+        const OFF: &str = "[containers.a.Container]\nContainerName = \"a\"\n[containers.off.Container]\nContainerName = \"off\"\n[quadlets.enable]\noff = false\n";
+        const NAMELESS_OFF: &str = "[containers.a.Container]\nContainerName = \"a\"\n[containers.off.Container]\n[quadlets.enable]\noff = false\n";
+        const TWO: &str =
+            "[containers.a.Container]\n[containers.b.Container]\nContainerName = \"x\"\n";
+        let names: &[Row] = &[
+            ("a matching pair", A, &[A_UNIT], "clean: every Quadlet names its own container (ssot=1 rendered=1 gated-off=0)"),
             (
-                "u.container",
-                "User=900\nAddDevice=\n# PodmanArgs=--privileged\n",
+                "a template names the instantiated form; a gated-off one renders nothing",
+                "[containers.\"w@\".Container]\nContainerName = \"w-%i\"\n[containers.off.Container]\nContainerName = \"off\"\n[quadlets.enable]\noff = false\n",
+                &[("w@.container", "[Container]\r\nContainerName=w-%i\r\n")],
+                "clean: every Quadlet names its own container (ssot=2 rendered=1 gated-off=1)",
             ),
+            ("a gated-off one that did render", OFF, &[A_UNIT, ("off.container", "ContainerName=off\n")], "clean: every Quadlet names its own container (ssot=2 rendered=2 gated-off=1)"),
+            ("a user's Quadlet and a hidden file", A, &[A_UNIT, ("users/u.container", "ContainerName=u\n"), (".x.container", "")], "clean: every Quadlet names its own container (ssot=1 rendered=2 gated-off=0)"),
+            ("no name in the SSOT", "[containers.a.Container]\n", &[A_UNIT], "a: no ContainerName in the SSOT -- Quadlet would name it 'systemd-a', which no `systemctl` name matches"),
+            ("no name in the rendered unit", A, &[("a.container", "[Container]\n")], "a.container: rendered unit declares no ContainerName"),
+            ("another name in the SSOT", "[containers.a.Container]\nContainerName = \"x\"\n", &[A_UNIT], "a: SSOT ContainerName is 'x', expected 'a'"),
+            ("another name in the rendered unit", A, &[("a.container", "ContainerName=x\n")], "a.container: rendered ContainerName is 'x', expected 'a'"),
+            (
+                "a template named after its own key",
+                "[containers.\"w@\".Container]\nContainerName = \"w@\"\n",
+                &[("w@.container", "ContainerName=w@\n")],
+                "w@: SSOT ContainerName is 'w@', expected 'w-%i'\nw@.container: rendered ContainerName is 'w@', expected 'w-%i'",
+            ),
+            ("a gated-off one without a name", NAMELESS_OFF, &[A_UNIT], "off: no ContainerName in the SSOT -- Quadlet would name it 'systemd-off', which no `systemctl` name matches"),
+            ("an enabled one that did not render", "[containers.a.Container]\nContainerName = \"a\"\n[containers.b.Container]\nContainerName = \"b\"\n", &[A_UNIT], "b: enabled in the SSOT but no rendered .container -- regenerate"),
+            (
+                "every fault at once",
+                TWO,
+                &[("b.container", "ContainerName=y\n"), ("c.container", "")],
+                "a: no ContainerName in the SSOT -- Quadlet would name it 'systemd-a', which no `systemctl` name matches\nb: SSOT ContainerName is 'x', expected 'b'\nb.container: rendered ContainerName is 'y', expected 'b'\nc.container: rendered unit declares no ContainerName\na: enabled in the SSOT but no rendered .container -- regenerate",
+            ),
+            ("nothing rendered", TWO, &[], "cannot run: no rendered .container files found under ROOT"),
+            ("no container in the SSOT", "x = 1\n", &[A_UNIT], "cannot run: no [containers.*.Container] blocks found under ROOT"),
+            ("an empty tree", "", &[], "cannot run: no [containers.*.Container] blocks found under ROOT"),
         ];
-        let ok = run(
-            "privileged-quadlets",
-            &toml("max_privileged_root = 1", "# needs uid 0"),
-            &clean,
-        );
-        assert!(ok.findings.is_empty() && ok.cannot_run.is_none(), "{ok:?}");
-        assert_eq!(
-            ok.summary,
-            "Privileged Quadlets register minimal & justified (entries=1, max_ceiling=1)"
-        );
 
-        let bad = run(
-            "privileged-quadlets",
-            &toml("max_privileged_root = 0", "# why"),
-            &[
-                ("p.container", "User=900\nPodmanArgs=--init --privileged\n"),
-                ("q.container", "User=root\n"),
-            ],
-        );
-        assert_eq!(bad.findings, [
-            "VIOLATION: Quadlet 'p.container' carries --privileged but is in neither [security.privileged_quadlets].root nor .elevated",
-            "VIOLATION: Quadlet 'q.container' runs as root (User=root) but is in neither [security.privileged_quadlets].root nor .elevated",
-            "VIOLATION: privileged root count (1) exceeds max_privileged_root ceiling (0)",
-            "VIOLATION: privileged Quadlet 'r.container' lacks required capability justification comment",
+        let policy = |max: &str, root: &str| {
+            format!("[security.privileged_quadlets]\n{max}\nroot = [{root}]\nelevated = [\"e.container\"]\nelevation_directives = [\"AddDevice=\", \"--privileged\"]\n")
+        };
+        let justified = "\n  \"r.container\", # needs uid 0\n";
+        let one = policy("max_privileged_root = 1", justified);
+        let shipped = shipped_policy();
+        let privileged: &[Row] = &[
+            (
+                "listed, elevated and plain units",
+                &one,
+                &[("r.container", "[Container]\n"), ("e.container", "User=900\nAddDevice=/dev/kvm\n"), ("u.container", "User=900\nAddDevice=\n# PodmanArgs=--privileged\n")],
+                "clean: Privileged Quadlets register minimal & justified (entries=1, max_ceiling=1)",
+            ),
+            (
+                "unlisted units, a low ceiling and a thin reason",
+                &policy("max_privileged_root = 0", "\n  \"r.container\", # why\n"),
+                &[("p.container", "User=900\nPodmanArgs=--init --privileged\n"), ("q.container", "User=root\n")],
+                "VIOLATION: Quadlet 'p.container' carries --privileged but is in neither [security.privileged_quadlets].root nor .elevated\nVIOLATION: Quadlet 'q.container' runs as root (User=root) but is in neither [security.privileged_quadlets].root nor .elevated\nVIOLATION: privileged root count (1) exceeds max_privileged_root ceiling (0)\nVIOLATION: privileged Quadlet 'r.container' lacks required capability justification comment",
+            ),
+            (
+                "root by default and by number, one under /etc",
+                &one,
+                &[("n.container", "User=0\n"), ("etc/containers/systemd/h.container", "[Container]\n")],
+                "VIOLATION: Quadlet 'n.container' runs as root (User=0) but is in neither [security.privileged_quadlets].root nor .elevated\nVIOLATION: Quadlet 'h.container' runs as root (User=) but is in neither [security.privileged_quadlets].root nor .elevated",
+            ),
+            ("no reason", &policy("max_privileged_root = 1", "\n  \"r.container\",\n"), &[("r.container", "")], "VIOLATION: privileged Quadlet 'r.container' lacks required capability justification comment"),
+            // A ceiling that is not a bare number does not count as declared.
+            ("a ceiling with a comment", &policy("max_privileged_root = 1 # cap", justified), &[("r.container", "")], "VIOLATION: [security.privileged_quadlets].max_privileged_root is not declared"),
+            ("the shipped list, a plain unit", &shipped, &[("x.container", "User=900\nAddDevice=\n")], "clean: Privileged Quadlets register minimal & justified (entries=*"),
+            ("the shipped list, an elevated unit", &shipped, &[("mios-login-vote.container", "User=900\nNetwork=host\n")], "clean: Privileged Quadlets register minimal & justified (entries=*"),
+            ("the shipped list, --privileged", &shipped, &[("x.container", "User=900\nGroup=900\nPodmanArgs=--privileged\n")], "VIOLATION: Quadlet 'x.container' carries --privileged but is in neither [security.privileged_quadlets].root nor .elevated"),
+            ("the shipped list, a capability", &shipped, &[("x.container", "User=900\nAddCapability=CAP_SYS_ADMIN\n")], "VIOLATION: Quadlet 'x.container' carries AddCapability= but is in neither [security.privileged_quadlets].root nor .elevated"),
+            ("the shipped list, Privileged=true", &shipped, &[("x.container", "User=900\nPrivileged = true\n")], "VIOLATION: Quadlet 'x.container' carries Privileged=true but is in neither [security.privileged_quadlets].root nor .elevated"),
+            ("a nested list", "[security.privileged_quadlets]\nmax_privileged_root = 1\nelevated = [[\"e.container\"]]\n", &[("r.container", "")], "cannot run: usr/share/mios/mios.toml: elevated holds a nested array or table"),
+            ("a list on one line", &policy("max_privileged_root = 0", "\"r.container\""), &[("r.container", "")], "cannot run: usr/share/mios/mios.toml: [security.privileged_quadlets].root cannot be read line by line *"),
+            ("an entry commented out", &policy("max_privileged_root = 1", "\n  # \"r.container\", # needs uid 0\n"), &[("e.container", "")], "cannot run: usr/share/mios/mios.toml: [security.privileged_quadlets].root cannot be read line by line *"),
+            ("no Quadlet", &one, &[], "cannot run: no .container file in usr/share/containers/systemd or etc/containers/systemd *"),
+            ("no SSOT", "", &[("r.container", "")], "cannot run: VIOLATION: usr/share/mios/mios.toml not found under ROOT"),
+        ];
+        run(&[
+            ("container-names", names),
+            ("privileged-quadlets", privileged),
         ]);
-        let nested = "[security.privileged_quadlets]\nmax_privileged_root = 1\nelevated = [[\"e.container\"]]\n";
-        assert!(run("privileged-quadlets", nested, &[]).cannot_run.is_some());
-        // A ceiling that is not a bare number does not count as declared.
-        let none = run(
-            "privileged-quadlets",
-            &toml("max_privileged_root = 1 # cap", "# needs uid 0"),
-            &[],
-        );
-        assert_eq!(
-            none.findings,
-            ["VIOLATION: [security.privileged_quadlets].max_privileged_root is not declared"]
-        );
     }
 
     #[test]
     fn a_port_has_one_movable_address_or_a_registered_reason() {
-        let ok = run("service-urls", "[ports]\na = 1\nb = 2\nstack_id = 0\n[urls]\na = \"http://localhost:${MIOS_PORTS_A}\"\nnon_addressable = [\" b \", \"\"]\n[units.x]\ny = \"http://localhost:1\"\n", &[]);
-        assert!(ok.findings.is_empty() && ok.cannot_run.is_none(), "{ok:?}");
-        assert_eq!(
-            ok.summary,
-            "2 port(s): 1 addressed by [urls], 1 registered non-addressable"
-        );
-
-        let bad = run("service-urls", "[ports]\na = 1\nb = 2\n[urls]\na = \"http://x:${MIOS_PORTS_A}\"\ndb = \"postgresql://h/d\"\nold = \"${MIOS_PORT_B}\"\nnon_addressable = [\"a\", \"g\", \"g\"]\n[x]\ny = [\"ws://127.0.0.1:2/\"]\n", &[]);
-        assert_eq!(bad.findings, [
-            "[urls].non_addressable lists a key twice: g",
-            "[urls].non_addressable names 'g', which is not a [ports] key -- a register entry must name a port that exists",
-            "port 'a' has a [urls] entry AND sits in non_addressable -- two answers is the drift this gate exists to prevent",
-            "port 'b' has no canonical [urls] address and is not in [urls].non_addressable -- state how it is addressed",
-            "[urls].db uses the postgresql scheme -- [urls] is the browser-openable surface, so an inter-service address belongs on the key its consumers already resolve",
-            "[urls].old is not a URL: '${MIOS_PORT_B}'",
-            "x.y.[0] hardcodes :2 instead of ${MIOS_PORTS_B} -- an /etc/mios overlay cannot move a baked port, so the service can never be offloaded",
-        ].map(|f| format!("check_service_urls: {f}")));
-
-        let empty = run("service-urls", "[urls]\n", &[]);
-        assert_eq!(empty.findings, ["check_service_urls: [ports] declares no numeric port -- the gate would pass vacuously over an empty set"]);
-        assert!(run("service-urls", "ports = [", &[]).cannot_run.is_some());
+        let clean = "clean: 1 port(s): 1 addressed by [urls], 0 registered non-addressable";
+        let clean_one_registered =
+            "clean: 1 port(s): 0 addressed by [urls], 1 registered non-addressable";
+        let unaddressed = "check_service_urls: port 'a' has no canonical [urls] address and is not in [urls].non_addressable -- state how it is addressed";
+        let baked = "check_service_urls: x.y hardcodes :7 instead of ${MIOS_PORTS_A} -- an /etc/mios overlay cannot move a baked port, so the service can never be offloaded";
+        let rows: &[Row] = &[
+            (
+                "an offset is no port, a register entry is trimmed, a rendered unit is left alone",
+                "[ports]\na = 1\nb = 2\nstack_id = 0\n[ports.categories]\n[urls]\na = \"http://localhost:${MIOS_PORTS_A}\"\nnon_addressable = [\" b \", \"\", \"  \"]\n[units.x]\ny = \"http://localhost:1\"\n",
+                &[],
+                "clean: 2 port(s): 1 addressed by [urls], 1 registered non-addressable",
+            ),
+            ("one address for two ports", "[ports]\na = 1\nb = 2\n[urls]\nu = \"http://x:${MIOS_PORTS_A}/${MIOS_PORTS_B}\"\n", &[], "clean: 2 port(s): 2 addressed by [urls], 0 registered non-addressable"),
+            ("an https address", "[ports]\na = 1\n[urls]\nu = \"https://localhost:${MIOS_PORTS_A}\"\n", &[], clean),
+            ("a port in neither place", "[ports]\na = 1\n[urls]\n", &[], unaddressed),
+            ("the retired spelling of a port", "[ports]\na = 1\n[urls]\nu = \"http://x:${MIOS_PORT_A}\"\n", &[], unaddressed),
+            ("a literal port on another host", "[ports]\na = 1\n[urls]\nu = \"http://x:1\"\n", &[], unaddressed),
+            ("a port in both places", "[ports]\na = 1\n[urls]\nu = \"http://x:${MIOS_PORTS_A}\"\nnon_addressable = [\"a\"]\n", &[], "check_service_urls: port 'a' has a [urls] entry AND sits in non_addressable -- two answers is the drift this gate exists to prevent"),
+            ("a register entry without a port", "[ports]\na = 1\n[urls]\nnon_addressable = [\"a\", \"g\"]\n", &[], "check_service_urls: [urls].non_addressable names 'g', which is not a [ports] key -- a register entry must name a port that exists"),
+            ("a register entry twice", "[ports]\na = 1\n[urls]\nnon_addressable = [\"a\", \"a\"]\n", &[], "check_service_urls: [urls].non_addressable lists a key twice: a"),
+            ("a database address", "[ports]\na = 1\n[urls]\nd = \"postgresql://u@h/d\"\nnon_addressable = [\"a\"]\n", &[], "check_service_urls: [urls].d uses the postgresql scheme -- [urls] is the browser-openable surface, so an inter-service address belongs on the key its consumers already resolve"),
+            ("an entry that is no URL", "[ports]\na = 1\n[urls]\nd = \"localhost:9\"\nnon_addressable = [\"a\"]\n", &[], "check_service_urls: [urls].d is not a URL: 'localhost:9'"),
+            ("a baked port", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://localhost:7/v1\"\n", &[], baked),
+            ("a baked port on the loopback address", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://127.0.0.1:7/crawl\"\n", &[], baked),
+            ("a movable port", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://localhost:${MIOS_PORTS_A}/v1\"\n", &[], clean_one_registered),
+            ("somebody else's port", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://localhost:9999/\"\n", &[], clean_one_registered),
+            ("a port on another host", "[ports]\na = 7\n[urls]\nnon_addressable = [\"a\"]\n[x]\ny = \"http://h:7/v1\"\n", &[], clean_one_registered),
+            (
+                "every fault at once",
+                "[ports]\na = 1\nb = 2\n[urls]\na = \"http://x:${MIOS_PORTS_A}\"\ndb = \"postgresql://h/d\"\nold = \"${MIOS_PORT_B}\"\nnon_addressable = [\"a\", \"g\", \"g\"]\n[x]\ny = [\"ws://127.0.0.1:2/\"]\n",
+                &[],
+                "check_service_urls: [urls].non_addressable lists a key twice: g\ncheck_service_urls: [urls].non_addressable names 'g', which is not a [ports] key -- a register entry must name a port that exists\ncheck_service_urls: port 'a' has a [urls] entry AND sits in non_addressable -- two answers is the drift this gate exists to prevent\ncheck_service_urls: port 'b' has no canonical [urls] address and is not in [urls].non_addressable -- state how it is addressed\ncheck_service_urls: [urls].db uses the postgresql scheme -- [urls] is the browser-openable surface, so an inter-service address belongs on the key its consumers already resolve\ncheck_service_urls: [urls].old is not a URL: '${MIOS_PORT_B}'\ncheck_service_urls: x.y.[0] hardcodes :2 instead of ${MIOS_PORTS_B} -- an /etc/mios overlay cannot move a baked port, so the service can never be offloaded",
+            ),
+            ("no port", "[urls]\n", &[], "check_service_urls: [ports] declares no numeric port -- the gate would pass vacuously over an empty set"),
+            ("a broken SSOT", "ports = [", &[], "cannot run: ROOT/usr/share/mios/mios.toml: *"),
+            ("no SSOT", "", &[], "cannot run: ROOT/usr/share/mios/mios.toml: *"),
+        ];
+        run(&[("service-urls", rows)]);
     }
 }

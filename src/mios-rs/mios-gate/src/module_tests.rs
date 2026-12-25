@@ -11,9 +11,9 @@ const CHECK: &str = "module-test-coverage";
 /// The component whose modules each need a unit test: its top-level `mios_*.py`
 /// and every module under its `[refactor].submodule_roots` packages.
 const COMPONENT: &str = "usr/lib/mios/agent-pipe";
-/// Where the unit tests that may name them live. task_1006 folded the per-module
-/// siblings into subject suites, and a module's suite may sit under tests/: what
-/// counts is that a test NAMES the module, not what the test file is called.
+/// Where the unit tests that may name them live. A subject suite covers several
+/// modules and may sit under tests/: what counts is that a test NAMES the
+/// module, not what the test file is called.
 const SUITE_DIRS: [&str; 2] = [COMPONENT, "tests"];
 /// Python tooling held to the sibling-test rule, and the ledger that
 /// grandfathers what predates it. The ledger only shrinks.
@@ -172,19 +172,31 @@ fn read_lossy(path: &Path) -> Option<String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-fn walk_py(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+/// The entries of a directory, or a finding: one that cannot be listed would
+/// otherwise look like one holding no module.
+fn entries(dir: &Path, findings: &mut Vec<String>) -> Vec<std::fs::DirEntry> {
+    std::fs::read_dir(dir)
+        .and_then(|d| d.collect())
+        .unwrap_or_else(|e| {
+            findings.push(format!("{} could not be listed: {e}", dir.display()));
+            Vec::new()
+        })
+}
+
+fn walk_py(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, findings: &mut Vec<String>) {
     if depth > 32 {
+        findings.push(format!(
+            "{} is more than 32 directories deep, so it was not scanned",
+            dir.display()
+        ));
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
+    for entry in entries(dir, findings) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
             if !(name.starts_with('.') || name == "__pycache__" || name == "node_modules") {
-                walk_py(&path, depth + 1, out);
+                walk_py(&path, depth + 1, out, findings);
             }
         } else if name.ends_with(".py") {
             out.push(path);
@@ -213,16 +225,19 @@ fn submodule_roots(root: &Path) -> Result<Vec<String>, String> {
     let doc: toml::Value = text
         .parse()
         .map_err(|e| format!("mios.toml does not parse: {e}"))?;
-    let roots: Vec<String> = doc
+    let listed = doc
         .get("refactor")
         .and_then(|r| r.get("submodule_roots"))
         .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
+        .cloned()
         .unwrap_or_default();
+    let roots: Vec<String> = listed
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if roots.len() != listed.len() {
+        return Err("[refactor].submodule_roots holds a non-string entry".into());
+    }
     if roots.is_empty() {
         return Err(
             "[refactor].submodule_roots lists no package, so no package module would be checked"
@@ -253,25 +268,23 @@ fn component_leg(root: &Path, p: &Patterns, findings: &mut Vec<String>) -> (usiz
     let mut modules: Vec<(String, String)> = Vec::new();
     // Re-export shims, both ways: a test of the shim is a test of its target.
     let mut aliases: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    if let Ok(rd) = std::fs::read_dir(&comp) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !(entry.path().is_file() && name.starts_with("mios_") && name.ends_with(".py")) {
-                continue;
-            }
-            let stem = name.trim_end_matches(".py").to_string();
-            if let Some(src) = read_lossy(&entry.path()) {
-                if let Some(target) = p.shim.captures(&src).and_then(|c| c.get(1)) {
-                    let target = target.as_str().to_string();
-                    aliases
-                        .entry(target.clone())
-                        .or_default()
-                        .insert(stem.clone());
-                    aliases.entry(stem.clone()).or_default().insert(target);
-                }
-            }
-            modules.push((stem, name));
+    for entry in entries(&comp, findings) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(entry.path().is_file() && name.starts_with("mios_") && name.ends_with(".py")) {
+            continue;
         }
+        let stem = name.trim_end_matches(".py").to_string();
+        if let Some(src) = read_lossy(&entry.path()) {
+            if let Some(target) = p.shim.captures(&src).and_then(|c| c.get(1)) {
+                let target = target.as_str().to_string();
+                aliases
+                    .entry(target.clone())
+                    .or_default()
+                    .insert(stem.clone());
+                aliases.entry(stem.clone()).or_default().insert(target);
+            }
+        }
+        modules.push((stem, name));
     }
     for pkg in &packages {
         let pkg = pkg.trim_end_matches('/');
@@ -283,7 +296,7 @@ fn component_leg(root: &Path, p: &Patterns, findings: &mut Vec<String>) -> (usiz
             continue;
         }
         let mut files = Vec::new();
-        walk_py(&dir, 0, &mut files);
+        walk_py(&dir, 0, &mut files, findings);
         for f in files {
             let name = file_name(&f);
             if name.starts_with("test_") || name == "__init__.py" {
@@ -299,7 +312,7 @@ fn component_leg(root: &Path, p: &Patterns, findings: &mut Vec<String>) -> (usiz
     let mut read = 0;
     for d in SUITE_DIRS {
         let mut files = Vec::new();
-        walk_py(&root.join(d), 0, &mut files);
+        walk_py(&root.join(d), 0, &mut files, findings);
         files.sort();
         for f in files {
             let name = file_name(&f);
@@ -380,11 +393,8 @@ fn ratchet_leg(root: &Path, p: &Patterns, findings: &mut Vec<String>) -> (usize,
     let (mut tested, mut grandfathered) = (0, 0);
     for d in RATCHET_DIRS {
         let dir = root.join(d);
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut names: Vec<String> = rd
-            .flatten()
+        let mut names: Vec<String> = entries(&dir, findings)
+            .into_iter()
             .filter(|e| e.path().is_file())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.ends_with(".py") && !n.starts_with("test_") && n != "__init__.py")
@@ -456,312 +466,250 @@ pub fn check(root: &Path) -> Report {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use std::fs;
 
-    fn names(src: &str) -> BTreeSet<String> {
-        named_modules(src, &Patterns::new().unwrap())
-    }
-
     #[test]
-    fn imports_bind_modules_and_their_parents() {
-        let n = names(
-            "import os, mios_pipe.routing.chat as C\n\
-             from mios_pipe.routing import (dispatch_cmd as D,\n    vision_context)\n\
-             try: import mios_kvfork\nexcept ImportError: pass\n",
-        );
-        for want in [
-            "os",
-            "mios_pipe",
-            "mios_pipe.routing",
-            "mios_pipe.routing.chat",
-            "mios_pipe.routing.dispatch_cmd",
-            "mios_pipe.routing.vision_context",
-            "mios_kvfork",
-        ] {
-            assert!(n.contains(want), "missing {want}: {n:?}");
+    fn modules_a_source_names() {
+        // (case, source, modules it names, modules it does not)
+        let rows: [(&str, &str, &[&str], &[&str]); 4] = [
+            (
+                "imports bind modules and their parents",
+                "import os, mios_pipe.routing.chat as C\n\
+                 from mios_pipe.routing import (dispatch_cmd as D,\n    vision_context)\n\
+                 try: import mios_kvfork\nexcept ImportError: pass\n",
+                &[
+                    "os",
+                    "mios_pipe",
+                    "mios_pipe.routing",
+                    "mios_pipe.routing.chat",
+                    "mios_pipe.routing.dispatch_cmd",
+                    "mios_pipe.routing.vision_context",
+                    "mios_kvfork",
+                ],
+                &[],
+            ),
+            (
+                "strings name patch targets and files",
+                "patch(\"mios_pipe.memory.pg.execute\")\n\
+                 p = os.path.join(ROOT, 'usr', 'lib', 'mios_net_anomaly.py')\n\
+                 spec = load('tools/check-testhygiene.py')\n",
+                &[
+                    "mios_pipe.memory.pg",
+                    "mios_net_anomaly",
+                    "check-testhygiene",
+                ],
+                &[],
+            ),
+            (
+                "comments, prose and code inside strings name nothing",
+                "# import mios_ghost\n\
+                 \"\"\"Unit test for mios_phantom.\"\"\"\n\
+                 BLOB = '''import mios_hidden\nfrom mios_hidden2 import x'''\n\
+                 print('testing mios_prose now')\n",
+                &[],
+                &[
+                    "mios_ghost",
+                    "mios_phantom",
+                    "mios_hidden",
+                    "mios_hidden2",
+                    "mios_prose",
+                ],
+            ),
+            (
+                "an escaped quote does not end a string",
+                "s = \"a \\\" import mios_trap\"\nimport mios_real\n",
+                &["mios_real"],
+                &["mios_trap"],
+            ),
+        ];
+        let patterns = Patterns::new().unwrap();
+        let mut failed = Vec::new();
+        for (case, src, named, unnamed) in rows {
+            let got = named_modules(src, &patterns);
+            if !named.iter().all(|m| got.contains(*m)) || unnamed.iter().any(|m| got.contains(*m)) {
+                failed.push(format!("{case}: {got:?}"));
+            }
         }
-    }
-
-    #[test]
-    fn strings_name_patch_targets_and_files() {
-        let n = names(
-            "patch(\"mios_pipe.memory.pg.execute\")\n\
-             p = os.path.join(ROOT, 'usr', 'lib', 'mios_net_anomaly.py')\n\
-             spec = load('tools/check-testhygiene.py')\n",
-        );
-        for want in [
-            "mios_pipe.memory.pg",
-            "mios_net_anomaly",
-            "check-testhygiene",
-        ] {
-            assert!(n.contains(want), "missing {want}: {n:?}");
-        }
-    }
-
-    #[test]
-    fn comments_prose_and_code_inside_strings_name_nothing() {
-        let n = names(
-            "# import mios_ghost\n\
-             \"\"\"Unit test for mios_phantom.\"\"\"\n\
-             BLOB = '''import mios_hidden\nfrom mios_hidden2 import x'''\n\
-             print('testing mios_prose now')\n",
-        );
-        for absent in [
-            "mios_ghost",
-            "mios_phantom",
-            "mios_hidden",
-            "mios_hidden2",
-            "mios_prose",
-        ] {
-            assert!(!n.contains(absent), "{absent} should not count: {n:?}");
-        }
-    }
-
-    #[test]
-    fn escaped_quotes_do_not_end_a_string() {
-        let n = names("s = \"a \\\" import mios_trap\"\nimport mios_real\n");
-        assert!(n.contains("mios_real"));
-        assert!(!n.contains("mios_trap"));
-    }
-
-    // Fixture trees: the exit-code and diagnostic contract.
-    const PIPE: &str = COMPONENT;
-
-    fn write(dir: &Path, rel: &str, text: &str) {
-        let path = dir.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     /// A tree every module of which is named by a test, each a different way:
     /// a sibling import, a re-export shim, a file load from tests/, and a
     /// `from package import module` inside a subject suite.
-    fn clean(dir: &Path) {
-        write(
-            dir,
-            "usr/share/mios/mios.toml",
-            "[refactor]\nsubmodule_roots = [\"mios_pipe/\"]\n",
-        );
-        write(dir, &format!("{PIPE}/server.py"), "import mios_alpha\n");
-        write(dir, &format!("{PIPE}/mios_alpha.py"), "X = 1\n");
-        write(
-            dir,
-            &format!("{PIPE}/mios_beta.py"),
+    const CLEAN: [(&str, &str); 18] = [
+        ("usr/share/mios/mios.toml", "[refactor]\nsubmodule_roots = [\"mios_pipe/\"]\n"),
+        ("PIPE/server.py", "import mios_alpha\n"),
+        ("PIPE/mios_alpha.py", "X = 1\n"),
+        (
+            "PIPE/mios_beta.py",
             "# AI-hint: Re-export shim for mios_pipe.pkg.beta\n\
              sys.modules[__name__] = _ShimModule(__name__, \"mios_pipe.pkg.beta\")\n",
-        );
-        write(dir, &format!("{PIPE}/mios_pipe/__init__.py"), "");
-        write(dir, &format!("{PIPE}/mios_pipe/pkg/__init__.py"), "");
-        write(dir, &format!("{PIPE}/mios_pipe/pkg/beta.py"), "Y = 2\n");
-        write(dir, &format!("{PIPE}/mios_pipe/pkg/gamma.py"), "Z = 3\n");
-        write(dir, &format!("{PIPE}/mios_pipe/pkg/delta.py"), "W = 4\n");
-        write(
-            dir,
-            &format!("{PIPE}/test_mios_alpha.py"),
-            "import mios_alpha as A\nassert A.X == 1\n",
-        );
-        write(
-            dir,
-            &format!("{PIPE}/test_mios_subjects.py"),
-            "import mios_beta\nfrom mios_pipe.pkg import (\n    delta as D,\n)\n",
-        );
-        write(
-            dir,
+        ),
+        ("PIPE/mios_pipe/__init__.py", ""),
+        ("PIPE/mios_pipe/pkg/__init__.py", ""),
+        ("PIPE/mios_pipe/pkg/beta.py", "Y = 2\n"),
+        ("PIPE/mios_pipe/pkg/gamma.py", "Z = 3\n"),
+        ("PIPE/mios_pipe/pkg/delta.py", "W = 4\n"),
+        ("PIPE/test_mios_alpha.py", "import mios_alpha as A\nassert A.X == 1\n"),
+        ("PIPE/test_mios_subjects.py", "import mios_beta\nfrom mios_pipe.pkg import (\n    delta as D,\n)\n"),
+        (
             "tests/test-gamma.py",
             "P = os.path.join(ROOT, 'usr', 'lib', 'mios', 'agent-pipe', 'mios_pipe/pkg/gamma.py')\n",
-        );
-        write(dir, "tools/foo-bar.py", "def run(): pass\n");
-        write(
-            dir,
+        ),
+        ("tools/foo-bar.py", "def run(): pass\n"),
+        (
             "tools/test_foo_bar.py",
             "spec = importlib.util.spec_from_file_location('foo_bar', HERE / 'foo-bar.py')\n",
-        );
-        write(dir, "tools/legacy.py", "def old(): pass\n");
-        write(dir, "usr/libexec/mios/config-tool.py", "pass\n");
-        write(
-            dir,
-            BASELINE,
-            "# grandfathered\ntools/legacy.py\nusr/libexec/mios/config-tool.py\n",
-        );
+        ),
+        ("tools/legacy.py", "def old(): pass\n"),
+        ("usr/libexec/mios/config-tool.py", "pass\n"),
+        ("usr/libexec/mios/mios-shell-verb", "pass\n"),
+        (BASELINE, "# grandfathered\ntools/legacy.py\nusr/libexec/mios/config-tool.py\n"),
+    ];
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel.replace("PIPE", COMPONENT));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
-    /// The gate's exit code and everything it would print.
-    fn run(dir: &Path) -> (u8, String) {
-        let r = check(dir);
-        let mut text = r.findings.join("\n");
-        text.push('\n');
-        text.push_str(&r.summary);
-        (r.code(), text)
+    fn remove(root: &Path, rel: &str) {
+        let path = root.join(rel.replace("PIPE", COMPONENT));
+        if path.is_dir() {
+            fs::remove_dir_all(path).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
     }
 
-    fn assert_names(dir: &Path, want: &str) {
-        let (code, text) = run(dir);
-        assert_eq!(code, 1, "output: {text}");
-        assert!(
-            text.contains(want),
-            "diagnostic must contain {want:?}: {text}"
-        );
-    }
+    type Change = fn(&Path);
 
     #[test]
-    fn every_module_named_by_a_test_exits_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        let (code, text) = run(dir.path());
-        assert_eq!(code, 0, "output: {text}");
-        // mios_alpha, mios_beta, beta, gamma, delta; 3 test files; 1 tested, 2 grandfathered.
-        assert!(
-            text.contains("5 usr/lib/mios/agent-pipe module(s)"),
-            "{text}"
-        );
-        assert!(text.contains("one of 3 unit test file(s)"), "{text}");
-        assert!(
-            text.contains(
-                "1 tools/libexec python module(s) named by a sibling test, 2 grandfathered"
+    fn module_coverage() {
+        const UNNAMED: &str = " is named by no unit test -- import it, load its file, or import its re-export shim from a test under PIPE or tests";
+        // (case, change to the clean tree, every finding with PIPE and ROOT written so)
+        let rows: &[(&str, Change, &[&str])] = &[
+            ("every module is named by a test", |_| {}, &[]),
+            (
+                "a package module nobody names",
+                |r| write(r, "PIPE/mios_pipe/pkg/epsilon.py", "V = 5\n"),
+                &["PIPE/mios_pipe/pkg/epsilon.py UNNAMED"],
             ),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn an_unnamed_package_module_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(
-            dir.path(),
-            &format!("{PIPE}/mios_pipe/pkg/epsilon.py"),
-            "V = 5\n",
-        );
-        assert_names(
-            dir.path(),
-            "mios_pipe/pkg/epsilon.py is named by no unit test",
-        );
-    }
-
-    #[test]
-    fn a_test_file_named_after_the_module_is_not_evidence() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(dir.path(), &format!("{PIPE}/mios_omega.py"), "O = 1\n");
-        // The pre-task_1006 rule: a zero-byte file with the right name passed.
-        write(dir.path(), &format!("{PIPE}/test_mios_omega.py"), "");
-        assert_names(dir.path(), "mios_omega.py is named by no unit test");
-    }
-
-    #[test]
-    fn comments_docstrings_and_strings_of_code_do_not_count() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(
-            dir.path(),
-            &format!("{PIPE}/mios_pipe/pkg/zeta.py"),
-            "pass\n",
-        );
-        write(
-            dir.path(),
-            &format!("{PIPE}/test_mios_prose.py"),
-            "# import mios_pipe.pkg.zeta\n\
-             \"\"\"Covers mios_pipe.pkg.zeta, honestly.\"\"\"\n\
-             CODE = '''from mios_pipe.pkg import zeta'''\n",
-        );
-        assert_names(dir.path(), "mios_pipe/pkg/zeta.py is named by no unit test");
-    }
-
-    #[test]
-    fn a_shim_carries_coverage_both_ways_and_only_while_named() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        // Drop the shim import: the shim and its target both go unnamed.
-        write(
-            dir.path(),
-            &format!("{PIPE}/test_mios_subjects.py"),
-            "from mios_pipe.pkg import delta\n",
-        );
-        let (code, text) = run(dir.path());
-        assert_eq!(code, 1, "output: {text}");
-        assert!(
-            text.contains("mios_beta.py is named by no unit test"),
-            "{text}"
-        );
-        assert!(
-            text.contains("mios_pipe/pkg/beta.py is named by no unit test"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_new_untested_tool_outside_the_ledger_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(dir.path(), "tools/new-tool.py", "pass\n");
-        assert_names(
-            dir.path(),
-            "untested python module not in baseline: tools/new-tool.py",
-        );
-    }
-
-    #[test]
-    fn a_sibling_that_never_loads_its_module_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(
-            dir.path(),
-            "tools/test_foo_bar.py",
-            "def test(): assert True\n",
-        );
-        assert_names(
-            dir.path(),
-            "tools/foo-bar.py: its sibling test_foo_bar.py never names it",
-        );
-    }
-
-    #[test]
-    fn the_ledger_only_shrinks() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        fs::remove_file(dir.path().join("tools/legacy.py")).unwrap();
-        assert_names(
-            dir.path(),
-            "grandfathers tools/legacy.py, which no longer exists",
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(
-            dir.path(),
-            "usr/libexec/mios/test_config_tool.py",
-            "load('config-tool.py')\n",
-        );
-        assert_names(
-            dir.path(),
-            "grandfathers usr/libexec/mios/config-tool.py, which test_config_tool.py now tests",
-        );
-    }
-
-    #[test]
-    fn a_missing_ledger_is_a_violation_not_a_skip() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        fs::remove_file(dir.path().join(BASELINE)).unwrap();
-        assert_names(dir.path(), "python-untested-baseline.txt is missing");
-    }
-
-    #[test]
-    fn missing_inputs_are_violations() {
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        write(
-            dir.path(),
-            "usr/share/mios/mios.toml",
-            "[refactor]\nsubmodule_roots = []\n",
-        );
-        assert_names(dir.path(), "[refactor].submodule_roots lists no package");
-
-        let dir = tempfile::tempdir().unwrap();
-        clean(dir.path());
-        fs::remove_dir_all(dir.path().join(PIPE)).unwrap();
-        assert_names(dir.path(), "usr/lib/mios/agent-pipe is absent");
+            (
+                "an empty test named after its module is no evidence",
+                |r| {
+                    write(r, "PIPE/mios_omega.py", "O = 1\n");
+                    write(r, "PIPE/test_mios_omega.py", "");
+                },
+                &["PIPE/mios_omega.py UNNAMED"],
+            ),
+            (
+                "comments, docstrings and strings of code do not count",
+                |r| {
+                    write(r, "PIPE/mios_pipe/pkg/zeta.py", "pass\n");
+                    write(
+                        r,
+                        "PIPE/test_mios_prose.py",
+                        "# import mios_pipe.pkg.zeta\n\
+                         \"\"\"Covers mios_pipe.pkg.zeta, honestly.\"\"\"\n\
+                         CODE = '''from mios_pipe.pkg import zeta'''\n",
+                    );
+                },
+                &["PIPE/mios_pipe/pkg/zeta.py UNNAMED"],
+            ),
+            (
+                "a shim and its target go unnamed together",
+                |r| write(r, "PIPE/test_mios_subjects.py", "from mios_pipe.pkg import delta\n"),
+                &["PIPE/mios_beta.py UNNAMED", "PIPE/mios_pipe/pkg/beta.py UNNAMED"],
+            ),
+            (
+                "a test of the target covers its shim",
+                |r| write(r, "PIPE/test_mios_subjects.py", "from mios_pipe.pkg import beta, delta\n"),
+                &[],
+            ),
+            (
+                "a new untested tool",
+                |r| write(r, "tools/new-tool.py", "pass\n"),
+                &["untested python module not in baseline: tools/new-tool.py -- author a sibling test_<module>.py that loads it"],
+            ),
+            (
+                "a sibling that never loads its module",
+                |r| write(r, "tools/test_foo_bar.py", "def test(): assert True\n"),
+                &["tools/foo-bar.py: its sibling test_foo_bar.py never names it (no import, no load of its file), so it tests something else"],
+            ),
+            (
+                "the ledger keeps a module that is gone",
+                |r| remove(r, "tools/legacy.py"),
+                &["LEDGER grandfathers tools/legacy.py, which no longer exists -- remove the entry (the ledger only shrinks)"],
+            ),
+            (
+                "the ledger keeps a module now tested",
+                |r| write(r, "usr/libexec/mios/test_config_tool.py", "load('config-tool.py')\n"),
+                &["LEDGER grandfathers usr/libexec/mios/config-tool.py, which test_config_tool.py now tests -- remove the entry (the ledger only shrinks)"],
+            ),
+            (
+                "no ledger",
+                |r| remove(r, BASELINE),
+                &["LEDGER is missing, so the tools/libexec sibling-test ratchet has no ledger to hold new modules against"],
+            ),
+            (
+                "no package declared",
+                |r| write(r, "usr/share/mios/mios.toml", "[refactor]\nsubmodule_roots = []\n"),
+                &["[refactor].submodule_roots lists no package, so no package module would be checked"],
+            ),
+            (
+                "a package entry that is no name",
+                |r| write(r, "usr/share/mios/mios.toml", "[refactor]\nsubmodule_roots = [\"mios_pipe/\", 7]\n"),
+                &["[refactor].submodule_roots holds a non-string entry"],
+            ),
+            (
+                "a declared package that is gone",
+                |r| write(r, "usr/share/mios/mios.toml", "[refactor]\nsubmodule_roots = [\"mios_pipe/\", \"gone/\"]\n"),
+                &["[refactor].submodule_roots names gone/, which is not a directory under PIPE"],
+            ),
+            (
+                "no component",
+                |r| remove(r, "PIPE"),
+                &["PIPE is absent -- a tracked deliverable is missing, so no module was checked"],
+            ),
+            (
+                "a tool directory that cannot be listed",
+                |r| {
+                    remove(r, "tools");
+                    write(r, BASELINE, "usr/libexec/mios/config-tool.py\n");
+                },
+                &["ROOT/tools could not be listed: No such file or directory (os error 2)"],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, change, want) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            for (rel, text) in CLEAN {
+                write(dir.path(), rel, text);
+            }
+            change(dir.path());
+            let report = check(dir.path());
+            let want: Vec<String> = want
+                .iter()
+                .map(|f| {
+                    f.replace(" UNNAMED", UNNAMED)
+                        .replace("LEDGER", BASELINE)
+                        .replace("PIPE", COMPONENT)
+                        .replace("ROOT", dir.path().to_str().unwrap())
+                })
+                .collect();
+            // alpha, beta and its shim, gamma, delta; one tool tested, two in the ledger.
+            let clean = "5 usr/lib/mios/agent-pipe module(s) each named by one of 3 unit test file(s); 1 tools/libexec python module(s) named by a sibling test, 2 grandfathered";
+            if report.findings != want
+                || report.code() != u8::from(!want.is_empty())
+                || (want.is_empty() && report.summary != clean)
+            {
+                failed.push(format!("{name}: {:#?} {}", report.findings, report.summary));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }
