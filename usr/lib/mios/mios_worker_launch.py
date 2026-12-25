@@ -1556,10 +1556,13 @@ def _fleet_plan(manifest, node):
         brief = f'{task["title"]}\nOwned scope: {task["scope"]}\n{task["task"]}'
         if len(brief.encode()) > 16384:
             raise Blocked("fleet_brief_too_long")
+        wt = task.get("worktree", "auto")
+        if wt != "auto" and (not isinstance(wt, str) or not wt.startswith("/") or "\0" in wt or ".." in Path(wt).parts):
+            raise Blocked("fleet_task_invalid")
         if task["node"] == node:
             key = digest([run, task["id"]])[:32]
             assigned.append({"task_id": task["id"], "request_id": "fleet-r-" + key, "worker_id": "fleet-w-" + key,
-                             "task": brief, "revision": release, "worktree": "auto"})
+                             "task": brief, "revision": release, "worktree": wt})
     return {"state": "ready", "run_id": run, "node": node, "release": release, "assignments": assigned}
 
 
@@ -1961,8 +1964,8 @@ def _fleet_window(plan, manifest, state):
                 recovery.append(entry)
             else:
                 active.append(entry)
-        elif row.get("owner") == assignment["worker_id"]:
-            recovery.append({"task_id": key, "blocker": "claim_without_receipt"})
+        elif row.get("owner"):
+            recovery.append({"task_id": key, "owner": row["owner"], "blocker": "claim_without_receipt"})
             occupied.add(scopes[key])
     for row in eligible:
         key = row["id"]
@@ -1995,8 +1998,8 @@ def _fleet_window(plan, manifest, state):
 
 
 _FLEET_LOCK = threading.RLock()
-_FLEET_RUN = None
-_FLEET_LAST = {}
+_FLEET_RUNS = {}
+_FLEET_LAST_RUNS = {}
 
 
 def _fleet_revision(ctx, baseline):
@@ -2023,8 +2026,13 @@ def _fleet_identity(api, ctx, manifest):
     return node
 
 
-def _fleet_authorized(ctx, checksum, agent=None):
-    run = _FLEET_RUN
+def _fleet_authorized(ctx, checksum, agent=None, run_id=None):
+    if run_id is not None:
+        run = _FLEET_RUNS.get(run_id)
+    elif len(_FLEET_RUNS) == 1:
+        run = next(iter(_FLEET_RUNS.values()))
+    else:
+        run = next((r for r in _FLEET_RUNS.values() if r["checksum"] == checksum), None)
     if not run or run["stop"].is_set() or run["checksum"] != checksum or ctx["generation"] != run["generation"] or ctx["head_id"] != run["head_id"] or (agent is not None and agent != run["agent"]):
         raise Blocked("fleet_explicit_start_required")
     return run
@@ -2051,7 +2059,7 @@ def _fleet_tick(api, run, token):
         if not token:
             raise Blocked("head_registration_required")
     _fleet_lease(api, ctx, token)
-    page = _fleet_workflow(api, ctx)
+    page = _fleet_workflow(api, ctx, run_id=run["run_id"])
     if not page or page["state"] != "ready":
         raise Blocked((page or {}).get("blocker", "fleet_explicit_start_required"))
     if not page["assignments"] and not page["active_count"]:
@@ -2074,7 +2082,6 @@ def _fleet_tick(api, run, token):
 
 
 def _fleet_refill(api, run, token, lock):
-    global _FLEET_RUN, _FLEET_LAST
     status = {"state": "stopped"}
     try:
         while not run["stop"].is_set():
@@ -2090,14 +2097,14 @@ def _fleet_refill(api, run, token, lock):
         status = {"state": "blocked", "blocker": exc.code if isinstance(exc, Blocked) else "fleet_refill_failed"}
     finally:
         with _FLEET_LOCK:
-            if _FLEET_RUN is run:
-                _FLEET_LAST = {**status, "run_id": run["run_id"], "head_id": run["head_id"]}
-                _FLEET_RUN = None
+            rid = run["run_id"]
+            if _FLEET_RUNS.get(rid) is run:
+                _FLEET_LAST_RUNS[rid] = {**status, "run_id": rid, "head_id": run["head_id"]}
+                del _FLEET_RUNS[rid]
             lock.close()
 
 
 def _fleet_control(api, ctx, name, args):
-    global _FLEET_RUN
     fields = {"generation", "run_id", "head_token"}
     if name == START:
         fields.update({"agent", "target", "instruction"})
@@ -2110,8 +2117,8 @@ def _fleet_control(api, ctx, name, args):
     _fleet_lease(api, ctx, args["head_token"])
     with _FLEET_LOCK:
         if name == STOP:
-            run = _FLEET_RUN
-            if not run or run["run_id"] != args["run_id"] or run["head_id"] != ctx["head_id"] or run["generation"] != ctx["generation"]:
+            run = _FLEET_RUNS.get(args["run_id"])
+            if not run or run["head_id"] != ctx["head_id"] or run["generation"] != ctx["generation"]:
                 raise Blocked("fleet_run_not_owned")
             run["stop"].set()
             return {"state": "stopping", "run_id": run["run_id"], "workers_detached": False}
@@ -2120,13 +2127,14 @@ def _fleet_control(api, ctx, name, args):
         if not 1 <= len(args["instruction"].strip().encode()) <= 4096 or "\0" in args["instruction"]:
             raise Blocked("fleet_human_instruction_required")
         cfg = _config(api)
-        if type(args["target"]) is not int or not 1 <= args["target"] <= min(64, cfg["mcp"]["tmux"]["max_slots"]):
+        max_slots = min(64, cfg["mcp"]["tmux"]["max_slots"])
+        if type(args["target"]) is not int or not 1 <= args["target"] <= max_slots:
             raise Blocked("fleet_target_out_of_range")
         manifest, checksum, manifest_path = _fleet_load_run(args["run_id"])
         if manifest["run_id"] != args["run_id"]:
             raise Blocked("fleet_manifest_mismatch")
         node = _fleet_identity(api, ctx, manifest)
-        _fleet_plan(manifest, node)
+        planned = _fleet_plan(manifest, node)
         revision = _fleet_revision(ctx, manifest["release"])
         row = next((r for r in api["_agent_cli_config"]()["tools"] if r["name"] == args["agent"]), None)
         if not row:
@@ -2135,22 +2143,36 @@ def _fleet_control(api, ctx, name, args):
         _native_executable(api, row)
         if _provider_preflight(row) == "login_required":
             raise Blocked("login_required")
-        if _FLEET_RUN:
+        rid = args["run_id"]
+        if rid in _FLEET_RUNS:
             raise Blocked("fleet_run_already_active")
+        used_slots = sum(r["target"] for r in _FLEET_RUNS.values() if not r["stop"].is_set())
+        if used_slots + args["target"] > max_slots:
+            raise Blocked("fleet_target_out_of_range")
+        new_tasks = {t["id"] for t in manifest["tasks"]}
+        new_wts = {a["worktree"] for a in planned["assignments"] if a["worktree"] != "auto"}
+        for other in _FLEET_RUNS.values():
+            if other["stop"].is_set():
+                continue
+            if new_tasks & other.get("task_ids", set()):
+                raise Blocked("fleet_run_task_overlap")
+            if new_wts & other.get("worktrees", set()):
+                raise Blocked("fleet_run_worktree_overlap")
         root = _ledger(api).root
-        lock = os.fdopen(os.open(root / ".fleet.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+")
+        lock = os.fdopen(os.open(root / f".fleet.{rid}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lock.close()
             raise Blocked("fleet_run_already_active") from None
         run = {k: args[k] for k in ("run_id", "generation", "target", "agent")}
-        run.update(head_id=ctx["head_id"], node=node, checksum=checksum, manifest_path=str(manifest_path), baseline=revision, stop=threading.Event())
-        _FLEET_RUN = run
+        run.update(head_id=ctx["head_id"], node=node, checksum=checksum, manifest_path=str(manifest_path),
+                   baseline=revision, task_ids=new_tasks, worktrees=new_wts, stop=threading.Event())
+        _FLEET_RUNS[rid] = run
         try:
             threading.Thread(target=_fleet_refill, args=(api, run, args["head_token"], lock), daemon=True).start()
         except Exception:
-            _FLEET_RUN = None
+            _FLEET_RUNS.pop(rid, None)
             lock.close()
             raise
         return {"state": "authorized", "run_id": run["run_id"], "node": node, "target": run["target"]}
@@ -2203,25 +2225,40 @@ def _fleet_retired_receipts(ctx, receipts, relay_dir):
     return retired
 
 
-def _fleet_workflow(api, ctx, args=None):
+def _fleet_workflow(api, ctx, args=None, run_id=None):
     """Read-only until the current authenticated head explicitly starts this run."""
     reserved = args and (args["request_id"].startswith("fleet-r-") or args["worker_id"].startswith("fleet-w-"))
     try:
         with _FLEET_LOCK:
-            active_run = _FLEET_RUN
-        if active_run is not None:
-            manifest, checksum, _ = _fleet_load_run(active_run["run_id"])
-            if args and not reserved and all(t["id"] != args["task_id"] for t in manifest["tasks"]):
-                # Fail closed if the task belongs to another coexisting fleet manifest.
-                for _, other, _, _ in _fleet_manifests():
-                    if any(t["id"] == args["task_id"] for t in other.get("tasks", [])):
+            active_runs = {rid: r for rid, r in _FLEET_RUNS.items() if not r["stop"].is_set()}
+        target_run = None
+        if run_id is not None:
+            target_run = active_runs.get(run_id)
+            if target_run is None:
+                raise Blocked("fleet_explicit_start_required")
+        elif active_runs:
+            if args:
+                # Match the exact active run owning this task_id or reserved worker_id.
+                for r in active_runs.values():
+                    if args["task_id"] in r.get("task_ids", set()):
+                        target_run = r
+                        break
+                if target_run is None:
+                    if reserved:
                         raise Blocked("fleet_assignment_mismatch")
-                return None
+                    for _, other, _, _ in _fleet_manifests():
+                        if any(t["id"] == args["task_id"] for t in other.get("tasks", [])):
+                            raise Blocked("fleet_assignment_mismatch")
+                    return None
+            else:
+                target_run = next(iter(active_runs.values()))
+        if target_run is not None:
+            manifest, checksum, _ = _fleet_load_run(target_run["run_id"])
             node = _config(api)["shared_login"]["machine"]
             if node not in manifest["head_nodes"]:
                 raise Blocked("fleet_head_node_unverified")
             with _FLEET_LOCK:
-                run = _fleet_authorized(ctx, checksum, args.get("agent") if args else None)
+                run = _fleet_authorized(ctx, checksum, args.get("agent") if args else None, run_id=target_run["run_id"])
         else:
             manifests = _fleet_manifests()
             if not manifests:
@@ -2251,8 +2288,9 @@ def _fleet_workflow(api, ctx, args=None):
                 ],
             }
             with _FLEET_LOCK:
-                if _FLEET_LAST.get("head_id") == ctx.get("head_id"):
-                    idle["last_run"] = dict(_FLEET_LAST)
+                last = [dict(v) for v in _FLEET_LAST_RUNS.values() if v.get("head_id") == ctx.get("head_id")]
+                if last:
+                    idle["last_run"] = last[-1]
             return idle
         if _fleet_identity(api, ctx, manifest) != run["node"]:
             raise Blocked("fleet_head_node_unverified")

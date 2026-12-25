@@ -1879,15 +1879,19 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
             },
             "_agent_relay_call": lambda name, req: {"agent_id": self.ctx["head_id"]},
         }
-        self._orig_run = launcher._FLEET_RUN
-        self._orig_last = launcher._FLEET_LAST
-        launcher._FLEET_RUN = None
-        launcher._FLEET_LAST = {}
+        self._orig_runs = dict(launcher._FLEET_RUNS)
+        self._orig_last = dict(launcher._FLEET_LAST_RUNS)
+        launcher._FLEET_RUNS.clear()
+        launcher._FLEET_LAST_RUNS.clear()
         self.addCleanup(self._restore_fleet_globals)
 
     def _restore_fleet_globals(self):
-        launcher._FLEET_RUN = self._orig_run
-        launcher._FLEET_LAST = self._orig_last
+        for r in list(launcher._FLEET_RUNS.values()):
+            r["stop"].set()
+        launcher._FLEET_RUNS.clear()
+        launcher._FLEET_RUNS.update(self._orig_runs)
+        launcher._FLEET_LAST_RUNS.clear()
+        launcher._FLEET_LAST_RUNS.update(self._orig_last)
 
     def _manifest(self, run_id, task_ids):
         return {
@@ -1967,10 +1971,11 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
 
             # 2. Authorize fresh run and verify assignments admit cleanly while legacy stays intact.
             _, fresh_csum, fresh_path = launcher._fleet_load_run("fleet-fresh-02")
-            launcher._FLEET_RUN = {
+            launcher._FLEET_RUNS["fleet-fresh-02"] = {
                 "run_id": "fleet-fresh-02", "generation": self.ctx["generation"], "target": 2,
                 "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
                 "checksum": fresh_csum, "manifest_path": str(fresh_path), "baseline": self.release,
+                "task_ids": {"task_new_1", "task_new_2"}, "worktrees": set(),
                 "stop": self._threading.Event(),
             }
             plan = launcher._fleet_workflow(self.api, self.ctx)
@@ -2021,17 +2026,17 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
             tpath = self.runs_dir / "fleet-tamper-01" / "tasks.json"
             self._write_json(tpath, good)
             _, orig_csum, _ = launcher._fleet_load_run("fleet-tamper-01")
-            launcher._FLEET_RUN = {
+            launcher._FLEET_RUNS["fleet-tamper-01"] = {
                 "run_id": "fleet-tamper-01", "generation": self.ctx["generation"], "target": 1,
                 "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
                 "checksum": orig_csum, "manifest_path": str(tpath), "baseline": self.release,
-                "stop": self._threading.Event(),
+                "task_ids": {"t1"}, "worktrees": set(), "stop": self._threading.Event(),
             }
             self._write_json(tpath, self._manifest("fleet-tamper-01", ["t1", "t2"]))
             with patch.object(launcher, "_config", return_value=self.api["_config"]()):
-                res = launcher._fleet_workflow(self.api, self.ctx)
+                res = launcher._fleet_workflow(self.api, self.ctx, run_id="fleet-tamper-01")
                 self.assertEqual(res, {"state": "waiting", "blocker": "fleet_explicit_start_required"})
-            launcher._FLEET_RUN = None
+            launcher._FLEET_RUNS.pop("fleet-tamper-01", None)
 
             # Unsafe directory mode (group-writable) and symlinked run dir fail closed
             (self.runs_dir / "fleet-tamper-01").chmod(0o775)
@@ -2053,11 +2058,11 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
                 "head_id": self.ctx["head_id"],
             })
             _, new_csum, _ = launcher._fleet_load_run("fleet-tamper-01")
-            launcher._FLEET_RUN = {
+            launcher._FLEET_RUNS["fleet-tamper-01"] = {
                 "run_id": "fleet-tamper-01", "generation": self.ctx["generation"], "target": 2,
                 "agent": "codex", "head_id": self.ctx["head_id"], "node": self.node,
                 "checksum": new_csum, "manifest_path": str(tpath), "baseline": self.release,
-                "stop": self._threading.Event(),
+                "task_ids": {"t1", "t2"}, "worktrees": set(), "stop": self._threading.Event(),
             }
             with patch.object(launcher, "_config", return_value=self.api["_config"]()), \
                     patch.object(launcher, "_ledger", return_value=ledger), \
@@ -2069,6 +2074,90 @@ class FleetMultiRunCoexistenceTests(unittest.TestCase):
                         "task": "Title t1\nOwned scope: scope/t1\nDo t1", "revision": self.release,
                         "worktree": "auto", "agent": "codex",
                     })
+            launcher._FLEET_RUNS.pop("fleet-tamper-01", None)
+
+    def test_dual_run_concurrent_start_refill_stop_and_isolation(self):
+        run_a = self._manifest("fleet-run-a", ["task_a1"])
+        run_b = self._manifest("fleet-run-b", ["task_b1"])
+        run_overlap = self._manifest("fleet-run-c", ["task_a1"])
+        self._write_json(self.runs_dir / "fleet-run-a" / "tasks.json", run_a)
+        self._write_json(self.runs_dir / "fleet-run-b" / "tasks.json", run_b)
+        self._write_json(self.runs_dir / "fleet-run-c" / "tasks.json", run_overlap)
+
+        p_dir, p_lstat, p_fstat = self._patch_root_uid()
+        ledger = launcher.Ledger(self.ledger_dir, 64)
+        token = "t" * 40
+        api = dict(self.api, _agent_cli_config=lambda: {"tools": [{"name": "codex"}]})
+        reg_tasks = {tid: {"id": tid, "status": "pending", "owner": ""} for tid in ("task_a1", "task_b1")}
+        reg_state = (list(reg_tasks.values()), reg_tasks)
+
+        with p_dir, p_lstat, p_fstat, \
+                patch.object(launcher, "_config", return_value=self.api["_config"]()), \
+                patch.object(launcher, "_ledger", return_value=ledger), \
+                patch.object(launcher, "_find_worker", return_value=None), \
+                patch.object(launcher, "_fleet_registry", return_value=Path(self.temp.name)), \
+                patch.object(launcher, "_fleet_registry_state", return_value=reg_state), \
+                patch.object(launcher, "_fleet_revision", return_value=self.release), \
+                patch.object(launcher, "interactive_args", return_value=[]), \
+                patch.object(launcher, "worker_prompt_templates", return_value={}), \
+                patch.object(launcher, "_native_executable", return_value="/usr/bin/codex"), \
+                patch.object(launcher, "_provider_preflight", return_value="ok"), \
+                patch.object(launcher, "_fleet_refill", lambda _api, r, _tok, lk: (r["stop"].wait(5), lk.close())):
+            r1 = launcher._fleet_control(api, self.ctx, launcher.START, {
+                "run_id": "fleet-run-a", "generation": self.ctx["generation"], "head_token": token,
+                "agent": "codex", "target": 2, "instruction": "Start run A",
+            })
+            r2 = launcher._fleet_control(api, self.ctx, launcher.START, {
+                "run_id": "fleet-run-b", "generation": self.ctx["generation"], "head_token": token,
+                "agent": "codex", "target": 2, "instruction": "Start run B",
+            })
+            self.assertEqual(r1["state"], "authorized")
+            self.assertEqual(r2["state"], "authorized")
+            self.assertTrue((self.ledger_dir / ".fleet.fleet-run-a.lock").exists())
+            self.assertTrue((self.ledger_dir / ".fleet.fleet-run-b.lock").exists())
+            # Overlapping task across concurrent runs fails closed
+            with self.assertRaisesRegex(launcher.Blocked, "^fleet_run_task_overlap$"):
+                launcher._fleet_control(api, self.ctx, launcher.START, {
+                    "run_id": "fleet-run-c", "generation": self.ctx["generation"], "head_token": token,
+                    "agent": "codex", "target": 1, "instruction": "Start overlapping run C",
+                })
+            # Stopping run B leaves run A active and unaffected
+            stopped = launcher._fleet_control(api, self.ctx, launcher.STOP, {
+                "run_id": "fleet-run-b", "generation": self.ctx["generation"], "head_token": token,
+            })
+            self.assertEqual(stopped["state"], "stopping")
+            self.assertTrue(launcher._FLEET_RUNS["fleet-run-b"]["stop"].is_set())
+            self.assertFalse(launcher._FLEET_RUNS["fleet-run-a"]["stop"].is_set())
+            plan_a = launcher._fleet_workflow(api, self.ctx, run_id="fleet-run-a")
+            self.assertEqual(plan_a["state"], "ready")
+            self.assertEqual(plan_a["run_id"], "fleet-run-a")
+            launcher._fleet_control(api, self.ctx, launcher.STOP, {
+                "run_id": "fleet-run-a", "generation": self.ctx["generation"], "head_token": token,
+            })
+
+    def test_stale_claim_without_receipt_routes_to_recovery_and_explicit_worktree_binds(self):
+        m = self._manifest("fleet-wt-01", ["task_claimed_1", "task_free_2"])
+        m["tasks"][0]["worktree"] = "/var/lib/mios/worktrees/codex-t3485-resolver"
+        m["tasks"][1]["worktree"] = "/var/lib/mios/worktrees/codex-t167-firstboot"
+        planned = launcher._fleet_plan(m, self.node)
+        self.assertEqual(planned["assignments"][0]["worktree"], "/var/lib/mios/worktrees/codex-t3485-resolver")
+        self.assertEqual(planned["assignments"][1]["worktree"], "/var/lib/mios/worktrees/codex-t167-firstboot")
+        # Invalid relative / traversal worktree rejected
+        bad = self._manifest("fleet-wt-bad", ["t1"])
+        bad["tasks"][0]["worktree"] = "../escape"
+        with self.assertRaisesRegex(launcher.Blocked, "^fleet_task_invalid$"):
+            launcher._fleet_plan(bad, self.node)
+        # Claim without receipt routes to recovery without resetting owner
+        rows = {
+            "task_claimed_1": {"id": "task_claimed_1", "status": "pending", "owner": "codex-t3485-resolver"},
+            "task_free_2": {"id": "task_free_2", "status": "pending", "owner": ""},
+        }
+        planned["target"] = 2
+        win = launcher._fleet_window(planned, m, ([rows["task_free_2"]], rows))
+        self.assertEqual(win["recovery_count"], 1)
+        self.assertEqual(win["recovery"][0]["blocker"], "claim_without_receipt")
+        self.assertEqual(win["recovery"][0]["owner"], "codex-t3485-resolver")
+        self.assertEqual([a["task_id"] for a in win["assignments"]], ["task_free_2"])
 
 
 if __name__ == "__main__":
