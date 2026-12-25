@@ -731,6 +731,30 @@ mod tests {
             assert_eq!(seen, ((bytes, files), status), "{bytes} {files}");
         }
 
+        let ask = |line: &str| {
+            let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            let (command, options) = arguments(&words).unwrap();
+            answer(command, &options).unwrap().0
+        };
+        let at = tenant.display();
+        let set = ask(&format!(
+            "set --path {at} --max-bytes 10MiB --max-files 500"
+        ));
+        let get = ask(&format!("--json get --path {at}"));
+        for (json, bytes, files) in [
+            (&set, MAX_BYTES, MAX_FILES),
+            (&get, "max_bytes", "max_files"),
+        ] {
+            assert_eq!(json.get(bytes), Some(&Json::Int(10 << 20)), "{bytes}");
+            assert_eq!(json.get(files), Some(&Json::Int(500)), "{files}");
+        }
+        assert_eq!(get.get("status"), Some(&text("OK")));
+        let resized =
+            ask("resize --fs cephfs --subvolume u1 --group tenants --size 200GiB --dry-run");
+        assert_eq!(resized.get("status"), Some(&text("simulated")));
+        let command = "ceph fs subvolume resize cephfs u1 214748364800 --group_name tenants";
+        assert_eq!(resized.get("command"), Some(&text(command)));
+
         std::fs::remove_file(tenant.join("data")).unwrap();
         std::fs::write(tenant.join("sub/data"), [0; 950]).unwrap();
         std::os::unix::fs::symlink("nowhere", tenant.join("broken")).unwrap();

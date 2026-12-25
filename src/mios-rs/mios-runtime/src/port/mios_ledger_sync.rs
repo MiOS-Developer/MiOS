@@ -683,6 +683,54 @@ mod tests {
             "{error}"
         );
 
+        // Blocks link by hash, and each sync copies only the new ones.
+        let payloads = [
+            r#"{"uid":1000,"action":"create"}"#,
+            r#"{"nested":{"z":10,"y":20}}"#,
+            r#"{"status":"approved"}"#,
+            "3",
+            "4",
+        ];
+        let (grown, copy, log) = (dir("grown"), dir("copy"), dir("grown.log"));
+        let command = |line: String| {
+            let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            execute(&arguments(&words).unwrap()).unwrap()
+        };
+        let check = |dir: &str| command(format!("--secret-key k verify --dir {dir}"));
+        for (new, total) in [(&payloads[..3], 3), (&payloads[3..], 5)] {
+            for payload in new {
+                let line = format!("--secret-key k append --dir {grown} --payload {payload}");
+                assert_eq!(command(line), 0, "{payload}");
+            }
+            let (synced, count, report) = replicate(&grown, &copy, &log, Some("k")).unwrap();
+            assert_eq!((synced, count), (new.len(), total));
+            assert_eq!(report.get("status"), Some(&text("synchronized")));
+            assert_eq!((check(&copy), blocks(&copy).unwrap().len()), (0, total));
+        }
+        let counts: Vec<_> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| parse(line).unwrap().get("synced_blocks").cloned())
+            .collect();
+        assert_eq!(counts, [Some(Json::Int(3)), Some(Json::Int(2))]);
+        let mut chain = blocks(&copy).unwrap();
+        let mut parent = GENESIS;
+        for (index, (block, payload)) in chain.iter().zip(payloads).enumerate() {
+            let seen = (block.index, block.prev_hash.as_str(), &block.payload);
+            assert_eq!(seen, (index as i64, parent, &parse(payload).unwrap()));
+            parent = &block.block_hash;
+        }
+        assert_eq!(
+            chain[1].payload_hash,
+            "43bcbc50e399ade64defadd44a55ce70de7884ba89316476c0b54a0b8f8a1822"
+        );
+        chain[1].prev_hash = "f".repeat(64);
+        chain[1].block_hash = chain[1].header_hash();
+        let faults = verify(&chain[..2], None).unwrap();
+        assert!(faults[0].contains("does not match parent"), "{faults:?}");
+        commit(&copy, &chain[1]).unwrap();
+        assert_eq!(check(&copy), 1);
+
         // `..` is folded in the text, so a missing directory on the way is neither needed nor made.
         let through_missing = format!("{empty}/../gone/../fork");
         assert_eq!(blocks(&through_missing).unwrap().len(), 1);
