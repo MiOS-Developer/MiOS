@@ -257,11 +257,16 @@ mod tests {
 
     type Set = Arc<Mutex<Vec<&'static str>>>;
 
-    fn lane(id: &str, port: u16, model: &str) -> Lane {
-        Lane::new(id, format!("http://localhost:{port}/v1"), model)
+    /// What happens before a lane is asked for.
+    enum Do {
+        Wait(f64),
+        Up(&'static [&'static str]),
+        Busy(&'static [&'static str]),
+        MarkDown(&'static str),
     }
+    use Do::{Busy, MarkDown, Up, Wait};
 
-    /// Lanes "big", "heavy" and "light"; `up` and `busy` hold ids, `calls` records every probe.
+    /// Lanes "light", "heavy" and "big", and "alias" with the heavy lane's address; `calls` records every probe.
     struct Bench {
         app: Arc<App>,
         resolver: LaneResolver,
@@ -270,9 +275,8 @@ mod tests {
         calls: Arc<Mutex<Vec<String>>>,
     }
 
-    fn bench(chain: &[&str], up: &[&'static str]) -> Bench {
-        let up: Set = Arc::new(Mutex::new(up.to_vec()));
-        let busy: Set = Arc::default();
+    fn bench(chain: &[&str]) -> Bench {
+        let (up, busy): (Set, Set) = Default::default();
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let (seen, ready, taken) = (calls.clone(), up.clone(), busy.clone());
         let probe: Ask = Box::new(move |_, lane| {
@@ -284,21 +288,18 @@ mod tests {
             let full = taken.lock().unwrap().contains(&lane.id.as_str());
             Box::pin(async move { full })
         });
-        let chain: Vec<String> = chain.iter().map(|id| id.to_string()).collect();
+        let lanes = [
+            ("light", "http://localhost:8500/v1", "small"),
+            (HEAVY, "http://localhost:8520/v1", "mios-heavy"),
+            ("alias", "http://localhost:8520/v1/", "mios-heavy"),
+            ("big", "http://localhost:8521/v1", "mios-heavy"),
+        ];
+        let lanes = lanes.map(|(id, url, model)| Lane::new(id, url, model));
+        let chain = chain.iter().map(|id| id.to_string()).collect();
+        let chains = vec![("heavy".into(), chain)];
         Bench {
             app: App::for_test("", &[]),
-            resolver: LaneResolver::new(
-                vec![
-                    lane("light", 8500, "small"),
-                    lane(HEAVY, 8520, "mios-heavy"),
-                    lane("big", 8521, "mios-heavy"),
-                ],
-                vec![("heavy".into(), chain)],
-                probe,
-                Some(ask),
-                30.0,
-                60.0,
-            ),
+            resolver: LaneResolver::new(lanes.into(), chains, probe, Some(ask), 30.0, 60.0),
             up,
             busy,
             calls,
@@ -306,109 +307,168 @@ mod tests {
     }
 
     impl Bench {
-        async fn pick(&self) -> String {
-            self.resolver.pick(&self.app, "tool").await.unwrap().id
+        fn make(&self, happens: &[Do]) {
+            for change in happens {
+                match change {
+                    Up(ids) => *self.up.lock().unwrap() = ids.to_vec(),
+                    Busy(ids) => *self.busy.lock().unwrap() = ids.to_vec(),
+                    MarkDown(id) => self.resolver.mark_down(id),
+                    Wait(seconds) => {
+                        let mut health = self.resolver.held();
+                        health.seen.values_mut().for_each(|row| row.0 -= seconds);
+                        let rests = health.cooldown_until.values_mut();
+                        rests.for_each(|until| *until -= seconds);
+                    }
+                }
+            }
         }
-        async fn other(&self, tried: &[(String, String)]) -> Option<String> {
+        /// The lane that is picked ("" for none) and the lanes that were probed for it.
+        async fn pick(&self) -> (String, Vec<String>) {
+            // No chain has this role, so "heavy" answers.
+            let lane = self.resolver.pick(&self.app, "tool").await;
+            self.seen(lane)
+        }
+        async fn other(&self, tried: &[(String, String)]) -> (String, Vec<String>) {
             let found = self.resolver.pick_alternative(&self.app, "tool", tried);
-            found.await.map(|lane| lane.id)
+            self.seen(found.await)
         }
-        fn probes(&self) -> usize {
-            self.calls.lock().unwrap().len()
-        }
-        /// Let `seconds` pass.
-        fn wait(&self, seconds: f64) {
-            let mut health = self.resolver.held();
-            health.seen.values_mut().for_each(|row| row.0 -= seconds);
-            health
-                .cooldown_until
-                .values_mut()
-                .for_each(|until| *until -= seconds);
+        fn seen(&self, lane: Option<Lane>) -> (String, Vec<String>) {
+            let probed = std::mem::take(&mut *self.calls.lock().unwrap());
+            (lane.map_or(String::new(), |lane| lane.id), probed)
         }
     }
 
-    #[tokio::test]
-    async fn health_is_kept_and_a_failed_lane_rests() {
-        let b = bench(&["heavy", "light"], &["heavy", "light"]);
-        assert_eq!(b.pick().await, "heavy");
-        b.wait(10.0);
-        assert_eq!(b.pick().await, "heavy");
-        assert_eq!(b.probes(), 1);
-        b.wait(21.0);
-        b.up.lock().unwrap().clear();
-        assert_eq!(b.pick().await, "light", "the floor answers even when down");
-        assert_eq!(b.probes(), 3);
-        *b.up.lock().unwrap() = vec!["heavy", "light"];
-        b.wait(59.0);
-        assert_eq!(b.pick().await, "light");
-        assert_eq!(b.probes(), 3);
-        b.wait(2.0);
-        assert_eq!(b.pick().await, "heavy");
-        b.resolver.mark_down("heavy");
-        assert_eq!(b.pick().await, "light");
+    fn want(id: &str, probed: &[&str]) -> (String, Vec<String>) {
+        (id.into(), probed.iter().map(|id| id.to_string()).collect())
     }
 
-    #[tokio::test]
-    async fn a_busy_lane_comes_before_the_floor() {
-        let b = bench(&["big", "heavy", "light"], &["big", "heavy", "light"]);
-        assert_eq!(b.pick().await, "big");
-        *b.busy.lock().unwrap() = vec!["big"];
-        assert_eq!(b.pick().await, "heavy");
-        *b.busy.lock().unwrap() = vec!["big", "heavy"];
-        assert_eq!(b.pick().await, "big");
-        assert!(!b.calls.lock().unwrap().contains(&"light".to_string()));
-
-        let b = bench(&["heavy", "light"], &["heavy", "light"]);
-        *b.busy.lock().unwrap() = vec!["heavy"];
-        assert_eq!(b.pick().await, "heavy", "nothing to choose from");
-        let none = bench(&["gone"], &["light"]);
-        assert_eq!(none.resolver.pick(&none.app, "tool").await, None);
-    }
+    /// (what happens, the lane then picked, the lanes probed for it)
+    type Step = (&'static [Do], &'static str, &'static [&'static str]);
 
     #[tokio::test]
-    async fn after_a_failure_only_a_ready_untried_lane_is_offered() {
-        let b = bench(&["heavy", "light"], &["light"]);
-        let first = b.resolver.pick(&b.app, "tool").await.unwrap();
-        assert_eq!(first.id, "light");
-        *b.up.lock().unwrap() = vec!["heavy", "light"];
-        assert_eq!(
-            b.other(&[first.as_tuple()]).await.as_deref(),
-            Some("heavy"),
-            "it is probed although it rests"
-        );
-        assert_eq!(b.probes(), 3);
-        assert_eq!(b.resolver.snapshot()["health"]["light"][1], false);
-        let all: Vec<_> = b
-            .resolver
-            .lanes
-            .iter()
-            .map(|l| (format!("{}/", l.url), l.model.clone()))
-            .collect();
-        assert_eq!(b.other(&all).await, None);
+    async fn a_lane_is_picked_by_its_health_and_load() {
+        const BOTH: &[&str] = &["heavy", "light"];
+        const ALL: &[&str] = &["big", "heavy", "light"];
+        let picks: [(&str, &[&str], &[Step]); 9] = [
+            (
+                "health is kept for its time, and a failed lane rests",
+                BOTH,
+                &[
+                    (&[Up(BOTH)], "heavy", &["heavy"]),
+                    (&[Wait(10.0)], "heavy", &[]),
+                    (&[Wait(21.0), Up(&[])], "light", BOTH),
+                    (&[Up(BOTH), Wait(59.0)], "light", &[]),
+                    (&[Wait(2.0)], "heavy", &["heavy"]),
+                    (&[MarkDown("heavy")], "light", &["light"]),
+                ],
+            ),
+            (
+                "old health is asked again",
+                BOTH,
+                &[
+                    (&[Up(BOTH)], "heavy", &["heavy"]),
+                    (&[Wait(50.0)], "heavy", &["heavy"]),
+                    (&[MarkDown("heavy")], "light", &["light"]),
+                ],
+            ),
+            (
+                "the heavy lane is down and comes back",
+                BOTH,
+                &[
+                    (&[Up(&["light"])], "light", BOTH),
+                    (&[], "light", &[]),
+                    (&[Up(BOTH), Wait(70.0)], "heavy", &["heavy"]),
+                ],
+            ),
+            (
+                "the floor answers even when down",
+                BOTH,
+                &[(&[], "light", BOTH)],
+            ),
+            (
+                "only the light lane",
+                &["light"],
+                &[(&[Up(BOTH)], "light", &["light"])],
+            ),
+            (
+                "a busy lane comes before the floor",
+                ALL,
+                &[
+                    (&[Up(ALL)], "big", &["big"]),
+                    (&[Busy(&["big"])], "heavy", &["heavy"]),
+                    (&[Busy(&["big", "heavy"])], "big", &[]),
+                ],
+            ),
+            (
+                "one lane above the floor is not asked whether it is busy",
+                BOTH,
+                &[(&[Up(BOTH), Busy(&["heavy"])], "heavy", &["heavy"])],
+            ),
+            (
+                "a lane that does not exist is left out",
+                &["gone", "light"],
+                &[(&[Up(BOTH)], "light", &["light"])],
+            ),
+            (
+                "a chain without lanes",
+                &["gone"],
+                &[(&[Up(BOTH)], "", &[])],
+            ),
+        ];
+        for (label, chain, steps) in picks {
+            let b = bench(chain);
+            for (at, (happens, id, probed)) in steps.iter().enumerate() {
+                b.make(happens);
+                assert_eq!(b.pick().await, want(id, probed), "{label}, step {at}");
+            }
+        }
 
-        let down = bench(&["heavy", "heavy", "light"], &[]);
-        assert_eq!(down.other(&[]).await, None);
-        assert_eq!(down.probes(), 2, "an alias is asked once");
-    }
-
-    #[test]
-    fn a_lane_is_known_by_the_model_it_lists() {
-        assert!(serves_model(200, &json!({"data": [{"id": "m"}]}), "m"));
-        assert!(!serves_model(503, &json!({"data": [{"id": "m"}]}), "m"));
-        for other in [
-            json!({"data": []}),
-            json!({"data": [{"id": "x"}]}),
-            json!({}),
-            json!([]),
-            json!({"data": ["m"]}),
+        // After a failed request: (label, chain, ready before the first pick and after it, tried, offered, probed).
+        let light = &["light"][..];
+        let all = &["light", "heavy", "big"][..];
+        for (label, chain, before, after, tried, id, probed) in [
+            // The heavy lane is probed although it rests.
+            ("back", BOTH, light, BOTH, light, "heavy", &["heavy"][..]),
+            ("all were tried", BOTH, light, BOTH, all, "", &[]),
+            ("light only", light, light, BOTH, light, "", &[]),
+            ("none is ready", BOTH, &[], &[], light, "", &["heavy"]),
+            (
+                "twice",
+                &["heavy", "heavy", "light"],
+                &[],
+                &[],
+                &[],
+                "",
+                BOTH,
+            ),
+            (
+                "an alias",
+                &["heavy", "alias"],
+                &[],
+                &[],
+                &[],
+                "",
+                &["heavy"],
+            ),
         ] {
-            assert!(!serves_model(200, &other, "m"), "{other}");
+            let b = bench(chain);
+            b.make(&[Up(before)]);
+            b.pick().await;
+            b.make(&[Up(after)]);
+            let lanes = b.resolver.lanes.iter();
+            let tried: Vec<_> = lanes
+                .filter(|lane| tried.contains(&lane.id.as_str()))
+                .map(|lane| (format!("{}/", lane.url), lane.model.clone()))
+                .collect();
+            assert_eq!(b.other(&tried).await, want(id, probed), "{label}");
+            if !tried.is_empty() {
+                let health = &b.resolver.snapshot()["health"];
+                assert_eq!(health["light"][1], false, "{label}: the tried lane is down");
+            }
         }
-    }
 
-    #[tokio::test]
-    async fn the_snapshot_names_lanes_chains_and_health() {
-        let b = bench(&["heavy", "light"], &["light"]);
+        let b = bench(BOTH);
+        b.make(&[Up(light)]);
         b.pick().await;
         let view = b.resolver.snapshot();
         assert_eq!(
@@ -420,5 +480,25 @@ mod tests {
         assert_eq!(view["health"]["light"][1], true);
         assert!(view["cooldown_until"]["heavy"].as_f64().unwrap() > 59.0);
         assert_eq!(view["cooldown_until"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_lane_is_known_by_the_model_it_lists() {
+        for (status, listing, known) in [
+            (200, json!({"data": [{"id": "m"}]}), true),
+            (200, json!({"data": [{"id": "x"}, {"id": "m"}]}), true),
+            (503, json!({"data": [{"id": "m"}]}), false),
+            (200, json!({"data": []}), false),
+            (200, json!({"data": [{"id": "x"}]}), false),
+            (200, json!({}), false),
+            (200, json!([]), false),
+            (200, json!({"data": ["m"]}), false),
+        ] {
+            assert_eq!(
+                serves_model(status, &listing, "m"),
+                known,
+                "{status} {listing}"
+            );
+        }
     }
 }
