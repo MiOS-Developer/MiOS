@@ -489,7 +489,9 @@ fn ssot_keys(text: &str, re: &Res) -> BTreeSet<String> {
         .into_iter()
         .flat_map(|accessor| accessor.captures_iter(text))
     {
-        if names.contains(c.get(1).map(|m| m.as_str()).unwrap_or("")) {
+        let holder = c.get(1).map(|m| m.as_str()).unwrap_or("");
+        // A holder that ends in `?` is the load itself.
+        if names.contains(holder) || holder.ends_with('?') {
             if let Some(key) = c.get(2) {
                 keys.insert(key.as_str().to_string());
             }
@@ -827,8 +829,8 @@ fn build_res() -> Option<Res> {
             .ok()?,
         value: Regex::new(r#"\bconfig_value\(\s*&?([A-Za-z_]\w*)\s*,\s*"root"\s*,\s*"(\w+)"\s*\)"#)
             .ok()?,
-        // the native accessors' `section(root, "table.key")` and `table(root, "table.key")`
-        section: Regex::new(r#"\b(?:section|table)\(\s*&?([A-Za-z_]\w*)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
+        // the native accessors' `section(root, "table.key")` and `table(&ssot(root)?, "table.key")`
+        section: Regex::new(r#"\b(?:section|table)\(\s*&?([A-Za-z_]\w*|(?:ssot|toml_file)\((?:[^()]|\([^()]*\))*\)\?)\s*,\s*"([\w-]+)(?:\.[\w.-]+)?"\s*\)"#)
             .ok()?,
         // `root.and_then(|all| all.get("table")`
         closure: Regex::new(
@@ -1230,6 +1232,8 @@ mod tests {
             ("a closure over the parse that reads another value", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = other();\nlet p = doc.as_ref().map(|_t| lg.get(\"pipeline\"));\n", &[]),
             ("the native section accessor", "let doc: toml::Value = toml::from_str(ssot)?;\nlet a = section(&doc, \"template_exclude\")?;\nlet b = section(&doc, \"build.bake\")?;\n", &["build", "template_exclude"]),
             ("the gate's own loader and accessors", "let ssot = ssot(root)?;\nlet a = table(&ssot, \"editions\")?;\nlet here = toml_file(&root.join(SSOT))?;\nlet b = section(&here, \"templates_parity\")?;\n", &["editions", "templates_parity"]),
+            ("an accessor around the load", "let a = table(&ssot(&ctx.root)?, \"snapshots\")?;\nlet b = section(&toml_file(&root.join(SSOT))?, \"build.bake\")?;\n", &["build", "snapshots"]),
+            ("an accessor around another call", "let a = table(&other(root)?, \"snapshots\")?;\n", &[]),
             ("the table accessor on another value", "let other = unrelated();\nlet a = table(&other, \"editions\")?;\n", &[]),
             ("the section accessor on a sub-table", "let doc: toml::Value = toml::from_str(ssot)?;\nlet lg = doc.get(\"logging\");\nlet p = section(lg, \"pipeline\")?;\n", &["logging"]),
             ("a scan window ending inside a character", window.as_str(), &["tbl"]),
