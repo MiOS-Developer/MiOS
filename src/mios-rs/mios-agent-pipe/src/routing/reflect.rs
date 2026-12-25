@@ -664,6 +664,20 @@ mod tests {
         let body = judge_body("m", "", &"é".repeat(401), "a");
         let asked = format!("QUERY: {}\n\nANSWER:\na /no_think", "é".repeat(400));
         assert_eq!(body["messages"][1]["content"], asked, "a long query is cut");
+        for (examples, shown) in [
+            ("", "a punt, refusal, 'I cannot', or 'where to look'"),
+            ("a shrug", "a shrug"),
+        ] {
+            let system = format!(
+                "Reply ONLY 'yes' or 'no'. Does the ANSWER substantively satisfy the QUERY with concrete \
+                 specifics -- NOT {shown}?"
+            );
+            let body = judge_body("m", examples, "q", "a");
+            assert_eq!(
+                body["messages"][0]["content"], system,
+                "examples {examples:?}"
+            );
+        }
 
         let lanes = json!([{"name": "a", "weight": 3}, {"weight": 0}, {"name": "a"}]);
         let said = [Some(true), None, Some(false)].into_iter();
@@ -769,7 +783,7 @@ mod tests {
     #[tokio::test]
     async fn judges_corrections_and_records_use_the_models_and_the_store() {
         // One judge decides, unless a panel with a quorum does; a lane without an answer abstains.
-        // Panel on, weights of the lanes a, b and c, what each says, the answer judged, the verdict.
+        // Panel on, weights of the lanes a, b and c, what each says, the answer judged, the verdict, more settings.
         for case in cases(&json!([
             [false, [], {"one": "yes"}, "", false],
             [false, [], {"one": "yes"}, " ", false],
@@ -787,11 +801,17 @@ mod tests {
             [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes"}, "a", true],
             [true, [1, 1, 3], {"one": "no", "a": "yes", "b": "yes", "c": "unreachable"}, "a", true],
             [true, [1, 1, 1], {"one": "yes", "a": "no", "b": "unreachable"}, "a", true],
+            [true, [1, 1, 1], {"one": "no", "a": "yes", "b": "yes"}, "a", false, "min_lanes = 3"],
+            [true, [1, 1, 1], {"one": "yes", "a": "yes", "b": "yes", "c": "no"}, "a", false, "threshold = 0.7"],
         ])) {
             let said = case[2].as_object().unwrap().iter();
             let replies = said.map(|(name, text)| (name.clone(), json!([says(&py::str(text))])));
             let outside = Outside::new(replies.collect(), json!({})).await;
-            let mut toml = format!("[consensus]\nenable = {}\n", case[0]);
+            let mut toml = format!(
+                "[consensus]\nenable = {}\n{}\n",
+                case[0],
+                py::str_or_empty(&case[5])
+            );
             for (name, weight) in ["a", "b", "c"].iter().zip(cases(&case[1])) {
                 let gone = case[2][name] == "unreachable";
                 let at = if gone {
