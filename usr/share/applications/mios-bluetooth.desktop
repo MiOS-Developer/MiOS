@@ -2,12 +2,13 @@
 # AI-related: usr/libexec/mios/mios-bluetooth, usr/lib/systemd/user/mios-gnome-rfkill.service, usr/share/mios/mios.toml [desktop.topbar.commands]
 [Desktop Entry]
 Type=Application
+Version=1.0
 Name=Bluetooth
 Comment=Turn Bluetooth on and off and connect HID devices
 Exec=/usr/libexec/mios/mios-bluetooth settings
 Icon=org.gnome.Settings-bluetooth-symbolic
-Terminal=false
 Categories=Settings;HardwareSettings;
-OnlyShowIn=Hyprland;GNOME;Phosh;Unity;
-StartupNotify=true
 Keywords=bluetooth;radio;hid;controller;
+Terminal=false
+StartupNotify=true
+OnlyShowIn=Hyprland;GNOME;Phosh;Unity;

@@ -43,7 +43,8 @@ fn collect_mios_names(text: &str, out: &mut BTreeSet<String>) {
         let boundary = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
         if boundary && &b[i..i + 5] == b"MIOS_" {
             let mut j = i + 5;
-            while j < b.len() && (b[j].is_ascii_uppercase() || b[j].is_ascii_digit() || b[j] == b'_')
+            while j < b.len()
+                && (b[j].is_ascii_uppercase() || b[j].is_ascii_digit() || b[j] == b'_')
             {
                 j += 1;
             }
@@ -106,13 +107,18 @@ fn read_allow_orphans(toml: &Path) -> BTreeSet<String> {
 
 fn census_rows(root: &Path) -> Vec<(String, &'static str)> {
     let mut refs = read_lines(&root.join("usr/share/mios/referenced_names.txt"));
-    for d in ["usr/lib/systemd", "etc/systemd", "usr/share/containers/systemd"] {
+    for d in [
+        "usr/lib/systemd",
+        "etc/systemd",
+        "usr/share/containers/systemd",
+    ] {
         scan_unit_names(&root.join(d), &mut refs);
     }
-    let resolved: BTreeSet<String> = read_lines(&root.join("usr/share/mios/reference/env-baseline.txt"))
-        .iter()
-        .filter_map(|l| l.split('=').next().map(|k| k.trim().to_string()))
-        .collect();
+    let resolved: BTreeSet<String> =
+        read_lines(&root.join("usr/share/mios/reference/env-baseline.txt"))
+            .iter()
+            .filter_map(|l| l.split('=').next().map(|k| k.trim().to_string()))
+            .collect();
     let mut rows = Vec::new();
     for n in refs.union(&resolved) {
         let class = match (refs.contains(n), resolved.contains(n)) {
@@ -171,12 +177,23 @@ pub fn census_main(root: &Path, args: &[String]) -> i32 {
     let mut bad = 0;
     for (label, p) in [
         ("baseline census", base.clone()),
-        ("env-baseline", root.join("usr/share/mios/reference/env-baseline.txt")),
-        ("referenced names", root.join("usr/share/mios/referenced_names.txt")),
+        (
+            "env-baseline",
+            root.join("usr/share/mios/reference/env-baseline.txt"),
+        ),
+        (
+            "referenced names",
+            root.join("usr/share/mios/referenced_names.txt"),
+        ),
     ] {
         if let Ok(t) = fs::read_to_string(&p) {
             for d in normalize::defects(&t) {
-                eprintln!("[namespace-census] ERROR: {} {} has {} (pin eol=lf in .gitattributes)", label, p.display(), d);
+                eprintln!(
+                    "[namespace-census] ERROR: {} {} has {} (pin eol=lf in .gitattributes)",
+                    label,
+                    p.display(),
+                    d
+                );
                 bad += 1;
             }
         }
@@ -215,7 +232,6 @@ pub fn census_main(root: &Path, args: &[String]) -> i32 {
     println!("[namespace-census] PASS: no new orphan consumers");
     0
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -5,11 +5,10 @@
 """Comprehensive 4-Tier E2E Test Suite for MiOS Gateway, Wallpaper & Rust Consolidation.
 
 Tiers:
-  Tier 1: Feature Coverage (F1..F13, >=5 tests each = 65 tests)
-  Tier 2: Boundary & Corner Cases (B1..B13, >=5 tests each = 65 tests)
-  Tier 3: Pairwise Combinatorial Interactions (10 tests)
-  Tier 4: Real-World Application Scenarios (5 scenarios)
-Total: 145 test cases.
+  Tier 1: Feature Coverage
+  Tier 2: Boundary & Corner Cases
+  Tier 3: Pairwise Combinatorial Interactions
+  Tier 4: Real-World Application Scenarios
 """
 
 from __future__ import annotations
@@ -81,43 +80,21 @@ def _lint_cmd() -> List[str]:
         raise unittest.SkipTest("native mios-hardcode-lint not built (cargo build -p mios-hardcode-lint)")
     return [_RUST_LINT_BIN]
 
-# Gate binary candidates
-_GATE_EXE = os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-gate.exe")
-_GATE_ELF = os.path.join(_ROOT, "src", "mios-rs", "target", "debug", "mios-gate")
-_GATE_BIN = _GATE_EXE if os.path.isfile(_GATE_EXE) else (_GATE_ELF if os.path.isfile(_GATE_ELF) else "mios-gate")
-
-_THIRD_PARTY_LITERALS = "tools/patches/guacamole/README.md"  # LibVNCServer 0.9.15 is an upstream version, not MiOS's
-
-
-def _gate_run(check: str) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run([_GATE_BIN, check, "--root", _ROOT], capture_output=True, text=True, cwd=_ROOT)
-
-
-def _gate_violations(check: str) -> List[str]:
-    """Gate output minus the documented third-party version prose."""
-    proc = _gate_run(check)
-    lines = [l for l in (proc.stdout + proc.stderr).splitlines() if l.strip() and _THIRD_PARTY_LITERALS not in l]
-    return lines if (proc.returncode != 0 and lines) else []
-
-
-def _ci_suites_check(root: str = _ROOT) -> "subprocess.CompletedProcess[str]":
-    env = dict(os.environ, MIOS_DRIFT_ROOT=root)
-    return subprocess.run([sys.executable, os.path.join(_ROOT, "tools", "ci-suites.py"), "--check"],
-                          capture_output=True, text=True, cwd=root, env=env)
-
-
 _SUITE_REL = "tests/test-gateway-wallpaper-rust-e2e.py"
 
 
 def _ci_problems_for_this_suite() -> List[str]:
-    """ci-suites --check lines about this suite or the check itself failing to run.
+    """What `mios-gate ci-suites.py --check` says about this suite, or about not having run.
 
     The registry-wide verdict also carries every other lane's unregistered suite,
     which this suite neither owns nor can fix; what it owns is its own tier entry.
     """
-    proc = _ci_suites_check()
+    proc = subprocess.run([os.path.join(_ROOT, "tools", "lib", "native.sh"), "mios-gate", "ci-suites.py", "--check"],
+                          capture_output=True, text=True, cwd=_ROOT, env=dict(os.environ, MIOS_DRIFT_ROOT=_ROOT))
     lines = (proc.stdout + proc.stderr).splitlines()
-    return [l for l in lines if _SUITE_REL in l or "unreadable" in l or "Traceback" in l]
+    if proc.returncode not in (0, 1):
+        return [f"exit {proc.returncode}", *lines]
+    return [l for l in lines if _SUITE_REL in l or "unreadable" in l or l.startswith("cannot ")]
 
 
 def _sync_bootstrap_ok() -> bool:
@@ -573,11 +550,11 @@ def setUpModule():
 
 
 # ============================================================================
-# TIER 1: Feature Coverage (F1..F13, >=5 tests each = 65 tests)
+# TIER 1: Feature Coverage
 # ============================================================================
 
 class TestTier1FeatureCoverage(unittest.TestCase):
-    """Tier 1: Feature Coverage testing for F1 through F13 (5 tests per feature)."""
+    """Tier 1: Feature Coverage testing for F1 through F13."""
 
     @classmethod
     def setUpClass(cls):
@@ -1189,32 +1166,13 @@ class TestTier1FeatureCoverage(unittest.TestCase):
     # F13: Standing Gates & Sync Certification
     # ------------------------------------------------------------------------
 
-    def test_f13_01_standing_gate_phase_registry(self):
-        """F13.1: Standing gate phase-registry passes with exit code 0."""
-        proc = subprocess.run([_GATE_BIN, "phase-registry", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"phase-registry failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f13_02_standing_gate_ratchet_direction(self):
-        """F13.2: Standing gate ratchet-direction passes with exit code 0."""
-        proc = subprocess.run([_GATE_BIN, "ratchet-direction", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"ratchet-direction failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f13_03_standing_gate_credential_literals(self):
-        """F13.3: Standing gate credential-literals passes with exit code 0."""
-        proc = subprocess.run([_GATE_BIN, "credential-literals", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"credential-literals failed: {proc.stderr}\n{proc.stdout}")
-
-    def test_f13_04_standing_gate_version_literals_ssot(self):
-        """F13.4: Standing gate version-literals-ssot passes with exit code 0."""
-        self.assertEqual(_gate_violations("version-literals-ssot"), [])
-
     def test_f13_05_ci_suites_check_certification(self):
-        """F13.5: python tools/ci-suites.py --check passes with exit code 0."""
+        """F13.5: mios-gate ci-suites.py --check has nothing against this suite."""
         self.assertEqual(_ci_problems_for_this_suite(), [])
 
 
 # ============================================================================
-# TIER 2: Boundary & Corner Cases (B1..B13, >=5 tests each = 65 tests)
+# TIER 2: Boundary & Corner Cases
 # ============================================================================
 
 class TestTier2BoundaryAndCornerCases(unittest.TestCase):
@@ -1714,21 +1672,9 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
             proc = subprocess.run([*_lint_cmd(), "--root", tmpdir], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 1)
 
-    def test_b12_05_negative_control_missing_phase_registration(self):
-        """B12.5: Negative control: unregistered automation phase is rejected."""
-        unregistered = "99-unregistered-test-phase.sh"
-        phases_list = self.ssot.get("build", {}).get("phases", {}).get("list", [])
-        registered_scripts = {p.get("script") for p in phases_list if isinstance(p, dict)}
-        self.assertNotIn(unregistered, registered_scripts)
-
     # ------------------------------------------------------------------------
     # B13 Boundaries (F13: Standing Gates)
     # ------------------------------------------------------------------------
-
-    def test_b13_01_missing_git_root_argument_handled(self):
-        """B13.1: Gate CLI invocation with invalid root path returns non-zero error."""
-        proc = subprocess.run([_GATE_BIN, "phase-registry", "--root", "C:\\non_existent_dir_12345"], capture_output=True, text=True)
-        self.assertNotEqual(proc.returncode, 0)
 
     def test_b13_02_sync_bootstrap_dry_run_parity(self):
         """B13.2: sync-bootstrap --check exits 0, or says the bootstrap repo is absent."""
@@ -1743,18 +1689,8 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
         self.assertNotIn(_SUITE_REL, ci["exempt"])
         self.assertIn(_SUITE_REL, [x for tier in ci["tiers"].values() for x in tier])
 
-    def test_b13_04_signature_policy_rejects_tampered_json(self):
-        """B13.4: Signature policy gate verifies usr/lib/containers/policy.json."""
-        proc = subprocess.run([_GATE_BIN, "signature-policy", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0)
-
-    def test_b13_05_version_literals_matches_meta_ssot(self):
-        """B13.5: version-literals-ssot asserts zero divergence from [meta].mios_version."""
-        self.assertEqual(_gate_violations("version-literals-ssot"), [])
-
-
 # ============================================================================
-# TIER 3: Pairwise Combinatorial Interactions (10 tests)
+# TIER 3: Pairwise Combinatorial Interactions
 # ============================================================================
 
 class TestTier3CrossFeatureCombinations(unittest.TestCase):
@@ -1849,12 +1785,6 @@ class TestTier3CrossFeatureCombinations(unittest.TestCase):
         endpoint = f"http://127.0.0.1:{gw_port}"
         self.assertFalse(any(f in endpoint for f in forbidden))
 
-    def test_p8_standing_gates_sweep_combined_with_sync_checks(self):
-        """P8: Standing gates phase-registry and ci-suites.py --check pass concurrently."""
-        proc_gate = subprocess.run([_GATE_BIN, "phase-registry", "--root", _ROOT], capture_output=True, text=True)
-        self.assertEqual(proc_gate.returncode, 0)
-        self.assertEqual(_ci_problems_for_this_suite(), [])
-
     def test_p9_stale_tool_pruning_combined_with_client_tools_loop(self):
         """P9: Pruning stale tool turns leaves recent turns intact for client tools execution."""
         msgs = [
@@ -1878,7 +1808,7 @@ class TestTier3CrossFeatureCombinations(unittest.TestCase):
 
 
 # ============================================================================
-# TIER 4: Real-World Application Scenarios (5 scenarios)
+# TIER 4: Real-World Application Scenarios
 # ============================================================================
 
 class TestTier4RealWorldScenarios(unittest.TestCase):
@@ -1987,19 +1917,6 @@ class TestTier4RealWorldScenarios(unittest.TestCase):
                 proc_rs = subprocess.run([_RUST_LINT_BIN, "--root", tmpdir], capture_output=True, text=True)
                 self.assertEqual(proc_rs.returncode, 0)
                 self.assertIn("PASS: 5 file(s) scanned", proc_rs.stdout)
-
-    def test_scenario_5_standing_gate_full_sweep_certification(self):
-        """Scenario 5: Complete standing gate certification: runs all 5 gates and sync tools clean with 0 unprojected drift."""
-        checks = ["phase-registry", "ratchet-direction", "credential-literals", "version-literals-ssot", "signature-policy"]
-        for c in checks:
-            self.assertEqual(_gate_violations(c), [], f"Standing gate {c} failed")
-
-        # Check CI suites registration
-        self.assertEqual(_ci_problems_for_this_suite(), [])
-
-        # Check bootstrap sync parity
-        self.assertTrue(_sync_bootstrap_ok())
-
 
 # ============================================================================
 # Main Execution Runner

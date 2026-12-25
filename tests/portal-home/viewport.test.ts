@@ -45,12 +45,13 @@ test("header and sidebar float separately on the shared glass, including the pho
   const css = homeCss(760, { radius: 24, inset: 6, fill: 22, outline: 14 }, STYLE);
   const top = css.match(/\.mh-top\{([^}]+)\}/)?.[1] ?? "";
   const side = css.match(/\.mh-side\{([^}]+)\}/)?.[1] ?? "";
-  for (const panel of [top, side]) {
+  const glass = css.match(/\n\.mh-top,[^{]*\{([^}]+)\}/)?.[1] ?? "";
+  for (const panel of [glass, side]) {
     assert.match(panel, /border:1px solid var\(--mh-line\);border-radius:var\(--mh-rad\)/);
     assert.match(panel, /background:var\(--mh-glass\)/);
   }
   assert.match(top, /margin:var\(--mh-shell-gap\) var\(--mh-shell-gap\) 0/);
-  assert.doesNotMatch(top, /overflow:(hidden|clip)/, "session and machine menus can extend below the bar");
+  assert.doesNotMatch(top, /overflow:(hidden|clip)|border|background/, "nothing undoes the glass or cuts off the menus");
   assert.match(side, /margin:var\(--mh-shell-gap\) 0 var\(--mh-shell-gap\) var\(--mh-shell-gap\)/);
   assert.match(css, /\.mh-shell\[data-embed="true"\]\{--mh-shell-gap:0px;grid-template-rows:0 minmax\(0,1fr\)/);
   assert.match(css, /\.mh-side\{position:fixed;[^}]*margin:var\(--mh-shell-gap\);/);
@@ -74,8 +75,12 @@ test("sign-in covers the PWA viewport without losing padding around its form, on
   assert.ok(!/#[0-9A-Fa-f]{3,8}\b/.test(page), "no colour literal: the [colors] roles arrive with the shared glass");
 });
 
-test("positive: no size or percentage literal is left in the stylesheet or the sign-in page", () => {
+test("positive: no size or percentage literal is left in the stylesheet", () => {
   assert.deepEqual(literals(readFileSync(STYLES, "utf8")), []);
+});
+
+test("positive: no size or percentage literal is left in the sign-in page", () => {
+  assert.match(login(), /<style/, "the page was found");
   assert.deepEqual(literals(login()), []);
 });
 

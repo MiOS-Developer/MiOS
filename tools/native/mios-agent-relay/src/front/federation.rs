@@ -864,7 +864,7 @@ pub fn discover_tailnet_upstreams(port: u16, status_json: Option<&str>) -> Vec<J
 mod tests {
     use super::*;
 
-    /// Each start appends its pid to $MARK. CRASH, HANG: how it fails to start. STUBBORN: it ignores SIGTERM.
+    /// Each start appends its pid to $MARK. CRASH, HANG: how it fails to start. STUBBORN: it ignores SIGTERM and the end of its input.
     const SERVER: &str = r#"#!/bin/bash
 [ "$STUBBORN" = 1 ] && trap '' TERM
 [ -n "$MARK" ] && echo $$ >> "$MARK"
@@ -883,6 +883,7 @@ while IFS= read -r line; do
   *'"name":"exit"'*) exit 3 ;;
   esac
 done
+[ "$STUBBORN" = 1 ] && sleep 9
 "#;
 
     fn table() -> Json {
@@ -936,9 +937,12 @@ done
         for (line, text) in [
             ("enabled = [1]", "must be true or false"),
             ("tailnet_discover = 1", "must be true or false"),
+            ("catalog_cache = 'yes'", "must be true or false"),
             ("startup_timeout_s = true", "must be a number"),
             ("startup_timeout_s = 0", "must be within 1..600"),
             ("max_restarts = 2.5", "must be a number"),
+            ("max_restarts = 0", "must be within 1..100"),
+            ("max_tools_per_server = 1.5", "must be a number"),
             ("idle_stop_s = -1", "must be within 0..86400"),
             ("log_directory = 'a/../b'", relative),
             ("log_directory = '/abs'", relative),
@@ -1017,7 +1021,7 @@ e = { enabled = "yes" }
         let spec = Spec {
             id: "a".into(),
             allowed_tools: vec!["z".into(), "b".into()],
-            command: "/nonexistent".into(),
+            command: "/dev/null/x".into(),
             args: vec!["é".into()],
             env: [("b", "1"), ("a", "2")]
                 .map(|(k, v)| (k.into(), v.into()))
@@ -1028,7 +1032,7 @@ e = { enabled = "yes" }
         };
         assert_eq!(
             fingerprint(&spec),
-            "b3cc3849750fe3c3ff30543409cbc639b56ac18d8db1cd0878704e351fb11c95"
+            "cb634596836500f4fea10a9a9eafcbded499507ef970069d049bc4559ac7c903"
         );
 
         let status = r#"{"Peer":{
@@ -1052,11 +1056,12 @@ e = { enabled = "yes" }
 
     #[test]
     fn live_servers_are_started_called_and_ended() {
-        let scenarios: [fn(); 5] = [
+        let scenarios: [fn(); 6] = [
             tools_are_namespaced_called_and_listed_again_without_a_start,
             failed_calls_end_the_server_until_it_gives_up,
             failed_starts_are_bounded_and_back_off,
             an_idle_server_stops_once_and_the_next_call_starts_another,
+            a_call_while_an_idle_server_closes_gets_a_fresh_one,
             close_ends_a_server_that_is_still_starting,
         ];
         thread::scope(|scope| {
@@ -1228,6 +1233,32 @@ e = { enabled = "yes" }
         assert_ne!(say(&door, "fx_pid"), pid.to_string());
         assert_eq!(starts(dir.path()), 3);
         door.close();
+    }
+
+    fn a_call_while_an_idle_server_closes_gets_a_fresh_one() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // Its close takes seconds, so the call below arrives during it.
+        let idle = obj! { "idle_stop_s" => 1, "call_timeout_s" => 20 };
+        let door = federation(dir.path(), idle, "STUBBORN = 1");
+        let kept = federation(other.path(), obj! { "idle_stop_s" => 0 }, "");
+        let [old, stays] = [&door, &kept].map(|door| {
+            list(door, false);
+            say(door, "fx_pid").parse::<i64>().unwrap()
+        });
+        let end = Instant::now() + Duration::from_secs(20);
+        while first(&door).s("status") != "idle-stopped" && Instant::now() < end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(proc_stat(old).is_ok(), "it had closed before the call");
+        let new: i64 = say(&door, "fx_pid").parse().unwrap();
+        assert_ne!(new, old);
+        let row = first(&door);
+        assert_eq!((row.int("spawns"), row.int("failures")), (Some(2), Some(0)));
+        // Without an idle limit a server stays.
+        assert!(proc_stat(stays).is_ok());
+        assert_eq!(first(&kept).s("status"), "ready");
+        door.close();
+        kept.close();
     }
 
     fn close_ends_a_server_that_is_still_starting() {

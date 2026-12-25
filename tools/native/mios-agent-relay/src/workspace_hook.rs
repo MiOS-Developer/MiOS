@@ -214,13 +214,19 @@ fn receipt_applied(result: &Value) -> bool {
     result["managed"] == true
         && matches!(
             result["layout"].as_str(),
-            Some("desktop" | "compact" | "portrait")
+            Some("desktop" | "compact" | "portrait" | "workers_expanded" | "workers_scroll")
         )
 }
 
 #[test]
 fn resize_receipt_never_commits_a_deferred_or_unmanaged_layout() {
-    for layout in ["desktop", "compact", "portrait"] {
+    for layout in [
+        "desktop",
+        "compact",
+        "portrait",
+        "workers_expanded",
+        "workers_scroll",
+    ] {
         assert!(receipt_applied(&json!({"managed": true, "layout": layout})));
     }
     for layout in ["floating", "operator_modified", "automation", "bare"] {
@@ -280,7 +286,7 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
         .unwrap_or_else(std::env::temp_dir)
         .join("mios-workspace-hook");
     let key = &super::digest(&format!("{socket}|{window}"))[..24];
-    let Some(flight) = Flight::acquire(&dir, key)? else {
+    let Some(mut flight) = Flight::acquire(&dir, key)? else {
         return Ok("coalesced");
     };
     // Bare is a session-wide opt-out from automatic adoption. A user can still
@@ -340,61 +346,83 @@ pub fn run(event: &str, head: Option<&str>, socket: Option<&str>) -> Result<&'st
         .unwrap_or("/")
         .to_owned();
     let mut outcome = "applied";
-    for pass in 0..MAX_PASSES {
-        let _ = flight.take_dirty();
-        let ui = context(&socket, &pane, &human_socket, &terminal_session)?;
-        let request = json!({
-            "action": event,
-            "native_hook": true,
-            "workspace": ws_json,
-            "adapter": "/usr/libexec/mios/mios-mcp-server",
-            "adapter_python": str_at("mcp.python"),
-            "human_socket": human_socket,
-            "session": ui.session,
-            "socket": ui.socket,
-            "head": managed_head.as_deref().unwrap_or(&ui.pane),
-            "observer_command": OBSERVER_COMMAND,
-            "directory": start,
-        });
-        let result: Value = workspace(&request)?;
-        if !receipt_applied(&result) {
-            return Ok("deferred");
+    let mut before = applied_key(f[1], f[2]);
+    let mut laid_out = window;
+    loop {
+        for pass in 0..MAX_PASSES {
+            let _ = flight.take_dirty();
+            let ui = context(&socket, &pane, &human_socket, &terminal_session)?;
+            laid_out.clone_from(&ui.window);
+            let request = json!({
+                "action": event,
+                "native_hook": true,
+                "workspace": ws_json,
+                "adapter": "/usr/libexec/mios/mios-mcp-server",
+                "adapter_python": str_at("mcp.python"),
+                "human_socket": human_socket,
+                "session": ui.session,
+                "socket": ui.socket,
+                "head": managed_head.as_deref().unwrap_or(&ui.pane),
+                "observer_command": OBSERVER_COMMAND,
+                "directory": start,
+            });
+            let result: Value = workspace(&request)?;
+            if !receipt_applied(&result) {
+                return Ok("deferred");
+            }
+            // A rapid resize may arrive mid-pass. Cache only the viewport the
+            // successful layout actually produced, never a newer terminal size.
+            let size = tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                &ui.window,
+                "#{window_width}|#{window_height}|#{@mios-workspace-viewport}",
+            ])?;
+            let fields: Vec<_> = size.split('|').collect();
+            let [width, height, viewport] = fields.as_slice() else {
+                return Err("unexpected post-layout viewport".into());
+            };
+            if applied_key(width, height) != *viewport {
+                outcome = "resized-during-layout";
+                continue;
+            }
+            tmux(&[
+                "set-option",
+                "-w",
+                "-t",
+                &ui.window,
+                APPLIED_OPTION,
+                viewport,
+            ])?;
+            if !flight.take_dirty() {
+                break;
+            }
+            outcome = if pass + 1 == MAX_PASSES {
+                "applied-capped"
+            } else {
+                "applied-rerun"
+            };
         }
-        // A rapid resize may arrive mid-pass. Cache only the viewport the
-        // successful layout actually produced, never a newer terminal size.
-        let size = tmux(&[
+        // The hook of a size that arrived during the last pass has ended as coalesced: nobody but this one lays it out.
+        drop(flight);
+        let row = tmux(&[
             "display-message",
             "-p",
             "-t",
-            &ui.window,
-            "#{window_width}|#{window_height}|#{@mios-workspace-viewport}",
+            &laid_out,
+            &format!("#{{window_width}}x#{{window_height}}|#{{{APPLIED_OPTION}}}"),
         ])?;
-        let fields: Vec<_> = size.split('|').collect();
-        let [width, height, viewport] = fields.as_slice() else {
-            return Err("unexpected post-layout viewport".into());
-        };
-        if applied_key(width, height) != *viewport {
-            outcome = "resized-during-layout";
-            continue;
+        let (now, applied) = row.split_once('|').unwrap_or_default();
+        if now == applied {
+            return Ok(outcome);
         }
-        tmux(&[
-            "set-option",
-            "-w",
-            "-t",
-            &ui.window,
-            APPLIED_OPTION,
-            viewport,
-        ])?;
-        if !flight.take_dirty() {
-            break;
+        match Flight::acquire(&dir, key)? {
+            Some(next) if next.take_dirty() || now != before => flight = next,
+            _ => return Ok(outcome),
         }
-        outcome = if pass + 1 == MAX_PASSES {
-            "applied-capped"
-        } else {
-            "applied-rerun"
-        };
+        before = now.to_owned();
     }
-    Ok(outcome)
 }
 
 /// Worker that opens the page `forward` (or back) from the one showing `active`, wrapping around; None when every worker

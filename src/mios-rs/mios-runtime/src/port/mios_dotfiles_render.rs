@@ -1814,24 +1814,39 @@ mod tests {
     #[test]
     fn surfaces_render_check_capture_and_merge_as_registered() {
         let nowhere = Path::new("/nonexistent");
-        for (label, registry) in [
-            ("unknown kind", surface("kind = \"wat\"")),
-            ("json-merge alone", surface("kind = \"json-merge\"")),
-            ("mode-select alone", surface("kind = \"mode-select\"")),
-            ("unknown literals", surface("literals = \"x\"")),
-            ("edge without props", surface("edge = true")),
+        for (label, why, registry) in [
+            ("unknown kind", "unknown kind 'wat'", "kind = \"wat\""),
+            (
+                "json-merge alone",
+                "MUST declare fixture.base + fixture.expected",
+                "kind = \"json-merge\"",
+            ),
+            (
+                "mode-select alone",
+                "MUST declare mode_key",
+                "kind = \"mode-select\"",
+            ),
+            ("unknown literals", "literals='x'", "literals = \"x\""),
+            ("edge without props", "non-empty edge_props", "edge = true"),
             (
                 "edge prop without a group",
-                surface("edge = true\nedge_props.a = \"no group\""),
+                "s] edge = true edge_props.a",
+                "edge = true\nedge_props.a = \"no group\"",
             ),
             (
                 "edge prop with a look-behind",
-                surface("edge = true\nedge_props.a = \"(?<!x)(y)\""),
+                "s] edge = true edge_props.a",
+                "edge = true\nedge_props.a = \"(?<!x)(y)\"",
             ),
-            ("no surfaces", String::new()),
+            ("no surfaces", "is empty/absent", ""),
         ] {
-            let refused = tool(nowhere, &registry).err().unwrap().0;
-            assert_eq!(refused, 3, "registry: {label}");
+            let registry = match registry {
+                "" => String::new(),
+                more => surface(more),
+            };
+            let Fail(code, said) = tool(nowhere, &registry).err().unwrap();
+            assert_eq!(code, 3, "registry: {label}");
+            assert!(said.contains(why), "registry: {label}: {said}");
         }
 
         let every = "@MIOS:bg_alpha@ @MIOS:accent.hex@ @MIOS:git_pager@ @MIOS:git.pager@ @MIOS:edge.left_px@ \
@@ -2134,7 +2149,7 @@ chrome = { scope = 'term', props = 'left' }"#;
                     "MIOS_BOOTSTRAP_ROOT",
                     "MIOS_GEN",
                 ]
-                .map(|name| (name, "/nonexistent")),
+                .map(|name| (name, root.join("missing"))),
             )
             .envs(more.iter().copied())
             .env("MIOS_TEST_ARGS", args.join("\n"))

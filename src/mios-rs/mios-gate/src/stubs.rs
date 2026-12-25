@@ -12,30 +12,25 @@ const CHECK: &str = "drift-stubs";
 const MARKER: &str = "NOT IMPLEMENTED:";
 
 /// Whether a `run` body actually consults the tree. Naming the parameter `ctx`
-/// instead of `_ctx` proves nothing: check_pipeline_numbering read `ctx.in_image`
-/// for an early skip and then returned a constant Pass, so a parameter-name test
-/// classified it as implemented. rustfmt also splits `ctx\n    .root`, so the
-/// comparison is made on a whitespace-stripped copy or it misses real readers.
+/// instead of `_ctx` proves nothing: a body can read `ctx.in_image` for an early
+/// skip and then return a constant Pass. rustfmt also splits `ctx\n    .root`, so
+/// the comparison is made on a whitespace-stripped copy or it misses real readers.
 fn reads_the_tree(run_body: &str) -> bool {
     let squashed: String = run_body.chars().filter(|c| !c.is_whitespace()).collect();
     // Delegation counts: everything in projections.rs hands ctx to
-    // regen_and_diff, which does the reading. Eleven checks look blind without
-    // this and are not.
+    // regen_and_diff, which does the reading.
     // Handing the root itself to a callee as an argument is the same delegation:
     // native_generator::command(&ctx.root, "pod-quadlets", true) runs the
     // generator's --check over that tree. A path built from it is not
-    // (`ctx.root.join(` never matches "(ctx.root,"), so task_982 still holds.
+    // (`ctx.root.join(` never matches "(ctx.root,").
     let delegates = squashed.contains("(ctx,")
         || squashed.contains("(&ctx,")
         || squashed.contains("(ctx)")
         || squashed.contains("(&ctx)")
         || squashed.contains("(&ctx.root,")
         || squashed.contains("(ctx.root,");
-    // task_982: `ctx.root.join("x")` builds a PATH and `.exists()` asks whether a
-    // file is there. Neither opens it. Three checks claimed a verdict after
-    // doing exactly that, and two earlier versions of this predicate -- one
-    // testing the parameter NAME, one testing whether ctx.root is mentioned at
-    // all -- passed them both. Require an actual read.
+    // `ctx.root.join("x")` builds a PATH and `.exists()` asks whether a file is
+    // there. Neither opens it. Require an actual read.
     let reads = squashed.contains("read_to_string")
         || squashed.contains("read_dir")
         || squashed.contains("fs::read(")
@@ -151,11 +146,14 @@ pub fn check(root: &Path) -> Report {
             continue;
         }
         let Ok(src) = std::fs::read_to_string(path) else {
-            continue;
+            return cannot_run(format!("{} could not be read", path.display()));
         };
         for (struct_name, block) in impl_blocks(&src) {
             impls += 1;
             let Some(body) = run_body(&block) else {
+                findings.push(format!(
+                    "{struct_name}: a Check impl whose run() could not be read"
+                ));
                 continue;
             };
             if reads_the_tree(body) {
@@ -165,8 +163,7 @@ pub fn check(root: &Path) -> Report {
                 findings.push(format!("{struct_name}: a Check impl with no readable id()"));
                 continue;
             };
-            // A run that never reads the tree cannot report Pass. That is the
-            // whole defect: 54 of these claimed verification at every bake.
+            // A run that never reads the tree cannot report Pass.
             if body.contains("Verdict::Pass(") {
                 findings.push(format!(
                     "{id}: run() never consults ctx.root, yet returns Verdict::Pass -- \

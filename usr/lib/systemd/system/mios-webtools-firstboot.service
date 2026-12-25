@@ -13,6 +13,7 @@ StartLimitBurst=6
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/mios/install.env
 ExecStart=/usr/libexec/mios/mios-webtools-firstboot.sh
 RemainAfterExit=yes
 # Retry the build if an image is still missing (a transient network/CDN blip

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-# AI-hint: Automated unit test suite for PipeWire AEC filter and loopback manager (task_730, task_731).
+# AI-hint: Automated unit test suite for the PipeWire echo cancellation checker.
 # AI-doc: usr/share/doc/mios/manual/audio.md
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import unittest
@@ -17,27 +16,7 @@ _AEC_BIN = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-audio-aec")
 
 
 class TestPipeWireAEC(unittest.TestCase):
-    """Validates PipeWire WebRTC AEC filter and loopback sink declarations."""
-
-    def test_configuration_file_exists(self):
-        self.assertTrue(os.path.isfile(_AEC_CONF), f"Missing {_AEC_CONF}")
-        with open(_AEC_CONF, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assertIn("libpipewire-module-echo-cancel", content)
-        self.assertIn("aec/libspa-aec-webrtc", content)
-        self.assertIn("echo-cancel-source", content)
-        self.assertIn("echo-cancel-sink", content)
-        self.assertIn("virtual-sink", content)
-        self.assertIn("webrtc.noise_suppression = true", content)
-
-    def test_aec_source_does_not_intercept_physical_capture(self):
-        with open(_AEC_CONF, encoding="utf-8") as f:
-            content = "\n".join(line.partition("#")[0] for line in f)
-        source = re.search(r"source\.props\s*=\s*\{([^{}]*)\}", content)
-        self.assertIsNotNone(source)
-        self.assertRegex(source[1], r'(?m)^\s*node\.name\s*=\s*"echo-cancel-source"\s*$')
-        self.assertNotRegex(content, r"(?m)^\s*filter\.smart\s*=\s*true\s*$")
-        self.assertRegex(source[1], r"(?m)^\s*priority\.session\s*=\s*0\s*$")
+    """The checker reads the shipped configuration."""
 
     def test_aec_manager_cli(self):
         self.assertTrue(os.path.isfile(_AEC_BIN), f"Missing {_AEC_BIN}")

@@ -36,7 +36,10 @@ fn placeholder(v: &str) -> Option<(String, &'static str, Option<i64>)> {
 /// unchanged when no unit uses one. Errors name the unit and the mismatch.
 pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
     let mut doc: Value = toml::from_str(ssot)?;
-    let services = doc.get("services").cloned().unwrap_or(Value::Table(Default::default()));
+    let services = doc
+        .get("services")
+        .cloned()
+        .unwrap_or(Value::Table(Default::default()));
     let by_uid: Vec<(String, i64)> = services
         .as_table()
         .map(|t| {
@@ -57,11 +60,13 @@ pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
             let account = sec.remove("service_account");
             if let Some(acct) = &account {
                 changed = true;
-                let key = acct
-                    .as_str()
-                    .ok_or_else(|| fail(format!("{table}.{name}: service_account must be a string")))?;
+                let key = acct.as_str().ok_or_else(|| {
+                    fail(format!("{table}.{name}: service_account must be a string"))
+                })?;
                 let svc = services.get(key).ok_or_else(|| {
-                    fail(format!("{table}.{name}: service_account `{key}` is not in [services.*]"))
+                    fail(format!(
+                        "{table}.{name}: service_account `{key}` is not in [services.*]"
+                    ))
                 })?;
                 let user = svc.get("user").and_then(Value::as_str);
                 let uid = svc.get("uid").and_then(Value::as_integer);
@@ -91,9 +96,14 @@ pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
                 continue;
             }
             for k in ["User", "Group"] {
-                let Some(v) = sec.get(k).and_then(Value::as_str) else { continue };
+                let Some(v) = sec.get(k).and_then(Value::as_str) else {
+                    continue;
+                };
                 if let Some((key, kind, default)) = placeholder(v) {
-                    let want = services.get(&key).and_then(|s| s.get(kind)).and_then(Value::as_integer);
+                    let want = services
+                        .get(&key)
+                        .and_then(|s| s.get(kind))
+                        .and_then(Value::as_integer);
                     match (want, default) {
                         (None, _) => {
                             return Err(fail(format!("{table}.{name}: {k}={v} names [services.{key}].{kind}, which is not declared")))
@@ -115,4 +125,47 @@ pub fn bind(ssot: &str) -> Result<String, UnitGenError> {
         return Ok(ssot.to_string());
     }
     toml::to_string(&doc).map_err(|e| fail(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_unit_takes_its_identity_from_the_services_table_only() {
+        let account = "service_account = \"pgvector\"";
+        for (service, renders) in [
+            (
+                account.to_string(),
+                Ok("User=mios-pgvector\nGroup=mios-pgvector\n"),
+            ),
+            (
+                "User = \"${MIOS_SERVICES_PGVECTOR_UID:-826}\"".into(),
+                Ok("User="),
+            ),
+            ("service_account = \"nope\"".into(), Err("not in [services")),
+            (
+                format!("{account}\nUser = \"mios-pgvector\""),
+                Err("identity comes from"),
+            ),
+            (
+                "User = \"${MIOS_SERVICES_PGVECTOR_UID:-999}\"".into(),
+                Err("disagrees"),
+            ),
+            ("User = \"826\"".into(), Err("re-declares")),
+        ] {
+            let ssot = format!(
+                "[services.pgvector]\nuser = \"mios-pgvector\"\nuid = 826\ngid = 826\n[units.\"x.service\".Service]\n{service}\nExecStart = \"/bin/true\"\n"
+            );
+            match (crate::project_units(&ssot), renders) {
+                (Ok(units), Ok(want)) => {
+                    let unit = &units["x.service"];
+                    assert!(
+                        unit.contains(want) && !unit.contains("service_account"),
+                        "{unit}"
+                    );
+                }
+                (Err(why), Err(want)) => assert!(why.to_string().contains(want), "{why}"),
+                (got, want) => panic!("{service}: {got:?}, expected {want:?}"),
+            }
+        }
+    }
 }

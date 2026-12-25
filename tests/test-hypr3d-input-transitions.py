@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# AI-hint: Static + series controls for hypr3d-mios-input-transitions.patch: leaving the Hypr3D room always hands the keyboard to a window (the room's exit focus, else the 2D owner saved at entry, else the newest still-shown window in the focus history, else the newest window on the room monitor; never under a session lock). The pre-fix patch (exit focus only) is the negative control.
+# AI-hint: Upstream controls (MIOS_H3D_UPSTREAM = a checkout of the current upstream HEAD) for the whole Hypr3D patch series and hypr3d-mios-input-transitions.patch: leaving the Hypr3D room always hands the keyboard to a window (the room's exit focus, else the 2D owner saved at entry, else the newest still-shown window in the focus history, else the newest window on the room monitor; never under a session lock). The pre-fix patch (exit focus only) is the negative control.
 # AI-related: usr/share/mios/hyprland/patches/hypr3d-mios-input-transitions.patch, usr/share/mios/hyprland/patches/hypr3d-mios-room-input.patch, usr/share/mios/mios.toml [desktop.hyprland.hypr3d], tests/test-hypr3d-input-transitions-live.py
-# AI-functions: Patch, Upstream
-# Tier 1 needs only the tree. Tier 2 (MIOS_H3D_UPSTREAM = a checkout of the current upstream HEAD) applies the whole SSOT
-# series and inspects the patched deactivate3D/enter3D; the live key-delivery proof is the opt-in live test.
+# AI-functions: Upstream
+# Applies the whole series and reads the patched source. What the patches themselves hold is checked in
+# src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs; key delivery is proved by the opt-in live test.
 import os
 import re
 import shutil
@@ -24,75 +24,15 @@ def ssot():
         return tomllib.load(f)
 
 
-def read(rel):
-    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
-        return f.read()
-
-
 def pre_fix_patch():
     r = subprocess.run(["git", "-c", "safe.directory=*", "-C", ROOT, "show", f"{PRE_FIX}:{PATCH}"],
                        capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else None
 
 
-def added(patch):
-    return "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
-
-
-def handback_defects(patch):
-    """What a patch lacks for 'leaving the room always restores a focused window'. Empty = complete."""
-    code = added(patch)
-    missing = []
-    if "g_preRoomFocus = Compat::focusedWindow()" not in code:
-        missing.append("enter3D saves the 2D keyboard owner")
-    if "!g_active || !g_preRoomFocus.lock()" not in code:
-        missing.append("a re-entry during the exit keeps the original 2D owner")
-    if "exitFocus = Compat::focusedWindow()" not in code:
-        missing.append("deactivate3D captures the room focus before clearAimFocus")
-    if "Desktop::History::windowTracker()" not in code:
-        missing.append("focus-history fallback (the 2D owner closed in the room)")
-    if "Desktop::windowState()->windows()" not in code:
-        missing.append("last-resort window on the room monitor")
-    if "isSessionLocked()" not in code:
-        missing.append("session-lock guard")
-    if "m_workspace->visible()" not in code:
-        missing.append("visible-workspace guard")
-    if "noFocus()" not in code:
-        missing.append("no_focus guard")
-    return missing
-
-
 def function_body(src, name):
     m = re.search(rf"^static void {name}\(\) \{{\n(.*?)^\}}\n", src, re.S | re.M)
     return m.group(1) if m else ""
-
-
-class Patch(unittest.TestCase):
-    def test_ssot_trails_the_room_input_patch(self):
-        patches = ssot()["desktop"]["hyprland"]["hypr3d"]["patches"]
-        self.assertEqual(patches.count(PATCH), 1)
-        i = patches.index(PATCH)
-        self.assertEqual(patches[i + 1], "usr/share/mios/hyprland/patches/hypr3d-mios-dock-capture.patch",
-                         "the input-transitions patch immediately precedes capture feedback")
-        self.assertEqual(patches[i - 1], ROOM_INPUT, "it is rebased onto the room-input patch")
-
-    def test_header(self):
-        head = read(PATCH).split("\ndiff --git", 1)[0]
-        self.assertTrue(head.startswith("# AI-hint: "))
-        self.assertIn("# AI-related: ", head)
-        self.assertIn("no aim focus", head)
-
-    def test_handback_is_complete(self):
-        self.assertEqual(handback_defects(read(PATCH)), [])
-
-    def test_pre_fix_patch_is_incomplete(self):
-        """Negative control: the rejected patch only re-focused the room's exit focus."""
-        old = pre_fix_patch()
-        if old is None:
-            self.skipTest(f"{PRE_FIX} not in this clone")
-        missing = handback_defects(old)
-        self.assertIn("enter3D saves the 2D keyboard owner", missing)
-        self.assertIn("focus-history fallback (the 2D owner closed in the room)", missing)
 
 
 @unittest.skipUnless(UPSTREAM, "MIOS_H3D_UPSTREAM (checkout of the current upstream HEAD) not set")
@@ -165,14 +105,6 @@ class Upstream(unittest.TestCase):
         save = body.index("g_preRoomFocus = Compat::focusedWindow()")
         self.assertLess(save, body.index("g_active = true;"), "read g_active before it is set (re-entry detection)")
         self.assertLess(save, body.index("clearAimFocus();"))
-
-    def test_fallback_order(self):
-        m = re.search(r"static PHLWINDOW roomExitFocusTarget\(.*?\n\}\n", self.src, re.S)
-        self.assertIsNotNone(m)
-        fn = m.group(0)
-        order = [fn.index(s) for s in ("exitFocus.lock()", "g_preRoomFocus.lock()", "windowTracker()",
-                                       "Desktop::windowState()->windows()")]
-        self.assertEqual(order, sorted(order), "exit focus, then the 2D owner, then history, then any window")
 
 
 if __name__ == "__main__":

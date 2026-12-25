@@ -1,9 +1,19 @@
-// AI-hint: Tests of the image build, as one table of cases.
+// AI-hint: Tests of the image build: one topic per file, each a table of cases.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
-use crate::support::*;
+mod build_steps;
+mod formats;
+mod machines;
+mod packages;
+mod ported_tools;
+mod supply_chain;
+mod versions;
 
-const CASES: &[Case] = &[];
 #[test]
-fn image_build() {
-    table(CASES);
+fn ported_tools() {
+    crate::support::table(ported_tools::CASES);
+}
+
+#[test]
+fn versions() {
+    crate::support::table(versions::CASES);
 }
