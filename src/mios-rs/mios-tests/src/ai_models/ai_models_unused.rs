@@ -171,7 +171,12 @@ const CASES: &[Case] = &[
     ),
     ("each lane keeps its context cache quantized", || {
         for file in LANES.iter().chain(&["llama-swap.yaml"]) {
-            has(lane(file), &["--cache-type-k q8_0 --cache-type-v q8_0"])?;
+            let used = |l: &&str| l.contains("--cache-type") && !l.trim_start().starts_with('#');
+            let flags: Vec<_> = lane(file).lines().filter(used).collect();
+            assert!(!flags.is_empty(), "{file} quantizes no cache");
+            for line in flags {
+                has(line, &["--cache-type-k q8_0 --cache-type-v q8_0"])?;
+            }
         }
         Ok(())
     }),
