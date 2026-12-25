@@ -407,14 +407,14 @@ mod tests {
     };
     use std::task::Poll;
 
-    /// An App whose database and planner are one stub: `row` is every pending_action, `decision` the model's.
-    async fn app(more: &str, row: Value, decision: &'static str) -> (Arc<App>, Seen) {
+    /// An App whose database and planner are one stub: `rows` are every pending_action, `decision` the model's.
+    /// "down" is a planner that is not there.
+    async fn app(more: &str, rows: Value, decision: &'static str) -> (Arc<App>, Seen) {
         let (at, seen) = stub::serve(move |path, body| {
             let answer = if path == "/sql" {
-                let rows = if body.contains("SELECT") {
-                    json!([row])
-                } else {
-                    json!([])
+                let rows = match body.contains("SELECT") {
+                    true => rows.clone(),
+                    false => json!([]),
                 };
                 json!([{"result": rows}, {"result": null}])
             } else {
@@ -424,26 +424,50 @@ mod tests {
             (200, answer.to_string())
         })
         .await;
+        let planner = match decision {
+            "down" => "http://127.0.0.1:1",
+            _ => &at,
+        };
         let env = [
             ("MIOS_PG_BACKEND", "none"),
             ("MIOS_DB_URL", at.as_str()),
-            ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", at.as_str()),
+            ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", planner),
         ];
         (App::for_test(more, &env), seen)
     }
 
-    async fn said(reply: Response) -> Value {
-        let body = axum::body::to_bytes(reply.into_body(), 1 << 20).await;
-        serde_json::from_slice(&body.unwrap()).unwrap()
-    }
-
     #[test]
-    fn times_are_told_in_the_zone_of_the_database() {
+    fn hashes_are_the_ones_already_stored_and_times_those_of_the_database() {
+        let args = json!({"n": 3, "q": "é\"\n", "z": {"b": [1, 2.5, null, true], "a": 1e20}});
+        let turned = json!({"z": {"a": 1e20, "b": [1, 2.5, null, true]}, "q": "é\"\n", "n": 3});
+        let hashed = "45a656aa706cb3316c156bcc88c721de32d858499171f130f906194a4cc65cfa";
+        let empty = "14898c661a3ba1eb11bafc3529d78170ca289828f5a644b14eb41aef09412722";
+        let action =
+            "web_search\0{\"n\":3,\"q\":\"é\\\"\\n\",\"z\":{\"a\":1e+20,\"b\":[1,2.5,null,true]}}";
+        for (tool, args, text, stored) in [
+            ("web_search", &args, action, hashed),
+            ("web_search", &turned, action, hashed),
+            ("v", &Value::Null, "v\0{}", empty),
+            ("v", &json!({}), "v\0{}", empty),
+        ] {
+            assert_eq!(action_hash(tool, args), text);
+            assert_eq!(pending_hash(tool, args), stored, "{text}");
+        }
+        for (tool, args) in [("web_search", json!({"q": "é\"\n"})), ("other_verb", args)] {
+            assert_ne!(action_hash(tool, &args), action);
+            assert_ne!(pending_hash(tool, &args), hashed, "{tool} {args}");
+        }
+
         for (ts, zone, told) in [
             (
                 "2026-07-02 03:04:05.5+00:00",
                 19800,
                 "2026-07-02T08:34:05.500000+05:30",
+            ),
+            (
+                "2026-12-24 02:00:12.345678+00:00",
+                -18000,
+                "2026-12-23T21:00:12.345678-05:00",
             ),
             (
                 "1950-01-02 03:04:05+00:00",
@@ -460,76 +484,219 @@ mod tests {
                 0,
                 "2026-01-02T03:04:05.120000+00:00",
             ),
+            ("soon", 0, ""),
         ] {
-            assert_eq!(isoformat(ts, zone).as_deref(), Some(told), "{ts}");
+            assert_eq!(isoformat(ts, zone).unwrap_or_default(), told, "{ts}");
         }
-        assert_eq!(isoformat("soon", 0), None);
-    }
-
-    #[test]
-    fn hashes_are_the_ones_already_stored() {
-        let args = json!({"n": 3, "q": "é\"\n", "z": {"b": [1, 2.5, null, true], "a": 1e20}});
-        assert_eq!(
-            action_hash("web_search", &args),
-            "web_search\0{\"n\":3,\"q\":\"é\\\"\\n\",\"z\":{\"a\":1e+20,\"b\":[1,2.5,null,true]}}"
-        );
-        assert_eq!(
-            pending_hash("web_search", &args),
-            "45a656aa706cb3316c156bcc88c721de32d858499171f130f906194a4cc65cfa"
-        );
-        assert_eq!(action_hash("v", &Value::Null), "v\0{}");
-        assert_eq!(
-            pending_hash("v", &json!({})),
-            "14898c661a3ba1eb11bafc3529d78170ca289828f5a644b14eb41aef09412722"
-        );
     }
 
     #[tokio::test]
-    async fn the_gate_blocks_scoped_verbs_until_the_store_has_an_approval() {
-        let args = json!({"a": 1});
+    async fn nothing_in_scope_runs_without_a_persons_yes() {
         let gate = "[hitl]\nmode = \"gate\"\nverbs = \"v,w\"";
-        let (blocked, seen) = app(gate, Value::Null, "").await;
-        // The stub answers one null row; an answer without rows is no approval.
-        let (none, asked) = stub::serve(|_, _| (200, r#"[{"result": []}]"#.into())).await;
-        let env = [("MIOS_PG_BACKEND", "none"), ("MIOS_DB_URL", none.as_str())];
-        let unapproved = App::for_test(gate, &env);
-        let held = hitl_gate(&unapproved, "v", &args, Some("s1"))
-            .await
-            .unwrap();
-        assert_eq!(
-            held,
-            json!({"success": false, "tool": "v", "args": {"a": 1}, "output": "",
-                "stderr": "hitl_pending: 'v' awaiting human approval (ref e74b1cebd107); approve \
-                           via POST /v1/hitl/approve",
-                "exit_code": -1, "latency_ms": 0, "hitl_pending": true,
-                "action_ref": "e74b1cebd107"})
-        );
-        stub::sent(&asked, &["CREATE pending_action", ", session = s1;"]).await;
-        stub::sent(&asked, &["hitl_request", "hitl gate: v -> block"]).await;
-        assert_eq!(hitl_gate(&unapproved, "other", &args, None).await, None);
-        // A yes in the chat releases that action and no other.
-        ctx::scope(async {
-            ctx::set(HitlApproved(pending_hash("v", &args)));
-            assert_eq!(hitl_gate(&unapproved, "v", &args, None).await, None);
-            let other = json!({"a": 2});
-            assert!(hitl_gate(&unapproved, "v", &other, None).await.is_some());
-            assert!(hitl_gate(&unapproved, "w", &args, None).await.is_some());
-        })
-        .await;
+        let log = "[hitl]\nmode = \"log\"\nverbs = \"v\"";
+        let (a1, a2) = (json!({"a": 1}), json!({"a": 2}));
+        // A yes in the chat (`chat`) releases that action and no other. Rows in the store are approvals.
+        for (toml, rows, tool, args, chat, reference) in [
+            (gate, json!([]), "v", &a1, false, "e74b1cebd107"),
+            (gate, json!([]), "v", &a1, true, ""),
+            (gate, json!([]), "v", &a2, true, "fdb498a81516"),
+            (gate, json!([]), "w", &a1, true, "41edcd3985ae"),
+            (gate, json!([]), "other", &a1, false, ""),
+            (gate, json!([{"id": 1}]), "v", &a1, false, ""),
+            (log, json!([]), "v", &a1, false, ""),
+        ] {
+            let (app, seen) = app(toml, rows, "").await;
+            let label = format!("{toml} {tool} {args} {chat}");
+            let answer = ctx::scope(async {
+                if chat {
+                    ctx::set(HitlApproved(pending_hash("v", &a1)));
+                }
+                hitl_gate(&app, tool, args, Some("s1")).await
+            })
+            .await;
+            let held = (!reference.is_empty()).then(|| {
+                json!({"success": false, "tool": tool, "args": args, "output": "",
+                    "stderr": format!("hitl_pending: '{tool}' awaiting human approval (ref {reference}); \
+                                       approve via POST /v1/hitl/approve"),
+                    "exit_code": -1, "latency_ms": 0, "hitl_pending": true, "action_ref": reference})
+            });
+            assert_eq!(answer, held, "{label}");
+            if tool != "other" {
+                let mode = if toml == gate { "gate" } else { "log" };
+                let outcome = if held.is_some() { "block" } else { "proceed" };
+                let event = format!("hitl {mode}: {tool} -> {outcome}");
+                stub::sent(&seen, &["hitl_request", &event]).await;
+            }
+            if held.is_some() {
+                let hash = pending_hash(tool, args);
+                stub::sent(&seen, &["CREATE pending_action", &hash, ", session = s1;"]).await;
+            }
+            if toml == gate && tool == "v" && !chat {
+                stub::sent(&seen, &["status = 'approved' AND session = s1 LIMIT 1;"]).await;
+            }
+        }
         // A database that is down is no approval either.
         let env = [
             ("MIOS_PG_BACKEND", "none"),
             ("MIOS_DB_URL", "http://127.0.0.1:1"),
         ];
         let down = App::for_test(gate, &env);
-        assert!(hitl_gate(&down, "v", &args, None).await.is_some());
-        let log = App::for_test("[hitl]\nmode = \"log\"\nverbs = \"v\"", &env);
-        assert_eq!(hitl_gate(&log, "v", &args, None).await, None);
+        assert!(hitl_gate(&down, "v", &a1, None).await.is_some());
 
-        assert_eq!(hitl_gate(&blocked, "v", &args, Some("s1")).await, None);
-        stub::sent(&seen, &["status = 'approved' AND session = s1 LIMIT 1;"]).await;
+        let row = json!([{"id": 7, "tool": "no_such_verb", "args": "{\"cmd\": \"ls\"}",
+                          "action_hash": "h1", "ts": py::now() - 100.0}]);
+        let declined = "Okay — I won't run `no_such_verb`. Skipped.";
+        let ran = "⚠️ I tried to run `no_such_verb`";
+        for (toml, decision, text, session, said, status) in [
+            ("", "reject", "no thanks", Some("s1"), declined, "denied"),
+            ("", "approve", "yes", Some("s1"), ran, "approved"),
+            // Blank text, no conversation, an unclear judge or none, an expired proposal and the switch.
+            ("", "approve", "  ", Some("s1"), "", ""),
+            ("", "approve", "yes", None, "", ""),
+            ("", "unrelated", "yes", Some("s1"), "", ""),
+            ("", "sure", "yes", Some("s1"), "", ""),
+            ("", "down", "yes", Some("s1"), "", ""),
+            (
+                "[ai]\nask_to_run_ttl_s = 50",
+                "approve",
+                "yes",
+                Some("s1"),
+                "",
+                "",
+            ),
+            (
+                "[ai]\nask_to_run = false",
+                "approve",
+                "yes",
+                Some("s1"),
+                "",
+                "",
+            ),
+        ] {
+            let (app, seen) = app(toml, row.clone(), decision).await;
+            let (reply, approved) = ctx::scope(async {
+                let reply = maybe_run_pending_approval(&app, text, session, "c1", "m", true).await;
+                (reply, ctx::get::<HitlApproved>())
+            })
+            .await;
+            let label = format!("{toml} {decision} {text:?}");
+            let released = (status == "approved").then(|| HitlApproved("h1".into()));
+            assert_eq!(approved, released, "{label}");
+            let Some(reply) = reply else {
+                assert_eq!(said, "", "{label}");
+                assert!(
+                    !seen
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|sql| sql.contains("UPDATE")),
+                    "{label}"
+                );
+                continue;
+            };
+            let body = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let mut reply: Value = serde_json::from_slice(&body).unwrap();
+            let content = reply["choices"][0]["message"]["content"].take();
+            assert!(
+                !said.is_empty() && content.as_str().unwrap().starts_with(said),
+                "{label}: {content}"
+            );
+            assert!(reply["created"].take().is_i64() && reply["usage"].take().is_object());
+            assert_eq!(
+                reply,
+                json!({"id": "c1", "object": "chat.completion", "created": null, "model": "m",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": null},
+                        "finish_reason": "stop"}],
+                    "usage": null, "mios_mode": "ask-to-run"})
+            );
+            let asked = format!(
+                r#"PROPOSED ACTION: no_such_verb({{\"cmd\": \"ls\"}})\n\nUSER REPLY: {text}"#
+            );
+            stub::sent(&seen, &[&asked]).await;
+            stub::sent(&seen, &[&format!("UPDATE 7 SET status = \"{status}\"")]).await;
+        }
+
+        // A client that leaves does not leave the approved proposal open.
+        let (gone, seen) = app("", row, "approve").await;
+        ctx::scope(async {
+            let mut turn = maybe_run_pending_approval(&gone, "yes", Some("s1"), "c1", "m", false);
+            // The turn is dropped at its first wait after the approval, as when the connection closes.
+            std::future::poll_fn(|cx| {
+                let answer = turn.as_mut().poll(cx);
+                if ctx::get::<HitlApproved>().is_none() {
+                    assert!(answer.is_pending());
+                    return Poll::Pending;
+                }
+                Poll::Ready(())
+            })
+            .await;
+        })
+        .await;
+        stub::sent(&seen, &["UPDATE 7 SET status = \"approved\""]).await;
+
+        // A yes after the planner's time limit runs nothing.
+        let yes = json!({"choices": [{"message": {"content": "{\"decision\": \"approve\"}"}}]});
+        let at = stub::late(1.5, yes.to_string()).await;
+        let judge = |limit: &str| {
+            let env = [
+                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", at.as_str()),
+                ("MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S", limit),
+            ];
+            let app = App::for_test("", &env);
+            async move { classify_approval_reply(&app, "yes", "v({})").await }
+        };
+        let answers = tokio::join!(judge("1"), judge("5"));
+        assert_eq!(answers, (Reply::Unrelated, Reply::Approve));
+
+        // The list tells each action exactly as it is stored, and changes nothing.
+        let args = json!({"target": "fixture", "nested": {"name": "test", "count": 1, "values": [true, null]}});
+        let row = |id: i64, ts: Value| {
+            json!({"id": id, "tool": "f", "args": args, "action_hash": pending_hash("f", &args),
+                   "status": "pending", "ts": ts})
+        };
+        let old = json!("2026-12-24T02:00:12Z");
+        let stored = json!([
+            row(42, json!("2026-01-02 03:04:05+00:00")),
+            row(43, old.clone()),
+            row(44, Value::Null)
+        ]);
+        let told = json!([
+            row(42, json!("2026-01-02T03:04:05+00:00")),
+            row(43, old),
+            row(44, Value::Null)
+        ]);
+        for (stored, told, count) in [(stored, told, 3), (json!([]), json!([]), 0)] {
+            let toml = "[hitl]\nmode = \"gate\"\nverbs = \"b,a\"";
+            let (app, seen) = app(toml, stored, "").await;
+            let at = stub::listen(router().with_state(app)).await + "/v1/hitl";
+            let listed = http::get(format!("{at}/pending")).send().await.unwrap();
+            assert_eq!(listed.status, 200);
+            assert_eq!(
+                listed.json().await.unwrap(),
+                json!({"object": "mios.hitl.pending", "enabled": true, "mode": "gate",
+                    "scope": ["a", "b"], "count": count, "pending": told})
+            );
+            // No approval can be stored from outside, whatever the body says.
+            for body in [
+                json!({"id": "42", "approved": true}),
+                json!({"id": "pending_action:7", "approved": false}),
+                json!({}),
+            ] {
+                let request = http::post(format!("{at}/approve"), &body);
+                assert_eq!(
+                    request.send().await.unwrap().json().await.unwrap(),
+                    json!({"success": false,
+                        "error": "missing/invalid 'id' (a pending_action id from /v1/hitl/pending)"}),
+                    "{body}"
+                );
+            }
+            assert_eq!(seen.lock().unwrap().len(), 1, "one read");
+        }
     }
 
+    // Apart from the others because it needs a real PostgreSQL.
     #[tokio::test]
     #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn an_approval_in_postgres_releases_that_call_only() {
@@ -568,135 +735,5 @@ mod tests {
         assert!(call("v", json!({"a": 2}), "s1").await);
         assert!(call("v", json!({"a": 1}), "s2").await);
         database.until(count, 5).await;
-    }
-
-    #[tokio::test]
-    async fn a_reply_runs_or_drops_the_pending_proposal() {
-        let row = json!({"id": 7, "tool": "no_such_verb", "args": "{\"cmd\": \"ls\"}",
-                         "action_hash": "h1", "ts": py::now() - 100.0});
-        let ask = |app: Arc<App>, text: &'static str, session: Option<&'static str>| {
-            ctx::scope(async move {
-                let reply = maybe_run_pending_approval(&app, text, session, "c1", "m", true).await;
-                (reply, ctx::get::<HitlApproved>())
-            })
-        };
-        let (app1, seen) = app("", row.clone(), "reject").await;
-        let (reply, approved) = ask(app1.clone(), "no thanks", Some("s1")).await;
-        let mut reply = said(reply.unwrap()).await;
-        assert!(reply["created"].take().is_i64() && reply["usage"].take().is_object());
-        assert_eq!(
-            reply,
-            json!({"id": "c1", "object": "chat.completion", "created": null, "model": "m",
-                "choices": [{"index": 0, "message": {"role": "assistant",
-                    "content": "Okay — I won't run `no_such_verb`. Skipped."},
-                    "finish_reason": "stop"}],
-                "usage": null, "mios_mode": "ask-to-run"})
-        );
-        assert_eq!(approved, None);
-        stub::sent(&seen, &["UPDATE 7 SET status = \"denied\""]).await;
-        stub::sent(
-            &seen,
-            &[r#"PROPOSED ACTION: no_such_verb({\"cmd\": \"ls\"})\n\nUSER REPLY: no thanks"#],
-        )
-        .await;
-        // Blank text and a missing conversation answer nothing.
-        assert!(ask(app1.clone(), "  ", Some("s1")).await.0.is_none());
-        assert!(ask(app1, "no", None).await.0.is_none());
-
-        let (yes, seen) = app("", row.clone(), "approve").await;
-        let (reply, approved) = ask(yes, "yes", Some("s1")).await;
-        assert_eq!(approved, Some(HitlApproved("h1".into())));
-        let reply = said(reply.unwrap()).await;
-        let text = reply["choices"][0]["message"]["content"].as_str().unwrap();
-        assert!(
-            text.starts_with("⚠️ I tried to run `no_such_verb`"),
-            "{text}"
-        );
-        stub::sent(&seen, &["UPDATE 7 SET status = \"approved\""]).await;
-
-        // An unclear judge, an expired proposal and the switch leave the turn alone.
-        for (more, decision) in [
-            ("", "unrelated"),
-            ("", "sure"),
-            ("[ai]\nask_to_run_ttl_s = 50", "approve"),
-            ("[ai]\nask_to_run = false", "approve"),
-        ] {
-            let (app, _) = app(more, row.clone(), decision).await;
-            let (reply, approved) = ask(app, "yes", Some("s1")).await;
-            assert!(reply.is_none() && approved.is_none(), "{more} {decision}");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_operator_lists_proposals_but_cannot_approve_by_id() {
-        let (app, seen) = app(
-            "[hitl]\nmode = \"gate\"\nverbs = \"b,a\"",
-            json!({"id": 1, "ts": "2026-01-02 03:04:05+00:00"}),
-            "",
-        )
-        .await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = format!("http://{}/v1/hitl", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router().with_state(app)).await });
-        let listed = http::get(format!("{at}/pending")).send().await.unwrap();
-        assert_eq!(
-            listed.json().await.unwrap(),
-            json!({"object": "mios.hitl.pending", "enabled": true, "mode": "gate",
-                "scope": ["a", "b"], "count": 1,
-                "pending": [{"id": 1, "ts": "2026-01-02T03:04:05+00:00"}]})
-        );
-        // No approval can be stored from outside, whatever the body says.
-        let before = seen.lock().unwrap().len();
-        for body in [
-            json!({"id": "42", "approved": true}),
-            json!({"id": "pending_action:7"}),
-            json!({}),
-        ] {
-            let request = http::post(format!("{at}/approve"), &body);
-            assert_eq!(
-                request.send().await.unwrap().json().await.unwrap(),
-                json!({"success": false,
-                    "error": "missing/invalid 'id' (a pending_action id from /v1/hitl/pending)"})
-            );
-        }
-        assert_eq!(seen.lock().unwrap().len(), before);
-    }
-
-    #[tokio::test]
-    async fn a_client_that_leaves_does_not_leave_the_approved_proposal_open() {
-        let row = json!({"id": 7, "tool": "no_such_verb", "args": {}, "action_hash": "h1",
-                         "ts": py::now()});
-        let (app, seen) = app("", row, "approve").await;
-        ctx::scope(async {
-            let mut turn = maybe_run_pending_approval(&app, "yes", Some("s1"), "c1", "m", false);
-            // The turn is dropped at its first wait after the approval, as when the connection closes.
-            std::future::poll_fn(|cx| {
-                let answer = turn.as_mut().poll(cx);
-                if ctx::get::<HitlApproved>().is_none() {
-                    assert!(answer.is_pending());
-                    return Poll::Pending;
-                }
-                Poll::Ready(())
-            })
-            .await;
-        })
-        .await;
-        stub::sent(&seen, &["UPDATE 7 SET status = \"approved\""]).await;
-    }
-
-    #[tokio::test]
-    async fn a_yes_after_the_planners_time_limit_runs_nothing() {
-        let yes = json!({"choices": [{"message": {"content": "{\"decision\": \"approve\"}"}}]});
-        let at = stub::late(1.5, yes.to_string()).await;
-        let judge = |limit: &str| {
-            let env = [
-                ("MIOS_AGENT_PIPE_PLANNER_ENDPOINT", at.as_str()),
-                ("MIOS_AGENT_PIPE_PLANNER_TIMEOUT_S", limit),
-            ];
-            let app = App::for_test("", &env);
-            async move { classify_approval_reply(&app, "yes", "v({})").await }
-        };
-        let answers = tokio::join!(judge("1"), judge("5"));
-        assert_eq!(answers, (Reply::Unrelated, Reply::Approve));
     }
 }

@@ -633,21 +633,22 @@ pub(super) mod stub {
             kept.lock().unwrap().push(format!("{} {body}", uri.path()));
             (StatusCode::from_u16(status).unwrap(), answer)
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        (at, seen)
+        (listen(app).await, seen)
     }
 
     /// A server that gives `answer` only after `seconds`.
     pub async fn late(seconds: f64, answer: String) -> String {
-        let app = Router::new().fallback(move || async move {
+        listen(Router::new().fallback(move || async move {
             tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
             answer
-        });
+        }))
+        .await
+    }
+
+    pub async fn listen(routes: Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::spawn(async move { axum::serve(listener, routes).await });
         at
     }
 
@@ -662,29 +663,33 @@ pub(super) mod stub {
         }
         panic!("{parts:?} not in {:?}", seen.lock().unwrap());
     }
+
+    /// An App with the mios.toml of the image.
+    pub fn shipped() -> Arc<App> {
+        let file = "/../../../usr/share/mios/mios.toml";
+        let file = env!("CARGO_MANIFEST_DIR").to_owned() + file;
+        App::for_test(&std::fs::read_to_string(file).unwrap(), &[])
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::grounding::ClientEnv;
+    use crate::{
+        context::grounding::ClientEnv,
+        memory::pg::testing::Database,
+        routing::dispatch_cmd::{build_dispatch_cmd, tests::app_with_every_field},
+        server::enrich::AllowlistHosts,
+    };
 
     const CATALOG: &str = r#"
-        [verbs.web_search]
-        section = "t"
-        permission = "read"
-        [verbs.fetch_page]
-        section = "t"
-        permission = "read"
-        [verbs.create_file]
-        section = "t"
-        permission = "write"
-        [verbs.powershell_run]
-        section = "t"
-        permission = "interactive"
-        [verbs.os_recipe]
-        section = "t"
-        permission = "interactive"
+        [verbs]
+        _defaults.section = "t"
+        web_search.permission = "read"
+        fetch_page.permission = "read"
+        create_file.permission = "write"
+        powershell_run.permission = "interactive"
+        os_recipe.permission = "interactive"
         [recipes.service-status]
         permission = "read"
         [agents.researcher]
@@ -714,14 +719,14 @@ mod tests {
         rpm_limit = 2
         [users.guest]
         denied_verbs = 5
+        [users.rich]
+        denied_verbs = []
+        daily_budget = 10.0
+        [users.thrifty]
+        denied_verbs = []
+        daily_budget = 10.0
     "#;
-    const ALL: [&str; 5] = [
-        "web_search",
-        "fetch_page",
-        "create_file",
-        "powershell_run",
-        "mcp_browser_navigate",
-    ];
+    const NOWHERE: &str = "http://127.0.0.1:1";
 
     /// An App whose writes go to `db` over HTTP.
     fn app(db: &str, more: &str) -> Arc<App> {
@@ -729,147 +734,210 @@ mod tests {
         App::for_test(&format!("{more}\n{CATALOG}"), &env)
     }
 
-    const NOWHERE: &str = "http://127.0.0.1:1";
-
-    fn tools() -> Vec<Value> {
-        ALL.iter()
-            .map(|name| json!({"type": "function", "function": {"name": name}}))
-            .collect()
-    }
-
-    fn names(tools: Vec<Value>) -> Vec<String> {
-        tools
-            .iter()
-            .map(|tool| py::str(&tool["function"]["name"]))
-            .collect()
-    }
-
     fn person(email: &str, name: &str) {
         ctx::set(ClientEnv(json!({"user_email": email, "user_name": name})));
     }
 
     #[tokio::test]
-    async fn each_person_gets_the_rules_of_their_account() {
-        let app = app(NOWHERE, PEOPLE);
-        ctx::scope(async {
-            let offered = |email: &str, name: &str| {
-                person(email, name);
-                names(user_rbac_filter(&app, tools()))
-            };
-            // Nobody named: no rules.
-            assert_eq!(names(user_rbac_filter(&app, tools())), ALL);
-            assert_eq!(offered("user@localhost", "kabu"), ALL);
-            assert_eq!(offered("MIOS@localhost ", ""), ALL);
-            assert_eq!(dispatch_pdp_reason(&app, "create_file"), None);
-            let search = ["web_search", "fetch_page"];
-            assert_eq!(offered("bea@localhost", ""), search);
-            // A display name gives nobody another person's rules, nor the owner's.
-            assert_eq!(offered("bea@localhost", "ana"), search);
-            assert_eq!(offered("bea@localhost", "user"), search);
-            assert_eq!(offered("gaboo@localhost", ""), search);
-            assert_eq!(
-                offered("ana@localhost", ""),
-                ["web_search", "create_file", "mcp_browser_navigate"]
-            );
-            assert_eq!(offered("", "somebody"), ALL);
-            assert_eq!(offered("ana@elsewhere", "ana").len(), 3);
-            // Rules that cannot be read offer no tool.
-            assert!(offered("guest@localhost", "").is_empty());
-            person("bea@localhost", "");
-            assert_eq!(
-                dispatch_pdp_reason(&app, "create_file").unwrap(),
-                "'create_file' is not permitted for user 'bea' (allowed_verbs): 'create_file' is \
-                 not in the caller's allowed_verbs. It was NOT executed."
-            );
-            assert_eq!(match_user_cfg(&app).0, "bea");
-        })
-        .await;
-        let bare = self::app(
+    async fn every_caller_keeps_to_their_own_rules_and_limits() {
+        const ALL: &str = "web_search fetch_page create_file powershell_run mcp_browser_navigate";
+        let tools = || {
+            let tool = |name| json!({"type": "function", "function": {"name": name}});
+            ALL.split(' ').map(tool).collect()
+        };
+        let names = |tools: Vec<Value>| {
+            let name = |tool: &Value| py::str(&tool["function"]["name"]);
+            tools.iter().map(name).collect::<Vec<_>>().join(" ")
+        };
+        let people = app(NOWHERE, PEOPLE);
+        let bare = app(
             NOWHERE,
             "[identity]\nusername = \"user\"\n[owui.accounts]\nemail_domain = \"localhost\"",
         );
+        let new = "web_search fetch_page";
+        let ana = "web_search create_file mcp_browser_navigate";
         ctx::scope(async {
-            person("bea@localhost", "");
-            assert!(user_rbac_filter(&bare, tools()).is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn agents_keep_to_their_registry_entry() {
-        let app = app(NOWHERE, "");
-        assert_eq!(
-            names(agent_rbac_filter(&app, "researcher", tools())),
-            [ALL[0], ALL[1], ALL[2], ALL[4]]
-        );
-        let read = [ALL[0], ALL[1], ALL[4]];
-        assert_eq!(names(agent_rbac_filter(&app, "readonly", tools())), read);
-        assert_eq!(names(agent_rbac_filter(&app, "typo", tools())), read);
-        assert_eq!(agent_rbac_filter(&app, "ghost", tools()).len(), ALL.len());
-        ctx::scope(async {
-            assert_eq!(dispatch_pdp_reason(&app, "powershell_run"), None);
-            ctx::set(DispatchAgent("readonly".into()));
             assert_eq!(
-                dispatch_pdp_reason(&app, "powershell_run").unwrap(),
-                "'powershell_run' is not permitted for agent 'readonly' (max_permission): \
-                 'powershell_run' (interactive-tier) exceeds the caller's max_permission ceiling. \
-                 It was NOT executed."
+                names(user_rbac_filter(&people, tools())),
+                ALL,
+                "nobody named"
             );
-            assert_eq!(dispatch_pdp_reason(&app, "web_search"), None);
+            for (app, email, name, offered) in [
+                (&people, "user@localhost", "kabu", ALL),
+                (&people, "MIOS@localhost ", "", ALL),
+                (&people, "bea@localhost", "", new),
+                // A display name gives nobody another person's rules, nor the owner's.
+                (&people, "bea@localhost", "ana", new),
+                (&people, "bea@localhost", "user", new),
+                (&people, "gaboo@localhost", "", new),
+                (&people, "ana@localhost", "", ana),
+                (&people, "ana@elsewhere", "ana", ana),
+                (&people, "", "somebody", ALL),
+                // Rules that cannot be read offer no tool, nor does a file without any for new people.
+                (&people, "guest@localhost", "", ""),
+                (&bare, "bea@localhost", "", ""),
+            ] {
+                person(email, name);
+                assert_eq!(
+                    names(user_rbac_filter(app, tools())),
+                    offered,
+                    "{email} {name}"
+                );
+            }
         })
         .await;
-    }
+        for (agent, offered) in [
+            (
+                "researcher",
+                "web_search fetch_page create_file mcp_browser_navigate",
+            ),
+            ("readonly", "web_search fetch_page mcp_browser_navigate"),
+            ("typo", "web_search fetch_page mcp_browser_navigate"),
+            ("ghost", ALL),
+        ] {
+            assert_eq!(
+                names(agent_rbac_filter(&people, agent, tools())),
+                offered,
+                "{agent}"
+            );
+        }
 
-    #[tokio::test]
-    async fn permitted_calls_are_recorded_when_asked_for() {
         let (db, seen) = stub::serve(|_, _| (200, "[]".into())).await;
-        let app = app(&db, "[ai]\npdp_audit_allow = \"on\"");
-        ctx::scope(async {
-            ctx::set(DispatchAgent("ghost".into()));
-            assert_eq!(dispatch_pdp_reason(&app, "web_search"), None);
-        })
-        .await;
+        let audited = app(&db, "[ai]\npdp_audit_allow = \"on\"");
+        for (app, agent, email, verb, refusal) in [
+            (&people, "", "", "powershell_run", ""),
+            (&people, "", "user@localhost", "create_file", ""),
+            (
+                &people, "", "bea@localhost", "create_file",
+                "user 'bea' (allowed_verbs): 'create_file' is not in the caller's allowed_verbs",
+            ),
+            (&people, "researcher", "", "web_search", ""),
+            (
+                &people, "researcher", "", "powershell_run",
+                "agent 'researcher' (denied_verbs): 'powershell_run' is in the caller's denied_verbs",
+            ),
+            (&people, "readonly", "", "web_search", ""),
+            (
+                &people, "readonly", "", "powershell_run",
+                "agent 'readonly' (max_permission): 'powershell_run' (interactive-tier) exceeds the \
+                 caller's max_permission ceiling",
+            ),
+            (&audited, "ghost", "", "web_search", ""),
+        ] {
+            let refusal = (!refusal.is_empty())
+                .then(|| format!("'{verb}' is not permitted for {refusal}. It was NOT executed."));
+            ctx::scope(async {
+                ctx::set(DispatchAgent(agent.into()));
+                person(email, "");
+                assert_eq!(dispatch_pdp_reason(app, verb), refusal, "{agent}{email} {verb}");
+            })
+            .await;
+        }
         stub::sent(
             &seen,
             &["pdp_allow", "PDP allow web_search for agent 'ghost'"],
         )
         .await;
-    }
 
-    #[tokio::test]
-    async fn block_mode_holds_calls_at_the_threshold_until_approved() {
-        let app = app(NOWHERE, "[ai]\nhitl_mode = \"Block\"");
-        let args = json!({"command": "dir"});
+        // A store that cannot be reached holds no window, saves none and stops nobody.
+        assert_eq!(quota_preload(&people).await, 0);
+        assert!(!people.part::<Quotas>().held().persist);
+        let stored = Budget {
+            window_start: py::now() - 60.0,
+            spent: 11.0,
+        };
+        people
+            .part::<Quotas>()
+            .held()
+            .stored
+            .insert("rich".into(), stored);
         ctx::scope(async {
-            assert_eq!(
-                hitl_block_reason(&app, "powershell_run", Some(&args)).unwrap(),
-                "'powershell_run' is a interactive-tier action and HITL block-mode is ON: it \
-                 needs explicit human approval before running, so it was NOT executed. Approve \
-                 it, or set [ai].hitl_mode to audit/off, to proceed."
-            );
-            assert_eq!(hitl_block_reason(&app, "create_file", None), None);
-            assert!(needs_approval(&app, "powershell_run", None));
-            assert!(!needs_approval(&app, "web_search", None));
-            // A recipe is judged by its own tier.
-            let recipe = |name: &str| json!({"name": name});
-            let held = |args: &Value| needs_approval(&app, "os_recipe", Some(args));
-            assert!(!held(&recipe(" service_status ")));
-            assert!(held(&recipe("no-such")));
-            // The approval is for exactly this call.
-            ctx::set(HitlApproved(pending_hash("powershell_run", &args)));
-            assert_eq!(hitl_block_reason(&app, "powershell_run", Some(&args)), None);
-            assert!(hitl_block_reason(&app, "powershell_run", None).is_some());
+            for (who, refusal) in [
+                ("gaboo", ""),
+                ("gaboo", ""),
+                ("gaboo", "rate limit: 2/2 req per 60s"),
+                ("ana", ""),
+                ("rich", "budget exceeded: 11.0000+0.0000 > 10.0"),
+                ("thrifty", ""),
+            ] {
+                person(&format!("{who}@localhost"), "");
+                let refusal = (!refusal.is_empty()).then(|| {
+                    format!("quota exceeded for user '{who}' ({refusal}); 'web_search' was NOT executed.")
+                });
+                assert_eq!(dispatch_quota_reason(&people, "web_search"), refusal, "{who}");
+            }
         })
         .await;
-        for mode in ["audit", "off", "bogus"] {
-            let app = self::app(NOWHERE, &format!("[ai]\nhitl_mode = \"{mode}\""));
-            assert_eq!(hitl_block_reason(&app, "powershell_run", None), None);
-            assert!(!needs_approval(&app, "powershell_run", None));
+
+        // A model that gives a verb's name where an app's belongs launches nothing, and an app's name still does.
+        let launcher = app_with_every_field(
+            "[verbs]\n_defaults.section = 't'\nlaunch_app.cmd = 'run {name!}'\nopen_app.cmd = 'run {name!}'\n\
+             mios_apps.cmd = 'x'\ntool_search.cmd = 'x'\nsystem_status.cmd = 'x'",
+            &[],
+        );
+        for (tool, name, runs) in [
+            ("launch_app", "mios-apps", false),
+            ("launch_app", "mios_apps", false),
+            ("launch_app", "open_app", false),
+            ("launch_app", "tool_search", false),
+            ("launch_app", "system_status", false),
+            ("open_app", "mios-apps", false),
+            ("open_app", "mobi.phosh.MobileSettings", true),
+            ("open_app", "epiphany", true),
+            ("open_app", "Notepad", true),
+        ] {
+            let cmd = build_dispatch_cmd(&launcher, tool, &mut json!({"name": name})).unwrap();
+            assert_eq!(cmd, runs.then(|| format!("run {name}")), "{tool} {name}");
         }
     }
 
     #[tokio::test]
-    async fn a_call_runs_only_on_the_arbiters_clear_yes() {
+    async fn a_dangerous_call_waits_for_a_person_and_the_arbiters_clear_yes() {
+        let args = json!({"command": "dir"});
+        let recipe = |name: &str| json!({"name": name});
+        // What a person approved, and whether the call is then held.
+        for (mode, tool, args, approved, held) in [
+            ("Block", "powershell_run", &args, None, true),
+            ("Block", "powershell_run", &args, Some(&args), false),
+            // The approval is for exactly this call.
+            ("Block", "powershell_run", &Value::Null, Some(&args), true),
+            ("Block", "create_file", &args, None, false),
+            ("Block", "web_search", &args, None, false),
+            // A recipe is judged by its own tier.
+            (
+                "Block",
+                "os_recipe",
+                &recipe(" service_status "),
+                None,
+                false,
+            ),
+            ("Block", "os_recipe", &recipe("no-such"), None, true),
+            ("audit", "powershell_run", &args, None, false),
+            ("off", "powershell_run", &args, None, false),
+            ("bogus", "powershell_run", &args, None, false),
+        ] {
+            let app = app(NOWHERE, &format!("[ai]\nhitl_mode = \"{mode}\""));
+            let label = format!("{mode} {tool} {args} {approved:?}");
+            let refusal = held.then(|| format!(
+                "'{tool}' is a interactive-tier action and HITL block-mode is ON: it needs explicit human \
+                 approval before running, so it was NOT executed. Approve it, or set [ai].hitl_mode to \
+                 audit/off, to proceed."
+            ));
+            ctx::scope(async {
+                if let Some(args) = approved {
+                    ctx::set(HitlApproved(pending_hash("powershell_run", args)));
+                } else {
+                    assert_eq!(needs_approval(&app, tool, Some(args)), held, "{label}");
+                }
+                assert_eq!(
+                    hitl_block_reason(&app, tool, Some(args)),
+                    refusal,
+                    "{label}"
+                );
+            })
+            .await;
+        }
+
         // The request says what to answer.
         let (at, seen) = stub::serve(|path, body| {
             if path == "/sql" {
@@ -880,96 +948,202 @@ mod tests {
             (status as u16, py::str(&ask["args"]["say"]))
         })
         .await;
-        let ask = |url: &str, fail: &str, tool: &'static str, args: Value| {
-            let ai = format!("[ai]\nhitl_arbiter_url = \"{url}\"\nhitl_arbiter_fail = \"{fail}\"");
-            let app = app(&at, &ai);
-            async move { hitl_arbiter_verdict(&app, tool, &args).await }
+        let gate = |url: &str, fail: &str| {
+            app(
+                &at,
+                &format!("[ai]\nhitl_arbiter_url = \"{url}\"\nhitl_arbiter_fail = \"{fail}\""),
+            )
         };
         let run = "powershell_run";
-        let say = |text: &str| json!({"say": text});
-        assert_eq!(
-            ask(&at, "", run, say(r#"{"allow": true}"#)).await,
-            None,
-            "an explicit yes"
+        let malformed =
+            "'powershell_run' blocked: policy arbiter returned malformed verdict (fail-closed).";
+        let unreachable = "'powershell_run' blocked: policy arbiter unreachable (fail-closed).";
+        let broken = "'powershell_run' blocked: policy arbiter returned HTTP 503 (fail-closed).";
+        let (yes, no) = (
+            r#"{"allow": true}"#,
+            r#"{"allow": false, "reason": "forbidden here"}"#,
         );
-        assert!(seen.lock().unwrap()[0].contains(r#""tier":"interactive""#));
-        let no = say(r#"{"allow": false, "reason": "forbidden here"}"#);
-        assert_eq!(ask(&at, "open", run, no).await.unwrap(), "forbidden here");
-        stub::sent(&seen, &["/sql", "arbiter_deny", "forbidden here"]).await;
-        assert_eq!(
-            ask(&at, "", run, say(r#"{"allow": false}"#)).await.unwrap(),
-            "'powershell_run' denied by the policy arbiter."
-        );
-        for text in ["", "{}", r#"{"allow": "false"}"#, "[]"] {
-            assert_eq!(
-                ask(&at, "", run, say(text)).await.unwrap(),
-                "'powershell_run' blocked: policy arbiter returned malformed verdict (fail-closed)."
-            );
-        }
-        let broken = json!({"say": r#"{"allow": true}"#, "status": 503});
-        assert_eq!(
-            ask(&at, "clsoed", run, broken.clone()).await.unwrap(),
-            "'powershell_run' blocked: policy arbiter returned HTTP 503 (fail-closed)."
-        );
-        assert_eq!(ask(&at, "open", run, broken).await, None);
-        for (url, args) in [(NOWHERE, json!({})), (&at, say("not json"))] {
-            assert_eq!(
-                ask(url, "", run, args.clone()).await.unwrap(),
-                "'powershell_run' blocked: policy arbiter unreachable (fail-closed)."
-            );
-            assert_eq!(ask(url, "open", run, args).await, None);
-        }
-        // A yes that comes after the 5 seconds is none.
-        let late = stub::late(6.0, r#"{"allow": true}"#.into()).await;
-        assert_eq!(
-            ask(&late, "", run, json!({"n": "late"})).await.unwrap(),
-            "'powershell_run' blocked: policy arbiter unreachable (fail-closed)."
-        );
+        let event = |kind: &'static str, more: &'static str| Some([kind, more]);
         // The event names the failure in the Python's words, and never the arbiter's address.
-        for why in [
-            "All connection attempts failed",
-            "Expecting value: line 1 column 1 (char 0)",
-            "",
+        for (url, fail, status, say, refusal, down, event) in [
+            (at.as_str(), "", 200, yes, "", false, None),
+            (
+                &at,
+                "open",
+                200,
+                no,
+                "forbidden here",
+                false,
+                event("arbiter_deny", "forbidden here"),
+            ),
+            (
+                &at,
+                "",
+                200,
+                r#"{"allow": false}"#,
+                "'powershell_run' denied by the policy arbiter.",
+                false,
+                None,
+            ),
+            (
+                &at,
+                "",
+                200,
+                "",
+                malformed,
+                true,
+                event("arbiter_block", "malformed verdict"),
+            ),
+            (&at, "", 200, "{}", malformed, true, None),
+            (&at, "", 200, r#"{"allow": "false"}"#, malformed, true, None),
+            (&at, "", 200, "[]", malformed, true, None),
+            // Only "open" lets a call go on without a verdict; a misspelled word does not.
+            (
+                &at,
+                "clsoed",
+                503,
+                yes,
+                broken,
+                true,
+                event("arbiter_block", "HTTP 503"),
+            ),
+            (&at, "open", 503, yes, "", true, None),
+            (
+                &at,
+                "",
+                200,
+                "not json",
+                unreachable,
+                true,
+                event(
+                    "arbiter_unreachable",
+                    r#""error": "Expecting value: line 1 column 1 (char 0)""#,
+                ),
+            ),
+            (&at, "open", 200, "not json", "", true, None),
+            (
+                NOWHERE,
+                "",
+                200,
+                yes,
+                unreachable,
+                true,
+                event(
+                    "arbiter_unreachable",
+                    r#""error": "All connection attempts failed""#,
+                ),
+            ),
+            (NOWHERE, "open", 200, yes, "", true, None),
         ] {
-            let error = format!(r#""error": "{why}""#);
-            stub::sent(&seen, &["arbiter_unreachable", &error]).await;
+            let app = gate(url, fail);
+            let args = json!({"status": status, "say": say});
+            let verdict = hitl_arbiter_verdict(&app, run, &args).await;
+            let label = format!("{url} {fail} {status} {say}");
+            assert_eq!(verdict.unwrap_or_default(), refusal, "{label}");
+            let is_down = || app.part::<ArbiterDown>().0.load(Ordering::Relaxed);
+            assert_eq!(is_down(), down, "{label}");
+            if let Some(parts) = event {
+                stub::sent(&seen, &[&["/sql"][..], &parts].concat()).await;
+            }
+            if url != NOWHERE {
+                // The arbiter counts as up again with its next verdict.
+                assert_eq!(
+                    hitl_arbiter_verdict(&app, run, &json!({"say": yes})).await,
+                    None
+                );
+                assert!(!is_down(), "{label}");
+            }
         }
+        let asked = seen.lock().unwrap()[0].clone();
+        assert!(
+            asked.starts_with("/ ") && asked.contains(r#""tier":"interactive""#),
+            "{asked}"
+        );
+        assert!(asked.contains(r#""verb":"powershell_run""#), "{asked}");
         // Below the threshold it is not asked.
-        assert_eq!(ask(NOWHERE, "", "web_search", json!({})).await, None);
+        let before = seen.lock().unwrap().len();
+        for url in [&at, NOWHERE] {
+            let app = gate(url, "");
+            assert_eq!(
+                hitl_arbiter_verdict(&app, "web_search", &json!({})).await,
+                None
+            );
+        }
+        assert_eq!(seen.lock().unwrap().len(), before);
+        // A yes that comes after the 5 seconds is none.
+        let app = gate(&stub::late(6.0, yes.into()).await, "");
+        let verdict = hitl_arbiter_verdict(&app, run, &json!({"n": "late"})).await;
+        assert_eq!(verdict.as_deref(), Some(unreachable));
+        stub::sent(&seen, &["arbiter_unreachable", r#""error": """#]).await;
+
+        let port = "[ports]\narbiter = 9";
+        for (app, url) in [
+            (App::for_test("", &[]), "http://127.0.0.1:8760"),
+            (App::for_test(port, &[]), "http://127.0.0.1:9"),
+            (stub::shipped(), "http://127.0.0.1:8760"),
+        ] {
+            let policy = app.part::<Policy>();
+            assert_eq!(
+                (policy.hitl_arbiter_url.as_str(), policy.arbiter_fail_closed),
+                (url, true)
+            );
+        }
+        // What the image ships names the arbiter's own port and a list of trusted hosts that is read whole.
+        let app = stub::shipped();
+        let shipped = |section: &str, key: &str| toml_section(&app, section)[key].clone();
+        let url = format!("http://127.0.0.1:{}", shipped("ports", "arbiter"));
+        assert_eq!(shipped("ai", "hitl_arbiter_url"), url);
+        assert_eq!(shipped("ai", "hitl_arbiter_fail"), "closed");
+        let hosts = shipped("security", "allowlist_hosts");
+        let hosts = hosts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(py::str)
+            .collect::<BTreeSet<_>>();
+        assert!(hosts.contains("localhost") && hosts == app.part::<AllowlistHosts>().0);
     }
 
+    // Apart from the others because it needs a real PostgreSQL.
     #[tokio::test]
-    async fn limits_count_per_person_and_a_stored_window_still_binds() {
-        let app = app(
-            NOWHERE,
-            &format!("{PEOPLE}\n[users.rich]\ndenied_verbs = []\ndaily_budget = 10.0"),
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_spent_budget_stays_spent_after_a_restart() {
+        let database = Database::with_schema("quota").await;
+        let window = (py::now() - 60.0).floor();
+        let rows = format!(
+            "INSERT INTO quota_ledger (principal, window_start, spent) \
+             VALUES ('rich', {window}, 11), ('thrifty', {window}, 1.5)"
         );
-        let stored = Budget {
-            window_start: py::now() - 60.0,
-            spent: 11.0,
-        };
-        app.part::<Quotas>()
-            .held()
-            .stored
-            .insert("rich".into(), stored);
-        ctx::scope(async {
-            person("gaboo@localhost", "");
-            assert_eq!(dispatch_quota_reason(&app, "web_search"), None);
-            assert_eq!(dispatch_quota_reason(&app, "web_search"), None);
+        database.client.batch_execute(&rows).await.unwrap();
+        // The second round is the server after a restart.
+        for round in 0..2 {
+            let app = database.app(&format!("{PEOPLE}{CATALOG}"), &[]);
+            assert_eq!(quota_preload(&app).await, 2, "{round}");
+            // Only a call that was let through is written.
+            database
+                .client
+                .batch_execute("UPDATE quota_ledger SET updated_at = to_timestamp(0)")
+                .await
+                .unwrap();
+            ctx::scope(async {
+                for (who, refused) in [("rich", true), ("thrifty", false), ("ana", false)] {
+                    person(&format!("{who}@localhost"), "");
+                    let reason = dispatch_quota_reason(&app, "web_search");
+                    assert_eq!(reason.is_some(), refused, "{round} {who}: {reason:?}");
+                }
+            })
+            .await;
+            let written = "SELECT count(*) FROM quota_ledger WHERE updated_at > to_timestamp(0)";
+            database.until(written, 1).await;
+            let held = database
+                .rows("SELECT principal, window_start, spent, updated_at > to_timestamp(0) AS new FROM quota_ledger ORDER BY 1")
+                .await;
             assert_eq!(
-                dispatch_quota_reason(&app, "web_search").unwrap(),
-                "quota exceeded for user 'gaboo' (rate limit: 2/2 req per 60s); 'web_search' was \
-                 NOT executed."
+                json!(held),
+                json!([{"principal": "rich", "window_start": window, "spent": 11.0, "new": false},
+                       {"principal": "thrifty", "window_start": window, "spent": 1.5, "new": true}]),
+                "{round}"
             );
-            person("ana@localhost", "");
-            assert_eq!(dispatch_quota_reason(&app, "web_search"), None);
-            person("rich@localhost", "");
-            assert_eq!(
-                dispatch_quota_reason(&app, "web_search").unwrap(),
-                "quota exceeded for user 'rich' (budget exceeded: 11.0000+0.0000 > 10.0); \
-                 'web_search' was NOT executed."
-            );
-        })
-        .await;
+        }
     }
 }
