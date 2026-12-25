@@ -310,6 +310,7 @@ mod tests {
         open_url = {cmd = "open {url!}", permission = "write"}
         pc_type = {cmd = "type {text!}", permission = "read"}
         restart = {cmd = "restart", tier = "destructive"}
+        cu_window_list = {cmd = "windows {size!}", permission = "read"}
         shell = {cmd = "shell {command!}", permission = "interactive"}
     "#;
     const DOWN: &str = "http://127.0.0.1:1";
@@ -326,7 +327,7 @@ mod tests {
         json!({"id": "fixture", "platform": "linux", "session_id": "fixture", "backend": "hyprland"})
     }
 
-    /// The broker ends every command with the number after its first word. The arbiter answers what the call's
+    /// The broker ends `look N` with N and answers `windows N` with N letters. The arbiter answers what the call's
     /// `command` says. In the database the session "dirty" is tainted.
     async fn rig(more: &str, env: &[(&str, &str)]) -> Rig {
         let folder = tempfile::tempdir().unwrap();
@@ -340,8 +341,11 @@ mod tests {
                 stream.read_line(&mut line).await.unwrap();
                 let cmd = line.strip_prefix("CAPTURE_JSON: ").unwrap().trim_end();
                 log.lock().unwrap().push(format!("broker {cmd}"));
-                let code: i64 = cmd.split(' ').nth(1).map_or(0, |n| n.parse().unwrap_or(0));
-                let receipt = json!({"stdout": cmd, "stderr": "launcher diagnostic", "exit_code": code,
+                let number = |word: &str| cmd.strip_prefix(word).map(|n| n.parse().unwrap());
+                let code: usize = number("look ").unwrap_or(0);
+                let windows = number("windows ").map(|n| "x".repeat(n));
+                let stdout = windows.unwrap_or_else(|| cmd.to_owned());
+                let receipt = json!({"stdout": stdout, "stderr": "launcher diagnostic", "exit_code": code,
                     "operator_context": context()});
                 let sent = stream.write_all(receipt.to_string().as_bytes()).await;
                 sent.unwrap();
@@ -824,6 +828,28 @@ mod tests {
                 assert!(!ran.is_empty(), "{case}");
                 assert_eq!(result["operator_context"], context(), "{case}");
             }
+        }
+        // A list of windows comes whole or not at all.
+        let rig = rig("", &[]).await;
+        for (size, given, code, why) in [
+            (7000, 7000, 0, "launcher diagnostic"),
+            (
+                1_048_577,
+                0,
+                1,
+                "Window/session receipt exceeds its safety bound",
+            ),
+        ] {
+            let args = json!({"size": size});
+            let result = dispatch_mios_verb_inner(&rig.app, "cu_window_list", &args, None).await;
+            let result = result.unwrap();
+            assert_eq!(result["output"], "x".repeat(given), "{size}");
+            assert_eq!(
+                (&result["exit_code"], &result["success"]),
+                (&json!(code), &json!(code == 0)),
+                "{size}"
+            );
+            assert_eq!(result["stderr"], why, "{size}");
         }
     }
 }

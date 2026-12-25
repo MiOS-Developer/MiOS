@@ -303,28 +303,15 @@ mod tests {
         App::for_test("", &[("MIOS_TOKENIZER_BACKEND", " Heuristic ")])
     }
 
-    /// Every byte, then a few merges, in the published file format.
-    fn small_vocabulary() -> Vec<u8> {
-        let merged = [
-            "he", "ll", "hell", "hello", " w", "or", " wor", "ld", " world", "aa", "aaaa", "aaa",
-            "日", "!!", "'ll", "ab",
-        ];
-        (0..=255u8)
-            .map(|b| vec![b])
-            .chain(merged.iter().map(|t| t.as_bytes().to_vec()))
-            .enumerate()
-            .flat_map(|(rank, token)| format!("{} {rank}\n", STANDARD.encode(token)).into_bytes())
-            .collect()
-    }
-
-    #[test]
-    fn a_cached_vocabulary_counts_and_cuts_as_the_reference_library_does() {
+    /// An App whose cached vocabulary is every byte and then `merged`, in the published file format.
+    fn with_vocabulary(merged: &[&str]) -> Arc<App> {
+        let bytes = (0..=255u8).map(|b| vec![b]);
+        let tokens = bytes.chain(merged.iter().map(|t| t.as_bytes().to_vec()));
+        let line = |(rank, token)| format!("{} {rank}\n", STANDARD.encode::<Vec<u8>>(token));
+        let data: String = tokens.enumerate().map(line).collect();
+        let digest = Sha256::digest(&data);
+        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let dir = tempfile::tempdir().unwrap();
-        let data = small_vocabulary();
-        let digest: String = Sha256::digest(&data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
         std::fs::write(dir.path().join("words"), data).unwrap();
         let encoding = Encoding {
             file: "words",
@@ -335,110 +322,154 @@ mod tests {
         app.preset(Tokenizer {
             vocabulary: Some(Vocabulary::load(dir.path(), &encoding).unwrap()),
         });
-        for (text, count, first_four) in [
-            ("hello world", 2, "hello world"),
-            ("HELLO'LL 12345\r\n  x", 19, "HELL"),
-            ("aaaaaaaaaaa", 3, "aaaaaaaaaaa"),
-            ("日本🎉 <|endoftext|>", 24, "日\u{fffd}"),
-            ("ababba  \n\n ", 9, "ababba"),
-            ("", 0, ""),
-        ] {
-            assert_eq!(count_text(&app, text), count, "{text:?}");
-            assert_eq!(truncate_to_tokens(&app, text, 4), first_four, "{text:?}");
-        }
-        assert_eq!(truncate_to_tokens(&app, "hello world", 1), "hello");
-        assert_eq!(truncate_to_tokens(&app, "hello world", 0), "");
+        app
     }
 
     #[test]
-    fn anything_unusable_falls_back_to_the_estimate() {
+    fn a_vocabulary_or_the_estimate_counts_and_cuts_as_the_python_did() {
+        let words = with_vocabulary(&[
+            "he", "ll", "hell", "hello", " w", "or", " wor", "ld", " world", "aa", "aaaa", "aaa",
+            "日", "!!", "'ll", "ab",
+        ]);
+        let (bytes, guess) = (with_vocabulary(&[]), heuristic());
+        let hello = "hello world ".repeat(17);
+        let (xs, ys, ab) = ("x".repeat(1000), "y".repeat(5000), "a b ".repeat(100));
+        #[rustfmt::skip]
+        let cases = [
+            // As the reference library does.
+            ("two words", &words, "hello world", 2, 4, "hello world"),
+            ("one of them", &words, "hello world", 2, 1, "hello"),
+            ("none of them", &words, "hello world", 2, 0, ""),
+            ("capitals", &words, "HELLO'LL 12345\r\n  x", 19, 4, "HELL"),
+            ("merges", &words, "aaaaaaaaaaa", 3, 4, "aaaaaaaaaaa"),
+            ("half a character", &words, "日本🎉 <|endoftext|>", 24, 4, "日\u{fffd}"),
+            ("lines", &words, "ababba  \n\n ", 9, 4, "ababba"),
+            ("no words", &words, "", 0, 4, ""),
+            ("a token a byte", &bytes, "hello", 5, 10, "hello"),
+            ("cut to the token", &bytes, "hello world", 11, 5, "hello"),
+            ("under the limit", &bytes, "hi", 2, 10, "hi"),
+            ("estimated", &guess, &hello, 51, 1, "hell"),
+            ("nothing", &guess, "", 0, 0, ""),
+            ("50 tokens", &guess, &xs, 250, 50, &xs[..200]),
+            ("0 tokens", &guess, &xs, 250, 0, ""),
+            ("1500 characters", &guess, &ys, 1250, 375, &ys[..1500]),
+            ("short", &guess, "short", 1, 100, "short"),
+            ("cut after a space", &guess, &ab, 100, 10, &ab[..39]),
+            ("a separator control", &guess, "ab \x1c cdé fg hij", 3, 1, "ab"),
+            ("exactly the limit", &guess, "éé  éé", 1, 1, "éé  éé"),
+            ("a space left alone", &guess, "x ", 0, 0, "x "),
+            ("below zero", &guess, "xyzw ", 1, -3, ""),
+        ];
+        for (label, app, text, count, limit, cut) in cases {
+            assert_eq!(count_text(app, text), count, "{label}");
+            assert_eq!(truncate_to_tokens(app, text, limit), cut, "{label}");
+        }
+
+        for name in ["r50k_base", "p50k_base", "cl100k_base", "o200k_base"] {
+            let pattern = Regex::new(encoding(name).unwrap().pattern);
+            assert!(pattern.is_ok(), "{name}");
+        }
+        // Whatever cannot be used gives the estimate.
+        const BACKEND: &str = "MIOS_TOKENIZER_BACKEND";
+        const ENCODING: &str = "MIOS_TOKENIZER_ENCODING";
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().to_str().unwrap();
         let file = encoding("cl100k_base").unwrap().file;
         std::fs::write(dir.path().join(file), "YQ== 0\n").unwrap();
-        for env in [
-            vec![],
-            vec![
-                ("MIOS_TOKENIZER_ENCODING", "cl100k_base"),
-                ("MIOS_TOKENIZER_CACHE_DIR", cache),
-            ],
-            vec![
-                ("MIOS_TOKENIZER_ENCODING", "o200k_base"),
-                ("TIKTOKEN_CACHE_DIR", cache),
-            ],
-            vec![("MIOS_TOKENIZER_BACKEND", "hf")],
-            vec![("MIOS_TOKENIZER_BACKEND", "no_such_backend")],
-        ] {
-            assert_eq!(count_text(&App::for_test("", &env), &"é".repeat(43)), 10);
-        }
-        let reason = |env: &[(&str, &str)]| configured_vocabulary(&App::for_test("", env)).err();
-        assert!(reason(&[
-            ("MIOS_TOKENIZER_ENCODING", "cl100k_base"),
+        let own_cache = [
+            (ENCODING, "cl100k_base"),
             ("MIOS_TOKENIZER_CACHE_DIR", cache),
-        ])
-        .unwrap()
-        .ends_with("checksum mismatch"));
-        for name in ["r50k_base", "p50k_base", "cl100k_base", "o200k_base"] {
-            assert!(
-                Regex::new(encoding(name).unwrap().pattern).is_ok(),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn messages_and_cuts_match_the_python_estimate() {
-        let app = heuristic();
-        let messages = [
-            json!({"role": "user", "content": "a".repeat(40)}),
-            json!({"content": []}),
-            json!({"content": {"k": null}}),
-            json!("skip"),
-            json!({"content": null, "tool_calls": [{"id": "é", "n": 1.5}]}),
-            json!({"content": 7, "function_call": {"name": "f"}}),
         ];
-        let tools = json!([{"type": "function", "function": {"name": "x"}}]);
-        // 144 and 95 characters.
-        assert_eq!(count_messages(&app, &messages, Some(&tools)), 36);
-        assert_eq!(count_messages(&app, &messages, None), 23);
-        assert_eq!(count_messages(&app, &[], Some(&json!([]))), 0);
-        for (text, limit, expected) in [
-            ("ab \x1c cdé fg hij", 1, "ab"),
-            ("éé  éé", 1, "éé  éé"),
-            ("x ", 0, "x "),
-            ("xyzw ", -3, ""),
-        ] {
-            assert_eq!(truncate_to_tokens(&app, text, limit), expected);
+        // The library's own variable comes first.
+        let library_cache = [
+            (ENCODING, "cl100k_base"),
+            ("MIOS_TOKENIZER_CACHE_DIR", "/nonexistent"),
+            ("TIKTOKEN_CACHE_DIR", cache),
+        ];
+        #[rustfmt::skip]
+        let unusable = [
+            (&[][..], None),
+            (&own_cache, Some("checksum mismatch")),
+            (&[(ENCODING, "o200k_base"), ("TIKTOKEN_CACHE_DIR", cache)], None),
+            (&library_cache, Some("checksum mismatch")),
+            (&[(BACKEND, "hf")], None),
+            (&[(BACKEND, "no_such_backend")], None),
+            (&[(BACKEND, "tiktoken"), (ENCODING, "")], Some("no encoding is configured")),
+            (&[(ENCODING, "x")], Some("unknown encoding \"x\"")),
+        ];
+        for (env, why) in unusable {
+            let app = App::for_test("", env);
+            assert_eq!(count_text(&app, &"é".repeat(43)), 10, "{env:?}");
+            if let Some(why) = why {
+                let error = configured_vocabulary(&app).err().unwrap();
+                let whole = error == why || why == "checksum mismatch";
+                assert!(whole && error.ends_with(why), "{env:?}: {error}");
+            }
         }
     }
 
     #[test]
-    fn usage_always_has_every_field() {
+    fn messages_are_counted_whole_and_usage_always_has_every_field() {
+        let (bytes, guess) = (with_vocabulary(&[]), heuristic());
+        let tools = json!([{"type": "function", "function": {"name": "x"}}]);
+        let mixed = json!([
+            {"role": "user", "content": "a".repeat(40)},
+            {"content": []},
+            {"content": {"k": null}},
+            "skip",
+            {"content": null, "tool_calls": [{"id": "é", "n": 1.5}]},
+            {"content": 7, "function_call": {"name": "f"}},
+        ]);
+        let arguments = format!("{{\"query\": \"{}\"}}", "a".repeat(400));
+        let search = json!({"id": "1", "function": {"name": "web_search", "arguments": arguments}});
+        let (long, short) = ("a".repeat(40), "b".repeat(12));
+        let two = |a: &str, b: &str| json!([{"role": "user", "content": a}, {"role": "assistant", "content": b}]);
+        let hi = json!([{"role": "assistant", "content": "hi"}]);
+        let calls = json!([{"role": "assistant", "content": "hi", "tool_calls": [search]}]);
+        #[rustfmt::skip]
+        let chats = [
+            // 144 and 95 characters.
+            ("every shape and a tool", &guess, mixed.clone(), Some(&tools), 36),
+            ("every shape", &guess, mixed, None, 23),
+            ("two messages and a tool", &guess, two(&long, &short), Some(&tools), 25),
+            ("two messages", &guess, two(&long, &short), None, 13),
+            ("nothing", &guess, json!([]), None, 0),
+            ("nothing and no tools", &guess, json!([]), Some(&json!([])), 0),
+            ("a short one", &guess, hi, None, 0),
+            ("a tool call", &guess, calls, None, 121),
+            ("with the vocabulary", &bytes, two("abc", "de"), None, 5),
+        ];
+        for (label, app, messages, tools, count) in chats {
+            let messages = messages.as_array().unwrap();
+            assert_eq!(count_messages(app, messages, tools), count, "{label}");
+        }
+
         let empty = r#"{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}"#;
-        assert_eq!(py::dumps(&normalize_usage(&Value::Null)), empty);
-        assert_eq!(py::dumps(&normalize_usage(&json!([1]))), empty);
-        assert_eq!(
-            py::dumps(&normalize_usage(&json!({
-                "prompt_tokens": 3, "completion_tokens": null,
-                "prompt_tokens_details": {"audio_tokens": 1},
-                "completion_tokens_details": {"reasoning_tokens": 9},
-            }))),
-            r#"{"prompt_tokens": 3, "completion_tokens": 0, "total_tokens": 3, "prompt_tokens_details": {"audio_tokens": 1, "cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 9}}"#
-        );
-        let total = |usage: Value| normalize_usage(&usage)["total_tokens"].clone();
-        assert_eq!(
-            total(json!({"prompt_tokens": 2, "completion_tokens": 5, "total_tokens": 11})),
-            11
-        );
-        assert_eq!(
-            total(json!({"prompt_tokens": 1.5, "completion_tokens": 2})),
-            3.5
-        );
-        let app = heuristic();
-        assert_eq!(usage_estimate(&app, "", "")["total_tokens"], 2);
-        assert_eq!(
-            usage_estimate(&app, &"a".repeat(40), &"b".repeat(12))["total_tokens"],
-            13
-        );
+        let told = json!({
+            "prompt_tokens": 3, "completion_tokens": null,
+            "prompt_tokens_details": {"audio_tokens": 1},
+            "completion_tokens_details": {"reasoning_tokens": 9},
+        });
+        let filled = r#"{"prompt_tokens": 3, "completion_tokens": 0, "total_tokens": 3, "prompt_tokens_details": {"audio_tokens": 1, "cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 9}}"#;
+        for (usage, expected) in [(Value::Null, empty), (json!([1]), empty), (told, filled)] {
+            assert_eq!(py::dumps(&normalize_usage(&usage)), expected, "{usage}");
+        }
+        for (usage, total) in [
+            (
+                json!({"prompt_tokens": 2, "completion_tokens": 5, "total_tokens": 11}),
+                json!(11),
+            ),
+            (
+                json!({"prompt_tokens": 1.5, "completion_tokens": 2}),
+                json!(3.5),
+            ),
+        ] {
+            assert_eq!(normalize_usage(&usage)["total_tokens"], total, "{usage}");
+        }
+        for (prompt, completion, counts) in [("", "", [1, 1, 2]), (&*long, &*short, [10, 3, 13])] {
+            let usage = usage_estimate(&guess, prompt, completion);
+            let keys = ["prompt_tokens", "completion_tokens", "total_tokens"];
+            assert_eq!(keys.map(|key| &usage[key]), counts, "{prompt:?}");
+        }
     }
 }
