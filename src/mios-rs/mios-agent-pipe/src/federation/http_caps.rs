@@ -772,28 +772,19 @@ mod tests {
             ),
             "a verb as an MCP tool"
         );
-        let reads = json!({"readOnlyHint": true});
-        let writes = json!({"readOnlyHint": false, "destructiveHint": false});
-        let destroys = json!({"readOnlyHint": false, "destructiveHint": true});
-        for (cfg, hints, permission) in [
-            (json!({"permission": "admin"}), &writes, "admin"),
-            (
-                json!({"permission": "read", "destructive": 1}),
-                &reads,
-                "read",
-            ),
-            (
-                json!({"permission": "read", "destructive": true}),
-                &destroys,
-                "read",
-            ),
-            (json!({"tier": "destructive"}), &destroys, "read"),
-            // Without a permission it counts as read elsewhere, but is not advertised as read-only.
-            (json!({}), &writes, "read"),
-        ] {
-            let tool = verb_tool("v", &cfg);
-            assert_eq!(&tool["annotations"], hints, "{cfg}");
-            assert_eq!(tool["_meta"]["mios/permission"], permission, "{cfg}");
+        // Without a permission it counts as read elsewhere, but is not advertised as read-only.
+        let hints = r#"
+            {"permission": "admin"} | {"readOnlyHint":false,"destructiveHint":false} | admin
+            {"permission": "read", "destructive": 1} | {"readOnlyHint":true} | read
+            {"permission": "read", "destructive": true} | {"readOnlyHint":false,"destructiveHint":true} | read
+            {"tier": "destructive"} | {"readOnlyHint":false,"destructiveHint":true} | read
+            {} | {"readOnlyHint":false,"destructiveHint":false} | read
+        "#;
+        for line in hints.trim().lines() {
+            let cells: Vec<_> = line.trim().split(" | ").collect();
+            let tool = verb_tool("v", &serde_json::from_str(cells[0]).unwrap());
+            assert_eq!(tool["annotations"].to_string(), cells[1], "{line}");
+            assert_eq!(tool["_meta"]["mios/permission"], cells[2], "{line}");
         }
 
         let named = |name: &str| json!({"function": {"name": name}});
@@ -803,19 +794,11 @@ mod tests {
         let counts = json!({"verbs": 2, "recipes": 1, "skills": 1});
         assert_eq!(list["counts"], counts, "counted tools");
 
-        for (text, number) in [
-            ("1.0", 1),
-            (" 1_000 ", 1000),
-            ("+5", 5),
-            ("0", 0),
-            ("-0", 0),
-            ("-3", -3),
-            ("007", 7),
-            ("3.000", 3),
-            ("0_1", 1),
-            ("99999999999999999999999", i64::MAX),
-        ] {
-            assert_eq!(query_int(text), Some(number), "query integer {text:?}");
+        let numbers = "1.0=1| 1_000 =1000|+5=5|0=0|-0=0|-3=-3|007=7|3.000=3|0_1=1|99999999999999999999999=9223372036854775807";
+        for row in numbers.split('|') {
+            let (text, number) = row.split_once('=').unwrap();
+            let number: i64 = number.parse().unwrap();
+            assert_eq!(query_int(text), Some(number), "query integer {row:?}");
         }
         for text in "|abc|+-1|-+1|1.5|1.|.0|1e3|--1|1__0|_1|1_|\u{663}|- 1".split('|') {
             assert_eq!(query_int(text), None, "query integer {text:?}");
@@ -838,46 +821,33 @@ mod tests {
             ("UTF-32LE", wide(u32::to_le_bytes)),
             ("UTF-32BE", wide(u32::to_be_bytes)),
         ] {
-            assert_eq!(
-                parse_json(&body),
-                Some(json!({"name": "é\u{1f600}"})),
-                "{label}"
-            );
+            let read = Some(json!({"name": "é\u{1f600}"}));
+            assert_eq!(parse_json(&body), read, "{label}");
         }
-        for (body, value) in [
-            (&b"5\0"[..], Some("5")),
-            (
-                br#"{"ok": NaN, "text": "a \ud83d"}"#,
-                Some("{\"ok\":null,\"text\":\"a \u{fffd}\"}"),
-            ),
-            (b"[-0]", Some("[0]")),
-            (
-                br#"{"intent":"dag","n":NaN}"#,
-                Some(r#"{"intent":"dag","n":null}"#),
-            ),
-            (b"{\0}", None),
-            (b"\xff\xfe{\0\0\xd8", None),
-            (b"\0", None),
-            (b"", None),
-        ] {
-            let got = parse_json(body).map(|value| value.to_string());
-            assert_eq!(got.as_deref(), value, "{}", body.escape_ascii());
+        let nul = parse_json(b"5\0");
+        assert_eq!(nul, Some(json!(5)), "a NUL after a number");
+        let read = r#"
+            {"ok": NaN, "text": "a \ud83d"} => {"ok":null,"text":"a REPLACED"}
+            [-0] => [0]
+            {"intent":"dag","n":NaN} => {"intent":"dag","n":null}
+        "#;
+        for line in read.trim().lines() {
+            let (body, value) = line.trim().split_once(" => ").unwrap();
+            let got = parse_json(body.as_bytes()).unwrap().to_string();
+            assert_eq!(got, value.replace("REPLACED", "\u{fffd}"), "{line}");
+        }
+        for body in [&b"{\0}"[..], b"\xff\xfe{\0\0\xd8", b"\0", b""] {
+            assert_eq!(parse_json(body), None, "{}", body.escape_ascii());
         }
 
         let body = b"\xef\xbb\xbf{\"none\": null, \"blank\": \" \\u001f\\u00a0\", \"params\": [], \"session_id\": 5}";
         let body = json_object(body).unwrap();
         assert_eq!(text_field(&body, "none"), "None", "null as text");
         assert_eq!(text_field(&body, "blank"), "", "blank text");
-        assert_eq!(
-            object_field(&body, "params"),
-            Some(json!({})),
-            "empty list as object"
-        );
-        assert_eq!(
-            session_field(&body).as_deref(),
-            Some("5"),
-            "a number as session"
-        );
+        let params = object_field(&body, "params");
+        assert_eq!(params, Some(json!({})), "empty list as object");
+        let session = session_field(&body);
+        assert_eq!(session.as_deref(), Some("5"), "a number as session");
         assert_eq!(session_field(&Map::new()), None, "no session");
     }
 
@@ -889,30 +859,26 @@ mod tests {
                 let skill = json!({"name": "deploy", "description": "d", "status": "promoted", "id": "skill:1",
                     "body": {"steps": [{"verb": "open_app", "args": {"name": "$app"}}]}});
                 let app = json!({"short_name": "firefox"});
-                let rows = if body.contains("status = \"promoted\"")
-                    || body.contains("name = \"deploy\"")
-                {
-                    json!([skill])
-                } else if body.contains("ORDER BY name") {
-                    json!([skill, {"name": "draft"}])
-                } else if body.contains("phrase = 'browser'") {
-                    json!([{"phrase": "browser", "apps": [app]}])
-                } else {
-                    json!([])
-                };
-                json(200, json!([{"result": rows}]))
+                let known = [
+                    ("status = \"promoted\"", json!([skill])),
+                    ("name = \"deploy\"", json!([skill])),
+                    ("ORDER BY name", json!([skill, {"name": "draft"}])),
+                    (
+                        "phrase = 'browser'",
+                        json!([{"phrase": "browser", "apps": [app]}]),
+                    ),
+                ];
+                let rows = known.into_iter().find(|(asked, _)| body.contains(asked));
+                json(
+                    200,
+                    json!([{"result": rows.map_or(json!([]), |(_, rows)| rows)}]),
+                )
             }
             "/v1/embeddings" => {
-                let sent = |name: &str| {
-                    headers
-                        .get(name)
-                        .map(|value| value.to_str().unwrap().to_owned())
-                };
-                let sent = ["authorization", "content-type", "x-drop"].map(sent);
-                json(
-                    201,
-                    json!({"data": [[0.1, 0.2]], "sent": sent, "body": body}),
-                )
+                let sent = ["authorization", "content-type", "x-drop"];
+                let sent = sent.map(|name| headers.get(name).map(|value| value.to_str().unwrap()));
+                let said = json!({"data": [[0.1, 0.2]], "sent": sent, "body": body});
+                json(201, said)
             }
             "/busy/embeddings" => json(429, json!({"error": "busy"})),
             "/vectors/embeddings" => r#"{"e": [-9.433050469559873]}"#.into_response(),
@@ -929,14 +895,15 @@ mod tests {
     async fn call(app: &Arc<App>, request: &str) -> (u16, String) {
         let (method, rest) = request.split_once(' ').unwrap();
         let (path, body) = rest.split_once(' ').unwrap_or((rest, ""));
-        let request = Request::builder().method(method).uri(path);
-        let request = request
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
             .header("Authorization", "Bearer k")
             .header("Content-Type", "application/json")
-            .header("X-Drop", "y");
-        let request = request.body(Body::from(body.to_owned())).unwrap();
+            .header("X-Drop", "y")
+            .body(Body::from(body.to_owned()));
         let service = router().with_state(app.clone());
-        let response = service.oneshot(request).await.unwrap();
+        let response = service.oneshot(request.unwrap()).await.unwrap();
         let status = response.status().as_u16();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX);
         let body = body.await.unwrap().to_vec();
@@ -951,19 +918,21 @@ mod tests {
         let (key, rest) = path.split_once('.').unwrap_or((path, ""));
         match (key, key.parse::<usize>()) {
             ("", _) => value.clone(),
-            ("*", _) => value
+            ("*", Err(_)) => json!(value
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|v| part(v, rest))
-                .collect(),
+                .collect::<Vec<_>>()),
             (_, Ok(at)) => part(&value[at], rest),
             _ => part(&value[key], rest),
         }
     }
 
-    /// Each request, with its body if it has one, on an App of its own; after ` => ` the status and, where it is
-    /// given, the exact reply. The lines below one are parts of its reply, as `part` finds them.
+    /// Each request, with its body if it has one, on an App of its own, after the variable that App is given if any;
+    /// after ` => ` the status and, where it is given, the exact reply. The lines below one are parts of its reply,
+    /// as `part` finds them. A reply of the embeddings backend is passed on as it came: writing its number again
+    /// would change it.
     const CASES: &str = r#"
         GET /skills/list?limit=7&limit=1.5 => 422 {"detail":[{"type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"1.5"}]}
         GET /v1/verbs?include_rare=%20off => 422 {"detail":[{"type":"bool_parsing","loc":["query","include_rare"],"msg":"Input should be a valid boolean, unable to interpret input","input":" off"}]}
@@ -1064,6 +1033,11 @@ mod tests {
             data.0.name = "MiOS AI"
             data.0.context_length = 65536
             data.0.input_modalities = ["text","image"]
+        MIOS_AGENT_PIPE_CTX=big GET /v1/models => 500 Internal Server Error
+        MIOS_AGENT_PIPE_BACKEND=AT/busy POST /v1/embeddings {} => 429 {"error":"busy"}
+        MIOS_AGENT_PIPE_BACKEND=AT/vectors POST /v1/embeddings {} => 200 {"e": [-9.433050469559873]}
+        MIOS_AGENT_PIPE_BACKEND=AT/html POST /v1/embeddings {} => 500 Internal Server Error
+        MIOS_AGENT_PIPE_BACKEND=http://127.0.0.1:1 POST /v1/embeddings {} => 502 {"error":{"message":"error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)","type":"backend_error"}}
     "#;
 
     const TOML: &str = r#"
@@ -1122,7 +1096,15 @@ mod tests {
                 assert_eq!(found, wanted, "{}: {path}", last.0);
                 continue;
             };
-            let app = app(TOML, &[]);
+            let asked = request
+                .replace("MARK", "\u{feff}")
+                .replace("AT/", &format!("{at}/"));
+            let variable = asked.split_once(' ').and_then(|(first, rest)| {
+                let (name, value) = first.split_once('=')?;
+                Some(((name, value), rest))
+            });
+            let (more, asked) = variable.map_or((vec![], &*asked), |(set, rest)| (vec![set], rest));
+            let app = app(TOML, &more);
             let known = &app.part::<A2aPeers>();
             let peer = json!({"url": "http://host:1", "heartbeat": 3});
             known.lock().peers.insert("a".into(), peer);
@@ -1133,17 +1115,12 @@ mod tests {
             let spent = app.part::<CostModel>().estimate("light", 12.0, 2, 3, false);
             app.part::<CostLedger>().record(&spent);
 
-            let (status, said) = call(&app, &request.replace("MARK", "\u{feff}")).await;
+            let (status, said) = call(&app, asked).await;
             let (code, exact) = expected.split_once(' ').unwrap_or((expected, &said));
-            assert_eq!(
-                (status.to_string().as_str(), said.as_str()),
-                (code, exact),
-                "{request}"
-            );
-            last = (
-                request.into(),
-                serde_json::from_str(&said).unwrap_or_default(),
-            );
+            let got = (&*status.to_string(), &*said);
+            assert_eq!(got, (code, exact), "{request}");
+            let said = serde_json::from_str(&said).unwrap_or_default();
+            last = (request.into(), said);
         }
 
         // One unreadable peer empties the whole list, those before it included.
@@ -1153,22 +1130,16 @@ mod tests {
             odd.part::<A2aPeers>().lock().peers.insert(id.into(), peer);
         }
         let error = r#"{"object":"mios.peer.digest","error":"the heartbeat of peer c is no number","peers":[]}"#;
-        assert_eq!(
-            call(&odd, "GET /v1/peers").await,
-            (200, error.into()),
-            "an unreadable peer"
-        );
+        let got = call(&odd, "GET /v1/peers").await;
+        assert_eq!(got, (200, error.into()), "an unreadable peer");
 
         let id = "[owui]\nmodel_id = 'mios-ai'\n";
         let name = "[ai]\nagent_model = 'Local'\n";
+        let both = format!("{id}{name}");
         for (toml, window, expected) in [
             (name, "65536", json!(["Local", "Local", 65536])),
             (id, " 65_536 ", json!(["mios-ai", "MiOS AI", 65536])),
-            (
-                &format!("{id}{name}"),
-                "8192",
-                json!(["mios-ai", "Local", 8192]),
-            ),
+            (&both, "8192", json!(["mios-ai", "Local", 8192])),
         ] {
             let app = app(toml, &[("MIOS_AGENT_PIPE_CTX", window)]);
             let (status, said) = call(&app, "GET /v1/models").await;
@@ -1177,45 +1148,6 @@ mod tests {
             let got = ["id", "name", "max_model_len"].map(|key| &said["data"][0][key]);
             assert_eq!(json!(got), expected, "{toml}");
             assert_eq!(said["data"].as_array().map(Vec::len), Some(1), "{toml}");
-        }
-
-        let raised = "Internal Server Error";
-        let gone = r#"{"error":{"message":"error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)","type":"backend_error"}}"#;
-        let backend = "MIOS_AGENT_PIPE_BACKEND";
-        for (name, value, request, status, text) in [
-            ("MIOS_AGENT_PIPE_CTX", "big", "GET /v1/models", 500, raised),
-            (
-                backend,
-                &format!("{at}/busy"),
-                "POST /v1/embeddings {}",
-                429,
-                r#"{"error":"busy"}"#,
-            ),
-            // The text is passed on as it came: writing the number again would change it.
-            (
-                backend,
-                &format!("{at}/vectors"),
-                "POST /v1/embeddings {}",
-                200,
-                r#"{"e": [-9.433050469559873]}"#,
-            ),
-            (
-                backend,
-                &format!("{at}/html"),
-                "POST /v1/embeddings {}",
-                500,
-                raised,
-            ),
-            (
-                backend,
-                "http://127.0.0.1:1",
-                "POST /v1/embeddings {}",
-                502,
-                gone,
-            ),
-        ] {
-            let got = call(&app("", &[(name, value)]), request).await;
-            assert_eq!(got, (status, text.into()), "{name}={value}: {request}");
         }
 
         // Work that was started outlives its request.
@@ -1227,10 +1159,7 @@ mod tests {
         assert!(futures_util::poll!(&mut work).is_pending());
         drop(work);
         assert_eq!(finished.await, Ok(()), "work whose request is gone");
-        assert_eq!(
-            to_the_end(async { 1 }).await,
-            Some(1),
-            "work that was waited for"
-        );
+        let waited = to_the_end(async { 1 }).await;
+        assert_eq!(waited, Some(1), "work that was waited for");
     }
 }
