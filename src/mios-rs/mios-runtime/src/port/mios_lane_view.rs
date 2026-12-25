@@ -823,6 +823,7 @@ mod tests {
         for (lane, closed, age, width, expected) in [
             ("l", false, 40, 60, "l opus idle for 40s 12 tools"),
             (long, false, 0, 27, "a-very-long-lane-i… run 12t"),
+            ("l", true, 100, 60, "l opus finished 12 tools"),
             ("l", true, 100, 18, "l done 12t"),
         ] {
             let turn = Turn {
