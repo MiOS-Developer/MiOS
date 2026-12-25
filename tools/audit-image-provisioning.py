@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Post-build image-audit validator asserting provisioning status (AGY / task_3332).
-# AI-related: usr/share/mios/mios.toml, tests/test-audit-image-provisioning.py, Justfile
+# AI-related: usr/share/mios/mios.toml, src/mios-rs/mios-tests/src/image_build/formats.rs, Justfile
 
 import os
 import re
