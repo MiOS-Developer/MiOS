@@ -2,9 +2,8 @@
 
 Each `<case>.toml` is a trycmd cmd fixture (`args`, `status.code`, `stdout`,
 `stderr`, optional `[env.add]`); `<case>.in/` is its scan root and the working
-directory. Expected output was captured from the frozen Python reference
-(`_ORACLE_SOURCE` in `tests/test_hardcode_lint_parity.py`, the former
-`usr/libexec/mios/mios-hardcode-lint`), not from the native binary. The native
+directory. Expected output was captured from the former Python program
+`usr/libexec/mios/mios-hardcode-lint`, not from the native binary. The native
 binary must reproduce every fixture byte for byte.
 
 Input files carry a `.fixture` suffix so the repository lint never scans them;
