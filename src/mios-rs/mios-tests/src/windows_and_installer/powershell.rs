@@ -342,18 +342,18 @@ fn profile_install() -> Check {
 Pull "$repo/Get-MiOS.ps1" Install-MiOSPowerShellProfile Get-MiosInstalledLayout Assert-MiosNoReparsePath Set-MiosPrivateUserTomlAcl Import-MiosUserToml ConvertTo-MiosNativeArgument Get-MiosLinuxLogin Sync-MiosUserTomlToBuilder Update-MiosWindowsBuildCheckout |
     Set-Content "$PSScriptRoot/functions.ps1"
 . "$PSScriptRoot/functions.ps1"
-function Get-MiosWindowsInstallRoot { param($Elevated) "$PSScriptRoot/installed" }
+function Get-MiosWindowsInstallRoot { param($Elevated) "$PSScriptRoot/O'Brien" }
 function Get-MiosWindowsBootstrapRoot { "$PSScriptRoot/none" }
 function Test-MiosElevated { $false }
 function Get-MiosTomlValue { param($Section, $Key, $Default) $Default }
 $MiosOmpJson = '{}'; $MiosBootstrapRaw = 'https://example.invalid/raw'
 $PROFILE = [pscustomobject]@{ CurrentUserAllHosts = "$PSScriptRoot/user/profile.ps1" }
 1..2 | ForEach-Object { Install-MiOSPowerShellProfile 6>$null }
-. "$PSScriptRoot/installed/powershell/profile-install.ps1"
+. "$PSScriptRoot/O'Brien/powershell/profile-install.ps1"
 $i = $MiosInstall
 ConvertTo-Json @($i.InstallRoot, $i.NativeBin, $i.BootstrapRaw, $i.DevDistro, $i.Cols)"#;
     let values = answers(pwsh(dir.path(), &json!(null), script)?)?;
-    let root = dir.path().join("installed");
+    let root = dir.path().join("O'Brien");
     let want = json!([
         root,
         root.join("bin"),
@@ -375,7 +375,8 @@ ConvertTo-Json @($i.InstallRoot, $i.NativeBin, $i.BootstrapRaw, $i.DevDistro, $i
     for once in once.lines() {
         assert_eq!(user.matches(once).count(), 1, "{once} after two installs");
     }
-    has(&user, &[&format!("\n    . '{}'\n", body.display())])?;
+    let quoted = body.display().to_string().replace('\'', "''");
+    has(&user, &[&format!("\n    . '{quoted}'\n")])?;
     // The body is copied as it is, so nothing may be left for the installer to fill in.
     assert!(tracked.lines().count() > 400);
     has(tracked, &["profile-install.ps1"])?;
