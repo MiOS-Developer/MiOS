@@ -168,3 +168,37 @@ pub fn check(src: &str, name: &str) -> Result<(), SsotError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_value_is_shown_at_its_line() {
+        for (src, what, shown) in [
+            ("# h\u{e9}llo \u{fc}n\u{ef}\n[security.sigstore]\npolicy_mode = \"insecureAcceptEverything\"\n",
+                "[security.sigstore].policy_mode", " 3 | policy_mode = \"insecureAcceptEverything\""),
+            ("[pods.a]\nnetwork = \"host\"\nmembers = \"x\"\n", "[pods.a].members", " 3 | members = \"x\""),
+            ("[[security.sigstore.scopes]]\ntype = \"reject\"\n[[security.sigstore.scopes]]\ntype = \"nope\"\n",
+                "[security.sigstore.scopes].type", " 4 | type = \"nope\""),
+        ] {
+            let error = check(src, "t.toml").unwrap_err();
+            let SsotError::InvalidValue { span, .. } = &error else { panic!("{error}") };
+            let value = &src[span.offset()..span.offset() + span.len()];
+            assert!(shown.ends_with(&format!(" = {value}")), "marks {value}");
+            let mut said = String::new();
+            let ascii = miette::GraphicalTheme { characters: miette::ThemeCharacters::ascii(), styles: miette::ThemeStyles::none() };
+            miette::GraphicalReportHandler::new_themed(ascii).render_report(&mut said, &error).unwrap();
+            for part in ["mios::ssot::invalid_value", what, shown, "help:"] {
+                assert!(said.contains(part), "no {part} in:\n{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn good_values_and_the_shipped_settings_pass() {
+        check("[security.sigstore]\npolicy_mode = \"reject\"\n", "t.toml").unwrap();
+        check(include_str!("../../../../usr/share/mios/mios.toml"), "mios.toml").unwrap();
+        assert!(matches!(check("[a", "t.toml"), Err(SsotError::Parse(_))));
+    }
+}
