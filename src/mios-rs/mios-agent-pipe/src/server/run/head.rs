@@ -391,6 +391,7 @@ fn offers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::sched::tests::rows;
 
     /// What the HTTP library reads when `sent` arrives in pieces of this size.
     fn read(sent: &[u8], step: usize) -> Vec<u8> {
@@ -424,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn targets_are_encoded_and_nothing_else_is() {
+    fn heads_are_handed_over_as_the_python_reads_them() {
         let quoted = "GET /a?b=\"<c>\"`# HTTP/1.1\r\nHost: \"<x>\"\r\n";
         let encoded = "GET /a?b=%22%3Cc%3E%22%60%23 HTTP/1.1\r\nHost: \"<x>\"\r\n";
         let body = "GET /\"<\r\n\r\n\"";
@@ -473,10 +474,8 @@ mod tests {
                 assert_eq!(String::from_utf8_lossy(&got), seen, "in steps of {step}");
             }
         }
-    }
 
-    #[test]
-    fn a_body_that_comes_broken_with_its_head_spoils_it() {
+        // A body that comes broken together with its head spoils it.
         let head = "POST / HTTP/1.1\r\nTransfer-Encoding: Chunked \r\n\r\n";
         for (body, broken) in [
             ("", false),
@@ -511,107 +510,82 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_path_is_decoded_once() {
-        for (path, seen) in [
-            ("/v1/%74ools", "/v1/tools"),
-            ("/v1%2Fverbs?a=%2F", "/v1/verbs?a=%2F"),
-            ("/a%2541%3Fb%23%00%", "/a%2541%3Fb%23%00%25"),
-            ("/%ff/%C3%A9%20;=", "/%EF%BF%BD/%C3%A9%20;="),
-            ("/%2Fevil/x", "//evil/x"),
-        ] {
-            assert_eq!(respelled(&path.parse().unwrap()).unwrap().unwrap(), seen);
+    #[tokio::test]
+    async fn paths_are_decoded_once_and_half_a_handshake_is_refused() {
+        // "=" keeps the address as it was sent.
+        for [sent, seen] in rows(
+            "/v1/%74ools          | /v1/tools
+             /v1%2Fverbs?a=%2F    | /v1/verbs?a=%2F
+             /a%2541%3Fb%23%00%   | /a%2541%3Fb%23%00%25
+             /%ff/%C3%A9%20;=     | /%EF%BF%BD/%C3%A9%20;=
+             /%2Fevil/x           | //evil/x
+             /%6cogin?a=%6c       | /login?a=%6c
+             /v1/%61gents%2F      | /v1/agents/
+             /%2541%3f%%4         | /%2541%3F%25%254
+             /a%2e%2E/%+1/%ff     | /a../%25+1/%EF%BF%BD
+             /a%2e%2E/%+1/%é      | /a../%25+1/%25%C3%A9
+             /v1/trace/%ff%fe     | /v1/trace/%EF%BF%BD%EF%BF%BD
+             http://127.0.0.1:1/health?x=1 | /http://127.0.0.1:1/health?x=1
+             /v1/tools?a=%2F      | =
+             /login?a=%6c         | =
+             *                    | =
+             /                    | =",
+        ) {
+            let got = respelled(&sent.parse().unwrap()).unwrap();
+            let got = got.map_or("=".into(), |uri| uri.to_string());
+            assert_eq!(got, seen, "{sent}");
         }
-        let kept = respelled(&"/v1/tools?a=%2F".parse().unwrap());
-        assert_eq!(kept.unwrap(), None);
         // Each of these bytes becomes nine.
         let long = format!("/%6cogin/{}", "%e9".repeat(9000));
         assert!(respelled(&long.parse().unwrap()).is_err());
-    }
 
-    #[tokio::test]
-    async fn half_a_handshake_is_refused_in_the_words_of_the_python() {
-        const KEY: (&str, &str) = ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
-        const VERSION: (&str, &str) = ("sec-websocket-version", "13");
-        let ask = |method: &str, extra: usize, headers: &[(&str, &str)]| {
+        // Method, further headers or one that long, the four headers of a handshake ('' is an empty one, KEY a good
+        // key), and the refusal; none for a whole handshake.
+        for row in rows(
+            "GET  | 124  | Upgrade                  | websocket      | KEY     | 13 |     |
+             GET  | 0    | ,, keep-alive ,,Upgrade, | WebSocket      | KEY     | 13 |     |
+             GET  | 125  | Upgrade                  | websocket      | KEY     | 13 | 400 | HTTP; too many HTTP headers.
+             POST | 0    | Upgrade                  | websocket      | KEY     | 13 | 400 | HTTP; unsupported HTTP method: POST.
+             GET  | long | Upgrade                  | websocket      | KEY     | 13 | 400 | HTTP; line too long.
+             GET  | 0    | Upgrade                  | websocket      |         | 13 | 400 | missing Sec-WebSocket-Key header; 'sec-websocket-key'.
+             GET  | 0    | Upgrade                  | websocket      | KEY KEY | 13 | 400 | invalid Sec-WebSocket-Key header: multiple values; 'Sec-WebSocket-Key'.
+             GET  | 0    | Upgrade                  | websocket      | YWJj    | 13 | 400 | invalid Sec-WebSocket-Key header: YWJj.
+             GET  | 0    | Upgrade                  | websocket      | KEY     | '' | 400 | empty Sec-WebSocket-Version header.
+             GET  | 0    | Upgrade                  | websocket      | KEY     | 8  | 400 | invalid Sec-WebSocket-Version header: 8.
+             GET  | 0    | a b, upgrade             | websocket      | KEY     | 13 | 400 | invalid Connection header: expected comma at 2 in a b, upgrade.
+             GET  | 0    | Upgrade                  | ''             | KEY     | 13 | 400 | invalid Upgrade header: expected protocol at 0 in .
+             GET  | 0    | Upgrade                  | h2c/1, websocket | KEY   | 13 | 426 | invalid Upgrade header: h2c/1, websocket.",
+        ) {
+            let [method, extra, connection, upgrade, keys, version, status, why] = row;
             let mut request = hyper::Request::builder().method(method).uri("/x");
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            for n in 0..extra {
+            for n in 0..extra.parse().unwrap_or(0) {
                 request = request.header(format!("x{n}"), "1");
             }
-            refuse_handshake(&request.body(()).unwrap())
-        };
-        let whole = |connection, upgrade| {
-            [
-                ("connection", connection),
-                ("upgrade", upgrade),
-                KEY,
-                VERSION,
-            ]
-        };
-        let good = whole("Upgrade", "websocket");
-        assert!(ask("GET", 124, &good).is_none());
-        assert!(ask("GET", 0, &whole(",, keep-alive ,,Upgrade,", "WebSocket")).is_none());
-        let http = "did not receive a valid HTTP request; ";
-        let long = "a".repeat(WEBSOCKET_LINE - 4);
-        for (response, status, why) in [
-            (ask("GET", 125, &good), 400, format!("{http}too many HTTP headers.\n")),
-            (ask("POST", 0, &good), 400, format!("{http}unsupported HTTP method: POST.\n")),
-            (
-                ask("GET", 0, &[&good[..], &[("x", &long)]].concat()),
-                400,
-                format!("{http}line too long.\n"),
-            ),
-            (
-                ask("GET", 0, &[good[0], good[1], VERSION]),
-                400,
-                "missing Sec-WebSocket-Key header; 'sec-websocket-key'.\n".into(),
-            ),
-            (
-                ask("GET", 0, &[&good[..], &[KEY]].concat()),
-                400,
-                "invalid Sec-WebSocket-Key header: multiple values; 'Sec-WebSocket-Key'.\n".into(),
-            ),
-            (
-                ask("GET", 0, &[good[0], good[1], ("sec-websocket-key", "YWJj"), VERSION]),
-                400,
-                "invalid Sec-WebSocket-Key header: YWJj.\n".into(),
-            ),
-            (
-                ask("GET", 0, &[good[0], good[1], KEY, ("sec-websocket-version", "")]),
-                400,
-                "empty Sec-WebSocket-Version header.\n".into(),
-            ),
-            (
-                ask("GET", 0, &[good[0], good[1], KEY, ("sec-websocket-version", "8")]),
-                400,
-                "invalid Sec-WebSocket-Version header: 8.\n".into(),
-            ),
-            (
-                ask("GET", 0, &whole("a b, upgrade", "websocket")),
-                400,
-                "invalid Connection header: expected comma at 2 in a b, upgrade.\n".into(),
-            ),
-            (
-                ask("GET", 0, &whole("Upgrade", "")),
-                400,
-                "invalid Upgrade header: expected protocol at 0 in .\n".into(),
-            ),
-            (
-                ask("GET", 0, &whole("Upgrade", "h2c/1, websocket")),
-                426,
-                "invalid Upgrade header: h2c/1, websocket.\n\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n".into(),
-            ),
-        ] {
-            let (parts, body) = response.unwrap().into_parts();
+            if extra == "long" {
+                request = request.header("x", "a".repeat(WEBSOCKET_LINE - 4));
+            }
+            let single = [("connection", connection), ("upgrade", upgrade), ("sec-websocket-version", version)];
+            let keys = keys.split_whitespace().map(|key| ("sec-websocket-key", key));
+            for (name, value) in single.into_iter().chain(keys) {
+                let value = value.replace("''", "").replace("KEY", "dGhlIHNhbXBsZSBub25jZQ==");
+                request = request.header(name, value);
+            }
+            let refusal = refuse_handshake(&request.body(()).unwrap());
+            assert_eq!(refusal.is_none(), status.is_empty(), "{row:?}");
+            let Some(refusal) = refusal else { continue };
+            let (parts, body) = refusal.into_parts();
             let body = axum::body::to_bytes(body, 1 << 14).await.unwrap();
-            let text = format!("Failed to open a WebSocket connection: {why}");
-            assert_eq!((parts.status.as_u16(), &body[..]), (status, text.as_bytes()));
-            assert_eq!(parts.headers["content-type"], "text/plain");
-            assert_eq!(parts.headers["connection"], "close");
-            assert_eq!(parts.headers.contains_key("upgrade"), status == 426);
+            let why = why.replace("HTTP; ", "did not receive a valid HTTP request; ");
+            let hint = match status {
+                "426" => "\nYou cannot access a WebSocket server directly with a browser. You need a WebSocket client.\n",
+                _ => "",
+            };
+            let text = format!("Failed to open a WebSocket connection: {why}\n{hint}");
+            assert_eq!(std::str::from_utf8(&body), Ok(&*text), "{row:?}");
+            assert_eq!(parts.status.as_str(), status, "{row:?}");
+            assert_eq!(parts.headers["content-type"], "text/plain", "{row:?}");
+            assert_eq!(parts.headers["connection"], "close", "{row:?}");
+            assert_eq!(parts.headers.contains_key("upgrade"), status == "426", "{row:?}");
         }
     }
 }

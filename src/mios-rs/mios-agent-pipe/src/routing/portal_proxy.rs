@@ -322,6 +322,12 @@ fn rewrite_set_cookie(cookie: &str, port: i64, scheme: &str) -> String {
     out.join("; ")
 }
 
+/// Guacamole 1.6.0 decodes pictures with the browser's ImageDecoder where there is one (Safari since 27.3), never closes
+/// the decoded frames and has no handler for a failed decode. Its display draws in order, so one picture that never
+/// arrives freezes the desktop while taps still reach it. Without ImageDecoder it decodes with plain images, and a
+/// failed one is skipped. Upstream closes the frames after 1.6.0 (Display.js drawStream).
+const GUAC_PLAIN_IMAGES: &str = "<script>try{window.ImageDecoder=undefined;}catch(e){}</script>";
+
 /// Root-relative links into the proxy, and the page's `<base>` kept on its own folder: an app under a path loads its
 /// files by relative name, so a base at the proxy root would ask for them in the wrong place.
 fn rewrite_html(text: &str, port: i64, path: &str) -> String {
@@ -374,6 +380,11 @@ fn rewrite_html(text: &str, port: i64, path: &str) -> String {
         }
     }
     out.push_str(&text[done..]);
+    if format!("{folder}/").starts_with("/guacamole/") {
+        if let Some(head) = HEAD.find(&out) {
+            out.insert_str(head.end(), GUAC_PLAIN_IMAGES);
+        }
+    }
     out
 }
 
@@ -637,6 +648,10 @@ struct Counts {
     last: Instant,
     slowest: Duration,
     writing_since: Option<Instant>,
+    /// A frame ends with a sync instruction; the browser answers it once the frame is drawn. Desktop syncs without
+    /// browser syncs mean a frozen picture, whatever the other counters say.
+    syncs: usize,
+    last_sync: Instant,
 }
 
 impl Traffic {
@@ -647,6 +662,8 @@ impl Traffic {
             last: started,
             slowest: Duration::ZERO,
             writing_since: None,
+            syncs: 0,
+            last_sync: started,
         }))
     }
     fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
@@ -655,7 +672,7 @@ impl Traffic {
     fn start_write(&self) {
         self.counts().writing_since = Some(Instant::now());
     }
-    fn finish_write(&self, units: usize) {
+    fn finish_write(&self, units: usize, syncs: usize) {
         let mut counts = self.counts();
         let now = Instant::now();
         if let Some(since) = counts.writing_since.take() {
@@ -664,6 +681,10 @@ impl Traffic {
         counts.frames += 1;
         counts.units += units;
         counts.last = now;
+        if syncs > 0 {
+            counts.syncs += syncs;
+            counts.last_sync = now;
+        }
     }
 }
 
@@ -675,6 +696,11 @@ impl Counts {
         self.writing_since
             .map_or(0.0, |since| since.elapsed().as_secs_f64() * 1000.0)
     }
+}
+
+/// The characters and the sync instructions of a message of text.
+fn measure(text: &str) -> (usize, usize) {
+    (text.chars().count(), text.matches("4.sync,").count())
 }
 
 /// The close code for a side that broke the protocol; None when its connection just ended.
@@ -780,15 +806,15 @@ where
             if desktop && message.is_empty() {
                 continue;
             }
-            let units = match &message {
-                Message::Text(text) if desktop => text.chars().count(),
-                message => message.len(),
+            let (units, syncs) = match &message {
+                Message::Text(text) if desktop => measure(text),
+                message => (message.len(), 0),
             };
             sent.start_write();
             if to_upstream.lock().await.send(message).await.is_err() {
                 break ("desktop-write", "ConnectionClosed".into(), 1000);
             }
-            sent.finish_write(units);
+            sent.finish_write(units, syncs);
         }
     };
     let downward = async {
@@ -812,10 +838,10 @@ where
                 }
                 None => break ("desktop-read", "1006".into(), 1000),
             };
-            let units = match &message {
-                ws::Message::Text(text) if desktop => text.chars().count(),
-                ws::Message::Binary(bytes) => bytes.len(),
-                _ => 0,
+            let (units, syncs) = match &message {
+                ws::Message::Text(text) if desktop => measure(text),
+                ws::Message::Binary(bytes) => (bytes.len(), 0),
+                _ => (0, 0),
             };
             let shown = match &message {
                 ws::Message::Text(text) if desktop => Some(text.clone()),
@@ -825,7 +851,7 @@ where
             if to_browser.lock().await.send(message).await.is_err() {
                 break ("browser-write", "ConnectionClosed".into(), 1000);
             }
-            received.finish_write(units);
+            received.finish_write(units, syncs);
             let size = shown.and_then(|text| hold().release(&text));
             if let Some(size) = size {
                 if to_upstream
@@ -852,7 +878,8 @@ where
              browser_frames={} desktop_frames={} browser_idle={:.1}s desktop_idle={:.1}s \
              browser_payload_units={} desktop_payload_units={} \
              to_desktop_max_write_ms={:.1} to_browser_max_write_ms={:.1} \
-             to_desktop_pending_ms={:.1} to_browser_pending_ms={:.1}",
+             to_desktop_pending_ms={:.1} to_browser_pending_ms={:.1} \
+             browser_syncs={} desktop_syncs={} browser_sync_idle={:.1}s desktop_sync_idle={:.1}s",
             started.elapsed().as_secs_f64(),
             sent.frames,
             received.frames,
@@ -863,7 +890,11 @@ where
             sent.slowest_ms(),
             received.slowest_ms(),
             sent.pending_ms(),
-            received.pending_ms()
+            received.pending_ms(),
+            sent.syncs,
+            received.syncs,
+            sent.last_sync.elapsed().as_secs_f64(),
+            received.last_sync.elapsed().as_secs_f64()
         );
     }
     let (to_tell_browser, to_tell_service) = match side {
@@ -1166,7 +1197,7 @@ mod tests {
         }
         // Relative links stay: the base leads them to the page's own folder.
         const GUACAMOLE: &str = r#"<head><link href="images/logo-64.png"><link href="guacamole.css"></head><script src="guacamole-common-js/all.min.js">"#;
-        let based = r#"<head><base href="/portal/proxy/9302/guacamole/">"#;
+        let based = r#"<head><script>try{window.ImageDecoder=undefined;}catch(e){}</script><base href="/portal/proxy/9302/guacamole/">"#;
         let based = GUACAMOLE.replace("<head>", based);
         for (from, path, to) in [
             (
@@ -1194,7 +1225,7 @@ mod tests {
             (
                 r#"<head><base href=""></head>"#,
                 "/guacamole/",
-                r#"<head><base href="/portal/proxy/9302/guacamole/"></head>"#,
+                r#"<head><script>try{window.ImageDecoder=undefined;}catch(e){}</script><base href="/portal/proxy/9302/guacamole/"></head>"#,
             ),
             (
                 r#"<head><base href="/a b"></head>"#,
@@ -1205,6 +1236,27 @@ mod tests {
                 "<head></head>",
                 "/\"><script>alert(1)</script>/x",
                 r#"<head><base href="/portal/proxy/9302/%22%3E%3Cscript%3Ealert%281%29%3C/script%3E/"></head>"#,
+            ),
+            // Guacamole's own pages, where the switch comes before every script.
+            (
+                r#"<header></header><HEAD lang="x"><script src="a.js"></script><head>"#,
+                "/guacamole/app/index.html",
+                r#"<header></header><HEAD lang="x"><script>try{window.ImageDecoder=undefined;}catch(e){}</script><base href="/portal/proxy/9302/guacamole/app/"><script src="a.js"></script><head>"#,
+            ),
+            (
+                r#"<head><base href=""><script src="/b.js">"#,
+                "//guacamole/",
+                r#"<head><script>try{window.ImageDecoder=undefined;}catch(e){}</script><base href="/portal/proxy/9302/guacamole/"><script src="/portal/proxy/9302/b.js">"#,
+            ),
+            (
+                "<head>",
+                "/guacamole",
+                r#"<head><base href="/portal/proxy/9302/">"#,
+            ),
+            (
+                "<head>",
+                "/app/guacamole/",
+                r#"<head><base href="/portal/proxy/9302/app/guacamole/">"#,
             ),
         ] {
             assert_eq!(rewrite_html(from, 9302, path), to, "page {from} at {path}");
@@ -1262,11 +1314,13 @@ mod tests {
         traffic.start_write();
         std::thread::sleep(Duration::from_millis(20));
         assert!(traffic.counts().pending_ms() >= 20.0, "unfinished write");
-        traffic.finish_write(7);
+        traffic.finish_write(7, 2);
         traffic.start_write();
-        traffic.finish_write(3);
+        traffic.finish_write(3, 0);
         let counts = traffic.counts();
-        assert_eq!((counts.frames, counts.units), (2, 10), "write totals");
+        let totals = (counts.frames, counts.units, counts.syncs);
+        assert_eq!(totals, (2, 10, 2), "write totals");
+        assert!(counts.last_sync < counts.last, "a write without a sync");
         assert!(counts.slowest_ms() >= 20.0, "slowest write");
         assert_eq!(counts.pending_ms(), 0.0, "finished write");
     }
@@ -1674,6 +1728,24 @@ mod tests {
             1000,
             "phone held it up"
         );
+        // Several syncs in a message count, one in bytes or over two messages does not.
+        let (mut client, mut service) = relay.open(TUNNEL).await;
+        sleep(Duration::from_millis(300)).await;
+        for text in ["4.sync,1.0;4.sync,1.1;", "4.sync,1.2;", "4.sy", "nc,1.3;"] {
+            service.send(ws::Message::text(text)).await.unwrap();
+            assert_eq!(client.next().await.unwrap().unwrap(), Message::text(text));
+        }
+        let bytes = ws::Message::Binary("4.sync,1.4;".into());
+        service.send(bytes).await.unwrap();
+        client.next().await.unwrap().unwrap();
+        client.send(Message::text("4.sync,1.0;")).await.unwrap();
+        service.recv().await.unwrap().unwrap();
+        client.send(Message::Close(None)).await.unwrap();
+        assert_eq!(
+            service_told(&mut service, "frozen picture").await,
+            1000,
+            "frozen picture"
+        );
         let (client, mut service) = relay.open("another/websocket-tunnel").await;
         drop(client);
         assert_eq!(
@@ -1879,13 +1951,26 @@ mod tests {
             (
                 "round trips",
                 "browser status=1000",
-                [4, 44, 2 * 22, 2 * packets],
+                [4, 44, 2 * 22, 2 * packets, 0, 0],
             ),
-            ("phone gone", "browser status=1006", [0; 4]),
-            ("phone closed", "browser status=4001", [0; 4]),
-            ("desktop closed", "desktop status=1000", [0, 1, 0, one]),
-            ("desktop failed", "desktop-read status=1011", [0, 1, 0, one]),
-            ("phone held it up", "browser status=1005", [0; 4]),
+            ("phone gone", "browser status=1006", [0; 6]),
+            ("phone closed", "browser status=4001", [0; 6]),
+            (
+                "desktop closed",
+                "desktop status=1000",
+                [0, 1, 0, one, 0, 0],
+            ),
+            (
+                "desktop failed",
+                "desktop-read status=1011",
+                [0, 1, 0, one, 0, 0],
+            ),
+            ("phone held it up", "browser status=1005", [0; 6]),
+            (
+                "frozen picture",
+                "browser status=1005",
+                [1, 5, 11, 55, 1, 3],
+            ),
         ];
         assert_eq!(ended.len(), rows.len(), "{ended:#?}");
         for ((row, first, counts), line) in rows.into_iter().zip(ended) {
@@ -1904,6 +1989,8 @@ mod tests {
                 "desktop_frames",
                 "browser_payload_units",
                 "desktop_payload_units",
+                "browser_syncs",
+                "desktop_syncs",
             ];
             assert_eq!(names.map(field), counts.map(|n| n as f64), "{row}: {line}");
             let held = row == "phone held it up";
@@ -1914,9 +2001,18 @@ mod tests {
             assert!(field("to_browser_max_write_ms") >= 0.0, "{row}: {line}");
             if counts[0] == 0 {
                 assert_eq!(field("to_desktop_max_write_ms"), 0.0, "{row}: {line}");
-            } else {
+            }
+            if row == "round trips" {
                 let least = PACE.as_secs_f64() * (ROUNDS * PACKETS) as f64;
                 assert!(field("elapsed") >= least, "{row}: {line}");
+            }
+            for (syncs, idle) in [
+                (counts[4], "browser_sync_idle"),
+                (counts[5], "desktop_sync_idle"),
+            ] {
+                // Without a sync the idle time runs from the start.
+                let synced = field("elapsed") - field(idle) >= 0.2;
+                assert_eq!(synced, syncs > 0, "{row}: {idle}: {line}");
             }
         }
     }
