@@ -1,5 +1,5 @@
 // AI-hint: Blade coverage: every container and long-running unit is capability-gated, seat-side or registered ungated, and nothing starts, or serves only, a unit gated off.
-use super::support::{present, repr, ssot, Check, Ctx, SSOT};
+use super::support::{plain, present, repr, ssot, Check, Ctx, SSOT};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -51,10 +51,6 @@ fn table(parent: &Table, key: &str) -> Result<Table, String> {
             repr(other)
         )),
     }
-}
-
-fn plain(value: &Value) -> String {
-    value.as_str().map_or_else(|| repr(value), str::to_owned)
 }
 
 /// The names an array lists or a table keys, empty when undeclared.

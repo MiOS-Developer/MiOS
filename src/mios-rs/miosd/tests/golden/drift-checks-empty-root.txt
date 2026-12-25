@@ -295,17 +295,13 @@ FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/m
 Error: generate-egress-firewall: Failed to read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_egress_firewall: usr/share/mios/security/egress.nft is STALE vs mios.toml [security.egress] -- regenerate with mios-gen egress-firewall
 [98-drift-checks] VIOLATION: check_rpm_gpgcheck: [rpm-gpg] no [security.rpm] in <ROOT>/usr/share/mios/mios.toml
-[98-drift-checks] VIOLATION: check_blade_dropins: blade-dropins: Error:   × IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_blade_dropins: blade-dropins: IO error: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_fapolicyd_integrity: neither fapolicyd.conf copy exists
 grep: <ROOT>/usr/share/mios/mios.toml: No such file or directory
 [98-drift-checks] VIOLATION: check_fapolicyd_native_trust: [security.fapolicyd_trust].roots no longer covers /usr/libexec
 [98-drift-checks] VIOLATION: check_unwired_modules: an agent-pipe module is imported-but-dead (no real non-test caller) OR a _UNWIRED_ALLOW entry is stale -- wire the module (give it a call site) or update the _UNWIRED_ALLOW register (MIOS-GAP-REGISTER A1)
 [98-drift-checks] VIOLATION: check_cephfs_ssot: [storage.cephfs] SSOT validation failed (see lines above)
-[98-drift-checks] VIOLATION: check_converge_ssot: cannot read [converge] from <ROOT>/usr/share/mios/mios.toml: Traceback (most recent call last):
-  File "<string>", line 3, in <module>
-    with open(sys.argv[1], "rb") as fh:
-         ~~~~^^^^^^^^^^^^^^^^^^^
-FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_converge_ssot: cannot read [converge] from <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [miosd:drift] Running native drift checks at root: <ROOT>
 [miosd:drift] [1/1 FAIL +0s] check_container_ports: usr/share/mios/mios.toml: No such file or directory (os error 2)
 [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
@@ -485,12 +481,12 @@ Error: generate-bib-configs: ERROR: <ROOT>/usr/share/mios/mios.toml not found
 [98-drift-checks] VIOLATION: check_build_artifacts_output_dir: build output dir consumers absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_win11_vm_template_xml: win11 VM template or SSOT absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_ipa_enroll_projection: usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run
-[98-drift-checks] VIOLATION: check_bootc_install_projection: bootc-install: Error:   × IO error: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_uki_cmdline_projection: uki-cmdline: Error:   × IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_bootc_install_projection: bootc-install: IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_uki_cmdline_projection: uki-cmdline: IO error: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_composefs_projection: composefs prepare-root.conf absent -- a tracked deliverable is missing, so this check cannot run
 [98-drift-checks] VIOLATION: check_cockpit_projection: cockpit: <SCRIPT>: <ROOT>/tools/lib/miosd.sh: No such file or directory
-[98-drift-checks] VIOLATION: check_cockpit_projection: ha-backend-preset: Error:   × IO error: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_cockpit_projection: role-units: Error:   × IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_cockpit_projection: ha-backend-preset: IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_cockpit_projection: role-units: IO error: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_cockpit_projection: preset-roster: mios-unit-gen: cannot read SSOT under <ROOT>: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_template_self_conformance: Template self-conformance failure
 [98-drift-checks] VIOLATION: check_native_lint: tools/native/Cargo.toml is missing -- a tracked workspace root is gone, so this check cannot run
@@ -517,15 +513,11 @@ mios-unit-gen: cannot read <ROOT>/usr/share/mios/mios.toml: No such file or dire
 [98-drift-checks] VIOLATION: check_db_ssot_export: <ROOT>/usr/libexec/mios/mios-db-export is missing
 [98-drift-checks] VIOLATION: check_libexec_build_cruft: git lists no tracked file under usr/libexec/mios, so build cruft cannot be ruled out: fatal: not a git repository (or any of the parent directories): .git
 [98-drift-checks] VIOLATION: check_floated_env_backed: usr/share/mios/reference/env-baseline.txt is absent, so no floated name can be looked up
-[98-drift-checks] VIOLATION: check_migration_toggles: Traceback (most recent call last):
-[98-drift-checks] VIOLATION: check_migration_toggles:   File "<stdin>", line 2, in <module>
-[98-drift-checks] VIOLATION: check_migration_toggles: FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_migration_toggles: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_legibility_ratchet:     [legibility-ratchet] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 awk: cannot open "<ROOT>/usr/share/mios/mios.toml" (No such file or directory)
 [98-drift-checks] VIOLATION: check_grandfather_ceiling: [ai_tag].grandfather_ceiling is not declared in mios.toml
-[98-drift-checks] VIOLATION: check_no_pending_snapshots: Traceback (most recent call last):
-[98-drift-checks] VIOLATION: check_no_pending_snapshots:   File "<stdin>", line 3, in <module>
-[98-drift-checks] VIOLATION: check_no_pending_snapshots: FileNotFoundError: [Errno 2] No such file or directory: '<ROOT>/usr/share/mios/mios.toml'
+[98-drift-checks] VIOLATION: check_no_pending_snapshots: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_legacy_archive:     [legacy-archive] [archive] cannot_run: mios.toml declares no [legibility.archive] table
 [98-drift-checks] VIOLATION: check_cat_ssot: <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_no_blocking_in_async: python3: can't open file '<ROOT>/tools/check-no-blocking-in-async.py': [Errno 2] No such file or directory
@@ -614,7 +606,7 @@ Error: generate-render-fastfetch: Missing SSOT toml file: <ROOT>/usr/share/mios/
 [98-drift-checks] VIOLATION: check_service_urls:     [service-urls] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_ports_bound:     [ports-bound] cannot read <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_blade_coverage:     [blade-coverage] <ROOT>/usr/share/mios/mios.toml: No such file or directory (os error 2)
-[98-drift-checks] VIOLATION: check_blade_karg: blade-karg: Error:   × IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_blade_karg: blade-karg: IO error: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_blade_reconcile_schema:     [blade-reconcile-schema] check_blade_reconcile_schema: a required SSOT file is missing, so nothing was compared
 [98-drift-checks] VIOLATION: check_no_tailnet_ip_literal: Traceback (most recent call last):
 [98-drift-checks] VIOLATION: check_no_tailnet_ip_literal:   File "<stdin>", line 3, in <module>
@@ -712,12 +704,12 @@ Error: generate-render-globals: render-globals: <ROOT>/usr/share/mios/mios.toml 
 [98-drift-checks] VIOLATION: check_portal_home_bundle: Node.js v22.24.0
 FAIL: cannot read <ROOT>/llms.txt: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_llms_txt: mios-template-conform --llms-txt exited 1 without a result line, so llms.txt was not validated (output above; a binary older than --llms-txt needs a rebuild: cd tools/native && cargo build -p mios-template-conform)
-[98-drift-checks] VIOLATION: check_units_generated: Error:   × IO error: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_units_generated: IO error: No such file or directory (os error 2)
 [98-drift-checks] VIOLATION: check_no_new_task_tests: [tests].max_task_test_files is missing or not a non-negative integer in mios.toml, so nothing bounds tests/test-task-* files
 [98-drift-checks] SKIPPED: 4 check(s) did not run:
 [98-drift-checks]   skipped: check_ps_env_parity (pwsh absent)
 [98-drift-checks]   skipped: check_resolver_differential_proptest (cargo missing)
 [98-drift-checks]   skipped: check_bake_ref_defaults (no git repository)
 [98-drift-checks]   skipped: check_target_languages (no git repository)
-[98-drift-checks] FAIL: 344 drift violation above
+[98-drift-checks] FAIL: 340 drift violation above
 ---- exit 1 ----

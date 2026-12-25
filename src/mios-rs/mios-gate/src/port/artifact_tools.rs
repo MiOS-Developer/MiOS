@@ -172,7 +172,7 @@ fn list(
 }
 
 /// Python's fnmatchcase: `*` and `?` also match `/`, and an unclosed `[` is itself.
-fn fnmatch(pattern: &[char], name: &[char]) -> bool {
+pub fn fnmatch(pattern: &[char], name: &[char]) -> bool {
     let Some((&first, rest)) = pattern.split_first() else {
         return name.is_empty();
     };

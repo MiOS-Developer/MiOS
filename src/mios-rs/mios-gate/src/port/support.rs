@@ -418,6 +418,11 @@ pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// Python's `str()` of what tomllib would have read.
+pub fn plain(value: &toml::Value) -> String {
+    value.as_str().map_or_else(|| repr(value), str::to_owned)
+}
+
 /// Python's `repr()` of what tomllib would have read.
 pub fn repr(value: &toml::Value) -> String {
     match value {

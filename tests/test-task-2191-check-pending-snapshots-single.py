@@ -23,7 +23,7 @@ class PendingSnapshots(unittest.TestCase):
 
     def test_check_registered(self):
         src = open(CHECK, encoding="utf-8").read()
-        self.assertRegex(src, r"(?m)^\s+check_no_pending_snapshots$")
+        self.assertRegex(src, r"(?m)^\s+_run_check check_no_pending_snapshots$")
 
     def test_clean_tree_passes(self):
         r = run_check(self.scratch())

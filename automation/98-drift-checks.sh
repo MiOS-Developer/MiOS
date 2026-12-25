@@ -795,68 +795,10 @@ check_cephfs_ssot() {
 
 # --- [converge] values are read from mios.toml and within legal bounds ---
 check_converge_ssot() {
-    _need_python || return 0
-
-    local toml="${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml"
-    local ssot
-    ssot="$(python3 -c '
-import sys, tomllib
-with open(sys.argv[1], "rb") as fh:
-    d = tomllib.load(fh)
-c = d.get("converge", {})
-inf, mem = c.get("inference", {}), c.get("memory", {})
-def emit(name, value):
-    print("%s=%s" % (name, value))
-emit("SSOT_HEAVY_ENGINE", d.get("ai", {}).get("heavy_engine", ""))
-emit("SSOT_RUNTIME_LORA", str(inf.get("vllm_allow_runtime_lora", False)).lower())
-emit("SSOT_COLD_DIR", mem.get("cold_storage_dir", "/var/lib/mios/history/"))
-emit("SSOT_COLD_DAYS", mem.get("cold_retention_days", 30))
-emit("SSOT_COLD_ZSTD", mem.get("cold_zstd_level", 3))
-emit("SSOT_SQLITE_VEC", str(mem.get("sqlite_vec_enable", False)).lower())
-' "$toml" 2>&1)" || {
-        _violation "check_converge_ssot: cannot read [converge] from ${toml}: ${ssot}"
-        return
-    }
-
-    local SSOT_HEAVY_ENGINE SSOT_RUNTIME_LORA SSOT_COLD_DIR SSOT_COLD_DAYS SSOT_COLD_ZSTD SSOT_SQLITE_VEC
-    eval "$ssot"
-
-    # Runtime LoRA is a vLLM feature of the ONE heavy lane: it binds the engine.
-    local runtime_lora="${MIOS_CONVERGE_INFERENCE_VLLM_ALLOW_RUNTIME_LORA:-$SSOT_RUNTIME_LORA}"
-    if [[ "$runtime_lora" == "true" && "$SSOT_HEAVY_ENGINE" != "vllm" ]]; then
-        _violation "[converge.inference].vllm_allow_runtime_lora=true but [ai].heavy_engine is '${SSOT_HEAVY_ENGINE}', not 'vllm'"
-        return
-    fi
-
-    local cold_storage_dir="${MIOS_CONVERGE_MEMORY_COLD_STORAGE_DIR:-$SSOT_COLD_DIR}"
-    if [[ "$cold_storage_dir" == *"/tenants/"* ]]; then
-        _violation "[converge.memory].cold_storage_dir cannot sit inside a CephFS tenants mount: ${cold_storage_dir}"
-        return
-    fi
-
-    local cold_retention_days="${MIOS_CONVERGE_MEMORY_COLD_RETENTION_DAYS:-$SSOT_COLD_DAYS}"
-    if ! [[ "$cold_retention_days" =~ ^[0-9]+$ ]] || (( cold_retention_days < 1 )); then
-        _violation "[converge.memory].cold_retention_days must be an integer >= 1, got: ${cold_retention_days}"
-        return
-    fi
-
-    local cold_zstd_level="${MIOS_CONVERGE_MEMORY_COLD_ZSTD_LEVEL:-$SSOT_COLD_ZSTD}"
-    if ! [[ "$cold_zstd_level" =~ ^[0-9]+$ ]] || (( cold_zstd_level < 1 || cold_zstd_level > 19 )); then
-        _violation "[converge.memory].cold_zstd_level must be an integer 1..19, got: ${cold_zstd_level}"
-        return
-    fi
-
-    local sqlite_vec_enable="${MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE:-$SSOT_SQLITE_VEC}"
-    if [[ "$sqlite_vec_enable" == "true" ]]; then
-        local py_bin="/usr/lib/mios/agents/.venv/bin/python3"
-        [[ -x "$py_bin" ]] || py_bin="python3"
-        if ! "$py_bin" -c "import sqlite_vec" >/dev/null 2>&1; then
-            _violation "[converge.memory].sqlite_vec_enable=true but sqlite_vec is not importable"
-            return
-        fi
-    fi
-
-    echo "[98-drift-checks]   [converge] SSOT values validated (retention=${cold_retention_days}d zstd=${cold_zstd_level} heavy_engine=${SSOT_HEAVY_ENGINE} runtime_lora=${runtime_lora})"
+    local out
+    out="$(_native_check mios-gate converge-ssot "${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml")" || {
+        _violations_from "" "${out//    \[converge-ssot\] /}"; return; }
+    echo "[98-drift-checks]   ${out#\[converge-ssot\] }"
 }
 
 # --- Hummingbird distroless Containerfile and Quadlet conform when the feature is enabled ---
@@ -2140,66 +2082,17 @@ check_cargo_manifest_generated() {
 }
 
 check_root_toml_subset() {
-    _need_python || return 0
-    local rc=0
-    python3 -c "
-import os, sys
-import tomllib
-
-def get_keys(d, prefix=''):
-    keys = set()
-    for k, v in d.items():
-        full = f'{prefix}.{k}' if prefix else k
-        keys.add(full)
-        if isinstance(v, dict):
-            keys.update(get_keys(v, full))
-    return keys
-
-root = os.environ.get('MIOS_DRIFT_ROOT', '.')
-root_toml = os.path.join(root, 'mios.toml')
-canonical = os.path.join(root, 'usr/share/mios/mios.toml')
-
-if not os.path.isfile(root_toml):
-    # Say so. Exiting 0 here made the gate print 'root mios.toml schema is
-    # subset of canonical SSOT' -- a claim about a comparison it never ran, and
-    # the reader has no way to tell that from a real pass.
-    sys.exit(2)
-
-with open(root_toml, 'rb') as f:
-    r_data = tomllib.load(f)
-with open(canonical, 'rb') as f:
-    c_data = tomllib.load(f)
-
-r_keys = get_keys(r_data)
-c_keys = get_keys(c_data)
-
-ignored_prefixes = (
-    'autounattend', 'bootstrap', 'medicat', 'containers', 'ports.lan_firewall',
-    'quadlets', 'smoke_tests', 'terminal.startup', 'branding.windows', 'branding.cursor',
-    'branding.oem_', 'branding.wallpaper', 'branding.lockscreen', 'branding.ui_font',
-    'branding.font_substitute', 'ai.enable_', 'terminal.startup', 'branding.living_wallpaper',
-    'terminal.gui_min', 'theme.terminal.dev_profile_name', 'theme.terminal.hub_target_profile',
-    'theme.terminal.summon_keys', 'theme.terminal.summon_window_name', 'mios_app'
-)
-filtered_r_keys = {k for k in r_keys if not any(k.startswith(pfx) for pfx in ignored_prefixes)}
-
-diff = filtered_r_keys - c_keys
-if diff:
-    sys.stderr.write('    Drift: root mios.toml defines keys not in canonical SSOT:\\n')
-    for k in sorted(diff):
-        sys.stderr.write(f'      {k}\\n')
-    sys.exit(1)
-sys.exit(0)
-    " || rc=$?
-    if [[ $rc -eq 2 ]]; then
-        # 2 means there is no root mios.toml. Printing the success line here
-        # claimed a comparison that never ran, and a reader could not tell that
-        # from a real pass.
-        echo "[98-drift-checks]   no root mios.toml -- subset check not applicable"
-    elif [[ $rc -eq 0 ]]; then
-        echo "[98-drift-checks]   root mios.toml schema is subset of canonical SSOT"
-    else
+    local out
+    out="$(_native_check miosd check_root_toml_subset)" || {
+        printf '%s\n' "$out" >&2
         _violation "root mios.toml schema has keys not in canonical SSOT"
+        return
+    }
+    if [[ "$out" == *"/1 SKIP +"* ]]; then
+        # Without a root mios.toml nothing was compared, so this must not read as a pass.
+        echo "[98-drift-checks]   no root mios.toml -- subset check not applicable"
+    else
+        echo "[98-drift-checks]   root mios.toml schema is subset of canonical SSOT"
     fi
 }
 
@@ -2614,74 +2507,17 @@ check_sbom_metadata() {
 }
 
 check_curl_retry() {
-    local bad=()
-    local py_script="
-import glob, re, os
-
-import subprocess
-root = '$ROOT'
-
-def repo_files(root):
-    # The repository can be checked out at the filesystem root: a recursive glob would walk the whole operating
-    # system. In a git work tree use exactly what it tracks plus untracked, not-ignored files.
-    try:
-        top = subprocess.run(['git', '-C', root, 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
-        if top.returncode == 0 and os.path.realpath(top.stdout.strip()) == os.path.realpath(root):
-            out = subprocess.run(['git', '-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], capture_output=True)
-            if out.returncode == 0:
-                return [p for p in out.stdout.decode('utf-8', 'ignore').split('\0') if p]
-    except OSError:
-        pass
-    return None
-
-listed = repo_files(root)
-if listed is not None:
-    files = [os.path.join(root, p) for p in listed
-             if os.path.basename(p).startswith('Containerfile')
-             or (p.startswith('automation/') and p.endswith('.sh'))
-             or (p.startswith('usr/libexec/mios/') and p.endswith('.sh'))]
-else:
-    files = glob.glob(os.path.join(root, '**/Containerfile*'), recursive=True) + \
-            glob.glob(os.path.join(root, 'automation/**/*.sh'), recursive=True) + \
-            glob.glob(os.path.join(root, 'usr/libexec/mios/**/*.sh'), recursive=True)
-
-unretried = []
-for path in files:
-    if '.git' in path or 'node_modules' in path or 'test-drift-gates.sh' in path: continue
-    try:
-        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
-            for i, line in enumerate(f, 1):
-                sline = line.strip()
-                if sline.startswith('#'): continue
-                if re.search(r'\b(curl|wget)\b', sline) and re.search(r'https?://', sline):
-                    if 'localhost' in sline or '127.0.0.1' in sline: continue
-                    if not re.search(r'--retry|--tries|scurl\b', sline):
-                        rel = os.path.relpath(path, root)
-                        unretried.append(f'{rel}:{i}')
-    except Exception: pass
-
-for u in unretried:
-    print(u)
-"
-    # `2>/dev/null || true` made an empty $res mean EITHER no findings OR the
-    # scanner died, and the no-findings branch is the one that ran.
-    local res rc=0
-    res="$(python3 -c "$py_script" 2>&1)" || rc=$?
-    if (( rc != 0 )); then
-        printf '%s\n' "$res" >&2
-        _violation "the curl/wget retry scanner failed to run (exit $rc), so no build script was inspected"
+    local out rc=0
+    out="$(_native_check mios-gate curl-retry)" || rc=$?
+    if (( rc == 0 )); then
+        echo "[98-drift-checks]   curl/wget build network fetches carry"
         return
     fi
-    if [[ -z "$res" ]]; then
-        echo "[98-drift-checks]   curl/wget build network fetches carry"
-    else
-        while IFS= read -r line; do
-            [[ -n "$line" ]] && bad+=("$line")
-        done <<< "$res"
-        for err in "${bad[@]}"; do
-            echo "  [curl-retry-drift] unretried network fetch: $err" >&2
-        done
+    printf '%s\n' "${out//    \[curl-retry\]/  [curl-retry-drift]}" >&2
+    if (( rc == 1 )); then
         _violation "curl/wget build network fetch lacking --retry / --tries flag found"
+    else
+        _violation "the curl/wget retry scanner failed to run (exit $rc), so no build script was inspected"
     fi
 }
 
@@ -2804,65 +2640,10 @@ check_clevis_luks() {
 
 check_metal_vfio() {
     echo "[98-drift-checks]   MiOS-Metal vfio-pci SSOT projection check"
-    _need_python || return 0
-    local gen="$ROOT/usr/libexec/mios/mios-metal-vfio-gen"
-    local toml="${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml"
-    if [[ ! -x "$gen" && -f "$gen" ]]; then
-        chmod +x "$gen" 2>/dev/null || true
-    fi
-    if [[ ! -f "$gen" ]]; then
-        _violation "(68) MiOS-Metal vfio generator script missing"
-        return
-    fi
-
-    # Asserted only that MIOS_METAL_ENABLED= appeared in the output -- a
-    # literal the heredoc emits unconditionally -- with `|| true` discarding
-    # the status. Compare each emitted value against the SSOT instead.
-    local out rc=0
-    out="$("$gen" "$toml" 2>&1)" || rc=$?
-    if (( rc != 0 )); then
-        _violation "(68) MiOS-Metal vfio generator exited ${rc}: ${out}"
-        return
-    fi
-
-    local mismatches
-    mismatches="$(printf '%s
-' "$out" | python3 -c '
-import sys, tomllib
-
-emitted = {}
-for line in sys.stdin.read().splitlines():
-    if "=" not in line:
-        continue
-    k, _, v = line.partition("=")
-    emitted[k.strip()] = v.strip().strip(chr(34))
-
-with open(sys.argv[1], "rb") as fh:
-    metal = tomllib.load(fh).get("metal", {})
-
-# Each projected key, and the SSOT value it must equal. The generator falls back
-# to a hardcoded literal when the key is missing or tomllib fails -- notably
-# "Vfio-pci" with a capital V, which no SSOT value would ever produce -- so
-# comparing against the SSOT is what makes those fallbacks visible.
-expected = {
-    "MIOS_METAL_ENABLED": str(metal.get("enabled", False)).lower(),
-    "MIOS_METAL_GUEST_CPU_PERCENT": str(metal.get("guest_cpu_percent", 80)),
-    "MIOS_METAL_GUEST_RAM_PERCENT": str(metal.get("guest_ram_percent", 80)),
-    "MIOS_METAL_DGPU_MODE": str(metal.get("dgpumode", "vfio-pci")),
-}
-
-for key, want in expected.items():
-    if key not in emitted:
-        print("%s: not emitted at all (expected %r)" % (key, want))
-    elif emitted[key] != want:
-        print("%s: projected %r but [metal] says %r" % (key, emitted[key], want))
-' "$toml" 2>&1)"
-
-    if [[ -n "$mismatches" ]]; then
-        _violations_from "(68) MiOS-Metal vfio projection disagrees with [metal] SSOT: " "$mismatches"
-        return
-    fi
-    echo "[98-drift-checks]   mios-metal-vfio-gen projects [metal] SSOT faithfully"
+    local out
+    out="$(_native_check mios-gate metal-vfio "${MIOS_TOML_ROOT:-$ROOT}/usr/share/mios/mios.toml")" || {
+        _violations_from "" "${out//    \[metal-vfio\] /}"; return; }
+    echo "[98-drift-checks]   ${out#\[metal-vfio\] }"
 }
 
 check_router_parity() {
@@ -3421,114 +3202,10 @@ _run_preset_roster_check() {
 }
 
 check_chrony_ptp_dropin() {
-    local dropin_script="$ROOT/usr/libexec/mios/mios-chrony-ptp-dropin"
-    local service_unit="$ROOT/usr/lib/systemd/system/mios-chrony-ptp.service"
-    local canon_conf="$ROOT/etc/chrony.conf"
-
-    if [[ ! -f "$dropin_script" || ! -f "$service_unit" ]]; then
-        _violation "Chrony PTP drop-in generator script or service unit missing"
-        return
-    fi
-
-    # --render exits before bash has read the whole script, so its syntax is a check of its own.
-    local syntax
-    if ! syntax="$(bash -n "$dropin_script" 2>&1)"; then
-        _violation "mios-chrony-ptp-dropin is not valid bash: ${syntax//$'\n'/ | }"
-        return
-    fi
-
-    # Compare the render with the bytes the SSOT [network.ntp.ptp] table dictates.
-    local got_render want_render
-    got_render="$(MIOS_TOML="$ROOT/usr/share/mios/mios.toml" bash "$dropin_script" --render /dev/ptp0 2>/dev/null)" || got_render=""
-    want_render="$(python3 -c 'import sys,tomllib;t=tomllib.load(open(sys.argv[1],"rb"))["network"]["ntp"]["ptp"];print(t["owner_mark"]);print("refclock PHC /dev/ptp0 "+t["refclock_options"]);print(t["step_comment"]);print("makestep "+t["makestep"])' "$ROOT/usr/share/mios/mios.toml" 2>/dev/null)" || want_render=""
-    if [[ -z "$want_render" || "$got_render" != "$want_render" ]]; then
-        _violation "mios-chrony-ptp-dropin --render differs from the [network.ntp.ptp] projection"
-        return
-    fi
-
-    # The image cannot know the runtime platform, so the baked chrony.conf must
-    # carry no refclock and must load the runtime drop-in directory.
-    if [[ -f "$canon_conf" ]]; then
-        if grep -Eq '^[[:space:]]*refclock' "$canon_conf"; then
-            _violation "etc/chrony.conf bakes a refclock; the PHC decision belongs to mios-chrony-ptp-dropin at runtime"
-            return
-        fi
-        if ! grep -qx 'confdir /etc/chrony.d' "$canon_conf"; then
-            _violation "etc/chrony.conf does not load /etc/chrony.d, so the runtime PTP drop-in would be ignored"
-            return
-        fi
-    fi
-
-    local tmp_dir refclock_tail="poll 3 dpoll -2 offset 0 minsamples 4 prefer trust"
-    tmp_dir="$(mktemp -d)"
-    # A Hyper-V guest clock (WSL2) is the case the PHC refclock exists for; a
-    # bare-metal NIC PHC must get none (tests/test-chrony-ptp-dropin.sh).
-    # Fixture host A: bare metal, ptp0 is a NIC PHC -> no refclock.
-    mkdir -p "$tmp_dir/a/sys/ptp0" "$tmp_dir/a/dev"
-    printf 'igc\n' > "$tmp_dir/a/sys/ptp0/clock_name"
-    touch "$tmp_dir/a/dev/ptp0"
-    # Fixture host B: NIC PHC on ptp0, Hyper-V clock on ptp1 -> refclock on ptp1.
-    mkdir -p "$tmp_dir/b/sys/ptp0" "$tmp_dir/b/sys/ptp1" "$tmp_dir/b/dev"
-    printf 'atlantic ptp\n' > "$tmp_dir/b/sys/ptp0/clock_name"
-    printf 'hyperv\n' > "$tmp_dir/b/sys/ptp1/clock_name"
-    touch "$tmp_dir/b/dev/ptp0" "$tmp_dir/b/dev/ptp1"
-
-    local old_conf_hash="" new_conf_hash=""
-    if [[ -f "$canon_conf" ]]; then
-        old_conf_hash="$(sha256sum "$canon_conf" | awk '{print $1}')"
-    fi
-
-    _ptp_dropin_run() {
-        PTP_SYSFS_DIR="$tmp_dir/$1/sys" PTP_DEV_DIR="$tmp_dir/$1/dev" CHRONY_D="$tmp_dir/$1/chrony.d" \
-            bash "$dropin_script" >/dev/null 2>&1 || true
-    }
-
-    _ptp_dropin_run a
-    if [[ -e "$tmp_dir/a/chrony.d/10-ptp.conf" ]]; then
-        rm -rf "$tmp_dir"
-        _violation "mios-chrony-ptp-dropin made a bare-metal NIC PHC the preferred, trusted refclock"
-        return
-    fi
-
-    _ptp_dropin_run b
-    local want="refclock PHC $tmp_dir/b/dev/ptp1 $refclock_tail"
-    if [[ ! -f "$tmp_dir/b/chrony.d/10-ptp.conf" ]] \
-        || [[ "$(grep -c '^refclock' "$tmp_dir/b/chrony.d/10-ptp.conf")" != "1" ]] \
-        || ! grep -qxF "$want" "$tmp_dir/b/chrony.d/10-ptp.conf"; then
-        rm -rf "$tmp_dir"
-        _violation "mios-chrony-ptp-dropin did not write exactly one refclock for the Hyper-V clock on ptp1"
-        return
-    fi
-
-    local first_hash
-    first_hash="$(sha256sum "$tmp_dir/b/chrony.d/10-ptp.conf" | awk '{print $1}')"
-    _ptp_dropin_run b
-    if [[ "$(sha256sum "$tmp_dir/b/chrony.d/10-ptp.conf" | awk '{print $1}')" != "$first_hash" ]]; then
-        rm -rf "$tmp_dir"
-        _violation "mios-chrony-ptp-dropin is not idempotent"
-        return
-    fi
-
-    # The Hyper-V clock goes away (host moved to bare metal): the owned drop-in is retired.
-    rm -rf "$tmp_dir/b/sys/ptp1"
-    _ptp_dropin_run b
-    if [[ -e "$tmp_dir/b/chrony.d/10-ptp.conf" ]]; then
-        rm -rf "$tmp_dir"
-        _violation "mios-chrony-ptp-dropin left a stale 10-ptp.conf after the Hyper-V clock disappeared"
-        return
-    fi
-
-    if [[ -f "$canon_conf" ]]; then
-        new_conf_hash="$(sha256sum "$canon_conf" | awk '{print $1}')"
-        if [[ "$old_conf_hash" != "$new_conf_hash" ]]; then
-            rm -rf "$tmp_dir"
-            _violation "mios-chrony-ptp-dropin mutated canonical etc/chrony.conf"
-            return
-        fi
-    fi
-
-    rm -rf "$tmp_dir"
-    echo "[98-drift-checks]   Chrony PTP drop-in: refclock only for a hypervisor clock, idempotent, stale drop-in retired, canonical chrony.conf unchanged"
+    local out
+    out="$(_native_check mios-gate chrony-ptp-dropin)" || {
+        _violations_from "" "${out//    \[chrony-ptp-dropin\] /}"; return; }
+    echo "[98-drift-checks]   ${out#\[chrony-ptp-dropin\] }"
 }
 
 check_renderer_gate_coverage() {
@@ -6132,18 +5809,10 @@ PYEOF
 # --- [migration] exists and every inert Rust-cutover toggle still defaults to the bash/legacy path ---
 check_migration_toggles() {
     echo "[98-drift-checks] [migration] table present; inert cutover toggles default to false"
-    _need_python || return 0
-    local out; out="$(python3 - "${MIOS_VENDOR_TOML:-$ROOT/usr/share/mios/mios.toml}" <<'PYEOF' 2>&1
-import sys, tomllib
-t = tomllib.load(open(sys.argv[1], "rb")).get("migration")
-if not isinstance(t, dict):
-    sys.exit("check_migration_toggles: [migration] table is missing")
-bad = [k for k in ("use_rust_names_registry", "use_rust_version_check") if t.get(k) is not False]
-if bad:
-    sys.exit("check_migration_toggles: inert toggle(s) not false: " + ", ".join(bad))
-PYEOF
-    )" || { _violations_from "" "$out"; return; }
-    echo "[98-drift-checks]   [migration] inert toggles default false"
+    local out
+    out="$(_native_check mios-gate migration-toggles "${MIOS_VENDOR_TOML:-$ROOT/usr/share/mios/mios.toml}")" || {
+        _violations_from "" "${out//    \[migration-toggles\] /}"; return; }
+    echo "[98-drift-checks]   ${out#\[migration-toggles\] }"
 }
 
 # --- no tailnet (100.64.0.0/10) host literal outside the SSOT-declared ones ---
@@ -6194,33 +5863,10 @@ PYEOF
 # --- no pending-accept snapshot artifact is tracked or committable; `just test-accept` is the only refresh ---
 check_no_pending_snapshots() {
     echo "[98-drift-checks] no *.snap.new or other pending-accept golden artifact is tracked"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && python3 - "$ROOT" <<'PYEOF' 2>&1
-import fnmatch, os, subprocess, sys, tomllib
-root = sys.argv[1]
-with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
-    cfg = tomllib.load(fh).get("snapshots", {})
-globs = cfg.get("pending_globs") or []
-recipe = cfg.get("accept_recipe", "test-accept")
-if not globs:
-    print("[snapshots].pending_globs is empty or missing in mios.toml"); sys.exit(1)
-try:
-    # tracked plus untracked-not-ignored: what a commit could carry
-    names = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                           capture_output=True, check=True).stdout.decode("utf-8", "replace").split("\0")
-except (OSError, subprocess.CalledProcessError):
-    names = []
-    for d, ds, fs in os.walk(root):
-        ds[:] = [x for x in ds if x not in (".git", "target", ".devloop")]
-        names += [os.path.relpath(os.path.join(d, f), root) for f in fs]
-bad = sorted(n for n in names if n and os.path.exists(os.path.join(root, n))
-             and any(fnmatch.fnmatchcase(os.path.basename(n), g) for g in globs))
-for n in bad:
-    print("pending snapshot artifact: %s -- accept or discard it with `just %s`" % (n, recipe))
-sys.exit(1 if bad else 0)
-PYEOF
-)" || { _violations_from "check_no_pending_snapshots: " "$out"; return; }
-    echo "[98-drift-checks]   no pending snapshot artifacts"
+    local out
+    out="$(_native_check mios-gate no-pending-snapshots)" || {
+        _violations_from "" "${out//    \[no-pending-snapshots\] /}"; return; }
+    echo "[98-drift-checks]   ${out#\[no-pending-snapshots\] }"
 }
 
 # --- every long-running [Service] unit meets the SSOT sandbox floor (task_2133) ---

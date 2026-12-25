@@ -1,6 +1,8 @@
 // AI-hint: Gate that the blade role is stated once and legally: archetypes, fallbacks, role targets, aliases and no restated archetype in blade code.
 // AI-related: usr/share/mios/mios.toml, usr/lib/mios/blade.sh, usr/libexec/mios/role-apply, usr/libexec/mios/mios-blade
-use super::support::{at, present, repr, repr_str, ssot, strings, text_lossy, tracked, Check, Ctx};
+use super::support::{
+    at, plain, present, repr, repr_str, ssot, strings, text_lossy, tracked, Check, Ctx,
+};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -38,11 +40,6 @@ fn falsy(value: &Value) -> bool {
         Value::Table(t) => t.is_empty(),
         Value::Datetime(_) => false,
     }
-}
-
-/// `str(value)`.
-fn plain(value: &Value) -> String {
-    value.as_str().map_or_else(|| repr(value), str::to_owned)
 }
 
 /// The trimmed text at `key`; empty when absent or falsy.

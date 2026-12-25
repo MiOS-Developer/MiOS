@@ -50,6 +50,21 @@ pub const FAULTS: &[Fault] = &[
         base: Files(&[USERENV, PYTHON, PORT_NAMES]),
         setup: &[],
         rows: &[
+            (
+                "a machine without python when every tool is required",
+                &[
+                    Link("bin/bash", "/usr/bin/bash"),
+                    Link("bin/cat", "/usr/bin/cat"),
+                    Link("bin/dirname", "/usr/bin/dirname"),
+                    Link("bin/git", "/usr/bin/git"),
+                    Link("bin/grep", "/usr/bin/grep"),
+                    Link("bin/mktemp", "/usr/bin/mktemp"),
+                    Link("bin/rm", "/usr/bin/rm"),
+                    Env("PATH", "<root>/bin"),
+                    Env("MIOS_DRIFT_REQUIRE_TOOLS", "1"),
+                ],
+                &["check_resolver_twin_parity: python3 is required under MIOS_DRIFT_REQUIRE_TOOLS=1 and is not installed"],
+            ),
             ("no resolver where one is configured", &[NO_RESOLVER], &[RESOLVER_MISSING]),
             (
                 "another endpoint from userenv.sh",

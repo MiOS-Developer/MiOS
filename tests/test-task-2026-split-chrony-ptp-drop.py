@@ -79,8 +79,8 @@ class SplitChronyPtp(unittest.TestCase):
         self.assertFalse((self.tmp / "chrony.d/10-ptp.conf").exists())
 
     def _gate_body(self):
-        text = (ROOT / "automation/98-drift-checks.sh").read_text()
-        return text.split("check_chrony_ptp_dropin() {", 1)[1].split("\n}\n", 1)[0]
+        text = (ROOT / "src/mios-rs/mios-gate/src/port/small_projections.rs").read_text()
+        return text.split("fn chrony_ptp_dropin(", 1)[1].split("\n}\n", 1)[0]
 
     def test_drift_gate_compares_render_not_syntax(self):
         body = self._gate_body()

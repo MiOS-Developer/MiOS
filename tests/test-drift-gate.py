@@ -925,7 +925,7 @@ _adopt("task_2037", _section_task_2037())
 # ---- cases moved unchanged from tests/test-task-2052-inert-migration-toggle-table.py ----
 def _section_task_2052():
     """Task 2052: inert [migration] toggles and check_migration_toggles."""
-    import re, subprocess, tempfile, tomllib, unittest
+    import os, subprocess, tempfile, tomllib, unittest
     from pathlib import Path
 
     ROOT = Path(__file__).resolve().parent.parent
@@ -936,18 +936,10 @@ def _section_task_2052():
 
 
     def run_check(toml_path):
-        """Run the real check_migration_toggles function against a given TOML."""
-        src = SCRIPT.read_text()
-        m = re.search(r"^check_migration_toggles\(\) \{.*?^\}\n", src, re.S | re.M)
-        if not m:
-            return 99, "check_migration_toggles not defined"
-        prog = (
-            'violations=0; _violation(){ echo "VIOLATION: $*"; violations=1; }\n'
-            '_violations_from(){ while IFS= read -r l; do [ -n "$l" ] && _violation "$1$l"; done <<<"$2"; }\n'
-            '_need_python(){ return 0; }\n' + m.group(0) +
-            'check_migration_toggles; exit $violations\n')
-        r = subprocess.run(["bash", "-c", prog], env={"PATH": "/usr/bin:/bin", "ROOT": str(ROOT),
-                           "MIOS_VENDOR_TOML": str(toml_path)}, capture_output=True, text=True)
+        """Run the real check_migration_toggles against a given TOML."""
+        r = subprocess.run(["bash", str(SCRIPT), "check_migration_toggles"],
+                           env={**os.environ, "MIOS_DRIFT_CHECK_ROOT": str(ROOT), "MIOS_VENDOR_TOML": str(toml_path)},
+                           capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
 
