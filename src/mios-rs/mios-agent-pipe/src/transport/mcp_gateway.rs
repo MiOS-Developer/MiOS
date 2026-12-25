@@ -773,7 +773,7 @@ mod tests {
     use super::*;
     use crate::transport::{
         mcp_schema::mcp_tool_to_openai_tool,
-        mcp_transport::tests::{data, rows},
+        mcp_transport::tests::{data, rows, SERVER},
     };
     use axum::{body::Body, http::HeaderMap, http::Request};
     use std::sync::OnceLock;
@@ -1357,5 +1357,36 @@ mod tests {
         let count = ["initialize", "tools/list", "tools/call"].map(|method| peer.got(method).len());
         assert_eq!(count, [1, 2, 0]);
         mcp_client_shutdown(&app).await;
+
+        // A child process is registered, limited to its tools and called in the same way.
+        let path = std::env::var("PATH").unwrap();
+        for (mode, protocol) in [("legacy", "2025-11-25"), ("modern", "2026-07-28")] {
+            let app = App::for_test("", &[("PATH", &path)]);
+            let cfg = json!({"id": "calc", "transport": "stdio", "command": "python3",
+                             "args": ["-c", SERVER, mode], "allowed_tools": ["echo"]});
+            probe_server(&app, &cfg).await;
+            let (_, body) = ask(&app, "GET", "/v1/mcp/clients", "").await;
+            let server = &body["servers"][0];
+            let got = ["status", "protocolVersion", "tools_count", "transport"].map(|k| &server[k]);
+            assert_eq!(
+                json!(got),
+                json!(["ready", protocol, 1, "stdio"]),
+                "{mode}: {body}"
+            );
+            assert_eq!(keys(&app), ["mcp.calc.echo"], "{mode}");
+            let said = json!([{"type": "text", "text": "40.0"}]);
+            for (tool, answered) in [("echo", &said), ("typed", &Value::Null)] {
+                let args = json!({"reply": {"content": said}});
+                let body = json!({"tool": format!("mcp.calc.{tool}"), "args": args}).to_string();
+                let (status, reply) = ask(&app, "POST", "/v1/mcp/dispatch", &body).await;
+                assert_eq!(
+                    (status, &reply["content"]),
+                    (200, answered),
+                    "{mode} {tool}: {reply}"
+                );
+                assert_eq!(reply["error"].is_null(), tool == "echo", "{mode} {tool}");
+            }
+            mcp_client_shutdown(&app).await;
+        }
     }
 }
