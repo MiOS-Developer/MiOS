@@ -1170,6 +1170,15 @@ pub mod overlay {
         Ok(())
     }
 
+    /// Held while mounts change: a refresh of `watch` that is under way must not mount again after a reset.
+    fn turn(state: &Path) -> Result<fs::File, String> {
+        let dir = state.parent().unwrap_or(state);
+        mkdirs(dir)?;
+        fs::File::open(dir)
+            .and_then(|held| held.lock().map(|()| held))
+            .map_err(|e| format!("lock {}: {e}", dir.display()))
+    }
+
     fn mkdirs(p: &Path) -> Result<(), String> {
         fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))
     }
@@ -1205,6 +1214,7 @@ pub mod overlay {
     pub fn apply(plan: &Plan, require_applied: bool) -> Result<Vec<String>, String> {
         guard()?;
         let o = &plan.overlay;
+        let _turn = turn(&o.state)?;
         let mut log = Vec::new();
         mkdirs(&o.state)?;
         let mounts = read_mounts()?;
@@ -1457,6 +1467,7 @@ pub mod overlay {
     pub fn reset(plan: &Plan) -> Result<Vec<String>, String> {
         guard()?;
         let o = &plan.overlay;
+        let _turn = turn(&o.state)?;
         let mut log = Vec::new();
         for tree in OVERLAY_TREES {
             let target = Path::new("/").join(tree);
@@ -2100,9 +2111,10 @@ opaque = ["usr/lib/mios/mios.d"]
             let key = var.strip_prefix("MIOS_URLS_").unwrap().to_lowercase();
             // A [urls] key may itself name the key that declares the remote
             // ([urls].bootstrap_repo names [bootstrap].bootstrap_repo).
-            let declared = urls.get(&key).and_then(Value::as_str).map(|raw| {
-                mios_resolver::emit::resolve_sole_reference(&merged, raw).unwrap()
-            });
+            let declared = urls
+                .get(&key)
+                .and_then(Value::as_str)
+                .map(|raw| mios_resolver::emit::resolve_sole_reference(&merged, raw).unwrap());
             assert_eq!(
                 declared.as_deref(),
                 Some(r.url.as_str()),

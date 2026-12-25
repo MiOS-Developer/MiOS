@@ -886,6 +886,8 @@ mod tests {
     struct Hub(
         std::sync::Arc<tiny_http::Server>,
         Option<std::thread::JoinHandle<()>>,
+        /// How often the weight itself was asked for.
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
     );
 
     impl Hub {
@@ -900,11 +902,14 @@ mod tests {
                 body.len()
             );
             let held = server.clone();
+            let downloads = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+            let counted = downloads.clone();
             let worker = std::thread::spawn(move || {
                 for request in held.incoming_requests() {
                     let reply = match request.url() {
                         "/api/models/acme/repo/revision/main?blobs=true" => api.clone().into(),
                         url if url == format!("/acme/repo/resolve/{COMMIT}/w.gguf") => {
+                            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             body.to_vec()
                         }
                         _ => Vec::new(),
@@ -912,7 +917,7 @@ mod tests {
                     let _ = request.respond(tiny_http::Response::from_data(reply));
                 }
             });
-            Hub(server, Some(worker))
+            Hub(server, Some(worker), downloads)
         }
     }
 
@@ -1005,7 +1010,7 @@ mod tests {
         assert_eq!(error, "refusing symbolic-link provenance ledger");
         assert_eq!(fs::read_to_string(&file).unwrap(), "x");
 
-        // A refused weight leaves nothing behind and clears both markers.
+        // A refused weight leaves nothing behind and clears both markers; without a digest it is not even fetched.
         for (label, digest) in [("mismatch", good.as_str()), ("no digest", "")] {
             let hub = Hub::start(digest, b"GGUF evil");
             paths.hub = hub.url();
@@ -1013,6 +1018,8 @@ mod tests {
             touch(&paths.sentinel).unwrap();
             touch(&ready).unwrap();
             provision(&ssot(&models), &paths, &mut None).unwrap();
+            let downloads = hub.2.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(downloads > 0, !digest.is_empty(), "{label}");
             assert_eq!(fs::read_dir(&models).unwrap().count(), 0, "{label}");
             assert!(!paths.sentinel.exists(), "{label}");
             let progress = fs::read_to_string(&paths.progress).unwrap();

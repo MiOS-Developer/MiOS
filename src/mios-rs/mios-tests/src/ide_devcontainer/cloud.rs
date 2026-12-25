@@ -402,7 +402,6 @@ echo late > $R/usr/share/mios/late
 echo v3 > $R/usr/share/mios/new.tmp; mv -f $R/usr/share/mios/new.tmp $R/usr/share/mios/new
 check 'watch follows a replaced file' soon grep -qx v3 /usr/share/mios/new
 check 'watch follows a file missed before' soon grep -qx late /usr/share/mios/late
-kill $!; wait $! 2>/dev/null
 W overlay status >/dev/null || echo 'FAILED: status'
 W overlay reset >/dev/null || echo 'FAILED: reset'
 check 'reset leaves no mount' unmounted
@@ -410,6 +409,11 @@ check 'reset gives the own settings back' grep -qx '# own' /usr/share/mios/mios.
 check 'reset gives the own drop-in back' test -e /usr/lib/mios/mios.d/90-stale.toml
 check 'reset drops scratch' hidden /usr/share/mios/scratch
 check 'reset leaves the runtime files alone' own
+echo after > $R/usr/share/mios/new.tmp; mv -f $R/usr/share/mios/new.tmp $R/usr/share/mios/new
+soon grep -q 'watch exits' /tmp/watch || { echo 'FAILED: watch sees the reset and exits'; kill $!; }
+wait $! || echo 'FAILED: the exit code of watch'
+check 'watch mounts nothing after a reset' unmounted
+check 'the own files stay after a reset' hidden /usr/share/mios/new
 echo finished
 "#;
 
@@ -821,16 +825,40 @@ fn session_setup() -> Check {
         // The node opens its socket; joining then fails, as without a saved token.
         let open = "for a; do case $a in --socket=*) python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' \"${a#*=}\" ;; esac; done";
         cloud.stub("tailscaled", open);
-        cloud.catalog(LOGS);
+        // The certificate client waits, so a setup that waits for it cannot return before it ends.
+        cloud.catalog(&format!(
+            "{LOGS}cat /proc/$$/stat > \"$STUB_LOG.stat\"
+n=0; until test -e \"$STUB_LOG.go\" || test $n -ge 1200; do n=$((n+1)); sleep 0.1; done
+echo client ended; echo client ended >> \"$STUB_LOG\"\n"
+        ));
         let setup = cloud
             .run("claude-code")
             .env("MIOS_NATIVE_BIN_DIR", cloud.path("native"))
             .done()?;
         assert_eq!(setup.code, 0, "{setup:?}");
         let calls = || fs::read_to_string(cloud.path("calls")).unwrap();
+        lacks(&calls(), &["client ended"])?;
         soon("the certificate request in the background", || {
             calls().contains("mios-ssh-ca request ")
+                && fs::read(cloud.path("calls.stat")).is_ok_and(|stat| !stat.is_empty())
         })?;
+        lacks(&calls(), &["client ended"])?;
+        // Its own session, so the end of the setup's terminal does not stop it.
+        let session = |stat: &Path| -> Got<String> {
+            let stat = fs::read_to_string(stat)?;
+            let mut fields = stat.rsplit(')').next().unwrap().split_whitespace();
+            Ok(fields.nth(3).ok_or("no session")?.to_owned())
+        };
+        assert_ne!(
+            session(&cloud.path("calls.stat"))?,
+            session(Path::new("/proc/self/stat"))?
+        );
+        cloud.write("calls.go", "");
+        soon("the end of the certificate request", || {
+            calls().contains("client ended")
+        })?;
+        let log = fs::read_to_string(cloud.path("state/ssh-cert.log"))?;
+        has(&log, &["client ended"])?;
 
         let wrapper = fs::read_to_string(cloud.path("mios-dev"))?;
         has(
@@ -1057,6 +1085,11 @@ fn fetchers() -> Check {
             !models,
             "{tool}: {out}"
         );
+        if !models {
+            // Once complete, a later boot asks the container runtime for nothing.
+            has(&fetch()?, &["already completed"])?;
+            assert_eq!(cloud.calls(), "", "{tool}");
+        }
 
         fs::remove_dir_all(cloud.path("var")).ok();
         cloud.overlay()?;
@@ -1419,6 +1452,13 @@ fn gce_up() -> Check {
 }
 
 fn getter_choice() -> Check {
+    let by_root = |getter: &Path, root: &Path| {
+        run(getter)
+            .args(["--vendor", "probe", "value"])
+            .env("MIOS_ROOT", root)
+            .env("MIOS_NATIVE_BIN_DIR", "")
+            .ok()
+    };
     let (dir, ask) = getter();
     let at = |path: &str| dir.path().join(path);
     let says = |root: &Path, catalog: &str, word: &str| -> Check {
@@ -1440,6 +1480,12 @@ fn getter_choice() -> Check {
     says(dir.path(), "", "release")?;
     fs::remove_file(at(builds).join("release/mios-toml-get"))?;
     says(dir.path(), "", "debug")?;
+    // MIOS_ROOT names the checkout when MIOS_TOML_ROOT does not.
+    let other = at("other");
+    answers(&other.join("tools/native/target/release"), "other");
+    assert_eq!(by_root(&at(GETTER), &other)?.trim(), "other");
+    let both = ask(dir.path(), "").env("MIOS_ROOT", &other);
+    assert_eq!(both.ok()?.trim(), "debug");
 
     // A chosen catalog that cannot answer is an error.
     let chosen = at("chosen/mios-toml-get");
@@ -1479,9 +1525,12 @@ fn getter_choice() -> Check {
     for root in [dir.path(), &at("alias")] {
         says(root, "", "installed")?;
     }
+    assert_eq!(by_root(&at(GETTER), dir.path())?.trim(), "installed");
     fs::remove_file(at("usr/bin/mios-toml-get"))?;
     symlink(at(GETTER), at("usr/bin/mios-toml-get"))?;
-    says(dir.path(), "", "release")
+    says(dir.path(), "", "release")?;
+    assert_eq!(by_root(&at(GETTER), dir.path())?.trim(), "release");
+    Ok(())
 }
 
 fn getter_staged() -> Check {
