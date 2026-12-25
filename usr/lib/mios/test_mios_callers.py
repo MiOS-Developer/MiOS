@@ -491,6 +491,48 @@ class TestServers(unittest.TestCase):
             self.assertEqual(reached, ["cu_click", "cu_type", "pc_key", "linux_input", "linux_input", "system_status"],
                              "the owner's own programs on this machine")
 
+    def test_every_address_that_asks_the_chat_address_passes_the_refusal_on(self):
+        """/v1/responses and /a2a ask /v1/chat/completions themselves, for a caller here or on another machine."""
+        import asyncio
+
+        import mios_dispatch
+        import test_mios_portal as live
+        from mios_pipe.federation import a2a
+        from mios_pipe.routing import chat, toolcatalogue
+        reached = []
+
+        async def run(tool, args, **_):
+            reached.append(tool)
+            return {"success": True, "output": ""}
+        free = {**toolcatalogue._cfg(), "require_approval": False}
+        with live._LiveAgentPipe() as pipe, mock.patch.object(mios_dispatch, "_dispatch_bounded", run), \
+                mock.patch.object(toolcatalogue, "_cfg", lambda: free):
+            async def turn(_request):
+                done = await mios_dispatch._dispatch_mios_verb_live("cu_click", {"x": 1, "y": 1})
+                return JSONResponse({"choices": [{"message": {"role": "assistant", "content": done.get("stderr") or "clicked"},
+                                                  "finish_reason": "stop"}]})
+            message = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
+                "role": "ROLE_USER", "messageId": "m1", "parts": [{"text": "click"}]}}})
+            question = {"model": "mios-ai", "input": "click"}
+            with mock.patch.object(chat, "chat_completions_logic", turn), mock.patch.object(a2a, "PORT", pipe.local), \
+                    mock.patch.object(chat, "agent_pipe_port", lambda: pipe.local):
+                for path, body in (("/v1/chat/completions", json.dumps({"model": "mios-ai", "messages": [{"role": "user", "content": "click"}]})),
+                                   ("/v1/responses", json.dumps(question)),
+                                   ("/v1/responses", json.dumps({**question, "stream": True})), ("/a2a", message)):
+                    for held in ({"Mios_Without": "desktop"}, {}):
+                        reached.clear()
+                        got = pipe.ask(pipe.local, path, "POST", body, Content_Type="application/json", **held)
+                        self.assertEqual((got[0], reached), (200, [] if held else ["cu_click"]), (path, held, got[2][:300]))
+
+        seen = []       # a signed-in request of another machine says it too, and a second header takes nothing back
+
+        async def app(_scope, _receive, _send):
+            seen.append(callers.passed_on())
+        for lines in ([b"desktop"], [b"desktop", b""], []):
+            asyncio.run(callers.LocalCallers(app)({"type": "http", "path": "/a2a", "mios_tailnet": True, "headers": [
+                (b"mios-without", line) for line in lines]}, None, None))
+        self.assertEqual(["desktop" in one.get("mios-without", "") for one in seen], [True, True, False])
+
     def test_the_unix_socket_names_its_caller_too(self):
         served = []
 

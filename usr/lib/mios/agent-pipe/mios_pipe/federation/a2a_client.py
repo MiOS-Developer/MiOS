@@ -14,6 +14,7 @@ from typing import Optional
 
 import httpx
 
+import mios_callers
 from mios_a2a import _a2a_principal_metadata
 from mios_mcp import _mcp_render_headers
 from mios_jsonsalvage import loads_lenient as _loads_lenient
@@ -474,6 +475,7 @@ async def _a2a_send_message_to_peer(peer_id: str, text: str,
     headers = _mcp_render_headers(peer.get("headers_template") or {})
     headers.setdefault("Content-Type", "application/json")
     headers.setdefault("Accept", "application/json")
+    headers.update(mios_callers.passed_on())
     send_frame = _a2a_peer_frame(peer, text, frame)
     result = await _a2a_post_message(peer_id, url, headers, text, context_id,
                                      send_frame, timeout_s)

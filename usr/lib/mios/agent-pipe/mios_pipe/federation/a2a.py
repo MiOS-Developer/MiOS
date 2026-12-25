@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from mios_config import PORT, _toml_section
+import mios_callers
 import mios_capreg
 import mios_interop
 import mios_crl
@@ -512,7 +513,7 @@ async def _a2a_dispatch_send(task: dict,
         client = await _get_client()
         r = await client.post(
             f"http://127.0.0.1:{PORT}/v1/chat/completions",
-            json=body,
+            json=body, headers=mios_callers.passed_on(),
             timeout=httpx.Timeout(connect=5.0, read=600.0,
                                   write=10.0, pool=10.0),
         )
