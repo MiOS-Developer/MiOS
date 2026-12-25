@@ -3191,18 +3191,7 @@ check_bash_thin_glue_budget() {
     return 0
 }
 
-check_law_enforcers() {
-    local bin; bin="$(_gate_bin)" || bin=""
-    if [[ -z "$bin" ]]; then
-        _violation "mios-gate is not built, so check_law_enforcers could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
-        return
-    fi
-    if "$bin" law-enforcers --root "$ROOT"; then
-        echo "[98-drift-checks]   all [laws].enforced_by targets resolve to live enforcement"
-    else
-        _violation "a [laws].enforced_by target does not resolve to live enforcement -- a comment or dead code is not an enforcer"
-    fi
-}
+check_law_enforcers() { _run_native_check check_law_enforcers "miosd check_law_enforcers"; }
 
 check_usr_over_etc() {
     if _native_check miosd check_usr_over_etc

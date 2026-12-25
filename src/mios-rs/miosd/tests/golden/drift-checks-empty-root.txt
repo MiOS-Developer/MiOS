@@ -185,6 +185,7 @@
 [98-drift-checks] file paths referenced in documentation exist in the repository
 [98-drift-checks] differential output between resolvers across platforms is zero
 [98-drift-checks] generators avoid the non-portable fnmatch.fnmatch idiom
+[98-drift-checks]   check_law_enforcers
 [miosd:drift] Running native drift checks at root: <ROOT>
 [miosd:drift] [1/1 FAIL +0s] check_usr_over_etc: git ls-files exit status: 128: fatal: not a git repository (or any of the parent directories): .git
     
@@ -570,8 +571,9 @@ Error: generate-render-fastfetch: Missing SSOT toml file: <ROOT>/usr/share/mios/
 [98-drift-checks] VIOLATION: check_resolver_differential_parity: python3: can't open file '<ROOT>/tools/drift-checks.py': [Errno 2] No such file or directory
 [98-drift-checks] VIOLATION: check_generator_host_parity:     [generator-host-parity] SSOT projection registry surfaces are absent or empty
 [98-drift-checks] VIOLATION: check_v2v_import_ssot: usr/libexec/mios/mios-v2v-import missing
-    [law-enforcers] usr/share/mios/mios.toml could not be read
-[98-drift-checks] VIOLATION: check_law_enforcers: a [laws].enforced_by target does not resolve to live enforcement -- a comment or dead code is not an enforcer
+[98-drift-checks] VIOLATION: check_law_enforcers: [miosd:drift] Running native drift checks at root: <ROOT>
+[98-drift-checks] VIOLATION: check_law_enforcers: [miosd:drift] [1/1 FAIL +0s] check_law_enforcers: usr/share/mios/mios.toml: No such file or directory (os error 2)
+[98-drift-checks] VIOLATION: check_law_enforcers: [miosd:drift] Summary: 1/1 | PASS 0 FAIL 1 MISSING 0 SKIP 0 | elapsed 0s | INCOMPLETE/FAILED
 <SCRIPT>: <ROOT>/usr/share/mios/mios.toml: No such file or directory
 [98-drift-checks] VIOLATION: check_bash_thin_glue_budget: Law 18: [laws.thin_glue] max_lines/max_functions/roots missing from mios.toml
 [98-drift-checks] VIOLATION: check_usr_over_etc: Law 1 USR-OVER-ETC violated: tracked /etc file duplicates a /usr SSOT surface
@@ -700,5 +702,5 @@ FAIL: cannot read <ROOT>/llms.txt: No such file or directory (os error 2)
 [98-drift-checks]   skipped: check_resolver_differential_proptest (cargo missing)
 [98-drift-checks]   skipped: check_bake_ref_defaults (no git repository)
 [98-drift-checks]   skipped: check_target_languages (no git repository)
-[98-drift-checks] FAIL: 335 drift violation above
+[98-drift-checks] FAIL: 337 drift violation above
 ---- exit 1 ----

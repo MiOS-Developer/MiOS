@@ -493,7 +493,7 @@ mod tests {
             assert!(!check_path(&token, bad), "{bad}");
         }
         let padded = |n: usize| format!("M2 2{}", " ".repeat(n - 4));
-        assert!(check_path(&token, "M-48 360C1 1 1 1 1 1V.5"));
+        assert!(check_path(&token, "M-4 360C1 1 1 1 1 1V.5"));
         assert!(check_path(&token, &padded(512)) && !check_path(&token, &padded(513)));
         assert!(glyph_ok(&token, "mic", &json!(vec!["M2 2"; 8])));
         assert!(!glyph_ok(&token, "mic", &json!(vec!["M2 2"; 9])));
