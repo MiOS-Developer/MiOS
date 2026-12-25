@@ -1,5 +1,8 @@
 import importlib.util
 import json
+import os
+import tempfile
+from unittest import mock
 from pathlib import Path
 import unittest
 
@@ -81,6 +84,92 @@ class ReviewContract(unittest.TestCase):
         for edit in ({"task_id":"different"}, {"launch_id":"different"}, {"revision":"bogus"}, {"approve": True}):
             with self.assertRaisesRegex(worker.Blocked, "review_request_binding_mismatch"):
                 self.deliver(**edit)
+
+
+class InteractiveMcpEvidence(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ledger = worker.Ledger(Path(self.tmp.name) / "ledger", 8)
+        self.row = dict(launch_id="a"*64, generation="g1", worker_id="agy-w",
+                        head_id="head", task_id="task-1", agent="agy", execution="interactive",
+                        state="cli_started", cli_pid=123, cli_start=456)
+        self.ledger._write(self.row)
+        self.ledger.write_lease(self.row["launch_id"], "fixture-token-"*4)
+        self.receipt = {"agent_id": "agy-w", "messages": []}
+        self.sent = {"to": "head", "status": "queued", "message_id": "msg-1"}
+
+        def backend(name, request):
+            self.assertEqual(request["agent_id"], "agy-w")
+            self.assertEqual(request["token"], "fixture-token-"*4)
+            if name == "mios_agent_receive":
+                return self.receipt
+            self.assertEqual(name, "mios_agent_send")
+            self.assertEqual(request["to"], "head")
+            return self.sent
+
+        self.api = {"_VERIFIED_WORKSPACE": "workspace_worker", "_agent_relay_call": mock.Mock(side_effect=backend)}
+        for patcher in (
+            mock.patch.object(worker, "_INTERACTIVE_MCP_PROGRESS", None, create=True),
+            mock.patch.object(worker, "_find_worker", side_effect=lambda api: (self.ledger, self.current())),
+            mock.patch.object(worker, "process_identity", side_effect=lambda pid: (1, 456 if pid == 123 else 789)),
+            mock.patch.object(worker, "descendant", return_value=True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def current(self):
+        return self.ledger.get(self.row["launch_id"])
+
+    def context(self):
+        return worker.call(self.api, worker.SELF, {})
+
+    def receive(self):
+        return worker.relay_call(self.api, "mios_agent_receive", {})
+
+    def send(self):
+        return worker.relay_call(self.api, "mios_agent_send", {"to": "head", "message": "fixture"})
+
+    def test_exact_context_receive_send_is_observed_without_ack_or_replay(self):
+        self.assertEqual(self.context()["worker_id"], "agy-w")
+        self.assertNotIn("interactive_mcp_evidence", self.current())
+        self.assertEqual(self.receive(), self.receipt)
+        self.assertNotIn("interactive_mcp_evidence", self.current())
+        self.assertEqual(self.send(), self.sent)
+        record = self.current()
+        self.assertEqual(record["interactive_mcp_evidence"], "context_receive_send_observed")
+        self.assertGreater(record["interactive_mcp_observed_ns"], 0)
+        self.assertEqual(record["interactive_mcp_cli"], [123, 456, "g1"])
+        self.assertEqual(self.api["_agent_relay_call"].call_count, 2)
+        self.assertNotIn("mcp_verified", record)
+        self.assertNotIn("fixture-token", json.dumps(record))
+        self.assertEqual(worker.public(record)["interactive_mcp_evidence"], "context_receive_send_observed")
+        self.assertNotIn("interactive_mcp_evidence", worker.public(record | {"cli_start": 999}))
+        self.assertEqual(worker.worker_receipt_schema()["properties"]["interactive_mcp_observed_ns"]["type"], "integer")
+
+    def test_unbound_failed_or_stale_sequence_does_not_prove_readiness(self):
+        self.receive()
+        self.send()
+        self.assertNotIn("interactive_mcp_evidence", self.current())
+        self.context()
+        self.receipt = {"agent_id": "wrong", "messages": []}
+        self.receive()
+        self.send()
+        self.assertNotIn("interactive_mcp_evidence", self.current())
+        self.receipt = {"agent_id": "agy-w", "messages": []}
+        self.receive()
+        self.sent = {"to": "head", "status": "outcome_unknown", "message_id": "msg"}
+        self.send()
+        self.assertNotIn("interactive_mcp_evidence", self.current())
+        self.sent = {"to": "head", "status": "received", "message_id": "msg"}
+        self.ledger._write(self.current() | {"generation": "other"})
+        self.send()
+        self.assertNotIn("interactive_mcp_evidence", self.current())
+        self.api["_VERIFIED_WORKSPACE"] = "workspace_head"
+        self.context()
+        self.receive()
+        self.send()
+        self.assertNotIn("interactive_mcp_evidence", self.current())
 
 
 if __name__ == "__main__":

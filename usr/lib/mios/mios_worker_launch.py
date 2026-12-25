@@ -32,6 +32,7 @@ PUBLIC_FIELDS = ("launch_id", "request_id", "generation", "head_id", "worker_id"
                  "task_id", "current_task_id", "agent", "state", "blocker", "pane", "relay_status",
                  "startup_message_id", "exit_code", "cli_pid", "provider_auth", "layout_status",
                  "execution", "headless_status", "folder_trust", "remote_control", "peer_wake_status",
+                 "interactive_mcp_evidence", "interactive_mcp_observed_ns",
                  # Adopted external lanes (read-only viewer tiles, never counted as workers).
                  "adopted", "viewer", "counted", "lane_state", "lane_pid", "model", "caption", "log_path")
 RECEIPT_STATES = ("dispatching", "admitted", "bootstrapping", "bootstrap_registered",
@@ -61,6 +62,10 @@ def public(record):
     result = {k: record[k] for k in PUBLIC_FIELDS if k in record}
     if "task_id" in result:
         result.setdefault("current_task_id", result["task_id"])
+    # Historical evidence belongs to the exact CLI incarnation and generation.
+    if record.get("interactive_mcp_cli") != [record.get("cli_pid"), record.get("cli_start"), record.get("generation")]:
+        for field in ("interactive_mcp_evidence", "interactive_mcp_observed_ns"):
+            result.pop(field, None)
     return result
 
 
@@ -650,6 +655,9 @@ def worker_receipt_schema():
                          "description": "Mailbox delivery only; not task acceptance or completion."},
         "exit_code": {"type": "integer", "description": "Process exit, not task review."},
         "cli_pid": {"type": "integer", "minimum": 1},
+        "interactive_mcp_evidence": {"type": "string", "enum": ["context_receive_send_observed"],
+            "description": "Historical successful interactive MCP context, inbox read and head-send receipt for this exact CLI; not current availability, ACK, task acceptance or provider authentication."},
+        "interactive_mcp_observed_ns": {"type": "integer", "minimum": 1, "description": "Timestamp of the observed MCP sequence."},
         "duplicate": {"type": "boolean", "description": "Existing receipt returned; launch was not replayed."},
     })
     return {"type": "object", "properties": properties, "required": ["state"], "additionalProperties": False}
@@ -1381,6 +1389,65 @@ def head_list_page(rows, online_only, limit):
             "registered": len(rows), "offline_hidden": offline if online_only else 0, "returned": len(page), "truncated": len(shown) > len(page)}
 
 
+# Observation only; never substitutes for the headless adapter's verification.
+_INTERACTIVE_MCP_LOCK = threading.RLock()
+_INTERACTIVE_MCP_PROGRESS = None
+
+
+def _interactive_mcp_identity(api, row):
+    if (api.get("_VERIFIED_WORKSPACE") != "workspace_worker"
+            or row.get("agent") != "agy" or row.get("execution") != "interactive"
+            or row.get("state") != "cli_started"):
+        return None
+    pid, start = row.get("cli_pid"), row.get("cli_start")
+    if type(pid) is not int or type(start) is not int:
+        return None
+    if process_identity(pid)[1] != start or not descendant(os.getpid(), pid):
+        return None
+    return (row["launch_id"], row["generation"], row["worker_id"], row["head_id"],
+            pid, start, os.getpid(), process_identity(os.getpid())[1])
+
+
+def _observe_interactive_mcp(api, binding, name, response):
+    """Record an exercised native MCP session without consuming mail."""
+    global _INTERACTIVE_MCP_PROGRESS
+    try:
+        ledger, row = binding
+        identity = _interactive_mcp_identity(api, row)
+        if identity is None:
+            return
+        with _INTERACTIVE_MCP_LOCK:
+            if name == SELF:
+                if not _INTERACTIVE_MCP_PROGRESS or _INTERACTIVE_MCP_PROGRESS[0] != identity:
+                    _INTERACTIVE_MCP_PROGRESS = (identity, "context")
+                return
+            if not _INTERACTIVE_MCP_PROGRESS or _INTERACTIVE_MCP_PROGRESS[0] != identity:
+                return
+            stage = _INTERACTIVE_MCP_PROGRESS[1]
+            if not isinstance(response, dict) or "error" in response:
+                return
+            if name == "mios_agent_receive" and response.get("agent_id") == row["worker_id"] and isinstance(response.get("messages"), list):
+                if stage == "context":
+                    _INTERACTIVE_MCP_PROGRESS = (identity, "receive")
+                return
+            if (name != "mios_agent_send" or stage != "receive" or response.get("to") != row["head_id"]
+                    or response.get("status") not in {"queued", "received"}
+                    or not isinstance(response.get("message_id"), str) or not response["message_id"]):
+                return
+            with ledger.locked():
+                current = ledger._read(row["launch_id"])
+                if current is None or _interactive_mcp_identity(api, current) != identity:
+                    return
+                current.update(interactive_mcp_evidence="context_receive_send_observed",
+                               interactive_mcp_observed_ns=time.time_ns(),
+                               interactive_mcp_cli=[current["cli_pid"], current["cli_start"], current["generation"]])
+                ledger._write(current)
+            _INTERACTIVE_MCP_PROGRESS = (identity, "observed")
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        # Optional diagnostic. Never replay a send or fail a valid tool call.
+        return
+
+
 def relay_call(api, name, args):
     if name == "mios_agent_next":
         if not _bound_head(api) or args:
@@ -1414,7 +1481,7 @@ def relay_call(api, name, args):
         args = peer_note(ledger.root.parent, row, args, time.time())
     request = relay_args(row, name, args, token)
     try:
-        return api["_agent_relay_call"](name, request)
+        response = api["_agent_relay_call"](name, request)
     except subprocess.TimeoutExpired:
         # Receive is read-only. Never replay sends or acknowledgements.
         if name != "mios_agent_receive":
@@ -1424,7 +1491,9 @@ def relay_call(api, name, args):
             raise Blocked("worker_process_changed") from None
         if current[0].read_lease(row["launch_id"]) != token:
             raise Blocked("worker_lease_changed") from None
-        return api["_agent_relay_call"](name, request)
+        response = api["_agent_relay_call"](name, request)
+    _observe_interactive_mcp(api, binding, name, response)
+    return response
 
 
 FLEET_DIR = Path("/var/lib/mios/fleet-workflow")
@@ -2576,6 +2645,7 @@ def call(api, name, args):
             binding = _find_worker(api)
             if binding is None:
                 raise Blocked("worker_context_unavailable")
+            _observe_interactive_mcp(api, binding, SELF, None)
             return public(binding[1])
         if name == ADOPT:
             # Witnessed head only: refuse a worker pane or an unwitnessed session first.
