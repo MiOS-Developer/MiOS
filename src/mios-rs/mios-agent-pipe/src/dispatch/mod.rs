@@ -819,8 +819,8 @@ async fn run(
         return Ok(failed(tool, args, why, -1, latency_ms));
     };
     let mut exit_code = match receipt.get("exit_code") {
-        None => -1,
-        Some(code) => py::int(code)
+        None => (-1).into(),
+        Some(code) => py::integer(code)
             .ok_or_else(|| format!("the broker's exit code is no number: {}", py::repr(code)))?,
     };
     let (tainted, taint_reason) = classify_verb_taint(app, tool, Some(args));
@@ -831,11 +831,11 @@ async fn run(
     if !["cu_window_list", "list_windows"].contains(&tool) {
         output = py::head(output, 6000);
     } else if py::len(output) > 1_048_576 {
-        (exit_code, output) = (1, "");
+        (exit_code, output) = (1.into(), "");
         stderr = "Window/session receipt exceeds its safety bound";
     }
     let mut result = json!({
-        "success": exit_code == 0,
+        "success": exit_code == json!(0),
         "tool": tool,
         "args": args,
         "output": output,
@@ -852,7 +852,7 @@ async fn run(
     Ok(marked(
         result,
         &[
-            ("exit_code", exit_code.into()),
+            ("exit_code", exit_code),
             ("latency_ms", latency_ms.into()),
             ("tainted", tainted.into()),
             ("taint_reason", taint_reason.into()),
@@ -1094,6 +1094,29 @@ mod tests {
             assert_eq!(ctx::get::<Proposal>().unwrap().args, json!({}));
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn an_exit_code_is_never_capped() {
+        let host = Host::new(&[], |cmd| {
+            let code = cmd.strip_prefix("look ").unwrap_or_default();
+            Some(format!(r#"{{"stdout": "", "exit_code": {code}}}"#))
+        })
+        .await;
+        for (code, shown, success) in [
+            ("18446744073709551615", json!(u64::MAX), false),
+            // Python keeps the digits; a JSON value here has only the nearest float for them.
+            ("99999999999999999999", json!(1e20), false),
+            ("-0.5", json!(0), true),
+            ("true", json!(1), false),
+        ] {
+            let result = host.call("look", json!({ "what": code }), None).await;
+            assert_eq!(
+                (&result["exit_code"], &result["success"]),
+                (&shown, &json!(success)),
+                "{code}"
+            );
+        }
     }
 
     #[tokio::test]

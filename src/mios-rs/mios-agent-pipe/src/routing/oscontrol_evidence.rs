@@ -640,10 +640,8 @@ mod tests {
             (69, full(json!({"dispatched": true, "ok": false})), false),
             (3, full(json!({"dispatched": true})), false),
         ] {
-            assert_eq!(
-                is_dispatched_unconfirmed(&result(code, receipt)),
-                dispatched
-            );
+            let seen = is_dispatched_unconfirmed(&result(code, receipt.clone()));
+            assert_eq!(seen, dispatched, "{code} {receipt}");
         }
         let mut blank = json!({"execution_target": target()});
         blank["execution_target"]["backend"] = " ".into();
@@ -680,8 +678,9 @@ mod tests {
         other["session_id"] = "changed".into();
         for wrong in [Some(&other), None] {
             let none = target_snapshot(&probe, wrong);
-            assert_eq!((&none["ok"], &none["count"]), (&json!(false), &json!(0)));
-            assert_eq!(none["errors"].as_array().unwrap().len(), 1);
+            let told = (&none["ok"], &none["count"]);
+            assert_eq!(told, (&json!(false), &json!(0)), "{wrong:?}");
+            assert_eq!(none["errors"].as_array().unwrap().len(), 1, "{wrong:?}");
         }
         for bad in [json!({}), json!({"windows": [], "ok": false}), json!([])] {
             assert!(probe_windows(&bad, "x").is_err(), "{bad}");
@@ -733,7 +732,7 @@ mod tests {
             let seen: [Vec<&Value>; 2] =
                 [diff.opened.iter().collect(), diff.closed.iter().collect()];
             assert_eq!(seen, [opened, closed], "{before} {after}");
-            assert_eq!(window_delta_text(&diff), text);
+            assert_eq!(window_delta_text(&diff), text, "{before} {after}");
         }
         assert_eq!(normalize_target_text("a\u{2011}b\u{ad}c"), "a-bc");
         assert_eq!(
