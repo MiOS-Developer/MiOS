@@ -6,14 +6,10 @@
 set -euo pipefail
 root="${MIOS_RUST_AUDIT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 toml="${MIOS_RUST_AUDIT_TOML:-$root/usr/share/mios/mios.toml}"
-mapfile -t cfg < <(python3 -I - "$toml" <<'PY'
-import sys, tomllib
-t = tomllib.load(open(sys.argv[1], "rb"))["ci"]["rust_audit"]
-print(t["tool_version"]); print(" ".join(t["args"]))
-for f in t["lockfiles"]: print(f)
-PY
-)
-version="${cfg[0]}"; read -r -a args <<<"${cfg[1]}"; locks=("${cfg[@]:2}")
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+get() { "$here/lib/native.sh" mios-toml-get --from "$toml" "$1" "ci.rust_audit.$2"; }
+version="$(get --value tool_version)"; words="$(get --lines args)"; files="$(get --lines lockfiles)"
+read -r -a args <<<"${words//$'\n'/ }"; mapfile -t locks <<<"$files"
 cargo_bin="${MIOS_CARGO:-cargo}"
 if [[ "${1:-}" != "--print" ]] && ! "$cargo_bin" audit --version 2>/dev/null | grep -q " ${version}\$"; then
   "$cargo_bin" install --locked "cargo-audit@${version}"

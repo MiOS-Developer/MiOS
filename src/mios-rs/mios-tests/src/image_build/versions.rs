@@ -966,6 +966,8 @@ pub const CASES: &[Case] = &[
             ("no list", "echo 'unexpected HTTP status: 502 Bad Gateway' >&2; exit 1", "exit 1", [machine, "HTTP status: 502"]),
             ("not JSON", "echo '<html>error</html>'", "exit 1", [machine, "list-tags"]),
             ("no image", tags, "echo 'HTTP status: 503' >&2; exit 2", [tagged.as_str(), "HTTP status: 503"]),
+            ("no labels", tags, r#"echo '{"config":{}}'"#, ["config.Labels", "is not set"]),
+            ("a broken label", tags, r#"echo '{"config":{"Labels":{"com.coreos.stream":"a\"b"}}}'"#, ["cannot parse", "column"]),
         ] {
             let (done, facts) = image_facts(tags, inspect)?;
             ends(what, &done, 1, &says, &["Traceback", "JSONDecodeError"])?;
